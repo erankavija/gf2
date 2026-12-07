@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let p = field.p;
         let degree = field.degree();
         let name = field.name();
-        if !(2..(1 << 63)).contains(&p) || degree < 2 || (p == 2 && degree > 256) {
+        if !(2..(1 << 63)).contains(&p) || degree == 0 || (p == 2 && !(2..=256).contains(&degree)) {
             return Err(format!("unsupported off-grid field {name}").into());
         }
         if FROZEN_NAMES.contains(&name.as_str()) || !names.insert(name.clone()) {
@@ -80,6 +80,8 @@ impl gf2_core::gf2m::Gf2mWideConfig<{count}> for Config{index} {{
                 flat,
                 "{index} => task.run::<gf2_core::gf2m::Gf2mWide<{count}, Config{index}>>(),"
             )?;
+        } else if degree == 1 {
+            writeln!(flat, "{index} => task.run::<Fp<{p}>>(),")?;
         } else {
             let coefficients = field.modulus[..degree]
                 .iter()

@@ -261,6 +261,8 @@ pub trait FiniteField:
     ///
     /// The views bound all accesses and give exclusive access to the output.
     /// Implementations must check CPU support before calling a SIMD kernel.
+    /// `scratch` is the caller's elimination workspace, from which an
+    /// implementation takes its buffers; `None` leaves the scratch to it.
     ///
     /// # Panics
     ///
@@ -273,8 +275,31 @@ pub trait FiniteField:
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        let _ = (a, b, out);
+        let _ = (a, b, out, scratch);
+        false
+    }
+
+    /// Solves the triangular leaf `a · x = b` in place of `b` and returns
+    /// `true`; `a` is upper triangular when `UPPER` and lower triangular
+    /// otherwise. Returning `false` leaves `b` untouched for the generic
+    /// substitution loop. The default declines. `scratch` is as in
+    /// [`try_simd_schur_update`](Self::try_simd_schur_update).
+    ///
+    /// # Panics
+    ///
+    /// An implementation may panic on a zero diagonal entry of `a`, or unless
+    /// `a` is `m × m` and `b` has `m` rows.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn try_triangular_leaf<const UPPER: bool>(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        let _ = (a, b, scratch);
         false
     }
 

@@ -2,7 +2,8 @@
 //! `trtri` and `trtrm` (`@/citation/DumasPernet2012` §2.1, alg. 2.1–2.4),
 //! each operating in place as a reduction to the GEMM kernels of
 //! [`crate::field::matrix`]. A dimension at or below the active
-//! `triangular.base_case_max_dim()` takes a direct loop. Quartic binary byte solves
+//! `triangular.base_case_max_dim()` takes the field's triangular-leaf hook,
+//! or a direct loop where the field declines. Quartic binary byte solves
 //! size the default leaf from the private caches and byte kernel width. The blocked solves
 //! [`trsm_upper_blocked`] and [`trsm_lower_blocked`] follow
 //! `@/citation/Higham2002` §14.1.
@@ -12,6 +13,7 @@ use crate::field::matrix::{
     gemm_into_view_with_workspace, gemm_sub_with_workspace, FieldMatrix, MatView, MatViewMut,
     ObservationPolicy, RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
 };
+use crate::field::panel_gemm::WorkspacePart;
 use crate::field::FiniteField;
 use crate::tuning;
 
@@ -591,7 +593,7 @@ fn trsm_upper_inner<F: FiniteField, O: ObservationPolicy>(
     }
     if triangular_route_resolved(base_case_max_dim, m) == TriangularRoute::BaseCase {
         let mut b_mut = b;
-        trsm_upper_base(&a, &mut b_mut);
+        trsm_upper_base(&a, &mut b_mut, updates.map(|u| &mut *u.fields));
         return;
     }
     let h = m / 2;
@@ -611,11 +613,17 @@ fn trsm_upper_inner<F: FiniteField, O: ObservationPolicy>(
     trsm_upper_inner::<F, O>(a.submat(0..h, 0..h), b1_mut, base_case_max_dim, updates);
 }
 
-fn trsm_upper_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
+fn trsm_upper_base<F: FiniteField>(
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    scratch: Option<&mut WorkspacePart>,
+) {
     #[cfg(not(verify_lean))]
-    if crate::gf2m::elimination::triangular::<F, true>(a, b).is_some() {
+    if F::try_triangular_leaf::<true>(a, b, scratch) {
         return;
     }
+    #[cfg(verify_lean)]
+    let _ = scratch;
     let m = a.rows();
     let n = b.cols();
     for i in (0..m).rev() {
@@ -654,7 +662,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     }
     if triangular_route_resolved(base_case_max_dim, m) == TriangularRoute::BaseCase {
         let mut b_mut = b;
-        trsm_lower_base(&a, &mut b_mut);
+        trsm_lower_base(&a, &mut b_mut, updates.map(|u| &mut *u.fields));
         return;
     }
     let h = m / 2;
@@ -681,11 +689,17 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     );
 }
 
-pub(super) fn trsm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
+pub(super) fn trsm_lower_base<F: FiniteField>(
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    scratch: Option<&mut WorkspacePart>,
+) {
     #[cfg(not(verify_lean))]
-    if crate::gf2m::elimination::triangular::<F, false>(a, b).is_some() {
+    if F::try_triangular_leaf::<false>(a, b, scratch) {
         return;
     }
+    #[cfg(verify_lean)]
+    let _ = scratch;
     let m = a.rows();
     let n = b.cols();
     for i in 0..m {

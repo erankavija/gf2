@@ -681,7 +681,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        use super::elimination::with_scratch;
         use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
         use crate::tuning::{self, SkinnyOutputRoute};
 
@@ -703,10 +705,22 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             assert_eq!((out.rows(), out.cols()), (m, n));
             // Schur updates can be wide. Stream cache-sized output tiles.
             options.route = SkinnyOutputRoute::ForceSkinny;
-            let mut work = super::newton_john::Workspace::default();
-            return work.product::<true, N, Cfg>(a, b, out, Some(options));
+            return with_scratch(scratch, |s: &mut super::elimination::Scratch<Self>| {
+                s.wide.product::<true, N, Cfg>(a, b, out, Some(options))
+            });
         }
-        super::elimination::schur(a, b, out)
+        with_scratch(scratch, |s| super::elimination::schur(a, b, out, s))
+    }
+
+    #[cfg(not(verify_lean))]
+    fn try_triangular_leaf<const UPPER: bool>(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        super::elimination::with_scratch(scratch, |s| {
+            super::elimination::triangular::<_, UPPER>(a, b, s).is_some()
+        })
     }
 
     #[cfg(not(verify_lean))]

@@ -90,7 +90,6 @@ impl Routes {
     }
 
     fn for_cell<F: FieldIdentity>(cell: Cell, witness: &F, inputs: &[Data<F>]) -> Self {
-        // These fields exceed the packed codec's order limit.
         let packed_power_table = (!witness
             .presentation_coordinates()
             .is_some_and(|codec| codec.admits_packed_powers()))
@@ -413,7 +412,9 @@ pub(crate) fn run_cell_variant(
             Carrier::Tower => dispatch_tower(cell.field, task),
             Carrier::Runtime => {
                 let spec = cell.field.spec();
-                if spec.p != 2 {
+                if spec.degree == 1 {
+                    dispatch(cell.field, task)
+                } else if spec.p != 2 {
                     dispatch_runtime_quotient(cell.field, task)
                 } else if spec.degree <= Gf2mField_::<u64>::MAX_DEGREE {
                     task.run_with(

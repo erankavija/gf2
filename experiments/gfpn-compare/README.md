@@ -236,11 +236,17 @@ same configuration bytes at run time, and their SHA-256 enters the off-grid
 run identity. `gfpn-fixture --list-json --grid offgrid` lists the active
 presentations, workloads and budgets.
 
-The gf2 arm uses `ConstQuotient` over `Fp<P>` for odd primes and `Gf2mWide`
-for characteristic two, including the default fields GF(2^16) and GF(2^128).
-Both carriers call the library's matrix operations directly. `gf2-runtime`
-uses `QuotientElement<Fp<P>>` for odd primes and `Gf2mField_` for characteristic
-two, including GF(2^128) with a `u128` backing integer.
+Fields of odd characteristic can have degree one or higher. Characteristic
+two accepts degrees 2 through 256. A degree-one field uses the monic modulus
+`x` (`[0, 1]`) and the decimal prime as its name.
+
+The gf2 arm uses `Fp<P>` for prime fields, `ConstQuotient` over `Fp<P>` for
+odd-characteristic extensions, and `Gf2mWide` for characteristic two, including
+the default fields GF(2^16) and GF(2^128). These carriers call the library's
+matrix operations directly. `gf2-runtime` shares the `Fp<P>` route for prime
+fields and uses `QuotientElement<Fp<P>>` for odd-characteristic extensions and
+`Gf2mField_` for characteristic two, including GF(2^128) with a `u128` backing
+integer.
 Binary degrees above 128 appear as run-time carrier gaps. The driver reports
 the run-time median divided by the const median as `runtime_over_const` for
 each cell and budget with both medians. `render.py` includes the ratio and

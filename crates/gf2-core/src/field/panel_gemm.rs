@@ -647,7 +647,7 @@ impl StoredPart {
 // A public type in a private module: carrier hooks receive it, and no path
 // outside the crate names it.
 mod lent {
-    /// Typed storage lent to an elimination's panel products.
+    /// Typed storage lent to an elimination's panel products and field hooks.
     #[derive(Default)]
     pub struct WorkspacePart {
         #[cfg(not(verify_lean))]
@@ -658,7 +658,8 @@ pub(crate) use lent::WorkspacePart;
 
 #[cfg(not(verify_lean))]
 impl WorkspacePart {
-    fn get<W: RetainedWorkspace + Default>(&mut self) -> &mut W {
+    #[inline]
+    pub(crate) fn get<W: RetainedWorkspace + Default>(&mut self) -> &mut W {
         // Each lent part serves one field type throughout a checkout.
         let part = self.storage.get_or_insert_with(|| {
             RETAINED_WORKSPACE
@@ -686,42 +687,67 @@ impl WorkspacePart {
 pub(crate) struct ThreadWorkspace {
     panels: WorkspacePart,
     elimination: WorkspacePart,
+    fields: WorkspacePart,
 }
 
 #[cfg(not(verify_lean))]
 impl ThreadWorkspace {
+    /// The elimination workspace, then the parts lent to panel products and
+    /// to the field's Schur and triangular-leaf hooks.
     pub(super) fn elimination<F: FiniteField>(
         &mut self,
-    ) -> (&mut super::ple::EliminationWorkspace<F>, &mut WorkspacePart) {
-        (self.elimination.get(), &mut self.panels)
+    ) -> (
+        &mut super::ple::EliminationWorkspace<F>,
+        &mut WorkspacePart,
+        &mut WorkspacePart,
+    ) {
+        (self.elimination.get(), &mut self.panels, &mut self.fields)
     }
 
     fn retain(self, idle: &mut Option<Box<StoredPart>>, bound: usize) {
-        let mut parts = [self.elimination.storage, self.panels.storage];
-        let mut remaining = bound;
-        for slot in &mut parts {
-            let Some(part) = slot else { continue };
-            part.bytes = std::mem::size_of_val(part.as_ref()) + part.workspace.idle_buffer_bytes();
-            match remaining.checked_sub(part.bytes) {
-                Some(left) => remaining = left,
-                None => *slot = None,
+        let parts = [self.elimination.storage, self.panels.storage];
+        // Most eliminations lend no field part; they keep the two-part walk.
+        match self.fields.storage {
+            None => retain_parts(parts, idle, bound),
+            fields => {
+                let [elimination, panels] = parts;
+                retain_parts([elimination, panels, fields], idle, bound)
             }
         }
-        for part in parts.iter().flatten() {
-            // Same-type re-entry can return a second workspace first.
-            StoredPart::take(idle, part.workspace.type_id());
+    }
+}
+
+/// Charges `parts` in order against `bound` and returns those that fit to the
+/// front of the idle list, evicting older idle parts beyond the bound.
+#[cfg(not(verify_lean))]
+fn retain_parts<const N: usize>(
+    mut parts: [Option<Box<StoredPart>>; N],
+    idle: &mut Option<Box<StoredPart>>,
+    bound: usize,
+) {
+    let mut remaining = bound;
+    for slot in &mut parts {
+        let Some(part) = slot else { continue };
+        part.bytes = std::mem::size_of_val(part.as_ref()) + part.workspace.idle_buffer_bytes();
+        match remaining.checked_sub(part.bytes) {
+            Some(left) => remaining = left,
+            None => *slot = None,
         }
-        let mut older = &mut *idle;
-        while older.as_ref().is_some_and(|part| part.bytes <= remaining) {
-            let part = older.as_mut().unwrap();
-            remaining -= part.bytes;
-            older = &mut part.next;
-        }
-        *older = None;
-        for mut part in parts.into_iter().flatten() {
-            part.next = idle.take();
-            *idle = Some(part);
-        }
+    }
+    for part in parts.iter().flatten() {
+        // Same-type re-entry can return a second workspace first.
+        StoredPart::take(idle, part.workspace.type_id());
+    }
+    let mut older = &mut *idle;
+    while older.as_ref().is_some_and(|part| part.bytes <= remaining) {
+        let part = older.as_mut().unwrap();
+        remaining -= part.bytes;
+        older = &mut part.next;
+    }
+    *older = None;
+    for mut part in parts.into_iter().flatten() {
+        part.next = idle.take();
+        *idle = Some(part);
     }
 }
 
@@ -3178,7 +3204,7 @@ mod tests {
         type F = ConstQuotient<3, Dense<11>>;
         let input = FieldMatrix::<F>::identity(16);
         let exercise = |w: &mut ThreadWorkspace| {
-            let (elim, panels) = w.elimination();
+            let (elim, panels, _) = w.elimination();
             elim.ple.compact.copy_from_matrix(&input);
             let panel = panels.get::<PanelWorkspace<Fp<11>>>();
             panel.cell.reserve_exact(64);
@@ -3191,11 +3217,11 @@ mod tests {
         let buffers = with_retained_workspace(usize::MAX, exercise);
         let bound = retained_thread_scratch_bytes();
         with_retained_workspace(bound, |w| {
-            let (elim, panels) = w.elimination::<F>();
+            let (elim, panels, _) = w.elimination::<F>();
             assert_eq!(elim.ple.compact, input);
             assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.capacity() >= 64);
             with_retained_workspace(bound, |inner| {
-                let (elim, panels) = inner.elimination::<F>();
+                let (elim, panels, _) = inner.elimination::<F>();
                 assert!(elim.ple.compact.is_empty());
                 assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.is_empty());
             });
@@ -3205,7 +3231,7 @@ mod tests {
         with_retained_workspace(bound - 1, |w| assert_eq!(exercise(w), buffers));
         assert!((1..bound).contains(&retained_thread_scratch_bytes()));
         with_retained_workspace(bound, |w| {
-            let (elim, panels) = w.elimination::<F>();
+            let (elim, panels, _) = w.elimination::<F>();
             assert_eq!(elim.ple.compact, input);
             assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.is_empty());
         });

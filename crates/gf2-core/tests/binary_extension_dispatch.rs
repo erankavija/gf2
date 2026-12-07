@@ -143,6 +143,7 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
                 &a.submat(.., ..),
                 &b.submat(.., ..),
                 &mut schur.submat_mut(.., ..),
+                None,
             );
             let enabled = n != 0
                 && tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline
@@ -203,6 +204,7 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
             &a.submat(.., ..),
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
+            None,
         );
         assert_eq!(used, enabled, "admitted Schur, degree {}", C::M);
 
@@ -212,6 +214,7 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
                 &forced.submat(.., ..),
                 &forced.submat(.., ..),
                 &mut forced_out.submat_mut(.., ..),
+                None,
             ),
             "forced Schur, degree {}",
             C::M

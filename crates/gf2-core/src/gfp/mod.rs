@@ -635,8 +635,9 @@ impl<const P: u64> FiniteField for Fp<P> {
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        simd_ops::fp_try_schur_update(a, b, out)
+        simd_ops::fp_try_schur_update(a, b, out, scratch)
     }
 
     /// Dispatches to the Mersenne31, byte-lane or medium-prime kernels first.

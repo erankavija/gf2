@@ -191,27 +191,33 @@ impl<F: FiniteField> EliminationWorkspace<F> {
     pub(super) fn with<R>(
         f: impl FnOnce(&mut PleWorkspace<F>, &mut UpdateWorkspace<'_, F>) -> R,
     ) -> R {
-        let use_workspace = |elim: &mut Self, panels: &mut WorkspacePart| {
-            f(
-                &mut elim.ple,
-                &mut UpdateWorkspace {
-                    buffers: &mut elim.updates,
-                    panels,
-                },
-            )
-        };
+        let use_workspace =
+            |elim: &mut Self, panels: &mut WorkspacePart, fields: &mut WorkspacePart| {
+                f(
+                    &mut elim.ple,
+                    &mut UpdateWorkspace {
+                        buffers: &mut elim.updates,
+                        panels,
+                        fields,
+                    },
+                )
+            };
         #[cfg(not(verify_lean))]
         {
             super::panel_gemm::with_retained_workspace(
                 tuning::active().gemm().panel_workspace_limit(),
                 |w| {
-                    let (elim, panels) = w.elimination();
-                    use_workspace(elim, panels)
+                    let (elim, panels, fields) = w.elimination();
+                    use_workspace(elim, panels, fields)
                 },
             )
         }
         #[cfg(verify_lean)]
-        use_workspace(&mut Self::default(), &mut WorkspacePart::default())
+        use_workspace(
+            &mut Self::default(),
+            &mut WorkspacePart::default(),
+            &mut WorkspacePart::default(),
+        )
     }
 }
 
@@ -3505,6 +3511,7 @@ mod tests {
             crate::field::triangular::trsm_lower_base(
                 &l_full.submat(.., ..),
                 &mut x.submat_mut(.., ..),
+                None,
             );
         }
         let mut e_full = FieldMatrix::new(m, n, zero);
