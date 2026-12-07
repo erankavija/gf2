@@ -1108,7 +1108,7 @@ pub const PORTABLE_LANE: &str = "portable-scalar";
 #[cfg(any(test, feature = "test-support"))]
 #[inline]
 fn record_clmul_wide_lane(lane: &'static str) {
-    LAST_CLMUL_WIDE_LANE.with(|cell| cell.set(lane));
+    LAST_CLMUL_WIDE_LANE.with(|cell| cell.set(Some(lane)));
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
@@ -1119,8 +1119,8 @@ fn record_clmul_wide_lane(_lane: &'static str) {}
 std::thread_local! {
     /// Lane of the most recent carry-less product on this thread.
     // Restored by field::matrix::observation_cells.
-    pub(crate) static LAST_CLMUL_WIDE_LANE: std::cell::Cell<&'static str> =
-        const { std::cell::Cell::new(PORTABLE_LANE) };
+    pub(crate) static LAST_CLMUL_WIDE_LANE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// The lane the most recent carry-less wide product ran on in this thread:
@@ -1131,7 +1131,9 @@ std::thread_local! {
 /// [`PORTABLE_LANE`].
 #[cfg(any(test, feature = "test-support"))]
 pub fn last_clmul_wide_lane() -> &'static str {
-    LAST_CLMUL_WIDE_LANE.with(std::cell::Cell::get)
+    LAST_CLMUL_WIDE_LANE
+        .with(std::cell::Cell::get)
+        .unwrap_or(PORTABLE_LANE)
 }
 
 #[cfg(any(test, feature = "test-support"))]

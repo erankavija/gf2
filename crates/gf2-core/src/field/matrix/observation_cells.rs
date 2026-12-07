@@ -13,12 +13,25 @@ impl<T: Copy> Drop for Restore<T> {
 }
 
 // `always` cells exist in every build; the rest, like the GEMM frame, only
-// with test support.
+// with test support. Each cell names how a region's records fold into the
+// enclosing value: `sum` counters add, `max` takes the larger, `or` sets a
+// flag, and a `last(neutral)` record replaces the enclosing one when the
+// region wrote anything other than `neutral`, which no record write produces.
 macro_rules! observation_cells {
+    (@neutral sum) => { 0 };
+    (@neutral max) => { 0 };
+    (@neutral or) => { false };
+    (@neutral last $neutral:expr) => { $neutral };
+    (@merge sum, $enclosing:expr, $recorded:expr, $neutral:expr) => { $enclosing + $recorded };
+    (@merge max, $enclosing:expr, $recorded:expr, $neutral:expr) => { $enclosing.max($recorded) };
+    (@merge or, $enclosing:expr, $recorded:expr, $neutral:expr) => { $enclosing | $recorded };
+    (@merge last, $enclosing:expr, $recorded:expr, $neutral:expr) => {
+        if $recorded == $neutral { $enclosing } else { $recorded }
+    };
     (
         $frame:path;
-        always { $($always:path;)* }
-        observed { $($(#[$attr:meta])* $cell:path;)* }
+        always { $($always_rule:ident $always:path;)* }
+        observed { $($(#[$attr:meta])* $rule:ident $(($neutral:expr))? $cell:path;)* }
     ) => {
         /// Runs a task in a fresh GEMM frame and restores its enclosing frame
         /// even on unwind.
@@ -29,19 +42,72 @@ macro_rules! observation_cells {
             (result, $frame.get())
         }
 
+        /// Runs `f` with every observation cell at its neutral start and
+        /// restores the enclosing values even on unwind. Returns `f`'s result
+        /// and a merge that folds what `f` recorded into the cells of the
+        /// thread that calls it, by each cell's rule; the GEMM frame folds by
+        /// `GemmObservation::merge`.
         #[cfg(feature = "parallel")]
-        pub(super) fn discard_observations<R>(region: impl FnOnce() -> R) -> R {
-            $(let _saved = Restore(&$always, $always.get());)*
+        pub(crate) fn isolate_observations<R>(
+            f: impl FnOnce() -> R,
+        ) -> (R, impl FnOnce() + Send) {
+            $(
+                let _enclosing =
+                    Restore(&$always, $always.replace(observation_cells!(@neutral $always_rule)));
+            )*
+            $(
+                #[cfg(any(test, feature = "test-support"))]
+                $(#[$attr])*
+                let _enclosing = Restore(
+                    &$cell,
+                    $cell.replace(observation_cells!(@neutral $rule $($neutral)?)),
+                );
+            )*
             #[cfg(any(test, feature = "test-support"))]
-            return {
-                $(
-                    $(#[$attr])*
-                    let _saved = Restore(&$cell, $cell.get());
-                )*
-                isolate_gemm_observation(region).0
+            let _enclosing = Restore(&$frame, $frame.replace(GemmObservation::default()));
+            let result = f();
+            let merge = || {};
+            $(
+                let merge = {
+                    let recorded = $always.get();
+                    move || {
+                        merge();
+                        $always.set(observation_cells!(
+                            @merge $always_rule,
+                            $always.get(),
+                            recorded,
+                            observation_cells!(@neutral $always_rule)
+                        ));
+                    }
+                };
+            )*
+            $(
+                #[cfg(any(test, feature = "test-support"))]
+                $(#[$attr])*
+                let merge = {
+                    let recorded = $cell.get();
+                    move || {
+                        merge();
+                        $cell.set(observation_cells!(
+                            @merge $rule,
+                            $cell.get(),
+                            recorded,
+                            observation_cells!(@neutral $rule $($neutral)?)
+                        ));
+                    }
+                };
+            )*
+            #[cfg(any(test, feature = "test-support"))]
+            let merge = {
+                let recorded = $frame.get();
+                move || {
+                    merge();
+                    let mut merged = $frame.get();
+                    merged.merge(recorded);
+                    $frame.set(merged);
+                }
             };
-            #[cfg(not(any(test, feature = "test-support")))]
-            region()
+            (result, merge)
         }
 
         #[cfg(test)]
@@ -56,47 +122,51 @@ macro_rules! observation_cells {
 observation_cells! {
     super::GEMM_OBSERVATION;
     always {
-        crate::field::expr::KC_GEMM;
-        crate::field::expr::KC_GEMM_BETA;
-        crate::field::expr::KC_GEMM_TA;
-        crate::field::expr::KC_GEMM_TA_BETA;
-        crate::field::expr::KC_AXPY;
-        crate::field::expr::KC_SCALE;
-        crate::field::expr::KC_NEG;
-        crate::field::expr::KC_COPY;
+        sum crate::field::expr::KC_GEMM;
+        sum crate::field::expr::KC_GEMM_BETA;
+        sum crate::field::expr::KC_GEMM_TA;
+        sum crate::field::expr::KC_GEMM_TA_BETA;
+        sum crate::field::expr::KC_AXPY;
+        sum crate::field::expr::KC_SCALE;
+        sum crate::field::expr::KC_NEG;
+        sum crate::field::expr::KC_COPY;
     }
     observed {
-        crate::alg::m4rm::M4RM_TILED_EFFECTIVE_OBSERVATION;
-        crate::alg::m4rm::M4RM_EFFECTIVE_SCHEDULE_OBSERVATION;
+        // The `None` variants and route 0 are written only by resets.
+        last(crate::alg::m4rm::M4rmTiledEffectiveObservation::None)
+            crate::alg::m4rm::M4RM_TILED_EFFECTIVE_OBSERVATION;
+        last(crate::alg::m4rm::M4rmEffectiveScheduleObservation::None)
+            crate::alg::m4rm::M4RM_EFFECTIVE_SCHEDULE_OBSERVATION;
         #[cfg(all(test, feature = "parallel"))]
-        crate::alg::m4rm::USED_PARALLEL_ROW_STRIPS;
-        crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
-        super::LAST_GEMM_AXPY_DISPATCH_ROUTE;
+        last(None) crate::alg::m4rm::USED_PARALLEL_ROW_STRIPS;
+        last(None) crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
+        last(0) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;
         #[cfg(test)]
-        crate::field::packed_powers::TABLE_REQUESTS;
+        sum crate::field::packed_powers::TABLE_REQUESTS;
         #[cfg(not(verify_lean))]
-        crate::field::panel_gemm::LAST_PANEL;
+        last(None) crate::field::panel_gemm::LAST_PANEL;
         #[cfg(not(verify_lean))]
-        crate::field::panel_gemm::LAST_PANEL_EVALUATION_PARALLEL;
-        crate::field::ple::MAX_EFFECTIVE_PANEL_DISPATCH_COLS;
-        crate::field::ple::LAST_EFFECTIVE_PLE_BASE_ROUTE;
+        last(None) crate::field::panel_gemm::LAST_PANEL_EVALUATION_PARALLEL;
+        max crate::field::ple::MAX_EFFECTIVE_PANEL_DISPATCH_COLS;
+        last(None) crate::field::ple::LAST_EFFECTIVE_PLE_BASE_ROUTE;
         #[cfg(test)]
-        crate::field::sparse_matrix::log_products::MATVEC_COORDINATES;
+        last(None) crate::field::sparse_matrix::log_products::MATVEC_COORDINATES;
         #[cfg(test)]
-        crate::field::sparse_matrix::log_products::MATMAT_DECODER;
+        last(None) crate::field::sparse_matrix::log_products::MATMAT_DECODER;
         #[cfg(test)]
-        crate::field::sparse_matrix::log_products::MATMUL_TABLE;
-        crate::field::triangular::LAST_EFFECTIVE_TRSM_PANEL_ROWS;
-        crate::field::triangular::LAST_EFFECTIVE_TRIANGULAR_ROUTE;
-        crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;
+        or crate::field::sparse_matrix::log_products::MATMUL_TABLE;
+        last(None) crate::field::triangular::LAST_EFFECTIVE_TRSM_PANEL_ROWS;
+        last(None) crate::field::triangular::LAST_EFFECTIVE_TRIANGULAR_ROUTE;
+        max crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;
         #[cfg(test)]
-        crate::field::winograd::WINOGRAD_SPLITS;
-        crate::gf2m::byte_table::LAST_GF256_TABLE_LANE;
-        crate::gf2m::byte_table::LAST_GF256_GEMM_ROUTE;
-        crate::gf2m::newton_john::observation::LAST;
-        crate::gf2m::wide::LAST_CLMUL_WIDE_LANE;
-        crate::matrix::TRANSPOSE_EFFECTIVE_OBSERVATION;
-        crate::residual_shift::LAST_ROUTE;
+        sum crate::field::winograd::WINOGRAD_SPLITS;
+        last(None) crate::gf2m::byte_table::LAST_GF256_TABLE_LANE;
+        last(None) crate::gf2m::byte_table::LAST_GF256_GEMM_ROUTE;
+        last(None) crate::gf2m::newton_john::observation::LAST;
+        last(None) crate::gf2m::wide::LAST_CLMUL_WIDE_LANE;
+        last(crate::matrix::TransposeEffectiveObservation::None)
+            crate::matrix::TRANSPOSE_EFFECTIVE_OBSERVATION;
+        last(None) crate::residual_shift::LAST_ROUTE;
     }
 }
 

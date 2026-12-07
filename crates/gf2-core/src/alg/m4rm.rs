@@ -860,7 +860,7 @@ enum RowStrips {
 #[cfg(all(test, feature = "parallel"))]
 thread_local! {
     // Restored by field::matrix::observation_cells.
-    pub(crate) static USED_PARALLEL_ROW_STRIPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static USED_PARALLEL_ROW_STRIPS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(feature = "parallel")]
@@ -968,7 +968,7 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
     if transpose_fits && crate::tuning::admit_skinny_output((m, k, n), options, params) {
         let result = a.mul_batched_parity(b, kernel, tuning.bit_matrix());
         #[cfg(all(test, feature = "parallel"))]
-        USED_PARALLEL_ROW_STRIPS.set(false);
+        USED_PARALLEL_ROW_STRIPS.set(Some(false));
         #[cfg(any(test, feature = "test-support"))]
         M4RM_EFFECTIVE_SCHEDULE_OBSERVATION
             .with(|cell| cell.set(M4rmEffectiveScheduleObservation::Parity));
@@ -994,7 +994,7 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
         multiply_with_k_block::<false>(a, b, panel_width, tiled_min_stride)
     };
     #[cfg(all(test, feature = "parallel"))]
-    USED_PARALLEL_ROW_STRIPS.set(parallel);
+    USED_PARALLEL_ROW_STRIPS.set(Some(parallel));
     #[cfg(any(test, feature = "test-support"))]
     {
         let c_update = if panel_width == 1 {
@@ -1383,12 +1383,12 @@ mod tests {
             || {
                 M4RM_TILED_EFFECTIVE_OBSERVATION.set(M4rmTiledEffectiveObservation::RowWise);
                 M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::Parity);
-                USED_PARALLEL_ROW_STRIPS.set(true);
+                USED_PARALLEL_ROW_STRIPS.set(Some(true));
             },
             || {
                 M4RM_TILED_EFFECTIVE_OBSERVATION.set(M4rmTiledEffectiveObservation::RegisterTiled);
                 M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::None);
-                USED_PARALLEL_ROW_STRIPS.set(false);
+                USED_PARALLEL_ROW_STRIPS.set(Some(false));
             },
             || {
                 (
@@ -1491,7 +1491,7 @@ mod tests {
                 assert_eq!(CpuBackend::new().matmul(&lhs, &rhs), lhs);
                 assert_eq!(
                     USED_PARALLEL_ROW_STRIPS.get(),
-                    expected_parallel,
+                    Some(expected_parallel),
                     "{workers} workers, {rows} rows"
                 );
             });
@@ -1516,11 +1516,11 @@ mod tests {
         let a = BitMatrix::random_seeded(m, k, 653);
         let b = BitMatrix::identity(n);
         crate::compute::field::run_in_dedicated_parallel_pool(4, || {
-            USED_PARALLEL_ROW_STRIPS.set(true);
+            USED_PARALLEL_ROW_STRIPS.set(Some(true));
             assert_eq!(CpuBackend::new().matmul(&a, &b), a);
-            assert!(!USED_PARALLEL_ROW_STRIPS.get());
+            assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(false));
             assert_eq!(multiply_parallel_for_test(&a, &b), a);
-            assert!(USED_PARALLEL_ROW_STRIPS.get());
+            assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(true));
         });
     }
 

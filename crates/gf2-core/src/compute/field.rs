@@ -3,7 +3,7 @@
 //! the kernels of the single-thread path on one chunk.
 
 #[cfg(feature = "parallel")]
-use crate::field::matrix::exclude_pool_waits;
+use crate::field::matrix::{exclude_pool_waits, isolate_observations};
 use crate::field::ConstField;
 use crate::gfpn::{BatchExtField, ExtConfig, SimdKaratsubaHook};
 use crate::tuning;
@@ -41,7 +41,10 @@ pub fn run_in_dedicated_parallel_pool<R: Send>(threads: usize, f: impl FnOnce() 
         .num_threads(threads)
         .build()
         .expect("dedicated pool builds");
-    exclude_pool_waits(|| pool.install(f))
+    // `f` runs on a pool worker; its records come back to the caller.
+    let (result, merge) = exclude_pool_waits(|| pool.install(|| isolate_observations(f)));
+    merge();
+    result
 }
 
 /// Clears the value [`last_effective_soa_chunk`] reports.
@@ -351,5 +354,18 @@ mod tests {
             || LAST_EFFECTIVE_SOA_CHUNK.set(Some(11)),
             last_effective_soa_chunk,
         );
+    }
+
+    #[test]
+    fn a_dedicated_pool_returns_its_closures_kernel_counts() {
+        use crate::field::expr::{kernel_counts, reset_kernel_counts};
+        use crate::field::matrix::FieldMatrix;
+        use crate::gfp::Fp;
+        reset_kernel_counts();
+        run_in_dedicated_parallel_pool(2, || {
+            let a = FieldMatrix::<Fp<7>>::identity(3);
+            let _: FieldMatrix<Fp<7>> = (&a * &a + &a).into();
+        });
+        assert_eq!(kernel_counts().gemm_with_beta, 1);
     }
 }

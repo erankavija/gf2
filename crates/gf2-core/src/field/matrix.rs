@@ -1877,7 +1877,7 @@ impl GemmObservation {
     }
 
     /// Folds `later`, observed after `self`, into `self`.
-    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    #[cfg(feature = "parallel")]
     fn merge(&mut self, later: Self) {
         for (slot, tile) in self.tiles.iter_mut().zip(later.tiles) {
             if tile.is_some() {
@@ -1937,13 +1937,15 @@ pub fn observe_gemm<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
 #[cfg(feature = "parallel")]
 #[inline]
 pub(crate) fn exclude_pool_waits<R>(region: impl FnOnce() -> R) -> R {
-    observation_cells::discard_observations(region)
+    observation_cells::isolate_observations(region).0
 }
 
 #[cfg(any(test, feature = "test-support", feature = "parallel"))]
 mod observation_cells;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use observation_cells::isolate_gemm_observation;
+#[cfg(feature = "parallel")]
+pub(crate) use observation_cells::isolate_observations;
 
 /// Folds an observation into the calling thread's current frame.
 #[cfg(all(feature = "parallel", not(verify_lean)))]
@@ -3452,6 +3454,81 @@ pub(crate) mod tests {
                     row_tile: 3,
                     col_tile: 5,
                 }],
+                "{partitions} partitions"
+            );
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn pool_partitions_return_their_callbacks_kernel_counts() {
+        use crate::compute::partition::{for_each_partition, PartitionDispatch};
+        use crate::field::expr::{kernel_counts, reset_kernel_counts};
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for partitions in [1, 2, 3] {
+            let mut outputs = vec![0u8; 65];
+            let mut workspaces = vec![(); partitions];
+            let counts = pool.install(|| {
+                reset_kernel_counts();
+                for_each_partition(
+                    PartitionDispatch::Pool,
+                    &mut outputs,
+                    &mut workspaces,
+                    |_, _, _| {
+                        let a = FieldMatrix::<Fp<7>>::identity(3);
+                        let _: FieldMatrix<Fp<7>> = (&a * &a + &a).into();
+                    },
+                );
+                kernel_counts()
+            });
+            assert_eq!(
+                counts.gemm_with_beta, partitions as u64,
+                "{partitions} partitions"
+            );
+        }
+    }
+
+    /// Partition `p` of 65 items writes a value that falls with `p`: the last
+    /// record comes from the last partition, the maximum from the first.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn pool_partitions_merge_last_and_max_records_in_partition_order() {
+        use crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
+        use crate::compute::partition::{for_each_partition, PartitionDispatch};
+        use crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        for partitions in [1, 2, 3] {
+            let mut outputs = vec![0u8; 65];
+            let mut workspaces = vec![(); partitions];
+            let last_start =
+                crate::compute::partition::partition_offset(65, partitions, partitions - 1);
+            let observed = pool.install(|| {
+                LAST_EFFECTIVE_SOA_CHUNK.set(Some(999));
+                MAX_EFFECTIVE_DOT_CHUNK_LEN.set(1);
+                for_each_partition(
+                    PartitionDispatch::Pool,
+                    &mut outputs,
+                    &mut workspaces,
+                    |_, items, _| {
+                        LAST_EFFECTIVE_SOA_CHUNK.set(Some(100 - items.start));
+                        MAX_EFFECTIVE_DOT_CHUNK_LEN
+                            .set(MAX_EFFECTIVE_DOT_CHUNK_LEN.get().max(100 - items.start));
+                    },
+                );
+                (
+                    LAST_EFFECTIVE_SOA_CHUNK.get(),
+                    MAX_EFFECTIVE_DOT_CHUNK_LEN.get(),
+                )
+            });
+            assert_eq!(
+                observed,
+                (Some(100 - last_start), 100),
                 "{partitions} partitions"
             );
         }
