@@ -1670,11 +1670,12 @@ mod tests {
 
         let check = |a: &BitMatrix| {
             let field = unpack(a);
-            let rank = ple_scalar_oracle(&field).3;
-            assert_eq!(rref(a, false).rank, rank);
+            let expected = ple_scalar_oracle(&field);
+            assert_eq!(rref(a, false).rank, expected.3);
             for (p, l, e, r) in [ple(a), ple_with_block_size(a, 7)] {
-                assert_eq!(r, rank);
-                check_ple_factors(&field, (p, unpack(&l), unpack(&e), r));
+                let factors = (p, unpack(&l), unpack(&e), r);
+                assert_eq!(factors, expected, "shape {:?}", field.shape());
+                check_ple_factors(&field, factors);
             }
         };
         for n in [0, 1, 63, 64, 65, 129] {
@@ -1682,11 +1683,23 @@ mod tests {
             check(&BitMatrix::zeros(n, n));
             check(&BitMatrix::random_seeded(n, n, 91));
         }
-        for (m, n) in [(0, 65), (65, 0), (65, 65), (65, 131), (137, 65), (19, 513)] {
+        for (m, n) in [
+            (0, 65),
+            (65, 0),
+            (65, 65),
+            (65, 131),
+            (137, 65),
+            (19, 513),
+            (137, 577),
+            (73, 700),
+        ] {
             let mut a = BitMatrix::random_seeded(m, n, 17);
             for row in 0..m {
                 for col in 0..n {
-                    if row.is_multiple_of(5) || col.is_multiple_of(3) {
+                    if row.is_multiple_of(5)
+                        || col.is_multiple_of(3)
+                        || (n == 700 && !col.is_multiple_of(11))
+                    {
                         a.set(row, col, false);
                     }
                 }

@@ -143,6 +143,32 @@ unsafe fn avx2_xor_table_rows<const N: usize>(
 
 /// # Safety
 ///
+/// The host supports AVX2, `rows` holds `indices.len()` rows of `stride`
+/// words, `suffix = stride - first`, and `tables` holds a `suffix`-word row
+/// for every index, as `checked_suffix` establishes for precomputed indices.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_xor_indexed_rows(
+    rows: &mut [u64],
+    stride: usize,
+    first: usize,
+    tables: &[u64],
+    suffix: usize,
+    indices: &[usize],
+) {
+    let base = rows.as_mut_ptr().add(first);
+    for (row, &key) in indices.iter().enumerate() {
+        if key != 0 {
+            xor_sources_raw::<1>(
+                base.add(row * stride),
+                [tables.as_ptr().add(key * suffix)],
+                suffix,
+            );
+        }
+    }
+}
+
+/// # Safety
+///
 /// The host supports AVX2 and `src` holds at least 16 words. The references
 /// carry pointer validity and exclusive access to `acc`; the four 32-byte
 /// loads and stores stay inside those 16 words.
@@ -977,16 +1003,30 @@ pub(crate) fn fns() -> LogicalFns {
     fn xor_table_rows_fn(
         rows: &mut [u64],
         stride: usize,
-        lo: usize,
-        pivot_mask: u64,
+        index: crate::TableRowIndex<'_>,
         tables: &[u64],
         bits: usize,
         groups: usize,
     ) {
-        let Some(suffix) =
-            crate::table_rows::checked_suffix(rows.len(), stride, lo, tables.len(), bits, groups)
+        use crate::table_rows::checked_suffix;
+        let Some(suffix) = checked_suffix(rows.len(), stride, index, tables.len(), bits, groups)
         else {
             return;
+        };
+        let (lo, pivot_mask) = match index {
+            crate::TableRowIndex::Window { lo, mask } => (lo, mask),
+            crate::TableRowIndex::Indices {
+                first_word,
+                rows: indices,
+            } => {
+                // SAFETY: the bundle requires AVX2. `checked_suffix` established
+                // one index per row, each below `2^bits`, and tables of
+                // `2^bits` rows of `suffix = stride - first_word` words.
+                unsafe {
+                    avx2_xor_indexed_rows(rows, stride, first_word, tables, suffix, indices);
+                }
+                return;
+            }
         };
         macro_rules! with_tables {
             ($n:literal) => {
@@ -1295,7 +1335,8 @@ mod tests {
                             let mut expected: Vec<u64> =
                                 (0..count * stride).map(|_| next()).collect();
                             let mut simd = expected.clone();
-                            let args = (stride, lo, mask, &tables[..], bits, groups);
+                            let index = crate::TableRowIndex::Window { lo, mask };
+                            let args = (stride, index, &tables[..], bits, groups);
                             crate::xor_table_rows_scalar(
                                 &mut expected,
                                 args.0,
@@ -1303,10 +1344,9 @@ mod tests {
                                 args.2,
                                 args.3,
                                 args.4,
-                                args.5,
                             );
                             (fns.xor_table_rows_fn)(
-                                &mut simd, args.0, args.1, args.2, args.3, args.4, args.5,
+                                &mut simd, args.0, args.1, args.2, args.3, args.4,
                             );
                             assert_eq!(expected, simd, "{stride} {lo} {bits} {groups} {mask:x}");
                         }
@@ -1322,7 +1362,15 @@ mod tests {
         let fns = crate::contract::require_detected("detect()", crate::detect());
         for update in [crate::xor_table_rows_scalar, fns.xor_table_rows_fn] {
             let mut rows = [3];
-            update(&mut rows, 1, 0, u64::MAX, &[0, 4, 0, 8], 1, 2);
+            let mask = u64::MAX;
+            update(
+                &mut rows,
+                1,
+                crate::TableRowIndex::Window { lo: 0, mask },
+                &[0, 4, 0, 8],
+                1,
+                2,
+            );
             assert_eq!(rows, [15]);
         }
     }
@@ -1344,7 +1392,8 @@ mod tests {
                 let tables = vec![0; table_words];
                 let result = std::panic::catch_unwind(|| {
                     let mut rows = rows.to_vec();
-                    update(&mut rows, stride, 0, mask, &tables, bits, groups);
+                    let index = crate::TableRowIndex::Window { lo: 0, mask };
+                    update(&mut rows, stride, index, &tables, bits, groups);
                 });
                 assert!(result.is_err(), "{stride} {bits} {groups} {table_words}");
             }
@@ -1380,7 +1429,8 @@ mod tests {
                 }
             }
             let mut actual = rows.clone();
-            crate::xor_table_rows_scalar(&mut actual, stride, lo, mask, &tables, bits, groups);
+            let index = crate::TableRowIndex::Window { lo, mask };
+            crate::xor_table_rows_scalar(&mut actual, stride, index, &tables, bits, groups);
             assert_eq!(expected, actual, "lo {lo}");
         }
     }

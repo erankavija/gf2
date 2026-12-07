@@ -1,6 +1,6 @@
 //! Rank-revealing PLE decomposition of bit-packed GF(2) matrices.
 
-use super::rref::{default_block_size, eliminate_block_with, find_block_pivot_with};
+use super::rref::{default_block_size, find_block_pivot_with, SingleTableUpdate};
 use crate::field::Permutation;
 use crate::BitMatrix;
 
@@ -38,6 +38,7 @@ pub fn ple_with_block_size(
     let mut rows: Vec<_> = (0..m).collect();
     let block_size = block_size.clamp(1, 10);
     let mut pivots = Vec::with_capacity(block_size);
+    let mut update = SingleTableUpdate::new(work.stride_words());
     let mut rank = 0;
     let mut col = 0;
     while rank < m && col < n {
@@ -61,10 +62,12 @@ pub fn ple_with_block_size(
         }
         if rank < m && !pivots.is_empty() {
             // Candidate probes may already have recorded earlier pivots.
+            let lower_stride = lower.stride_words();
+            let lower_rows = lower.row_words_block_mut(rank, m - rank);
             let record = |r, bits| {
-                lower.row_words_mut(r)[start / 64] |= (bits as u64) << shift;
+                lower_rows[(r - rank) * lower_stride + start / 64] |= (bits as u64) << shift;
             };
-            eliminate_block_with::<true>(&mut work, start, &pivots, pivots[0] / 64, record);
+            update.eliminate::<true>(&mut work, start, &pivots, pivots[0] / 64, record);
         }
     }
 

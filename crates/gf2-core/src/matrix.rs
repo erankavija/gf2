@@ -853,34 +853,6 @@ impl BitMatrix {
         }
     }
 
-    /// XORs a precomputed row slice into row `dst`, starting at `start_word`.
-    pub(crate) fn row_xor_slice_from(&mut self, dst: usize, start_word: usize, src: &[u64]) {
-        debug_assert!(dst < self.rows, "dst row {} out of bounds", dst);
-        debug_assert!(
-            start_word <= self.stride_words,
-            "start_word {} out of bounds for stride {}",
-            start_word,
-            self.stride_words
-        );
-        debug_assert_eq!(
-            src.len(),
-            self.stride_words - start_word,
-            "row_xor_slice_from source length must match suffix length"
-        );
-
-        if src.is_empty() {
-            return;
-        }
-
-        let start_dst = dst * self.stride_words + start_word;
-        for (d, &s) in self.data[start_dst..start_dst + src.len()]
-            .iter_mut()
-            .zip(src)
-        {
-            *d ^= s;
-        }
-    }
-
     /// Find the first row >= start_row that has a 1 in the given column.
     ///
     /// Returns `None` if no such row exists or an index is out of range.
