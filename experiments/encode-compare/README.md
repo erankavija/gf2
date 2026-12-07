@@ -51,7 +51,9 @@ The table header names the host, the cores, both revisions and the SHA-256 of
 both `bch_cutover` executables, the comparison binary and the AFF3CT and M4RI
 libraries. A window configuration is `CUTOVER_ROUNDS=3` and
 `CUTOVER_CALL_BUDGET_S=2000`; `CUTOVER_CELLS` limits cells by ID prefix, for
-example `W1/B1/B=16,W2/B1`.
+example `W1/B1/B=16,W2/B1`. `cutover.sh --build` builds every arm and prints
+the digests; a later `--measure` run under the host lock times that build
+without compiling.
 The external arms
 are bchlib (`@/citation/Bchlib2026`; runtime and const-parameter builds) and
 AFF3CT (`@/citation/Cassagne2019`) `Encoder_BCH` and `Encoder_BCH_inter` at
