@@ -254,8 +254,20 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        super::elimination::schur(a, b, out)
+        super::elimination::with_scratch(scratch, |s| super::elimination::schur(a, b, out, s))
+    }
+
+    #[cfg(not(verify_lean))]
+    fn try_triangular_leaf<const UPPER: bool>(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        super::elimination::with_scratch(scratch, |s| {
+            super::elimination::triangular::<_, UPPER>(a, b, s).is_some()
+        })
     }
 
     #[cfg(not(verify_lean))]

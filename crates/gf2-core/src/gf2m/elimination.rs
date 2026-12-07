@@ -52,18 +52,56 @@ pub(super) fn panel_lane<F: ByteCarrier>() -> Option<crate::field::PlePanelLane>
         .then_some(crate::field::PlePanelLane::Byte)
 }
 
-fn pack<F: ByteCarrier>(view: &MatView<'_, F>) -> Vec<u8> {
-    let mut packed = Vec::with_capacity(view.rows() * view.cols());
+/// Buffers the binary-extension Schur and triangular-leaf hooks keep in a
+/// caller's elimination workspace.
+pub(super) struct Scratch<F> {
+    bytes: [Vec<u8>; 3],
+    elements: Vec<F>,
+    pub(super) wide: super::newton_john::Workspace,
+}
+
+impl<F> Default for Scratch<F> {
+    fn default() -> Self {
+        Self {
+            bytes: Default::default(),
+            elements: Vec::new(),
+            wide: Default::default(),
+        }
+    }
+}
+
+impl<F: FiniteField> crate::field::panel_gemm::RetainedWorkspace for Scratch<F> {
+    fn idle_buffer_bytes(&mut self) -> usize {
+        self.bytes.iter().map(Vec::capacity).sum::<usize>()
+            + self.elements.capacity() * size_of::<F>()
+            + self.wide.capacity_bytes()
+    }
+}
+
+/// Runs `f` on the scratch lent by the caller, or on fresh buffers.
+pub(super) fn with_scratch<F: FiniteField, R>(
+    lent: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    f: impl FnOnce(&mut Scratch<F>) -> R,
+) -> R {
+    match lent {
+        Some(part) => f(part.get()),
+        None => f(&mut Scratch::default()),
+    }
+}
+
+/// Appends the bytes of `view` in row-major order.
+fn pack<F: ByteCarrier>(view: &MatView<'_, F>, packed: &mut Vec<u8>) {
+    packed.reserve(view.rows() * view.cols());
     for i in 0..view.rows() {
         packed.extend(view.row_slice(i).iter().map(F::byte));
     }
-    packed
 }
 
 pub(super) fn schur<F: ByteCarrier>(
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
+    scratch: &mut Scratch<F>,
 ) -> bool {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if !F::ELIGIBLE
@@ -74,15 +112,25 @@ pub(super) fn schur<F: ByteCarrier>(
     }
     assert_eq!(b.rows(), k);
     assert_eq!((out.rows(), out.cols()), (m, n));
-    let left = pack(a);
-    let right = pack(b);
-    let mut product = vec![0; m * n];
+    // Local vectors keep their lengths in registers across the pushes.
+    let [mut left, mut right, mut product] = std::mem::take(&mut scratch.bytes);
+    left.clear();
+    pack(a, &mut left);
+    // An aligned right operand spares `gemm_bytes` its aligning copy.
+    let strip = crate::gf256_region(false).gemm_strip;
+    right.clear();
+    right.reserve(k * n + strip - 1);
+    let offset = right.as_ptr().align_offset(strip);
+    right.resize(offset, 0);
+    pack(b, &mut right);
+    // `gemm_bytes` zeroes the product itself.
+    product.resize(m * n, 0);
     gemm_bytes(
         F::tables(),
         &GemmShape { m, k, n },
         Gf256GemmBlocking::structural(),
         &left,
-        &right,
+        &right[offset..],
         &mut product,
         false,
     );
@@ -95,6 +143,7 @@ pub(super) fn schur<F: ByteCarrier>(
             *dst += F::element(p);
         }
     }
+    scratch.bytes = [left, right, product];
     true
 }
 
@@ -109,17 +158,22 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     if m == 0 || width == 0 {
         return 0;
     }
-    // A tall panel updates all remaining rows with one region operation per column.
     let region = crate::gf256_region(false);
+    let strip = region.gemm_strip;
+    // A tall panel updates all remaining rows with one region operation per column.
     // Offset adjacent packed columns when their starts repeat an even cache-line stride.
     let pitch = if F::QUARTIC_REDUCTION.is_some()
         && m.is_multiple_of(crate::tuning::host_caches().line.max(1).saturating_mul(2))
     {
-        m + region.gemm_strip
+        m + strip
     } else {
         m
     };
-    let mut panel = vec![0; width * pitch];
+    // Half a strip past alignment fixes the region kernels' trip counts wherever
+    // the allocator places the buffer.
+    let mut storage = vec![0; width * pitch + strip].into_boxed_slice();
+    let skip = (storage.as_ptr().align_offset(strip) + strip / 2) % strip;
+    let panel = &mut storage[skip..skip + width * pitch];
     for (i, row) in matrix.chunks_exact(stride).take(m).enumerate() {
         for (column, v) in panel.chunks_exact_mut(pitch).zip(&row[cols.clone()]) {
             column[i] = v.byte();
@@ -177,9 +231,10 @@ pub(super) fn ple_panel<F: ByteCarrier>(
 
 /// Solves an admitted triangular leaf with one pack of its right-hand sides.
 /// The polynomial-basis codec supplies the same byte numbering as the panels.
-pub(crate) fn triangular<F: FiniteField, const UPPER: bool>(
+pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
+    scratch: &mut Scratch<F>,
 ) -> Option<()> {
     use crate::field::{CoordinateLayout, PlePanelLane, PresentationCoordinates};
 
@@ -202,16 +257,26 @@ pub(crate) fn triangular<F: FiniteField, const UPPER: bool>(
     }
     // Decode each field element once for scattering the solved rows.
     let order = 1usize << degree;
-    let elements: Vec<F> = (0..order)
-        .map(|v| {
+    // Local vectors keep their lengths in registers. The admitted carriers'
+    // codecs accept every element, so no `?` below drops them.
+    let mut elements = std::mem::take(&mut scratch.elements);
+    let mut rhs = std::mem::take(&mut scratch.bytes[0]);
+    // The carriers have type-fixed moduli, so a filled table stays valid.
+    // Every byte indexes it, so the scatter needs no bounds check.
+    if elements.len() != 256 {
+        elements.clear();
+        elements.extend((0..256).map(|v| {
             let digits: [u64; 8] = std::array::from_fn(|bit| ((v >> bit) & 1) as u64);
             let mut element = a.row_slice(0)[0].zero_like();
-            codec.decode(&mut element, &digits[..degree]);
+            if v < order {
+                codec.decode(&mut element, &digits[..degree]);
+            }
             element
-        })
-        .collect();
+        }));
+    }
+    let table: &[F; 256] = elements[..].try_into().expect("a 256-entry table");
     // The highest basis monomial times x is the modulus tail.
-    let reduction = codec.encode_u16_unchecked(&(elements[order / 2].clone() * &elements[2]))?;
+    let reduction = codec.encode_u16_unchecked(&(table[order / 2].clone() * &table[2]))?;
     let small;
     let tables: &[_] = if degree == 4 {
         small = super::byte_table::build::<16>(reduction as u8);
@@ -220,7 +285,8 @@ pub(crate) fn triangular<F: FiniteField, const UPPER: bool>(
         super::byte_table::split_tables(reduction as u8)
     };
     let region = crate::gf256_region(false);
-    let mut rhs = Vec::with_capacity(m * n);
+    rhs.clear();
+    rhs.reserve(m * n);
     for i in 0..m {
         for v in b.as_view().row_slice(i) {
             rhs.push(codec.encode_u16_unchecked(v)? as u8);
@@ -251,8 +317,10 @@ pub(crate) fn triangular<F: FiniteField, const UPPER: bool>(
     }
     for (i, row) in rhs.chunks_exact(n).enumerate() {
         for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
-            dst.clone_from(&elements[usize::from(v)]);
+            dst.clone_from(&table[usize::from(v)]);
         }
     }
+    scratch.elements = elements;
+    scratch.bytes[0] = rhs;
     Some(())
 }

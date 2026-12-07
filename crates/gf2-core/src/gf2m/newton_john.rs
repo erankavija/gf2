@@ -374,6 +374,13 @@ pub(super) fn try_gemm<const N: usize, Cfg: Gf2mWideConfig<N>>(
 }
 
 impl Workspace {
+    pub(super) fn capacity_bytes(&self) -> usize {
+        self.coefficients.capacity()
+            + (self.tables.capacity() + self.sums.capacity()) * size_of::<u64>()
+            + self.narrow_tables.capacity() * size_of::<[u32; 16]>()
+            + self.narrow_sums.capacity() * size_of::<u32>()
+    }
+
     pub(super) fn product<const ADD: bool, const N: usize, Cfg: Gf2mWideConfig<N>>(
         &mut self,
         a: &MatView<'_, Gf2mWide<N, Cfg>>,

@@ -957,10 +957,86 @@ fn strided_schur_update_accumulates_only_the_destination_window() {
             }
         }
         assert!(with_gf256_classical_for_test(true, || {
-            W::try_simd_schur_update(&a, &b, &mut actual.submat_mut(1..1 + m, 3..3 + n))
+            W::try_simd_schur_update(&a, &b, &mut actual.submat_mut(1..1 + m, 3..3 + n), None)
         }));
         assert_eq!(actual, expected);
     }
     check::<Poly11b>();
     check::<Poly11d>();
+}
+
+/// PLE, RREF and inversion results with the byte Schur and triangular-leaf
+/// hooks, under one or several workers.
+fn elimination_results<F: FiniteField + Send + Sync>(
+    a: &FieldMatrix<F>,
+    classical: bool,
+    workers: usize,
+) -> impl PartialEq + std::fmt::Debug {
+    let run = || {
+        with_gf256_classical_for_test(classical, || {
+            let (perm, l, e, rank) = a.ple();
+            (perm, l, e, rank, a.rref(), a.inv())
+        })
+    };
+    #[cfg(feature = "parallel")]
+    return rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .unwrap()
+        .install(run);
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = workers;
+        run()
+    }
+}
+
+/// Seeded full-rank-likely and rank-deficient square byte matrices at the
+/// word boundaries and at an order whose Schur updates reach the byte GEMM.
+fn elimination_cases() -> Vec<(usize, Vec<u8>)> {
+    let mut cases = Vec::new();
+    for n in [0, 1, 63, 64, 65, 256] {
+        let full = seeded_bytes(0x5eed_e11e ^ n as u64, n * n);
+        // The lower half repeats the upper half, so the rank is at most ⌈n/2⌉.
+        let mut deficient = full.clone();
+        for i in n.div_ceil(2)..n {
+            let source = i - n.div_ceil(2);
+            deficient.copy_within(source * n..(source + 1) * n, i * n);
+        }
+        cases.push((n, full));
+        cases.push((n, deficient));
+    }
+    cases
+}
+
+fn check_elimination_agreement<F: FiniteField + Send + Sync>(
+    matrix: impl Fn(usize, usize, &[u8]) -> FieldMatrix<F>,
+) {
+    for (n, bytes) in elimination_cases() {
+        let a = matrix(n, n, &bytes);
+        let expected = elimination_results(&a, false, 1);
+        for workers in [1, 4] {
+            assert_eq!(
+                elimination_results(&a, true, workers),
+                expected,
+                "order {n}, {workers} workers"
+            );
+        }
+    }
+}
+
+#[test]
+fn elimination_agrees_with_the_path_without_the_table_at_any_worker_count() {
+    check_elimination_agreement(wide_matrix::<Poly11b>);
+    check_elimination_agreement(wide_matrix::<Poly11d>);
+    check_elimination_agreement(|rows, cols, bytes: &[u8]| {
+        FieldMatrix::from_row_major(
+            rows,
+            cols,
+            bytes
+                .iter()
+                .map(|&v| gf2_core::gf2m::Gf256::<Poly11d>::new(v))
+                .collect(),
+        )
+    });
 }

@@ -4,6 +4,7 @@ use gf2_core::field::panel_gemm::{
     release_thread_scratch, retained_thread_scratch_bytes, PanelThreshold, PanelWorkspace,
 };
 use gf2_core::field::{ConstField, FiniteField};
+use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf256, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
@@ -272,6 +273,75 @@ fn aggregate_cap() {
     assert!(count(release_thread_scratch).1.deallocations > 0);
     assert_eq!(retained_thread_scratch_bytes(), 0);
     assert!(count(release_thread_scratch).1.is_zero());
+}
+
+// GF(2^8) Schur products and triangular leaves draw their byte scratch from
+// the workspace an elimination lends them: a warm call requests nothing.
+#[test]
+fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
+    type F = Gf256<Poly11d>;
+    let n = 128;
+    let entry = |i: usize, j: usize| F::new(((i * 31 + j * 17 + i * j * 7) % 251) as u8);
+    let mut a = FieldMatrix::new(n, n, F::zero());
+    let mut lower = FieldMatrix::new(n, n, F::zero());
+    let mut upper = FieldMatrix::new(n, n, F::zero());
+    for i in 0..n {
+        for j in 0..n {
+            a.set(i, j, entry(i, j));
+        }
+        for j in 0..=i {
+            let v = if i == j {
+                F::new(1 + (i % 255) as u8)
+            } else {
+                entry(i, j)
+            };
+            lower.set(i, j, v);
+            upper.set(j, i, v);
+        }
+    }
+    // The hook's parameter type names the lent part.
+    let mut part = Default::default();
+    let mut out = a.clone();
+    let mut schur = |out: &mut FieldMatrix<F>| {
+        F::try_simd_schur_update(
+            &a.submat(.., ..),
+            &a.submat(.., ..),
+            &mut out.submat_mut(.., ..),
+            Some(&mut part),
+        )
+    };
+    // The byte hooks run where a vector byte strip exists, and decline elsewhere.
+    let strip = if cfg!(feature = "simd") {
+        gf2_kernels_simd::gf256_region::detect().map_or(1, |backend| backend.gemm_strip)
+    } else {
+        1
+    };
+    if !schur(&mut out) {
+        assert_eq!(strip, 1);
+        return;
+    }
+    take_last_gf256_gemm_route();
+    let (used, warm) = count(|| schur(&mut out));
+    assert!(used && take_last_gf256_gemm_route().is_some());
+    assert!(warm.is_zero(), "warm Schur update: {warm:?}");
+
+    let mut part = Default::default();
+    let mut rhs = a.clone();
+    let mut leaves = |rhs: &mut FieldMatrix<F>| {
+        F::try_triangular_leaf::<true>(
+            &upper.submat(.., ..),
+            &mut rhs.submat_mut(.., ..),
+            Some(&mut part),
+        ) && F::try_triangular_leaf::<false>(
+            &lower.submat(.., ..),
+            &mut rhs.submat_mut(.., ..),
+            Some(&mut part),
+        )
+    };
+    assert!(leaves(&mut rhs));
+    let (used, warm) = count(|| leaves(&mut rhs));
+    assert!(used);
+    assert!(warm.is_zero(), "warm triangular leaves: {warm:?}");
 }
 
 // An order-256 cubic solve keeps an elimination part, charged first, and a

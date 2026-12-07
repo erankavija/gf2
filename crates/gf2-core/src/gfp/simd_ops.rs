@@ -875,6 +875,7 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     a: &crate::field::matrix::MatView<'_, Fp<P>>,
     b: &crate::field::matrix::MatView<'_, Fp<P>>,
     out: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
+    scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
     use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
     use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
@@ -911,69 +912,104 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     };
     let neg_scale = const { (P - Fp::<P>::from_raw_storage(1).value()) as u32 };
 
-    GEMM_SMALL_F32_A_SCRATCH.with_borrow_mut(|left| {
-        GEMM_SMALL_F32_BT_SCRATCH.with_borrow_mut(|right| {
-            if left
-                .try_reserve((depth * M_R).saturating_sub(left.len()))
+    let mut tiles = |left: &mut Vec<f32>, right: &mut Vec<f32>| {
+        if left
+            .try_reserve((depth * M_R).saturating_sub(left.len()))
+            .is_err()
+            || right
+                .try_reserve(right_words.saturating_sub(right.len()))
                 .is_err()
-                || right
-                    .try_reserve(right_words.saturating_sub(right.len()))
-                    .is_err()
-            {
-                return false;
-            }
+        {
+            return false;
+        }
+        // Every word read is written first, so the buffers only grow and a
+        // smaller update zeroes nothing.
+        if left.len() < depth * M_R {
             left.resize(depth * M_R, 0.0);
+        }
+        if right.len() < right_words {
             right.resize(right_words, 0.0);
-            let (left, _) = left.as_chunks_mut::<M_R>();
-            let (right, _) = right.as_chunks_mut::<N_R>();
-            let mut sums = [[0u64; N_R]; M_R];
-            for start in (0..k).step_by(depth) {
-                let live_k = depth.min(k - start);
-                let right = &mut right[..panels * live_k];
-                for (j, panel) in right.chunks_exact_mut(live_k).enumerate() {
+        }
+        let (left, _) = left[..depth * M_R].as_chunks_mut::<M_R>();
+        let (right, _) = right[..right_words].as_chunks_mut::<N_R>();
+        let mut sums = [[0u64; N_R]; M_R];
+        for start in (0..k).step_by(depth) {
+            let live_k = depth.min(k - start);
+            let right = &mut right[..panels * live_k];
+            for (j, panel) in right.chunks_exact_mut(live_k).enumerate() {
+                let col = j * N_R;
+                let live_n = N_R.min(n - col);
+                for (t, strip) in panel.iter_mut().enumerate() {
+                    let src = &b.row_slice(start + t)[col..col + live_n];
+                    let (live, padding) = strip.split_at_mut(live_n);
+                    padding.fill(0.0);
+                    for (dst, x) in live.iter_mut().zip(src) {
+                        *dst = (x.raw_storage() as u32 * neg_scale % P as u32) as f32;
+                    }
+                }
+            }
+            let left = &mut left[..live_k];
+            for i in (0..m).step_by(M_R) {
+                let live_m = M_R.min(m - i);
+                // Repeating the last row fills the unused lanes of a ragged tile.
+                let rows: [_; M_R] = std::array::from_fn(|r| {
+                    &a.row_slice(i + r.min(live_m - 1))[start..start + live_k]
+                });
+                for (t, step) in left.iter_mut().enumerate() {
+                    *step = rows.map(|row| f32::from(row[t].raw_storage() as u16));
+                }
+
+                for (j, panel) in right.chunks_exact(live_k).enumerate() {
                     let col = j * N_R;
                     let live_n = N_R.min(n - col);
-                    for (t, strip) in panel.iter_mut().enumerate() {
-                        let src = &b.row_slice(start + t)[col..col + live_n];
-                        let (live, padding) = strip.split_at_mut(live_n);
-                        padding.fill(0.0);
-                        for (dst, x) in live.iter_mut().zip(src) {
-                            *dst = (x.raw_storage() as u32 * neg_scale % P as u32) as f32;
-                        }
-                    }
-                }
-                let left = &mut left[..live_k];
-                for i in (0..m).step_by(M_R) {
-                    let live_m = M_R.min(m - i);
-                    // Repeating the last row fills the unused lanes of a ragged tile.
-                    let rows: [_; M_R] = std::array::from_fn(|r| {
-                        &a.row_slice(i + r.min(live_m - 1))[start..start + live_k]
-                    });
-                    for (t, step) in left.iter_mut().enumerate() {
-                        *step = rows.map(|row| f32::from(row[t].raw_storage() as u16));
-                    }
-
-                    for (j, panel) in right.chunks_exact(live_k).enumerate() {
-                        let col = j * N_R;
-                        let live_n = N_R.min(n - col);
-                        (kernel.schur_tile_unchecked_fn)(left, panel, P as u16, &mut sums);
-                        for (r, row) in sums[..live_m].iter().enumerate() {
-                            let dst = &mut out.row_slice_mut(i + r)[col..col + live_n];
-                            for (cell, &sum) in dst.iter_mut().zip(row) {
-                                let raw = if P <= 251 {
-                                    u64::from((sum as u32 + cell.raw_storage() as u32) % P as u32)
-                                } else {
-                                    (sum + cell.raw_storage()) % P
-                                };
-                                *cell = Fp::from_raw_storage(raw);
-                            }
+                    (kernel.schur_tile_unchecked_fn)(left, panel, P as u16, &mut sums);
+                    for (r, row) in sums[..live_m].iter().enumerate() {
+                        let dst = &mut out.row_slice_mut(i + r)[col..col + live_n];
+                        for (cell, &sum) in dst.iter_mut().zip(row) {
+                            let raw = if P <= 251 {
+                                u64::from((sum as u32 + cell.raw_storage() as u32) % P as u32)
+                            } else {
+                                (sum + cell.raw_storage()) % P
+                            };
+                            *cell = Fp::from_raw_storage(raw);
                         }
                     }
                 }
             }
-            true
-        })
-    })
+        }
+        true
+    };
+    // One call site keeps the tile loop in a single copy.
+    let mut own = None;
+    let FpSchurScratch { left, right } = match scratch {
+        Some(part) => part.get::<FpSchurScratch>(),
+        None => own.insert(FpSchurScratch {
+            left: GEMM_SMALL_F32_A_SCRATCH.with_borrow_mut(std::mem::take),
+            right: GEMM_SMALL_F32_BT_SCRATCH.with_borrow_mut(std::mem::take),
+        }),
+    };
+    let used = tiles(left, right);
+    if let Some(FpSchurScratch { left, right }) = own {
+        GEMM_SMALL_F32_A_SCRATCH.set(left);
+        GEMM_SMALL_F32_BT_SCRATCH.set(right);
+    }
+    used
+}
+
+/// The packed operand panels of [`fp_try_schur_update`], kept in a caller's
+/// elimination workspace.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[derive(Default)]
+struct FpSchurScratch {
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+impl crate::field::panel_gemm::RetainedWorkspace for FpSchurScratch {
+    fn idle_buffer_bytes(&mut self) -> usize {
+        (self.left.capacity() + self.right.capacity()) * size_of::<f32>()
+    }
 }
 
 /// The transposed whole-product hook and callers with a prepared word transpose.

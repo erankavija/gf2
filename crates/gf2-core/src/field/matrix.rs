@@ -2627,6 +2627,8 @@ impl<F: FiniteField> UpdateBuffers<F> {
 pub(super) struct UpdateWorkspace<'a, F: FiniteField> {
     pub(super) buffers: &'a mut UpdateBuffers<F>,
     pub(super) panels: &'a mut WorkspacePart,
+    /// Lent to the field's Schur and triangular-leaf hooks.
+    pub(super) fields: &'a mut WorkspacePart,
 }
 
 /// Product used for the wide trailing updates during a pivoted factorization.
@@ -2693,7 +2695,7 @@ pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
         return;
     }
     #[cfg(not(verify_lean))]
-    if F::try_simd_schur_update(a, b, &mut out) {
+    if F::try_simd_schur_update(a, b, &mut out, work.as_deref_mut().map(|w| &mut *w.fields)) {
         O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
         return;
     }
@@ -4064,6 +4066,7 @@ pub(crate) mod tests {
             &left.submat(1..66, 1..66),
             &right.submat(1..66, 3..68),
             &mut out.submat_mut(2..67, 1..66),
+            None,
         ));
         assert_eq!(out, expected);
         assert_eq!(fieldmatrix_new_count(), 0);
@@ -5236,8 +5239,12 @@ pub(crate) mod tests {
         let one = Fp::<P>::new(1);
         gemm_axpy_into_view(-one, &a, &b, one, expected.submat_mut(2..2 + m, 3..3 + n));
         let mut actual = c.clone();
-        let used =
-            Fp::<P>::try_simd_schur_update(&a, &b, &mut actual.submat_mut(2..2 + m, 3..3 + n));
+        let used = Fp::<P>::try_simd_schur_update(
+            &a,
+            &b,
+            &mut actual.submat_mut(2..2 + m, 3..3 + n),
+            None,
+        );
         #[cfg(feature = "simd")]
         {
             use crate::gfp::simd_ops::{prime_gemm_select, PrimeGemmRoute};
