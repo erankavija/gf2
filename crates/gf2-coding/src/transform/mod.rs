@@ -15,6 +15,8 @@ use crate::traits::block::{
 };
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{FieldIdentity, FieldVec, FiniteField};
+use gf2_core::BitMatrix;
+use std::any::{Any, TypeId};
 use std::fmt;
 
 /// A linear code obtained by appending one coordinate whose value makes the
@@ -403,14 +405,22 @@ where
         }
 
         let mother_generator = self.mother.generator_matrix()?;
+        let packed = (&mother_generator as &dyn Any)
+            .downcast_ref::<BitMatrix>()
+            .filter(|_| TypeId::of::<C::Symbol>() == TypeId::of::<gf2_core::gfp::Fp<2>>());
         for row in 0..self.k() {
-            let mut sum = self.symbol_zero().zero_like();
-            for column in 0..self.mother.n() {
-                let value = mother_generator
-                    .get(row, column)
-                    .expect("validated mother generator shape");
-                sum += &value;
-                out.set(row, column, value)?;
+            out.copy_row_range(row, 0, &mother_generator, row, 0, self.mother.n())?;
+            let mut sum = self.symbol_zero();
+            if let Some(matrix) = packed {
+                if matrix.row_count_ones_range(row, ..) % 2 != 0 {
+                    sum = sum.one_like();
+                }
+            } else {
+                for col in 0..self.mother.n() {
+                    sum += &mother_generator
+                        .get(row, col)
+                        .expect("validated mother generator shape");
+                }
             }
             out.set(row, self.extension_position(), -sum)?;
         }

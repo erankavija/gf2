@@ -174,6 +174,36 @@ pub mod block {
         /// Returns [`CodeError::IndexOutOfBounds`] when either coordinate is
         /// outside the matrix shape.
         fn set(&mut self, row: usize, col: usize, value: F) -> Result<(), CodeError>;
+
+        /// Copies a contiguous range between rows, preserving other cells.
+        /// The default moves `len` symbols. Packed binary rows take
+        /// $O(1 + \lceil \mathrm{len}/64 \rceil)$ word operations.
+        ///
+        /// # Errors
+        ///
+        /// An invalid row or column range returns [`CodeError::IndexOutOfBounds`]
+        /// before any cells are written.
+        fn copy_row_range(
+            &mut self,
+            row: usize,
+            offset: usize,
+            source: &Self,
+            source_row: usize,
+            source_offset: usize,
+            len: usize,
+        ) -> Result<(), CodeError> {
+            check_range(row, 1, self.rows())?;
+            check_range(source_row, 1, source.rows())?;
+            check_range(offset, len, self.cols())?;
+            check_range(source_offset, len, source.cols())?;
+            for i in 0..len {
+                let value = source
+                    .get(source_row, source_offset + i)
+                    .expect("validated source range");
+                self.set(row, offset + i, value)?;
+            }
+            Ok(())
+        }
     }
 
     impl<F> SymbolSequence<F> for FieldVec<F>
@@ -248,6 +278,24 @@ pub mod block {
             FieldMatrix::set(self, row, col, value);
             Ok(())
         }
+
+        fn copy_row_range(
+            &mut self,
+            row: usize,
+            offset: usize,
+            source: &Self,
+            source_row: usize,
+            source_offset: usize,
+            len: usize,
+        ) -> Result<(), CodeError> {
+            check_range(row, 1, self.rows())?;
+            check_range(source_row, 1, source.rows())?;
+            check_range(offset, len, self.cols())?;
+            check_range(source_offset, len, source.cols())?;
+            self.row_mut(row)[offset..offset + len]
+                .clone_from_slice(&source.row(source_row)[source_offset..source_offset + len]);
+            Ok(())
+        }
     }
 
     impl SymbolSequence<Fp<2>> for BitVec {
@@ -320,6 +368,29 @@ pub mod block {
                 });
             }
             BitMatrix::set(self, row, col, value.is_one());
+            Ok(())
+        }
+
+        fn copy_row_range(
+            &mut self,
+            row: usize,
+            offset: usize,
+            source: &Self,
+            source_row: usize,
+            source_offset: usize,
+            len: usize,
+        ) -> Result<(), CodeError> {
+            check_range(row, 1, self.rows())?;
+            check_range(source_row, 1, source.rows())?;
+            check_range(offset, len, self.cols())?;
+            check_range(source_offset, len, source.cols())?;
+            gf2_core::copy_packed_bits(
+                self.row_words_mut(row),
+                offset,
+                source.row_words(source_row),
+                source_offset,
+                len,
+            );
             Ok(())
         }
     }
@@ -1088,6 +1159,35 @@ pub mod block {
                         length: cols
                     })
                 );
+                let original = matrix.clone();
+                assert!(matrix.copy_row_range(rows, 0, &original, 0, 0, 0).is_err());
+                if rows != 0 {
+                    assert!(matrix.copy_row_range(0, 0, &original, rows, 0, 0).is_err());
+                    assert!(matrix.copy_row_range(0, cols, &original, 0, 0, 1).is_err());
+                    assert!(matrix.copy_row_range(0, 0, &original, 0, cols, 1).is_err());
+                    assert_eq!(matrix, original);
+                    let mut source = matrix.clone();
+                    for i in (0..cols).step_by(3) {
+                        source.set(rows - 1, i, one.clone()).unwrap();
+                    }
+                    for offset in [0, 1, 63, 64, 65].into_iter().filter(|&i| i <= cols) {
+                        for start in [0, 1, 63, 64, 65].into_iter().filter(|&i| i <= cols) {
+                            let len = cols - offset.max(start);
+                            let mut copied = source.clone();
+                            copied
+                                .copy_row_range(0, offset, &source, rows - 1, start, len)
+                                .unwrap();
+                            for i in 0..cols {
+                                let expected = if (offset..offset + len).contains(&i) {
+                                    source.get(rows - 1, start + i - offset)
+                                } else {
+                                    source.get(0, i)
+                                };
+                                assert_eq!(copied.get(0, i), expected);
+                            }
+                        }
+                    }
+                }
                 if rows != 0 && cols != 0 {
                     let row_targets = [0, rows / 2, rows - 1];
                     let col_targets = [0, cols / 2, cols - 1];
