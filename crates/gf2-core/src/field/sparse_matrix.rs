@@ -173,15 +173,15 @@ fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
     if kmax == usize::MAX {
         // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
         let mut acc = at(0).borrow().mul_product_sum_wide(rhs(cols_row[0]));
-        for i in 1..n {
-            acc += at(i).borrow().mul_product_sum_wide(rhs(cols_row[i]));
+        for (i, &c) in cols_row.iter().enumerate().skip(1) {
+            acc += at(i).borrow().mul_product_sum_wide(rhs(c));
         }
         F::reduce_product_sum_wide(&acc)
     } else if kmax == 0 {
         // Degenerate: reduce after every multiply.
         let mut acc = at(0).borrow().clone() * rhs(cols_row[0]).clone();
-        for i in 1..n {
-            acc += &(at(i).borrow().clone() * rhs(cols_row[i]).clone());
+        for (i, &c) in cols_row.iter().enumerate().skip(1) {
+            acc += &(at(i).borrow().clone() * rhs(c).clone());
         }
         acc
     } else {
@@ -189,9 +189,13 @@ fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
         let mut offset = 0usize;
         while offset < n {
             let chunk_size = (n - offset).min(kmax);
-            let mut acc = at(offset).borrow().mul_product_sum_wide(rhs(cols_row[offset]));
+            let mut acc = at(offset)
+                .borrow()
+                .mul_product_sum_wide(rhs(cols_row[offset]));
             for i in 1..chunk_size {
-                acc += at(offset + i).borrow().mul_product_sum_wide(rhs(cols_row[offset + i]));
+                acc += at(offset + i)
+                    .borrow()
+                    .mul_product_sum_wide(rhs(cols_row[offset + i]));
             }
             result += &F::reduce_product_sum_wide(&acc);
             offset += chunk_size;
