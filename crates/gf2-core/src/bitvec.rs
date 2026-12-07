@@ -152,6 +152,14 @@ fn write_run(
     }
 }
 
+/// Drops a built rank/select index, out of line so that every inlined
+/// writer keeps only the test of [`BitVec::words_mut`].
+#[cold]
+#[inline(never)]
+fn discard_index(index: &mut Option<RankSelectIndex>) {
+    *index = None;
+}
+
 impl BitVec {
     /// Creates an empty `BitVec`.
     pub fn new() -> Self {
@@ -633,7 +641,7 @@ impl BitVec {
     pub(crate) fn words_mut(&mut self) -> &mut Vec<u64> {
         let index = self.rank_select_index.get_mut().unwrap();
         if index.is_some() {
-            *index = None;
+            discard_index(index);
         }
         &mut self.data
     }
