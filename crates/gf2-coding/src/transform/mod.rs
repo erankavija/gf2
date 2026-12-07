@@ -1334,20 +1334,14 @@ where
     ///
     /// [`ShortenedDerivation::RankDerived`] copies the stored RREF
     /// generator.  [`ShortenedDerivation::SystematicRestriction`] holds no
-    /// generator, so it materializes the mother's `k × n` matrix into one
-    /// temporary buffer of the mother's size and copies the kept rows
-    /// restricted to the kept columns out of it.
+    /// generator. Leading systematic shortening delegates the restricted
+    /// shape to the mother. Other removals copy kept runs from the full
+    /// mother generator.
     ///
     /// # Errors
     ///
-    /// Returns [`CodeError::ShapeMismatch`] when `out` is not `k() × n()`,
-    /// and propagates the mother's matrix-access errors.
-    ///
-    /// # Complexity
-    ///
-    /// O(`k · n`) symbol moves for the rank-derived path.  The mother's own
-    /// materialization plus O(`k · n`) symbol moves for the systematic
-    /// restriction.
+    /// Returns [`CodeError::ShapeMismatch`] for an incorrectly sized output
+    /// and propagates mother materialization errors.
     fn generator_matrix_into(&self, out: &mut Self::GeneratorMatrix) -> Result<(), CodeError> {
         if out.rows() != self.k() || out.cols() != self.n() {
             return Err(CodeError::ShapeMismatch {
@@ -1369,20 +1363,29 @@ where
             }
             ShortenedData::SystematicRestriction {
                 kept_message_positions,
+                codeword_runs,
                 ..
             } => {
-                let mut mother_generator = Self::GeneratorMatrix::zeroed(
-                    self.mother.k(),
-                    self.mother.n(),
-                    &self.symbol_zero(),
-                );
-                self.mother.generator_matrix_into(&mut mother_generator)?;
+                if self
+                    .removed
+                    .last()
+                    .is_none_or(|&last| last + 1 == self.removed.len())
+                {
+                    return self
+                        .mother
+                        .generator_matrix_suffix_into(self.removed.len(), out);
+                }
+                let source = self.mother.generator_matrix()?;
                 for (row, &mother_row) in kept_message_positions.iter().enumerate() {
-                    for column in 0..self.n() {
-                        let value = mother_generator
-                            .get(mother_row, self.mother_position(column))
-                            .expect("the mother generator has the mother's shape");
-                        out.set(row, column, value)?;
+                    for run in codeword_runs {
+                        out.copy_row_range(
+                            row,
+                            run.derived,
+                            &source,
+                            mother_row,
+                            run.mother,
+                            run.len,
+                        )?;
                     }
                 }
             }

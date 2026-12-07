@@ -743,6 +743,23 @@ where
         Ok(())
     }
 
+    fn generator_matrix_suffix_into(&self, removed: usize, out: &mut M) -> Result<(), CodeError> {
+        if self.layout() == SystematicLayout::MessageParityAscending {
+            return self.code().generator_matrix_suffix_into(removed, out);
+        }
+        let k = self
+            .k()
+            .checked_sub(removed)
+            .ok_or(CodeError::CoordinateCountMismatch {
+                expected: self.k(),
+                actual: removed,
+            })?;
+        check_shape(out, k, self.n() - removed)?;
+        // Dropping the highest message degrees leaves precisely degrees 0..k.
+        out.fill_in_layout(&self.plan(), false);
+        Ok(())
+    }
+
     /// Reports `true` without materializing anything.
     ///
     /// The layout correspondence maps the message coordinates onto

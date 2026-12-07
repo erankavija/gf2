@@ -6,6 +6,7 @@ use gf2_coding::bch::{LayoutView, SystematicLayout};
 use gf2_coding::traits::block::{
     BlockCode, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix,
 };
+use gf2_coding::transform::Shortened;
 use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{ConstField, FieldPoly};
@@ -99,6 +100,25 @@ fn caller_buffer_materialization_reaches_no_allocator() {
             );
         }
     }
+    for k in [0, 1, 63, 64, 65] {
+        let removed = view.k() - k;
+        let code = Shortened::shorten_first(view.clone(), removed).unwrap();
+        let mut restricted = BitMatrix::ones(k, code.n());
+        let ((), requests) = count(|| code.generator_matrix_into(&mut restricted).unwrap());
+        assert!(
+            requests.is_zero(),
+            "retaining {k} rows allocated {requests:?}"
+        );
+        for row in 0..k {
+            for col in 0..code.n() {
+                assert_eq!(
+                    restricted.get(row, col),
+                    generator.get(removed + row, removed + col)
+                );
+            }
+        }
+    }
+
     let dense = field_generic_code();
     let expected_generator = dense.generator_matrix().expect("allocating generator");
     let expected_parity = dense

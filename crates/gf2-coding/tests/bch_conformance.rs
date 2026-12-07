@@ -25,8 +25,8 @@ use gf2_coding::test_support::{
 };
 use gf2_coding::traits::block::conformance::{self, RepetitionCode};
 use gf2_coding::traits::block::{
-    BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix,
-    SymbolSequence,
+    BatchEncoder, BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess,
+    SymbolMatrix, SymbolSequence,
 };
 use gf2_coding::transform::{Extended, Punctured, Shortened, ShortenedDerivation};
 use gf2_coding::{CodeRate, LinearBlockCode};
@@ -458,6 +458,44 @@ impl BchCorpusVisitor for MatrixCases {
         ] {
             let view = LayoutView::new(code.clone(), layout);
             full_capability_cases(&view, &messages);
+            let mut invalid = M::zeroed(0, view.redundancy() + 1, &view.symbol_zero());
+            assert!(view
+                .generator_matrix_suffix_into(view.k(), &mut invalid)
+                .is_err());
+            assert!(view
+                .generator_matrix_suffix_into(view.k() + 1, &mut invalid)
+                .is_err());
+            for removed in [0, view.k() / 2, view.k()] {
+                let shortened = Shortened::shorten_first(view.clone(), removed).unwrap();
+                let zero = shortened.symbol_zero();
+                let k = shortened.k();
+                let basis: Vec<_> = (0..k)
+                    .map(|i| {
+                        let mut m = S::zeroed(k, &zero);
+                        m.set(i, zero.one_like()).unwrap();
+                        m
+                    })
+                    .collect();
+                let mut words = vec![S::zeroed(shortened.n(), &zero); k];
+                shortened
+                    .encode_batch_into(
+                        &basis,
+                        &mut shortened.encode_workspace().unwrap(),
+                        &mut words,
+                    )
+                    .unwrap();
+                let generator = shortened.generator_matrix().unwrap();
+                for (i, word) in words.iter().enumerate() {
+                    for j in 0..word.len() {
+                        assert_eq!(
+                            generator.get(i, j),
+                            word.get(j),
+                            "{} {layout:?} removed {removed}",
+                            row.id
+                        );
+                    }
+                }
+            }
             for message in &messages {
                 assert_eq!(
                     view.encode(message).expect("a corpus message encodes"),

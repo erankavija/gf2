@@ -803,6 +803,34 @@ pub mod block {
             Ok(out)
         }
 
+        /// Writes the bottom-right submatrix after dropping `removed` leading
+        /// rows and columns. For a canonical systematic encoder this is the
+        /// generator of its shortening on those message coordinates.
+        ///
+        /// # Errors
+        ///
+        /// Returns a count or shape error for invalid dimensions and propagates
+        /// materialization errors. The default materializes the mother once.
+        fn generator_matrix_suffix_into(
+            &self,
+            removed: usize,
+            out: &mut Self::GeneratorMatrix,
+        ) -> Result<(), CodeError> {
+            let k = self
+                .k()
+                .checked_sub(removed)
+                .ok_or(CodeError::CoordinateCountMismatch {
+                    expected: self.k(),
+                    actual: removed,
+                })?;
+            validate_matrix_shape(out, k, self.n() - removed)?;
+            let source = self.generator_matrix()?;
+            for row in 0..k {
+                out.copy_row_range(row, 0, &source, row + removed, removed, out.cols())?;
+            }
+            Ok(())
+        }
+
         /// Reports whether the generator is the identity on the code's
         /// message coordinates in the exposed user layout.
         ///
