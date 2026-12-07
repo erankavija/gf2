@@ -430,7 +430,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
     /// Barrett reduction.
     ///
     /// For one limb and degree below 64, a supported host runs the product and
-    /// reduction in a single carry-less Barrett kernel. Otherwise the products
+    /// reduction in a single carry-less Barrett kernel unless the
+    /// configuration keeps to scalar dispatch. Otherwise the products
     /// use wide carry-less dispatch, with a portable schoolbook fallback.
     /// The reducer is a per-`Cfg` constant and scratch lives on the stack.
     ///
@@ -441,7 +442,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
     #[inline]
     pub fn mul_ref(&self, rhs: &Self) -> Self {
         #[cfg(feature = "simd")]
-        if N == 1 && Cfg::M < 64 {
+        if N == 1 && Cfg::M < 64 && !scalar_dispatch::<N, Cfg>() {
             if let Some(product) = crate::simd::maybe_gf2m().and_then(|fns| fns.clmul_barrett_fn) {
                 let (mu, modulus) = Self::word_barrett_parameters();
                 return Self::from_u64(product(
@@ -911,12 +912,16 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
 
         match (N, Cfg::M) {
             (1, 8) => super::byte_table::classical_capability(!scalar_dispatch::<N, Cfg>()),
-            (1, 16 | 32) if crate::simd::maybe_gf2m_gemm().is_some() => GemmCapability {
-                classical: true,
-                // One product per 128-bit lane in a YMM register.
-                lane_width: 2,
-                ..GemmCapability::PER_CELL
-            },
+            (1, 16 | 32)
+                if !scalar_dispatch::<N, Cfg>() && crate::simd::maybe_gf2m_gemm().is_some() =>
+            {
+                GemmCapability {
+                    classical: true,
+                    // One product per 128-bit lane in a YMM register.
+                    lane_width: 2,
+                    ..GemmCapability::PER_CELL
+                }
+            }
             _ => GemmCapability::PER_CELL,
         }
     }
@@ -956,7 +961,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             return true;
         }
 
-        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) {
+        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) || scalar_dispatch::<N, Cfg>() {
             return false;
         }
 

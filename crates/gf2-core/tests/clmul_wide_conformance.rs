@@ -376,3 +376,29 @@ fn field_multiplication_shares_the_canonical_dispatch() {
 
     assert_eq!(dispatched.words(), portable.words());
 }
+
+/// GF(2^63) with the trinomial x^63 + x + 1.
+struct Gf2m63Config;
+
+impl Gf2mWideConfig<1> for Gf2m63Config {
+    const M: usize = 63;
+    const MODULUS: [u64; 1] = [0x3];
+    const NAME: &'static str = "Gf2m63Config";
+}
+
+#[test]
+fn scalar_dispatch_keeps_one_word_products_portable() {
+    // A dispatched four-word product leaves its lane as the witness's start.
+    let mut seeded = [0u64; 8];
+    clmul_wide_slice::<4>(&[1, 2, 3, 4], &[5, 6, 7, 8], &mut seeded);
+    if last_clmul_wide_lane() == PORTABLE_LANE {
+        return;
+    }
+    let a = Gf2mWide::<1, ScalarDispatch<Gf2m63Config>>::new([0xDEAD_BEEF_CAFE_BABE >> 1]);
+    let b = Gf2mWide::<1, ScalarDispatch<Gf2m63Config>>::new([0x0123_4567_89AB_CDEF]);
+    let portable = a * b;
+    assert_eq!(last_clmul_wide_lane(), PORTABLE_LANE);
+    let dispatched =
+        Gf2mWide::<1, Gf2m63Config>::new(*a.words()) * Gf2mWide::<1, Gf2m63Config>::new(*b.words());
+    assert_eq!(portable.words(), dispatched.words());
+}

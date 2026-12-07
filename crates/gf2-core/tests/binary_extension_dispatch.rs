@@ -239,6 +239,36 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
 }
 
 #[test]
+fn scalar_dispatch_declines_the_word_gemm_kernels() {
+    fn check<C: Gf2mWideConfig<1>>() {
+        let n = 8;
+        let words: Vec<Gf2mWide<1, ScalarDispatch<C>>> = (0..n * n)
+            .map(|i| Gf2mWide::from_u64((i as u64 * 0x9e37) & ((1 << C::M) - 1)))
+            .collect();
+        assert!(
+            !Gf2mWide::<1, ScalarDispatch<C>>::gemm_capability(n, n, n).classical,
+            "capability, degree {}",
+            C::M
+        );
+        let mut product = vec![Gf2mWide::zero(); n * n];
+        assert!(
+            !Gf2mWide::<1, ScalarDispatch<C>>::try_simd_gemm_row_major(
+                &words,
+                &words,
+                n,
+                n,
+                n,
+                &mut product,
+            ),
+            "row-major GEMM, degree {}",
+            C::M
+        );
+    }
+    check::<Degree16>();
+    check::<Degree32>();
+}
+
+#[test]
 fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
     let check = || {
         check_small_degree_matrices();
