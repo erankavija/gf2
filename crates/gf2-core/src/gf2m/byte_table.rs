@@ -35,7 +35,7 @@ pub fn with_gf256_classical_for_test<R>(enabled: bool, run: impl FnOnce() -> R) 
 
 pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::GemmCapability {
     use crate::field::panel_gemm::GemmCapability;
-    let enabled = crate::gf256_region().gemm_strip > 1;
+    let enabled = crate::gf256_region(false).gemm_strip > 1;
     #[cfg(feature = "test-support")]
     let enabled = CLASSICAL.get().unwrap_or(enabled);
     GemmCapability {
@@ -93,7 +93,7 @@ impl Gf256GemmBlocking {
     pub fn structural() -> Self {
         static STRUCTURAL: OnceLock<Gf256GemmBlocking> = OnceLock::new();
         *STRUCTURAL.get_or_init(|| {
-            Self::for_caches(HostCaches::detect(), crate::gf256_region().gemm_strip)
+            Self::for_caches(HostCaches::detect(), crate::gf256_region(false).gemm_strip)
         })
     }
 
@@ -213,9 +213,9 @@ pub(crate) struct GemmShape {
 /// `c = a · b` over bytes, `a` `m × k`, `b` `k × n` and `c` `m × n`, all
 /// row-major, overwriting `c`.
 ///
-/// The product runs in the blocks of `blocking`, each through the dispatched
-/// block kernel, so a block of the right operand is read from cache by every
-/// row of the left one.
+/// The product runs in the blocks of `blocking`, each through the block
+/// kernel `crate::gf256_region(scalar_only)` selects, so a block of the right
+/// operand is read from cache by every row of the left one.
 pub(crate) fn gemm_bytes(
     tables: &Gf256SplitTables,
     shape: &GemmShape,
@@ -223,6 +223,7 @@ pub(crate) fn gemm_bytes(
     a: &[u8],
     b: &[u8],
     c: &mut [u8],
+    scalar_only: bool,
 ) {
     let GemmShape { m, k, n } = *shape;
     debug_assert_eq!((a.len(), b.len(), c.len()), (m * k, k * n, m * n));
@@ -231,7 +232,7 @@ pub(crate) fn gemm_bytes(
     if m == 0 || k == 0 || n == 0 {
         return;
     }
-    let fns = crate::gf256_region();
+    let fns = crate::gf256_region(scalar_only);
     let strip = fns.gemm_strip;
     // Whole-strip rows and blocks preserve an aligned base. Copy once so
     // every row group reuses loads that do not straddle cache lines.
@@ -326,6 +327,7 @@ pub(crate) fn gemm_region_padded<T>(
         &left,
         right,
         &mut products,
+        false,
     );
     for (src, dst) in products.chunks_exact(strip).zip(out.chunks_exact_mut(n)) {
         for (&product, slot) in src.iter().zip(dst) {
@@ -346,9 +348,10 @@ pub(crate) fn gemm_transposed_bytes(
     a: &[u8],
     b_t: &[u8],
     c: &mut [u8],
+    scalar_only: bool,
 ) {
     let b = untranspose(b_t, shape.k, shape.n, blocking.tile(), |byte| *byte);
-    gemm_bytes(tables, shape, blocking, a, &b, c);
+    gemm_bytes(tables, shape, blocking, a, &b, c, scalar_only);
 }
 
 /// Writes the product of `a` and the operand `b_t` holds transposed into
@@ -395,7 +398,7 @@ pub(crate) fn gemm_region<T>(
     let left: Vec<u8> = a.iter().map(&byte_of).collect();
     let right = untranspose(b_t, k, n, blocking.tile(), byte_of);
     let mut products = vec![0u8; m * n];
-    gemm_bytes(tables, shape, blocking, &left, &right, &mut products);
+    gemm_bytes(tables, shape, blocking, &left, &right, &mut products, false);
 
     for (slot, &product) in out.iter_mut().zip(products.iter()) {
         store(slot, product);
@@ -675,6 +678,7 @@ mod tests {
                 &a,
                 &b,
                 &mut c,
+                false,
             );
             for i in 0..m {
                 for j in 0..n {

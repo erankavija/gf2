@@ -5,9 +5,11 @@ use gf2_core::field::matrix::{
     FieldMatrix, GemmAxpyRoute,
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
-use gf2_core::field::FiniteField;
+use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
+use gf2_core::field::{FieldVec, FiniteField};
 use gf2_core::gf2m::{
-    Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
+    take_last_gf256_gemm_route, Gf256, Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField,
+    Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 use proptest::prelude::*;
@@ -266,6 +268,193 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
     }
     check::<Degree16>();
     check::<Degree32>();
+}
+
+/// The batch dot-product hook of every carrier declines under scalar
+/// dispatch, while the dispatched carrier accepts and gives the same sum.
+#[test]
+fn scalar_dispatch_declines_the_batch_dot_product() {
+    fn check<C: Gf2mWideConfig<1>>() {
+        let len = 65;
+        let word = |i: usize, step: u64| (i as u64 * step + 3) & ((1 << C::M) - 1);
+        let a: Vec<Gf2mWide<1, C>> = (0..len)
+            .map(|i| Gf2mWide::from_u64(word(i, 0x9e37)))
+            .collect();
+        let b: Vec<Gf2mWide<1, C>> = (0..len)
+            .map(|i| Gf2mWide::from_u64(word(i, 0x7f4b)))
+            .collect();
+        let (mut sa, mut sb, mut sp) = (Vec::new(), Vec::new(), Vec::new());
+        let sum = Gf2mWide::try_gf2m_u64_batch_dot_product(
+            &a,
+            &b,
+            &Gf2mWide::zero(),
+            &mut sa,
+            &mut sb,
+            &mut sp,
+        )
+        .expect("the dispatched carrier accepts");
+        let forced = |v: &[Gf2mWide<1, C>]| -> Vec<Gf2mWide<1, ScalarDispatch<C>>> {
+            v.iter().map(|x| Gf2mWide::from_u64(x.words()[0])).collect()
+        };
+        let (fa, fb) = (forced(&a), forced(&b));
+        assert!(
+            Gf2mWide::try_gf2m_u64_batch_dot_product(
+                &fa,
+                &fb,
+                &Gf2mWide::zero(),
+                &mut sa,
+                &mut sb,
+                &mut sp,
+            )
+            .is_none(),
+            "forced wide batch dot product, degree {}",
+            C::M
+        );
+        let scalar = fa
+            .iter()
+            .zip(&fb)
+            .fold(Gf2mWide::zero(), |acc, (x, y)| acc + x.mul_ref(y));
+        assert_eq!(scalar.words(), sum.words(), "degree {}", C::M);
+
+        let field = Gf2mField::new(C::M, (1 << C::M) | C::MODULUS[0]);
+        let scalar_field = field.clone().with_scalar_dispatch(true);
+        let runtime = |f: &Gf2mField, v: &[Gf2mWide<1, C>]| -> Vec<Gf2mElement> {
+            v.iter().map(|x| f.element(x.words()[0])).collect()
+        };
+        assert!(Gf2mElement::try_gf2m_u64_batch_dot_product(
+            &runtime(&field, &a),
+            &runtime(&field, &b),
+            &field.zero(),
+            &mut sa,
+            &mut sb,
+            &mut sp,
+        )
+        .is_some_and(|v| v.value() == sum.words()[0]));
+        assert!(
+            Gf2mElement::try_gf2m_u64_batch_dot_product(
+                &runtime(&scalar_field, &a),
+                &runtime(&scalar_field, &b),
+                &scalar_field.zero(),
+                &mut sa,
+                &mut sb,
+                &mut sp,
+            )
+            .is_none(),
+            "forced runtime batch dot product, degree {}",
+            C::M
+        );
+    }
+    check::<Poly11d>();
+    check::<Degree16>();
+    check::<Degree32>();
+}
+
+/// The one-byte carrier declines its byte-region hooks under scalar dispatch
+/// and its products equal the dispatched carrier's.
+#[test]
+fn scalar_dispatch_declines_the_gf256_byte_hooks() {
+    type Dispatched = Gf256<Poly11d>;
+    type Forced = Gf256<ScalarDispatch<Poly11d>>;
+    let n = 65;
+    let bytes = |step: usize| -> Vec<u8> { (0..n * n).map(|i| (i * step + 7) as u8).collect() };
+    let (left, right) = (bytes(37), bytes(53));
+    let a: Vec<Dispatched> = left.iter().map(|&v| Gf256::new(v)).collect();
+    let b: Vec<Dispatched> = right.iter().map(|&v| Gf256::new(v)).collect();
+    let fa: Vec<Forced> = left.iter().map(|&v| Gf256::new(v)).collect();
+    let fb: Vec<Forced> = right.iter().map(|&v| Gf256::new(v)).collect();
+
+    let mut y = b[..n].to_vec();
+    assert!(Dispatched::try_simd_axpy(&mut y, &a[1], &a[..n]));
+    let mut fy = fb[..n].to_vec();
+    assert!(
+        !Forced::try_simd_axpy(&mut fy, &fa[1], &fa[..n]),
+        "forced axpy"
+    );
+    assert_eq!(fy, fb[..n], "a declined axpy leaves its destination");
+
+    let mut out = vec![Dispatched::zero(); n * n];
+    assert!(Dispatched::try_simd_gemm_row_major(
+        &a, &b, n, n, n, &mut out
+    ));
+    let mut fout = vec![Forced::zero(); n * n];
+    assert!(
+        !Forced::try_simd_gemm_row_major(&fa, &fb, n, n, n, &mut fout),
+        "forced row-major GEMM"
+    );
+    assert!(
+        !Forced::try_simd_gemm_classical(&fa, &fb, n, n, n, &mut fout),
+        "forced classical GEMM"
+    );
+
+    let product = gemm(
+        &FieldMatrix::from_row_major(n, n, a.into()),
+        &FieldMatrix::from_row_major(n, n, b.into()),
+    );
+    let forced = gemm(
+        &FieldMatrix::from_row_major(n, n, fa.into()),
+        &FieldMatrix::from_row_major(n, n, fb.into()),
+    );
+    for i in 0..n {
+        let expected: Vec<u8> = product.row(i).iter().map(|v| v.value()).collect();
+        let got: Vec<u8> = forced.row(i).iter().map(|v| v.value()).collect();
+        assert_eq!(got, expected, "row {i}");
+    }
+}
+
+/// A scalar-dispatch runtime field keeps its byte products and its vector
+/// dot product off the vector kernels the dispatched field runs.
+#[test]
+fn scalar_dispatch_keeps_the_runtime_field_off_the_vector_kernels() {
+    let field = Gf2mField::gf256();
+    let scalar_field = field.clone().with_scalar_dispatch(true);
+    let n = 65;
+    let a: Vec<u8> = (0..n * n).map(|i| (i * 37 + 13) as u8).collect();
+    let b: Vec<u8> = (0..n * n).map(|i| (i * 53 + 7) as u8).collect();
+    let vector_host = cfg!(feature = "simd")
+        && gf2_kernels_simd::gf256_region::detect().is_some_and(|fns| fns.gemm_strip > 1);
+
+    let mut c = vec![0; n * n];
+    field.gf256_gemm(n, n, n, &a, &b, &mut c);
+    if vector_host {
+        assert_eq!(take_last_gf256_gemm_route(), Some(Gf256GemmRoute::Vector));
+    }
+    let mut forced = vec![0; n * n];
+    scalar_field.gf256_gemm(n, n, n, &a, &b, &mut forced);
+    assert_eq!(
+        take_last_gf256_gemm_route(),
+        Some(Gf256GemmRoute::Scalar),
+        "forced byte product"
+    );
+    assert_eq!(forced, c);
+    scalar_field.gf256_gemm_transposed(n, n, n, &a, &b, &mut forced);
+    assert_eq!(
+        take_last_gf256_gemm_route(),
+        Some(Gf256GemmRoute::Scalar),
+        "forced transposed byte product"
+    );
+
+    // A field without tables multiplies through its cached kernels.
+    let plain = Gf2mField::new(16, (1 << 16) | Degree16::MODULUS[0]);
+    let scalar_plain = plain.clone().with_scalar_dispatch(true);
+    let clmul_host = cfg!(feature = "simd")
+        && gf2_kernels_simd::gf2m::detect()
+            .is_some_and(|fns| fns.clmul_fn.is_some() && fns.clmul_batch_fn.is_some());
+    let vector = |f: &Gf2mField, step: u64| -> FieldVec<Gf2mElement> {
+        (0..300u64)
+            .map(|i| f.element((i * step + 5) & 0xffff))
+            .collect()
+    };
+    reset_max_effective_dot_chunk_len();
+    let dot = vector(&plain, 37).simd_dot_product(&vector(&plain, 53));
+    assert_eq!(max_effective_dot_chunk_len() > 0, clmul_host);
+    reset_max_effective_dot_chunk_len();
+    let forced_dot = vector(&scalar_plain, 37).simd_dot_product(&vector(&scalar_plain, 53));
+    assert_eq!(
+        max_effective_dot_chunk_len(),
+        0,
+        "forced vector dot product"
+    );
+    assert_eq!(forced_dot.value(), dot.value());
 }
 
 #[test]

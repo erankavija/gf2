@@ -494,6 +494,8 @@ impl Kernels {
 
     /// The host's kernels, or none when `scalar_only`.
     fn detect(scalar_only: bool) -> Self {
+        #[cfg(not(feature = "simd"))]
+        let _ = scalar_only;
         #[cfg(feature = "simd")]
         if !scalar_only {
             return Self {

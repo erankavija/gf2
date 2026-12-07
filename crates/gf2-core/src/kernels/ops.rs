@@ -112,7 +112,7 @@ pub fn xor_inplace(dst: &mut [u64], src: &[u64]) {
 /// Panics if the slice lengths differ.
 #[inline]
 pub fn xor_bytes_inplace(dst: &mut [u8], src: &[u8]) {
-    (crate::gf256_region().xor)(dst, src);
+    (crate::gf256_region(false).xor)(dst, src);
 }
 
 /// Performs bitwise AND: dst\[i\] &= src\[i\] for all i.

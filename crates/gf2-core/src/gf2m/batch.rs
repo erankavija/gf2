@@ -9,7 +9,8 @@ use crate::gf2m::Gf2mField;
 /// Batch element-wise multiply: `out[i] = a[i] * b[i] mod P(x)`.
 ///
 /// Uses the SIMD batch kernel when it is available and `field` has
-/// `m ∈ {8, 16, 32}`, and a raw schoolbook loop otherwise. Elements of `a`
+/// `m ∈ {8, 16, 32}` and is not a scalar-dispatch field, and a raw schoolbook
+/// loop otherwise. Elements of `a`
 /// and `b` are canonical (`< 2^m`).
 ///
 /// # Panics
@@ -21,7 +22,14 @@ use crate::gf2m::Gf2mField;
 /// `a.len()` field multiplications; each is `O(m)` shift-XOR steps on the
 /// scalar path and a Barrett-reduced carry-less product in the SIMD kernel.
 pub fn batch_mul(field: &Gf2mField, a: &[u64], b: &[u64], out: &mut [u64]) {
-    batch_mul_raw(field.degree(), field.modulus_repr(), a, b, out);
+    batch_mul_raw(
+        field.degree(),
+        field.modulus_repr(),
+        a,
+        b,
+        out,
+        field.scalar_dispatch(),
+    );
 }
 
 /// Crate-internal raw counterpart to [`batch_mul`].
@@ -29,7 +37,15 @@ pub fn batch_mul(field: &Gf2mField, a: &[u64], b: &[u64], out: &mut [u64]) {
 /// Takes the field parameters directly so matrix kernels can hoist element
 /// context handling out of their dot-product hot path. `primitive_poly` must
 /// include the degree-`m` leading bit, matching [`Gf2mField::new`].
-pub(crate) fn batch_mul_raw(m: usize, primitive_poly: u64, a: &[u64], b: &[u64], out: &mut [u64]) {
+/// `scalar_only` keeps the call on the schoolbook loop.
+pub(crate) fn batch_mul_raw(
+    m: usize,
+    primitive_poly: u64,
+    a: &[u64],
+    b: &[u64],
+    out: &mut [u64],
+    scalar_only: bool,
+) {
     assert_eq!(a.len(), b.len(), "input slices must have equal length");
     assert_eq!(
         a.len(),
@@ -38,7 +54,7 @@ pub(crate) fn batch_mul_raw(m: usize, primitive_poly: u64, a: &[u64], b: &[u64],
     );
 
     #[cfg(feature = "simd")]
-    {
+    if !scalar_only {
         let m_u32 = m as u32;
         if matches!(m_u32, 8 | 16 | 32) {
             if let Some(fns) = crate::simd::maybe_gf2m_batch() {
@@ -55,6 +71,9 @@ pub(crate) fn batch_mul_raw(m: usize, primitive_poly: u64, a: &[u64], b: &[u64],
             }
         }
     }
+
+    #[cfg(not(feature = "simd"))]
+    let _ = scalar_only;
 
     // Scalar fallback: allocation-free raw schoolbook multiplication.
     for i in 0..a.len() {
@@ -83,7 +102,7 @@ pub fn batch_square(field: &Gf2mField, a: &[u64], out: &mut [u64]) {
     );
 
     #[cfg(feature = "simd")]
-    {
+    if !field.scalar_dispatch() {
         let m = field.degree() as u32;
         if matches!(m, 8 | 16 | 32) {
             if let Some(fns) = crate::simd::maybe_gf2m_batch() {

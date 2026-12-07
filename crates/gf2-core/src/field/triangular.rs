@@ -120,7 +120,7 @@ fn trsm_base_max_dim<F: FiniteField>(a: &MatView<'_, F>, cols: usize) -> usize {
         let rows = (caches.l1d / size_of::<F>().max(1))
             .isqrt()
             .min(caches.l2 / cols.max(1));
-        let lanes = crate::gf256_region().gemm_strip;
+        let lanes = crate::gf256_region(false).gemm_strip;
         return base.max(rows / lanes * lanes);
     }
     base

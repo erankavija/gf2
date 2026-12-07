@@ -84,6 +84,7 @@ pub(super) fn schur<F: ByteCarrier>(
         &left,
         &right,
         &mut product,
+        false,
     );
     for i in 0..m {
         for (dst, &p) in out
@@ -109,7 +110,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
         return 0;
     }
     // A tall panel updates all remaining rows with one region operation per column.
-    let region = crate::gf256_region();
+    let region = crate::gf256_region(false);
     // Offset adjacent packed columns when their starts repeat an even cache-line stride.
     let pitch = if F::QUARTIC_REDUCTION.is_some()
         && m.is_multiple_of(crate::tuning::host_caches().line.max(1).saturating_mul(2))
@@ -218,7 +219,7 @@ pub(crate) fn triangular<F: FiniteField, const UPPER: bool>(
     } else {
         super::byte_table::split_tables(reduction as u8)
     };
-    let region = crate::gf256_region();
+    let region = crate::gf256_region(false);
     let mut rhs = Vec::with_capacity(m * n);
     for i in 0..m {
         for v in b.as_view().row_slice(i) {

@@ -818,7 +818,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         scratch_products: &mut Vec<u64>,
     ) -> Option<Self> {
         debug_assert_eq!(a.len(), b.len());
-        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) {
+        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) || scalar_dispatch::<N, Cfg>() {
             return None;
         }
 
@@ -835,7 +835,14 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
 
         let modulus = (1u64 << Cfg::M) | Cfg::MODULUS[0];
-        crate::gf2m::batch::batch_mul_raw(Cfg::M, modulus, scratch_a, scratch_b, scratch_products);
+        crate::gf2m::batch::batch_mul_raw(
+            Cfg::M,
+            modulus,
+            scratch_a,
+            scratch_b,
+            scratch_products,
+            false,
+        );
         let value = scratch_products.iter().fold(0u64, |acc, &x| acc ^ x);
         Some(Self::from_u64(value))
     }
@@ -871,7 +878,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             8 => {}
             _ => return false,
         }
-        let strip = crate::gf256_region().gemm_strip;
+        let strip = crate::gf256_region(false).gemm_strip;
         if m == 0 || k == 0 || n == 0 || n >= strip {
             return false;
         }
