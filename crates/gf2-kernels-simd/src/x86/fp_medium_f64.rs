@@ -703,9 +703,10 @@ unsafe fn finish_rows<const R: usize, const V: usize, const D: usize>(
 /// from the same read of `rows`, with `m = out.len()` and `k = out_t.len()`.
 ///
 /// `w` has one or two planes of length `m` under the rule of `x`. The `Aᵀ`
-/// sums live in an `f64` row of `w_planes · k` lanes; each lane gains at most
-/// `h · w_max` per row, so the row reduces after every
-/// [`plane_depth`]`(p, w_planes)` rows.
+/// sums live in an `f64` row with the planes interleaved per vector (see
+/// [`t_slot`]), so the two planes of a column vector never sit 4 KiB apart;
+/// each lane gains at most `h · w_max` per row, so the row reduces after
+/// every [`plane_depth`]`(p, w_planes)` rows.
 ///
 /// # Safety
 ///
@@ -743,46 +744,40 @@ pub unsafe fn exact_matvec_transposed(
     let depth_w = plane_depth(p, w_planes);
     let p_f64 = f64::from(p);
     let p_inv_f64 = 1.0 / p_f64;
-    let mut acc_t = vec![0.0f64; w_planes * k];
+    let mut acc_t = vec![0.0f64; k.next_multiple_of(LANES) * w_planes];
     let mut since = 0;
     let mut r = 0;
     macro_rules! sweep {
-        ($rows_per_block:literal, $dx:literal, $dw:literal) => {{
+        ($dx:literal, $dw:literal) => {{
             while r < m {
-                let block = if r + $rows_per_block <= m {
-                    $rows_per_block
-                } else {
-                    1
-                };
+                let block = if r + MV_ROWS <= m { MV_ROWS } else { 1 };
                 if since + block > depth_w {
                     reduce_row_pd(&mut acc_t, p_f64, p_inv_f64);
                     since = 0;
                 }
-                if block == $rows_per_block {
-                    sweep_block::<$rows_per_block, $dx, $dw>(
-                        rows, x, w, r, depth_x, p, out, &mut acc_t,
-                    );
+                if block == MV_ROWS {
+                    sweep_block::<MV_ROWS, $dx, $dw>(rows, x, w, k, r, depth_x, p, out, &mut acc_t);
                 } else {
-                    sweep_block::<1, $dx, $dw>(rows, x, w, r, depth_x, p, out, &mut acc_t);
+                    sweep_block::<1, $dx, $dw>(rows, x, w, k, r, depth_x, p, out, &mut acc_t);
                 }
                 since += block;
                 r += block;
             }
         }};
     }
-    // Four rows with one plane each, two rows with two planes: at most
-    // fourteen live vectors.
+    // With two planes the broadcasts of `w` spill to memory operands, which
+    // the load ports absorb.
     match (x_planes, w_planes) {
-        (1, 1) => sweep!(4, 1, 1),
-        (1, _) => sweep!(2, 1, 2),
-        (_, 1) => sweep!(2, 2, 1),
-        _ => sweep!(2, 2, 2),
+        (1, 1) => sweep!(1, 1),
+        (1, _) => sweep!(1, 2),
+        (_, 1) => sweep!(2, 1),
+        _ => sweep!(2, 2),
     }
     for (t, slot) in out_t.iter_mut().enumerate() {
         // Every lane is an integer of magnitude at most 2^53.
         let mut sums = [0i64; 2];
         for (d, sum) in sums[..w_planes].iter_mut().enumerate() {
-            *sum = acc_t[d * k + t] as i64;
+            *sum = acc_t[t_slot(w_planes, d, t)] as i64;
         }
         *slot = recombine(&sums[..w_planes], p);
     }
@@ -794,7 +789,7 @@ pub unsafe fn exact_matvec_transposed(
 /// # Safety
 ///
 /// AVX2 and FMA are available, `depth_x >= 1`, and with `m = out.len()` and
-/// `k = acc_t.len() / DW`: `rows` holds `m * k` entries, `x` holds `DX * k`,
+/// `acc_t` of `DW` planes of `k` rounded up to whole vectors: `rows` holds `m * k` entries, `x` holds `DX * k`,
 /// `w` holds `DW * m`, and `r0 + R <= m`.
 #[inline]
 #[target_feature(enable = "avx2,fma")]
@@ -802,6 +797,7 @@ unsafe fn sweep_block<const R: usize, const DX: usize, const DW: usize>(
     rows: &[i32],
     x: &[f64],
     w: &[f64],
+    k: usize,
     r0: usize,
     depth_x: usize,
     p: u32,
@@ -809,7 +805,6 @@ unsafe fn sweep_block<const R: usize, const DX: usize, const DW: usize>(
     acc_t: &mut [f64],
 ) {
     let m = out.len();
-    let k = acc_t.len() / DW;
     let steps = k / LANES;
     let p_f64 = f64::from(p);
     let p_inv_f64 = 1.0 / p_f64;
@@ -834,7 +829,7 @@ unsafe fn sweep_block<const R: usize, const DX: usize, const DW: usize>(
                 }
             }
             for d in 0..DW {
-                let slot = tp.add(d * k + col);
+                let slot = tp.add(t_slot(DW, d, col));
                 let mut tv = _mm256_loadu_pd(slot);
                 for (ai, wi) in a.iter().zip(&wv) {
                     tv = _mm256_fmadd_pd(*ai, wi[d], tv);
@@ -855,11 +850,18 @@ unsafe fn sweep_block<const R: usize, const DX: usize, const DW: usize>(
         for d in 0..DW {
             let wi = w[d * m + r0 + i];
             for t in tail..k {
-                acc_t[d * k + t] += wi * f64::from(row[t]);
+                acc_t[t_slot(DW, d, t)] += wi * f64::from(row[t]);
             }
         }
     }
     finish_rows(&acc, rows, x, k, tail, r0, p, out);
+}
+
+/// Index of plane `d`, column `t` in an `Aᵀ` row of `planes` planes: each
+/// vector of `LANES` columns holds its planes side by side.
+#[inline]
+fn t_slot(planes: usize, d: usize, t: usize) -> usize {
+    (t / LANES * planes + d) * LANES + t % LANES
 }
 
 /// Reduces every entry of `row` to `[0, p)`: [`barrett_reduce_pd`] on whole
