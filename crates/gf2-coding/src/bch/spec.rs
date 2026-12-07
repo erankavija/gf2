@@ -12,6 +12,7 @@
 
 use core::marker::PhantomData;
 use core::num::NonZeroU64;
+use std::sync::Arc;
 
 use gf2_core::field::extension::{
     canonical_generator, cyclotomic_closure, element_of_exact_order, minimal_polynomial,
@@ -22,6 +23,7 @@ use gf2_core::field::modulus_select::SelectExtension;
 use gf2_core::field::{ConstField, FieldPoly, FieldVec, FiniteField, FiniteFieldExt};
 use gf2_core::{gcd_u64, BitMatrix, BitVec};
 
+use crate::bch::encode::BchEncodePreparation;
 use crate::bch::error::BchError;
 use crate::error::CodeError;
 use crate::traits::block::{BlockCode, SymbolMatrix, SymbolSequence};
@@ -398,10 +400,9 @@ where
     length: usize,
     dimension: usize,
     generator: FieldPoly<X::Base>,
-    /// The generator's low coefficients as one bit per degree, set where the
-    /// coefficient is nonzero, packed little-endian; the packed encoder's
-    /// register words, derived once rather than per encode.
-    packed_low: Box<[u64]>,
+    /// Encode preparation shared with clones, layout views and shortenings,
+    /// as `LdpcCode`'s `prepared_encoder` shares its encoder.
+    preparation: Arc<BchEncodePreparation>,
     /// Content identity shared by BCH encoder and decoder workspaces.
     fingerprint: CodeFingerprint,
     defining_set: Box<[RootExponent]>,
@@ -759,9 +760,9 @@ where
         &self.generator
     }
 
-    /// The generator's low coefficients packed one bit per degree.
-    pub(crate) fn packed_low(&self) -> &[u64] {
-        &self.packed_low
+    /// The encode preparation this code and its clones share.
+    pub(crate) fn encode_preparation(&self) -> &BchEncodePreparation {
+        &self.preparation
     }
 
     /// The code-symbol zero, borrowed.
@@ -1279,7 +1280,7 @@ where
     let distance_bound = witness_longest_run(&defining_set, length);
     let correction_radius = distance_bound.consecutive_root_count / 2;
 
-    let packed_low = crate::bch::encode::packed_low_words(&generator, degree);
+    let preparation = Arc::new(BchEncodePreparation::new(&generator, degree));
     let fingerprint = code_fingerprint(
         length,
         dimension,
@@ -1295,7 +1296,7 @@ where
         length,
         dimension,
         generator,
-        packed_low,
+        preparation,
         fingerprint,
         defining_set,
         distance_bound,

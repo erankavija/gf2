@@ -19,7 +19,7 @@ use gf2_core::gfpn::{
     QuotientField,
 };
 use gf2_core::BitVec;
-use thread_allocations::{count_traced, CountingAllocator, Counts};
+use thread_allocations::{count, count_traced, CountingAllocator, Counts};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -365,4 +365,65 @@ fn workspace_encodes_reach_no_allocator_over_every_base_field() {
         let separate = gf16_over(&Gf2mField::new(2, 0b111));
         field_messages(&separate.elements().expect("GF(16) enumerates"), k)
     });
+}
+
+/// The entry points without a workspace keep nothing on their thread, and a warm
+/// code's clone prepares nothing again: on a fresh thread every request is freed.
+fn assert_retains_nothing<X, S, M>(code: &BchCode<X, S, M>, messages: &[S])
+where
+    X: FieldExtension,
+    S: SystematicKernel<X::Base> + Send + Sync,
+    M: SymbolMatrix<X::Base>,
+    BchCode<X, S, M>: Sync,
+{
+    let layout = SystematicLayout::default();
+    let mut codeword = code.encode_systematic(&messages[0], layout).unwrap();
+    code.encode_batch(messages).unwrap();
+    let code = &code.clone();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let single = count(|| code.encode_systematic_into(&messages[0], layout, &mut codeword));
+            let batch = count(|| code.encode_batch(messages).map(drop));
+            for counts in [single.1, batch.1] {
+                assert_eq!(counts.allocations, counts.deallocations, "{counts:?}");
+            }
+        });
+    });
+}
+
+#[test]
+fn workspace_free_encodes_retain_nothing_on_their_thread() {
+    let extension = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 6).unwrap();
+    let binary = BinaryBchCode::primitive_narrow_sense(extension, distance(7)).unwrap();
+    let messages = [0, 1].map(|seed| BitVec::random_seeded(binary.k(), seed));
+    assert_retains_nothing(&binary, &messages);
+    let prime = DenseBchCode::<QuotientField<Fp<5>>>::consecutive_roots_auto(
+        Fp::<5>::zero(),
+        3,
+        length(31),
+        RootExponent::from(1),
+        distance(4),
+    )
+    .unwrap();
+    assert_retains_nothing(
+        &prime,
+        &field_messages(&(0..5).map(Fp::<5>::new).collect::<Vec<_>>(), prime.k()),
+    );
+}
+
+#[test]
+fn a_workspace_serves_a_clone_held_on_the_other_bundle() {
+    let extension = <BinaryPrimeExt as SelectExtension>::select(Fp::<2>::zero(), 8).unwrap();
+    let code = BinaryBchCode::primitive_narrow_sense(extension, distance(3)).unwrap();
+    let portable = gf2_coding::test_support::force_scalar_encode_kernels(code.clone(), true);
+    let messages: Vec<_> = (0..64)
+        .map(|seed| BitVec::random_seeded(code.k(), seed))
+        .collect();
+    let mut codewords = vec![BitVec::zeros(code.n()); messages.len()];
+    for (built, reused) in [(&portable, &code), (&code, &portable)] {
+        let mut workspace = built.encode_workspace().unwrap();
+        let mut encode = || reused.encode_batch_into(&messages, &mut workspace, &mut codewords);
+        encode().unwrap();
+        assert!(count(&mut encode).1.is_zero());
+    }
 }

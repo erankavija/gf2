@@ -296,6 +296,12 @@ impl NrQcEncoder {
 thread_local! {
     /// Doubled information and core-parity blocks of the calling thread's
     /// encode; every slot an encode reads it writes first.
+    ///
+    /// The buffer stays per thread because one owned for the call is slower.
+    /// An indication (perf stat instructions:u per encode, one pinned core,
+    /// fraktaali, Ryzen 9 5900X, 2026-12-07), thread-local against a stack
+    /// array and against a `Vec` owned for the call: BG1 (1024, 646) 5910
+    /// against 6065 and 6150, BG1 (25344, 8448) 29038 against 30289 and 30203.
     static SOURCES: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 

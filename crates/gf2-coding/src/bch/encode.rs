@@ -19,7 +19,10 @@
 //! the code, the workspace and the caller's symbols exist. Building a code, a
 //! workspace, a field descriptor or an element may allocate and carries the
 //! one-time state: a runtime field builds its identity when its descriptor is
-//! constructed, and a workspace holds every buffer an encode writes.
+//! constructed, and a workspace holds every buffer an encode writes and
+//! builds the constants its code shares with the code's clones. A code
+//! constructed separately with the same fingerprint builds its own on its
+//! first encode.
 //!
 //! The contract covers every `gf2-core` symbol field that can carry a BCH
 //! code: prime fields, runtime binary extensions,
@@ -30,8 +33,11 @@
 //! [`FiniteField::neg_assign`] and [`Clone::clone_from`] with scratch the
 //! registers hold, so a symbol type that owns heap storage and keeps the
 //! default bodies of those methods allocates per operation. The entry points
-//! that take no workspace run over the calling thread's scratch, which that
-//! thread's first encode in a word type allocates.
+//! that take no workspace keep nothing between calls: they read the
+//! constants the code builds on its first encode and shares with its clones,
+//! and run over call-local registers, which a packed encode holds on the
+//! stack up to a 2 KiB staging run and every other encode allocates and
+//! frees within the call.
 //!
 //! # Examples
 //!
@@ -65,8 +71,6 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::any::{Any, TypeId};
-use std::cell::RefCell;
 use std::num::NonZeroUsize;
 use std::slice;
 use std::sync::OnceLock;
@@ -118,9 +122,9 @@ pub enum SystematicLayout {
 
 /// One code, one layout: the descriptor a systematic encode call consumes.
 ///
-/// A plan borrows a constructed code's generator and copies its dimensions
-/// and symbol-field witness, so its parameters are consistent by
-/// construction: $k \le n$ and $\deg g = n - k$. It also carries the kernel
+/// A plan borrows a constructed code's generator and encode preparation and
+/// copies its dimensions and symbol-field witness, so its parameters are
+/// consistent by construction: $k \le n$ and $\deg g = n - k$. It also carries the kernel
 /// bundle resolved for the call, which every batch partition reads. Build one
 /// with [`BchCode::systematic_plan`]. Evaluating the layout mapping through a plan
 /// is arithmetic on `usize`, which is what makes layout selection free at the
@@ -128,8 +132,7 @@ pub enum SystematicLayout {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SystematicPlan<'a, F: FiniteField> {
     generator: &'a FieldPoly<F>,
-    /// [`packed_low_words`] of `generator`.
-    packed_low: &'a [u64],
+    preparation: &'a BchEncodePreparation,
     zero: &'a F,
     length: usize,
     dimension: usize,
@@ -350,15 +353,93 @@ impl<'a, F: FiniteField> SystematicPlan<'a, F> {
 /// set where the coefficient is nonzero, packed little-endian in
 /// `redundancy.div_ceil(64)` words. Over `GF(2)` this is the packed
 /// generator the shift register reduces by.
-pub(crate) fn packed_low_words<F: FiniteField>(
-    generator: &FieldPoly<F>,
-    redundancy: usize,
-) -> Box<[u64]> {
+fn packed_low_words<F: FiniteField>(generator: &FieldPoly<F>, redundancy: usize) -> Box<[u64]> {
     let mut words = vec![0u64; redundancy.div_ceil(64)];
     for (degree, coefficient) in generator.iter().take(redundancy).enumerate() {
         words[degree / 64] |= u64::from(!coefficient.is_zero()) << (degree % 64);
     }
     words.into_boxed_slice()
+}
+
+/// The packed encode state a code shares with its clones:
+/// [`packed_low_words`], and the fold headers with constants and the
+/// reduction tables, built by the first encode that reads them.
+pub(crate) struct BchEncodePreparation {
+    packed_low: Box<[u64]>,
+    /// Per bundle, portable last, the header and constants of each layout's
+    /// [`packed_build_fold`] buffer.
+    folds: [OnceLock<[Box<[u64]>; 2]>; 2],
+    /// Reduction tables indexed by [`prepared_layout_tag`].
+    tables: [OnceLock<Box<[u64]>>; 2],
+}
+
+/// Compares the generator words alone: the rest derives from them.
+impl PartialEq for BchEncodePreparation {
+    fn eq(&self, other: &Self) -> bool {
+        self.packed_low == other.packed_low
+    }
+}
+
+impl Eq for BchEncodePreparation {}
+
+impl BchEncodePreparation {
+    pub(crate) fn new<F: FiniteField>(generator: &FieldPoly<F>, redundancy: usize) -> Self {
+        Self {
+            packed_low: packed_low_words(generator, redundancy),
+            folds: Default::default(),
+            tables: Default::default(),
+        }
+    }
+
+    /// The generator's low coefficients packed one bit per degree.
+    pub(crate) fn packed_low(&self) -> &[u64] {
+        &self.packed_low
+    }
+
+    /// The fold header and constants `plan` folds through, both layouts
+    /// built under the active selectors on the first call for its bundle.
+    fn fold_head(&self, plan: &SystematicPlan<'_, Fp<2>>) -> &[u64] {
+        let slot = usize::from(!encode_kernels_accelerated(plan));
+        let folds = self.folds[slot].get_or_init(|| {
+            let (accumulators, run_blocks, frames) = fold_geometry(plan, active_encode_selectors());
+            let words = self.packed_low.len();
+            let mut register = vec![0u64; words];
+            std::array::from_fn(|tag| {
+                let plan = SystematicPlan {
+                    layout: LAYOUTS[tag],
+                    ..plan.clone()
+                };
+                let mut fold = Vec::new();
+                let low = &self.packed_low;
+                packed_build_fold(
+                    &plan,
+                    accumulators,
+                    run_blocks,
+                    frames,
+                    low,
+                    &mut register,
+                    &mut fold,
+                );
+                fold.truncate(FOLD_HEADER_WORDS + fold_constant_words(accumulators, words));
+                fold.into_boxed_slice()
+            })
+        });
+        &folds[prepared_layout_tag(plan.layout()) as usize]
+    }
+
+    /// The reduction tables of `layout`, built on the first call for it.
+    fn tables(&self, layout: SystematicLayout, redundancy: usize) -> &[u64] {
+        self.tables[prepared_layout_tag(layout) as usize].get_or_init(|| {
+            let low = &self.packed_low;
+            let mut tables = vec![0u64; table_body_words(low.len()) - 1].into_boxed_slice();
+            let build = match layout {
+                SystematicLayout::MessageParityAscending => packed_build_ascending_tables,
+                SystematicLayout::MessageParityDescending => packed_build_reflected_tables,
+            };
+            build(redundancy, low, &mut tables);
+            tables
+        })
+    }
 }
 
 /// One registered batch-encoding algorithm family.
@@ -393,7 +474,8 @@ pub enum EncodeFamily {
     /// A step costs one packed shift and four table reads whatever the
     /// generator degree is, against one shift and one conditional
     /// generator XOR per coefficient in the reference. The tables are a
-    /// function of the generator alone and are built once per batch call.
+    /// function of the generator alone and are built once per code and
+    /// layout, on the first encode that reads them.
     /// Under [`SystematicLayout::MessageParityDescending`] the step runs in
     /// the reflected domain over reflected tables, reading message words in
     /// their stored bit order.
@@ -519,6 +601,12 @@ impl core::fmt::Display for EncodeFamily {
         formatter.write_str(self.name())
     }
 }
+
+/// Every declared layout, in [`prepared_layout_tag`] order.
+const LAYOUTS: &[SystematicLayout] = &[
+    SystematicLayout::MessageParityAscending,
+    SystematicLayout::MessageParityDescending,
+];
 
 /// Message coefficients [`EncodeFamily::TableRemainder`] consumes per step.
 pub const TABLE_REMAINDER_BLOCK_BITS: usize = 32;
@@ -708,7 +796,9 @@ pub struct EncodeRegisters<W> {
     /// fold geometry, and either that generator's chunk constants with a
     /// message-block run, or a lockstep group's staged blocks and
     /// remainders. The redundancy and low coefficients follow
-    /// the scratch. This buffer is empty when no available family folds.
+    /// the scratch. This buffer is empty when no available family folds. A
+    /// packed workspace holds the staging alone, and the constants and
+    /// reduction tables stay with its code.
     pub fold: Vec<W>,
 
     /// Element scratch of the field-generic recurrence: the negated feedback
@@ -788,65 +878,32 @@ pub fn max_parallel_batch_workers() -> NonZeroUsize {
     }
 }
 
-struct ScratchRegisters {
-    /// The [`SystematicKernel::Word`] the erased registers are stored in.
-    word: TypeId,
-    /// The `EncodeRegisters<W>` of the `W` that `word` names.
-    registers: Box<dyn Any>,
+/// Registers holding no buffer, which
+/// [`SystematicKernel::reset_registers`] sizes for a plan.
+fn unsized_registers<W>() -> EncodeRegisters<W> {
+    EncodeRegisters {
+        register: Vec::new(),
+        low: Vec::new(),
+        tables: Vec::new(),
+        lanes: Vec::new(),
+        fold: Vec::new(),
+        scratch: Vec::new(),
+    }
 }
 
-thread_local! {
-    /// The registers the entry points that take no workspace run over, one
-    /// entry per register word type this thread has encoded in.
-    ///
-    /// A `thread_local!` item cannot be generic, and a `static` inside a
-    /// generic function is one item every monomorphization shares, so an
-    /// entry carries its word type as a [`TypeId`] and erases the registers
-    /// to `dyn Any`. A thread encodes in a handful of word types — this crate
-    /// implements two — so selecting an entry by scanning for its `TypeId`
-    /// costs less than hashing one.
-    static ENCODE_SCRATCH: RefCell<Vec<ScratchRegisters>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Runs `encode` over the calling thread's scratch registers for `W`.
-///
-/// The entry the thread's first call for `W` creates is the entry every later
-/// call borrows, so the buffers are allocated once per thread and word type.
-/// `encode` receives them in the state the previous encode left them in and
-/// sizes them itself, which [`SystematicKernel::reset_registers`] does.
-///
-/// The borrow is held for the whole of `encode`. Nothing a kernel reaches
-/// encodes, so nothing re-enters this function while its registers are
-/// borrowed.
-fn with_encode_scratch<W, R>(encode: impl FnOnce(&mut EncodeRegisters<W>) -> R) -> R
-where
-    W: 'static,
-{
-    ENCODE_SCRATCH.with_borrow_mut(|scratch| {
-        let word = TypeId::of::<W>();
-        let index = scratch
-            .iter()
-            .position(|entry| entry.word == word)
-            .unwrap_or_else(|| {
-                scratch.push(ScratchRegisters {
-                    word,
-                    registers: Box::new(EncodeRegisters::<W> {
-                        register: Vec::new(),
-                        low: Vec::new(),
-                        tables: Vec::new(),
-                        lanes: Vec::new(),
-                        fold: Vec::new(),
-                        scratch: Vec::new(),
-                    }),
-                });
-                scratch.len() - 1
-            });
-        let registers = scratch[index]
-            .registers
-            .downcast_mut::<EncodeRegisters<W>>()
-            .expect("the entry a word type's TypeId selects holds that word type's registers");
-        encode(registers)
-    })
+/// Runs `encode` over `words` zeroed words: on the stack up to a 2 KiB
+/// staging run beside a chunk-fold register, allocated for the call above it.
+fn with_call_scratch<R>(words: usize, encode: impl FnOnce(&mut [u64]) -> R) -> R {
+    fn on_stack<const N: usize, R>(words: usize, encode: impl FnOnce(&mut [u64]) -> R) -> R {
+        encode(&mut [0u64; N][..words])
+    }
+    const STACK: usize = 2048 / size_of::<u64>() + bch_encode::FOLD_UNROLLED_WORDS;
+    match words {
+        0..=8 => on_stack::<8, R>(words, encode),
+        9..=64 => on_stack::<64, R>(words, encode),
+        65..=STACK => on_stack::<STACK, R>(words, encode),
+        _ => encode(&mut vec![0u64; words]),
+    }
 }
 
 /// The address, length, and capacity of every buffer `registers` holds.
@@ -870,31 +927,22 @@ pub(crate) fn register_shape<W>(registers: &EncodeRegisters<W>) -> Vec<(usize, u
     .collect()
 }
 
-/// The accumulator count and run length in message blocks a workspace's
-/// [`EncodeFamily::ClmulFold`] preparation holds, or `None` before it is
-/// prepared. Exposed to tests through [`crate::test_support`].
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn fold_run_shape(registers: &EncodeRegisters<u64>) -> Option<(usize, usize)> {
+/// The accumulator count and run length in message blocks the
+/// [`EncodeFamily::ClmulFold`] preparation of `registers` holds, or `None`
+/// before it is prepared.
+#[cfg(test)]
+fn fold_run_shape(registers: &EncodeRegisters<u64>) -> Option<(usize, usize)> {
     let header = registers.fold.get(..FOLD_HEADER_WORDS)?;
     Some((header[1] as usize, header[2] as usize))
 }
 
-/// [`register_shape`] for the scratch registers the calling thread holds for
-/// `W`, or `None` before this thread has encoded in that word type.
-///
-/// These are the only buffers an entry point that owns no workspace can
-/// allocate, so this is what witnesses that such a path reuses its scratch.
+/// The accumulator count and run length of the fold header and constants
+/// `plan`'s code shares, or `None` for a plan with no parity. Exposed to tests
+/// through [`crate::test_support`].
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn encode_scratch_shape<W: 'static>() -> Option<Vec<(usize, usize, usize)>> {
-    ENCODE_SCRATCH.with_borrow(|scratch| {
-        let word = TypeId::of::<W>();
-        let entry = scratch.iter().find(|entry| entry.word == word)?;
-        let registers = entry
-            .registers
-            .downcast_ref::<EncodeRegisters<W>>()
-            .expect("the entry a word type's TypeId selects holds that word type's registers");
-        Some(register_shape(registers))
-    })
+pub(crate) fn prepared_fold_run(plan: &SystematicPlan<'_, Fp<2>>) -> Option<(usize, usize)> {
+    let head = (plan.redundancy() > 0).then(|| plan.preparation.fold_head(plan))?;
+    Some((head[1] as usize, head[2] as usize))
 }
 
 /// The systematic encoding kernel of one symbol representation.
@@ -914,16 +962,13 @@ pub(crate) fn encode_scratch_shape<W: 'static>() -> Option<Vec<(usize, usize, us
 /// it runs the reference recurrence over registers the caller owns, under the
 /// [module's allocation contract](self#allocation).
 /// [`encode_systematic_into`](Self::encode_systematic_into)
-/// is the form that takes no workspace, and runs over the calling thread's
-/// scratch registers. A representation that implements an algorithm family
+/// is the form that takes no workspace, and runs over registers it owns for
+/// the call. A representation that implements an algorithm family
 /// beyond the reference declares it through
 /// [`family_available`](Self::family_available) and runs it from
 /// [`encode_systematic_family`](Self::encode_systematic_family).
 pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// The word this representation's shift register is stored in.
-    ///
-    /// The bound is `'static` because the entry points that take no workspace
-    /// select their scratch registers by this type's [`TypeId`].
     type Word: Clone + core::fmt::Debug + 'static;
 
     /// Sizes `registers` for `plan` and writes its generator's low
@@ -963,14 +1008,7 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// elements, plus whatever cloning a symbol that owns heap storage
     /// allocates. Each available family's own preparation comes on top.
     fn registers(plan: &SystematicPlan<'_, F>) -> EncodeRegisters<Self::Word> {
-        let mut registers = EncodeRegisters {
-            register: Vec::new(),
-            low: Vec::new(),
-            tables: Vec::new(),
-            lanes: Vec::new(),
-            fold: Vec::new(),
-            scratch: Vec::new(),
-        };
+        let mut registers = unsized_registers();
         Self::reset_registers(plan, &mut registers);
         for &family in EncodeFamily::REGISTERED {
             if Self::family_available(family, plan) {
@@ -1000,11 +1038,10 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     /// rather than per message, shaped by `selectors`' caller overrides.
     /// [`registers`](Self::registers) runs it for every available family
     /// under the structural selectors when it builds the buffers. Workspace
-    /// construction also prepares installed fold overrides. Every encode entry
+    /// construction also prepares installed fold overrides. An encode entry
     /// point runs it for the selected family under the active selectors before
-    /// its first message: over a workspace it finds the buffers prepared, and
-    /// the entry points that own no
-    /// workspace prepare scratch their thread keeps. The default
+    /// its first message, unless the representation reads its code's
+    /// preparation instead. The default
     /// implementation does nothing, which is what [`EncodeFamily::REFERENCE`]
     /// needs.
     ///
@@ -1116,12 +1153,8 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
 
     /// Writes the systematic codeword of `message` into `codeword`.
     ///
-    /// This is the form that takes no workspace: it runs over the calling
-    /// thread's scratch registers, which are allocated on that thread's first
-    /// encode in this word type and reset in place on every one afterwards,
-    /// so a repeated encode performs no allocation of its own. Concurrent
-    /// encodes borrow one pair of registers per thread and never wait on each
-    /// other.
+    /// This is the form that takes no workspace: it runs over registers it
+    /// owns for the call, and keeps nothing afterwards.
     ///
     /// # Errors
     ///
@@ -1132,20 +1165,70 @@ pub trait SystematicKernel<F: FieldIdentity>: SymbolSequence<F> {
     ///
     /// # Complexity
     ///
-    /// That of the family a batch of one selects, plus the $O(r)$ reset and
-    /// that family's preparation, which [`BatchEncoder::encode_workspace`] pays
-    /// once for a whole sequence instead.
+    /// That of the family a batch of one selects, plus the $O(r)$ register
+    /// setup that [`BatchEncoder::encode_workspace`] pays once for a whole
+    /// sequence instead.
     fn encode_systematic_into(
         plan: &SystematicPlan<'_, F>,
         message: &Self,
         codeword: &mut Self,
     ) -> Result<(), CodeError> {
+        plan.validate_lengths(message.len(), codeword.len())?;
         let (family, selectors) = select_family::<F, Self>(plan, 1);
-        with_encode_scratch(|registers: &mut EncodeRegisters<Self::Word>| {
-            Self::reset_registers(plan, registers);
-            Self::reset_family(family, plan, selectors, registers);
-            Self::encode_systematic_family(family, plan, message, registers, codeword)
-        })
+        Self::encode_prevalidated_unchecked(
+            family,
+            plan,
+            selectors,
+            slice::from_ref(message),
+            None,
+            slice::from_mut(codeword),
+        );
+        Ok(())
+    }
+
+    /// Builds the registers a [`BchEncodeWorkspace`] for `plan` holds: by
+    /// default [`registers`](Self::registers) with the fold prepared under
+    /// the active selectors.
+    #[doc(hidden)]
+    fn workspace_registers(plan: &SystematicPlan<'_, F>) -> EncodeRegisters<Self::Word> {
+        let mut registers = Self::registers(plan);
+        if Self::family_available(EncodeFamily::ClmulFold, plan) {
+            Self::reset_family(
+                EncodeFamily::ClmulFold,
+                plan,
+                active_encode_selectors(),
+                &mut registers,
+            );
+        }
+        registers
+    }
+
+    /// Encodes `messages` into `codewords` under the `family` `selectors`
+    /// selected, over a workspace's registers or, given `None`, the call's.
+    /// The caller has decided every length, symbol field and workspace code;
+    /// the default panics on an input [`encode_batch_family`](Self::encode_batch_family)
+    /// rejects after [`reset_family`](Self::reset_family).
+    #[doc(hidden)]
+    fn encode_prevalidated_unchecked(
+        family: EncodeFamily,
+        plan: &SystematicPlan<'_, F>,
+        selectors: &EncodeSelectors,
+        messages: &[Self],
+        registers: Option<&mut EncodeRegisters<Self::Word>>,
+        codewords: &mut [Self],
+    ) {
+        let mut owned;
+        let registers = match registers {
+            Some(registers) => registers,
+            None => {
+                owned = unsized_registers();
+                Self::reset_registers(plan, &mut owned);
+                &mut owned
+            }
+        };
+        Self::reset_family(family, plan, selectors, registers);
+        Self::encode_batch_family(family, plan, messages, registers, codewords)
+            .expect("a validated batch encodes under its own plan");
     }
 }
 
@@ -1313,7 +1396,9 @@ impl SystematicKernel<Fp<2>> for BitVec {
         let words = plan.redundancy().div_ceil(64);
         registers.register.resize(words, 0);
         registers.low.clear();
-        registers.low.extend_from_slice(plan.packed_low);
+        registers
+            .low
+            .extend_from_slice(plan.preparation.packed_low());
         debug_assert_eq!(registers.low.len(), words);
     }
 
@@ -1419,20 +1504,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     fold,
                     ..
                 } = registers;
-                let accumulators = fold_accumulators_for(
-                    redundancy,
-                    plan.dimension(),
-                    selectors.clmul_fold_accumulators(),
-                    encode_kernels(plan).fold_in_flight,
-                );
-                let run_blocks = selectors
-                    .clmul_fold_run_blocks()
-                    .unwrap_or(clmul_fold_run_blocks(plan.dimension()));
-                let frames = if accumulators == 0 {
-                    fold_frame_group(plan, selectors)
-                } else {
-                    NonZeroUsize::MIN
-                };
+                let (accumulators, run_blocks, frames) = fold_geometry(plan, selectors);
                 packed_build_fold(plan, accumulators, run_blocks, frames, low, register, fold);
             }
             EncodeFamily::ClmulFold => {}
@@ -1510,16 +1582,14 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     fold,
                     ..
                 } = registers;
+                let (head, run) = split_fold_buffer(fold, words);
+                let run = &mut run[..head[2] as usize];
                 if plan.layout() == SystematicLayout::MessageParityDescending {
-                    if fold[1] > 0 {
-                        packed_reflected_fold_reduce(plan, message, register, fold);
+                    if head[1] > 0 {
+                        packed_reflected_fold_reduce(plan, message, register, head, run);
                     } else {
-                        let fns = encode_kernels(plan);
-                        let words = register.len();
-                        let (head, tail) = fold.split_at_mut(FOLD_HEADER_WORDS + words + 1);
-                        let run = &mut tail[..head[2] as usize];
                         let block_fold = ReflectedBlockFold {
-                            fold: fns.fold_reflected,
+                            fold: encode_kernels(plan).fold_reflected,
                             generator: &head[FOLD_HEADER_WORDS..],
                             inverse: head[0],
                         };
@@ -1527,7 +1597,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     }
                     packed_place_parity_run(plan, message, register, codeword);
                 } else {
-                    packed_fold_reduce(plan, message, register, low, fold);
+                    packed_fold_reduce(plan, message, register, low, head, run);
                     packed_place_codeword(plan, message, register, codeword);
                 }
                 Ok(())
@@ -1579,13 +1649,8 @@ impl SystematicKernel<Fp<2>> for BitVec {
         if block_fold {
             validate_fold_buffer(plan, &registers.fold)?;
             ensure_fold_layout(plan, registers);
-            packed_fold_frames(
-                plan,
-                messages,
-                &registers.low,
-                &mut registers.fold,
-                codewords,
-            );
+            let (head, staging) = split_fold_buffer(&mut registers.fold, registers.low.len());
+            packed_fold_frames(plan, messages, &registers.low, head, staging, codewords);
         } else {
             validate_prepared(
                 bch_encode::bitslice_scratch_words(redundancy),
@@ -1594,6 +1659,122 @@ impl SystematicKernel<Fp<2>> for BitVec {
             packed_bitslice_batch(plan, messages, &mut registers.lanes, codewords);
         }
         Ok(())
+    }
+
+    /// Sizes the register, lane masks and fold staging, and primes the
+    /// code's fold constants for both kernel bundles and both layouts'
+    /// reduction tables.
+    fn workspace_registers(plan: &SystematicPlan<'_, Fp<2>>) -> EncodeRegisters<u64> {
+        let mut registers = unsized_registers();
+        Self::reset_registers(plan, &mut registers);
+        let redundancy = plan.redundancy();
+        if redundancy > 0 {
+            packed_build_lanes(redundancy, &registers.low, &mut registers.lanes);
+            // Clones of the code may run either bundle on one workspace.
+            let portable = PlanKernels {
+                fns: bch_encode::scalar(),
+                choice: EncodeKernelChoice::Portable,
+            };
+            for kernels in [detected_encode_plan_kernels(), portable] {
+                let plan = SystematicPlan {
+                    kernels,
+                    ..plan.clone()
+                };
+                let staging =
+                    fold_staging_words(&plan, plan.preparation.fold_head(&plan), usize::MAX);
+                registers.fold.resize(registers.fold.len().max(staging), 0);
+            }
+        }
+        if Self::family_available(EncodeFamily::TableRemainder, plan) {
+            for &layout in LAYOUTS {
+                plan.preparation.tables(layout, redundancy);
+            }
+        }
+        registers
+    }
+
+    /// Reads constants and tables from the code's preparation; the block fold
+    /// runs every batch, a single message included, in frame groups.
+    fn encode_prevalidated_unchecked(
+        family: EncodeFamily,
+        plan: &SystematicPlan<'_, Fp<2>>,
+        _selectors: &EncodeSelectors,
+        messages: &[Self],
+        registers: Option<&mut EncodeRegisters<u64>>,
+        codewords: &mut [Self],
+    ) {
+        let redundancy = plan.redundancy();
+        if messages.is_empty() {
+            return;
+        }
+        if family == EncodeFamily::BitsliceInterleaved && redundancy > 0 {
+            let words = bch_encode::bitslice_scratch_words(redundancy);
+            let mut lanes = Vec::new();
+            let lanes = match registers {
+                Some(registers) if registers.lanes.len() == words => &mut registers.lanes,
+                _ => {
+                    packed_build_lanes(redundancy, plan.preparation.packed_low(), &mut lanes);
+                    &mut lanes
+                }
+            };
+            return packed_bitslice_batch(plan, messages, lanes, codewords);
+        }
+        let words = redundancy.div_ceil(64);
+        let head = (family == EncodeFamily::ClmulFold && redundancy > 0)
+            .then(|| plan.preparation.fold_head(plan));
+        let staging = head.map_or(0, |head| fold_staging_words(plan, head, messages.len()));
+        // A call-local chunk fold stages whole chunks of at most 256 words (2 KiB).
+        let chunk = head.map_or(0, |head| head[1] as usize);
+        let local = 256usize
+            .checked_div(chunk)
+            .map_or(staging, |n| staging.min(n * chunk));
+        let low = plan.preparation.packed_low();
+        let descending = plan.layout() == SystematicLayout::MessageParityDescending;
+        let tables = (family == EncodeFamily::TableRemainder
+            && redundancy >= TABLE_REMAINDER_BLOCK_BITS)
+            .then(|| plan.preparation.tables(plan.layout(), redundancy));
+        let encode = |register: &mut [u64], staging: &mut [u64]| {
+            if let Some(head) = head.filter(|head| head[1] == 0) {
+                return packed_fold_frames(plan, messages, low, head, staging, codewords);
+            }
+            for (message, codeword) in messages.iter().zip(codewords) {
+                match (head, tables) {
+                    (Some(head), _) if descending => {
+                        packed_reflected_fold_reduce(plan, message, register, head, staging);
+                    }
+                    (Some(head), _) => {
+                        packed_fold_reduce(plan, message, register, low, head, staging)
+                    }
+                    (None, Some(tables)) if descending => {
+                        packed_reflected_table_reduce(plan, message, register, tables);
+                    }
+                    (None, Some(tables)) => {
+                        packed_table_reduce(plan, message, register, low, tables)
+                    }
+                    (None, None) if redundancy > 0 => {
+                        packed_serial_reduce(plan, message, register, low)
+                    }
+                    (None, None) => {}
+                }
+                // The table and fold reductions leave the parity in user order.
+                if head.is_some() || tables.is_some() {
+                    packed_place_parity_run(plan, message, register, codeword);
+                } else {
+                    packed_place_codeword(plan, message, register, codeword);
+                }
+            }
+        };
+        match registers {
+            Some(registers)
+                if registers.register.len() == words && registers.fold.len() >= staging =>
+            {
+                encode(&mut registers.register, &mut registers.fold[..staging]);
+            }
+            _ => with_call_scratch(words + local, |scratch| {
+                let (register, staging) = scratch.split_at_mut(words);
+                encode(register, staging);
+            }),
+        }
     }
 }
 
@@ -2068,20 +2249,59 @@ fn fold_frame_group<F: FiniteField>(
         .unwrap_or_else(|| clmul_fold_frames(plan.redundancy(), plan.dimension()))
 }
 
+/// The accumulator count, run in message blocks and block-fold frame group
+/// `selectors` resolve for `plan`, the defaults where they override none.
+fn fold_geometry(
+    plan: &SystematicPlan<'_, Fp<2>>,
+    selectors: &EncodeSelectors,
+) -> (usize, NonZeroUsize, NonZeroUsize) {
+    let accumulators = fold_accumulators_for(
+        plan.redundancy(),
+        plan.dimension(),
+        selectors.clmul_fold_accumulators(),
+        encode_kernels(plan).fold_in_flight,
+    );
+    let run_blocks = selectors
+        .clmul_fold_run_blocks()
+        .unwrap_or(clmul_fold_run_blocks(plan.dimension()));
+    let frames = if accumulators == 0 {
+        fold_frame_group(plan, selectors)
+    } else {
+        NonZeroUsize::MIN
+    };
+    (accumulators, run_blocks, frames)
+}
+
+/// Words a fold encode of `batch` messages writes beside the fold `head`:
+/// the run, or for the block fold the remainders and runs of one frame group
+/// and an assembled codeword.
+fn fold_staging_words(plan: &SystematicPlan<'_, Fp<2>>, head: &[u64], batch: usize) -> usize {
+    let (accumulators, run, frames) = (head[1] as usize, head[2] as usize, head[3] as usize);
+    if accumulators == 0 {
+        frames.min(batch) * (plan.redundancy().div_ceil(64) + run) + plan.length().div_ceil(64)
+    } else {
+        run
+    }
+}
+
 fn fold_body_words(
     plan: &SystematicPlan<'_, Fp<2>>,
     accumulators: usize,
     run: usize,
     frames: usize,
 ) -> usize {
-    let words = plan.redundancy().div_ceil(64);
+    let header = [0, accumulators as u64, run as u64, frames as u64];
     FOLD_HEADER_WORDS
-        + if accumulators == 0 {
-            frames * (words + run) + plan.length().div_ceil(64)
-        } else {
-            run
-        }
-        + fold_constant_words(accumulators, words)
+        + fold_staging_words(plan, &header, usize::MAX)
+        + fold_constant_words(accumulators, plan.redundancy().div_ceil(64))
+}
+
+/// Splits a prepared fold buffer over `words` remainder words into its header
+/// with constants and the staging after them.
+fn split_fold_buffer(fold: &mut [u64], words: usize) -> (&[u64], &mut [u64]) {
+    let constants = fold_constant_words(fold[1] as usize, words);
+    let (head, staging) = fold.split_at_mut(FOLD_HEADER_WORDS + constants);
+    (head, staging)
 }
 
 /// The reduction constant, accumulator count, run length, frame-group size,
@@ -2419,25 +2639,23 @@ fn packed_reflected_fold_constants(
 /// through [`gf2_kernels_simd::bch_encode::BchFoldChunksFn`], zero blocks
 /// padding the top to a whole chunk, and the accumulator reduces once at the
 /// end; without them each block folds into the remainder through
-/// [`gf2_kernels_simd::bch_encode::BchFoldBlocksFn`]. The blocks are staged
-/// in the run `fold` carries and handed to the kernel a run at a time.
+/// [`gf2_kernels_simd::bch_encode::BchFoldBlocksFn`]. `head` is the fold
+/// header and constants, and the blocks are staged in `run`, whole chunks
+/// long, and handed to the kernel a run at a time.
 fn packed_fold_reduce(
     plan: &SystematicPlan<'_, Fp<2>>,
     message: &BitVec,
     register: &mut [u64],
     low: &[u64],
-    fold: &mut [u64],
+    head: &[u64],
+    run: &mut [u64],
 ) {
     let redundancy = plan.redundancy();
     let fns = encode_kernels(plan);
     let coefficients = message.words();
-    let barrett = fold[0];
-    let accumulators = fold[1] as usize;
-    let capacity = fold[2] as usize;
-    let (head, tail) =
-        fold.split_at_mut(FOLD_HEADER_WORDS + fold_constant_words(accumulators, low.len()));
+    let barrett = head[0];
+    let accumulators = head[1] as usize;
     let constants = &head[FOLD_HEADER_WORDS..][..accumulators * low.len()];
-    let run = &mut tail[..capacity];
     register.fill(0);
     // A zero remainder stays zero through zero blocks, so the fold starts at
     // the block holding the highest nonzero coefficient; a shortened
@@ -2504,23 +2722,23 @@ fn packed_fold_reduce(
 /// $g^*$ multiplies by $x^r$ and reduces. Words below the first nonzero one
 /// leave the accumulator zero, so the chunks start at most $L - 1$ words
 /// below it, those words reading as zero.
+// Out of line: inlined into `encode_prevalidated_unchecked`, its staging loop
+// measured about 2% slower on the DVB-T2 normal frame (indication).
+#[inline(never)]
 fn packed_reflected_fold_reduce(
     plan: &SystematicPlan<'_, Fp<2>>,
     message: &BitVec,
     register: &mut [u64],
-    fold: &mut [u64],
+    head: &[u64],
+    run: &mut [u64],
 ) {
     let redundancy = plan.redundancy();
     let words = register.len();
     let fns = encode_kernels(plan);
-    let accumulators = fold[1] as usize;
-    let capacity = fold[2] as usize;
-    let barrett = fold[0];
-    let (head, tail) =
-        fold.split_at_mut(FOLD_HEADER_WORDS + fold_constant_words(accumulators, words));
+    let accumulators = head[1] as usize;
+    let barrett = head[0];
     let (steps, reflected) = head[FOLD_HEADER_WORDS..].split_at(accumulators * words);
     let (finish, reflected_low) = reflected.split_at(accumulators * words);
-    let run = &mut tail[..capacity];
     register.fill(0);
     let Some(first) = message.find_first_set() else {
         return;
@@ -2626,21 +2844,23 @@ fn highest_message_degree(plan: &SystematicPlan<'_, Fp<2>>, message: &BitVec) ->
     }
 }
 
+/// The block fold of `messages` in frame groups of the fold `head`, over the
+/// [`fold_staging_words`] of `staging`.
 fn packed_fold_frames(
     plan: &SystematicPlan<'_, Fp<2>>,
     messages: &[BitVec],
     low: &[u64],
-    fold: &mut [u64],
+    head: &[u64],
+    staging: &mut [u64],
     codewords: &mut [BitVec],
 ) {
     let redundancy = plan.redundancy();
     let dimension = plan.dimension();
     let words = low.len();
-    let barrett = fold[0];
-    let run = fold[2] as usize;
-    let capacity = fold[3] as usize;
-    let (head, body) = fold.split_at_mut(FOLD_HEADER_WORDS + fold_constant_words(0, words));
-    let (remainders, scratch) = body.split_at_mut(capacity * words);
+    let barrett = head[0];
+    let run = head[2] as usize;
+    let capacity = (head[3] as usize).min(messages.len()).max(1);
+    let (remainders, scratch) = staging.split_at_mut(capacity * words);
     let (blocks, scratch) = scratch.split_at_mut(capacity * run);
     let assembled = &mut scratch[..plan.length().div_ceil(64)];
     if plan.layout() == SystematicLayout::MessageParityDescending {
@@ -2953,7 +3173,7 @@ where
     pub fn systematic_plan(&self, layout: SystematicLayout) -> SystematicPlan<'_, X::Base> {
         SystematicPlan {
             generator: self.generator(),
-            packed_low: self.packed_low(),
+            preparation: self.encode_preparation(),
             zero: self.symbol_zero_ref(),
             length: self.n(),
             dimension: self.k(),
@@ -2968,9 +3188,8 @@ where
     /// systematic coordinates the layout declares. Every coordinate of
     /// `codeword` is written.
     ///
-    /// The encode runs over the calling thread's scratch registers, so
-    /// the call reaches no allocator once that thread has encoded in this
-    /// code's word type, under the [module's allocation contract](self#allocation).
+    /// The encode runs over registers it owns for the call and keeps
+    /// nothing afterwards, under the [module's allocation contract](self#allocation).
     ///
     /// # Errors
     ///
@@ -2985,10 +3204,9 @@ where
     /// # Complexity
     ///
     /// That of the family [`selected_encode_family`](Self::selected_encode_family)
-    /// reports for a batch of one, plus the $O(r)$ register reset and, when
-    /// the thread's scratch was last prepared for another code, that family's
-    /// preparation. [`encode_systematic_with`](Self::encode_systematic_with)
-    /// pays neither.
+    /// reports for a batch of one, plus the $O(r)$ register setup and, on the
+    /// first encode of this code and its clones, that family's preparation.
+    /// [`encode_systematic_with`](Self::encode_systematic_with) pays neither.
     pub fn encode_systematic_into(
         &self,
         message: &S,
@@ -3018,19 +3236,9 @@ where
     }
 
     fn prepare_encode_workspace(&self, layout: SystematicLayout) -> BchEncodeWorkspace<S::Word> {
-        let plan = self.systematic_plan(layout);
-        let mut registers = S::registers(&plan);
-        if S::family_available(EncodeFamily::ClmulFold, &plan) {
-            S::reset_family(
-                EncodeFamily::ClmulFold,
-                &plan,
-                active_encode_selectors(),
-                &mut registers,
-            );
-        }
         BchEncodeWorkspace {
             fingerprint: self.fingerprint(),
-            registers,
+            registers: S::workspace_registers(&self.systematic_plan(layout)),
         }
     }
 
@@ -3077,8 +3285,14 @@ where
         validate_symbol_field(plan.symbol_zero(), message)?;
         validate_symbol_field(plan.symbol_zero(), codeword)?;
         let (family, selectors) = select_family::<X::Base, S>(&plan, 1);
-        S::reset_family(family, &plan, selectors, &mut workspace.registers);
-        S::encode_systematic_family(family, &plan, message, &mut workspace.registers, codeword)?;
+        S::encode_prevalidated_unchecked(
+            family,
+            &plan,
+            selectors,
+            slice::from_ref(message),
+            Some(&mut workspace.registers),
+            slice::from_mut(codeword),
+        );
         Ok(())
     }
 
@@ -3140,12 +3354,12 @@ where
         let plan = self.systematic_plan(layout);
         validate_batch(&plan, messages, codewords)?;
         let (family, selectors) = select_family::<X::Base, S>(&plan, messages.len());
-        encode_partition(
+        S::encode_prevalidated_unchecked(
             family,
-            selectors,
             &plan,
+            selectors,
             messages,
-            &mut workspace.registers,
+            Some(&mut workspace.registers),
             codewords,
         );
         Ok(())
@@ -3177,17 +3391,7 @@ where
         let mut codewords = vec![S::zeroed(plan.length(), plan.symbol_zero()); messages.len()];
         validate_batch(&plan, messages, &codewords)?;
         let (family, selectors) = select_family::<X::Base, S>(&plan, messages.len());
-        with_encode_scratch(|registers: &mut EncodeRegisters<S::Word>| {
-            S::reset_registers(&plan, registers);
-            encode_partition(
-                family,
-                selectors,
-                &plan,
-                messages,
-                registers,
-                &mut codewords,
-            );
-        });
+        S::encode_prevalidated_unchecked(family, &plan, selectors, messages, None, &mut codewords);
         Ok(codewords)
     }
 
@@ -3304,33 +3508,6 @@ where
     )
 }
 
-/// Encodes one worker's contiguous partition under `family`, after
-/// preparing `registers` for it under `selectors`.
-///
-/// Every argument has already passed [`validate_batch`], and `registers` has
-/// the geometry [`SystematicKernel::reset_registers`] gives this plan, so the
-/// kernel cannot reject anything here.
-///
-/// The whole partition goes to
-/// [`SystematicKernel::encode_batch_family`] in one call, which is what lets
-/// a family group frames; the codeword of message $i$ still lands at position
-/// $i$ whatever grouping it chooses.
-fn encode_partition<F, S>(
-    family: EncodeFamily,
-    selectors: &EncodeSelectors,
-    plan: &SystematicPlan<'_, F>,
-    messages: &[S],
-    registers: &mut EncodeRegisters<S::Word>,
-    codewords: &mut [S],
-) where
-    F: FieldIdentity,
-    S: SystematicKernel<F>,
-{
-    S::reset_family(family, plan, selectors, registers);
-    S::encode_batch_family(family, plan, messages, registers, codewords)
-        .expect("a validated batch encodes under its own plan");
-}
-
 /// Encodes `messages` into `codewords` across one contiguous partition per
 /// workspace, every partition running the family the seam selected for the
 /// whole batch.
@@ -3362,12 +3539,12 @@ fn encode_partitions<F, S>(
         codewords,
         workspaces,
         |workspace, items, codewords| {
-            encode_partition(
+            S::encode_prevalidated_unchecked(
                 family,
-                selectors,
                 plan,
+                selectors,
                 &messages[items],
-                &mut workspace.registers,
+                Some(&mut workspace.registers),
                 codewords,
             );
         },
@@ -3383,9 +3560,8 @@ where
     /// Encodes under the default layout, `[message | parity]` in ascending
     /// degree order.
     ///
-    /// The call owns no buffers: it writes the caller's `codeword` and runs
-    /// the recurrence over the calling thread's scratch registers, so a
-    /// repeated encode reaches no allocator.
+    /// The call writes the caller's `codeword` and runs the recurrence over
+    /// registers it owns for the call.
     ///
     /// # Errors
     ///
@@ -3508,7 +3684,7 @@ where
     pub fn plan(&self) -> SystematicPlan<'_, X::Base> {
         SystematicPlan {
             generator: self.code.generator(),
-            packed_low: self.code.packed_low(),
+            preparation: self.code.encode_preparation(),
             zero: self.code.symbol_zero_ref(),
             length: self.code.n(),
             dimension: self.code.k(),
@@ -3859,11 +4035,6 @@ mod tests {
         (5, 0b100101, 31, 26, 1),
         (6, 0b1000011, 63, 57, 1),
         (7, 0b10000011, 127, 64, 10),
-    ];
-
-    const LAYOUTS: &[SystematicLayout] = &[
-        SystematicLayout::MessageParityAscending,
-        SystematicLayout::MessageParityDescending,
     ];
 
     /// [`fold_accumulators_for`] under `plan`'s kernel bundle.
@@ -4894,11 +5065,11 @@ mod tests {
         for &dimension in &boundaries {
             for &redundancy in &boundaries {
                 for &layout in LAYOUTS {
-                    let packed_low = packed_low_words(&generator, redundancy);
+                    let preparation = BchEncodePreparation::new(&generator, redundancy);
                     let zero = Fp::<2>::new(0);
                     let plan = SystematicPlan {
                         generator: &generator,
-                        packed_low: &packed_low,
+                        preparation: &preparation,
                         zero: &zero,
                         length: dimension + redundancy,
                         dimension,
@@ -5459,7 +5630,7 @@ mod tests {
                 coefficients[0] = Fp::<2>::new(1);
                 coefficients[redundancy] = Fp::<2>::new(1);
                 let generator = FieldPoly::new(coefficients);
-                let packed_low = packed_low_words(&generator, redundancy);
+                let preparation = BchEncodePreparation::new(&generator, redundancy);
                 // Above four words only the block fold runs.
                 let chunk = fold_chunk_accumulators(redundancy, kernels.fns.fold_in_flight)
                     .map(NonZeroUsize::get);
@@ -5472,7 +5643,7 @@ mod tests {
                 for dimension in dimensions {
                     let plan = SystematicPlan {
                         generator: &generator,
-                        packed_low: &packed_low,
+                        preparation: &preparation,
                         zero: &Fp::<2>::new(0),
                         length: dimension + redundancy,
                         dimension,
@@ -5497,6 +5668,74 @@ mod tests {
                             family_codewords(&plan, EncodeFamily::TableRemainder, 0, &messages),
                             expected,
                             "table remainder, {context}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_prepared_paths_hold_at_the_word_boundaries() {
+        // Every family through the code's preparation, over call-local and
+        // workspace registers, singly and batched, on both bundles.
+        let portable = PlanKernels {
+            fns: bch_encode::scalar(),
+            choice: EncodeKernelChoice::Portable,
+        };
+        for (kernels, redundancy) in [detected_encode_plan_kernels(), portable]
+            .into_iter()
+            .flat_map(|kernels| [1, 32, 64, 65, 192, 257].map(|r| (kernels, r)))
+        {
+            let generator = FieldPoly::new(
+                (0..=redundancy)
+                    .map(|degree| Fp::<2>::new(u64::from(degree % 3 != 1 || degree == redundancy)))
+                    .collect(),
+            );
+            let preparation = BchEncodePreparation::new(&generator, redundancy);
+            for (dimension, &layout) in [0, 1, 63, 64, 65]
+                .into_iter()
+                .flat_map(|k| LAYOUTS.iter().map(move |l| (k, l)))
+            {
+                let plan = SystematicPlan {
+                    generator: &generator,
+                    preparation: &preparation,
+                    zero: &Fp::<2>::new(0),
+                    length: dimension + redundancy,
+                    dimension,
+                    layout,
+                    kernels,
+                };
+                let messages = match dimension {
+                    0 => vec![BitVec::zeros(0)],
+                    _ => boundary_messages(dimension, (dimension * redundancy) as u64),
+                };
+                let expected = bit_serial_codewords(&plan, &messages);
+                let mut workspace = BitVec::workspace_registers(&plan);
+                for (&family, batch) in EncodeFamily::REGISTERED
+                    .iter()
+                    .flat_map(|f| [(f, 1), (f, messages.len())])
+                {
+                    for mut registers in [None, Some(&mut workspace)] {
+                        let mut codewords = vec![BitVec::ones(plan.length()); messages.len()];
+                        for (messages, codewords) in
+                            messages.chunks(batch).zip(codewords.chunks_mut(batch))
+                        {
+                            let registers = registers.as_deref_mut();
+                            BitVec::encode_prevalidated_unchecked(
+                                family,
+                                &plan,
+                                STRUCTURAL_SELECTORS,
+                                messages,
+                                registers,
+                                codewords,
+                            );
+                        }
+                        let context = format!("{family}, k = {dimension}, r = {redundancy}, {layout:?}, batch {batch}");
+                        assert_eq!(
+                            codewords, expected,
+                            "{context}, {} kernels",
+                            kernels.fns.name
                         );
                     }
                 }
@@ -5745,10 +5984,9 @@ mod tests {
     }
 
     #[test]
-    fn every_supplied_workspace_encodes_its_own_partition() {
-        // Batch lengths the worker count does not divide: a partition of
-        // ceil(count / workers) messages yields fewer partitions than there
-        // are workspaces and leaves the last ones idle.
+    fn batches_the_worker_count_does_not_divide_match_the_sequential_path() {
+        // Batch lengths the worker count does not divide, so some workspaces
+        // stay idle; gf2-core's partition tests own the placement.
         let code = binary_narrow_sense(6, 0b1000011, 7);
         let layout = SystematicLayout::default();
 
@@ -5769,67 +6007,6 @@ mod tests {
             assert_eq!(
                 codewords, expected,
                 "a {count}-message batch at {workers} workers must match the sequential path"
-            );
-
-            // A worker whose low coefficients are cleared runs the recurrence
-            // with no feedback and writes zero parity, so the positions that
-            // differ from the reference are exactly the ones it wrote. Reading
-            // a partition off the output that way needs every reference parity
-            // to be nonzero.
-            for codeword in &expected {
-                assert!(
-                    (code.k()..code.n()).any(|user| codeword.get(user)),
-                    "a cleared worker's output is distinguishable only where the \
-                     reference parity is nonzero"
-                );
-            }
-
-            let mut partitions: Vec<std::ops::Range<usize>> = Vec::with_capacity(workers.get());
-            for worker in 0..workers.get() {
-                let mut workspaces = code
-                    .encode_workspaces(workers)
-                    .expect("encode workspace preparation");
-                workspaces[worker].registers.low.fill(0);
-                let mut codewords = vec![BitVec::zeros(code.n()); count];
-                LayoutView::new(code.clone(), layout)
-                    .encode_batch_parallel_into(&messages, &mut workspaces, &mut codewords)
-                    .expect("a validated batch encodes");
-
-                let written: Vec<usize> = (0..count)
-                    .filter(|&index| codewords[index] != expected[index])
-                    .collect();
-                let (Some(&first), Some(&last)) = (written.first(), written.last()) else {
-                    panic!("workspace {worker} of {workers} encoded no message of {count}");
-                };
-                assert_eq!(
-                    last - first + 1,
-                    written.len(),
-                    "workspace {worker} of {workers} wrote a discontiguous set of positions"
-                );
-                partitions.push(first..last + 1);
-            }
-
-            assert_eq!(
-                partitions[0].start, 0,
-                "the first partition starts the batch"
-            );
-            assert_eq!(
-                partitions[workers.get() - 1].end,
-                count,
-                "the last partition ends the batch"
-            );
-            for pair in partitions.windows(2) {
-                assert_eq!(
-                    pair[0].end, pair[1].start,
-                    "partitions must abut: {partitions:?}"
-                );
-            }
-            let lengths: Vec<usize> = partitions.iter().map(|range| range.len()).collect();
-            let longest = lengths.iter().max().expect("a positive worker count");
-            let shortest = lengths.iter().min().expect("a positive worker count");
-            assert!(
-                longest - shortest <= 1,
-                "a {count}-message batch over {workers} workers must be balanced, got {lengths:?}"
             );
         }
     }
@@ -5860,93 +6037,37 @@ mod tests {
         register_shape(workspace.registers())
     }
 
-    /// That snapshot for the scratch registers the calling thread holds for
-    /// `W`, or `None` before this thread has encoded in that word type.
-    ///
-    /// Those registers are the only buffers an entry point that takes no
-    /// workspace can allocate.
-    fn scratch_shape<W: 'static>() -> Option<Vec<(usize, usize, usize)>> {
-        crate::bch::encode::encode_scratch_shape::<W>()
-    }
-
     #[test]
-    fn repeated_encodes_without_a_workspace_reuse_one_scratch() {
+    fn clones_and_views_share_one_preparation() {
         let code = binary_narrow_sense(7, 0b10000011, 21);
-        let mut codeword = BitVec::zeros(code.n());
-
-        BlockEncoder::encode_into(&code, &seeded_bits(code.k(), 1), &mut codeword)
-            .expect("a k-bit message encodes");
-        let shape = scratch_shape::<u64>().expect("the first packed encode sizes the scratch");
-
-        for round in 0..64u64 {
-            let message = seeded_bits(code.k(), round | 1);
-            BlockEncoder::encode_into(&code, &message, &mut codeword)
-                .expect("a k-bit message encodes");
+        let clone = code.clone();
+        let view = LayoutView::new(code.clone(), SystematicLayout::MessageParityDescending);
+        let portable = force_scalar_encode_kernels(code.clone(), true);
+        let head = |code: &BinaryBchCode| {
+            let plan = code.systematic_plan(SystematicLayout::default());
+            plan.preparation.fold_head(&plan).as_ptr()
+        };
+        // The clone and the view read the constants the first encode built,
+        // and a clone held on the portable bundle prepares that bundle's slot.
+        assert!(head(&clone) == head(&code) && head(view.code()) == head(&code));
+        let accelerated = encode_kernels_accelerated(&code.systematic_plan(Default::default()));
+        assert_eq!(head(&portable) == head(&code), !accelerated);
+        let message = seeded_bits(code.k(), 3);
+        for &layout in LAYOUTS {
+            let expected = code.encode_systematic(&message, layout).unwrap();
+            assert_eq!(clone.encode_systematic(&message, layout).unwrap(), expected);
             assert_eq!(
-                scratch_shape::<u64>().as_ref(),
-                Some(&shape),
-                "encode_into must not move or grow the thread's scratch"
+                portable.encode_systematic(&message, layout).unwrap(),
+                expected
             );
-
-            for &layout in LAYOUTS {
-                code.encode_systematic_into(&message, layout, &mut codeword)
-                    .expect("a k-bit message encodes");
-                code.encode_systematic(&message, layout)
-                    .expect("a k-bit message encodes");
-                assert_eq!(
-                    scratch_shape::<u64>().as_ref(),
-                    Some(&shape),
-                    "no workspace-free entry point may move or grow the thread's scratch"
-                );
-            }
-        }
-
-        let messages = seeded_bit_batch(code.k(), 16, 5);
-        LayoutView::new(code.clone(), SystematicLayout::default())
-            .encode_batch(&messages)
-            .expect("a validated batch encodes");
-        assert_eq!(
-            scratch_shape::<u64>().as_ref(),
-            Some(&shape),
-            "the allocating batch must not move or grow the thread's scratch"
-        );
-    }
-
-    #[test]
-    fn a_field_generic_scratch_is_reused_too() {
-        let code = gf5_code(5);
-        let alphabet: Vec<Fp<5>> = (0..5).map(Fp::<5>::new).collect();
-        let mut codeword = FieldVec::zeros_from(code.n(), &Fp::<5>::new(0));
-
-        BlockEncoder::encode_into(
-            &code,
-            &seeded_symbols(&alphabet, code.k(), 1),
-            &mut codeword,
-        )
-        .expect("a k-symbol message encodes");
-        let shape =
-            scratch_shape::<Fp<5>>().expect("the first field-generic encode sizes the scratch");
-
-        for round in 0..32u64 {
-            let message = seeded_symbols(&alphabet, code.k(), round | 1);
-            for &layout in LAYOUTS {
-                code.encode_systematic_into(&message, layout, &mut codeword)
-                    .expect("a k-symbol message encodes");
-                assert_eq!(
-                    scratch_shape::<Fp<5>>().as_ref(),
-                    Some(&shape),
-                    "no buffer moved or grew"
-                );
-            }
         }
     }
 
     #[test]
-    fn interleaved_codes_reset_the_shared_scratch() {
-        // One thread's scratch serves every code it encodes, so an encode
-        // that reused another code's coefficients or register length instead
-        // of resetting them shows up as a wrong codeword here. The oracle is
-        // the workspace path, which owns registers of its own.
+    fn interleaved_codes_encode_from_their_own_preparation() {
+        // Each code reads its own preparation, so an encode that read another
+        // code's constants shows up as a wrong codeword here. The oracle is
+        // the workspace path.
         let codes = [
             binary_narrow_sense(4, 0b10011, 5),
             binary_narrow_sense(7, 0b10000011, 21),
@@ -5969,7 +6090,7 @@ mod tests {
                     .expect("a k-bit message encodes");
                 assert_eq!(
                     codeword, expected,
-                    "the shared scratch must be reset to the encoding code's registers"
+                    "each code encodes from its own preparation"
                 );
             }
         }
@@ -5977,9 +6098,8 @@ mod tests {
 
     #[test]
     fn concurrent_encodes_without_a_workspace_agree() {
-        // `encode_into` takes `&self` and the scratch it runs over lives in
-        // thread-local storage, so threads sharing one code neither wait on
-        // each other nor read each other's registers.
+        // `encode_into` takes `&self`: threads share the code's preparation
+        // and own their registers.
         let code = binary_narrow_sense(6, 0b1000011, 7);
         let messages = seeded_bit_batch(code.k(), 24, 0x8F68_699B);
         let expected = LayoutView::new(code.clone(), SystematicLayout::default())
@@ -6100,9 +6220,9 @@ mod tests {
             let code = binary_narrow_sense(m, modulus, distance);
             let plan = code.systematic_plan(SystematicLayout::default());
             let redundancy = plan.redundancy();
-            assert_eq!(plan.packed_low.len(), redundancy.div_ceil(64));
+            assert_eq!(plan.preparation.packed_low().len(), redundancy.div_ceil(64));
             for degree in 0..redundancy.div_ceil(64) * 64 {
-                let bit = (plan.packed_low[degree / 64] >> (degree % 64)) & 1 == 1;
+                let bit = (plan.preparation.packed_low()[degree / 64] >> (degree % 64)) & 1 == 1;
                 let expected = degree < redundancy && plan.low_coefficient(degree).is_one();
                 assert_eq!(bit, expected, "m={m} degree {degree}");
             }
@@ -6110,11 +6230,11 @@ mod tests {
     }
 
     #[test]
-    fn a_workspace_single_encode_runs_the_family_a_batch_of_one_selects() {
+    fn a_workspace_single_encode_reads_the_codes_preparation() {
         // The redundancy admits every family, so a batch of one selects one
-        // that reads prepared state. A workspace stripped of the table and
-        // fold state gets back the selected family's state alone, which only
-        // an encode under that family prepares.
+        // that reads prepared state. A workspace stripped of its table and
+        // fold buffers still encodes: the constants are the code's, and the
+        // staging falls back to the call's own.
         let code = binary_narrow_sense(8, 0b100011101, 9);
         let layout = SystematicLayout::default();
         let family = LayoutView::new(code.clone(), layout).selected_encode_family(1);
@@ -6131,24 +6251,14 @@ mod tests {
         let mut codeword = BitVec::zeros(code.n());
         code.encode_systematic_with(&message, layout, &mut workspace, &mut codeword)
             .expect("a prepared workspace encodes");
-        assert_eq!(
-            codeword, expected,
-            "the workspace path writes the codeword the scratch path writes"
-        );
+        assert_eq!(codeword, expected);
 
         workspace.registers.tables.clear();
         workspace.registers.fold.clear();
         code.encode_systematic_with(&message, layout, &mut workspace, &mut codeword)
-            .expect("the selected family prepares its own state");
+            .expect("the code's preparation serves the encode");
         assert_eq!(codeword, expected);
-        assert_eq!(
-            !workspace.registers.tables.is_empty(),
-            family == EncodeFamily::TableRemainder
-        );
-        assert_eq!(
-            !workspace.registers.fold.is_empty(),
-            family == EncodeFamily::ClmulFold
-        );
+        assert!(workspace.registers.tables.is_empty() && workspace.registers.fold.is_empty());
     }
 
     #[test]
