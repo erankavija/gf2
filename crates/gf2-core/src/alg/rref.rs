@@ -129,8 +129,10 @@ impl TableSchedule {
         self.table_bits.clamp(1, 10)
     }
 
-    /// Tables per ascending stripe whose table rows hold `suffix_words` words.
-    fn tables(self, suffix_words: usize) -> usize {
+    /// Tables per ascending stripe whose table rows hold `suffix_words` words:
+    /// as many as `table_bytes` holds, at least one and at most the fused
+    /// maximum for `table_bits`.
+    pub fn tables(self, suffix_words: usize) -> usize {
         let table_bytes = (suffix_words.max(1) * 8) << self.bits();
         (self.table_bytes / table_bytes).clamp(1, (64 / self.bits()).min(FUSED_SOURCES))
     }
