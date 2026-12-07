@@ -1671,9 +1671,13 @@ impl SystematicKernel<Fp<2>> for BitVec {
         if redundancy > 0 {
             packed_build_lanes(redundancy, &registers.low, &mut registers.lanes);
             // Clones of the code may run either bundle on one workspace.
-            for kernels in [detected_encode_kernels(), bch_encode::scalar()] {
+            let portable = PlanKernels {
+                fns: bch_encode::scalar(),
+                choice: EncodeKernelChoice::Portable,
+            };
+            for kernels in [detected_encode_plan_kernels(), portable] {
                 let plan = SystematicPlan {
-                    kernels: PlanKernels(kernels),
+                    kernels,
                     ..plan.clone()
                 };
                 let staging =
@@ -5675,7 +5679,11 @@ mod tests {
     fn the_prepared_paths_hold_at_the_word_boundaries() {
         // Every family through the code's preparation, over call-local and
         // workspace registers, singly and batched, on both bundles.
-        for (kernels, redundancy) in [detected_encode_kernels(), bch_encode::scalar()]
+        let portable = PlanKernels {
+            fns: bch_encode::scalar(),
+            choice: EncodeKernelChoice::Portable,
+        };
+        for (kernels, redundancy) in [detected_encode_plan_kernels(), portable]
             .into_iter()
             .flat_map(|kernels| [1, 32, 64, 65, 192, 257].map(|r| (kernels, r)))
         {
@@ -5696,7 +5704,7 @@ mod tests {
                     length: dimension + redundancy,
                     dimension,
                     layout,
-                    kernels: PlanKernels(kernels),
+                    kernels,
                 };
                 let messages = match dimension {
                     0 => vec![BitVec::zeros(0)],
@@ -5724,7 +5732,11 @@ mod tests {
                             );
                         }
                         let context = format!("{family}, k = {dimension}, r = {redundancy}, {layout:?}, batch {batch}");
-                        assert_eq!(codewords, expected, "{context}, {} kernels", kernels.name);
+                        assert_eq!(
+                            codewords, expected,
+                            "{context}, {} kernels",
+                            kernels.fns.name
+                        );
                     }
                 }
             }
