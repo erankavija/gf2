@@ -2400,6 +2400,28 @@ fn wide_base_dispatch(force_digits: bool) {
 }
 
 #[cfg(all(feature = "simd", feature = "parallel"))]
+fn observation_excludes_a_sibling_run_while_waiting() {
+    // One worker: the waiting call's yield runs the joined sibling on its thread.
+    let bound = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
+    let zero = Fp::<251>::zero();
+    let a = matrix(4, 64, 0x251a, &zero, &coordinate::<251>);
+    let b = matrix(64, bound, 0x251b, &zero, &coordinate::<251>);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let ((yielded, waiting), (_, sibling)) = pool.install(|| {
+        rayon::join(
+            || observe_gemm(rayon::yield_now),
+            || observe_gemm(|| gemm(&a, &b)),
+        )
+    });
+    assert_eq!(yielded, Some(rayon::Yield::Executed));
+    assert!(sibling.prime_route().is_some());
+    assert!(waiting.prime_route().is_none() && waiting.tiles().is_empty());
+}
+
+#[cfg(all(feature = "simd", feature = "parallel"))]
 fn wide_batch_dispatch(explicit_cutoff: bool) {
     use gf2_core::field::panel_gemm::parallel_base_products;
     use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
@@ -2641,6 +2663,11 @@ support::fresh_tuning_test!(
     {
         #[cfg(all(feature = "simd", feature = "parallel"))]
         wide_batch_dispatch(true);
+    },
+    observation_excludes_sibling_run_while_waiting,
+    {
+        #[cfg(all(feature = "simd", feature = "parallel"))]
+        observation_excludes_a_sibling_run_while_waiting();
     },
     forced_digit_quadratic_boundaries,
     {

@@ -1918,13 +1918,11 @@ fn record_gemm_tiles(site: GemmTileSite, row_tile: usize, col_tile: usize) {
 ///
 /// The observation covers exactly the work `f` runs, on the calling thread
 /// and on pool workers running its panel base products; concurrent callers
-/// observe only their own calls. A nested call also reports to the enclosing
-/// one.
+/// observe only their own calls. A nested call reports only to its own
+/// caller: a pool task that runs while this call waits may be unrelated to it.
 #[cfg(any(test, feature = "test-support"))]
 pub fn observe_gemm<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
-    let (result, observed) = isolate_gemm_observation(f);
-    merge_gemm_observation(observed);
-    (result, observed)
+    isolate_gemm_observation(f)
 }
 
 /// Runs `f` in a fresh observation frame and restores the enclosing frame
