@@ -372,6 +372,41 @@ fn byte_lane_prime_gemm_long_inner_dimensions() {
     prime_gemm_long_boundaries::<241>();
 }
 
+#[test]
+fn byte_lane_row_finish_at_accumulator_bound_and_fringes() {
+    use gf2_kernels_simd::fp_small::{gemm_row_panel_scalar, SmallPrimeGemmRowPanelFn};
+
+    const P: u8 = 251;
+    let cap = byte_lane_inner_dimensions::<251>()[0];
+    for k in [0, 1, 63, 64, 65, usize::from(P - 1), cap, cap + 1] {
+        let a = vec![P - 1; k];
+        for n in [3, 4, 5, 6, 7] {
+            let mut bt = vec![P - 1; n * k];
+            // Distinct near-maximal dots expose output permutations. At k=cap+1
+            // the first dot exceeds u32::MAX before the chunk residues merge.
+            if k != 0 {
+                for j in 0..n {
+                    bt[(j + 1) * k - 1] -= j as u8;
+                }
+            }
+            let check = |kernel: SmallPrimeGemmRowPanelFn| {
+                let mut out = vec![P; n];
+                kernel(&a, &bt, k, n, P, &mut out);
+                for (j, byte) in out.into_iter().enumerate() {
+                    // Every product is 1 mod p except the final one, 1+j.
+                    let expected = if k == 0 { 0 } else { (k + j) % usize::from(P) };
+                    assert_eq!(usize::from(byte), expected, "k={k} n={n} j={j}");
+                }
+            };
+            check(gemm_row_panel_scalar);
+            #[cfg(feature = "simd")]
+            if let Some(fns) = gf2_kernels_simd::fp_small::detect() {
+                check(fns.gemm_row_panel_fn);
+            }
+        }
+    }
+}
+
 #[cfg(feature = "simd")]
 fn prime_gemm_storage_long_boundaries<const P: u64>() {
     let Some(fns) = gf2_kernels_simd::fp_small::detect() else {

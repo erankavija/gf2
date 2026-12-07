@@ -18,6 +18,23 @@ mod support;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
+#[test]
+fn warm_byte_lane_product_reuses_packed_storage() {
+    type F = Fp<7>;
+    // A MiB-scale packed right operand, with both dot and output fringes.
+    let (m, k, n) = (3, 1025, 1023);
+    let a = vec![F::one(); m * k];
+    let b = vec![F::one(); k * n];
+    let mut out = vec![F::zero(); m * n];
+    let product = |out: &mut [F]| F::try_simd_gemm_row_major(&a, &b, m, k, n, out);
+    assert!(product(&mut out));
+    out.fill(F::zero());
+    let (used, requests) = count(|| product(&mut out));
+    assert!(used);
+    assert!(requests.is_zero(), "warm byte-lane product: {requests:?}");
+    assert!(out.iter().all(|&x| x == F::new(k as u64)));
+}
+
 fn check<const D: usize, C: ConstQuotientConfig<D>>(threshold: PanelThreshold, retained: bool) {
     type F<const D: usize, C> = ConstQuotient<D, C>;
     let n = 64;
