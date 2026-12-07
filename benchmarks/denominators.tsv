@@ -64,5 +64,6 @@ flint	minpoly	prime:2147483647	4096	pinned
 # Source: @/issue/100ac24f
 flint	charpoly	prime:1000003	4096	none
 flint	charpoly	prime:4294967291	4096	none
+flint	minpoly	prime:4294967291	4096	pinned
 fflas	charpoly	prime:4294967291	4096	none
 linbox	charpoly	prime:4294967291	4096	none
