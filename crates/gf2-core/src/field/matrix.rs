@@ -1001,6 +1001,18 @@ pub struct MatView<'a, F> {
 }
 
 impl<'a, F: FiniteField> MatView<'a, F> {
+    pub(crate) fn from_rows(data: &'a [F], cols: usize) -> Self {
+        let rows = data.len() / cols;
+        Self {
+            data,
+            parent_cols: cols,
+            row_offset: 0,
+            col_offset: 0,
+            rows,
+            cols,
+        }
+    }
+
     /// Number of rows in the view.
     #[inline]
     pub fn rows(&self) -> usize {
@@ -1125,6 +1137,18 @@ pub struct MatViewMut<'a, F> {
 }
 
 impl<'a, F: FiniteField> MatViewMut<'a, F> {
+    pub(crate) fn from_rows(data: &'a mut [F], cols: usize) -> Self {
+        let rows = data.len() / cols;
+        Self {
+            data,
+            parent_cols: cols,
+            row_offset: 0,
+            col_offset: 0,
+            rows,
+            cols,
+        }
+    }
+
     /// Row count.
     #[inline]
     pub fn rows(&self) -> usize {
@@ -1164,7 +1188,6 @@ impl<'a, F: FiniteField> MatViewMut<'a, F> {
         self.data[idx] = v;
     }
 
-    #[cfg(not(verify_lean))]
     pub(crate) fn row_slice_mut(&mut self, r: usize) -> &mut [F] {
         assert!(r < self.rows);
         let start = (self.row_offset + r) * self.parent_cols + self.col_offset;
@@ -3748,6 +3771,29 @@ mod tests {
         const M: usize = 4;
         const MODULUS: [u64; 1] = [0b0011];
         const NAME: &'static str = "MatScalarGf2m4Cfg";
+    }
+
+    #[test]
+    fn small_degree_schur_uses_strided_operands_in_place() {
+        type W = crate::gf2m::Gf2mWide<1, MatScalarGf2m4Cfg>;
+        let left = FieldMatrix::<W>::identity(67);
+        let right =
+            crate::bench_seed::gf2m_wide_1_matrix_from_seed::<MatScalarGf2m4Cfg>(68, 69, 13);
+        let mut out = right.clone();
+        let mut expected = out.clone();
+        for row in 0..65 {
+            for col in 0..65 {
+                expected.row_mut(row + 2)[col + 1] += right.get(row + 1, col + 3);
+            }
+        }
+        reset_fieldmatrix_new_count();
+        assert!(W::try_simd_schur_update(
+            &left.submat(1..66, 1..66),
+            &right.submat(1..66, 3..68),
+            &mut out.submat_mut(2..67, 1..66),
+        ));
+        assert_eq!(out, expected);
+        assert_eq!(fieldmatrix_new_count(), 0);
     }
 
     #[test]

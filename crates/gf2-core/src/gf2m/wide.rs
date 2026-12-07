@@ -689,24 +689,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             assert_eq!((out.rows(), out.cols()), (m, n));
             // Schur updates can be wide. Stream cache-sized output tiles.
             options.route = SkinnyOutputRoute::ForceSkinny;
-            let left = a.to_owned();
-            let right = b.to_owned();
-            let mut product = vec![Self::zero(); m * n];
-            if !super::newton_john::try_gemm(
-                left.as_data_slice(),
-                right.as_data_slice(),
-                super::byte_table::GemmShape { m, k, n },
-                &mut product,
-                Some(options),
-            ) {
-                return false;
-            }
-            for (i, row) in product.chunks_exact(n).enumerate() {
-                for (dst, &value) in out.row_slice_mut(i).iter_mut().zip(row) {
-                    *dst += value;
-                }
-            }
-            return true;
+            let mut work = super::newton_john::Workspace::default();
+            return work.product::<true, N, Cfg>(a, b, out, Some(options));
         }
         super::elimination::schur(a, b, out)
     }
@@ -863,7 +847,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
         match Cfg::M {
             2..=7 => {
-                let accepted = super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out, None);
+                let accepted = super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
                 #[cfg(any(test, feature = "test-support"))]
                 super::newton_john::record_route(accepted);
                 return accepted;
