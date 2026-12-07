@@ -184,6 +184,14 @@ pub struct FieldMatrix<F: FiniteField> {
     data: FieldVec<F>,
 }
 
+/// Multiplies every entry of `entries` by `factor` in place.
+#[inline]
+pub(crate) fn scale_slice<F: FiniteField>(entries: &mut [F], factor: &F) {
+    for e in entries {
+        *e = e.clone() * factor;
+    }
+}
+
 impl<F: FiniteField> FieldMatrix<F> {
     /// Creates an `rows × cols` matrix with every entry equal to `fill`.
     pub fn new(rows: usize, cols: usize, fill: F) -> Self {

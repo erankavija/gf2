@@ -9,8 +9,8 @@ use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::matrix::GemmTilePair;
 use crate::field::matrix::{
-    try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations, Transposed,
-    GEMM_COL_TILE, GEMM_ROW_TILE,
+    scale_slice, try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations,
+    Transposed, GEMM_COL_TILE, GEMM_ROW_TILE,
 };
 use crate::field::vec::dot_product_slices;
 use crate::field::{ConstField, FieldVec, FiniteField};
@@ -1619,7 +1619,8 @@ impl<F: FiniteField> Mul<&FieldVec<F>> for &FieldMatrix<F> {
     /// # Panics
     ///
     /// As [`FieldMatrix::matvec`]: if `x.len() != self.cols()`, or for a
-    /// matrix with rows and no columns over a field without a zero witness.
+    /// matrix with rows and no columns over a field without a zero witness,
+    /// or if the entries belong to different runtime fields.
     fn mul(self, x: &FieldVec<F>) -> FieldVec<F> {
         self.matvec(x)
     }
@@ -1646,7 +1647,8 @@ impl<F: FiniteField> AddAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     ///
     /// # Panics
     ///
-    /// Panics if `self.shape() != rhs.shape()`.
+    /// Panics if `self.shape() != rhs.shape()`, or if the entries belong to
+    /// different runtime fields.
     fn add_assign(&mut self, rhs: &FieldMatrix<F>) {
         assert!(
             self.shape() == rhs.shape(),
@@ -1663,7 +1665,8 @@ impl<F: FiniteField> SubAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     ///
     /// # Panics
     ///
-    /// Panics if `self.shape() != rhs.shape()`.
+    /// Panics if `self.shape() != rhs.shape()`, or if the entries belong to
+    /// different runtime fields.
     fn sub_assign(&mut self, rhs: &FieldMatrix<F>) {
         assert!(
             self.shape() == rhs.shape(),
@@ -1677,10 +1680,12 @@ impl<F: FiniteField> SubAssign<&FieldMatrix<F>> for FieldMatrix<F> {
 
 impl<F: FiniteField> MulAssign<F> for FieldMatrix<F> {
     /// Multiplies every entry by `factor` in place, without allocating.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the entries and `factor` belong to different runtime fields.
     fn mul_assign(&mut self, factor: F) {
-        for x in self.as_data_mut_slice() {
-            *x = x.clone() * &factor;
-        }
+        scale_slice(self.as_data_mut_slice(), &factor);
     }
 }
 

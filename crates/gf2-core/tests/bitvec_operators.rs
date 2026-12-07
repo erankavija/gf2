@@ -14,10 +14,12 @@ fn pattern(len: usize, f: impl Fn(usize) -> bool) -> BitVec {
     v
 }
 
+/// Bit 64 is set in the first operand and clear in the second, so at length 65
+/// AND changes the second word of `a op= b` and OR and XOR change it of `b op= a`.
 fn operands(len: usize) -> (BitVec, BitVec) {
     (
         pattern(len, |i| (i * 7 + 3) % 5 < 2),
-        pattern(len, |i| (i * 11 + 1) % 3 == 0),
+        pattern(len, |i| i != 64 && (i * 11 + 1) % 3 == 0),
     )
 }
 
@@ -37,39 +39,45 @@ fn assert_bits(v: &BitVec, len: usize, expected: impl Fn(usize) -> bool) {
 #[test]
 fn xor_assign_matches_bitwise_reference() {
     for len in LENGTHS {
-        let (mut a, b) = operands(len);
-        let reference = a.clone();
-        a ^= &b;
-        assert_bits(&a, len, |i| reference.get(i) ^ b.get(i));
-        let mut named = reference.clone();
-        named.xor_into(&b);
-        assert_eq!(named, a);
+        let (x, y) = operands(len);
+        for (mut a, b) in [(x.clone(), y.clone()), (y, x)] {
+            let reference = a.clone();
+            a ^= &b;
+            assert_bits(&a, len, |i| reference.get(i) ^ b.get(i));
+            let mut named = reference.clone();
+            named.xor_into(&b);
+            assert_eq!(named, a);
+        }
     }
 }
 
 #[test]
 fn and_assign_matches_bitwise_reference() {
     for len in LENGTHS {
-        let (mut a, b) = operands(len);
-        let reference = a.clone();
-        a &= &b;
-        assert_bits(&a, len, |i| reference.get(i) & b.get(i));
-        let mut named = reference.clone();
-        named.and_into(&b);
-        assert_eq!(named, a);
+        let (x, y) = operands(len);
+        for (mut a, b) in [(x.clone(), y.clone()), (y, x)] {
+            let reference = a.clone();
+            a &= &b;
+            assert_bits(&a, len, |i| reference.get(i) & b.get(i));
+            let mut named = reference.clone();
+            named.and_into(&b);
+            assert_eq!(named, a);
+        }
     }
 }
 
 #[test]
 fn or_assign_matches_bitwise_reference() {
     for len in LENGTHS {
-        let (mut a, b) = operands(len);
-        let reference = a.clone();
-        a |= &b;
-        assert_bits(&a, len, |i| reference.get(i) | b.get(i));
-        let mut named = reference.clone();
-        named.or_into(&b);
-        assert_eq!(named, a);
+        let (x, y) = operands(len);
+        for (mut a, b) in [(x.clone(), y.clone()), (y, x)] {
+            let reference = a.clone();
+            a |= &b;
+            assert_bits(&a, len, |i| reference.get(i) | b.get(i));
+            let mut named = reference.clone();
+            named.or_into(&b);
+            assert_eq!(named, a);
+        }
     }
 }
 
