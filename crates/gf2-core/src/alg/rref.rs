@@ -7,7 +7,6 @@ use std::fmt;
 use crate::bitvec::packed_window;
 use crate::matrix::BitMatrix;
 use crate::BitVec;
-use gf2_kernels_simd::TableRowIndex;
 
 /// Result of reduced row echelon form computation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -352,10 +351,10 @@ fn fused_elimination(
             for table in tables.chunks_exact_mut(entries * suffix) {
                 table[..suffix].fill(0);
             }
-            let mut mask = 0;
+            let mut pivot_mask = 0;
             for (row, &col) in stripe.clone().zip(&pivots[stripe.clone()]) {
                 let pos = col - lo;
-                mask |= 1u64 << pos;
+                pivot_mask |= 1u64 << pos;
                 let group = pos / bits;
                 let table = &mut tables[group * entries * suffix..][..entries * suffix];
                 extend_table(table, pos % bits, &work.row_words(row)[first_word..]);
@@ -364,7 +363,8 @@ fn fused_elimination(
                 xor_table_rows(
                     work.row_words_block_mut(block.start, block.len()),
                     stride,
-                    TableRowIndex::Window { lo, mask },
+                    lo,
+                    pivot_mask,
                     &tables,
                     bits,
                     groups,
@@ -457,6 +457,7 @@ const FUSED_SOURCES: usize = 8;
 /// Reuses one combination table and its index scratch across stripes.
 pub(super) struct SingleTableUpdate {
     xor_rows: gf2_kernels_simd::XorTableRowsFn,
+    xor_rows_indexed: gf2_kernels_simd::XorTableRowsIndexedFn,
     table: Vec<u64>,
     indices: Vec<usize>,
     coefficients: Vec<usize>,
@@ -467,6 +468,7 @@ impl SingleTableUpdate {
     pub(super) fn new(stride: usize) -> Self {
         Self {
             xor_rows: crate::kernels::ops::resolve_xor_table_rows(stride),
+            xor_rows_indexed: crate::kernels::ops::resolve_xor_table_rows_indexed(stride),
             table: Vec::new(),
             indices: Vec::new(),
             coefficients: Vec::new(),
@@ -549,25 +551,21 @@ impl SingleTableUpdate {
                 return;
             }
             let block = work.row_words_block_mut(range.start, range.len());
-            let index = if direct {
-                TableRowIndex::Window { lo, mask }
-            } else {
-                self.indices.resize(range.len(), 0);
-                let keyed = block.chunks_exact(stride).zip(&mut self.indices);
-                for (i, (row, index)) in keyed.enumerate() {
-                    let mut key = pattern(&row[first_word..]);
-                    if FORWARD_ONLY && key != 0 {
-                        key = self.coefficients[key];
-                        record(range.start + i, key);
-                    }
-                    *index = key;
+            if direct {
+                (self.xor_rows)(block, stride, lo, mask, &self.table, bits, 1);
+                return;
+            }
+            self.indices.resize(range.len(), 0);
+            let keyed = block.chunks_exact(stride).zip(&mut self.indices);
+            for (i, (row, index)) in keyed.enumerate() {
+                let mut key = pattern(&row[first_word..]);
+                if FORWARD_ONLY && key != 0 {
+                    key = self.coefficients[key];
+                    record(range.start + i, key);
                 }
-                TableRowIndex::Indices {
-                    first_word,
-                    rows: &self.indices,
-                }
-            };
-            (self.xor_rows)(block, stride, index, &self.table, bits, 1);
+                *index = key;
+            }
+            (self.xor_rows_indexed)(block, stride, first_word, &self.indices, &self.table);
         };
         if !FORWARD_ONLY {
             update(0..start);

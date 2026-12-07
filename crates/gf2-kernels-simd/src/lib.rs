@@ -55,7 +55,10 @@ pub mod transpose;
 pub use clmul_scalar::clmul_u64_scalar;
 pub use m4rm::m4rm_gray_build_scalar;
 pub use prefetch::prefetch_read_l1;
-pub use table_rows::{xor_sources_scalar, xor_table_rows_scalar, TableRowIndex, XorTableRowsFn};
+pub use table_rows::{
+    xor_sources_scalar, xor_table_rows_indexed_scalar, xor_table_rows_scalar, XorTableRowsFn,
+    XorTableRowsIndexedFn,
+};
 
 /// Words one Harley-Seal carry-save block of [`LogicalFns::popcnt_csa_fn`]
 /// folds: sixteen 256-bit vectors, 512 bytes.
@@ -178,6 +181,8 @@ pub struct LogicalFns {
     pub xor_sources_fn: fn(&mut [u64], &[&[u64]]),
     /// See [`XorTableRowsFn`].
     pub xor_table_rows_fn: XorTableRowsFn,
+    /// See [`XorTableRowsIndexedFn`].
+    pub xor_table_rows_indexed_fn: XorTableRowsIndexedFn,
     pub m4rm_gray_xor16_fn: fn(&mut [[u64; 8]; 2], &[u64]),
     pub m4rm_gray_build4_fn: M4rmGrayBuildFn,
     pub m4rm_gray_build8_fn: M4rmGrayBuildFn,

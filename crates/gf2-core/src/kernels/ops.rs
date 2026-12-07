@@ -67,6 +67,17 @@ pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRows
     )
 }
 
+/// Returns the [`gf2_kernels_simd::XorTableRowsIndexedFn`] for
+/// `word_len`-word rows under the backend selection of [`resolve_xor_inplace`].
+#[inline]
+pub fn resolve_xor_table_rows_indexed(word_len: usize) -> gf2_kernels_simd::XorTableRowsIndexedFn {
+    resolve(
+        word_len,
+        |fns| fns.xor_table_rows_indexed_fn,
+        gf2_kernels_simd::xor_table_rows_indexed_scalar,
+    )
+}
+
 /// Performs bitwise XOR: dst\[i\] ^= src\[i\] for all i.
 ///
 /// # Panics
