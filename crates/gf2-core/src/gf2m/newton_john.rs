@@ -5,7 +5,7 @@ use std::alloc::Layout;
 use super::byte_table::GemmShape;
 use super::{Gf2mWide, Gf2mWideConfig};
 use crate::compute::HostCaches;
-use crate::tuning::{self, SkinnyOutputParams, SkinnyOutputRoute};
+use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams, SkinnyOutputRoute};
 
 const WORD_BYTES: usize = size_of::<u64>();
 
@@ -159,7 +159,12 @@ struct Workspace {
 }
 
 impl Workspace {
-    fn plan(shape: &GemmShape, packing: &Packing, lengths: [usize; 3]) -> Option<Self> {
+    fn plan(
+        shape: &GemmShape,
+        packing: &Packing,
+        lengths: [usize; 3],
+        options: Option<SkinnyOutputGemm>,
+    ) -> Option<Self> {
         let GemmShape { m, k, n } = *shape;
         if m == 0
             || k == 0
@@ -169,7 +174,7 @@ impl Workspace {
             return None;
         }
 
-        let options = tuning::active().gemm().skinny_output();
+        let options = options.unwrap_or_else(|| tuning::active().gemm().skinny_output());
         let limits = skinny_output_params(packing.degree, tuning::host_caches());
         let group_bytes = limits.bytes_per_group;
         let line_words = limits.max_cols / packing.slots;
@@ -251,9 +256,11 @@ pub(super) fn try_gemm<const N: usize, Cfg: Gf2mWideConfig<N>>(
     b: &[Gf2mWide<N, Cfg>],
     shape: GemmShape,
     out: &mut [Gf2mWide<N, Cfg>],
+    options: Option<SkinnyOutputGemm>,
 ) -> bool {
     let packing = Packing::new(Cfg::M, Cfg::MODULUS[0]);
-    let Some(workspace) = Workspace::plan(&shape, &packing, [a.len(), b.len(), out.len()]) else {
+    let Some(workspace) = Workspace::plan(&shape, &packing, [a.len(), b.len(), out.len()], options)
+    else {
         return false;
     };
     if Cfg::M == 4 && shape.n <= u32::BITS as usize / packing.slot_bits {

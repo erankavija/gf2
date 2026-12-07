@@ -671,6 +671,43 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
     ) -> bool {
+        use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+        use crate::tuning::{self, SkinnyOutputRoute};
+
+        if N == 1 && matches!(Cfg::M, 2..=7) {
+            let (m, k, n) = (a.rows(), a.cols(), b.cols());
+            let mut options = tuning::active().gemm().skinny_output();
+            if options.route == SkinnyOutputRoute::Baseline
+                || m == 0
+                || k == 0
+                || n == 0
+                || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
+            {
+                return false;
+            }
+            assert_eq!(b.rows(), k);
+            assert_eq!((out.rows(), out.cols()), (m, n));
+            // Schur updates can be wide. Stream cache-sized output tiles.
+            options.route = SkinnyOutputRoute::ForceSkinny;
+            let left = a.to_owned();
+            let right = b.to_owned();
+            let mut product = vec![Self::zero(); m * n];
+            if !super::newton_john::try_gemm(
+                left.as_data_slice(),
+                right.as_data_slice(),
+                super::byte_table::GemmShape { m, k, n },
+                &mut product,
+                Some(options),
+            ) {
+                return false;
+            }
+            for (i, row) in product.chunks_exact(n).enumerate() {
+                for (dst, &value) in out.row_slice_mut(i).iter_mut().zip(row) {
+                    *dst += value;
+                }
+            }
+            return true;
+        }
         super::elimination::schur(a, b, out)
     }
 
@@ -826,7 +863,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
         match Cfg::M {
             2..=7 => {
-                let accepted = super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
+                let accepted = super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out, None);
                 #[cfg(any(test, feature = "test-support"))]
                 super::newton_john::record_route(accepted);
                 return accepted;
