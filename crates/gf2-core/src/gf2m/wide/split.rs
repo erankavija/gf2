@@ -4,8 +4,6 @@
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 
-#[cfg(feature = "simd")]
-use super::clmul_wide_dispatch_enabled;
 use super::{record_clmul_wide_lane, ProductWrite, PORTABLE_LANE};
 
 /// Bounds of the recursive split in [`clmul_slice_with`]: operands of at most
@@ -19,6 +17,9 @@ use super::{record_clmul_wide_lane, ProductWrite, PORTABLE_LANE};
 pub struct ClmulSplit {
     basecase_words: NonZeroUsize,
     leaf_words: NonZeroUsize,
+    /// Holds products under this split on the portable lane.
+    #[cfg(any(test, feature = "test-support"))]
+    scalar_only: bool,
 }
 
 impl ClmulSplit {
@@ -29,6 +30,8 @@ impl ClmulSplit {
         Self {
             basecase_words,
             leaf_words,
+            #[cfg(any(test, feature = "test-support"))]
+            scalar_only: false,
         }
     }
 
@@ -39,17 +42,57 @@ impl ClmulSplit {
     ///
     #[must_use]
     pub fn structural() -> Self {
-        let kernels = Kernels::detect();
+        Self::structural_for(false)
+    }
+
+    /// [`ClmulSplit::structural`], or with `scalar_only` the one-word split
+    /// of the portable lane held on that lane.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn structural_with_choice(scalar_only: bool) -> Self {
+        Self::structural_for(scalar_only)
+    }
+
+    /// This split with its products held on the portable lane when
+    /// `scalar_only`, or on the kernels the host has.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub const fn with_scalar_choice(self, scalar_only: bool) -> Self {
+        Self {
+            scalar_only,
+            ..self
+        }
+    }
+
+    /// The structural split of the kernels a call with `scalar_only` runs.
+    pub(crate) fn structural_for(scalar_only: bool) -> Self {
+        let kernels = Kernels::detect(scalar_only);
         let basecase = match kernels {
             Kernels { k9: Some(_), .. } => 9,
             Kernels { k4: Some(_), .. } => 4,
             _ => 1,
         };
         let leaf = kernels.leaf_words();
-        Self::new(
-            NonZeroUsize::new(basecase).expect("a positive width"),
-            NonZeroUsize::new(leaf).expect("a positive width"),
-        )
+        Self {
+            #[cfg(any(test, feature = "test-support"))]
+            scalar_only,
+            ..Self::new(
+                NonZeroUsize::new(basecase).expect("a positive width"),
+                NonZeroUsize::new(leaf).expect("a positive width"),
+            )
+        }
+    }
+
+    /// Whether products under this split stay on the portable lane.
+    const fn scalar_only(self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.scalar_only
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            false
+        }
     }
 
     /// Returns the basecase width in words.
@@ -77,7 +120,7 @@ impl Plan {
         Self {
             basecase: split.basecase_words(),
             leaf: split.leaf_words(),
-            kernels: Kernels::detect(),
+            kernels: Kernels::detect(split.scalar_only()),
         }
     }
 
@@ -449,9 +492,12 @@ impl Kernels {
         }
     }
 
-    fn detect() -> Self {
+    /// The host's kernels, or none when `scalar_only`.
+    fn detect(scalar_only: bool) -> Self {
+        #[cfg(not(feature = "simd"))]
+        let _ = scalar_only;
         #[cfg(feature = "simd")]
-        if clmul_wide_dispatch_enabled() {
+        if !scalar_only {
             return Self {
                 k4: crate::simd::maybe_gf2m_wide256(),
                 k8: crate::simd::maybe_gf2m_wide().map(|fns| &fns.wide512),
@@ -519,7 +565,7 @@ mod tests {
     /// recursion that needs more panics on its `split_at_mut`.
     #[test]
     fn karatsuba_fits_the_scratch_bound() {
-        let kernels = Kernels::detect();
+        let kernels = Kernels::detect(false);
         let reference = Plan {
             basecase: 1,
             leaf: 1,

@@ -3,6 +3,7 @@
 use super::byte_table::{
     classical_capability, gemm_bytes, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
+use super::wide_config::scalar_dispatch;
 use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut};
 use crate::field::FiniteField;
 
@@ -16,12 +17,12 @@ pub(super) trait ByteCarrier: FiniteField {
 }
 
 impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mWide<N, Cfg> {
-    const QUARTIC_REDUCTION: Option<u8> = if N == 1 && Cfg::M == 4 {
+    const QUARTIC_REDUCTION: Option<u8> = if N == 1 && Cfg::M == 4 && !scalar_dispatch::<N, Cfg>() {
         Some(Cfg::MODULUS[0] as u8)
     } else {
         None
     };
-    const ELIGIBLE: bool = N == 1 && Cfg::M == 8;
+    const ELIGIBLE: bool = N == 1 && Cfg::M == 8 && !scalar_dispatch::<N, Cfg>();
     fn tables() -> &'static Gf256SplitTables {
         super::byte_table::split_tables(Cfg::MODULUS[0] as u8)
     }
@@ -34,7 +35,7 @@ impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mW
 }
 
 impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf256<Cfg> {
-    const ELIGIBLE: bool = true;
+    const ELIGIBLE: bool = !scalar_dispatch::<1, Cfg>();
     fn tables() -> &'static Gf256SplitTables {
         Self::tables()
     }
@@ -83,6 +84,7 @@ pub(super) fn schur<F: ByteCarrier>(
         &left,
         &right,
         &mut product,
+        false,
     );
     for i in 0..m {
         for (dst, &p) in out
@@ -108,7 +110,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
         return 0;
     }
     // A tall panel updates all remaining rows with one region operation per column.
-    let region = crate::gf256_region();
+    let region = crate::gf256_region(false);
     // Offset adjacent packed columns when their starts repeat an even cache-line stride.
     let pitch = if F::QUARTIC_REDUCTION.is_some()
         && m.is_multiple_of(crate::tuning::host_caches().line.max(1).saturating_mul(2))
@@ -217,7 +219,7 @@ pub(crate) fn triangular<F: FiniteField, const UPPER: bool>(
     } else {
         super::byte_table::split_tables(reduction as u8)
     };
-    let region = crate::gf256_region();
+    let region = crate::gf256_region(false);
     let mut rhs = Vec::with_capacity(m * n);
     for i in 0..m {
         for v in b.as_view().row_slice(i) {

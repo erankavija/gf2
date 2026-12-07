@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use super::barrett::BarrettReducerWide;
-use super::wide_config::Gf2mWideConfig;
+use super::wide_config::{scalar_dispatch, Gf2mWideConfig};
 
 mod split;
 pub use split::{
@@ -430,7 +430,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
     /// Barrett reduction.
     ///
     /// For one limb and degree below 64, a supported host runs the product and
-    /// reduction in a single carry-less Barrett kernel. Otherwise the products
+    /// reduction in a single carry-less Barrett kernel unless the
+    /// configuration keeps to scalar dispatch. Otherwise the products
     /// use wide carry-less dispatch, with a portable schoolbook fallback.
     /// The reducer is a per-`Cfg` constant and scratch lives on the stack.
     ///
@@ -441,7 +442,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
     #[inline]
     pub fn mul_ref(&self, rhs: &Self) -> Self {
         #[cfg(feature = "simd")]
-        if N == 1 && Cfg::M < 64 {
+        if N == 1 && Cfg::M < 64 && !scalar_dispatch::<N, Cfg>() {
             if let Some(product) = crate::simd::maybe_gf2m().and_then(|fns| fns.clmul_barrett_fn) {
                 let (mu, modulus) = Self::word_barrett_parameters();
                 return Self::from_u64(product(
@@ -458,6 +459,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
             &Self::REDUCER,
             &self.words,
             &rhs.words,
+            scalar_dispatch::<N, Cfg>(),
         ))
     }
 
@@ -518,16 +520,25 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
     }
 }
 
+/// The product of `a` and `b` reduced by `reducer`, its three carry-less
+/// products held on the portable lanes when `scalar_only`.
 #[inline]
 pub(crate) fn mul_with_wide_reducer<const N: usize>(
     reducer: &BarrettReducerWide<N>,
     a: &[u64; N],
     b: &[u64; N],
+    scalar_only: bool,
 ) -> [u64; N] {
     // Two rows flatten to the 2N-word product on stable Rust.
     let mut product = [[0u64; N]; 2];
-    clmul_wide_dispatch(a, b, product.as_flattened_mut(), ProductWrite::Overwrite);
-    reducer.reduce_slice(product.as_flattened())
+    clmul_wide_dispatch(
+        a,
+        b,
+        product.as_flattened_mut(),
+        ProductWrite::Overwrite,
+        scalar_only,
+    );
+    reducer.reduce_slice_routed(product.as_flattened(), scalar_only)
 }
 
 impl<const N: usize, Cfg: Gf2mWideConfig<N>> Mul for &Gf2mWide<N, Cfg> {
@@ -675,6 +686,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         use crate::tuning::{self, SkinnyOutputRoute};
 
         if N == 1 && matches!(Cfg::M, 2..=7) {
+            if scalar_dispatch::<N, Cfg>() {
+                return false;
+            }
             let (m, k, n) = (a.rows(), a.cols(), b.cols());
             let mut options = tuning::active().gemm().skinny_output();
             if options.route == SkinnyOutputRoute::Baseline
@@ -778,6 +792,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             Cfg::M,
             N == 1,
             (Cfg::MODULUS.first().copied().unwrap_or(0) & 0xff) as u8,
+            scalar_dispatch::<N, Cfg>(),
             || true,
         ) else {
             return false;
@@ -803,7 +818,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         scratch_products: &mut Vec<u64>,
     ) -> Option<Self> {
         debug_assert_eq!(a.len(), b.len());
-        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) {
+        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) || scalar_dispatch::<N, Cfg>() {
             return None;
         }
 
@@ -820,7 +835,14 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
 
         let modulus = (1u64 << Cfg::M) | Cfg::MODULUS[0];
-        crate::gf2m::batch::batch_mul_raw(Cfg::M, modulus, scratch_a, scratch_b, scratch_products);
+        crate::gf2m::batch::batch_mul_raw(
+            Cfg::M,
+            modulus,
+            scratch_a,
+            scratch_b,
+            scratch_products,
+            false,
+        );
         let value = scratch_products.iter().fold(0u64, |acc, &x| acc ^ x);
         Some(Self::from_u64(value))
     }
@@ -847,7 +869,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
         match Cfg::M {
             2..=7 => {
-                let accepted = super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
+                let accepted = !scalar_dispatch::<N, Cfg>()
+                    && super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
                 #[cfg(any(test, feature = "test-support"))]
                 super::newton_john::record_route(accepted);
                 return accepted;
@@ -855,12 +878,17 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             8 => {}
             _ => return false,
         }
-        let strip = crate::gf256_region().gemm_strip;
+        let strip = crate::gf256_region(false).gemm_strip;
         if m == 0 || k == 0 || n == 0 || n >= strip {
             return false;
         }
-        let Some(tables) = gf256_table_dispatch(Cfg::M, N == 1, Cfg::MODULUS[0] as u8, || true)
-        else {
+        let Some(tables) = gf256_table_dispatch(
+            Cfg::M,
+            N == 1,
+            Cfg::MODULUS[0] as u8,
+            scalar_dispatch::<N, Cfg>(),
+            || true,
+        ) else {
             return false;
         };
         if !tuning::admit_skinny_output(
@@ -890,13 +918,17 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         use crate::field::panel_gemm::GemmCapability;
 
         match (N, Cfg::M) {
-            (1, 8) => super::byte_table::classical_capability(true),
-            (1, 16 | 32) if crate::simd::maybe_gf2m_gemm().is_some() => GemmCapability {
-                classical: true,
-                // One product per 128-bit lane in a YMM register.
-                lane_width: 2,
-                ..GemmCapability::PER_CELL
-            },
+            (1, 8) => super::byte_table::classical_capability(!scalar_dispatch::<N, Cfg>()),
+            (1, 16 | 32)
+                if !scalar_dispatch::<N, Cfg>() && crate::simd::maybe_gf2m_gemm().is_some() =>
+            {
+                GemmCapability {
+                    classical: true,
+                    // One product per 128-bit lane in a YMM register.
+                    lane_width: 2,
+                    ..GemmCapability::PER_CELL
+                }
+            }
             _ => GemmCapability::PER_CELL,
         }
     }
@@ -920,6 +952,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             Cfg::M,
             N == 1,
             (Cfg::MODULUS.first().copied().unwrap_or(0) & 0xff) as u8,
+            scalar_dispatch::<N, Cfg>(),
             || true,
         ) {
             crate::gf2m::byte_table::gemm_region(
@@ -935,7 +968,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             return true;
         }
 
-        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) {
+        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) || scalar_dispatch::<N, Cfg>() {
             return false;
         }
 
@@ -1136,38 +1169,6 @@ pub fn last_clmul_wide_lane() -> &'static str {
         .unwrap_or(PORTABLE_LANE)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-static FORCE_SCALAR_CLMUL_WIDE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-/// Holds every wide carry-less product on the portable schoolbook, or releases
-/// it back to capability dispatch, and reports the previous setting.
-///
-/// One switch covers every caller of the canonical dispatch — the public
-/// long-product API, `Gf2mWide` multiplication and the wide Barrett reducer —
-/// so the portable fallback stays reachable under test on a host that has the
-/// accelerated kernels. Every lane computes the same words, so a concurrent
-/// product that observes the switch writes the same bits either way.
-#[cfg(any(test, feature = "test-support"))]
-pub fn force_scalar_clmul_wide(forced: bool) -> bool {
-    FORCE_SCALAR_CLMUL_WIDE.swap(forced, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Whether capability dispatch is free to select a kernel.
-#[cfg(any(test, feature = "test-support"))]
-#[inline]
-#[cfg_attr(not(feature = "simd"), allow(dead_code))]
-fn clmul_wide_dispatch_enabled() -> bool {
-    !FORCE_SCALAR_CLMUL_WIDE.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-#[inline(always)]
-#[cfg_attr(not(feature = "simd"), allow(dead_code))]
-fn clmul_wide_dispatch_enabled() -> bool {
-    true
-}
-
 /// How a carry-less product reaches the caller's destination.
 ///
 /// The dispatched kernels write a complete `2N`-word product, so they can fill
@@ -1210,6 +1211,9 @@ pub(crate) enum ProductWrite {
 /// holds it, or down to single-word products on the portable lane. Width is a compile-time question alone, since `N` is a const
 /// parameter; the flag check is the only part decided at runtime.
 ///
+/// `scalar_only` holds the call on the portable lane, split as on a host
+/// with no kernel; only a test build's configuration sets it.
+///
 /// # Panics
 ///
 /// Panics in debug builds if `out.len() != 2 * N`.
@@ -1225,11 +1229,12 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
     b: &[u64; N],
     out: &mut [u64],
     write: ProductWrite,
+    scalar_only: bool,
 ) {
     debug_assert_eq!(out.len(), 2 * N);
 
     #[cfg(feature = "simd")]
-    if clmul_wide_dispatch_enabled() {
+    if !scalar_only {
         if N == 4 {
             if let Some(fns) = crate::simd::maybe_gf2m_wide256() {
                 let a_arr: &[u64; 4] = (&a[..])
@@ -1281,7 +1286,7 @@ pub(crate) fn clmul_wide_dispatch<const N: usize>(
         }
     }
 
-    split::clmul_array_into(a, b, out, ClmulSplit::structural(), write);
+    split::clmul_array_into(a, b, out, ClmulSplit::structural_for(scalar_only), write);
 }
 
 /// XOR-folds a kernel's scratch product into the caller's destination.
@@ -1325,7 +1330,7 @@ fn xor_into(out: &mut [u64], scratch: &[u64]) {
 pub fn clmul_wide<const N: usize, const M: usize>(a: &[u64; N], b: &[u64; N]) -> [u64; M] {
     const { assert!(M == 2 * N, "clmul_wide: M must equal 2 * N") }
     let mut out = [0u64; M];
-    clmul_wide_dispatch::<N>(a, b, &mut out, ProductWrite::Overwrite);
+    clmul_wide_dispatch::<N>(a, b, &mut out, ProductWrite::Overwrite, false);
     out
 }
 
@@ -1350,7 +1355,26 @@ pub fn clmul_wide<const N: usize, const M: usize>(a: &[u64; N], b: &[u64; N]) ->
 /// As [`clmul_wide`], plus one `O(N)` XOR pass.
 #[inline]
 pub fn clmul_wide_slice<const N: usize>(a: &[u64; N], b: &[u64; N], out: &mut [u64]) {
-    clmul_wide_dispatch::<N>(a, b, out, ProductWrite::Accumulate);
+    clmul_wide_dispatch::<N>(a, b, out, ProductWrite::Accumulate, false);
+}
+
+/// [`clmul_wide_slice`] when `accumulate`, otherwise the product
+/// [`clmul_wide`] writes over `out`, held for this call on the portable lane
+/// when `scalar_only`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn clmul_wide_slice_with_choice<const N: usize>(
+    a: &[u64; N],
+    b: &[u64; N],
+    out: &mut [u64],
+    accumulate: bool,
+    scalar_only: bool,
+) {
+    let write = if accumulate {
+        ProductWrite::Accumulate
+    } else {
+        ProductWrite::Overwrite
+    };
+    clmul_wide_dispatch::<N>(a, b, out, write, scalar_only);
 }
 
 /// The portable bit-by-bit schoolbook carry-less product: the reference every

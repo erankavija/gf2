@@ -47,4 +47,44 @@ pub trait Gf2mWideConfig<const N: usize>: 'static {
 
     /// Human-readable name of the field.
     const NAME: &'static str = "Gf2mWide";
+
+    /// Makes every accelerated hook decline and every product take the
+    /// portable path for elements over this configuration; see
+    /// [`ScalarDispatch`].
+    #[cfg(any(test, feature = "test-support"))]
+    const SCALAR_DISPATCH: bool = false;
+}
+
+/// `Cfg` with [`Gf2mWideConfig::SCALAR_DISPATCH`] set: a
+/// [`crate::gf2m::Gf2mWide`] or [`crate::gf2m::Gf256`] over it runs no SIMD,
+/// vector or carry-less-instruction kernel, so every accelerated hook declines
+/// and every product takes the portable path. The field and its values are
+/// `Cfg`'s; each call reads the choice from its operand type, so concurrent
+/// calls over `Cfg` keep the dispatched lanes.
+#[cfg(any(test, feature = "test-support"))]
+pub struct ScalarDispatch<Cfg>(std::marker::PhantomData<Cfg>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWideConfig<N> for ScalarDispatch<Cfg> {
+    const M: usize = Cfg::M;
+    const MODULUS: [u64; N] = Cfg::MODULUS;
+    const NAME: &'static str = Cfg::NAME;
+    const SCALAR_DISPATCH: bool = true;
+}
+
+/// [`Gf2mWideConfig::SCALAR_DISPATCH`]: whether calls over `Cfg` run no
+/// accelerated kernel; `false` outside test builds.
+#[cfg_attr(
+    not(any(test, feature = "test-support")),
+    allow(clippy::extra_unused_type_parameters)
+)]
+pub(crate) const fn scalar_dispatch<const N: usize, Cfg: Gf2mWideConfig<N>>() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        Cfg::SCALAR_DISPATCH
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        false
+    }
 }

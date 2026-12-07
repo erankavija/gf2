@@ -4,6 +4,7 @@
 use super::byte_table::{
     gemm_bytes, gemm_transposed_bytes, split_tables, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
+use super::wide_config::scalar_dispatch;
 use super::{Gf2mWide, Gf2mWideConfig};
 use core::fmt;
 use core::hash::{Hash, Hasher};
@@ -334,8 +335,15 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
     /// Runs the byte-region kernel on the element storage itself; a call
     /// allocates nothing.
     fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
+        if scalar_dispatch::<1, Cfg>() {
+            return false;
+        }
         let table = &Self::tables()[usize::from(a.value)];
-        (crate::gf256_region().mul_add)(table, Self::as_byte_slice(x), Self::as_byte_slice_mut(y));
+        (crate::gf256_region(false).mul_add)(
+            table,
+            Self::as_byte_slice(x),
+            Self::as_byte_slice_mut(y),
+        );
         true
     }
 
@@ -349,6 +357,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
         n: usize,
         out: &mut [Self],
     ) -> bool {
+        if scalar_dispatch::<1, Cfg>() {
+            return false;
+        }
         gemm_bytes(
             Self::tables(),
             &GemmShape { m, k, n },
@@ -356,6 +367,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
             Self::as_byte_slice(a),
             Self::as_byte_slice(b),
             Self::as_byte_slice_mut(out),
+            false,
         );
         true
     }
@@ -371,6 +383,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
         n: usize,
         out: &mut [Self],
     ) -> bool {
+        if scalar_dispatch::<1, Cfg>() {
+            return false;
+        }
         gemm_transposed_bytes(
             Self::tables(),
             &GemmShape { m, k, n },
@@ -378,6 +393,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
             Self::as_byte_slice(a),
             Self::as_byte_slice(b_t),
             Self::as_byte_slice_mut(out),
+            false,
         );
         true
     }

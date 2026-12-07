@@ -115,6 +115,10 @@ struct FieldParams_<V: UintExt = u64> {
     /// no identity lookup allocates. It stays empty only for a defining
     /// polynomial without its degree-`m` term, whose lookup then panics.
     field_id: OnceLock<FieldId>,
+    /// Keeps calls over this field off every accelerated kernel; set by
+    /// [`Gf2mField_::with_scalar_dispatch`].
+    #[cfg(any(test, feature = "test-support"))]
+    scalar_dispatch: bool,
 }
 
 impl<V: UintExt> fmt::Debug for FieldParams_<V> {
@@ -124,6 +128,19 @@ impl<V: UintExt> fmt::Debug for FieldParams_<V> {
 }
 
 impl<V: UintExt> FieldParams_<V> {
+    /// Whether calls over this field run no accelerated kernel; `false`
+    /// outside test builds.
+    fn scalar_dispatch(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.scalar_dispatch
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
+        {
+            false
+        }
+    }
+
     fn fmt_named(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
         let polynomial = if self.m == V::BITS as usize {
             "modulus_tail"
@@ -279,9 +296,41 @@ impl<V: UintExt> Gf2mField_<V> {
                 barrett_reducer,
                 wide_reducer,
                 field_id: OnceLock::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                scalar_dispatch: false,
             }),
         }
         .with_cached_field_id()
+    }
+
+    /// This field with no SIMD, vector or carry-less-instruction kernel run by
+    /// any operation over it when `scalar_only`, so every accelerated hook
+    /// declines and every product takes the portable path, or on the
+    /// dispatched lanes otherwise. Its elements carry the choice, so each call
+    /// reads it from its operands, on whichever thread runs it; elements of
+    /// another field keep their own.
+    ///
+    /// The returned field has new parameters, so its elements fail the
+    /// pointer comparison the table lane makes against elements of `self`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_scalar_dispatch(self, scalar_only: bool) -> Self {
+        let tables = self.has_tables();
+        let mut field = Self::from_modulus_repr(self.params.m, self.params.primitive_poly);
+        if tables {
+            field = field.with_tables();
+        }
+        let params = Arc::get_mut(&mut field.params)
+            .expect("a field built here holds its only parameter handle");
+        params.scalar_dispatch = scalar_only;
+        #[cfg(feature = "simd")]
+        if scalar_only {
+            params.simd_mul_fn = None;
+            params.clmul_fn = None;
+            params.clmul_barrett_fn = None;
+            params.barrett_reducer = None;
+        }
+        field
     }
 
     fn with_cached_field_id(self) -> Self {
@@ -310,6 +359,12 @@ impl<V: UintExt> Gf2mField_<V> {
     /// Returns the stored polynomial, whose monic term is implicit at full width.
     pub(crate) fn modulus_repr(&self) -> V {
         self.params.primitive_poly
+    }
+
+    /// Whether this field keeps its calls off the accelerated kernels; see
+    /// [`Self::with_scalar_dispatch`].
+    pub(super) fn scalar_dispatch(&self) -> bool {
+        self.params.scalar_dispatch()
     }
 
     /// Creates a field element from a binary representation: bit i of `value` is
@@ -383,6 +438,8 @@ impl<V: UintExt> Gf2mField_<V> {
                 barrett_reducer,
                 wide_reducer: None,
                 field_id: self.params.field_id.clone(),
+                #[cfg(any(test, feature = "test-support"))]
+                scalar_dispatch: self.params.scalar_dispatch,
             }),
         }
     }
@@ -654,7 +711,7 @@ impl Gf2mField_ {
     pub fn gf256_axpy(&self, c: u8, x: &[u8], y: &mut [u8]) {
         let tables = self.gf256_split_tables();
         assert_eq!(x.len(), y.len(), "gf256_axpy: region lengths differ");
-        (crate::gf256_region().mul_add)(&tables[usize::from(c)], x, y);
+        (crate::gf256_region(self.params.scalar_dispatch()).mul_add)(&tables[usize::from(c)], x, y);
     }
 
     /// Multiplies every byte-coded element of `y` by `c` in place.
@@ -666,7 +723,7 @@ impl Gf2mField_ {
     /// Panics unless the field has degree 8.
     pub fn gf256_scale(&self, c: u8, y: &mut [u8]) {
         let tables = self.gf256_split_tables();
-        (crate::gf256_region().scale)(&tables[usize::from(c)], y);
+        (crate::gf256_region(self.params.scalar_dispatch()).scale)(&tables[usize::from(c)], y);
     }
 
     /// `c = a · b` over byte-coded elements of this GF(2^8) field: `a` is
@@ -724,6 +781,7 @@ impl Gf2mField_ {
             a,
             b,
             c,
+            self.params.scalar_dispatch(),
         );
     }
 
@@ -787,6 +845,7 @@ impl Gf2mField_ {
             a,
             b_t,
             c,
+            self.params.scalar_dispatch(),
         );
     }
 
@@ -841,6 +900,9 @@ impl<V: UintExt> Gf2mElement_<V> {
     /// Returns the SIMD batch carry-less multiplication function, if available (crate-internal).
     #[cfg(feature = "simd")]
     pub(crate) fn clmul_batch_fn(&self) -> Option<simd_gf2m::ClmulBatchFn> {
+        if self.params.scalar_dispatch() {
+            return None;
+        }
         crate::simd::maybe_gf2m().and_then(|f| f.clmul_batch_fn)
     }
 
@@ -1096,8 +1158,12 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
             .as_ref()
             .filter(|_| V::BITS == u128::BITS);
         let result = if let Some(reducer) = wide_reducer {
-            let [lo, hi] =
-                mul_with_wide_reducer(reducer, &wide_words(self.value), &wide_words(rhs.value));
+            let [lo, hi] = mul_with_wide_reducer(
+                reducer,
+                &wide_words(self.value),
+                &wide_words(rhs.value),
+                self.params.scalar_dispatch(),
+            );
             V::from_u64(lo) | (V::from_u64(hi) << u64::BITS)
         } else {
             Gf2mField_::<V>::mul_raw(
@@ -1358,6 +1424,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             a.params.m,
             V::IS_U64,
             (a.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
+            a.params.scalar_dispatch(),
             || {
                 y.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
                     && x.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
@@ -1385,7 +1452,9 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         _k: usize,
         _n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
-        super::byte_table::classical_capability(V::IS_U64 && self.params.m == 8)
+        super::byte_table::classical_capability(
+            V::IS_U64 && self.params.m == 8 && !self.params.scalar_dispatch(),
+        )
     }
 
     fn trsm_blocked_min_rhs(&self) -> usize {
@@ -1419,6 +1488,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             context.params.m,
             V::IS_U64,
             (context.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
+            context.params.scalar_dispatch(),
             || {
                 a.iter()
                     .chain(b_t.iter())
@@ -1451,7 +1521,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         scratch_products: &mut Vec<u64>,
     ) -> Option<Self> {
         debug_assert_eq!(a.len(), b.len());
-        if !V::IS_U64 || !matches!(zero.params.m, 8 | 16 | 32) {
+        if !V::IS_U64 || !matches!(zero.params.m, 8 | 16 | 32) || zero.params.scalar_dispatch() {
             return None;
         }
         if !a.iter().all(|x| Arc::ptr_eq(&x.params, &zero.params))
@@ -1479,6 +1549,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             scratch_a,
             scratch_b,
             scratch_products,
+            false,
         );
         let value = scratch_products.iter().fold(0u64, |acc, &x| acc ^ x);
         Some(Gf2mElement_ {
@@ -1491,6 +1562,34 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Element multiplication reads its kernels from the parameters, so a
+    /// scalar-dispatch field holds none while the dispatched field holds the
+    /// host's, and both give the same products.
+    #[cfg(feature = "simd")]
+    #[test]
+    fn scalar_dispatch_drops_the_cached_multiplication_kernels() {
+        let field = Gf2mField::gf65536();
+        let scalar_field = field.clone().with_scalar_dispatch(true);
+        let host = crate::simd::maybe_gf2m();
+        assert_eq!(field.params.simd_mul_fn.is_some(), host.is_some());
+        assert_eq!(
+            field.params.clmul_barrett_fn.is_some(),
+            host.is_some_and(|fns| fns.clmul_barrett_fn.is_some())
+        );
+        assert!(scalar_field.params.simd_mul_fn.is_none());
+        assert!(scalar_field.params.clmul_fn.is_none());
+        assert!(scalar_field.params.clmul_barrett_fn.is_none());
+        assert!(scalar_field.params.barrett_reducer.is_none());
+        let sample = scalar_field.element(0x1234);
+        assert!(sample.clmul_fn().is_none() && sample.clmul_batch_fn().is_none());
+        for (x, y) in [(0x1234, 0xfedc), (0xffff, 0xffff), (1, 0x8000)] {
+            assert_eq!(
+                (scalar_field.element(x) * scalar_field.element(y)).value(),
+                (field.element(x) * field.element(y)).value()
+            );
+        }
+    }
 
     #[test]
     fn debug_omits_lookup_tables_and_reports_field_definition() {

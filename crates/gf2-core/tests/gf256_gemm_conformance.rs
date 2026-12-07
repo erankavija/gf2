@@ -1,7 +1,8 @@
 //! Shared binary-extension dense product conformance. The GF(2^8)
 //! split-table lane for `Gf2mElement` and single-word `Gf2mWide<1, Cfg>`
-//! must agree with the route taken when [`force_scalar_gf256_table`] declines
-//! the dispatch, and with a schoolbook product that names no gf2-core
+//! must agree with the route taken when a field's scalar choice
+//! ([`Gf2mField::with_scalar_dispatch`] or [`ScalarDispatch`]) declines the
+//! dispatch, and with a schoolbook product that names no gf2-core
 //! arithmetic, under the 0x11B and 0x11D reduction polynomials. The same
 //! oracle covers one-word fields of degrees 2 through 7.
 
@@ -15,22 +16,15 @@ mod small_degree;
 mod support;
 
 use std::num::NonZeroUsize;
-use std::sync::Mutex;
 
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    force_scalar_gf256_table, last_gf256_table_lane, take_last_gf256_gemm_route,
-    with_gf256_classical_for_test, Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField,
-    Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, GF256_SCALAR_LANE, GF256_TABLE_LANE,
+    last_gf256_table_lane, take_last_gf256_gemm_route, with_gf256_classical_for_test,
+    Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig,
+    Poly11b, Poly11d, ScalarDispatch, GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
-
-/// Serialises `force_scalar_gf256_table` toggle-and-observe sections: the
-/// override is process-wide, so a test asserting which lane
-/// [`last_gf256_table_lane`] reports could otherwise observe another thread's
-/// toggle.
-static DISPATCH_LANE_MUTEX: Mutex<()> = Mutex::new(());
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x + 1`, low eight bits.
 const POLY_11B: u8 = 0x1b;
@@ -498,12 +492,9 @@ fn element_shape_is_defined(shape: (usize, usize, usize)) -> bool {
 
 #[test]
 fn the_element_product_agrees_with_the_path_without_the_table() {
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
     for reduction_low in SWEEP_POLYNOMIALS {
         let field = element_field(reduction_low);
+        let scalar_field = field.clone().with_scalar_dispatch(true);
         for shape in conformance_shapes() {
             if !element_shape_is_defined(shape) {
                 continue;
@@ -512,9 +503,7 @@ fn the_element_product_agrees_with_the_path_without_the_table() {
             let left = seeded_bytes(0x9eed_0001 ^ u64::from(reduction_low), m * k);
             let right = seeded_bytes(0x9eed_0002 ^ u64::from(reduction_low), k * n);
 
-            let restore = force_scalar_gf256_table(true);
-            let without = element_gemm(&field, shape, &left, &right);
-            force_scalar_gf256_table(restore);
+            let without = element_gemm(&scalar_field, shape, &left, &right);
             let with = element_gemm(&field, shape, &left, &right);
 
             assert_eq!(
@@ -528,25 +517,17 @@ fn the_element_product_agrees_with_the_path_without_the_table() {
             );
         }
     }
-
-    drop(guard);
 }
 
 #[test]
 fn the_wide_product_agrees_with_the_path_without_the_table() {
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
     for shape in conformance_shapes() {
         let (m, k, n) = shape;
         let left = seeded_bytes(0x9eed_0003, m * k);
         let right = seeded_bytes(0x9eed_0004, k * n);
 
-        let restore = force_scalar_gf256_table(true);
-        let without_b = wide_gemm::<Poly11b>(shape, &left, &right);
-        let without_d = wide_gemm::<Poly11d>(shape, &left, &right);
-        force_scalar_gf256_table(restore);
+        let without_b = wide_gemm::<ScalarDispatch<Poly11b>>(shape, &left, &right);
+        let without_d = wide_gemm::<ScalarDispatch<Poly11d>>(shape, &left, &right);
         let with_b = wide_gemm::<Poly11b>(shape, &left, &right);
         let with_d = wide_gemm::<Poly11d>(shape, &left, &right);
 
@@ -563,8 +544,6 @@ fn the_wide_product_agrees_with_the_path_without_the_table() {
             "0x11D, shape {m}x{k}x{n} against the schoolbook oracle"
         );
     }
-
-    drop(guard);
 }
 
 #[test]
@@ -673,23 +652,16 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
     let left = seeded_bytes(0x9eed_000b, m * k);
     let right = seeded_bytes(0x9eed_000c, k * n);
 
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
     let _ = element_gemm(&element_field(POLY_11D), shape, &left, &right);
     let element_lane = last_gf256_table_lane();
     let _ = wide_gemm::<Poly11d>(shape, &left, &right);
     let wide_lane = last_gf256_table_lane();
 
-    let restore = force_scalar_gf256_table(true);
-    let _ = element_gemm(&element_field(POLY_11D), shape, &left, &right);
+    let scalar_field = element_field(POLY_11D).with_scalar_dispatch(true);
+    let _ = element_gemm(&scalar_field, shape, &left, &right);
     let forced_element_lane = last_gf256_table_lane();
-    let _ = wide_gemm::<Poly11d>(shape, &left, &right);
+    let _ = wide_gemm::<ScalarDispatch<Poly11d>>(shape, &left, &right);
     let forced_wide_lane = last_gf256_table_lane();
-    force_scalar_gf256_table(restore);
-
-    drop(guard);
 
     assert_eq!(element_lane, GF256_TABLE_LANE);
     assert_eq!(wide_lane, GF256_TABLE_LANE);
@@ -703,9 +675,6 @@ fn parallel_base_products_return_their_gf256_records() {
     use gf2_core::field::matrix::observe_gemm;
     use gf2_core::field::panel_gemm::parallel_base_products;
 
-    let _guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     let field = Gf2mField::gf256();
     let a = FieldMatrix::new(1, 1, field.one());
     let wide = FieldMatrix::new(1, 64, field.one());
@@ -731,10 +700,6 @@ fn parallel_base_products_return_their_gf256_records() {
 
 #[test]
 fn every_shape_that_reaches_the_hook_takes_the_table_lane() {
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
     for shape in conformance_shapes() {
         if !reaches_the_hook(shape) {
             continue;
@@ -756,8 +721,6 @@ fn every_shape_that_reaches_the_hook_takes_the_table_lane() {
             "wide, shape {m}x{k}x{n}"
         );
     }
-
-    drop(guard);
 }
 
 fn naive_gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> Vec<F> {
@@ -807,10 +770,6 @@ fn declined_case<F: FiniteField>(
 
 #[test]
 fn another_degree_declines_and_keeps_its_result() {
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
     for (m, poly) in [(4usize, 0b1_0011u64), (16, 0b1_0000_0000_0010_1101)] {
         let field = Gf2mField::new(m, poly);
         let mask = (1u64 << m) - 1;
@@ -818,21 +777,14 @@ fn another_degree_declines_and_keeps_its_result() {
         assert_eq!(lane, GF256_SCALAR_LANE, "degree {m}");
         assert_eq!(product, naive, "degree {m}");
     }
-
-    drop(guard);
 }
 
 #[test]
 fn another_backing_width_declines_and_keeps_its_result() {
     let field = Gf2mField_::<u128>::new(8, 0x11d);
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let (product, naive, lane) =
         declined_case::<Gf2mElement_<u128>>((9, 7, 5), |v| field.element(u128::from(v) & 0xff));
-
-    drop(guard);
 
     assert_eq!(lane, GF256_SCALAR_LANE);
     assert_eq!(product, naive);
@@ -840,13 +792,7 @@ fn another_backing_width_declines_and_keeps_its_result() {
 
 #[test]
 fn a_multi_word_configuration_declines_and_keeps_its_result() {
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
     let (product, naive, lane) = declined_case((9, 7, 5), Gf2mWide::<4, Gf2m256Cfg>::from_u64);
-
-    drop(guard);
 
     assert_eq!(lane, GF256_SCALAR_LANE);
     assert_eq!(product, naive);
@@ -854,15 +800,9 @@ fn a_multi_word_configuration_declines_and_keeps_its_result() {
 
 #[test]
 fn a_single_word_configuration_of_another_degree_declines_and_keeps_its_result() {
-    let guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-
     let (product, naive, lane) = declined_case((9, 7, 5), |v| {
         Gf2mWide::<1, Gf2m16Cfg>::from_u64(v & 0xffff)
     });
-
-    drop(guard);
 
     assert_eq!(lane, GF256_SCALAR_LANE);
     assert_eq!(product, naive);
@@ -896,7 +836,6 @@ fn the_output_keeps_its_shape_layout_and_field_handles() {
 
 #[test]
 fn gf256_classical_availability_uses_the_field_degree() {
-    let _guard = DISPATCH_LANE_MUTEX.lock().unwrap();
     let vector_backend = byte_gemm_strip() > 1;
     for poly in SWEEP_POLYNOMIALS {
         assert_eq!(
@@ -981,7 +920,6 @@ fn check_fused_and_solve<F: FiniteField>(
 
 #[test]
 fn fused_product_and_batch_solve_preserve_both_byte_field_representations() {
-    let _guard = DISPATCH_LANE_MUTEX.lock().unwrap();
     for poly in SWEEP_POLYNOMIALS {
         let field = element_field(poly);
         check_fused_and_solve(poly, 2, |r, c, bytes| element_matrix(&field, r, c, bytes));
@@ -1023,9 +961,6 @@ fn strided_schur_update_accumulates_only_the_destination_window() {
         }));
         assert_eq!(actual, expected);
     }
-    let _guard = DISPATCH_LANE_MUTEX
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
     check::<Poly11b>();
     check::<Poly11d>();
 }
