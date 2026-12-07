@@ -2616,27 +2616,37 @@ impl<const P: u64> PackedFpMatrix<P> {
                 if *m == 0 {
                     return;
                 }
-                let centred = x.iter().map(|v| fp_word_centred::<P>(v.value()));
-                let x: Vec<f64> = if fp_word_one_plane::<P>() {
-                    centred.map(f64::from).collect()
-                } else {
-                    // c = low + 2^16 high with |low|, |high| ≤ 2^15.
-                    let digits: Vec<(i64, i64)> = centred
-                        .map(|c| {
-                            let low = i64::from(c as i16);
-                            (low, (i64::from(c) - low) >> 16)
-                        })
-                        .collect();
-                    let lows = digits.iter().map(|d| d.0 as f64);
-                    lows.chain(digits.iter().map(|d| d.1 as f64)).collect()
-                };
                 let mut sums = vec![0u32; *m];
-                (fns.matvec_fn)(data, &x, P as u32, &mut sums);
-                for (result, &sum) in out.iter_mut().zip(&sums) {
-                    *result = Fp::from_raw_storage(u64::from(sum));
-                }
+                (fns.matvec_fn)(data, &fp_word_planes(x), P as u32, &mut sums);
+                fp_word_unpack(out, &sums);
             }
         }
+    }
+}
+
+/// Canonical `values`, centred, as the planes of the exact f64 matvec: one
+/// plane below `2^26`, else signed 16-bit digits `low + 2^16 high`.
+#[cfg(feature = "simd")]
+fn fp_word_planes<const P: u64>(values: &[Fp<P>]) -> Vec<f64> {
+    let centred = values.iter().map(|v| fp_word_centred::<P>(v.value()));
+    if fp_word_one_plane::<P>() {
+        return centred.map(f64::from).collect();
+    }
+    let digits: Vec<(i64, i64)> = centred
+        .map(|c| {
+            let low = i64::from(c as i16);
+            (low, (i64::from(c) - low) >> 16)
+        })
+        .collect();
+    let lows = digits.iter().map(|d| d.0 as f64);
+    lows.chain(digits.iter().map(|d| d.1 as f64)).collect()
+}
+
+/// Residues of storage-form `A` against canonical vectors are storage words.
+#[cfg(feature = "simd")]
+fn fp_word_unpack<const P: u64>(out: &mut [Fp<P>], sums: &[u32]) {
+    for (result, &sum) in out.iter_mut().zip(sums) {
+        *result = Fp::from_raw_storage(u64::from(sum));
     }
 }
 
@@ -2670,6 +2680,32 @@ impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpMatrix<
             return false;
         }
         self.matvec_impl::<true>(x, out, route);
+        true
+    }
+
+    fn matvec_and_transposed(
+        &self,
+        x: &[Fp<P>],
+        w: &[Fp<P>],
+        out: &mut [Fp<P>],
+        out_t: &mut [Fp<P>],
+    ) -> bool {
+        let Self::Word { data, m, k, fns } = self else {
+            return false;
+        };
+        debug_assert_eq!((x.len(), out_t.len()), (*k, *k));
+        debug_assert_eq!((w.len(), out.len()), (*m, *m));
+        let (mut sums, mut sums_t) = (vec![0u32; *m], vec![0u32; *k]);
+        (fns.matvec_transposed_fn)(
+            data,
+            &fp_word_planes(x),
+            &fp_word_planes(w),
+            P as u32,
+            &mut sums,
+            &mut sums_t,
+        );
+        fp_word_unpack(out, &sums);
+        fp_word_unpack(out_t, &sums_t);
         true
     }
 }
@@ -3852,6 +3888,32 @@ mod tests {
                         let mut actual = vec![Fp::new(P - 1); m];
                         packed.matvec(x.as_slice(), &mut actual);
                         assert_eq!(actual, expected, "prepacked P={P} m={m} k={k}");
+
+                        let w: Vec<Fp<P>> = (0..m as u64)
+                            .map(|i| Fp::new(i.wrapping_mul(scale ^ 0x5555).wrapping_add(3)))
+                            .collect();
+                        let expected_t: Vec<_> = (0..k)
+                            .map(|c| {
+                                let col: Vec<_> = (0..m).map(|r| matrix.get(r, c)).collect();
+                                Fp::new(integer_dot(&col, &w) as u64)
+                            })
+                            .collect();
+                        let mut fused = vec![Fp::new(P - 1); m];
+                        let mut fused_t = vec![Fp::new(P - 1); k];
+                        let accepted = packed.matvec_and_transposed(
+                            x.as_slice(),
+                            &w,
+                            &mut fused,
+                            &mut fused_t,
+                        );
+                        assert_eq!(accepted, P >= 1 << 16, "fused route P={P}");
+                        if accepted {
+                            assert_eq!(fused, expected, "fused A·x P={P} m={m} k={k}");
+                            assert_eq!(fused_t, expected_t, "fused Aᵀ·w P={P} m={m} k={k}");
+                        } else {
+                            assert_eq!(fused, vec![Fp::new(P - 1); m]);
+                            assert_eq!(fused_t, vec![Fp::new(P - 1); k]);
+                        }
                         for route in [
                             PackedMatvecRoute::Auto,
                             PackedMatvecRoute::PerRow,

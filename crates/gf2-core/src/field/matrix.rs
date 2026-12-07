@@ -79,6 +79,18 @@ pub trait PackedMatvec<F: FiniteField> {
             false
         }
     }
+
+    /// Computes `out = A · x` and `out_t = Aᵀ · w` from one read of the
+    /// packed matrix, with `w.len() == out.len() == m` and
+    /// `x.len() == out_t.len() == k`. Returns `false` (the default) and
+    /// leaves both outputs untouched where the handle has no fused route; a
+    /// handle answers the same on every call.
+    #[doc(hidden)]
+    #[must_use]
+    fn matvec_and_transposed(&self, x: &[F], w: &[F], out: &mut [F], out_t: &mut [F]) -> bool {
+        let _ = (x, w, out, out_t);
+        false
+    }
 }
 
 /// Packed arithmetic for the chain polynomials of `cyclic_decomposition`,

@@ -60,6 +60,23 @@ pub struct FpMediumF64Fns {
     /// unless `p` is odd and at least 3 and a one-plane `x` with `k > 0` has
     /// `p < 2^26`.
     pub matvec_fn: fn(&[i32], &[f64], u32, &mut [u32]),
+    /// Fused product `matvec_transposed_fn(rows, x, w, p, out, out_t)`:
+    /// writes [`Self::matvec_fn`]'s `out` and
+    /// `out_t[t] = (∑_i w_i · rows[i*k + t]) mod p` from one read of `rows`,
+    /// with `m = out.len()` and `k = out_t.len()`. `x.len()` is `k` or `2k`
+    /// and `w.len()` is `m` or `2m`, one plane or two signed digit planes
+    /// under `matvec_fn`'s magnitude rule. Work is `O(mk)` per plane with an
+    /// `O(k)` scratch row.
+    ///
+    /// # Panics
+    ///
+    /// Panics with `exact_matvec: rows shape` unless `rows.len() == m * k`,
+    /// with `exact_matvec: x shape` or `exact_matvec: w shape` for another
+    /// length, and unless `p` is odd and at least 3 and, for `m, k > 0`, a
+    /// one-plane vector has `p < 2^26`.
+    // A type alias would add a public name.
+    #[allow(clippy::type_complexity)]
+    pub matvec_transposed_fn: fn(&[i32], &[f64], &[f64], u32, &mut [u32], &mut [u32]),
 }
 
 /// Detect and return the best available medium-prime f64-FMA SIMD
@@ -83,6 +100,7 @@ fn detect_x86() -> Option<FpMediumF64Fns> {
         Some(FpMediumF64Fns {
             batch_gemm_fn: batch_gemm_safe,
             matvec_fn: matvec_safe,
+            matvec_transposed_fn: matvec_transposed_safe,
         })
     } else {
         None
@@ -121,6 +139,30 @@ fn matvec_safe(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
     // available at runtime, and the checks above give `rows.len() == m * k`
     // and `x.len() == planes * k`.
     unsafe { crate::x86::fp_medium_f64::exact_matvec(rows, x, k, planes, p, out) }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn matvec_transposed_safe(
+    rows: &[i32],
+    x: &[f64],
+    w: &[f64],
+    p: u32,
+    out: &mut [u32],
+    out_t: &mut [u32],
+) {
+    use crate::entry_check::{assert_planes, assert_shape};
+    let (m, k) = (out.len(), out_t.len());
+    assert_shape("exact_matvec", "rows", rows.len(), m, k);
+    let x_planes = assert_planes("exact_matvec", "x", x.len(), 1, k, 1..=2);
+    let w_planes = assert_planes("exact_matvec", "w", w.len(), 1, m, 1..=2);
+    // SAFETY: `detect_x86` only returns this pointer when AVX2 and FMA3 are
+    // available at runtime, and the checks above give `rows.len() == m * k`,
+    // `x.len() == x_planes * k` and `w.len() == w_planes * m`.
+    unsafe {
+        crate::x86::fp_medium_f64::exact_matvec_transposed(
+            rows, x, x_planes, w, w_planes, p, out, out_t,
+        )
+    }
 }
 
 /// Register tiles for exact signed products on four-lane binary64 vectors.
@@ -419,6 +461,57 @@ mod tests {
         (low, (x - low) >> 16)
     }
 
+    /// `values` as `planes` kernel planes: themselves, or their digits.
+    fn planes_of(values: &[i64], planes: usize) -> Vec<f64> {
+        if planes == 1 {
+            return values.iter().map(|&v| v as f64).collect();
+        }
+        let split: Vec<_> = values.iter().map(|&v| digits(v)).collect();
+        let low = split.iter().map(|d| d.0 as f64);
+        low.chain(split.iter().map(|d| d.1 as f64)).collect()
+    }
+
+    /// Runs `matvec_fn` (where `k` reads back from `rows`) and
+    /// `matvec_transposed_fn` against the integer products `A x` and `Aᵀ w`.
+    fn check_products(
+        fns: &FpMediumF64Fns,
+        p: u32,
+        planes: usize,
+        (rows, x, w): (&[i32], &[i64], &[i64]),
+        label: &str,
+    ) {
+        let (m, k) = (w.len(), x.len());
+        let modulo = |total: i128| total.rem_euclid(i128::from(p)) as u32;
+        let expected: Vec<u32> = (0..m)
+            .map(|i| {
+                modulo(
+                    (0..k)
+                        .map(|t| i128::from(rows[i * k + t]) * i128::from(x[t]))
+                        .sum(),
+                )
+            })
+            .collect();
+        let expected_t: Vec<u32> = (0..k)
+            .map(|t| {
+                modulo(
+                    (0..m)
+                        .map(|i| i128::from(rows[i * k + t]) * i128::from(w[i]))
+                        .sum(),
+                )
+            })
+            .collect();
+        let (x_f, w_f) = (planes_of(x, planes), planes_of(w, planes));
+        if m > 0 || k == 0 {
+            let mut got = vec![p; m];
+            (fns.matvec_fn)(rows, &x_f, p, &mut got);
+            assert_eq!(got, expected, "matvec {label}");
+        }
+        let (mut got, mut got_t) = (vec![p; m], vec![p; k]);
+        (fns.matvec_transposed_fn)(rows, &x_f, &w_f, p, &mut got, &mut got_t);
+        assert_eq!(got, expected, "fused A·x {label}");
+        assert_eq!(got_t, expected_t, "fused Aᵀ·w {label}");
+    }
+
     #[test]
     fn matvec_matches_integer_reference_across_reduction_depths() {
         let fns = crate::contract::require_detected("fp_medium_f64::detect()", detect());
@@ -429,54 +522,56 @@ mod tests {
                 (((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 25) % u64::from(p)) as i64 - h
             };
             for planes in [1, 2].into_iter().filter(|&d| d == 2 || p < 1 << 26) {
-                // (row entry, x value) at index i for each fill. Two-plane
-                // "extreme" puts both digits at -2^15.
+                // (row entry, vector value) at index i for each fill.
+                // Two-plane "extreme" puts both digits at -2^15.
                 let fill = |name: &str, i: usize| match name {
                     "extreme" if planes == 2 => (-h, -digit - (digit << 16)),
                     "extreme" => (-h, -h),
                     "alternating" => (if i.is_multiple_of(2) { h } else { -h }, h),
                     _ => (random(i), random(i ^ 0x55)),
                 };
-                for m in [0, 1, 3, 4, 5, 9] {
-                    for k in [
+                // Column depths cross the `x` reductions; row depths cross
+                // the `Aᵀ` reductions (7 rows at 2^26 - 5, 255 and 127 with
+                // two planes at 2^31 - 1 and 2^32 - 5).
+                let wide = [0, 1, 3, 4, 5, 9].into_iter().flat_map(|m| {
+                    [
                         0, 1, 7, 8, 9, 55, 56, 57, 63, 64, 65, 113, 121, 511, 512, 513, 1020, 1024,
                         1025,
-                    ] {
-                        if m == 0 && k > 0 {
-                            // With no rows, `k` reads as 0.
-                            continue;
-                        }
-                        for name in ["extreme", "alternating", "random"] {
-                            let rows: Vec<i32> =
-                                (0..m * k).map(|i| fill(name, i).0 as i32).collect();
-                            let x: Vec<i64> = (0..k).map(|i| fill(name, i).1).collect();
-                            let x_f: Vec<f64> = if planes == 1 {
-                                x.iter().map(|&v| v as f64).collect()
-                            } else {
-                                let split: Vec<_> = x.iter().map(|&v| digits(v)).collect();
-                                split
-                                    .iter()
-                                    .map(|d| d.0 as f64)
-                                    .chain(split.iter().map(|d| d.1 as f64))
-                                    .collect()
-                            };
-                            let mut got = vec![p; m];
-                            (fns.matvec_fn)(&rows, &x_f, p, &mut got);
-                            for (i, &cell) in got.iter().enumerate() {
-                                let total: i128 = (0..k)
-                                    .map(|t| i128::from(rows[i * k + t]) * i128::from(x[t]))
-                                    .sum();
-                                assert_eq!(
-                                    i128::from(cell),
-                                    total.rem_euclid(i128::from(p)),
-                                    "{name} planes={planes} p={p} m={m} k={k} i={i}"
-                                );
-                            }
-                        }
+                    ]
+                    .map(|k| (m, k))
+                });
+                let tall = [127, 128, 129, 255, 256, 257]
+                    .into_iter()
+                    .flat_map(|m| [1, 4, 5, 65].map(|k| (m, k)));
+                for (m, k) in wide.chain(tall) {
+                    for name in ["extreme", "alternating", "random"] {
+                        let rows: Vec<i32> = (0..m * k).map(|i| fill(name, i).0 as i32).collect();
+                        let x: Vec<i64> = (0..k).map(|i| fill(name, i).1).collect();
+                        let w: Vec<i64> = (0..m).map(|i| fill(name, i ^ 0x33).1).collect();
+                        check_products(
+                            &fns,
+                            p,
+                            planes,
+                            (&rows, &x, &w),
+                            &format!("{name} planes={planes} p={p} m={m} k={k}"),
+                        );
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn matvec_transposed_rejects_another_w_length() {
+        let fns = crate::contract::require_detected("fp_medium_f64::detect()", detect());
+        let payload = std::panic::catch_unwind(|| {
+            (fns.matvec_transposed_fn)(&[1, 1], &[1.0], &[1.0; 3], 7, &mut [0, 0], &mut [0])
+        })
+        .expect_err("rejected shape");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("exact_matvec: w shape")
+        );
     }
 
     #[test]

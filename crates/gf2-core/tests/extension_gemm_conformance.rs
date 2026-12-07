@@ -677,7 +677,8 @@ fn medium_prime_dot_and_prepacked_matvec_match_schoolbook_across_u64_chunks() {
     medium_prime_dot_and_matvec_chunk_boundaries::<65_521>();
 }
 
-/// Word primes reduce their f64 lanes after a depth set by `h = (p - 1) / 2`:
+/// Word primes reduce their f64 lanes after a depth set by `h = (p - 1) / 2`,
+/// for `A · x` and for the fused `A · x`, `Aᵀ · w` product:
 /// every seven steps of eight columns at `2^26 - 5` (one plane of `x`), 255
 /// steps of four at `2^31 - 1` and 127 at `2^32 - 5` (two digit planes), past
 /// every order here at `2^16 + 1`. Packed storage `(p + 1) / 2` and canonical
@@ -692,36 +693,38 @@ fn word_prime_prepacked_matvec_depth_boundaries<const P: u64>(montgomery: bool) 
     } else {
         centred_minimum
     };
-    for k in [
-        0,
-        1,
-        55,
-        56,
-        57,
-        63,
-        64,
-        65,
-        112,
-        113,
-        508,
-        509,
-        1020,
-        1021,
-        4096 + 1,
-    ] {
-        for m in [1, 4, 5] {
-            let rows = vec![entry; m * k];
-            let x = vec![centred_minimum; k];
-            let Some(packed) = Fp::<P>::try_prepack_matvec(&rows, m, k) else {
-                assert!(gf2_kernels_simd::fp_medium_f64::detect().is_none(), "P={P}");
-                return;
-            };
-            let mut out = [Fp::zero(); 5];
-            packed.matvec(&x, &mut out[..m]);
-            let term = u128::from(entry.value()) * u128::from(centred_minimum.value());
-            let expected = Fp::new((term * k as u128 % u128::from(P)) as u64);
-            assert_eq!(out[..m], [expected; 5][..m], "P={P}, m={m}, k={k}");
-        }
+    let term = u128::from(entry.value()) * u128::from(centred_minimum.value());
+    let times = |count: usize| Fp::<P>::new((term * count as u128 % u128::from(P)) as u64);
+    // Wide shapes cross the column depths of `A · x`; tall shapes cross the
+    // row depths of the fused `Aᵀ · w` (7, 255 and 127 rows at the primes
+    // above).
+    let wide = [
+        0, 1, 55, 56, 57, 63, 64, 65, 112, 113, 508, 509, 1020, 1021, 4097,
+    ]
+    .into_iter()
+    .flat_map(|k| [1, 4, 5].map(|m| (m, k)));
+    let tall = [7, 8, 9, 127, 128, 129, 255, 256, 257]
+        .into_iter()
+        .flat_map(|m| [1, 65].map(|k| (m, k)));
+    for (m, k) in wide.chain(tall) {
+        let rows = vec![entry; m * k];
+        let Some(packed) = Fp::<P>::try_prepack_matvec(&rows, m, k) else {
+            assert!(gf2_kernels_simd::fp_medium_f64::detect().is_none(), "P={P}");
+            return;
+        };
+        let (x, w) = (vec![centred_minimum; k], vec![centred_minimum; m]);
+        let mut out = vec![Fp::zero(); m];
+        packed.matvec(&x, &mut out);
+        assert_eq!(out, vec![times(k); m], "P={P}, m={m}, k={k}");
+        let mut out_t = vec![Fp::zero(); k];
+        out.fill(Fp::zero());
+        assert!(packed.matvec_and_transposed(&x, &w, &mut out, &mut out_t));
+        assert_eq!(out, vec![times(k); m], "fused P={P}, m={m}, k={k}");
+        assert_eq!(
+            out_t,
+            vec![times(m); k],
+            "fused transposed P={P}, m={m}, k={k}"
+        );
     }
 }
 
