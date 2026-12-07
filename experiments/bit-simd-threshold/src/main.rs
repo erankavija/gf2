@@ -4,9 +4,10 @@
 //! `select_backend_for_size` first selects SIMD. `bit-simd-threshold measure
 //! <expected threshold> <round> <iterations>` refuses unless the build's
 //! threshold is the expected one, then prints one CSV row per cell:
-//! `arm,round,operation,words,iterations,ns_per_call`.
+//! `arm,round,operation,words,route,calls,ns_per_call`.
 
-use gf2_core::kernels::{ops, select_backend_for_size};
+use gf2_core::kernels::simd::maybe_simd;
+use gf2_core::kernels::{ops, select_backend_for_size, Backend};
 use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -87,6 +88,8 @@ const SEEDS: [u64; 3] = [
 struct Cell {
     /// Nanoseconds per call over the whole laps run.
     ns_per_call: f64,
+    /// Calls actually timed: `iterations` rounded up to whole laps.
+    calls: u64,
     /// Fold of the returned counts and the final destination words.
     digest: u64,
 }
@@ -145,6 +148,7 @@ fn run_cell(words: usize, op: Op, iterations: u64) -> Cell {
         .fold(check, |acc, w| acc.rotate_left(1) ^ w);
     Cell {
         ns_per_call: elapsed as f64 / (laps * LAP) as f64,
+        calls: laps * LAP,
         digest,
     }
 }
@@ -155,19 +159,24 @@ fn measure(expected: usize, round: usize, iterations: u64) -> ExitCode {
         eprintln!("bit-simd-threshold: build threshold is {threshold:?}, expected {expected}");
         return ExitCode::from(2);
     }
-    if expected == 4 && !WORD_COUNTS.iter().any(|&w| route(w) == "simd") {
-        eprintln!("bit-simd-threshold: arm 4 routes no cell to SIMD");
+    if maybe_simd().is_none() {
+        eprintln!("bit-simd-threshold: the host has no SIMD kernel bundle, every cell runs scalar");
         return ExitCode::from(2);
     }
-    println!("arm,round,operation,words,route,iterations,ns_per_call");
+    if expected == 4 && !WORD_COUNTS.iter().any(|&w| route(w) != "scalar") {
+        eprintln!("bit-simd-threshold: arm 4 routes no cell to a SIMD kernel");
+        return ExitCode::from(2);
+    }
+    println!("arm,round,operation,words,route,calls,ns_per_call");
     for words in WORD_COUNTS {
         for op in OPS {
             let cell = run_cell(words, op, iterations);
             black_box(cell.digest);
             println!(
-                "{expected},{round},{},{words},{},{iterations},{:.4}",
+                "{expected},{round},{},{words},{},{},{:.4}",
                 op.name(),
                 route(words),
+                cell.calls,
                 cell.ns_per_call
             );
         }
@@ -175,9 +184,14 @@ fn measure(expected: usize, round: usize, iterations: u64) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Backend name `select_backend_for_size` resolves for `words`.
+/// Kernel that runs a `words`-word call: the SIMD backend's name when the
+/// selector picks SIMD and runtime detection found a kernel bundle, otherwise
+/// `scalar`.
 fn route(words: usize) -> &'static str {
-    select_backend_for_size(words).name()
+    match (select_backend_for_size(words).name(), maybe_simd()) {
+        ("simd", Some(backend)) => backend.name(),
+        _ => "scalar",
+    }
 }
 
 fn main() -> ExitCode {
@@ -261,7 +275,8 @@ mod tests {
     #[test]
     fn route_follows_the_selector() {
         for words in WORD_COUNTS {
-            assert_eq!(route(words), select_backend_for_size(words).name());
+            let selected = select_backend_for_size(words).name() == "simd";
+            assert_eq!(route(words) != "scalar", selected && maybe_simd().is_some());
         }
     }
 }
