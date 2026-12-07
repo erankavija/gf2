@@ -6,7 +6,7 @@ use gf2_coding::llr::Llr;
 use gf2_coding::test_support::pooled_decode;
 use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder as CanonicalBlockEncoder;
-use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::BitVec;
@@ -28,7 +28,10 @@ fn test_ldpc_encoder_batch_matches_single_encoding() {
 
     let codewords = encoder.encode_batch(&messages).expect("k-bit messages");
 
-    let expected: Vec<BitVec> = messages.iter().map(|msg| encoder.encode(msg)).collect();
+    let expected: Vec<BitVec> = messages
+        .iter()
+        .map(|msg| encoder.encode(msg).unwrap())
+        .collect();
     assert_eq!(codewords, expected);
 }
 
@@ -156,7 +159,7 @@ fn test_backend_batch_single_item() {
     let codewords = encoder
         .encode_batch(&[msg.clone()])
         .expect("a k-bit message");
-    assert_eq!(codewords, vec![encoder.encode(&msg)]);
+    assert_eq!(codewords, vec![encoder.encode(&msg).unwrap()]);
 }
 
 #[test]
@@ -182,6 +185,9 @@ fn test_ldpc_batch_parallel_correctness() {
         .encode_batch_parallel(&messages, workers)
         .expect("k-bit messages");
 
-    let expected: Vec<BitVec> = messages.iter().map(|msg| encoder.encode(msg)).collect();
+    let expected: Vec<BitVec> = messages
+        .iter()
+        .map(|msg| encoder.encode(msg).unwrap())
+        .collect();
     assert_eq!(codewords, expected);
 }

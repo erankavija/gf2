@@ -9,7 +9,7 @@ fn main() {
 #[cfg(feature = "visualization")]
 fn main() {
     use gf2_coding::ldpc::LdpcCode;
-    use gf2_coding::traits::GeneratorMatrixAccess;
+    use gf2_coding::traits::block::GeneratorMatrixAccess;
     use gf2_coding::CodeRate;
 
     println!("=== Visualizing Large Generator Matrices ===\n");
@@ -25,7 +25,7 @@ fn main() {
     println!("    Rate:                 {:.4}", code1.rate());
 
     println!("  Computing generator matrix...");
-    let g1 = code1.generator_matrix();
+    let g1 = code1.generator_matrix().unwrap();
     g1.save_image("output_dvb_t2_rate_1_2_generator.png")
         .unwrap();
     println!("  Saved: output_dvb_t2_rate_1_2_generator.png");
@@ -47,7 +47,7 @@ fn main() {
     println!("    Rate:                 {:.4}", code2.rate());
 
     println!("  Computing generator matrix...");
-    let g2 = code2.generator_matrix();
+    let g2 = code2.generator_matrix().unwrap();
     g2.save_image("output_dvb_t2_rate_2_3_generator.png")
         .unwrap();
     println!("  Saved: output_dvb_t2_rate_2_3_generator.png");
@@ -69,7 +69,7 @@ fn main() {
     println!("    Rate:                 {:.4}", code3.rate());
 
     println!("  Computing generator matrix...");
-    let g3 = code3.generator_matrix();
+    let g3 = code3.generator_matrix().unwrap();
     g3.save_image("output_dvb_t2_rate_3_4_generator.png")
         .unwrap();
     println!("  Saved: output_dvb_t2_rate_3_4_generator.png");

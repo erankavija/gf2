@@ -23,7 +23,7 @@ use gf2_core::SpBitMatrixDual;
 /// use gf2_coding::ldpc::{EdgeLayout, LdpcCode};
 ///
 /// let code = LdpcCode::from_edges(2, 3, &[(0, 0), (0, 1), (1, 1), (1, 2)]);
-/// let layout = EdgeLayout::from_parity_check(code.parity_check_matrix());
+/// let layout = EdgeLayout::from_parity_check(code.tanner_matrix());
 ///
 /// assert_eq!(layout.edges(), 4);
 /// assert_eq!(layout.max_check_degree(), 2);
@@ -235,7 +235,7 @@ mod tests {
     #[test]
     fn orders_match_the_matrix_views() {
         let code = LdpcCode::dvb_t2_short(crate::CodeRate::Rate1_2);
-        let h = code.parity_check_matrix();
+        let h = code.tanner_matrix();
         let layout = EdgeLayout::from_parity_check(h);
 
         for check in 0..code.m() {
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn cross_maps_invert_each_other() {
         let code = LdpcCode::dvb_t2_short(crate::CodeRate::Rate1_2);
-        let h = code.parity_check_matrix();
+        let h = code.tanner_matrix();
         let layout = EdgeLayout::from_parity_check(h);
 
         for edge in 0..layout.edges() {
@@ -279,7 +279,7 @@ mod tests {
     #[test]
     fn degrees_match_the_matrix() {
         let code = LdpcCode::from_edges(3, 4, &[(0, 0), (0, 1), (1, 1), (1, 2), (1, 3), (2, 3)]);
-        let layout = EdgeLayout::from_parity_check(code.parity_check_matrix());
+        let layout = EdgeLayout::from_parity_check(code.tanner_matrix());
         assert_eq!(layout.edges(), 6);
         assert_eq!(layout.max_check_degree(), 3);
         assert_eq!(layout.check_range(1).len(), 3);

@@ -6,7 +6,8 @@
 
 use crate::linear::LinearBlockCode;
 use crate::traits::block::BlockCode as CanonicalBlockCode;
-use crate::traits::{BlockEncoder, GeneratorMatrixAccess};
+use crate::traits::block::{BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess};
+use crate::CodeError;
 use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
 
@@ -116,19 +117,12 @@ impl CrcCode {
         Self::new(25, 15, 0x6b9)
     }
 
-    /// The parity-check matrix H = [P^T | I_r].
-    pub fn parity_check(&self) -> &BitMatrix {
-        self.inner
-            .parity_check()
-            .expect("CRC code always has H matrix")
-    }
-
     /// Returns whether all codewords have even Hamming weight.
     ///
     /// O(k * n): tests the weight of every generator row.
     pub fn is_even(&self) -> bool {
         // A linear code is even iff every generator row has even weight.
-        let g = self.inner.generator_matrix();
+        let g = self.inner.generator();
         for i in 0..self.inner.k() {
             let mut weight = 0;
             for j in 0..self.inner.n() {
@@ -149,20 +143,6 @@ impl CrcCode {
     }
 }
 
-impl BlockEncoder for CrcCode {
-    fn k(&self) -> usize {
-        CrcCode::k(self)
-    }
-
-    fn n(&self) -> usize {
-        CrcCode::n(self)
-    }
-
-    fn encode(&self, message: &BitVec) -> BitVec {
-        self.inner.encode(message)
-    }
-}
-
 impl CanonicalBlockCode for CrcCode {
     type Symbol = Fp<2>;
     type Symbols = BitVec;
@@ -180,28 +160,36 @@ impl CanonicalBlockCode for CrcCode {
     }
 }
 
+impl BlockEncoder for CrcCode {
+    fn encode_into(&self, message: &BitVec, codeword: &mut BitVec) -> Result<(), CodeError> {
+        self.inner.encode_into(message, codeword)
+    }
+}
+
 impl GeneratorMatrixAccess for CrcCode {
-    fn k(&self) -> usize {
-        self.inner.k()
+    type GeneratorMatrix = BitMatrix;
+
+    fn generator_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+        self.inner.generator_matrix_into(out)
     }
 
-    fn n(&self) -> usize {
-        self.inner.n()
+    fn is_systematic(&self) -> Result<bool, CodeError> {
+        Ok(true)
     }
+}
 
-    fn generator_matrix(&self) -> BitMatrix {
-        self.inner.generator().clone()
-    }
+impl ParityCheckMatrixAccess for CrcCode {
+    type ParityCheckMatrix = BitMatrix;
 
-    fn is_systematic(&self) -> bool {
-        true
+    fn parity_check_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+        self.inner.parity_check_matrix_into(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
 
     #[test]
     #[should_panic(expected = "n must be at most 64")]
@@ -226,8 +214,8 @@ mod tests {
     #[test]
     fn test_crc_25_15_orthogonality() {
         let code = CrcCode::crc_25_15();
-        let g = code.generator_matrix();
-        let h = code.parity_check();
+        let g = code.generator_matrix().unwrap();
+        let h = code.parity_check_matrix().unwrap();
         let h_t = h.transpose();
         let product = &g * &h_t;
         for i in 0..product.rows() {
@@ -243,7 +231,7 @@ mod tests {
         for i in 0..code.k() {
             let mut msg = BitVec::zeros(code.k());
             msg.set(i, true);
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             let syn = code.inner().syndrome(&cw).unwrap();
             assert_eq!(
                 syn.count_ones(),
@@ -252,10 +240,10 @@ mod tests {
                 i
             );
         }
-        let cw = code.encode(&BitVec::zeros(code.k()));
+        let cw = code.encode(&BitVec::zeros(code.k())).unwrap();
         let syn = code.inner().syndrome(&cw).unwrap();
         assert_eq!(syn.count_ones(), 0);
-        let cw = code.encode(&BitVec::ones(code.k()));
+        let cw = code.encode(&BitVec::ones(code.k())).unwrap();
         let syn = code.inner().syndrome(&cw).unwrap();
         assert_eq!(syn.count_ones(), 0);
     }
@@ -363,7 +351,7 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     use super::*;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
     use proptest::prelude::*;
 
     proptest! {
@@ -376,7 +364,7 @@ mod proptests {
             for bit in msg_bits {
                 msg.push_bit(bit);
             }
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             let syn = code.inner().syndrome(&cw).unwrap();
             prop_assert_eq!(syn.count_ones(), 0, "syndrome must be zero for valid codeword");
         }
@@ -393,8 +381,8 @@ mod proptests {
             let mut msg2 = BitVec::new();
             for bit in msg2_bits { msg2.push_bit(bit); }
 
-            let cw1 = code.encode(&msg1);
-            let cw2 = code.encode(&msg2);
+            let cw1 = code.encode(&msg1).unwrap();
+            let cw2 = code.encode(&msg2).unwrap();
             let mut cw_sum = cw1.clone();
             cw_sum.bit_xor_into(&cw2);
 

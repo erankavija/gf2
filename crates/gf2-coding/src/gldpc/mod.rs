@@ -5,10 +5,13 @@
 
 use crate::grand::{OrbGrand, OrbGrandConfig, SoGrand};
 use crate::llr::Llr;
-use crate::traits::block::BlockCode as CanonicalBlockCode;
-use crate::traits::{BlockEncoder, DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use crate::traits::block::{
+    copy_binary_matrix, validate_length, validate_matrix_shape, BlockCode as CanonicalBlockCode,
+    BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess,
+};
+use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use crate::CodeError;
 use gf2_core::gfp::Fp;
-use gf2_core::sparse::SpBitMatrixDual;
 use gf2_core::{BitMatrix, BitVec};
 
 /// An `(n_c, k_c)` BCH component code used at GLDPC check nodes.
@@ -267,7 +270,7 @@ pub struct QcGldpcCode {
     var_check_map: Vec<Vec<(usize, usize)>>,
     /// Non-pivot column indices from RREF, used as systematic (information) positions.
     systematic_positions: Vec<usize>,
-    cached_generator: std::sync::Arc<std::sync::Mutex<Option<gf2_core::BitMatrix>>>,
+    cached_generator: std::sync::Arc<std::sync::OnceLock<BitMatrix>>,
 }
 
 impl std::fmt::Debug for QcGldpcCode {
@@ -360,30 +363,11 @@ impl QcGldpcCode {
         // The formula k = n - 2*n_c*(n_c - k_c) assumes full rank, but the QC
         // structure introduces linear dependencies among check rows, so the
         // rank comes from RREF.
-        let (k, systematic_positions) = {
-            let r_c = component.num_checks();
-            let total_rows = num_check_nodes * r_c;
-            let mut edges = Vec::new();
-            for (check_idx, vars) in check_node_vars.iter().enumerate() {
-                let row_base = check_idx * r_c;
-                for (local_check, h_row) in component.h_rows.iter().enumerate() {
-                    let global_row = row_base + local_check;
-                    for &local_col in h_row {
-                        let global_col = vars[local_col];
-                        edges.push((global_row, global_col));
-                    }
-                }
-            }
-            let h_sparse = SpBitMatrixDual::from_coo(total_rows, n, &edges);
-            let h_dense = h_sparse.to_dense();
-            let rref_result = gf2_core::alg::rref::rref(&h_dense, false);
-            let k = n - rref_result.rank;
-            let sys_pos: Vec<usize> = (0..n)
-                .filter(|c| !rref_result.pivot_cols.contains(c))
-                .collect();
-            assert_eq!(sys_pos.len(), k);
-            (k, sys_pos)
-        };
+        let reduced = Self::reduce_parity_checks(&component, n, &check_node_vars);
+        let k = n - reduced.rank;
+        let systematic_positions = (0..n)
+            .filter(|col| !reduced.pivot_cols.contains(col))
+            .collect();
 
         Self {
             component,
@@ -393,7 +377,7 @@ impl QcGldpcCode {
             check_node_vars,
             var_check_map,
             systematic_positions,
-            cached_generator: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            cached_generator: std::sync::Arc::new(std::sync::OnceLock::new()),
         }
     }
 
@@ -466,30 +450,22 @@ impl QcGldpcCode {
         true
     }
 
-    /// Builds the full parity-check matrix of the GLDPC code.
-    ///
-    /// Each check node contributes `(n_c - k_c)` rows (the component H matrix
-    /// applied to the check node's connected variables). The full H has
-    /// `2 * n_c * (n_c - k_c)` rows and `n_c^2` columns, returned as
-    /// `(rows, cols, edges)`.
-    fn build_parity_check_edges(&self) -> (usize, usize, Vec<(usize, usize)>) {
-        let r_c = self.component.num_checks();
-        let total_rows = self.num_check_nodes * r_c;
-        let total_cols = self.n;
-        let mut edges = Vec::new();
-
-        for (check_idx, check_vars) in self.check_node_vars.iter().enumerate() {
-            let row_base = check_idx * r_c;
-            for (local_check, h_row) in self.component.h_rows.iter().enumerate() {
-                let global_row = row_base + local_check;
-                for &local_col in h_row {
-                    let global_col = check_vars[local_col];
-                    edges.push((global_row, global_col));
+    fn reduce_parity_checks(
+        component: &BchComponentCode,
+        n: usize,
+        check_node_vars: &[Vec<usize>],
+    ) -> gf2_core::alg::rref::RrefResult {
+        let checks_per_node = component.num_checks();
+        let mut h = BitMatrix::zeros(check_node_vars.len() * checks_per_node, n);
+        for (node, variables) in check_node_vars.iter().enumerate() {
+            for (check, columns) in component.h_rows.iter().enumerate() {
+                let row = node * checks_per_node + check;
+                for &col in columns {
+                    h.set(row, variables[col], true);
                 }
             }
         }
-
-        (total_rows, total_cols, edges)
+        gf2_core::alg::rref::rref(&h, false)
     }
 
     /// Computes the generator matrix using RREF on the parity-check matrix.
@@ -501,16 +477,11 @@ impl QcGldpcCode {
     ///
     /// O(m^2 * n) for RREF where m = number of parity checks, n = code length.
     fn compute_generator_matrix(&self) -> BitMatrix {
-        use gf2_core::alg::rref::rref;
-
-        let (m, n, edges) = self.build_parity_check_edges();
-        let h_sparse = SpBitMatrixDual::from_coo(m, n, &edges);
-        let h_dense = h_sparse.to_dense();
-
-        let rref_result = rref(&h_dense, false);
-        let rank = rref_result.rank;
-        let h_rref = rref_result.reduced;
-        let pivot_cols = rref_result.pivot_cols;
+        let reduced = Self::reduce_parity_checks(&self.component, self.n, &self.check_node_vars);
+        let rank = reduced.rank;
+        let h_rref = reduced.reduced;
+        let pivot_cols = reduced.pivot_cols;
+        let n = self.n;
 
         let k = n - rank;
         assert_eq!(
@@ -540,57 +511,29 @@ impl QcGldpcCode {
         g
     }
 
-    /// Returns or computes the generator matrix (cached).
-    fn generator_matrix_cached(&self) -> gf2_core::BitMatrix {
-        let mut cache = self.cached_generator.lock().unwrap();
-        if let Some(ref g) = *cache {
-            g.clone()
-        } else {
-            let g = self.compute_generator_matrix();
-            *cache = Some(g.clone());
-            g
-        }
+    fn cached_generator(&self) -> &BitMatrix {
+        self.cached_generator
+            .get_or_init(|| self.compute_generator_matrix())
     }
 }
 
 impl BlockEncoder for QcGldpcCode {
-    fn k(&self) -> usize {
-        self.k
-    }
-
-    fn n(&self) -> usize {
-        self.n
-    }
-
-    /// Encodes a message into the GLDPC codeword `c = m * G` over GF(2).
-    ///
-    /// The first call computes the generator matrix `G` by RREF of H and
-    /// caches it.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `message.len() != k`.
-    fn encode(&self, message: &BitVec) -> BitVec {
-        assert_eq!(
-            message.len(),
-            self.k,
-            "Message must have length k = {}",
-            self.k
-        );
-
-        let g = self.generator_matrix_cached();
-
-        let mut codeword = BitVec::zeros(self.n);
-        for i in 0..self.k {
-            if message.get(i) {
-                for j in 0..self.n {
-                    if g.get(i, j) {
-                        codeword.set(j, !codeword.get(j));
+    fn encode_into(&self, message: &BitVec, codeword: &mut BitVec) -> Result<(), CodeError> {
+        validate_length(self.k, message.len())?;
+        validate_length(self.n, codeword.len())?;
+        let generator = self.cached_generator();
+        codeword.clear();
+        codeword.resize(self.n, false);
+        for row in 0..self.k {
+            if message.get(row) {
+                for col in 0..self.n {
+                    if generator.get(row, col) {
+                        codeword.set(col, !codeword.get(col));
                     }
                 }
             }
         }
-        codeword
+        Ok(())
     }
 }
 
@@ -611,20 +554,41 @@ impl CanonicalBlockCode for QcGldpcCode {
     }
 }
 
-impl crate::traits::GeneratorMatrixAccess for QcGldpcCode {
-    fn k(&self) -> usize {
-        self.k
+impl GeneratorMatrixAccess for QcGldpcCode {
+    type GeneratorMatrix = BitMatrix;
+
+    fn generator_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+        validate_matrix_shape(out, self.k, self.n)?;
+        copy_binary_matrix(self.cached_generator(), out)
     }
 
-    fn n(&self) -> usize {
-        self.n
+    fn generator_matrix(&self) -> Result<BitMatrix, CodeError> {
+        Ok(self.cached_generator().clone())
     }
 
-    /// Returns the generator matrix of the GLDPC code.
-    ///
-    /// Computed lazily via RREF of the parity-check matrix and cached.
-    fn generator_matrix(&self) -> gf2_core::BitMatrix {
-        self.generator_matrix_cached()
+    fn is_systematic(&self) -> Result<bool, CodeError> {
+        Ok(true)
+    }
+
+    fn has_canonical_message_order(&self) -> Result<bool, CodeError> {
+        Ok(self.systematic_positions.iter().copied().eq(0..self.k))
+    }
+}
+
+impl ParityCheckMatrixAccess for QcGldpcCode {
+    type ParityCheckMatrix = BitMatrix;
+
+    /// Writes the independent rows of the reduced component constraints.
+    /// Elimination costs O(m² · n) bit operations for m expanded checks.
+    fn parity_check_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+        validate_matrix_shape(out, self.redundancy(), self.n)?;
+        let reduced = Self::reduce_parity_checks(&self.component, self.n, &self.check_node_vars);
+        debug_assert_eq!(reduced.rank, out.rows());
+        for row in 0..out.rows() {
+            out.row_words_mut(row)
+                .copy_from_slice(reduced.reduced.row_words(row));
+        }
+        Ok(())
     }
 }
 
@@ -1101,7 +1065,7 @@ mod tests {
     fn test_encode_zero_message() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let msg = BitVec::zeros(code.code_k());
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
         assert_eq!(cw.len(), code.code_n());
         assert_eq!(cw.count_ones(), 0);
     }
@@ -1120,7 +1084,7 @@ mod tests {
                     false
                 });
             }
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             assert!(
                 code.is_valid_codeword(&cw),
                 "Codeword for pattern {} should be valid",
@@ -1143,7 +1107,7 @@ mod tests {
                     false
                 });
             }
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             assert!(
                 code.is_valid_codeword(&cw),
                 "Codeword for pattern {} should be valid",
@@ -1168,7 +1132,7 @@ mod tests {
                     false
                 });
             }
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             let key: Vec<bool> = (0..code.code_n()).map(|i| cw.get(i)).collect();
             codewords.insert(key);
         }
@@ -1181,18 +1145,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Message must have length k")]
     fn test_encode_wrong_length() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let msg = BitVec::zeros(3);
-        code.encode(&msg);
+        assert!(code.encode(&msg).is_err());
     }
 
     #[test]
     fn test_generator_matrix_dimensions() {
-        use crate::traits::GeneratorMatrixAccess;
+        use crate::traits::block::GeneratorMatrixAccess;
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        let g = code.generator_matrix();
+        let g = code.generator_matrix().unwrap();
         assert_eq!(g.rows(), code.code_k());
         assert_eq!(g.cols(), code.code_n());
     }
@@ -1230,7 +1193,7 @@ mod tests {
         for i in 0..code.code_k() {
             msg.push_bit(i % 2 == 0);
         }
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..code.code_n())
             .map(|i| {
@@ -1253,7 +1216,7 @@ mod tests {
         let mut decoder = GldpcDecoder::new(code.clone());
 
         let msg = BitVec::zeros(code.code_k());
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
 
         let mut llrs: Vec<Llr> = (0..code.code_n())
             .map(|i| {
@@ -1336,11 +1299,11 @@ mod tests {
     #[test]
     fn test_block_encoder_trait() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        assert_eq!(BlockEncoder::k(&code), code.code_k());
-        assert_eq!(BlockEncoder::n(&code), code.code_n());
+        assert_eq!(CanonicalBlockCode::k(&code), code.code_k());
+        assert_eq!(CanonicalBlockCode::n(&code), code.code_n());
 
         let msg = BitVec::zeros(code.code_k());
-        let cw = BlockEncoder::encode(&code, &msg);
+        let cw = BlockEncoder::encode(&code, &msg).unwrap();
         assert_eq!(cw.len(), code.code_n());
     }
 
@@ -1399,7 +1362,7 @@ mod tests {
     fn test_lentmaier_1024_encode_zero() {
         let code = QcGldpcCode::lentmaier_1024();
         let msg = BitVec::zeros(code.code_k());
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
         assert_eq!(cw.len(), 1024);
         assert_eq!(cw.count_ones(), 0);
         assert!(code.is_valid_codeword(&cw));
@@ -1411,7 +1374,7 @@ mod tests {
         let mut msg = BitVec::zeros(code.code_k());
         msg.set(0, true);
         msg.set(1, true);
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
         assert_eq!(cw.len(), 1024);
         assert!(code.is_valid_codeword(&cw));
     }
@@ -1423,7 +1386,7 @@ mod tests {
         let mut decoder = GldpcDecoder::new(code.clone());
 
         let msg = BitVec::zeros(code.code_k());
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..1024)
             .map(|i| {
@@ -1456,7 +1419,7 @@ mod tests {
                 });
             }
 
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
 
             let llrs: Vec<Llr> = (0..code.code_n())
                 .map(|i| {
@@ -1496,7 +1459,7 @@ mod tests {
                 msg.push_bit((rng.next_u64() >> 33) & 1 == 1);
             }
 
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             assert!(
                 code.is_valid_codeword(&cw),
                 "Seed {}: encoded codeword must be valid",
@@ -1539,7 +1502,7 @@ mod tests {
         for i in 0..k {
             msg.push_bit(i % 3 == 0);
         }
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
 
         for (i, &col) in sys_pos.iter().enumerate() {
             assert_eq!(
@@ -1622,8 +1585,8 @@ mod tests {
                     msg_b.push_bit((b_pat >> bit) & 1 == 1);
                 }
 
-                let cw_a = code.encode(&msg_a);
-                let cw_b = code.encode(&msg_b);
+                let cw_a = code.encode(&msg_a).unwrap();
+                let cw_b = code.encode(&msg_b).unwrap();
 
                 let mut cw_sum = cw_a.clone();
                 cw_sum.bit_xor_into(&cw_b);
@@ -1644,7 +1607,7 @@ mod tests {
                     msg.push_bit((pattern >> bit) & 1 == 1);
                 }
 
-                let cw = code.encode(&msg);
+                let cw = code.encode(&msg).unwrap();
                 prop_assert_eq!(cw.len(), code.code_n());
                 prop_assert!(code.is_valid_codeword(&cw));
                 for (i, &col) in code.systematic_positions().iter().enumerate() {

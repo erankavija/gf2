@@ -246,7 +246,7 @@ impl ReferenceDecoder {
     fn new(code: LdpcCode, config: DecoderConfig, reduction: Reduction) -> Self {
         let n = code.n();
         let m = code.m();
-        let h = code.parity_check_matrix();
+        let h = code.tanner_matrix();
         let check_neighbors: Vec<Vec<usize>> =
             (0..m).map(|check| h.row_iter(check).collect()).collect();
         let var_neighbors: Vec<Vec<usize>> = (0..n).map(|var| h.col_iter(var).collect()).collect();
@@ -534,7 +534,7 @@ fn the_public_reduction_api_and_the_scalar_contract_agree_on_non_finite_messages
     let code = LdpcCode::nr_5g(2, 8);
     assert!(
         (0..code.m())
-            .map(|check| code.parity_check_matrix().row_iter(check).count())
+            .map(|check| code.tanner_matrix().row_iter(check).count())
             .any(|degree| degree >= 9),
         "the case needs a check whose excluded input set fills a vector lane"
     );

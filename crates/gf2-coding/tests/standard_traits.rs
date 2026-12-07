@@ -3,7 +3,7 @@ use gf2_coding::ldpc::{
     LayeredConfig, LayeredDecoder, LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::{BlockCode, BlockEncoder, ParityCheckMatrixAccess};
 use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -53,7 +53,10 @@ fn encoder_clone_encodes_the_same_codewords() {
         let encoder = LdpcEncoder::new(code);
         let clone = encoder.clone();
         for message in random_messages(encoder.k(), 32, 7) {
-            assert_eq!(clone.encode(&message), encoder.encode(&message));
+            assert_eq!(
+                clone.encode(&message).unwrap(),
+                encoder.encode(&message).unwrap()
+            );
         }
     }
 }
@@ -71,7 +74,7 @@ fn layered_decoder_clone_returns_the_same_decisions_and_iterations() {
     let mut clone = original.clone();
     assert_eq!(clone.last_iterations(), original.last_iterations());
     for message in random_messages(encoder.k(), 16, 3) {
-        let codeword = encoder.encode(&message);
+        let codeword = encoder.encode(&message).unwrap();
         let llrs: Vec<Llr> = (0..code.n())
             .map(|i| {
                 let sign = if codeword.get(i) { -1.0 } else { 1.0 };
@@ -214,7 +217,7 @@ fn assert_bounded(value: &impl std::fmt::Debug, size: Option<usize>) {
 
 fn hamming_11() -> (gf2_coding::LinearBlockCode, gf2_core::BitMatrix) {
     let code = gf2_coding::LinearBlockCode::hamming(11);
-    let parity_check = code.parity_check().unwrap().clone();
+    let parity_check = code.parity_check_matrix().unwrap();
     (code, parity_check)
 }
 
@@ -291,17 +294,14 @@ fn debug_of_ldpc_types_is_bounded() {
         &QcDecoder::new(&nr, DecoderConfig::default()).unwrap(),
         Some(32),
     );
-    assert_bounded(
-        &EdgeLayout::from_parity_check(nr.parity_check_matrix()),
-        Some(n),
-    );
+    assert_bounded(&EdgeLayout::from_parity_check(nr.tanner_matrix()), Some(n));
     assert_bounded(&nr.encode_workspace().unwrap(), Some(n));
     let dvb = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
     assert_bounded(&dvb.encode_workspace().unwrap(), Some(dvb.m()));
     let cache = EncodingCache::new();
-    cache.get_or_compute(nr.parity_check_matrix()).unwrap();
+    cache.get_or_compute(nr.tanner_matrix()).unwrap();
     assert_bounded(&cache, None);
-    let ru = RuEncodingMatrices::preprocess(nr.parity_check_matrix()).unwrap();
+    let ru = RuEncodingMatrices::preprocess(nr.tanner_matrix()).unwrap();
     assert_bounded(&ru, Some(n));
     assert_bounded(&ru.encode_workspace().unwrap(), Some(n));
     assert_bounded(

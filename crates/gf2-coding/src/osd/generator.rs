@@ -3,7 +3,8 @@
 use gf2_core::{BitMatrix, BitVec};
 
 use crate::llr::Llr;
-use crate::traits::{DecoderResult, GeneratorMatrixAccess, SoftDecoder};
+use crate::traits::block::BinaryGeneratorMatrixAccess;
+use crate::traits::{DecoderResult, SoftDecoder};
 
 use super::{
     reprocess, ColumnPreference, MostReliableBasis, OsdCandidate, OsdConfig, OsdEngineError,
@@ -65,17 +66,19 @@ impl std::fmt::Debug for GeneratorMatrixOsdResult {
 
 impl<C> GeneratorMatrixOsdDecoder<C>
 where
-    C: GeneratorMatrixAccess,
+    C: BinaryGeneratorMatrixAccess,
 {
     /// Creates a decoder for `code` using `config`.
     ///
     /// # Panics
     ///
-    /// Panics if `code.generator_matrix()` does not have exactly `code.k()`
+    /// Panics if the generator is unavailable or does not have exactly `code.k()`
     /// rows and `code.n()` columns, in violation of the
-    /// [`GeneratorMatrixAccess`] contract.
+    /// [`GeneratorMatrixAccess`](crate::traits::block::GeneratorMatrixAccess) contract.
     pub fn new(code: C, config: OsdConfig) -> Self {
-        let generator = code.generator_matrix();
+        let generator = code
+            .generator_matrix()
+            .expect("OSD requires a generator matrix");
         assert_eq!(
             generator.rows(),
             code.k(),
@@ -240,7 +243,7 @@ fn generator_preimage(basis: &MostReliableBasis, codeword: &BitVec) -> BitVec {
 
 impl<C> SoftDecoder for GeneratorMatrixOsdDecoder<C>
 where
-    C: GeneratorMatrixAccess,
+    C: BinaryGeneratorMatrixAccess,
 {
     fn k(&self) -> usize {
         self.code.k()
@@ -295,13 +298,23 @@ mod tests {
 
     use super::*;
     use crate::osd::OsdTermination;
+    use crate::traits::block::{copy_binary_matrix, BlockCode, GeneratorMatrixAccess};
+    use crate::CodeError;
+    use gf2_core::gfp::Fp;
 
     #[derive(Clone, Debug)]
     struct FixtureCode {
         generator: BitMatrix,
     }
 
-    impl GeneratorMatrixAccess for FixtureCode {
+    impl BlockCode for FixtureCode {
+        type Symbol = Fp<2>;
+        type Symbols = BitVec;
+
+        fn symbol_zero(&self) -> Self::Symbol {
+            Fp::new(0)
+        }
+
         fn k(&self) -> usize {
             self.generator.rows()
         }
@@ -309,9 +322,19 @@ mod tests {
         fn n(&self) -> usize {
             self.generator.cols()
         }
+    }
 
-        fn generator_matrix(&self) -> BitMatrix {
-            self.generator.clone()
+    impl GeneratorMatrixAccess for FixtureCode {
+        type GeneratorMatrix = BitMatrix;
+
+        fn generator_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+            copy_binary_matrix(&self.generator, out)
+        }
+
+        fn is_systematic(&self) -> Result<bool, CodeError> {
+            let k = self.k();
+            Ok(k <= self.n()
+                && (0..k).all(|row| (0..k).all(|col| self.generator.get(row, col) == (row == col))))
         }
     }
 
@@ -352,7 +375,7 @@ mod tests {
     #[test]
     fn exhaustive_order_matches_ml_for_tied_nonsystematic_fixture() {
         let code = nonsystematic_code();
-        let generator = code.generator_matrix();
+        let generator = code.generator_matrix().unwrap();
         let decoder = GeneratorMatrixOsdDecoder::new(code, OsdConfig::new(3));
         let llrs = [
             Llr::new(-2.0),

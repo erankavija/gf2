@@ -777,7 +777,6 @@ where
     packed_sequence_layout(&codeword);
     packed_matrix_layout(&code.generator_matrix().expect("the generator materializes"));
     conformance::block_encoder_contract(code, &message);
-    conformance::binary_v1_encoder_agrees(code, &message);
 }
 
 /// The encoder cases a production-scale implementor runs in the fast tier:
@@ -852,12 +851,6 @@ fn dvb_t2_production_cases(
         .collect();
     production_encoder_cases(&code, &messages);
     production_encoder_cases(mother, &mother_messages);
-    for message in &messages {
-        conformance::binary_v1_encoder_agrees(&code, message);
-    }
-    for message in &mother_messages {
-        conformance::binary_v1_encoder_agrees(mother, message);
-    }
     if shortened_matrices {
         production_matrix_cases(&code);
     }
@@ -876,9 +869,6 @@ fn every_canonical_implementor_runs_the_capability_cases() {
         .collect();
     full_capability_cases(&hamming, &messages);
     transformation_cases(&hamming, &messages);
-    for message in &messages {
-        conformance::binary_v1_encoder_agrees(&hamming, message);
-    }
 
     let repetition = RepetitionCode::new(5, Fp::<2>::new(0));
     let repetition_messages = basis_messages(&repetition);
@@ -916,7 +906,6 @@ fn every_canonical_implementor_runs_the_capability_cases() {
             .collect();
         for message in &component_messages {
             conformance::block_encoder_contract(&component, message);
-            conformance::binary_v1_encoder_agrees(&component, message);
         }
         code_linearity_contract(
             &component,

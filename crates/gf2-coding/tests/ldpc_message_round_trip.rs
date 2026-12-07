@@ -5,7 +5,8 @@
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::{LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc};
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::{BlockEncoder, GeneratorMatrixAccess, IterativeSoftDecoder};
+use gf2_coding::traits::block::{BinaryBlockCode, BlockEncoder, GeneratorMatrixAccess};
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_coding::CodeRate;
 use gf2_core::alg::rref::rref;
 use gf2_core::BitVec;
@@ -33,13 +34,13 @@ fn assert_decodes_the_encoded_message<E, D>(
     decoder: &mut D,
     messages: usize,
 ) where
-    E: BlockEncoder,
+    E: BinaryBlockCode + BlockEncoder,
     D: IterativeSoftDecoder,
 {
     let mut rng = StdRng::seed_from_u64(SEED);
     for index in 0..messages {
         let message = BitVec::random(encoder.k(), &mut rng);
-        let codeword = encoder.encode(&message);
+        let codeword = encoder.encode(&message).unwrap();
         let llrs: Vec<Llr> = (0..codeword.len())
             .map(|i| Llr::new(if codeword.get(i) { -10.0 } else { 10.0 }))
             .collect();
@@ -57,9 +58,7 @@ fn assert_code_decodes_the_encoded_message(label: &str, code: LdpcCode, messages
 }
 
 fn is_full_rank(m: usize, n: usize, edges: &[(usize, usize)]) -> bool {
-    let h = LdpcCode::from_edges(m, n, edges)
-        .parity_check_matrix()
-        .to_dense();
+    let h = LdpcCode::from_edges(m, n, edges).tanner_matrix().to_dense();
     rref(&h, false).rank == m
 }
 
@@ -197,11 +196,14 @@ fn systematic_positions_preserve_each_message_bit_across_word_boundaries() {
         let encoder = LdpcEncoder::new(code.clone());
         let positions = code.systematic_positions();
         assert_eq!(positions, (1..=k).collect::<Vec<_>>());
-        assert_eq!(encoder.encode(&BitVec::zeros(k)), BitVec::zeros(k + 1));
+        assert_eq!(
+            encoder.encode(&BitVec::zeros(k)).unwrap(),
+            BitVec::zeros(k + 1)
+        );
         for i in 0..k {
             let mut message = BitVec::zeros(k);
             message.set(i, true);
-            let codeword = encoder.encode(&message);
+            let codeword = encoder.encode(&message).unwrap();
             for (j, &position) in positions.iter().enumerate() {
                 assert_eq!(
                     codeword.get(position),
@@ -222,14 +224,14 @@ fn generator_matrix_rows_are_the_encoded_unit_messages() {
         ("nr bg2 z = 2", LdpcCode::nr_5g(2, 2)),
     ];
     for (label, code) in codes {
-        let generator = code.generator_matrix();
+        let generator = code.generator_matrix().unwrap();
         let encoder = LdpcEncoder::new(code);
-        for i in 0..gf2_coding::traits::BlockEncoder::k(&encoder) {
-            let mut unit = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
+        for i in 0..gf2_coding::traits::block::BlockCode::k(&encoder) {
+            let mut unit = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
             unit.set(i, true);
             assert_eq!(
                 generator.row_as_bitvec(i),
-                encoder.encode(&unit),
+                encoder.encode(&unit).unwrap(),
                 "{label}, row {i}"
             );
         }

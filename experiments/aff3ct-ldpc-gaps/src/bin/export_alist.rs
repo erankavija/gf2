@@ -111,7 +111,7 @@ fn main() {
         std::process::exit(2);
     });
 
-    let h: SpBitMatrixDual = code.build().parity_check_matrix().clone();
+    let h: SpBitMatrixDual = code.build().tanner_matrix().clone();
     let (m, n, nnz) = (h.rows(), h.cols(), h.nnz());
     write_alist(&h, &output).unwrap_or_else(|e| {
         eprintln!("error: failed to write {}: {e}", output.display());

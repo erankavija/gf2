@@ -11,8 +11,7 @@ use gf2_coding::bch::spec::{BinaryBchCode, DesignedDistance};
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
 use gf2_coding::traits::block::BatchEncoder;
-use gf2_coding::traits::block::BlockEncoder as CanonicalEncoder;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::BinaryPrimeExt;
 use gf2_core::gf2m::Gf2mField;
@@ -140,7 +139,7 @@ fn bench_ldpc_sequential_vs_batch(c: &mut Criterion) {
             black_box(
                 messages
                     .iter()
-                    .map(|msg| encoder.encode(msg))
+                    .map(|msg| encoder.encode(msg).unwrap())
                     .collect::<Vec<_>>(),
             )
         });
@@ -199,7 +198,7 @@ fn bench_bch_sequential_vs_batch(c: &mut Criterion) {
             black_box(
                 messages
                     .iter()
-                    .map(|msg| CanonicalEncoder::encode(&code, msg).unwrap())
+                    .map(|msg| BlockEncoder::encode(&code, msg).unwrap())
                     .collect::<Vec<_>>(),
             )
         });

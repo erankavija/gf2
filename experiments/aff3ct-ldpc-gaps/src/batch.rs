@@ -709,7 +709,7 @@ pub fn run_with_policy(
     let code = crate::bundle::read_alist_code(&workload.alist()).map_err(|e| e.to_string())?;
     if code.n() != workload.manifest.n
         || code.k() != workload.manifest.k
-        || code.parity_check_matrix().nnz() != workload.manifest.nnz
+        || code.tanner_matrix().nnz() != workload.manifest.nnz
     {
         return Err("the bundle dimensions differ from the built code".to_owned());
     }
@@ -800,7 +800,7 @@ mod tests {
     };
     use crate::reference::{config, Gf2Worker};
     use gf2_coding::ldpc::{BatchRoute, LaneBackend, LdpcCode, LdpcEncoder, QuasiCyclicLdpc};
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
     use gf2_core::BitVec;
 
     const CAP: usize = 12;
@@ -825,10 +825,12 @@ mod tests {
         let mut state = 0x2545_f491_4f6c_dd1du64;
         let mut llrs = Vec::with_capacity(frames * code.n());
         for frame in 0..frames {
-            let codeword = encoder.encode(&BitVec::random_seeded(
-                gf2_coding::traits::BlockEncoder::k(&encoder),
-                frame as u64,
-            ));
+            let codeword = encoder
+                .encode(&BitVec::random_seeded(
+                    gf2_coding::traits::block::BlockCode::k(&encoder),
+                    frame as u64,
+                ))
+                .unwrap();
             let spread = 1.0 + frame as f32 * 0.6;
             for position in 0..codeword.len() {
                 state = state
@@ -915,7 +917,7 @@ mod tests {
     #[test]
     fn corpus_structures_lift_to_the_corpus_codes() {
         let dvb = LdpcCode::dvb_t2_normal(gf2_coding::CodeRate::Rate1_2);
-        let h = dvb.parity_check_matrix();
+        let h = dvb.tanner_matrix();
         let edges: Vec<_> = (0..dvb.m())
             .flat_map(|row| h.row_iter(row).map(move |col| (row, col)))
             .collect();

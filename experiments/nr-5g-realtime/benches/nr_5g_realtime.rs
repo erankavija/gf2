@@ -26,7 +26,7 @@ mod hip_bench {
     use std::time::Instant;
 
     use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, QuasiCyclicLdpc};
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
     use gf2_coding::Llr;
     use gf2_core::BitVec;
     use gf2_kernels_hip::host::device_mem_info;
@@ -89,7 +89,7 @@ mod hip_bench {
         for i in 0..TARGET_K {
             msg.push_bit(i % 7 < 3);
         }
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
         println!(
             "# rate-matched code built + encoded in {:.2} s",
             build_start.elapsed().as_secs_f64()

@@ -98,10 +98,8 @@ fn main() {
         });
 
         let code = LinearBlockCode::hamming(3);
-        let h = code
-            .parity_check()
-            .expect("Hamming code must have H")
-            .clone();
+        let h = gf2_coding::traits::block::ParityCheckMatrixAccess::parity_check_matrix(&code)
+            .expect("Hamming code must have H");
         let decoder = OrbGrand::new(h, OrbGrandConfig::default());
         let interrupt = Arc::new(AtomicBool::new(false));
         let trigger = interrupt_point.map(|point| {

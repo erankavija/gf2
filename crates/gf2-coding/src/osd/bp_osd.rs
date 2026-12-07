@@ -212,7 +212,7 @@ impl BpOsdDecoder {
     /// The syndrome corrector holds a dense copy of `code`'s parity-check
     /// matrix.
     pub fn with_bp_config(code: LdpcCode, bp_config: DecoderConfig, osd_config: OsdConfig) -> Self {
-        let parity_check = code.parity_check_matrix().to_dense();
+        let parity_check = code.tanner_matrix().to_dense();
         Self {
             bp: LdpcDecoder::with_config(code, bp_config),
             corrector: SyndromeOsdCorrector::new(parity_check, osd_config),
@@ -319,7 +319,7 @@ mod tests {
     fn fixture() -> (LdpcCode, BitMatrix) {
         let edges = [(0, 0), (0, 1), (1, 1), (1, 2)];
         let code = LdpcCode::from_edges(2, 3, &edges);
-        let parity_check = code.parity_check_matrix().to_dense();
+        let parity_check = code.tanner_matrix().to_dense();
         (code, parity_check)
     }
 

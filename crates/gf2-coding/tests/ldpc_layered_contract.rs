@@ -7,7 +7,7 @@ use gf2_coding::ldpc::{
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::ldpc_dvb_t2_codes;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -412,10 +412,12 @@ fn the_default_guard_multiple_reproduces_the_multiple_two_scale() {
 /// from `seed`.
 fn awgn_frame(encoder: &LdpcEncoder, n: usize, ebn0: f64, seed: u64) -> (BitVec, Vec<Llr>) {
     let mut rng = StdRng::seed_from_u64(seed);
-    let codeword = encoder.encode(&BitVec::random(
-        gf2_coding::traits::BlockEncoder::k(encoder),
-        &mut rng,
-    ));
+    let codeword = encoder
+        .encode(&BitVec::random(
+            gf2_coding::traits::block::BlockCode::k(encoder),
+            &mut rng,
+        ))
+        .unwrap();
     let rate = encoder.rate();
     let channel = AwgnChannel::from_variance(1.0 / (2.0 * rate * 10f64.powf(ebn0 / 10.0)));
     let gain = 2.0 / channel.variance();
@@ -484,10 +486,12 @@ fn termination_follows_the_syndrome_and_the_cap() {
 fn termination_case(case: &Case) {
     let encoder = LdpcEncoder::new(case.code.clone());
     let mut rng = StdRng::seed_from_u64(0xa11);
-    let codeword = encoder.encode(&BitVec::random(
-        gf2_coding::traits::BlockEncoder::k(&encoder),
-        &mut rng,
-    ));
+    let codeword = encoder
+        .encode(&BitVec::random(
+            gf2_coding::traits::block::BlockCode::k(&encoder),
+            &mut rng,
+        ))
+        .unwrap();
     let clean: Vec<Llr> = (0..codeword.len())
         .map(|i| Llr::new(if codeword.get(i) { -4.0 } else { 4.0 }))
         .collect();
@@ -528,7 +532,7 @@ fn rate_matched_nr_frames_decode_to_their_messages() {
         let mut rng = StdRng::seed_from_u64(0x7e57);
         for _ in 0..8 {
             let message = BitVec::random(code.k(), &mut rng);
-            let sent = code.encode(&message);
+            let sent = code.encode(&message).unwrap();
             let received: Vec<Llr> = (0..sent.len())
                 .map(|i| {
                     let symbol = if sent.get(i) { -1.0 } else { 1.0 };
@@ -599,10 +603,12 @@ fn any_valid_partition_decodes() {
 fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, seed: u64) {
     let encoder = LdpcEncoder::new(code.clone());
     let mut rng = StdRng::seed_from_u64(seed);
-    let codeword = encoder.encode(&BitVec::random(
-        gf2_coding::traits::BlockEncoder::k(&encoder),
-        &mut rng,
-    ));
+    let codeword = encoder
+        .encode(&BitVec::random(
+            gf2_coding::traits::block::BlockCode::k(&encoder),
+            &mut rng,
+        ))
+        .unwrap();
     let rate = encoder.rate();
     let channel = AwgnChannel::from_variance(1.0 / (2.0 * rate * 10f64.powf(0.6)));
     let gain = 2.0 / channel.variance();
@@ -654,8 +660,8 @@ fn nr_constructor_matches_qc_expansion_and_layered_preset() {
             let code = LdpcCode::nr_5g(base_graph, z);
             let expected = LdpcCode::from_quasi_cyclic(&QuasiCyclicLdpc::nr_5g(base_graph, z));
             assert_eq!(
-                code.parity_check_matrix(),
-                expected.parity_check_matrix(),
+                code.tanner_matrix(),
+                expected.tanner_matrix(),
                 "NR BG{base_graph} Z={z}"
             );
             assert_eq!(

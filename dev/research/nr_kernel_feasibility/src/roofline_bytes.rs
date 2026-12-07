@@ -23,7 +23,7 @@ const TARGET_K: usize = 8448; // K (transport block)
 fn main() {
     let rm = QuasiCyclicLdpc::nr_5g_rate_matched(BG, TARGET_N, TARGET_K);
     let mother = rm.mother_code();
-    let h = mother.parity_check_matrix();
+    let h = mother.tanner_matrix();
 
     let n = mother.n(); // variable nodes (full_n)
     let m = mother.m(); // check nodes

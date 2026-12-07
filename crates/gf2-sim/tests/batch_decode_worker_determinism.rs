@@ -20,7 +20,7 @@ use gf2_coding::ldpc::{BatchRoute, DecoderAlgorithm, DecoderConfig, LaneBackend,
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::test_support::{ldpc_batch_route_of, ldpc_batch_routes};
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_coding::{CodeRate, Llr};
 use gf2_core::BitVec;
@@ -237,7 +237,9 @@ fn nr_decode_is_worker_and_route_invariant() {
     let llrs: Vec<Vec<Llr>> = sent
         .iter()
         .enumerate()
-        .map(|(f, message)| source.frame_for_codeword(&code.encode(message), SIGMAS[f % 6]))
+        .map(|(f, message)| {
+            source.frame_for_codeword(&code.encode(message).unwrap(), SIGMAS[f % 6])
+        })
         .collect();
 
     assert_invariant(
@@ -290,10 +292,12 @@ fn cpu_ldpc_decode_is_worker_and_route_invariant() {
     let mut source = AwgnLlrSource::new(0x86d9_260e);
     let sent: Vec<BitVec> = (0..LLR_FRAMES)
         .map(|f| {
-            encoder.encode(&BitVec::random_seeded(
-                gf2_coding::traits::BlockEncoder::k(&encoder),
-                f as u64,
-            ))
+            encoder
+                .encode(&BitVec::random_seeded(
+                    gf2_coding::traits::block::BlockCode::k(&encoder),
+                    f as u64,
+                ))
+                .unwrap()
         })
         .collect();
     let llrs: Vec<Vec<Llr>> = sent

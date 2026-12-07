@@ -694,7 +694,7 @@ where
     CH: ChannelModel + Sync,
 {
     use gf2_coding::simulation::count_bit_errors;
-    use gf2_coding::traits::BlockEncoder;
+    use gf2_coding::traits::block::BlockEncoder;
     use gf2_core::BitVec;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
@@ -761,7 +761,7 @@ where
                         let mut rng =
                             StdRng::seed_from_u64(frame_seed(base_seed, point_idx, frame_idx));
                         let message = BitVec::random(k, &mut rng);
-                        let codeword = product.encode(&message);
+                        let codeword = product.encode(&message).unwrap();
                         let llrs =
                             channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
                         let result = decode_fn(&llrs);

@@ -3,7 +3,7 @@
 use crate::Arm;
 use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedCode;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_core::BitVec;
 use std::hint::black_box;
 use std::sync::Arc;
@@ -68,6 +68,6 @@ impl Gf2NrArm {
 
 impl Arm for Gf2NrArm {
     fn encode(&mut self, index: usize) {
-        black_box(self.code.encode(&self.messages[index]));
+        black_box(self.code.encode(&self.messages[index]).unwrap());
     }
 }

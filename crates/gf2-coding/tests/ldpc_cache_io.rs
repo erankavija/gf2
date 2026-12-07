@@ -162,7 +162,7 @@ fn test_reload_encoding_hand_built_code() {
 fn test_reload_encoding_quasi_cyclic_code() {
     assert_reload_encodes_like_a_fresh_build(
         "quasi-cyclic (96, 48)",
-        ldpc_batch_code().parity_check_matrix(),
+        ldpc_batch_code().tanner_matrix(),
     );
 }
 
@@ -172,7 +172,7 @@ fn test_reload_encoding_nr_5g_codes() {
         let code = LdpcCode::nr_5g(base_graph, z);
         assert_reload_encodes_like_a_fresh_build(
             &format!("NR BG{base_graph} Z={z}"),
-            code.parity_check_matrix(),
+            code.tanner_matrix(),
         );
     }
 }
@@ -182,7 +182,7 @@ fn test_reload_encoding_nr_5g_codes() {
 #[test]
 fn test_reload_encoding_dvb_t2_code() {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate5_6);
-    assert_reload_encodes_like_a_fresh_build("DVB-T2 short 5/6", code.parity_check_matrix());
+    assert_reload_encodes_like_a_fresh_build("DVB-T2 short 5/6", code.tanner_matrix());
 }
 
 #[test]
@@ -197,7 +197,7 @@ fn test_cache_load_is_fast() {
 
     let cache1 = EncodingCache::new();
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-    let h = code.parity_check_matrix();
+    let h = code.tanner_matrix();
     cache1.get_or_compute(h).expect("preprocess");
     cache1.save_to_directory(temp_dir.path()).unwrap();
 
@@ -232,7 +232,7 @@ fn test_precompute_and_save_dvb_t2() {
 
     let cache = EncodingCache::from_directory(temp_dir.path()).unwrap();
     let keys: Vec<_> = ldpc_dvb_t2_codes()
-        .map(|(_, _, code)| key_of(code.parity_check_matrix()))
+        .map(|(_, _, code)| key_of(code.tanner_matrix()))
         .collect();
     assert_entry_files(temp_dir.path(), &cache, &keys);
 }

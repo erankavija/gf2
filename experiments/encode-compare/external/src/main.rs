@@ -16,7 +16,7 @@ use encode_compare::bch::{BchCell, Gf2BchArm, BCH_CELLS};
 use encode_compare::nr::{Gf2NrArm, NrCell, NR_CELLS};
 use encode_compare::{frames_per_second, host_description, messages, Arm, MESSAGES};
 use gf2_coding::traits::block::BlockCode;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_core::BitVec;
 use std::ffi::{c_char, c_void, CString};
 use std::sync::Arc;
@@ -306,7 +306,7 @@ fn nr() {
         let code = Arc::new(spec.code());
         let z = code.params().lifting_factor;
         let messages = Arc::new(messages(spec.k, MESSAGES, spec.seed()));
-        let expected = messages.iter().map(|m| code.encode(m)).collect();
+        let expected = messages.iter().map(|m| code.encode(m).unwrap()).collect();
         let cell = Cell {
             spec,
             z,

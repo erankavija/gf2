@@ -191,10 +191,14 @@ impl RuEncodingMatrices {
             self.k
         );
 
-        let parity = self.parity_matrix.matvec_transpose(message);
         let mut codeword = BitVec::zeros(self.n);
-        self.scatter(message, &parity, &mut codeword);
+        self.encode_scalar_into(message, &mut codeword);
         codeword
+    }
+
+    pub(crate) fn encode_scalar_into(&self, message: &BitVec, codeword: &mut BitVec) {
+        let parity = self.parity_matrix.matvec_transpose(message);
+        self.scatter(message, &parity, codeword);
     }
 
     /// Returns the codeword length n.

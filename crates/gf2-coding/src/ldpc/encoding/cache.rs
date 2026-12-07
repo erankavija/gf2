@@ -138,7 +138,7 @@ impl EncodingCache {
         &self,
         code: &LdpcCode,
     ) -> Result<Arc<RuEncodingMatrices>, PreprocessError> {
-        self.get_or_compute_keyed(CacheKey::from_code(code), code.parity_check_matrix())
+        self.get_or_compute_keyed(CacheKey::from_code(code), code.tanner_matrix())
     }
 
     fn get_or_compute_keyed(
@@ -468,7 +468,7 @@ mod tests {
         let code = LdpcCode::from_edges(2, 3, &[(0, 0), (0, 1), (1, 0), (1, 2)]);
         assert_eq!(
             CacheKey::from_code(&code),
-            CacheKey::from_matrix(code.parity_check_matrix()),
+            CacheKey::from_matrix(code.tanner_matrix()),
         );
     }
 }

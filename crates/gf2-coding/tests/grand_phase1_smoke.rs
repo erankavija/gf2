@@ -5,7 +5,8 @@ use gf2_coding::ldpc::nr_5g::Nr5gRateMatchedDecoder;
 use gf2_coding::ldpc::QuasiCyclicLdpc;
 use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner};
-use gf2_coding::traits::{BlockEncoder, IterativeSoftDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_coding::EbN0Db;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -50,7 +51,7 @@ fn test_fig3_ebch_product_encode_decode() {
     let eb_n0_db = 4.0;
     for _ in 0..3 {
         let message = BitVec::random(k, &mut rng);
-        let codeword = product.encode(&message);
+        let codeword = product.encode(&message).unwrap();
         assert_eq!(codeword.len(), n);
 
         let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);
@@ -89,7 +90,7 @@ fn test_fig3_nr5g_ldpc_encode_decode() {
     let eb_n0_db = 4.0;
     for _ in 0..3 {
         let message = BitVec::random(k, &mut rng);
-        let codeword = rm_code.encode(&message);
+        let codeword = rm_code.encode(&message).unwrap();
         assert_eq!(codeword.len(), n);
 
         let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);
@@ -175,7 +176,7 @@ fn test_fig1_drm_product_encode_decode() {
     let eb_n0_db = 4.0;
     for _ in 0..3 {
         let message = BitVec::random(k, &mut rng);
-        let codeword = product.encode(&message);
+        let codeword = product.encode(&message).unwrap();
         assert_eq!(codeword.len(), n);
 
         let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);
@@ -214,7 +215,7 @@ fn test_fig1_nr5g_ldpc_encode_decode() {
     let eb_n0_db = 3.0;
     for _ in 0..3 {
         let message = BitVec::random(k, &mut rng);
-        let codeword = rm_code.encode(&message);
+        let codeword = rm_code.encode(&message).unwrap();
         assert_eq!(codeword.len(), n);
 
         let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(eb_n0_db), rate, &mut rng);

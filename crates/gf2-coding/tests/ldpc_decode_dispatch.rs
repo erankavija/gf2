@@ -38,7 +38,7 @@ fn codes() -> Vec<LdpcCode> {
 }
 
 fn edges(code: &LdpcCode) -> usize {
-    EdgeLayout::from_parity_check(code.parity_check_matrix()).edges()
+    EdgeLayout::from_parity_check(code.tanner_matrix()).edges()
 }
 
 fn decoder(

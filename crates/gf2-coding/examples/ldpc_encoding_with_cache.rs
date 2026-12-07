@@ -2,7 +2,7 @@
 
 use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 use std::time::Instant;
@@ -24,8 +24,8 @@ fn main() {
     );
     println!(
         "   Parameters: n={}, k={}\n",
-        gf2_coding::traits::BlockEncoder::n(&encoder_no_cache),
-        gf2_coding::traits::BlockEncoder::k(&encoder_no_cache)
+        gf2_coding::traits::block::BlockCode::n(&encoder_no_cache),
+        gf2_coding::traits::block::BlockCode::k(&encoder_no_cache)
     );
 
     println!("2. With cache (first call):");
@@ -54,10 +54,10 @@ fn main() {
 
     println!("4. Encoding performance (all encoders work the same):");
 
-    let message = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder_no_cache));
+    let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder_no_cache));
 
     let start = Instant::now();
-    let codeword = encoder_no_cache.encode(&message);
+    let codeword = encoder_no_cache.encode(&message).unwrap();
     let encode_time = start.elapsed();
 
     println!(

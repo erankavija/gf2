@@ -98,7 +98,7 @@ mod tests {
                 FrameSize::Normal => LdpcCode::dvb_t2_normal(rate),
                 FrameSize::Short => LdpcCode::dvb_t2_short(rate),
             };
-            let h = code.parity_check_matrix();
+            let h = code.tanner_matrix();
             let endpoint = h.cols() - 1;
             assert_eq!(
                 h.col_iter(endpoint).collect::<Vec<_>>(),

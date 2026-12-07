@@ -1015,10 +1015,10 @@ mod tests {
     #[test]
     fn test_decode_known_codeword_no_errors() {
         use crate::linear::LinearBlockCode;
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
 
         let code = LinearBlockCode::hamming(3);
-        let h = code.parity_check().unwrap().clone();
+        let h = code.parity_check_matrix().unwrap();
         let decoder = OrbGrand::new(h, OrbGrandConfig::default());
 
         let mut msg = BitVec::with_capacity(4);
@@ -1026,7 +1026,7 @@ mod tests {
         msg.push_bit(false);
         msg.push_bit(true);
         msg.push_bit(false);
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..7)
             .map(|i| {
@@ -1148,7 +1148,7 @@ mod tests {
         use crate::linear::LinearBlockCode;
 
         let code = LinearBlockCode::hamming(3);
-        let h = code.parity_check().unwrap().clone();
+        let h = code.parity_check_matrix().unwrap();
         let config = OrbGrandConfig {
             max_queries: 1_000_000,
             list_size: 16, // All codewords for Hamming(7,4)
@@ -1385,10 +1385,10 @@ mod tests {
     #[test]
     fn test_ml_decoding_picks_closest_codeword() {
         use crate::linear::LinearBlockCode;
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
 
         let code = LinearBlockCode::hamming(3);
-        let h = code.parity_check().unwrap().clone();
+        let h = code.parity_check_matrix().unwrap();
         let decoder = OrbGrand::new(h, OrbGrandConfig::default());
 
         let mut msg = BitVec::with_capacity(4);
@@ -1396,7 +1396,7 @@ mod tests {
         msg.push_bit(true);
         msg.push_bit(false);
         msg.push_bit(true);
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..7)
             .map(|i| {
@@ -1455,10 +1455,10 @@ mod tests {
     #[test]
     fn test_roundtrip_hamming_7_4_all_messages() {
         use crate::linear::LinearBlockCode;
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
 
         let code = LinearBlockCode::hamming(3); // Hamming(7,4)
-        let h = code.parity_check().unwrap().clone();
+        let h = code.parity_check_matrix().unwrap();
 
         let decoder = OrbGrand::new(h, OrbGrandConfig::default());
 
@@ -1468,7 +1468,7 @@ mod tests {
                 msg.push_bit((msg_val >> bit) & 1 == 1);
             }
 
-            let codeword = code.encode(&msg);
+            let codeword = code.encode(&msg).unwrap();
             assert_eq!(codeword.len(), 7);
 
             let llrs: Vec<Llr> = (0..7)
@@ -1506,10 +1506,10 @@ mod tests {
     #[test]
     fn test_roundtrip_hamming_7_4_single_error_all_positions() {
         use crate::linear::LinearBlockCode;
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
 
         let code = LinearBlockCode::hamming(3);
-        let h = code.parity_check().unwrap().clone();
+        let h = code.parity_check_matrix().unwrap();
         let decoder = OrbGrand::new(h, OrbGrandConfig::default());
 
         let mut msg = BitVec::with_capacity(4);
@@ -1517,7 +1517,7 @@ mod tests {
         msg.push_bit(false);
         msg.push_bit(true);
         msg.push_bit(true);
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
 
         for error_pos in 0..7 {
             let llrs: Vec<Llr> = (0..7)
@@ -1605,7 +1605,7 @@ mod tests {
 
     #[test]
     fn test_decode_ebch_16_11_single_error() {
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
 
         let ebch = generic_ebch_16_11();
         let h = ebch
@@ -1623,7 +1623,7 @@ mod tests {
         let decoder = OrbGrand::new(h, config);
 
         let msg = BitVec::zeros(11);
-        let codeword = ebch.encode(&msg);
+        let codeword = ebch.encode(&msg).unwrap();
 
         for error_pos in 0..16 {
             let mut received = codeword.clone();
@@ -1668,7 +1668,7 @@ mod tests {
 
     #[test]
     fn test_list_bler_stop_threshold_reduces_queries_at_high_snr() {
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
 
         let ebch = generic_ebch_16_11();
         let h = ebch
@@ -1676,7 +1676,7 @@ mod tests {
             .expect("extended BCH parity matrix");
 
         let msg = BitVec::zeros(11);
-        let codeword = ebch.encode(&msg);
+        let codeword = ebch.encode(&msg).unwrap();
 
         let llrs: Vec<Llr> = (0..16)
             .map(|i| {

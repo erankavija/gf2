@@ -239,7 +239,7 @@ fn normalize_log_probs(buf: &mut [f32]) {
 mod tests {
     use super::*;
     use crate::drm::DrmCode;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::{BlockEncoder, ParityCheckMatrixAccess};
     use gf2_core::BitVec;
 
     #[test]
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn test_noiseless_all_zeros() {
         let code = DrmCode::drm_32_21();
-        let decoder = BcjrDecoder::new(code.parity_check());
+        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
 
         let input: Vec<Llr> = vec![Llr::new(10.0); 32];
         let result = decoder.decode_siso(&input);
@@ -361,13 +361,13 @@ mod tests {
     #[test]
     fn test_noiseless_known_codeword() {
         let code = DrmCode::drm_32_21();
-        let decoder = BcjrDecoder::new(code.parity_check());
+        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
 
         let mut msg = BitVec::with_capacity(21);
         for i in 0..21 {
             msg.push_bit(i % 3 == 0);
         }
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
 
         let input: Vec<Llr> = (0..32)
             .map(|j| {
@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn test_extrinsic_correct_sign_and_identity() {
         let code = DrmCode::drm_32_21();
-        let decoder = BcjrDecoder::new(code.parity_check());
+        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
 
         let input: Vec<Llr> = vec![Llr::new(10.0); 32];
         let result = decoder.decode_siso(&input);
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn test_forward_starts_and_ends_zero() {
         let code = DrmCode::drm_32_21();
-        let decoder = BcjrDecoder::new(code.parity_check());
+        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
 
         let llr_vals: Vec<f32> = vec![10.0; 32];
         let log_alpha = decoder.forward_pass(&llr_vals);
@@ -597,13 +597,13 @@ mod tests {
         #[ignore = "slow: proptest BCJR decode of dRM(32,21) trellis"]
         fn prop_drm_noiseless_recovery(msg_bits in proptest::collection::vec(any::<bool>(), 21..=21)) {
             let code = DrmCode::drm_32_21();
-            let decoder = BcjrDecoder::new(code.parity_check());
+            let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
 
             let mut msg = BitVec::with_capacity(21);
             for &b in &msg_bits {
                 msg.push_bit(b);
             }
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
 
             let input: Vec<Llr> = (0..32)
                 .map(|j| if cw.get(j) { Llr::new(-8.0) } else { Llr::new(8.0) })
@@ -650,9 +650,9 @@ mod tests {
         use crate::grand::{OneLineIntercept, OrbGrand, OrbGrandConfig, SoGrand};
 
         let code = DrmCode::drm_32_21();
-        let bcjr = BcjrDecoder::new(code.parity_check());
+        let bcjr = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
 
-        let h = code.parity_check().clone();
+        let h = code.parity_check_matrix().unwrap();
         let sogrand = SoGrand::new(OrbGrand::new(
             h,
             OrbGrandConfig {
@@ -767,7 +767,6 @@ mod tests {
             BlockCode as CanonicalBlockCode,
             GeneratorMatrixAccess as CanonicalGeneratorMatrixAccess,
         };
-        use crate::traits::GeneratorMatrixAccess;
         use crate::transform::Extended;
         use gf2_core::field::extension::BinaryPrimeExt;
         use gf2_core::gf2m::Gf2mField;
@@ -790,7 +789,7 @@ mod tests {
         }
 
         let drm = DrmCode::drm_32_21();
-        let g_drm = drm.generator_matrix();
+        let g_drm = drm.generator_matrix().unwrap();
         let n_drm = drm.n();
         let k_drm = drm.k();
 

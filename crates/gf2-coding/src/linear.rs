@@ -456,7 +456,7 @@ impl HardDecisionDecoder for SyndromeTableDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
 
     #[test]
     fn test_hamming_7_4_parameters() {
@@ -475,7 +475,7 @@ mod tests {
         msg.push_bit(true);
         msg.push_bit(false);
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         assert_eq!(codeword.len(), 7);
     }
 
@@ -487,7 +487,7 @@ mod tests {
         for bit in [true, false, true, false] {
             msg.push_bit(bit);
         }
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
 
         let syndrome = code.syndrome(&codeword).unwrap();
         assert_eq!(
@@ -505,7 +505,7 @@ mod tests {
         for bit in [true, false, true, false] {
             msg.push_bit(bit);
         }
-        let mut codeword = code.encode(&msg);
+        let mut codeword = code.encode(&msg).unwrap();
 
         codeword.set(2, !codeword.get(2));
 
@@ -526,7 +526,7 @@ mod tests {
             msg.push_bit(bit);
         }
 
-        let codeword = decoder.code().encode(&msg);
+        let codeword = decoder.code().encode(&msg).unwrap();
         let decoded = decoder.decode(&codeword);
 
         assert_eq!(decoded, msg);
@@ -542,7 +542,7 @@ mod tests {
             msg.push_bit(bit);
         }
 
-        let received = decoder.code().encode(&msg);
+        let received = decoder.code().encode(&msg).unwrap();
 
         for err_pos in 0..7 {
             let mut corrupted = received.clone();
@@ -568,7 +568,7 @@ mod tests {
             msg.push_bit(i % 2 == 0);
         }
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         assert_eq!(codeword.len(), 15);
 
         let syndrome = code.syndrome(&codeword).unwrap();
@@ -586,7 +586,7 @@ mod tests {
             msg.push_bit(i % 3 == 0);
         }
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         assert_eq!(codeword.len(), 31);
 
         let syndrome = code.syndrome(&codeword).unwrap();
@@ -603,7 +603,7 @@ mod tests {
             msg.push_bit(i % 2 == 1);
         }
 
-        let codeword = decoder.code().encode(&msg);
+        let codeword = decoder.code().encode(&msg).unwrap();
 
         for err_pos in [0, 5, 10, 14] {
             let mut corrupted = codeword.clone();
@@ -627,7 +627,7 @@ mod tests {
             msg.push_bit(bit);
         }
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         let extracted = code.project_message(&codeword);
 
         assert_eq!(extracted, msg);
@@ -642,7 +642,7 @@ mod tests {
 
         let mut msg = BitVec::new();
         msg.push_bit(false);
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         assert_eq!(codeword.len(), 3);
     }
 
@@ -652,7 +652,7 @@ mod tests {
         let mut msg = BitVec::new();
         msg.resize(code.k(), false);
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         let syndrome = code.syndrome(&codeword).unwrap();
 
         assert_eq!(
@@ -673,7 +673,7 @@ mod tests {
         let mut msg = BitVec::new();
         msg.resize(code.k(), true);
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         let syndrome = code.syndrome(&codeword).unwrap();
 
         assert_eq!(
@@ -694,7 +694,7 @@ mod tests {
             msg.push_bit(bit);
         }
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         for (msg_bit_idx, &codeword_pos) in code.systematic_positions.iter().enumerate() {
             assert_eq!(
                 msg.get(msg_bit_idx),
@@ -717,7 +717,7 @@ mod tests {
         msg.set(63, true);
         msg.set(64, true);
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         assert_eq!(codeword.len(), 127);
 
         let syndrome = code.syndrome(&codeword).unwrap();
@@ -729,13 +729,12 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Message length must be k")]
     fn test_encode_wrong_message_length() {
         let code = LinearBlockCode::hamming(3);
         let mut msg = BitVec::new();
         msg.resize(5, false);
 
-        code.encode(&msg);
+        assert!(code.encode(&msg).is_err());
     }
 
     #[test]
@@ -784,7 +783,7 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     use super::*;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
     use proptest::prelude::*;
 
     proptest! {
@@ -798,7 +797,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let codeword = decoder.code().encode(&msg);
+            let codeword = decoder.code().encode(&msg).unwrap();
             let decoded = decoder.decode(&codeword);
 
             prop_assert_eq!(decoded, msg);
@@ -813,7 +812,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let codeword = code.encode(&msg);
+            let codeword = code.encode(&msg).unwrap();
             let syndrome = code.syndrome(&codeword).unwrap();
 
             prop_assert_eq!(syndrome.count_ones(), 0, "Valid codeword must have zero syndrome");
@@ -832,7 +831,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let mut received = decoder.code().encode(&msg);
+            let mut received = decoder.code().encode(&msg).unwrap();
             received.set(error_pos, !received.get(error_pos));
 
             let decoded = decoder.decode(&received);
@@ -856,8 +855,8 @@ mod proptests {
                 msg2.push_bit(bit);
             }
 
-            let c1 = code.encode(&msg1);
-            let c2 = code.encode(&msg2);
+            let c1 = code.encode(&msg1).unwrap();
+            let c2 = code.encode(&msg2).unwrap();
 
             let mut c_sum = c1.clone();
             c_sum.bit_xor_into(&c2);
@@ -875,7 +874,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let codeword = code.encode(&msg);
+            let codeword = code.encode(&msg).unwrap();
             let extracted = code.project_message(&codeword);
 
             prop_assert_eq!(extracted, msg);
@@ -891,7 +890,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let codeword = decoder.code().encode(&msg);
+            let codeword = decoder.code().encode(&msg).unwrap();
             let decoded = decoder.decode(&codeword);
 
             prop_assert_eq!(decoded, msg);
@@ -910,7 +909,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let mut received = decoder.code().encode(&msg);
+            let mut received = decoder.code().encode(&msg).unwrap();
             received.set(error_pos, !received.get(error_pos));
 
             let decoded = decoder.decode(&received);
@@ -927,7 +926,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let codeword = decoder.code().encode(&msg);
+            let codeword = decoder.code().encode(&msg).unwrap();
             let decoded = decoder.decode(&codeword);
 
             prop_assert_eq!(decoded, msg);
@@ -947,7 +946,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let mut received = decoder.code().encode(&msg);
+            let mut received = decoder.code().encode(&msg).unwrap();
 
             if error_pos1 == error_pos2 {
                 let decoded = decoder.decode(&received);
@@ -970,7 +969,7 @@ mod proptests {
                 msg.push_bit(bit);
             }
 
-            let codeword = code.encode(&msg);
+            let codeword = code.encode(&msg).unwrap();
 
             for (msg_idx, &sys_pos) in code.systematic_positions.iter().enumerate() {
                 prop_assert_eq!(
@@ -1005,12 +1004,12 @@ mod proptests {
 #[cfg(test)]
 mod generator_matrix_access_tests {
     use super::*;
-    use crate::traits::GeneratorMatrixAccess;
+    use crate::traits::block::GeneratorMatrixAccess;
 
     #[test]
     fn test_linear_code_generator_matrix_dimensions() {
         let code = LinearBlockCode::hamming(3);
-        let g = code.generator_matrix();
+        let g = code.generator_matrix().unwrap();
         assert_eq!(g.rows(), code.k());
         assert_eq!(g.cols(), code.n());
     }
@@ -1019,21 +1018,22 @@ mod generator_matrix_access_tests {
     fn test_linear_code_generator_equals_stored() {
         let code = LinearBlockCode::hamming(3);
         let g1 = code.generator();
-        let g2 = code.generator_matrix();
+        let g2 = code.generator_matrix().unwrap();
         assert_eq!(g1, &g2);
     }
 
     #[test]
-    fn test_hamming_is_not_systematic_in_the_v1_layout() {
+    fn test_hamming_reports_its_systematic_message_order() {
         // The message coordinates are the non-power-of-two columns, not the first k.
         let code = LinearBlockCode::hamming(3);
-        assert!(!code.is_systematic());
+        assert!(code.is_systematic().unwrap());
+        assert!(!code.has_canonical_message_order().unwrap());
     }
 
     #[test]
     fn test_linear_code_generator_parity_orthogonality() {
         let code = LinearBlockCode::hamming(3);
-        let g = code.generator_matrix();
+        let g = code.generator_matrix().unwrap();
         let h = code.parity_check().unwrap();
 
         let h_t = h.transpose();
@@ -1050,11 +1050,12 @@ mod generator_matrix_access_tests {
     fn test_linear_code_multiple_sizes() {
         for r in 2..=5 {
             let code = LinearBlockCode::hamming(r);
-            let g = code.generator_matrix();
+            let g = code.generator_matrix().unwrap();
 
             assert_eq!(g.rows(), code.k());
             assert_eq!(g.cols(), code.n());
-            assert!(!code.is_systematic());
+            assert!(code.is_systematic().unwrap());
+            assert!(!code.has_canonical_message_order().unwrap());
         }
     }
 }
@@ -1064,7 +1065,6 @@ mod canonical_traits_tests {
     use super::*;
     use crate::traits::block;
     use crate::traits::block::conformance;
-    use crate::traits::{BlockEncoder as V1BlockEncoder, GeneratorMatrixAccess as V1Generator};
 
     /// Encodes through the textbook `message · G` matrix product, which is
     /// independent of the packed word accumulation inside `encode_into`.
@@ -1174,23 +1174,6 @@ mod canonical_traits_tests {
     }
 
     #[test]
-    fn linear_code_binary_v1_adapter_preserves_version_1_results() {
-        let code = LinearBlockCode::hamming(3);
-        let mut message = BitVec::zeros(code.k());
-        message.set(0, true);
-        let canonical = block::BlockEncoder::encode(&code, &message).unwrap();
-        let v1 = V1BlockEncoder::encode(&code, &message);
-        assert_eq!(v1, canonical);
-        assert_eq!(V1BlockEncoder::k(&code), code.k());
-        assert_eq!(V1BlockEncoder::n(&code), code.n());
-
-        let canonical_generator = block::GeneratorMatrixAccess::generator_matrix(&code).unwrap();
-        let v1_generator = V1Generator::generator_matrix(&code);
-        assert_eq!(v1_generator, canonical_generator);
-        assert!(!V1Generator::is_systematic(&code));
-    }
-
-    #[test]
     fn linear_code_packed_word_boundary_encoding() {
         let code = LinearBlockCode::hamming(7);
         let mut message = BitVec::zeros(code.k());
@@ -1199,8 +1182,6 @@ mod canonical_traits_tests {
         }
 
         let canonical = block::BlockEncoder::encode(&code, &message).unwrap();
-        let v1 = V1BlockEncoder::encode(&code, &message);
-        assert_eq!(canonical, v1);
         assert_eq!(canonical.len(), 127);
         for (message_index, &codeword_index) in code.systematic_positions.iter().enumerate() {
             assert_eq!(message.get(message_index), canonical.get(codeword_index));

@@ -5,7 +5,8 @@
 
 use crate::linear::LinearBlockCode;
 use crate::traits::block::BlockCode as CanonicalBlockCode;
-use crate::traits::{BlockEncoder, GeneratorMatrixAccess};
+use crate::traits::block::{BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess};
+use crate::CodeError;
 use gf2_core::alg::rref::rref;
 use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
@@ -117,16 +118,9 @@ impl DrmCode {
         self.k() as f64 / self.n() as f64
     }
 
-    /// Returns the parity-check matrix H.
-    pub fn parity_check(&self) -> &BitMatrix {
-        self.inner
-            .parity_check()
-            .expect("dRM code always has H matrix")
-    }
-
     /// Returns whether all codewords have even Hamming weight.
     pub fn is_even(&self) -> bool {
-        let g = self.inner.generator_matrix();
+        let g = self.inner.generator();
         for i in 0..self.inner.k() {
             let mut weight = 0;
             for j in 0..self.inner.n() {
@@ -453,20 +447,6 @@ impl DrmCode {
     }
 }
 
-impl BlockEncoder for DrmCode {
-    fn k(&self) -> usize {
-        DrmCode::k(self)
-    }
-
-    fn n(&self) -> usize {
-        DrmCode::n(self)
-    }
-
-    fn encode(&self, message: &BitVec) -> BitVec {
-        self.inner.encode(message)
-    }
-}
-
 impl CanonicalBlockCode for DrmCode {
     type Symbol = Fp<2>;
     type Symbols = BitVec;
@@ -484,28 +464,36 @@ impl CanonicalBlockCode for DrmCode {
     }
 }
 
+impl BlockEncoder for DrmCode {
+    fn encode_into(&self, message: &BitVec, codeword: &mut BitVec) -> Result<(), CodeError> {
+        self.inner.encode_into(message, codeword)
+    }
+}
+
 impl GeneratorMatrixAccess for DrmCode {
-    fn k(&self) -> usize {
-        self.inner.k()
+    type GeneratorMatrix = BitMatrix;
+
+    fn generator_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+        self.inner.generator_matrix_into(out)
     }
 
-    fn n(&self) -> usize {
-        self.inner.n()
+    fn is_systematic(&self) -> Result<bool, CodeError> {
+        Ok(true)
     }
+}
 
-    fn generator_matrix(&self) -> BitMatrix {
-        self.inner.generator().clone()
-    }
+impl ParityCheckMatrixAccess for DrmCode {
+    type ParityCheckMatrix = BitMatrix;
 
-    fn is_systematic(&self) -> bool {
-        true
+    fn parity_check_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
+        self.inner.parity_check_matrix_into(out)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
 
     #[test]
     fn systematic_form_orders_pivots_then_non_pivots() {
@@ -551,8 +539,8 @@ mod tests {
     #[test]
     fn test_drm_32_21_orthogonality() {
         let code = DrmCode::drm_32_21();
-        let g = code.generator_matrix();
-        let h = code.parity_check();
+        let g = code.generator_matrix().unwrap();
+        let h = code.parity_check_matrix().unwrap();
         let h_t = h.transpose();
         let product = &g * &h_t;
         for i in 0..product.rows() {
@@ -568,7 +556,7 @@ mod tests {
         for i in 0..code.k() {
             let mut msg = BitVec::zeros(code.k());
             msg.set(i, true);
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             let syn = code.inner().syndrome(&cw).unwrap();
             assert_eq!(
                 syn.count_ones(),
@@ -582,14 +570,14 @@ mod tests {
     #[test]
     fn test_drm_32_21_all_zeros() {
         let code = DrmCode::drm_32_21();
-        let cw = code.encode(&BitVec::zeros(code.k()));
+        let cw = code.encode(&BitVec::zeros(code.k())).unwrap();
         assert_eq!(cw.count_ones(), 0);
     }
 
     #[test]
     fn test_drm_32_21_all_ones() {
         let code = DrmCode::drm_32_21();
-        let cw = code.encode(&BitVec::ones(code.k()));
+        let cw = code.encode(&BitVec::ones(code.k())).unwrap();
         let syn = code.inner().syndrome(&cw).unwrap();
         assert_eq!(syn.count_ones(), 0);
     }
@@ -600,8 +588,8 @@ mod tests {
         assert_eq!(code.n(), 32);
         assert_eq!(code.k(), 16);
 
-        let g = code.generator_matrix();
-        let h = code.parity_check();
+        let g = code.generator_matrix().unwrap();
+        let h = code.parity_check_matrix().unwrap();
         let h_t = h.transpose();
         let product = &g * &h_t;
         for i in 0..product.rows() {
@@ -701,12 +689,12 @@ mod tests {
             }
         }
         // No error of weight <= 3 has zero syndrome, so d_min >= 4.
-        use crate::traits::BlockEncoder;
+        use crate::traits::block::BlockEncoder;
         let k = code.k();
         for bit in 0..k {
             let mut msg = BitVec::zeros(k);
             msg.set(bit, true);
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             assert!(
                 cw.count_ones() >= 6,
                 "generator row {bit} has weight {} < 6",
@@ -725,8 +713,8 @@ mod tests {
     #[test]
     fn test_extended_rm_32_21_orthogonality() {
         let code = DrmCode::extended_rm(5, 21);
-        let g = code.generator_matrix();
-        let h = code.parity_check();
+        let g = code.generator_matrix().unwrap();
+        let h = code.parity_check_matrix().unwrap();
         let h_t = h.transpose();
         let product = &g * &h_t;
         for i in 0..product.rows() {
@@ -742,8 +730,8 @@ mod tests {
         let code = DrmCode::extended_rm(4, 11);
         assert_eq!(code.n(), 16);
         assert_eq!(code.k(), 11);
-        let g = code.generator_matrix();
-        let h = code.parity_check();
+        let g = code.generator_matrix().unwrap();
+        let h = code.parity_check_matrix().unwrap();
         let h_t = h.transpose();
         let product = &g * &h_t;
         for i in 0..product.rows() {
@@ -786,8 +774,8 @@ mod tests {
     #[test]
     fn test_drm_dynamic_orthogonality() {
         let code = DrmCode::drm_32_21_dynamic();
-        let g = code.generator_matrix();
-        let h = code.parity_check();
+        let g = code.generator_matrix().unwrap();
+        let h = code.parity_check_matrix().unwrap();
         let h_t = h.transpose();
         let product = &g * &h_t;
         for i in 0..product.rows() {
@@ -818,7 +806,7 @@ mod tests {
         use rand::{Rng, SeedableRng};
 
         let code = DrmCode::drm_32_21_dynamic();
-        let decoder = BcjrDecoder::new(code.parity_check());
+        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
         let mut rng = StdRng::seed_from_u64(42);
 
         for trial in 0..100 {
@@ -826,7 +814,7 @@ mod tests {
             for _ in 0..21 {
                 msg.push_bit(rng.gen_bool(0.5));
             }
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             assert_eq!(cw.len(), 32);
             let syn = code.inner().syndrome(&cw).unwrap();
             assert_eq!(syn.count_ones(), 0, "trial {trial}: nonzero syndrome");
@@ -862,9 +850,9 @@ mod tests {
         use crate::llr::Llr;
 
         let code = DrmCode::drm_32_21_dynamic();
-        let decoder = BcjrDecoder::new(code.parity_check());
+        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
         let msg = BitVec::ones(21);
-        let cw = code.encode(&msg);
+        let cw = code.encode(&msg).unwrap();
         let llrs: Vec<Llr> = (0..32)
             .map(|j| {
                 if cw.get(j) {
@@ -887,8 +875,8 @@ mod tests {
     fn test_extended_rm_deterministic() {
         let code1 = DrmCode::extended_rm(5, 21);
         let code2 = DrmCode::extended_rm(5, 21);
-        let g1 = code1.generator_matrix();
-        let g2 = code2.generator_matrix();
+        let g1 = code1.generator_matrix().unwrap();
+        let g2 = code2.generator_matrix().unwrap();
         for i in 0..g1.rows() {
             for j in 0..g1.cols() {
                 assert_eq!(
@@ -906,7 +894,7 @@ mod tests {
 #[cfg(test)]
 mod proptests {
     use super::*;
-    use crate::traits::BlockEncoder;
+    use crate::traits::block::BlockEncoder;
     use proptest::prelude::*;
 
     proptest! {
@@ -919,7 +907,7 @@ mod proptests {
             for bit in msg_bits {
                 msg.push_bit(bit);
             }
-            let cw = code.encode(&msg);
+            let cw = code.encode(&msg).unwrap();
             let syn = code.inner().syndrome(&cw).unwrap();
             prop_assert_eq!(syn.count_ones(), 0, "syndrome must be zero for valid codeword");
         }
@@ -936,8 +924,8 @@ mod proptests {
             let mut msg2 = BitVec::new();
             for bit in msg2_bits { msg2.push_bit(bit); }
 
-            let cw1 = code.encode(&msg1);
-            let cw2 = code.encode(&msg2);
+            let cw1 = code.encode(&msg1).unwrap();
+            let cw2 = code.encode(&msg2).unwrap();
             let mut cw_sum = cw1.clone();
             cw_sum.bit_xor_into(&cw2);
 

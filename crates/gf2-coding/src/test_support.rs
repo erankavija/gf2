@@ -292,13 +292,13 @@ pub fn ldpc_dvb_t2_codes() -> impl Iterator<Item = (FrameSize, CodeRate, LdpcCod
 /// kind.
 pub fn ldpc_batch_frames() -> Vec<Vec<Llr>> {
     const SIGMAS: [f64; 6] = [0.45, 0.9, 1.6, 0.8, 1.4, 0.95];
-    use crate::traits::BlockEncoder as _;
+    use crate::traits::block::BlockEncoder as _;
     let encoder = LdpcEncoder::new(ldpc_batch_code());
     let mut rng = StdRng::seed_from_u64(0x5cb7_4f81);
     (0..LDPC_BATCH_FRAMES)
         .map(|f| {
-            let k = crate::traits::BlockEncoder::k(&encoder);
-            let codeword = encoder.encode(&BitVec::random(k, &mut rng));
+            let k = crate::traits::block::BlockCode::k(&encoder);
+            let codeword = encoder.encode(&BitVec::random(k, &mut rng)).unwrap();
             let sigma = SIGMAS[f % SIGMAS.len()];
             let channel = AwgnChannel::from_variance(sigma * sigma);
             let scale = 2.0 / channel.variance();

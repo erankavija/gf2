@@ -9,10 +9,8 @@ pub use batch::DvbT2ConcatBatchDecoder;
 use crate::bch::dvb_t2::{dvb_t2_bch_code, DvbT2BchCode, DvbT2BchDecoder};
 use crate::ldpc::{DecoderConfig, LdpcCode, LdpcDecoder, LdpcEncoder};
 use crate::llr::Llr;
-use crate::traits::block::{BlockCode, BlockEncoder};
-// `LdpcEncoder` implements `traits::BlockEncoder`; the BCH outer code
-// implements the `traits::block` trait of the same name.
-use crate::traits::BlockEncoder as LdpcBlockEncoder;
+use crate::traits::block::{validate_length, BlockCode, BlockEncoder};
+use crate::CodeError;
 use gf2_core::gfp::Fp;
 use gf2_core::BitVec;
 use once_cell::sync::OnceCell;
@@ -299,25 +297,7 @@ impl DvbT2Concat {
     /// The BCH outer encode plus O(nnz) for LDPC; the first call adds O(nnz)
     /// for IRA encoder construction.
     pub fn encode(&self, bbframe: &BitVec) -> BitVec {
-        assert_eq!(
-            bbframe.len(),
-            self.k_bch,
-            "BBFRAME length {} must equal k_bch = {}",
-            bbframe.len(),
-            self.k_bch
-        );
-
-        let bch_codeword = BlockEncoder::encode(&self.bch_code, bbframe)
-            .expect("a BBFRAME of the validated length encodes");
-        debug_assert_eq!(bch_codeword.len(), self.k_ldpc);
-
-        let encoder = self
-            .ldpc_encoder
-            .get_or_init(|| LdpcEncoder::new(self.ldpc_code.clone()));
-        let fecframe = encoder.encode(&bch_codeword);
-        debug_assert_eq!(fecframe.len(), self.n_ldpc);
-
-        fecframe
+        BlockEncoder::encode(self, bbframe).expect("BBFRAME must have length k_bch")
     }
 
     /// Decode a received FECFRAME LLR sequence (LDPC BP → BCH hard-decision).
@@ -437,6 +417,17 @@ impl BlockCode for DvbT2Concat {
 
     fn n(&self) -> usize {
         self.n_ldpc
+    }
+}
+
+impl BlockEncoder for DvbT2Concat {
+    fn encode_into(&self, bbframe: &BitVec, fecframe: &mut BitVec) -> Result<(), CodeError> {
+        validate_length(self.n_ldpc, fecframe.len())?;
+        let bch_codeword = self.bch_code.encode(bbframe)?;
+        let encoder = self
+            .ldpc_encoder
+            .get_or_init(|| LdpcEncoder::new(self.ldpc_code.clone()));
+        encoder.encode_into(&bch_codeword, fecframe)
     }
 }
 

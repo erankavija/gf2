@@ -2,7 +2,7 @@
 //! code and prints an estimated generator-matrix size.
 
 use gf2_coding::ldpc::{LdpcCode, LdpcEncoder};
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use std::time::Instant;
 
@@ -27,8 +27,8 @@ fn main() {
     println!("✓ Encoder created in {:.2}s", elapsed.as_secs_f64());
     println!();
 
-    let k = gf2_coding::traits::BlockEncoder::k(&encoder);
-    let n = gf2_coding::traits::BlockEncoder::n(&encoder);
+    let k = gf2_coding::traits::block::BlockCode::k(&encoder);
+    let n = gf2_coding::traits::block::BlockCode::n(&encoder);
     let g_size = k * n;
 
     let estimated_nnz = g_size / 2;
@@ -46,18 +46,18 @@ fn main() {
     println!();
 
     use gf2_core::BitVec;
-    let message = BitVec::zeros(gf2_coding::traits::BlockEncoder::k(&encoder));
+    let message = BitVec::zeros(gf2_coding::traits::block::BlockCode::k(&encoder));
 
     println!("Benchmarking encoding speed (100 iterations)...");
     let start = Instant::now();
     for _ in 0..100 {
-        let _codeword = encoder.encode(&message);
+        let _codeword = encoder.encode(&message).unwrap();
     }
     let encode_elapsed = start.elapsed();
 
     let per_encode = encode_elapsed.as_secs_f64() / 100.0;
     let throughput_mbps =
-        (gf2_coding::traits::BlockEncoder::n(&encoder) as f64 / 1_000_000.0) / per_encode;
+        (gf2_coding::traits::block::BlockCode::n(&encoder) as f64 / 1_000_000.0) / per_encode;
 
     println!("  Time per encode: {:.3} ms", per_encode * 1000.0);
     println!("  Throughput: {:.1} Mbps", throughput_mbps);

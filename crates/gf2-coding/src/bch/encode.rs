@@ -6439,7 +6439,7 @@ mod tests {
         let binary = binary_narrow_sense(4, 0b10011, 5);
         let message = seeded_bits(binary.k(), 19);
         conformance::block_encoder_contract(&binary, &message);
-        conformance::binary_v1_encoder_agrees(&binary, &message);
+        conformance::block_encoder_contract(&binary, &message);
 
         let prime = gf5_code(5);
         let alphabet: Vec<Fp<5>> = (0..5).map(Fp::<5>::new).collect();

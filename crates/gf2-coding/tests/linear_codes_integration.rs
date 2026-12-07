@@ -1,6 +1,7 @@
 //! Hamming-code encoding, syndromes and syndrome-table decoding end to end.
 
-use gf2_coding::traits::{BlockEncoder, HardDecisionDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::HardDecisionDecoder;
 use gf2_coding::{LinearBlockCode, SyndromeTableDecoder};
 use gf2_core::BitVec;
 
@@ -23,7 +24,7 @@ fn test_hamming_7_4_full_workflow() {
             msg.push_bit(bit);
         }
 
-        let codeword = decoder.code().encode(&msg);
+        let codeword = decoder.code().encode(&msg).unwrap();
         assert_eq!(codeword.len(), 7);
 
         let syndrome = decoder.code().syndrome(&codeword).unwrap();
@@ -56,7 +57,7 @@ fn test_hamming_15_11_full_workflow() {
         msg.push_bit((i * 7 + 3) % 2 == 0);
     }
 
-    let codeword = decoder.code().encode(&msg);
+    let codeword = decoder.code().encode(&msg).unwrap();
     assert_eq!(codeword.len(), 15);
 
     for err_pos in [0, 1, 7, 8, 14] {
@@ -81,7 +82,7 @@ fn test_hamming_31_26_encoding_correctness() {
         msg.push_bit(i % 3 == 0);
     }
 
-    let codeword = code.encode(&msg);
+    let codeword = code.encode(&msg).unwrap();
     assert_eq!(codeword.len(), 31);
 
     let syndrome = code.syndrome(&codeword).unwrap();
@@ -102,7 +103,7 @@ fn test_multiple_errors_detection() {
         msg.push_bit(bit);
     }
 
-    let codeword = decoder.code().encode(&msg);
+    let codeword = decoder.code().encode(&msg).unwrap();
 
     let mut corrupted = codeword.clone();
     corrupted.set(1, !corrupted.get(1));
@@ -132,8 +133,8 @@ fn test_code_linearity_property() {
         msg2.push_bit(bit);
     }
 
-    let c1 = code.encode(&msg1);
-    let c2 = code.encode(&msg2);
+    let c1 = code.encode(&msg1).unwrap();
+    let c2 = code.encode(&msg2).unwrap();
 
     let mut c_sum = c1.clone();
     c_sum.bit_xor_into(&c2);
@@ -154,7 +155,7 @@ fn test_zero_codeword_is_valid() {
         let mut msg = BitVec::new();
         msg.resize(code.k(), false);
 
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
 
         assert_eq!(
             codeword.count_ones(),
@@ -182,7 +183,7 @@ fn test_systematic_encoding_verification() {
         msg.push_bit(i % 2 == 1);
     }
 
-    let codeword = code.encode(&msg);
+    let codeword = code.encode(&msg).unwrap();
 
     let extracted = code.project_message(&codeword);
     assert_eq!(
@@ -257,7 +258,7 @@ fn test_decoder_table_construction() {
         msg.push_bit(bit);
     }
 
-    let codeword = decoder.code().encode(&msg);
+    let codeword = decoder.code().encode(&msg).unwrap();
 
     let decoded = decoder.decode(&codeword);
     assert_eq!(decoded, msg);
@@ -283,7 +284,7 @@ fn test_word_boundary_handling() {
         msg.push_bit(i % 5 == 0);
     }
 
-    let codeword = code.encode(&msg);
+    let codeword = code.encode(&msg).unwrap();
     assert_eq!(codeword.len(), 127);
 
     let syndrome = code.syndrome(&codeword).unwrap();
@@ -318,7 +319,7 @@ fn test_batch_encoding() {
         for &bit in msg_bits {
             msg.push_bit(bit);
         }
-        let codeword = code.encode(&msg);
+        let codeword = code.encode(&msg).unwrap();
         codewords.push(codeword);
     }
 

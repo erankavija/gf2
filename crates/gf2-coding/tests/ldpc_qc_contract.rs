@@ -29,11 +29,8 @@ fn retains_the_qc_relation_across_clones_and_reports_absence() {
     let expanded = LdpcCode::from_quasi_cyclic(retained);
     for row in 0..code.m() {
         assert_eq!(
-            code.parity_check_matrix().row_iter(row).collect::<Vec<_>>(),
-            expanded
-                .parity_check_matrix()
-                .row_iter(row)
-                .collect::<Vec<_>>()
+            code.tanner_matrix().row_iter(row).collect::<Vec<_>>(),
+            expanded.tanner_matrix().row_iter(row).collect::<Vec<_>>()
         );
     }
     let unstructured = LdpcCode::from_edges(qc.expanded_rows(), qc.expanded_cols(), &qc.to_edges());
@@ -43,9 +40,9 @@ fn retains_the_qc_relation_across_clones_and_reports_absence() {
     assert!(detached.quasi_cyclic().is_none());
     for row in 0..code.m() {
         assert!(code
-            .parity_check_matrix()
+            .tanner_matrix()
             .row_iter(row)
-            .eq(detached.parity_check_matrix().row_iter(row)));
+            .eq(detached.tanner_matrix().row_iter(row)));
     }
     assert!(QcDecoder::new(
         &code,
@@ -347,7 +344,7 @@ fn dvb_t2_block_descriptions_lift_to_the_parity_check_matrix() {
         let qc = code.quasi_cyclic().expect("DVB-T2 codes retain structure");
         assert_eq!(qc.expansion_factor(), 360, "{frame:?} {rate:?}");
         assert!(qc.row_order().is_some() && qc.col_order().is_some());
-        let h = code.parity_check_matrix();
+        let h = code.tanner_matrix();
         let edges: Vec<_> = (0..code.m())
             .flat_map(|row| h.row_iter(row).map(move |col| (row, col)))
             .collect();

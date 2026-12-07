@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The pre-cutover revision, the current build (HEAD) and the external
 # baselines on W1 batch encoding and W2 generator materialization
-# (@/issue/fd9d5416, @/issue/f3789cc4), one table per run.
+# (@/issue/fd9d5416, @/issue/f3789cc4), one table per run. The pre-cutover
+# arm times W1 only and reports W2 as skipped (@/issue/027ce155).
 #
 # GF2_SRSRAN_ROOT, GF2_AFF3CT_ROOT, GF2_BCHLIB_ROOT and GF2_M4RI_ROOT
 # name staged comparators. CUTOVER_PRE_REVISION names the pre-cutover

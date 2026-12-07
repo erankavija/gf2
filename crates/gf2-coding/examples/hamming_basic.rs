@@ -1,6 +1,7 @@
 //! Single-error correction with the Hamming(7,4) code and a syndrome-table decoder.
 
-use gf2_coding::traits::{BlockEncoder, HardDecisionDecoder};
+use gf2_coding::traits::block::BlockEncoder;
+use gf2_coding::traits::HardDecisionDecoder;
 use gf2_coding::{LinearBlockCode, SyndromeTableDecoder};
 use gf2_core::BitVec;
 
@@ -24,7 +25,7 @@ fn main() {
     }
     println!("]");
 
-    let codeword = code.encode(&message);
+    let codeword = code.encode(&message).unwrap();
     print!("✅ Encoded codeword: [");
     for i in 0..codeword.len() {
         print!("{}", if codeword.get(i) { "1" } else { "0" });

@@ -17,8 +17,9 @@ use gf2_coding::ldpc::{
 };
 use gf2_coding::llr::Llr;
 use gf2_coding::test_support::ldpc_lane_backends;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-use gf2_coding::traits::{BatchSoftDecoder, BlockEncoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -337,10 +338,12 @@ fn noisy_frames(sigma: f64, mut codeword: impl FnMut(&mut StdRng) -> BitVec) -> 
 fn random_codeword_frames(code: &LdpcCode, sigma: f64) -> FrameSet {
     let encoder = LdpcEncoder::new(code.clone());
     let frames = noisy_frames(sigma, |rng| {
-        let codeword = encoder.encode(&BitVec::random(
-            gf2_coding::traits::BlockEncoder::k(&encoder),
-            rng,
-        ));
+        let codeword = encoder
+            .encode(&BitVec::random(
+                gf2_coding::traits::block::BlockCode::k(&encoder),
+                rng,
+            ))
+            .unwrap();
         assert!(code.is_valid_codeword(&codeword));
         codeword
     });
@@ -466,7 +469,9 @@ fn nr_rate_matched(base_graph: u8, n: usize, k: usize, sigma: f64) -> Case {
     let params = code.params();
     assert!(params.num_punctured_systematic > 0 && params.num_shortened > 0);
 
-    let frames = noisy_frames(sigma, |rng| code.encode(&BitVec::random(code.k(), rng)));
+    let frames = noisy_frames(sigma, |rng| {
+        code.encode(&BitVec::random(code.k(), rng)).unwrap()
+    });
     let frames: Vec<Vec<Llr>> = frames
         .iter()
         .map(|frame| code.prepare_llrs(frame))
@@ -498,7 +503,7 @@ fn regular_edges() -> Vec<(usize, usize)> {
 }
 
 fn check_degrees(code: &LdpcCode) -> Vec<usize> {
-    EdgeLayout::from_parity_check(code.parity_check_matrix())
+    EdgeLayout::from_parity_check(code.tanner_matrix())
         .check_offsets()
         .windows(2)
         .map(|bounds| (bounds[1] - bounds[0]) as usize)

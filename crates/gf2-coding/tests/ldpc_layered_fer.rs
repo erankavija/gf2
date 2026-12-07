@@ -21,7 +21,7 @@ use gf2_coding::ldpc::{
     LdpcDecoder, LdpcEncoder,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::traits::BlockEncoder;
+use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, SeedableRng};
@@ -68,7 +68,7 @@ fn point(
     let max_frames = setting("GF2_LAYERED_FER_FRAMES", 200_000);
     let target_errors = setting("GF2_LAYERED_FER_ERRORS", 100);
     let algorithm = flooding_algorithm(&layered);
-    let k = gf2_coding::traits::BlockEncoder::k(encoder);
+    let k = gf2_coding::traits::block::BlockCode::k(encoder);
     let rate = encoder.rate();
     let variance = 1.0 / (2.0 * rate * 10f64.powf(ebn0_db / 10.0));
     let errors = [AtomicUsize::new(0), AtomicUsize::new(0)];
@@ -99,10 +99,10 @@ fn point(
                         let mut rng = StdRng::seed_from_u64(seed ^ stream);
                         for _ in 0..CHUNK {
                             let message = BitVec::random(
-                                gf2_coding::traits::BlockEncoder::k(encoder),
+                                gf2_coding::traits::block::BlockCode::k(encoder),
                                 &mut rng,
                             );
-                            let codeword = encoder.encode(&message);
+                            let codeword = encoder.encode(&message).unwrap();
                             let llrs: Vec<Llr> = (0..codeword.len())
                                 .map(|i| {
                                     let symbol = if codeword.get(i) { -1.0 } else { 1.0 };

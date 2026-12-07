@@ -9,7 +9,8 @@ use crate::modem::{
     AnalysisCapture, BatchMapper, BatchSoftDemapper, DemapInput, DemapMethod, ModemSpec,
     ReferenceMapper, ReferenceSoftDemapper,
 };
-use crate::traits::{BlockEncoder, DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use crate::traits::block::{BinaryBlockCode, BlockEncoder};
+use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
 use crate::{EbN0Db, EsN0Db};
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -1610,7 +1611,7 @@ fn simulate_single_point<E, C, R, F>(
     mut decode_frame: F,
 ) -> SimulationResult
 where
-    E: BlockEncoder,
+    E: BinaryBlockCode + BlockEncoder,
     C: ChannelModel,
     R: Rng,
     F: FnMut(&[crate::llr::Llr]) -> DecoderResult,
@@ -1628,7 +1629,9 @@ where
 
     while !acc.should_stop(config.min_errors, config.max_frames) {
         let message = BitVec::random(k, rng);
-        let codeword = encoder.encode(&message);
+        let codeword = encoder
+            .encode(&message)
+            .expect("a message of length k encodes");
         let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, rng);
 
         let result = decode_frame(&llrs);
@@ -1765,7 +1768,7 @@ fn run_sequential_sweep<E, C, F>(
     mut decode_frame: F,
 ) -> SimulationResults
 where
-    E: BlockEncoder,
+    E: BinaryBlockCode + BlockEncoder,
     C: ChannelModel,
     F: FnMut(&[crate::llr::Llr]) -> DecoderResult,
 {
@@ -1927,7 +1930,7 @@ fn simulate_single_point_observable<E, C, F>(
     decode_frame: &mut F,
 ) -> SimulationResult
 where
-    E: BlockEncoder,
+    E: BinaryBlockCode + BlockEncoder,
     C: ChannelModel,
     F: FnMut(&[crate::llr::Llr]) -> DecoderResult,
 {
@@ -1985,7 +1988,9 @@ where
         }
 
         let message = BitVec::random(k, rng);
-        let codeword = encoder.encode(&message);
+        let codeword = encoder
+            .encode(&message)
+            .expect("a message of length k encodes");
         let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, rng);
 
         let result = decode_frame(&llrs);
@@ -2150,7 +2155,7 @@ impl SimulationRunner {
         config: &SimulationConfig,
     ) -> SimulationResults
     where
-        E: BlockEncoder,
+        E: BinaryBlockCode + BlockEncoder,
         D: SoftDecoder,
         C: ChannelModel,
     {
@@ -2180,7 +2185,7 @@ impl SimulationRunner {
         config: &SimulationConfig,
     ) -> SimulationResults
     where
-        E: BlockEncoder,
+        E: BinaryBlockCode + BlockEncoder,
         D: IterativeSoftDecoder,
         C: ChannelModel,
     {
@@ -2219,7 +2224,7 @@ impl SimulationRunner {
         config: &SimulationConfig,
     ) -> SimulationResults
     where
-        E: BlockEncoder + Send + Sync,
+        E: BinaryBlockCode + BlockEncoder + Send + Sync,
         D: IterativeSoftDecoder,
         F: Fn() -> D + Send + Sync,
         C: ChannelModel + Send + Sync,
@@ -2381,7 +2386,7 @@ impl SimulationRunner {
         config: &SimulationConfig,
     ) -> SimulationResults
     where
-        E: BlockEncoder,
+        E: BinaryBlockCode + BlockEncoder,
         C: ChannelModel,
         F: FnMut(&[crate::llr::Llr]) -> DecoderResult,
     {
@@ -2392,6 +2397,7 @@ impl SimulationRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::traits::block::BlockCode;
 
     #[test]
     fn test_simulation_config_quick() {
@@ -2667,22 +2673,38 @@ mod tests {
     /// Encodes [m0, m1] -> [m0, m0, m1, m1].
     struct MockEncoder;
 
-    impl BlockEncoder for MockEncoder {
+    impl crate::traits::block::BlockCode for MockEncoder {
+        type Symbol = gf2_core::gfp::Fp<2>;
+        type Symbols = BitVec;
+
+        fn symbol_zero(&self) -> Self::Symbol {
+            gf2_core::gfp::Fp::new(0)
+        }
+
         fn k(&self) -> usize {
             2
         }
+
         fn n(&self) -> usize {
             4
         }
-        fn encode(&self, message: &BitVec) -> BitVec {
-            assert_eq!(message.len(), 2);
-            let mut codeword = BitVec::with_capacity(4);
+    }
+
+    impl BlockEncoder for MockEncoder {
+        fn encode_into(
+            &self,
+            message: &BitVec,
+            codeword: &mut BitVec,
+        ) -> Result<(), crate::CodeError> {
+            use crate::traits::block::validate_length;
+            validate_length(self.k(), message.len())?;
+            validate_length(self.n(), codeword.len())?;
             for i in 0..2 {
                 let bit = message.get(i);
-                codeword.push_bit(bit);
-                codeword.push_bit(bit);
+                codeword.set(2 * i, bit);
+                codeword.set(2 * i + 1, bit);
             }
-            codeword
+            Ok(())
         }
     }
 
@@ -3529,7 +3551,9 @@ mod tests {
 
         while !acc.should_stop(config.min_errors, config.max_frames) {
             let message = BitVec::random(k, &mut rng);
-            let codeword = encoder.encode(&message);
+            let codeword = encoder
+                .encode(&message)
+                .expect("a message of length k encodes");
             let llrs = channel.transmit_and_demodulate(&codeword, EbN0Db(5.0), rate, &mut rng);
             let decoded_bits = {
                 let mut result = BitVec::with_capacity(2);
