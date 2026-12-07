@@ -7,7 +7,11 @@ use gf2_core::field::matrix::{
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mElement_, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 use proptest::prelude::*;
+
+#[path = "support/core_tuning.rs"]
+mod support;
 
 struct BinaryModulus<const DEGREE: usize, const LOW: u64>;
 
@@ -126,7 +130,31 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
             "degree {}, order {n}",
             C::M
         );
-        assert_eq!(to_scalar(&trailing), product + to_scalar(&b));
+        let expected = product + to_scalar(&b);
+        assert_eq!(to_scalar(&trailing), expected);
+
+        if (2..=7).contains(&C::M) {
+            let mut schur = b.clone();
+            let used = Gf2mWide::try_simd_schur_update(
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                &mut schur.submat_mut(.., ..),
+            );
+            let enabled = n != 0
+                && tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::Baseline
+                && gemm_axpy_route(n, n, n) == GemmAxpyRoute::WholeGemm;
+            assert_eq!(
+                used,
+                enabled,
+                "Schur update over degree {}, order {n}",
+                C::M
+            );
+            if used {
+                assert_eq!(to_scalar(&schur), expected);
+            } else {
+                assert_eq!(schur, b);
+            }
+        }
 
         for rank in [n, n.saturating_sub(1)] {
             let scalar = field_matrix_with_rank_from_seed(&field.element(0), n, n, rank, 0xbeef);
@@ -142,10 +170,19 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
     }
 }
 
+fn check_small_degree_matrices() {
+    check_matrices::<BinaryModulus<2, 0x3>>();
+    check_matrices::<BinaryModulus<3, 0x3>>();
+    check_matrices::<Degree4>();
+    check_matrices::<BinaryModulus<5, 0x5>>();
+    check_matrices::<BinaryModulus<6, 0x3>>();
+    check_matrices::<BinaryModulus<7, 0x3>>();
+}
+
 #[test]
 fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
     let check = || {
-        check_matrices::<Degree4>();
+        check_small_degree_matrices();
         check_matrices::<Poly11b>();
         check_matrices::<Poly11d>();
         check_matrices::<Degree16>();
@@ -162,3 +199,16 @@ fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
     #[cfg(not(feature = "parallel"))]
     check();
 }
+
+support::fresh_tuning_test!(small_degree_elimination_per_cell_fallback_matches_scalar, {
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
+        route: SkinnyOutputRoute::Baseline,
+        ..SkinnyOutputGemm::default()
+    });
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    check_small_degree_matrices();
+});

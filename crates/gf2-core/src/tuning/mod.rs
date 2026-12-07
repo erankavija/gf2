@@ -1244,7 +1244,7 @@ pub struct SkinnyOutputGemm {
     /// Minimum number of output columns for automatic admission.
     pub min_cols: Option<NonZeroUsize>,
     /// Maximum number of output columns for automatic admission.
-    /// For Mersenne31 this also sets the panel width limit.
+    /// Also limits the tiled panel width for Mersenne31 and packed Newton–John products.
     pub max_cols: Option<NonZeroUsize>,
     /// Byte budget for the route's packed working set under automatic admission.
     /// For Mersenne31 this bounds the resident packed right block in `Auto` and `ForceSkinny`.

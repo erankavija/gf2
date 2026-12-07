@@ -671,6 +671,27 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
     ) -> bool {
+        use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+        use crate::tuning::{self, SkinnyOutputRoute};
+
+        if N == 1 && matches!(Cfg::M, 2..=7) {
+            let (m, k, n) = (a.rows(), a.cols(), b.cols());
+            let mut options = tuning::active().gemm().skinny_output();
+            if options.route == SkinnyOutputRoute::Baseline
+                || m == 0
+                || k == 0
+                || n == 0
+                || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
+            {
+                return false;
+            }
+            assert_eq!(b.rows(), k);
+            assert_eq!((out.rows(), out.cols()), (m, n));
+            // Schur updates can be wide. Stream cache-sized output tiles.
+            options.route = SkinnyOutputRoute::ForceSkinny;
+            let mut work = super::newton_john::Workspace::default();
+            return work.product::<true, N, Cfg>(a, b, out, Some(options));
+        }
         super::elimination::schur(a, b, out)
     }
 

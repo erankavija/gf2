@@ -1,11 +1,12 @@
-//! Packed row tables for owned, one-word binary extension products.
+//! Packed row tables for one-word binary extension products.
 
 use std::alloc::Layout;
 
 use super::byte_table::GemmShape;
 use super::{Gf2mWide, Gf2mWideConfig};
 use crate::compute::HostCaches;
-use crate::tuning::{self, SkinnyOutputParams, SkinnyOutputRoute};
+use crate::field::matrix::{MatView, MatViewMut};
+use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams, SkinnyOutputRoute};
 
 const WORD_BYTES: usize = size_of::<u64>();
 
@@ -65,28 +66,49 @@ impl Packing {
     }
 
     fn table<const N: usize, Cfg: Gf2mWideConfig<N>>(
-        &self,
         b_row: &[Gf2mWide<N, Cfg>],
         table: &mut [u64],
         words: usize,
     ) {
+        match words {
+            1 => Self::fill_table(b_row, table, 1),
+            2 => Self::fill_table(b_row, table, 2),
+            4 => Self::fill_table(b_row, table, 4),
+            8 => Self::fill_table(b_row, table, 8),
+            16 => Self::fill_table(b_row, table, 16),
+            _ => Self::fill_table(b_row, table, words),
+        }
+    }
+
+    #[inline(always)]
+    fn fill_table<const N: usize, Cfg: Gf2mWideConfig<N>>(
+        b_row: &[Gf2mWide<N, Cfg>],
+        table: &mut [u64],
+        words: usize,
+    ) {
+        let packing = Self::new(Cfg::M, Cfg::MODULUS[0]);
+        let pack = |residues: &[Gf2mWide<N, Cfg>]| {
+            residues.iter().rev().fold(0, |word, value| {
+                (word << packing.slot_bits) | value.words()[0]
+            })
+        };
         table[..words].fill(0);
-        for (dst, residues) in table[words..2 * words]
-            .iter_mut()
-            .zip(b_row.chunks(self.slots))
-        {
-            *dst = residues.iter().enumerate().fold(0, |word, (i, value)| {
-                word | (value.words()[0] << (i * self.slot_bits))
-            });
+        let chunks = b_row.chunks_exact(packing.slots);
+        let tail = chunks.remainder();
+        for (dst, residues) in table[words..2 * words].iter_mut().zip(chunks) {
+            *dst = pack(residues);
+        }
+        if !tail.is_empty() {
+            table[2 * words - 1] = pack(tail);
         }
 
         // Direct coefficient order: T[2^r + s] = T[2^r] XOR T[s].
-        for bit in 1..self.degree {
+        for bit in 1..Cfg::M {
             let basis = 1 << bit;
             let (earlier, block) = table.split_at_mut(basis * words);
             let (power, sums) = block[..basis * words].split_at_mut(words);
             for (dst, &src) in power.iter_mut().zip(&earlier[(basis / 2) * words..]) {
-                *dst = self.times_x(src);
+                *dst = packing.times_x(src);
             }
             for (sum, lower) in sums
                 .chunks_exact_mut(words)
@@ -99,7 +121,7 @@ impl Packing {
         }
     }
 
-    fn widen<const N: usize, Cfg: Gf2mWideConfig<N>>(
+    fn widen<const ADD: bool, const N: usize, Cfg: Gf2mWideConfig<N>>(
         &self,
         packed: &[u64],
         out: &mut [Gf2mWide<N, Cfg>],
@@ -109,35 +131,40 @@ impl Packing {
             for (i, dst) in residues.iter_mut().enumerate() {
                 let mut words = [0; N];
                 words[0] = (word >> (i * self.slot_bits)) & mask;
-                *dst = Gf2mWide::from_words(words);
+                let value = Gf2mWide::from_words(words);
+                if ADD {
+                    *dst += value;
+                } else {
+                    *dst = value;
+                }
             }
         }
     }
 
     /// One packed 32-bit result per lookup, indexed directly by the wide left residue.
-    fn quartic_u32_gemm<const N: usize, Cfg: Gf2mWideConfig<N>>(
+    fn quartic_u32_gemm<const ADD: bool, const N: usize, Cfg: Gf2mWideConfig<N>>(
         &self,
-        a: &[Gf2mWide<N, Cfg>],
-        b: &[Gf2mWide<N, Cfg>],
-        shape: &GemmShape,
+        a: &MatView<'_, Gf2mWide<N, Cfg>>,
+        b: &MatView<'_, Gf2mWide<N, Cfg>>,
         word_group_depth: usize,
-        out: &mut [Gf2mWide<N, Cfg>],
+        out: &mut MatViewMut<'_, Gf2mWide<N, Cfg>>,
+        work: &mut Workspace,
     ) {
-        let GemmShape { m, k, n } = *shape;
+        let k = a.cols();
         // Two 16-entry u32 tables fit in the planned space of one u64 table.
         let depth = k.min(word_group_depth.saturating_mul(2));
-        let mut storage = vec![[0u32; 16]; depth];
-        let mut sums = vec![0u32; m];
-        for (slab, right) in b.chunks(depth * n).enumerate() {
-            let tables = &mut storage[..right.len() / n];
-            for (row, table) in right.chunks_exact(n).zip(tables.iter_mut()) {
-                let mut wide = [0; 16];
-                self.table(row, &mut wide, 1);
-                *table = wide.map(|entry| entry as u32);
+        work.narrow_tables.resize(depth, [0; 16]);
+        work.narrow_sums.clear();
+        work.narrow_sums.resize(a.rows(), 0);
+        for start in (0..k).step_by(depth) {
+            let tables = &mut work.narrow_tables[..depth.min(k - start)];
+            for (p, table) in tables.iter_mut().enumerate() {
+                Self::table(b.row_slice(start + p), &mut work.narrow_row, 1);
+                *table = work.narrow_row.map(|entry| entry as u32);
             }
 
-            let start = slab * depth;
-            for (left, sum) in a.chunks_exact(k).zip(&mut sums) {
+            for (i, sum) in work.narrow_sums.iter_mut().enumerate() {
+                let left = a.row_slice(i);
                 let mut acc = *sum;
                 for (coefficient, table) in left[start..].iter().zip(tables.iter()) {
                     acc ^= table[(coefficient.words()[0] & 0xf) as usize];
@@ -145,32 +172,44 @@ impl Packing {
                 *sum = acc;
             }
         }
-        for (sum, row) in sums.into_iter().zip(out.chunks_exact_mut(n)) {
-            self.widen(&[u64::from(sum)], row);
+        for (i, &sum) in work.narrow_sums.iter().enumerate() {
+            self.widen::<ADD, N, Cfg>(&[u64::from(sum)], out.row_slice_mut(i));
         }
     }
 }
 
-struct Workspace {
+#[derive(Default)]
+pub(super) struct Workspace {
+    coefficients: Vec<u8>,
+    tables: Vec<u64>,
+    sums: Vec<u64>,
+    narrow_tables: Vec<[u32; 16]>,
+    narrow_sums: Vec<u32>,
+    narrow_row: [u64; 16],
+}
+
+struct Plan {
     tile_cols: usize,
     group_depth: usize,
-    table_words: usize,
+    table_allocation: usize,
+    line_bytes: usize,
     output_words: usize,
 }
 
-impl Workspace {
-    fn plan(shape: &GemmShape, packing: &Packing, lengths: [usize; 3]) -> Option<Self> {
+impl Plan {
+    fn new(
+        shape: &GemmShape,
+        packing: &Packing,
+        options: Option<SkinnyOutputGemm>,
+    ) -> Option<Self> {
         let GemmShape { m, k, n } = *shape;
-        if m == 0
-            || k == 0
-            || n == 0
-            || [m.checked_mul(k)?, k.checked_mul(n)?, m.checked_mul(n)?] != lengths
-        {
+        if m == 0 || k == 0 || n == 0 {
             return None;
         }
 
-        let options = tuning::active().gemm().skinny_output();
-        let limits = skinny_output_params(packing.degree, tuning::host_caches());
+        let options = options.unwrap_or_else(|| tuning::active().gemm().skinny_output());
+        let caches = tuning::host_caches();
+        let limits = skinny_output_params(packing.degree, caches);
         let group_bytes = limits.bytes_per_group;
         let line_words = limits.max_cols / packing.slots;
         let max_bytes = limits.max_bytes;
@@ -182,9 +221,21 @@ impl Workspace {
         let (tile_words, budget) = if options.route == SkinnyOutputRoute::ForceSkinny {
             // Forced products tile at word boundaries and always allow one
             // word's table, even if the cache budget cannot hold it.
-            let budget = max_bytes.max(group_bytes);
+            let budget = options
+                .slab_bytes
+                .map_or(max_bytes, |b| b.get())
+                .max(group_bytes);
+            // Balance packed words per lookup against the number of resident
+            // coefficient tables, rounding the width up to full cache lines.
+            let balanced = (budget / group_bytes)
+                .isqrt()
+                .next_power_of_two()
+                .max(line_words);
+            let tile_words = options
+                .max_cols
+                .map_or(balanced, |cols| cols.get() / packing.slots);
             (
-                row_words.min(line_words.max(1)).min(budget / group_bytes),
+                row_words.min(tile_words.max(1)).min(budget / group_bytes),
                 budget,
             )
         } else {
@@ -203,43 +254,65 @@ impl Workspace {
             .checked_mul(tile_words)?
             .checked_mul(packing.order)?;
         let output_words = m.checked_mul(tile_words)?;
-        Layout::array::<u64>(table_words).ok()?;
+        let line_bytes = caches.line.max(WORD_BYTES).checked_next_power_of_two()?;
+        let table_allocation = table_words.checked_add(line_bytes / WORD_BYTES - 1)?;
+        Layout::array::<u64>(table_allocation).ok()?;
         Layout::array::<u64>(output_words).ok()?;
         Some(Self {
             tile_cols,
             group_depth,
-            table_words,
+            table_allocation,
+            line_bytes,
             output_words,
         })
     }
 }
 
-#[inline]
-fn accumulate(coefficients: &[u8], tables: &[u64], order: usize, out: &mut [u64]) {
-    match out {
-        [word] => {
-            let mut sum = *word;
-            for (&index, table) in coefficients.iter().zip(tables.chunks_exact(order)) {
-                sum ^= table[usize::from(index)];
+fn accumulate_words<const W: usize>(
+    coefficients: &[u8],
+    tables: &[u64],
+    order: usize,
+    depth: usize,
+    out: &mut [u64],
+) {
+    let (entries, _) = tables.as_chunks::<W>();
+    let (rows, _) = out.as_chunks_mut::<W>();
+    for (left, row) in coefficients.chunks_exact(depth).zip(rows) {
+        let mut sums = *row;
+        for (&index, table) in left.iter().zip(entries.chunks_exact(order)) {
+            for (sum, product) in sums.iter_mut().zip(table[usize::from(index) & (order - 1)]) {
+                *sum ^= product;
             }
-            *word = sum;
         }
-        [low, high] => {
-            let (mut low_sum, mut high_sum) = (*low, *high);
-            let (entries, _) = tables.as_chunks::<2>();
-            for (&index, table) in coefficients.iter().zip(entries.chunks_exact(order)) {
-                let [low_product, high_product] = table[usize::from(index)];
-                low_sum ^= low_product;
-                high_sum ^= high_product;
-            }
-            (*low, *high) = (low_sum, high_sum);
-        }
-        row => {
-            let words = row.len();
-            for (&index, table) in coefficients.iter().zip(tables.chunks_exact(order * words)) {
-                let start = usize::from(index) * words;
-                for (sum, &value) in row.iter_mut().zip(&table[start..start + words]) {
-                    *sum ^= value;
+        *row = sums;
+    }
+}
+
+fn accumulate(
+    coefficients: &[u8],
+    tables: &[u64],
+    order: usize,
+    words: usize,
+    depth: usize,
+    out: &mut [u64],
+) {
+    // Keep a complete power-of-two tile in registers across coefficient lookups.
+    match words {
+        1 => accumulate_words::<1>(coefficients, tables, order, depth, out),
+        2 => accumulate_words::<2>(coefficients, tables, order, depth, out),
+        4 => accumulate_words::<4>(coefficients, tables, order, depth, out),
+        8 => accumulate_words::<8>(coefficients, tables, order, depth, out),
+        16 => accumulate_words::<16>(coefficients, tables, order, depth, out),
+        _ => {
+            for (left, row) in coefficients
+                .chunks_exact(depth)
+                .zip(out.chunks_exact_mut(words))
+            {
+                for (&index, table) in left.iter().zip(tables.chunks_exact(order * words)) {
+                    let start = usize::from(index) * words;
+                    for (sum, &value) in row.iter_mut().zip(&table[start..start + words]) {
+                        *sum ^= value;
+                    }
                 }
             }
         }
@@ -252,44 +325,89 @@ pub(super) fn try_gemm<const N: usize, Cfg: Gf2mWideConfig<N>>(
     shape: GemmShape,
     out: &mut [Gf2mWide<N, Cfg>],
 ) -> bool {
-    let packing = Packing::new(Cfg::M, Cfg::MODULUS[0]);
-    let Some(workspace) = Workspace::plan(&shape, &packing, [a.len(), b.len(), out.len()]) else {
-        return false;
-    };
-    if Cfg::M == 4 && shape.n <= u32::BITS as usize / packing.slot_bits {
-        packing.quartic_u32_gemm(a, b, &shape, workspace.group_depth, out);
-        return true;
-    }
-
-    let a: Vec<_> = a.iter().map(|value| value.words()[0] as u8).collect();
-    let mut table_storage = vec![0; workspace.table_words];
-    let mut packed_out = Vec::with_capacity(workspace.output_words);
     let GemmShape { m, k, n } = shape;
-
-    for col in (0..n).step_by(workspace.tile_cols) {
-        let cols = workspace.tile_cols.min(n - col);
-        let words = cols.div_ceil(packing.slots);
-        packed_out.clear();
-        packed_out.resize(m * words, 0);
-        let table_stride = packing.order * words;
-
-        for depth in (0..k).step_by(workspace.group_depth) {
-            let end = depth + workspace.group_depth.min(k - depth);
-            let tables = &mut table_storage[..(end - depth) * table_stride];
-            for (p, table) in (depth..end).zip(tables.chunks_exact_mut(table_stride)) {
-                let start = p * n + col;
-                packing.table(&b[start..start + cols], table, words);
-            }
-
-            for (left, row) in a.chunks_exact(k).zip(packed_out.chunks_exact_mut(words)) {
-                accumulate(&left[depth..end], tables, packing.order, row);
-            }
-        }
-        for (packed, row) in packed_out.chunks_exact(words).zip(out.chunks_exact_mut(n)) {
-            packing.widen(packed, &mut row[col..col + cols]);
-        }
+    if k == 0
+        || n == 0
+        || m.checked_mul(k) != Some(a.len())
+        || k.checked_mul(n) != Some(b.len())
+        || m.checked_mul(n) != Some(out.len())
+    {
+        return false;
     }
-    true
+    Workspace::default().product::<false, N, Cfg>(
+        &MatView::from_rows(a, k),
+        &MatView::from_rows(b, n),
+        &mut MatViewMut::from_rows(out, n),
+        None,
+    )
+}
+
+impl Workspace {
+    pub(super) fn product<const ADD: bool, const N: usize, Cfg: Gf2mWideConfig<N>>(
+        &mut self,
+        a: &MatView<'_, Gf2mWide<N, Cfg>>,
+        b: &MatView<'_, Gf2mWide<N, Cfg>>,
+        out: &mut MatViewMut<'_, Gf2mWide<N, Cfg>>,
+        options: Option<SkinnyOutputGemm>,
+    ) -> bool {
+        let (m, k, n) = (a.rows(), a.cols(), b.cols());
+        let packing = Packing::new(Cfg::M, Cfg::MODULUS[0]);
+        let Some(plan) = Plan::new(&GemmShape { m, k, n }, &packing, options) else {
+            return false;
+        };
+        if Cfg::M == 4 && n <= u32::BITS as usize / packing.slot_bits {
+            packing.quartic_u32_gemm::<ADD, N, Cfg>(a, b, plan.group_depth, out, self);
+            return true;
+        }
+
+        self.coefficients.clear();
+        self.coefficients.reserve(m * k);
+        // A slab visits every output row before advancing through the inner dimension.
+        for depth in (0..k).step_by(plan.group_depth) {
+            let end = depth + plan.group_depth.min(k - depth);
+            for i in 0..m {
+                self.coefficients.extend(
+                    a.row_slice(i)[depth..end]
+                        .iter()
+                        .map(|value| value.words()[0] as u8),
+                );
+            }
+        }
+        // A whole-line entry occupies the minimum number of cache lines.
+        self.tables.resize(plan.table_allocation, 0);
+        let offset = self.tables.as_ptr().align_offset(plan.line_bytes);
+        let storage = &mut self.tables[offset..];
+        self.sums.clear();
+        self.sums.reserve(plan.output_words);
+        for col in (0..n).step_by(plan.tile_cols) {
+            let cols = plan.tile_cols.min(n - col);
+            let words = cols.div_ceil(packing.slots);
+            self.sums.clear();
+            self.sums.resize(m * words, 0);
+            let table_stride = packing.order * words;
+
+            for depth in (0..k).step_by(plan.group_depth) {
+                let end = depth + plan.group_depth.min(k - depth);
+                let tables = &mut storage[..(end - depth) * table_stride];
+                for (p, table) in (depth..end).zip(tables.chunks_exact_mut(table_stride)) {
+                    Packing::table(&b.row_slice(p)[col..col + cols], table, words);
+                }
+
+                accumulate(
+                    &self.coefficients[depth * m..end * m],
+                    tables,
+                    packing.order,
+                    words,
+                    end - depth,
+                    &mut self.sums,
+                );
+            }
+            for (i, packed) in self.sums.chunks_exact(words).enumerate() {
+                packing.widen::<ADD, N, Cfg>(packed, &mut out.row_slice_mut(i)[col..col + cols]);
+            }
+        }
+        true
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

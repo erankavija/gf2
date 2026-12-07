@@ -1,4 +1,4 @@
-//! Byte-packed Schur products and elimination leaves for GF(2^8).
+//! Byte-packed Schur products over GF(2^8) and elimination leaves over GF(2^4) and GF(2^8).
 
 use super::byte_table::{
     classical_capability, gemm_bytes, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
@@ -8,6 +8,7 @@ use crate::field::FiniteField;
 
 /// Byte conversion is valid after the carrier admits its degree and width.
 pub(super) trait ByteCarrier: FiniteField {
+    const QUARTIC_REDUCTION: Option<u8> = None;
     const ELIGIBLE: bool;
     fn tables() -> &'static Gf256SplitTables;
     fn byte(&self) -> u8;
@@ -15,6 +16,11 @@ pub(super) trait ByteCarrier: FiniteField {
 }
 
 impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mWide<N, Cfg> {
+    const QUARTIC_REDUCTION: Option<u8> = if N == 1 && Cfg::M == 4 {
+        Some(Cfg::MODULUS[0] as u8)
+    } else {
+        None
+    };
     const ELIGIBLE: bool = N == 1 && Cfg::M == 8;
     fn tables() -> &'static Gf256SplitTables {
         super::byte_table::split_tables(Cfg::MODULUS[0] as u8)
@@ -41,7 +47,7 @@ impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf256<Cfg> {
 }
 
 pub(super) fn panel_lane<F: ByteCarrier>() -> Option<crate::field::PlePanelLane> {
-    (F::ELIGIBLE && classical_capability(true).classical)
+    ((F::ELIGIBLE || F::QUARTIC_REDUCTION.is_some()) && classical_capability(true).classical)
         .then_some(crate::field::PlePanelLane::Byte)
 }
 
@@ -59,7 +65,10 @@ pub(super) fn schur<F: ByteCarrier>(
     out: &mut MatViewMut<'_, F>,
 ) -> bool {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    if panel_lane::<F>().is_none() || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm {
+    if !F::ELIGIBLE
+        || panel_lane::<F>().is_none()
+        || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
+    {
         return false;
     }
     assert_eq!(b.rows(), k);
@@ -105,7 +114,13 @@ pub(super) fn ple_panel<F: ByteCarrier>(
             column[i] = v.byte();
         }
     }
-    let tables = F::tables();
+    let small;
+    let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {
+        small = super::byte_table::build::<16>(reduction);
+        &small
+    } else {
+        F::tables()
+    };
     let region = crate::gf256_region();
     let mut rank = 0;
     for col in 0..width {
@@ -159,7 +174,8 @@ pub(crate) fn triangular<F: FiniteField, const UPPER: bool>(
     use crate::field::{CoordinateLayout, PlePanelLane, PresentationCoordinates};
 
     let (m, n) = (a.rows(), b.cols());
-    if F::cardinality_log2_hint() != Some(8)
+    let degree = F::cardinality_log2_hint()? as usize;
+    if !matches!(degree, 4 | 8)
         || F::simd_ple_panel_lane() != Some(PlePanelLane::Byte)
         || m == 0
         || n == 0
@@ -169,23 +185,30 @@ pub(crate) fn triangular<F: FiniteField, const UPPER: bool>(
     }
     let codec = a.row_slice(0)[0].presentation_coordinates()?;
     if codec.layout() != CoordinateLayout::Binary
-        || codec.degree() != 8
+        || codec.degree() != degree
         || codec.characteristic() != 2
     {
         return None;
     }
-    // Decode each possible byte once for scattering the solved rows.
-    let elements: Vec<F> = (0..=u8::MAX)
+    // Decode each field element once for scattering the solved rows.
+    let order = 1usize << degree;
+    let elements: Vec<F> = (0..order)
         .map(|v| {
-            let digits: [u64; 8] = std::array::from_fn(|bit| u64::from((v >> bit) & 1));
+            let digits: [u64; 8] = std::array::from_fn(|bit| ((v >> bit) & 1) as u64);
             let mut element = a.row_slice(0)[0].zero_like();
-            codec.decode(&mut element, &digits);
+            codec.decode(&mut element, &digits[..degree]);
             element
         })
         .collect();
-    // In polynomial coordinates x^7 times x is the modulus tail.
-    let reduction = codec.encode_u16_unchecked(&(elements[0x80].clone() * &elements[2]))?;
-    let tables = super::byte_table::split_tables(reduction as u8);
+    // The highest basis monomial times x is the modulus tail.
+    let reduction = codec.encode_u16_unchecked(&(elements[order / 2].clone() * &elements[2]))?;
+    let small;
+    let tables: &[_] = if degree == 4 {
+        small = super::byte_table::build::<16>(reduction as u8);
+        &small
+    } else {
+        super::byte_table::split_tables(reduction as u8)
+    };
     let region = crate::gf256_region();
     let mut rhs = Vec::with_capacity(m * n);
     for i in 0..m {

@@ -131,45 +131,34 @@ impl Gf256GemmBlocking {
     }
 }
 
-/// Builds the split tables for the reduction polynomial whose low eight bits
-/// are `reduction_low`.
-///
-/// Each constant's 256 products follow the doubling recurrence over that
-/// polynomial: `c * 0` is zero, `c * 1` is `c`, an even multiple is [`xtime`]
-/// of half of it, and an odd multiple is the even one below it XOR `c`.
-fn build(reduction_low: u8) -> Gf256SplitTables {
+/// Direct coefficient order: an even multiple doubles its half and an odd
+/// multiple adds the coefficient to its even predecessor.
+pub(super) fn build<const ORDER: usize>(reduction_low: u8) -> [SplitTable; ORDER] {
     let mut tables = [SplitTable {
         low: [0; 16],
         high: [0; 16],
-    }; 256];
+    }; ORDER];
     for (coefficient, table) in tables.iter_mut().enumerate() {
-        let mut row = [0u8; 256];
+        let mut row = [0u8; ORDER];
         row[1] = coefficient as u8;
-        for value in 2..256usize {
+        for value in 2..ORDER {
             row[value] = if value % 2 == 0 {
-                xtime(row[value / 2], reduction_low)
+                let doubled = usize::from(row[value / 2]) << 1;
+                (if doubled & ORDER != 0 {
+                    doubled ^ ORDER ^ usize::from(reduction_low)
+                } else {
+                    doubled
+                }) as u8
             } else {
                 row[value - 1] ^ row[1]
             };
         }
-        for nibble in 0..16 {
-            table.low[nibble] = row[nibble];
-            table.high[nibble] = row[nibble << 4];
+        table.low.copy_from_slice(&row[..16]);
+        for (dst, &src) in table.high.iter_mut().zip(row.iter().step_by(16)) {
+            *dst = src;
         }
     }
     tables
-}
-
-/// Multiplies by `x` in GF(2^8) under the modulus whose low eight bits are
-/// `reduction_low`.
-#[inline]
-fn xtime(value: u8, reduction_low: u8) -> u8 {
-    let doubled = value << 1;
-    if value & 0x80 != 0 {
-        doubled ^ reduction_low
-    } else {
-        doubled
-    }
 }
 
 /// One lazily initialised table set per degree-8 reduction polynomial.
