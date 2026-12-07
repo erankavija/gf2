@@ -226,7 +226,7 @@ impl block::BlockEncoder for LinearBlockCode {
     ///
     /// # Complexity
     ///
-    /// O(weight(message) · n / 64) word operations.
+    /// O(⌈n/512⌉ · k/64 + weight(message) · n/64) word operations.
     fn encode_into(
         &self,
         message: &Self::Symbols,

@@ -1023,8 +1023,7 @@ mod tests {
         }
     }
 
-    /// The per-column bit-serial encoder `QcGldpcCode::encode` used before
-    /// it called `BitMatrix::matvec_transpose`, kept as an oracle.
+    /// Per-column bit-serial reference encoder, the test oracle.
     fn bit_serial_encode(code: &QcGldpcCode, message: &BitVec) -> BitVec {
         let g = code.cached_generator();
         let mut codeword = BitVec::zeros(code.n);

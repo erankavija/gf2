@@ -1311,7 +1311,8 @@ impl BitMatrix {
     ///
     /// # Complexity
     ///
-    /// O(weight(x) × stride_words) word operations.
+    /// O(⌈stride_words/8⌉ × rows/64 + weight(x) × stride_words) word
+    /// operations, as for [`Self::matvec_transpose_into`].
     pub fn matvec_transpose(&self, x: &crate::BitVec) -> crate::BitVec {
         let mut y = crate::BitVec::zeros(self.cols);
         self.matvec_transpose_into(x, &mut y);
@@ -1328,8 +1329,8 @@ impl BitMatrix {
     ///
     /// # Complexity
     ///
-    /// O(weight(x) × stride_words) word operations and one packed write per
-    /// 512 output bits.
+    /// O(⌈stride_words/8⌉ × rows/64 + weight(x) × stride_words) word
+    /// operations: per 512 output bits, one scan of `x` and one packed write.
     pub fn matvec_transpose_into(&self, x: &crate::BitVec, y: &mut crate::BitVec) {
         assert_eq!(x.len(), self.rows, "input BitVec length must equal rows");
         assert_eq!(y.len(), self.cols, "output BitVec length must equal cols");
