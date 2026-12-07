@@ -124,7 +124,7 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
 }
 
 // The CSR row is nonempty and the gather maps its columns into one RHS lane.
-#[inline]
+#[inline(always)]
 fn native_row_dot<'a, F: FiniteField>(
     values_row: &[F],
     cols_row: &[usize],
