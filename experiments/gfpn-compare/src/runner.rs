@@ -89,8 +89,7 @@ impl Routes {
         })
     }
 
-    fn for_cell<F: ConstField + FieldIdentity>(cell: Cell, inputs: &[Data<F>]) -> Self {
-        let witness = F::zero();
+    fn for_cell<F: FieldIdentity>(cell: Cell, witness: &F, inputs: &[Data<F>]) -> Self {
         // These fields exceed the packed codec's order limit.
         let packed_power_table = (!witness
             .presentation_coordinates()
@@ -334,7 +333,7 @@ impl RuntimeFieldTask for Run<'_> {
             drop(output);
         }
         let routes = (forward_sparse || Grid::for_field(self.cell.field) == Grid::OffGrid)
-            .then(|| Routes::for_cell(self.cell, &inputs));
+            .then(|| Routes::for_cell(self.cell, &witness, &inputs));
         Ok(Timing {
             cell: self.cell.id(),
             workers: rayon::current_num_threads(),
