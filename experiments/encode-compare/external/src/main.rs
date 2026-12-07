@@ -28,11 +28,12 @@ mod selection;
 /// Declares the entry points of one bchlib build of `cpp/bchlib.c` and
 /// names them as a [`BchlibBuild`].
 macro_rules! bchlib_build {
-    ($build:ident, $label:expr, $constant:expr, $new:ident, $free:ident, $ecc_bits:ident, $encode:ident) => {
+    ($build:ident, $label:expr, $constant:expr, $new:ident, $free:ident, $ecc_bits:ident, $ecc_bytes:ident, $encode:ident) => {
         extern "C" {
             fn $new(m: i32, t: i32, prim_poly: u32) -> *mut c_void;
             fn $free(handle: *mut c_void);
             fn $ecc_bits(handle: *mut c_void) -> u32;
+            fn $ecc_bytes(handle: *mut c_void) -> u32;
             fn $encode(handle: *mut c_void, data: *const u8, len: u32, ecc: *mut u8);
         }
         const $build: BchlibBuild = BchlibBuild {
@@ -41,6 +42,7 @@ macro_rules! bchlib_build {
             new: $new,
             free: $free,
             ecc_bits: $ecc_bits,
+            ecc_bytes: $ecc_bytes,
             encode: $encode,
         };
     };
@@ -53,6 +55,7 @@ bchlib_build!(
     gf2_bchlib_new,
     gf2_bchlib_free,
     gf2_bchlib_ecc_bits,
+    gf2_bchlib_ecc_bytes,
     gf2_bchlib_encode
 );
 bchlib_build!(
@@ -62,6 +65,7 @@ bchlib_build!(
     gf2_bchlib_m14t12_new,
     gf2_bchlib_m14t12_free,
     gf2_bchlib_m14t12_ecc_bits,
+    gf2_bchlib_m14t12_ecc_bytes,
     gf2_bchlib_m14t12_encode
 );
 bchlib_build!(
@@ -71,6 +75,7 @@ bchlib_build!(
     gf2_bchlib_m16t12_new,
     gf2_bchlib_m16t12_free,
     gf2_bchlib_m16t12_ecc_bits,
+    gf2_bchlib_m16t12_ecc_bytes,
     gf2_bchlib_m16t12_encode
 );
 
@@ -81,6 +86,7 @@ bchlib_build!(
     gf2_bchlib_m7t10_new,
     gf2_bchlib_m7t10_free,
     gf2_bchlib_m7t10_ecc_bits,
+    gf2_bchlib_m7t10_ecc_bytes,
     gf2_bchlib_m7t10_encode
 );
 
@@ -97,7 +103,11 @@ struct BchlibBuild {
     constant: Option<(i32, i32)>,
     new: unsafe extern "C" fn(i32, i32, u32) -> *mut c_void,
     free: unsafe extern "C" fn(*mut c_void),
+    /// The generator degree: the parity bits of a codeword.
     ecc_bits: unsafe extern "C" fn(*mut c_void) -> u32,
+    /// The bytes `encode` clears and writes per message, DIV_ROUND_UP(m*t,
+    /// 8), which exceed the parity bits' bytes when the degree is below m*t.
+    ecc_bytes: unsafe extern "C" fn(*mut c_void) -> u32,
     encode: unsafe extern "C" fn(*mut c_void, *const u8, u32, *mut u8),
 }
 
@@ -460,12 +470,12 @@ impl BchlibArm {
             return None;
         }
         // SAFETY: `handle` is a live control of this build.
-        let ecc_bits = unsafe { (build.ecc_bits)(handle) } as usize;
+        let ecc_bytes = unsafe { (build.ecc_bytes)(handle) } as usize;
         Some(Self {
             build,
             handle,
             inputs,
-            ecc: vec![0; ecc_bits.div_ceil(8)],
+            ecc: vec![0; ecc_bytes],
         })
     }
 
@@ -484,8 +494,9 @@ impl BchlibArm {
 impl Arm for BchlibArm {
     fn encode(&mut self, index: usize) {
         let data = &self.inputs[index];
-        // SAFETY: `data` holds the message bytes and `ecc` the control's
-        // ecc_bytes, the lengths `bch_encode` reads and writes.
+        // SAFETY: `data` holds the message bytes `bch_encode` reads and
+        // `ecc` the control's ecc_bytes, DIV_ROUND_UP(m*t, 8), the bytes
+        // `encode` clears and `bch_encode` writes.
         unsafe {
             (self.build.encode)(
                 self.handle,
