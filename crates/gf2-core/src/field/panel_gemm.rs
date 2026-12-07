@@ -2057,27 +2057,13 @@ pub fn parallel_base_products<B: FiniteField + Send + Sync>(
             multiply()
         })
     };
-    #[cfg(not(any(test, feature = "test-support")))]
-    return crate::field::matrix::exclude_pool_waits(|| pairs.par_iter().map(product).collect());
-    // Each task returns its observation with its product, and the caller
-    // folds them in pair order after the join; anything else this thread
-    // records while it waits belongs to other callers' tasks.
+    let batch = || crate::field::matrix::map_pool_tasks(pairs.par_iter(), product);
     #[cfg(any(test, feature = "test-support"))]
-    {
-        let (products, observations): (Vec<_>, Vec<_>) =
-            crate::field::matrix::exclude_pool_waits(|| {
-                pairs
-                    .par_iter()
-                    .map(|pair| crate::field::matrix::isolate_gemm_observation(|| product(pair)))
-                    .unzip()
-            });
-        if record_observations {
-            observations
-                .into_iter()
-                .for_each(crate::field::matrix::merge_gemm_observation);
-        }
-        products
+    if !record_observations {
+        // Prime kernels can write the GEMM frame even for a quiet product.
+        return crate::field::matrix::observe_gemm(batch).0;
     }
+    batch()
 }
 
 #[cfg(not(verify_lean))]

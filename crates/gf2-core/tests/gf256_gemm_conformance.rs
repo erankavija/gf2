@@ -697,6 +697,38 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
     assert_eq!(forced_wide_lane, GF256_SCALAR_LANE);
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn parallel_base_products_return_their_gf256_records() {
+    use gf2_core::field::matrix::observe_gemm;
+    use gf2_core::field::panel_gemm::parallel_base_products;
+
+    let _guard = DISPATCH_LANE_MUTEX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let field = Gf2mField::gf256();
+    let a = FieldMatrix::new(1, 1, field.one());
+    let wide = FieldMatrix::new(1, 64, field.one());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
+    for (first, last) in [(&wide, &a), (&a, &wide)] {
+        let expected = gemm(&a, last);
+        let route = take_last_gf256_gemm_route().unwrap();
+        let (products, records) = pool.install(|| {
+            let (products, _) =
+                observe_gemm(|| parallel_base_products(&[(&a, first), (&a, last)], true));
+            (
+                products,
+                (last_gf256_table_lane(), take_last_gf256_gemm_route()),
+            )
+        });
+        assert_eq!(products, [first.clone(), expected]);
+        assert_eq!(records, (GF256_TABLE_LANE, Some(route)));
+    }
+}
+
 #[test]
 fn every_shape_that_reaches_the_hook_takes_the_table_lane() {
     let guard = DISPATCH_LANE_MUTEX

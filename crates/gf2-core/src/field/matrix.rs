@@ -1927,7 +1927,7 @@ fn record_gemm_tiles(site: GemmTileSite, row_tile: usize, col_tile: usize) {
 /// counted as `f`'s.
 #[cfg(any(test, feature = "test-support"))]
 pub fn observe_gemm<R>(f: impl FnOnce() -> R) -> (R, GemmObservation) {
-    isolate_gemm_observation(f)
+    observation_cells::isolate_gemm_observation(f)
 }
 
 /// Runs a library parallel region, discarding observations recorded on the
@@ -1940,19 +1940,31 @@ pub(crate) fn exclude_pool_waits<R>(region: impl FnOnce() -> R) -> R {
     observation_cells::isolate_observations(region).0
 }
 
+/// Returns the task results and folds their observations on the caller in index order.
+#[cfg(feature = "parallel")]
+pub(crate) fn map_pool_tasks<I: rayon::iter::IndexedParallelIterator, R: Send>(
+    tasks: I,
+    run: impl Fn(I::Item) -> R + Sync,
+) -> Vec<R> {
+    use rayon::prelude::*;
+
+    let mut results = Vec::new();
+    let mut merges = Vec::new();
+    exclude_pool_waits(|| {
+        tasks
+            .map(|task| isolate_observations(|| run(task)))
+            .unzip_into_vecs(&mut results, &mut merges);
+    });
+    for merge in merges {
+        merge();
+    }
+    results
+}
+
 #[cfg(any(test, feature = "test-support", feature = "parallel"))]
 mod observation_cells;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use observation_cells::isolate_gemm_observation;
 #[cfg(feature = "parallel")]
 pub(crate) use observation_cells::isolate_observations;
-
-/// Folds an observation into the calling thread's current frame.
-#[cfg(all(feature = "parallel", not(verify_lean)))]
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn merge_gemm_observation(later: GemmObservation) {
-    record_gemm_observation(|observation| observation.merge(later));
-}
 
 // Thread-local, so concurrent tests in one process observe only their own
 // dispatches. The dispatcher records on its caller's thread.
