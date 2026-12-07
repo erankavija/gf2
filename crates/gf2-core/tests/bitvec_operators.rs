@@ -42,7 +42,7 @@ fn xor_assign_matches_bitwise_reference() {
         a ^= &b;
         assert_bits(&a, len, |i| reference.get(i) ^ b.get(i));
         let mut named = reference.clone();
-        named.bit_xor_into(&b);
+        named.xor_into(&b);
         assert_eq!(named, a);
     }
 }
@@ -55,7 +55,7 @@ fn and_assign_matches_bitwise_reference() {
         a &= &b;
         assert_bits(&a, len, |i| reference.get(i) & b.get(i));
         let mut named = reference.clone();
-        named.bit_and_into(&b);
+        named.and_into(&b);
         assert_eq!(named, a);
     }
 }
@@ -68,7 +68,7 @@ fn or_assign_matches_bitwise_reference() {
         a |= &b;
         assert_bits(&a, len, |i| reference.get(i) | b.get(i));
         let mut named = reference.clone();
-        named.bit_or_into(&b);
+        named.or_into(&b);
         assert_eq!(named, a);
     }
 }

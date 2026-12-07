@@ -459,32 +459,32 @@ impl BitVec {
         }
     }
 
-    /// `a.bit_and_into(&b)` is `a &= &b`: ANDs `other` into `self` in place.
+    /// `a.and_into(&b)` is `a &= &b`: ANDs `other` into `self` in place.
     ///
     /// # Panics
     ///
     /// Panics if `self.len() != other.len()`.
-    pub fn bit_and_into(&mut self, other: &BitVec) {
+    pub fn and_into(&mut self, other: &BitVec) {
         assert_eq!(self.len_bits, other.len_bits, "BitVec lengths must match");
         crate::kernels::ops::and_inplace(self.words_mut(), &other.data);
     }
 
-    /// `a.bit_or_into(&b)` is `a |= &b`: ORs `other` into `self` in place.
+    /// `a.or_into(&b)` is `a |= &b`: ORs `other` into `self` in place.
     ///
     /// # Panics
     ///
     /// Panics if `self.len() != other.len()`.
-    pub fn bit_or_into(&mut self, other: &BitVec) {
+    pub fn or_into(&mut self, other: &BitVec) {
         assert_eq!(self.len_bits, other.len_bits, "BitVec lengths must match");
         crate::kernels::ops::or_inplace(self.words_mut(), &other.data);
     }
 
-    /// `a.bit_xor_into(&b)` is `a ^= &b`: XORs `other` into `self` in place.
+    /// `a.xor_into(&b)` is `a ^= &b`: XORs `other` into `self` in place.
     ///
     /// # Panics
     ///
     /// Panics if `self.len() != other.len()`.
-    pub fn bit_xor_into(&mut self, other: &BitVec) {
+    pub fn xor_into(&mut self, other: &BitVec) {
         assert_eq!(self.len_bits, other.len_bits, "BitVec lengths must match");
         crate::kernels::ops::xor_inplace(self.words_mut(), &other.data);
     }
@@ -1260,35 +1260,35 @@ fn polar_transform_words(words: &mut [u64]) {
 }
 
 impl BitXorAssign<&BitVec> for BitVec {
-    /// XORs `rhs` into `self` in place, as [`BitVec::bit_xor_into`].
+    /// XORs `rhs` into `self` in place, as [`BitVec::xor_into`].
     ///
     /// # Panics
     ///
     /// Panics if `self.len() != rhs.len()`.
     fn bitxor_assign(&mut self, rhs: &BitVec) {
-        self.bit_xor_into(rhs);
+        self.xor_into(rhs);
     }
 }
 
 impl BitAndAssign<&BitVec> for BitVec {
-    /// ANDs `rhs` into `self` in place, as [`BitVec::bit_and_into`].
+    /// ANDs `rhs` into `self` in place, as [`BitVec::and_into`].
     ///
     /// # Panics
     ///
     /// Panics if `self.len() != rhs.len()`.
     fn bitand_assign(&mut self, rhs: &BitVec) {
-        self.bit_and_into(rhs);
+        self.and_into(rhs);
     }
 }
 
 impl BitOrAssign<&BitVec> for BitVec {
-    /// ORs `rhs` into `self` in place, as [`BitVec::bit_or_into`].
+    /// ORs `rhs` into `self` in place, as [`BitVec::or_into`].
     ///
     /// # Panics
     ///
     /// Panics if `self.len() != rhs.len()`.
     fn bitor_assign(&mut self, rhs: &BitVec) {
-        self.bit_or_into(rhs);
+        self.or_into(rhs);
     }
 }
 
@@ -1646,26 +1646,26 @@ mod tests {
     }
 
     #[test]
-    fn test_bit_and_into() {
+    fn test_and_into() {
         let mut a = BitVec::from_bytes_le(&[0b11110000]);
         let b = BitVec::from_bytes_le(&[0b11001100]);
-        a.bit_and_into(&b);
+        a.and_into(&b);
         assert_eq!(a.to_bytes_le(), vec![0b11000000]);
     }
 
     #[test]
-    fn test_bit_or_into() {
+    fn test_or_into() {
         let mut a = BitVec::from_bytes_le(&[0b11110000]);
         let b = BitVec::from_bytes_le(&[0b00001111]);
-        a.bit_or_into(&b);
+        a.or_into(&b);
         assert_eq!(a.to_bytes_le(), vec![0b11111111]);
     }
 
     #[test]
-    fn test_bit_xor_into() {
+    fn test_xor_into() {
         let mut a = BitVec::from_bytes_le(&[0b11110000]);
         let b = BitVec::from_bytes_le(&[0b11001100]);
-        a.bit_xor_into(&b);
+        a.xor_into(&b);
         assert_eq!(a.to_bytes_le(), vec![0b00111100]);
     }
 
@@ -1980,7 +1980,7 @@ mod tests {
                 let b = BitVec::from_words((0..words).map(|_| next()).collect(), len);
                 let naive = |v: &BitVec| (0..len).fold(false, |acc, i| acc ^ v.get(i));
                 let mut x = a.clone();
-                x.bit_xor_into(&b);
+                x.xor_into(&b);
                 assert_eq!(x.parity(), a.parity() ^ b.parity(), "len {len}");
                 assert_eq!(x.parity(), naive(&x), "len {len}");
             }
@@ -2484,7 +2484,7 @@ mod kani_proofs {
     /// XOR of two clean tails is clean, so no explicit mask is needed.
     #[kani::proof]
     #[kani::unwind(3)]
-    fn bit_xor_into_preserves_invariant() {
+    fn xor_into_preserves_invariant() {
         let len: usize = kani::any();
         kani::assume(len >= 1 && len <= 128);
 
@@ -2517,7 +2517,7 @@ mod kani_proofs {
             rank_select_index: Mutex::new(None),
         };
 
-        a.bit_xor_into(&b);
+        a.xor_into(&b);
         if bits_in_last != 0 {
             if let Some(&last) = a.data.last() {
                 assert!(last >> bits_in_last == 0);
@@ -2559,7 +2559,7 @@ mod kani_proofs {
     /// AND of two clean tails is clean, so no explicit mask is needed.
     #[kani::proof]
     #[kani::unwind(3)]
-    fn bit_and_into_preserves_invariant() {
+    fn and_into_preserves_invariant() {
         let len: usize = kani::any();
         kani::assume(len >= 1 && len <= 128);
 
@@ -2592,7 +2592,7 @@ mod kani_proofs {
             rank_select_index: Mutex::new(None),
         };
 
-        a.bit_and_into(&b);
+        a.and_into(&b);
         if bits_in_last != 0 {
             if let Some(&last) = a.data.last() {
                 assert!(last >> bits_in_last == 0);
@@ -2603,7 +2603,7 @@ mod kani_proofs {
     /// OR of two clean tails is clean, so no explicit mask is needed.
     #[kani::proof]
     #[kani::unwind(3)]
-    fn bit_or_into_preserves_invariant() {
+    fn or_into_preserves_invariant() {
         let len: usize = kani::any();
         kani::assume(len >= 1 && len <= 128);
 
@@ -2636,7 +2636,7 @@ mod kani_proofs {
             rank_select_index: Mutex::new(None),
         };
 
-        a.bit_or_into(&b);
+        a.or_into(&b);
         if bits_in_last != 0 {
             if let Some(&last) = a.data.last() {
                 assert!(last >> bits_in_last == 0);

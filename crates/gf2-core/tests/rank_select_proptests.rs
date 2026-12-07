@@ -262,17 +262,17 @@ fn apply(bv: &mut BitVec, reference: &mut Vec<bool>, m: &Mutation) {
         }
         Mutation::And(mask) => {
             let m = from_mask(mask);
-            bv.bit_and_into(&bitvec_from_bits(&m));
+            bv.and_into(&bitvec_from_bits(&m));
             reference.iter_mut().zip(&m).for_each(|(r, &x)| *r &= x);
         }
         Mutation::Or(mask) => {
             let m = from_mask(mask);
-            bv.bit_or_into(&bitvec_from_bits(&m));
+            bv.or_into(&bitvec_from_bits(&m));
             reference.iter_mut().zip(&m).for_each(|(r, &x)| *r |= x);
         }
         Mutation::Xor(mask) => {
             let m = from_mask(mask);
-            bv.bit_xor_into(&bitvec_from_bits(&m));
+            bv.xor_into(&bitvec_from_bits(&m));
             reference.iter_mut().zip(&m).for_each(|(r, &x)| *r ^= x);
         }
         Mutation::Not => {

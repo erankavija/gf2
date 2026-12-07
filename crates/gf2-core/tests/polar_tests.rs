@@ -214,13 +214,13 @@ proptest! {
         bv2.resize(n, false);
 
         let mut sum = bv1.clone();
-        sum.bit_xor_into(&bv2);
+        sum.xor_into(&bv2);
         let fht_sum = sum.polar_transform(n);
 
         let fht1 = bv1.polar_transform(n);
         let fht2 = bv2.polar_transform(n);
         let mut fht_xor = fht1.clone();
-        fht_xor.bit_xor_into(&fht2);
+        fht_xor.xor_into(&fht2);
 
         assert_eq!(fht_sum, fht_xor);
     }

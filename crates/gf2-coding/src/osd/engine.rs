@@ -1452,7 +1452,7 @@ where
 
         let mut candidate = base.clone();
         for &position in pattern {
-            candidate.bit_xor_into(&deltas[position]);
+            candidate.xor_into(&deltas[position]);
         }
 
         tested_candidates += 1;

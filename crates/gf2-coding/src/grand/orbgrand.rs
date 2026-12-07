@@ -434,7 +434,7 @@ impl OrbGrand {
             // H*(y XOR z) = H*y XOR H*z = base_syndrome XOR (XOR of H columns for flipped bits)
             let mut syndrome = base_syndrome.clone();
             for &pos in &bit_positions {
-                syndrome.bit_xor_into(&syndrome_cols[pos]);
+                syndrome.xor_into(&syndrome_cols[pos]);
             }
 
             let is_zero = syndrome.count_ones() == 0;

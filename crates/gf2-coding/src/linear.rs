@@ -435,7 +435,7 @@ impl HardDecisionDecoder for SyndromeTableDecoder {
             });
 
         let mut corrected = received.clone();
-        corrected.bit_xor_into(&error_pattern);
+        corrected.xor_into(&error_pattern);
 
         self.code.project_message(&corrected)
     }
@@ -847,7 +847,7 @@ mod proptests {
             let c2 = code.encode(&msg2).unwrap();
 
             let mut c_sum = c1.clone();
-            c_sum.bit_xor_into(&c2);
+            c_sum.xor_into(&c2);
 
             let syndrome = code.syndrome(&c_sum).unwrap();
             prop_assert_eq!(syndrome.count_ones(), 0, "Sum of valid codewords should be a valid codeword");

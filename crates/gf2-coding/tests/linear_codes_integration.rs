@@ -137,7 +137,7 @@ fn test_code_linearity_property() {
     let c2 = code.encode(&msg2).unwrap();
 
     let mut c_sum = c1.clone();
-    c_sum.bit_xor_into(&c2);
+    c_sum.xor_into(&c2);
 
     let syndrome = code.syndrome(&c_sum).unwrap();
     assert_eq!(

@@ -116,7 +116,7 @@ impl SyndromeOsdCorrector {
         let outcome = self.solve(&syndrome, llrs)?;
         let corrected_word = outcome.best().map(|candidate| {
             let mut corrected = hard_word.clone();
-            corrected.bit_xor_into(candidate.word());
+            corrected.xor_into(candidate.word());
             corrected
         });
 

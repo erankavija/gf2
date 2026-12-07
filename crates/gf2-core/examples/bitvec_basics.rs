@@ -56,15 +56,15 @@ fn main() {
     println!("   b = {:08b}", b.to_bytes_le()[0]);
 
     let mut result = a.clone();
-    result.bit_and_into(&b);
+    result.and_into(&b);
     println!("   a AND b = {:08b}", result.to_bytes_le()[0]);
 
     let mut result = a.clone();
-    result.bit_or_into(&b);
+    result.or_into(&b);
     println!("   a OR  b = {:08b}", result.to_bytes_le()[0]);
 
     let mut result = a.clone();
-    result.bit_xor_into(&b);
+    result.xor_into(&b);
     println!("   a XOR b = {:08b}", result.to_bytes_le()[0]);
 
     a.not_into();

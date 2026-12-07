@@ -615,9 +615,9 @@ mod tests {
                     used => v.words().last().is_none_or(|w| w >> used == 0),
                 };
                 let binary: [(&str, BitVecBinary, WordOp); 3] = [
-                    ("xor", BitVec::bit_xor_into, |x, y| x ^ y),
-                    ("and", BitVec::bit_and_into, |x, y| x & y),
-                    ("or", BitVec::bit_or_into, |x, y| x | y),
+                    ("xor", BitVec::xor_into, |x, y| x ^ y),
+                    ("and", BitVec::and_into, |x, y| x & y),
+                    ("or", BitVec::or_into, |x, y| x | y),
                 ];
                 for (name, op, word) in binary {
                     let mut got = a.clone();
