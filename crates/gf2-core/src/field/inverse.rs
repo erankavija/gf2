@@ -1149,7 +1149,7 @@ mod tests {
     const EXPECTED_INV_N64: u64 = 20;
     const MAX_INV_N1024: u64 = 5246;
     const EXPECTED_SOLVE_N64: u64 = 18;
-    const EXPECTED_DET_N64: u64 = 18;
+    const EXPECTED_DET_N64: u64 = 17;
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(32))]

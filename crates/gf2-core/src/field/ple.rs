@@ -242,8 +242,9 @@ impl<F: FiniteField> PleWorkspace<F> {
     ) -> usize {
         let rank = self.decompose_copy::<O>(input, product, updates);
         if rank == input.rows() {
-            split_compact(
-                &self.compact,
+            // Solves reuse compact for their right-hand side.
+            split_compact::<false, F>(
+                &mut self.compact,
                 &self.pivots,
                 &mut self.lower,
                 &mut self.upper,
@@ -831,10 +832,16 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
     let one = zero.one_like();
     block.refill(r, r, zero);
     let view = a.as_view();
+    let first = pivots[0];
+    let contiguous = pivots[r - 1] - first == r - 1;
     for i in 0..r {
         let (src, dst) = (view.row_slice(row_off + i), block.row_mut(i));
-        for (cell, &col) in dst.iter_mut().zip(&pivots[..i]) {
-            *cell = src[col].clone();
+        if contiguous {
+            dst[..i].clone_from_slice(&src[first..first + i]);
+        } else {
+            for (cell, &col) in dst.iter_mut().zip(&pivots[..i]) {
+                *cell = src[col].clone();
+            }
         }
         dst[i] = one.clone();
     }
@@ -859,8 +866,7 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
     }
 }
 
-/// Materialises the `rows × r1` block `L1_bot`: entry `(i, j)` is
-/// `a[row_off + i, pivot_cols[j]]`.
+/// Gathers strictly increasing columns. A contiguous selection copies one slice per row.
 fn materialise_block_at_cols<F: FiniteField>(
     a: &MatView<'_, F>,
     row_off: usize,
@@ -873,12 +879,16 @@ fn materialise_block_at_cols<F: FiniteField>(
         rows > 0 && cols > 0,
         "materialise_block_at_cols: empty (rows={rows}, cols={cols})"
     );
-    let zero = a.get(row_off, pivot_cols[0]).zero_like();
-    out.refill(rows, cols, zero);
-    for i in 0..rows {
-        let src = a.row_slice(row_off + i);
-        for (cell, &pcj) in out.row_mut(i).iter_mut().zip(pivot_cols) {
-            *cell = src[pcj].clone();
+    let dst = out.scratch_cells(rows, cols);
+    let first = pivot_cols[0];
+    if pivot_cols[cols - 1] - first == cols - 1 {
+        for i in row_off..row_off + rows {
+            dst.extend_from_slice(&a.row_slice(i)[first..first + cols]);
+        }
+    } else {
+        for i in row_off..row_off + rows {
+            let src = a.row_slice(i);
+            dst.extend(pivot_cols.iter().map(|&j| src[j].clone()));
         }
     }
 }
@@ -891,8 +901,8 @@ fn materialise_block_at_cols<F: FiniteField>(
 /// `working[i, pivot_cols[k]]` for `i > k` is `L[i, k]`. `L`'s unit diagonal
 /// is synthesised here; the cells of row `k` left of its pivot column hold
 /// earlier multipliers or zero and are excluded from `E`.
-fn split_compact<F: FiniteField>(
-    working: &FieldMatrix<F>,
+fn split_compact<const TAKE_ECHELON: bool, F: FiniteField>(
+    working: &mut FieldMatrix<F>,
     pivot_cols: &[usize],
     l: &mut FieldMatrix<F>,
     e: &mut FieldMatrix<F>,
@@ -901,18 +911,32 @@ fn split_compact<F: FiniteField>(
     let rank = pivot_cols.len();
     let zero = working.get(0, 0).zero_like();
     let one = zero.one_like();
-    e.refill(rank, n, zero.clone());
-    for (i, &pci) in pivot_cols.iter().enumerate() {
-        e.row_mut(i)[pci..].clone_from_slice(&working.row(i)[pci..]);
-    }
-    l.refill(m, rank, zero);
+    l.refill(m, rank, zero.clone());
+    let leading = rank == 0 || pivot_cols[rank - 1] == rank - 1;
+    let take_echelon = TAKE_ECHELON && rank == m;
     for i in 0..m {
-        let (src, dst) = (working.row(i), l.row_mut(i));
-        for (cell, &pcj) in dst.iter_mut().zip(pivot_cols).take(i) {
-            *cell = src[pcj].clone();
+        let (src, dst) = (working.row_mut(i), l.row_mut(i));
+        let k = i.min(rank);
+        if leading {
+            dst[..k].clone_from_slice(&src[..k]);
+        } else {
+            for (cell, &pcj) in dst[..k].iter_mut().zip(pivot_cols) {
+                *cell = src[pcj].clone();
+            }
         }
         if i < rank {
             dst[i] = one.clone();
+            if take_echelon {
+                src[..pivot_cols[i]].fill(zero.clone());
+            }
+        }
+    }
+    if take_echelon {
+        std::mem::swap(e, working);
+    } else {
+        e.refill(rank, n, zero);
+        for (i, &pivot) in pivot_cols.iter().enumerate() {
+            e.row_mut(i)[pivot..].clone_from_slice(&working.row(i)[pivot..]);
         }
     }
 }
@@ -955,8 +979,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///   entry strictly to the right of the previous row's leading.
     /// - `r` is the rank of `self`.
     ///
-    /// The caller owns both factors. The thread retains the compact input copy
-    /// and pivot work under the [scratch limit](super::panel_gemm::release_thread_scratch).
+    /// The caller owns both factors. At full row rank the compact copy becomes
+    /// the echelon factor. The thread retains scratch under the
+    /// [scratch limit](super::panel_gemm::release_thread_scratch).
     ///
     /// # Complexity
     ///
@@ -986,7 +1011,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             let rank = w.decompose_copy::<O>(self, product, updates);
             let mut l = Self::empty_scratch();
             let mut e = Self::empty_scratch();
-            split_compact(&w.compact, &w.pivots, &mut l, &mut e);
+            split_compact::<true, F>(&mut w.compact, &w.pivots, &mut l, &mut e);
             (Permutation::from_indices(invert_perm(&w.perm)), l, e, rank)
         })
     }
@@ -1152,6 +1177,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             }
 
             let zero = self.get(0, 0).zero_like();
+            let leading = pivot_cols[rank - 1] == rank - 1;
             if rank < n {
                 let upper = &mut w.upper;
                 upper.refill(rank, rank, zero.clone());
@@ -1160,7 +1186,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                         *value = working.row(i)[j].clone();
                     }
                 }
-                if pivot_cols[rank - 1] == rank - 1 {
+                if leading {
                     super::triangular::trsm_upper_with_policy::<F, RecordObservations>(
                         upper.submat(.., ..),
                         working.submat_mut(..rank, rank..),
@@ -1191,8 +1217,12 @@ impl<F: FiniteField> FieldMatrix<F> {
             let (top, bottom) = working.as_data_mut_slice().split_at_mut(rank * n);
             bottom.fill(zero.clone());
             for (row, &pivot) in top.chunks_exact_mut(n).zip(pivot_cols) {
-                for &j in pivot_cols {
-                    row[j] = zero.clone();
+                if leading {
+                    row[..rank].fill(zero.clone());
+                } else {
+                    for &j in pivot_cols {
+                        row[j] = zero.clone();
+                    }
                 }
                 row[pivot] = one.clone();
             }
@@ -2470,14 +2500,14 @@ mod tests {
     }
 
     // Cold matrix construction and growth counts at the default selectors.
-    const EXPECTED_PLE_N4: u64 = 8;
-    const EXPECTED_PLE_N64: u64 = 18;
+    const EXPECTED_PLE_N4: u64 = 7;
+    const EXPECTED_PLE_N64: u64 = 17;
     const MAX_PLE_N1024: u64 = 4736;
-    const EXPECTED_ROW_ECHELON_N64: u64 = 34;
+    const EXPECTED_ROW_ECHELON_N64: u64 = 33;
     // Below `BLOCKED_BACK_SUB_MIN_DIM`, `rref_with_transform` runs the scalar loop and
     // allocates what `row_echelon` does.
-    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = 34;
-    const EXPECTED_LU_N64: u64 = 18;
+    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = 33;
+    const EXPECTED_LU_N64: u64 = 17;
 
     // Word boundaries (0, 1, 63, 64, 65) and the 16-byte AVX2 boundary
     // (15, 16, 17).
@@ -3011,7 +3041,7 @@ mod tests {
         );
         let mut l = FieldMatrix::empty_scratch();
         let mut e = FieldMatrix::empty_scratch();
-        split_compact(&working, &pivot_cols, &mut l, &mut e);
+        split_compact::<true, F>(&mut working, &pivot_cols, &mut l, &mut e);
         let inverse_perm = invert_perm(&perm);
         (Permutation::from_indices(inverse_perm), l, e, rank)
     }
