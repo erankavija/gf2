@@ -32,7 +32,7 @@ pub type M31BatchDotFn = fn(&[u32], &[u32]) -> u32;
 
 /// Packed columns per AVX2 vector in the Mersenne31 product.
 pub const M31_GEMM_STRIP: usize = (256 / u32::BITS) as usize;
-/// Left rows sharing each vector load in the Mersenne31 product.
+/// Smallest row block that shares right-hand vector loads in the Mersenne31 product.
 pub const M31_GEMM_ROWS: usize = 2;
 /// Products accumulated in an unsigned lane before each Mersenne fold.
 pub const M31_GEMM_FOLD_GROUP: usize = 4;

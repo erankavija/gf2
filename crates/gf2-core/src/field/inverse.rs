@@ -631,9 +631,10 @@ mod tests {
 
     #[test]
     fn test_solve_random_mersenne31() {
-        for seed in 0..3u64 {
-            let a = random_fp_invertible::<MERSENNE_31>(6, seed);
-            let b: FieldVec<Fp<MERSENNE_31>> = (0..6)
+        for (seed, n) in [6, 64, 65].into_iter().enumerate() {
+            let seed = seed as u64;
+            let a = random_fp_invertible::<MERSENNE_31>(n, seed);
+            let b: FieldVec<Fp<MERSENNE_31>> = (0..n)
                 .map(|i| Fp::<MERSENNE_31>::new((seed + i as u64) * 3 + 1))
                 .collect();
             check_solve(&a, &b);
@@ -1043,7 +1044,7 @@ mod tests {
 
     #[test]
     fn test_inv_matches_reference_mersenne31() {
-        for n in [2usize, 4, 8, 16, 32, 64] {
+        for n in [2usize, 4, 8, 16, 32, 63, 64, 65] {
             for seed in 0..3u64 {
                 let a = random_fp_invertible::<MERSENNE_31>(n, seed * 23 + n as u64);
                 assert_inv_matches_reference(&a);

@@ -193,6 +193,7 @@ enum M31GemmTraversal {
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 struct M31GemmPlan {
+    slab_bytes: usize,
     traversal: M31GemmTraversal,
     panel_cols: usize,
     packed_depth: usize,
@@ -257,6 +258,7 @@ impl M31GemmPlan {
         }
         if params.fits(m, n, options) {
             return Some(Self {
+                slab_bytes: h1,
                 traversal: M31GemmTraversal::Strips { slab_depth },
                 panel_cols: strip,
                 packed_depth: k,
@@ -269,7 +271,14 @@ impl M31GemmPlan {
             return None;
         }
         let h2 = options.max_bytes.map_or(params.max_bytes, |v| v.get());
-        Self::blocked(shape, options.route, width, h2, l1_depth, output_words)
+        Self::blocked(
+            shape,
+            options.route,
+            width,
+            (h1, h2),
+            l1_depth,
+            output_words,
+        )
     }
 
     #[inline(never)]
@@ -277,7 +286,7 @@ impl M31GemmPlan {
         shape: (usize, usize, usize),
         route: tuning::SkinnyOutputRoute,
         width: usize,
-        h2: usize,
+        (h1, h2): (usize, usize),
         l1_depth: usize,
         output_words: usize,
     ) -> Option<Self> {
@@ -329,12 +338,34 @@ impl M31GemmPlan {
             packed_words(panel_cols, packed_depth)?.max(packed_words(fringe_cols, fringe_depth)?);
         Layout::array::<u32>(right_words).ok()?;
         Some(Self {
+            slab_bytes: h1,
             traversal: M31GemmTraversal::Panels { fringe_depth },
             panel_cols,
             packed_depth,
             right_words,
             output_words,
         })
+    }
+
+    fn apply_slab(
+        &self,
+        fns: &gf2_kernels_simd::mersenne::MersenneFns,
+        left: &[u32],
+        stride: usize,
+        right: &[u32],
+        acc: &mut [u32],
+    ) {
+        // The depth plan reserves room for at least a row pair beside the strip.
+        let depth = right.len() / M31_GEMM_STRIP;
+        let resident_rows =
+            (self.slab_bytes / size_of::<u32>() - right.len()) / (depth + 2 * M31_GEMM_STRIP);
+        let tile = (1 << resident_rows.ilog2()).min(acc.len() / M31_GEMM_STRIP);
+        for (src, dst) in left
+            .chunks(tile * stride)
+            .zip(acc.chunks_mut(tile * M31_GEMM_STRIP))
+        {
+            (fns.m31_gemm_slab_unchecked_fn)(src, stride, right, dst);
+        }
     }
 }
 
@@ -376,27 +407,51 @@ fn m31_scatter_strip<const P: u64>(
 #[cfg(all(feature = "simd", not(verify_lean)))]
 fn m31_pack_panel<const P: u64>(
     packed: &mut [u32],
-    source: &[Fp<P>],
-    stride: usize,
+    right: RightOperand<'_, Fp<P>>,
+    (k, n): (usize, usize),
+    inner: usize,
     col: usize,
     cols: usize,
     depth: usize,
 ) {
+    let source = match right {
+        RightOperand::RowMajor(b) => &b[inner * n..(inner + depth) * n],
+        RightOperand::Transposed(bt) => {
+            for (strip, columns) in packed
+                .chunks_exact_mut(depth * M31_GEMM_STRIP)
+                .zip(bt[col * k..(col + cols) * k].chunks(k * M31_GEMM_STRIP))
+            {
+                let (rows, _) = strip.as_chunks_mut::<M31_GEMM_STRIP>();
+                let live = columns.len() / k;
+                if live < M31_GEMM_STRIP {
+                    for row in &mut *rows {
+                        row[live..].fill(0);
+                    }
+                }
+                for (lane, column) in columns.chunks_exact(k).enumerate() {
+                    for (row, value) in rows.iter_mut().zip(&column[inner..inner + depth]) {
+                        row[lane] = value.raw_storage() as u32;
+                    }
+                }
+            }
+            return;
+        }
+    };
     let g = M31_GEMM_STRIP;
     if cols <= g {
-        m31_pack_strip(packed, source, stride, col, cols);
+        m31_pack_strip(packed, source, n, col, cols);
         return;
     }
     // Reuse each group of source rows across neighboring strips.
     for t in (0..depth).step_by(M31_GEMM_FOLD_GROUP) {
         let end = (t + M31_GEMM_FOLD_GROUP).min(depth);
-        let rows = &source[t * stride..end * stride];
+        let rows = &source[t * n..end * n];
         for (j, strip) in packed.chunks_exact_mut(depth * g).enumerate() {
             let offset = j * g;
             m31_pack_strip(
                 &mut strip[t * g..end * g],
                 rows,
-                stride,
+                n,
                 col + offset,
                 (cols - offset).min(g),
             );
@@ -405,12 +460,13 @@ fn m31_pack_panel<const P: u64>(
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
-pub(super) fn fp_m31_try_gemm_row_major<const P: u64>(
+pub(super) fn fp_m31_try_gemm<const P: u64>(
     a: &[Fp<P>],
-    b: &[Fp<P>],
+    rhs: RightOperand<'_, Fp<P>>,
     shape: (usize, usize, usize),
     out: &mut [Fp<P>],
 ) -> bool {
+    let (RightOperand::RowMajor(b) | RightOperand::Transposed(b)) = rhs;
     let (m, k, n) = shape;
     if P != M31
         || m.checked_mul(k) != Some(a.len())
@@ -453,14 +509,9 @@ pub(super) fn fp_m31_try_gemm_row_major<const P: u64>(
                         for col in (0..n).step_by(g) {
                             let live = (n - col).min(g);
                             acc.fill(0);
-                            m31_pack_strip(right, b, n, col, live);
+                            m31_pack_panel(right, rhs, (k, n), 0, col, live, k);
                             for (slab, rhs) in right.chunks(slab_depth * g).enumerate() {
-                                (fns.m31_gemm_slab_unchecked_fn)(
-                                    &left[slab * slab_depth..],
-                                    k,
-                                    rhs,
-                                    acc,
-                                );
+                                plan.apply_slab(fns, &left[slab * slab_depth..], k, rhs, acc);
                             }
                             m31_scatter_strip(out, acc, n, col, live);
                         }
@@ -470,7 +521,7 @@ pub(super) fn fp_m31_try_gemm_row_major<const P: u64>(
                             &plan,
                             fringe_depth,
                             (left, right, acc),
-                            b,
+                            rhs,
                             (k, n),
                             out,
                             fns,
@@ -491,7 +542,7 @@ fn m31_gemm_panels<const P: u64>(
     plan: &M31GemmPlan,
     fringe_depth: usize,
     scratch: (&[u32], &mut [u32], &mut [u32]),
-    b: &[Fp<P>],
+    rhs: RightOperand<'_, Fp<P>>,
     (k, n): (usize, usize),
     out: &mut [Fp<P>],
     fns: &gf2_kernels_simd::mersenne::MersenneFns,
@@ -509,8 +560,7 @@ fn m31_gemm_panels<const P: u64>(
             let depth = packed_depth.min(k - inner);
             let strip_words = depth * g;
             let packed = &mut right[..cols.div_ceil(g) * strip_words];
-            let source = &b[inner * n..(inner + depth) * n];
-            m31_pack_panel(packed, source, n, panel, cols, depth);
+            m31_pack_panel(packed, rhs, (k, n), inner, panel, cols, depth);
             for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
                 let col = panel + j * g;
                 let live = (cols - j * g).min(g);
@@ -519,7 +569,7 @@ fn m31_gemm_panels<const P: u64>(
                 } else {
                     m31_pack_strip(acc, out, n, col, live);
                 }
-                (fns.m31_gemm_slab_unchecked_fn)(&left[inner..], k, strip, acc);
+                plan.apply_slab(fns, &left[inner..], k, strip, acc);
                 m31_scatter_strip(out, acc, n, col, live);
             }
         }

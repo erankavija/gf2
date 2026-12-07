@@ -83,14 +83,21 @@ automatic shape and budget limits or select a route explicitly.
   `Baseline` uses the regular byte product, which uses the scalar byte kernel
   when AVX2 is unavailable. The padding comparison is in `@/issue/e5797469`.
 
-Owned Mersenne31 products offer an AVX2 row-major kernel after panel
-selection. By default, `Auto` requires at least two left rows, four inner
-coefficients and one eight-column output strip. The kernel shares each
-packed right strip across two rows and folds groups of four products.
-It packs one full-depth strip at a time when the output fits one panel and
-the entire padded right operand fits the L2 budget. Wider or deeper products
-pack column panels in depth slabs, carrying canonical partial sums in the
-destination between slabs (`@/issue/ad2a128e`).
+Mersenne31 products and Schur updates use the same AVX2 strip kernel after
+panel selection. Owned products pack adjacent right-hand columns directly.
+Schur updates pack those columns from the transposed operand. By default,
+`Auto` requires at least two left rows, four inner coefficients and one
+eight-column output strip. The L1 space beside a packed right strip sets the
+row batch size, rounded down to a power of two and capped by the matrix
+height. Two vector accumulators hold each row's sums. Half the vector
+registers are available for sums, giving a four-row block on x86-64. The
+kernel folds every four products and also handles a trailing pair or single
+row.
+
+The planner packs one full-depth strip at a time when the output fits one
+panel and the entire padded right operand fits the L2 budget. Wider or deeper
+products pack column panels in depth slabs, carrying canonical partial sums
+in the destination between slabs (`@/issue/ad2a128e`).
 
 The default panel width is at most $g\lfloor H_1/(f g s)\rfloor$ columns, where
 $g$ is the strip width, $f$ the fold group size and $s$ the source residue
