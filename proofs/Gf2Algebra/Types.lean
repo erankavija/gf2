@@ -73,12 +73,28 @@ structure core.ops.arith.Neg (Self : Type _) (Self_Output : Type _) where
 structure core.ops.arith.AddAssign (Self : Type _) (Rhs : Type _) where
   add_assign : Self → Rhs → Result Self
 
+/-- Trait declaration: [core::ops::arith::SubAssign]
+    Source: '/rustc/library/core/src/ops/arith.rs'
+    Name pattern: [core::ops::arith::SubAssign]
+    Visibility: public -/
+@[rust_trait "core::ops::arith::SubAssign"]
+structure core.ops.arith.SubAssign (Self : Type _) (Rhs : Type _) where
+  sub_assign : Self → Rhs → Result Self
+
+/-- Trait declaration: [core::ops::arith::MulAssign]
+    Source: '/rustc/library/core/src/ops/arith.rs'
+    Name pattern: [core::ops::arith::MulAssign]
+    Visibility: public -/
+@[rust_trait "core::ops::arith::MulAssign"]
+structure core.ops.arith.MulAssign (Self : Type _) (Rhs : Type _) where
+  mul_assign : Self → Rhs → Result Self
+
 /-- Trait declaration: [gf2_core::field::traits::FiniteField]
     Source: 'crates/gf2-core/src/field/traits.rs'
     Name pattern: [gf2_core::field::traits::FiniteField]
     Visibility: public -/
 @[rust_trait "gf2_core::field::traits::FiniteField"
-  (parentClauses := ["corecloneCloneInst", "corecmpPartialEqInst", "corecmpEqInst", "corehashHashInst", "corefmtDebugInst", "coreopsarithAddInst", "coreopsarithAddSelfSharedSelfSelfInst", "coreopsarithSubInst", "coreopsarithSubSelfSharedSelfSelfInst", "coreopsarithMulInst", "coreopsarithMulSelfSharedSelfSelfInst", "coreopsarithDivInst", "coreopsarithDivSelfSharedSelfSelfInst", "coreopsarithNegInst", "coreopsarithAddAssignInst", "coreopsarithAddAssignSelfSharedSelfInst", "corecloneCloneInst", "corefmtDebugInst", "corecmpPartialEqInst", "corecmpEqInst", "corecloneCloneInst", "coreopsarithAddInst", "coreopsarithAddAssignInst"])]
+  (parentClauses := ["corecloneCloneInst", "corecmpPartialEqInst", "corecmpEqInst", "corehashHashInst", "corefmtDebugInst", "coreopsarithAddInst", "coreopsarithAddSelfSharedSelfSelfInst", "coreopsarithSubInst", "coreopsarithSubSelfSharedSelfSelfInst", "coreopsarithMulInst", "coreopsarithMulSelfSharedSelfSelfInst", "coreopsarithDivInst", "coreopsarithDivSelfSharedSelfSelfInst", "coreopsarithNegInst", "coreopsarithAddAssignInst", "coreopsarithAddAssignSelfSharedSelfInst", "coreopsarithSubAssignSelfSharedSelfInst", "coreopsarithMulAssignSelfSharedSelfInst", "corecloneCloneInst", "corefmtDebugInst", "corecmpPartialEqInst", "corecmpEqInst", "corecloneCloneInst", "coreopsarithAddInst", "coreopsarithAddAssignInst"])]
 structure gf2_core.field.traits.FiniteField (Self : Type _)
   (Self_Characteristic : Type _) (Self_Wide : Type _) where
   corecloneCloneInst : core.clone.Clone Self
@@ -97,6 +113,8 @@ structure gf2_core.field.traits.FiniteField (Self : Type _)
   coreopsarithNegInst : core.ops.arith.Neg Self Self
   coreopsarithAddAssignInst : core.ops.arith.AddAssign Self Self
   coreopsarithAddAssignSelfSharedSelfInst : core.ops.arith.AddAssign Self Self
+  coreopsarithSubAssignSelfSharedSelfInst : core.ops.arith.SubAssign Self Self
+  coreopsarithMulAssignSelfSharedSelfInst : core.ops.arith.MulAssign Self Self
   corecloneCloneCharacteristicInst : core.clone.Clone Self_Characteristic
   corefmtDebugCharacteristicInst : core.fmt.Debug Self_Characteristic
   corecmpPartialEqCharacteristicInst : core.cmp.PartialEq Self_Characteristic

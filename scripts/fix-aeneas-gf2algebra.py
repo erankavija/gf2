@@ -37,6 +37,8 @@ OPAQUE_FP_WRAPPER_NAMES = (
     "gf2_core.gfp.Fp.Insts.CoreOpsArithDivFpFp",
     "gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignFp",
     "gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp",
+    "gf2_core.gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp",
+    "gf2_core.gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp",
     "gf2_core.gfp.Fp.Insts.CoreOpsArithAddShared0FpFp",
     "gf2_core.gfp.Fp.Insts.CoreOpsArithSubShared0FpFp",
     "gf2_core.gfp.Fp.Insts.CoreOpsArithMulShared0FpFp",

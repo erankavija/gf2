@@ -187,6 +187,20 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignFp (P : Std.U64) :
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp (P : Std.U64) :
   core.ops.arith.AddAssign (gf2_core.gfp.Fp P) (gf2_core.gfp.Fp P)
 
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
+    Name pattern: [core::ops::arith::SubAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>] -/
+@[rust_trait_impl "core::ops::arith::SubAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>"]
+axiom gf2_core.gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp (P : Std.U64) :
+  core.ops.arith.SubAssign (gf2_core.gfp.Fp P) (gf2_core.gfp.Fp P)
+
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
+    Name pattern: [core::ops::arith::MulAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>] -/
+@[rust_trait_impl "core::ops::arith::MulAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>"]
+axiom gf2_core.gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp (P : Std.U64) :
+  core.ops.arith.MulAssign (gf2_core.gfp.Fp P) (gf2_core.gfp.Fp P)
+
 /-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [core::ops::arith::Add<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>] -/
@@ -247,6 +261,10 @@ def gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
   coreopsarithAddAssignInst := gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignFp P
   coreopsarithAddAssignSelfSharedSelfInst :=
     gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp P
+  coreopsarithSubAssignSelfSharedSelfInst :=
+    gf2_core.gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp P
+  coreopsarithMulAssignSelfSharedSelfInst :=
+    gf2_core.gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp P
   corecloneCloneCharacteristicInst := core.clone.CloneU64
   corefmtDebugCharacteristicInst := core.fmt.DebugU64
   corecmpPartialEqCharacteristicInst := core.cmp.PartialEqU64

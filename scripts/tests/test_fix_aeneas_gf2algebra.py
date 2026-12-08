@@ -20,6 +20,8 @@ OPAQUE_WRAPPERS = (
     "CoreOpsArithDivFpFp",
     "CoreOpsArithAddAssignFp",
     "CoreOpsArithAddAssignShared0Fp",
+    "CoreOpsArithSubAssignShared0Fp",
+    "CoreOpsArithMulAssignShared0Fp",
     "CoreOpsArithAddShared0FpFp",
     "CoreOpsArithSubShared0FpFp",
     "CoreOpsArithMulShared0FpFp",
@@ -59,7 +61,7 @@ class OpaqueFpWrapperTests(unittest.TestCase):
     def test_exact_allowlist_is_axiomatized(self) -> None:
         actual, replaced = MODULE.axiomatize_opaque_fp_wrappers(valid_source())
 
-        self.assertEqual(replaced, 10)
+        self.assertEqual(replaced, len(OPAQUE_WRAPPERS))
         for name in OPAQUE_WRAPPERS:
             self.assertIn(
                 f"axiom {PREFIX}{name} (P : Std.U64) :\n"
