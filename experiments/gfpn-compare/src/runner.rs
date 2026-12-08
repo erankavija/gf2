@@ -204,7 +204,12 @@ fn call<F: FieldIdentity>(
         }
         Rref => {
             let a = inputs[0].dense();
-            let ((r, rank), time) = measure(|| a.rref());
+            let (
+                gf2_core::Rref {
+                    matrix: r, rank, ..
+                },
+                time,
+            ) = measure(|| a.rref());
             (Output::Rref(r, rank), time)
         }
         Inv => {

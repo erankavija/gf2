@@ -9,7 +9,7 @@ use gf2_core::field::{ConstField, FieldIdentity, FieldVec};
 use gf2_core::gf2m::{Gf256, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
-use gf2_core::{BitVec, PivotOrder};
+use gf2_core::{BitVec, PivotOrder, Rref};
 
 type Prime = Fp<2_147_483_647>;
 type BinaryExtension = Gf256<Poly11d>;
@@ -38,7 +38,7 @@ trait EliminationUnderTest {
     fn matmul(a: &Self::Matrix, b: &Self::Matrix) -> Self::Matrix;
     fn matvec(a: &Self::Matrix, x: &Self::Vector) -> Self::Vector;
     fn rank(a: &Self::Matrix) -> usize;
-    fn rref(a: &Self::Matrix) -> (Self::Matrix, usize, Vec<usize>);
+    fn rref(a: &Self::Matrix) -> Rref<Self::Matrix>;
     fn inv(a: &Self::Matrix) -> Option<Self::Matrix>;
     fn solve(a: &Self::Matrix, b: &Self::Vector) -> Option<Self::Vector>;
     fn nullspace(a: &Self::Matrix) -> Vec<Self::Vector>;
@@ -116,9 +116,8 @@ impl EliminationUnderTest for BitMatrix {
         a.rank()
     }
 
-    fn rref(a: &Self) -> (Self, usize, Vec<usize>) {
-        let result = a.rref();
-        (result.matrix, result.rank, result.pivot_cols)
+    fn rref(a: &Self) -> Rref<Self> {
+        a.rref()
     }
 
     fn inv(a: &Self) -> Option<Self> {
@@ -200,12 +199,8 @@ impl<F: ConstField + FieldIdentity> EliminationUnderTest for FieldMatrix<F> {
         a.rank()
     }
 
-    fn rref(a: &Self) -> (Self, usize, Vec<usize>) {
-        let (reduced, rank) = a.rref();
-        let pivots = (0..reduced.rows())
-            .filter_map(|row| reduced.row(row).iter().position(|v| !v.is_zero()))
-            .collect();
-        (reduced, rank, pivots)
+    fn rref(a: &Self) -> Rref<Self> {
+        a.rref()
     }
 
     fn inv(a: &Self) -> Option<Self> {
@@ -256,9 +251,9 @@ fn rank<T: EliminationUnderTest>(order: usize) {
         if let Some(expected) = expected {
             assert_eq!(rank, expected, "constructed rank for {case}");
         }
-        let (_, reduced_rank, pivots) = T::rref(a);
-        assert_eq!(rank, reduced_rank, "RREF rank for {case}");
-        assert_eq!(rank, pivots.len(), "pivot count for {case}");
+        let reduced = T::rref(a);
+        assert_eq!(rank, reduced.rank, "RREF rank for {case}");
+        assert_eq!(rank, reduced.pivot_cols.len(), "pivot count for {case}");
         assert_eq!(rank, T::rank(&T::transpose(a)), "transpose rank for {case}");
     });
 }
@@ -267,7 +262,12 @@ fn echelon<T: EliminationUnderTest>(order: usize) {
     for_each_matrix::<T>(order, |a, expected| {
         let (rows, cols) = T::shape(a);
         let case = format!("{rows}×{cols}, prescribed rank {expected:?}");
-        let (reduced, rank, pivots) = T::rref(a);
+        let Rref {
+            matrix: reduced,
+            rank,
+            pivot_cols: pivots,
+            ..
+        } = T::rref(a);
         assert_eq!(T::shape(&reduced), (rows, cols), "RREF shape for {case}");
         assert!(rank <= rows.min(cols), "RREF rank bound for {case}");
         assert_eq!(pivots.len(), rank, "pivot count for {case}");
@@ -300,9 +300,9 @@ fn echelon<T: EliminationUnderTest>(order: usize) {
             }
         }
 
-        let (again, again_rank, again_pivots) = T::rref(&reduced);
+        let again = T::rref(&reduced);
         assert_eq!(
-            (&again, again_rank, again_pivots),
+            (&again.matrix, again.rank, again.pivot_cols),
             (&reduced, rank, pivots),
             "idempotence for {case}"
         );
@@ -319,6 +319,35 @@ fn echelon<T: EliminationUnderTest>(order: usize) {
             rank,
             "stacked row-space dimension for {case}"
         );
+    });
+}
+
+/// Output row `i` comes from input row `row_perm[i]`: for every `k ≤ rank`,
+/// input rows `row_perm[..k]` restricted to columns `pivot_cols[..k]` form a
+/// nonsingular `k × k` matrix, so input rows `row_perm[..rank]` span the row
+/// space. A rank-zero result carries the identity.
+fn row_permutation<T: EliminationUnderTest>(order: usize) {
+    for_each_matrix::<T>(order, |a, expected| {
+        let (rows, cols) = T::shape(a);
+        let case = format!("{rows}×{cols}, prescribed rank {expected:?}");
+        let reduced = T::rref(a);
+        let perm = reduced.row_perm.indices();
+        let mut sorted = perm.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            (0..rows).collect::<Vec<_>>(),
+            "permutation for {case}"
+        );
+        if reduced.rank == 0 {
+            assert_eq!(perm, sorted, "rank-zero identity for {case}");
+        }
+        for k in 1..=reduced.rank {
+            let leading = T::from_fn(k, k, |row, col| {
+                T::entry(a, perm[row], reduced.pivot_cols[col])
+            });
+            assert_eq!(T::rank(&leading), k, "leading {k}×{k} block for {case}");
+        }
     });
 }
 
@@ -382,7 +411,7 @@ macro_rules! conformance {
         mod $name {
             use super::*;
 
-            conformance!($matrix; rank, echelon, inverse, solve, nullspace);
+            conformance!($matrix; rank, echelon, row_permutation, inverse, solve, nullspace);
         }
     };
     ($matrix:ty; $($check:ident),+ $(,)?) => {

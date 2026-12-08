@@ -121,7 +121,7 @@ runs gf2's parallel paths on the set's workers. The timed
 region is the shipped public operation on pre-imported native operands, with
 default settings. Fixture import, result projection, output writing, worker-pool
 setup and result destruction are excluded. Dense `rref` times
-`A.rref()`, which returns canonical R and rank. The gf2 arm writes both
+`A.rref()`, which returns an `Rref` with canonical R and rank. The gf2 arm writes both
 outputs. Reference checks compare the canonical R payload, which determines
 the rank.
 The arm calls `gemm`, `ple`, `rref`, `inv`, `solve`, `charpoly`, `minpoly`, or

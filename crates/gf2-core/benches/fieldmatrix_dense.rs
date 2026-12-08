@@ -157,7 +157,7 @@ impl Cell<'_> {
             Operation::Rref => self.measure(
                 label,
                 || Some(matrix.rref()),
-                |(reduced, _)| dump_matrix(reduced, residue),
+                |reduced| dump_matrix(&reduced.matrix, residue),
             ),
             Operation::Invert => {
                 self.measure(label, || matrix.inv(), |inv| dump_matrix(inv, residue))

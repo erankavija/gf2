@@ -4,6 +4,7 @@
 
 use super::matrix::{SchurProduct, UpdateBuffers, UpdateWorkspace};
 use super::panel_gemm::WorkspacePart;
+use crate::alg::rref::Rref;
 use crate::field::matrix::{
     gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
 };
@@ -1176,22 +1177,31 @@ impl<F: FiniteField> FieldMatrix<F> {
         (p, x, e_full)
     }
 
-    /// Returns the canonical reduced row-echelon form and rank as `(R, rank)`.
+    /// Returns the canonical reduced row-echelon form as an [`Rref`]: the
+    /// reduced matrix, its rank, its ascending pivot columns and the PLE row
+    /// permutation, whose index `i` names the input row of output row `i`.
     ///
     /// Uses the blocked PLE route and thresholds of [`ple`](Self::ple), then
     /// solves the upper-triangular pivot block over the free columns and
-    /// sets the pivot columns to identity columns. Empty inputs retain their
-    /// shape and have rank zero. The compact copy becomes the owned result.
-    /// The thread can reuse pivot, upper-block and free-column storage.
+    /// sets the pivot columns to identity columns. Empty and zero inputs
+    /// retain their shape, have rank zero and the identity row permutation.
+    /// The compact copy becomes the owned result. The thread can reuse pivot,
+    /// upper-block and free-column storage.
     ///
     /// # Complexity
     ///
     /// `O(m · n · r)` field operations for PLE and `O(r² · (n − r))` for the
     /// triangular solve, where `r = rank(self)`.
-    pub fn rref(&self) -> (FieldMatrix<F>, usize) {
+    pub fn rref(&self) -> Rref<FieldMatrix<F>> {
         let (m, n) = self.shape();
+        let unreduced = |matrix| Rref {
+            matrix,
+            rank: 0,
+            pivot_cols: Vec::new(),
+            row_perm: Permutation::identity(m),
+        };
         if m == 0 || n == 0 {
-            return (self.clone(), 0);
+            return unreduced(self.clone());
         }
 
         EliminationWorkspace::<F>::with(|w, updates| {
@@ -1206,8 +1216,9 @@ impl<F: FiniteField> FieldMatrix<F> {
             );
             let pivot_cols = &w.pivots;
             if rank == 0 {
-                return (working, 0);
+                return unreduced(working);
             }
+            let row_perm = Permutation::from_indices(w.perm.clone());
 
             let zero = self.get(0, 0).zero_like();
             let leading = pivot_cols[rank - 1] == rank - 1;
@@ -1259,7 +1270,12 @@ impl<F: FiniteField> FieldMatrix<F> {
                 }
                 row[pivot] = one.clone();
             }
-            (working, rank)
+            Rref {
+                matrix: working,
+                rank,
+                pivot_cols: pivot_cols.clone(),
+                row_perm,
+            }
         })
     }
 
@@ -1395,7 +1411,9 @@ impl<F: FiniteField> FieldMatrix<F> {
             }
             return basis;
         }
-        let (r, rank) = self.rref();
+        let Rref {
+            matrix: r, rank, ..
+        } = self.rref();
         let zero = self.get(0, 0).zero_like();
         let one = zero.one_like();
 
@@ -2042,7 +2060,7 @@ mod tests {
     /// equal to the textbook Gauss-Jordan oracle.
     #[cfg(test)]
     fn check_canonical_rref_fp<const P: u64>(a: &FieldMatrix<Fp<P>>) {
-        let (got, _) = a.rref();
+        let got = a.rref().matrix;
         let expected = direct_rref_oracle_fp(a);
         assert_eq!(
             got,
@@ -2059,7 +2077,7 @@ mod tests {
     fn test_rref_canonical_15x17_gf7_seed1_structural_correctness() {
         let a = dense_random_fp_seeded::<7>(15, 17, 0.05, 1);
         check_canonical_rref_fp(&a);
-        let (got, _) = a.rref();
+        let got = a.rref().matrix;
         assert_eq!(
             a.rank(),
             pivot_cols_of_rref(&got).len(),
@@ -2080,7 +2098,7 @@ mod tests {
         for &(seed, rows, cols, density, expected_pivots) in cells {
             let a = dense_random_fp_seeded::<7>(rows, cols, density, seed ^ 0xF1AB_CAFE);
             check_canonical_rref_fp(&a);
-            let (got, _) = a.rref();
+            let got = a.rref().matrix;
             let got_pivots = pivot_cols_of_rref(&got);
             assert_eq!(
                 got_pivots, expected_pivots,
@@ -2099,7 +2117,7 @@ mod tests {
             for &(rows, cols) in SHAPES {
                 for &density in DENSITIES {
                     let a = dense_random_fp_seeded::<7>(rows, cols, density, seed ^ 0xF1AB_CAFE);
-                    let (got, _) = a.rref();
+                    let got = a.rref().matrix;
                     let expected = direct_rref_oracle_fp(&a);
                     if got != expected {
                         divergent += 1;
@@ -2139,7 +2157,7 @@ mod tests {
                 a7.rank() < rows.min(cols),
                 "product matrix should have rank < min(rows,cols)"
             );
-            let (got, _) = a7.rref();
+            let got = a7.rref().matrix;
             let expected = direct_rref_oracle_fp(&a7);
             proptest::prop_assert_eq!(
                 got, expected,
@@ -2149,7 +2167,7 @@ mod tests {
             let f251 = random_fp::<251>(rows, rank, seed.wrapping_add(2));
             let g251 = random_fp::<251>(rank, cols, seed.wrapping_add(3));
             let a251 = gemm(&f251, &g251);
-            let (got2, _) = a251.rref();
+            let got2 = a251.rref().matrix;
             let expected2 = direct_rref_oracle_fp(&a251);
             proptest::prop_assert_eq!(
                 got2, expected2,
@@ -2400,7 +2418,9 @@ mod tests {
                 );
             }
         }
-        let (e2, rank) = a.rref();
+        let Rref {
+            matrix: e2, rank, ..
+        } = a.rref();
         assert_eq!(rank, 0);
         assert_eq!(e2.shape(), (4, 0));
         // rank == 0 == min(4, 0).
@@ -3626,7 +3646,13 @@ mod tests {
                             || a.rref_with_transform()
                         ))
                         .is_err());
-                        assert_eq!(a.rref(), (a.clone(), 0), "empty RREF: {context}");
+                        let unreduced = Rref {
+                            matrix: a.clone(),
+                            rank: 0,
+                            pivot_cols: Vec::new(),
+                            row_perm: Permutation::identity(m),
+                        };
+                        assert_eq!(a.rref(), unreduced, "empty RREF: {context}");
                         assert_eq!(a.echelon_form(), (a.clone(), 0), "empty REF: {context}");
                         assert!(a.nullspace().is_empty());
                         continue;
@@ -3644,7 +3670,11 @@ mod tests {
                         scalar_back_sub_oracle(echelon),
                         "transform: {context}"
                     );
-                    let (r, actual_rank) = a.rref();
+                    let Rref {
+                        matrix: r,
+                        rank: actual_rank,
+                        ..
+                    } = a.rref();
                     assert_eq!(r, transform.1, "RREF: {context}");
                     assert_eq!(actual_rank, rank, "RREF rank: {context}");
                     if m == 0 && n > 0 && F::zero_hint().is_none() {
@@ -3699,7 +3729,9 @@ mod tests {
             assert_eq!(a.echelon_form(), (echelon.1.clone(), 3));
             let reduced = scalar_back_sub_oracle(echelon);
             assert_eq!(a.rref_with_transform(), reduced);
-            assert_eq!(a.rref(), (reduced.1.clone(), 3));
+            let rref = a.rref();
+            assert_eq!((&rref.matrix, rref.rank), (&reduced.1, 3));
+            assert_eq!(rref.row_perm, a.ple().0.inverse());
             assert_eq!(a.rank(), 3);
             assert_eq!(a.nullspace(), nullspace_oracle(&reduced.1, &zero));
         }
