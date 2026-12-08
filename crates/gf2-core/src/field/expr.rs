@@ -1638,12 +1638,14 @@ fn add_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
 #[inline]
 fn sub_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
     for (x, y) in dst.iter_mut().zip(src) {
-        *x = x.clone() - y;
+        *x -= y;
     }
 }
 
 impl<F: FiniteField> AddAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     /// Adds `rhs` entry-wise in place, without allocating.
+    ///
+    /// Over a quotient of a quotient, each entry allocates in its own arithmetic.
     ///
     /// # Panics
     ///
@@ -1663,6 +1665,8 @@ impl<F: FiniteField> AddAssign<&FieldMatrix<F>> for FieldMatrix<F> {
 impl<F: FiniteField> SubAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     /// Subtracts `rhs` entry-wise in place, without allocating.
     ///
+    /// Over a quotient of a quotient, each entry allocates in its own arithmetic.
+    ///
     /// # Panics
     ///
     /// Panics if `self.shape() != rhs.shape()`, or if the entries belong to
@@ -1680,6 +1684,8 @@ impl<F: FiniteField> SubAssign<&FieldMatrix<F>> for FieldMatrix<F> {
 
 impl<F: FiniteField> MulAssign<F> for FieldMatrix<F> {
     /// Multiplies every entry by `factor` in place, without allocating.
+    ///
+    /// Over a quotient of a quotient, each entry allocates in its own arithmetic.
     ///
     /// # Panics
     ///
