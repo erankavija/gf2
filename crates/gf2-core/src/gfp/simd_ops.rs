@@ -1585,6 +1585,32 @@ const fn fp_medium_eligible<const P: u64>() -> bool {
     P >= 252 && P < 65536
 }
 
+/// Primes above the u16 lanes whose centred residues fit `i32`: the packed
+/// matvec's exact f64 route.
+#[cfg(feature = "simd")]
+const fn fp_word_eligible<const P: u64>() -> bool {
+    P >= 65536 && P < 1 << 32
+}
+
+/// Whether `x` enters the exact f64 matvec as one plane: products of two
+/// centred residues, below `p²/4`, accumulate exactly in binary64 when
+/// `p² < 2^52`. Larger primes split `x` into two signed 16-bit digits.
+#[cfg(feature = "simd")]
+const fn fp_word_one_plane<const P: u64>() -> bool {
+    P < 1 << ((f64::MANTISSA_DIGITS - 1) / 2)
+}
+
+/// The residue `s` of `[0, P)` as the centred integer in `[-(P-1)/2, (P-1)/2]`.
+#[cfg(feature = "simd")]
+#[inline]
+fn fp_word_centred<const P: u64>(s: u64) -> i32 {
+    (if s > P / 2 {
+        s as i64 - P as i64
+    } else {
+        s as i64
+    }) as i32
+}
+
 #[cfg(feature = "simd")]
 #[inline]
 fn fp_medium_pack_canonical<const P: u64>(xs: &[Fp<P>]) -> Vec<u16> {
@@ -2247,6 +2273,12 @@ thread_local! {
     #[cfg(not(verify_lean))]
     static GEMM_M31_OUT_SCRATCH: std::cell::RefCell<Vec<u32>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The word-prime matvec's `x` and `w` planes.
+    static WORD_SCRATCH: std::cell::RefCell<[Vec<f64>; 2]> =
+        const { std::cell::RefCell::new([Vec::new(), Vec::new()]) };
+    /// Its `A · x` and `Aᵀ · w` residues.
+    static WORD_SUMS_SCRATCH: std::cell::RefCell<[Vec<u32>; 2]> =
+        const { std::cell::RefCell::new([Vec::new(), Vec::new()]) };
 }
 
 /// Per-prime lookup tables converting Montgomery-stored `Fp<P>` values
@@ -2563,6 +2595,56 @@ impl<const P: u64> PackedFpMatrix<P> {
     }
 }
 
+/// Pre-packed `m × k` `Fp<P>` matrix for `65536 ≤ P < 2^32`: storage-domain
+/// residues centred into `i32`, length `m · k`. With `x` in canonical form,
+/// the residue of each dot is the output's storage form.
+#[cfg(feature = "simd")]
+pub(crate) struct PackedFpWordMatrix<const P: u64> {
+    data: Vec<i32>,
+    m: usize,
+    k: usize,
+    fns: &'static gf2_kernels_simd::fp_medium_f64::FpMediumF64Fns,
+}
+
+#[cfg(feature = "simd")]
+impl<const P: u64> PackedFpWordMatrix<P> {
+    /// Pre-packs a row-major matrix, or `None` outside the word primes or
+    /// without the kernels.
+    fn try_pack(rows: &[Fp<P>], m: usize, k: usize) -> Option<Self> {
+        if !fp_word_eligible::<P>() {
+            return None;
+        }
+        let fns = crate::simd::maybe_fp_medium_f64()?;
+        let data = rows
+            .iter()
+            .map(|x| fp_word_centred::<P>(x.raw_storage()))
+            .collect();
+        Some(Self { data, m, k, fns })
+    }
+}
+
+/// Canonical `values`, centred, as the planes of the exact f64 matvec: one
+/// plane below `2^26`, else signed 16-bit digits `low + 2^16 high`.
+#[cfg(feature = "simd")]
+fn fp_word_planes<const P: u64>(values: &[Fp<P>], planes: &mut Vec<f64>) {
+    let centred = values.iter().map(|v| fp_word_centred::<P>(v.value()));
+    planes.clear();
+    if fp_word_one_plane::<P>() {
+        planes.extend(centred.map(f64::from));
+        return;
+    }
+    planes.extend(centred.clone().map(|c| f64::from(c as i16)));
+    planes.extend(centred.map(|c| ((i64::from(c) - i64::from(c as i16)) >> 16) as f64));
+}
+
+/// Residues of storage-form `A` against canonical vectors are storage words.
+#[cfg(feature = "simd")]
+fn fp_word_unpack<const P: u64>(out: &mut [Fp<P>], sums: &[u32]) {
+    for (result, &sum) in out.iter_mut().zip(sums) {
+        *result = Fp::from_raw_storage(u64::from(sum));
+    }
+}
+
 #[cfg(feature = "simd")]
 fn medium_matvec_dots<const P: u64>(
     rows: &[u16],
@@ -2594,6 +2676,52 @@ impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpMatrix<
         }
         self.matvec_impl::<true>(x, out, route);
         true
+    }
+}
+
+#[cfg(feature = "simd")]
+impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpWordMatrix<P> {
+    fn matvec(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
+        debug_assert_eq!((x.len(), out.len()), (self.k, self.m));
+        // The kernel reads `k` from `data.len() / m`.
+        if self.m == 0 {
+            return;
+        }
+        WORD_SCRATCH.with_borrow_mut(|[planes, _]| {
+            WORD_SUMS_SCRATCH.with_borrow_mut(|[sums, _]| {
+                fp_word_planes(x, planes);
+                sums.resize(self.m, 0);
+                (self.fns.matvec_fn)(&self.data, planes, P as u32, sums);
+                fp_word_unpack(out, sums);
+            });
+        });
+    }
+
+    fn matvec_and_transposed(
+        &self,
+        x: &[Fp<P>],
+        w: &[Fp<P>],
+        out: &mut [Fp<P>],
+    ) -> Option<Vec<Fp<P>>> {
+        let (m, k) = (self.m, self.k);
+        debug_assert_eq!((x.len(), w.len(), out.len()), (k, m, m));
+        WORD_SCRATCH.with_borrow_mut(|[x_planes, w_planes]| {
+            WORD_SUMS_SCRATCH.with_borrow_mut(|[sums, sums_t]| {
+                fp_word_planes(x, x_planes);
+                fp_word_planes(w, w_planes);
+                sums.resize(m, 0);
+                sums_t.resize(k, 0);
+                let p = P as u32;
+                (self.fns.matvec_transposed_fn)(&self.data, x_planes, w_planes, p, sums, sums_t);
+                fp_word_unpack(out, sums);
+                Some(
+                    sums_t
+                        .iter()
+                        .map(|&s| Fp::from_raw_storage(u64::from(s)))
+                        .collect(),
+                )
+            })
+        })
     }
 }
 
@@ -2932,8 +3060,10 @@ pub(crate) fn fp_try_prepack_matvec<const P: u64>(
     m: usize,
     k: usize,
 ) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Fp<P>>>> {
-    let packed = PackedFpMatrix::<P>::try_pack(a, m, k)?;
-    Some(Box::new(packed))
+    if let Some(packed) = PackedFpMatrix::<P>::try_pack(a, m, k) {
+        return Some(Box::new(packed));
+    }
+    Some(Box::new(PackedFpWordMatrix::<P>::try_pack(a, m, k)?))
 }
 
 #[cfg(not(feature = "simd"))]
@@ -3751,6 +3881,13 @@ mod tests {
                     .collect();
                 let matrix = FieldMatrix::from_raw_parts(m, k, a);
                 let packed = Fp::<P>::try_prepack_matvec(matrix.as_data_slice(), m, k);
+                if P >= 1 << 16 && P < 1 << 32 {
+                    assert_eq!(
+                        packed.is_some(),
+                        crate::simd::maybe_fp_medium_f64().is_some(),
+                        "word prime P={P} takes the packed f64 route"
+                    );
+                }
 
                 for (scale, offset) in [(2_654_435_761, 11), (40_503, 7)] {
                     let x: FieldVec<Fp<P>> = (0..k as u64)
@@ -3768,6 +3905,25 @@ mod tests {
                         let mut actual = vec![Fp::new(P - 1); m];
                         packed.matvec(x.as_slice(), &mut actual);
                         assert_eq!(actual, expected, "prepacked P={P} m={m} k={k}");
+
+                        let w: Vec<Fp<P>> = (0..m as u64)
+                            .map(|i| Fp::new(i.wrapping_mul(scale ^ 0x5555).wrapping_add(3)))
+                            .collect();
+                        let expected_t: Vec<_> = (0..k)
+                            .map(|c| {
+                                let col: Vec<_> = (0..m).map(|r| matrix.get(r, c)).collect();
+                                Fp::new(integer_dot(&col, &w) as u64)
+                            })
+                            .collect();
+                        let mut fused = vec![Fp::new(P - 1); m];
+                        let fused_t = packed.matvec_and_transposed(x.as_slice(), &w, &mut fused);
+                        assert_eq!(fused_t.is_some(), P >= 1 << 16, "fused route P={P}");
+                        if let Some(fused_t) = fused_t {
+                            assert_eq!(fused, expected, "fused A·x P={P} m={m} k={k}");
+                            assert_eq!(fused_t, expected_t, "fused Aᵀ·w P={P} m={m} k={k}");
+                        } else {
+                            assert_eq!(fused, vec![Fp::new(P - 1); m]);
+                        }
                         for route in [
                             PackedMatvecRoute::Auto,
                             PackedMatvecRoute::PerRow,
@@ -3776,7 +3932,8 @@ mod tests {
                             actual.fill(Fp::new(P - 1));
                             let supported =
                                 packed.matvec_with_route(x.as_slice(), &mut actual, route);
-                            if P <= 251 && route == PackedMatvecRoute::PerRow {
+                            let word = P >= 1 << 16 && route != PackedMatvecRoute::Auto;
+                            if word || P <= 251 && route == PackedMatvecRoute::PerRow {
                                 assert!(!supported);
                                 assert_eq!(actual, vec![Fp::new(P - 1); m]);
                             } else {
@@ -3833,6 +3990,11 @@ mod tests {
         check_prepack_matvec::<1009>(BOUNDARY_LENS);
         check_prepack_matvec::<32749>(BOUNDARY_LENS);
         check_prepack_matvec::<65521>(BOUNDARY_LENS);
+        check_prepack_matvec::<65537>(BOUNDARY_LENS);
+        check_prepack_matvec::<1_000_003>(BOUNDARY_LENS);
+        check_prepack_matvec::<67_108_859>(BOUNDARY_LENS);
+        check_prepack_matvec::<2_147_483_647>(BOUNDARY_LENS);
+        check_prepack_matvec::<4_294_967_291>(BOUNDARY_LENS);
     }
 
     #[cfg(feature = "simd")]

@@ -54,6 +54,93 @@ impl<'a, F: FiniteField> MatvecDriver<'a, F> {
         }
         self.a.matvec(x)
     }
+
+    /// `A · x`, with `Aᵀ · w` from the same sweep where the packed form
+    /// fuses the two.
+    fn matvec_and_transposed(
+        &self,
+        x: &FieldVec<F>,
+        w: &FieldVec<F>,
+    ) -> (FieldVec<F>, Option<FieldVec<F>>) {
+        let Some(packed) = self.packed.as_ref() else {
+            return (self.matvec(x), None);
+        };
+        let mut y = FieldVec::<F>::zeros_from(self.rows, &x.as_slice()[0].zero_like());
+        if let Some(y_t) =
+            packed.matvec_and_transposed(x.as_slice(), w.as_slice(), y.as_mut_slice())
+        {
+            return (y, Some(FieldVec::from(y_t)));
+        }
+        packed.matvec(x.as_slice(), y.as_mut_slice());
+        (y, None)
+    }
+}
+
+/// The terms `⟨v, A^k u⟩`, `k = 0, 1, …`, of a square matrix in order.
+///
+/// Where the driver's packed form fuses `A · x` with `Aᵀ · w`, sweep `i`
+/// yields `⟨w_i, u_i⟩` and `⟨w_i, u_{i+1}⟩` with `u_i = A^i u` and
+/// `w_i = (Aᵀ)^i v`: the same terms from half the passes over `A`.
+/// Products run when a term is asked for, so a caller that stops early pays
+/// none ahead. Once [`Self::declined`], the caller continues one-sided from
+/// `u`, the last term's vector.
+struct Projection<'d, 'a, F: FiniteField> {
+    driver: &'d MatvecDriver<'a, F>,
+    /// `u_i`, or `u_{i+1}` while an odd fused term is pending.
+    u: FieldVec<F>,
+    v: &'d FieldVec<F>,
+    /// `w_i` once fused; `v` until then.
+    w: Option<FieldVec<F>>,
+    /// `w_{i+1}`, taken by the odd fused term.
+    next_w: Option<FieldVec<F>>,
+    /// Whether the driver fuses; decided by the first product.
+    fused: Option<bool>,
+    started: bool,
+}
+
+impl<'d, 'a, F: FiniteField> Projection<'d, 'a, F> {
+    fn new(driver: &'d MatvecDriver<'a, F>, u: FieldVec<F>, v: &'d FieldVec<F>) -> Self {
+        Self {
+            driver,
+            u,
+            v,
+            w: None,
+            next_w: None,
+            fused: None,
+            started: false,
+        }
+    }
+
+    #[inline]
+    fn next_term(&mut self) -> F {
+        if self.started {
+            self.advance();
+        }
+        self.started = true;
+        self.w.as_ref().unwrap_or(self.v).dot_product(&self.u)
+    }
+
+    fn declined(&self) -> bool {
+        self.fused == Some(false)
+    }
+
+    #[inline]
+    fn advance(&mut self) {
+        debug_assert!(!self.declined(), "a declined projection runs one-sided");
+        if let Some(w) = self.next_w.take() {
+            self.w = Some(w);
+            return;
+        }
+        let w = self.w.as_ref().unwrap_or(self.v);
+        let (u, w_next) = self.driver.matvec_and_transposed(&self.u, w);
+        self.u = u;
+        assert!(
+            w_next.is_some() || self.fused != Some(true),
+            "a packed matvec declined its fused route after accepting it"
+        );
+        self.next_w = w_next;
+        self.fused = Some(self.next_w.is_some());
+    }
 }
 
 /// Conservative default for `charpoly.keller_gehrig_min_dim()`, consumed
@@ -1186,25 +1273,73 @@ fn krylov_sequence<F: FiniteField>(
     let mut bm = BerlekampMassey::new(u.get(0).zero_like());
     let delta = minpoly_route::<F>(n).early_stop_window;
     let mut offered = early == EarlyStop::Off;
-    let mut cur = u;
-    for k in 0..seq_len {
+    let mut offer = |bm: &BerlekampMassey<F>| {
+        if early == EarlyStop::Abandon {
+            return Some(KrylovSequence::Abandoned);
+        }
+        let q = bm.annihilator();
+        if annihilates(&q, driver, true) {
+            return Some(KrylovSequence::Certified(q));
+        }
+        on_rejected_offer(q);
+        None
+    };
+    let mut terms = Projection::new(driver, u, v);
+    let mut k = 0;
+    while k < seq_len && !terms.declined() {
+        bm.push(terms.next_term());
+        k += 1;
+        if !offered && bm.early_offer(n, delta, early) {
+            offered = true;
+            if let Some(stop) = offer(&bm) {
+                return stop;
+            }
+        }
+    }
+    // The push-and-offer step is written out twice: as a closure it stays out of line.
+    let (rest, mut cur) = (seq_len - k, terms.u);
+    if rest > 0 {
+        cur = driver.matvec(&cur);
         bm.push(v.dot_product(&cur));
         if !offered && bm.early_offer(n, delta, early) {
-            if early == EarlyStop::Abandon {
-                return KrylovSequence::Abandoned;
-            }
             offered = true;
-            let q = bm.annihilator();
-            if annihilates(&q, driver, true) {
-                return KrylovSequence::Certified(q);
+            if let Some(stop) = offer(&bm) {
+                return stop;
             }
-            on_rejected_offer(q);
         }
-        if k + 1 < seq_len {
+        for _ in 1..rest {
             cur = driver.matvec(&cur);
+            bm.push(v.dot_product(&cur));
+            if !offered && bm.early_offer(n, delta, early) {
+                offered = true;
+                if let Some(stop) = offer(&bm) {
+                    return stop;
+                }
+            }
         }
     }
     KrylovSequence::Full(bm.annihilator())
+}
+
+/// The first `len` terms `⟨v, A^k u⟩`, fused where the driver fuses.
+fn projection_terms<F: FiniteField>(
+    driver: &MatvecDriver<'_, F>,
+    u: FieldVec<F>,
+    v: &FieldVec<F>,
+    len: usize,
+) -> Vec<F> {
+    let mut seq = Vec::with_capacity(len);
+    let mut terms = Projection::new(driver, u, v);
+    while seq.len() < len && !terms.declined() {
+        seq.push(terms.next_term());
+    }
+    // One-sided from the declined product on.
+    let mut cur = terms.u;
+    for _ in seq.len()..len {
+        cur = driver.matvec(&cur);
+        seq.push(v.dot_product(&cur));
+    }
+    seq
 }
 
 /// Draws a Wiedemann projection vector of length `n` from `state`: each
@@ -1314,13 +1449,7 @@ fn wiedemann_minpoly_attempt<F: FiniteField>(
     let u_prime = seeded_projection_vector(&mut state, n, &zero);
     let v_prime = seeded_projection_vector(&mut state, n, &zero);
     let seq_len_v = 2 * n + 1;
-    let mut seq_v: Vec<F> = Vec::with_capacity(seq_len_v);
-    let mut cur_v = u_prime;
-    for _ in 0..seq_len_v {
-        let sk = v_prime.dot_product(&cur_v);
-        seq_v.push(sk);
-        cur_v = driver.matvec(&cur_v);
-    }
+    let seq_v = projection_terms(&driver, u_prime, &v_prime, seq_len_v);
     for k in 0..seq_len_v.saturating_sub(d + 1) {
         let mut acc = zero.clone();
         for j in 0..=d {
@@ -3410,6 +3539,126 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The word primes of the fused packed sweep, one plane and two.
+    #[test]
+    fn test_wiedemann_full_degree_shortcut_matches_existing_routes_on_word_primes() {
+        check_wiedemann_shortcut::<1_000_003>();
+        check_wiedemann_shortcut::<4_294_967_291>();
+    }
+
+    /// The projected terms are `⟨v, A^k u⟩` whether the packed form fuses
+    /// `A · x` with `Aᵀ · w` or not, and word primes take the fused route
+    /// where the kernel bundle exists.
+    fn check_projection_terms<const P: u64>() {
+        for n in [1usize, 2, 63, 64, 65] {
+            let a = random_fp::<P>(n, n, 0xF05E ^ n as u64);
+            let mut state = WIEDEMANN_DEFAULT_SEED;
+            let u = seeded_projection_vector(&mut state, n, &Fp::<P>::new(0));
+            let v = seeded_projection_vector(&mut state, n, &Fp::<P>::new(0));
+            let len = 2 * n + 1;
+            let mut expected = Vec::with_capacity(len);
+            let mut cur = u.clone();
+            for _ in 0..len {
+                expected.push(v.dot_product(&cur));
+                cur = a.matvec(&cur);
+            }
+            for packing in [true, false] {
+                let driver = MatvecDriver::with_packing(&a, packing);
+                let got = projection_terms(&driver, u.clone(), &v, len);
+                assert_eq!(got, expected, "P={P} n={n} packing={packing}");
+                let mut terms = Projection::new(&driver, u.clone(), &v);
+                terms.next_term();
+                terms.next_term();
+                let word = (1 << 16..1 << 32).contains(&P);
+                let fused = packing && word && crate::simd::maybe_fp_medium_f64().is_some();
+                assert_eq!(
+                    terms.fused == Some(true),
+                    fused,
+                    "P={P} n={n} packing={packing}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_projection_terms_match_with_and_without_the_fused_route() {
+        check_projection_terms::<65521>();
+        check_projection_terms::<1_000_003>();
+        check_projection_terms::<MERSENNE_31>();
+        check_projection_terms::<4_294_967_291>();
+        check_projection_terms::<4_611_686_018_427_387_847>();
+    }
+
+    /// Counts the products a [`MatvecDriver`] asks of its packed form,
+    /// fused or one-sided.
+    struct CountingMatvec<'a, F: FiniteField> {
+        a: &'a FieldMatrix<F>,
+        at: FieldMatrix<F>,
+        fused: bool,
+        products: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl<F: FiniteField> PackedMatvec<F> for CountingMatvec<'_, F> {
+        fn matvec(&self, x: &[F], out: &mut [F]) {
+            self.products.set(self.products.get() + 1);
+            let y = self.a.matvec(&FieldVec::from(x.to_vec()));
+            out.clone_from_slice(y.as_slice());
+        }
+
+        fn matvec_and_transposed(&self, x: &[F], w: &[F], out: &mut [F]) -> Option<Vec<F>> {
+            if !self.fused {
+                return None;
+            }
+            self.products.set(self.products.get() + 1);
+            out.clone_from_slice(self.a.matvec(&FieldVec::from(x.to_vec())).as_slice());
+            Some(
+                self.at
+                    .matvec(&FieldVec::from(w.to_vec()))
+                    .as_slice()
+                    .to_vec(),
+            )
+        }
+    }
+
+    /// An early-stopped sequence pays only the products its terms need:
+    /// `t - 1` one-sided or `⌈(t - 1)/2⌉` fused sweeps for `t` terms. With
+    /// three distinct diagonal values, each eight times, the terms
+    /// `8 (2^k + 3^k + 4^k)` have linear complexity 3, so the offer comes
+    /// after `t = 2·3 + δ` terms.
+    #[test]
+    fn test_early_stopped_krylov_sequence_pays_no_product_ahead() {
+        type F = Fp<1_000_003>;
+        let n = 24;
+        let mut a = FieldMatrix::<F>::zeros(n, n);
+        for i in 0..n {
+            a.set(i, i, F::new(2 + (i % 3) as u64));
+        }
+        let terms = 2 * 3 + minpoly_route::<F>(n).early_stop_window;
+        for fused in [false, true] {
+            let products = std::rc::Rc::new(std::cell::Cell::new(0));
+            let driver = MatvecDriver {
+                a: &a,
+                packed: Some(Box::new(CountingMatvec {
+                    a: &a,
+                    at: a.transpose(),
+                    fused,
+                    products: products.clone(),
+                })),
+                rows: n,
+                cols: n,
+            };
+            let ones = FieldVec::<F>::from(vec![F::new(1); n]);
+            let seq = krylov_sequence(&driver, ones.clone(), &ones, EarlyStop::Abandon, |_| {});
+            assert!(matches!(seq, KrylovSequence::Abandoned), "fused={fused}");
+            let expected = if fused {
+                (terms - 1).div_ceil(2)
+            } else {
+                terms - 1
+            };
+            assert_eq!(products.get(), expected, "fused={fused}");
         }
     }
 
