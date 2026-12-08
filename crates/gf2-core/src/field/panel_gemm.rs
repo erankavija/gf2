@@ -1568,7 +1568,7 @@ fn interpolation_matrix<B: FiniteField>(points: &[B], zero: &B) -> Vec<Vec<B>> {
         let inverse = denominator.inv().expect("distinct evaluation points");
         let mut leading_value = one.clone();
         for _ in 0..q {
-            leading_value = leading_value * point;
+            leading_value *= point;
         }
         for h in 0..q {
             let weight = polynomial[h].clone() * &inverse;

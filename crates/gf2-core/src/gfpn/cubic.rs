@@ -6,7 +6,7 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 #[cfg(not(verify_lean))]
 use crate::field::panel_gemm::PanelCarrier;
@@ -373,6 +373,20 @@ impl<C: ExtConfig> AddAssign<&Self> for CubicExt<C> {
     #[inline]
     fn add_assign(&mut self, rhs: &Self) {
         *self = *self + *rhs;
+    }
+}
+
+impl<C: ExtConfig> SubAssign<&Self> for CubicExt<C> {
+    #[inline]
+    fn sub_assign(&mut self, rhs: &Self) {
+        *self = *self - *rhs;
+    }
+}
+
+impl<C: ExtConfig> MulAssign<&Self> for CubicExt<C> {
+    #[inline]
+    fn mul_assign(&mut self, rhs: &Self) {
+        *self = *self * *rhs;
     }
 }
 

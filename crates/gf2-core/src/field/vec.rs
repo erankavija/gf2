@@ -234,6 +234,13 @@ impl<F: FiniteField> FieldVec<F> {
     }
 }
 
+#[inline]
+pub(crate) fn scale_slice<F: FiniteField>(entries: &mut [F], factor: &F) {
+    for e in entries {
+        *e *= factor;
+    }
+}
+
 /// Dot product of two equal-length slices with delayed reduction.
 ///
 /// Accumulates at most

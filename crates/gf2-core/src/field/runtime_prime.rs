@@ -1,4 +1,4 @@
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use super::extension::{is_prime_u64, modular_mul, modular_pow};
 use super::{FieldError, FieldId, FieldIdentity, FiniteField};
@@ -109,6 +109,18 @@ impl AddAssign for RuntimePrime {
 impl AddAssign<&Self> for RuntimePrime {
     fn add_assign(&mut self, rhs: &Self) {
         *self += *rhs;
+    }
+}
+
+impl SubAssign<&Self> for RuntimePrime {
+    fn sub_assign(&mut self, rhs: &Self) {
+        *self = *self - *rhs;
+    }
+}
+
+impl MulAssign<&Self> for RuntimePrime {
+    fn mul_assign(&mut self, rhs: &Self) {
+        *self = *self * *rhs;
     }
 }
 

@@ -421,6 +421,18 @@ mod tests {
         }
     }
 
+    impl std::ops::SubAssign<&OpCount> for OpCount {
+        fn sub_assign(&mut self, rhs: &OpCount) {
+            *self = *self - *rhs;
+        }
+    }
+
+    impl std::ops::MulAssign<&OpCount> for OpCount {
+        fn mul_assign(&mut self, rhs: &OpCount) {
+            *self = *self * *rhs;
+        }
+    }
+
     impl FiniteField for OpCount {
         type Characteristic = u64;
         type Wide = u128;

@@ -5,6 +5,7 @@
 use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
 
+use crate::field::vec::scale_slice;
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
 
@@ -716,9 +717,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             row,
             self.rows
         );
-        for e in self.row_mut(row) {
-            *e = e.clone() * factor.clone();
-        }
+        scale_slice(self.row_mut(row), &factor);
     }
 
     /// Fused multiply-add on rows: `row[dst] += factor * row[src]`.
@@ -744,11 +743,9 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
         if dst == src {
             // `row[dst] += factor · row[dst]` ⇔ `row[dst] := (1 + factor) · row[dst]`.
-            let one = self.data.get(0).one_like();
-            let scale = one + factor;
-            for e in self.row_mut(dst) {
-                *e = e.clone() * scale.clone();
-            }
+            let mut scale = factor;
+            scale += &self.data[0].one_like();
+            scale_slice(self.row_mut(dst), &scale);
             return;
         }
         let cols = self.cols;
@@ -2849,10 +2846,7 @@ fn gemm_axpy_into_view_threshold_tiled<
     if k == 0 {
         // Empty inner dim: A·B is the zero matrix, so out ← β · out.
         for i in 0..m {
-            for j in 0..n {
-                let v = beta.clone() * out.get(i, j);
-                out.set(i, j, v);
-            }
+            scale_slice(out.row_slice_mut(i), &beta);
         }
         O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
@@ -3241,10 +3235,7 @@ fn gemm_axpy_into_view_diag_threshold_tiled<
     if k == 0 {
         // Empty inner dim: A·B is the zero matrix, so out ← β · out.
         for i in 0..m {
-            for j in 0..n {
-                let v = beta.clone() * out.get(i, j);
-                out.set(i, j, v);
-            }
+            scale_slice(out.row_slice_mut(i), &beta);
         }
         O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;

@@ -52,7 +52,7 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 use std::sync::Arc;
 
 use crate::field::extension::{
@@ -71,6 +71,22 @@ struct QuotientParams<F: FieldIdentity> {
     absolute_degree: usize,
     field_id: FieldId,
     certificate: ExtensionCertificate,
+}
+
+impl<F: FieldIdentity> QuotientParams<F> {
+    fn product_len(&self) -> usize {
+        2 * self.degree - 1
+    }
+
+    fn element(self: &Arc<Self>, coefficients: impl IntoIterator<Item = F>) -> QuotientElement<F> {
+        let mut buffer = Vec::with_capacity(self.product_len());
+        buffer.extend(coefficients);
+        buffer.resize_with(self.degree, || self.base_zero.clone());
+        QuotientElement {
+            coefficients: buffer,
+            params: Arc::clone(self),
+        }
+    }
 }
 
 /// A runtime descriptor and extension witness for $B\lbrack x\rbrack/(f)$.
@@ -388,14 +404,7 @@ impl<F: FieldIdentity> QuotientField<F> {
     }
 
     fn element_from_remainder(&self, remainder: &FieldPoly<F>) -> QuotientElement<F> {
-        let mut coefficients = vec![self.params.base_zero.clone(); self.params.degree];
-        for (destination, source) in coefficients.iter_mut().zip(remainder.iter()) {
-            *destination = source.clone();
-        }
-        QuotientElement {
-            coefficients,
-            params: Arc::clone(&self.params),
-        }
+        self.params.element(remainder.iter().cloned())
     }
 
     fn element_at_canonical_index(
@@ -417,16 +426,15 @@ impl<F: FieldIdentity> QuotientField<F> {
         coordinates: &[u64],
     ) -> Result<QuotientElement<F>, FieldError> {
         let base_degree = self.params.certificate.base_id().degree();
-        let coefficients = coordinates
-            .chunks_exact(base_degree)
-            .enumerate()
-            .map(|(coefficient, chunk)| {
+        let mut coefficients = Vec::with_capacity(self.params.product_len());
+        for (index, chunk) in coordinates.chunks_exact(base_degree).enumerate() {
+            coefficients.push(
                 self.params
                     .base_zero
                     .from_prime_coords(chunk)
-                    .map_err(|error| shift_coordinate_index(error, coefficient * base_degree))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+                    .map_err(|error| shift_coordinate_index(error, index * base_degree))?,
+            );
+        }
         Ok(QuotientElement {
             coefficients,
             params: Arc::clone(&self.params),
@@ -574,7 +582,9 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 /// An element of a runtime polynomial quotient field.
 ///
 /// Coefficients are always reduced to degree below the modulus and padded to
-/// exactly the relative degree. Equality and hashing include the algebraic
+/// exactly the relative degree. The coefficient buffer has capacity for at least
+/// $2r - 1$ entries for in-place multiplication at relative degree $r$.
+/// Equality and hashing include the algebraic
 /// [`FieldId`], so equal coordinate vectors in distinct presentations remain
 /// distinct values.
 ///
@@ -592,13 +602,20 @@ pub struct QuotientElement<F: FieldIdentity> {
 
 impl<F: FieldIdentity> Clone for QuotientElement<F> {
     fn clone(&self) -> Self {
+        let mut coefficients = Vec::with_capacity(self.params.product_len());
+        coefficients.extend_from_slice(&self.coefficients);
         Self {
-            coefficients: self.coefficients.clone(),
+            coefficients,
             params: Arc::clone(&self.params),
         }
     }
 
     fn clone_from(&mut self, source: &Self) {
+        let additional = source
+            .params
+            .product_len()
+            .saturating_sub(self.coefficients.len());
+        self.coefficients.reserve_exact(additional);
         self.coefficients.clone_from(&source.coefficients);
         if !Arc::ptr_eq(&self.params, &source.params) {
             self.params = Arc::clone(&source.params);
@@ -669,52 +686,43 @@ impl<F: FieldIdentity> QuotientElement<F> {
     /// directly whichever descriptor built them.
     fn assert_compatible(&self, other: &Self) {
         assert!(
-            self.params.field_id == other.params.field_id,
+            Arc::ptr_eq(&self.params, &other.params)
+                || self.params.field_id == other.params.field_id,
             "quotient arithmetic requires elements of one algebraic field"
         );
     }
 
-    fn coefficients_in_context(&self, other: &Self) -> Vec<F> {
-        if Arc::ptr_eq(&self.params, &other.params) {
-            return other.coefficients.clone();
-        }
-        other
-            .coefficients
-            .iter()
-            .map(|coefficient| {
-                canonicalize_coefficient(&self.params.base_zero, coefficient)
-                    .expect("equal quotient identities have equal base-coordinate semantics")
-            })
-            .collect()
-    }
-
-    fn multiply(&self, other: &Self) -> Self {
-        self.assert_compatible(other);
+    fn multiply_assign(&mut self, rhs: &Self) {
+        self.assert_compatible(rhs);
         let degree = self.params.degree;
-        let zero = self.params.base_zero.clone();
-        let mut product = vec![zero; 2 * degree - 1];
-        let right_coefficients = self.coefficients_in_context(other);
-        for (left_index, left) in self.coefficients.iter().enumerate() {
-            for (right_index, right) in right_coefficients.iter().enumerate() {
-                product[left_index + right_index] += left.clone() * right;
+        let product = &mut self.coefficients;
+        product.resize_with(self.params.product_len(), || self.params.base_zero.clone());
+
+        // Descending diagonals read only left coefficients at or below k.
+        for k in (0..product.len()).rev() {
+            let start = k.saturating_sub(degree - 1);
+            let end = k.min(degree - 1) + 1;
+            let left = &product[start..end];
+            let right = &rhs.coefficients[start..end];
+            let mut sum = left[0].clone() * &right[right.len() - 1];
+            for (a, b) in left[1..].iter().zip(right.iter().rev().skip(1)) {
+                sum += a.clone() * b;
             }
+            product[k] = sum;
         }
         for high in (degree..product.len()).rev() {
-            let leading = product[high].clone();
-            if leading.is_zero() {
-                continue;
-            }
-            let offset = high - degree;
-            for (index, coefficient) in self.params.modulus.iter().take(degree).enumerate() {
-                product[offset + index] =
-                    product[offset + index].clone() - leading.clone() * coefficient;
+            let (low, tail) = product.split_at_mut(high);
+            let leading = &tail[0];
+            if !leading.is_zero() {
+                for (slot, coefficient) in low[high - degree..]
+                    .iter_mut()
+                    .zip(self.params.modulus.iter())
+                {
+                    *slot -= &(leading.clone() * coefficient);
+                }
             }
         }
         product.truncate(degree);
-        Self {
-            coefficients: product,
-            params: Arc::clone(&self.params),
-        }
     }
 
     fn inverse_euclid(&self) -> Option<Self> {
@@ -775,17 +783,7 @@ impl<F: FieldIdentity> Add for &QuotientElement<F> {
 
     /// Adds coefficient-wise in `O(r)` base-field additions.
     fn add(self, rhs: Self) -> Self::Output {
-        self.assert_compatible(rhs);
-        let right_coefficients = self.coefficients_in_context(rhs);
-        QuotientElement {
-            coefficients: self
-                .coefficients
-                .iter()
-                .zip(&right_coefficients)
-                .map(|(left, right)| left.clone() + right)
-                .collect(),
-            params: Arc::clone(&self.params),
-        }
+        self.clone() + rhs
     }
 }
 
@@ -793,15 +791,16 @@ impl<F: FieldIdentity> Add for QuotientElement<F> {
     type Output = Self;
 
     fn add(self, rhs: Self) -> Self::Output {
-        &self + &rhs
+        self + &rhs
     }
 }
 
 impl<F: FieldIdentity> Add<&Self> for QuotientElement<F> {
     type Output = Self;
 
-    fn add(self, rhs: &Self) -> Self::Output {
-        &self + rhs
+    fn add(mut self, rhs: &Self) -> Self::Output {
+        self += rhs;
+        self
     }
 }
 
@@ -826,17 +825,7 @@ impl<F: FieldIdentity> Sub for &QuotientElement<F> {
 
     /// Subtracts coefficient-wise in `O(r)` base-field subtractions.
     fn sub(self, rhs: Self) -> Self::Output {
-        self.assert_compatible(rhs);
-        let right_coefficients = self.coefficients_in_context(rhs);
-        QuotientElement {
-            coefficients: self
-                .coefficients
-                .iter()
-                .zip(&right_coefficients)
-                .map(|(left, right)| left.clone() - right)
-                .collect(),
-            params: Arc::clone(&self.params),
-        }
+        self.clone() - rhs
     }
 }
 
@@ -844,15 +833,29 @@ impl<F: FieldIdentity> Sub for QuotientElement<F> {
     type Output = Self;
 
     fn sub(self, rhs: Self) -> Self::Output {
-        &self - &rhs
+        self - &rhs
     }
 }
 
 impl<F: FieldIdentity> Sub<&Self> for QuotientElement<F> {
     type Output = Self;
 
-    fn sub(self, rhs: &Self) -> Self::Output {
-        &self - rhs
+    fn sub(mut self, rhs: &Self) -> Self::Output {
+        self -= rhs;
+        self
+    }
+}
+
+impl<F: FieldIdentity> SubAssign<&Self> for QuotientElement<F> {
+    /// Subtracts in place in `O(r)` base-field operations.
+    ///
+    /// # Panics
+    /// Panics when the operands belong to different algebraic fields.
+    fn sub_assign(&mut self, rhs: &Self) {
+        self.assert_compatible(rhs);
+        for (left, right) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
+            *left -= right;
+        }
     }
 }
 
@@ -861,14 +864,8 @@ impl<F: FieldIdentity> Neg for &QuotientElement<F> {
 
     /// Negates every coefficient in `O(r)` base-field negations.
     fn neg(self) -> Self::Output {
-        QuotientElement {
-            coefficients: self
-                .coefficients
-                .iter()
-                .map(|coefficient| -coefficient.clone())
-                .collect(),
-            params: Arc::clone(&self.params),
-        }
+        self.params
+            .element(self.coefficients.iter().map(|c| -c.clone()))
     }
 }
 
@@ -885,7 +882,7 @@ impl<F: FieldIdentity> Mul for &QuotientElement<F> {
 
     /// Multiplies and reduces in `O(r^2)` base-field operations.
     fn mul(self, rhs: Self) -> Self::Output {
-        self.multiply(rhs)
+        self.clone() * rhs
     }
 }
 
@@ -893,15 +890,26 @@ impl<F: FieldIdentity> Mul for QuotientElement<F> {
     type Output = Self;
 
     fn mul(self, rhs: Self) -> Self::Output {
-        &self * &rhs
+        self * &rhs
     }
 }
 
 impl<F: FieldIdentity> Mul<&Self> for QuotientElement<F> {
     type Output = Self;
 
-    fn mul(self, rhs: &Self) -> Self::Output {
-        &self * rhs
+    fn mul(mut self, rhs: &Self) -> Self::Output {
+        self *= rhs;
+        self
+    }
+}
+
+impl<F: FieldIdentity> MulAssign<&Self> for QuotientElement<F> {
+    /// Multiplies and reduces in place in `O(r^2)` base-field operations.
+    ///
+    /// # Panics
+    /// Panics when the operands belong to different algebraic fields.
+    fn mul_assign(&mut self, rhs: &Self) {
+        self.multiply_assign(rhs);
     }
 }
 
@@ -981,19 +989,11 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
     crate::field::panel_gemm::panel_gemm_hook!();
 
     fn zero_like(&self) -> Self {
-        QuotientElement {
-            coefficients: vec![self.params.base_zero.clone(); self.params.degree],
-            params: Arc::clone(&self.params),
-        }
+        self.params.element([])
     }
 
     fn one_like(&self) -> Self {
-        let mut coefficients = vec![self.params.base_zero.clone(); self.params.degree];
-        coefficients[0] = self.params.base_zero.one_like();
-        QuotientElement {
-            coefficients,
-            params: Arc::clone(&self.params),
-        }
+        self.params.element([self.params.base_zero.one_like()])
     }
 
     fn to_wide(&self) -> Self::Wide {
@@ -1031,6 +1031,7 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         let params = &a.params;
         let (degree, zero) = (params.degree, &params.base_zero);
         let buffer = &mut scratch.coefficients;
+        buffer.reserve_exact(params.product_len().saturating_sub(buffer.len()));
         buffer.truncate(degree + 2);
         buffer.resize_with(degree + 2, || zero.clone());
         let (accumulator, rest) = buffer.split_at_mut(degree);
@@ -1096,10 +1097,7 @@ impl<F: FieldIdentity> PanelCarrier for QuotientElement<F> {
             template.params.degree,
             "QuotientElement::from_coefficients_unchecked: coefficient count"
         );
-        QuotientElement {
-            coefficients: coefficients.to_vec(),
-            params: Arc::clone(&template.params),
-        }
+        template.params.element(coefficients.iter().cloned())
     }
 
     fn assert_same_field(&self, other: &Self) {
@@ -1687,6 +1685,18 @@ impl<const R: usize, C: ConstQuotientConfig<R>> AddAssign for ConstQuotient<R, C
 impl<const R: usize, C: ConstQuotientConfig<R>> AddAssign<&Self> for ConstQuotient<R, C> {
     fn add_assign(&mut self, rhs: &Self) {
         *self = *self + *rhs;
+    }
+}
+
+impl<const R: usize, C: ConstQuotientConfig<R>> SubAssign<&Self> for ConstQuotient<R, C> {
+    fn sub_assign(&mut self, rhs: &Self) {
+        *self = *self - *rhs;
+    }
+}
+
+impl<const R: usize, C: ConstQuotientConfig<R>> MulAssign<&Self> for ConstQuotient<R, C> {
+    fn mul_assign(&mut self, rhs: &Self) {
+        *self = *self * *rhs;
     }
 }
 

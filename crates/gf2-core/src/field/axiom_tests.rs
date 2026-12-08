@@ -441,6 +441,14 @@ fn check_in_place_arithmetic<F: FiniteField + Debug>(
                 copy.clone_from(&a);
                 prop_assert_eq!(&copy, &a, "clone_from");
 
+                let mut difference = a.clone();
+                difference -= &b;
+                prop_assert_eq!(difference, a.clone() - &b, "a -= &b != a - &b");
+
+                let mut product = a.clone();
+                product *= &b;
+                prop_assert_eq!(product, a.clone() * &b, "a *= &b != a * &b");
+
                 let mut sum = a.clone();
                 sum += &b;
                 prop_assert_eq!(sum, a + b, "a += &b != a + b");

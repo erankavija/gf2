@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "simd")]
@@ -1341,6 +1341,22 @@ impl<V: UintExt> AddAssign<&Gf2mElement_<V>> for Gf2mElement_<V> {
             "Cannot add elements from different fields"
         );
         self.value ^= rhs.value;
+    }
+}
+
+impl<V: UintExt> SubAssign<&Self> for Gf2mElement_<V> {
+    /// # Panics
+    /// Panics when the operands belong to different fields.
+    fn sub_assign(&mut self, rhs: &Self) {
+        self.add_assign(rhs);
+    }
+}
+
+impl<V: UintExt> MulAssign<&Self> for Gf2mElement_<V> {
+    /// # Panics
+    /// Panics when the operands belong to different fields.
+    fn mul_assign(&mut self, rhs: &Self) {
+        *self = &*self * rhs;
     }
 }
 
