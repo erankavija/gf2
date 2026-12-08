@@ -1412,24 +1412,18 @@ impl<F: FiniteField> FieldMatrix<F> {
             return basis;
         }
         let Rref {
-            matrix: r, rank, ..
+            matrix: r,
+            rank,
+            pivot_cols,
+            ..
         } = self.rref();
         let zero = self.get(0, 0).zero_like();
         let one = zero.one_like();
 
-        let mut pivot_cols = Vec::with_capacity(rank);
-        let mut start = 0;
-        for i in 0..rank {
-            let pivot = (start..n)
-                .find(|&j| r.get(i, j) != zero)
-                .expect("RREF pivot row must have a leading entry");
-            pivot_cols.push(pivot);
-            start = pivot + 1;
-        }
-        let pivot_set: std::collections::HashSet<usize> = pivot_cols.iter().copied().collect();
+        let mut pivots = pivot_cols.iter().copied().peekable();
         let mut basis = Vec::with_capacity(n - rank);
         for f in 0..n {
-            if pivot_set.contains(&f) {
+            if pivots.next_if_eq(&f).is_some() {
                 continue;
             }
             let mut v = FieldVec::zeros_from(n, &zero);
