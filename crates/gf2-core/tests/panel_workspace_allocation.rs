@@ -344,6 +344,45 @@ fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
     assert!(warm.is_zero(), "warm triangular leaves: {warm:?}");
 }
 
+// A warm dense PLE whose panel bases run on the byte or u16 lane requests its
+// permutation and its two factors, and nothing else.
+fn warm_dense_ple_requests_outputs<F: ConstField>(entry: impl Fn(usize, usize) -> F) {
+    let n = 256;
+    let mut a = FieldMatrix::new(n, n, F::zero());
+    for i in 0..n {
+        for j in 0..n {
+            a.set(i, j, entry(i, j));
+        }
+    }
+    release_thread_scratch();
+    let (cold, _) = count(|| a.ple());
+    let (warm, requests) = count(|| a.ple());
+    assert_eq!(cold, warm);
+    let (_, l, e, rank) = &warm;
+    assert!(*rank >= n - 2, "rank {rank}");
+    let outputs =
+        (l.rows() * l.cols() + e.rows() * e.cols()) * size_of::<F>() + n * size_of::<usize>();
+    assert_eq!(
+        (requests.allocations, requests.reallocations, requests.bytes),
+        (3, 0, outputs as u64),
+        "warm order-{n} PLE over {}: {requests:?}",
+        std::any::type_name::<F>()
+    );
+}
+
+fn warm_dense_ple_cells() {
+    install_bound(usize::MAX);
+    // A multiplicative hash, so the matrix is dense and of full rank in practice.
+    let mix = |i: usize, j: usize| {
+        let x = ((i << 16 | j) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        (x ^ x >> 31) as usize
+    };
+    on_serial_worker(|| {
+        warm_dense_ple_requests_outputs(|i, j| Gf256::<Poly11d>::new((mix(i, j) % 256) as u8));
+        warm_dense_ple_requests_outputs(|i, j| Fp::<251>::new((mix(i, j) % 251) as u64));
+    });
+}
+
 // An order-256 cubic solve keeps an elimination part, charged first, and a
 // panel part for its `Fp<251>` Schur products.
 const SOLVE_ORDER: usize = 256;
@@ -484,6 +523,10 @@ support::fresh_tuning_test!(
     fitting_elimination_temporaries_allocate_once,
     {
         elimination_cells();
+    },
+    warm_dense_ple_requests_only_its_outputs,
+    {
+        warm_dense_ple_cells();
     },
     partial_fit_at_the_part_boundaries,
     {
