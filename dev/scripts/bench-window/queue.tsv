@@ -371,3 +371,5 @@ f7840935	.agents/worktrees/debt-run-f7840935-645a90c07	50	bash "$GF2_EXT_ROOT/f7
 0a96a789	.	10	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/47c1538f/d37-window/run.sh" 0a96a789s8
 # 0a96a789 REQ-06 D-37 timed pass at 5afb9f1d8: the 48 small 31^6 tower units through small-adapter.py, main 2ff1aee5c (m2ff1s-al) against p5afbs-al, A6; charter D-43 at 1.01. Kit case 0a96a789s9.
 0a96a789	.	8	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/47c1538f/d37-window/run.sh" 0a96a789s9
+# 345f4216 REQ-04 D-37 timed pass: the epic kit's timedpass.py (5 alternating rounds, bound 1.01 on the ratio of medians) on arms m2ff9-al (main 2ff924c3d) and p8243-al (debt-46-345f4216 82437a105), both gfpn-compare -al builds with the committed off-grid config; the 45 charpoly and minpoly units of the kit's 1829ed3dA list in units.txt; stage $GF2_EXT_ROOT/345f4216/guard-82437a105 (SHA256SUMS and PROVENANCE.md in the stage)
+345f4216	.	5	bash "$GF2_EXT_ROOT/345f4216/guard-82437a105/run.sh"
