@@ -1072,6 +1072,30 @@ pub fn ordered_column_elimination(
     matrix: &BitMatrix,
     preference: &[usize],
 ) -> Result<OrderedEliminationResult, OrderedEliminationError> {
+    let schedule = TableSchedule::new(default_block_size(matrix.cols()), 0);
+    ordered_column_elimination_with_schedule(matrix, preference, schedule)
+}
+
+/// [`ordered_column_elimination`] with an explicit table schedule.
+///
+/// Each stripe builds one table of up to `schedule.table_bits` pivot rows,
+/// clamped to `1..=10`, and applies it to every row of the augmented
+/// matrix; `table_bytes` is unused. The result does not depend on the
+/// schedule.
+///
+/// # Errors
+///
+/// As [`ordered_column_elimination`].
+///
+/// # Complexity
+///
+/// As [`ordered_column_elimination`]; the schedule sets the number of table
+/// passes per pivot, about `(2^b + rows) / b` row operations for width `b`.
+pub fn ordered_column_elimination_with_schedule(
+    matrix: &BitMatrix,
+    preference: &[usize],
+    schedule: TableSchedule,
+) -> Result<OrderedEliminationResult, OrderedEliminationError> {
     validate_preference(preference, matrix.cols())?;
 
     let rows = matrix.rows();
@@ -1086,7 +1110,7 @@ pub fn ordered_column_elimination(
         &mut work,
         matrix.cols(),
         |i| preference[i],
-        default_block_size(matrix.cols()),
+        schedule.table_bits.clamp(1, 10),
         |_, _| {},
     );
     let rank = selected_cols.len();

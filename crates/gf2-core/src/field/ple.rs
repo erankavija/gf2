@@ -1887,7 +1887,7 @@ mod tests {
 
     #[test]
     fn packed_ple_satisfies_the_field_matrix_contract() {
-        use crate::alg::ple::ple_with_block_size;
+        use crate::alg::rref::TableSchedule;
         use crate::BitMatrix;
 
         fn unpack(a: &BitMatrix) -> FieldMatrix<Fp<2>> {
@@ -1907,7 +1907,9 @@ mod tests {
             let field = unpack(a);
             let expected = ple_scalar_oracle(&field);
             assert_eq!(a.rank(), expected.3);
-            for held in [a.clone().ple(), ple_with_block_size(a.clone(), 7)] {
+            for held in std::iter::once(a.clone().ple()).chain(
+                (1..=10).map(|bits| a.clone().ple_with_schedule(TableSchedule::new(bits, 0))),
+            ) {
                 let r = held.rank();
                 let (p, l, e) = held.into_factors();
                 let factors = (p, unpack(&l), unpack(&e), r);

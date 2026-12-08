@@ -10,13 +10,17 @@ impl BitMatrix {
     /// At most `O(m · n · ⌈n/64⌉)` word operations are needed with fixed-width tables.
     pub fn ple(self) -> Ple<Self> {
         let schedule = TableSchedule::for_shape(self.rows(), self.cols());
+        self.ple_with_schedule(schedule)
+    }
+
+    /// [`BitMatrix::ple`] with an explicit table schedule.
+    ///
+    /// Each stripe builds one table of up to `schedule.table_bits` pivot rows,
+    /// clamped to `1..=10`; `table_bytes` is unused. The factors do not depend
+    /// on the schedule. Complexity is that of [`BitMatrix::ple`].
+    pub fn ple_with_schedule(self, schedule: TableSchedule) -> Ple<Self> {
         Ple::<Self>::new(self, schedule)
     }
-}
-
-#[cfg(test)]
-pub(crate) fn ple_with_block_size(matrix: BitMatrix, bits: usize) -> Ple<BitMatrix> {
-    Ple::<BitMatrix>::new(matrix, TableSchedule::new(bits, 0))
 }
 
 impl Ple<BitMatrix> {

@@ -1,9 +1,10 @@
-//! GF(2) elimination table-schedule sweep for @/issue/6b6e0658: square RREF with
-//! left-to-right and right-to-left pivots and inversion.
+//! GF(2) elimination table schedules for RREF and inversion (@/issue/6b6e0658),
+//! and PLE and ordered column elimination (@/issue/bdb6ade1).
 
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::hint::black_box;
 use std::io;
 use std::path::PathBuf;
@@ -16,7 +17,9 @@ use experiments_common::{
     Sha256Digest,
 };
 use gf2_core::alg::gauss::{invert_route, InvertRoute};
-use gf2_core::alg::rref::TableSchedule;
+use gf2_core::alg::rref::{
+    ordered_column_elimination, ordered_column_elimination_with_schedule, TableSchedule,
+};
 use gf2_core::rng::splitmix64;
 use gf2_core::tuning::host_caches;
 use gf2_core::{BitMatrix, PivotOrder};
@@ -24,18 +27,103 @@ use serde::{Deserialize, Serialize};
 
 /// Multiples of 64, so random rows have no padding bits.
 const ORDERS: [usize; 7] = [64, 128, 256, 512, 1024, 2048, 4096];
-const SHAPES: [Shape; 3] = [Shape::Rref, Shape::RrefRight, Shape::Invert];
+const RECTANGLES: [Size; 4] = [
+    Size {
+        rows: 256,
+        cols: 1024,
+    },
+    Size {
+        rows: 256,
+        cols: 1792,
+    },
+    Size {
+        rows: 1024,
+        cols: 4096,
+    },
+    Size {
+        rows: 1024,
+        cols: 8192,
+    },
+];
 const ROUNDS: usize = 6;
 const TARGET: Duration = Duration::from_millis(200);
 const SEED: u64 = 0x6b6e_0658;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    #[default]
+    Original,
+    Ple,
+    Ordered,
+}
+
+impl Mode {
+    fn shapes(self) -> &'static [Shape] {
+        match self {
+            Self::Original => &[Shape::Rref, Shape::RrefRight, Shape::Invert],
+            Self::Ple => &[Shape::Ple],
+            Self::Ordered => &[Shape::Ordered],
+        }
+    }
+
+    fn sizes(self, order: Option<usize>) -> Vec<Size> {
+        if let Some(order) = order {
+            return vec![Size::square(order)];
+        }
+        let mut sizes: Vec<_> = ORDERS.into_iter().map(Size::square).collect();
+        if self != Self::Original {
+            sizes.extend(RECTANGLES);
+        }
+        sizes
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct Size {
+    rows: usize,
+    cols: usize,
+}
+
+impl Size {
+    fn square(order: usize) -> Self {
+        Self {
+            rows: order,
+            cols: order,
+        }
+    }
+}
+
+impl fmt::Display for Size {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}×{}", self.rows, self.cols)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Shape {
     Rref,
     Invert,
-    /// `rref` with right-to-left pivots; last, so the other inputs keep their seeds.
+    /// `rref` with right-to-left pivots.
     RrefRight,
+    Ple,
+    Ordered,
+}
+
+impl Shape {
+    fn is_single_table(self) -> bool {
+        matches!(self, Self::RrefRight | Self::Ple | Self::Ordered)
+    }
+
+    /// Maximum table row length in words.
+    fn stride(self, size: Size) -> usize {
+        match self {
+            Self::Rref | Self::RrefRight | Self::Ple => size.cols.div_ceil(64),
+            Self::Invert => (2 * size.cols).div_ceil(64),
+            Self::Ordered => size.cols.div_ceil(64) + size.rows.div_ceil(64),
+        }
+    }
 }
 
 /// Part A, every round of which runs first, holds the default and the smallest
@@ -47,16 +135,17 @@ enum Part {
     B,
 }
 
-/// One round of one part's arms for one shape and order: the resume granule.
+/// One round of one part's arms for one shape and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct Unit {
     part: Part,
     shape: Shape,
-    order: usize,
+    #[serde(flatten)]
+    size: Size,
     round: usize,
 }
 
-/// An explicit schedule; `None` in its place is the default `rref` or `inv`.
+/// An explicit schedule. `None` selects the library default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct Schedule {
     bits: usize,
@@ -67,7 +156,8 @@ struct Schedule {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Configuration {
-    orders: Vec<usize>,
+    mode: Mode,
+    sizes: Vec<Size>,
     rounds: usize,
     target_ns: u64,
     l1d: usize,
@@ -104,20 +194,12 @@ enum Event {
     },
 }
 
-/// Row words of the eliminated matrix: the augmented one for inversion.
-fn stride(shape: Shape, order: usize) -> usize {
-    match shape {
-        Shape::Rref | Shape::RrefRight => order.div_ceil(64),
-        Shape::Invert => (2 * order).div_ceil(64),
-    }
-}
-
 /// `TableSchedule::tables` for every row suffix in words the elimination
 /// presents, longest first.
-fn tables_map(shape: Shape, order: usize, schedule: Schedule) -> Vec<usize> {
+fn tables_map(shape: Shape, size: Size, schedule: Schedule) -> Vec<usize> {
     let schedule = TableSchedule::new(schedule.bits, schedule.budget);
-    let stride = stride(shape, order);
-    (0..order.div_ceil(64))
+    let stride = shape.stride(size);
+    (0..size.cols.div_ceil(64))
         .map(|w| schedule.tables(stride - w))
         .collect()
 }
@@ -126,9 +208,9 @@ fn tables_map(shape: Shape, order: usize, schedule: Schedule) -> Vec<usize> {
 /// `bits`, including budget 0. Maps are monotone in the budget, so they change
 /// only at the budgets `k · 8 · suffix · 2^bits`; past the largest, where every
 /// suffix holds the fused maximum, the map no longer changes.
-fn ascending_schedules(shape: Shape, order: usize, bits: usize) -> Vec<Schedule> {
-    let stride = stride(shape, order);
-    let budgets: BTreeSet<usize> = (0..order.div_ceil(64))
+fn ascending_schedules(shape: Shape, size: Size, bits: usize) -> Vec<Schedule> {
+    let stride = shape.stride(size);
+    let budgets: BTreeSet<usize> = (0..size.cols.div_ceil(64))
         .flat_map(|w| {
             let table = ((stride - w) * 8) << bits;
             (2..).map(move |k| k * table).take_while(move |&budget| {
@@ -145,7 +227,7 @@ fn ascending_schedules(shape: Shape, order: usize, bits: usize) -> Vec<Schedule>
             tables: TableSchedule::new(bits, budget).tables(stride),
             budget,
         };
-        let map = tables_map(shape, order, schedule);
+        let map = tables_map(shape, size, schedule);
         if last.as_ref() != Some(&map) {
             schedules.push(schedule);
             last = Some(map);
@@ -154,14 +236,14 @@ fn ascending_schedules(shape: Shape, order: usize, bits: usize) -> Vec<Schedule>
     schedules
 }
 
-/// Part A is the default and every width, with one full-width table for right
-/// pivots and otherwise the smallest budget per first-stripe table count. Part
-/// B is every other distinct ascending schedule; right pivots have none.
-fn arms(part: Part, shape: Shape, order: usize) -> Vec<Option<Schedule>> {
-    let row_bytes = stride(shape, order) * 8;
+/// Part A includes the default and every width. For ascending elimination it
+/// includes the smallest budget per first-stripe table count, with other
+/// distinct ascending schedules in part B.
+fn arms(part: Part, shape: Shape, size: Size) -> Vec<Option<Schedule>> {
+    let row_bytes = shape.stride(size) * 8;
     let mut arms = if part == Part::A { vec![None] } else { vec![] };
     for bits in 1..=10 {
-        if shape == Shape::RrefRight {
+        if shape.is_single_table() {
             if part == Part::A {
                 arms.push(Some(Schedule {
                     bits,
@@ -172,7 +254,7 @@ fn arms(part: Part, shape: Shape, order: usize) -> Vec<Option<Schedule>> {
             continue;
         }
         arms.extend(
-            ascending_schedules(shape, order, bits)
+            ascending_schedules(shape, size, bits)
                 .into_iter()
                 .filter(|s| {
                     let first = s.budget == 0
@@ -186,12 +268,12 @@ fn arms(part: Part, shape: Shape, order: usize) -> Vec<Option<Schedule>> {
 }
 
 /// Every unit in run order: all of part A, then part B.
-fn plan(rounds: usize) -> Vec<(Unit, Vec<Option<Schedule>>)> {
+fn plan(mode: Mode, sizes: &[Size], rounds: usize) -> Vec<(Unit, Vec<Option<Schedule>>)> {
     let mut units = Vec::new();
     for part in [Part::A, Part::B] {
-        for order in ORDERS {
-            for shape in SHAPES {
-                let arms = arms(part, shape, order);
+        for &size in sizes {
+            for &shape in mode.shapes() {
+                let arms = arms(part, shape, size);
                 if arms.is_empty() {
                     continue;
                 }
@@ -199,7 +281,7 @@ fn plan(rounds: usize) -> Vec<(Unit, Vec<Option<Schedule>>)> {
                     let unit = Unit {
                         part,
                         shape,
-                        order,
+                        size,
                         round,
                     };
                     units.push((unit, arms.clone()));
@@ -233,25 +315,49 @@ fn l3_share(cpu: &str) -> io::Result<usize> {
     Ok((kib << 10) * threads_per_core / count(read("cache/index3/shared_cpu_list")?))
 }
 
+struct Input {
+    matrix: BitMatrix,
+    preference: Vec<usize>,
+}
+
 /// The first seeded matrix of the cell, full-rank for inversion.
-fn input(shape: Shape, order: usize) -> BitMatrix {
-    (0..)
+fn input(shape: Shape, size: Size) -> Input {
+    // PLE and ordered elimination share inputs; original square seeds stay fixed.
+    let input_shape = if shape == Shape::Ordered {
+        Shape::Ple
+    } else {
+        shape
+    };
+    let seed = SEED
+        ^ ((size.rows as u64) << 16)
+        ^ (((size.cols ^ size.rows) as u64) << 32)
+        ^ ((input_shape as u64) << 8);
+    let matrix = (0..)
         .map(|attempt: u64| {
-            let mut state = SEED ^ ((order as u64) << 16) ^ ((shape as u64) << 8) ^ attempt;
-            let mut matrix = BitMatrix::zeros(order, order);
-            for row in 0..order {
+            let mut state = seed ^ attempt;
+            let mut matrix = BitMatrix::zeros(size.rows, size.cols);
+            for row in 0..size.rows {
                 matrix
                     .row_words_mut(row)
                     .fill_with(|| splitmix64(&mut state));
             }
             matrix
         })
-        .find(|matrix| shape != Shape::Invert || matrix.rank() == order)
-        .expect("a random square matrix is invertible with probability above 1/4")
+        .find(|matrix| shape != Shape::Invert || matrix.rank() == size.rows)
+        .expect("a random square matrix is invertible with probability above 1/4");
+    let preference = if shape == Shape::Ordered {
+        (0..size.cols)
+            .step_by(2)
+            .chain((1..size.cols).step_by(2))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Input { matrix, preference }
 }
 
-fn call(shape: Shape, matrix: &BitMatrix, schedule: Option<Schedule>) {
-    let matrix = black_box(matrix);
+fn call(shape: Shape, input: &Input, schedule: Option<Schedule>) {
+    let matrix = black_box(&input.matrix);
     let table = |s: Schedule| TableSchedule::new(s.bits, s.budget);
     match (shape, schedule) {
         (Shape::Rref, None) => drop(black_box(matrix.rref_with_metadata())),
@@ -266,15 +372,29 @@ fn call(shape: Shape, matrix: &BitMatrix, schedule: Option<Schedule>) {
         )),
         (Shape::Invert, None) => drop(black_box(matrix.inv())),
         (Shape::Invert, Some(s)) => drop(black_box(matrix.inv_with_schedule(table(s)))),
+        (Shape::Ple, None) => drop(black_box(matrix.clone().ple())),
+        (Shape::Ple, Some(s)) => drop(black_box(matrix.clone().ple_with_schedule(table(s)))),
+        (Shape::Ordered, None) => drop(black_box(
+            ordered_column_elimination(matrix, black_box(&input.preference))
+                .expect("even columns followed by odd columns form a permutation"),
+        )),
+        (Shape::Ordered, Some(s)) => drop(black_box(
+            ordered_column_elimination_with_schedule(
+                matrix,
+                black_box(&input.preference),
+                table(s),
+            )
+            .expect("even columns followed by odd columns form a permutation"),
+        )),
     }
 }
 
 /// Calls until `target` has elapsed, at least once.
-fn time(shape: Shape, matrix: &BitMatrix, schedule: Option<Schedule>, target: Duration) -> Timing {
+fn time(shape: Shape, input: &Input, schedule: Option<Schedule>, target: Duration) -> Timing {
     let start = Instant::now();
     let mut calls = 0;
     while calls == 0 || start.elapsed() < target {
-        call(shape, matrix, schedule);
+        call(shape, input, schedule);
         calls += 1;
     }
     let ns_per_call = start.elapsed().as_nanos() as f64 / calls as f64;
@@ -292,7 +412,7 @@ fn estimate(unit: Unit, arms: usize, events: &[Event]) -> f64 {
     let slowest = events
         .iter()
         .filter_map(|event| match event {
-            Event::Round { unit: u, timings } if (u.shape, u.order) == (unit.shape, unit.order) => {
+            Event::Round { unit: u, timings } if (u.shape, u.size) == (unit.shape, unit.size) => {
                 Some(timings)
             }
             _ => None,
@@ -320,6 +440,8 @@ fn cpus_allowed() -> io::Result<String> {
 
 struct Args {
     output: PathBuf,
+    mode: Mode,
+    order: Option<usize>,
     dry_run: bool,
     budget_minutes: Option<u64>,
 }
@@ -327,14 +449,34 @@ struct Args {
 fn parse_args() -> io::Result<Args> {
     let usage = || {
         io::Error::other(
-            "usage: elimination-schedule --output DIR [--dry-run] [--budget-minutes N]",
+            "usage: elimination-schedule --output DIR [--mode original|ple|ordered] \
+             [--order 64|128|256|512|1024|2048|4096] [--dry-run] [--budget-minutes N]",
         )
     };
     let (mut output, mut dry_run, mut budget_minutes) = (None, false, None);
+    let (mut mode, mut order) = (Mode::default(), None);
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--output") => output = Some(PathBuf::from(args.next().ok_or_else(usage)?)),
+            Some("--mode") => {
+                mode = match args.next().as_deref().and_then(|value| value.to_str()) {
+                    Some("original") => Mode::Original,
+                    Some("ple") => Mode::Ple,
+                    Some("ordered") => Mode::Ordered,
+                    _ => return Err(usage()),
+                };
+            }
+            Some("--order") => {
+                order = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(|value| value.to_str())
+                        .and_then(|value| value.parse().ok())
+                        .filter(|value| ORDERS.contains(value))
+                        .ok_or_else(usage)?,
+                );
+            }
             Some("--dry-run") => dry_run = true,
             Some("--budget-minutes") => {
                 let value = args.next().ok_or_else(usage)?;
@@ -350,17 +492,21 @@ fn parse_args() -> io::Result<Args> {
     }
     Ok(Args {
         output: output.ok_or_else(usage)?,
+        mode,
+        order,
         dry_run,
         budget_minutes,
     })
 }
 
-fn default_schedule(shape: Shape, order: usize) -> String {
+fn default_schedule(shape: Shape, size: Size) -> String {
+    let order = size.rows;
     let schedule = match shape {
         Shape::Rref => TableSchedule::for_shape(order, order),
         Shape::RrefRight => TableSchedule::for_right_pivot(order, order),
         Shape::Invert if invert_route(order) == InvertRoute::Scalar => return "scalar".into(),
         Shape::Invert => TableSchedule::for_shape(order, 2 * order),
+        Shape::Ple | Shape::Ordered => return "library default".into(),
     };
     format!("b{} budget {}", schedule.table_bits, schedule.table_bytes)
 }
@@ -383,7 +529,7 @@ fn summary(
         if let Event::Round { unit, timings } = event {
             *done.entry(unit.part).or_default() += 1;
             for timing in timings {
-                let key = (unit.shape, unit.order, unit.part, timing.schedule);
+                let key = (unit.shape, unit.size, unit.part, timing.schedule);
                 samples
                     .entry(key)
                     .or_default()
@@ -429,29 +575,30 @@ fn summary(
         let done = done.get(&part).copied().unwrap_or(0);
         out += &format!("Part {part:?}: {done} of {total} units done.\n");
     }
-    for shape in SHAPES {
+    let sizes = &configuration.sizes;
+    for &shape in configuration.mode.shapes() {
         out += &format!(
-            "\n## {shape:?}\n\n| Order | Default schedule | Default | Best | Best arm | Default/best |\n|---:|---|---:|---:|---|---:|\n"
+            "\n## {shape:?}\n\n| Rows × cols | Default schedule | Default | Best | Best arm | Default/best |\n|---:|---|---:|---:|---|---:|\n"
         );
-        for order in ORDERS {
-            let Some(default) = stats.get(&(shape, order, Part::A, None)) else {
+        for &size in sizes {
+            let Some(default) = stats.get(&(shape, size, Part::A, None)) else {
                 continue;
             };
             let (best_key, best) = stats
                 .iter()
-                .filter(|(key, _)| key.0 == shape && key.1 == order)
+                .filter(|(key, _)| key.0 == shape && key.1 == size)
                 .min_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
                 .expect("the default arm is present");
             out += &format!(
-                "| {order} | {} | {:.1} | {:.1} | {} | {:.2} |\n",
-                default_schedule(shape, order),
+                "| {size} | {} | {:.1} | {:.1} | {} | {:.2} |\n",
+                default_schedule(shape, size),
                 default.0,
                 best.0,
                 label(best_key.3),
                 default.0 / best.0
             );
         }
-        out += "\nPart A, by first-stripe table count T:\n\n| Order | T |";
+        out += "\nPart A, by first-stripe table count T:\n\n| Rows × cols | T |";
         out += &(1..=10)
             .map(|bits| format!(" b{bits} |"))
             .collect::<String>();
@@ -462,14 +609,14 @@ fn summary(
             .keys()
             .filter_map(|key| key.3.map(|s| s.tables))
             .collect();
-        for order in ORDERS {
+        for &size in sizes {
             for &tables in &counts {
                 let cells: Vec<_> = (1..=10)
                     .map(|bits| {
                         stats
                             .iter()
                             .find(|(key, _)| {
-                                (key.0, key.1, key.2) == (shape, order, Part::A)
+                                (key.0, key.1, key.2) == (shape, size, Part::A)
                                     && key.3.is_some_and(|s| (s.bits, s.tables) == (bits, tables))
                             })
                             .map_or(" |".into(), |(_, (median, min, max))| {
@@ -478,25 +625,25 @@ fn summary(
                     })
                     .collect();
                 if cells.iter().any(|cell| cell != " |") {
-                    out += &format!("| {order} | {tables} |{}\n", cells.concat());
+                    out += &format!("| {size} | {tables} |{}\n", cells.concat());
                 }
             }
         }
-        if shape == Shape::RrefRight {
+        if shape.is_single_table() {
             continue;
         }
         out += "\nPart B, the best arm per width as median, first-stripe count and budget, \
-                over the arms timed:\n\n| Order | Arms |";
+                over the arms timed:\n\n| Rows × cols | Arms |";
         out += &(1..=10)
             .map(|bits| format!(" b{bits} |"))
             .collect::<String>();
         out += "\n|---:|---:|";
         out += &"---|".repeat(10);
         out.push('\n');
-        for order in ORDERS {
+        for &size in sizes {
             let cell = stats
                 .iter()
-                .filter(|(key, _)| (key.0, key.1, key.2) == (shape, order, Part::B));
+                .filter(|(key, _)| (key.0, key.1, key.2) == (shape, size, Part::B));
             let arms = cell.clone().count();
             if arms == 0 {
                 continue;
@@ -512,17 +659,17 @@ fn summary(
                         })
                 })
                 .collect();
-            out += &format!("| {order} | {arms} |{cells}\n");
+            out += &format!("| {size} | {arms} |{cells}\n");
         }
     }
     out
 }
 
-/// Prints arm counts and full-run estimates per part, shape and order, from
+/// Prints arm counts and full-run estimates per part, shape and size, from
 /// the one call per arm a dry run times.
 fn report_dry_run(events: &[Event], plan: &[(Unit, Vec<Option<Schedule>>)]) {
     let target = TARGET.as_secs_f64();
-    let mut seconds: BTreeMap<(Part, Shape, usize), f64> = BTreeMap::new();
+    let mut seconds: BTreeMap<(Part, Shape, Size), f64> = BTreeMap::new();
     for event in events {
         if let Event::Round { unit, timings } = event {
             let round: f64 = timings
@@ -530,14 +677,14 @@ fn report_dry_run(events: &[Event], plan: &[(Unit, Vec<Option<Schedule>>)]) {
                 .map(|timing| (timing.ns_per_call / 1e9).max(target))
                 .sum();
             *seconds
-                .entry((unit.part, unit.shape, unit.order))
+                .entry((unit.part, unit.shape, unit.size))
                 .or_default() += round;
         }
     }
-    println!("part shape order arms round_min full_min");
+    println!("part shape size arms round_min full_min");
     let mut totals: BTreeMap<Part, (usize, f64, f64)> = BTreeMap::new();
     for (unit, arms) in plan.iter().filter(|(unit, _)| unit.round == 1) {
-        let round = seconds.get(&(unit.part, unit.shape, unit.order)).copied();
+        let round = seconds.get(&(unit.part, unit.shape, unit.size)).copied();
         let total = totals.entry(unit.part).or_default();
         total.0 += arms.len();
         if let Some(round) = round {
@@ -548,7 +695,7 @@ fn report_dry_run(events: &[Event], plan: &[(Unit, Vec<Option<Schedule>>)]) {
             "{:?} {:?} {} {} {} {}",
             unit.part,
             unit.shape,
-            unit.order,
+            unit.size,
             arms.len(),
             round.map_or("-".into(), |r| format!("{:.1}", r / 60.0)),
             round.map_or("-".into(), |r| format!("{:.1}", ROUNDS as f64 * r / 60.0)),
@@ -566,11 +713,12 @@ fn report_dry_run(events: &[Event], plan: &[(Unit, Vec<Option<Schedule>>)]) {
 fn run() -> io::Result<()> {
     let Args {
         output,
+        mode,
+        order,
         dry_run,
         budget_minutes,
     } = parse_args()?;
     let started = Instant::now();
-    let caches = host_caches();
     let cpus = cpus_allowed()?;
     // A dry run times one call per arm, from which a full run is estimated.
     let (rounds, target) = if dry_run {
@@ -578,8 +726,12 @@ fn run() -> io::Result<()> {
     } else {
         (ROUNDS, TARGET)
     };
+    let sizes = mode.sizes(order);
+    let plan = plan(mode, &sizes, rounds);
+    let caches = host_caches();
     let configuration = Configuration {
-        orders: ORDERS.to_vec(),
+        mode,
+        sizes,
         rounds,
         target_ns: target.as_nanos() as u64,
         l1d: caches.l1d,
@@ -617,11 +769,10 @@ fn run() -> io::Result<()> {
             _ => None,
         })
         .collect();
-    let plan = plan(rounds);
     // A dry run's clock says nothing about a full run, so it counts the
     // estimates of the units it has timed instead.
     let mut estimated = 0.0;
-    let mut matrix: Option<((Shape, usize), BitMatrix)> = None;
+    let mut cell_input: Option<((Shape, Size), Input)> = None;
     let pending = plan.iter().filter(|(unit, _)| !done.contains(unit));
     for (started_units, (unit, arms)) in pending.enumerate() {
         let estimate = estimate(*unit, arms.len(), &events);
@@ -641,19 +792,19 @@ fn run() -> io::Result<()> {
             }
         }
         estimated += estimate;
-        let cell = (unit.shape, unit.order);
-        if matrix.as_ref().is_none_or(|(key, _)| *key != cell) {
-            matrix = Some((cell, input(unit.shape, unit.order)));
+        let cell = (unit.shape, unit.size);
+        if cell_input.as_ref().is_none_or(|(key, _)| *key != cell) {
+            cell_input = Some((cell, input(unit.shape, unit.size)));
         }
-        let (_, matrix) = matrix.as_ref().expect("the cell's matrix is built");
+        let (_, input) = cell_input.as_ref().expect("the cell's input is built");
         let mut arms = arms.clone();
         if unit.round % 2 == 0 {
             arms.reverse();
         }
-        call(unit.shape, matrix, arms[0]);
+        call(unit.shape, input, arms[0]);
         let timings = arms
             .into_iter()
-            .map(|schedule| time(unit.shape, matrix, schedule, target))
+            .map(|schedule| time(unit.shape, input, schedule, target))
             .collect();
         let event = Event::Round {
             unit: *unit,
@@ -691,6 +842,7 @@ mod tests {
         let row_bytes = match shape {
             Shape::Rref | Shape::RrefRight => order / 8,
             Shape::Invert => order / 4,
+            _ => unreachable!("only the original shapes are in the reference enumeration"),
         };
         let mut arms = vec![None];
         for bits in 1..=10 {
@@ -727,10 +879,10 @@ mod tests {
     /// Without ef2769609's per-core L3 cap, part A is its enumeration.
     #[test]
     fn part_a_is_the_ef2769609_enumeration() {
-        for shape in SHAPES {
+        for &shape in Mode::Original.shapes() {
             for order in ORDERS {
                 assert_eq!(
-                    arms(Part::A, shape, order),
+                    arms(Part::A, shape, Size::square(order)),
                     ef2769609_arms(shape, order, usize::MAX),
                     "{shape:?} {order}"
                 );
@@ -740,7 +892,8 @@ mod tests {
 
     #[test]
     fn budgets_diverging_after_the_first_stripe_are_distinct_arms() {
-        let all = ascending_schedules(Shape::Rref, 128, 4);
+        let size = Size::square(128);
+        let all = ascending_schedules(Shape::Rref, size, 4);
         for budget in [512, 640] {
             assert!(
                 all.contains(&Schedule {
@@ -751,7 +904,7 @@ mod tests {
                 "budget {budget}"
             );
         }
-        assert!(arms(Part::B, Shape::Rref, 128).contains(&Some(Schedule {
+        assert!(arms(Part::B, Shape::Rref, size).contains(&Some(Schedule {
             bits: 4,
             tables: 2,
             budget: 640
@@ -762,11 +915,12 @@ mod tests {
     fn every_arm_has_a_distinct_map() {
         for shape in [Shape::Rref, Shape::Invert] {
             for order in ORDERS {
+                let size = Size::square(order);
                 let mut maps = BTreeSet::new();
                 for part in [Part::A, Part::B] {
-                    for schedule in arms(part, shape, order).into_iter().flatten() {
+                    for schedule in arms(part, shape, size).into_iter().flatten() {
                         assert!(
-                            maps.insert((schedule.bits, tables_map(shape, order, schedule))),
+                            maps.insert((schedule.bits, tables_map(shape, size, schedule))),
                             "{shape:?} {order} {schedule:?}"
                         );
                     }
@@ -779,13 +933,14 @@ mod tests {
     fn every_budget_maps_to_an_arm_at_most_its_size() {
         for shape in [Shape::Rref, Shape::Invert] {
             for order in [64, 128, 256] {
+                let size = Size::square(order);
                 for bits in 1..=10 {
-                    let schedules = ascending_schedules(shape, order, bits);
+                    let schedules = ascending_schedules(shape, size, bits);
                     let step = (8 << bits) / 4;
-                    for budget in (0..=9 * stride(shape, order) * (8 << bits)).step_by(step) {
+                    for budget in (0..=9 * shape.stride(size) * (8 << bits)).step_by(step) {
                         let map = tables_map(
                             shape,
-                            order,
+                            size,
                             Schedule {
                                 bits,
                                 tables: 0,
@@ -798,12 +953,44 @@ mod tests {
                             .find(|s| s.budget <= budget)
                             .expect("budget 0 is an arm");
                         assert_eq!(
-                            tables_map(shape, order, *arm),
+                            tables_map(shape, size, *arm),
                             map,
                             "{shape:?} {order} b{bits} {budget}"
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn new_modes_sweep_every_width_once_per_size_and_round() {
+        for (mode, shape) in [(Mode::Ple, Shape::Ple), (Mode::Ordered, Shape::Ordered)] {
+            let sizes = mode.sizes(None);
+            assert!(ORDERS.into_iter().all(|n| sizes.contains(&Size::square(n))));
+            assert!(RECTANGLES.iter().all(|size| sizes.contains(size)));
+            assert_eq!(mode.sizes(Some(64)), vec![Size::square(64)]);
+            let plan = plan(mode, &sizes, ROUNDS);
+            assert_eq!(plan.len(), sizes.len() * ROUNDS);
+            let mut units = BTreeSet::new();
+            for (unit, arms) in plan {
+                assert!(units.insert(unit));
+                assert_eq!(unit.part, Part::A);
+                assert_eq!(unit.shape, shape);
+                assert_eq!(arms[0], None);
+                let row_bytes = match mode {
+                    Mode::Ple => unit.size.cols / 8,
+                    Mode::Ordered => (unit.size.cols + unit.size.rows) / 8,
+                    Mode::Original => unreachable!(),
+                };
+                assert!(arms
+                    .into_iter()
+                    .skip(1)
+                    .eq((1..=10).map(|bits| Some(Schedule {
+                        bits,
+                        tables: 1,
+                        budget: row_bytes << bits,
+                    }))));
             }
         }
     }
