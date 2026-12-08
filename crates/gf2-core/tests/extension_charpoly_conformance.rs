@@ -309,6 +309,82 @@ fn interleaved_chain_buffers_match<F: PanelCarrier>(zero: &F, element: &impl Fn(
     }
 }
 
+#[test]
+fn many_open_chain_buffers_match_field_polys() {
+    const BUFFER_COUNT: usize = 17;
+    let zero = Fq2Large::zero();
+    let one = FieldPoly::one_like(&zero);
+    let x = FieldPoly::new(vec![zero, Fq2Large::one()]);
+    let mut arith = Fq2Large::try_make_chain_poly_arith(BUFFER_COUNT + 2).unwrap();
+    arith.push_one();
+    let mut buffers: Vec<_> = (0..BUFFER_COUNT)
+        .map(|_| {
+            let mut buf = arith.alloc_buf(2);
+            arith.shift_x_last_into(&mut buf);
+            buf
+        })
+        .collect();
+    let mut expected = vec![x.clone(); BUFFER_COUNT];
+    let order = (0..BUFFER_COUNT).map(|i| (5 * i) % BUFFER_COUNT);
+    for i in order.clone() {
+        let alpha = Fq2Large::new(Fp::new((i + 1) as u64), Fp::one());
+        arith.sub_scaled_into(&mut buffers[i], &alpha, 0);
+        expected[i] = &expected[i] - &one.mul_scalar(&alpha);
+    }
+    arith.push_buf(&buffers[0]);
+    for (i, (buf, poly)) in buffers.iter().zip(&expected).enumerate() {
+        assert_eq!(arith.finish_buf(buf, &zero), *poly, "initial buffer {i}");
+    }
+
+    let pushed = expected[0].clone();
+    // The push activated buffer 0. Buffer 1 is still parked when restarted.
+    for i in [0, 1] {
+        arith.shift_x_last_into(&mut buffers[i]);
+        expected[i] = &x * &pushed;
+        assert_eq!(
+            arith.finish_buf(&buffers[i], &zero),
+            expected[i],
+            "restarted buffer {i}"
+        );
+    }
+    for i in order {
+        let alpha = Fq2Large::new(Fp::new((i + 1) as u64), Fp::zero());
+        arith.sub_scaled_into(&mut buffers[i], &alpha, 1);
+        expected[i] = &expected[i] - &pushed.mul_scalar(&alpha);
+    }
+    for (i, (buf, poly)) in buffers.iter().zip(&expected).enumerate() {
+        arith.push_buf(buf);
+        assert_eq!(arith.finish_buf(buf, &zero), *poly, "final buffer {i}");
+    }
+    assert_eq!(arith.len(), BUFFER_COUNT + 2);
+}
+
+#[test]
+#[should_panic(expected = "ChainPolyArith: buffer was not started by shift_x_last_into")]
+fn chain_poly_arith_rejects_released_active_buffer() {
+    let mut arith = Fq2Large::try_make_chain_poly_arith(2).unwrap();
+    arith.push_one();
+    let mut buf = arith.alloc_buf(1);
+    arith.shift_x_last_into(&mut buf);
+    let released = buf.clone();
+    arith.shift_x_last_into(&mut buf);
+    let _ = arith.finish_buf(&released, &Fq2Large::zero());
+}
+
+#[test]
+#[should_panic(expected = "ChainPolyArith: buffer was not started by shift_x_last_into")]
+fn chain_poly_arith_rejects_released_parked_buffer() {
+    let mut arith = Fq2Large::try_make_chain_poly_arith(2).unwrap();
+    arith.push_one();
+    let mut buf = arith.alloc_buf(1);
+    let mut other = arith.alloc_buf(1);
+    arith.shift_x_last_into(&mut buf);
+    arith.shift_x_last_into(&mut other);
+    let mut released = buf.clone();
+    arith.shift_x_last_into(&mut buf);
+    arith.sub_scaled_into(&mut released, &Fq2Large::one(), 0);
+}
+
 /// The shared contract every carrier runs over `orders`. `const_empty` is
 /// `false` for a runtime-context carrier, whose order-0 `charpoly` panics on
 /// both routes.
