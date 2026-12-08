@@ -1,0 +1,13 @@
+[package]
+name = "elimination-schedule"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+description = "Sweep GF(2) elimination table schedules"
+
+[dependencies]
+experiments-common = { path = "../common" }
+gf2-core = { path = "../../crates/gf2-core", default-features = false, features = ["simd"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
