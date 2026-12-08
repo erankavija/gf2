@@ -34,18 +34,25 @@ pub struct RrefResult {
 /// Both pivot directions use an M4RI-style (`@/citation/AlbrechtBard2026`)
 /// blocked schedule: pivot rows are collected in stripes, tables of row
 /// combinations are built, and each non-pivot row clears the stripe with at
-/// most one table-row XOR per table. [`TableSchedule::for_shape`] sizes the
-/// stripes; [`rref_with_schedule`] takes another schedule.
+/// most one table-row XOR per table. Left pivots use [`TableSchedule::for_shape`].
+///
+/// With right pivots, one full-width table stays resident while the rows stream
+/// through it once per stripe. The width is the smallest `b` in `1..=10`
+/// minimising `(2^b + rows) / b`, capped so the table's `8·⌈cols/64⌉·2^b` bytes
+/// fit in a quarter of L2, leaving room for the rows. The minimum width is one.
+/// The 2026-12-08 shape sweep recorded on @/issue/6b6e0658 motivated this
+/// rule. [`rref_with_schedule`] overrides either default.
 ///
 /// # Complexity
 ///
 /// O(m² × n / 64) word operations for dense `m × n` matrices.
 pub fn rref(matrix: &BitMatrix, pivot_from_right: bool) -> RrefResult {
-    rref_with_schedule(
-        matrix,
-        pivot_from_right,
-        TableSchedule::for_shape(matrix.rows(), matrix.cols()),
-    )
+    let schedule = if pivot_from_right {
+        TableSchedule::for_right_pivots(matrix.rows(), matrix.cols())
+    } else {
+        TableSchedule::for_shape(matrix.rows(), matrix.cols())
+    };
+    rref_with_schedule(matrix, pivot_from_right, schedule)
 }
 
 /// Runs [`rref`] with one table of `block_size` pivots per stripe, clamped to
@@ -74,9 +81,9 @@ pub(crate) fn default_block_size(cols: usize) -> usize {
 ///
 /// A table holds the combinations of up to `table_bits` pivot rows. Ascending
 /// elimination can fuse several tables, each covering `table_bits` consecutive
-/// columns. A stripe fits in `table_bytes`, one 64-column window and the eight
-/// tables of one row update. A budget below two tables, and every
-/// other column order, gives one table per stripe.
+/// columns. The table count per ascending stripe is bounded by `table_bytes`,
+/// one 64-column window and the eight tables of one row update, with a minimum
+/// of one table. Right pivots use one full-width table per stripe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableSchedule {
     /// Pivots per combination table, clamped to `1..=10`.
@@ -95,8 +102,8 @@ impl TableSchedule {
         }
     }
 
-    /// The default for a `rows × cols` matrix, from the detected per-core
-    /// caches.
+    /// The default for left-pivot [`rref`] and blocked inversion, from the
+    /// matrix shape and detected per-core caches.
     ///
     /// With rows of `r = 8·⌈cols/64⌉` bytes, `table_bits` is the `b ≤ 10`
     /// minimising `(2^b + rows) / b`, the table builds plus row applications
@@ -114,26 +121,46 @@ impl TableSchedule {
 
     fn for_caches(rows: usize, cols: usize, caches: crate::compute::HostCaches) -> Self {
         let row_bytes = cols.div_ceil(64) * 8;
-        let count_bits = (1..=10usize)
+        let count_bits = Self::count_bits(rows);
+        if rows.saturating_mul(row_bytes) <= caches.l2 {
+            let bits = count_bits.min(Self::cache_bits(2, row_bytes, caches.l1d));
+            Self::new(bits, 2 * (row_bytes << bits))
+        } else {
+            let bits = count_bits.min(Self::cache_bits(FUSED_SOURCES, row_bytes, caches.l2));
+            Self::new(bits, caches.l2)
+        }
+    }
+
+    fn for_right_pivots(rows: usize, cols: usize) -> Self {
+        Self::for_right_pivots_with_caches(rows, cols, crate::tuning::host_caches())
+    }
+
+    fn for_right_pivots_with_caches(
+        rows: usize,
+        cols: usize,
+        caches: crate::compute::HostCaches,
+    ) -> Self {
+        let row_bytes = cols.div_ceil(64) * 8;
+        let bits = Self::count_bits(rows).min(Self::cache_bits(1, row_bytes, caches.l2 / 4));
+        Self::new(bits, row_bytes << bits)
+    }
+
+    fn count_bits(rows: usize) -> usize {
+        (1..=10usize)
             .min_by(|&a, &b| {
                 let cost =
                     |bits: usize, other: usize| ((1u128 << bits) + rows as u128) * other as u128;
                 cost(a, b).cmp(&cost(b, a))
             })
-            .unwrap_or(1);
-        let cache_bits = |tables: usize, capacity: usize| {
-            (1..=10)
-                .rev()
-                .find(|&bits| tables.saturating_mul(row_bytes << bits) <= capacity)
-                .unwrap_or(1)
-        };
-        if rows.saturating_mul(row_bytes) <= caches.l2 {
-            let bits = count_bits.min(cache_bits(2, caches.l1d));
-            Self::new(bits, 2 * (row_bytes << bits))
-        } else {
-            let bits = count_bits.min(cache_bits(FUSED_SOURCES, caches.l2));
-            Self::new(bits, caches.l2)
-        }
+            .unwrap_or(1)
+    }
+
+    fn cache_bits(tables: usize, row_bytes: usize, capacity: usize) -> usize {
+        let bytes_per_table = capacity / tables;
+        (1..=10)
+            .rev()
+            .find(|&bits| row_bytes <= bytes_per_table >> bits)
+            .unwrap_or(1)
     }
 
     fn bits(self) -> usize {
@@ -149,7 +176,8 @@ impl TableSchedule {
     }
 }
 
-/// Runs [`rref`] with an explicit [`TableSchedule`].
+/// Runs [`rref`] with an explicit [`TableSchedule`]. Right pivots use only
+/// `table_bits`.
 ///
 /// # Complexity
 ///
@@ -1044,6 +1072,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn right_pivot_default_schedule_fits_one_table_in_a_quarter_of_l2() {
+        let check = |rows, cols: usize| {
+            let row_bytes = cols.div_ceil(64) * 8;
+            let bits = count_bits(rows).min(cache_bits(1, row_bytes, CACHES.l2 / 4));
+            let schedule = TableSchedule::for_right_pivots_with_caches(rows, cols, CACHES);
+            assert_eq!(
+                schedule,
+                TableSchedule::new(bits, row_bytes << bits),
+                "{rows} x {cols}"
+            );
+            bits
+        };
+        let boundaries = [0, 1, 63, 64, 65];
+        for rows in boundaries {
+            for cols in boundaries {
+                check(rows, cols);
+            }
+        }
+        let rows = 4096;
+        assert!(check(rows, 65536) < count_bits(rows));
+        assert_eq!(check(rows, 8 * CACHES.l2), 1);
+    }
+
     /// Missing pivots include both zero columns and copies of earlier columns
     /// with set bits above the stripe. Rows of 577 and 700 columns reach the
     /// SIMD table update.
@@ -1094,6 +1146,16 @@ mod tests {
                     rank,
                 };
                 let right_baseline = rref_with_schedule(&input, true, TableSchedule::new(1, 0));
+                assert_eq!(rref(&input, true), right_baseline, "{rows} x {cols}");
+                let row_bytes = cols.div_ceil(64) * 8;
+                for table_bits in 1..=10 {
+                    let schedule = TableSchedule::new(table_bits, row_bytes << table_bits);
+                    assert_eq!(
+                        rref_with_schedule(&input, true, schedule),
+                        right_baseline,
+                        "{rows} x {cols} bits={table_bits}"
+                    );
+                }
                 for table_bits in [1, 4, 8, 10] {
                     for table_bytes in [0, 1 << 10, 1 << 16, usize::MAX] {
                         let schedule = TableSchedule::new(table_bits, table_bytes);
