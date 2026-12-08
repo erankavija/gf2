@@ -380,6 +380,7 @@ fn warm_dense_ple_cells() {
     on_serial_worker(|| {
         warm_dense_ple_requests_outputs(|i, j| Gf256::<Poly11d>::new((mix(i, j) % 256) as u8));
         warm_dense_ple_requests_outputs(|i, j| Fp::<251>::new((mix(i, j) % 251) as u64));
+        warm_dense_ple_requests_outputs(|i, j| Fp::<65521>::new((mix(i, j) % 65521) as u64));
     });
 }
 
