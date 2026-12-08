@@ -82,13 +82,16 @@ pub type MediumPrimeSpmmFn = fn(&[usize], &[usize], &[u16], &[u16], usize, u16, 
 /// Whole-GEMM panel kernel for medium-prime `Fp<P>` with `P ∈ (251,
 /// 65535]`. Computes `c[i*n + j] = (∑_t a[i*k + t] * bt[j*k + t]) mod p`
 /// for every `(i, j) ∈ [0, m) × [0, n)`. Inputs are canonical u16
-/// residues. The transpose `bt` is `n × k` row-major.
+/// residues. The transpose `bt` is `n × k` row-major. The packed operand
+/// panels live in the last argument, whose contents on entry are ignored;
+/// a buffer kept across calls spares their allocation.
 ///
 /// # Panics
 ///
 /// Panics unless `a.len() == m * k`, `bt.len() == n * k` and
 /// `c.len() == m * n`.
-pub type MediumPrimeGemmPanelFn = fn(&[u16], &[u16], usize, usize, usize, u16, &mut [u16]);
+pub type MediumPrimeGemmPanelFn =
+    fn(&[u16], &[u16], usize, usize, usize, u16, &mut [u16], &mut Vec<u16>);
 
 /// Bundle of AVX2 batch operations for medium-prime `Fp<P>`.
 ///
@@ -246,9 +249,19 @@ fn spmm_safe(
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-fn gemm_panel_safe(a: &[u16], bt: &[u16], m: usize, k: usize, n: usize, p: u16, c: &mut [u16]) {
+#[allow(clippy::too_many_arguments)]
+fn gemm_panel_safe(
+    a: &[u16],
+    bt: &[u16],
+    m: usize,
+    k: usize,
+    n: usize,
+    p: u16,
+    c: &mut [u16],
+    pack: &mut Vec<u16>,
+) {
     // SAFETY: detection requires AVX2, and the leaf checks the shapes.
-    unsafe { crate::x86::fp_medium::fp_medium_gemm_panel(a, bt, m, k, n, p, c) }
+    unsafe { crate::x86::fp_medium::fp_medium_gemm_panel(a, bt, m, k, n, p, c, pack) }
 }
 
 /// Detects the panel GEMM kernel with a chunk cap for conformance tests.
@@ -269,7 +282,7 @@ pub fn detect_gemm_panel_with_chunk() -> Option<MediumPrimeGemmPanelWithChunkFn>
 /// nonempty product.
 #[cfg(feature = "test-support")]
 pub type MediumPrimeGemmPanelWithChunkFn =
-    fn(&[u16], &[u16], usize, usize, usize, u16, usize, &mut [u16]);
+    fn(&[u16], &[u16], usize, usize, usize, u16, usize, &mut [u16], &mut Vec<u16>);
 
 #[cfg(all(
     feature = "test-support",
@@ -285,10 +298,11 @@ fn gemm_panel_chunked(
     p: u16,
     cap: usize,
     c: &mut [u16],
+    pack: &mut Vec<u16>,
 ) {
     // SAFETY: detection requires AVX2, the leaf checks the shapes, and the
     // caller supplies the cap and residues.
-    unsafe { crate::x86::fp_medium::fp_medium_gemm_panel_chunked(a, bt, m, k, n, p, cap, c) }
+    unsafe { crate::x86::fp_medium::fp_medium_gemm_panel_chunked(a, bt, m, k, n, p, cap, c, pack) }
 }
 
 #[cfg(test)]

@@ -837,6 +837,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         col_hi: usize,
         perm: &mut [usize],
         pivot_cols: &mut Vec<usize>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
         simd_ops::fp_try_ple_panel_base::<P>(
             matrix,
@@ -846,6 +847,7 @@ impl<const P: u64> FiniteField for Fp<P> {
             col_hi,
             perm,
             pivot_cols,
+            scratch,
         )
     }
 

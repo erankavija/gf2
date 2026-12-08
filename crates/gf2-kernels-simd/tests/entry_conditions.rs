@@ -510,13 +510,11 @@ fn small_prime_f32_gemm_rejects_wrapping_shape() {
 #[test]
 fn medium_prime_gemm_panel_rejects_wrapping_shape() {
     let fns = detected!(fp_medium::detect());
-    whole_gemm_cases!(
-        fns.gemm_panel_fn,
-        "fp_medium_gemm_panel",
-        1u16,
-        257u16,
-        0u16
-    );
+    let kernel = fns.gemm_panel_fn;
+    let with_pack = |a: &[u16], bt: &[u16], m, k, n, p, c: &mut [u16]| {
+        kernel(a, bt, m, k, n, p, c, &mut Vec::new())
+    };
+    whole_gemm_cases!(with_pack, "fp_medium_gemm_panel", 1u16, 257u16, 0u16);
 }
 
 #[test]

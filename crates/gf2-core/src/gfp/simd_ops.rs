@@ -981,34 +981,60 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     };
     // One call site keeps the tile loop in a single copy.
     let mut own = None;
-    let FpSchurScratch { left, right } = match scratch {
-        Some(part) => part.get::<FpSchurScratch>(),
-        None => own.insert(FpSchurScratch {
+    let FpScratch { left, right, .. } = match scratch {
+        Some(part) => part.get::<FpScratch<P>>(),
+        None => own.insert(FpScratch {
             left: GEMM_SMALL_F32_A_SCRATCH.with_borrow_mut(std::mem::take),
             right: GEMM_SMALL_F32_BT_SCRATCH.with_borrow_mut(std::mem::take),
+            panel: PanelScratch::default(),
         }),
     };
     let used = tiles(left, right);
-    if let Some(FpSchurScratch { left, right }) = own {
+    if let Some(FpScratch { left, right, .. }) = own {
         GEMM_SMALL_F32_A_SCRATCH.set(left);
         GEMM_SMALL_F32_BT_SCRATCH.set(right);
     }
     used
 }
 
-/// The packed operand panels of [`fp_try_schur_update`], kept in a caller's
-/// elimination workspace.
+/// The packed operand panels of [`fp_try_schur_update`] and the buffers of
+/// [`fp_try_ple_panel_base`], kept in a caller's elimination workspace.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[derive(Default)]
-struct FpSchurScratch {
+struct FpScratch<const P: u64> {
     left: Vec<f32>,
     right: Vec<f32>,
+    panel: PanelScratch<P>,
+}
+
+/// The canonical window and the permutation buffers of one panel base.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[derive(Default)]
+struct PanelScratch<const P: u64> {
+    bytes: Vec<u8>,
+    words: Vec<u16>,
+    row_perm: Vec<usize>,
+    pivot_cols: Vec<usize>,
+    indices: Vec<usize>,
+    cycle: Vec<usize>,
+    visited: Vec<bool>,
+    cells: Vec<Fp<P>>,
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
-impl crate::field::panel_gemm::RetainedWorkspace for FpSchurScratch {
+impl<const P: u64> crate::field::panel_gemm::RetainedWorkspace for FpScratch<P> {
     fn idle_buffer_bytes(&mut self) -> usize {
+        let panel = &self.panel;
         (self.left.capacity() + self.right.capacity()) * size_of::<f32>()
+            + panel.bytes.capacity()
+            + panel.words.capacity() * size_of::<u16>()
+            + (panel.row_perm.capacity()
+                + panel.pivot_cols.capacity()
+                + panel.indices.capacity()
+                + panel.cycle.capacity())
+                * size_of::<usize>()
+            + panel.visited.capacity()
+            + panel.cells.capacity() * size_of::<Fp<P>>()
     }
 }
 
@@ -2080,24 +2106,26 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
             MEDIUM_A_SCRATCH.with_borrow_mut(|a_u16| {
                 GEMM_MEDIUM_BT_SCRATCH.with_borrow_mut(|bt_u16| {
                     MEDIUM_OUT_SCRATCH.with_borrow_mut(|out_u16| {
-                        a_u16.resize(m * k, 0u16);
-                        bt_u16.resize(n * k, 0u16);
-                        out_u16.resize(m * n, 0u16);
-                        for (dst, src) in a_u16.iter_mut().zip(a.iter()) {
-                            *dst = src.raw_storage() as u16;
-                        }
-                        for (dst, src) in bt_u16.iter_mut().zip(b_t.iter()) {
-                            *dst = src.raw_storage() as u16;
-                        }
+                        GEMM_MEDIUM_PACK_SCRATCH.with_borrow_mut(|pack| {
+                            a_u16.resize(m * k, 0u16);
+                            bt_u16.resize(n * k, 0u16);
+                            out_u16.resize(m * n, 0u16);
+                            for (dst, src) in a_u16.iter_mut().zip(a.iter()) {
+                                *dst = src.raw_storage() as u16;
+                            }
+                            for (dst, src) in bt_u16.iter_mut().zip(b_t.iter()) {
+                                *dst = src.raw_storage() as u16;
+                            }
 
-                        (fns.gemm_panel_fn)(a_u16, bt_u16, m, k, n, P as u16, out_u16);
+                            (fns.gemm_panel_fn)(a_u16, bt_u16, m, k, n, P as u16, out_u16, pack);
 
-                        for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
-                            let r2_sum = word as u128;
-                            let r_sum = super::montgomery::redc::<P>(r2_sum);
-                            *slot = Fp::<P>::from_raw_storage(r_sum);
-                        }
-                        true
+                            for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
+                                let r2_sum = word as u128;
+                                let r_sum = super::montgomery::redc::<P>(r2_sum);
+                                *slot = Fp::<P>::from_raw_storage(r_sum);
+                            }
+                            true
+                        })
                     })
                 })
             })
@@ -2203,6 +2231,9 @@ thread_local! {
     static GEMM_MEDIUM_BT_SCRATCH: std::cell::RefCell<Vec<u16>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static MEDIUM_OUT_SCRATCH: std::cell::RefCell<Vec<u16>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    // The packed panels of the u16 GEMM kernel.
+    static GEMM_MEDIUM_PACK_SCRATCH: std::cell::RefCell<Vec<u16>> =
         const { std::cell::RefCell::new(Vec::new()) };
     // The f64 cascade shares `MEDIUM_OUT_SCRATCH` for its output.
     static GEMM_MEDIUM_F64_A_SCRATCH: std::cell::RefCell<Vec<f64>> =
@@ -3085,7 +3116,10 @@ pub(crate) fn fp_small_gemm_classical_available<const P: u64>() -> bool {
 /// Returns `Some(rank)` on success; `None` when the kernel declined
 /// (e.g. `P >= 65536`, the `simd` feature disabled, AVX2 unavailable at
 /// runtime). The caller falls back to `ple_base_direct` in this case.
-#[cfg(feature = "simd")]
+/// The buffers come from `scratch`, the caller's elimination workspace, or
+/// are allocated for this call when it is `None`.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fp_try_ple_panel_base<const P: u64>(
     matrix: &mut [Fp<P>],
     parent_cols: usize,
@@ -3094,7 +3128,13 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
     col_hi: usize,
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
+    scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> Option<usize> {
+    let mut own = None;
+    let scratch = match scratch {
+        Some(part) => &mut part.get::<FpScratch<P>>().panel,
+        None => own.insert(PanelScratch::default()),
+    };
     if fp_medium_eligible::<P>() {
         return fp_try_ple_panel_base_medium::<P>(
             matrix,
@@ -3104,6 +3144,7 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
             col_hi,
             perm,
             pivot_cols,
+            scratch,
         );
     }
     if !fp_small_enabled::<P>() {
@@ -3132,18 +3173,29 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
     let to_mont = tables.to_mont.as_slice();
     let inv_table = tables.inv_table.as_slice();
 
-    let mut window: Vec<u8> = Vec::with_capacity(m * win);
+    // Row slices, not per-cell pushes and indexing: per-cell forms through
+    // the lent buffers cost extra loads and stores per cell.
+    let mut window = std::mem::take(&mut scratch.bytes);
+    window.clear();
+    window.reserve(m * win);
     for r in 0..m {
         let row_base = r * parent_cols + col_lo;
-        for c in 0..win {
-            let raw = matrix[row_base + c].raw_storage() as usize;
+        window.extend(matrix[row_base..row_base + win].iter().map(|cell| {
+            let raw = cell.raw_storage() as usize;
             debug_assert!(raw < from_mont.len());
-            window.push(from_mont[raw]);
-        }
+            from_mont[raw]
+        }));
     }
 
-    let mut row_perm: Vec<usize> = (0..m).collect();
-    let mut pivot_cols_local: Vec<usize> = Vec::with_capacity(win.min(m));
+    let PanelScratch {
+        row_perm,
+        pivot_cols: pivot_cols_local,
+        ..
+    } = scratch;
+    row_perm.clear();
+    row_perm.extend(0..m);
+    pivot_cols_local.clear();
+    pivot_cols_local.reserve(win.min(m));
 
     // The safe wrapper enters an `unsafe` block only after `detect`
     // confirmed AVX2 at runtime; the canonical-byte preconditions are
@@ -3154,34 +3206,36 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
         win,
         p_u8,
         inv_table,
-        &mut row_perm,
-        &mut pivot_cols_local,
+        row_perm,
+        pivot_cols_local,
     );
 
     // The kernel permuted only the window; `row_perm[k]` is the original
     // index of the row now at position `k`.
-    apply_row_perm_outside_window::<P>(matrix, parent_cols, m, col_lo, col_hi, &row_perm);
+    apply_row_perm_outside_window::<P>(matrix, parent_cols, m, col_lo, col_hi, scratch);
 
-    apply_perm_indices(perm, &row_perm);
+    apply_perm_indices(perm, &scratch.row_perm, &mut scratch.indices);
 
-    for r in 0..m {
+    debug_assert_eq!(window.len(), m * win);
+    for (r, cells) in window.chunks_exact(win).enumerate() {
         let row_base = r * parent_cols + col_lo;
-        for c in 0..win {
-            let canon = window[r * win + c] as usize;
-            debug_assert!(canon < to_mont.len());
-            matrix[row_base + c] = Fp::<P>::from_raw_storage(to_mont[canon]);
+        for (dst, &canon) in matrix[row_base..row_base + win].iter_mut().zip(cells) {
+            debug_assert!((canon as usize) < to_mont.len());
+            *dst = Fp::<P>::from_raw_storage(to_mont[canon as usize]);
         }
     }
+    scratch.bytes = window;
 
-    for off in pivot_cols_local {
+    for off in &scratch.pivot_cols {
         pivot_cols.push(col_lo + off);
     }
 
     Some(rank)
 }
 
-#[cfg(not(feature = "simd"))]
+#[cfg(not(all(feature = "simd", not(verify_lean))))]
 #[inline]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fp_try_ple_panel_base<const P: u64>(
     _matrix: &mut [Fp<P>],
     _parent_cols: usize,
@@ -3190,6 +3244,7 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
     _col_hi: usize,
     _perm: &mut [usize],
     _pivot_cols: &mut Vec<usize>,
+    _scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> Option<usize> {
     None
 }
@@ -3304,8 +3359,9 @@ fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
 /// Returns `Some(rank)` on success; `None` when the kernel declined
 /// (P out of range, simd feature disabled, AVX2 unavailable). The
 /// caller falls back to `ple_base_direct` in this case.
-#[cfg(feature = "simd")]
-pub(crate) fn fp_try_ple_panel_base_medium<const P: u64>(
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[allow(clippy::too_many_arguments)]
+fn fp_try_ple_panel_base_medium<const P: u64>(
     matrix: &mut [Fp<P>],
     parent_cols: usize,
     m: usize,
@@ -3313,6 +3369,7 @@ pub(crate) fn fp_try_ple_panel_base_medium<const P: u64>(
     col_hi: usize,
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
+    scratch: &mut PanelScratch<P>,
 ) -> Option<usize> {
     if !fp_medium_eligible::<P>() {
         return None;
@@ -3337,18 +3394,28 @@ pub(crate) fn fp_try_ple_panel_base_medium<const P: u64>(
     let p_u16 = P as u16;
     let inv_table = build_medium_prime_inv_table::<P>();
 
-    let mut window: Vec<u16> = Vec::with_capacity(m * win);
+    // A local Vec until the write-back, as in the small-prime panel base.
+    let mut window = std::mem::take(&mut scratch.words);
+    window.clear();
+    window.reserve(m * win);
     for r in 0..m {
         let row_base = r * parent_cols + col_lo;
-        for c in 0..win {
-            let canon = matrix[row_base + c].value() as u16;
+        window.extend(matrix[row_base..row_base + win].iter().map(|cell| {
+            let canon = cell.value() as u16;
             debug_assert!((canon as u64) < P, "non-canonical cell");
-            window.push(canon);
-        }
+            canon
+        }));
     }
 
-    let mut row_perm: Vec<usize> = (0..m).collect();
-    let mut pivot_cols_local: Vec<usize> = Vec::with_capacity(win.min(m));
+    let PanelScratch {
+        row_perm,
+        pivot_cols: pivot_cols_local,
+        ..
+    } = scratch;
+    row_perm.clear();
+    row_perm.extend(0..m);
+    pivot_cols_local.clear();
+    pivot_cols_local.reserve(win.min(m));
 
     let rank = (fns.ple_panel_base_fn)(
         &mut window,
@@ -3356,63 +3423,55 @@ pub(crate) fn fp_try_ple_panel_base_medium<const P: u64>(
         win,
         p_u16,
         inv_table,
-        &mut row_perm,
-        &mut pivot_cols_local,
+        row_perm,
+        pivot_cols_local,
     );
 
-    apply_row_perm_outside_window::<P>(matrix, parent_cols, m, col_lo, col_hi, &row_perm);
+    apply_row_perm_outside_window::<P>(matrix, parent_cols, m, col_lo, col_hi, scratch);
 
-    apply_perm_indices(perm, &row_perm);
+    apply_perm_indices(perm, &scratch.row_perm, &mut scratch.indices);
 
-    for r in 0..m {
+    debug_assert_eq!(window.len(), m * win);
+    for (r, cells) in window.chunks_exact(win).enumerate() {
         let row_base = r * parent_cols + col_lo;
-        for c in 0..win {
-            let canon = window[r * win + c] as u64;
-            debug_assert!(canon < P, "non-canonical cell post-kernel");
-            matrix[row_base + c] = Fp::<P>::new(canon);
+        for (dst, &canon) in matrix[row_base..row_base + win].iter_mut().zip(cells) {
+            debug_assert!((canon as u64) < P, "non-canonical cell post-kernel");
+            *dst = Fp::<P>::new(canon as u64);
         }
     }
+    scratch.words = window;
 
-    for off in pivot_cols_local {
+    for off in &scratch.pivot_cols {
         pivot_cols.push(col_lo + off);
     }
 
     Some(rank)
 }
 
-#[cfg(not(feature = "simd"))]
-#[inline]
-#[allow(dead_code)] // No-simd stub; called only from feature-gated code paths.
-pub(crate) fn fp_try_ple_panel_base_medium<const P: u64>(
-    _matrix: &mut [Fp<P>],
-    _parent_cols: usize,
-    _m: usize,
-    _col_lo: usize,
-    _col_hi: usize,
-    _perm: &mut [usize],
-    _pivot_cols: &mut Vec<usize>,
-) -> Option<usize> {
-    None
-}
-
-/// Rearranges the rows of `matrix` according to `row_perm`, leaving the
-/// column window `[col_lo, col_hi)` untouched (the kernel already permuted
-/// it in its own scratch buffer). `row_perm[k]` is the original index of
-/// the row that now sits at row `k`.
-#[cfg(feature = "simd")]
+/// Rearranges the rows of `matrix` according to `scratch.row_perm`, leaving
+/// the column window `[col_lo, col_hi)` untouched (the kernel already
+/// permuted it in its own scratch buffer). `row_perm[k]` is the original
+/// index of the row that now sits at row `k`.
+#[cfg(all(feature = "simd", not(verify_lean)))]
 fn apply_row_perm_outside_window<const P: u64>(
     matrix: &mut [Fp<P>],
     parent_cols: usize,
     m: usize,
     col_lo: usize,
     col_hi: usize,
-    row_perm: &[usize],
+    scratch: &mut PanelScratch<P>,
 ) {
     if col_lo == 0 && col_hi == parent_cols {
         return;
     }
+    let PanelScratch {
+        row_perm,
+        indices: where_now,
+        ..
+    } = scratch;
     // `where_now[src] = dst`: the row originally at `src` now lives at `dst`.
-    let mut where_now: Vec<usize> = vec![0; m];
+    where_now.clear();
+    where_now.resize(m, 0);
     for (dst, &src) in row_perm.iter().enumerate() {
         where_now[src] = dst;
     }
@@ -3421,13 +3480,23 @@ fn apply_row_perm_outside_window<const P: u64>(
         return;
     }
 
-    let mut visited = vec![false; m];
+    // `cycle` and `buf` are filled by push in the loop, so they work as
+    // locals and return to the scratch afterwards.
+    let mut cycle = std::mem::take(&mut scratch.cycle);
+    let mut buf = std::mem::take(&mut scratch.cells);
+    let PanelScratch {
+        indices: where_now,
+        visited,
+        ..
+    } = scratch;
+    visited.clear();
+    visited.resize(m, false);
     for start in 0..m {
         if visited[start] || where_now[start] == start {
             visited[start] = true;
             continue;
         }
-        let mut cycle: Vec<usize> = Vec::new();
+        cycle.clear();
         let mut cur = start;
         while !visited[cur] {
             cycle.push(cur);
@@ -3443,15 +3512,12 @@ fn apply_row_perm_outside_window<const P: u64>(
         if outside_total == 0 {
             continue;
         }
-        let mut buf: Vec<Fp<P>> = Vec::with_capacity(cycle.len() * outside_total);
-        for &pos in &cycle {
+        buf.clear();
+        buf.reserve(cycle.len() * outside_total);
+        for &pos in cycle.iter() {
             let row_base = pos * parent_cols;
-            for c in 0..col_lo {
-                buf.push(matrix[row_base + c]);
-            }
-            for c in col_hi..parent_cols {
-                buf.push(matrix[row_base + c]);
-            }
+            buf.extend_from_slice(&matrix[row_base..row_base + col_lo]);
+            buf.extend_from_slice(&matrix[row_base + col_hi..row_base + parent_cols]);
         }
         for i in 0..cycle.len() {
             let dst_pos = cycle[(i + 1) % cycle.len()];
@@ -3466,14 +3532,18 @@ fn apply_row_perm_outside_window<const P: u64>(
                 );
         }
     }
+    scratch.cycle = cycle;
+    scratch.cells = buf;
 }
 
 /// Composes the caller's permutation tracker `perm` with the kernel's
-/// `row_perm`: `perm_new[k] = perm_old[row_perm[k]]`.
-#[cfg(feature = "simd")]
-fn apply_perm_indices(perm: &mut [usize], row_perm: &[usize]) {
+/// `row_perm`: `perm_new[k] = perm_old[row_perm[k]]`, with `perm_old` copied
+/// into the caller's buffer.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn apply_perm_indices(perm: &mut [usize], row_perm: &[usize], perm_old: &mut Vec<usize>) {
     debug_assert_eq!(perm.len(), row_perm.len());
-    let perm_old: Vec<usize> = perm.to_vec();
+    perm_old.clear();
+    perm_old.extend_from_slice(perm);
     for (k, slot) in perm.iter_mut().enumerate() {
         *slot = perm_old[row_perm[k]];
     }

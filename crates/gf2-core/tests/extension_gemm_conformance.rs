@@ -608,6 +608,7 @@ fn u16_panel_gemm_matches_schoolbook_across_u64_chunks() {
     };
     let cap = 32;
     let m = 3;
+    let mut pack = Vec::new();
     for p in [257u16, 65_521] {
         for k in [0, 1, cap, cap + 1, 63, 64, 65, 3 * cap] {
             for n in SHAPES {
@@ -619,7 +620,7 @@ fn u16_panel_gemm_matches_schoolbook_across_u64_chunks() {
                     }
                 }
                 let mut out = vec![p; m * n];
-                panel(&a, &bt, m, k, n, p, cap, &mut out);
+                panel(&a, &bt, m, k, n, p, cap, &mut out, &mut pack);
                 for (i, row) in out.chunks(n.max(1)).enumerate() {
                     for (j, &got) in row.iter().enumerate() {
                         let total: u128 = (0..k)

@@ -616,8 +616,11 @@ pub trait FiniteField:
     /// applied to whole rows of `matrix` and recorded in `perm` (length `m`),
     /// and absolute pivot column indices are pushed to `pivot_cols` left to
     /// right. `None` (the default) sends the caller to `ple_base_direct`.
+    /// `scratch` is as in
+    /// [`try_simd_schur_update`](Self::try_simd_schur_update).
     #[doc(hidden)]
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn try_simd_ple_panel_base(
         matrix: &mut [Self],
         parent_cols: usize,
@@ -626,8 +629,18 @@ pub trait FiniteField:
         col_hi: usize,
         perm: &mut [usize],
         pivot_cols: &mut Vec<usize>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
-        let _ = (matrix, parent_cols, m, col_lo, col_hi, perm, pivot_cols);
+        let _ = (
+            matrix,
+            parent_cols,
+            m,
+            col_lo,
+            col_hi,
+            perm,
+            pivot_cols,
+            scratch,
+        );
         None
     }
 
