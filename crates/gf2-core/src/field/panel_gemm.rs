@@ -2620,11 +2620,7 @@ pub(crate) fn make_chain_poly_arith<'a, F: PanelCarrier + 'a>(
         len: 0,
         panels: None,
         monomials: Vec::new(),
-        bufs: std::cell::RefCell::new(ChainBufs {
-            next_id: 0,
-            active: None,
-            parked: std::collections::HashMap::new(),
-        }),
+        bufs: std::cell::RefCell::new(ChainBufs { slots: Vec::new() }),
     }))
 }
 
@@ -2718,12 +2714,12 @@ struct ChainBuf<F> {
     alphas: Vec<F>,
 }
 
-/// The open buffers by id; the last one touched stays out of the map.
+/// The open buffers, indexed by id. Ids count up from zero and are never
+/// reused, and a pushed buffer stays open, so a charpoly block of chain
+/// length `n` holds up to `n` buffers: a direct index keeps every lookup O(1).
 #[cfg(not(verify_lean))]
 struct ChainBufs<F> {
-    next_id: u64,
-    active: Option<(u64, ChainBuf<F>)>,
-    parked: std::collections::HashMap<u64, ChainBuf<F>>,
+    slots: Vec<Option<ChainBuf<F>>>,
 }
 
 #[cfg(not(verify_lean))]
@@ -2736,32 +2732,28 @@ fn chain_buf_id(buf: &[u8]) -> u64 {
 
 #[cfg(not(verify_lean))]
 impl<F> ChainBufs<F> {
+    fn start(&mut self, buf: ChainBuf<F>) -> u64 {
+        self.slots.push(Some(buf));
+        (self.slots.len() - 1) as u64
+    }
+
     fn get(&self, id: u64) -> &ChainBuf<F> {
-        match &self.active {
-            Some((active, buf)) if *active == id => buf,
-            _ => self.parked.get(&id).expect(UNSTARTED),
-        }
+        self.slots
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .expect(UNSTARTED)
     }
 
     fn get_mut(&mut self, id: u64) -> &mut ChainBuf<F> {
-        if self.active.as_ref().is_none_or(|(active, _)| *active != id) {
-            let buf = self.parked.remove(&id).expect(UNSTARTED);
-            if let Some((old, parked)) = self.active.replace((id, buf)) {
-                self.parked.insert(old, parked);
-            }
-        }
-        &mut self.active.as_mut().expect("activated above").1
+        self.slots
+            .get_mut(id as usize)
+            .and_then(Option::as_mut)
+            .expect(UNSTARTED)
     }
 
     fn release(&mut self, id: u64) {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|(active, _)| *active == id)
-        {
-            self.active = None;
-        } else {
-            self.parked.remove(&id);
+        if let Some(slot) = self.slots.get_mut(id as usize) {
+            *slot = None;
         }
     }
 }
@@ -2899,15 +2891,10 @@ impl<F: PanelCarrier> crate::field::matrix::ChainPolyArith<F> for PanelChainPoly
         if let Ok(previous) = <[u8; 8]>::try_from(buf.as_slice()) {
             bufs.release(u64::from_le_bytes(previous));
         }
-        let id = bufs.next_id;
-        bufs.next_id += 1;
-        let started = ChainBuf {
+        let id = bufs.start(ChainBuf {
             start: ChainBufStart::Shifted(self.len),
             alphas: Vec::new(),
-        };
-        if let Some((old, parked)) = bufs.active.replace((id, started)) {
-            bufs.parked.insert(old, parked);
-        }
+        });
         buf.clear();
         buf.extend_from_slice(&id.to_le_bytes());
     }
