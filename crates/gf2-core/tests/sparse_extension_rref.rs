@@ -3,7 +3,7 @@
 #![deny(unsafe_code)]
 
 use std::cell::Cell;
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::{ConstField, FiniteField};
@@ -268,6 +268,18 @@ impl<F: FiniteField> AddAssign<&Self> for Observed<F> {
         self.0 += &rhs.0;
     }
 }
+
+impl<F: FiniteField> SubAssign<&Self> for Observed<F> {
+    fn sub_assign(&mut self, rhs: &Self) {
+        self.0 -= &rhs.0;
+    }
+}
+
+impl<F: FiniteField> MulAssign<&Self> for Observed<F> {
+    fn mul_assign(&mut self, rhs: &Self) {
+        self.0 *= &rhs.0;
+    }
+}
 impl<F: FiniteField> Neg for Observed<F> {
     type Output = Self;
     fn neg(self) -> Self {
@@ -321,6 +333,14 @@ impl<F: FiniteField> FiniteField for Observed<F> {
     fn max_unreduced_additions() -> usize {
         F::max_unreduced_additions()
     }
+}
+
+#[test]
+fn observed_field_axioms() {
+    use gf2_core::field::axiom_tests::{fp_strategy, test_field_axioms};
+    use proptest::strategy::Strategy;
+
+    test_field_axioms(fp_strategy::<7>().prop_map(Observed).boxed(), 7);
 }
 
 #[test]

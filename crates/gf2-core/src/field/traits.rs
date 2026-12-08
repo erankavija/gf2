@@ -2,7 +2,7 @@
 
 use std::fmt::Debug;
 use std::hash::Hash;
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 /// SIMD panel-kernel lane class of the panelized PLE base case, reported by
 /// [`FiniteField::simd_ple_panel_lane`].
@@ -42,6 +42,8 @@ pub trait FiniteField:
     + Neg<Output = Self>
     + AddAssign
     + for<'a> AddAssign<&'a Self>
+    + for<'a> SubAssign<&'a Self>
+    + for<'a> MulAssign<&'a Self>
 {
     /// The field characteristic (prime p such that p·1 = 0).
     type Characteristic: Clone + Debug + PartialEq + Eq;
@@ -678,6 +680,14 @@ pub trait FiniteField:
     #[inline]
     fn neg_assign(&mut self) {
         *self = -self.clone();
+    }
+
+    /// Adds the multiplicative identity to `self`, in place for a
+    /// representation that owns heap storage.
+    #[inline]
+    fn add_one_assign(&mut self) {
+        let one = self.one_like();
+        *self += &one;
     }
 }
 

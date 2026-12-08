@@ -1,4 +1,4 @@
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use gf2_core::field::axiom_tests::test_field_axioms_with_cases;
 use gf2_core::field::{prove_irreducible, FieldPoly, FiniteField};
@@ -201,6 +201,18 @@ by_reference!(Add::add, Sub::sub, Mul::mul, Div::div);
 impl AddAssign<&KernelElement> for KernelElement {
     fn add_assign(&mut self, rhs: &Self) {
         *self += *rhs;
+    }
+}
+
+impl SubAssign<&KernelElement> for KernelElement {
+    fn sub_assign(&mut self, rhs: &Self) {
+        *self = *self - *rhs;
+    }
+}
+
+impl MulAssign<&KernelElement> for KernelElement {
+    fn mul_assign(&mut self, rhs: &Self) {
+        *self = *self * *rhs;
     }
 }
 

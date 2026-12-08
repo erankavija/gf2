@@ -290,6 +290,26 @@ axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp.add_assign
   {P : Std.U64} :
   gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
 
+/-- [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub_assign]:
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
+    Name pattern: [gf2_core::gfp::{core::ops::arith::SubAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::sub_assign]
+    Visibility: public -/
+@[rust_fun
+  "gf2_core::gfp::{core::ops::arith::SubAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::sub_assign"]
+axiom gf2_core.gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp.sub_assign
+  {P : Std.U64} :
+  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+
+/-- [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul_assign]:
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
+    Name pattern: [gf2_core::gfp::{core::ops::arith::MulAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::mul_assign]
+    Visibility: public -/
+@[rust_fun
+  "gf2_core::gfp::{core::ops::arith::MulAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::mul_assign"]
+axiom gf2_core.gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp.mul_assign
+  {P : Std.U64} :
+  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+
 /-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add]

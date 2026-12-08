@@ -14,6 +14,7 @@ use crate::field::matrix::{
     ObservationPolicy, RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
 };
 use crate::field::panel_gemm::WorkspacePart;
+use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
 use crate::tuning;
 
@@ -634,10 +635,7 @@ fn trsm_upper_base<F: FiniteField>(
                 i, i
             )
         });
-        for j in 0..n {
-            let v = b.get(i, j) * inv.clone();
-            b.set(i, j, v);
-        }
+        scale_slice(b.row_slice_mut(i), &inv);
         for k in 0..i {
             let aki = a.get(k, i);
             for j in 0..n {
@@ -711,10 +709,7 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
                     i, i
                 )
             });
-            for j in 0..n {
-                let v = b.get(i, j) * inv.clone();
-                b.set(i, j, v);
-            }
+            scale_slice(b.row_slice_mut(i), &inv);
         }
         for k in (i + 1)..m {
             let aki = a.get(k, i);

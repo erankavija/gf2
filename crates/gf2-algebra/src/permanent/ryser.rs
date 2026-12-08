@@ -144,7 +144,7 @@ mod tests {
 
         let mut term = one.clone();
         for i in 0..n {
-            term = term * &matrix[i * n + perm[i]];
+            term *= &matrix[i * n + perm[i]];
         }
         total += term;
 
@@ -158,7 +158,7 @@ mod tests {
                 }
                 let mut term = one.clone();
                 for row in 0..n {
-                    term = term * &matrix[row * n + perm[row]];
+                    term *= &matrix[row * n + perm[row]];
                 }
                 total += term;
                 c[i] += 1;
@@ -365,6 +365,18 @@ mod tests {
     impl core::ops::AddAssign<&RuntimeFp7> for RuntimeFp7 {
         fn add_assign(&mut self, rhs: &Self) {
             self.0 += &rhs.0;
+        }
+    }
+
+    impl core::ops::SubAssign<&RuntimeFp7> for RuntimeFp7 {
+        fn sub_assign(&mut self, rhs: &Self) {
+            self.0 -= &rhs.0;
+        }
+    }
+
+    impl core::ops::MulAssign<&RuntimeFp7> for RuntimeFp7 {
+        fn mul_assign(&mut self, rhs: &Self) {
+            self.0 *= &rhs.0;
         }
     }
 

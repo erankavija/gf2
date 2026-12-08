@@ -437,9 +437,25 @@ fn check_in_place_arithmetic<F: FiniteField + Debug>(
                 negated.neg_assign();
                 prop_assert_eq!(negated, -a.clone(), "a.neg_assign() != -a");
 
+                let mut incremented = a.clone();
+                incremented.add_one_assign();
+                prop_assert_eq!(
+                    incremented,
+                    a.clone() + a.one_like(),
+                    "a.add_one_assign() != a + 1"
+                );
+
                 let mut copy = b.clone();
                 copy.clone_from(&a);
                 prop_assert_eq!(&copy, &a, "clone_from");
+
+                let mut difference = a.clone();
+                difference -= &b;
+                prop_assert_eq!(difference, a.clone() - &b, "a -= &b != a - &b");
+
+                let mut product = a.clone();
+                product *= &b;
+                prop_assert_eq!(product, a.clone() * &b, "a *= &b != a * &b");
 
                 let mut sum = a.clone();
                 sum += &b;

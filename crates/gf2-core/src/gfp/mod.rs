@@ -17,7 +17,7 @@ use specialized::{
 };
 
 use std::fmt;
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use crate::field::{ConstField, FiniteField, PlePanelLane};
 
@@ -273,6 +273,20 @@ impl<const P: u64> AddAssign<&Self> for Fp<P> {
     #[inline]
     fn add_assign(&mut self, rhs: &Self) {
         *self = *self + *rhs;
+    }
+}
+
+impl<const P: u64> SubAssign<&Self> for Fp<P> {
+    #[inline]
+    fn sub_assign(&mut self, rhs: &Self) {
+        *self = *self - *rhs;
+    }
+}
+
+impl<const P: u64> MulAssign<&Self> for Fp<P> {
+    #[inline]
+    fn mul_assign(&mut self, rhs: &Self) {
+        *self = *self * *rhs;
     }
 }
 

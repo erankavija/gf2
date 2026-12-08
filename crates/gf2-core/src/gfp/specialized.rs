@@ -3,7 +3,7 @@
 //! `2^64 - 2^32 + 1`, the shapes [`classify`] detects at compile time.
 
 use std::fmt;
-use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use crate::field::{ConstField, FiniteField};
 
@@ -515,6 +515,20 @@ impl AddAssign<&Self> for GoldilocksFp {
     #[inline]
     fn add_assign(&mut self, rhs: &Self) {
         *self = *self + *rhs;
+    }
+}
+
+impl SubAssign<&Self> for GoldilocksFp {
+    #[inline]
+    fn sub_assign(&mut self, rhs: &Self) {
+        *self = *self - *rhs;
+    }
+}
+
+impl MulAssign<&Self> for GoldilocksFp {
+    #[inline]
+    fn mul_assign(&mut self, rhs: &Self) {
+        *self = *self * *rhs;
     }
 }
 

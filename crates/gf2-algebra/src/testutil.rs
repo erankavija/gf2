@@ -140,7 +140,7 @@ fn permanent_permutation_sum<F: FiniteField>(matrix: &[F], k: usize) -> F {
             let radix = available.len();
             let pick = rest % radix;
             rest /= radix;
-            term = term * &matrix[row * k + available.remove(pick)];
+            term *= &matrix[row * k + available.remove(pick)];
         }
         total += term;
     }

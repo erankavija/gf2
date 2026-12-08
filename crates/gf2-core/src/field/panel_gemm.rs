@@ -30,7 +30,7 @@ use crate::field::matrix::{
 #[cfg(not(verify_lean))]
 use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
 #[cfg(not(verify_lean))]
-use crate::field::vec::FieldVec;
+use crate::field::vec::{scale_slice, FieldVec};
 #[cfg(not(verify_lean))]
 use crate::field::FiniteField;
 #[cfg(not(verify_lean))]
@@ -927,13 +927,14 @@ fn panel_gemm_with_observations<
     if k == 0 {
         let overwrite = alpha.is_one() && beta.is_zero();
         for i in 0..m {
-            for slot in out.row_slice_mut(i) {
-                if overwrite {
+            let row = out.row_slice_mut(i);
+            if overwrite {
+                for slot in row {
                     beta.assert_same_field(slot);
                     slot.clone_from(beta);
-                } else {
-                    *slot = beta.clone() * slot.clone();
                 }
+            } else {
+                scale_slice(row, beta);
             }
         }
         return;
@@ -1568,7 +1569,7 @@ fn interpolation_matrix<B: FiniteField>(points: &[B], zero: &B) -> Vec<Vec<B>> {
         let inverse = denominator.inv().expect("distinct evaluation points");
         let mut leading_value = one.clone();
         for _ in 0..q {
-            leading_value = leading_value * point;
+            leading_value *= point;
         }
         for h in 0..q {
             let weight = polynomial[h].clone() * &inverse;

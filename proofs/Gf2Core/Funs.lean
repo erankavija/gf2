@@ -1136,6 +1136,36 @@ def gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp (P : Std.U64) :
   add_assign := gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp.add_assign
 }
 
+/-- [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub_assign]:
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
+    Visibility: public -/
+def gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp.sub_assign
+  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
+  gfp.Fp.Insts.CoreOpsArithSubFpFp.sub self rhs
+
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+    Source: 'crates/gf2-core/src/gfp/mod.rs' -/
+@[reducible]
+def gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp (P : Std.U64) :
+  core.ops.arith.SubAssign (gfp.Fp P) (gfp.Fp P) := {
+  sub_assign := gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp.sub_assign
+}
+
+/-- [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul_assign]:
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
+    Visibility: public -/
+def gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp.mul_assign
+  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
+  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul self rhs
+
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+    Source: 'crates/gf2-core/src/gfp/mod.rs' -/
+@[reducible]
+def gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp (P : Std.U64) :
+  core.ops.arith.MulAssign (gfp.Fp P) (gfp.Fp P) := {
+  mul_assign := gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp.mul_assign
+}
+
 /-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
@@ -1466,6 +1496,10 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
   coreopsarithAddAssignInst := gfp.Fp.Insts.CoreOpsArithAddAssignFp P
   coreopsarithAddAssignSelfSharedSelfInst :=
     gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp P
+  coreopsarithSubAssignSelfSharedSelfInst :=
+    gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp P
+  coreopsarithMulAssignSelfSharedSelfInst :=
+    gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp P
   corecloneCloneCharacteristicInst := core.clone.CloneU64
   corefmtDebugCharacteristicInst := core.fmt.DebugU64
   corecmpPartialEqCharacteristicInst := core.cmp.PartialEqU64
@@ -2159,6 +2193,48 @@ def gfp.specialized.GoldilocksFp.Insts.CoreOpsArithAddAssignShared0GoldilocksFp
     gfp.specialized.GoldilocksFp.Insts.CoreOpsArithAddAssignShared0GoldilocksFp.add_assign
 }
 
+/-- [gf2_core::gfp::specialized::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::specialized::GoldilocksFp> for gf2_core::gfp::specialized::GoldilocksFp}::sub_assign]:
+    Source: 'crates/gf2-core/src/gfp/specialized.rs'
+    Visibility: public -/
+def
+  gfp.specialized.GoldilocksFp.Insts.CoreOpsArithSubAssignShared0GoldilocksFp.sub_assign
+  (self : gfp.specialized.GoldilocksFp) (rhs : gfp.specialized.GoldilocksFp) :
+  Result gfp.specialized.GoldilocksFp
+  := do
+  gfp.specialized.GoldilocksFp.Insts.CoreOpsArithSubGoldilocksFpGoldilocksFp.sub
+    self rhs
+
+/-- Trait implementation: [gf2_core::gfp::specialized::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::specialized::GoldilocksFp> for gf2_core::gfp::specialized::GoldilocksFp}]
+    Source: 'crates/gf2-core/src/gfp/specialized.rs' -/
+@[reducible]
+def gfp.specialized.GoldilocksFp.Insts.CoreOpsArithSubAssignShared0GoldilocksFp
+  : core.ops.arith.SubAssign gfp.specialized.GoldilocksFp
+  gfp.specialized.GoldilocksFp := {
+  sub_assign :=
+    gfp.specialized.GoldilocksFp.Insts.CoreOpsArithSubAssignShared0GoldilocksFp.sub_assign
+}
+
+/-- [gf2_core::gfp::specialized::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::specialized::GoldilocksFp> for gf2_core::gfp::specialized::GoldilocksFp}::mul_assign]:
+    Source: 'crates/gf2-core/src/gfp/specialized.rs'
+    Visibility: public -/
+def
+  gfp.specialized.GoldilocksFp.Insts.CoreOpsArithMulAssignShared0GoldilocksFp.mul_assign
+  (self : gfp.specialized.GoldilocksFp) (rhs : gfp.specialized.GoldilocksFp) :
+  Result gfp.specialized.GoldilocksFp
+  := do
+  gfp.specialized.GoldilocksFp.Insts.CoreOpsArithMulGoldilocksFpGoldilocksFp.mul
+    self rhs
+
+/-- Trait implementation: [gf2_core::gfp::specialized::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::specialized::GoldilocksFp> for gf2_core::gfp::specialized::GoldilocksFp}]
+    Source: 'crates/gf2-core/src/gfp/specialized.rs' -/
+@[reducible]
+def gfp.specialized.GoldilocksFp.Insts.CoreOpsArithMulAssignShared0GoldilocksFp
+  : core.ops.arith.MulAssign gfp.specialized.GoldilocksFp
+  gfp.specialized.GoldilocksFp := {
+  mul_assign :=
+    gfp.specialized.GoldilocksFp.Insts.CoreOpsArithMulAssignShared0GoldilocksFp.mul_assign
+}
+
 /-- [gf2_core::gfp::specialized::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::specialized::GoldilocksFp, gf2_core::gfp::specialized::GoldilocksFp> for gf2_core::gfp::specialized::GoldilocksFp}::add]:
     Source: 'crates/gf2-core/src/gfp/specialized.rs'
     Visibility: public -/
@@ -2429,6 +2505,10 @@ def gfp.specialized.GoldilocksFp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 :
     gfp.specialized.GoldilocksFp.Insts.CoreOpsArithAddAssignGoldilocksFp
   coreopsarithAddAssignSelfSharedSelfInst :=
     gfp.specialized.GoldilocksFp.Insts.CoreOpsArithAddAssignShared0GoldilocksFp
+  coreopsarithSubAssignSelfSharedSelfInst :=
+    gfp.specialized.GoldilocksFp.Insts.CoreOpsArithSubAssignShared0GoldilocksFp
+  coreopsarithMulAssignSelfSharedSelfInst :=
+    gfp.specialized.GoldilocksFp.Insts.CoreOpsArithMulAssignShared0GoldilocksFp
   corecloneCloneCharacteristicInst := core.clone.CloneU64
   corefmtDebugCharacteristicInst := core.fmt.DebugU64
   corecmpPartialEqCharacteristicInst := core.cmp.PartialEqU64
@@ -4050,6 +4130,78 @@ def gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignShared0CubicExt {C : Type _}
     ext_configExtConfigInst
 }
 
+/-- [gf2_core::gfpn::cubic::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::sub_assign]:
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs'
+    Visibility: public -/
+def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubAssignShared0CubicExt.sub_assign
+  {C : Type _} {Clause0_BaseField : Type _}
+  {Clause0_Clause0_Clause0_Characteristic : Type _}
+  {Clause0_Clause0_Clause0_Wide : Type _} (ext_configExtConfigInst :
+  gfpn.ext_config.ExtConfig C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (self : gfpn.cubic.CubicExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (rhs : gfpn.cubic.CubicExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) :
+  Result (gfpn.cubic.CubicExt C Clause0_BaseField
+    Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  := do
+  gfpn.cubic.CubicExt.Insts.CoreOpsArithSubCubicExtCubicExt.sub
+    ext_configExtConfigInst self rhs
+
+/-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs' -/
+@[reducible]
+def gfpn.cubic.CubicExt.Insts.CoreOpsArithSubAssignShared0CubicExt {C : Type _}
+  {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
+  Type _} {Clause0_Clause0_Clause0_Wide : Type _} (ext_configExtConfigInst :
+  gfpn.ext_config.ExtConfig C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) :
+  core.ops.arith.SubAssign (gfpn.cubic.CubicExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (gfpn.cubic.CubicExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) := {
+  sub_assign :=
+    gfpn.cubic.CubicExt.Insts.CoreOpsArithSubAssignShared0CubicExt.sub_assign
+    ext_configExtConfigInst
+}
+
+/-- [gf2_core::gfpn::cubic::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul_assign]:
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs'
+    Visibility: public -/
+def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulAssignShared0CubicExt.mul_assign
+  {C : Type _} {Clause0_BaseField : Type _}
+  {Clause0_Clause0_Clause0_Characteristic : Type _}
+  {Clause0_Clause0_Clause0_Wide : Type _} (ext_configExtConfigInst :
+  gfpn.ext_config.ExtConfig C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (self : gfpn.cubic.CubicExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (rhs : gfpn.cubic.CubicExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) :
+  Result (gfpn.cubic.CubicExt C Clause0_BaseField
+    Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  := do
+  gfpn.cubic.CubicExt.Insts.CoreOpsArithMulCubicExtCubicExt.mul
+    ext_configExtConfigInst self rhs
+
+/-- Trait implementation: [gf2_core::gfpn::cubic::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
+    Source: 'crates/gf2-core/src/gfpn/cubic.rs' -/
+@[reducible]
+def gfpn.cubic.CubicExt.Insts.CoreOpsArithMulAssignShared0CubicExt {C : Type _}
+  {Clause0_BaseField : Type _} {Clause0_Clause0_Clause0_Characteristic :
+  Type _} {Clause0_Clause0_Clause0_Wide : Type _} (ext_configExtConfigInst :
+  gfpn.ext_config.ExtConfig C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) :
+  core.ops.arith.MulAssign (gfpn.cubic.CubicExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (gfpn.cubic.CubicExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) := {
+  mul_assign :=
+    gfpn.cubic.CubicExt.Insts.CoreOpsArithMulAssignShared0CubicExt.mul_assign
+    ext_configExtConfigInst
+}
+
 /-- [gf2_core::gfpn::cubic::{impl core::ops::arith::Add<&'_0 gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::add]:
     Source: 'crates/gf2-core/src/gfpn/cubic.rs'
     Visibility: public -/
@@ -4780,6 +4932,12 @@ impl_def
     ext_configExtConfigInst
   coreopsarithAddAssignSelfSharedSelfInst :=
     gfpn.cubic.CubicExt.Insts.CoreOpsArithAddAssignShared0CubicExt
+    ext_configExtConfigInst
+  coreopsarithSubAssignSelfSharedSelfInst :=
+    gfpn.cubic.CubicExt.Insts.CoreOpsArithSubAssignShared0CubicExt
+    ext_configExtConfigInst
+  coreopsarithMulAssignSelfSharedSelfInst :=
+    gfpn.cubic.CubicExt.Insts.CoreOpsArithMulAssignShared0CubicExt
     ext_configExtConfigInst
   corecloneCloneCharacteristicInst :=
     ext_configExtConfigInst.fieldtraitsConstFieldInst.FiniteFieldInst.corecloneCloneCharacteristicInst
@@ -5848,6 +6006,82 @@ def gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithAddAssignShared0QuadraticExt
     ext_configExtConfigInst
 }
 
+/-- [gf2_core::gfpn::quadratic::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::sub_assign]:
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs'
+    Visibility: public -/
+def
+  gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithSubAssignShared0QuadraticExt.sub_assign
+  {C : Type _} {Clause0_BaseField : Type _}
+  {Clause0_Clause0_Clause0_Characteristic : Type _}
+  {Clause0_Clause0_Clause0_Wide : Type _} (ext_configExtConfigInst :
+  gfpn.ext_config.ExtConfig C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (self : gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (rhs : gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) :
+  Result (gfpn.quadratic.QuadraticExt C Clause0_BaseField
+    Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  := do
+  gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithSubQuadraticExtQuadraticExt.sub
+    ext_configExtConfigInst self rhs
+
+/-- Trait implementation: [gf2_core::gfpn::quadratic::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs' -/
+@[reducible]
+def gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithSubAssignShared0QuadraticExt
+  {C : Type _} {Clause0_BaseField : Type _}
+  {Clause0_Clause0_Clause0_Characteristic : Type _}
+  {Clause0_Clause0_Clause0_Wide : Type _} (ext_configExtConfigInst :
+  gfpn.ext_config.ExtConfig C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) :
+  core.ops.arith.SubAssign (gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) := {
+  sub_assign :=
+    gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithSubAssignShared0QuadraticExt.sub_assign
+    ext_configExtConfigInst
+}
+
+/-- [gf2_core::gfpn::quadratic::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::mul_assign]:
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs'
+    Visibility: public -/
+def
+  gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithMulAssignShared0QuadraticExt.mul_assign
+  {C : Type _} {Clause0_BaseField : Type _}
+  {Clause0_Clause0_Clause0_Characteristic : Type _}
+  {Clause0_Clause0_Clause0_Wide : Type _} (ext_configExtConfigInst :
+  gfpn.ext_config.ExtConfig C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (self : gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (rhs : gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) :
+  Result (gfpn.quadratic.QuadraticExt C Clause0_BaseField
+    Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  := do
+  gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithMulQuadraticExtQuadraticExt.mul
+    ext_configExtConfigInst self rhs
+
+/-- Trait implementation: [gf2_core::gfpn::quadratic::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
+    Source: 'crates/gf2-core/src/gfpn/quadratic.rs' -/
+@[reducible]
+def gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithMulAssignShared0QuadraticExt
+  {C : Type _} {Clause0_BaseField : Type _}
+  {Clause0_Clause0_Clause0_Characteristic : Type _}
+  {Clause0_Clause0_Clause0_Wide : Type _} (ext_configExtConfigInst :
+  gfpn.ext_config.ExtConfig C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) :
+  core.ops.arith.MulAssign (gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide)
+  (gfpn.quadratic.QuadraticExt C Clause0_BaseField
+  Clause0_Clause0_Clause0_Characteristic Clause0_Clause0_Clause0_Wide) := {
+  mul_assign :=
+    gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithMulAssignShared0QuadraticExt.mul_assign
+    ext_configExtConfigInst
+}
+
 /-- [gf2_core::gfpn::quadratic::{impl core::ops::arith::Add<&'_0 gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>, gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::add]:
     Source: 'crates/gf2-core/src/gfpn/quadratic.rs'
     Visibility: public -/
@@ -6591,6 +6825,12 @@ impl_def
     ext_configExtConfigInst
   coreopsarithAddAssignSelfSharedSelfInst :=
     gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithAddAssignShared0QuadraticExt
+    ext_configExtConfigInst
+  coreopsarithSubAssignSelfSharedSelfInst :=
+    gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithSubAssignShared0QuadraticExt
+    ext_configExtConfigInst
+  coreopsarithMulAssignSelfSharedSelfInst :=
+    gfpn.quadratic.QuadraticExt.Insts.CoreOpsArithMulAssignShared0QuadraticExt
     ext_configExtConfigInst
   corecloneCloneCharacteristicInst :=
     ext_configExtConfigInst.fieldtraitsConstFieldInst.FiniteFieldInst.corecloneCloneCharacteristicInst

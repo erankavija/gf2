@@ -3,6 +3,7 @@
 //! [`Gf2mPoly_<V>`](crate::gf2m::Gf2mPoly_) is an alias of
 //! `FieldPoly<Gf2mElement_<V>>`.
 
+use crate::field::vec::scale_slice;
 use crate::field::{FiniteField, TwoAdicField};
 use crate::tuning;
 use std::fmt;
@@ -202,9 +203,7 @@ impl<F: FiniteField> FieldPoly<F> {
             self.coeffs.clear();
             return;
         }
-        for a in self.coeffs.iter_mut() {
-            *a = a.clone() * c.clone();
-        }
+        scale_slice(&mut self.coeffs, c);
         self.normalise();
     }
 
@@ -1336,9 +1335,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
         let n_inv = n_field
             .inv()
             .expect("transform length n is always non-zero in a TwoAdic field");
-        for x in a.iter_mut() {
-            *x = x.clone() * n_inv.clone();
-        }
+        scale_slice(&mut a, &n_inv);
 
         a.truncate(out_len);
         FieldPoly::new(a)
