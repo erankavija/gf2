@@ -198,6 +198,8 @@ mod tests {
         "GEMM_M31_A_SCRATCH",         // Reusable Mersenne GEMM left operand.
         "GEMM_M31_B_SCRATCH",         // Reusable Mersenne GEMM right operand.
         "GEMM_M31_OUT_SCRATCH",       // Reusable Mersenne GEMM output.
+        "WORD_SCRATCH",               // Reusable word-prime matvec planes.
+        "WORD_SUMS_SCRATCH",          // Reusable word-prime matvec residues.
         "INV_COUNT",                  // Local arithmetic tally for serial batch tests.
         "MUL_COUNT",                  // Local arithmetic tally for serial batch tests.
         "MULTI_WAVE_BASE_BATCH",      // Scoped input to base product dispatch.

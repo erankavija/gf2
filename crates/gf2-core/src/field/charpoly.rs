@@ -44,21 +44,28 @@ impl<'a, F: FiniteField> MatvecDriver<'a, F> {
     }
 
     fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
-        self.matvec_into(x, None)
+        if let Some(packed) = self.packed.as_ref() {
+            assert_eq!(x.len(), self.cols);
+            // `x` is non-empty: `packed` exists only for `cols > 0`.
+            let zero = x.as_slice()[0].zero_like();
+            let mut y = FieldVec::<F>::zeros_from(self.rows, &zero);
+            packed.matvec(x.as_slice(), y.as_mut_slice());
+            return y;
+        }
+        self.a.matvec(x)
     }
 
     /// [`Self::matvec`], writing the packed product into `out`, a length-`rows`
     /// vector, when given.
     fn matvec_into(&self, x: &FieldVec<F>, out: Option<FieldVec<F>>) -> FieldVec<F> {
-        let Some(packed) = self.packed.as_ref() else {
-            return self.a.matvec(x);
-        };
-        assert_eq!(x.len(), self.cols);
-        // `x` is non-empty: `packed` exists only for `cols > 0`.
-        let mut y =
-            out.unwrap_or_else(|| FieldVec::zeros_from(self.rows, &x.as_slice()[0].zero_like()));
-        packed.matvec(x.as_slice(), y.as_mut_slice());
-        y
+        match (self.packed.as_ref(), out) {
+            (Some(packed), Some(mut y)) => {
+                assert_eq!(x.len(), self.cols);
+                packed.matvec(x.as_slice(), y.as_mut_slice());
+                y
+            }
+            _ => self.matvec(x),
+        }
     }
 
     /// `A · x`, with `Ok(Aᵀ · w)` from the same sweep where the packed form
