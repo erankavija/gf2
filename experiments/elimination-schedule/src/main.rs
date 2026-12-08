@@ -1,6 +1,5 @@
 //! GF(2) elimination table-schedule sweep for @/issue/6b6e0658: square RREF with
-//! left-to-right and right-to-left pivots and inversion at every table width and
-//! every distinct count of tables per stripe.
+//! left-to-right and right-to-left pivots and inversion.
 
 #![forbid(unsafe_code)]
 
@@ -81,11 +80,10 @@ enum Event {
     },
 }
 
-/// The default, then per width the smallest budget giving each table count
-/// that is a power of two or the largest fitting L1d, L2 or `l3_share`, up to
-/// the `l3_share` one. One table takes the single-table path whatever the
-/// budget, and stripes stop growing at the matrix's order.
-fn arms(shape: Shape, order: usize, caches: [usize; 3]) -> Vec<Option<Schedule>> {
+/// The default and every width, with one full-width table for right pivots.
+/// For left pivots and inversion, the smallest budget for each admissible count
+/// covers every first-stripe configuration, though counts can diverge as rows shorten.
+fn arms(shape: Shape, order: usize, l3_share: usize) -> Vec<Option<Schedule>> {
     let row_bytes = match shape {
         Shape::Rref | Shape::RrefRight => order / 8,
         Shape::Invert => order / 4,
@@ -93,6 +91,14 @@ fn arms(shape: Shape, order: usize, caches: [usize; 3]) -> Vec<Option<Schedule>>
     let mut arms = vec![None];
     for bits in 1..=10 {
         let table = row_bytes << bits;
+        if shape == Shape::RrefRight {
+            arms.push(Some(Schedule {
+                bits,
+                tables: 1,
+                budget: table,
+            }));
+            continue;
+        }
         let fused = (1..)
             .take_while(|&tables| {
                 TableSchedule::new(bits, tables * table).tables(row_bytes / 8) == tables
@@ -101,10 +107,8 @@ fn arms(shape: Shape, order: usize, caches: [usize; 3]) -> Vec<Option<Schedule>>
             .unwrap_or(1);
         let most = fused
             .min(order.div_ceil(bits))
-            .min((caches[2] / table).max(1));
-        let edges = caches.map(|cache| (cache / table).clamp(1, most));
-        let admitted = |tables: &usize| tables.is_power_of_two() || edges.contains(tables);
-        arms.extend((1..=most).filter(admitted).map(|tables| {
+            .min((l3_share / table).max(1));
+        arms.extend((1..=most).map(|tables| {
             let budget = if tables == 1 { 0 } else { tables * table };
             Some(Schedule {
                 bits,
@@ -215,12 +219,12 @@ fn parse_args() -> io::Result<(PathBuf, bool)> {
 }
 
 fn default_schedule(shape: Shape, order: usize) -> String {
-    let cols = match shape {
-        Shape::Rref | Shape::RrefRight => order,
+    let schedule = match shape {
+        Shape::Rref => TableSchedule::for_shape(order, order),
+        Shape::RrefRight => TableSchedule::for_right_pivot(order, order),
         Shape::Invert if invert_route(order) == InvertRoute::Scalar => return "scalar".into(),
-        Shape::Invert => 2 * order,
+        Shape::Invert => TableSchedule::for_shape(order, 2 * order),
     };
-    let schedule = TableSchedule::for_shape(order, cols);
     format!("b{} budget {}", schedule.table_bits, schedule.table_bytes)
 }
 
@@ -403,11 +407,7 @@ fn run() -> io::Result<()> {
                 if done.contains(&(shape, order, round)) {
                     continue;
                 }
-                let mut arms = arms(
-                    shape,
-                    order,
-                    [caches.l1d, caches.l2, configuration.l3_share],
-                );
+                let mut arms = arms(shape, order, configuration.l3_share);
                 if round % 2 == 0 {
                     arms.reverse();
                 }

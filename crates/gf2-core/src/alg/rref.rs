@@ -34,21 +34,16 @@ pub struct RrefResult {
 /// Both pivot directions use an M4RI-style (`@/citation/AlbrechtBard2026`)
 /// blocked schedule: pivot rows are collected in stripes, tables of row
 /// combinations are built, and each non-pivot row clears the stripe with at
-/// most one table-row XOR per table. Left pivots use [`TableSchedule::for_shape`].
-///
-/// With right pivots, one full-width table stays resident while the rows stream
-/// through it once per stripe. The width is the smallest `b` in `1..=10`
-/// minimising `(2^b + rows) / b`, capped so the table's `8·⌈cols/64⌉·2^b` bytes
-/// fit in a quarter of L2, leaving room for the rows. The minimum width is one.
-/// The 2026-12-08 shape sweep recorded on @/issue/6b6e0658 motivated this
-/// rule. [`rref_with_schedule`] overrides either default.
+/// most one table-row XOR per table. Left pivots use [`TableSchedule::for_shape`]
+/// and right pivots use [`TableSchedule::for_right_pivot`]. [`rref_with_schedule`]
+/// overrides either default.
 ///
 /// # Complexity
 ///
 /// O(m² × n / 64) word operations for dense `m × n` matrices.
 pub fn rref(matrix: &BitMatrix, pivot_from_right: bool) -> RrefResult {
     let schedule = if pivot_from_right {
-        TableSchedule::for_right_pivots(matrix.rows(), matrix.cols())
+        TableSchedule::for_right_pivot(matrix.rows(), matrix.cols())
     } else {
         TableSchedule::for_shape(matrix.rows(), matrix.cols())
     };
@@ -131,11 +126,19 @@ impl TableSchedule {
         }
     }
 
-    fn for_right_pivots(rows: usize, cols: usize) -> Self {
-        Self::for_right_pivots_with_caches(rows, cols, crate::tuning::host_caches())
+    /// The default schedule for right-pivot [`rref`], motivated by the
+    /// 2026-12-08 shape sweep on @/issue/6b6e0658.
+    ///
+    /// One full-width table stays resident while all rows stream through it
+    /// once per stripe. The width is the smallest `b` in `1..=10` minimising
+    /// `(2^b + rows) / b`, capped so one table fits in a quarter of L2, with
+    /// a minimum width of one. `table_bytes` is the size of that one table,
+    /// `8·⌈cols/64⌉·2^b` bytes.
+    pub fn for_right_pivot(rows: usize, cols: usize) -> Self {
+        Self::for_right_pivot_with_caches(rows, cols, crate::tuning::host_caches())
     }
 
-    fn for_right_pivots_with_caches(
+    fn for_right_pivot_with_caches(
         rows: usize,
         cols: usize,
         caches: crate::compute::HostCaches,
@@ -1077,7 +1080,7 @@ mod tests {
         let check = |rows, cols: usize| {
             let row_bytes = cols.div_ceil(64) * 8;
             let bits = count_bits(rows).min(cache_bits(1, row_bytes, CACHES.l2 / 4));
-            let schedule = TableSchedule::for_right_pivots_with_caches(rows, cols, CACHES);
+            let schedule = TableSchedule::for_right_pivot_with_caches(rows, cols, CACHES);
             assert_eq!(
                 schedule,
                 TableSchedule::new(bits, row_bytes << bits),

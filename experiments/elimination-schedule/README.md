@@ -2,13 +2,12 @@
 
 `elimination-schedule` times square RREF with left-to-right and right-to-left
 pivots and inversion of one seeded matrix per order, at orders 64 to 4096,
-under the default schedule and under every `TableSchedule` width from 1 to 10
-with a range of table counts per stripe.
-For each width the budgets are the smallest that give each distinct table count
-up to the largest whose tables fit the per-core share of L3; to keep a full run
-near 20 minutes only the counts that are powers of two or the largest fitting
-L1d, L2 or that L3 share are timed. Each round times every arm for at least 200 ms, in
-alternating arm order, over six rounds. It serves @/issue/6b6e0658.
+under the default schedule and under every `TableSchedule` width from 1 to 10.
+For left pivots and inversion, each width uses the smallest budget for every
+distinct first-stripe table count, from one up to the limit set by the fused
+update, matrix order and per-core share of L3. Right pivots use one full-width
+table per width. Each round times every arm for at least 200 ms, in alternating
+arm order over six rounds. The sweep serves @/issue/6b6e0658.
 
 Build once and stage the executable outside the tracked tree:
 
