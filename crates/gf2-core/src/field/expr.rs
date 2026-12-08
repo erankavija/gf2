@@ -9,10 +9,10 @@ use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::matrix::GemmTilePair;
 use crate::field::matrix::{
-    scale_slice, try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations,
-    Transposed, GEMM_COL_TILE, GEMM_ROW_TILE,
+    try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations, Transposed,
+    GEMM_COL_TILE, GEMM_ROW_TILE,
 };
-use crate::field::vec::dot_product_slices;
+use crate::field::vec::{dot_product_slices, scale_slice};
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::MatrixLike;
 

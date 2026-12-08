@@ -164,9 +164,7 @@ mod tests {
             n_field += one.clone();
         }
         let n_inv = n_field.inv().expect("n is non-zero in a TwoAdic field");
-        for x in &mut buf {
-            *x = x.clone() * n_inv.clone();
-        }
+        crate::field::vec::scale_slice(&mut buf, &n_inv);
         assert_eq!(buf, original);
     }
 
