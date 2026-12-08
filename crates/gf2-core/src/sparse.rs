@@ -1965,8 +1965,8 @@ mod tests {
     }
 
     fn dense_rref_reference(m: &SpBitMatrix) -> SpBitMatrix {
-        let r = crate::alg::rref::rref(&m.to_dense(), false);
-        SpBitMatrix::from_dense(&r.reduced)
+        let r = m.to_dense().rref();
+        SpBitMatrix::from_dense(&r.matrix)
     }
 
     #[test]

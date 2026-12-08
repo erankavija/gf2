@@ -186,6 +186,30 @@ fn transpose_route_resolved(
 ///
 /// `Debug` reports the dimensions without formatting matrix entries. Use
 /// `Display` (`format!("{matrix}")`) when the full contents are needed.
+///
+/// [`Self::rref`] returns the reduced matrix, rank, pivot columns and row
+/// permutation. [`Self::rank`] returns just the rank. For a square system,
+/// [`Self::solve`] and [`Self::inv`] return `None` when the matrix is singular.
+///
+/// # Examples
+///
+/// Construct a generator for the length-three repetition code from its parity checks.
+///
+/// ```
+/// use gf2_core::{BitMatrix, BitVec};
+///
+/// let mut h = BitMatrix::zeros(2, 3);
+/// for row in 0..2 {
+///     h.set(row, row, true);
+///     h.set(row, row + 1, true);
+/// }
+/// let reduction = h.rref();
+/// assert_eq!(reduction.pivot_cols, [0, 1]);
+/// let generators = h.nullspace();
+/// assert_eq!(generators.len(), h.cols() - reduction.rank);
+/// assert_eq!(generators[0], BitVec::from_bools(&[true; 3]));
+/// assert_eq!(h.matvec(&generators[0]), BitVec::zeros(2));
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct BitMatrix {
     data: Vec<u64>,

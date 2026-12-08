@@ -44,7 +44,7 @@ where
     let g = code.generator_matrix().unwrap();
     let h = code.parity_check_matrix().unwrap();
     assert_eq!(h.rows(), code.redundancy());
-    assert_eq!(gf2_core::alg::rref::rref(&h, false).rank, h.rows());
+    assert_eq!(h.rank(), h.rows());
     assert_eq!(&g * &h.transpose(), BitMatrix::zeros(code.k(), h.rows()));
 }
 

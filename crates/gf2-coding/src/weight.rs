@@ -6,13 +6,12 @@
 //! whichever of itself and its dual has the smaller dimension.
 
 use crate::error::CodeError;
-use gf2_core::alg::rref::rref;
 use gf2_core::{BitMatrix, BitVec};
 
 /// Weight distribution of the code spanned by the rows of `generators`:
 /// entry `w` counts the codewords of Hamming weight `w`.
 ///
-/// The rows may be dependent or zero. [`gf2_core::alg::rref::rref`] first
+/// The rows may be dependent or zero. [`BitMatrix::rref`] first
 /// reduces them to an independent basis of rank `k`, at the cost its rustdoc
 /// states. The walk then visits the `2^k` codewords in Gray-code order, so
 /// each costs one row XOR and one popcount: `O(2^k · n / 64)` after the
@@ -43,14 +42,14 @@ use gf2_core::{BitMatrix, BitVec};
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
-    let reduced = rref(generators, false);
+    let reduced = generators.rref();
     assert!(
         reduced.rank < 64,
         "cannot enumerate a code of dimension {}",
         reduced.rank
     );
     let rows: Vec<BitVec> = (0..reduced.rank)
-        .map(|r| reduced.reduced.row_as_bitvec(r))
+        .map(|r| reduced.matrix.row_as_bitvec(r))
         .collect();
     let mut counts = vec![0u128; generators.cols() + 1];
     let mut word = BitVec::zeros(generators.cols());
@@ -150,10 +149,10 @@ mod tests {
     /// both read off the reduced row echelon form.
     fn basis_and_dual(g: &BitMatrix) -> (BitMatrix, BitMatrix) {
         let n = g.cols();
-        let reduced = rref(g, false);
+        let reduced = g.rref();
         let mut basis = BitMatrix::zeros(reduced.rank, n);
         for r in 0..reduced.rank {
-            for c in (0..n).filter(|&c| reduced.reduced.get(r, c)) {
+            for c in (0..n).filter(|&c| reduced.matrix.get(r, c)) {
                 basis.set(r, c, true);
             }
         }
@@ -162,7 +161,7 @@ mod tests {
         for (d, &f) in free.iter().enumerate() {
             dual.set(d, f, true);
             for (r, &p) in reduced.pivot_cols.iter().enumerate() {
-                if reduced.reduced.get(r, f) {
+                if reduced.matrix.get(r, f) {
                     dual.set(d, p, true);
                 }
             }
@@ -210,7 +209,7 @@ mod tests {
         for n in [1usize, 5, 63, 64, 65] {
             let k = n.min(6);
             let independent = BitMatrix::random_seeded(k, n, n as u64);
-            let expected = weight_distribution(&rref(&independent, false).reduced);
+            let expected = weight_distribution(&independent.rref().matrix);
             // Rows: the originals, a duplicate, a zero row, and a sum of two.
             let mut padded = BitMatrix::zeros(k + 3, n);
             for r in 0..k {
@@ -226,10 +225,7 @@ mod tests {
                 }
             }
             assert_eq!(weight_distribution(&padded), expected, "n = {n}");
-            assert_eq!(
-                expected.iter().sum::<u128>(),
-                1 << rref(&independent, false).rank
-            );
+            assert_eq!(expected.iter().sum::<u128>(), 1 << independent.rank());
         }
     }
 

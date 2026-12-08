@@ -13,7 +13,6 @@
 
 use gf2_algebra::packed::{Bipedal3Matrix, Packed5Matrix, Packed7Matrix};
 use gf2_algebra::permanent::{permanent_bipedal3, permanent_bipedal5, permanent_bipedal7};
-use gf2_core::field::inverse::det;
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::gfp::Fp;
 
@@ -47,7 +46,7 @@ fn cell_f3(n: usize, seed: u64) -> (f64, f64) {
                     mat.set(r, c, Fp::<3>::new(rng.next_u64() % 3));
                 }
             }
-            det(&mat).value() as u8
+            mat.det().value() as u8
         },
     );
     (result.tvd_perm, result.tvd_det)
@@ -78,7 +77,7 @@ fn cell_f5(n: usize, seed: u64) -> (f64, f64) {
                     mat.set(r, c, Fp::<5>::new(rng.next_u64() % 5));
                 }
             }
-            det(&mat).value() as u8
+            mat.det().value() as u8
         },
     );
     (result.tvd_perm, result.tvd_det)
@@ -109,7 +108,7 @@ fn cell_f7(n: usize, seed: u64) -> (f64, f64) {
                     mat.set(r, c, Fp::<7>::new(rng.next_u64() % 7));
                 }
             }
-            det(&mat).value() as u8
+            mat.det().value() as u8
         },
     );
     (result.tvd_perm, result.tvd_det)

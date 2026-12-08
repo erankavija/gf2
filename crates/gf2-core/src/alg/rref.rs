@@ -1,65 +1,142 @@
-//! Reduced row echelon form over GF(2): [`rref`] pivots in a fixed direction,
+//! Reduced row echelon form over GF(2): [`BitMatrix::rref`] pivots in a fixed direction,
 //! and [`ordered_column_elimination`] follows an explicit column preference
 //! and returns the row transform that produced the reduced matrix.
 
 use std::fmt;
 
 use crate::bitvec::packed_window;
+use crate::field::ple::Permutation;
 use crate::matrix::BitMatrix;
 use crate::BitVec;
 
-/// Result of reduced row echelon form computation.
+/// A reduced row echelon form and its pivot information.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RrefResult {
-    /// Matrix in reduced row echelon form
-    pub reduced: BitMatrix,
-
-    /// Pivot column indices in ascending order; `pivot_cols[i]` pivots row `i`
-    pub pivot_cols: Vec<usize>,
-
-    /// Input row indices tracked through row swaps and final row ordering.
-    pub row_perm: Vec<usize>,
-
-    /// Rank of the matrix
+pub struct Rref<M> {
+    /// Matrix in reduced row echelon form.
+    pub matrix: M,
+    /// Number of pivots.
     pub rank: usize,
+    /// Pivot columns in ascending order. Row `i` pivots at `pivot_cols[i]`.
+    pub pivot_cols: Vec<usize>,
+    /// Input row indices tracked through swaps and final row ordering.
+    pub row_perm: Permutation,
 }
 
-/// Compute the reduced row echelon form (RREF) of a matrix over GF(2).
-///
-/// With `pivot_from_right` the pivot search runs over columns right to left,
-/// otherwise left to right.
-///
-/// # Algorithm
-///
-/// Both pivot directions use an M4RI-style (`@/citation/AlbrechtBard2026`)
-/// blocked schedule: pivot rows are collected in stripes, tables of row
-/// combinations are built, and each non-pivot row clears the stripe with at
-/// most one table-row XOR per table. Left pivots use [`TableSchedule::for_shape`]
-/// and right pivots use [`TableSchedule::for_right_pivot`]. [`rref_with_schedule`]
-/// overrides either default.
-///
-/// # Complexity
-///
-/// O(m² × n / 64) word operations for dense `m × n` matrices.
-pub fn rref(matrix: &BitMatrix, pivot_from_right: bool) -> RrefResult {
-    let schedule = if pivot_from_right {
-        TableSchedule::for_right_pivot(matrix.rows(), matrix.cols())
-    } else {
-        TableSchedule::for_shape(matrix.rows(), matrix.cols())
-    };
-    rref_with_schedule(matrix, pivot_from_right, schedule)
+/// Direction of the column search for each pivot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PivotOrder {
+    /// Selects the leftmost independent columns.
+    #[default]
+    LeftToRight,
+    /// Selects the rightmost independent columns.
+    RightToLeft,
 }
 
-/// Runs [`rref`] with one table of `block_size` pivots per stripe, clamped to
+impl BitMatrix {
+    /// Reduces the matrix over GF(2), searching for pivots from left to right.
+    /// See [`Self::rref_with_order`] for the elimination algorithm and cost.
+    #[inline]
+    pub fn rref(&self) -> Rref<BitMatrix> {
+        self.rref_with_order(PivotOrder::LeftToRight)
+    }
+
+    /// Reduces the matrix in the given pivot order. Each pivot is the first
+    /// set bit of its row in search order. Both orders return ascending pivot columns.
+    ///
+    /// Blocked M4RI elimination (`@/citation/AlbrechtBard2026`) clears a stripe
+    /// of pivots with at most one row XOR per combination table and target row.
+    /// A dense `m × n` matrix costs O(m² × ⌈n/64⌉) word operations.
+    pub fn rref_with_order(&self, order: PivotOrder) -> Rref<BitMatrix> {
+        let (rows, cols) = (self.rows(), self.cols());
+        let schedule = match order {
+            PivotOrder::LeftToRight => TableSchedule::for_shape(rows, cols),
+            PivotOrder::RightToLeft => TableSchedule::for_right_pivot(rows, cols),
+        };
+        self.rref_with_schedule(order, schedule)
+    }
+
+    /// Reduces the matrix with an explicit table schedule. Right-to-left
+    /// elimination uses only `table_bits`.
+    ///
+    /// Costs O(m² × ⌈n/64⌉) word operations for dense `m × n` matrices,
+    /// plus up to `2^table_bits` table-row XORs per table.
+    pub fn rref_with_schedule(
+        &self,
+        order: PivotOrder,
+        schedule: TableSchedule,
+    ) -> Rref<BitMatrix> {
+        let m = self.rows();
+        let n = self.cols();
+
+        if m == 0 || n == 0 {
+            return Rref {
+                matrix: self.clone(),
+                pivot_cols: Vec::new(),
+                row_perm: Permutation::identity(m),
+                rank: 0,
+            };
+        }
+
+        let mut work = self.clone();
+        let mut row_perm: Vec<_> = (0..m).collect();
+        let swap = |a, b| row_perm.swap(a, b);
+        let mut pivot_cols = if order == PivotOrder::RightToLeft {
+            blocked_elimination::<false>(&mut work, n, |i| n - 1 - i, schedule.bits(), swap)
+        } else {
+            ascending_elimination(&mut work, n, schedule, swap)
+        };
+        let rank = pivot_cols.len();
+        if order == PivotOrder::RightToLeft {
+            pivot_cols.reverse();
+            row_perm[..rank].reverse();
+            for row in 0..rank / 2 {
+                work.swap_rows(row, rank - row - 1);
+            }
+        }
+        Rref {
+            matrix: work,
+            pivot_cols,
+            row_perm: Permutation::from_indices(row_perm),
+            rank,
+        }
+    }
+
+    /// Returns the dimension of the row space, at the cost of one reduction.
+    pub fn rank(&self) -> usize {
+        self.rref().rank
+    }
+
+    /// Returns a basis of the right null space, one vector per free column
+    /// in ascending order. Each vector sets its own free coordinate to one.
+    pub fn nullspace(&self) -> Vec<BitVec> {
+        let reduced = self.rref();
+        let mut pivots = reduced.pivot_cols.iter().copied().peekable();
+        let mut basis = Vec::with_capacity(self.cols() - reduced.rank);
+        for free in 0..self.cols() {
+            if pivots.next_if_eq(&free).is_some() {
+                continue;
+            }
+            let mut vector = BitVec::zeros(self.cols());
+            vector.set(free, true);
+            for (row, &pivot) in reduced.pivot_cols.iter().enumerate() {
+                vector.set(pivot, reduced.matrix.get(row, free));
+            }
+            basis.push(vector);
+        }
+        basis
+    }
+}
+
+/// Runs [`BitMatrix::rref`] with one table of `block_size` pivots per stripe, clamped to
 /// `1..=10`; `block_size = 1` eliminates one pivot per stripe.
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
 pub fn rref_with_block_size_for_test(
     matrix: &BitMatrix,
-    pivot_from_right: bool,
+    order: PivotOrder,
     block_size: usize,
-) -> RrefResult {
-    rref_with_schedule(matrix, pivot_from_right, TableSchedule::new(block_size, 0))
+) -> Rref<BitMatrix> {
+    matrix.rref_with_schedule(order, TableSchedule::new(block_size, 0))
 }
 
 /// Default block width for packed elimination.
@@ -71,8 +148,8 @@ pub(crate) fn default_block_size(cols: usize) -> usize {
     }
 }
 
-/// Pivot-stripe schedule of the blocked GF(2) elimination behind [`rref`]
-/// and [`crate::alg::gauss::invert`].
+/// Pivot-stripe schedule of the blocked GF(2) elimination behind [`BitMatrix::rref`]
+/// and [`BitMatrix::inv`].
 ///
 /// A table holds the combinations of up to `table_bits` pivot rows. Ascending
 /// elimination can fuse several tables, each covering `table_bits` consecutive
@@ -97,7 +174,7 @@ impl TableSchedule {
         }
     }
 
-    /// The default for left-pivot [`rref`] and blocked inversion, from the
+    /// The default for left-pivot [`BitMatrix::rref`] and blocked inversion, from the
     /// matrix shape and detected per-core caches.
     ///
     /// With rows of `r = 8·⌈cols/64⌉` bytes, `table_bits` is the `b ≤ 10`
@@ -126,7 +203,7 @@ impl TableSchedule {
         }
     }
 
-    /// The default schedule for right-pivot [`rref`], motivated by the
+    /// The default schedule for right-to-left [`BitMatrix::rref_with_order`], motivated by the
     /// 2026-12-08 shape sweep on @/issue/6b6e0658.
     ///
     /// One full-width table stays resident while all rows stream through it
@@ -176,54 +253,6 @@ impl TableSchedule {
     pub fn tables(self, suffix_words: usize) -> usize {
         let table_bytes = (suffix_words.max(1) * 8) << self.bits();
         (self.table_bytes / table_bytes).clamp(1, (64 / self.bits()).min(FUSED_SOURCES))
-    }
-}
-
-/// Runs [`rref`] with an explicit [`TableSchedule`]. Right pivots use only
-/// `table_bits`.
-///
-/// # Complexity
-///
-/// O(m² × n / 64) word operations for dense `m × n` matrices, plus
-/// `2^table_bits` table-row XORs per table.
-pub fn rref_with_schedule(
-    matrix: &BitMatrix,
-    pivot_from_right: bool,
-    schedule: TableSchedule,
-) -> RrefResult {
-    let m = matrix.rows();
-    let n = matrix.cols();
-
-    if m == 0 || n == 0 {
-        return RrefResult {
-            reduced: matrix.clone(),
-            pivot_cols: Vec::new(),
-            row_perm: Vec::new(),
-            rank: 0,
-        };
-    }
-
-    let mut work = matrix.clone();
-    let mut row_perm: Vec<_> = (0..m).collect();
-    let swap = |a, b| row_perm.swap(a, b);
-    let mut pivot_cols = if pivot_from_right {
-        blocked_elimination::<false>(&mut work, n, |i| n - 1 - i, schedule.bits(), swap)
-    } else {
-        ascending_elimination(&mut work, n, schedule, swap)
-    };
-    let rank = pivot_cols.len();
-    if pivot_from_right {
-        pivot_cols.reverse();
-        row_perm[..rank].reverse();
-        for row in 0..rank / 2 {
-            work.swap_rows(row, rank - row - 1);
-        }
-    }
-    RrefResult {
-        reduced: work,
-        pivot_cols,
-        row_perm,
-        rank,
     }
 }
 
@@ -978,22 +1007,23 @@ mod tests {
                         }
                     );
                     if preference == &natural || preference == &reversed {
-                        let right = preference != &natural;
-                        if right {
+                        let order = if preference == &natural {
+                            PivotOrder::LeftToRight
+                        } else {
+                            PivotOrder::RightToLeft
+                        };
+                        if order == PivotOrder::RightToLeft {
                             for r in 0..rank / 2 {
                                 a.swap_rows(r, rank - r - 1);
                             }
                             pivots.reverse();
                             perm[..rank].reverse();
                         }
-                        if cols == 0 {
-                            perm.clear();
-                        }
                         assert_eq!(
-                            rref(&input, right),
-                            RrefResult {
-                                reduced: a,
-                                row_perm: perm,
+                            input.rref_with_order(order),
+                            Rref {
+                                matrix: a,
+                                row_perm: Permutation::from_indices(perm),
                                 pivot_cols: pivots,
                                 rank,
                             }
@@ -1138,23 +1168,25 @@ mod tests {
                     }
                     pivots.push(col);
                 }
-                if cols == 0 {
-                    perm.clear();
-                }
                 let rank = pivots.len();
-                let scalar = RrefResult {
-                    reduced: a,
+                let scalar = Rref {
+                    matrix: a,
                     pivot_cols: pivots,
-                    row_perm: perm,
+                    row_perm: Permutation::from_indices(perm),
                     rank,
                 };
-                let right_baseline = rref_with_schedule(&input, true, TableSchedule::new(1, 0));
-                assert_eq!(rref(&input, true), right_baseline, "{rows} x {cols}");
+                let right_baseline =
+                    input.rref_with_schedule(PivotOrder::RightToLeft, TableSchedule::new(1, 0));
+                assert_eq!(
+                    input.rref_with_order(PivotOrder::RightToLeft),
+                    right_baseline,
+                    "{rows} x {cols}"
+                );
                 let row_bytes = cols.div_ceil(64) * 8;
                 for table_bits in 1..=10 {
                     let schedule = TableSchedule::new(table_bits, row_bytes << table_bits);
                     assert_eq!(
-                        rref_with_schedule(&input, true, schedule),
+                        input.rref_with_schedule(PivotOrder::RightToLeft, schedule),
                         right_baseline,
                         "{rows} x {cols} bits={table_bits}"
                     );
@@ -1168,12 +1200,12 @@ mod tests {
                         let schedule = TableSchedule::new(table_bits, table_bytes);
                         let shape = (rows, cols, table_bits, table_bytes);
                         assert_eq!(
-                            rref_with_schedule(&input, false, schedule),
+                            input.rref_with_schedule(PivotOrder::LeftToRight, schedule),
                             scalar,
                             "{shape:?}"
                         );
                         assert_eq!(
-                            rref_with_schedule(&input, true, schedule),
+                            input.rref_with_schedule(PivotOrder::RightToLeft, schedule),
                             right_baseline,
                             "{shape:?}"
                         );
@@ -1224,8 +1256,8 @@ mod tests {
                         let single = TableSchedule::new(table_bits, 0);
                         let fused = TableSchedule::new(table_bits, usize::MAX);
                         assert_eq!(
-                            rref_with_schedule(&input, false, fused),
-                            rref_with_schedule(&input, false, single),
+                            input.rref_with_schedule(PivotOrder::LeftToRight, fused),
+                            input.rref_with_schedule(PivotOrder::LeftToRight, single),
                             "{rows}×{cols} deficient={deficient} {copies:?} bits={table_bits}"
                         );
                     }
@@ -1251,18 +1283,18 @@ mod tests {
     #[test]
     fn test_rref_empty_matrix() {
         let m = BitMatrix::zeros(0, 0);
-        let result = rref(&m, false);
+        let result = m.rref();
 
         assert_eq!(result.rank, 0);
         assert_eq!(result.pivot_cols.len(), 0);
-        assert_eq!(result.reduced.rows(), 0);
-        assert_eq!(result.reduced.cols(), 0);
+        assert_eq!(result.matrix.rows(), 0);
+        assert_eq!(result.matrix.cols(), 0);
     }
 
     #[test]
     fn test_rref_single_element_zero() {
         let m = BitMatrix::zeros(1, 1);
-        let result = rref(&m, false);
+        let result = m.rref();
 
         assert_eq!(result.rank, 0);
         assert!(result.pivot_cols.is_empty());
@@ -1272,25 +1304,25 @@ mod tests {
     fn test_rref_single_element_one() {
         let mut m = BitMatrix::zeros(1, 1);
         m.set(0, 0, true);
-        let result = rref(&m, false);
+        let result = m.rref();
 
         assert_eq!(result.rank, 1);
         assert_eq!(result.pivot_cols, vec![0]);
-        assert!(result.reduced.get(0, 0));
+        assert!(result.matrix.get(0, 0));
     }
 
     #[test]
     fn test_rref_identity_2x2() {
         let m = BitMatrix::identity(2);
-        let result = rref(&m, false);
+        let result = m.rref();
 
         assert_eq!(result.rank, 2);
         assert_eq!(result.pivot_cols, vec![0, 1]);
 
-        assert!(result.reduced.get(0, 0));
-        assert!(!result.reduced.get(0, 1));
-        assert!(!result.reduced.get(1, 0));
-        assert!(result.reduced.get(1, 1));
+        assert!(result.matrix.get(0, 0));
+        assert!(!result.matrix.get(0, 1));
+        assert!(!result.matrix.get(1, 0));
+        assert!(result.matrix.get(1, 1));
     }
 
     #[test]
@@ -1301,7 +1333,7 @@ mod tests {
         m.set(1, 1, true);
         m.set(1, 2, true);
 
-        let result = rref(&m, false);
+        let result = m.rref();
 
         assert_eq!(result.rank, 2);
         assert_eq!(result.pivot_cols, vec![0, 1]);
@@ -1315,17 +1347,17 @@ mod tests {
         m.set(1, 0, true);
         m.set(1, 2, true);
 
-        let result = rref(&m, false);
+        let result = m.rref();
 
         assert_eq!(result.rank, 2);
         assert_eq!(result.pivot_cols, vec![0, 1]);
 
-        assert!(result.reduced.get(0, 0));
-        assert!(!result.reduced.get(0, 1));
-        assert!(result.reduced.get(0, 2));
-        assert!(!result.reduced.get(1, 0));
-        assert!(result.reduced.get(1, 1));
-        assert!(result.reduced.get(1, 2));
+        assert!(result.matrix.get(0, 0));
+        assert!(!result.matrix.get(0, 1));
+        assert!(result.matrix.get(0, 2));
+        assert!(!result.matrix.get(1, 0));
+        assert!(result.matrix.get(1, 1));
+        assert!(result.matrix.get(1, 2));
     }
 
     #[test]
@@ -1336,31 +1368,31 @@ mod tests {
         m.set(1, 0, true);
         m.set(1, 2, true);
 
-        let result = rref(&m, false);
+        let result = m.rref();
 
         assert_eq!(result.rank, 1);
         assert_eq!(result.pivot_cols, vec![0]);
 
-        assert!(result.reduced.get(0, 0));
-        assert!(!result.reduced.get(0, 1));
-        assert!(result.reduced.get(0, 2));
+        assert!(result.matrix.get(0, 0));
+        assert!(!result.matrix.get(0, 1));
+        assert!(result.matrix.get(0, 2));
 
-        assert!(!result.reduced.get(1, 0));
-        assert!(!result.reduced.get(1, 1));
-        assert!(!result.reduced.get(1, 2));
+        assert!(!result.matrix.get(1, 0));
+        assert!(!result.matrix.get(1, 1));
+        assert!(!result.matrix.get(1, 2));
     }
 
     #[test]
     fn test_rref_all_zeros() {
         let m = BitMatrix::zeros(3, 4);
-        let result = rref(&m, false);
+        let result = m.rref();
 
         assert_eq!(result.rank, 0);
         assert!(result.pivot_cols.is_empty());
 
         for r in 0..3 {
             for c in 0..4 {
-                assert!(!result.reduced.get(r, c));
+                assert!(!result.matrix.get(r, c));
             }
         }
     }
@@ -1369,14 +1401,15 @@ mod tests {
     fn test_blocked_rref_boundary_full_rank_and_deficient() {
         for n in [0usize, 1, 63, 64, 65, 128, 129] {
             let full = boundary_full_rank(n);
-            let full_prod = rref(&full, false);
-            let full_baseline = rref_with_block_size_for_test(&full, false, 1);
+            let full_prod = full.rref();
+            let full_baseline = rref_with_block_size_for_test(&full, PivotOrder::LeftToRight, 1);
             assert_eq!(full_prod, full_baseline, "full-rank boundary n={n}");
             assert_eq!(full_prod.rank, n, "full-rank boundary rank n={n}");
 
             let deficient = boundary_rank_deficient(n);
-            let deficient_prod = rref(&deficient, false);
-            let deficient_baseline = rref_with_block_size_for_test(&deficient, false, 1);
+            let deficient_prod = deficient.rref();
+            let deficient_baseline =
+                rref_with_block_size_for_test(&deficient, PivotOrder::LeftToRight, 1);
             assert_eq!(
                 deficient_prod, deficient_baseline,
                 "rank-deficient boundary n={n}"
@@ -1395,16 +1428,18 @@ mod tests {
     fn test_blocked_rref_block_size_8_equivalence() {
         for n in [513usize, 1024] {
             let full = boundary_full_rank(n);
-            let full_block_8 = rref_with_block_size_for_test(&full, false, 8);
-            let full_baseline = rref_with_block_size_for_test(&full, false, 1);
+            let full_block_8 = rref_with_block_size_for_test(&full, PivotOrder::LeftToRight, 8);
+            let full_baseline = rref_with_block_size_for_test(&full, PivotOrder::LeftToRight, 1);
             assert_eq!(
                 full_block_8, full_baseline,
                 "full-rank n={n} block=8 must match block=1 baseline"
             );
 
             let deficient = boundary_rank_deficient(n);
-            let deficient_block_8 = rref_with_block_size_for_test(&deficient, false, 8);
-            let deficient_baseline = rref_with_block_size_for_test(&deficient, false, 1);
+            let deficient_block_8 =
+                rref_with_block_size_for_test(&deficient, PivotOrder::LeftToRight, 8);
+            let deficient_baseline =
+                rref_with_block_size_for_test(&deficient, PivotOrder::LeftToRight, 1);
             assert_eq!(
                 deficient_block_8, deficient_baseline,
                 "rank-deficient n={n} block=8 must match block=1 baseline"
@@ -1455,14 +1490,14 @@ mod tests {
         m.set(1, 1, true);
         m.set(1, 2, true);
 
-        let result = rref(&m, true);
+        let result = m.rref_with_order(PivotOrder::RightToLeft);
 
         // Pivots at columns 1 and 2, found right to left; each pivot column
         // holds a single one. Left-to-right pivoting yields columns [0, 1].
         assert_eq!(result.rank, 2);
         assert_eq!(result.pivot_cols, vec![1, 2]);
         let rows: Vec<Vec<bool>> = (0..2)
-            .map(|r| (0..3).map(|c| result.reduced.get(r, c)).collect())
+            .map(|r| (0..3).map(|c| result.matrix.get(r, c)).collect())
             .collect();
         assert_eq!(rows, vec![vec![true, true, false], vec![true, false, true]]);
     }
@@ -1475,17 +1510,17 @@ mod tests {
         m.set(1, 1, true);
         m.set(1, 64, true);
 
-        let result = rref(&m, true);
+        let result = m.rref_with_order(PivotOrder::RightToLeft);
 
         assert_eq!(result.rank, 2);
         assert_eq!(result.pivot_cols, vec![1, 64]);
         assert!(
-            result.reduced.get(0, 0),
+            result.matrix.get(0, 0),
             "right-to-left row elimination must update lower columns in earlier words"
         );
-        assert!(result.reduced.get(0, 1));
-        assert!(result.reduced.get(1, 0));
-        assert!(result.reduced.get(1, 64));
+        assert!(result.matrix.get(0, 1));
+        assert!(result.matrix.get(1, 0));
+        assert!(result.matrix.get(1, 64));
     }
 
     proptest! {
@@ -1505,7 +1540,7 @@ mod tests {
                 }
             }
 
-            let result = rref(&m, false);
+            let result = m.rref();
 
             prop_assert!(result.rank <= rows.min(cols));
 
@@ -1528,10 +1563,10 @@ mod tests {
                 }
             }
 
-            let result1 = rref(&m, false);
-            let result2 = rref(&result1.reduced, false);
+            let result1 = m.rref();
+            let result2 = result1.matrix.rref();
 
-            prop_assert_eq!(result1.reduced, result2.reduced);
+            prop_assert_eq!(result1.matrix, result2.matrix);
             prop_assert_eq!(result1.rank, result2.rank);
         }
     }

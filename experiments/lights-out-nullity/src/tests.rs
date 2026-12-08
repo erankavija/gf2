@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use gf2_core::{alg::rref::rref, BitMatrix};
+use gf2_core::BitMatrix;
 
 use super::{bfile_rows, is_wieferich, nullity};
 
@@ -22,7 +22,7 @@ fn packed_nullity_agrees_with_grid_elimination() {
                 toggles.set(neighbor, cell, true);
             }
         }
-        assert_eq!(nullity(n), cells - rref(&toggles, false).rank, "n = {n}");
+        assert_eq!(nullity(n), cells - toggles.rank(), "n = {n}");
     }
 }
 

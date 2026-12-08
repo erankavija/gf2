@@ -3,11 +3,10 @@
 use crate::error::CodeError;
 use crate::traits::block::{validate_batch, BatchEncoder, BlockCode};
 use crate::CodeFingerprint;
-use gf2_core::alg::rref::rref;
 use gf2_core::compute::{ComputeBackend, CpuBackend};
 use gf2_core::gfp::Fp;
 use gf2_core::sparse::SpBitMatrixDual;
-use gf2_core::{BitMatrix, BitVec};
+use gf2_core::{BitMatrix, BitVec, PivotOrder};
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -59,7 +58,7 @@ impl SystematicReduction {
     ///
     /// O(m * n * min(m, n)) for the m × n matrix `h`.
     pub(crate) fn of(h: &BitMatrix) -> Result<Self, PreprocessError> {
-        let reduction = rref(h, true);
+        let reduction = h.rref_with_order(PivotOrder::RightToLeft);
         if reduction.rank != h.rows() {
             return Err(PreprocessError::RankDeficient);
         }
@@ -71,7 +70,7 @@ impl SystematicReduction {
         let message_cols = (0..h.cols()).filter(|&col| !is_parity[col]).collect();
 
         Ok(Self {
-            reduced: reduction.reduced,
+            reduced: reduction.matrix,
             parity_cols: reduction.pivot_cols,
             message_cols,
         })

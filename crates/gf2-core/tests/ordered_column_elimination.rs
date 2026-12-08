@@ -5,9 +5,10 @@
 //! preferences and dimensions, and agreement with RREF under the natural and
 //! reversed column orders.
 
-use gf2_core::alg::rref::{ordered_column_elimination, rref, OrderedEliminationError};
+use gf2_core::alg::rref::{ordered_column_elimination, OrderedEliminationError};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::BitVec;
+use gf2_core::PivotOrder;
 use proptest::prelude::*;
 
 /// Word-boundary column counts required by the repository bit-packing policy.
@@ -68,7 +69,7 @@ fn duplicated_rows(rows: usize, cols: usize, seed: u64) -> BitMatrix {
 /// Canonical row-space fingerprint: the left-to-right RREF is unique per row
 /// space, so equal fingerprints mean equal row spaces.
 fn row_space(m: &BitMatrix) -> BitMatrix {
-    rref(m, false).reduced
+    m.rref().matrix
 }
 
 #[test]
@@ -132,7 +133,7 @@ fn transform_reproduces_the_reduced_matrix() {
                 "reduced matrix must equal U·A for rows={rows} cols={cols}"
             );
             assert_eq!(
-                rref(&result.transform, false).rank,
+                result.transform.rank(),
                 rows,
                 "the row transform is invertible for rows={rows} cols={cols}"
             );
@@ -148,11 +149,7 @@ fn selected_columns_match_the_rank_and_are_preference_ordered() {
         let result = ordered_column_elimination(&a, &preference).expect("valid preference");
 
         assert_eq!(result.selected_cols.len(), result.rank);
-        assert_eq!(
-            result.rank,
-            rref(&a, false).rank,
-            "rank is order-independent"
-        );
+        assert_eq!(result.rank, a.rank(), "rank is order-independent");
 
         let positions: Vec<usize> = result
             .selected_cols
@@ -273,7 +270,7 @@ fn rectangular_inputs_reduce_deterministically() {
         let second = ordered_column_elimination(&a, &preference).expect("valid preference");
 
         assert_eq!(first, second, "repeated calls agree for {rows}×{cols}");
-        assert_eq!(first.rank, rref(&a, false).rank);
+        assert_eq!(first.rank, a.rank());
         assert!(first.rank <= rows.min(cols));
         assert_eq!(&first.transform * &a, first.reduced);
     }
@@ -412,7 +409,7 @@ fn natural_order_matches_left_to_right_rref() {
             let a = random_matrix(rows, cols, 0.5, 0x5EED ^ (rows as u64) << 32 ^ cols as u64);
             let ordered = ordered_column_elimination(&a, &natural_preference(cols))
                 .expect("valid preference");
-            let baseline = rref(&a, false);
+            let baseline = a.rref();
 
             assert_eq!(ordered.rank, baseline.rank, "rank for {rows}×{cols}");
             assert_eq!(
@@ -420,7 +417,7 @@ fn natural_order_matches_left_to_right_rref() {
                 "pivot columns for {rows}×{cols}"
             );
             assert_eq!(
-                ordered.reduced, baseline.reduced,
+                ordered.reduced, baseline.matrix,
                 "reduced matrix for {rows}×{cols}"
             );
         }
@@ -439,7 +436,7 @@ fn reversed_order_matches_right_to_left_rref() {
             );
             let ordered = ordered_column_elimination(&a, &reversed_preference(cols))
                 .expect("valid preference");
-            let baseline = rref(&a, true);
+            let baseline = a.rref_with_order(PivotOrder::RightToLeft);
 
             assert_eq!(ordered.rank, baseline.rank, "rank for {rows}×{cols}");
 
@@ -451,7 +448,7 @@ fn reversed_order_matches_right_to_left_rref() {
             );
             assert_eq!(
                 row_space(&ordered.reduced),
-                row_space(&baseline.reduced),
+                row_space(&baseline.matrix),
                 "row space for {rows}×{cols}"
             );
         }
@@ -471,7 +468,7 @@ fn row_space_is_preserved_under_every_preference() {
     for preference in preferences {
         let result = ordered_column_elimination(&a, preference).expect("valid preference");
         assert_eq!(row_space(&result.reduced), baseline);
-        assert_eq!(result.rank, rref(&a, false).rank);
+        assert_eq!(result.rank, a.rank());
     }
 }
 
@@ -492,7 +489,7 @@ proptest! {
         prop_assert_eq!(result.rank, result.selected_cols.len());
         prop_assert!(result.rank <= rows.min(cols));
         prop_assert_eq!(&result.transform * &a, result.reduced.clone());
-        prop_assert_eq!(rref(&result.transform, false).rank, rows);
+        prop_assert_eq!(result.transform.rank(), rows);
         prop_assert_eq!(row_space(&result.reduced), row_space(&a));
 
         let x = random_vector(cols, seed ^ 0x1234_5678);

@@ -404,21 +404,6 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 }
 
-/// Returns `A⁻¹`, or `None` if `a` is singular; see [`FieldMatrix::inv`].
-pub fn inv<F: FiniteField>(a: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
-    a.inv()
-}
-
-/// Solves `A · x = b`; see [`FieldMatrix::solve`].
-pub fn solve<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldVec<F>) -> Option<FieldVec<F>> {
-    a.solve(b)
-}
-
-/// Returns `det(a)`; see [`FieldMatrix::det`].
-pub fn det<F: FiniteField>(a: &FieldMatrix<F>) -> F {
-    a.det()
-}
-
 /// Returns `true` iff the permutation has odd parity (i.e. `sign = −1`).
 ///
 /// Counts inversions in `O(n²)`.
@@ -961,17 +946,6 @@ mod tests {
         let mut a = FieldMatrix::<Fp<7>>::zeros(1, 1);
         a.set(0, 0, Fp::<7>::new(4));
         assert_eq!(a.det(), Fp::<7>::new(4));
-    }
-
-    #[test]
-    fn test_free_function_aliases_match_methods() {
-        let a = random_fp_invertible::<MERSENNE_31>(4, 0xF11F);
-        assert_eq!(a.inv(), super::inv(&a));
-        assert_eq!(a.det(), super::det(&a));
-        let b: FieldVec<Fp<MERSENNE_31>> = (0..4)
-            .map(|i| Fp::<MERSENNE_31>::new(i as u64 + 1))
-            .collect();
-        assert_eq!(a.solve(&b), super::solve(&a, &b));
     }
 
     // Reference driver (`@/citation/DumasPernet2012` §2.3, Table 2): PLE,

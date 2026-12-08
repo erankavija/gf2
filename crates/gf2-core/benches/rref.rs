@@ -1,6 +1,6 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::alg::rref::{rref, rref_with_block_size_for_test};
-use gf2_core::matrix::BitMatrix;
+use gf2_core::alg::rref::rref_with_block_size_for_test;
+use gf2_core::{BitMatrix, PivotOrder};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -35,7 +35,7 @@ fn bench_rref_standard_sizes(c: &mut Criterion) {
             size,
             |bench, _| {
                 bench.iter(|| {
-                    let _result = rref(black_box(&m), false);
+                    let _result = black_box(&m).rref();
                 });
             },
         );
@@ -65,7 +65,11 @@ fn bench_gf2_echelon_target_rows(c: &mut Criterion) {
                 &matrix,
                 |bench, matrix| {
                     bench.iter(|| {
-                        black_box(rref_with_block_size_for_test(black_box(matrix), false, 1));
+                        black_box(rref_with_block_size_for_test(
+                            black_box(matrix),
+                            PivotOrder::LeftToRight,
+                            1,
+                        ));
                     });
                 },
             );
@@ -75,7 +79,7 @@ fn bench_gf2_echelon_target_rows(c: &mut Criterion) {
                 &matrix,
                 |bench, matrix| {
                     bench.iter(|| {
-                        black_box(rref(black_box(matrix), false));
+                        black_box(black_box(matrix).rref());
                     });
                 },
             );
@@ -102,7 +106,7 @@ fn bench_rref_rectangular(c: &mut Criterion) {
             &(rows, cols),
             |bench, _| {
                 bench.iter(|| {
-                    let _result = rref(black_box(&m), false);
+                    let _result = black_box(&m).rref();
                 });
             },
         );
@@ -120,7 +124,7 @@ fn bench_rref_dvb_t2(c: &mut Criterion) {
     let m_short_35 = random_matrix(6480, 16200, 42);
     group.bench_function("dvb_t2_short_rate_3_5", |bench| {
         bench.iter(|| {
-            let _result = rref(black_box(&m_short_35), true);
+            let _result = black_box(&m_short_35).rref_with_order(PivotOrder::RightToLeft);
         });
     });
 
@@ -128,7 +132,7 @@ fn bench_rref_dvb_t2(c: &mut Criterion) {
     let m_short_12 = random_matrix(9000, 16200, 43);
     group.bench_function("dvb_t2_short_rate_1_2", |bench| {
         bench.iter(|| {
-            let _result = rref(black_box(&m_short_12), true);
+            let _result = black_box(&m_short_12).rref_with_order(PivotOrder::RightToLeft);
         });
     });
 

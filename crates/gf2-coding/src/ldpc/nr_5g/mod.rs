@@ -1159,10 +1159,7 @@ mod tests {
                         );
                     }
                 }
-                assert!(
-                    gf2_core::alg::gauss::invert(&core).is_some(),
-                    "BG{bg} Z={z}: singular core"
-                );
+                assert!(core.inv().is_some(), "BG{bg} Z={z}: singular core");
             }
         }
     }

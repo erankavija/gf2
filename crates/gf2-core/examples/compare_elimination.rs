@@ -1,7 +1,7 @@
 //! Fixed-input workload for the cross-revision elimination comparison.
 
-use gf2_core::alg::rref::{ordered_column_elimination, rref, OrderedEliminationResult, RrefResult};
-use gf2_core::BitMatrix;
+use gf2_core::alg::rref::{ordered_column_elimination, OrderedEliminationResult};
+use gf2_core::{BitMatrix, PivotOrder, Rref};
 use rand::{rngs::StdRng, seq::SliceRandom, SeedableRng};
 use sha2::{Digest, Sha256};
 use std::{hint::black_box, time::Instant};
@@ -30,10 +30,13 @@ fn cell<T>(
     }
 }
 
-fn render_rref_result(result: &RrefResult) -> String {
+fn render_rref_result(result: &Rref<BitMatrix>) -> String {
     format!(
         "reduced:\n{}\npivot_cols: {:?}\nrow_perm: {:?}\nrank: {}",
-        result.reduced, result.pivot_cols, result.row_perm, result.rank
+        result.matrix,
+        result.pivot_cols,
+        result.row_perm.indices(),
+        result.rank
     )
 }
 
@@ -53,14 +56,17 @@ fn main() {
     for n in [64, 256, 1024] {
         let seed = 0xc0bb_2ab1 + n as u64;
         let matrix = BitMatrix::random_seeded(n, n, seed);
-        for (name, right) in [("rref-left", false), ("rref-right", true)] {
+        for (name, order) in [
+            ("rref-left", PivotOrder::LeftToRight),
+            ("rref-right", PivotOrder::RightToLeft),
+        ] {
             cell(
                 n,
                 name,
                 check,
                 || format!("{matrix}"),
                 render_rref_result,
-                || rref(black_box(&matrix), right),
+                || black_box(&matrix).rref_with_order(order),
             );
         }
         let natural: Vec<_> = (0..n).collect();

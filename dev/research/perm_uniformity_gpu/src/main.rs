@@ -9,7 +9,7 @@
 //     8e4e19a0 SSOT statistics tail (histogram -> TVD -> bootstrap CIs ->
 //     difference statistic -> CellResult), called verbatim, no re-impl.
 //   * perm_uniformity::png::write_png_file               -- the PNG encoder.
-//   * gf2_core::field::inverse::det                      -- canonical det.
+//   * gf2_core::field::matrix::FieldMatrix::det            -- canonical det.
 //   * gf2_algebra::gpu::permanent_batch_bipedal{3,5,7}   -- GPU permanent.
 //   * gf2_algebra::testutil::random_matrix_with_rng      -- seed-pinned draws.
 //
@@ -64,7 +64,6 @@ mod harness {
     use gf2_algebra::packed::{Bipedal3Matrix, Packed5Matrix, Packed7Matrix};
     use gf2_algebra::permanent::{permanent_bipedal3, permanent_bipedal5, permanent_bipedal7};
     use gf2_algebra::testutil::random_matrix_with_rng;
-    use gf2_core::field::inverse::det;
     use gf2_core::field::matrix::FieldMatrix;
     use gf2_core::gfp::Fp;
     use gf2_core::rng::Lcg;
@@ -470,7 +469,7 @@ mod harness {
                 mat.set(r, c, Fp::<3>::new(rng.next_u64() % 3));
             }
         }
-        det(&mat).value() as u8
+        mat.det().value() as u8
     }
     fn det_sample_f5(rng: &mut Lcg, size: usize) -> u8 {
         let mut mat = FieldMatrix::<Fp<5>>::zeros(size, size);
@@ -479,7 +478,7 @@ mod harness {
                 mat.set(r, c, Fp::<5>::new(rng.next_u64() % 5));
             }
         }
-        det(&mat).value() as u8
+        mat.det().value() as u8
     }
     fn det_sample_f7(rng: &mut Lcg, size: usize) -> u8 {
         let mut mat = FieldMatrix::<Fp<7>>::zeros(size, size);
@@ -488,7 +487,7 @@ mod harness {
                 mat.set(r, c, Fp::<7>::new(rng.next_u64() % 7));
             }
         }
-        det(&mat).value() as u8
+        mat.det().value() as u8
     }
 
     // -----------------------------------------------------------------------

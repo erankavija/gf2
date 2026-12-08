@@ -128,6 +128,26 @@ match a.inv() {
 For rank-deficient systems, compose `row_echelon` and `nullspace` from the
 same PLE module.
 
+## Reduce a packed binary matrix
+
+Over $\mathrm{GF}(2)$, use `BitMatrix`. For a parity-check matrix `h`,
+`h.rank()` counts independent checks and `h.nullspace()` gives a basis of
+codewords. When you need the pivots as well as the rank, one reduction
+returns both. Searching from the right selects the rightmost independent
+columns as parity coordinates.
+
+```rust
+use gf2_core::PivotOrder;
+
+let form = h.rref_with_order(PivotOrder::RightToLeft);
+let parity_columns = form.pivot_cols;
+let dimension = h.cols() - form.rank;
+```
+
+With `h.rref()` the search starts at the left. For square packed matrices,
+`a.solve(&b)` returns the unique solution and `a.inv()` returns the inverse.
+Both return `None` when the matrix is singular.
+
 ## Characteristic polynomial
 
 `charpoly` returns $\chi_C(x) = \det(xI - C)$ as a `FieldPoly<F>`. The

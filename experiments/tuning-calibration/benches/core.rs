@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gf2_core::alg::gauss::{invert, invert_route, InvertRoute};
+use gf2_core::alg::gauss::{invert_route, InvertRoute};
 use gf2_core::alg::m4rm::{m4rm_schedule_route, multiply as m4rm_multiply, M4rmScheduleTier};
 use gf2_core::alg::m4rm::{
     m4rm_tiled_effective_observation, reset_m4rm_tiled_effective_observation,
@@ -2528,7 +2528,9 @@ fn execute_follow_on(
                 InvertRoute::M4ri => "m4ri",
             }
             .to_owned();
-            let result = invert(&banks[bank]).ok_or("generated GF(2) matrix is singular")?;
+            let result = banks[bank]
+                .inv()
+                .ok_or("generated GF(2) matrix is singular")?;
             if scalar_bit_matmul(&banks[bank], &result) != BitMatrix::identity(spec.size) {
                 return Err("GF(2) inverse failed A*A^-1=I".to_owned());
             }
@@ -2964,7 +2966,11 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
             );
         }
         (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
-            black_box(invert(&banks[bank]).expect("preflight proved GF(2) fixture invertible"));
+            black_box(
+                banks[bank]
+                    .inv()
+                    .expect("preflight proved GF(2) fixture invertible"),
+            );
         }
         (CalibratedField::DenseInverseBlockedMinDim, FollowOnFixture::FieldInverse(banks)) => {
             black_box(

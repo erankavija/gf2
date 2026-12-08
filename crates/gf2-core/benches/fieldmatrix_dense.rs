@@ -4,7 +4,6 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use gf2_core::alg::{gauss::invert, rref::rref};
 use gf2_core::bench_seed::{
     fp_matrix_from_seed, fp_vec_from_seed, gf2m_wide_1_matrix_from_seed, gf2m_wide_1_vec_from_seed,
     splitmix64,
@@ -256,14 +255,14 @@ impl Cell<'_> {
             ),
             Operation::Rref => self.measure(
                 "GF(2)",
-                || Some(rref(&matrix, false)),
+                || Some(matrix.rref()),
                 |out| {
-                    dump_bits(&out.reduced);
+                    dump_bits(&out.matrix);
                 },
             ),
-            Operation::Invert => self.measure("GF(2)", || invert(&matrix), dump_bits),
+            Operation::Invert => self.measure("GF(2)", || matrix.inv(), dump_bits),
             Operation::Solve => {
-                use gf2_core::{alg::gauss::solve, BitVec};
+                use gf2_core::BitVec;
 
                 let mut state = self.seed ^ RHS_SALT;
                 let mut rhs = BitVec::with_capacity(self.order);
@@ -274,7 +273,7 @@ impl Cell<'_> {
                 if self.smoke {
                     dump_vector(&rhs);
                 }
-                self.measure("GF(2)", || solve(&matrix, &rhs), dump_vector)
+                self.measure("GF(2)", || matrix.solve(&rhs), dump_vector)
             }
             _ => usage(),
         }

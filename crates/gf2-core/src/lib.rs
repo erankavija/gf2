@@ -44,6 +44,7 @@ pub mod dispatch_contract;
 #[cfg(feature = "test-scratch")]
 pub mod test_scratch;
 
+pub use alg::rref::{PivotOrder, Rref};
 pub use bitpoly::{BitPoly, BitPolyThresholds};
 pub use bitslice::{BitSlice, BitSliceMut};
 pub use bitvec::{copy_packed_bits, packed_window, BitVec};

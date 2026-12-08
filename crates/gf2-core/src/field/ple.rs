@@ -1719,7 +1719,6 @@ mod tests {
     #[test]
     fn packed_ple_satisfies_the_field_matrix_contract() {
         use crate::alg::ple::{ple, ple_with_block_size};
-        use crate::alg::rref::rref;
         use crate::BitMatrix;
 
         fn unpack(a: &BitMatrix) -> FieldMatrix<Fp<2>> {
@@ -1738,7 +1737,7 @@ mod tests {
         let check = |a: &BitMatrix| {
             let field = unpack(a);
             let expected = ple_scalar_oracle(&field);
-            assert_eq!(rref(a, false).rank, expected.3);
+            assert_eq!(a.rank(), expected.3);
             for (p, l, e, r) in [ple(a), ple_with_block_size(a, 7)] {
                 let factors = (p, unpack(&l), unpack(&e), r);
                 assert_eq!(factors, expected, "shape {:?}", field.shape());

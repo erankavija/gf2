@@ -391,7 +391,7 @@ impl ParityCheckMatrixAccess for LdpcCode {
             }
         } else {
             let matrix = self.h.to_dense();
-            let reduced = gf2_core::alg::rref::rref(&matrix, false);
+            let reduced = matrix.rref();
             if reduced.rank != rows {
                 return Err(CodeError::CapabilityUnavailable {
                     capability: CodeCapability::ParityCheckMatrix,
@@ -399,7 +399,7 @@ impl ParityCheckMatrixAccess for LdpcCode {
             }
             for row in 0..rows {
                 out.row_words_mut(row)
-                    .copy_from_slice(reduced.reduced.row_words(row));
+                    .copy_from_slice(reduced.matrix.row_words(row));
             }
         }
         Ok(())

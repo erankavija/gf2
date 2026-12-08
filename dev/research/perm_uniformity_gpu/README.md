@@ -16,7 +16,7 @@ high-N GPU data.
   bootstrap_diff_ci, CellResult}` — the `8e4e19a0` SSOT statistics, via a
   path dependency on the existing `perm_uniformity` crate.
 - `perm_uniformity::png::write_png_file` — the deterministic PNG encoder.
-- `gf2_core::field::inverse::det` — the project's canonical determinant.
+- `gf2_core::field::matrix::FieldMatrix::det` — the project's canonical determinant.
 - `gf2_algebra::gpu::permanent_batch_bipedal{3,5,7}` (`--features hip`) — the
   epic's GPU batch permanent.
 - `gf2_algebra::testutil::random_matrix_with_rng` — the seed-pinned LCG draw.

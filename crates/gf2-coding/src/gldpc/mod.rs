@@ -454,7 +454,7 @@ impl QcGldpcCode {
         component: &BchComponentCode,
         n: usize,
         check_node_vars: &[Vec<usize>],
-    ) -> gf2_core::alg::rref::RrefResult {
+    ) -> gf2_core::Rref<BitMatrix> {
         let checks_per_node = component.num_checks();
         let mut h = BitMatrix::zeros(check_node_vars.len() * checks_per_node, n);
         for (node, variables) in check_node_vars.iter().enumerate() {
@@ -465,7 +465,7 @@ impl QcGldpcCode {
                 }
             }
         }
-        gf2_core::alg::rref::rref(&h, false)
+        h.rref()
     }
 
     /// Computes the generator matrix using RREF on the parity-check matrix.
@@ -479,7 +479,7 @@ impl QcGldpcCode {
     fn compute_generator_matrix(&self) -> BitMatrix {
         let reduced = Self::reduce_parity_checks(&self.component, self.n, &self.check_node_vars);
         let rank = reduced.rank;
-        let h_rref = reduced.reduced;
+        let h_rref = reduced.matrix;
         let pivot_cols = reduced.pivot_cols;
         let n = self.n;
 
@@ -576,7 +576,7 @@ impl ParityCheckMatrixAccess for QcGldpcCode {
         debug_assert_eq!(reduced.rank, out.rows());
         for row in 0..out.rows() {
             out.row_words_mut(row)
-                .copy_from_slice(reduced.reduced.row_words(row));
+                .copy_from_slice(reduced.matrix.row_words(row));
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 //! The [`ComputeBackend`] trait for algorithm-level GF(2) matrix operations.
 
-use crate::{alg::rref::RrefResult, BitMatrix, BitVec};
+use crate::{BitMatrix, BitVec, PivotOrder, Rref};
 
 /// Execution strategy for algorithm-level GF(2) matrix operations.
 pub trait ComputeBackend: Send + Sync {
@@ -17,9 +17,8 @@ pub trait ComputeBackend: Send + Sync {
     /// Panics if `a.cols() != b.rows()`.
     fn matmul(&self, a: &BitMatrix, b: &BitMatrix) -> BitMatrix;
 
-    /// Reduced row echelon form of `matrix`; `pivot_from_right` searches
-    /// pivots from the rightmost column.
-    fn rref(&self, matrix: &BitMatrix, pivot_from_right: bool) -> RrefResult;
+    /// Reduced row echelon form of `matrix` in the given pivot order.
+    fn rref(&self, matrix: &BitMatrix, order: PivotOrder) -> Rref<BitMatrix>;
 
     /// Product `matrix · vector` over GF(2).
     ///
@@ -115,11 +114,11 @@ mod tests {
         let backend = crate::compute::CpuBackend::new();
 
         let identity = BitMatrix::identity(5);
-        let result = backend.rref(&identity, false);
+        let result = backend.rref(&identity, PivotOrder::LeftToRight);
 
         assert_eq!(result.rank, 5, "Identity matrix should have full rank");
         assert_eq!(
-            result.reduced, identity,
+            result.matrix, identity,
             "Identity matrix is already in RREF"
         );
     }
@@ -128,10 +127,10 @@ mod tests {
         let backend = crate::compute::CpuBackend::new();
 
         let zero = BitMatrix::zeros(3, 5);
-        let result = backend.rref(&zero, false);
+        let result = backend.rref(&zero, PivotOrder::LeftToRight);
 
         assert_eq!(result.rank, 0, "Zero matrix should have rank 0");
-        assert_eq!(result.reduced, zero, "Zero matrix stays zero");
+        assert_eq!(result.matrix, zero, "Zero matrix stays zero");
     }
     #[test]
     #[cfg(feature = "rand")]
@@ -141,7 +140,7 @@ mod tests {
 
         let mut rng = thread_rng();
         let matrix = BitMatrix::random(6, 10, &mut rng);
-        let result = backend.rref(&matrix, false);
+        let result = backend.rref(&matrix, PivotOrder::LeftToRight);
 
         assert!(result.rank <= matrix.rows(), "Rank cannot exceed rows");
         assert!(result.rank <= matrix.cols(), "Rank cannot exceed cols");
@@ -155,8 +154,8 @@ mod tests {
         let mut rng = thread_rng();
         let matrix = BitMatrix::random(5, 10, &mut rng);
 
-        let left_result = backend.rref(&matrix, false);
-        let right_result = backend.rref(&matrix, true);
+        let left_result = backend.rref(&matrix, PivotOrder::LeftToRight);
+        let right_result = backend.rref(&matrix, PivotOrder::RightToLeft);
         assert_eq!(
             left_result.rank, right_result.rank,
             "Pivot direction should not change rank"

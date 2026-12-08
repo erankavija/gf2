@@ -2,14 +2,14 @@
 
 use std::fmt::Debug;
 
-use gf2_core::alg::{gauss, m4rm, rref};
+use gf2_core::alg::m4rm;
 use gf2_core::bench_seed::{field_matrix_from_seed, field_matrix_with_rank_from_seed};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::{ConstField, FieldIdentity, FieldVec};
 use gf2_core::gf2m::{Gf256, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
-use gf2_core::BitVec;
+use gf2_core::{BitVec, PivotOrder};
 
 type Prime = Fp<2_147_483_647>;
 type BinaryExtension = Gf256<Poly11d>;
@@ -113,35 +113,24 @@ impl EliminationUnderTest for BitMatrix {
     }
 
     fn rank(a: &Self) -> usize {
-        rref::rref(a, false).rank
+        a.rank()
     }
 
     fn rref(a: &Self) -> (Self, usize, Vec<usize>) {
-        let result = rref::rref(a, false);
-        (result.reduced, result.rank, result.pivot_cols)
+        let result = a.rref();
+        (result.matrix, result.rank, result.pivot_cols)
     }
 
     fn inv(a: &Self) -> Option<Self> {
-        gauss::invert(a)
+        a.inv()
     }
 
     fn solve(a: &Self, b: &BitVec) -> Option<BitVec> {
-        gauss::solve(a, b)
+        a.solve(b)
     }
 
     fn nullspace(a: &Self) -> Vec<BitVec> {
-        let (reduced, _, pivots) = <Self as EliminationUnderTest>::rref(a);
-        (0..a.cols())
-            .filter(|col| !pivots.contains(col))
-            .map(|free| {
-                let mut v = BitVec::zeros(a.cols());
-                v.set(free, true);
-                for (row, &pivot) in pivots.iter().enumerate() {
-                    v.set(pivot, reduced.get(row, free));
-                }
-                v
-            })
-            .collect()
+        a.nullspace()
     }
 }
 
@@ -414,3 +403,22 @@ macro_rules! conformance {
 conformance!(bit_matrix, BitMatrix);
 conformance!(prime_field_matrix, FieldMatrix<Prime>);
 conformance!(binary_extension_field_matrix, FieldMatrix<BinaryExtension>);
+
+#[test]
+fn right_to_left_echelon() {
+    for order in [0, 1, 63, 64, 65] {
+        for_each_matrix::<BitMatrix>(order, |a, _| {
+            let result = a.rref_with_order(PivotOrder::RightToLeft);
+            assert_eq!(result.rank, a.rank());
+            assert_eq!(result.rank, result.pivot_cols.len());
+            assert!(result.pivot_cols.windows(2).all(|p| p[0] < p[1]));
+            for row in 0..a.rows() {
+                let last = (0..a.cols()).rfind(|&col| result.matrix.get(row, col));
+                assert_eq!(last, result.pivot_cols.get(row).copied());
+                for (other, &pivot) in result.pivot_cols.iter().enumerate() {
+                    assert_eq!(result.matrix.get(row, pivot), row == other);
+                }
+            }
+        });
+    }
+}

@@ -7,7 +7,6 @@ use crate::linear::LinearBlockCode;
 use crate::traits::block::BlockCode as CanonicalBlockCode;
 use crate::traits::block::{BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess};
 use crate::CodeError;
-use gf2_core::alg::rref::rref;
 use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
 use std::sync::OnceLock;
@@ -377,10 +376,10 @@ impl DrmCode {
     fn systematic_form(g: BitMatrix) -> (BitMatrix, BitMatrix) {
         let (k, n) = (g.rows(), g.cols());
         let r = n - k;
-        let reduction = rref(&g, false);
+        let reduction = g.rref();
         drop(g);
         assert_eq!(reduction.rank, k, "Generator matrix must have rank k = {k}");
-        let (work, pivot_cols) = (reduction.reduced, reduction.pivot_cols);
+        let (work, pivot_cols) = (reduction.matrix, reduction.pivot_cols);
 
         let non_pivot_cols: Vec<usize> = (0..n).filter(|c| !pivot_cols.contains(c)).collect();
         assert_eq!(non_pivot_cols.len(), r);
