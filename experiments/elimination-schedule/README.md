@@ -11,9 +11,10 @@ where `suffix` is the row length in words from the stripe's first word, so a
 budget fixes a map from suffix to table count over the suffixes the matrix
 presents. For left pivots and inversion, the arms are the smallest budget of
 every distinct map at each width, computed with `TableSchedule::tables`, among
-budgets up to the per-core share of L3. A first stripe of one table selects the
-single-table path for the whole elimination, so all such budgets are one arm,
-budget 0. Right pivots use one full-width table per width.
+including budget 0. Two budgets are one arm exactly when their maps are equal.
+The set is finite: past the largest budget at which a suffix's table count
+changes, every suffix holds the fused maximum of tables and the map stays fixed. Right pivots use one full-width table per
+width.
 
 The arms form two parts. Part A is the default, the smallest budget for each
 first-stripe table count and the right-pivot arms; part B is every other

@@ -112,23 +112,21 @@ fn stride(shape: Shape, order: usize) -> usize {
     }
 }
 
-/// Tables per stripe for every row suffix in words the elimination presents,
-/// longest first. A first stripe of one table selects the single-table path,
-/// which keeps one table in every stripe.
+/// `TableSchedule::tables` for every row suffix in words the elimination
+/// presents, longest first.
 fn tables_map(shape: Shape, order: usize, schedule: Schedule) -> Vec<usize> {
     let schedule = TableSchedule::new(schedule.bits, schedule.budget);
     let stride = stride(shape, order);
-    let words = order.div_ceil(64);
-    if schedule.tables(stride) == 1 {
-        return vec![1; words];
-    }
-    (0..words).map(|w| schedule.tables(stride - w)).collect()
+    (0..order.div_ceil(64))
+        .map(|w| schedule.tables(stride - w))
+        .collect()
 }
 
 /// The smallest budget of every distinct ascending-elimination schedule at
-/// `bits`, among budgets up to `l3_share` and budget 0. Maps are monotone in
-/// the budget, so they change only at the budgets `k · 8 · suffix · 2^bits`.
-fn ascending_schedules(shape: Shape, order: usize, bits: usize, l3_share: usize) -> Vec<Schedule> {
+/// `bits`, including budget 0. Maps are monotone in the budget, so they change
+/// only at the budgets `k · 8 · suffix · 2^bits`; past the largest, where every
+/// suffix holds the fused maximum, the map no longer changes.
+fn ascending_schedules(shape: Shape, order: usize, bits: usize) -> Vec<Schedule> {
     let stride = stride(shape, order);
     let budgets: BTreeSet<usize> = (0..order.div_ceil(64))
         .flat_map(|w| {
@@ -137,7 +135,6 @@ fn ascending_schedules(shape: Shape, order: usize, bits: usize, l3_share: usize)
                 TableSchedule::new(bits, budget).tables(stride - w) == budget / table
             })
         })
-        .filter(|&budget| budget <= l3_share)
         .chain([0])
         .collect();
     let mut schedules: Vec<Schedule> = Vec::new();
@@ -160,7 +157,7 @@ fn ascending_schedules(shape: Shape, order: usize, bits: usize, l3_share: usize)
 /// Part A is the default and every width, with one full-width table for right
 /// pivots and otherwise the smallest budget per first-stripe table count. Part
 /// B is every other distinct ascending schedule; right pivots have none.
-fn arms(part: Part, shape: Shape, order: usize, l3_share: usize) -> Vec<Option<Schedule>> {
+fn arms(part: Part, shape: Shape, order: usize) -> Vec<Option<Schedule>> {
     let row_bytes = stride(shape, order) * 8;
     let mut arms = if part == Part::A { vec![None] } else { vec![] };
     for bits in 1..=10 {
@@ -175,10 +172,11 @@ fn arms(part: Part, shape: Shape, order: usize, l3_share: usize) -> Vec<Option<S
             continue;
         }
         arms.extend(
-            ascending_schedules(shape, order, bits, l3_share)
+            ascending_schedules(shape, order, bits)
                 .into_iter()
                 .filter(|s| {
-                    let first = s.budget == 0 || s.budget == s.tables * (row_bytes << bits);
+                    let first = s.budget == 0
+                        || (s.tables > 1 && s.budget == s.tables * (row_bytes << bits));
                     first == (part == Part::A)
                 })
                 .map(Some),
@@ -188,12 +186,12 @@ fn arms(part: Part, shape: Shape, order: usize, l3_share: usize) -> Vec<Option<S
 }
 
 /// Every unit in run order: all of part A, then part B.
-fn plan(rounds: usize, l3_share: usize) -> Vec<(Unit, Vec<Option<Schedule>>)> {
+fn plan(rounds: usize) -> Vec<(Unit, Vec<Option<Schedule>>)> {
     let mut units = Vec::new();
     for part in [Part::A, Part::B] {
         for order in ORDERS {
             for shape in SHAPES {
-                let arms = arms(part, shape, order, l3_share);
+                let arms = arms(part, shape, order);
                 if arms.is_empty() {
                     continue;
                 }
@@ -613,7 +611,7 @@ fn run() -> io::Result<()> {
             _ => None,
         })
         .collect();
-    let plan = plan(rounds, configuration.l3_share);
+    let plan = plan(rounds);
     // A dry run's clock says nothing about a full run, so it counts the
     // estimates of the units it has timed instead.
     let mut estimated = 0.0;
@@ -682,8 +680,6 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    const L3_SHARES: [usize; 3] = [1 << 20, 4 << 20, usize::MAX];
-
     /// The enumeration of ef2769609, verbatim.
     fn ef2769609_arms(shape: Shape, order: usize, l3_share: usize) -> Vec<Option<Schedule>> {
         let row_bytes = match shape {
@@ -722,24 +718,23 @@ mod tests {
         arms
     }
 
+    /// Without ef2769609's per-core L3 cap, part A is its enumeration.
     #[test]
     fn part_a_is_the_ef2769609_enumeration() {
-        for l3_share in L3_SHARES {
-            for shape in SHAPES {
-                for order in ORDERS {
-                    assert_eq!(
-                        arms(Part::A, shape, order, l3_share),
-                        ef2769609_arms(shape, order, l3_share),
-                        "{shape:?} {order} {l3_share}"
-                    );
-                }
+        for shape in SHAPES {
+            for order in ORDERS {
+                assert_eq!(
+                    arms(Part::A, shape, order),
+                    ef2769609_arms(shape, order, usize::MAX),
+                    "{shape:?} {order}"
+                );
             }
         }
     }
 
     #[test]
     fn budgets_diverging_after_the_first_stripe_are_distinct_arms() {
-        let all = ascending_schedules(Shape::Rref, 128, 4, usize::MAX);
+        let all = ascending_schedules(Shape::Rref, 128, 4);
         for budget in [512, 640] {
             assert!(
                 all.contains(&Schedule {
@@ -750,13 +745,11 @@ mod tests {
                 "budget {budget}"
             );
         }
-        assert!(
-            arms(Part::B, Shape::Rref, 128, usize::MAX).contains(&Some(Schedule {
-                bits: 4,
-                tables: 2,
-                budget: 640
-            }))
-        );
+        assert!(arms(Part::B, Shape::Rref, 128).contains(&Some(Schedule {
+            bits: 4,
+            tables: 2,
+            budget: 640
+        })));
     }
 
     #[test]
@@ -765,7 +758,7 @@ mod tests {
             for order in ORDERS {
                 let mut maps = BTreeSet::new();
                 for part in [Part::A, Part::B] {
-                    for schedule in arms(part, shape, order, usize::MAX).into_iter().flatten() {
+                    for schedule in arms(part, shape, order).into_iter().flatten() {
                         assert!(
                             maps.insert((schedule.bits, tables_map(shape, order, schedule))),
                             "{shape:?} {order} {schedule:?}"
@@ -781,7 +774,7 @@ mod tests {
         for shape in [Shape::Rref, Shape::Invert] {
             for order in [64, 128, 256] {
                 for bits in 1..=10 {
-                    let schedules = ascending_schedules(shape, order, bits, usize::MAX);
+                    let schedules = ascending_schedules(shape, order, bits);
                     let step = (8 << bits) / 4;
                     for budget in (0..=9 * stride(shape, order) * (8 << bits)).step_by(step) {
                         let map = tables_map(
