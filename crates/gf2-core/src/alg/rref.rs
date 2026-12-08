@@ -33,10 +33,25 @@ pub enum PivotOrder {
 }
 
 impl BitMatrix {
-    /// Reduces the matrix over GF(2), searching for pivots from left to right.
-    /// See [`Self::rref_with_order`] for the elimination algorithm and cost.
+    /// Returns `(reduced_matrix, rank)` over GF(2), searching for pivots from
+    /// left to right. Use [`Self::rref_with_metadata`] for the pivot columns
+    /// and row permutation. See [`Self::rref_with_order`] for the cost.
     #[inline]
-    pub fn rref(&self) -> Rref<BitMatrix> {
+    pub fn rref(&self) -> (Self, usize) {
+        let mut matrix = self.clone();
+        let rank = if self.rows() == 0 || self.cols() == 0 {
+            0
+        } else {
+            let schedule = TableSchedule::for_shape(self.rows(), self.cols());
+            ascending_elimination(&mut matrix, self.cols(), schedule, |_, _| {}).len()
+        };
+        (matrix, rank)
+    }
+
+    /// Returns the left-to-right [`Self::rref`] together with ascending pivot
+    /// columns and the row permutation tracked through elimination.
+    #[inline]
+    pub fn rref_with_metadata(&self) -> Rref<Self> {
         self.rref_with_order(PivotOrder::LeftToRight)
     }
 
@@ -103,13 +118,13 @@ impl BitMatrix {
 
     /// Returns the dimension of the row space, at the cost of one reduction.
     pub fn rank(&self) -> usize {
-        self.rref().rank
+        self.rref().1
     }
 
     /// Returns a basis of the right null space, one vector per free column
     /// in ascending order. Each vector sets its own free coordinate to one.
     pub fn nullspace(&self) -> Vec<BitVec> {
-        let reduced = self.rref();
+        let reduced = self.rref_with_metadata();
         let mut pivots = reduced.pivot_cols.iter().copied().peekable();
         let mut basis = Vec::with_capacity(self.cols() - reduced.rank);
         for free in 0..self.cols() {
@@ -1283,7 +1298,7 @@ mod tests {
     #[test]
     fn test_rref_empty_matrix() {
         let m = BitMatrix::zeros(0, 0);
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         assert_eq!(result.rank, 0);
         assert_eq!(result.pivot_cols.len(), 0);
@@ -1294,7 +1309,7 @@ mod tests {
     #[test]
     fn test_rref_single_element_zero() {
         let m = BitMatrix::zeros(1, 1);
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         assert_eq!(result.rank, 0);
         assert!(result.pivot_cols.is_empty());
@@ -1304,7 +1319,7 @@ mod tests {
     fn test_rref_single_element_one() {
         let mut m = BitMatrix::zeros(1, 1);
         m.set(0, 0, true);
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         assert_eq!(result.rank, 1);
         assert_eq!(result.pivot_cols, vec![0]);
@@ -1314,7 +1329,7 @@ mod tests {
     #[test]
     fn test_rref_identity_2x2() {
         let m = BitMatrix::identity(2);
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         assert_eq!(result.rank, 2);
         assert_eq!(result.pivot_cols, vec![0, 1]);
@@ -1333,7 +1348,7 @@ mod tests {
         m.set(1, 1, true);
         m.set(1, 2, true);
 
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         assert_eq!(result.rank, 2);
         assert_eq!(result.pivot_cols, vec![0, 1]);
@@ -1347,7 +1362,7 @@ mod tests {
         m.set(1, 0, true);
         m.set(1, 2, true);
 
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         assert_eq!(result.rank, 2);
         assert_eq!(result.pivot_cols, vec![0, 1]);
@@ -1368,7 +1383,7 @@ mod tests {
         m.set(1, 0, true);
         m.set(1, 2, true);
 
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         assert_eq!(result.rank, 1);
         assert_eq!(result.pivot_cols, vec![0]);
@@ -1385,7 +1400,7 @@ mod tests {
     #[test]
     fn test_rref_all_zeros() {
         let m = BitMatrix::zeros(3, 4);
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         assert_eq!(result.rank, 0);
         assert!(result.pivot_cols.is_empty());
@@ -1401,13 +1416,13 @@ mod tests {
     fn test_blocked_rref_boundary_full_rank_and_deficient() {
         for n in [0usize, 1, 63, 64, 65, 128, 129] {
             let full = boundary_full_rank(n);
-            let full_prod = full.rref();
+            let full_prod = full.rref_with_metadata();
             let full_baseline = rref_with_block_size_for_test(&full, PivotOrder::LeftToRight, 1);
             assert_eq!(full_prod, full_baseline, "full-rank boundary n={n}");
             assert_eq!(full_prod.rank, n, "full-rank boundary rank n={n}");
 
             let deficient = boundary_rank_deficient(n);
-            let deficient_prod = deficient.rref();
+            let deficient_prod = deficient.rref_with_metadata();
             let deficient_baseline =
                 rref_with_block_size_for_test(&deficient, PivotOrder::LeftToRight, 1);
             assert_eq!(
@@ -1540,7 +1555,7 @@ mod tests {
                 }
             }
 
-            let result = m.rref();
+            let result = m.rref_with_metadata();
 
             prop_assert!(result.rank <= rows.min(cols));
 
@@ -1563,11 +1578,8 @@ mod tests {
                 }
             }
 
-            let result1 = m.rref();
-            let result2 = result1.matrix.rref();
-
-            prop_assert_eq!(result1.matrix, result2.matrix);
-            prop_assert_eq!(result1.rank, result2.rank);
+            let reduced = m.rref();
+            prop_assert_eq!(reduced.0.rref(), reduced);
         }
     }
 }

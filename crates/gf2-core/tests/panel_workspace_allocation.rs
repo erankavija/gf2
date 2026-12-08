@@ -525,14 +525,14 @@ support::fresh_tuning_test!(
     {
         elimination_cells();
     },
-    rref_growing_row_count_requests_only_its_outputs,
+    rref_with_metadata_growing_row_count_requests_only_its_outputs,
     {
         type F = Fp<7>;
         install_bound(usize::MAX);
-        let seed = FieldMatrix::<F>::identity(1).rref();
+        let seed = FieldMatrix::<F>::identity(1).rref_with_metadata();
         let mut a = FieldMatrix::<F>::zeros(16, 1);
         a.set(15, 0, F::one());
-        let (rref, requests) = count(|| a.rref());
+        let (rref, requests) = count(|| a.rref_with_metadata());
         assert_eq!(rref.pivot_cols, [0]);
         assert_eq!(rref.row_perm.indices()[0], 15);
         assert_eq!(seed.row_perm.indices(), [0]);
@@ -540,6 +540,22 @@ support::fresh_tuning_test!(
         assert_eq!(
             (requests.allocations, requests.reallocations),
             (3, 0),
+            "{requests:?}"
+        );
+    },
+    warm_plain_rref_requests_only_the_matrix,
+    {
+        type F = Fp<7>;
+        install_bound(usize::MAX);
+        let a = FieldMatrix::<F>::identity(16);
+        let first = a.rref();
+        let detailed = a.rref_with_metadata();
+        let (warm, requests) = count(|| a.rref());
+        assert_eq!(warm, first);
+        assert_eq!(warm, (detailed.matrix, detailed.rank));
+        assert_eq!(
+            (requests.allocations, requests.reallocations),
+            (1, 0),
             "{requests:?}"
         );
     },

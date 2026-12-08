@@ -42,15 +42,9 @@ use gf2_core::{BitMatrix, BitVec};
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
-    let reduced = generators.rref();
-    assert!(
-        reduced.rank < 64,
-        "cannot enumerate a code of dimension {}",
-        reduced.rank
-    );
-    let rows: Vec<BitVec> = (0..reduced.rank)
-        .map(|r| reduced.matrix.row_as_bitvec(r))
-        .collect();
+    let (reduced, rank) = generators.rref();
+    assert!(rank < 64, "cannot enumerate a code of dimension {rank}");
+    let rows: Vec<BitVec> = (0..rank).map(|r| reduced.row_as_bitvec(r)).collect();
     let mut counts = vec![0u128; generators.cols() + 1];
     let mut word = BitVec::zeros(generators.cols());
     counts[0] = 1;
@@ -149,7 +143,7 @@ mod tests {
     /// both read off the reduced row echelon form.
     fn basis_and_dual(g: &BitMatrix) -> (BitMatrix, BitMatrix) {
         let n = g.cols();
-        let reduced = g.rref();
+        let reduced = g.rref_with_metadata();
         let mut basis = BitMatrix::zeros(reduced.rank, n);
         for r in 0..reduced.rank {
             for c in (0..n).filter(|&c| reduced.matrix.get(r, c)) {
@@ -209,7 +203,7 @@ mod tests {
         for n in [1usize, 5, 63, 64, 65] {
             let k = n.min(6);
             let independent = BitMatrix::random_seeded(k, n, n as u64);
-            let expected = weight_distribution(&independent.rref().matrix);
+            let expected = weight_distribution(&independent.rref().0);
             // Rows: the originals, a duplicate, a zero row, and a sum of two.
             let mut padded = BitMatrix::zeros(k + 3, n);
             for r in 0..k {

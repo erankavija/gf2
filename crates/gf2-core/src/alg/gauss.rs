@@ -82,7 +82,7 @@ impl BitMatrix {
             dst[n / 64] |= u64::from(b.get(row)) << (n % 64);
         }
 
-        let result = augmented.rref();
+        let result = augmented.rref_with_metadata();
         if result.pivot_cols.iter().copied().eq(0..n) {
             Some(result.matrix.col_as_bitvec(n))
         } else {

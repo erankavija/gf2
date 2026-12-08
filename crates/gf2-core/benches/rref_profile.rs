@@ -27,7 +27,7 @@ fn main() {
     println!("Running 100 iterations for profiling...");
 
     for _ in 0..100 {
-        let _result = black_box(black_box(&m).rref());
+        let _result = black_box(black_box(&m).rref_with_metadata());
     }
 
     println!("Complete!");

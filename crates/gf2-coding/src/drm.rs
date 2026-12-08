@@ -376,7 +376,7 @@ impl DrmCode {
     fn systematic_form(g: BitMatrix) -> (BitMatrix, BitMatrix) {
         let (k, n) = (g.rows(), g.cols());
         let r = n - k;
-        let reduction = g.rref();
+        let reduction = g.rref_with_metadata();
         drop(g);
         assert_eq!(reduction.rank, k, "Generator matrix must have rank k = {k}");
         let (work, pivot_cols) = (reduction.matrix, reduction.pivot_cols);

@@ -130,23 +130,30 @@ same PLE module.
 
 ## Reduce a packed binary matrix
 
-Over $\mathrm{GF}(2)$, use `BitMatrix`. For a parity-check matrix `h`,
-`h.rank()` counts independent checks and `h.nullspace()` gives a basis of
-codewords. When you need the pivots as well as the rank, one reduction
-returns both. Searching from the right selects the rightmost independent
-columns as parity coordinates.
+For a packed binary parity-check matrix `h`, the reduced matrix and rank
+give a basis of independent checks and the code dimension. Dense
+`FieldMatrix` has the same two RREF methods.
 
 ```rust
-use gf2_core::PivotOrder;
-
-let form = h.rref_with_order(PivotOrder::RightToLeft);
-let parity_columns = form.pivot_cols;
-let dimension = h.cols() - form.rank;
+let (reduced, rank) = h.rref();
+let dimension = h.cols() - rank;
+// The first `rank` rows of `reduced` are independent checks.
 ```
 
-With `h.rref()` the search starts at the left. For square packed matrices,
-`a.solve(&b)` returns the unique solution and `a.inv()` returns the inverse.
-Both return `None` when the matrix is singular.
+To select parity coordinates, request the pivot columns. The row permutation
+also identifies the original checks that supplied the pivots.
+
+```rust
+let form = h.rref_with_metadata();
+let parity_columns = &form.pivot_cols;
+let independent_checks = &form.row_perm.indices()[..form.rank];
+```
+
+Both methods search from the left. On `BitMatrix`,
+`h.rref_with_order(PivotOrder::RightToLeft)` selects the rightmost independent
+columns as parity coordinates. For square packed matrices, `a.solve(&b)`
+returns the unique solution and `a.inv()` returns the inverse. Both return
+`None` when the matrix is singular.
 
 ## Characteristic polynomial
 

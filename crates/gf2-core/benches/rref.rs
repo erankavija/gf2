@@ -35,7 +35,7 @@ fn bench_rref_standard_sizes(c: &mut Criterion) {
             size,
             |bench, _| {
                 bench.iter(|| {
-                    let _result = black_box(&m).rref();
+                    let _result = black_box(&m).rref_with_metadata();
                 });
             },
         );
@@ -79,7 +79,7 @@ fn bench_gf2_echelon_target_rows(c: &mut Criterion) {
                 &matrix,
                 |bench, matrix| {
                     bench.iter(|| {
-                        black_box(black_box(matrix).rref());
+                        black_box(black_box(matrix).rref_with_metadata());
                     });
                 },
             );
@@ -106,7 +106,7 @@ fn bench_rref_rectangular(c: &mut Criterion) {
             &(rows, cols),
             |bench, _| {
                 bench.iter(|| {
-                    let _result = black_box(&m).rref();
+                    let _result = black_box(&m).rref_with_metadata();
                 });
             },
         );

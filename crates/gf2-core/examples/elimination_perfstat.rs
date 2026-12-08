@@ -1,8 +1,8 @@
 //! Perf-stat harness for bit-packed GF(2) elimination.
 //!
 //! `elimination_perfstat rref|rref-right|invert|solve ORDER CALLS [TABLE_BITS TABLE_BYTES]`
-//! times `CALLS` calls of `BitMatrix::rref_with_order` (left-to-right or right-to-left
-//! pivots), `BitMatrix::inv` or `BitMatrix::solve` on one seeded uniform
+//! times `CALLS` reductions with pivot metadata (left-to-right or right-to-left),
+//! inversions, or solves on one seeded uniform
 //! square matrix, or of the `_with_schedule` forms of the first three when a
 //! `TableSchedule` is given, after one untimed warm-up call, and prints the
 //! mean and the fastest call time. The inversion and solve input is the first
@@ -45,7 +45,7 @@ fn main() {
     }
     let b = BitVec::random_seeded(n, seed);
     let call = |a: &BitMatrix| match (op.as_str(), schedule) {
-        ("rref", None) => drop(black_box(black_box(a).rref())),
+        ("rref", None) => drop(black_box(black_box(a).rref_with_metadata())),
         ("rref", Some(s)) => drop(black_box(
             black_box(a).rref_with_schedule(PivotOrder::LeftToRight, s),
         )),

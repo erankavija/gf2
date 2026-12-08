@@ -2299,7 +2299,7 @@ where
         rank,
         pivot_cols: pivot_columns,
         ..
-    } = candidate.rref();
+    } = candidate.rref_with_metadata();
 
     let generator = if TypeId::of::<M>() == TypeId::of::<BitMatrix>()
         && TypeId::of::<F>() == TypeId::of::<gf2_core::gfp::Fp<2>>()

@@ -1965,8 +1965,8 @@ mod tests {
     }
 
     fn dense_rref_reference(m: &SpBitMatrix) -> SpBitMatrix {
-        let r = m.to_dense().rref();
-        SpBitMatrix::from_dense(&r.matrix)
+        let (reduced, _) = m.to_dense().rref();
+        SpBitMatrix::from_dense(&reduced)
     }
 
     #[test]

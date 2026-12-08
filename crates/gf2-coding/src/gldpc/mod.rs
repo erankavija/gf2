@@ -465,7 +465,7 @@ impl QcGldpcCode {
                 }
             }
         }
-        h.rref()
+        h.rref_with_metadata()
     }
 
     /// Computes the generator matrix using RREF on the parity-check matrix.

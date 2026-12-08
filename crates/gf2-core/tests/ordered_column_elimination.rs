@@ -69,7 +69,7 @@ fn duplicated_rows(rows: usize, cols: usize, seed: u64) -> BitMatrix {
 /// Canonical row-space fingerprint: the left-to-right RREF is unique per row
 /// space, so equal fingerprints mean equal row spaces.
 fn row_space(m: &BitMatrix) -> BitMatrix {
-    m.rref().matrix
+    m.rref().0
 }
 
 #[test]
@@ -409,7 +409,7 @@ fn natural_order_matches_left_to_right_rref() {
             let a = random_matrix(rows, cols, 0.5, 0x5EED ^ (rows as u64) << 32 ^ cols as u64);
             let ordered = ordered_column_elimination(&a, &natural_preference(cols))
                 .expect("valid preference");
-            let baseline = a.rref();
+            let baseline = a.rref_with_metadata();
 
             assert_eq!(ordered.rank, baseline.rank, "rank for {rows}×{cols}");
             assert_eq!(

@@ -78,10 +78,7 @@ fn same_row_space(a: &BitMatrix, b: &BitMatrix) -> bool {
         return false;
     }
 
-    let rref_a = a.rref();
-    let rref_b = b.rref();
-
-    rref_a.matrix == rref_b.matrix
+    a.rref().0 == b.rref().0
 }
 
 /// Compute H × G^T where H is m×n and G is k×n (so G^T is n×k).
@@ -119,7 +116,7 @@ proptest! {
         seed in any::<u64>()
     ) {
         let m = random_matrix(rows, cols, 0.3, seed);
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         prop_assert!(
             is_rref(&result.matrix, &result.pivot_cols),
@@ -149,7 +146,7 @@ proptest! {
         seed in any::<u64>()
     ) {
         let m = random_matrix(rows, cols, 0.5, seed);
-        let result = m.rref();
+        let result = m.rref_with_metadata();
 
         prop_assert!(result.rank <= rows.min(cols));
         prop_assert_eq!(result.pivot_cols.len(), result.rank);
@@ -176,11 +173,11 @@ proptest! {
     ) {
         let m = random_matrix(rows, cols, 0.4, seed);
 
-        let result1 = m.rref();
-        let result2 = result1.matrix.rref();
+        let (first, rank1) = m.rref();
+        let (second, rank2) = first.rref();
 
-        prop_assert_eq!(result1.matrix, result2.matrix, "RREF is not idempotent (left)");
-        prop_assert_eq!(result1.rank, result2.rank);
+        prop_assert_eq!(first, second, "RREF is not idempotent (left)");
+        prop_assert_eq!(rank1, rank2);
     }
 
     #[test]
@@ -205,10 +202,10 @@ proptest! {
         seed in any::<u64>()
     ) {
         let m = random_matrix(rows, cols, 0.4, seed);
-        let result = m.rref();
+        let (reduced, _) = m.rref();
 
         prop_assert!(
-            same_row_space(&m, &result.matrix),
+            same_row_space(&m, &reduced),
             "RREF does not preserve row space (left)"
         );
     }
@@ -231,10 +228,10 @@ proptest! {
     #[test]
     fn prop_identity_full_rank_left(n in 1..50usize) {
         let id = BitMatrix::identity(n);
-        let result = id.rref();
+        let (reduced, rank) = id.rref();
 
-        prop_assert_eq!(result.rank, n, "Identity matrix should have full rank");
-        prop_assert_eq!(result.matrix, id, "Identity RREF should be itself");
+        prop_assert_eq!(rank, n, "Identity matrix should have full rank");
+        prop_assert_eq!(reduced, id, "Identity RREF should be itself");
     }
 
     #[test]
@@ -252,10 +249,10 @@ proptest! {
         cols in 1..50usize
     ) {
         let zero = BitMatrix::zeros(rows, cols);
-        let result = zero.rref();
+        let (reduced, rank) = zero.rref();
 
-        prop_assert_eq!(result.rank, 0, "Zero matrix should have rank 0");
-        prop_assert_eq!(result.matrix, zero, "Zero matrix RREF should be itself");
+        prop_assert_eq!(rank, 0, "Zero matrix should have rank 0");
+        prop_assert_eq!(reduced, zero, "Zero matrix RREF should be itself");
     }
 
     #[test]
@@ -278,11 +275,11 @@ proptest! {
     ) {
         let m = random_matrix(rows, cols, 0.4, seed);
 
-        let left_result = m.rref();
+        let (_, left_rank) = m.rref();
         let right_result = m.rref_with_order(PivotOrder::RightToLeft);
 
         prop_assert_eq!(
-            left_result.rank,
+            left_rank,
             right_result.rank,
             "Left and right pivoting should produce same rank"
         );
@@ -296,11 +293,11 @@ proptest! {
     ) {
         let m = random_matrix(rows, cols, 0.4, seed);
 
-        let left_result = m.rref();
+        let (left_matrix, _) = m.rref();
         let right_result = m.rref_with_order(PivotOrder::RightToLeft);
 
         prop_assert!(
-            same_row_space(&left_result.matrix, &right_result.matrix),
+            same_row_space(&left_matrix, &right_result.matrix),
             "Both pivoting strategies should preserve same row space"
         );
     }
@@ -373,7 +370,7 @@ proptest! {
             h.set(r, k + r, true);
         }
 
-        let rref_result = h.rref();
+        let rref_result = h.rref_with_metadata();
 
         prop_assert_eq!(rref_result.rank, m, "H should have full rank");
 
@@ -494,7 +491,7 @@ proptest! {
             h.set(r, k + r, true);
         }
 
-        let rref_result = h.rref();
+        let rref_result = h.rref_with_metadata();
 
         // Only test if full rank (sparse matrices might not be full rank)
         if rref_result.rank == m {
@@ -601,7 +598,7 @@ fn test_word_boundary_matrix() {
         m.set(i, (i * 6 + 1) % 64, true);
     }
 
-    let result_left = m.rref();
+    let result_left = m.rref_with_metadata();
     let result_right = m.rref_with_order(PivotOrder::RightToLeft);
 
     assert!(is_rref(&result_left.matrix, &result_left.pivot_cols));
@@ -618,7 +615,7 @@ fn test_just_over_word_boundary() {
         m.set(i, (i * 6 + 2) % 65, true);
     }
 
-    let result_left = m.rref();
+    let result_left = m.rref_with_metadata();
     let result_right = m.rref_with_order(PivotOrder::RightToLeft);
 
     assert!(is_rref(&result_left.matrix, &result_left.pivot_cols));
@@ -641,7 +638,7 @@ fn test_large_sparse_matrix() {
         h.set(r, k + r, true);
     }
 
-    let result_left = h.rref();
+    let result_left = h.rref_with_metadata();
     let result_right = h.rref_with_order(PivotOrder::RightToLeft);
 
     assert_eq!(result_left.rank, m);

@@ -254,7 +254,7 @@ fn call(shape: Shape, matrix: &BitMatrix, schedule: Option<Schedule>) {
     let matrix = black_box(matrix);
     let table = |s: Schedule| TableSchedule::new(s.bits, s.budget);
     match (shape, schedule) {
-        (Shape::Rref, None) => drop(black_box(matrix.rref())),
+        (Shape::Rref, None) => drop(black_box(matrix.rref_with_metadata())),
         (Shape::Rref, Some(s)) => drop(black_box(
             matrix.rref_with_schedule(PivotOrder::LeftToRight, table(s)),
         )),

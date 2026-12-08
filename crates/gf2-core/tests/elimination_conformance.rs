@@ -38,7 +38,8 @@ trait EliminationUnderTest {
     fn matmul(a: &Self::Matrix, b: &Self::Matrix) -> Self::Matrix;
     fn matvec(a: &Self::Matrix, x: &Self::Vector) -> Self::Vector;
     fn rank(a: &Self::Matrix) -> usize;
-    fn rref(a: &Self::Matrix) -> Rref<Self::Matrix>;
+    fn rref(a: &Self::Matrix) -> (Self::Matrix, usize);
+    fn rref_with_metadata(a: &Self::Matrix) -> Rref<Self::Matrix>;
     fn inv(a: &Self::Matrix) -> Option<Self::Matrix>;
     fn solve(a: &Self::Matrix, b: &Self::Vector) -> Option<Self::Vector>;
     fn nullspace(a: &Self::Matrix) -> Vec<Self::Vector>;
@@ -116,8 +117,12 @@ impl EliminationUnderTest for BitMatrix {
         a.rank()
     }
 
-    fn rref(a: &Self) -> Rref<Self> {
+    fn rref(a: &Self) -> (Self, usize) {
         a.rref()
+    }
+
+    fn rref_with_metadata(a: &Self) -> Rref<Self> {
+        a.rref_with_metadata()
     }
 
     fn inv(a: &Self) -> Option<Self> {
@@ -199,8 +204,12 @@ impl<F: ConstField + FieldIdentity> EliminationUnderTest for FieldMatrix<F> {
         a.rank()
     }
 
-    fn rref(a: &Self) -> Rref<Self> {
+    fn rref(a: &Self) -> (Self, usize) {
         a.rref()
+    }
+
+    fn rref_with_metadata(a: &Self) -> Rref<Self> {
+        a.rref_with_metadata()
     }
 
     fn inv(a: &Self) -> Option<Self> {
@@ -251,7 +260,7 @@ fn rank<T: EliminationUnderTest>(order: usize) {
         if let Some(expected) = expected {
             assert_eq!(rank, expected, "constructed rank for {case}");
         }
-        let reduced = T::rref(a);
+        let reduced = T::rref_with_metadata(a);
         assert_eq!(rank, reduced.rank, "RREF rank for {case}");
         assert_eq!(rank, reduced.pivot_cols.len(), "pivot count for {case}");
         assert_eq!(rank, T::rank(&T::transpose(a)), "transpose rank for {case}");
@@ -267,7 +276,13 @@ fn echelon<T: EliminationUnderTest>(order: usize) {
             rank,
             pivot_cols: pivots,
             ..
-        } = T::rref(a);
+        } = T::rref_with_metadata(a);
+        let plain = T::rref(a);
+        assert_eq!(
+            (&plain.0, plain.1),
+            (&reduced, rank),
+            "default RREF for {case}"
+        );
         assert_eq!(T::shape(&reduced), (rows, cols), "RREF shape for {case}");
         assert!(rank <= rows.min(cols), "RREF rank bound for {case}");
         assert_eq!(pivots.len(), rank, "pivot count for {case}");
@@ -300,7 +315,7 @@ fn echelon<T: EliminationUnderTest>(order: usize) {
             }
         }
 
-        let again = T::rref(&reduced);
+        let again = T::rref_with_metadata(&reduced);
         assert_eq!(
             (&again.matrix, again.rank, again.pivot_cols),
             (&reduced, rank, pivots),
@@ -330,7 +345,7 @@ fn row_permutation<T: EliminationUnderTest>(order: usize) {
     for_each_matrix::<T>(order, |a, expected| {
         let (rows, cols) = T::shape(a);
         let case = format!("{rows}×{cols}, prescribed rank {expected:?}");
-        let reduced = T::rref(a);
+        let reduced = T::rref_with_metadata(a);
         let perm = reduced.row_perm.indices();
         let mut sorted = perm.to_vec();
         sorted.sort_unstable();

@@ -187,8 +187,8 @@ fn transpose_route_resolved(
 /// `Debug` reports the dimensions without formatting matrix entries. Use
 /// `Display` (`format!("{matrix}")`) when the full contents are needed.
 ///
-/// [`Self::rref`] returns the reduced matrix, rank, pivot columns and row
-/// permutation. [`Self::rank`] returns just the rank. For a square system,
+/// [`Self::rref`] returns the reduced matrix and rank. [`Self::rref_with_metadata`]
+/// also returns the pivot columns and row permutation. For a square system,
 /// [`Self::solve`] and [`Self::inv`] return `None` when the matrix is singular.
 ///
 /// # Examples
@@ -203,10 +203,9 @@ fn transpose_route_resolved(
 ///     h.set(row, row, true);
 ///     h.set(row, row + 1, true);
 /// }
-/// let reduction = h.rref();
-/// assert_eq!(reduction.pivot_cols, [0, 1]);
-/// let generators = h.nullspace();
-/// assert_eq!(generators.len(), h.cols() - reduction.rank);
+/// let (independent_checks, rank) = h.rref();
+/// let generators = independent_checks.nullspace();
+/// assert_eq!(generators.len(), h.cols() - rank);
 /// assert_eq!(generators[0], BitVec::from_bools(&[true; 3]));
 /// assert_eq!(h.matvec(&generators[0]), BitVec::zeros(2));
 /// ```

@@ -391,15 +391,15 @@ impl ParityCheckMatrixAccess for LdpcCode {
             }
         } else {
             let matrix = self.h.to_dense();
-            let reduced = matrix.rref();
-            if reduced.rank != rows {
+            let (reduced, rank) = matrix.rref();
+            if rank != rows {
                 return Err(CodeError::CapabilityUnavailable {
                     capability: CodeCapability::ParityCheckMatrix,
                 });
             }
             for row in 0..rows {
                 out.row_words_mut(row)
-                    .copy_from_slice(reduced.matrix.row_words(row));
+                    .copy_from_slice(reduced.row_words(row));
             }
         }
         Ok(())
