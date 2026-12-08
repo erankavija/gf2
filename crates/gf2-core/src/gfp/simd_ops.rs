@@ -2702,11 +2702,9 @@ impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpWordMat
         x: &[Fp<P>],
         w: &[Fp<P>],
         out: &mut [Fp<P>],
-        out_t: &mut [Fp<P>],
-    ) -> bool {
+    ) -> Option<Vec<Fp<P>>> {
         let (m, k) = (self.m, self.k);
-        debug_assert_eq!((x.len(), out_t.len()), (k, k));
-        debug_assert_eq!((w.len(), out.len()), (m, m));
+        debug_assert_eq!((x.len(), w.len(), out.len()), (k, m, m));
         WORD_SCRATCH.with_borrow_mut(|[x_planes, w_planes]| {
             WORD_SUMS_SCRATCH.with_borrow_mut(|[sums, sums_t]| {
                 fp_word_planes(x, x_planes);
@@ -2716,10 +2714,14 @@ impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpWordMat
                 let p = P as u32;
                 (self.fns.matvec_transposed_fn)(&self.data, x_planes, w_planes, p, sums, sums_t);
                 fp_word_unpack(out, sums);
-                fp_word_unpack(out_t, sums_t);
-            });
-        });
-        true
+                Some(
+                    sums_t
+                        .iter()
+                        .map(|&s| Fp::from_raw_storage(u64::from(s)))
+                        .collect(),
+                )
+            })
+        })
     }
 }
 
@@ -3914,20 +3916,13 @@ mod tests {
                             })
                             .collect();
                         let mut fused = vec![Fp::new(P - 1); m];
-                        let mut fused_t = vec![Fp::new(P - 1); k];
-                        let accepted = packed.matvec_and_transposed(
-                            x.as_slice(),
-                            &w,
-                            &mut fused,
-                            &mut fused_t,
-                        );
-                        assert_eq!(accepted, P >= 1 << 16, "fused route P={P}");
-                        if accepted {
+                        let fused_t = packed.matvec_and_transposed(x.as_slice(), &w, &mut fused);
+                        assert_eq!(fused_t.is_some(), P >= 1 << 16, "fused route P={P}");
+                        if let Some(fused_t) = fused_t {
                             assert_eq!(fused, expected, "fused A·x P={P} m={m} k={k}");
                             assert_eq!(fused_t, expected_t, "fused Aᵀ·w P={P} m={m} k={k}");
                         } else {
                             assert_eq!(fused, vec![Fp::new(P - 1); m]);
-                            assert_eq!(fused_t, vec![Fp::new(P - 1); k]);
                         }
                         for route in [
                             PackedMatvecRoute::Auto,

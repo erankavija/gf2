@@ -716,9 +716,10 @@ fn word_prime_prepacked_matvec_depth_boundaries<const P: u64>(montgomery: bool) 
         let mut out = vec![Fp::zero(); m];
         packed.matvec(&x, &mut out);
         assert_eq!(out, vec![times(k); m], "P={P}, m={m}, k={k}");
-        let mut out_t = vec![Fp::zero(); k];
         out.fill(Fp::zero());
-        assert!(packed.matvec_and_transposed(&x, &w, &mut out, &mut out_t));
+        let out_t = packed
+            .matvec_and_transposed(&x, &w, &mut out)
+            .expect("fused route");
         assert_eq!(out, vec![times(k); m], "fused P={P}, m={m}, k={k}");
         assert_eq!(
             out_t,

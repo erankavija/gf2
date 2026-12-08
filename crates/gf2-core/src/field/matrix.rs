@@ -80,16 +80,15 @@ pub trait PackedMatvec<F: FiniteField> {
         }
     }
 
-    /// Computes `out = A · x` and `out_t = Aᵀ · w` from one read of the
-    /// packed matrix, with `w.len() == out.len() == m` and
-    /// `x.len() == out_t.len() == k`. Returns `false` (the default) and
-    /// leaves both outputs untouched where the handle has no fused route; a
-    /// handle answers the same on every call.
+    /// Computes `out = A · x` and returns `Aᵀ · w` from one read of the
+    /// packed matrix, with `w.len() == out.len() == m` and `x.len() == k`.
+    /// Returns `None` (the default) and leaves `out` untouched where the
+    /// handle has no fused route; a handle answers the same on every call.
     #[doc(hidden)]
     #[must_use]
-    fn matvec_and_transposed(&self, x: &[F], w: &[F], out: &mut [F], out_t: &mut [F]) -> bool {
-        let _ = (x, w, out, out_t);
-        false
+    fn matvec_and_transposed(&self, x: &[F], w: &[F], out: &mut [F]) -> Option<Vec<F>> {
+        let _ = (x, w, out);
+        None
     }
 }
 

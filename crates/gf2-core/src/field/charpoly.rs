@@ -55,45 +55,24 @@ impl<'a, F: FiniteField> MatvecDriver<'a, F> {
         self.a.matvec(x)
     }
 
-    /// [`Self::matvec`], writing the packed product into `out`, a length-`rows`
-    /// vector, when given.
-    fn matvec_into(&self, x: &FieldVec<F>, out: Option<FieldVec<F>>) -> FieldVec<F> {
-        match (self.packed.as_ref(), out) {
-            (Some(packed), Some(mut y)) => {
-                assert_eq!(x.len(), self.cols);
-                packed.matvec(x.as_slice(), y.as_mut_slice());
-                y
-            }
-            _ => self.matvec(x),
-        }
-    }
-
-    /// `A · x`, with `Ok(Aᵀ · w)` from the same sweep where the packed form
-    /// fuses the two. A declined fused route reuses the zeroed `A · x` output
-    /// and returns the unused zeroed `Aᵀ · w` output as `Err(Some(_))`, for a
-    /// square matrix's next [`Self::matvec_into`].
-    #[allow(clippy::type_complexity)]
+    /// `A · x`, with `Aᵀ · w` from the same sweep where the packed form
+    /// fuses the two.
     fn matvec_and_transposed(
         &self,
         x: &FieldVec<F>,
         w: &FieldVec<F>,
-    ) -> (FieldVec<F>, Result<FieldVec<F>, Option<FieldVec<F>>>) {
+    ) -> (FieldVec<F>, Option<FieldVec<F>>) {
         let Some(packed) = self.packed.as_ref() else {
-            return (self.matvec(x), Err(None));
+            return (self.matvec(x), None);
         };
-        let zero = x.as_slice()[0].zero_like();
-        let mut y = FieldVec::<F>::zeros_from(self.rows, &zero);
-        let mut y_t = FieldVec::<F>::zeros_from(self.cols, &zero);
-        if packed.matvec_and_transposed(
-            x.as_slice(),
-            w.as_slice(),
-            y.as_mut_slice(),
-            y_t.as_mut_slice(),
-        ) {
-            return (y, Ok(y_t));
+        let mut y = FieldVec::<F>::zeros_from(self.rows, &x.as_slice()[0].zero_like());
+        if let Some(y_t) =
+            packed.matvec_and_transposed(x.as_slice(), w.as_slice(), y.as_mut_slice())
+        {
+            return (y, Some(FieldVec::from(y_t)));
         }
         packed.matvec(x.as_slice(), y.as_mut_slice());
-        (y, Err(Some(y_t)))
+        (y, None)
     }
 }
 
@@ -104,7 +83,7 @@ impl<'a, F: FiniteField> MatvecDriver<'a, F> {
 /// `w_i = (Aᵀ)^i v`: the same terms from half the passes over `A`.
 /// Products run when a term is asked for, so a caller that stops early pays
 /// none ahead. Once [`Self::declined`], the caller continues one-sided from
-/// `u`, the last term's vector, with `spare` as the next product's output.
+/// `u`, the last term's vector.
 struct Projection<'d, 'a, F: FiniteField> {
     driver: &'d MatvecDriver<'a, F>,
     /// `u_i`, or `u_{i+1}` while an odd fused term is pending.
@@ -116,8 +95,6 @@ struct Projection<'d, 'a, F: FiniteField> {
     next_w: Option<FieldVec<F>>,
     /// Whether the driver fuses; decided by the first product.
     fused: Option<bool>,
-    /// The zeroed output a declined fused product left unused.
-    spare: Option<FieldVec<F>>,
     started: bool,
 }
 
@@ -130,7 +107,6 @@ impl<'d, 'a, F: FiniteField> Projection<'d, 'a, F> {
             w: None,
             next_w: None,
             fused: None,
-            spare: None,
             started: false,
         }
     }
@@ -158,16 +134,11 @@ impl<'d, 'a, F: FiniteField> Projection<'d, 'a, F> {
         let w = self.w.as_ref().unwrap_or(self.v);
         let (u, w_next) = self.driver.matvec_and_transposed(&self.u, w);
         self.u = u;
-        match w_next {
-            Ok(w_next) => self.next_w = Some(w_next),
-            Err(spare) => {
-                assert!(
-                    self.fused != Some(true),
-                    "a packed matvec declined its fused route after accepting it"
-                );
-                self.spare = spare;
-            }
-        }
+        assert!(
+            w_next.is_some() || self.fused != Some(true),
+            "a packed matvec declined its fused route after accepting it"
+        );
+        self.next_w = w_next;
         self.fused = Some(self.next_w.is_some());
     }
 }
@@ -1325,12 +1296,12 @@ fn krylov_sequence<F: FiniteField>(
             }
         }
     }
-    // One-sided from the declined product on.
-    let mut cur = terms.u;
-    if k < seq_len {
-        cur = driver.matvec_into(&cur, terms.spare);
+    // One-sided from the declined product on, in the shape of a loop from 0.
+    let (rest, mut cur) = (seq_len - k, terms.u);
+    if rest > 0 {
+        cur = driver.matvec(&cur);
     }
-    for k in k..seq_len {
+    for i in 0..rest {
         bm.push(v.dot_product(&cur));
         if !offered && bm.early_offer(n, delta, early) {
             offered = true;
@@ -1338,7 +1309,7 @@ fn krylov_sequence<F: FiniteField>(
                 return stop;
             }
         }
-        if k + 1 < seq_len {
+        if i + 1 < rest {
             cur = driver.matvec(&cur);
         }
     }
@@ -1358,9 +1329,9 @@ fn projection_terms<F: FiniteField>(
         seq.push(terms.next_term());
     }
     // One-sided from the declined product on.
-    let (mut cur, mut spare) = (terms.u, terms.spare);
+    let mut cur = terms.u;
     for _ in seq.len()..len {
-        cur = driver.matvec_into(&cur, spare.take());
+        cur = driver.matvec(&cur);
         seq.push(v.dot_product(&cur));
     }
     seq
@@ -3603,13 +3574,6 @@ mod tests {
                     fused,
                     "P={P} n={n} packing={packing}"
                 );
-                // A declined fused route hands its unused output on.
-                let declined = driver.packed.is_some() && !fused;
-                assert_eq!(
-                    terms.spare.is_some(),
-                    declined,
-                    "P={P} n={n} packing={packing}"
-                );
             }
         }
     }
@@ -3639,14 +3603,18 @@ mod tests {
             out.clone_from_slice(y.as_slice());
         }
 
-        fn matvec_and_transposed(&self, x: &[F], w: &[F], out: &mut [F], out_t: &mut [F]) -> bool {
+        fn matvec_and_transposed(&self, x: &[F], w: &[F], out: &mut [F]) -> Option<Vec<F>> {
             if !self.fused {
-                return false;
+                return None;
             }
             self.products.set(self.products.get() + 1);
             out.clone_from_slice(self.a.matvec(&FieldVec::from(x.to_vec())).as_slice());
-            out_t.clone_from_slice(self.at.matvec(&FieldVec::from(w.to_vec())).as_slice());
-            true
+            Some(
+                self.at
+                    .matvec(&FieldVec::from(w.to_vec()))
+                    .as_slice()
+                    .to_vec(),
+            )
         }
     }
 
