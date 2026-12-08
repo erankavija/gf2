@@ -1185,7 +1185,8 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// solves the upper-triangular pivot block over the free columns and
     /// sets the pivot columns to identity columns. Empty and zero inputs
     /// retain their shape, have rank zero and the identity row permutation.
-    /// The compact copy becomes the owned result. The thread can reuse pivot,
+    /// The compact copy becomes the reduced matrix. PLE records the pivots
+    /// and row permutation directly in the result. The thread can reuse
     /// upper-block and free-column storage.
     ///
     /// # Complexity
@@ -1194,31 +1195,32 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// triangular solve, where `r = rank(self)`.
     pub fn rref(&self) -> Rref<FieldMatrix<F>> {
         let (m, n) = self.shape();
-        let unreduced = |matrix| Rref {
-            matrix,
+        let mut result = Rref {
+            matrix: self.clone(),
             rank: 0,
             pivot_cols: Vec::new(),
-            row_perm: Permutation::identity(m),
+            row_perm: Permutation { perm: Vec::new() },
         };
         if m == 0 || n == 0 {
-            return unreduced(self.clone());
+            result.row_perm = Permutation::identity(m);
+            return result;
         }
 
         EliminationWorkspace::<F>::with(|w, updates| {
-            let mut working = self.clone();
+            let working = &mut result.matrix;
             let rank = ple_in_place::<F, RecordObservations>(
-                &mut working,
-                &mut w.perm,
-                &mut w.pivots,
+                working,
+                &mut result.row_perm.perm,
+                &mut result.pivot_cols,
                 &mut w.block,
                 updates,
                 SchurProduct::Fused,
             );
-            let pivot_cols = &w.pivots;
+            result.rank = rank;
             if rank == 0 {
-                return unreduced(working);
+                return result;
             }
-            let row_perm = Permutation::from_indices(w.perm.clone());
+            let pivot_cols = &result.pivot_cols;
 
             let zero = self.get(0, 0).zero_like();
             let leading = pivot_cols[rank - 1] == rank - 1;
@@ -1270,12 +1272,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 }
                 row[pivot] = one.clone();
             }
-            Rref {
-                matrix: working,
-                rank,
-                pivot_cols: pivot_cols.clone(),
-                row_perm,
-            }
+            result
         })
     }
 
