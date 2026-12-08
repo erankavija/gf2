@@ -45,7 +45,7 @@ use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAss
 ///         .collect(),
 /// );
 /// let data: FieldVec<_> = [0x12, 0x34, 0x56, 0x78].map(Gf256::new).into_iter().collect();
-/// let parity = cauchy.matvec(&data);
+/// let parity = &cauchy * &data;
 /// assert_eq!(cauchy.solve(&parity), Some(data));
 /// ```
 #[repr(transparent)]

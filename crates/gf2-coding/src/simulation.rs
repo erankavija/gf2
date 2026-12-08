@@ -1574,7 +1574,7 @@ fn chrono_like_timestamp() -> String {
 pub fn count_bit_errors(original: &BitVec, decoded: &BitVec) -> usize {
     if original.len() == decoded.len() {
         let mut diff = original.clone();
-        diff.bit_xor_into(decoded);
+        diff.xor_into(decoded);
         diff.count_ones()
     } else {
         let len = original.len().min(decoded.len());

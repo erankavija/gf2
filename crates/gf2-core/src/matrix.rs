@@ -1484,6 +1484,19 @@ impl Mul<&BitMatrix> for &BitMatrix {
     }
 }
 
+impl Mul<&crate::BitVec> for &BitMatrix {
+    type Output = crate::BitVec;
+
+    /// Matrix-vector product `A · x`, evaluated by [`BitMatrix::matvec`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x.len() != self.cols()`.
+    fn mul(self, x: &crate::BitVec) -> crate::BitVec {
+        self.matvec(x)
+    }
+}
+
 #[cfg(feature = "visualization")]
 impl BitMatrix {
     /// Saves the matrix as a PNG image, one pixel per bit: unset bits black,

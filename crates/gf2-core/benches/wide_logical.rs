@@ -50,9 +50,9 @@ fn bench_op(c: &mut Criterion, name: &str, mut f: impl FnMut(&mut BitVec, &BitVe
 }
 
 fn bench_wide_logical(c: &mut Criterion) {
-    bench_op(c, "xor_into", |dst, b| dst.bit_xor_into(b));
-    bench_op(c, "and_into", |dst, b| dst.bit_and_into(b));
-    bench_op(c, "or_into", |dst, b| dst.bit_or_into(b));
+    bench_op(c, "xor_into", |dst, b| dst.xor_into(b));
+    bench_op(c, "and_into", |dst, b| dst.and_into(b));
+    bench_op(c, "or_into", |dst, b| dst.or_into(b));
 
     let mut group = c.benchmark_group("not_into");
     let sizes = sizes();

@@ -160,7 +160,7 @@ proptest! {
         let mut rb1 = ReferenceBits::from_bytes_le(b1);
         let rb2 = ReferenceBits::from_bytes_le(b2);
 
-        bv1.bit_and_into(&bv2);
+        bv1.and_into(&bv2);
         rb1.bit_and(&rb2);
 
         prop_assert_eq!(bv1.to_bytes_le(), rb1.to_bytes_le());
@@ -180,7 +180,7 @@ proptest! {
         let mut rb1 = ReferenceBits::from_bytes_le(b1);
         let rb2 = ReferenceBits::from_bytes_le(b2);
 
-        bv1.bit_or_into(&bv2);
+        bv1.or_into(&bv2);
         rb1.bit_or(&rb2);
 
         prop_assert_eq!(bv1.to_bytes_le(), rb1.to_bytes_le());
@@ -200,7 +200,7 @@ proptest! {
         let mut rb1 = ReferenceBits::from_bytes_le(b1);
         let rb2 = ReferenceBits::from_bytes_le(b2);
 
-        bv1.bit_xor_into(&bv2);
+        bv1.xor_into(&bv2);
         rb1.bit_xor(&rb2);
 
         prop_assert_eq!(bv1.to_bytes_le(), rb1.to_bytes_le());

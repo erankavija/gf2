@@ -1656,7 +1656,7 @@ mod tests {
                 let cw_b = code.encode(&msg_b).unwrap();
 
                 let mut cw_sum = cw_a.clone();
-                cw_sum.bit_xor_into(&cw_b);
+                cw_sum.xor_into(&cw_b);
 
                 prop_assert!(
                     code.is_valid_codeword(&cw_sum),

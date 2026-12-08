@@ -56,7 +56,7 @@ pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
     let mut word = BitVec::zeros(generators.cols());
     counts[0] = 1;
     for step in 1u64..1 << rows.len() {
-        word.bit_xor_into(&rows[step.trailing_zeros() as usize]);
+        word.xor_into(&rows[step.trailing_zeros() as usize]);
         counts[word.count_ones()] += 1;
     }
     counts

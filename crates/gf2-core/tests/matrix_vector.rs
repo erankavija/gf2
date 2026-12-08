@@ -584,3 +584,40 @@ mod property_tests {
         }
     }
 }
+
+mod mul_operator_tests {
+    use super::*;
+
+    const LENGTHS: [usize; 5] = [0, 1, 63, 64, 65];
+
+    #[test]
+    fn mul_operator_equals_matvec_at_word_boundaries() {
+        for rows in LENGTHS {
+            for cols in LENGTHS {
+                let mut a = BitMatrix::zeros(rows, cols);
+                for r in 0..rows {
+                    for c in 0..cols {
+                        a.set(r, c, (r * 5 + c * 3) % 7 < 3);
+                    }
+                }
+                let mut x = BitVec::zeros(cols);
+                for c in 0..cols {
+                    x.set(c, c % 3 != 1);
+                }
+
+                let y = &a * &x;
+                assert_eq!(y, a.matvec(&x), "{rows}×{cols}");
+                assert_eq!(y.words().len(), rows.div_ceil(64));
+                if !rows.is_multiple_of(64) {
+                    assert_eq!(y.words().last().unwrap() >> (rows % 64), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "input BitVec length must equal cols")]
+    fn mul_operator_panics_on_length_mismatch() {
+        let _ = &BitMatrix::zeros(3, 64) * &BitVec::zeros(65);
+    }
+}

@@ -145,8 +145,8 @@ fn main() {
     println!("{}", h);
 
     // Valid codeword (all zeros in syndrome)
-    let x = BitVec::from_bytes_le(&[0b0000000]);
-    let syndrome = h.matvec(&x);
+    let x = BitVec::zeros(7);
+    let syndrome = &h * &x;
     println!("   x = 0000000");
     print!("   H×x = ");
     for i in 0..syndrome.len() {
@@ -155,8 +155,9 @@ fn main() {
     println!(" (syndrome = 0 means valid codeword)");
 
     // Invalid codeword (non-zero syndrome)
-    let x = BitVec::from_bytes_le(&[0b0010000]);
-    let syndrome = h.matvec(&x);
+    let mut x = BitVec::zeros(7);
+    x.set(3, true);
+    let syndrome = &h * &x;
     println!("   x = 0001000");
     print!("   H×x = ");
     for i in 0..syndrome.len() {

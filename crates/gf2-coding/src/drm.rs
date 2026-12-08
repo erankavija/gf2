@@ -927,7 +927,7 @@ mod proptests {
             let cw1 = code.encode(&msg1).unwrap();
             let cw2 = code.encode(&msg2).unwrap();
             let mut cw_sum = cw1.clone();
-            cw_sum.bit_xor_into(&cw2);
+            cw_sum.xor_into(&cw2);
 
             let syn = code.inner().syndrome(&cw_sum).unwrap();
             prop_assert_eq!(syn.count_ones(), 0, "sum of codewords must be a codeword");
