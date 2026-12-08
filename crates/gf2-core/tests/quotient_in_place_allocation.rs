@@ -5,7 +5,7 @@ use gf2_core::field::matrix::{
     gemm_axpy_into_view_diag_with_panel_threshold, gemm_axpy_into_view_with_panel_threshold,
     FieldMatrix, UnitDiag,
 };
-use gf2_core::field::panel_gemm::{PanelCarrier, PanelThreshold};
+use gf2_core::field::panel_gemm::{panel_gemm, PanelCarrier, PanelThreshold, PanelWorkspace};
 use gf2_core::field::{FieldExtension, FieldIdentity, FieldPoly, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{QuotientElement, QuotientField};
@@ -91,6 +91,7 @@ fn check_scaling<const P: u64>(field: &QuotientField<Fp<P>>) {
         .unwrap();
     let mut matrix = FieldMatrix::new(2, 3, x.clone());
     let factor = b.clone();
+    let panel_beta = b.clone();
     allocation_free("scale_row", || matrix.scale_row(0, factor));
     let mut polynomial = FieldPoly::new(vec![x.clone(), b.clone()]);
     allocation_free("FieldPoly::scale", || polynomial.scale(&b));
@@ -129,6 +130,14 @@ fn check_scaling<const P: u64>(field: &QuotientField<Fp<P>>) {
     assert_eq!(matrix[(0, 0)], scaled);
     assert_eq!(matrix[(0, 2)], thrice);
     assert_eq!(matrix[(1, 1)], twice);
+
+    let mut workspace = PanelWorkspace::new();
+    let (alpha, beta) = (field.indeterminate(), panel_beta);
+    let mut out = matrix.submat_mut(.., 1..);
+    allocation_free("zero-inner panel GEMM", || {
+        panel_gemm(&alpha, &lhs, &rhs, &beta, &mut out, &mut workspace);
+    });
+    assert_eq!(matrix[(0, 2)], &thrice * &beta);
 }
 
 fn check_same_row_axpy<const P: u64>(field: &QuotientField<Fp<P>>) {
