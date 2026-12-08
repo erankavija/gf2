@@ -1296,12 +1296,10 @@ fn krylov_sequence<F: FiniteField>(
             }
         }
     }
-    // One-sided from the declined product on, in the shape of a loop from 0.
+    // The push-and-offer step is written out twice: as a closure it stays out of line.
     let (rest, mut cur) = (seq_len - k, terms.u);
     if rest > 0 {
         cur = driver.matvec(&cur);
-    }
-    for i in 0..rest {
         bm.push(v.dot_product(&cur));
         if !offered && bm.early_offer(n, delta, early) {
             offered = true;
@@ -1309,8 +1307,15 @@ fn krylov_sequence<F: FiniteField>(
                 return stop;
             }
         }
-        if i + 1 < rest {
+        for _ in 1..rest {
             cur = driver.matvec(&cur);
+            bm.push(v.dot_product(&cur));
+            if !offered && bm.early_offer(n, delta, early) {
+                offered = true;
+                if let Some(stop) = offer(&bm) {
+                    return stop;
+                }
+            }
         }
     }
     KrylovSequence::Full(bm.annihilator())
