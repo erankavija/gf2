@@ -3173,23 +3173,25 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
     let to_mont = tables.to_mont.as_slice();
     let inv_table = tables.inv_table.as_slice();
 
-    let PanelScratch {
-        bytes: window,
-        row_perm,
-        pivot_cols: pivot_cols_local,
-        ..
-    } = scratch;
+    // Row slices, not per-cell pushes and indexing: per-cell forms through
+    // the lent buffers cost extra loads and stores per cell.
+    let mut window = std::mem::take(&mut scratch.bytes);
     window.clear();
     window.reserve(m * win);
     for r in 0..m {
         let row_base = r * parent_cols + col_lo;
-        for c in 0..win {
-            let raw = matrix[row_base + c].raw_storage() as usize;
+        window.extend(matrix[row_base..row_base + win].iter().map(|cell| {
+            let raw = cell.raw_storage() as usize;
             debug_assert!(raw < from_mont.len());
-            window.push(from_mont[raw]);
-        }
+            from_mont[raw]
+        }));
     }
 
+    let PanelScratch {
+        row_perm,
+        pivot_cols: pivot_cols_local,
+        ..
+    } = scratch;
     row_perm.clear();
     row_perm.extend(0..m);
     pivot_cols_local.clear();
@@ -3198,7 +3200,15 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
     // The safe wrapper enters an `unsafe` block only after `detect`
     // confirmed AVX2 at runtime; the canonical-byte preconditions are
     // upheld by the `from_mont` pack above.
-    let rank = (fns.ple_panel_base_fn)(window, m, win, p_u8, inv_table, row_perm, pivot_cols_local);
+    let rank = (fns.ple_panel_base_fn)(
+        &mut window,
+        m,
+        win,
+        p_u8,
+        inv_table,
+        row_perm,
+        pivot_cols_local,
+    );
 
     // The kernel permuted only the window; `row_perm[k]` is the original
     // index of the row now at position `k`.
@@ -3206,14 +3216,15 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
 
     apply_perm_indices(perm, &scratch.row_perm, &mut scratch.indices);
 
-    for r in 0..m {
+    debug_assert_eq!(window.len(), m * win);
+    for (r, cells) in window.chunks_exact(win).enumerate() {
         let row_base = r * parent_cols + col_lo;
-        for c in 0..win {
-            let canon = scratch.bytes[r * win + c] as usize;
-            debug_assert!(canon < to_mont.len());
-            matrix[row_base + c] = Fp::<P>::from_raw_storage(to_mont[canon]);
+        for (dst, &canon) in matrix[row_base..row_base + win].iter_mut().zip(cells) {
+            debug_assert!((canon as usize) < to_mont.len());
+            *dst = Fp::<P>::from_raw_storage(to_mont[canon as usize]);
         }
     }
+    scratch.bytes = window;
 
     for off in &scratch.pivot_cols {
         pivot_cols.push(col_lo + off);
@@ -3383,43 +3394,52 @@ fn fp_try_ple_panel_base_medium<const P: u64>(
     let p_u16 = P as u16;
     let inv_table = build_medium_prime_inv_table::<P>();
 
-    let PanelScratch {
-        words: window,
-        row_perm,
-        pivot_cols: pivot_cols_local,
-        ..
-    } = scratch;
+    // A local Vec until the write-back, as in the small-prime panel base.
+    let mut window = std::mem::take(&mut scratch.words);
     window.clear();
     window.reserve(m * win);
     for r in 0..m {
         let row_base = r * parent_cols + col_lo;
-        for c in 0..win {
-            let canon = matrix[row_base + c].value() as u16;
+        window.extend(matrix[row_base..row_base + win].iter().map(|cell| {
+            let canon = cell.value() as u16;
             debug_assert!((canon as u64) < P, "non-canonical cell");
-            window.push(canon);
-        }
+            canon
+        }));
     }
 
+    let PanelScratch {
+        row_perm,
+        pivot_cols: pivot_cols_local,
+        ..
+    } = scratch;
     row_perm.clear();
     row_perm.extend(0..m);
     pivot_cols_local.clear();
     pivot_cols_local.reserve(win.min(m));
 
-    let rank =
-        (fns.ple_panel_base_fn)(window, m, win, p_u16, inv_table, row_perm, pivot_cols_local);
+    let rank = (fns.ple_panel_base_fn)(
+        &mut window,
+        m,
+        win,
+        p_u16,
+        inv_table,
+        row_perm,
+        pivot_cols_local,
+    );
 
     apply_row_perm_outside_window::<P>(matrix, parent_cols, m, col_lo, col_hi, scratch);
 
     apply_perm_indices(perm, &scratch.row_perm, &mut scratch.indices);
 
-    for r in 0..m {
+    debug_assert_eq!(window.len(), m * win);
+    for (r, cells) in window.chunks_exact(win).enumerate() {
         let row_base = r * parent_cols + col_lo;
-        for c in 0..win {
-            let canon = scratch.words[r * win + c] as u64;
-            debug_assert!(canon < P, "non-canonical cell post-kernel");
-            matrix[row_base + c] = Fp::<P>::new(canon);
+        for (dst, &canon) in matrix[row_base..row_base + win].iter_mut().zip(cells) {
+            debug_assert!((canon as u64) < P, "non-canonical cell post-kernel");
+            *dst = Fp::<P>::new(canon as u64);
         }
     }
+    scratch.words = window;
 
     for off in &scratch.pivot_cols {
         pivot_cols.push(col_lo + off);
@@ -3447,9 +3467,6 @@ fn apply_row_perm_outside_window<const P: u64>(
     let PanelScratch {
         row_perm,
         indices: where_now,
-        cycle,
-        visited,
-        cells: buf,
         ..
     } = scratch;
     // `where_now[src] = dst`: the row originally at `src` now lives at `dst`.
@@ -3463,6 +3480,15 @@ fn apply_row_perm_outside_window<const P: u64>(
         return;
     }
 
+    // `cycle` and `buf` are filled by push in the loop, so they work as
+    // locals and return to the scratch afterwards.
+    let mut cycle = std::mem::take(&mut scratch.cycle);
+    let mut buf = std::mem::take(&mut scratch.cells);
+    let PanelScratch {
+        indices: where_now,
+        visited,
+        ..
+    } = scratch;
     visited.clear();
     visited.resize(m, false);
     for start in 0..m {
@@ -3490,12 +3516,8 @@ fn apply_row_perm_outside_window<const P: u64>(
         buf.reserve(cycle.len() * outside_total);
         for &pos in cycle.iter() {
             let row_base = pos * parent_cols;
-            for c in 0..col_lo {
-                buf.push(matrix[row_base + c]);
-            }
-            for c in col_hi..parent_cols {
-                buf.push(matrix[row_base + c]);
-            }
+            buf.extend_from_slice(&matrix[row_base..row_base + col_lo]);
+            buf.extend_from_slice(&matrix[row_base + col_hi..row_base + parent_cols]);
         }
         for i in 0..cycle.len() {
             let dst_pos = cycle[(i + 1) % cycle.len()];
@@ -3510,6 +3532,8 @@ fn apply_row_perm_outside_window<const P: u64>(
                 );
         }
     }
+    scratch.cycle = cycle;
+    scratch.cells = buf;
 }
 
 /// Composes the caller's permutation tracker `perm` with the kernel's
