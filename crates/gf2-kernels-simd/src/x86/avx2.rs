@@ -1224,6 +1224,41 @@ pub(crate) fn fns() -> LogicalFns {
         }
     }
 
+    /// # Safety
+    ///
+    /// The host must support AVX2.
+    #[target_feature(enable = "avx2")]
+    fn avx2_xor_table_rows_accumulate(
+        rows: &mut [u64],
+        words: usize,
+        indices: &[u8],
+        depth: usize,
+        tables: &[u64],
+        order: usize,
+    ) {
+        crate::table_rows::accumulate(rows, words, indices, depth, tables, order);
+    }
+
+    fn xor_table_rows_accumulate_fn(
+        rows: &mut [u64],
+        words: usize,
+        indices: &[u8],
+        depth: usize,
+        tables: &[u64],
+        order: usize,
+    ) {
+        crate::table_rows::check_accumulate_shape(
+            rows.len(),
+            words,
+            indices.len(),
+            depth,
+            tables.len(),
+            order,
+        );
+        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
+        unsafe { avx2_xor_table_rows_accumulate(rows, words, indices, depth, tables, order) }
+    }
+
     LogicalFns {
         vector_words: VECTOR_WORDS,
         and_fn,
@@ -1232,6 +1267,7 @@ pub(crate) fn fns() -> LogicalFns {
         xor_sources_fn,
         xor_table_rows_fn,
         xor_table_rows_indexed_fn,
+        xor_table_rows_accumulate_fn,
         m4rm_gray_xor16_fn,
         m4rm_gray_build4_fn,
         m4rm_gray_build8_fn,
