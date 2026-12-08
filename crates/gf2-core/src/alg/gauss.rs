@@ -2,10 +2,10 @@
 //! [`BitMatrix::inv`] reduces `[A | I]`, and [`invert_route`] reports its
 //! elimination route. [`BitMatrix::solve`] reduces `[A | b]`.
 
-use crate::alg::rref::{ascending_elimination, TableSchedule};
+use crate::alg::rref::{ascending_rank, TableSchedule};
 use crate::kernels::ops::xor_inplace;
 use crate::matrix::BitMatrix;
-use crate::{tuning, BitVec};
+use crate::{packed_window, tuning, BitVec};
 
 /// Conservative default for `dense_inverse.m4ri_min_dim()`, consumed by
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`]: [`BitMatrix::inv`] takes
@@ -122,49 +122,20 @@ impl BitMatrix {
         }
 
         // An invertible matrix has a pivot in every left-half column.
-        if ascending_elimination(&mut aug, n, schedule, |_, _| {}).len() < n {
+        if ascending_rank(&mut aug, n, schedule) < n {
             return None;
         }
 
-        let mut inv = BitMatrix::zeros(n, n);
-        let inv_stride = inv.stride_words();
-        let right_half_first_word = n / 64;
-        let right_half_bit_offset = n & 63;
-
-        for r in 0..n {
-            let src = aug.row_words(r);
-            let dst = inv.row_words_mut(r);
-
-            if right_half_bit_offset == 0 {
-                dst.copy_from_slice(
-                    &src[right_half_first_word..right_half_first_word + inv_stride],
-                );
+        let stride = n.div_ceil(64);
+        let mut words = Vec::with_capacity(n * stride);
+        for row in aug.row_words_block(0, n).chunks_exact(aug.stride_words()) {
+            if n.is_multiple_of(64) {
+                words.extend_from_slice(&row[n / 64..]);
             } else {
-                let shift = right_half_bit_offset;
-                let inv_shift = 64 - shift;
-                for w in 0..inv_stride {
-                    let lo = src[right_half_first_word + w] >> shift;
-                    let hi_word_idx = right_half_first_word + w + 1;
-                    let hi = if hi_word_idx < src.len() {
-                        src[hi_word_idx] << inv_shift
-                    } else {
-                        0
-                    };
-                    dst[w] = lo | hi;
-                }
+                words.extend((0..stride).map(|word| packed_window(row, n + 64 * word)));
             }
         }
-        let tail_bits = inv.cols() % 64;
-        if tail_bits != 0 {
-            let mask = (1u64 << tail_bits) - 1;
-            let last_word = inv.stride_words() - 1;
-            for r in 0..n {
-                let words = inv.row_words_mut(r);
-                words[last_word] &= mask;
-            }
-        }
-
-        Some(inv)
+        Some(BitMatrix::from_row_words(n, n, words))
     }
 }
 

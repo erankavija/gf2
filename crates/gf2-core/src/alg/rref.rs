@@ -43,7 +43,7 @@ impl BitMatrix {
             0
         } else {
             let schedule = TableSchedule::for_shape(self.rows(), self.cols());
-            ascending_elimination(&mut matrix, self.cols(), schedule, |_, _| {}).len()
+            ascending_rank(&mut matrix, self.cols(), schedule)
         };
         (matrix, rank)
     }
@@ -383,11 +383,16 @@ fn adopt_pivot<const ASCENDING: bool>(
     pivots.push(col);
 }
 
+/// Reduces the leading columns in place and returns their rank.
+pub(super) fn ascending_rank(work: &mut BitMatrix, cols: usize, schedule: TableSchedule) -> usize {
+    ascending_elimination(work, cols, schedule, |_, _| {}).len()
+}
+
 /// Eliminates over the columns `0..cols` in ascending order with `schedule`.
 ///
 /// Reduced stripe rows give identity columns at the pivots. A window of
 /// destination bits therefore indexes all its tables directly.
-pub(super) fn ascending_elimination(
+fn ascending_elimination(
     work: &mut BitMatrix,
     cols: usize,
     schedule: TableSchedule,

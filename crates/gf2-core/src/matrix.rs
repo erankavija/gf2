@@ -562,7 +562,6 @@ impl BitMatrix {
     }
 
     /// Takes ownership of a validated row-major payload and clears row padding.
-    #[cfg(feature = "io")]
     pub(crate) fn from_row_words(rows: usize, cols: usize, data: Vec<u64>) -> Self {
         let stride_words = cols.div_ceil(64);
         debug_assert_eq!(rows.checked_mul(stride_words), Some(data.len()));
@@ -628,7 +627,6 @@ impl BitMatrix {
 
     /// Returns a contiguous immutable slice spanning `row_count` rows from
     /// `row_start`, in row-major (`stride_words`-strided) layout.
-    #[cfg(feature = "simd")]
     #[inline]
     pub(crate) fn row_words_block(&self, row_start: usize, row_count: usize) -> &[u64] {
         &self.data[self.row_block_words(row_start, row_count)]
