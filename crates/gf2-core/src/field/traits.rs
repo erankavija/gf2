@@ -681,6 +681,14 @@ pub trait FiniteField:
     fn neg_assign(&mut self) {
         *self = -self.clone();
     }
+
+    /// Adds the multiplicative identity to `self`, in place for a
+    /// representation that owns heap storage.
+    #[inline]
+    fn add_one_assign(&mut self) {
+        let one = self.one_like();
+        *self += &one;
+    }
 }
 
 /// Extension of [`FiniteField`] for types that are `Copy` and have zero-cost identity constructors.

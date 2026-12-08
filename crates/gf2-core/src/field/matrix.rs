@@ -744,7 +744,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         if dst == src {
             // `row[dst] += factor · row[dst]` ⇔ `row[dst] := (1 + factor) · row[dst]`.
             let mut scale = factor;
-            scale += &self.data[0].one_like();
+            scale.add_one_assign();
             scale_slice(self.row_mut(dst), &scale);
             return;
         }

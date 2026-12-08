@@ -1069,6 +1069,10 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
             coefficient.neg_assign();
         }
     }
+
+    fn add_one_assign(&mut self) {
+        self.coefficients[0].add_one_assign();
+    }
 }
 
 #[cfg(not(verify_lean))]
