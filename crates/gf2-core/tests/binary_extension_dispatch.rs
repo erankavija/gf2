@@ -8,8 +8,8 @@ use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
 use gf2_core::field::{FieldVec, FiniteField};
 use gf2_core::gf2m::{
-    take_last_gf256_gemm_route, Gf256, Gf256GemmRoute, Gf2mElement, Gf2mElement_, Gf2mField,
-    Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
+    take_last_gf256_gemm_route, Gf256, Gf256GemmRoute, Gf2mByte, Gf2mElement, Gf2mElement_,
+    Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch,
 };
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 use proptest::prelude::*;
@@ -183,13 +183,15 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
     }
 }
 
-fn check_small_degree_matrices() {
-    check_matrices::<BinaryModulus<2, 0x3>>();
-    check_matrices::<BinaryModulus<3, 0x3>>();
-    check_matrices::<Degree4>();
-    check_matrices::<BinaryModulus<5, 0x5>>();
-    check_matrices::<BinaryModulus<6, 0x3>>();
-    check_matrices::<BinaryModulus<7, 0x3>>();
+macro_rules! for_each_small_degree {
+    ($check:ident) => {
+        $check::<BinaryModulus<2, 0x3>>();
+        $check::<BinaryModulus<3, 0x3>>();
+        $check::<Degree4>();
+        $check::<BinaryModulus<5, 0x5>>();
+        $check::<BinaryModulus<6, 0x3>>();
+        $check::<BinaryModulus<7, 0x3>>();
+    };
 }
 
 #[test]
@@ -243,12 +245,7 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
             C::M
         );
     }
-    check::<BinaryModulus<2, 0x3>>();
-    check::<BinaryModulus<3, 0x3>>();
-    check::<Degree4>();
-    check::<BinaryModulus<5, 0x5>>();
-    check::<BinaryModulus<6, 0x3>>();
-    check::<BinaryModulus<7, 0x3>>();
+    for_each_small_degree!(check);
 }
 
 #[test]
@@ -374,6 +371,7 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
     let fa: Vec<Forced> = left.iter().map(|&v| Gf256::new(v)).collect();
     let fb: Vec<Forced> = right.iter().map(|&v| Gf256::new(v)).collect();
 
+    assert_eq!(Forced::try_simd_dot_product(&fa[..n], &fb[..n]), None);
     let mut y = b[..n].to_vec();
     assert!(Dispatched::try_simd_axpy(&mut y, &a[1], &a[..n]));
     let mut fy = fb[..n].to_vec();
@@ -471,7 +469,7 @@ fn scalar_dispatch_keeps_the_runtime_field_off_the_vector_kernels() {
 #[test]
 fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
     let check = || {
-        check_small_degree_matrices();
+        for_each_small_degree!(check_matrices);
         check_matrices::<Poly11b>();
         check_matrices::<Poly11d>();
         check_matrices::<Degree16>();
@@ -499,5 +497,136 @@ support::fresh_tuning_test!(small_degree_elimination_per_cell_fallback_matches_s
         selectors,
     )))
     .unwrap();
-    check_small_degree_matrices();
+    for_each_small_degree!(check_matrices);
 });
+
+fn check_byte_matrices<C: Gf2mWideConfig<1>>() {
+    let narrow =
+        |a: &FieldMatrix<Gf2mWide<1, C>>| map_matrix(a, Gf2mByte::zero(), |x| Gf2mByte::from(*x));
+    assert_eq!(
+        Gf2mByte::<C>::simd_ple_panel_lane(),
+        Gf2mWide::<1, C>::simd_ple_panel_lane()
+    );
+    for n in [0usize, 1, 15, 16, 17, 63, 64, 65] {
+        let w = gf2m_wide_1_matrix_from_seed::<C>(n, n, 0x13);
+        let b = gf2m_wide_1_matrix_from_seed::<C>(n, n, 0x31);
+        assert_eq!(gemm(&narrow(&w), &narrow(&b)), narrow(&gemm(&w, &b)));
+        let rhs = gf2_core::bench_seed::gf2m_wide_1_vec_from_seed::<C>(n, 123);
+        let to_byte = |x: &Gf2mWide<1, C>| Gf2mByte::from(*x);
+        for rank in [n, n.saturating_sub(1)] {
+            let mut w =
+                field_matrix_with_rank_from_seed(&Gf2mWide::<1, C>::zero(), n, n, rank, 0x13);
+            if n > 1 {
+                w.swap_rows(0, n - 1);
+            }
+            let a = narrow(&w);
+            let (p, l, e, r) = w.ple();
+            assert_eq!(a.ple(), (p, narrow(&l), narrow(&e), r));
+            let (reduced, r) = w.rref();
+            assert_eq!(a.rref(), (narrow(&reduced), r));
+            assert_eq!(a.inv(), w.inv().as_ref().map(narrow));
+            assert_eq!(
+                a.solve(&rhs.map(to_byte)),
+                w.solve(&rhs).map(|v| v.map(to_byte))
+            );
+        }
+    }
+}
+
+#[test]
+fn byte_matrices_agree_with_wide_at_boundary_orders() {
+    for_each_small_degree!(check_byte_matrices);
+    check_byte_matrices::<Poly11d>();
+}
+
+#[test]
+fn scalar_byte_hooks_decline() {
+    fn check_hooks<F: gf2_core::field::ConstField>() {
+        let n = 65;
+        let a = FieldMatrix::new(n, n, F::one());
+        let mut out = a.clone();
+        let x = a.row(0);
+        assert_eq!(F::try_simd_dot_product(x, x), None);
+        assert!(!F::try_simd_axpy(out.row_mut(0), &F::one(), x));
+        assert!(!F::try_simd_gemm_row_major(
+            x,
+            x,
+            1,
+            n,
+            1,
+            &mut out.row_mut(0)[..1]
+        ));
+        assert!(!F::try_simd_gemm_classical(
+            x,
+            x,
+            1,
+            n,
+            1,
+            &mut out.row_mut(0)[..1]
+        ));
+        assert!(F::simd_ple_panel_lane().is_none());
+        assert_eq!(
+            F::try_simd_ple_panel_base(out.row_mut(0), n, 1, 0, n, &mut [0], &mut vec![], None),
+            None
+        );
+        let view = a.submat(.., ..);
+        assert!(!F::try_simd_schur_update(
+            &view,
+            &view,
+            &mut out.submat_mut(.., ..),
+            None
+        ));
+        assert!(!F::try_triangular_leaf::<true>(
+            &view,
+            &mut out.submat_mut(.., ..),
+            None
+        ));
+        assert!(!F::try_triangular_leaf::<false>(
+            &view,
+            &mut out.submat_mut(.., ..),
+            None
+        ));
+        assert_eq!(out, a);
+    }
+    fn check<C: Gf2mWideConfig<1>>() {
+        check_hooks::<Gf2mByte<ScalarDispatch<C>>>();
+    }
+    for_each_small_degree!(check);
+    check::<Poly11d>();
+}
+
+#[test]
+fn checked_byte_views_reject_out_of_range_coefficients() {
+    fn check<C: Gf2mWideConfig<1>>() {
+        let order = 1u8 << C::M;
+        for invalid in [order, 255] {
+            let bytes = [0, order - 1, invalid];
+            assert!(std::panic::catch_unwind(|| Gf2mByte::<C>::from_byte_slice(&bytes)).is_err());
+            assert!(std::panic::catch_unwind(|| {
+                let mut input = bytes;
+                let _ = Gf2mByte::<C>::from_byte_slice_mut(&mut input);
+            })
+            .is_err());
+            assert!(
+                std::panic::catch_unwind(|| Gf2mByte::<C>::from_byte_vec(bytes.to_vec())).is_err()
+            );
+        }
+    }
+    for_each_small_degree!(check);
+}
+
+#[test]
+fn quartic_unchecked_views_reuse_storage() {
+    type F = Gf2mByte<Degree4>;
+    let mut bytes = vec![0, 1, 15];
+    let ptr = bytes.as_ptr();
+    assert_eq!(
+        F::from_byte_slice_unchecked(&bytes),
+        F::from_byte_slice(&bytes)
+    );
+    F::from_byte_slice_mut_unchecked(&mut bytes)[1] = F::new(9);
+    assert_eq!(bytes, [0, 9, 15]);
+    let elements = F::from_byte_vec_unchecked(bytes);
+    assert_eq!(F::as_byte_slice(&elements).as_ptr(), ptr);
+    assert_eq!(F::into_byte_vec(elements), [0, 9, 15]);
+}

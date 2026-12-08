@@ -1,8 +1,8 @@
-//! One-byte GF(2^8) elements with the modulus fixed at compile time, so that
-//! `FieldVec` and `FieldMatrix` over GF(2^8) hold one byte per element.
+//! One-byte binary extension fields with a compile-time modulus.
 
 use super::byte_table::{
-    gemm_bytes, gemm_transposed_bytes, split_tables, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
+    byte_split_tables, gemm_bytes, gemm_transposed_bytes, GemmShape, Gf256GemmBlocking,
+    Gf256SplitTables,
 };
 use super::wide_config::scalar_dispatch;
 use super::{Gf2mWide, Gf2mWideConfig};
@@ -11,18 +11,9 @@ use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-/// An element of GF(2^8) under the modulus of `Cfg`, stored in one byte: the
-/// coefficients of its polynomial-basis representative, bit `i` for `x^i`.
-///
-/// `Cfg` is a [`Gf2mWideConfig<1>`] with `M = 8`; `MODULUS[0]` holds the
-/// modulus's low eight bits. [`Poly11d`](super::Poly11d) and
-/// [`Poly11b`](super::Poly11b) are provided. Every constructor rejects
-/// another degree at compile time. Products run through the 8 KiB split
-/// tables of the modulus, built once per process.
-/// [`crate::field::FieldVec::axpy`] and the dense product of
-/// [`crate::field::matrix::FieldMatrix`] run the byte-region kernels
-/// `Gf2mField::gf256_axpy` and `Gf2mField::gf256_gemm` use, directly on the
-/// element storage.
+/// A polynomial-basis element of GF(2^m) stored in one byte. Bit `i` is
+/// the coefficient of `x^i`. Constructors require `2 <= Cfg::M <= 8`
+/// at compile time. Matrix and vector storage uses one byte per element.
 ///
 /// # Examples
 ///
@@ -49,21 +40,32 @@ use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAss
 /// assert_eq!(cauchy.solve(&parity), Some(data));
 /// ```
 #[repr(transparent)]
-pub struct Gf256<Cfg: Gf2mWideConfig<1>> {
+pub struct Gf2mByte<Cfg: Gf2mWideConfig<1>> {
     value: u8,
     _config: PhantomData<fn() -> Cfg>,
 }
 
-impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
-    pub(super) const DEGREE_IS_8: () =
-        assert!(Cfg::M == 8, "Gf256 needs a configuration of degree 8");
+/// The degree-eight byte carrier, conventionally used with [`super::Poly11b`]
+/// or [`super::Poly11d`]. Supplying a degree-two through degree-seven
+/// configuration names that degree's byte carrier. Such use of the alias
+/// is unchecked caller error.
+pub type Gf256<Cfg> = Gf2mByte<Cfg>;
 
-    /// The element whose polynomial-basis coefficients are the bits of `value`.
+impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
+    const DEGREE: usize = {
+        assert!(
+            Cfg::M >= 2 && Cfg::M <= 8,
+            "Gf2mByte requires degree 2 through 8"
+        );
+        Cfg::M
+    };
+    pub(super) const MASK: u8 = ((1u16 << Self::DEGREE) - 1) as u8;
+
+    /// The element whose coefficients are the low `Cfg::M` bits of `value`.
     #[must_use]
     pub const fn new(value: u8) -> Self {
-        let () = Self::DEGREE_IS_8;
         Self {
-            value,
+            value: value & Self::MASK,
             _config: PhantomData,
         }
     }
@@ -92,11 +94,11 @@ impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
         if self.value == 0 {
             return None;
         }
-        // a^254 = a^-1 in the multiplicative group of order 255.
+        // The nonzero elements form a group of order 2^m - 1.
         let tables = Self::tables();
         let mut result = 1u8;
         let mut base = self.value;
-        let mut exponent = 254u32;
+        let mut exponent = Self::MASK - 1;
         while exponent != 0 {
             if exponent & 1 == 1 {
                 result = tables[usize::from(result)].apply(base);
@@ -108,8 +110,7 @@ impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
     }
 
     pub(crate) fn tables() -> &'static Gf256SplitTables {
-        let () = Self::DEGREE_IS_8;
-        split_tables((Cfg::MODULUS[0] & 0xff) as u8)
+        byte_split_tables(Self::DEGREE, Cfg::MODULUS[0] as u8)
     }
 
     fn product(self, rhs: Self) -> Self {
@@ -117,76 +118,76 @@ impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> From<Gf2mWide<1, Cfg>> for Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>> From<Gf2mWide<1, Cfg>> for Gf2mByte<Cfg> {
     fn from(value: Gf2mWide<1, Cfg>) -> Self {
         Self::new(value.words()[0] as u8)
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> From<Gf256<Cfg>> for Gf2mWide<1, Cfg> {
-    fn from(value: Gf256<Cfg>) -> Self {
+impl<Cfg: Gf2mWideConfig<1>> From<Gf2mByte<Cfg>> for Gf2mWide<1, Cfg> {
+    fn from(value: Gf2mByte<Cfg>) -> Self {
         Gf2mWide::from_u64(u64::from(value.value))
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> Clone for Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>> Clone for Gf2mByte<Cfg> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> Copy for Gf256<Cfg> {}
+impl<Cfg: Gf2mWideConfig<1>> Copy for Gf2mByte<Cfg> {}
 
-impl<Cfg: Gf2mWideConfig<1>> PartialEq for Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>> PartialEq for Gf2mByte<Cfg> {
     fn eq(&self, other: &Self) -> bool {
         self.value == other.value
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> Eq for Gf256<Cfg> {}
+impl<Cfg: Gf2mWideConfig<1>> Eq for Gf2mByte<Cfg> {}
 
-impl<Cfg: Gf2mWideConfig<1>> Hash for Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>> Hash for Gf2mByte<Cfg> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.value.hash(state);
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> fmt::Debug for Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>> fmt::Debug for Gf2mByte<Cfg> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
 }
 
-/// Writes `GF(2^8):0x<value>`, the form of `Gf2mWide`.
-impl<Cfg: Gf2mWideConfig<1>> fmt::Display for Gf256<Cfg> {
+/// Writes `GF(2^m):0x<value>`, the form of `Gf2mWide`.
+impl<Cfg: Gf2mWideConfig<1>> fmt::Display for Gf2mByte<Cfg> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "GF(2^8):0x{:x}", self.value)
+        write!(f, "GF(2^{}):0x{:x}", Cfg::M, self.value)
     }
 }
 
 macro_rules! by_value_and_reference {
     ($trait:ident, $method:ident, $assign_trait:ident, $assign_method:ident, $op:expr) => {
-        impl<Cfg: Gf2mWideConfig<1>> $trait for Gf256<Cfg> {
+        impl<Cfg: Gf2mWideConfig<1>> $trait for Gf2mByte<Cfg> {
             type Output = Self;
             fn $method(self, rhs: Self) -> Self {
                 $op(self, rhs)
             }
         }
 
-        impl<Cfg: Gf2mWideConfig<1>> $trait<&Gf256<Cfg>> for Gf256<Cfg> {
+        impl<Cfg: Gf2mWideConfig<1>> $trait<&Gf2mByte<Cfg>> for Gf2mByte<Cfg> {
             type Output = Self;
             fn $method(self, rhs: &Self) -> Self {
                 $op(self, *rhs)
             }
         }
 
-        impl<Cfg: Gf2mWideConfig<1>> $assign_trait for Gf256<Cfg> {
+        impl<Cfg: Gf2mWideConfig<1>> $assign_trait for Gf2mByte<Cfg> {
             fn $assign_method(&mut self, rhs: Self) {
                 *self = $op(*self, rhs);
             }
         }
 
-        impl<Cfg: Gf2mWideConfig<1>> $assign_trait<&Gf256<Cfg>> for Gf256<Cfg> {
+        impl<Cfg: Gf2mWideConfig<1>> $assign_trait<&Gf2mByte<Cfg>> for Gf2mByte<Cfg> {
             fn $assign_method(&mut self, rhs: &Self) {
                 *self = $op(*self, *rhs);
             }
@@ -194,30 +195,33 @@ macro_rules! by_value_and_reference {
     };
 }
 
-fn xor<Cfg: Gf2mWideConfig<1>>(a: Gf256<Cfg>, b: Gf256<Cfg>) -> Gf256<Cfg> {
-    Gf256::new(a.value ^ b.value)
+fn xor<Cfg: Gf2mWideConfig<1>>(a: Gf2mByte<Cfg>, b: Gf2mByte<Cfg>) -> Gf2mByte<Cfg> {
+    Gf2mByte::new(a.value ^ b.value)
 }
 
 /// # Panics
 ///
 /// Panics when `b` is zero.
-fn quotient<Cfg: Gf2mWideConfig<1>>(a: Gf256<Cfg>, b: Gf256<Cfg>) -> Gf256<Cfg> {
-    a.product(b.inverse().expect("division by zero in GF(2^8)"))
+fn quotient<Cfg: Gf2mWideConfig<1>>(a: Gf2mByte<Cfg>, b: Gf2mByte<Cfg>) -> Gf2mByte<Cfg> {
+    a.product(
+        b.inverse()
+            .expect("division by zero in binary extension field"),
+    )
 }
 
 by_value_and_reference!(Add, add, AddAssign, add_assign, xor);
 by_value_and_reference!(Sub, sub, SubAssign, sub_assign, xor);
-by_value_and_reference!(Mul, mul, MulAssign, mul_assign, Gf256::product);
+by_value_and_reference!(Mul, mul, MulAssign, mul_assign, Gf2mByte::product);
 by_value_and_reference!(Div, div, DivAssign, div_assign, quotient);
 
-impl<Cfg: Gf2mWideConfig<1>> Neg for Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>> Neg for Gf2mByte<Cfg> {
     type Output = Self;
     fn neg(self) -> Self {
         self
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     type Characteristic = u64;
 
     /// XOR addition never overflows, so sums of products need no reduction.
@@ -284,7 +288,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
     }
 
     fn extension_degree(&self) -> usize {
-        8
+        Self::DEGREE
     }
 
     fn is_zero(&self) -> bool {
@@ -314,7 +318,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
 
     #[inline]
     fn cardinality_log2_hint() -> Option<u32> {
-        Some(8)
+        Some(Self::DEGREE as u32)
     }
 
     fn to_wide(&self) -> Self {
@@ -335,6 +339,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
 
     /// One table lookup per term, the tables fetched once.
     fn try_simd_dot_product(a: &[Self], b: &[Self]) -> Option<Self> {
+        if scalar_dispatch::<1, Cfg>() {
+            return None;
+        }
         let tables = Self::tables();
         let sum = a.iter().zip(b).fold(0u8, |sum, (x, y)| {
             sum ^ tables[usize::from(x.value)].apply(y.value)
@@ -409,21 +416,21 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> crate::field::ConstField for Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>> crate::field::ConstField for Gf2mByte<Cfg> {
     fn zero() -> Self {
-        Gf256::zero()
+        Gf2mByte::zero()
     }
 
     fn one() -> Self {
-        Gf256::one()
+        Gf2mByte::one()
     }
 
     fn order() -> u128 {
-        256
+        u128::from(Self::MASK) + 1
     }
 
     fn order_log2() -> u32 {
-        8
+        Self::DEGREE as u32
     }
 }
 

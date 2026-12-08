@@ -29,7 +29,7 @@ pub use byte_table::{
     GF256_TABLE_LANE,
 };
 pub use field::*;
-pub use gf256::Gf256;
+pub use gf256::{Gf256, Gf2mByte};
 #[cfg(any(test, feature = "test-support"))]
 pub use newton_john::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
 pub use presets::{Poly11b, Poly11d};

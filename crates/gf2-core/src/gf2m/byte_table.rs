@@ -1,10 +1,6 @@
-//! Cached GF(2^8) split product tables and the byte-region routes that read
-//! them. One table set holds, for every constant `c`, the products of `c` with
-//! the sixteen low and the sixteen high nibbles under one degree-8 reduction
-//! polynomial, keyed by that polynomial's low eight bits: 8192 bytes per key,
-//! at most 2 MiB over all keys, never evicted. The kernels of
-//! `gf2_kernels_simd::gf256_region`, selected by [`crate::gf256_region`],
-//! multiply through them.
+//! Cached split product tables and the byte-region routes that read them.
+//! Each monic reduction polynomial identifies one table set, initialized
+//! on first use. The region kernels multiply directly from its nibble tables.
 
 use crate::compute::HostCaches;
 use gf2_kernels_simd::gf256_region::{GemmBlock, SplitTable};
@@ -44,8 +40,8 @@ pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::
     }
 }
 
-/// Registry slots: one per degree-8 reduction polynomial.
-const REGISTRY_SLOTS: usize = 256;
+/// An index includes the monic bit of a polynomial of degree at most eight.
+const REGISTRY_SLOTS: usize = 1 << 9;
 
 /// Cache blocks of the GF(2^8) byte matrix product: each block reads
 /// `depth` rows of the right operand over `width` of its columns, for every
@@ -134,18 +130,24 @@ impl Gf256GemmBlocking {
 /// Direct coefficient order: an even multiple doubles its half and an odd
 /// multiple adds the coefficient to its even predecessor.
 pub(super) fn build<const ORDER: usize>(reduction_low: u8) -> [SplitTable; ORDER] {
+    build_rows(ORDER, reduction_low)
+}
+
+// The byte GEMM ABI indexes all 256 rows. For a smaller field only the first
+// `order` rows and columns are reachable.
+fn build_rows<const ROWS: usize>(order: usize, reduction_low: u8) -> [SplitTable; ROWS] {
     let mut tables = [SplitTable {
         low: [0; 16],
         high: [0; 16],
-    }; ORDER];
-    for (coefficient, table) in tables.iter_mut().enumerate() {
-        let mut row = [0u8; ORDER];
+    }; ROWS];
+    for (coefficient, table) in tables[..order].iter_mut().enumerate() {
+        let mut row = [0u8; ROWS];
         row[1] = coefficient as u8;
-        for value in 2..ORDER {
+        for value in 2..order {
             row[value] = if value % 2 == 0 {
                 let doubled = usize::from(row[value / 2]) << 1;
-                (if doubled & ORDER != 0 {
-                    doubled ^ ORDER ^ usize::from(reduction_low)
+                (if doubled & order != 0 {
+                    doubled ^ order ^ usize::from(reduction_low)
                 } else {
                     doubled
                 }) as u8
@@ -153,15 +155,16 @@ pub(super) fn build<const ORDER: usize>(reduction_low: u8) -> [SplitTable; ORDER
                 row[value - 1] ^ row[1]
             };
         }
-        table.low.copy_from_slice(&row[..16]);
-        for (dst, &src) in table.high.iter_mut().zip(row.iter().step_by(16)) {
+        let low = order.min(16);
+        table.low[..low].copy_from_slice(&row[..low]);
+        for (dst, &src) in table.high.iter_mut().zip(row[..order].iter().step_by(16)) {
             *dst = src;
         }
     }
     tables
 }
 
-/// One lazily initialised table set per degree-8 reduction polynomial.
+/// One lazily initialized table set per monic polynomial.
 static TABLES: [OnceLock<Gf256SplitTables>; REGISTRY_SLOTS] =
     [const { OnceLock::new() }; REGISTRY_SLOTS];
 
@@ -172,7 +175,14 @@ static TABLES: [OnceLock<Gf256SplitTables>; REGISTRY_SLOTS] =
 /// same key block until they are published, and every later caller takes the
 /// published reference with no lock.
 pub(crate) fn split_tables(reduction_low: u8) -> &'static Gf256SplitTables {
-    TABLES[usize::from(reduction_low)].get_or_init(|| build(reduction_low))
+    byte_split_tables(8, reduction_low)
+}
+
+/// Includes the leading bit so degrees sharing a modulus tail use distinct tables.
+#[inline]
+pub(super) fn byte_split_tables(degree: usize, reduction_low: u8) -> &'static Gf256SplitTables {
+    let order = 1 << degree;
+    TABLES[order | usize::from(reduction_low)].get_or_init(|| build_rows(order, reduction_low))
 }
 
 /// XORs `table`'s products of the sources of `x` into the destinations of

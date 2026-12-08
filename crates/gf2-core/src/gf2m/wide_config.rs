@@ -56,7 +56,7 @@ pub trait Gf2mWideConfig<const N: usize>: 'static {
 }
 
 /// `Cfg` with [`Gf2mWideConfig::SCALAR_DISPATCH`] set: a
-/// [`crate::gf2m::Gf2mWide`] or [`crate::gf2m::Gf256`] over it runs no SIMD,
+/// [`crate::gf2m::Gf2mWide`] or [`crate::gf2m::Gf2mByte`] over it runs no SIMD,
 /// vector or carry-less-instruction kernel, so every accelerated hook declines
 /// and every product takes the portable path. The field and its values are
 /// `Cfg`'s; each call reads the choice from its operand type, so concurrent

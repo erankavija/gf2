@@ -1,32 +1,38 @@
-//! Byte views of `Gf256` storage, so callers and the GF(2^8) hooks hand
-//! element storage to byte buffers and the byte-region kernels without
-//! copying.
-//!
-//! This module is the one exception to gf2-core's rule that only the kernel
-//! crates contain `unsafe`, by owner decision of 2026-11-10: the orphan rule
-//! keeps the field arithmetic of a one-byte element in gf2-core, and the byte
-//! kernels take the element storage without a copy. It holds the slice and
-//! `Vec` views between `Gf256<Cfg>` and `u8` and nothing else.
+//! Zero-copy views between byte-carrier elements and their coefficient bytes.
 #![allow(unsafe_code)]
 
-use super::gf256::Gf256;
+use super::gf256::Gf2mByte;
 use super::Gf2mWideConfig;
 use core::mem::ManuallyDrop;
 
-// `Gf256<Cfg>` is `#[repr(transparent)]` over its `u8` value; its only other
-// field is a zero-sized `PhantomData`, so it has the size, alignment and bit
-// validity of `u8`, and every `u8` bit pattern is a valid element: the
-// polynomial-basis coefficients of an element of GF(2^8). Each view below
-// covers the same bytes as its argument and takes over its borrow or
-// ownership.
-impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
-    const LAYOUT_MATCHES_U8: () = assert!(
-        core::mem::size_of::<Self>() == 1 && core::mem::align_of::<Self>() == 1,
-        "Gf256 must have the layout of u8"
-    );
+// A transparent u8 and a zero-sized marker give Self the layout and Rust
+// bit validity of u8. Canonical field coefficients are a mathematical
+// precondition only. Each view preserves the input borrow or ownership.
+impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
+    const LAYOUT_MATCHES_U8: () = {
+        let _ = Self::MASK;
+        assert!(
+            core::mem::size_of::<Self>() == 1 && core::mem::align_of::<Self>() == 1,
+            "Gf2mByte must have the layout of u8"
+        );
+    };
+
+    fn validate_bytes(bytes: &[u8]) {
+        if Cfg::M < 8 {
+            assert!(
+                bytes.iter().all(|&b| b <= Self::MASK),
+                "byte exceeds field degree"
+            );
+        }
+    }
 
     /// Views `bytes` as elements, byte `i` holding the coefficients of
     /// element `i`, without copying.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any byte is at least `2^Cfg::M`. Checking takes linear time
+    /// below degree eight and constant time at degree eight.
     ///
     /// # Examples
     ///
@@ -49,18 +55,36 @@ impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
     /// ```
     #[must_use]
     pub fn from_byte_slice(bytes: &[u8]) -> &[Self] {
-        let () = Self::DEGREE_IS_8;
+        Self::validate_bytes(bytes);
+        Self::from_byte_slice_unchecked(bytes)
+    }
+
+    /// As [`Self::from_byte_slice`], in constant time. The caller must ensure
+    /// every byte is below `2^Cfg::M` for meaningful field arithmetic.
+    #[must_use]
+    pub fn from_byte_slice_unchecked(bytes: &[u8]) -> &[Self] {
         let () = Self::LAYOUT_MATCHES_U8;
         // SAFETY: see the impl block; `u8` and `Self` share layout and every
-        // byte is a valid element.
+        // byte is a valid Rust representation.
         unsafe { core::slice::from_raw_parts(bytes.as_ptr().cast::<Self>(), bytes.len()) }
     }
 
     /// Views `bytes` as writable elements without copying, as
     /// [`Self::from_byte_slice`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if any byte is at least `2^Cfg::M`.
     #[must_use]
     pub fn from_byte_slice_mut(bytes: &mut [u8]) -> &mut [Self] {
-        let () = Self::DEGREE_IS_8;
+        Self::validate_bytes(bytes);
+        Self::from_byte_slice_mut_unchecked(bytes)
+    }
+
+    /// As [`Self::from_byte_slice_mut`], in constant time. The caller must ensure
+    /// every byte is below `2^Cfg::M` for meaningful field arithmetic.
+    #[must_use]
+    pub fn from_byte_slice_mut_unchecked(bytes: &mut [u8]) -> &mut [Self] {
         let () = Self::LAYOUT_MATCHES_U8;
         // SAFETY: see the impl block; the result holds the unique borrow.
         unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr().cast::<Self>(), bytes.len()) }
@@ -75,8 +99,8 @@ impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
         unsafe { core::slice::from_raw_parts(elements.as_ptr().cast::<u8>(), elements.len()) }
     }
 
-    /// Views `elements` as writable coefficient bytes without copying; any
-    /// byte written leaves a valid element.
+    /// Views `elements` as writable coefficient bytes without copying. For
+    /// meaningful field arithmetic, writes must leave each byte below `2^Cfg::M`.
     #[must_use]
     pub fn as_byte_slice_mut(elements: &mut [Self]) -> &mut [u8] {
         let () = Self::LAYOUT_MATCHES_U8;
@@ -89,6 +113,11 @@ impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
     /// Takes over the allocation of `bytes` as a vector of elements, without
     /// copying, so a byte buffer becomes a [`crate::field::FieldVec`] or the
     /// storage of a [`crate::field::matrix::FieldMatrix`] in place.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any byte is at least `2^Cfg::M`. Checking takes linear time
+    /// below degree eight and constant time at degree eight.
     ///
     /// # Examples
     ///
@@ -110,7 +139,14 @@ impl<Cfg: Gf2mWideConfig<1>> Gf256<Cfg> {
     /// ```
     #[must_use]
     pub fn from_byte_vec(bytes: Vec<u8>) -> Vec<Self> {
-        let () = Self::DEGREE_IS_8;
+        Self::validate_bytes(&bytes);
+        Self::from_byte_vec_unchecked(bytes)
+    }
+
+    /// As [`Self::from_byte_vec`], in constant time. The caller must ensure
+    /// every byte is below `2^Cfg::M` for meaningful field arithmetic.
+    #[must_use]
+    pub fn from_byte_vec_unchecked(bytes: Vec<u8>) -> Vec<Self> {
         let () = Self::LAYOUT_MATCHES_U8;
         let mut bytes = ManuallyDrop::new(bytes);
         // SAFETY: see the impl block; the allocation was made for `u8`, whose
