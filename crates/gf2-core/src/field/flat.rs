@@ -25,6 +25,15 @@ enum ProductWork {
     SparseElimination { entries: usize, width: usize },
 }
 
+fn sparse_table_fits<F: FiniteField>(field: &F) -> bool {
+    field
+        .presentation_coordinates()
+        .and_then(|c| c.small_order())
+        .is_some_and(|q| {
+            PackedPowers::bytes(q as usize) <= tuning::active().extension_field().log_table_bytes()
+        })
+}
+
 impl FlatShape {
     pub(super) fn gemm(m: usize, k: usize, n: usize) -> Self {
         Self(ProductWork::Gemm(m, k, n))
@@ -101,15 +110,7 @@ impl FlatShape {
                     entries.saturating_mul(2),
                 )
             }
-            ProductWork::Sparse { products, elements }
-                if flat
-                    .presentation_coordinates()
-                    .and_then(|c| c.small_order())
-                    .is_some_and(|q| {
-                        PackedPowers::bytes(q as usize)
-                            <= tuning::active().extension_field().log_table_bytes()
-                    }) =>
-            {
+            ProductWork::Sparse { products, elements } if sparse_table_fits(flat) => {
                 (products, elements)
             }
             ProductWork::Sparse { products, elements } => {
@@ -137,6 +138,13 @@ pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
     }
 
     fn gemm(&self, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T>;
+
+    fn packed_csr_product(
+        &self,
+        matrix: &SparseFieldMatrix<T>,
+        rhs: &[T],
+        width: usize,
+    ) -> Option<FieldVec<T>>;
 
     fn csr_product(&self, matrix: &SparseFieldMatrix<T>, rhs: &[F], zero: &F) -> FieldVec<F>;
 }
@@ -378,6 +386,24 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
             &a.map_entries(|v| self.enter(v)),
             &b.map_entries(|v| self.enter(v)),
         ))
+    }
+
+    fn packed_csr_product(
+        &self,
+        matrix: &SparseFieldMatrix<T>,
+        rhs: &[T],
+        width: usize,
+    ) -> Option<FieldVec<T>> {
+        let (LinearMap::Permutation(enter), LinearMap::Permutation(leave)) =
+            (&self.enter, &self.leave)
+        else {
+            return None;
+        };
+        // Preserve the small-field product's table selection.
+        if sparse_table_fits(&ConstQuotient::<D, C>::zero()) {
+            return None;
+        }
+        matrix.permuted_convolution(rhs, width, enter, leave, &self.modulus)
     }
 
     fn csr_product(

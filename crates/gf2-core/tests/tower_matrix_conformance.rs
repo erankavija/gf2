@@ -5,7 +5,7 @@ use gf2_core::bench_seed::{
 };
 use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix};
 use gf2_core::field::panel_gemm::PanelThreshold;
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+use gf2_core::field::sparse_matrix::{SparseFieldMatrix, SparseProductPacking};
 use gf2_core::field::{
     ConstField, FieldIdentity, FieldPoly, FieldVec, FiniteField, FlatPresentation, FlatShape,
 };
@@ -101,13 +101,59 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T)
 
 // z² = y and y³ = A give the power basis 1, z, y, zy, y², zy².
 fn compare_quadratic_over_cubic<const P: u64, const A: u64>() {
-    compare(|x: ConstQuotient<6, Flat6<P, A>>| {
-        let [a, b, c, d, e, f] = *x.coefficients();
-        QuadraticExt::<QuadraticOverCubic<P, A>>::new(
-            CubicExt::new(a, c, e),
-            CubicExt::new(b, d, f),
-        )
-    });
+    compare(embed_quadratic_over_cubic::<P, A>);
+}
+
+fn embed_quadratic_over_cubic<const P: u64, const A: u64>(
+    x: ConstQuotient<6, Flat6<P, A>>,
+) -> QuadraticExt<QuadraticOverCubic<P, A>> {
+    let [a, b, c, d, e, f] = *x.coefficients();
+    QuadraticExt::new(CubicExt::new(a, c, e), CubicExt::new(b, d, f))
+}
+
+fn sparse_tower_products(route: TowerFlatRoute) {
+    type F = ConstQuotient<6, Flat6<31, 3>>;
+    let embed = embed_quadratic_over_cubic::<31, 3>;
+    let mapped = |m: &FieldMatrix<F>| matrix(m.rows(), m.cols(), |i, j| embed(m.get(i, j)));
+    for weights in [vec![8; 65], vec![32; 65], vec![0, 1, 63, 64, 65, 195, 0]] {
+        let n = 65.max(*weights.iter().max().unwrap());
+        let a = matrix(weights.len(), n, |i, j| {
+            if (i + j) % n < weights[i] {
+                F::new(std::array::from_fn(|k| {
+                    Fp::new(1 + ((i + 3 * j + k * k) % 30) as u64)
+                }))
+            } else {
+                F::zero()
+            }
+        });
+        let mv = mapped(&a).to_sparse();
+        let mm = mv.clone();
+        let packing = match route {
+            TowerFlatRoute::Native => (SparseProductPacking::Native, 0),
+            _ => {
+                let kind = if n == 195 {
+                    SparseProductPacking::MixedConvolution
+                } else {
+                    SparseProductPacking::Convolution
+                };
+                (kind, mv.nnz() * 2 * size_of::<u64>())
+            }
+        };
+        for seed in [17, 41] {
+            let b = field_matrix_from_seed(&F::zero(), n, 16, seed);
+            let expected = mapped(&gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic));
+            let b = mapped(&b);
+            let column = |m: &FieldMatrix<_>| {
+                FieldVec::from((0..m.rows()).map(|i| m.get(i, 0)).collect::<Vec<_>>())
+            };
+            assert_eq!(mv.matvec(&column(&b)), column(&expected));
+            assert_eq!(mm.matmat(&b), expected);
+            assert_eq!(
+                (mv.product_packing(), mm.product_packing()),
+                (packing, packing)
+            );
+        }
+    }
 }
 
 fn non_binomial_quadratic_over_quadratic() {
@@ -344,6 +390,16 @@ fn suite(route: TowerFlatRoute) {
         selectors,
     )))
     .unwrap();
+    #[cfg(feature = "parallel")]
+    for workers in [1, 3] {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| sparse_tower_products(route));
+    }
+    #[cfg(not(feature = "parallel"))]
+    sparse_tower_products(route);
     check_entries(2, route == TowerFlatRoute::Flat);
     check_entries(65, route == TowerFlatRoute::Flat);
     compare_quadratic_over_cubic::<13, 2>();

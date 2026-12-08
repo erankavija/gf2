@@ -55,6 +55,8 @@ struct MatrixProducts {
     logs: std::sync::OnceLock<Option<log_products::MatrixLogs>>,
     #[cfg(not(verify_lean))]
     convolution: std::sync::OnceLock<Option<convolution::Packing>>,
+    #[cfg(not(verify_lean))]
+    flat_convolution: std::sync::OnceLock<Option<(Box<[usize]>, convolution::Packing)>>,
 }
 
 impl<F: FiniteField> std::fmt::Debug for SparseFieldMatrix<F> {
@@ -1332,7 +1334,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
     /// Returns the cached forward-product representation and its CSR value bytes.
     /// Inspect after a product with compatible operands to identify its packing.
-    /// Calling this method does not initialize either cache.
+    /// Calling this method does not initialize a cache.
     pub fn product_packing(&self) -> (SparseProductPacking, usize) {
         if self.cached_logs().is_some_and(Option::is_some) {
             return (
@@ -1342,6 +1344,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
         #[cfg(not(verify_lean))]
         if let Some(Some(packing)) = self.products.get().and_then(|p| p.convolution.get()) {
+            return packing.report();
+        }
+        #[cfg(not(verify_lean))]
+        if let Some(Some((_, packing))) = self.products.get().and_then(|p| p.flat_convolution.get())
+        {
             return packing.report();
         }
         (SparseProductPacking::Native, 0)
@@ -1414,6 +1421,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             self.nnz(),
             self.nnz().saturating_add(self.rows).saturating_add(x.len()),
         )) {
+            if let Some(product) = plan.packed_csr_product(self, x.as_slice(), 1) {
+                return product;
+            }
             let x = plan.enter(x.as_slice());
             let zero = zero_witness(x.as_slice());
             return plan.leave(plan.csr_product(self, &x, &zero).into()).into();
@@ -1512,12 +1522,22 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matmat_decode).
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        assert_eq!(
+            self.cols,
+            b.rows(),
+            "SparseFieldMatrix::matmat: A.cols ({}) != B.rows ({})",
+            self.cols,
+            b.rows()
+        );
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
             self.nnz().saturating_mul(b.cols()),
             self.nnz()
                 .saturating_add(b.rows().saturating_add(self.rows).saturating_mul(b.cols())),
         )) {
+            if let Some(product) = plan.packed_csr_product(self, b.as_data_slice(), b.cols()) {
+                return FieldMatrix::from_raw_parts(self.rows, b.cols(), product);
+            }
             let b = b.map_entries(|v| plan.enter(v));
             return plan.leave_matrix(self.map_values(|v| plan.enter(v)).matmat_native(&b));
         }
@@ -1527,13 +1547,6 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
     #[inline(always)]
     fn matmat_native(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-        assert_eq!(
-            self.cols,
-            b.rows(),
-            "SparseFieldMatrix::matmat: A.cols ({}) != B.rows ({})",
-            self.cols,
-            b.rows()
-        );
         let out_cols = b.cols();
         if self.rows == 0 || out_cols == 0 {
             return FieldMatrix::<F>::from_raw_parts(self.rows, out_cols, FieldVec::new());
