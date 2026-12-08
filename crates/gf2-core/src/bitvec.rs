@@ -1,7 +1,7 @@
 //! Core BitVec type for bit string manipulation.
 
 use std::fmt;
-use std::ops::{BitAndAssign, BitOrAssign, BitXorAssign, Not, RangeBounds};
+use std::ops::{BitAndAssign, BitOrAssign, BitXorAssign, RangeBounds};
 use std::sync::Mutex;
 
 /// Reverses the lowest `num_bits` bits of `x`.
@@ -489,8 +489,7 @@ impl BitVec {
         crate::kernels::ops::xor_inplace(self.words_mut(), &other.data);
     }
 
-    /// Complements every bit in place: the named form of `v = !v` for a
-    /// caller holding `&mut BitVec`.
+    /// Complements every bit in place; the tail padding stays zero.
     #[inline]
     pub fn not_into(&mut self) {
         crate::kernels::ops::not_inplace(self.words_mut());
@@ -1291,29 +1290,6 @@ impl BitOrAssign<&BitVec> for BitVec {
     /// Panics if `self.len() != rhs.len()`.
     fn bitor_assign(&mut self, rhs: &BitVec) {
         self.or_into(rhs);
-    }
-}
-
-/// Complements every bit of the owned buffer and returns it, so `v = !v`
-/// reuses `v`'s storage. [`BitVec::not_into`] is the in-place form, without
-/// moving the `BitVec` value.
-///
-/// ```
-/// use gf2_core::BitVec;
-///
-/// let mut v = BitVec::zeros(65);
-/// v.set(3, true);
-/// v = !v;
-/// assert_eq!(v.count_ones(), 64);
-/// assert!(!v.get(3));
-/// ```
-impl Not for BitVec {
-    type Output = BitVec;
-
-    #[inline]
-    fn not(mut self) -> BitVec {
-        self.not_into();
-        self
     }
 }
 
