@@ -192,6 +192,7 @@ mod tests {
         "MEDIUM_A_SCRATCH",           // Reusable packed left operand.
         "GEMM_MEDIUM_BT_SCRATCH",     // Reusable packed right transpose.
         "MEDIUM_OUT_SCRATCH",         // Reusable packed GEMM output.
+        "GEMM_MEDIUM_PACK_SCRATCH",   // Reusable packed GEMM panels.
         "GEMM_MEDIUM_F64_A_SCRATCH",  // Reusable widened left operand.
         "GEMM_MEDIUM_F64_BT_SCRATCH", // Reusable widened right transpose.
         "GEMM_M31_A_SCRATCH",         // Reusable Mersenne GEMM left operand.

@@ -844,13 +844,15 @@ fn fp_medium_nc_panels_outer(n_panels: usize, k: usize) -> usize {
 /// Caller must ensure AVX2 is available at runtime, `p in (251, 2^16)`
 /// is an odd prime, and all input lanes are canonical (`< p`).
 ///
-/// The shape assertions bound every access, and the slice references carry
-/// pointer validity and exclusive access to `c`.
+/// The shape assertions bound every access, and the references carry
+/// pointer validity and exclusive access to `c` and `pack`. `pack` holds the
+/// packed panels; its contents on entry are ignored.
 ///
 /// # Panics
 ///
 /// Panics if any slice length disagrees with `m`, `k`, `n`.
 #[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
 pub unsafe fn fp_medium_gemm_panel(
     a: &[u16],
     bt: &[u16],
@@ -859,8 +861,9 @@ pub unsafe fn fp_medium_gemm_panel(
     n: usize,
     p: u16,
     c: &mut [u16],
+    pack: &mut Vec<u16>,
 ) {
-    fp_medium_gemm_panel_chunked(a, bt, m, k, n, p, product_chunk_len(p), c);
+    fp_medium_gemm_panel_chunked(a, bt, m, k, n, p, product_chunk_len(p), c, pack);
 }
 
 /// # Safety
@@ -877,16 +880,17 @@ pub(crate) unsafe fn fp_medium_gemm_panel_chunked(
     p: u16,
     cap: usize,
     c: &mut [u16],
+    pack: &mut Vec<u16>,
 ) {
     crate::entry_check::assert_shape("fp_medium_gemm_panel", "a", a.len(), m, k);
     crate::entry_check::assert_shape("fp_medium_gemm_panel", "bt", bt.len(), n, k);
     crate::entry_check::assert_shape("fp_medium_gemm_panel", "c", c.len(), m, n);
     // Specialize before packing so the bounded tile loops have no chunk state.
     if k <= cap {
-        fp_medium_gemm_panel_body::<false>(a, bt, m, k, n, p, cap, c);
+        fp_medium_gemm_panel_body::<false>(a, bt, m, k, n, p, cap, c, pack);
     } else {
         c.fill(0);
-        fp_medium_gemm_panel_body::<true>(a, bt, m, k, n, p, cap, c);
+        fp_medium_gemm_panel_body::<true>(a, bt, m, k, n, p, cap, c, pack);
     }
 }
 
@@ -907,6 +911,7 @@ unsafe fn fp_medium_gemm_panel_body<const CHUNKED: bool>(
     p: u16,
     cap: usize,
     c: &mut [u16],
+    pack: &mut Vec<u16>,
 ) {
     // Keep the shape comparisons visible to the optimizer in the tile caller.
     assert_eq!(a.len(), m * k, "fp_medium_gemm_panel: a shape");
@@ -924,7 +929,10 @@ unsafe fn fp_medium_gemm_panel_body<const CHUNKED: bool>(
     // panel is a contiguous ymm-aligned u16 slice of NR cells.
     let n_panels = n.div_ceil(FP_MEDIUM_PANEL_NR);
     let panel_stride = k * FP_MEDIUM_PANEL_NR;
-    let mut b_packed: Vec<u16> = vec![0u16; n_panels * panel_stride];
+    // B panels, then the A block; the fill zeroes both.
+    pack.clear();
+    pack.resize(n_panels * panel_stride + FP_MEDIUM_PANEL_MR * k, 0);
+    let (b_packed, a_pack) = pack.split_at_mut(n_panels * panel_stride);
     for panel_idx in 0..n_panels {
         let j_blk = panel_idx * FP_MEDIUM_PANEL_NR;
         let j_end = (j_blk + FP_MEDIUM_PANEL_NR).min(n);
@@ -936,7 +944,7 @@ unsafe fn fp_medium_gemm_panel_body<const CHUNKED: bool>(
                 b_packed[dst_row_off + j_off] = bt[(j_blk + j_off) * k + t];
             }
             // Slack columns (j_off >= n_eff) stay zero from the
-            // initial vec![0u16; _]; the inner kernel still produces
+            // fill; the inner kernel still produces
             // a product for them but the output write below skips
             // the slack lanes.
         }
@@ -949,7 +957,6 @@ unsafe fn fp_medium_gemm_panel_body<const CHUNKED: bool>(
     // A-pack scratch, MR-interleaved:
     //   a_pack[t * MR + r] = a[(i_blk + r) * k + t]
     // filled once per i_blk and read unit-stride by every panel in the group.
-    let mut a_pack: Vec<u16> = vec![0u16; FP_MEDIUM_PANEL_MR * k];
 
     let m_full = m - (m % FP_MEDIUM_PANEL_MR);
     let mut n_outer = 0usize;
@@ -958,14 +965,14 @@ unsafe fn fp_medium_gemm_panel_body<const CHUNKED: bool>(
 
         let mut i_blk = 0usize;
         while i_blk < m_full {
-            fp_medium_pack_a_block::<{ FP_MEDIUM_PANEL_MR }>(a, i_blk, k, &mut a_pack);
+            fp_medium_pack_a_block::<{ FP_MEDIUM_PANEL_MR }>(a, i_blk, k, a_pack);
             for panel_idx in n_outer..n_outer_end {
                 let j_blk = panel_idx * FP_MEDIUM_PANEL_NR;
                 let j_end = (j_blk + FP_MEDIUM_PANEL_NR).min(n);
                 let n_eff = j_end - j_blk;
                 let panel_off = panel_idx * panel_stride;
                 fp_medium_panel_dispatch::<{ FP_MEDIUM_PANEL_MR }, CHUNKED>(
-                    &a_pack, &b_packed, i_blk, k, n, panel_off, j_blk, n_eff, p, cap, c,
+                    a_pack, b_packed, i_blk, k, n, panel_off, j_blk, n_eff, p, cap, c,
                 );
             }
             i_blk += FP_MEDIUM_PANEL_MR;
@@ -977,14 +984,14 @@ unsafe fn fp_medium_gemm_panel_body<const CHUNKED: bool>(
             let m_eff = m - i_blk;
             macro_rules! run_trailing {
                 ($me:literal) => {{
-                    fp_medium_pack_a_block::<$me>(a, i_blk, k, &mut a_pack);
+                    fp_medium_pack_a_block::<$me>(a, i_blk, k, a_pack);
                     for panel_idx in n_outer..n_outer_end {
                         let j_blk = panel_idx * FP_MEDIUM_PANEL_NR;
                         let j_end = (j_blk + FP_MEDIUM_PANEL_NR).min(n);
                         let n_eff = j_end - j_blk;
                         let panel_off = panel_idx * panel_stride;
                         fp_medium_panel_dispatch::<$me, CHUNKED>(
-                            &a_pack, &b_packed, i_blk, k, n, panel_off, j_blk, n_eff, p, cap, c,
+                            a_pack, b_packed, i_blk, k, n, panel_off, j_blk, n_eff, p, cap, c,
                         );
                     }
                 }};
@@ -1727,6 +1734,8 @@ mod tests {
             (16, 64, 64),
             (32, 64, 32),
         ];
+        // One pack buffer across shapes: stale panels must not leak.
+        let mut pack = Vec::new();
         for &p in &[257u16, 1009, 8191, 32749, 65521] {
             for &(m, k, n) in &cases {
                 let a: Vec<u16> = (0..(m * k))
@@ -1737,7 +1746,7 @@ mod tests {
                     .collect();
                 let mut got = vec![0u16; m * n];
                 // SAFETY: AVX2 was detected above.
-                unsafe { fp_medium_gemm_panel(&a, &bt, m, k, n, p, &mut got) };
+                unsafe { fp_medium_gemm_panel(&a, &bt, m, k, n, p, &mut got, &mut pack) };
                 let expected = scalar_gemm_u16(&a, &bt, m, k, n, p);
                 assert_eq!(got, expected, "p={p} m={m} k={k} n={n}");
             }
@@ -1756,7 +1765,7 @@ mod tests {
         let bt: Vec<u16> = vec![65520u16; n * k];
         let mut got = vec![0u16; m * n];
         // SAFETY: AVX2 was detected above.
-        unsafe { fp_medium_gemm_panel(&a, &bt, m, k, n, p, &mut got) };
+        unsafe { fp_medium_gemm_panel(&a, &bt, m, k, n, p, &mut got, &mut Vec::new()) };
         let cell = ((k as u64) * 65520u64 * 65520u64) % p as u64;
         for &v in &got {
             assert_eq!(v as u64, cell);
@@ -1771,16 +1780,16 @@ mod tests {
         let p = 65521u16;
         let mut out0 = vec![];
         // SAFETY: AVX2 was detected above.
-        unsafe { fp_medium_gemm_panel(&[], &[], 0, 0, 0, p, &mut out0) };
+        unsafe { fp_medium_gemm_panel(&[], &[], 0, 0, 0, p, &mut out0, &mut Vec::new()) };
         let mut out_m = vec![];
         // SAFETY: AVX2 was detected above.
-        unsafe { fp_medium_gemm_panel(&[], &[42u16; 4], 0, 1, 4, p, &mut out_m) };
+        unsafe { fp_medium_gemm_panel(&[], &[42u16; 4], 0, 1, 4, p, &mut out_m, &mut Vec::new()) };
         let mut out_n = vec![];
         // SAFETY: AVX2 was detected above.
-        unsafe { fp_medium_gemm_panel(&[42u16; 4], &[], 4, 1, 0, p, &mut out_n) };
+        unsafe { fp_medium_gemm_panel(&[42u16; 4], &[], 4, 1, 0, p, &mut out_n, &mut Vec::new()) };
         let mut out_k = vec![0u16; 4 * 4];
         // SAFETY: AVX2 was detected above.
-        unsafe { fp_medium_gemm_panel(&[], &[], 4, 0, 4, p, &mut out_k) };
+        unsafe { fp_medium_gemm_panel(&[], &[], 4, 0, 4, p, &mut out_k, &mut Vec::new()) };
         // k=0 leaves c unchanged at its caller-provided initial value.
         for &v in &out_k {
             assert_eq!(v, 0);

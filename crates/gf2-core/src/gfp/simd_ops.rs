@@ -2106,24 +2106,26 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
             MEDIUM_A_SCRATCH.with_borrow_mut(|a_u16| {
                 GEMM_MEDIUM_BT_SCRATCH.with_borrow_mut(|bt_u16| {
                     MEDIUM_OUT_SCRATCH.with_borrow_mut(|out_u16| {
-                        a_u16.resize(m * k, 0u16);
-                        bt_u16.resize(n * k, 0u16);
-                        out_u16.resize(m * n, 0u16);
-                        for (dst, src) in a_u16.iter_mut().zip(a.iter()) {
-                            *dst = src.raw_storage() as u16;
-                        }
-                        for (dst, src) in bt_u16.iter_mut().zip(b_t.iter()) {
-                            *dst = src.raw_storage() as u16;
-                        }
+                        GEMM_MEDIUM_PACK_SCRATCH.with_borrow_mut(|pack| {
+                            a_u16.resize(m * k, 0u16);
+                            bt_u16.resize(n * k, 0u16);
+                            out_u16.resize(m * n, 0u16);
+                            for (dst, src) in a_u16.iter_mut().zip(a.iter()) {
+                                *dst = src.raw_storage() as u16;
+                            }
+                            for (dst, src) in bt_u16.iter_mut().zip(b_t.iter()) {
+                                *dst = src.raw_storage() as u16;
+                            }
 
-                        (fns.gemm_panel_fn)(a_u16, bt_u16, m, k, n, P as u16, out_u16);
+                            (fns.gemm_panel_fn)(a_u16, bt_u16, m, k, n, P as u16, out_u16, pack);
 
-                        for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
-                            let r2_sum = word as u128;
-                            let r_sum = super::montgomery::redc::<P>(r2_sum);
-                            *slot = Fp::<P>::from_raw_storage(r_sum);
-                        }
-                        true
+                            for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
+                                let r2_sum = word as u128;
+                                let r_sum = super::montgomery::redc::<P>(r2_sum);
+                                *slot = Fp::<P>::from_raw_storage(r_sum);
+                            }
+                            true
+                        })
                     })
                 })
             })
@@ -2229,6 +2231,9 @@ thread_local! {
     static GEMM_MEDIUM_BT_SCRATCH: std::cell::RefCell<Vec<u16>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static MEDIUM_OUT_SCRATCH: std::cell::RefCell<Vec<u16>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    // The packed panels of the u16 GEMM kernel.
+    static GEMM_MEDIUM_PACK_SCRATCH: std::cell::RefCell<Vec<u16>> =
         const { std::cell::RefCell::new(Vec::new()) };
     // The f64 cascade shares `MEDIUM_OUT_SCRATCH` for its output.
     static GEMM_MEDIUM_F64_A_SCRATCH: std::cell::RefCell<Vec<f64>> =
