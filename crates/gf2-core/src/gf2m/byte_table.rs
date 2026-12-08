@@ -127,8 +127,7 @@ impl Gf256GemmBlocking {
     }
 }
 
-/// Direct coefficient order: an even multiple doubles its half and an odd
-/// multiple adds the coefficient to its even predecessor.
+/// Builds the nibble tables for a panel of the given field order.
 pub(super) fn build<const ORDER: usize>(reduction_low: u8) -> [SplitTable; ORDER] {
     build_rows(ORDER, reduction_low)
 }
@@ -141,24 +140,28 @@ fn build_rows<const ROWS: usize>(order: usize, reduction_low: u8) -> [SplitTable
         high: [0; 16],
     }; ROWS];
     for (coefficient, table) in tables[..order].iter_mut().enumerate() {
-        let mut row = [0u8; ROWS];
-        row[1] = coefficient as u8;
-        for value in 2..order {
-            row[value] = if value % 2 == 0 {
-                let doubled = usize::from(row[value / 2]) << 1;
-                (if doubled & order != 0 {
-                    doubled ^ order ^ usize::from(reduction_low)
-                } else {
+        // The high nibble starts with coefficient · x^4. Each new basis
+        // bit doubles the filled prefix by adding that monomial.
+        let mut basis = coefficient as u8;
+        for (nibble, len) in [
+            (&mut table.low, order.min(16)),
+            (&mut table.high, order / 16),
+        ] {
+            for width in [1, 2, 4, 8] {
+                if width >= len {
+                    break;
+                }
+                let (lower, upper) = nibble.split_at_mut(width);
+                for (dst, &value) in upper.iter_mut().zip(lower.iter()) {
+                    *dst = value ^ basis;
+                }
+                let doubled = usize::from(basis) << 1;
+                basis = (if doubled & order == 0 {
                     doubled
-                }) as u8
-            } else {
-                row[value - 1] ^ row[1]
-            };
-        }
-        let low = order.min(16);
-        table.low[..low].copy_from_slice(&row[..low]);
-        for (dst, &src) in table.high.iter_mut().zip(row[..order].iter().step_by(16)) {
-            *dst = src;
+                } else {
+                    doubled ^ order ^ usize::from(reduction_low)
+                }) as u8;
+            }
         }
     }
     tables

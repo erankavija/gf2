@@ -680,33 +680,10 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        use super::elimination::with_scratch;
-        use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
-        use crate::tuning::{self, SkinnyOutputRoute};
-
-        if N == 1 && matches!(Cfg::M, 2..=7) {
-            if scalar_dispatch::<N, Cfg>() {
-                return false;
-            }
-            let (m, k, n) = (a.rows(), a.cols(), b.cols());
-            let mut options = tuning::active().gemm().skinny_output();
-            if options.route == SkinnyOutputRoute::Baseline
-                || m == 0
-                || k == 0
-                || n == 0
-                || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
-            {
-                return false;
-            }
-            assert_eq!(b.rows(), k);
-            assert_eq!((out.rows(), out.cols()), (m, n));
-            // Schur updates can be wide. Stream cache-sized output tiles.
-            options.route = SkinnyOutputRoute::ForceSkinny;
-            return with_scratch(scratch, |s: &mut super::elimination::Scratch<Self>| {
-                s.wide.product::<true, N, Cfg>(a, b, out, Some(options))
-            });
+        if N != 1 || !(2..=8).contains(&Cfg::M) || scalar_dispatch::<N, Cfg>() {
+            return false;
         }
-        with_scratch(scratch, |s| super::elimination::schur(a, b, out, s))
+        super::newton_john::try_schur(a, b, out, scratch)
     }
 
     #[cfg(not(verify_lean))]

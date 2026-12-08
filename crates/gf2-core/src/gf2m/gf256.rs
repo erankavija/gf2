@@ -257,7 +257,10 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        super::elimination::with_scratch(scratch, |s| super::elimination::schur(a, b, out, s))
+        if scalar_dispatch::<1, Cfg>() {
+            return false;
+        }
+        super::newton_john::try_schur(a, b, out, scratch)
     }
 
     #[cfg(not(verify_lean))]
@@ -364,8 +367,8 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         true
     }
 
-    /// Runs the blocked byte product of `Gf2mField::gf256_gemm` on the
-    /// element storage of all three operands.
+    /// Tries Newton–John below degree eight. The blocked byte product
+    /// also reads the right operand directly in row order.
     fn try_simd_gemm_row_major(
         a: &[Self],
         b: &[Self],
@@ -374,6 +377,15 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         n: usize,
         out: &mut [Self],
     ) -> bool {
+        if Cfg::M < 8 {
+            let accepted = !scalar_dispatch::<1, Cfg>()
+                && super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
+            #[cfg(any(test, feature = "test-support"))]
+            super::newton_john::record_route(accepted);
+            if accepted {
+                return true;
+            }
+        }
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }

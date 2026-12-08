@@ -397,6 +397,14 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
 }
 
 support::fresh_tuning_test!(
+    forced_strided_schur_products_use_newton_john,
+    {
+        install_skinny_output(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            ..SkinnyOutputGemm::default()
+        });
+        check_strided_schur_products();
+    },
     binary_parity_auto_matches_schoolbook,
     { binary_route_conformance(SkinnyOutputRoute::Auto) },
     binary_parity_baseline_matches_schoolbook,
@@ -930,18 +938,16 @@ fn fused_product_and_batch_solve_preserve_both_byte_field_representations() {
     check_fused_and_solve(POLY_11D, 1, wide_matrix::<Poly11d>);
 }
 
-#[test]
-fn strided_schur_update_accumulates_only_the_destination_window() {
-    fn check<Cfg: Gf2mWideConfig<1>>() {
-        type W<C> = Gf2mWide<1, C>;
+fn check_strided_schur_products() {
+    fn check<F: FiniteField>(element: impl Fn(u8) -> F) {
         let (m, k, n) = (17, 33, 65);
         let mut seed = 12648430;
         let mut matrix = |rows, cols| {
-            FieldMatrix::<W<Cfg>>::from_row_major(
+            FieldMatrix::from_row_major(
                 rows,
                 cols,
                 (0..rows * cols)
-                    .map(|_| W::from_u64(gf2_core::rng::splitmix64(&mut seed) & 255))
+                    .map(|_| element(gf2_core::rng::splitmix64(&mut seed) as u8))
                     .collect(),
             )
         };
@@ -958,13 +964,30 @@ fn strided_schur_update_accumulates_only_the_destination_window() {
                 }
             }
         }
+        let _ = take_last_gf256_gemm_route();
         assert!(with_gf256_classical_for_test(true, || {
-            W::try_simd_schur_update(&a, &b, &mut actual.submat_mut(1..1 + m, 3..3 + n), None)
+            F::try_simd_schur_update(&a, &b, &mut actual.submat_mut(1..1 + m, 3..3 + n), None)
         }));
+        assert_eq!(
+            take_last_gf256_gemm_route().is_some(),
+            F::cardinality_log2_hint() == Some(8)
+                && tuning::active().gemm().skinny_output().route != SkinnyOutputRoute::ForceSkinny,
+            "degree-eight Schur products use split tables unless Newton–John is forced"
+        );
         assert_eq!(actual, expected);
     }
-    check::<Poly11b>();
-    check::<Poly11d>();
+    fn carriers<Cfg: Gf2mWideConfig<1>>() {
+        check(|byte| Gf2mWide::<1, Cfg>::from_u64(u64::from(byte)));
+        check(gf2_core::gf2m::Gf2mByte::<Cfg>::new);
+    }
+    carriers::<Poly11b>();
+    carriers::<Poly11d>();
+    carriers::<small_degree::Config<4, 0x13>>();
+}
+
+#[test]
+fn strided_schur_update_accumulates_only_the_destination_window() {
+    check_strided_schur_products();
 }
 
 /// PLE, RREF and inversion results with the byte Schur and triangular-leaf

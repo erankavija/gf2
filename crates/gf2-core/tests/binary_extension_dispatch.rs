@@ -2,7 +2,7 @@ use gf2_core::bench_seed::{field_matrix_with_rank_from_seed, gf2m_wide_1_matrix_
 use gf2_core::field::axiom_tests::test_const_field_axioms;
 use gf2_core::field::matrix::{
     gemm, gemm_axpy_into_view_with_panel_threshold, gemm_axpy_route, last_gemm_axpy_dispatch_route,
-    FieldMatrix, GemmAxpyRoute,
+    FieldMatrix, GemmAxpyRoute, UnitDiag,
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
@@ -520,8 +520,11 @@ fn check_byte_matrices<C: Gf2mWideConfig<1>>() {
                 w.swap_rows(0, n - 1);
             }
             let a = narrow(&w);
-            let (p, l, e, r) = w.ple();
-            assert_eq!(a.ple(), (p, narrow(&l), narrow(&e), r));
+            let wide = w.clone().ple();
+            let byte = a.clone().ple();
+            assert_eq!((wide.rank(), byte.rank()), (rank, rank));
+            let (p, l, e) = wide.into_factors();
+            assert_eq!(byte.into_factors(), (p, narrow(&l), narrow(&e)));
             let (reduced, r) = w.rref();
             assert_eq!(a.rref(), (narrow(&reduced), r));
             assert_eq!(a.inv(), w.inv().as_ref().map(narrow));
@@ -576,16 +579,20 @@ fn scalar_byte_hooks_decline() {
             &mut out.submat_mut(.., ..),
             None
         ));
-        assert!(!F::try_triangular_leaf::<true>(
-            &view,
-            &mut out.submat_mut(.., ..),
-            None
-        ));
-        assert!(!F::try_triangular_leaf::<false>(
-            &view,
-            &mut out.submat_mut(.., ..),
-            None
-        ));
+        for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
+            assert!(!F::try_triangular_leaf::<true>(
+                &view,
+                &mut out.submat_mut(.., ..),
+                None,
+                diagonal
+            ));
+            assert!(!F::try_triangular_leaf::<false>(
+                &view,
+                &mut out.submat_mut(.., ..),
+                None,
+                diagonal
+            ));
+        }
         assert_eq!(out, a);
     }
     fn check<C: Gf2mWideConfig<1>>() {
