@@ -1156,8 +1156,12 @@ mod tests {
                         "{rows} x {cols} bits={table_bits}"
                     );
                 }
-                for table_bits in [1, 4, 8, 10] {
-                    for table_bytes in [0, 1 << 10, 1 << 16, usize::MAX] {
+                for table_bits in 1..=10 {
+                    let rule_budgets = [2 * (row_bytes << table_bits), CACHES.l2];
+                    for table_bytes in [0, 1 << 10, 1 << 16, usize::MAX]
+                        .into_iter()
+                        .chain(rule_budgets)
+                    {
                         let schedule = TableSchedule::new(table_bits, table_bytes);
                         let shape = (rows, cols, table_bits, table_bytes);
                         assert_eq!(

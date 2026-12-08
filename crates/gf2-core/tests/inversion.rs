@@ -233,6 +233,20 @@ fn test_invert_m4ri_bit_exact_with_scalar_on_boundaries() {
     }
 }
 
+/// Fixed budgets plus the two the schedule rule derives for `[A | I]` rows:
+/// twice the table bytes (rows within L2) and an L2-sized budget.
+fn schedule_budgets(n: usize, table_bits: usize) -> [usize; 6] {
+    let row_bytes = 8 * (2 * n).div_ceil(64);
+    [
+        0,
+        1 << 10,
+        1 << 16,
+        usize::MAX,
+        2 * (row_bytes << table_bits),
+        1 << 20,
+    ]
+}
+
 /// Orders 257 and 300 give `[A | I]` rows that reach the SIMD table update.
 #[test]
 fn table_schedules_invert_like_scalar() {
@@ -240,8 +254,8 @@ fn table_schedules_invert_like_scalar() {
         for seed in 0..4 {
             let m = BitMatrix::random_seeded(n, n, seed);
             let scalar = invert_scalar(&m);
-            for table_bits in [1, 4, 8, 10] {
-                for table_bytes in [0, 1 << 10, 1 << 16, usize::MAX] {
+            for table_bits in 1..=10 {
+                for table_bytes in schedule_budgets(n, table_bits) {
                     let schedule = TableSchedule::new(table_bits, table_bytes);
                     assert_eq!(
                         invert_with_schedule(&m, schedule),
@@ -265,8 +279,8 @@ fn table_schedules_reject_singular_like_scalar() {
             m.set(dependent, c, m.get(0, c) ^ m.get(n - 1, c));
         }
         assert_eq!(invert_scalar(&m), None, "n={n}");
-        for table_bits in [1, 4, 8, 10] {
-            for table_bytes in [0, 1 << 10, 1 << 16, usize::MAX] {
+        for table_bits in 1..=10 {
+            for table_bytes in schedule_budgets(n, table_bits) {
                 let schedule = TableSchedule::new(table_bits, table_bytes);
                 assert_eq!(
                     invert_with_schedule(&m, schedule),
