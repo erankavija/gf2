@@ -369,13 +369,15 @@ pub(crate) fn record_ple_panel_cols(cols: usize) {
 }
 
 /// Runs the field's `try_simd_ple_panel_base` hook on the column window
-/// `[col_lo, col_hi)` of the view's rows; `None` when the kernel declines.
+/// `[col_lo, col_hi)` of the view's rows, lending it the elimination's field
+/// part; `None` when the kernel declines.
 fn try_panel_base_dispatch<F: FiniteField, O: ObservationPolicy>(
     a: &mut MatViewMut<'_, F>,
     col_lo: usize,
     col_hi: usize,
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
+    fields: &mut WorkspacePart,
 ) -> Option<usize> {
     let (data, parent_cols, row_offset, col_offset, rows, cols) = a.raw_parts_mut();
     debug_assert_eq!(col_offset, 0, "ple panel dispatch: view col_offset != 0");
@@ -386,8 +388,16 @@ fn try_panel_base_dispatch<F: FiniteField, O: ObservationPolicy>(
     let row_start = row_offset * parent_cols;
     let row_end = row_start + rows * parent_cols;
     let sub = &mut data[row_start..row_end];
-    let result =
-        F::try_simd_ple_panel_base(sub, parent_cols, rows, col_lo, col_hi, perm, pivot_cols);
+    let result = F::try_simd_ple_panel_base(
+        sub,
+        parent_cols,
+        rows,
+        col_lo,
+        col_hi,
+        perm,
+        pivot_cols,
+        Some(fields),
+    );
     if result.is_some() {
         O::ple_panel_cols(col_hi - col_lo);
     }
@@ -631,9 +641,14 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
             );
         }
         PlePanelRoute::PanelBase => {
-            if let Some(rank) =
-                try_panel_base_dispatch::<F, O>(&mut a, col_lo, col_hi, perm, pivot_cols)
-            {
+            if let Some(rank) = try_panel_base_dispatch::<F, O>(
+                &mut a,
+                col_lo,
+                col_hi,
+                perm,
+                pivot_cols,
+                work.updates.fields,
+            ) {
                 return rank;
             }
         }
@@ -703,7 +718,14 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
         // The kernel's row permutation indexes from row 0 of the view it is
         // given, so it receives the rows below `rank_total`.
         let r_i_opt = if rank_total == 0 {
-            try_panel_base_dispatch::<F, O>(&mut a.reborrow(), col_cur, sub_hi, perm, pivot_cols)
+            try_panel_base_dispatch::<F, O>(
+                &mut a.reborrow(),
+                col_cur,
+                sub_hi,
+                perm,
+                pivot_cols,
+                work.updates.fields,
+            )
         } else {
             let (_top, mut bot) = a.reborrow().split_rows_mut(rank_total);
             try_panel_base_dispatch::<F, O>(
@@ -712,6 +734,7 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
                 sub_hi,
                 &mut perm[rank_total..],
                 pivot_cols,
+                work.updates.fields,
             )
         };
 
@@ -1018,7 +1041,11 @@ impl<F: FiniteField> FieldMatrix<F> {
             let mut l = Self::empty_scratch();
             let mut e = Self::empty_scratch();
             split_compact::<true, F>(&mut w.compact, &w.pivots, &mut l, &mut e);
-            (Permutation::from_indices(invert_perm(&w.perm)), l, e, rank)
+            // The inverse of the recursion's permutation needs no validating copy.
+            let perm = Permutation {
+                perm: invert_perm(&w.perm),
+            };
+            (perm, l, e, rank)
         })
     }
 
@@ -1577,6 +1604,7 @@ mod tests {
     use crate::field::test_random_matrix::{
         dense_random_fp_sparse, direct_rref_oracle_fp, random_fp, random_gf2m_wide_1,
     };
+    use crate::field::ConstField;
     use crate::gf2m::wide::Gf2mWide;
     use crate::gf2m::wide_config::Gf2mWideConfig;
     use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
@@ -4375,5 +4403,86 @@ mod tests {
             back_sub_route(1, BLOCKED_BACK_SUB_MIN_DIM),
             BackSubRoute::Blocked
         );
+    }
+
+    /// Runs the panel-base hook on `[col_lo, col_hi)` of `a` with fresh and
+    /// with lent scratch, twice lent, against `ple_base_direct`.
+    fn assert_panel_base_hook_matches_direct<F: ConstField>(
+        a: &FieldMatrix<F>,
+        col_lo: usize,
+        col_hi: usize,
+    ) {
+        let (m, n) = a.shape();
+        let mut expected = a.clone();
+        let mut expected_perm: Vec<usize> = (0..m).collect();
+        let mut expected_pivots = Vec::new();
+        let expected_rank = if m == 0 {
+            0
+        } else {
+            ple_base_direct(
+                &mut expected.submat_mut(.., ..),
+                col_lo,
+                col_hi,
+                &mut expected_perm,
+                &mut expected_pivots,
+            )
+        };
+        let mut part = WorkspacePart::default();
+        for lent in [false, true, true] {
+            let mut got = a.clone();
+            let mut perm: Vec<usize> = (0..m).collect();
+            let mut pivots = Vec::new();
+            let rank = F::try_simd_ple_panel_base(
+                got.as_data_mut_slice(),
+                n,
+                m,
+                col_lo,
+                col_hi,
+                &mut perm,
+                &mut pivots,
+                lent.then_some(&mut part),
+            );
+            assert_eq!(rank.is_some(), F::simd_ple_panel_lane().is_some());
+            let Some(rank) = rank else { return };
+            let shape = (m, n, col_lo, col_hi, lent);
+            assert_eq!(rank, expected_rank, "rank at {shape:?}");
+            assert_eq!(perm, expected_perm, "perm at {shape:?}");
+            assert_eq!(pivots, expected_pivots, "pivots at {shape:?}");
+            assert_eq!(got, expected, "compact storage at {shape:?}");
+        }
+    }
+
+    /// Word-boundary row counts on a window right of column 0, full rank and
+    /// with repeated rows and a zero column.
+    fn panel_base_hook_cells<F: ConstField>(entry: impl Fn(u64) -> F) {
+        for m in [0, 1, 63, 64, 65] {
+            let n = m + 3;
+            let (col_lo, col_hi) = (1, n.min(1 + PLE_PANEL_RECURSIVE_BASE));
+            let mut a = FieldMatrix::new(m, n, F::zero());
+            for i in 0..m {
+                for j in 0..n {
+                    let x = ((i << 16 | j) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    a.set(i, j, entry(x ^ x >> 31));
+                }
+            }
+            assert_panel_base_hook_matches_direct(&a, col_lo, col_hi);
+            for i in (2..m).step_by(3) {
+                for j in 0..n {
+                    a.set(i, j, a.get(i - 1, j));
+                }
+            }
+            for i in 0..m {
+                a.set(i, col_lo + 1, F::zero());
+            }
+            assert_panel_base_hook_matches_direct(&a, col_lo, col_hi);
+        }
+    }
+
+    #[test]
+    fn panel_base_hook_matches_direct_with_and_without_lent_scratch() {
+        panel_base_hook_cells(|x| crate::gf2m::Gf256::<crate::gf2m::Poly11d>::new(x as u8));
+        panel_base_hook_cells(|x| Gf2m8::from_u64(x & 0xff));
+        panel_base_hook_cells(Fp::<251>::new);
+        panel_base_hook_cells(Fp::<65521>::new);
     }
 }

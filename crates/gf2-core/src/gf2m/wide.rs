@@ -664,16 +664,13 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         col_hi: usize,
         perm: &mut [usize],
         pivot_cols: &mut Vec<usize>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
         Self::simd_ple_panel_lane()?;
         assert_eq!(perm.len(), m);
-        Some(super::elimination::ple_panel(
-            matrix,
-            parent_cols,
-            col_lo..col_hi,
-            perm,
-            pivot_cols,
-        ))
+        Some(super::elimination::with_scratch(scratch, |s| {
+            super::elimination::ple_panel(matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
+        }))
     }
 
     #[cfg(not(verify_lean))]

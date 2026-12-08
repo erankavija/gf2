@@ -52,10 +52,11 @@ pub(super) fn panel_lane<F: ByteCarrier>() -> Option<crate::field::PlePanelLane>
         .then_some(crate::field::PlePanelLane::Byte)
 }
 
-/// Buffers the binary-extension Schur and triangular-leaf hooks keep in a
-/// caller's elimination workspace.
+/// Buffers the binary-extension Schur, triangular-leaf and panel-base hooks
+/// keep in a caller's elimination workspace.
 pub(super) struct Scratch<F> {
     bytes: [Vec<u8>; 3],
+    panel: Vec<u8>,
     elements: Vec<F>,
     pub(super) wide: super::newton_john::Workspace,
 }
@@ -64,6 +65,7 @@ impl<F> Default for Scratch<F> {
     fn default() -> Self {
         Self {
             bytes: Default::default(),
+            panel: Vec::new(),
             elements: Vec::new(),
             wide: Default::default(),
         }
@@ -73,6 +75,7 @@ impl<F> Default for Scratch<F> {
 impl<F: FiniteField> crate::field::panel_gemm::RetainedWorkspace for Scratch<F> {
     fn idle_buffer_bytes(&mut self) -> usize {
         self.bytes.iter().map(Vec::capacity).sum::<usize>()
+            + self.panel.capacity()
             + self.elements.capacity() * size_of::<F>()
             + self.wide.capacity_bytes()
     }
@@ -153,6 +156,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     cols: std::ops::Range<usize>,
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
+    scratch: &mut Scratch<F>,
 ) -> usize {
     let (m, width) = (perm.len(), cols.len());
     if m == 0 || width == 0 {
@@ -171,7 +175,9 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     };
     // Half a strip past alignment fixes the region kernels' trip counts wherever
     // the allocator places the buffer.
-    let mut storage = vec![0; width * pitch + strip].into_boxed_slice();
+    let mut storage = std::mem::take(&mut scratch.panel);
+    storage.clear();
+    storage.resize(width * pitch + strip, 0);
     let skip = (storage.as_ptr().align_offset(strip) + strip / 2) % strip;
     let panel = &mut storage[skip..skip + width * pitch];
     for (i, row) in matrix.chunks_exact(stride).take(m).enumerate() {
@@ -226,6 +232,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
             *dst = F::element(column[i]);
         }
     }
+    scratch.panel = storage;
     rank
 }
 
