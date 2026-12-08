@@ -339,7 +339,7 @@ fn transform_arm_is_informative_on_frozen_rref_cells() {
 }
 
 #[test]
-fn off_grid_covers_frozen_workloads_and_square_full_rank_rref_in_both_budgets() {
+fn off_grid_covers_frozen_workloads_and_square_full_rank_rrefs_in_both_budgets() {
     let request =
         Request::parse(&["window", "baseline", "--grid", "offgrid"].map(String::from)).unwrap();
     let frozen = cells();
@@ -350,13 +350,13 @@ fn off_grid_covers_frozen_workloads_and_square_full_rank_rref_in_both_budgets() 
                 .iter()
                 .filter(move |cell| cell.field == Field::ALL[0])
                 .map(move |cell| Cell { field, ..*cell })
-                .chain([Cell {
+                .chain([64, 256, 1024].map(|order| Cell {
                     field,
                     operation: Operation::Rref,
-                    rows: 256,
-                    cols: 256,
+                    rows: order,
+                    cols: order,
                     regime: Regime::FullRank,
-                }])
+                }))
         })
         .collect();
     let pairs = |cells: &[Cell], budgets: &[Budget]| {

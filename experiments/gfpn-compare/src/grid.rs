@@ -379,14 +379,21 @@ pub fn cells() -> Vec<Cell> {
     workloads_for(Field::ALL, FROZEN_WORKLOADS.iter().copied())
 }
 
-/// Enumerates the frozen workload shapes and square full-rank RREF for the off-grid fields.
+/// Square full-rank reductions the off-grid fields add to the frozen workloads.
+pub(crate) const OFF_GRID_EXTRA_WORKLOADS: [Workload; 3] = [
+    (Operation::Rref, 64, 64, Regime::FullRank),
+    (Operation::Rref, 256, 256, Regime::FullRank),
+    (Operation::Rref, 1024, 1024, Regime::FullRank),
+];
+
+/// Enumerates the frozen workload shapes and the square full-rank RREFs for the off-grid fields.
 pub fn off_grid_cells() -> Vec<Cell> {
     workloads_for(
         Field::OFF_GRID,
         FROZEN_WORKLOADS
             .iter()
             .copied()
-            .chain([(Operation::Rref, 256, 256, Regime::FullRank)]),
+            .chain(OFF_GRID_EXTRA_WORKLOADS),
     )
 }
 
