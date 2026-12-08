@@ -1801,6 +1801,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
 
     #[cfg(not(verify_lean))]
+    #[inline(always)]
     fn flat_presentation(shape: FlatShape) -> Option<FlatPresentation<Self, impl FiniteField>> {
         C::quotient_flat(shape)
     }

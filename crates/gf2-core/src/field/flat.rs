@@ -420,7 +420,7 @@ where
         shape: FlatShape,
         generator: T,
     ) -> Option<FlatPresentation<T, Self>> {
-        let policy = tuning::active().extension_field().tower_flat_route;
+        let policy = TowerFlatRoute::active();
         let square = D.saturating_mul(D);
         if policy == TowerFlatRoute::Native {
             return None;

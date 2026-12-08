@@ -408,6 +408,7 @@ impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
     type Wide = QuadraticExtWide<<C::BaseField as FiniteField>::Wide>;
 
     #[cfg(not(verify_lean))]
+    #[inline(always)]
     fn flat_presentation(shape: FlatShape) -> Option<FlatPresentation<Self, impl FiniteField>> {
         C::quadratic_flat(shape)
     }

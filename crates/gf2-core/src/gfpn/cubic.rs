@@ -467,6 +467,7 @@ impl<C: ExtConfig> FiniteField for CubicExt<C> {
     type Wide = CubicExtWide<<C::BaseField as FiniteField>::Wide>;
 
     #[cfg(not(verify_lean))]
+    #[inline(always)]
     fn flat_presentation(shape: FlatShape) -> Option<FlatPresentation<Self, impl FiniteField>> {
         C::cubic_flat(shape)
     }

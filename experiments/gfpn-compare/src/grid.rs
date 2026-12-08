@@ -134,6 +134,7 @@ struct TowerQuadratic<const P: u64, const A: u64, C>(std::marker::PhantomData<C>
 impl<const P: u64, const A: u64, C: ConstQuotientConfig<6, BaseField = Fp<P>>> ExtConfig
     for TowerQuadratic<P, A, C>
 {
+    #[inline(always)]
     fn quadratic_flat(
         shape: FlatShape,
     ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {

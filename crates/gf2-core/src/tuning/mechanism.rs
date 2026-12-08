@@ -533,6 +533,25 @@ impl ProcessTuning {
 
 static PROCESS_TUNING: OnceLock<ProcessTuning> = OnceLock::new();
 
+impl super::TowerFlatRoute {
+    /// The active route, read without a section lookup once the authority froze.
+    /// An unresolved authority resolves through [`super::active`], as any first read does.
+    #[inline]
+    #[track_caller]
+    pub(crate) fn active() -> Self {
+        if matches!(
+            PROCESS_TUNING.get(),
+            Some(ProcessTuning::FrozenBeforeInstall { .. })
+        ) {
+            super::CoreSelectors::CONSERVATIVE
+                .extension_field
+                .tower_flat_route
+        } else {
+            super::active().extension_field().tower_flat_route
+        }
+    }
+}
+
 /// Installs one prepared envelope before any typed access resolves the process.
 ///
 /// Library operations that read tuning resolve it too, and a later install
