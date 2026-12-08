@@ -1980,13 +1980,17 @@ fn fold<F: PanelCarrier>(
         let (low, top) = coefficients.split_at_mut(high);
         let top = &top[0];
         for (i, factor) in negated.iter().enumerate() {
+            if factor.is_zero() {
+                continue;
+            }
             let target = &mut low[high - d + i];
-            scaled_add_assign(
-                target.as_data_mut_slice(),
-                factor,
-                top.as_data_slice(),
-                &mut scratch,
-            );
+            for (x, y) in target
+                .as_data_mut_slice()
+                .iter_mut()
+                .zip(top.as_data_slice())
+            {
+                x.mul_add_assign(factor, y, &mut scratch);
+            }
         }
     }
 }
