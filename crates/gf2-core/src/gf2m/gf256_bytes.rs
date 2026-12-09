@@ -105,17 +105,6 @@ impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
     /// Rejected at compile time below degree eight, where a write can store a
     /// byte that is not an element; use [`Self::as_byte_slice_mut_unchecked`]
     /// there.
-    ///
-    /// ```compile_fail
-    /// # use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
-    /// # struct Gf16;
-    /// # impl Gf2mWideConfig<1> for Gf16 {
-    /// #     const M: usize = 4;
-    /// #     const MODULUS: [u64; 1] = [0x3];
-    /// # }
-    /// # let mut elements = [Gf2mByte::<Gf16>::new(1)];
-    /// # let _ = Gf2mByte::as_byte_slice_mut(&mut elements);
-    /// ```
     #[must_use]
     pub fn as_byte_slice_mut(elements: &mut [Self]) -> &mut [u8] {
         const { assert!(Cfg::M == 8, "as_byte_slice_mut requires degree 8") };

@@ -83,11 +83,14 @@ matrices.
 `Gf256<Cfg>` is `Gf2mByte<Cfg>` at degree 8. `gf2m::Poly11d` (0x11D, the
 field of `Gf2mField::gf256()`) and `gf2m::Poly11b` (0x11B, AES) are
 provided, so `FieldMatrix<Gf256<Poly11d>>` names a matrix over that field.
-At degree 8 the products read the split tables of the byte-region kernels,
-and axpy and the dense product run those kernels on the element storage
-itself. Elimination updates at every degree, and dense products below
-degree 8, use the packed Newton–John tables of the one-word binary
-extensions, which `Gf2mWide<1, Cfg>` also uses.
+At degree 8, products, axpy, the dense product and the elimination updates
+run the split-table byte-region kernels on the element storage itself.
+Below degree 8, a dense product tries the packed Newton–John tables of the
+one-word binary extensions and otherwise runs the blocked byte product, and
+an elimination update takes the Newton–John tables on the shapes the
+whole-product route selects. The dispatch is in
+[`gf256.rs`](../../crates/gf2-core/src/gf2m/gf256.rs) and
+[`newton_john.rs`](../../crates/gf2-core/src/gf2m/newton_john.rs).
 
 The byte views of
 [`gf256_bytes.rs`](../../crates/gf2-core/src/gf2m/gf256_bytes.rs), the one
