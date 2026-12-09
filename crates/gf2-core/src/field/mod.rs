@@ -53,7 +53,7 @@ pub use modulus_select::{
     RegistryProvenance,
 };
 pub use ntt::ntt_inplace;
-pub use ple::Permutation;
+pub use ple::{Permutation, Ple};
 pub use poly::FieldPoly;
 pub use poly_interpolate::{
     formal_derivative, interpolate, interpolate_auto, interpolate_fast, InterpolationError,

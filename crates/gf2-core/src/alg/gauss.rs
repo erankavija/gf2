@@ -1,6 +1,6 @@
 //! Matrix inversion and solving over GF(2) by Gauss–Jordan elimination.
 //! [`BitMatrix::inv`] reduces `[A | I]`, and [`invert_route`] reports its
-//! elimination route. [`BitMatrix::solve`] reduces `[A | b]`.
+//! elimination route. [`BitMatrix::solve`] uses packed PLE.
 
 use crate::alg::rref::{ascending_rank, TableSchedule};
 use crate::kernels::ops::xor_inplace;
@@ -60,34 +60,13 @@ impl BitMatrix {
 
     /// Solves the square bit-packed system `A · x = b` over GF(2).
     ///
-    /// Reduces `[A | b]` with [`Self::rref`] and returns the unique solution, or `None`
-    /// if the matrix is singular.
+    /// Returns `None` if the matrix is singular. One packed PLE and two
+    /// substitutions cost `O(n² · ⌈n/64⌉)` word operations.
     ///
     /// # Panics
-    /// Panics if the matrix is not square or `b.len() != self.rows()`.
-    ///
-    /// # Complexity
-    /// `O(n² × ⌈(n + 1) / 64⌉)` word operations for a dense system of order `n`,
-    /// dominated by the packed RREF of the `n × (n + 1)` augmented matrix.
+    /// Panics if the matrix is not square or the right-hand side length differs.
     pub fn solve(&self, b: &BitVec) -> Option<BitVec> {
-        let n = self.rows();
-        assert_eq!(n, self.cols(), "coefficient matrix must be square");
-        assert_eq!(b.len(), n, "right-hand side length must match matrix order");
-
-        let mut augmented = BitMatrix::zeros(n, n + 1);
-        for row in 0..n {
-            let coefficients = self.row_words(row);
-            let dst = augmented.row_words_mut(row);
-            dst[..coefficients.len()].copy_from_slice(coefficients);
-            dst[n / 64] |= u64::from(b.get(row)) << (n % 64);
-        }
-
-        let result = augmented.rref_with_metadata();
-        if result.pivot_cols.iter().copied().eq(0..n) {
-            Some(result.matrix.col_as_bitvec(n))
-        } else {
-            None
-        }
+        self.clone().ple().solve(b)
     }
 
     /// Inverts the matrix by blocked elimination on `[A | I]` with the given

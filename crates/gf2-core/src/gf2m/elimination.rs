@@ -242,6 +242,7 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: &mut Scratch<F>,
+    diagonal: crate::field::matrix::UnitDiag,
 ) -> Option<()> {
     use crate::field::{CoordinateLayout, PlePanelLane, PresentationCoordinates};
 
@@ -304,7 +305,7 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
         let (before, tail) = rhs.split_at_mut(i * n);
         let (pivot, after) = tail.split_at_mut(n);
         let diag = &a.row_slice(i)[i];
-        if !diag.is_one() {
+        if diagonal == crate::field::matrix::UnitDiag::Stored && !diag.is_one() {
             let inv = diag.inv().unwrap_or_else(|| {
                 let op = if UPPER { "trsm_upper" } else { "trsm_lower" };
                 panic!("{op}: zero pivot at A[{i}, {i}] = 0 — matrix is singular");

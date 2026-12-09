@@ -236,7 +236,7 @@ pub(super) fn trsm_lower_with_policy<F: FiniteField, O: ObservationPolicy>(
     b: MatViewMut<'_, F>,
     updates: Option<&mut UpdateWorkspace<'_, F>>,
 ) {
-    trsm_lower_with_product::<F, O>(a, b, SchurProduct::Fused, updates);
+    trsm_lower_with_product::<F, O>(a, b, SchurProduct::Fused, updates, UnitDiag::Stored);
 }
 
 pub(super) fn trsm_lower_with_product<F: FiniteField, O: ObservationPolicy>(
@@ -244,6 +244,7 @@ pub(super) fn trsm_lower_with_product<F: FiniteField, O: ObservationPolicy>(
     b: MatViewMut<'_, F>,
     product: SchurProduct,
     updates: Option<&mut UpdateWorkspace<'_, F>>,
+    diagonal: UnitDiag,
 ) {
     assert_eq!(
         a.rows(),
@@ -261,7 +262,7 @@ pub(super) fn trsm_lower_with_product<F: FiniteField, O: ObservationPolicy>(
     );
     let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    trsm_lower_inner::<F, O>(a, b, base_case_max_dim, product, updates);
+    trsm_lower_inner::<F, O>(a, b, base_case_max_dim, product, updates, diagonal);
     O::triangular_route(base_case_max_dim, route);
 }
 
@@ -332,7 +333,13 @@ pub fn trsm_lower_blocked<F: FiniteField>(
     b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
-    trsm_lower_blocked_with_policy::<F, RecordObservations>(a, b, block_size, None);
+    trsm_lower_blocked_with_policy::<F, RecordObservations>(
+        a,
+        b,
+        block_size,
+        None,
+        UnitDiag::Stored,
+    );
 }
 
 pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolicy>(
@@ -340,6 +347,7 @@ pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolic
     b: MatViewMut<'_, F>,
     block_size: usize,
     updates: Option<&mut UpdateWorkspace<'_, F>>,
+    diagonal: UnitDiag,
 ) {
     assert_eq!(
         a.rows(),
@@ -357,7 +365,7 @@ pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolic
     );
     let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    trsm_lower_blocked_inner::<F, O>(a, b, block_size, base_case_max_dim, updates);
+    trsm_lower_blocked_inner::<F, O>(a, b, block_size, base_case_max_dim, updates, diagonal);
     O::trsm_panel_rows(block_size);
     O::triangular_route(base_case_max_dim, route);
 }
@@ -620,7 +628,7 @@ fn trsm_upper_base<F: FiniteField>(
     scratch: Option<&mut WorkspacePart>,
 ) {
     #[cfg(not(verify_lean))]
-    if F::try_triangular_leaf::<true>(a, b, scratch) {
+    if F::try_triangular_leaf::<true>(a, b, scratch, UnitDiag::Stored) {
         return;
     }
     #[cfg(verify_lean)]
@@ -652,6 +660,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     base_case_max_dim: usize,
     product: SchurProduct,
     mut updates: Option<&mut UpdateWorkspace<'_, F>>,
+    diagonal: UnitDiag,
 ) {
     let m = a.rows();
     let n = b.cols();
@@ -660,7 +669,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     }
     if triangular_route_resolved(base_case_max_dim, m) == TriangularRoute::BaseCase {
         let mut b_mut = b;
-        trsm_lower_base(&a, &mut b_mut, updates.map(|u| &mut *u.fields));
+        trsm_lower_base(&a, &mut b_mut, updates.map(|u| &mut *u.fields), diagonal);
         return;
     }
     let h = m / 2;
@@ -671,6 +680,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
         base_case_max_dim,
         product,
         updates.as_deref_mut(),
+        diagonal,
     );
     // B2 ← B2 − A21 · X1.
     {
@@ -684,6 +694,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
         base_case_max_dim,
         product,
         updates,
+        diagonal,
     );
 }
 
@@ -691,9 +702,10 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: Option<&mut WorkspacePart>,
+    diagonal: UnitDiag,
 ) {
     #[cfg(not(verify_lean))]
-    if F::try_triangular_leaf::<false>(a, b, scratch) {
+    if F::try_triangular_leaf::<false>(a, b, scratch, diagonal) {
         return;
     }
     #[cfg(verify_lean)]
@@ -701,8 +713,8 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
     let m = a.rows();
     let n = b.cols();
     for i in 0..m {
-        let pivot = a.get(i, i);
-        if !pivot.is_one() {
+        if diagonal == UnitDiag::Stored && !a.get(i, i).is_one() {
+            let pivot = a.get(i, i);
             let inv = pivot.inv().unwrap_or_else(|| {
                 panic!(
                     "trsm_lower: zero pivot at A[{}, {}] = 0 — matrix is singular",
@@ -770,6 +782,7 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
     block_size: usize,
     base_case_max_dim: usize,
     mut updates: Option<&mut UpdateWorkspace<'_, F>>,
+    diagonal: UnitDiag,
 ) {
     let m = a.rows();
     let n = b.cols();
@@ -777,7 +790,14 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
         return;
     }
     if block_size == 0 || m <= block_size {
-        trsm_lower_inner::<F, O>(a, b, base_case_max_dim, SchurProduct::Fused, updates);
+        trsm_lower_inner::<F, O>(
+            a,
+            b,
+            base_case_max_dim,
+            SchurProduct::Fused,
+            updates,
+            diagonal,
+        );
         return;
     }
     let bs = block_size;
@@ -792,6 +812,7 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
             base_case_max_dim,
             SchurProduct::Fused,
             updates.as_deref_mut(),
+            diagonal,
         );
         // B_bot -= A[row_end..m, row_start..row_end] · X_panel.
         if row_end < m {

@@ -3179,7 +3179,7 @@ mod tests {
         let input = FieldMatrix::<F>::identity(16);
         let exercise = |w: &mut ThreadWorkspace| {
             let (elim, panels, _) = w.elimination();
-            elim.ple.compact.copy_from_matrix(&input);
+            elim.ple.block.copy_from_matrix(&input);
             let panel = panels.get::<PanelWorkspace<Fp<11>>>();
             panel.cell.reserve_exact(64);
             let elim_bytes = elim.idle_buffer_bytes();
@@ -3192,11 +3192,11 @@ mod tests {
         let bound = retained_thread_scratch_bytes();
         with_retained_workspace(bound, |w| {
             let (elim, panels, _) = w.elimination::<F>();
-            assert_eq!(elim.ple.compact, input);
+            assert_eq!(elim.ple.block, input);
             assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.capacity() >= 64);
             with_retained_workspace(bound, |inner| {
                 let (elim, panels, _) = inner.elimination::<F>();
-                assert!(elim.ple.compact.is_empty());
+                assert!(elim.ple.block.is_empty());
                 assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.is_empty());
             });
         });
@@ -3206,7 +3206,7 @@ mod tests {
         assert!((1..bound).contains(&retained_thread_scratch_bytes()));
         with_retained_workspace(bound, |w| {
             let (elim, panels, _) = w.elimination::<F>();
-            assert_eq!(elim.ple.compact, input);
+            assert_eq!(elim.ple.block, input);
             assert!(panels.get::<PanelWorkspace<Fp<11>>>().cell.is_empty());
         });
         with_retained_workspace(0, |w| assert_eq!(exercise(w), buffers));

@@ -4,7 +4,7 @@
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::matrix::QuietObservations;
-use crate::field::matrix::{FieldMatrix, SchurProduct};
+use crate::field::matrix::{FieldMatrix, SchurProduct, UnitDiag, UpdateWorkspace};
 use crate::field::matrix::{ObservationPolicy, RecordObservations};
 use crate::field::ple::EliminationWorkspace;
 #[cfg(test)]
@@ -12,12 +12,13 @@ use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
 #[cfg(test)]
 use crate::field::triangular::{trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked};
 use crate::field::triangular::{
-    trsm_lower_blocked_with_policy, trsm_lower_with_policy, trsm_route_resolved,
+    trsm_lower_blocked_with_policy, trsm_lower_with_product, trsm_route_resolved,
     trsm_upper_blocked_with_policy, trsm_upper_with_policy, trtri_lower_with_scratch,
     trtri_upper_with_scratch, trtrm_with_workspace, TrsmRoute,
 };
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
+use crate::field::Ple;
 use crate::tuning;
 
 /// Conservative default for `dense_inverse.blocked_min_dim()`, consumed
@@ -53,13 +54,12 @@ fn inv_route_resolved(blocked_min_dim: usize, n: usize) -> InvRoute {
 
 /// Solves the two triangular systems after full-rank PLE and RHS permutation.
 fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
-    l: &FieldMatrix<F>,
-    e: &FieldMatrix<F>,
+    compact: &FieldMatrix<F>,
     y: &mut FieldMatrix<F>,
     triangular: &tuning::TriangularSelectors,
     mut updates: Option<&mut super::matrix::UpdateWorkspace<'_, F>>,
 ) {
-    let n = l.rows();
+    let n = compact.rows();
     let trsm_blocked_min_dim = triangular.trsm_blocked_min_dim();
     let trsm_panel_rows = triangular.trsm_panel_rows();
 
@@ -67,7 +67,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
         && y.cols() > 0
         && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
         && {
-            let sample = &l.as_data_slice()[0];
+            let sample = &compact.as_data_slice()[0];
             // TRSM asks for shape-independent classical support. Its trailing
             // updates have different shapes from the complete solve.
             sample.gemm_capability_for(0, 0, 0).classical
@@ -78,16 +78,19 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     // full rank.
     if blocked {
         trsm_lower_blocked_with_policy::<F, O>(
-            l.submat(.., ..),
+            compact.submat(.., ..),
             y.submat_mut(.., ..),
             trsm_panel_rows,
             updates.as_deref_mut(),
+            UnitDiag::Implicit,
         );
     } else {
-        trsm_lower_with_policy::<F, O>(
-            l.submat(.., ..),
+        trsm_lower_with_product::<F, O>(
+            compact.submat(.., ..),
             y.submat_mut(.., ..),
+            SchurProduct::Fused,
             updates.as_deref_mut(),
+            UnitDiag::Implicit,
         );
     }
 
@@ -95,139 +98,31 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     // rank (pivots on the leading diagonal because rank == n).
     if blocked {
         trsm_upper_blocked_with_policy::<F, O>(
-            e.submat(.., ..),
+            compact.submat(.., ..),
             y.submat_mut(.., ..),
             trsm_panel_rows,
             updates,
         );
     } else {
-        trsm_upper_with_policy::<F, O>(e.submat(.., ..), y.submat_mut(.., ..), updates);
-    }
-}
-
-/// Applies the triangular stage of [`FieldMatrix::solve_batch`] in place to
-/// a permuted right-hand side using a full-rank PLE's lower and upper factors.
-/// `record_observations` selects the ordinary matrix route witnesses.
-///
-/// # Panics
-///
-/// Panics if the triangular solve encounters incompatible shapes or a zero
-/// upper pivot.
-#[cfg(feature = "test-support")]
-pub fn solve_prefactored_for_test<F: FiniteField>(
-    l: &FieldMatrix<F>,
-    e: &FieldMatrix<F>,
-    permuted_rhs: &mut FieldMatrix<F>,
-    triangular: &tuning::TriangularSelectors,
-    record_observations: bool,
-) {
-    if record_observations {
-        solve_ple_factors::<F, RecordObservations>(l, e, permuted_rhs, triangular, None);
-    } else {
-        solve_ple_factors::<F, QuietObservations>(l, e, permuted_rhs, triangular, None);
+        trsm_upper_with_policy::<F, O>(compact.submat(.., ..), y.submat_mut(.., ..), updates);
     }
 }
 
 impl<F: FiniteField> FieldMatrix<F> {
-    /// Returns the matrix inverse `A⁻¹`, or `None` if `self` is singular.
-    ///
-    /// Starts from the PLE decomposition `P · L · E = self`
-    /// (`@/citation/DumasPernet2012` §2.3, Table 2). The route reported by
-    /// [`inv_route`] either inverts `L` and `E` and composes `E⁻¹ · L⁻¹`
-    /// in place with [`trtrm`](super::triangular::trtrm), or solves `L · Y = I` and `E · X = Y`;
-    /// both then apply `Pᵀ` on the right. The caller owns the inverse. The
-    /// factors and triangular work share the [thread scratch](super::panel_gemm::release_thread_scratch).
+    /// Returns the inverse, or `None` if singular, using one PLE and its
+    /// triangular factors in `O(n³)` field operations.
     ///
     /// # Panics
-    ///
-    /// Panics if `self` is not square.
-    ///
-    /// # Complexity
-    ///
-    /// `O(n³)` field operations.
-    pub fn inv(&self) -> Option<FieldMatrix<F>> {
-        let (m, n) = self.shape();
-        assert_eq!(
-            m, n,
-            "FieldMatrix::inv: input must be square (got {}×{})",
-            m, n
-        );
-        if n == 0 {
-            // The 0×0 matrix is its own inverse.
-            return Some(self.clone());
-        }
-
-        EliminationWorkspace::<F>::with(|w, updates| {
-            if w.factor::<RecordObservations>(self, SchurProduct::Fused, updates) < n {
-                return None;
-            }
-
-            let zero = self.get(0, 0).zero_like();
-            let inverse_product = match inv_route(n) {
-                InvRoute::BlockedPanelized => {
-                    // The compact clone is dead once the two factors exist.
-                    w.compact.refill(n, n, zero.clone());
-                    let one = zero.one_like();
-                    for i in 0..n {
-                        w.compact.set(i, i, one.clone());
-                    }
-                    trsm_lower_with_policy::<F, RecordObservations>(
-                        w.lower.submat(.., ..),
-                        w.compact.submat_mut(.., ..),
-                        Some(updates),
-                    );
-                    trsm_upper_with_policy::<F, RecordObservations>(
-                        w.upper.submat(.., ..),
-                        w.compact.submat_mut(.., ..),
-                        Some(updates),
-                    );
-                    &w.compact
-                }
-                InvRoute::ScalarPle => {
-                    trtri_lower_with_scratch(
-                        w.lower.submat_mut(.., ..),
-                        &mut w.block,
-                        Some(updates),
-                    );
-                    trtri_upper_with_scratch(
-                        w.upper.submat_mut(.., ..),
-                        &mut w.block,
-                        Some(updates),
-                    );
-                    trtrm_with_workspace(
-                        w.lower.submat_mut(.., ..),
-                        w.upper.submat(.., ..),
-                        Some(updates),
-                    );
-                    &w.lower
-                }
-            };
-            // Column j of E⁻¹ · L⁻¹ belongs at the original row index perm[j].
-            let mut out = Self::new(n, n, zero);
-            for i in 0..n {
-                for (&j, value) in w.perm.iter().zip(inverse_product.row(i)) {
-                    out.row_mut(i)[j] = value.clone();
-                }
-            }
-            Some(out)
-        })
+    /// Panics if the matrix is not square.
+    pub fn inv(&self) -> Option<Self> {
+        let held = self.clone().ple();
+        EliminationWorkspace::<F>::with(|w, u| held.inv_in(&mut w.block, u))
     }
 
-    /// Solves `A · x = b` for a single column `b`.
-    ///
-    /// Returns `Some(x)` with `A · x == b` iff `A` is non-singular, and
-    /// `None` for every rank-deficient `A`: inconsistent systems and
-    /// underdetermined compatible systems are not distinguished. The caller owns
-    /// the solution. Factorization and triangular work use the [thread scratch](super::panel_gemm::release_thread_scratch).
+    /// Solves `A · x = b` using one PLE. Returns `None` if singular.
     ///
     /// # Panics
-    ///
-    /// * Panics if `self` is not square.
-    /// * Panics if `b.len() != self.rows()`.
-    ///
-    /// # Complexity
-    ///
-    /// `O(n³)` field operations — dominated by the PLE.
+    /// Panics if the matrix is not square or `b.len() != self.rows()`.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
         self.solve_with_product(b, SchurProduct::Fused)
     }
@@ -237,208 +132,247 @@ impl<F: FiniteField> FieldMatrix<F> {
         b: &FieldVec<F>,
         product: SchurProduct,
     ) -> Option<FieldVec<F>> {
-        let (m, n) = self.shape();
-        assert_eq!(
-            m, n,
-            "FieldMatrix::solve: input must be square (got {}×{})",
-            m, n
-        );
-        assert_eq!(
-            b.len(),
-            m,
-            "FieldMatrix::solve: b.len() ({}) != rows ({})",
-            b.len(),
-            m
-        );
-        if n == 0 {
-            // Trivial empty system: the unique solution is the empty vector.
-            return Some(FieldVec::new());
-        }
-        EliminationWorkspace::<F>::with(|w, updates| {
-            if w.factor::<RecordObservations>(self, product, updates) < n {
-                return None;
-            }
-            w.compact.refill(n, 1, b.get(0).zero_like());
-            for (dst, &src) in w.compact.as_data_mut_slice().iter_mut().zip(&w.perm) {
-                dst.clone_from(b.get(src));
-            }
-            solve_ple_factors::<F, RecordObservations>(
-                &w.lower,
-                &w.upper,
-                &mut w.compact,
-                tuning::active().triangular(),
-                Some(updates),
-            );
-            Some(w.compact.as_data_slice().iter().cloned().collect())
+        let held = self.clone().ple_with_policy::<RecordObservations>(product);
+        EliminationWorkspace::<F>::with(|_, u| held.solve_in(b, u))
+    }
+
+    /// Solves `A · X = B` using one PLE for all columns. Returns `None`
+    /// if singular. Costs `O(n³ + n² · k)` field operations for `k` columns.
+    ///
+    /// # Panics
+    /// Panics if the matrix is not square or the row counts differ.
+    pub fn solve_batch(&self, b: &Self) -> Option<Self> {
+        let held = self.clone().ple();
+        EliminationWorkspace::<F>::with(|_, u| {
+            held.solve_batch_with_policy::<RecordObservations>(b, tuning::active().triangular(), u)
         })
     }
 
-    /// Solves `A · X = B` for a right-hand-side matrix `B` with one PLE
-    /// decomposition and two triangular solves
-    /// (`@/citation/DumasPernet2012` §2.3, Table 2).
-    ///
-    /// Returns `Some(X)` with `A · X == B` iff `A` is non-singular, and
-    /// `None` for every rank-deficient `A`.
+    /// Computes [`solve_batch`](Self::solve_batch) without matrix route observations.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn solve_batch_quiet_for_test(&self, b: &Self) -> Option<Self> {
+        let held = self.clone().ple_quiet_for_test();
+        EliminationWorkspace::<F>::with(|_, u| {
+            held.solve_batch_with_policy::<QuietObservations>(b, tuning::active().triangular(), u)
+        })
+    }
+
+    /// Computes the determinant using one PLE.
     ///
     /// # Panics
+    /// Panics if the matrix is not square or a runtime-context field cannot
+    /// supply the unit of an empty product.
+    pub fn det(&self) -> F {
+        self.clone().ple().det()
+    }
+}
+
+impl<F: FiniteField> Ple<FieldMatrix<F>> {
+    fn full_rank(&self) -> bool {
+        let (m, n) = self.matrix.shape();
+        assert_eq!(m, n, "coefficient matrix must be square");
+        self.rank() == n
+    }
+
+    /// Solves `A · x = b` in `O(n²)` field operations, or returns `None`
+    /// for a singular matrix.
     ///
-    /// * Panics if `self` is not square.
-    /// * Panics if `b.rows() != self.rows()`.
-    /// * Panics if `b` has no entries and the field has no static zero.
+    /// # Panics
+    /// Panics if the matrix is not square or the right-hand side has a different length.
+    pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+        EliminationWorkspace::<F>::with_local(|_, u| self.solve_in(b, u))
+    }
+
+    fn solve_in(
+        &self,
+        b: &FieldVec<F>,
+        updates: &mut UpdateWorkspace<'_, F>,
+    ) -> Option<FieldVec<F>> {
+        let n = self.matrix.rows();
+        assert_eq!(b.len(), n, "right-hand side length must match matrix order");
+        if !self.full_rank() {
+            return None;
+        }
+        if n == 0 {
+            return Some(FieldVec::new());
+        }
+        let mut y = FieldMatrix::from_raw_parts(
+            n,
+            1,
+            self.rows
+                .indices()
+                .iter()
+                .map(|&src| b[src].clone())
+                .collect(),
+        );
+        solve_ple_factors::<F, RecordObservations>(
+            &self.matrix,
+            &mut y,
+            tuning::active().triangular(),
+            Some(updates),
+        );
+        Some(y.into_row_major())
+    }
+
+    /// Solves `A · X = B` in `O(n² · k)` field operations for `k`
+    /// columns, or returns `None` for a singular matrix.
     ///
-    /// # Complexity
-    ///
-    /// `O(n³ + n² · k)` field operations.
+    /// # Panics
+    /// Panics if the matrix is not square or the row counts differ.
     pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
-        self.solve_batch_with_policy::<RecordObservations>(b, SchurProduct::Fused)
+        EliminationWorkspace::<F>::with_local(|_, u| {
+            self.solve_batch_with_policy::<RecordObservations>(b, tuning::active().triangular(), u)
+        })
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn solve_batch_with_selectors_for_test(
+        &self,
+        b: &FieldMatrix<F>,
+        selectors: &tuning::TriangularSelectors,
+        record: bool,
+    ) -> Option<FieldMatrix<F>> {
+        EliminationWorkspace::<F>::with_local(|_, u| {
+            if record {
+                self.solve_batch_with_policy::<RecordObservations>(b, selectors, u)
+            } else {
+                self.solve_batch_with_policy::<QuietObservations>(b, selectors, u)
+            }
+        })
     }
 
     fn solve_batch_with_policy<O: ObservationPolicy>(
         &self,
         b: &FieldMatrix<F>,
-        product: SchurProduct,
+        selectors: &tuning::TriangularSelectors,
+        updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldMatrix<F>> {
-        let (m, n) = self.shape();
+        let (n, k) = b.shape();
         assert_eq!(
-            m, n,
-            "FieldMatrix::solve_batch: input must be square (got {}×{})",
-            m, n
+            n,
+            self.matrix.rows(),
+            "right-hand side rows must match matrix order"
         );
-        assert_eq!(
-            b.rows(),
-            m,
-            "FieldMatrix::solve_batch: b.rows() ({}) != self.rows() ({})",
-            b.rows(),
-            m
-        );
-        let k = b.cols();
+        if !self.full_rank() {
+            return None;
+        }
+        if n == 0 || k == 0 {
+            return Some(b.clone());
+        }
+        let mut y = FieldMatrix::new(n, k, b.get(0, 0).zero_like());
+        for (r, &src) in self.rows.indices().iter().enumerate() {
+            y.row_mut(r).clone_from_slice(b.row(src));
+        }
+        solve_ple_factors::<F, O>(&self.matrix, &mut y, selectors, Some(updates));
+        Some(y)
+    }
+
+    /// Returns the inverse from the held factors in `O(n³)` operations,
+    /// or `None` for a singular matrix.
+    ///
+    /// # Panics
+    /// Panics if the matrix is not square.
+    pub fn inv(&self) -> Option<FieldMatrix<F>> {
+        EliminationWorkspace::<F>::with_local(|w, u| self.inv_in(&mut w.block, u))
+    }
+
+    fn inv_in(
+        &self,
+        block: &mut FieldMatrix<F>,
+        updates: &mut UpdateWorkspace<'_, F>,
+    ) -> Option<FieldMatrix<F>> {
+        if !self.full_rank() {
+            return None;
+        }
+        let n = self.matrix.rows();
         if n == 0 {
-            return Some(FieldMatrix::new_empty_like(0, k, b));
+            return Some(self.matrix.clone());
         }
-        if k == 0 {
-            return Some(FieldMatrix::new_empty_like(n, 0, b));
+        let zero = self.matrix.get(0, 0).zero_like();
+        let one = zero.one_like();
+        let mut out = FieldMatrix::new(n, n, zero);
+        match inv_route(n) {
+            InvRoute::BlockedPanelized => {
+                for (r, &c) in self.rows.indices().iter().enumerate() {
+                    out.set(r, c, one.clone());
+                }
+                trsm_lower_with_product::<F, RecordObservations>(
+                    self.matrix.submat(.., ..),
+                    out.submat_mut(.., ..),
+                    SchurProduct::Fused,
+                    Some(updates),
+                    UnitDiag::Implicit,
+                );
+                trsm_upper_with_policy::<F, RecordObservations>(
+                    self.matrix.submat(.., ..),
+                    out.submat_mut(.., ..),
+                    Some(updates),
+                );
+            }
+            InvRoute::ScalarPle => {
+                let (_, mut l, mut e) = self.clone().into_factors();
+                trtri_lower_with_scratch(l.submat_mut(.., ..), block, Some(updates));
+                trtri_upper_with_scratch(e.submat_mut(.., ..), block, Some(updates));
+                trtrm_with_workspace(l.submat_mut(.., ..), e.submat(.., ..), Some(updates));
+                for i in 0..n {
+                    for (&j, value) in self.rows.indices().iter().zip(l.row(i)) {
+                        out.row_mut(i)[j] = value.clone();
+                    }
+                }
+            }
         }
-        EliminationWorkspace::<F>::with(|w, updates| {
-            if w.factor::<O>(self, product, updates) < n {
-                return None;
-            }
-            let mut y = Self::new(n, k, b.get(0, 0).zero_like());
-            for (i, &src) in w.perm.iter().enumerate() {
-                y.row_mut(i).clone_from_slice(b.row(src));
-            }
-            solve_ple_factors::<F, O>(
-                &w.lower,
-                &w.upper,
-                &mut y,
-                tuning::active().triangular(),
-                Some(updates),
-            );
-            Some(y)
-        })
+        Some(out)
     }
 
-    /// [`solve_batch`](Self::solve_batch) under the zero-sized quiet
-    /// observation policy: the same validation, profile reads and
-    /// computation, omitting the matrix dispatch witnesses. Field-specific
-    /// test-support hooks retain their ordinary behavior.
+    /// Returns the signed product of the upper pivots at full rank and zero
+    /// at lower rank. The determinant of the empty square matrix is one.
     ///
     /// # Panics
-    ///
-    /// Panics under the same conditions as [`solve_batch`](Self::solve_batch).
-    ///
-    /// # Complexity
-    ///
-    /// `O(n³ + n² · k)` field operations.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn solve_batch_quiet_for_test(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
-        self.solve_batch_with_policy::<QuietObservations>(b, SchurProduct::Fused)
-    }
-
-    /// Returns the determinant `det(self)`: the field zero iff
-    /// `rank(self) < n`, and `1` for the `0×0` matrix.
-    ///
-    /// From the PLE decomposition `P · L · E = self`
-    /// (`@/citation/DumasPernet2012` §2.3, Table 2), at full rank
-    /// `det(self) = sign(P) · ∏ E[i, i]`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `self` is not square. Panics on a `0×0` matrix over a
-    /// field without a static zero.
-    ///
-    /// # Complexity
-    ///
-    /// `O(n³)` field operations (one PLE).
+    /// Panics if the matrix is not square or an empty product has no field witness.
     pub fn det(&self) -> F {
-        let (m, n) = self.shape();
-        assert_eq!(
-            m, n,
-            "FieldMatrix::det: input must be square (got {}×{})",
-            m, n
-        );
+        let full = self.full_rank();
+        let n = self.matrix.rows();
         if n == 0 {
-            // Empty product: det of the 0×0 matrix is 1.
-            if let Some(z) = F::zero_hint() {
-                return z.one_like();
-            }
-            panic!(
-                "FieldMatrix::det: cannot synthesise det = 1 for an \
-                 empty (0×0) matrix over a runtime-context field; use \
-                 F: ConstField"
-            );
+            return F::zero_hint()
+                .expect(
+                    "cannot synthesise det = 1 for an empty matrix over a runtime-context field",
+                )
+                .one_like();
         }
-        let (perm, _l, e, rank) = self.ple();
-        let zero = self.get(0, 0).zero_like();
-        if rank < n {
+        let zero = self.matrix.get(0, 0).zero_like();
+        if !full {
             return zero;
         }
-        let one = zero.one_like();
-        let mut det = one.clone();
-        for i in 0..n {
-            det = det * e.get(i, i);
+        let mut det = zero.one_like();
+        for r in 0..n {
+            det = det * self.matrix.get(r, r);
         }
-        if permutation_sign_is_negative(perm.indices()) {
-            det = -det;
+        if permutation_sign_is_negative(self.rows.indices()) {
+            -det
+        } else {
+            det
         }
-        det
     }
 }
 
-/// Returns `true` iff the permutation has odd parity (i.e. `sign = −1`).
-///
-/// Counts inversions in `O(n²)`.
+/// A cycle of length k contributes k − 1 transpositions.
 fn permutation_sign_is_negative(perm: &[usize]) -> bool {
-    let n = perm.len();
-    let mut inversions: usize = 0;
-    for i in 0..n {
-        for j in (i + 1)..n {
-            if perm[i] > perm[j] {
-                inversions += 1;
-            }
+    let mut visited = vec![false; perm.len()];
+    let mut odd = false;
+    for start in 0..perm.len() {
+        if visited[start] {
+            continue;
+        }
+        let mut next = perm[start];
+        visited[start] = true;
+        while next != start {
+            visited[next] = true;
+            odd = !odd;
+            next = perm[next];
         }
     }
-    inversions % 2 == 1
-}
-
-// Zero-sized results for `solve_batch`, whose zero witness may have to
-// come from `F::zero_hint`.
-impl<F: FiniteField> FieldMatrix<F> {
-    fn new_empty_like(rows: usize, cols: usize, template: &FieldMatrix<F>) -> FieldMatrix<F> {
-        if rows == 0 || cols == 0 {
-            let zero = if !template.is_empty() {
-                template.get(0, 0).zero_like()
-            } else if let Some(z) = F::zero_hint() {
-                z
-            } else {
-                panic!(
-                    "solve_batch: cannot synthesise empty-result zero \
-                     witness for runtime-context field with empty inputs"
-                );
-            };
-            return FieldMatrix::new(rows, cols, zero);
-        }
-        FieldMatrix::new(rows, cols, template.get(0, 0).zero_like())
-    }
+    odd
 }
 
 #[cfg(test)]
@@ -958,7 +892,9 @@ mod tests {
         if n == 0 {
             return Some(a.clone());
         }
-        let (perm, mut l, mut e, rank) = a.ple();
+        let held = a.clone().ple();
+        let rank = held.rank();
+        let (perm, mut l, mut e) = held.into_factors();
         if rank < n {
             return None;
         }
@@ -1119,11 +1055,11 @@ mod tests {
     }
 
     // Cold matrix construction and growth counts at the default selectors.
-    const EXPECTED_INV_N4: u64 = 10;
-    const EXPECTED_INV_N64: u64 = 20;
+    const EXPECTED_INV_N4: u64 = 8;
+    const EXPECTED_INV_N64: u64 = 17;
     const MAX_INV_N1024: u64 = 5246;
-    const EXPECTED_SOLVE_N64: u64 = 18;
-    const EXPECTED_DET_N64: u64 = 17;
+    const EXPECTED_SOLVE_N64: u64 = 15;
+    const EXPECTED_DET_N64: u64 = 15;
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(32))]
@@ -1730,7 +1666,9 @@ mod tests {
     fn decompose_echelon<const P: u64>(a: &FieldMatrix<Fp<P>>, regime: &str, trial: usize) {
         let n = a.rows();
         let t = std::time::Instant::now();
-        let (p, l, e, _r) = a.ple();
+        let held = a.clone().ple();
+        let _r = held.rank();
+        let (p, l, e) = held.into_factors();
         let ns_ple = t.elapsed().as_nanos();
         let t = std::time::Instant::now();
         let l_full = {
@@ -1786,7 +1724,9 @@ mod tests {
     fn decompose_invert<const P: u64>(a: &FieldMatrix<Fp<P>>, regime: &str, trial: usize) {
         let n = a.rows();
         let t = std::time::Instant::now();
-        let (perm, l, e, rank) = a.ple();
+        let held = a.clone().ple();
+        let rank = held.rank();
+        let (perm, l, e) = held.into_factors();
         let ns_ple = t.elapsed().as_nanos();
         if rank < n {
             eprintln!("decomp,invert,ple,GF(251),{n},{regime},{trial},{ns_ple}");
@@ -1839,7 +1779,9 @@ mod tests {
         }
         let ns_wrap = t.elapsed().as_nanos();
         let t = std::time::Instant::now();
-        let (perm, l, e, rank) = a.ple();
+        let held = a.clone().ple();
+        let rank = held.rank();
+        let (perm, l, e) = held.into_factors();
         let ns_ple = t.elapsed().as_nanos();
         if rank < n {
             eprintln!("decomp,solve,wrap_b,GF(251),{n},{regime},{trial},{ns_wrap}");
@@ -1987,6 +1929,19 @@ mod tests {
         let a = FieldMatrix::<Fp<7>>::zeros(0, 0);
         let d = a.det();
         assert_eq!(d, Fp::<7>::new(1), "det(0×0) must equal 1");
+    }
+
+    #[test]
+    fn held_ple_solves_empty_rhs_for_runtime_fields() {
+        let field = crate::gf2m::Gf2mField::new(4, 0b10011);
+        let empty = FieldMatrix::new(0, 0, field.element(0));
+        let rhs = FieldMatrix::new(0, 7, field.element(0));
+        assert_eq!(empty.ple().solve_batch(&rhs), Some(rhs));
+        let a = FieldMatrix::new(1, 1, field.element(1));
+        let b = FieldMatrix::new(1, 0, field.element(0));
+        assert_eq!(a.ple().solve_batch(&b), Some(b.clone()));
+        let singular = FieldMatrix::new(1, 1, field.element(0));
+        assert!(singular.ple().solve_batch(&b).is_none());
     }
 
     #[test]

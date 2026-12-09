@@ -1,0 +1,77 @@
+use gf2_core::{BitMatrix, BitVec};
+
+#[test]
+fn packed_ple_recovers_square_and_rectangular_factors_at_word_boundaries() {
+    for rows in [0, 1, 63, 64, 65] {
+        for cols in [0, 1, 63, 64, 65] {
+            let mut a = BitMatrix::random_seeded(rows, cols, 13);
+            if cols > 1 {
+                for r in 0..rows {
+                    a.set(r, 0, false);
+                }
+            }
+            let f = a.clone().ple();
+            let rank = f.rank();
+            assert_eq!(rank, a.rank());
+            let (perm, l, e) = f.into_factors();
+            assert_eq!((l.rows(), l.cols()), (rows, rank));
+            assert_eq!((e.rows(), e.cols()), (rank, cols));
+            let le = &l * &e;
+            for r in 0..rows {
+                assert_eq!(a.row_words(r), le.row_words(perm.indices()[r]));
+            }
+            for r in 0..rank {
+                assert!(l.get(r, r));
+                assert!((r + 1..rank).all(|c| !l.get(r, c)));
+            }
+        }
+    }
+}
+
+#[test]
+fn packed_ple_solves_square_systems_at_word_boundaries() {
+    for n in [0, 1, 63, 64, 65, 130] {
+        let mut a = BitMatrix::identity(n);
+        if n > 1 {
+            for i in 0..(2 * n) {
+                let r = i % n;
+                let s = (7 * i + 1) % n;
+                if r != s {
+                    let source = a.row_words(s).to_vec();
+                    for (dst, src) in a.row_words_mut(r).iter_mut().zip(source) {
+                        *dst ^= src;
+                    }
+                }
+            }
+            a.swap_rows(0, n - 1);
+        }
+        let f = a.clone().ple();
+        assert_eq!(&a * &f.inv().unwrap(), BitMatrix::identity(n));
+        let b = BitVec::random_seeded(n, 27);
+        assert_eq!(&a * &f.solve(&b).unwrap(), b);
+        for k in [0, 1, 63, 64, 65] {
+            let rhs = BitMatrix::random_seeded(n, k, 123);
+            assert_eq!(&a * &f.solve_batch(&rhs).unwrap(), rhs);
+        }
+        if n > 0 {
+            a.row_words_mut(0).fill(0);
+            let f = a.ple();
+            assert!(f.inv().is_none());
+            assert!(f.solve(&b).is_none());
+            assert!(f.solve_batch(&BitMatrix::zeros(n, 0)).is_none());
+        }
+    }
+}
+
+#[test]
+fn packed_ple_inverts_dense_permuted_identity_rhs_across_stripes() {
+    let n = 257;
+    let a = (0..)
+        .map(|seed| BitMatrix::random_seeded(n, n, seed))
+        .find(|a| a.rank() == n)
+        .unwrap();
+    let f = a.clone().ple();
+    let inverse = f.inv().unwrap();
+    assert_eq!(&a * &inverse, BitMatrix::identity(n));
+    assert_eq!(f.solve_batch(&BitMatrix::identity(n)), Some(inverse));
+}

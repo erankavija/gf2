@@ -1,6 +1,6 @@
 //! PLE decomposition `P · L · E = A` over an arbitrary [`FiniteField`]
 //! (`@/citation/DumasPernet2012` §2.2, alg. 2.5) and the row-echelon, RREF,
-//! rank, nullspace and LU operations derived from it.
+//! rank and nullspace operations derived from it.
 
 use super::matrix::{SchurProduct, UpdateBuffers, UpdateWorkspace};
 use super::panel_gemm::WorkspacePart;
@@ -17,6 +17,37 @@ use crate::tuning;
 /// window [`FieldMatrix::ple`]'s block-recursive driver hands to the direct
 /// column-by-column base case.
 pub(crate) const PLE_SCALAR_BASE_MAX_COLS_DEFAULT: usize = 1;
+
+/// A held rank-revealing decomposition `A = P · L · E`.
+///
+/// The input buffer stores the echelon rows and the lower factor's
+/// multipliers. Factoring once amortizes elimination across right-hand sides.
+///
+/// ```
+/// use gf2_core::{BitMatrix, BitVec};
+///
+/// let mut a = BitMatrix::identity(3);
+/// a.set(1, 0, true);
+/// let factors = a.clone().ple();
+/// for rhs in [BitVec::ones(3), BitVec::from_words(vec![1], 3)] {
+///     let solution = factors.solve(&rhs).unwrap();
+///     assert_eq!(&a * &solution, rhs);
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ple<M> {
+    pub(crate) matrix: M,
+    /// Row i in the working order came from this row of the input.
+    pub(crate) rows: Permutation,
+    pub(crate) pivots: Vec<usize>,
+}
+
+impl<M> Ple<M> {
+    /// Returns the rank in constant time.
+    pub fn rank(&self) -> usize {
+        self.pivots.len()
+    }
+}
 
 /// A row permutation produced by [`FieldMatrix::ple`], stored as a
 /// destination → source index vector: applying it to `A` yields `B` with
@@ -138,10 +169,8 @@ struct PleUpdate<'a, 'p, F: FiniteField> {
     updates: &'a mut UpdateWorkspace<'p, F>,
 }
 
-/// The compact clone, factors and rank-dependent work share one checkout.
+/// Work shared by PLE and its echelon reductions.
 pub(super) struct PleWorkspace<F: FiniteField> {
-    pub(super) compact: FieldMatrix<F>,
-    pub(super) lower: FieldMatrix<F>,
     pub(super) upper: FieldMatrix<F>,
     pub(super) block: FieldMatrix<F>,
     pub(super) perm: Vec<usize>,
@@ -151,8 +180,6 @@ pub(super) struct PleWorkspace<F: FiniteField> {
 impl<F: FiniteField> Default for PleWorkspace<F> {
     fn default() -> Self {
         Self {
-            compact: FieldMatrix::empty_scratch(),
-            lower: FieldMatrix::empty_scratch(),
             upper: FieldMatrix::empty_scratch(),
             block: FieldMatrix::empty_scratch(),
             perm: Vec::new(),
@@ -180,8 +207,6 @@ impl<F: FiniteField> super::panel_gemm::RetainedWorkspace for EliminationWorkspa
     fn idle_buffer_bytes(&mut self) -> usize {
         let ple = &mut self.ple;
         (ple.perm.capacity() + ple.pivots.capacity()) * size_of::<usize>()
-            + ple.compact.idle_bytes()
-            + ple.lower.idle_bytes()
             + ple.upper.idle_bytes()
             + ple.block.idle_bytes()
             + self.updates.idle_bytes()
@@ -192,72 +217,44 @@ impl<F: FiniteField> EliminationWorkspace<F> {
     pub(super) fn with<R>(
         f: impl FnOnce(&mut PleWorkspace<F>, &mut UpdateWorkspace<'_, F>) -> R,
     ) -> R {
-        let use_workspace =
-            |elim: &mut Self, panels: &mut WorkspacePart, fields: &mut WorkspacePart| {
-                f(
-                    &mut elim.ple,
-                    &mut UpdateWorkspace {
-                        buffers: &mut elim.updates,
-                        panels,
-                        fields,
-                    },
-                )
-            };
         #[cfg(not(verify_lean))]
         {
             super::panel_gemm::with_retained_workspace(
                 tuning::active().gemm().panel_workspace_limit(),
                 |w| {
                     let (elim, panels, fields) = w.elimination();
-                    use_workspace(elim, panels, fields)
+                    elim.run(panels, fields, f)
                 },
             )
         }
         #[cfg(verify_lean)]
-        use_workspace(
-            &mut Self::default(),
-            &mut WorkspacePart::default(),
-            &mut WorkspacePart::default(),
-        )
+        Self::with_local(f)
     }
-}
 
-impl<F: FiniteField> PleWorkspace<F> {
-    fn decompose_copy<O: ObservationPolicy>(
-        &mut self,
-        input: &FieldMatrix<F>,
-        product: SchurProduct,
-        updates: &mut UpdateWorkspace<'_, F>,
-    ) -> usize {
-        self.compact.copy_from_matrix(input);
-        ple_in_place::<F, O>(
-            &mut self.compact,
-            &mut self.perm,
-            &mut self.pivots,
-            &mut self.block,
-            updates,
-            product,
+    pub(super) fn with_local<R>(
+        f: impl FnOnce(&mut PleWorkspace<F>, &mut UpdateWorkspace<'_, F>) -> R,
+    ) -> R {
+        Self::default().run(
+            &mut WorkspacePart::default(),
+            &mut WorkspacePart::default(),
+            f,
         )
     }
 
-    /// Leaves the recursion's destination-to-source permutation in `perm`.
-    pub(super) fn factor<O: ObservationPolicy>(
+    fn run<R>(
         &mut self,
-        input: &FieldMatrix<F>,
-        product: SchurProduct,
-        updates: &mut UpdateWorkspace<'_, F>,
-    ) -> usize {
-        let rank = self.decompose_copy::<O>(input, product, updates);
-        if rank == input.rows() {
-            // Solves reuse compact for their right-hand side.
-            split_compact::<false, F>(
-                &mut self.compact,
-                &self.pivots,
-                &mut self.lower,
-                &mut self.upper,
-            );
-        }
-        rank
+        panels: &mut WorkspacePart,
+        fields: &mut WorkspacePart,
+        f: impl FnOnce(&mut PleWorkspace<F>, &mut UpdateWorkspace<'_, F>) -> R,
+    ) -> R {
+        f(
+            &mut self.ple,
+            &mut UpdateWorkspace {
+                buffers: &mut self.updates,
+                panels,
+                fields,
+            },
+        )
     }
 }
 
@@ -905,6 +902,7 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
         a.submat_mut(row_off..row_off + r, tail.clone()),
         product,
         Some(work.updates),
+        crate::field::matrix::UnitDiag::Stored,
     );
 
     let bottom = row_off + r;
@@ -956,7 +954,7 @@ fn materialise_block_at_cols<F: FiniteField>(
 /// `working[i, pivot_cols[k]]` for `i > k` is `L[i, k]`. `L`'s unit diagonal
 /// is synthesised here; the cells of row `k` left of its pivot column hold
 /// earlier multipliers or zero and are excluded from `E`.
-fn split_compact<const TAKE_ECHELON: bool, F: FiniteField>(
+fn split_compact<F: FiniteField>(
     working: &mut FieldMatrix<F>,
     pivot_cols: &[usize],
     l: &mut FieldMatrix<F>,
@@ -968,7 +966,7 @@ fn split_compact<const TAKE_ECHELON: bool, F: FiniteField>(
     let one = zero.one_like();
     l.refill(m, rank, zero.clone());
     let leading = rank == 0 || pivot_cols[rank - 1] == rank - 1;
-    let take_echelon = TAKE_ECHELON && rank == m;
+    let take_echelon = rank == m;
     for i in 0..m {
         let (src, dst) = (working.row_mut(i), l.row_mut(i));
         let k = i.min(rank);
@@ -1021,58 +1019,44 @@ fn scatter_transform<F: FiniteField>(x: FieldMatrix<F>, p: &Permutation) -> Fiel
 }
 
 impl<F: FiniteField> FieldMatrix<F> {
-    /// Computes the PLE decomposition `P · L · E = self`
-    /// (`@/citation/DumasPernet2012` §2.2, alg. 2.5).
+    /// Factors any rectangular matrix in its input buffer.
     ///
-    /// Returns `(P, L, E, r)` where:
-    ///
-    /// - `P` is a [`Permutation`] on the `m` rows of `self`.
-    /// - `L` is `m × r`, unit lower-trapezoidal: `L[k, k] = 1` for
-    ///   `k < r`, `L[i, j] = 0` for `j > i`, and free entries for
-    ///   `j < i`.
-    /// - `E` is `r × n`, row-echelon: each row has a leading non-zero
-    ///   entry strictly to the right of the previous row's leading.
-    /// - `r` is the rank of `self`.
-    ///
-    /// The caller owns both factors. At full row rank the compact copy becomes
-    /// the echelon factor. The thread retains scratch under the
-    /// [scratch limit](super::panel_gemm::release_thread_scratch).
-    ///
-    /// # Complexity
-    ///
-    /// `O(m · n · min(m, n))` field operations.
-    pub fn ple(&self) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
+    /// Costs `O(m · n · min(m, n))` field operations for an `m × n` matrix.
+    pub fn ple(self) -> Ple<Self> {
         self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
     }
 
-    /// [`ple`](Self::ple) without the test-support route, panel and GEMM
-    /// observation writes; the computation is identical.
+    /// Computes [`ple`](Self::ple) without test-support matrix route observations.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn ple_quiet_for_test(&self) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
+    pub fn ple_quiet_for_test(self) -> Ple<Self> {
         self.ple_with_policy::<crate::field::matrix::QuietObservations>(SchurProduct::Fused)
     }
 
     pub(super) fn ple_with_policy<O: ObservationPolicy>(
-        &self,
+        mut self,
         product: SchurProduct,
-    ) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
-        let (m, n) = self.shape();
-        if m == 0 || n == 0 {
-            let l = zero_matrix_like(m, 0, self);
-            let e = zero_matrix_like(0, n, self);
-            return (Permutation::identity(m), l, e, 0);
+    ) -> Ple<Self> {
+        let mut perm = Vec::new();
+        let mut pivots = Vec::new();
+        if self.is_empty() {
+            perm.extend(0..self.rows());
+        } else {
+            EliminationWorkspace::<F>::with(|w, updates| {
+                ple_in_place::<F, O>(
+                    &mut self,
+                    &mut perm,
+                    &mut pivots,
+                    &mut w.block,
+                    updates,
+                    product,
+                )
+            });
         }
-        EliminationWorkspace::<F>::with(|w, updates| {
-            let rank = w.decompose_copy::<O>(self, product, updates);
-            let mut l = Self::empty_scratch();
-            let mut e = Self::empty_scratch();
-            split_compact::<true, F>(&mut w.compact, &w.pivots, &mut l, &mut e);
-            // The inverse of the recursion's permutation needs no validating copy.
-            let perm = Permutation {
-                perm: invert_perm(&w.perm),
-            };
-            (perm, l, e, rank)
-        })
+        Ple {
+            matrix: self,
+            rows: Permutation { perm },
+            pivots,
+        }
     }
 
     /// Row-echelon form with its transform: returns `(X, E)` with
@@ -1165,7 +1149,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// The remaining columns are the last `m − r` columns of the identity.
     fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
         let (m, n) = self.shape();
-        let (p, l, e, r) = self.ple();
+        let held = self.clone().ple();
+        let r = held.rank();
+        let (p, l, e) = held.into_factors();
         let zero = self.get(0, 0).zero_like();
         let one = zero.one_like();
         let width = if r == 0 { m } else { r };
@@ -1420,7 +1406,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// `O(m · n · min(m, n))` field operations.
     pub fn rank(&self) -> usize {
-        self.ple().3
+        self.clone().ple().rank()
     }
 
     /// Returns a basis of the right null-space `{ v ∈ Fⁿ : self · v = 0 }`:
@@ -1486,35 +1472,24 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
         basis
     }
-
-    /// LU decomposition of a full-rank matrix: `Some((P, L, U))` with
-    /// `P · self = L · U` if and only if `rank(self) == min(m, n)`.
-    ///
-    /// `L` (`m × r`, unit lower-trapezoidal) and `U = E` (`r × n`) are the
-    /// [`ple`](Self::ple) factors.
-    ///
-    /// # Complexity
-    ///
-    /// `O(m · n · min(m, n))` field operations.
-    pub fn lu(&self) -> Option<(Permutation, FieldMatrix<F>, FieldMatrix<F>)> {
-        let (m, n) = self.shape();
-        let (p_ple, l, e, r) = self.ple();
-        if r != m.min(n) {
-            return None;
-        }
-        // PLE gives `A = P_ple · L · E`; LU returns `P_lu · A = L · U`, so
-        // `P_lu = P_ple⁻¹`.
-        Some((p_ple.inverse(), l, e))
-    }
 }
 
-fn invert_perm(perm: &[usize]) -> Vec<usize> {
-    let n = perm.len();
-    let mut inv = vec![0usize; n];
-    for (i, &j) in perm.iter().enumerate() {
-        inv[j] = i;
+impl<F: FiniteField> Ple<FieldMatrix<F>> {
+    /// Unpacks the row permutation, unit lower-trapezoidal factor and echelon
+    /// factor. For rank `r`, their matrix shapes are `m × r` and `r × n`.
+    /// Costs `O(m · r + r · n)` field-element copies.
+    pub fn into_factors(mut self) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>) {
+        let (m, n) = self.matrix.shape();
+        if self.matrix.is_empty() {
+            let l = zero_matrix_like(m, 0, &self.matrix);
+            let e = zero_matrix_like(0, n, &self.matrix);
+            return (self.rows.inverse(), l, e);
+        }
+        let mut l = FieldMatrix::empty_scratch();
+        let mut e = FieldMatrix::empty_scratch();
+        split_compact(&mut self.matrix, &self.pivots, &mut l, &mut e);
+        (self.rows.inverse(), l, e)
     }
-    inv
 }
 
 /// Conservative default for `ple.blocked_back_sub_min_dim()`: the `max(m, n)`
@@ -1797,9 +1772,17 @@ mod tests {
         random_gf2m_wide_1::<PleGf2m16Cfg>(rows, cols, seed)
     }
 
+    fn oracle_tuple<F: FiniteField>(
+        f: Ple<FieldMatrix<F>>,
+    ) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
+        let rank = f.rank();
+        let (p, l, e) = f.into_factors();
+        (p, l, e, rank)
+    }
+
     /// Reconstructs `P · L · E` and compares to `a`. Returns the rank.
     fn check_ple<F: FiniteField>(a: &FieldMatrix<F>) -> usize {
-        check_ple_factors(a, a.ple())
+        check_ple_factors(a, oracle_tuple(a.clone().ple()))
     }
 
     fn check_ple_factors<F: FiniteField>(
@@ -1861,7 +1844,7 @@ mod tests {
 
     #[test]
     fn packed_ple_satisfies_the_field_matrix_contract() {
-        use crate::alg::ple::{ple, ple_with_block_size};
+        use crate::alg::ple::ple_with_block_size;
         use crate::BitMatrix;
 
         fn unpack(a: &BitMatrix) -> FieldMatrix<Fp<2>> {
@@ -1881,7 +1864,9 @@ mod tests {
             let field = unpack(a);
             let expected = ple_scalar_oracle(&field);
             assert_eq!(a.rank(), expected.3);
-            for (p, l, e, r) in [ple(a), ple_with_block_size(a, 7)] {
+            for held in [a.clone().ple(), ple_with_block_size(a.clone(), 7)] {
+                let r = held.rank();
+                let (p, l, e) = held.into_factors();
                 let factors = (p, unpack(&l), unpack(&e), r);
                 assert_eq!(factors, expected, "shape {:?}", field.shape());
                 check_ple_factors(&field, factors);
@@ -1994,7 +1979,7 @@ mod tests {
     #[test]
     fn test_ple_rank_deficient_zero_matrix() {
         let a = FieldMatrix::<Fp<MERSENNE_31>>::zeros(4, 4);
-        let (_p, l, e, r) = a.ple();
+        let (_p, l, e, r) = oracle_tuple(a.clone().ple());
         assert_eq!(r, 0);
         assert_eq!(l.shape(), (4, 0));
         assert_eq!(e.shape(), (0, 4));
@@ -2026,7 +2011,7 @@ mod tests {
             let f1 = random_fp::<MERSENNE_31>(4, 2, seed);
             let f2 = random_fp::<MERSENNE_31>(2, 5, seed.wrapping_add(1));
             let a = gemm(&f1, &f2);
-            let (p, l, e, r) = a.ple();
+            let (p, l, e, r) = oracle_tuple(a.clone().ple());
             proptest::prop_assert!(r <= 2, "got rank {}", r);
             let le = if r == 0 {
                 zero_matrix_like(a.rows(), a.cols(), &a)
@@ -2360,64 +2345,33 @@ mod tests {
     }
 
     #[test]
-    fn test_lu_full_rank_square() {
-        let a = random_fp::<MERSENNE_31>(4, 4, 0x77);
-        match a.lu() {
-            Some((p, l, u)) => {
-                let pa = p.apply(&a);
-                let lu = gemm(&l, &u);
-                assert_eq!(pa, lu);
-            }
-            None => assert!(a.rank() < 4),
+    fn held_ple_solves_several_rhs_after_one_elimination() {
+        type F = Fp<7>;
+        let mut a = FieldMatrix::<F>::identity(4);
+        for i in 0..4 {
+            a.set(i, i, F::new((i + 2) as u64));
         }
-    }
-
-    #[test]
-    fn test_lu_rank_deficient_returns_none() {
-        let f1 = random_fp::<MERSENNE_31>(4, 2, 0x33);
-        let f2 = random_fp::<MERSENNE_31>(2, 4, 0x44);
-        let a = gemm(&f1, &f2);
-        if a.rank() < 4 {
-            assert!(a.lu().is_none());
+        a.set(1, 0, F::new(4));
+        a.set(0, 2, F::new(6));
+        let perm = Permutation::from_indices(vec![3, 0, 1, 2]);
+        let a = perm.apply(&a);
+        reset_last_effective_ple_base_route();
+        let held = a.clone().ple();
+        assert!(last_effective_ple_base_route().is_some());
+        reset_last_effective_ple_base_route();
+        let solutions = random_fp::<7>(4, 7, 213);
+        let b = gemm(&a, &solutions);
+        crate::field::panel_gemm::release_thread_scratch();
+        assert_eq!(held.solve_batch(&b), Some(solutions.clone()));
+        for j in 0..b.cols() {
+            let rhs = (0..4).map(|i| b.get(i, j)).collect();
+            let x = (0..4).map(|i| solutions.get(i, j)).collect();
+            assert_eq!(held.solve(&rhs), Some(x));
         }
-    }
-
-    /// The 4×4 cyclic-shift matrix
-    ///
-    ///   [ 0 0 0 1 ]
-    ///   [ 1 0 0 0 ]
-    ///   [ 0 1 0 0 ]
-    ///   [ 0 0 1 0 ]
-    ///
-    /// has rank 4 and forces a non-involutive row permutation, for which
-    /// the PLE permutation and its inverse differ.
-    #[test]
-    fn test_lu_non_involutive_permutation_fp_m31() {
-        type F = Fp<MERSENNE_31>;
-        let mut a = FieldMatrix::<F>::zeros(4, 4);
-        a.set(0, 3, F::new(1));
-        a.set(1, 0, F::new(1));
-        a.set(2, 1, F::new(1));
-        a.set(3, 2, F::new(1));
-        let (p, l, u) = a.lu().expect("rank == 4 so lu must be Some");
-        let pa = p.apply(&a);
-        let lu = gemm(&l, &u);
-        assert_eq!(pa, lu, "lu contract: P · A == L · U for non-involutive P");
-    }
-
-    proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(50))]
-        #[test]
-        fn prop_lu_contract_random_5x5_fp_m31(seed in 0u64..1_000_000) {
-            type F = Fp<MERSENNE_31>;
-            let a = random_fp::<MERSENNE_31>(5, 5, seed);
-            if let Some((p, l, u)) = a.lu() {
-                let pa = p.apply(&a);
-                let lu = gemm(&l, &u);
-                proptest::prop_assert_eq!(pa, lu);
-                let _ = std::marker::PhantomData::<F>;
-            }
-        }
+        let inverse = held.inv().unwrap();
+        assert_eq!(crate::field::panel_gemm::retained_thread_scratch_bytes(), 0);
+        assert_eq!(gemm(&a, &inverse), FieldMatrix::identity(4));
+        assert!(last_effective_ple_base_route().is_none());
     }
 
     #[test]
@@ -2458,17 +2412,6 @@ mod tests {
             "rank mismatch: u1⊗v1 + u2⊗v2 should be rank 2, got rank()={}",
             a.rank()
         );
-    }
-
-    #[test]
-    fn test_lu_full_rank_rectangular() {
-        let a = random_fp::<MERSENNE_31>(3, 5, 0x88);
-        if a.rank() == 3 {
-            let (p, l, u) = a.lu().expect("full row-rank lu");
-            let pa = p.apply(&a);
-            let lu = gemm(&l, &u);
-            assert_eq!(pa, lu);
-        }
     }
 
     #[test]
@@ -2515,14 +2458,14 @@ mod tests {
     #[test]
     fn test_ple_zero_matrix_edge() {
         let a = FieldMatrix::<Fp<MERSENNE_31>>::zeros(5, 7);
-        let (_p, _l, _e, r) = a.ple();
+        let r = a.clone().ple().rank();
         assert_eq!(r, 0);
     }
 
     #[test]
     fn test_zero_width_edge_does_not_panic() {
         let a = FieldMatrix::<Fp<MERSENNE_31>>::zeros(4, 0);
-        let (_p, l, e, r) = a.ple();
+        let (_p, l, e, r) = oracle_tuple(a.clone().ple());
         assert_eq!(r, 0);
         assert_eq!(l.shape(), (4, 0));
         assert_eq!(e.shape(), (0, 0));
@@ -2546,9 +2489,6 @@ mod tests {
         let (e2, rank) = a.rref();
         assert_eq!(rank, 0);
         assert_eq!(e2.shape(), (4, 0));
-        // rank == 0 == min(4, 0).
-        let lu = a.lu();
-        assert!(lu.is_some(), "lu(m × 0) must return Some (rank == min)");
         let ns = a.nullspace();
         assert_eq!(ns.len(), 0);
         assert_eq!(a.rank(), 0);
@@ -2559,7 +2499,7 @@ mod tests {
         let field = Gf2mField::new(4, 0b10011);
 
         let zero_rows = FieldMatrix::<Gf2mElement>::new(0, 3, field.element(0));
-        let (p, l, e, r) = zero_rows.ple();
+        let (p, l, e, r) = oracle_tuple(zero_rows.clone().ple());
         assert_eq!(r, 0);
         assert_eq!(p.len(), 0);
         assert_eq!(l.shape(), (0, 0));
@@ -2570,7 +2510,7 @@ mod tests {
         assert_eq!(echelon.shape(), (0, 3));
 
         let zero_cols = FieldMatrix::<Gf2mElement>::new(3, 0, field.element(0));
-        let (p, l, e, r) = zero_cols.ple();
+        let (p, l, e, r) = oracle_tuple(zero_cols.clone().ple());
         assert_eq!(r, 0);
         assert_eq!(p.len(), 3);
         assert_eq!(l.shape(), (3, 0));
@@ -2582,7 +2522,7 @@ mod tests {
         let id = FieldMatrix::<Gf2m8>::identity(4);
         check_ple(&id);
         let zeros = FieldMatrix::<Gf2m8>::zeros(3, 5);
-        let (_p, _l, _e, r) = zeros.ple();
+        let r = zeros.ple().rank();
         assert_eq!(r, 0);
         let tall = random_gf2m8(8, 3, 0x5A);
         check_ple(&tall);
@@ -2661,29 +2601,14 @@ mod tests {
         );
     }
 
-    #[test]
-    #[serial]
-    fn test_lu_allocation_budget_n64_fp_m31() {
-        let a = random_fp::<MERSENNE_31>(64, 64, 0xC3FD);
-        crate::field::panel_gemm::release_thread_scratch();
-        reset_fieldmatrix_new_count();
-        let _ = a.lu();
-        let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED_LU_N64,
-            "lu(64×64) allocs should be exactly {EXPECTED_LU_N64}; got {allocs}"
-        );
-    }
-
     // Cold matrix construction and growth counts at the default selectors.
-    const EXPECTED_PLE_N4: u64 = 7;
-    const EXPECTED_PLE_N64: u64 = 17;
+    const EXPECTED_PLE_N4: u64 = 5;
+    const EXPECTED_PLE_N64: u64 = 15;
     const MAX_PLE_N1024: u64 = 4736;
-    const EXPECTED_ROW_ECHELON_N64: u64 = 33;
+    const EXPECTED_ROW_ECHELON_N64: u64 = 32;
     // Below `BLOCKED_BACK_SUB_MIN_DIM`, `rref_with_transform` runs the scalar loop and
     // allocates what `row_echelon` does.
-    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = 33;
-    const EXPECTED_LU_N64: u64 = 17;
+    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = 32;
 
     // Word boundaries (0, 1, 63, 64, 65) and the 16-byte AVX2 boundary
     // (15, 16, 17).
@@ -2697,12 +2622,13 @@ mod tests {
         let n = 256;
         let a = random_fp::<251>(n, n, 0xC3FAu64);
         for _ in 0..3 {
-            let _ = a.ple();
+            let _ = a.clone().ple();
         }
         let mut samples: Vec<u128> = Vec::new();
         for _ in 0..5 {
+            let work = a.clone();
             let start = std::time::Instant::now();
-            let _ = a.ple();
+            let _ = work.ple();
             samples.push(start.elapsed().as_micros());
         }
         samples.sort();
@@ -2784,12 +2710,13 @@ mod tests {
             random_fp::<P>(n, n, seed)
         };
         for _ in 0..3 {
-            let _ = a.ple();
+            let _ = a.clone().ple();
         }
         let mut samples: Vec<u128> = Vec::new();
         for trial in 1..=5 {
+            let work = a.clone();
             let start = std::time::Instant::now();
-            let _ = a.ple();
+            let _ = work.ple();
             let elapsed_ns = start.elapsed().as_nanos();
             samples.push(elapsed_ns);
             eprintln!("pluq,{field},{n},{regime},{trial},{elapsed_ns},");
@@ -3217,9 +3144,8 @@ mod tests {
         );
         let mut l = FieldMatrix::empty_scratch();
         let mut e = FieldMatrix::empty_scratch();
-        split_compact::<true, F>(&mut working, &pivot_cols, &mut l, &mut e);
-        let inverse_perm = invert_perm(&perm);
-        (Permutation::from_indices(inverse_perm), l, e, rank)
+        split_compact(&mut working, &pivot_cols, &mut l, &mut e);
+        (Permutation::from_indices(perm).inverse(), l, e, rank)
     }
 
     proptest::proptest! {
@@ -3232,7 +3158,7 @@ mod tests {
             seed in 0u64..1_000_000,
         ) {
             let a = random_fp::<7>(m, n, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
             proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch");
@@ -3254,7 +3180,7 @@ mod tests {
             seed in 0u64..1_000_000,
         ) {
             let a = random_fp::<31>(m, n, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
             proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch");
@@ -3276,7 +3202,7 @@ mod tests {
             seed in 0u64..1_000_000,
         ) {
             let a = random_fp::<127>(m, n, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
             proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch");
@@ -3298,7 +3224,7 @@ mod tests {
             seed in 0u64..1_000_000,
         ) {
             let a = random_fp::<241>(m, n, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
             proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch");
@@ -3320,7 +3246,7 @@ mod tests {
             seed in 0u64..1_000_000,
         ) {
             let a = random_fp::<251>(m, n, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
             proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch");
@@ -3342,7 +3268,7 @@ mod tests {
             seed in 0u64..1_000_000,
         ) {
             let a = random_fp::<65521>(m, n, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
             proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch");
@@ -3370,7 +3296,7 @@ mod tests {
             let rank = m.min(n) / 2;
             if rank == 0 { return Ok(()); }
             let a = random_fp_rank_deficient::<7>(m, n, rank, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert!(r_panel <= rank, "rank bound violated");
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
@@ -3395,7 +3321,7 @@ mod tests {
             let rank = m.min(n) / 2;
             if rank == 0 { return Ok(()); }
             let a = random_fp_rank_deficient::<31>(m, n, rank, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert!(r_panel <= rank, "rank bound violated");
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
@@ -3420,7 +3346,7 @@ mod tests {
             let rank = m.min(n) / 2;
             if rank == 0 { return Ok(()); }
             let a = random_fp_rank_deficient::<127>(m, n, rank, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert!(r_panel <= rank, "rank bound violated");
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
@@ -3445,7 +3371,7 @@ mod tests {
             let rank = m.min(n) / 2;
             if rank == 0 { return Ok(()); }
             let a = random_fp_rank_deficient::<241>(m, n, rank, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert!(r_panel <= rank, "rank bound violated");
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
@@ -3470,7 +3396,7 @@ mod tests {
             let rank = m.min(n) / 2;
             if rank == 0 { return Ok(()); }
             let a = random_fp_rank_deficient::<251>(m, n, rank, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert!(r_panel <= rank, "rank bound violated");
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
@@ -3495,7 +3421,7 @@ mod tests {
             let rank = m.min(n) / 2;
             if rank == 0 { return Ok(()); }
             let a = random_fp_rank_deficient::<65521>(m, n, rank, seed);
-            let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+            let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
             let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
             proptest::prop_assert!(r_panel <= rank, "rank bound violated");
             proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch");
@@ -3524,7 +3450,7 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<7>(m, n, mseed);
-                    let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+                    let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
                     let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
                     proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch m={} n={}", m, n);
                     proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch m={} n={}", m, n);
@@ -3543,7 +3469,7 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<31>(m, n, mseed);
-                    let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+                    let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
                     let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
                     proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch m={} n={}", m, n);
                     proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch m={} n={}", m, n);
@@ -3562,7 +3488,7 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<127>(m, n, mseed);
-                    let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+                    let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
                     let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
                     proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch m={} n={}", m, n);
                     proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch m={} n={}", m, n);
@@ -3581,7 +3507,7 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<241>(m, n, mseed);
-                    let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+                    let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
                     let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
                     proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch m={} n={}", m, n);
                     proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch m={} n={}", m, n);
@@ -3600,7 +3526,7 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<251>(m, n, mseed);
-                    let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+                    let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
                     let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
                     proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch m={} n={}", m, n);
                     proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch m={} n={}", m, n);
@@ -3619,7 +3545,7 @@ mod tests {
                         .wrapping_add((m as u64).wrapping_mul(0x9E37_79B9))
                         .wrapping_add((n as u64).wrapping_mul(0x517C_C1B7));
                     let a = random_fp::<65521>(m, n, mseed);
-                    let (p_panel, l_panel, e_panel, r_panel) = a.ple();
+                    let (p_panel, l_panel, e_panel, r_panel) = oracle_tuple(a.clone().ple());
                     let (p_scalar, l_scalar, e_scalar, r_scalar) = ple_scalar_oracle(&a);
                     proptest::prop_assert_eq!(r_panel, r_scalar, "rank mismatch m={} n={}", m, n);
                     proptest::prop_assert_eq!(&p_panel, &p_scalar, "P mismatch m={} n={}", m, n);
@@ -3682,6 +3608,7 @@ mod tests {
                 &l_full.submat(.., ..),
                 &mut x.submat_mut(.., ..),
                 None,
+                crate::field::matrix::UnitDiag::Stored,
             );
         }
         let mut e_full = FieldMatrix::new(m, n, zero);
@@ -3755,7 +3682,7 @@ mod tests {
                     }
                     let context = format!("m={m} n={n} rank={rank} leading={leading}");
                     let factors = ple_scalar_oracle(&a);
-                    assert_eq!(a.ple(), factors, "PLE: {context}");
+                    assert_eq!(oracle_tuple(a.clone().ple()), factors, "PLE: {context}");
                     assert_eq!(a.rank(), rank, "rank: {context}");
 
                     // Empty runtime-context matrices carry no witness; preserve
@@ -3842,7 +3769,7 @@ mod tests {
             let expected = ple_scalar_oracle(&a);
             assert_eq!(expected.0.indices(), &[3, 0, 1, 2, 4, 5]);
             assert_eq!(expected.3, 3);
-            assert_eq!(a.ple(), expected);
+            assert_eq!(oracle_tuple(a.clone().ple()), expected);
             let echelon = row_echelon_oracle(&a, expected);
             assert_eq!(a.row_echelon(), echelon);
             assert_eq!(a.echelon_form(), (echelon.1.clone(), 3));
@@ -3850,7 +3777,7 @@ mod tests {
             assert_eq!(a.rref_with_transform(), reduced);
             let rref = a.rref_with_metadata();
             assert_eq!((&rref.matrix, rref.rank), (&reduced.1, 3));
-            assert_eq!(rref.row_perm, a.ple().0.inverse());
+            assert_eq!(rref.row_perm, a.clone().ple().into_factors().0.inverse());
             assert_eq!(a.rank(), 3);
             assert_eq!(a.nullspace(), nullspace_oracle(&reduced.1, &zero));
         }
@@ -4489,20 +4416,28 @@ mod tests {
         for d in [0usize, 1, 63, 64, 65] {
             for n in [lane_max_cols + d, 2 * lane_max_cols + d] {
                 let tall = random_fp::<P>(65, n, P ^ n as u64).transpose();
-                assert_eq!(tall.ple(), ple_scalar_oracle(&tall), "P={P} tall n={n}");
+                assert_eq!(
+                    oracle_tuple(tall.clone().ple()),
+                    ple_scalar_oracle(&tall),
+                    "P={P} tall n={n}"
+                );
                 for m in [1usize, 63, 64, 65, lane_max_cols + 1] {
                     let seed = (P << 32) ^ ((m as u64) << 16) ^ n as u64;
                     let full = random_fp::<P>(m, n, seed);
                     let deficient =
                         random_fp_rank_deficient::<P>(m, n, m.min(n).div_ceil(2), seed ^ 0xD5);
                     for a in [full, deficient] {
-                        assert_eq!(a.ple(), ple_scalar_oracle(&a), "P={P} m={m} n={n}");
+                        assert_eq!(
+                            oracle_tuple(a.clone().ple()),
+                            ple_scalar_oracle(&a),
+                            "P={P} m={m} n={n}"
+                        );
                     }
                 }
             }
         }
         let empty = random_fp::<P>(0, lane_max_cols + 1, 0);
-        assert_eq!(empty.ple(), ple_scalar_oracle(&empty));
+        assert_eq!(oracle_tuple(empty.clone().ple()), ple_scalar_oracle(&empty));
     }
 
     #[test]

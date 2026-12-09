@@ -48,6 +48,7 @@ pub use alg::rref::{PivotOrder, Rref};
 pub use bitpoly::{BitPoly, BitPolyThresholds};
 pub use bitslice::{BitSlice, BitSliceMut};
 pub use bitvec::{copy_packed_bits, packed_window, BitVec};
+pub use field::Ple;
 pub use matrix::BitMatrix;
 pub use sparse::{
     RowPermutation, SpBitMatrix, SpBitMatrixBlockCsr, SpBitMatrixDual, SparseBitMatrix,
