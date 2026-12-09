@@ -132,7 +132,10 @@ impl<Cfg: Gf2mWideConfig<1>> PackedResidue for Gf2mByte<Cfg> {
             }
             *dst = u64::to_le_bytes(bits);
         };
-        match (Cfg::M, Self::as_byte_slice_mut(lanes).as_chunks_mut::<8>()) {
+        match (
+            Cfg::M,
+            Self::as_byte_slice_mut_unchecked(lanes).as_chunks_mut::<8>(),
+        ) {
             (4, ([lo, hi], [])) => {
                 let mask = 0x0f0f_0f0f_0f0f_0f0f;
                 store(lo, word & mask);

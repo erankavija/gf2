@@ -362,7 +362,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         (crate::gf256_region(false).mul_add)(
             table,
             Self::as_byte_slice(x),
-            Self::as_byte_slice_mut(y),
+            Self::as_byte_slice_mut_unchecked(y),
         );
         true
     }
@@ -395,7 +395,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
             Gf256GemmBlocking::structural(),
             Self::as_byte_slice(a),
             Self::as_byte_slice(b),
-            Self::as_byte_slice_mut(out),
+            Self::as_byte_slice_mut_unchecked(out),
             false,
         );
         true
@@ -421,7 +421,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
             Gf256GemmBlocking::structural(),
             Self::as_byte_slice(a),
             Self::as_byte_slice(b_t),
-            Self::as_byte_slice_mut(out),
+            Self::as_byte_slice_mut_unchecked(out),
             false,
         );
         true

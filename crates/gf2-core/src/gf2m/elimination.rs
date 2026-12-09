@@ -40,7 +40,7 @@ impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
     } else {
         None
     };
-    const ELIGIBLE: bool = matches!(Cfg::M, 4 | 8) && !scalar_dispatch::<1, Cfg>();
+    const ELIGIBLE: bool = Cfg::M == 8 && !scalar_dispatch::<1, Cfg>();
     fn tables() -> &'static Gf256SplitTables {
         Self::tables()
     }

@@ -99,10 +99,36 @@ impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
         unsafe { core::slice::from_raw_parts(elements.as_ptr().cast::<u8>(), elements.len()) }
     }
 
-    /// Views `elements` as writable coefficient bytes without copying. For
-    /// meaningful field arithmetic, writes must leave each byte below `2^Cfg::M`.
+    /// Views `elements` as writable coefficient bytes without copying. Every
+    /// byte is an element at degree eight, so any write keeps the slice valid.
+    ///
+    /// Rejected at compile time below degree eight, where a write can store a
+    /// byte that is not an element; use [`Self::as_byte_slice_mut_unchecked`]
+    /// there.
+    ///
+    /// ```compile_fail
+    /// use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
+    ///
+    /// struct Gf16;
+    /// impl Gf2mWideConfig<1> for Gf16 {
+    ///     const M: usize = 4;
+    ///     const MODULUS: [u64; 1] = [0x3];
+    /// }
+    ///
+    /// let mut elements = [Gf2mByte::<Gf16>::new(1)];
+    /// let _ = Gf2mByte::as_byte_slice_mut(&mut elements);
+    /// ```
     #[must_use]
     pub fn as_byte_slice_mut(elements: &mut [Self]) -> &mut [u8] {
+        const { assert!(Cfg::M == 8, "as_byte_slice_mut requires degree 8") };
+        Self::as_byte_slice_mut_unchecked(elements)
+    }
+
+    /// As [`Self::as_byte_slice_mut`], at every degree. The caller must leave
+    /// each byte below `2^Cfg::M`; otherwise later arithmetic on the elements
+    /// gives unspecified results.
+    #[must_use]
+    pub fn as_byte_slice_mut_unchecked(elements: &mut [Self]) -> &mut [u8] {
         let () = Self::LAYOUT_MATCHES_U8;
         // SAFETY: see the impl block; the result holds the unique borrow.
         unsafe {
