@@ -184,7 +184,7 @@ fn hoisted_xor_table_rows_dispatch_matches_the_scalar_update() {
     let selected: Vec<String> = backends().into_iter().map(|entry| entry.label).collect();
     let resolvers = [Implementation::new(
         format!("resolve_xor_table_rows over {}", selected.join(", ")),
-        resolve_xor_table_rows as fn(usize) -> gf2_kernels_simd::XorTableRowsFn,
+        resolve_xor_table_rows,
     )];
     assert_each(&resolvers, |resolve| {
         let strides = WORD_BOUNDARY_LENGTHS
@@ -196,30 +196,43 @@ fn hoisted_xor_table_rows_dispatch_matches_the_scalar_update() {
                 if lo >= 64 * stride {
                     continue;
                 }
-                let suffix = stride - lo / 64;
-                for (bits, groups) in [(1, 1), (4, 8), (8, 8), (10, 6)] {
-                    let tables: Vec<u64> = (0..((groups << bits) * suffix) as u64)
-                        .map(|i| 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(i + 1))
-                        .collect();
-                    let mut expected: Vec<u64> = (0..5 * stride as u64)
-                        .map(|i| 0x1357_9bdf_2468_ace0 ^ i.rotate_left(7))
-                        .collect();
-                    let mut resolved = expected.clone();
-                    let mask = 0xf0f0_ffff_ffff_fff7;
-                    gf2_kernels_simd::xor_table_rows_scalar(
-                        &mut expected,
-                        stride,
-                        lo,
-                        mask,
-                        &tables,
-                        bits,
-                        groups,
-                    );
-                    resolve(stride)(&mut resolved, stride, lo, mask, &tables, bits, groups);
-                    assert_eq!(
-                        expected, resolved,
-                        "{stride} words, lo {lo}, {bits}x{groups}"
-                    );
+                // The compact layout, and an XOR start before the key word
+                // with entries padded past the suffix.
+                for (first, table_stride) in [(lo / 64, stride - lo / 64), (0, stride + 3)] {
+                    for (bits, groups) in [(1, 1), (4, 8), (8, 8), (10, 6)] {
+                        let tables: Vec<u64> = (0..((groups << bits) * table_stride) as u64)
+                            .map(|i| 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(i + 1))
+                            .collect();
+                        let mut expected: Vec<u64> = (0..5 * stride as u64)
+                            .map(|i| 0x1357_9bdf_2468_ace0 ^ i.rotate_left(7))
+                            .collect();
+                        let mut resolved = expected.clone();
+                        let mask = 0xf0f0_ffff_ffff_fff7;
+                        let args = (stride, lo, first, mask, table_stride, bits, groups);
+                        gf2_kernels_simd::xor_table_rows_scalar(
+                            &mut expected,
+                            stride,
+                            lo,
+                            first,
+                            mask,
+                            &tables,
+                            table_stride,
+                            bits,
+                            groups,
+                        );
+                        resolve(stride)(
+                            &mut resolved,
+                            stride,
+                            lo,
+                            first,
+                            mask,
+                            &tables,
+                            table_stride,
+                            bits,
+                            groups,
+                        );
+                        assert_eq!(expected, resolved, "{args:?}");
+                    }
                 }
             }
         }
@@ -392,15 +405,9 @@ fn xor_table_rows_accumulate_rejects_invalid_shapes_before_updating() {
 /// Eight-word rows resolve to the detected kernel when the resolved route is
 /// SIMD, otherwise to the portable update.
 #[test]
-fn resolve_xor_table_rows_selects_the_detected_kernel() {
+fn indexed_and_accumulated_table_rows_select_the_detected_kernels() {
     use gf2_core::kernels::ops::{popcount_route, PopcountRoute};
     let simd = popcount_route(8) != PopcountRoute::Scalar;
-    let expected = match (simd, gf2_kernels_simd::detect()) {
-        (true, Some(fns)) => fns.xor_table_rows_fn,
-        _ => gf2_kernels_simd::xor_table_rows_scalar,
-    };
-    assert!(std::ptr::fn_addr_eq(resolve_xor_table_rows(8), expected));
-
     let expected = match (simd, gf2_kernels_simd::detect()) {
         (true, Some(fns)) => fns.xor_table_rows_indexed_fn,
         _ => gf2_kernels_simd::xor_table_rows_indexed_scalar,

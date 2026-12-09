@@ -1,22 +1,29 @@
 //! Equal-width table-row XORs for elimination and packed matrix products.
 
-/// `(rows, stride, lo, pivot_mask, tables, bits, groups)`: clears a window of
-/// pivot columns from each `stride`-word row of `rows` with `groups` tables of
-/// `2^bits` combination rows.
-///
-/// With `w = lo / 64` and `s = stride - w`, a row's 64 bits from column `lo`,
-/// zero past the row's end and masked by `pivot_mask`, form its pattern. A
-/// nonzero pattern XORs into the row's words from `w` the `s`-word table row
-/// `(g << bits) | ((pattern >> (g · bits)) mod 2^bits)` of `tables` for each
-/// `g < groups`.
+/// Extracts a 64-bit window at bit `lo` of each row (zero beyond its end)
+/// and masks it with `pivot_mask`. For a nonzero pattern, group `g` XORs
+/// entry `(g << bits) | ((pattern >> (g * bits)) mod 2^bits)` into the row
+/// from `first_word`. The suffix occupies the last `stride - first_word`
+/// words of each `table_stride`-word entry.
 ///
 /// # Panics
 ///
-/// Unless `rows` is empty or `groups` is zero, panics if `stride` is zero or
-/// does not divide `rows.len()`, if `lo ≥ 64 · stride`, if `bits` is zero or
-/// above 63, if `groups > 8` or `groups · bits > 64`, or if `tables` holds
-/// fewer than `(groups << bits) · s` words.
-pub type XorTableRowsFn = fn(&mut [u64], usize, usize, u64, &[u64], usize, usize);
+/// For nonempty rows and groups, panics unless the rows are complete,
+/// `lo / 64 < stride`, `first_word <= lo / 64`,
+/// `table_stride >= stride - first_word`, `groups <= 8`, `1 <= bits <= 63`,
+/// `groups * bits <= 64`, and `tables` holds at least `groups << bits`
+/// entries of `table_stride` words.
+pub type XorTableRowsFn = fn(
+    rows: &mut [u64],
+    stride: usize,
+    lo: usize,
+    first_word: usize,
+    pivot_mask: u64,
+    tables: &[u64],
+    table_stride: usize,
+    bits: usize,
+    groups: usize,
+);
 
 /// Rows ahead of the current one whose window word is prefetched, so that a
 /// matrix beyond L2 arrives while earlier rows are updated.
@@ -24,11 +31,14 @@ pub(crate) const PREFETCH_ROWS: usize = 4;
 
 /// Applies the [`XorTableRowsFn`] checks and returns the suffix word count
 /// `s`, or `None` when the update does nothing.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn checked_suffix(
     rows: usize,
     stride: usize,
     lo: usize,
+    first_word: usize,
     tables: usize,
+    table_stride: usize,
     bits: usize,
     groups: usize,
 ) -> Option<usize> {
@@ -36,14 +46,17 @@ pub(crate) fn checked_suffix(
         return None;
     }
     assert!(
-        stride != 0 && rows.is_multiple_of(stride) && lo / 64 < stride,
-        "xor_table_rows: {rows} words are not rows of {stride} holding column {lo}"
+        stride != 0 && rows.is_multiple_of(stride) && lo / 64 < stride && first_word <= lo / 64,
+        "xor_table_rows: {rows} words are not rows of {stride} holding column {lo} from word {first_word}"
     );
-    let suffix = stride - lo / 64;
-    // `tables / suffix >> bits ≥ groups` is `tables ≥ (groups << bits) · suffix`.
+    let suffix = stride - first_word;
+    assert!(
+        table_stride >= suffix,
+        "table entry shorter than the XOR suffix"
+    );
     let capacity = u32::try_from(bits)
         .ok()
-        .and_then(|bits| (tables / suffix).checked_shr(bits));
+        .and_then(|bits| (tables / table_stride).checked_shr(bits));
     assert!(
         groups <= 8
             && (1..=(64 / groups).min(63)).contains(&bits)
@@ -67,16 +80,28 @@ pub(crate) fn window(row: &[u64], shift: usize) -> u64 {
 /// # Panics
 ///
 /// As [`XorTableRowsFn`].
+#[allow(clippy::too_many_arguments)]
 pub fn xor_table_rows_scalar(
     rows: &mut [u64],
     stride: usize,
     lo: usize,
+    first_word: usize,
     pivot_mask: u64,
     tables: &[u64],
+    table_stride: usize,
     bits: usize,
     groups: usize,
 ) {
-    let Some(suffix) = checked_suffix(rows.len(), stride, lo, tables.len(), bits, groups) else {
+    let Some(suffix) = checked_suffix(
+        rows.len(),
+        stride,
+        lo,
+        first_word,
+        tables.len(),
+        table_stride,
+        bits,
+        groups,
+    ) else {
         return;
     };
     let (first, shift) = (lo / 64, lo % 64);
@@ -85,16 +110,16 @@ pub fn xor_table_rows_scalar(
     for row in 0..count {
         let ahead = row.saturating_add(PREFETCH_ROWS).min(count - 1);
         crate::prefetch_read_l1(core::ptr::from_ref(&rows[ahead * stride + first]).cast());
-        let dst = &mut rows[row * stride + first..][..suffix];
-        let pattern = window(dst, shift) & pivot_mask;
+        let dst = &mut rows[row * stride..][..stride];
+        let pattern = window(&dst[first..], shift) & pivot_mask;
         if pattern == 0 {
             continue;
         }
         for (group, slot) in sources[..groups].iter_mut().enumerate() {
             let row = (group << bits) | table_index(pattern, group * bits, bits);
-            *slot = &tables[row * suffix..][..suffix];
+            *slot = &tables[row * table_stride..][table_stride - suffix..table_stride];
         }
-        xor_source_chunk(dst, &sources[..groups]);
+        xor_source_chunk(&mut dst[first_word..], &sources[..groups]);
     }
 }
 

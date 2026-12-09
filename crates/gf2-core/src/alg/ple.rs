@@ -128,8 +128,10 @@ impl Ple<BitMatrix> {
                     a.row_words_block_mut(rank, m - rank),
                     stride,
                     lo,
+                    word,
                     pivot_mask,
                     &tables,
+                    suffix,
                     bits,
                     groups,
                 );
@@ -358,7 +360,17 @@ impl Ple<BitMatrix> {
                             row[first] = crate::bitvec::packed_window(key, lo) & mask;
                         }
                     }
-                    update(data, stride, first * 64, mask, &tables, bits, groups);
+                    update(
+                        data,
+                        stride,
+                        first * 64,
+                        first,
+                        mask,
+                        &tables,
+                        suffix,
+                        bits,
+                        groups,
+                    );
                 }
                 boundary = if lower { end } else { lo };
             }
