@@ -18,8 +18,11 @@
 ///
 /// # Examples
 ///
+/// A configuration for GF(2^256) with modulus `x^256 + x^10 + x^5 + x^2 + 1`,
+/// used to multiply two elements:
+///
 /// ```
-/// use gf2_core::gf2m::Gf2mWideConfig;
+/// use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
 ///
 /// struct Gf2m256Config;
 ///
@@ -28,7 +31,10 @@
 ///     const MODULUS: [u64; 4] = [0x425, 0, 0, 0];
 /// }
 ///
-/// assert_eq!(Gf2m256Config::M, 256);
+/// let x = Gf2mWide::<4, Gf2m256Config>::new([2, 0, 0, 0]);
+/// let y = Gf2mWide::<4, Gf2m256Config>::new([0, 0, 0, 1 << 63]);
+/// // x * x^255 = x^256 = x^10 + x^5 + x^2 + 1
+/// assert_eq!(x * y, Gf2mWide::new([0x425, 0, 0, 0]));
 /// ```
 pub trait Gf2mWideConfig<const N: usize>: 'static {
     /// Extension degree: the field has `2^M` elements.

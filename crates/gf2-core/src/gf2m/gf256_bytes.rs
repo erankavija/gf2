@@ -107,16 +107,14 @@ impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
     /// there.
     ///
     /// ```compile_fail
-    /// use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
-    ///
-    /// struct Gf16;
-    /// impl Gf2mWideConfig<1> for Gf16 {
-    ///     const M: usize = 4;
-    ///     const MODULUS: [u64; 1] = [0x3];
-    /// }
-    ///
-    /// let mut elements = [Gf2mByte::<Gf16>::new(1)];
-    /// let _ = Gf2mByte::as_byte_slice_mut(&mut elements);
+    /// # use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
+    /// # struct Gf16;
+    /// # impl Gf2mWideConfig<1> for Gf16 {
+    /// #     const M: usize = 4;
+    /// #     const MODULUS: [u64; 1] = [0x3];
+    /// # }
+    /// # let mut elements = [Gf2mByte::<Gf16>::new(1)];
+    /// # let _ = Gf2mByte::as_byte_slice_mut(&mut elements);
     /// ```
     #[must_use]
     pub fn as_byte_slice_mut(elements: &mut [Self]) -> &mut [u8] {
