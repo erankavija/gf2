@@ -275,12 +275,18 @@ impl TableSchedule {
     }
 }
 
-/// Measured in words so the scalar layout has unit stride alignment.
-fn vector_words() -> usize {
+/// Rows of `words` words are padded and aligned to the bundle's vector width
+/// only when that width selects the vector kernel; below the dispatch
+/// threshold every table-row XOR is scalar. Measured in words, so the scalar
+/// layout has unit stride alignment.
+fn vector_words(words: usize) -> usize {
     #[cfg(feature = "simd")]
-    if let Some(bundle) = crate::simd::maybe_simd() {
-        return bundle.vector_words;
+    if crate::kernels::simd::simd_for(words).is_some() {
+        if let Some(bundle) = crate::simd::maybe_simd() {
+            return bundle.vector_words;
+        }
     }
+    let _ = words;
     1
 }
 
@@ -325,7 +331,9 @@ fn compact(mut storage: Vec<u64>, matrix: &BitMatrix, stride: usize) -> BitMatri
         }
     }
     storage.truncate(rows * words);
-    storage.shrink_to_fit();
+    if storage.capacity() != storage.len() {
+        storage.shrink_to_fit();
+    }
     BitMatrix::from_row_words(rows, matrix.cols(), storage)
 }
 
@@ -344,7 +352,7 @@ impl<'a> EliminationRows<'a> {
         cols: usize,
         fill: impl FnOnce(&mut Vec<u64>, usize),
     ) -> Self {
-        let alignment = vector_words();
+        let alignment = vector_words(cols.div_ceil(64));
         let stride = cols.div_ceil(64).next_multiple_of(alignment);
         let len = rows
             .checked_mul(stride)
@@ -1159,15 +1167,24 @@ mod tests {
         }
     }
 
+    /// The bundle's vector width from the dispatch threshold up, else 1.
+    fn expected_width(words: usize) -> usize {
+        let bundle = cfg!(feature = "simd")
+            .then(gf2_kernels_simd::detect)
+            .flatten()
+            .map_or(1, |bundle| bundle.vector_words);
+        if crate::kernels::simd::simd_for(words).is_some() {
+            bundle
+        } else {
+            1
+        }
+    }
+
     #[test]
     fn elimination_allocations_follow_the_bundle_width() {
         use crate::alg::gauss::{invert_route, InvertRoute};
-        let width = if cfg!(feature = "simd") {
-            gf2_kernels_simd::detect().map_or(1, |bundle| bundle.vector_words)
-        } else {
-            1
-        };
         let check = |cols: Option<usize>, run: &dyn Fn()| {
+            let width = cols.map_or(1, |n| expected_width(n.div_ceil(64)));
             *LAYOUT.lock().unwrap() = Some(ObservedLayout {
                 owner: std::thread::current().id(),
                 width,
@@ -1180,7 +1197,7 @@ mod tests {
             assert!(layout.workspace_strides.into_iter().eq(expected));
             assert_eq!(layout.tables != 0, cols.is_some());
         };
-        for n in [0, 1, 63, 64, 65, 1024, 2048, 4096] {
+        for n in [0, 1, 63, 64, 65, 192, 256, 1024, 2048, 4096] {
             let a = BitMatrix::identity(n);
             for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
                 check((n > 0).then_some(n), &|| {
@@ -1210,12 +1227,9 @@ mod tests {
 
     #[test]
     fn elimination_rows_keep_aligned_zero_padding() {
-        let width = if cfg!(feature = "simd") {
-            gf2_kernels_simd::detect().map_or(1, |bundle| bundle.vector_words)
-        } else {
-            1
-        };
-        for cols in [0, 1, 63, 64, 65, width * 64, width * 64 + 1] {
+        let bundle = expected_width(usize::MAX);
+        for cols in [0, 1, 63, 64, 65, bundle * 64, bundle * 64 + 1] {
+            let width = expected_width(cols.div_ceil(64));
             let input = BitMatrix::random_seeded(9, cols, 37);
             let stride = input.stride_words().next_multiple_of(width);
             let bytes = if width == 1 {
