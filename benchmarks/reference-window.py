@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Qualify and time deadline-bounded dense and rectangular reference cells."""
+"""Qualify and time deadline-bounded dense and paired product reference cells."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -176,6 +176,7 @@ for modulus in check["M4RIE_FIELDS"]:
     degree = modulus.bit_length() - 1
     rust_label = "Gf2m16" if degree == 16 else f"Gf2m{degree}_{modulus:#x}"
     BINARY[modulus] = (rust_label, f"GF(2^{degree})", (Library.M4RIE,))
+BINARY_SQUARES = {(0x13, order, order, order) for order in (64, 256, 1024)}
 
 # Operation tokens mirror each native manifest. Legacy CSV aliases are
 # validated below before the more precise planned name is printed.
@@ -194,6 +195,7 @@ FLINT_DENSE_FGEMM_FIELD = 2**31 - 1
 class ComparisonGrid:
     primes: dict
     paired: dict | None = None
+    paired_squares: set | None = None
 
     @property
     def rectangles(self):
@@ -257,6 +259,7 @@ def read_pinned_grid(path):
 
     primes = {}
     paired = {family: set() for family in FieldFamily}
+    squares = set()
     for family, cells in native.items():
         for (field, m, k, n), routes in cells.items():
             witnesses = set(routes.values())
@@ -270,11 +273,14 @@ def read_pinned_grid(path):
                 entry = (criterion, label, libraries)
                 if not criterion or set(routes) != set(libraries) or primes.setdefault(field, entry) != entry:
                     raise ValueError(f"{path}: inconsistent prime rectangle plan for {field}")
-            paired[family].add((field, m, k, n, seed_a, seed_b))
-    result = ComparisonGrid(primes, paired)
+            descriptors = squares if family is FieldFamily.BINARY and m == k == n else paired[family]
+            descriptors.add((field, m, k, n, seed_a, seed_b))
+    result = ComparisonGrid(primes, paired, squares)
     if not primes or any({cell[:4] for cell in paired[family]} != check["paired_shapes"](fields)
                          for family, fields in result.rectangles.items()):
         raise ValueError(f"{path}: incomplete rectangle plan")
+    if squares and {cell[:4] for cell in squares} != BINARY_SQUARES:
+        raise ValueError(f"{path}: incomplete square product plan")
     return result
 
 
@@ -407,7 +413,7 @@ class Cell:
 
     @property
     def rectangle(self):
-        """Rectangle cells carry a second operand seed; dense cells derive theirs."""
+        """Paired products carry a second operand seed; dense cells derive theirs."""
         return self.seed_b is not None
 
     @property
@@ -682,26 +688,40 @@ def selection_matches(selection, library, op, field):
     )
 
 
-def rect_config_applies(lib, config, field_id, width):
+def rect_config_applies(lib, config, field_id, min_dimension):
     if lib is Library.FFLAS:
         if field_id != 251 and config not in FFLAS_ALL_FIELDS:
             return False
-        return config.winograd_depth is None or 2 ** config.winograd_depth <= width
+        return config.winograd_depth is None or 2 ** config.winograd_depth <= min_dimension
     if lib is Library.M4RIE and config.strassen_cutoff is not None:
-        # Packed Strassen aligns split points to one native word.
+        # Match m4rie_bench's legal_strassen and require a recursive step.
         degree = field_id.bit_length() - 1
         slots = 64 // (1 << (degree - 1).bit_length())
-        splits = {8: {5: 2}, 32: {17: 2, 9: 4, 5: 8}}[width].get(config.strassen_cutoff)
-        return splits is not None and width // splits >= slots
+        cutoff = 4 * config.strassen_cutoff
+        if 3 * min_dimension < cutoff:
+            return False
+        while cutoff <= 3 * min_dimension:
+            min_dimension = min_dimension // (2 * slots) * slots
+            if not min_dimension:
+                return False
     return True
 
 
 def rectangle_grids(rust, budget, grid):
-    return {
+    grids = {
         family: check["grid"](rust, family, lambda exe, arg: bounded_read([exe, arg], budget),
                               fields=fields, paired=grid.paired[family] if grid.paired else None)
         for family, fields in grid.rectangles.items()
     }
+    if grid.paired_squares is None or grid.paired_squares:
+        listed = bounded_read([rust, FieldFamily.BINARY.value + "-list", "square"], budget)
+        squares = [integers(line, ",") for line in listed]
+        if (len(squares) != len(BINARY_SQUARES) or any(len(cell) != 6 for cell in squares)
+                or {cell[:4] for cell in squares} != BINARY_SQUARES
+                or (grid.paired_squares is not None and set(squares) != grid.paired_squares)):
+            raise ValueError(f"unexpected paired square grid: {squares}")
+        grids[FieldFamily.BINARY].extend(squares)
+    return grids
 
 
 def plan_rectangles(rust, references, budget, image, selected, grid=DEFAULT_GRID):
@@ -732,7 +752,7 @@ def plan_rectangles(rust, references, budget, image, selected, grid=DEFAULT_GRID
                 if not selected(library, Operation.FGEMM, field):
                     continue
                 for config in configs(library):
-                    if rect_config_applies(library, config, field_id, n):
+                    if rect_config_applies(library, config, field_id, min(m, k, n)):
                         native = (references[library], family.value, *map(str, (field_id, m, k, n, seed_a, seed_b)),
                                   "--rect-config", config.value, "--warmup", "1", "--iters", "1")
                         plan.append(Cell(library, Operation.FGEMM, field, (m, k, n), seed_a,
@@ -965,7 +985,12 @@ def reference_expiry(excluded):
 
 def qualify(rust, plan, grids, budget, image):
     def rust_invoke(binary, mode):
-        return bounded_read([binary, mode], budget)
+        lines = bounded_read([binary, mode], budget)
+        if mode == FieldFamily.BINARY.value + "-smoke" and any(
+            cell[:4] in BINARY_SQUARES for cell in grids[FieldFamily.BINARY]
+        ):
+            lines.extend(bounded_read([binary, mode, "square"], budget))
+        return lines
 
     fixtures = {}
     for family, grid in grids.items():
@@ -982,10 +1007,9 @@ def qualify(rust, plan, grids, budget, image):
             continue
         case, expected = fixtures[cell.fixture_key]
         checks = [(case, expected)]
-        # Invoke the forced recursive routes on a reduced shape that also
-        # enters their full-depth branch. The regular fixture covers tails.
+        # The regular fixture covers tails; this one enters recursion.
         field, rows, inner, cols, seed_a, seed_b = case
-        width = cell.shape[2]
+        width = min(cell.shape[2], inner)
         if cell.config.winograd_depth is not None or cell.config.strassen_cutoff is not None:
             alternate = (field, width, inner, width, seed_a, seed_b)
             checks.append((alternate, extra_fixture(alternate, cell.field.family)))
@@ -1289,10 +1313,10 @@ def argument_parser():
     modes = parser.add_mutually_exclusive_group(required=True)
     for mode, help_text in (
         (Mode.PRIME_ELIGIBILITY, "list prime-field operations supported by every reference"),
-        (Mode.LIST, "validate and print rectangle commands without timing"),
-        (Mode.CHECK, "check every selected reduced exact rectangle fixture"),
-        (Mode.CHECK_FIXTURES, "check the Rust rectangle grid and reduced fixtures without containers"),
-        (Mode.WINDOW, "qualify and time selected rectangle configurations"),
+        (Mode.LIST, "validate and print paired product commands without timing"),
+        (Mode.CHECK, "check every selected reduced exact paired product fixture"),
+        (Mode.CHECK_FIXTURES, "check the Rust paired product grid and reduced fixtures without containers"),
+        (Mode.WINDOW, "qualify and time selected paired product configurations"),
         (Mode.DENSE_LIST, "validate and print selected 4096 commands"),
         (Mode.DENSE_WINDOW, "time the selected 4096 cells"),
         (Mode.ALL_WINDOW, "time both selected grids under one lock"),
@@ -1363,7 +1387,7 @@ def main():
             parser.error("--check-fixtures requires the Rust benchmark and checks the full grid without --cell")
         grids = rectangle_grids(args.rust, args.budget, grid)
         qualify(args.rust, [], grids, args.budget, None)
-        print(f"Checked {sum(map(len, grids.values()))} Rust rectangle fixtures")
+        print(f"Checked {sum(map(len, grids.values()))} Rust paired product fixtures")
         return 0
 
     def selected(lib, op, field):
@@ -1440,7 +1464,7 @@ def main():
             return int(bool(failed))
 
     describe_worker()
-    print(f"Native rectangles use {RECT_SAMPLES} interleaved samples with one warmup per sample. "
+    print(f"Paired native products use {RECT_SAMPLES} interleaved samples with one warmup per sample. "
           "Criterion supplies its sample mean. Dense rows time one call.", file=sys.stderr)
     writer = result_writer(image, build)
     counts = Counter()

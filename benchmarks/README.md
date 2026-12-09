@@ -3,8 +3,8 @@
 This directory holds the pinned-container reference harness for the
 `FieldMatrix` linear-algebra benchmarks. Matrices, build flags, library
 versions and OS userspace are all pinned, so any host with a container
-runtime can reproduce the reference configuration. Paired rectangular
-cells use identical seeded matrices in gf2 and the reference drivers.
+runtime can reproduce the reference configuration. Paired cells use
+identical seeded matrices in gf2 and the reference drivers.
 
 ## Container runtime
 
@@ -140,7 +140,7 @@ warning when comparing.
 **M4RI scope.** `m4ri_bench` covers dense operations, including rectangular
 `mzd_addmul`. The M4RI library has no `charpoly` or `minpoly` interface.
 
-## Paired rectangular GEMM
+## Paired GEMM
 
 The Rust `fieldmatrix_gemm` executable prints the prime grid with
 `--rect-list` and the binary grid with `--rect-binary-list`. Each descriptor
@@ -149,6 +149,8 @@ binary modulus, including its leading bit. The GF(2) arm uses the mask
 for $x$ and the packed `BitMatrix` product. The M4RIE arms include the standard
 moduli for degrees 2 through 8 and 16. In particular, GF(2⁸) uses `0x11d`.
 The separate AES benchmark uses `0x11b`.
+Append `square` to `--rect-binary-list` or `--rect-binary-smoke` for the
+GF(2⁴) cells with modulus `0x13` and their reduced fixtures.
 
 Each operand takes one SplitMix64 draw per row-major entry, starting at
 its own seed. Prime fields reduce the draw modulo their characteristic.
@@ -176,17 +178,17 @@ compiled maps and sliced operands where the selected entry consumes
 them. The measured call includes output allocation, computation,
 any required output conversion and release. gf2 runs on its owned
 matrix type and accounts for its private packing inside that call.
-Native rectangle rows use the `uniform_rect_owned` regime. Square
-reference sweeps reuse their output buffers.
+Paired native product rows use the `uniform_rect_owned` regime. The
+standalone native square sweeps reuse their output buffers.
 
 ## Benchmark window
 
 `bash benchmarks/reference-window.sh --staged STAGE` qualifies and times
-rectangles under the benchmark-window lock. `--dense` or `--dense-window`
+paired GEMM cells under the benchmark-window lock. `--dense` or `--dense-window`
 runs dense cells and `--all` or `--all-window` runs both grids. Individual driver paths can also be supplied
 with `--fflas`, `--flint`, `--linbox`, `--m4ri`, `--m4rie` and `--ntl`.
 The launcher accepts `--list` and `--dense-list` for the command plan
-and `--check` for rectangle qualification without timing.
+and `--check` for paired GEMM qualification without timing.
 `--check-fixtures` checks the Rust grid and reduced fixtures without
 starting containers.
 
@@ -202,7 +204,7 @@ comma-separated alternatives and `*`. Use a decimal characteristic,
 a hexadecimal binary modulus, or the field label from the table.
 For example, `--cell fflas,flint:invert,solve:7` selects those dense
 operations over GF(7), and `--cell 'm4rie:fgemm:0x7'` selects GF(2²)
-at both widths. Rectangular products use the operation name `fgemm`
+at both widths. Paired products use the operation name `fgemm`
 in the plan and result table.
 
 The launcher uses one pinned native image. It takes the full local ID
@@ -214,11 +216,11 @@ Native commands run with networking disabled and a read-only driver
 mount. The launcher inherits the lock wrapper's CPU affinity, sets
 one worker, and logs the affinity and observed frequency governor.
 
-Each native rectangle configuration has three interleaved samples
+Each paired native configuration has three interleaved samples
 with one warm-up in each sample process. The table reports their mean
 and range. The gf2 time is Criterion's sample mean in nanoseconds per
 call from a fresh directory. The smallest mean in each complete
-library sweep is marked for each field and width, as is the smallest
+library sweep is marked for each field and shape, as is the smallest
 mean across a complete sweep of the selected references. The gf2 row
 gives its time divided by that winning reference time, labelled
 `against the pinned build`. The table includes the host, operation,
@@ -315,12 +317,11 @@ copies the prime comparison configuration used to check staged grids.
 For a stage without that configuration, pass its complete pinned
 rectangle listing with `--rect-plan`.
 The unit suite checks filtering, output metadata and the native seed
-probe. The rectangle list shows both widths for each field and prints a
-budget per entry point. Rectangle qualification reports zero failed
-rows when the seeded inputs and every product entry agree. The dense
-list gives one common advanced GF(7) seed for both operations across the
-selected drivers. Use `--gf2-dense` to supply the Rust dense driver
-outside the staging directory.
+probe. The paired GEMM list prints a budget per entry point.
+Qualification reports zero failed rows when the seeded inputs and every
+product entry agree. The dense list gives one common advanced GF(7) seed
+for both operations across the selected drivers. Use `--gf2-dense` to
+supply the Rust dense driver outside the staging directory.
 
 ### Candidate builds
 

@@ -39,11 +39,13 @@ class ReferencePlan(unittest.TestCase):
                 for operation in operations:
                     plannable.add((library, operation, field, (4096, 4096, 4096)))
         for family, fields in window.DEFAULT_GRID.rectangles.items():
-            for field_id, (_, label, libraries) in fields.items():
+            shapes = window.check["paired_shapes"](fields)
+            if family is FieldFamily.BINARY:
+                shapes |= window.BINARY_SQUARES
+            for field_id, m, k, n in shapes:
+                _, _, libraries = fields[field_id]
                 for library in libraries:
-                    for width in (8, 32):
-                        plannable.add((library, Operation.FGEMM, window.field_key(field_id, family),
-                                       (1024, 1024, width)))
+                    plannable.add((library, Operation.FGEMM, window.field_key(field_id, family), (m, k, n)))
 
         self.assertTrue(denominators)
         for key in denominators:
@@ -490,6 +492,45 @@ class ReferencePlan(unittest.TestCase):
         self.assertFalse(applies(Library.FFLAS, Route("f32-winograd-4"), 251, 8))
         self.assertTrue(applies(Library.FFLAS, Route("f32-winograd-4"), 251, 32))
 
+    def test_binary_square_plan_pairs_seeds_and_filters_advertised_routes(self):
+        orders = (64, 256, 1024)
+        routes = ("auto", "newton-john-single", "strassen-17", "add-strassen-17",
+                  "strassen-9", "add-strassen-5", "sliced-blm-djb")
+        selected = window.parse_selection("gf2,m4rie:fgemm:0x13")
+        refs = {Library.M4RIE: "m4rie_bench"}
+
+        def read(command, *_):
+            if command == ["m4rie_bench", "--rect-config-list"]:
+                return routes
+            if command == ["rust", "--rect-binary-list", "square"]:
+                return [f"19,{n},{n},{n},{n + 1},{n + 2}" for n in orders]
+            binary = command == ["rust", "--rect-binary-list"]
+            self.assertTrue(binary or command == ["rust", "--rect-list"], command)
+            fields = window.BINARY if binary else window.PRIME
+            return [f"{p},1024,1024,{n},1,2" for p in fields for n in (32, 8)]
+
+        with patch.object(window, "bounded_read", side_effect=read):
+            plan, _ = window.plan_rectangles(
+                "rust", refs, 30, "image", lambda *key: window.selection_matches(selected, *key)
+            )
+
+        for n in orders:
+            shape = (n,) * 3
+            square = [cell for cell in plan if cell.shape == shape]
+            rust, *native = square
+            self.assertEqual(rust.benchmark_id, f"gemm_rect/Gf2m4_0x13/Gf2m4_0x13/{n}x{n}x{n}")
+            self.assertEqual((rust.seed, rust.seed_b), (n + 1, n + 2))
+            self.assertEqual([cell.config.value for cell in native],
+                             [route for route in routes if route not in ("strassen-9", "add-strassen-5")])
+            for cell in native:
+                self.assertEqual(cell.fixture_key, rust.fixture_key)
+                self.assertEqual(cell.command, (
+                    "m4rie_bench", "--rect-binary", "19", str(n), str(n), str(n),
+                    str(n + 1), str(n + 2), "--rect-config", cell.config.value,
+                    "--warmup", "1", "--iters", "1",
+                ))
+                self.assertEqual(window.DENOMINATORS[window.denominator_key(cell)], window.PINNED_BUILD)
+
     def test_gf2_dense_plan_covers_the_reference_union(self):
         selection = window.parse_selection("gf2:*:*")
         refs = dict.fromkeys(window.DENSE, None)
@@ -777,7 +818,7 @@ def full_rank(field, order, seed, binary):
 
 
 @unittest.skipUnless(os.environ.get("GF2_REFERENCE_GEMM"), "provide the built fieldmatrix_gemm executable")
-class RustPrimeComparison(unittest.TestCase):
+class RustProductComparison(unittest.TestCase):
     def test_legacy_descriptors_and_measured_smoke_outputs(self):
         import hashlib
         check = window.check
@@ -793,6 +834,19 @@ class RustPrimeComparison(unittest.TestCase):
             self.assertEqual(hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest(), digest)
         for _, (case, actual) in check["fixtures"](rust, FieldFamily.PRIME, cells):
             self.assertEqual(actual, check["seeded_fixture"](case, False))
+
+    def test_binary_square_listing_and_reduced_fixtures(self):
+        import hashlib
+        check = window.check
+        rust = os.environ["GF2_REFERENCE_GEMM"]
+        for flag, digest in (
+            ("--rect-binary-list", "761a5ae0aa22f7742c623b369580dd3c6c2b4c56a1d5625f828f57dc2330c920"),
+            ("--rect-binary-smoke", "4c0e69a7922349d2acb00ddb07d4eed21e55f064540e3e24cd30d3392747e2e3"),
+        ):
+            lines = check["run"](rust, flag, "square")
+            self.assertEqual(hashlib.sha256(("\n".join(lines) + "\n").encode()).hexdigest(), digest)
+        grids = window.rectangle_grids(rust, 30, window.DEFAULT_GRID)
+        self.assertEqual(window.qualify(rust, [], grids, 30, None), set())
 
 
 @unittest.skipUnless(os.environ.get("GF2_REFERENCE_COLLISION_STAGE"), "requires a stage built with GF(19)")
