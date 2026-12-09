@@ -69,26 +69,43 @@ associated constants, with $64(N - 1) < M \le 64N$, so elements carry no
 runtime parameters. The implementor guarantees irreducibility; the type
 does not check it.
 
-### One-byte GF(2^8)
+### Byte-wide GF(2^m), degree 2 to 8
 
-`Gf256<Cfg>` is the compile-time $\mathrm{GF}(2^8)$ type: one byte per
-element under the degree-8 modulus of a `Gf2mWideConfig<1>`, so
-`FieldVec` and `FieldMatrix` over it hold one byte per element.
-`gf2m::Poly11d` (0x11D, the field of `Gf2mField::gf256()`) and
-`gf2m::Poly11b` (0x11B, AES) are provided, so `FieldMatrix<Gf256<Poly11d>>`
-names a matrix over that field. Its
-products read the split tables of the byte-region kernels, and its axpy and
-dense product run those kernels on the element storage itself, through the
-byte views of
+`Gf2mByte<Cfg>` stores one element of $\mathrm{GF}(2^m)$ per byte, for the
+degree $2 \le M \le 8$ and modulus of a `Gf2mWideConfig<1>`; its
+constructors reject other degrees at compile time. `FieldVec` and
+`FieldMatrix` over it hold one byte per element, where a `Gf2mWide<1, Cfg>`
+element of the same field takes 8 bytes and a `Gf2mElement` 16, so the
+generic API over those carriers moves 8 and 16 times the memory per element.
+For $M \le 8$ the byte carrier is the storage choice for vectors and
+matrices.
+
+`Gf256<Cfg>` is `Gf2mByte<Cfg>` at degree 8. `gf2m::Poly11d` (0x11D, the
+field of `Gf2mField::gf256()`) and `gf2m::Poly11b` (0x11B, AES) are
+provided, so `FieldMatrix<Gf256<Poly11d>>` names a matrix over that field.
+At degree 8, products, axpy and the dense product run the split-table
+byte-region kernels on the element storage itself; an elimination update
+on the shapes the whole-product route selects packs both operands into
+scratch, forms the product with the blocked byte product and adds it back.
+Below degree 8, a dense product tries the packed Newton–John tables of the
+one-word binary extensions and otherwise runs the blocked byte product, and
+an elimination update takes the Newton–John tables on the shapes the
+whole-product route selects. The dispatch is in
+[`gf256.rs`](../../crates/gf2-core/src/gf2m/gf256.rs),
+[`elimination.rs`](../../crates/gf2-core/src/gf2m/elimination.rs) and
+[`newton_john.rs`](../../crates/gf2-core/src/gf2m/newton_john.rs).
+
+The byte views of
 [`gf256_bytes.rs`](../../crates/gf2-core/src/gf2m/gf256_bytes.rs), the one
-module of `gf2-core` that contains `unsafe`. Its public views, the slice
-views `Gf256::from_byte_slice` and `Gf256::as_byte_slice` with their mutable
-forms and the `Vec` views `Gf256::from_byte_vec` and `Gf256::into_byte_vec`,
-let a caller's byte buffer serve as element storage without a copy, including
-as the row-major storage `FieldMatrix::from_row_major` takes. A `Gf2mWide<1, Cfg>` element of
-the same field takes 8 bytes and a `Gf2mElement` 16, so the generic API over them moves 8 and 16 times the
-memory per element and its region operations make one table lookup per
-element instead of running the byte kernel.
+module of `gf2-core` that contains `unsafe`, let a caller's byte buffer serve
+as element storage without a copy, including as the row-major storage
+`FieldMatrix::from_row_major` takes. `Gf2mByte::from_byte_slice`,
+`from_byte_slice_mut` and `from_byte_vec` check that every byte is below
+$2^M$, and their `_unchecked` forms leave that to the caller.
+`Gf2mByte::as_byte_slice` and `into_byte_vec` return the bytes. The writable
+view `as_byte_slice_mut` exists at degree 8 only, where every byte is an
+element; `as_byte_slice_mut_unchecked` serves every degree and leaves each
+written byte below $2^M$ to the caller.
 [`experiments/gf256-baselines`](../../experiments/gf256-baselines/README.md)
 times the generic API over `Gf256<Cfg>` beside the byte-region API.
 

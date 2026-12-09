@@ -35,13 +35,13 @@ fn automatic_route_observes_reuse_and_packed_row_width() {
             .into_iter()
             .map(|value| value & 0xf)
             .collect();
-        check_product::<Quartic>((m, 1, n), &a, &b);
-        assert_route((m, 1, n), expected);
+        check_product::<Quartic>((m, 1, n), &a, &b, || assert_route((m, 1, n), expected));
     }
 
     let n = caches.line / 8 * 16 + 1;
-    check_product::<Quartic>((20, 1, n), &[2; 20], &vec![3; n]);
-    assert_route((20, 1, n), SmallDegreeGemmRoute::Baseline);
+    check_product::<Quartic>((20, 1, n), &[2; 20], &vec![3; n], || {
+        assert_route((20, 1, n), SmallDegreeGemmRoute::Baseline)
+    });
 }
 
 #[test]
@@ -101,10 +101,12 @@ support::fresh_tuning_test!(
         for n in [1, 7, 8, 9] {
             let shape = (m, k, n);
             let b = residues(0x9eed_0045, k * n);
-            check_product::<Quartic>(shape, &a, &b);
-            assert_route(shape, SmallDegreeGemmRoute::NewtonJohn);
-            check_product::<Config<4, 0x19>>(shape, &a, &b);
-            assert_route(shape, SmallDegreeGemmRoute::NewtonJohn);
+            check_product::<Quartic>(shape, &a, &b, || {
+                assert_route(shape, SmallDegreeGemmRoute::NewtonJohn)
+            });
+            check_product::<Config<4, 0x19>>(shape, &a, &b, || {
+                assert_route(shape, SmallDegreeGemmRoute::NewtonJohn)
+            });
         }
     },
     baseline_matches_schoolbook,
@@ -124,8 +126,9 @@ support::fresh_tuning_test!(
         });
         check_products(|_, shape| assert_route(shape, SmallDegreeGemmRoute::NewtonJohn));
         let n = tuning::host_caches().line / 8 * 16 + 1;
-        check_product::<Quartic>((1, 1, n), &[2], &vec![3; n]);
-        assert_route((1, 1, n), SmallDegreeGemmRoute::NewtonJohn);
+        check_product::<Quartic>((1, 1, n), &[2], &vec![3; n], || {
+            assert_route((1, 1, n), SmallDegreeGemmRoute::NewtonJohn)
+        });
         assert_decline_leaves_output(Gf2mWide::<1, Gf2m16Cfg>::from_u64(7), (1, 1, 1));
         assert_decline_leaves_output(Gf2mWide::<4, Gf2m256Cfg>::from_u64(7), (1, 1, 1));
         assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (1, 1, 2));
@@ -139,8 +142,9 @@ support::fresh_tuning_test!(
             max_bytes: NonZeroUsize::new(127),
             ..SkinnyOutputGemm::default()
         });
-        check_product::<Quartic>((20, 1, 8), &[2; 20], &[3; 8]);
-        assert_route((20, 1, 8), SmallDegreeGemmRoute::Baseline);
+        check_product::<Quartic>((20, 1, 8), &[2; 20], &[3; 8], || {
+            assert_route((20, 1, 8), SmallDegreeGemmRoute::Baseline)
+        });
         assert_decline_leaves_output(Gf2mWide::<1, Quartic>::from_u64(7), (1, 1, 1));
     },
     automatic_limits_are_overridable,
@@ -159,8 +163,9 @@ support::fresh_tuning_test!(
             (2, 3, SmallDegreeGemmRoute::NewtonJohn),
             (2, 4, SmallDegreeGemmRoute::Baseline),
         ] {
-            check_product::<Quartic>((1, k, n), &vec![2; k], &vec![3; k * n]);
-            assert_route((1, k, n), route);
+            check_product::<Quartic>((1, k, n), &vec![2; k], &vec![3; k * n], || {
+                assert_route((1, k, n), route)
+            });
         }
     }
 );

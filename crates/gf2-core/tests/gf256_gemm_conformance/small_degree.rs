@@ -1,9 +1,9 @@
 use gf2_core::field::axiom_tests::test_const_field_axioms;
-use gf2_core::field::matrix::gemm;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::gf2m::{Gf2mByte, Gf2mWide, Gf2mWideConfig};
 use proptest::prelude::*;
 
-use super::{binary_schoolbook_gemm, conformance_shapes, seeded_bytes, wide_matrix};
+use super::{binary_schoolbook_gemm, conformance_shapes, seeded_bytes, wide_gemm};
 
 pub(super) struct Config<const DEGREE: usize, const MODULUS: u16>;
 
@@ -41,6 +41,39 @@ fn one_word_small_degree_field_laws() {
     for_each_config!(check);
 }
 
+#[test]
+fn byte_carriers_pass_the_shared_field_laws() {
+    fn check<Cfg: Gf2mWideConfig<1>>() {
+        let mask = ((1u16 << Cfg::M) - 1) as u8;
+        assert_eq!(size_of::<Gf2mByte<Cfg>>(), 1);
+        test_const_field_axioms((0..=mask).prop_map(Gf2mByte::<Cfg>::new).boxed(), 2);
+    }
+    for_each_config!(check);
+    check::<gf2_core::gf2m::Poly11d>();
+}
+
+#[test]
+fn quartic_byte_products_match_schoolbook() {
+    type F = Gf2mByte<Config<4, 0x13>>;
+    for n in [0, 1, 15, 16, 17, 63, 64, 65] {
+        let input = |seed| {
+            let bytes: Vec<_> = seeded_bytes(seed, n * n)
+                .into_iter()
+                .map(|b| b & 15)
+                .collect();
+            let matrix = FieldMatrix::from_row_major(n, n, F::from_byte_vec(bytes.clone()).into());
+            (bytes, matrix)
+        };
+        let (left, a) = input(0x13);
+        let (right, b) = input(0x31);
+        let product = gemm(&a, &b).into_row_major();
+        assert_eq!(
+            F::as_byte_slice(product.as_slice()),
+            binary_schoolbook_gemm(&left, &right, (n, n, n), 4, 0x13)
+        );
+    }
+}
+
 pub(super) fn check_products(observe: impl Fn(usize, Shape) + Copy) {
     for_each_config!(check_field_products, observe);
 }
@@ -52,8 +85,7 @@ fn check_field_products<Cfg: Gf2mWideConfig<1>>(observe: impl Fn(usize, Shape)) 
     let full_modulus = (order | Cfg::MODULUS[0] as usize) as u16;
     let seed = u64::from(full_modulus);
     let check = |shape, a: &[u8], b: &[u8]| {
-        check_product::<Cfg>(shape, a, b);
-        observe(Cfg::M, shape);
+        check_product::<Cfg>(shape, a, b, || observe(Cfg::M, shape));
     };
 
     let mut shapes = conformance_shapes();
@@ -91,21 +123,30 @@ fn check_field_products<Cfg: Gf2mWideConfig<1>>(observe: impl Fn(usize, Shape)) 
     check((1, 2, size), &[mask, mask], &basis[..size].repeat(2));
 }
 
-pub(super) fn check_product<Cfg: Gf2mWideConfig<1>>(shape: Shape, left: &[u8], right: &[u8]) {
+pub(super) fn check_product<Cfg: Gf2mWideConfig<1>>(
+    shape: Shape,
+    left: &[u8],
+    right: &[u8],
+    observe: impl Fn(),
+) {
     let (m, k, n) = shape;
     let modulus = (1 << Cfg::M) | Cfg::MODULUS[0] as u16;
-    let a = wide_matrix::<Cfg>(m, k, left);
-    let b = wide_matrix::<Cfg>(k, n, right);
     let expected = binary_schoolbook_gemm(left, right, shape, Cfg::M, modulus);
-    let product = gemm(&a, &b);
+    assert_eq!(wide_gemm::<Cfg>(shape, left, right), expected);
+    observe();
 
+    let matrix = |rows, cols, bytes: &[u8]| {
+        FieldMatrix::from_row_major(
+            rows,
+            cols,
+            Gf2mByte::<Cfg>::from_byte_vec(bytes.to_vec()).into(),
+        )
+    };
+    let product = gemm(&matrix(m, k, left), &matrix(k, n, right));
     assert_eq!((product.rows(), product.cols()), (m, n));
-    for (index, residue) in expected.into_iter().enumerate() {
-        let (i, j) = (index / n, index % n);
-        assert_eq!(
-            product.get(i, j).words(),
-            &[u64::from(residue)],
-            "modulus {modulus:#x}, shape {m}x{k}x{n}, cell {i},{j}"
-        );
-    }
+    assert_eq!(
+        Gf2mByte::as_byte_slice(product.into_row_major().as_slice()),
+        expected
+    );
+    observe();
 }

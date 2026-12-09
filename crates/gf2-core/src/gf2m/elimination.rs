@@ -34,8 +34,13 @@ impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mW
     }
 }
 
-impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf256<Cfg> {
-    const ELIGIBLE: bool = !scalar_dispatch::<1, Cfg>();
+impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
+    const QUARTIC_REDUCTION: Option<u8> = if Cfg::M == 4 && !scalar_dispatch::<1, Cfg>() {
+        Some(Cfg::MODULUS[0] as u8)
+    } else {
+        None
+    };
+    const ELIGIBLE: bool = Cfg::M == 8 && !scalar_dispatch::<1, Cfg>();
     fn tables() -> &'static Gf256SplitTables {
         Self::tables()
     }

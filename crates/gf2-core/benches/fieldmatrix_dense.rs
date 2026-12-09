@@ -10,7 +10,7 @@ use gf2_core::bench_seed::{
 };
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::{FieldVec, FiniteField};
-use gf2_core::gf2m::Gf2mWideConfig;
+use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 
@@ -194,18 +194,31 @@ impl Cell<'_> {
         }
     }
 
+    fn product<F: FiniteField>(
+        &self,
+        label: &str,
+        a: FieldMatrix<F>,
+        b: FieldMatrix<F>,
+        residue: impl Fn(F) -> u64 + Copy,
+    ) -> ExitCode {
+        if self.smoke {
+            dump_matrix(&a, residue);
+            dump_matrix(&b, residue);
+        }
+        self.measure(
+            label,
+            || Some(gemm(&a, &b)),
+            |product| dump_matrix(&product, residue),
+        )
+    }
+
     fn prime<const P: u64>(&self, label: &str) -> ExitCode {
         if matches!(self.operation, Operation::Fgemm) {
-            let a = fp_matrix_from_seed::<P>(self.order, self.order, self.seed);
-            let b = fp_matrix_from_seed::<P>(self.order, self.order, self.seed ^ PRODUCT_SALT);
-            if self.smoke {
-                dump_matrix(&a, Fp::value);
-                dump_matrix(&b, Fp::value);
-            }
-            return self.measure(
+            return self.product(
                 label,
-                || Some(gemm(&a, &b)),
-                |product| dump_matrix(&product, Fp::value),
+                fp_matrix_from_seed::<P>(self.order, self.order, self.seed),
+                fp_matrix_from_seed::<P>(self.order, self.order, self.seed ^ PRODUCT_SALT),
+                Fp::value,
             );
         }
         self.field(
@@ -214,6 +227,23 @@ impl Cell<'_> {
             fp_vec_from_seed::<P>,
             Fp::value,
         )
+    }
+
+    fn byte_extension<C: Gf2mWideConfig<1>>(&self, label: &str) -> ExitCode {
+        let fill = |len, mut seed| {
+            (0..len)
+                .map(|_| Gf2mByte::<C>::new(splitmix64(&mut seed) as u8))
+                .collect()
+        };
+        let matrix = |seed| {
+            FieldMatrix::from_row_major(self.order, self.order, fill(self.order * self.order, seed))
+        };
+        let residue = |v: Gf2mByte<C>| u64::from(v.value());
+        let a = matrix(self.seed);
+        if matches!(self.operation, Operation::Fgemm) {
+            return self.product(label, a, matrix(self.seed ^ PRODUCT_SALT), residue);
+        }
+        self.field(label, a, fill, residue)
     }
 
     fn extension<C: Gf2mWideConfig<1>>(&self, label: &str) -> ExitCode {
@@ -340,7 +370,7 @@ fn main() -> ExitCode {
     }
     match field {
         2 => cell.binary(),
-        0x13 => cell.extension::<BinaryModulus<4, 0x3>>("GF(2^4)"),
+        0x13 => cell.byte_extension::<BinaryModulus<4, 0x3>>("GF(2^4)"),
         0x11d => cell.extension::<BinaryModulus<8, 0x1d>>("GF(2^8)"),
         0x1002d => cell.extension::<BinaryModulus<16, 0x2d>>("GF(2^16)"),
         0x100008299 => cell.extension::<BinaryModulus<32, 0x8299>>("GF(2^32)"),
