@@ -893,7 +893,9 @@ fn check_fused_and_solve<F: FiniteField>(
         }
     }
     let a = matrix(n, n, &left);
-    let (_, l, e, rank) = a.ple();
+    let factors = a.clone().ple();
+    let rank = factors.rank();
+    let (_, l, e) = factors.into_factors();
     assert_eq!(rank, n);
     assert!(!l.get(1, 0).is_zero());
     assert!(!e.get(0, 1).is_zero());
@@ -974,7 +976,9 @@ fn elimination_results<F: FiniteField + Send + Sync>(
 ) -> impl PartialEq + std::fmt::Debug {
     let run = || {
         with_gf256_classical_for_test(classical, || {
-            let (perm, l, e, rank) = a.ple();
+            let factors = a.clone().ple();
+            let rank = factors.rank();
+            let (perm, l, e) = factors.into_factors();
             (perm, l, e, rank, a.rref(), a.inv())
         })
     };

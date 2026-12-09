@@ -984,7 +984,9 @@ fn recursive_ple_schur_update_and_triangular_solve_match_generic_products() {
         expected_structural_route(&F::zero(), n - split, split, cols) == GemmAxpyRoute::WholeGemm
     };
     reset_panel_observation();
-    let (permutation, l, e, rank) = product.ple();
+    let factors = product.clone().ple();
+    let rank = factors.rank();
+    let (permutation, l, e) = factors.into_factors();
     assert_eq!(
         last_panel_observation().is_some(),
         expects_panels(n - split)
@@ -1076,23 +1078,16 @@ fn wide_fused_products(route: gf2_core::tuning::MontgomeryGemmRoute) {
 support::fresh_tuning_test!(
     shape_specific_gemm_does_not_opt_into_blocked_trsm,
     {
-        use gf2_core::field::inverse::solve_prefactored_for_test;
         use gf2_core::field::triangular::{
             last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
         };
         panel_products::install_wide(gf2_core::tuning::MontgomeryGemmRoute::Digits);
-        let factors = FieldMatrix::<Fp<P62>>::identity(96);
-        let mut rhs = factors.clone();
+        let rhs = FieldMatrix::<Fp<P62>>::identity(96);
+        let factors = rhs.clone().ple();
         reset_last_effective_trsm_panel_rows();
-        solve_prefactored_for_test(
-            &factors,
-            &factors,
-            &mut rhs,
-            gf2_core::tuning::active().triangular(),
-            true,
-        );
+        let solution = factors.solve_batch(&rhs).expect("identity is invertible");
         assert_eq!(last_effective_trsm_panel_rows(), None);
-        assert_eq!(rhs, factors);
+        assert_eq!(solution, rhs);
     },
     fused_digit_montgomery,
     {

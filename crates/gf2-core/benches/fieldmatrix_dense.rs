@@ -78,7 +78,7 @@ impl Cell<'_> {
         &self,
         label: &str,
         operation: impl FnOnce() -> Option<T>,
-        emit: impl FnOnce(&T),
+        emit: impl FnOnce(T),
     ) -> ExitCode {
         let start = Instant::now();
         let result = black_box(operation());
@@ -88,7 +88,7 @@ impl Cell<'_> {
             return ExitCode::from(3);
         };
         if self.smoke {
-            emit(&result);
+            emit(result);
         } else {
             let Self {
                 token, order, seed, ..
@@ -118,18 +118,23 @@ impl Cell<'_> {
             dump_matrix(&matrix, residue);
         }
         match self.operation {
-            Operation::Pluq => self.measure(
-                label,
-                || Some(matrix.ple()),
-                |(permutation, lower, echelon, rank)| {
-                    assert_eq!(
-                        gemm(&permutation.apply(lower), echelon),
-                        matrix,
-                        "wrong PLE factorization"
-                    );
-                    dump([*rank as u64]);
-                },
-            ),
+            Operation::Pluq => {
+                let source = self.smoke.then(|| matrix.clone());
+                self.measure(
+                    label,
+                    || Some(matrix.ple()),
+                    |factors| {
+                        let rank = factors.rank();
+                        let (permutation, lower, echelon) = factors.into_factors();
+                        assert_eq!(
+                            gemm(&permutation.apply(&lower), &echelon),
+                            source.expect("smoke input"),
+                            "wrong PLE factorization"
+                        );
+                        dump([rank as u64]);
+                    },
+                )
+            }
             // NTL's `gauss` returns the echelon form and rank without a transform.
             Operation::Ref => self.measure(
                 label,
@@ -139,8 +144,8 @@ impl Cell<'_> {
                     let nonzero = (0..echelon.rows())
                         .filter(|&row| echelon.row(row).iter().any(|value| *value != zero))
                         .count();
-                    assert_eq!(nonzero, *rank, "echelon rows differ from the rank");
-                    dump_matrix(echelon, residue);
+                    assert_eq!(nonzero, rank, "echelon rows differ from the rank");
+                    dump_matrix(&echelon, residue);
                 },
             ),
             Operation::RrefWithTransform => self.measure(
@@ -148,19 +153,19 @@ impl Cell<'_> {
                 || Some(matrix.rref_with_transform()),
                 |(transform, echelon)| {
                     assert!(
-                        gemm(transform, &matrix) == *echelon,
+                        gemm(&transform, &matrix) == echelon,
                         "wrong echelon transform"
                     );
-                    dump_matrix(echelon, residue);
+                    dump_matrix(&echelon, residue);
                 },
             ),
             Operation::Rref => self.measure(
                 label,
                 || Some(matrix.rref()),
-                |(reduced, _)| dump_matrix(reduced, residue),
+                |(reduced, _)| dump_matrix(&reduced, residue),
             ),
             Operation::Invert => {
-                self.measure(label, || matrix.inv(), |inv| dump_matrix(inv, residue))
+                self.measure(label, || matrix.inv(), |inv| dump_matrix(&inv, residue))
             }
             Operation::Solve => {
                 let rhs = fill_vector(self.order, self.seed ^ RHS_SALT);
@@ -200,7 +205,7 @@ impl Cell<'_> {
             return self.measure(
                 label,
                 || Some(gemm(&a, &b)),
-                |product| dump_matrix(product, Fp::value),
+                |product| dump_matrix(&product, Fp::value),
             );
         }
         self.field(
@@ -238,21 +243,27 @@ impl Cell<'_> {
             dump_bits(&matrix);
         }
         match self.operation {
-            Operation::Pluq => self.measure(
-                "GF(2)",
-                || Some(gf2_core::alg::ple::ple(&matrix)),
-                |(permutation, lower, echelon, rank)| {
-                    let product = lower * echelon;
-                    for (row, &source) in permutation.indices().iter().enumerate() {
-                        assert_eq!(
-                            product.row_words(source),
-                            matrix.row_words(row),
-                            "wrong PLE factorization"
-                        );
-                    }
-                    dump([*rank as u64]);
-                },
-            ),
+            Operation::Pluq => {
+                let source = self.smoke.then(|| matrix.clone());
+                self.measure(
+                    "GF(2)",
+                    || Some(matrix.ple()),
+                    |factors| {
+                        let rank = factors.rank();
+                        let (permutation, lower, echelon) = factors.into_factors();
+                        let product = &lower * &echelon;
+                        let source = source.expect("smoke input");
+                        for (row, &permuted) in permutation.indices().iter().enumerate() {
+                            assert_eq!(
+                                product.row_words(permuted),
+                                source.row_words(row),
+                                "wrong PLE factorization"
+                            );
+                        }
+                        dump([rank as u64]);
+                    },
+                )
+            }
             Operation::Rref => self.measure(
                 "GF(2)",
                 || Some(matrix.rref_with_metadata()),
@@ -260,7 +271,7 @@ impl Cell<'_> {
                     dump_bits(&out.matrix);
                 },
             ),
-            Operation::Invert => self.measure("GF(2)", || matrix.inv(), dump_bits),
+            Operation::Invert => self.measure("GF(2)", || matrix.inv(), |inv| dump_bits(&inv)),
             Operation::Solve => {
                 use gf2_core::BitVec;
 
@@ -273,7 +284,7 @@ impl Cell<'_> {
                 if self.smoke {
                     dump_vector(&rhs);
                 }
-                self.measure("GF(2)", || matrix.solve(&rhs), dump_vector)
+                self.measure("GF(2)", || matrix.solve(&rhs), |v| dump_vector(&v))
             }
             _ => usage(),
         }

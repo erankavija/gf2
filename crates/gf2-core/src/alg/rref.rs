@@ -300,12 +300,11 @@ fn blocked_elimination<const ASCENDING: bool>(
         }
         let block = &pivots[block_start..];
         if let Some(&first) = block.first() {
-            update.eliminate::<false>(
+            update.eliminate(
                 work,
                 block_start,
                 block,
                 if ASCENDING { first / 64 } else { 0 },
-                |_, _| {},
             );
         }
     }
@@ -476,7 +475,7 @@ fn fused_elimination(
 
 /// Setting `bit` adds `pivot` to each combination of lower bits.
 #[inline]
-fn extend_table(table: &mut [u64], bit: usize, pivot: &[u64]) {
+pub(super) fn extend_table(table: &mut [u64], bit: usize, pivot: &[u64]) {
     let words = pivot.len();
     let (lower, upper) = table.split_at_mut((1 << bit) * words);
     for (prev, dst) in lower.chunks_exact(words).zip(upper.chunks_exact_mut(words)) {
@@ -506,32 +505,21 @@ fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -
 }
 
 /// Reduces candidate rows against earlier pivots before testing their column bit.
-#[inline(always)]
-pub(super) fn find_block_pivot<const ASCENDING: bool>(
+/// Outlining this search keeps the consecutive-pivot loop compact.
+#[inline(never)]
+fn find_block_pivot<const ASCENDING: bool>(
     work: &mut BitMatrix,
     start: usize,
     start_row: usize,
     col: usize,
     pivots: &[usize],
 ) -> Option<usize> {
-    find_block_pivot_with::<ASCENDING>(work, start, start_row, col, pivots, |_, _| {})
-}
-
-pub(super) fn find_block_pivot_with<const ASCENDING: bool>(
-    work: &mut BitMatrix,
-    block_row_start: usize,
-    start_row: usize,
-    col: usize,
-    block_pivots: &[usize],
-    mut record_multiplier: impl FnMut(usize, usize),
-) -> Option<usize> {
     for row in start_row..work.rows() {
-        for (offset, &pivot_col) in block_pivots.iter().enumerate() {
+        for (offset, &pivot_col) in pivots.iter().enumerate() {
             if work.get_unchecked(row, pivot_col) {
-                record_multiplier(row, block_row_start + offset);
                 work.row_xor_from(
                     row,
-                    block_row_start + offset,
+                    start + offset,
                     if ASCENDING { pivot_col / 64 } else { 0 },
                 );
             }
@@ -548,12 +536,11 @@ pub(super) fn find_block_pivot_with<const ASCENDING: bool>(
 const FUSED_SOURCES: usize = 8;
 
 /// Reuses one combination table and its index scratch across stripes.
-pub(super) struct SingleTableUpdate {
+struct SingleTableUpdate {
     xor_rows: gf2_kernels_simd::XorTableRowsFn,
     xor_rows_indexed: gf2_kernels_simd::XorTableRowsIndexedFn,
     table: Vec<u64>,
     indices: Vec<usize>,
-    coefficients: Vec<usize>,
     taps: Vec<(usize, u32, u64)>,
 }
 
@@ -564,21 +551,16 @@ impl SingleTableUpdate {
             xor_rows_indexed: crate::kernels::ops::resolve_xor_table_rows_indexed(stride),
             table: Vec::new(),
             indices: Vec::new(),
-            coefficients: Vec::new(),
             taps: Vec::new(),
         }
     }
 
-    /// Forward elimination preserves the echelon stripe and records each
-    /// trailing row's combination of its pivots. Full reduction uses an
-    /// identity stripe and updates both surrounding row ranges.
-    pub(super) fn eliminate<const FORWARD_ONLY: bool>(
+    fn eliminate(
         &mut self,
         work: &mut BitMatrix,
         start: usize,
         pivots: &[usize],
         first_word: usize,
-        mut record: impl FnMut(usize, usize),
     ) {
         let bits = pivots.len();
         let stride = work.stride_words();
@@ -591,7 +573,7 @@ impl SingleTableUpdate {
         let last = pivots[bits - 1];
         let lo = first.min(last);
         let packed = pivots.windows(2).all(|p| p[0].abs_diff(p[1]) == 1);
-        let direct = !FORWARD_ONLY && packed && lo / 64 == first_word;
+        let direct = packed && lo / 64 == first_word;
         let shift = lo % 64;
         let word = lo / 64 - first_word;
         let crosses_word = packed && shift + bits > 64;
@@ -630,15 +612,6 @@ impl SingleTableUpdate {
             };
             extend_table(&mut self.table, bit, &work.row_words(row)[first_word..]);
         }
-        if FORWARD_ONLY {
-            // The echelon stripe is unit upper triangular on its pivot
-            // columns. Invert the map from row combinations to pivot bits.
-            self.coefficients.resize(entries, 0);
-            for (key, combination) in self.table.chunks_exact(suffix).enumerate() {
-                self.coefficients[pattern(combination)] = key;
-            }
-        }
-
         let mut update = |range: std::ops::Range<usize>| {
             if range.is_empty() {
                 return;
@@ -650,19 +623,12 @@ impl SingleTableUpdate {
             }
             self.indices.resize(range.len(), 0);
             let keyed = block.chunks_exact(stride).zip(&mut self.indices);
-            for (i, (row, index)) in keyed.enumerate() {
-                let mut key = pattern(&row[first_word..]);
-                if FORWARD_ONLY && key != 0 {
-                    key = self.coefficients[key];
-                    record(range.start + i, key);
-                }
-                *index = key;
+            for (row, index) in keyed {
+                *index = pattern(&row[first_word..]);
             }
             (self.xor_rows_indexed)(block, stride, first_word, &self.indices, &self.table);
         };
-        if !FORWARD_ONLY {
-            update(0..start);
-        }
+        update(0..start);
         update(end..rows);
     }
 }

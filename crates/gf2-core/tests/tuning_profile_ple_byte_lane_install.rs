@@ -101,7 +101,9 @@ support::fresh_tuning_test!(
         // A wide, ragged window reaches the installed lane ceiling on the walk.
         reset_max_effective_panel_dispatch_cols();
         let a = random_fp::<251>(96, 257, 0xB702);
-        let (p, l, e, rank) = a.ple();
+        let factors = a.clone().ple();
+        let rank = factors.rank();
+        let (p, l, e) = factors.into_factors();
         assert_eq!(l.cols(), rank);
         assert_eq!(e.rows(), rank);
         assert_eq!(p.apply(&gemm(&l, &e)), a, "P · L · E != A (wide)");
@@ -117,7 +119,9 @@ support::fresh_tuning_test!(
         }
 
         let a = random_fp::<251>(96, 96, 0xB701);
-        let (p, l, e, rank) = a.ple();
+        let factors = a.clone().ple();
+        let rank = factors.rank();
+        let (p, l, e) = factors.into_factors();
         assert_eq!(l.cols(), rank);
         assert_eq!(e.rows(), rank);
         assert_eq!(p.apply(&gemm(&l, &e)), a, "P · L · E != A");

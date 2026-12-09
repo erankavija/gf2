@@ -285,7 +285,8 @@ pub trait FiniteField:
 
     /// Solves the triangular leaf `a · x = b` in place of `b` and returns
     /// `true`; `a` is upper triangular when `UPPER` and lower triangular
-    /// otherwise. Returning `false` leaves `b` untouched for the generic
+    /// otherwise. An implicit unit diagonal ignores stored diagonal entries.
+    /// Returning `false` leaves `b` untouched for the generic
     /// substitution loop. The default declines. `scratch` is as in
     /// [`try_simd_schur_update`](Self::try_simd_schur_update).
     ///
@@ -300,8 +301,9 @@ pub trait FiniteField:
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+        diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
-        let _ = (a, b, scratch);
+        let _ = (a, b, scratch, diagonal);
         false
     }
 

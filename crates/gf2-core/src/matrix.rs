@@ -1253,7 +1253,7 @@ impl BitMatrix {
     }
 
     #[inline]
-    fn row_dot_parity_scalar(row: &[u64], x_words: &[u64]) -> bool {
+    pub(crate) fn row_dot_parity_scalar(row: &[u64], x_words: &[u64]) -> bool {
         let mut acc0 = 0u64;
         let mut acc1 = 0u64;
         let mut acc2 = 0u64;

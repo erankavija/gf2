@@ -61,7 +61,9 @@ support::fresh_tuning_test!(
         // A window wider than the conservative panel width takes the panel-base
         // and recursive-split arms instead of the sub-panel recursion.
         let a = random_fp::<251>(300, 300, 0x9F01);
-        let (p, l, e, rank) = a.ple();
+        let factors = a.clone().ple();
+        let rank = factors.rank();
+        let (p, l, e) = factors.into_factors();
         assert_eq!(l.cols(), rank);
         assert_eq!(e.rows(), rank);
         assert_eq!(p.apply(&gemm(&l, &e)), a, "P · L · E != A");

@@ -2631,7 +2631,9 @@ fn execute_follow_on(
                 return Ok(observation);
             }
             reset_max_effective_panel_dispatch_cols();
-            let (p, l, e, rank) = banks[bank].ple();
+            let factors = banks[bank].clone().ple();
+            let rank = factors.rank();
+            let (p, l, e) = factors.into_factors();
             let effective = max_effective_panel_dispatch_cols();
             {
                 let expected = Some(match spec.arm {
@@ -2853,7 +2855,9 @@ fn execute_follow_on(
             }
             .to_owned();
             campaign_owner::reset_solve_observations();
-            let (p, l, e, rank) = banks[bank].ple();
+            let factors = banks[bank].clone().ple();
+            let rank = factors.rank();
+            let (p, l, e) = factors.into_factors();
             let threshold = forced_seam_threshold(spec);
             let expected = match spec.arm {
                 Arm::Conservative => PleBaseRoute::ScalarBase,
@@ -2871,11 +2875,13 @@ fn execute_follow_on(
             }
             campaign_owner::reset_solve_observations();
             let (quiet, gemm) =
-                gf2_core::field::matrix::observe_gemm(|| banks[bank].ple_quiet_for_test());
-            if quiet.0 != p
-                || quiet.1 != l
-                || quiet.2 != e
-                || quiet.3 != rank
+                gf2_core::field::matrix::observe_gemm(|| banks[bank].clone().ple_quiet_for_test());
+            let quiet_rank = quiet.rank();
+            let (quiet_p, quiet_l, quiet_e) = quiet.into_factors();
+            if quiet_p != p
+                || quiet_l != l
+                || quiet_e != e
+                || quiet_rank != rank
                 || !campaign_owner::quiet_solve_observations_empty(&gemm)
             {
                 return Err(
@@ -2927,8 +2933,8 @@ fn execute_direct_timed(spec: ChildSpec, fixture: &mut Fixture, logical_index: u
 }
 
 /// Executes only the declared production operation for one timed
-/// `FollowOnFixture` call. The SoA case assumes the child already entered its one
-/// dedicated four-thread pool.
+/// `FollowOnFixture` call. PLE copies its bank entry to supply an owned matrix.
+/// The SoA case assumes the child already entered its dedicated four-thread pool.
 fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_index: usize) {
     let bank = logical_index & (BIT_FIXTURES - 1);
     match (spec.field, fixture) {
@@ -2988,7 +2994,7 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
             );
         }
         (CalibratedField::PlePanelBaseMaxCols, FollowOnFixture::PlePanel(banks)) => {
-            black_box(banks[bank].ple());
+            black_box(banks[bank].clone().ple());
         }
         (CalibratedField::PleBlockedBackSubMinDim, FollowOnFixture::PleBackSub(banks)) => {
             black_box(banks[bank].rref_with_transform());
@@ -3014,7 +3020,7 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
             );
         }
         (CalibratedField::PleScalarBaseMaxCols, FollowOnFixture::PleScalarBase(banks)) => {
-            black_box(banks[bank].ple_quiet_for_test());
+            black_box(banks[bank].clone().ple_quiet_for_test());
         }
         _ => panic!("timed fixture does not match {}", spec.field),
     }

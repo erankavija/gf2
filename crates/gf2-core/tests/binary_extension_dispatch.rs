@@ -164,8 +164,12 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
         for rank in [n, n.saturating_sub(1)] {
             let scalar = field_matrix_with_rank_from_seed(&field.element(0), n, n, rank, 0xbeef);
             let wide = to_wide(&scalar);
-            let (p, l, e, r) = scalar.ple();
-            let (wp, wl, we, wr) = wide.ple();
+            let factors = scalar.clone().ple();
+            let r = factors.rank();
+            let (p, l, e) = factors.into_factors();
+            let factors = wide.clone().ple();
+            let wr = factors.rank();
+            let (wp, wl, we) = factors.into_factors();
             assert_eq!(r, rank);
             assert_eq!((wp, to_scalar(&wl), to_scalar(&we), wr), (p, l, e, r));
             let (reduced, expected) = (wide.rref_with_metadata(), scalar.rref_with_metadata());

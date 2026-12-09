@@ -261,9 +261,10 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf256<Cfg> {
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+        diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
         super::elimination::with_scratch(scratch, |s| {
-            super::elimination::triangular::<_, UPPER>(a, b, s).is_some()
+            super::elimination::triangular::<_, UPPER>(a, b, s, diagonal).is_some()
         })
     }
 
