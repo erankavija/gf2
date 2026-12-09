@@ -811,6 +811,15 @@ fn append_to_basis<F: FiniteField>(
     col_at_pivot_row: &mut [Option<usize>],
     pivot_row_of_col: &mut Vec<usize>,
 ) {
+    record_basis_pivot(&column, col_at_pivot_row, pivot_row_of_col);
+    basis.push(column);
+}
+
+fn record_basis_pivot<F: FiniteField>(
+    column: &FieldVec<F>,
+    col_at_pivot_row: &mut [Option<usize>],
+    pivot_row_of_col: &mut Vec<usize>,
+) -> usize {
     let n = column.len();
     let mut pivot_row: Option<usize> = None;
     for (r, slot) in col_at_pivot_row.iter().enumerate().take(n) {
@@ -823,10 +832,9 @@ fn append_to_basis<F: FiniteField>(
         "append_to_basis: residual was reported non-zero but no fresh pivot \
          row exists; this is an invariant violation in the reduction loop",
     );
-    let new_col_index = basis.len();
-    col_at_pivot_row[pr] = Some(new_col_index);
+    col_at_pivot_row[pr] = Some(pivot_row_of_col.len());
     pivot_row_of_col.push(pr);
-    basis.push(column);
+    pr
 }
 
 fn charpoly_dispatch<F: FiniteField>(a: &FieldMatrix<F>) -> FieldPoly<F> {
@@ -1573,7 +1581,7 @@ fn annihilates_on_generators<F: FiniteField>(
         }
     };
     for i in 0..n {
-        if basis.len() == n {
+        if pivot_row_of_col.len() == n {
             break;
         }
         let mut e_i = FieldVec::<F>::zeros_from(n, &zero);
@@ -1607,11 +1615,12 @@ fn annihilates_on_generators<F: FiniteField>(
             if r.iter().all(FiniteField::is_zero) {
                 break;
             }
-            append_to_basis(r, &mut basis, &mut col_at_pivot_row, &mut pivot_row_of_col);
-            if let (Some(pb), Some(col), Some(&pivot_row)) =
-                (reducer.as_mut(), basis.last(), pivot_row_of_col.last())
-            {
-                pb.push_col_with_pivot_row(col.as_slice(), pivot_row);
+            let pivot = record_basis_pivot(&r, &mut col_at_pivot_row, &mut pivot_row_of_col);
+            // A field reducer keeps its own representation of the column.
+            if let Some(pb) = reducer.as_mut() {
+                pb.push_col_with_pivot_row(r.as_slice(), pivot);
+            } else {
+                basis.push(r);
             }
         }
     }

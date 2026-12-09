@@ -1839,12 +1839,24 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             })
             .collect();
 
-        fn find_at<G: FiniteField>(row: &[(usize, G)], col: usize) -> Result<usize, usize> {
-            match row.first() {
-                Some(&(first, _)) if first < col => row.binary_search_by_key(&col, |&(c, _)| c),
-                Some(&(first, _)) if first == col => Ok(0),
-                _ => Err(0),
+        fn find_at<G: FiniteField>(row: &[(usize, G)], col: usize) -> Option<usize> {
+            let first = row.first()?.0;
+            if first == col {
+                return Some(0);
             }
+            if col < first || col > row.last()?.0 {
+                return None;
+            }
+            // Bracket pivots near the front before binary-searching the remaining interval.
+            let mut end = 1;
+            while end < row.len() && row[end].0 < col {
+                end *= 2;
+            }
+            let start = end / 2 + 1;
+            row[start..row.len().min(end + 1)]
+                .binary_search_by_key(&col, |&(c, _)| c)
+                .ok()
+                .map(|offset| start + offset)
         }
 
         fn scale_values<G: FiniteField>(
@@ -1853,7 +1865,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             scaled: &mut Vec<G>,
             batch: bool,
         ) {
-            scaled.clear();
+            debug_assert!(scaled.is_empty());
             if factor.is_one() {
                 scaled.extend_from_slice(values);
                 return;
@@ -1874,47 +1886,56 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             );
         }
 
+        // `factor` must be non-zero, so no entry becomes zero.
+        fn scale_row<G: FiniteField>(row: &mut [(usize, G)], factor: &G, batch: bool) {
+            let values: Vec<_> = row.iter().map(|(_, v)| v.clone()).collect();
+            let mut scaled = Vec::new();
+            scale_values(&values, factor, &mut scaled, batch);
+            for ((_, out), value) in row.iter_mut().zip(scaled) {
+                *out = value;
+            }
+        }
+
         // Merge a precomputed scaled pivot row, dropping cancellations.
         fn axpy<G: FiniteField>(
             target: &mut Vec<(usize, G)>,
             source: &[(usize, G)],
             pos: usize,
-            cols: usize,
             products: &[G],
             merged: &mut Vec<(usize, G)>,
         ) {
             merged.clear();
-            merged.reserve(cols.min(target.len() + source.len() - 1));
-            // The pivot cancels target[pos]; source contains the remaining entries.
+            merged.reserve(target.len() + source.len());
+            // The normalized pivot cancels target[pos].
+            let source = &source[1..];
+            let products = &products[..source.len()];
             merged.extend_from_slice(&target[..pos]);
-            let mut ti = pos + 1;
-            let mut si = 0;
+            let (mut ti, mut si) = (pos + 1, 0);
             while ti < target.len() && si < source.len() {
-                let tc = target[ti].0;
+                let (tc, value) = &target[ti];
                 let sc = source[si].0;
-                if tc < sc {
-                    merged.push(target[ti].clone());
-                    ti += 1;
-                } else if tc > sc {
-                    merged.push((sc, -products[si].clone()));
-                    si += 1;
-                } else {
-                    let v = target[ti].1.clone() - &products[si];
+                if *tc == sc {
+                    let v = value.clone() - &products[si];
                     if !v.is_zero() {
-                        merged.push((tc, v));
+                        merged.push((sc, v));
                     }
                     ti += 1;
                     si += 1;
+                } else if *tc < sc {
+                    merged.push(target[ti].clone());
+                    ti += 1;
+                } else {
+                    merged.push((sc, -products[si].clone()));
+                    si += 1;
                 }
             }
-            while ti < target.len() {
-                merged.push(target[ti].clone());
-                ti += 1;
-            }
-            while si < source.len() {
-                merged.push((source[si].0, -products[si].clone()));
-                si += 1;
-            }
+            merged.extend_from_slice(&target[ti..]);
+            merged.extend(
+                source[si..]
+                    .iter()
+                    .zip(&products[si..])
+                    .map(|((col, _), v)| (*col, -v.clone())),
+            );
             std::mem::swap(target, merged);
         }
 
@@ -1927,18 +1948,23 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let mut merged = Vec::new();
         let mut products = Vec::new();
         let mut pivot_values = Vec::new();
-        let mut eliminate = |pivot: &[(usize, F)],
-                             targets: &mut [Vec<(usize, F)>],
-                             pivot_values: &mut Vec<F>,
-                             products: &mut Vec<F>| {
+        let mut eliminate = |pivot: &[(usize, F)], targets: &mut [Vec<(usize, F)>]| {
             let pc = pivot[0].0;
-            let source = &pivot[1..];
             pivot_values.clear();
-            pivot_values.extend(source.iter().map(|(_, v)| v.clone()));
+            pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
+            // The batch hook sizes its packed buffers from the whole pivot row.
+            // Direct scaling can omit the entry that cancels at pos.
+            let (to_scale, first_product) = if batch {
+                (pivot_values.as_slice(), 1)
+            } else {
+                (&pivot_values[1..], 0)
+            };
             for target in targets {
-                if let Ok(pos) = find_at(target, pc) {
-                    scale_values(pivot_values, &target[pos].1, products, batch);
-                    axpy(target, source, pos, n, products, &mut merged);
+                if let Some(pos) = find_at(target, pc) {
+                    products.clear();
+                    products.reserve(pivot_values.len());
+                    scale_values(to_scale, &target[pos].1, &mut products, batch);
+                    axpy(target, pivot, pos, &products[first_product..], &mut merged);
                 }
             }
         };
@@ -1969,27 +1995,22 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     let inv = value
                         .inv()
                         .expect("SparseFieldMatrix::rref: non-zero pivot must invert in a field");
-                    pivot_values.clear();
-                    pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
-                    scale_values(&pivot_values, &inv, &mut products, batch);
-                    for ((_, out), value) in pivot.iter_mut().zip(products.drain(..)) {
-                        *out = value;
-                    }
+                    scale_row(pivot, &inv, batch);
                 }
-                eliminate(pivot, unused, &mut pivot_values, &mut products);
+                eliminate(pivot, unused);
                 rank += 1;
             }
             for i in (start..rank).rev() {
                 let (earlier, rest) = rows.split_at_mut(i);
-                eliminate(&rest[0], earlier, &mut pivot_values, &mut products);
+                eliminate(&rest[0], earlier);
             }
         }
         rows[..rank].sort_unstable_by_key(|row| row[0].0);
 
-        let nnz = rows.iter().map(Vec::len).sum();
+        // Grow the CSR arrays as the working rows release their storage.
         let mut row_ptr = Vec::with_capacity(m + 1);
-        let mut col_idx = Vec::with_capacity(nnz);
-        let mut values = Vec::with_capacity(nnz);
+        let mut col_idx = Vec::new();
+        let mut values = Vec::new();
         row_ptr.push(0);
         for row in rows {
             for (c, v) in row {
