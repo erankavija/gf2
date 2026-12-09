@@ -69,3 +69,7 @@ linbox	charpoly	prime:4294967291	4096	none
 flint	minpoly	prime:1000003	4096	flint-lto
 flint	minpoly	prime:2147483647	4096	flint36
 flint	minpoly	prime:4294967291	4096	flint36
+# Source: @/issue/a8e716dc
+m4rie	fgemm	binary:19	64x64x64	pinned
+m4rie	fgemm	binary:19	256x256x256	pinned
+m4rie	fgemm	binary:19	1024x1024x1024	pinned

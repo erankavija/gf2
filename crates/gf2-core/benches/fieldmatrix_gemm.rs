@@ -1,6 +1,5 @@
 //! Benchmarks `gemm` on square and skinny-output rectangular shapes over prime
-//! fields, GF(2^8) and GF(2^16), with inputs derived from the shared bench
-//! seed.
+//! and binary fields, with inputs derived from the shared bench seed.
 
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::alg::m4rm::multiply;
@@ -37,6 +36,19 @@ const SQUARE_SIZES: &[usize] = &[64, 256, 1024, 4096];
 
 /// `(m, k, n)` shapes with a skinny output: `1024^0.5 = 32`, `1024^0.3 = 8`.
 const RECT_SHAPES: &[(usize, usize, usize)] = &[(1024, 1024, 32), (1024, 1024, 8)];
+const GF2M4_PRODUCT_SHAPES: &[(usize, usize, usize)] = &[
+    RECT_SHAPES[0],
+    RECT_SHAPES[1],
+    (64, 64, 64),
+    (256, 256, 256),
+    (1024, 1024, 1024),
+];
+
+#[derive(Clone, Copy)]
+struct ProductListing {
+    square: bool,
+    smoke: bool,
+}
 
 fn rect_seeds(index: usize) -> (u64, u64) {
     let size_idx = (SQUARE_SIZES.len() + index) as u64;
@@ -249,7 +261,9 @@ fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
     matrix
 }
 
-fn small_binary_rectangles(mut visit: impl FnMut(&str, fn(&mut Criterion, &str), fn(bool))) {
+fn small_binary_extensions(
+    mut visit: impl FnMut(&str, fn(&mut Criterion, &str), fn(ProductListing)),
+) {
     macro_rules! field {
         ($degree:literal, $low:literal, $label:literal) => {
             visit(
@@ -267,12 +281,20 @@ fn small_binary_rectangles(mut visit: impl FnMut(&str, fn(&mut Criterion, &str),
     field!(7, 0x3, "Gf2m7_0x83");
 }
 
+fn reference_extension_shapes<C: Gf2mWideConfig<1>>() -> &'static [(usize, usize, usize)] {
+    if C::M == 4 {
+        GF2M4_PRODUCT_SHAPES
+    } else {
+        RECT_SHAPES
+    }
+}
+
 fn bench_reference_extension<C: Gf2mWideConfig<1>>(c: &mut Criterion, label: &str) {
     bench_rect(
         c,
         &format!("gemm_rect/{label}"),
         label,
-        RECT_SHAPES,
+        reference_extension_shapes::<C>(),
         gf2m_wide_1_matrix_from_seed::<C>,
     );
 }
@@ -286,7 +308,7 @@ fn bench_gemm_reference_binary(c: &mut Criterion) {
         splitmix_bits,
         multiply,
     );
-    small_binary_rectangles(|label, bench, _| bench(c, label));
+    small_binary_extensions(|label, bench, _| bench(c, label));
     bench_reference_extension::<Conway8>(c, "Gf2m8_0x11d");
     bench_reference_extension::<Conway32>(c, "Gf2m32_0x100008299");
 }
@@ -302,18 +324,26 @@ criterion_group! {
         bench_gemm_gf2m16,
         bench_gemm_reference_binary
 }
-fn emit_rectangles<M>(
+fn emit_products<M>(
     field: u64,
-    smoke: bool,
+    shapes: &[(usize, usize, usize)],
+    listing: ProductListing,
     fill: impl Fn(usize, usize, u64) -> M,
     product: impl Fn(&M, &M) -> M,
     residue: impl Fn(&M, usize, usize) -> u64,
 ) {
-    for (index, &(m, k, n)) in RECT_SHAPES.iter().enumerate() {
-        let (m, k, n) = if smoke { (5, 65, n / 4) } else { (m, k, n) };
+    for (index, &(m, k, n)) in shapes.iter().enumerate() {
+        if (m == k && k == n) != listing.square {
+            continue;
+        }
+        let (m, k, n) = if listing.smoke {
+            (5, 65, n / 4)
+        } else {
+            (m, k, n)
+        };
         let (seed_a, seed_b) = rect_seeds(index);
         print!("{field},{m},{k},{n},{seed_a},{seed_b}");
-        if smoke {
+        if listing.smoke {
             let a = fill(m, k, seed_a);
             let b = fill(k, n, seed_b);
             let c = product(&a, &b);
@@ -331,21 +361,27 @@ fn emit_rectangles<M>(
     }
 }
 
-fn emit_prime<const P: u64>(smoke: bool) {
-    emit_rectangles(P, smoke, fp_matrix_from_seed::<P>, gemm, |mat, i, j| {
-        mat.get(i, j).value()
-    });
+fn emit_prime<const P: u64>(listing: ProductListing) {
+    emit_products(
+        P,
+        RECT_SHAPES,
+        listing,
+        fp_matrix_from_seed::<P>,
+        gemm,
+        |mat, i, j| mat.get(i, j).value(),
+    );
 }
 
-fn emit_extension<C: Gf2mWideConfig<1>>(smoke: bool) {
+fn emit_extension<C: Gf2mWideConfig<1>>(listing: ProductListing) {
     let modulus = (1 << C::M) | C::MODULUS[0];
     assert_eq!(
         gf2_core::primitive_polys::PrimitivePolynomialDatabase::standard(C::M),
         Some(modulus)
     );
-    emit_rectangles(
+    emit_products(
         modulus,
-        smoke,
+        reference_extension_shapes::<C>(),
+        listing,
         gf2m_wide_1_matrix_from_seed::<C>,
         gemm,
         |mat, i, j| mat.get(i, j).words()[0],
@@ -353,25 +389,37 @@ fn emit_extension<C: Gf2mWideConfig<1>>(smoke: bool) {
 }
 
 fn main() {
-    match std::env::args().nth(1).as_deref() {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
         Some(mode @ ("--rect-list" | "--rect-smoke")) => {
-            let smoke = mode == "--rect-smoke";
+            let listing = ProductListing {
+                square: false,
+                smoke: mode == "--rect-smoke",
+            };
             macro_rules! comparison_primes {
                 ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
-                    $(emit_prime::<$p>(smoke);)*
+                    $(emit_prime::<$p>(listing);)*
                 }};
             }
             include!("../../../benchmarks/reference/comparison-primes.inc");
         }
         Some(mode @ ("--rect-binary-list" | "--rect-binary-smoke")) => {
-            let smoke = mode == "--rect-binary-smoke";
-            emit_rectangles(2, smoke, splitmix_bits, multiply, |mat, i, j| {
-                u64::from(mat.get(i, j))
-            });
-            small_binary_rectangles(|_, _, emit| emit(smoke));
-            emit_extension::<Conway8>(smoke);
-            emit_extension::<GemmGf2m16Cfg>(smoke);
-            emit_extension::<Conway32>(smoke);
+            let listing = ProductListing {
+                square: args.next().as_deref() == Some("square"),
+                smoke: mode == "--rect-binary-smoke",
+            };
+            emit_products(
+                2,
+                RECT_SHAPES,
+                listing,
+                splitmix_bits,
+                multiply,
+                |mat, i, j| u64::from(mat.get(i, j)),
+            );
+            small_binary_extensions(|_, _, emit| emit(listing));
+            emit_extension::<Conway8>(listing);
+            emit_extension::<GemmGf2m16Cfg>(listing);
+            emit_extension::<Conway32>(listing);
         }
         _ => {
             install_gf251_benchmark_route();
