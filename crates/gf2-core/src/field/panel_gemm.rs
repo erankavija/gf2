@@ -951,10 +951,10 @@ fn panel_gemm_with_observations<
         workspace,
         record_observations,
         owned,
-        |left, right| {
-            gather(a, &template, left);
-            gather(b, &template, right);
-        },
+        (
+            |left: &mut [_]| gather(a, &template, left),
+            |right: &mut [_]| gather(b, &template, right),
+        ),
         |coefficients, cell| {
             if owned || (alpha.is_one() && beta.is_zero()) {
                 template.assert_same_field(alpha);
@@ -980,20 +980,25 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     workspace: &mut PanelWorkspace<F::Base>,
     record_observations: bool,
     owned: bool,
-    gather: impl FnOnce(&mut [FieldMatrix<F::Base>], &mut [FieldMatrix<F::Base>]),
+    (gather_a, gather_b): (
+        impl FnOnce(&mut [FieldMatrix<F::Base>]),
+        impl FnOnce(&mut [FieldMatrix<F::Base>]),
+    ),
     scatter: impl FnOnce(&[FieldMatrix<F::Base>], &mut Vec<F::Base>) -> R,
 ) -> R {
     let d = template.relative_degree();
     let base_zero = template.coefficient(0).zero_like();
-    for (panels, (rows, cols)) in [
-        (&mut workspace.a_panels, (m, k)),
-        (&mut workspace.b_panels, (k, n)),
-    ] {
+    // Gathering each operand right after sizing its planes is measurably
+    // faster than sizing both operands first.
+    let prepare = |panels: &mut Vec<FieldMatrix<F::Base>>, (rows, cols)| {
         if panels.len() != d || panels.iter().any(|p| p.shape() != (rows, cols)) {
             size_panels(panels, d, rows, cols, &base_zero);
         }
-    }
-    gather(&mut workspace.a_panels, &mut workspace.b_panels);
+    };
+    prepare(&mut workspace.a_panels, (m, k));
+    gather_a(&mut workspace.a_panels);
+    prepare(&mut workspace.b_panels, (k, n));
+    gather_b(&mut workspace.b_panels);
     let algorithm = select_algorithm(template, (m, k, n), workspace.algorithm);
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();

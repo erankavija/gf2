@@ -365,10 +365,10 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                         workspace,
                         true,
                         true,
-                        |left, right| {
-                            gather(a, left);
-                            gather(b, right);
-                        },
+                        (
+                            |left: &mut [_]| gather(a, left),
+                            |right: &mut [_]| gather(b, right),
+                        ),
                         |planes, _| {
                             let planes = leave.map(|i| planes[i].as_data_slice());
                             result.extend((0..len).map(|i| {
