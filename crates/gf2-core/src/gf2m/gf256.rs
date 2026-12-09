@@ -228,8 +228,8 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     type Wide = Self;
 
     #[cfg(not(verify_lean))]
-    fn simd_ple_panel_lane() -> Option<crate::field::PlePanelLane> {
-        super::elimination::panel_lane::<Self>()
+    fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
+        super::elimination::panel_lane(&Self::zero())
     }
 
     #[cfg(not(verify_lean))]
@@ -243,10 +243,12 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         pivot_cols: &mut Vec<usize>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
-        Self::simd_ple_panel_lane()?;
+        use super::elimination::{ple_panel, with_scratch};
+
+        Self::simd_ple_panel_lane(matrix.first())?;
         assert_eq!(perm.len(), m);
-        Some(super::elimination::with_scratch(scratch, |s| {
-            super::elimination::ple_panel(matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
+        Some(with_scratch(scratch, &Self::zero(), |w, s| {
+            ple_panel(w, matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
         }))
     }
 
@@ -260,7 +262,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }
-        super::newton_john::try_schur(a, b, out, scratch)
+        super::newton_john::try_schur(&Self::zero(), a, b, out, scratch)
     }
 
     #[cfg(not(verify_lean))]
@@ -270,7 +272,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
-        super::elimination::with_scratch(scratch, |s| {
+        super::elimination::with_scratch(scratch, (), |(), s| {
             super::elimination::triangular::<_, UPPER>(a, b, s, diagonal).is_some()
         })
     }
@@ -290,8 +292,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         2
     }
 
+    #[inline]
     fn extension_degree(&self) -> usize {
-        Self::DEGREE
+        Cfg::M
     }
 
     fn is_zero(&self) -> bool {
@@ -379,7 +382,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     ) -> bool {
         if Cfg::M < 8 {
             let accepted = !scalar_dispatch::<1, Cfg>()
-                && super::newton_john::try_gemm(a, b, GemmShape { m, k, n }, out);
+                && super::newton_john::try_gemm(&Self::zero(), a, b, GemmShape { m, k, n }, out);
             #[cfg(any(test, feature = "test-support"))]
             super::newton_john::record_route(accepted);
             if accepted {

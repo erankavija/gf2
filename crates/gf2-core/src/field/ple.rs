@@ -449,14 +449,14 @@ struct PleWidths {
 }
 
 impl PleWidths {
-    fn resolve<F: FiniteField>(product: SchurProduct) -> Self {
+    fn resolve(product: SchurProduct, lane: impl FnOnce() -> Option<PlePanelLane>) -> Self {
         let tuning = tuning::active();
         let ple = tuning.ple();
         Self {
             product,
             scalar_base_max_cols: ple.scalar_base_max_cols(),
             panel_base_max_cols: ple.panel_base_max_cols(),
-            panel_lane_max_cols: ple_lane_max_cols(ple, F::simd_ple_panel_lane()),
+            panel_lane_max_cols: ple_lane_max_cols(ple, lane()),
         }
     }
 }
@@ -490,7 +490,9 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     perm.extend(0..m);
     pivots.clear();
     pivots.reserve(m.min(n));
-    let widths = PleWidths::resolve::<F>(product);
+    let widths = PleWidths::resolve(product, || {
+        F::simd_ple_panel_lane(working.as_data_slice().first())
+    });
     let rank = ple_in_place_window::<F, O>(
         working.submat_mut(.., ..),
         0,
@@ -3060,39 +3062,39 @@ mod tests {
         {
             if std::arch::is_x86_feature_detected!("avx2") {
                 assert_eq!(
-                    <Fp<7> as FiniteField>::simd_ple_panel_lane(),
+                    <Fp<7> as FiniteField>::simd_ple_panel_lane(None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<31> as FiniteField>::simd_ple_panel_lane(),
+                    <Fp<31> as FiniteField>::simd_ple_panel_lane(None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<127> as FiniteField>::simd_ple_panel_lane(),
+                    <Fp<127> as FiniteField>::simd_ple_panel_lane(None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<241> as FiniteField>::simd_ple_panel_lane(),
+                    <Fp<241> as FiniteField>::simd_ple_panel_lane(None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<251> as FiniteField>::simd_ple_panel_lane(),
+                    <Fp<251> as FiniteField>::simd_ple_panel_lane(None),
                     Some(PlePanelLane::Byte)
                 );
                 assert_eq!(
-                    <Fp<65521> as FiniteField>::simd_ple_panel_lane(),
+                    <Fp<65521> as FiniteField>::simd_ple_panel_lane(None),
                     Some(PlePanelLane::U16)
                 );
             }
         }
         #[cfg(not(feature = "simd"))]
         {
-            assert_eq!(<Fp<7> as FiniteField>::simd_ple_panel_lane(), None);
-            assert_eq!(<Fp<251> as FiniteField>::simd_ple_panel_lane(), None);
-            assert_eq!(<Fp<65521> as FiniteField>::simd_ple_panel_lane(), None);
+            assert_eq!(<Fp<7> as FiniteField>::simd_ple_panel_lane(None), None);
+            assert_eq!(<Fp<251> as FiniteField>::simd_ple_panel_lane(None), None);
+            assert_eq!(<Fp<65521> as FiniteField>::simd_ple_panel_lane(None), None);
         }
         assert_eq!(
-            <Fp<MERSENNE_31> as FiniteField>::simd_ple_panel_lane(),
+            <Fp<MERSENNE_31> as FiniteField>::simd_ple_panel_lane(None),
             None
         );
     }
@@ -4568,7 +4570,7 @@ mod tests {
                 &mut pivots,
                 lent.then_some(&mut part),
             );
-            assert_eq!(rank.is_some(), F::simd_ple_panel_lane().is_some());
+            assert_eq!(rank.is_some(), F::simd_ple_panel_lane(None).is_some());
             let Some(rank) = rank else { return };
             let shape = (m, n, col_lo, col_hi, lent);
             assert_eq!(rank, expected_rank, "rank at {shape:?}");

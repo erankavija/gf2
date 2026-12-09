@@ -76,7 +76,7 @@ support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_w
 
     // `Fp<65521>` registers the u16 lane on a host with the `simd` feature and
     // AVX2, and no lane otherwise; the expectation follows that gate.
-    let lane = <Fp<65521> as FiniteField>::simd_ple_panel_lane();
+    let lane = <Fp<65521> as FiniteField>::simd_ple_panel_lane(None);
     assert!(lane.is_none() || lane == Some(PlePanelLane::U16));
     assert_eq!(
         ple_panel_route(lane, u16_width / 2),

@@ -82,7 +82,7 @@ support::fresh_tuning_test!(
 
         // `Fp<251>` registers the byte lane on a host with the `simd` feature and
         // AVX2, and no lane otherwise; the expectation follows that gate.
-        let lane = <Fp<251> as FiniteField>::simd_ple_panel_lane();
+        let lane = <Fp<251> as FiniteField>::simd_ple_panel_lane(None);
         assert!(lane.is_none() || lane == Some(PlePanelLane::Byte));
         assert_eq!(
             ple_panel_route(lane, byte / 2),

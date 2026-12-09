@@ -656,13 +656,12 @@ pub trait FiniteField:
         None
     }
 
-    /// Non-allocating probe for
-    /// [`try_simd_ple_panel_base`](Self::try_simd_ple_panel_base): the lane
-    /// class of the registered kernel, or `None` (the default) when there is
-    /// none.
+    /// Returns the registered [panel lane](Self::try_simd_ple_panel_base)
+    /// in constant time without allocation or panics. A runtime field needs
+    /// a sample element to identify its field.
     #[doc(hidden)]
     #[inline]
-    fn simd_ple_panel_lane() -> Option<PlePanelLane> {
+    fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<PlePanelLane> {
         None
     }
 

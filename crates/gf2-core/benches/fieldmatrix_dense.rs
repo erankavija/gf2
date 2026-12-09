@@ -1,4 +1,5 @@
 //! Single-call dense driver for the paired reference window.
+//! Set `GF2_DENSE_COMPARE_GF256=1` for the three GF(2^8) elimination arms.
 
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -10,7 +11,7 @@ use gf2_core::bench_seed::{
 };
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::{FieldVec, FiniteField};
-use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 
@@ -255,6 +256,37 @@ impl Cell<'_> {
         )
     }
 
+    fn compare_gf256(&self) -> ExitCode {
+        let n = self.order;
+        let mut state = self.seed;
+        let bytes: Vec<_> = (0..n * n).map(|_| splitmix64(&mut state) as u8).collect();
+        let field = Gf2mField::new(8, 0x11d);
+        macro_rules! arm {
+            ($label:literal, $element:expr, $residue:expr) => {{
+                let matrix = FieldMatrix::from_row_major(
+                    n,
+                    n,
+                    bytes.iter().copied().map($element).collect(),
+                );
+                let status = self.field($label, matrix, |_, _| unreachable!(), $residue);
+                if status != ExitCode::SUCCESS {
+                    return status;
+                }
+            }};
+        }
+        arm!("Gf2mField", |byte| field.element(u64::from(byte)), |v| v
+            .value());
+        arm!("Gf256<Poly11d>", Gf256::<Poly11d>::new, |v| u64::from(
+            v.value()
+        ));
+        arm!(
+            "Gf2mWide",
+            |byte| Gf2mWide::<1, Poly11d>::from_u64(u64::from(byte)),
+            |v| v.words()[0]
+        );
+        ExitCode::SUCCESS
+    }
+
     fn binary(&self) -> ExitCode {
         let mut matrix = BitMatrix::zeros(self.order, self.order);
         let mut state = self.seed;
@@ -371,7 +403,17 @@ fn main() -> ExitCode {
     match field {
         2 => cell.binary(),
         0x13 => cell.byte_extension::<BinaryModulus<4, 0x3>>("GF(2^4)"),
-        0x11d => cell.extension::<BinaryModulus<8, 0x1d>>("GF(2^8)"),
+        0x11d
+            if !cell.smoke
+                && matches!(
+                    operation,
+                    Operation::Pluq | Operation::Rref | Operation::Invert
+                )
+                && std::env::var("GF2_DENSE_COMPARE_GF256").as_deref() == Ok("1") =>
+        {
+            cell.compare_gf256()
+        }
+        0x11d => cell.extension::<Poly11d>("GF(2^8)"),
         0x1002d => cell.extension::<BinaryModulus<16, 0x2d>>("GF(2^16)"),
         0x100008299 => cell.extension::<BinaryModulus<32, 0x8299>>("GF(2^32)"),
         _ => usage(),

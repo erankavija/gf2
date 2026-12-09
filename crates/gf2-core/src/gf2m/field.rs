@@ -1360,11 +1360,123 @@ impl<V: UintExt> MulAssign<&Self> for Gf2mElement_<V> {
     }
 }
 
+#[cfg(not(verify_lean))]
+impl<V: UintExt> super::newton_john::PackedResidue for Gf2mElement_<V> {
+    #[inline]
+    fn modulus_low(&self) -> u64 {
+        self.params.primitive_poly.as_u64_truncated() & 0xff
+    }
+
+    #[inline]
+    fn residue(&self) -> u64 {
+        self.value.as_u64_truncated()
+    }
+
+    #[inline]
+    fn store_residue<const ADD: bool>(&mut self, value: u64) {
+        self.value = V::from_u64(if ADD {
+            self.value.as_u64_truncated() ^ value
+        } else {
+            value
+        });
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
+    #[inline]
+    fn eligible(&self) -> bool {
+        V::IS_U64 && self.params.m == 8 && !self.params.scalar_dispatch()
+    }
+
+    fn tables(&self) -> &'static super::byte_table::Gf256SplitTables {
+        super::byte_table::split_tables(super::newton_john::PackedResidue::modulus_low(self) as u8)
+    }
+
+    fn byte(&self) -> u8 {
+        self.value.as_u64_truncated() as u8
+    }
+
+    fn element(&self, byte: u8) -> Self {
+        Self {
+            value: V::from_u64(u64::from(byte)),
+            params: Arc::clone(&self.params),
+        }
+    }
+}
+
 impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     type Characteristic = u64;
 
     // XOR addition never overflows, so Wide = Self is correct for binary fields.
     type Wide = Self;
+
+    #[cfg(not(verify_lean))]
+    fn simd_ple_panel_lane(sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
+        super::elimination::panel_lane(sample?)
+    }
+
+    #[cfg(not(verify_lean))]
+    fn try_simd_ple_panel_base(
+        matrix: &mut [Self],
+        parent_cols: usize,
+        m: usize,
+        col_lo: usize,
+        col_hi: usize,
+        perm: &mut [usize],
+        pivot_cols: &mut Vec<usize>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> Option<usize> {
+        use super::elimination::{ple_panel, with_scratch};
+
+        if m == 0 || col_lo == col_hi {
+            return None;
+        }
+        let sample = matrix.get(col_lo)?;
+        Self::simd_ple_panel_lane(Some(sample))?;
+        assert_eq!(perm.len(), m);
+        if !matrix
+            .chunks_exact(parent_cols)
+            .take(m)
+            .all(|row| Arc::ptr_eq(&row[col_lo].params, &sample.params))
+        {
+            return None;
+        }
+        let witness = sample.clone();
+        Some(with_scratch(scratch, &witness, |w, s| {
+            ple_panel(w, matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
+        }))
+    }
+
+    #[cfg(not(verify_lean))]
+    fn try_simd_schur_update(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &crate::field::matrix::MatView<'_, Self>,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        use super::elimination::ByteCarrier;
+
+        if a.rows() == 0 || a.cols() == 0 || b.cols() == 0 {
+            return false;
+        }
+        let sample = &a.row_slice(0)[0];
+        let shares_context = |view: &crate::field::matrix::MatView<'_, Self>| {
+            (0..view.rows()).all(|i| {
+                view.row_slice(i)
+                    .first()
+                    .is_some_and(|cell| Arc::ptr_eq(&cell.params, &sample.params))
+            })
+        };
+        if !sample.eligible()
+            || !shares_context(a)
+            || !shares_context(b)
+            || !shares_context(&out.as_view())
+        {
+            return false;
+        }
+        super::newton_john::try_schur(sample, a, b, out, scratch)
+    }
 
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(

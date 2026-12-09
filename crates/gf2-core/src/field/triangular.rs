@@ -112,7 +112,7 @@ fn trsm_base_max_dim<F: FiniteField>(a: &MatView<'_, F>, cols: usize) -> usize {
     if F::cardinality_log2_hint() == Some(4)
         && a.rows() != 0
         && a.row_slice(0)[0].extension_degree() == 4
-        && F::simd_ple_panel_lane() == Some(super::PlePanelLane::Byte)
+        && F::simd_ple_panel_lane(None) == Some(super::PlePanelLane::Byte)
         && !matches!(
             section.resolution,
             tuning::SectionResolution::Installed { .. }
