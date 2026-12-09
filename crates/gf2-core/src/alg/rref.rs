@@ -275,18 +275,12 @@ impl TableSchedule {
     }
 }
 
-/// Rows of `words` words are padded and aligned to the bundle's vector width
-/// only when that width selects the vector kernel; below the dispatch
-/// threshold every table-row XOR is scalar. Measured in words, so the scalar
-/// layout has unit stride alignment.
-fn vector_words(words: usize) -> usize {
+/// Measured in words so the scalar layout has unit stride alignment.
+fn vector_words() -> usize {
     #[cfg(feature = "simd")]
-    if crate::kernels::simd::simd_for(words).is_some() {
-        if let Some(bundle) = crate::simd::maybe_simd() {
-            return bundle.vector_words;
-        }
+    if let Some(bundle) = crate::simd::maybe_simd() {
+        return bundle.vector_words;
     }
-    let _ = words;
     1
 }
 
@@ -352,7 +346,7 @@ impl<'a> EliminationRows<'a> {
         cols: usize,
         fill: impl FnOnce(&mut Vec<u64>, usize),
     ) -> Self {
-        let alignment = vector_words(cols.div_ceil(64));
+        let alignment = vector_words();
         let stride = cols.div_ceil(64).next_multiple_of(alignment);
         let len = rows
             .checked_mul(stride)
@@ -778,6 +772,10 @@ impl SingleTableUpdate {
         let last = pivots[bits - 1];
         let lo = first.min(last);
         let packed = pivots.windows(2).all(|p| p[0].abs_diff(p[1]) == 1);
+        // A packed key outside the first XOR word takes the table-row kernel
+        // only in the padded layout, where that kernel is vectorized; the
+        // compact layout keys each row and takes the indexed kernel.
+        let direct = packed && (lo / 64 == first_word || work.alignment > 1);
         // A sparse key uses the indexed kernel, whose entries span the entire XOR suffix.
         let first_word = if packed {
             first_word
@@ -808,7 +806,7 @@ impl SingleTableUpdate {
                 return;
             }
             let block = work.row_words_block_mut(range.start, range.len());
-            if packed {
+            if direct {
                 (self.xor_rows)(
                     block,
                     stride,
@@ -825,9 +823,13 @@ impl SingleTableUpdate {
             self.indices.resize(range.len(), 0);
             let keyed = block.chunks_exact(stride).zip(&mut self.indices);
             for (row, index) in keyed {
-                *index = self.taps.iter().fold(0, |key, &(word, rotation, bit)| {
-                    key | row[word].rotate_right(rotation) & bit
-                }) as usize;
+                *index = if packed {
+                    (packed_window(row, lo) & mask) as usize
+                } else {
+                    self.taps.iter().fold(0, |key, &(word, rotation, bit)| {
+                        key | row[word].rotate_right(rotation) & bit
+                    }) as usize
+                };
             }
             (self.xor_rows_indexed)(block, stride, first_word, &self.indices, table);
         };
@@ -1167,24 +1169,15 @@ mod tests {
         }
     }
 
-    /// The bundle's vector width from the dispatch threshold up, else 1.
-    fn expected_width(words: usize) -> usize {
-        let bundle = cfg!(feature = "simd")
-            .then(gf2_kernels_simd::detect)
-            .flatten()
-            .map_or(1, |bundle| bundle.vector_words);
-        if crate::kernels::simd::simd_for(words).is_some() {
-            bundle
-        } else {
-            1
-        }
-    }
-
     #[test]
     fn elimination_allocations_follow_the_bundle_width() {
         use crate::alg::gauss::{invert_route, InvertRoute};
+        let width = if cfg!(feature = "simd") {
+            gf2_kernels_simd::detect().map_or(1, |bundle| bundle.vector_words)
+        } else {
+            1
+        };
         let check = |cols: Option<usize>, run: &dyn Fn()| {
-            let width = cols.map_or(1, |n| expected_width(n.div_ceil(64)));
             *LAYOUT.lock().unwrap() = Some(ObservedLayout {
                 owner: std::thread::current().id(),
                 width,
@@ -1227,9 +1220,12 @@ mod tests {
 
     #[test]
     fn elimination_rows_keep_aligned_zero_padding() {
-        let bundle = expected_width(usize::MAX);
-        for cols in [0, 1, 63, 64, 65, bundle * 64, bundle * 64 + 1] {
-            let width = expected_width(cols.div_ceil(64));
+        let width = if cfg!(feature = "simd") {
+            gf2_kernels_simd::detect().map_or(1, |bundle| bundle.vector_words)
+        } else {
+            1
+        };
+        for cols in [0, 1, 63, 64, 65, width * 64, width * 64 + 1] {
             let input = BitMatrix::random_seeded(9, cols, 37);
             let stride = input.stride_words().next_multiple_of(width);
             let bytes = if width == 1 {
