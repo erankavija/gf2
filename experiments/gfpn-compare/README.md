@@ -259,7 +259,8 @@ same power-basis coordinates as the flat arm, placing $x^i y^j$ in the slot
 for $z^{2j+i}$.
 
 Each field uses the workload shapes in the frozen grid above plus
-`rref/n256-full-rank`, in both the one-core and core-set budgets. All carriers
+`rref/n64-full-rank`, `rref/n256-full-rank` and `rref/n1024-full-rank`, in
+both the one-core and core-set budgets. All carriers
 for a cell share the same fixtures and references.
 
 ```sh

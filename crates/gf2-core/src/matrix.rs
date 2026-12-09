@@ -186,6 +186,29 @@ fn transpose_route_resolved(
 ///
 /// `Debug` reports the dimensions without formatting matrix entries. Use
 /// `Display` (`format!("{matrix}")`) when the full contents are needed.
+///
+/// [`Self::rref`] returns the reduced matrix and rank. [`Self::rref_with_metadata`]
+/// also returns the pivot columns and row permutation. For a square system,
+/// [`Self::solve`] and [`Self::inv`] return `None` when the matrix is singular.
+///
+/// # Examples
+///
+/// Construct a generator for the length-three repetition code from its parity checks.
+///
+/// ```
+/// use gf2_core::{BitMatrix, BitVec};
+///
+/// let mut h = BitMatrix::zeros(2, 3);
+/// for row in 0..2 {
+///     h.set(row, row, true);
+///     h.set(row, row + 1, true);
+/// }
+/// let (independent_checks, rank) = h.rref();
+/// let generators = independent_checks.nullspace();
+/// assert_eq!(generators.len(), h.cols() - rank);
+/// assert_eq!(generators[0], BitVec::from_bools(&[true; 3]));
+/// assert_eq!(h.matvec(&generators[0]), BitVec::zeros(2));
+/// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct BitMatrix {
     data: Vec<u64>,
@@ -539,7 +562,6 @@ impl BitMatrix {
     }
 
     /// Takes ownership of a validated row-major payload and clears row padding.
-    #[cfg(feature = "io")]
     pub(crate) fn from_row_words(rows: usize, cols: usize, data: Vec<u64>) -> Self {
         let stride_words = cols.div_ceil(64);
         debug_assert_eq!(rows.checked_mul(stride_words), Some(data.len()));
@@ -605,7 +627,6 @@ impl BitMatrix {
 
     /// Returns a contiguous immutable slice spanning `row_count` rows from
     /// `row_start`, in row-major (`stride_words`-strided) layout.
-    #[cfg(feature = "simd")]
     #[inline]
     pub(crate) fn row_words_block(&self, row_start: usize, row_count: usize) -> &[u64] {
         &self.data[self.row_block_words(row_start, row_count)]

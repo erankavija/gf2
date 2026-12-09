@@ -205,7 +205,7 @@ mod tests {
                     .iter()
                     .filter(|cell| cell.field == Field::ALL[0])
                     .count()
-                    + 1
+                    + crate::grid::OFF_GRID_EXTRA_WORKLOADS.len()
             );
         }
         Ok(())

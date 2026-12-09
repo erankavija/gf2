@@ -128,6 +128,33 @@ match a.inv() {
 For rank-deficient systems, compose `row_echelon` and `nullspace` from the
 same PLE module.
 
+## Reduce a packed binary matrix
+
+For a packed binary parity-check matrix `h`, the reduced matrix and rank
+give a basis of independent checks and the code dimension. Dense
+`FieldMatrix` has the same two RREF methods.
+
+```rust
+let (reduced, rank) = h.rref();
+let dimension = h.cols() - rank;
+// The first `rank` rows of `reduced` are independent checks.
+```
+
+To select parity coordinates, request the pivot columns. The row permutation
+also identifies the original checks that supplied the pivots.
+
+```rust
+let form = h.rref_with_metadata();
+let parity_columns = &form.pivot_cols;
+let independent_checks = &form.row_perm.indices()[..form.rank];
+```
+
+Both methods search from the left. On `BitMatrix`,
+`h.rref_with_order(PivotOrder::RightToLeft)` selects the rightmost independent
+columns as parity coordinates. For square packed matrices, `a.solve(&b)`
+returns the unique solution and `a.inv()` returns the inverse. Both return
+`None` when the matrix is singular.
+
 ## Characteristic polynomial
 
 `charpoly` returns $\chi_C(x) = \det(xI - C)$ as a `FieldPoly<F>`. The

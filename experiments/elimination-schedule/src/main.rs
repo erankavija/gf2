@@ -15,11 +15,11 @@ use experiments_common::{
     publish_atomic, ExecutionLog, RepositoryRoot, RngAlgorithm, RngIdentity, RunRecord,
     Sha256Digest,
 };
-use gf2_core::alg::gauss::{invert, invert_route, invert_with_schedule, InvertRoute};
-use gf2_core::alg::rref::{rref, rref_with_schedule, TableSchedule};
-use gf2_core::matrix::BitMatrix;
+use gf2_core::alg::gauss::{invert_route, InvertRoute};
+use gf2_core::alg::rref::TableSchedule;
 use gf2_core::rng::splitmix64;
 use gf2_core::tuning::host_caches;
+use gf2_core::{BitMatrix, PivotOrder};
 use serde::{Deserialize, Serialize};
 
 /// Multiples of 64, so random rows have no padding bits.
@@ -56,7 +56,7 @@ struct Unit {
     round: usize,
 }
 
-/// An explicit schedule; `None` in its place is the default `rref` or `invert`.
+/// An explicit schedule; `None` in its place is the default `rref` or `inv`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct Schedule {
     bits: usize,
@@ -246,7 +246,7 @@ fn input(shape: Shape, order: usize) -> BitMatrix {
             }
             matrix
         })
-        .find(|matrix| shape != Shape::Invert || rref(matrix, false).rank == order)
+        .find(|matrix| shape != Shape::Invert || matrix.rank() == order)
         .expect("a random square matrix is invertible with probability above 1/4")
 }
 
@@ -254,12 +254,18 @@ fn call(shape: Shape, matrix: &BitMatrix, schedule: Option<Schedule>) {
     let matrix = black_box(matrix);
     let table = |s: Schedule| TableSchedule::new(s.bits, s.budget);
     match (shape, schedule) {
-        (Shape::Rref, None) => drop(black_box(rref(matrix, false))),
-        (Shape::Rref, Some(s)) => drop(black_box(rref_with_schedule(matrix, false, table(s)))),
-        (Shape::RrefRight, None) => drop(black_box(rref(matrix, true))),
-        (Shape::RrefRight, Some(s)) => drop(black_box(rref_with_schedule(matrix, true, table(s)))),
-        (Shape::Invert, None) => drop(black_box(invert(matrix))),
-        (Shape::Invert, Some(s)) => drop(black_box(invert_with_schedule(matrix, table(s)))),
+        (Shape::Rref, None) => drop(black_box(matrix.rref_with_metadata())),
+        (Shape::Rref, Some(s)) => drop(black_box(
+            matrix.rref_with_schedule(PivotOrder::LeftToRight, table(s)),
+        )),
+        (Shape::RrefRight, None) => {
+            drop(black_box(matrix.rref_with_order(PivotOrder::RightToLeft)))
+        }
+        (Shape::RrefRight, Some(s)) => drop(black_box(
+            matrix.rref_with_schedule(PivotOrder::RightToLeft, table(s)),
+        )),
+        (Shape::Invert, None) => drop(black_box(matrix.inv())),
+        (Shape::Invert, Some(s)) => drop(black_box(matrix.inv_with_schedule(table(s)))),
     }
 }
 

@@ -8,7 +8,7 @@ use gf2_coding::llr::Llr;
 use gf2_coding::traits::block::{BinaryBlockCode, BlockEncoder, GeneratorMatrixAccess};
 use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_coding::CodeRate;
-use gf2_core::alg::rref::rref;
+
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -59,7 +59,7 @@ fn assert_code_decodes_the_encoded_message(label: &str, code: LdpcCode, messages
 
 fn is_full_rank(m: usize, n: usize, edges: &[(usize, usize)]) -> bool {
     let h = LdpcCode::from_edges(m, n, edges).tanner_matrix().to_dense();
-    rref(&h, false).rank == m
+    h.rank() == m
 }
 
 /// The first full-rank code `edges` yields over the seeds from [`SEED`] on.

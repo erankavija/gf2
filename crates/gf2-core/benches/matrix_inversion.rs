@@ -1,5 +1,5 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::alg::gauss::invert;
+
 use gf2_core::matrix::BitMatrix;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -17,7 +17,7 @@ fn random_invertible_matrix(n: usize, seed: u64) -> BitMatrix {
             }
         }
 
-        if invert(&m).is_some() {
+        if m.inv().is_some() {
             return m;
         }
     }
@@ -38,7 +38,7 @@ fn bench_inversion(c: &mut Criterion) {
 
         group.bench_with_input(BenchmarkId::from_parameter(size), size, |bench, _| {
             bench.iter(|| {
-                let _inv = invert(black_box(&m));
+                let _inv = black_box(&m).inv();
             });
         });
     }
@@ -61,7 +61,7 @@ fn bench_inversion_success_rate(c: &mut Criterion) {
                         }
                     }
                 }
-                let result = invert(black_box(&m));
+                let result = black_box(&m).inv();
                 black_box(result.is_some())
             });
         });

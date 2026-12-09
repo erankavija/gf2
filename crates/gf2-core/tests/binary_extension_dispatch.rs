@@ -168,8 +168,12 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
             let (wp, wl, we, wr) = wide.ple();
             assert_eq!(r, rank);
             assert_eq!((wp, to_scalar(&wl), to_scalar(&we), wr), (p, l, e, r));
-            let (reduced, r) = wide.rref();
-            assert_eq!((to_scalar(&reduced), r), scalar.rref());
+            let (reduced, expected) = (wide.rref_with_metadata(), scalar.rref_with_metadata());
+            assert_eq!(to_scalar(&reduced.matrix), expected.matrix);
+            assert_eq!(
+                (reduced.rank, reduced.pivot_cols, reduced.row_perm),
+                (expected.rank, expected.pivot_cols, expected.row_perm)
+            );
             assert_eq!(wide.inv().as_ref().map(to_scalar), scalar.inv());
         }
     }

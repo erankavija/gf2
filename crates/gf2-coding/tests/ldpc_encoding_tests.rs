@@ -461,9 +461,9 @@ impl gf2_core::compute::ComputeBackend for CountingBackend {
     fn rref(
         &self,
         matrix: &gf2_core::BitMatrix,
-        pivot_from_right: bool,
-    ) -> gf2_core::alg::rref::RrefResult {
-        self.inner.rref(matrix, pivot_from_right)
+        order: gf2_core::PivotOrder,
+    ) -> gf2_core::Rref<gf2_core::BitMatrix> {
+        self.inner.rref(matrix, order)
     }
     fn matvec(&self, matrix: &gf2_core::BitMatrix, vector: &BitVec) -> BitVec {
         self.inner.matvec(matrix, vector)

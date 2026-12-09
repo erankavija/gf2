@@ -1,7 +1,7 @@
 //! [`ComputeBackend`] on the CPU.
 
 use super::backend::ComputeBackend;
-use crate::{alg::rref::RrefResult, kernels::Backend, BitMatrix, BitVec};
+use crate::{kernels::Backend, BitMatrix, BitVec, PivotOrder, Rref};
 
 /// [`ComputeBackend`] over a kernel backend chosen at construction.
 /// With the `parallel` feature, batch operations use the current Rayon pool,
@@ -66,8 +66,8 @@ impl ComputeBackend for CpuBackend {
         }
     }
 
-    fn rref(&self, matrix: &BitMatrix, pivot_from_right: bool) -> RrefResult {
-        crate::alg::rref::rref(matrix, pivot_from_right)
+    fn rref(&self, matrix: &BitMatrix, order: PivotOrder) -> Rref<BitMatrix> {
+        matrix.rref_with_order(order)
     }
 
     fn matvec(&self, matrix: &BitMatrix, vector: &BitVec) -> BitVec {
@@ -228,7 +228,7 @@ mod tests {
         m.set(2, 0, true);
         m.set(2, 1, true);
 
-        let result = backend.rref(&m, false);
+        let result = backend.rref(&m, PivotOrder::LeftToRight);
         assert_eq!(
             result.rank, 2,
             "Matrix has rank 2 (row 2 = row 0 XOR row 1)"
@@ -247,7 +247,7 @@ mod tests {
         m.set(2, 1, true);
         m.set(2, 2, true);
 
-        let result = backend.rref(&m, false);
+        let result = backend.rref(&m, PivotOrder::LeftToRight);
 
         assert!(result.rank < 3, "Matrix should be rank deficient");
     }
@@ -261,10 +261,10 @@ mod tests {
         let mut rng = thread_rng();
         let m = BitMatrix::random(5, 8, &mut rng);
 
-        let left_pivot = backend.rref(&m, false);
-        let right_pivot = backend.rref(&m, true);
+        let left_pivot = backend.rref(&m, PivotOrder::LeftToRight);
+        let right_pivot = backend.rref(&m, PivotOrder::RightToLeft);
         assert_eq!(left_pivot.rank, right_pivot.rank);
-        assert!(left_pivot.reduced.rows() == m.rows());
-        assert!(right_pivot.reduced.rows() == m.rows());
+        assert!(left_pivot.matrix.rows() == m.rows());
+        assert!(right_pivot.matrix.rows() == m.rows());
     }
 }

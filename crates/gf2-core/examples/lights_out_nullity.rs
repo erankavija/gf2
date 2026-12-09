@@ -21,7 +21,6 @@
 //! theorem checks; `--max-side` (default 64) bounds the conjecture instances.
 //! Elimination costs $O(n^6 / 64)$ word operations on side $n$.
 
-use gf2_core::alg::rref::rref;
 use gf2_core::{BitMatrix, BitPoly};
 use std::collections::BTreeMap;
 
@@ -48,7 +47,7 @@ fn nullity(n: usize) -> usize {
             }
         }
     }
-    n * n - rref(&m, false).rank
+    n * n - m.rank()
 }
 
 /// Sutner's formula for one side. In f_(n+1), the coefficient at n - 2j is

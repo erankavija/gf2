@@ -1,6 +1,6 @@
 //! `BitMatrix` inversion over GF(2).
 
-use gf2_core::alg::gauss::{invert, invert_m4ri, invert_scalar, invert_with_schedule};
+use gf2_core::alg::gauss::invert_scalar;
 use gf2_core::alg::m4rm::multiply;
 use gf2_core::alg::rref::TableSchedule;
 use gf2_core::matrix::BitMatrix;
@@ -9,7 +9,7 @@ use proptest::prelude::*;
 #[test]
 fn test_invert_identity() {
     let id = BitMatrix::identity(3);
-    let inv = invert(&id).expect("identity should be invertible");
+    let inv = id.inv().expect("identity should be invertible");
 
     assert_eq!(inv.rows(), 3);
     assert_eq!(inv.cols(), 3);
@@ -31,7 +31,7 @@ fn test_invert_identity() {
 #[test]
 fn test_invert_singular_zero() {
     let m = BitMatrix::zeros(3, 3);
-    let inv = invert(&m);
+    let inv = m.inv();
 
     assert!(inv.is_none(), "zero matrix should not be invertible");
 }
@@ -45,7 +45,7 @@ fn test_invert_singular_duplicate_rows() {
     m.set(1, 1, true);
     m.set(2, 2, true);
 
-    let inv = invert(&m);
+    let inv = m.inv();
 
     assert!(
         inv.is_none(),
@@ -61,7 +61,7 @@ fn test_invert_simple_2x2() {
     m.set(0, 1, true);
     m.set(1, 0, true);
 
-    let inv = invert(&m).expect("should be invertible");
+    let inv = m.inv().expect("should be invertible");
 
     let product = multiply(&m, &inv);
 
@@ -92,7 +92,7 @@ fn test_invert_and_verify_3x3() {
     m.set(2, 0, true);
     m.set(2, 1, true);
 
-    let inv = invert(&m).expect("should be invertible");
+    let inv = m.inv().expect("should be invertible");
 
     let product = multiply(&m, &inv);
 
@@ -119,7 +119,7 @@ fn test_invert_random_4x4() {
             m.set(r, c, !m.get(r, c));
         }
 
-        if let Some(inv) = invert(&m) {
+        if let Some(inv) = m.inv() {
             let product = multiply(&m, &inv);
 
             for r in 0..4 {
@@ -150,7 +150,7 @@ fn test_invert_random_8x8() {
             m.set(r, c, !m.get(r, c));
         }
 
-        if let Some(inv) = invert(&m) {
+        if let Some(inv) = m.inv() {
             let product = multiply(&m, &inv);
 
             for r in 0..8 {
@@ -169,11 +169,11 @@ fn test_invert_random_8x8() {
 fn test_invert_various_sizes() {
     let mut m1 = BitMatrix::identity(1);
     m1.set(0, 0, true);
-    let inv1 = invert(&m1).expect("1x1 [1] should be invertible");
+    let inv1 = m1.inv().expect("1x1 [1] should be invertible");
     assert!(inv1.get(0, 0));
 
     let m5 = BitMatrix::identity(5);
-    let inv5 = invert(&m5).expect("5x5 identity should be invertible");
+    let inv5 = m5.inv().expect("5x5 identity should be invertible");
 
     for r in 0..5 {
         for c in 0..5 {
@@ -183,11 +183,15 @@ fn test_invert_various_sizes() {
 }
 
 #[test]
+#[should_panic(expected = "coefficient matrix must be square")]
 fn test_invert_non_square() {
-    let m = BitMatrix::zeros(3, 4);
-    let inv = invert(&m);
+    let _ = BitMatrix::zeros(3, 4).inv();
+}
 
-    assert!(inv.is_none(), "non-square matrix should not be invertible");
+#[test]
+#[should_panic(expected = "coefficient matrix must be square")]
+fn test_invert_with_schedule_non_square() {
+    let _ = BitMatrix::zeros(3, 4).inv_with_schedule(TableSchedule::for_shape(3, 8));
 }
 
 #[test]
@@ -202,8 +206,8 @@ fn test_invert_property_double_inverse() {
     m.set(2, 0, true);
     m.set(2, 1, true);
 
-    let inv = invert(&m).expect("should be invertible");
-    let inv_inv = invert(&inv).expect("inverse should also be invertible");
+    let inv = m.inv().expect("should be invertible");
+    let inv_inv = inv.inv().expect("inverse should also be invertible");
 
     for r in 0..3 {
         for c in 0..3 {
@@ -217,16 +221,16 @@ fn boundary_sizes() -> Vec<usize> {
 }
 
 #[test]
-fn test_invert_m4ri_bit_exact_with_scalar_on_boundaries() {
+fn test_blocked_inverse_bit_exact_with_scalar_on_boundaries() {
     // Identity is invertible at every boundary, so this exercises every size
     // without needing seed-driven random search.
     for n in boundary_sizes() {
         let id = BitMatrix::identity(n);
         let scalar = invert_scalar(&id);
-        let m4ri = invert_m4ri(&id);
+        let m4ri = id.inv_with_schedule(TableSchedule::for_shape(n, 2 * n));
         assert_eq!(scalar, m4ri, "identity at n={n}: scalar vs m4ri");
         assert_eq!(
-            invert(&id),
+            id.inv(),
             scalar,
             "dispatch at n={n}: must equal scalar (== m4ri)"
         );
@@ -258,7 +262,7 @@ fn table_schedules_invert_like_scalar() {
                 for table_bytes in schedule_budgets(n, table_bits) {
                     let schedule = TableSchedule::new(table_bits, table_bytes);
                     assert_eq!(
-                        invert_with_schedule(&m, schedule),
+                        m.inv_with_schedule(schedule),
                         scalar,
                         "n={n} seed={seed} {schedule:?}"
                     );
@@ -282,11 +286,7 @@ fn table_schedules_reject_singular_like_scalar() {
         for table_bits in 1..=10 {
             for table_bytes in schedule_budgets(n, table_bits) {
                 let schedule = TableSchedule::new(table_bits, table_bytes);
-                assert_eq!(
-                    invert_with_schedule(&m, schedule),
-                    None,
-                    "n={n} {schedule:?}"
-                );
+                assert_eq!(m.inv_with_schedule(schedule), None, "n={n} {schedule:?}");
             }
         }
     }
@@ -312,12 +312,12 @@ fn table_schedules_reject_dependent_boundary_columns() {
                 for table_bytes in [0, usize::MAX] {
                     let schedule = TableSchedule::new(table_bits, table_bytes);
                     assert_eq!(
-                        invert_with_schedule(&m, schedule),
+                        m.inv_with_schedule(schedule),
                         scalar,
                         "n={n} copy={copy} {schedule:?}"
                     );
                     assert_eq!(
-                        invert_with_schedule(&singular, schedule),
+                        singular.inv_with_schedule(schedule),
                         None,
                         "n={n} copy={copy} {schedule:?}"
                     );
@@ -329,7 +329,7 @@ fn table_schedules_reject_dependent_boundary_columns() {
 
 proptest! {
     #[test]
-    fn prop_invert_m4ri_equals_gauss(
+    fn prop_blocked_inverse_equals_gauss(
         n in prop_oneof![
             Just(1usize), Just(7), Just(8), Just(9), Just(15), Just(16),
             Just(31), Just(32), Just(63), Just(64), Just(65), Just(127),
@@ -339,7 +339,7 @@ proptest! {
     ) {
         let m = BitMatrix::random_seeded(n, n, seed);
         let scalar = invert_scalar(&m);
-        let m4ri = invert_m4ri(&m);
+        let m4ri = m.inv_with_schedule(TableSchedule::for_shape(n, 2 * n));
         prop_assert_eq!(scalar.clone(), m4ri.clone(),
             "scalar vs m4ri mismatch at n={}, seed={}", n, seed);
         if let Some(inv) = m4ri {
@@ -360,7 +360,7 @@ fn test_invert_permutation_matrix() {
     m.set(1, 1, true);
     m.set(2, 0, true);
 
-    let inv = invert(&m).expect("permutation matrix should be invertible");
+    let inv = m.inv().expect("permutation matrix should be invertible");
 
     let product = multiply(&m, &inv);
     for r in 0..3 {

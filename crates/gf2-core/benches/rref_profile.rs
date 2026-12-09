@@ -1,6 +1,5 @@
 // Profiling harness for RREF.
 
-use gf2_core::alg::rref::rref;
 use gf2_core::matrix::BitMatrix;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -28,7 +27,7 @@ fn main() {
     println!("Running 100 iterations for profiling...");
 
     for _ in 0..100 {
-        let _result = black_box(rref(black_box(&m), false));
+        let _result = black_box(black_box(&m).rref_with_metadata());
     }
 
     println!("Complete!");

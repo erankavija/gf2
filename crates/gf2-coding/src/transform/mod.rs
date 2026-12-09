@@ -2294,20 +2294,12 @@ fn reduce_to_rref_basis<F, M: SymbolMatrix<F>>(
 where
     F: FieldIdentity,
 {
-    let (rref, rank) = if candidate.rows() == 0 || candidate.cols() == 0 {
-        (candidate, 0)
-    } else {
-        candidate.rref()
-    };
-    let mut pivot_columns = Vec::with_capacity(rank);
-    let mut start = 0;
-    for row in 0..rank {
-        let pivot = (start..rref.cols())
-            .find(|&column| !rref.get(row, column).is_zero())
-            .expect("RREF pivot row must have a leading entry");
-        pivot_columns.push(pivot);
-        start = pivot + 1;
-    }
+    let gf2_core::Rref {
+        matrix: rref,
+        rank,
+        pivot_cols: pivot_columns,
+        ..
+    } = candidate.rref_with_metadata();
 
     let generator = if TypeId::of::<M>() == TypeId::of::<BitMatrix>()
         && TypeId::of::<F>() == TypeId::of::<gf2_core::gfp::Fp<2>>()

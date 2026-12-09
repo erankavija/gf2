@@ -1,4 +1,5 @@
-use gf2_core::alg::gauss::{invert, invert_m4ri, invert_route, invert_scalar, InvertRoute};
+use gf2_core::alg::gauss::{invert_route, invert_scalar, InvertRoute};
+use gf2_core::alg::rref::TableSchedule;
 #[path = "support/core_tuning.rs"]
 mod support;
 
@@ -34,15 +35,17 @@ support::fresh_tuning_test!(installed_dense_inverse_profile_moves_both_routes, {
     // takes the scalar arm only under the installed profile.
     let below_m4ri_id = BitMatrix::identity(below_m4ri);
     assert_eq!(
-        invert(&below_m4ri_id).unwrap(),
+        below_m4ri_id.inv().unwrap(),
         invert_scalar(&below_m4ri_id).unwrap(),
         "n={below_m4ri} should dispatch to the scalar arm under the installed profile"
     );
 
     let at_m4ri_id = BitMatrix::identity(m4ri_min_dim);
     assert_eq!(
-        invert(&at_m4ri_id).unwrap(),
-        invert_m4ri(&at_m4ri_id).unwrap(),
+        at_m4ri_id.inv().unwrap(),
+        at_m4ri_id
+            .inv_with_schedule(TableSchedule::for_shape(m4ri_min_dim, 2 * m4ri_min_dim))
+            .unwrap(),
         "n={m4ri_min_dim} should dispatch to the M4RM arm under the installed profile"
     );
 
