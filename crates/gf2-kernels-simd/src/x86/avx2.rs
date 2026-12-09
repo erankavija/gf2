@@ -63,7 +63,7 @@ unsafe fn avx2_xor_into(dst: &mut [u64], src: &[u64]) {
 unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u64]]) {
     let slices: [&[u64]; N] = core::array::from_fn(|k| *sources.get_unchecked(k));
     let len = slices.iter().fold(dst.len(), |len, s| len.min(s.len()));
-    xor_sources_raw(dst.as_mut_ptr(), slices.map(<[u64]>::as_ptr), len, 0);
+    xor_sources_raw(dst.as_mut_ptr(), slices.map(<[u64]>::as_ptr), len);
 }
 
 /// # Safety
@@ -71,43 +71,54 @@ unsafe fn avx2_xor_sources_into<const N: usize>(dst: &mut [u64], sources: &[&[u6
 /// The host supports AVX2. `dst` and every source are aligned to `u64`, and
 /// all their `len` words are initialized; `dst` is valid for reads and writes
 /// of `len` words that nothing else accesses during the call, and each source
-/// is valid for reads of `len` words. The scalar prefix is either zero
-/// or `len % VECTOR_WORDS`.
+/// is valid for reads of `len` words.
 #[target_feature(enable = "avx2")]
 #[inline]
-unsafe fn xor_sources_raw<const N: usize>(
-    dst_ptr: *mut u64,
-    src: [*const u64; N],
-    len: usize,
-    prefix: usize,
-) {
-    let mut i = prefix;
-    while i + 8 <= len {
-        let mut lo = loadu(dst_ptr.add(i).cast());
-        let mut hi = loadu(dst_ptr.add(i + 4).cast());
-        for s in src {
-            lo = _mm256_xor_si256(lo, loadu(s.add(i).cast()));
-            hi = _mm256_xor_si256(hi, loadu(s.add(i + 4).cast()));
-        }
-        storeu(dst_ptr.add(i).cast(), lo);
-        storeu(dst_ptr.add(i + 4).cast(), hi);
-        i += 8;
-    }
-    if i + 4 <= len {
-        let mut acc = loadu(dst_ptr.add(i).cast());
-        for s in src {
-            acc = _mm256_xor_si256(acc, loadu(s.add(i).cast()));
-        }
-        storeu(dst_ptr.add(i).cast(), acc);
-        i += 4;
-    }
-    let scalar = if prefix == 0 { i..len } else { 0..prefix };
-    for i in scalar {
+unsafe fn xor_sources_raw<const N: usize>(dst_ptr: *mut u64, src: [*const u64; N], len: usize) {
+    let vectors = len / VECTOR_WORDS;
+    xor_full_vectors(dst_ptr, src, vectors / 2, !vectors.is_multiple_of(2));
+    let mut i = vectors * VECTOR_WORDS;
+    while i < len {
         let mut acc = *dst_ptr.add(i);
         for s in src {
             acc ^= *s.add(i);
         }
         *dst_ptr.add(i) = acc;
+        i += 1;
+    }
+}
+
+/// # Safety
+///
+/// As for `xor_sources_raw`, over `2 * pairs + usize::from(odd)` full vectors.
+#[target_feature(enable = "avx2")]
+#[inline]
+unsafe fn xor_full_vectors<const N: usize>(
+    dst: *mut u64,
+    src: [*const u64; N],
+    pairs: usize,
+    odd: bool,
+) {
+    let mut i = 0;
+    while i < pairs {
+        let at = i * (2 * VECTOR_WORDS);
+        let mut a = loadu(dst.add(at).cast());
+        let mut b = loadu(dst.add(at + VECTOR_WORDS).cast());
+        for source in src {
+            a = _mm256_xor_si256(a, loadu(source.add(at).cast()));
+            b = _mm256_xor_si256(b, loadu(source.add(at + VECTOR_WORDS).cast()));
+        }
+        storeu(dst.add(at).cast(), a);
+        storeu(dst.add(at + VECTOR_WORDS).cast(), b);
+        i += 1;
+    }
+    if odd {
+        let at = pairs * (2 * VECTOR_WORDS);
+        let mut a = loadu(dst.add(at).cast());
+        for source in src {
+            a = _mm256_xor_si256(a, loadu(source.add(at).cast()));
+        }
+        storeu(dst.add(at).cast(), a);
     }
 }
 
@@ -130,34 +141,85 @@ unsafe fn avx2_xor_table_rows<const N: usize>(
     bits: usize,
     suffix: usize,
 ) {
-    use crate::table_rows::{table_index, window, PREFETCH_ROWS};
+    macro_rules! update {
+        ($remainder:literal) => {
+            table_rows_with_remainder::<N, $remainder>(
+                rows,
+                stride,
+                lo,
+                first_word,
+                pivot_mask,
+                tables,
+                table_stride,
+                bits,
+                suffix,
+            )
+        };
+    }
+    // Every row has the same partial vector. Select its width once per batch.
+    match suffix % VECTOR_WORDS {
+        0 => update!(0),
+        1 => update!(1),
+        2 => update!(2),
+        _ => update!(3),
+    }
+}
+
+/// # Safety
+///
+/// As for `avx2_xor_table_rows`, and `PREFIX == suffix % VECTOR_WORDS`.
+#[allow(clippy::too_many_arguments)]
+#[target_feature(enable = "avx2")]
+unsafe fn table_rows_with_remainder<const N: usize, const PREFIX: usize>(
+    rows: &mut [u64],
+    stride: usize,
+    lo: usize,
+    first_word: usize,
+    pivot_mask: u64,
+    tables: &[u64],
+    table_stride: usize,
+    bits: usize,
+    suffix: usize,
+) {
+    use crate::table_rows::{table_index, PREFETCH_ROWS};
     let (first, shift) = (lo / 64, lo % 64);
-    let count = rows.len() / stride;
-    let base = rows.as_mut_ptr();
-    let tables = tables.as_ptr().add(table_stride - suffix);
-    // Padded entries and rows end on a vector boundary. Peel their common
-    // partial vector so full vectors stream forward at matching addresses.
-    let prefix = if table_stride == suffix {
-        0
+    let vectors = suffix / VECTOR_WORDS;
+    let tables = tables.as_ptr().add(table_stride - suffix + PREFIX);
+    let high = usize::from(first + 1 < stride);
+    // When the key ends in the final word its missing high bits are zero.
+    let mask = if high == 0 {
+        pivot_mask & (u64::MAX >> shift)
     } else {
-        suffix % VECTOR_WORDS
+        pivot_mask
     };
-    for row in 0..count {
-        let ahead = row.saturating_add(PREFETCH_ROWS).min(count - 1);
-        crate::prefetch_read_l1(base.add(ahead * stride + first).cast());
-        let row = base.add(row * stride);
-        let pattern = window(
-            core::slice::from_raw_parts(row.add(first), (stride - first).min(2)),
-            shift,
-        ) & pivot_mask;
+    for row in rows.chunks_exact_mut(stride) {
+        let key = row.as_ptr().add(first);
+        crate::prefetch_read_l1(key.wrapping_add(PREFETCH_ROWS.wrapping_mul(stride)).cast());
+        let pair = (*key as u128) | ((*key.add(high) as u128) << 64);
+        let pattern = (pair >> shift) as u64 & mask;
         if pattern == 0 {
             continue;
         }
-        let src = core::array::from_fn(|group| {
+        let src: [*const u64; N] = core::array::from_fn(|group| {
             let entry = (group << bits) | table_index(pattern, group * bits, bits);
             tables.add(entry * table_stride)
         });
-        xor_sources_raw::<N>(row.add(first_word), src, suffix, prefix);
+        let dst = row.as_mut_ptr().add(first_word + PREFIX);
+        // Full vectors follow the common partial vector at the start of the
+        // suffix. Compact entries permit the same unaligned loads.
+        xor_full_vectors(dst, src, vectors / 2, !vectors.is_multiple_of(2));
+        if PREFIX >= 2 {
+            let mut value = _mm_loadu_si128(dst.sub(2).cast());
+            for source in src {
+                value = _mm_xor_si128(value, _mm_loadu_si128(source.sub(2).cast()));
+            }
+            _mm_storeu_si128(dst.sub(2).cast(), value);
+        }
+        if PREFIX & 1 != 0 {
+            *dst.sub(PREFIX) ^= src
+                .into_iter()
+                .fold(0, |sum, source| sum ^ *source.sub(PREFIX));
+        }
     }
 }
 
@@ -182,7 +244,6 @@ unsafe fn avx2_xor_table_rows_indexed(
                 base.add(row * stride),
                 [tables.as_ptr().add(key * suffix)],
                 suffix,
-                0,
             );
         }
     }
