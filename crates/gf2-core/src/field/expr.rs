@@ -1629,14 +1629,14 @@ impl<F: FiniteField> Mul<&FieldVec<F>> for &FieldMatrix<F> {
 // Slice parameters let the vectorized loop assume `dst` and `src` do not
 // overlap; through the matrix references it checks overlap at run time.
 #[inline]
-fn add_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
+pub(crate) fn add_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
     for (x, y) in dst.iter_mut().zip(src) {
         *x += y;
     }
 }
 
 #[inline]
-fn sub_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
+pub(crate) fn sub_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
     for (x, y) in dst.iter_mut().zip(src) {
         *x -= y;
     }

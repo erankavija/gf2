@@ -23,6 +23,8 @@
 //! `try_panel_gemm`.
 
 #[cfg(not(verify_lean))]
+use crate::field::expr::{add_slices, sub_slices};
+#[cfg(not(verify_lean))]
 use crate::field::matrix::{
     gemm_nonempty_into, FieldMatrix, MatViewMut, QuietObservations, RecordObservations,
     GEMM_COL_TILE, GEMM_ROW_TILE,
@@ -31,7 +33,6 @@ use crate::field::matrix::{
 use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
 #[cfg(not(verify_lean))]
 use crate::field::vec::{scale_slice, FieldVec};
-#[cfg(not(verify_lean))]
 use crate::field::FiniteField;
 #[cfg(not(verify_lean))]
 use crate::matrix_like::MatrixLike;
@@ -1630,17 +1631,12 @@ fn scaled_add_assign<B: FiniteField>(dst: &mut [B], factor: &B, src: &[B], scrat
     if factor.is_zero() {
         return;
     }
-    let terms = dst.iter_mut().zip(src);
     if factor.is_one() {
-        for (x, y) in terms {
-            *x += y;
-        }
+        add_slices(dst, src);
     } else if (-factor.clone()).is_one() {
-        for (x, y) in terms {
-            *x = x.clone() - y;
-        }
+        sub_slices(dst, src);
     } else {
-        for (x, y) in terms {
+        for (x, y) in dst.iter_mut().zip(src) {
             x.mul_add_assign(factor, y, scratch);
         }
     }
