@@ -129,7 +129,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     fn inv_native(&self) -> Option<Self> {
-        let held = self.clone().ple();
+        let held = self
+            .clone()
+            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
         EliminationWorkspace::<F>::with(|w, u| held.inv_in(&mut w.block, u))
     }
 

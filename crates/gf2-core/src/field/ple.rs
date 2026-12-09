@@ -4,9 +4,9 @@
 
 use super::matrix::{SchurProduct, UpdateBuffers, UpdateWorkspace};
 use super::panel_gemm::WorkspacePart;
-use crate::alg::rref::Rref;
 #[cfg(not(verify_lean))]
 use super::FlatPresentation;
+use crate::alg::rref::Rref;
 use crate::field::matrix::{
     gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
 };
@@ -1167,7 +1167,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// The remaining columns are the last `m − r` columns of the identity.
     fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
         let (m, n) = self.shape();
-        let held = self.clone().ple_with_policy::<RecordObservations>(SchurProduct::Fused);
+        let held = self
+            .clone()
+            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
         let r = held.rank();
         let (p, l, e) = held.into_factors();
         let zero = self.get(0, 0).zero_like();

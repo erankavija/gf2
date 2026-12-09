@@ -57,8 +57,10 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T)
             mapped(&s.matmul(&SparseFieldMatrix::from_dense(&b)).to_dense()).to_sparse()
         );
         assert_eq!(ts.rref(), mapped(&s.rref().to_dense()).to_sparse());
-        let (p, l, e, rank) = a.ple();
-        let (tp, tl, te, tr) = ta.ple();
+        let (held, thold) = (a.clone().ple(), ta.clone().ple());
+        let (rank, tr) = (held.rank(), thold.rank());
+        let (p, l, e) = held.into_factors();
+        let (tp, tl, te) = thold.into_factors();
         assert_eq!(tp.apply(&gemm(&tl, &te)), ta);
         assert_eq!((tp, tl, te, tr), (p, mapped(&l), mapped(&e), rank));
         let (r, rank) = a.rref();
@@ -286,7 +288,7 @@ fn check_entries(n: usize, flat: bool) {
     let b = FieldVec::from(vec![T::one(); n]);
     let csr = a.to_sparse();
     expect_route!(flat, gemm(&a, &a));
-    expect_route!(flat, a.ple());
+    expect_route!(flat, a.clone().ple());
     expect_route!(flat, a.rref());
     expect_route!(flat, a.rref_with_transform());
     expect_route!(flat, a.inv());
@@ -310,7 +312,7 @@ fn structural_tower_dispatch() {
     for n in [8, 16] {
         let a = FieldMatrix::<QuadraticExt<QuadraticOverCubic<31, 3>>>::identity(n);
         expect_route!(false, gemm(&a, &a));
-        expect_route!(false, a.ple());
+        expect_route!(false, a.clone().ple());
         expect_route!(false, a.rref_with_transform());
         if n == 8 {
             expect_route!(false, a.rref());
