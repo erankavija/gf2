@@ -180,7 +180,11 @@ fn octic_on_worker() {
         .build()
         .unwrap()
         .install(|| {
-            check_warm_consuming_ple(&a, n * n * size_of::<F>() / 2);
+            // Each unit pivot needs a polynomial inverse. Bound the matrix
+            // temporaries separately from those field-arithmetic allocations.
+            let (_, inverse) = count(|| std::hint::black_box(F::one()).inv().unwrap());
+            let half_matrix = n * n * size_of::<F>() / 2;
+            check_warm_consuming_ple(&a, n * inverse.bytes as usize + half_matrix - 1);
         });
 }
 
