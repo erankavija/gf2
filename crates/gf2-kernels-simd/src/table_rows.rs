@@ -105,21 +105,24 @@ pub fn xor_table_rows_scalar(
         return;
     };
     let (first, shift) = (lo / 64, lo % 64);
+    let key = first - first_word;
     let count = rows.len() / stride;
+    // Each entry's XOR suffix is its last `suffix` words.
+    let tables = &tables[table_stride - suffix..];
     let mut sources: [&[u64]; 8] = [&[]; 8];
     for row in 0..count {
         let ahead = row.saturating_add(PREFETCH_ROWS).min(count - 1);
         crate::prefetch_read_l1(core::ptr::from_ref(&rows[ahead * stride + first]).cast());
-        let dst = &mut rows[row * stride..][..stride];
-        let pattern = window(&dst[first..], shift) & pivot_mask;
+        let dst = &mut rows[row * stride + first_word..][..suffix];
+        let pattern = window(&dst[key..], shift) & pivot_mask;
         if pattern == 0 {
             continue;
         }
         for (group, slot) in sources[..groups].iter_mut().enumerate() {
             let row = (group << bits) | table_index(pattern, group * bits, bits);
-            *slot = &tables[row * table_stride..][table_stride - suffix..table_stride];
+            *slot = &tables[row * table_stride..][..suffix];
         }
-        xor_source_chunk(&mut dst[first_word..], &sources[..groups]);
+        xor_source_chunk(dst, &sources[..groups]);
     }
 }
 
