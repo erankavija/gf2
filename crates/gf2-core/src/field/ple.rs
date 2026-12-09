@@ -263,9 +263,19 @@ impl<F: FiniteField> PleWorkspace<F> {
 
 #[inline]
 fn scale_pivot_column<F: FiniteField>(a: &mut MatViewMut<'_, F>, rank: usize, col: usize, inv: &F) {
-    for k in (rank + 1)..a.rows() {
-        a.row_slice_mut(k)[col] *= inv;
+    let (data, stride, row_offset, col_offset, rows, _) = a.raw_parts_mut();
+    if rank + 1 == rows {
+        return;
     }
+    let col = col_offset + col;
+    let first = (row_offset + rank + 1) * stride + col;
+    let last = (row_offset + rows - 1) * stride + col;
+    // Ending at the last selected entry leaves full strides in the prefix.
+    let (last, prefix) = data[first..=last].split_last_mut().unwrap();
+    for row in prefix.chunks_exact_mut(stride) {
+        row[0] *= inv;
+    }
+    *last *= inv;
 }
 
 #[inline]
@@ -1672,12 +1682,17 @@ mod tests {
             let inverse = pivot.inv().unwrap();
             let mut a = FieldMatrix::new(4, 4, pivot.clone());
             let mut window = a.submat_mut(1.., 1..3);
-            let (_, counts) = count(|| scale_pivot_column(&mut window, 0, 0, &inverse));
+            let (_, counts) = count(|| {
+                scale_pivot_column(&mut window, 0, 0, &inverse);
+                scale_pivot_column(&mut window, 1, 1, &inverse);
+                scale_pivot_column(&mut window, 2, 0, &inverse);
+            });
             assert!(counts.is_zero(), "{counts:?}");
 
             let mut expected = FieldMatrix::new(4, 4, pivot.clone());
             expected.set(2, 1, pivot.one_like());
             expected.set(3, 1, pivot.one_like());
+            expected.set(3, 2, pivot.one_like());
             assert_eq!(a, expected);
         }
 
