@@ -38,14 +38,13 @@ impl BitMatrix {
     /// and row permutation. See [`Self::rref_with_order`] for the cost.
     #[inline]
     pub fn rref(&self) -> (Self, usize) {
-        let mut matrix = self.clone();
-        let rank = if self.rows() == 0 || self.cols() == 0 {
-            0
-        } else {
-            let schedule = TableSchedule::for_shape(self.rows(), self.cols());
-            ascending_rank(&mut matrix, self.cols(), schedule)
-        };
-        (matrix, rank)
+        if self.rows() == 0 || self.cols() == 0 {
+            return (self.clone(), 0);
+        }
+        let mut storage = Vec::new();
+        let (work, rank) = EliminationRows::reduced(&mut storage, self);
+        let stride = work.stride;
+        (compact(storage, self, stride), rank)
     }
 
     /// Returns the left-to-right [`Self::rref`] together with ascending pivot
@@ -92,11 +91,12 @@ impl BitMatrix {
             };
         }
 
-        let mut work = self.clone();
+        let mut storage = Vec::new();
+        let mut work = EliminationRows::from_matrix(&mut storage, self);
         let mut row_perm: Vec<_> = (0..m).collect();
         let swap = |a, b| row_perm.swap(a, b);
         let mut pivot_cols = if order == PivotOrder::RightToLeft {
-            blocked_elimination::<false>(&mut work, n, |i| n - 1 - i, schedule.bits(), swap)
+            blocked_rows::<false>(&mut work, n, |i| n - 1 - i, schedule.bits(), swap)
         } else {
             ascending_elimination(&mut work, n, schedule, swap)
         };
@@ -108,8 +108,9 @@ impl BitMatrix {
                 work.swap_rows(row, rank - row - 1);
             }
         }
+        let stride = work.stride;
         Rref {
-            matrix: work,
+            matrix: compact(storage, self, stride),
             pivot_cols,
             row_perm: Permutation::from_indices(row_perm),
             rank,
@@ -118,7 +119,10 @@ impl BitMatrix {
 
     /// Returns the dimension of the row space, at the cost of one reduction.
     pub fn rank(&self) -> usize {
-        self.rref().1
+        if self.rows() == 0 || self.cols() == 0 {
+            return 0;
+        }
+        EliminationRows::reduced(&mut Vec::new(), self).1
     }
 
     /// Returns a basis of the right null space, one vector per free column
@@ -271,28 +275,196 @@ impl TableSchedule {
     }
 }
 
+/// Measured in words so the scalar layout has unit stride alignment.
+fn vector_words() -> usize {
+    #[cfg(feature = "simd")]
+    if let Some(bundle) = crate::simd::maybe_simd() {
+        return bundle.vector_words;
+    }
+    1
+}
+
+fn alignment_bytes(width: usize) -> usize {
+    if width == 1 {
+        align_of::<u64>()
+    } else {
+        width * size_of::<u64>()
+    }
+}
+
+/// The spare words cover every possible offset from a word-aligned allocation.
+fn reserve_aligned(storage: &mut Vec<u64>, len: usize, width: usize) -> usize {
+    let required = len
+        .checked_add(width - 1)
+        .expect("elimination buffer too large");
+    storage.reserve_exact(required.saturating_sub(storage.len()));
+    storage.as_ptr().align_offset(alignment_bytes(width))
+}
+
+fn aligned_words(storage: &mut Vec<u64>, len: usize, width: usize) -> &mut [u64] {
+    let offset = reserve_aligned(storage, len, width);
+    if storage.len() < offset + len {
+        storage.resize(offset + len, 0);
+    }
+    &mut storage[offset..][..len]
+}
+
+/// Returns the working allocation in the matrix's compact layout.
+fn compact(mut storage: Vec<u64>, matrix: &BitMatrix, stride: usize) -> BitMatrix {
+    let rows = matrix.rows();
+    let words = matrix.stride_words();
+    let offset = storage.len() - rows * stride;
+    if words == stride {
+        if offset != 0 {
+            storage.copy_within(offset.., 0);
+        }
+    } else {
+        for row in 0..rows {
+            let from = offset + row * stride;
+            storage.copy_within(from..from + words, row * words);
+        }
+    }
+    storage.truncate(rows * words);
+    if storage.capacity() != storage.len() {
+        storage.shrink_to_fit();
+    }
+    BitMatrix::from_row_words(rows, matrix.cols(), storage)
+}
+
+pub(super) struct EliminationRows<'a> {
+    data: &'a mut [u64],
+    rows: usize,
+    cols: usize,
+    stride: usize,
+    alignment: usize,
+}
+
+impl<'a> EliminationRows<'a> {
+    fn new(
+        storage: &'a mut Vec<u64>,
+        rows: usize,
+        cols: usize,
+        fill: impl FnOnce(&mut Vec<u64>, usize),
+    ) -> Self {
+        let alignment = vector_words();
+        let stride = cols.div_ceil(64).next_multiple_of(alignment);
+        let len = rows
+            .checked_mul(stride)
+            .expect("elimination matrix too large");
+        storage.clear();
+        let offset = reserve_aligned(storage, len, alignment);
+        storage.resize(offset, 0);
+        fill(storage, stride);
+        let data = &mut storage[offset..];
+        debug_assert_eq!(data.len(), len);
+        #[cfg(test)]
+        tests::observe_layout(data, stride, true);
+        Self {
+            data,
+            rows,
+            cols,
+            stride,
+            alignment,
+        }
+    }
+
+    pub(super) fn zeroed(storage: &'a mut Vec<u64>, rows: usize, cols: usize) -> Self {
+        Self::new(storage, rows, cols, |data, stride| {
+            data.resize(data.len() + rows * stride, 0);
+        })
+    }
+
+    fn from_matrix(storage: &'a mut Vec<u64>, matrix: &BitMatrix) -> Self {
+        Self::new(storage, matrix.rows(), matrix.cols(), |data, stride| {
+            let words = matrix.stride_words();
+            if stride == words {
+                data.extend_from_slice(matrix.row_words_block(0, matrix.rows()));
+            } else {
+                for row in 0..matrix.rows() {
+                    data.extend_from_slice(matrix.row_words(row));
+                    data.resize(data.len() + (stride - words), 0);
+                }
+            }
+        })
+    }
+
+    fn reduced(storage: &'a mut Vec<u64>, matrix: &BitMatrix) -> (Self, usize) {
+        let mut work = Self::from_matrix(storage, matrix);
+        let schedule = TableSchedule::for_shape(matrix.rows(), matrix.cols());
+        let rank = ascending_rank(&mut work, matrix.cols(), schedule);
+        (work, rank)
+    }
+
+    pub(super) fn row_words_mut(&mut self, row: usize) -> &mut [u64] {
+        &mut self.data[row * self.stride..][..self.stride]
+    }
+
+    pub(super) fn row_words(&self, row: usize) -> &[u64] {
+        &self.data[row * self.stride..][..self.stride]
+    }
+
+    fn row_words_block_mut(&mut self, start: usize, count: usize) -> &mut [u64] {
+        &mut self.data[start * self.stride..][..count * self.stride]
+    }
+
+    fn get_unchecked(&self, row: usize, col: usize) -> bool {
+        self.data[row * self.stride + col / 64] & (1 << (col % 64)) != 0
+    }
+
+    fn swap_rows(&mut self, a: usize, b: usize) {
+        if a != b {
+            let (left, right) = self.data.split_at_mut(a.max(b) * self.stride);
+            left[a.min(b) * self.stride..][..self.stride]
+                .swap_with_slice(&mut right[..self.stride]);
+        }
+    }
+
+    fn row_xor_from(&mut self, dst: usize, src: usize, first: usize) {
+        debug_assert_ne!(dst, src);
+        crate::matrix::xor_row_from(self.data, self.stride, dst, src, first);
+    }
+}
+
+fn blocked_elimination<const ASCENDING: bool>(
+    matrix: &mut BitMatrix,
+    cols: usize,
+    column_at: impl Fn(usize) -> usize,
+    block_size: usize,
+    record_swap: impl FnMut(usize, usize),
+) -> Vec<usize> {
+    let rows = matrix.rows();
+    let mut work = EliminationRows {
+        rows,
+        cols: matrix.cols(),
+        stride: matrix.stride_words(),
+        alignment: 1,
+        data: matrix.row_words_block_mut(0, rows),
+    };
+    blocked_rows::<ASCENDING>(&mut work, cols, column_at, block_size, record_swap)
+}
+
 /// For ascending columns the pivot row is zero before its pivot, so updates
 /// may skip whole leading words. An arbitrary order updates the entire row.
-fn blocked_elimination<const ASCENDING: bool>(
-    work: &mut BitMatrix,
+fn blocked_rows<const ASCENDING: bool>(
+    work: &mut EliminationRows<'_>,
     cols: usize,
     column_at: impl Fn(usize) -> usize,
     block_size: usize,
     mut record_swap: impl FnMut(usize, usize),
 ) -> Vec<usize> {
     let block_size = block_size.clamp(1, 10);
-    let mut update = SingleTableUpdate::new(work.stride_words());
+    let mut update = SingleTableUpdate::new(work.stride);
     let mut pivots = Vec::new();
     let mut next = 0;
-    while pivots.len() < work.rows() && next < cols {
+    while pivots.len() < work.rows && next < cols {
         let block_start = pivots.len();
-        while pivots.len() < work.rows() && next < cols && pivots.len() - block_start < block_size {
+        while pivots.len() < work.rows && next < cols && pivots.len() - block_start < block_size {
             let col = column_at(next);
             next += 1;
             let row = pivots.len();
             if !collect_pivot::<ASCENDING>(work, block_start, col, &mut pivots, &mut record_swap)
                 && ASCENDING
-                && row <= work.rows().saturating_mul(3) / 4
+                && row <= work.rows.saturating_mul(3) / 4
                 && !tail_has_nonzero_from(work, row, next)
             {
                 next = cols;
@@ -314,7 +486,7 @@ fn blocked_elimination<const ASCENDING: bool>(
 /// Extends the identity on the stripe's pivot columns if `col` is independent.
 #[inline]
 fn collect_pivot<const ASCENDING: bool>(
-    work: &mut BitMatrix,
+    work: &mut EliminationRows<'_>,
     start: usize,
     col: usize,
     pivots: &mut Vec<usize>,
@@ -334,7 +506,7 @@ fn collect_pivot<const ASCENDING: bool>(
 /// names every pivot row it adds.
 #[inline]
 fn collect_run_pivot(
-    work: &mut BitMatrix,
+    work: &mut EliminationRows<'_>,
     start: usize,
     lo: usize,
     col: usize,
@@ -342,7 +514,7 @@ fn collect_run_pivot(
     record_swap: &mut impl FnMut(usize, usize),
 ) {
     let run = !(u64::MAX << (col - lo));
-    let found = (pivots.len()..work.rows()).find(|&row| {
+    let found = (pivots.len()..work.rows).find(|&row| {
         let mut pending = packed_window(work.row_words(row), lo) & run;
         while pending != 0 {
             let offset = pending.trailing_zeros() as usize;
@@ -360,7 +532,7 @@ fn collect_run_pivot(
 /// stripe's earlier rows.
 #[inline(always)]
 fn adopt_pivot<const ASCENDING: bool>(
-    work: &mut BitMatrix,
+    work: &mut EliminationRows<'_>,
     start: usize,
     src: usize,
     col: usize,
@@ -383,7 +555,11 @@ fn adopt_pivot<const ASCENDING: bool>(
 }
 
 /// Reduces the leading columns in place and returns their rank.
-pub(super) fn ascending_rank(work: &mut BitMatrix, cols: usize, schedule: TableSchedule) -> usize {
+pub(super) fn ascending_rank(
+    work: &mut EliminationRows<'_>,
+    cols: usize,
+    schedule: TableSchedule,
+) -> usize {
     ascending_elimination(work, cols, schedule, |_, _| {}).len()
 }
 
@@ -392,14 +568,14 @@ pub(super) fn ascending_rank(work: &mut BitMatrix, cols: usize, schedule: TableS
 /// Reduced stripe rows give identity columns at the pivots. A window of
 /// destination bits therefore indexes all its tables directly.
 fn ascending_elimination(
-    work: &mut BitMatrix,
+    work: &mut EliminationRows<'_>,
     cols: usize,
     schedule: TableSchedule,
     record_swap: impl FnMut(usize, usize),
 ) -> Vec<usize> {
     let bits = schedule.bits();
-    if schedule.tables(work.stride_words()) == 1 {
-        return blocked_elimination::<true>(work, cols, |i| i, bits, record_swap);
+    if schedule.tables(work.stride) == 1 {
+        return blocked_rows::<true>(work, cols, |i| i, bits, record_swap);
     }
     fused_elimination(work, cols, schedule, record_swap)
 }
@@ -408,16 +584,16 @@ fn ascending_elimination(
 /// so that its single-table path compiles as it would alone.
 #[inline(never)]
 fn fused_elimination(
-    work: &mut BitMatrix,
+    work: &mut EliminationRows<'_>,
     cols: usize,
     schedule: TableSchedule,
     mut record_swap: impl FnMut(usize, usize),
 ) -> Vec<usize> {
     let bits = schedule.bits();
-    let rows = work.rows();
-    let stride = work.stride_words();
+    let rows = work.rows;
+    let stride = work.stride;
     let xor_table_rows = crate::kernels::ops::resolve_xor_table_rows(stride);
-    let mut tables = Vec::new();
+    let mut storage = Vec::new();
     let mut pivots = Vec::new();
     let mut next = 0;
     while pivots.len() < rows && next < cols {
@@ -425,7 +601,8 @@ fn fused_elimination(
         let lo = next;
         let first_word = lo / 64;
         let suffix = stride - first_word;
-        let capacity = bits * schedule.tables(suffix);
+        let table_stride = suffix.next_multiple_of(work.alignment);
+        let capacity = bits * schedule.tables(table_stride);
         let end = cols.min(lo.saturating_add(capacity));
         while pivots.len() < rows && next < end {
             if pivots.len() - start == next - lo {
@@ -439,25 +616,39 @@ fn fused_elimination(
         if !stripe.is_empty() {
             let entries = 1usize << bits;
             let groups = (next - lo).div_ceil(bits);
-            tables.resize((groups << bits) * suffix, 0);
-            for table in tables.chunks_exact_mut(entries * suffix) {
-                table[..suffix].fill(0);
+            let tables = aligned_words(
+                &mut storage,
+                (groups << bits) * table_stride,
+                work.alignment,
+            );
+            for table in tables.chunks_exact_mut(entries * table_stride) {
+                #[cfg(test)]
+                tests::observe_layout(table, table_stride, false);
+                table[..table_stride].fill(0);
             }
             let mut pivot_mask = 0;
             for (row, &col) in stripe.clone().zip(&pivots[stripe.clone()]) {
                 let pos = col - lo;
                 pivot_mask |= 1u64 << pos;
                 let group = pos / bits;
-                let table = &mut tables[group * entries * suffix..][..entries * suffix];
-                extend_table(table, pos % bits, &work.row_words(row)[first_word..]);
+                let table = &mut tables[group * entries * table_stride..][..entries * table_stride];
+                extend_table_suffix(
+                    table,
+                    table_stride,
+                    pos % bits,
+                    &work.row_words(row)[first_word..],
+                );
             }
             for block in [0..start, stripe.end..rows] {
+                let rows = work.row_words_block_mut(block.start, block.len());
                 xor_table_rows(
-                    work.row_words_block_mut(block.start, block.len()),
+                    rows,
                     stride,
                     lo,
+                    first_word,
                     pivot_mask,
-                    &tables,
+                    tables,
+                    table_stride,
                     bits,
                     groups,
                 );
@@ -476,23 +667,31 @@ fn fused_elimination(
 /// Setting `bit` adds `pivot` to each combination of lower bits.
 #[inline]
 pub(super) fn extend_table(table: &mut [u64], bit: usize, pivot: &[u64]) {
-    let words = pivot.len();
+    extend_table_suffix(table, pivot.len(), bit, pivot);
+}
+
+#[inline]
+fn extend_table_suffix(table: &mut [u64], words: usize, bit: usize, pivot: &[u64]) {
+    let skip = words - pivot.len();
     let (lower, upper) = table.split_at_mut((1 << bit) * words);
     for (prev, dst) in lower.chunks_exact(words).zip(upper.chunks_exact_mut(words)) {
-        for i in 0..words {
-            dst[i] = prev[i] ^ pivot[i];
+        let prev = &prev[skip..];
+        let dst = &mut dst[skip..];
+        for i in 0..pivot.len() {
+            let word = if skip == 0 { i } else { pivot.len() - 1 - i };
+            dst[word] = prev[word] ^ pivot[word];
         }
     }
 }
 
-fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -> bool {
-    if start_row >= work.rows() || start_col >= work.cols() {
+fn tail_has_nonzero_from(work: &EliminationRows<'_>, start_row: usize, start_col: usize) -> bool {
+    if start_row >= work.rows || start_col >= work.cols {
         return false;
     }
 
     let start_word = start_col / 64;
     let start_mask = !0u64 << (start_col & 63);
-    for row in start_row..work.rows() {
+    for row in start_row..work.rows {
         let words = work.row_words(row);
         if words[start_word] & start_mask != 0 {
             return true;
@@ -508,13 +707,13 @@ fn tail_has_nonzero_from(work: &BitMatrix, start_row: usize, start_col: usize) -
 /// Outlining this search keeps the consecutive-pivot loop compact.
 #[inline(never)]
 fn find_block_pivot<const ASCENDING: bool>(
-    work: &mut BitMatrix,
+    work: &mut EliminationRows<'_>,
     start: usize,
     start_row: usize,
     col: usize,
     pivots: &[usize],
 ) -> Option<usize> {
-    for row in start_row..work.rows() {
+    for row in start_row..work.rows {
         for (offset, &pivot_col) in pivots.iter().enumerate() {
             if work.get_unchecked(row, pivot_col) {
                 work.row_xor_from(
@@ -557,60 +756,50 @@ impl SingleTableUpdate {
 
     fn eliminate(
         &mut self,
-        work: &mut BitMatrix,
+        work: &mut EliminationRows<'_>,
         start: usize,
         pivots: &[usize],
         first_word: usize,
     ) {
         let bits = pivots.len();
-        let stride = work.stride_words();
-        let suffix = stride - first_word;
+        let stride = work.stride;
+        let table_stride = (stride - first_word).next_multiple_of(work.alignment);
         let end = start + bits;
-        let rows = work.rows();
+        let rows = work.rows;
         let entries = 1 << bits;
         let mask = entries as u64 - 1;
         let first = pivots[0];
         let last = pivots[bits - 1];
         let lo = first.min(last);
         let packed = pivots.windows(2).all(|p| p[0].abs_diff(p[1]) == 1);
-        let direct = packed && lo / 64 == first_word;
-        let shift = lo % 64;
-        let word = lo / 64 - first_word;
-        let crosses_word = packed && shift + bits > 64;
-        // Rotating pivot `i`'s word right by `(col - i) mod 64` moves its
-        // pivot bit to key bit `i`.
-        self.taps.clear();
-        self.taps.extend(pivots.iter().enumerate().map(|(i, &col)| {
-            let rotation = (col.wrapping_sub(i) % 64) as u32;
-            (col / 64 - first_word, rotation, 1u64 << i)
-        }));
-        let taps = &self.taps;
-        let pattern = |suffix: &[u64]| {
-            if packed {
-                let row = &suffix[word..];
-                let window = if crosses_word {
-                    packed_window(row, shift)
-                } else {
-                    row[0] >> shift
-                };
-                (window & mask) as usize
-            } else {
-                let key = taps.iter().fold(0, |key, &(word, rotation, bit)| {
-                    key | suffix[word].rotate_right(rotation) & bit
-                });
-                key as usize
-            }
+        // A packed key outside the first XOR word takes the table-row kernel
+        // only in the padded layout, where that kernel is vectorized; the
+        // compact layout keys each row and takes the indexed kernel.
+        let direct = packed && (lo / 64 == first_word || work.alignment > 1);
+        // A sparse key uses the indexed kernel, whose entries span the entire XOR suffix.
+        let first_word = if packed {
+            first_word
+        } else {
+            stride - table_stride
         };
-
-        self.table.resize(entries * suffix, 0);
-        self.table[..suffix].fill(0);
+        let table = aligned_words(&mut self.table, entries * table_stride, work.alignment);
+        #[cfg(test)]
+        tests::observe_layout(table, table_stride, false);
+        table[..table_stride].fill(0);
         for bit in 0..bits {
             let row = if packed && first > last {
                 end - 1 - bit
             } else {
                 start + bit
             };
-            extend_table(&mut self.table, bit, &work.row_words(row)[first_word..]);
+            extend_table_suffix(table, table_stride, bit, &work.row_words(row)[first_word..]);
+        }
+        self.taps.clear();
+        if !packed {
+            self.taps.extend(pivots.iter().enumerate().map(|(i, &col)| {
+                let rotation = (col.wrapping_sub(i) % 64) as u32;
+                (col / 64, rotation, 1u64 << i)
+            }));
         }
         let mut update = |range: std::ops::Range<usize>| {
             if range.is_empty() {
@@ -618,15 +807,31 @@ impl SingleTableUpdate {
             }
             let block = work.row_words_block_mut(range.start, range.len());
             if direct {
-                (self.xor_rows)(block, stride, lo, mask, &self.table, bits, 1);
+                (self.xor_rows)(
+                    block,
+                    stride,
+                    lo,
+                    first_word,
+                    mask,
+                    table,
+                    table_stride,
+                    bits,
+                    1,
+                );
                 return;
             }
             self.indices.resize(range.len(), 0);
             let keyed = block.chunks_exact(stride).zip(&mut self.indices);
             for (row, index) in keyed {
-                *index = pattern(&row[first_word..]);
+                *index = if packed {
+                    (packed_window(row, lo) & mask) as usize
+                } else {
+                    self.taps.iter().fold(0, |key, &(word, rotation, bit)| {
+                        key | row[word].rotate_right(rotation) & bit
+                    }) as usize
+                };
             }
-            (self.xor_rows_indexed)(block, stride, first_word, &self.indices, &self.table);
+            (self.xor_rows_indexed)(block, stride, first_word, &self.indices, table);
         };
         update(0..start);
         update(end..rows);
@@ -935,6 +1140,124 @@ fn validate_preference(preference: &[usize], cols: usize) -> Result<(), OrderedE
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    struct ObservedLayout {
+        owner: std::thread::ThreadId,
+        width: usize,
+        workspace_strides: Vec<usize>,
+        tables: usize,
+    }
+
+    static LAYOUT: std::sync::Mutex<Option<ObservedLayout>> = std::sync::Mutex::new(None);
+
+    pub(super) fn observe_layout(words: &[u64], stride: usize, workspace: bool) {
+        let mut slot = LAYOUT.lock().unwrap();
+        if let Some(layout) = slot
+            .as_mut()
+            .filter(|l| l.owner == std::thread::current().id())
+        {
+            assert_eq!(
+                words.as_ptr().align_offset(alignment_bytes(layout.width)),
+                0
+            );
+            assert!(stride.is_multiple_of(layout.width));
+            if workspace {
+                layout.workspace_strides.push(stride);
+            } else {
+                layout.tables += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn elimination_allocations_follow_the_bundle_width() {
+        use crate::alg::gauss::{invert_route, InvertRoute};
+        let width = if cfg!(feature = "simd") {
+            gf2_kernels_simd::detect().map_or(1, |bundle| bundle.vector_words)
+        } else {
+            1
+        };
+        let check = |cols: Option<usize>, run: &dyn Fn()| {
+            *LAYOUT.lock().unwrap() = Some(ObservedLayout {
+                owner: std::thread::current().id(),
+                width,
+                workspace_strides: Vec::new(),
+                tables: 0,
+            });
+            run();
+            let layout = LAYOUT.lock().unwrap().take().unwrap();
+            let expected = cols.map(|n| n.div_ceil(64).next_multiple_of(width));
+            assert!(layout.workspace_strides.into_iter().eq(expected));
+            assert_eq!(layout.tables != 0, cols.is_some());
+        };
+        for n in [0, 1, 63, 64, 65, 192, 256, 1024, 2048, 4096] {
+            let a = BitMatrix::identity(n);
+            for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
+                check((n > 0).then_some(n), &|| {
+                    assert_eq!(a.rref_with_order(order).rank, n)
+                });
+            }
+            check(
+                (n > 0 && invert_route(n) == InvertRoute::M4ri).then_some(2 * n),
+                &|| {
+                    assert_eq!(a.inv().as_ref(), Some(&a));
+                },
+            );
+            if invert_route(n) == InvertRoute::Scalar {
+                check((n > 0).then_some(2 * n), &|| {
+                    assert_eq!(
+                        a.inv_with_schedule(TableSchedule::for_shape(n, 2 * n))
+                            .as_ref(),
+                        Some(&a)
+                    );
+                });
+            }
+            let rhs = crate::BitVec::random_seeded(n, 17);
+            // Solve factors its compact clone in place through PLE.
+            check(None, &|| assert_eq!(a.solve(&rhs).as_ref(), Some(&rhs)));
+        }
+    }
+
+    #[test]
+    fn elimination_rows_keep_aligned_zero_padding() {
+        let width = if cfg!(feature = "simd") {
+            gf2_kernels_simd::detect().map_or(1, |bundle| bundle.vector_words)
+        } else {
+            1
+        };
+        for cols in [0, 1, 63, 64, 65, width * 64, width * 64 + 1] {
+            let input = BitMatrix::random_seeded(9, cols, 37);
+            let stride = input.stride_words().next_multiple_of(width);
+            let bytes = if width == 1 {
+                align_of::<u64>()
+            } else {
+                width * size_of::<u64>()
+            };
+            for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
+                let mut storage = Vec::new();
+                let mut work = EliminationRows::from_matrix(&mut storage, &input);
+                if order == PivotOrder::RightToLeft {
+                    blocked_rows::<false>(&mut work, cols, |i| cols - 1 - i, 3, |_, _| {});
+                } else {
+                    ascending_elimination(
+                        &mut work,
+                        cols,
+                        TableSchedule::new(3, usize::MAX),
+                        |_, _| {},
+                    );
+                }
+                for r in 0..9 {
+                    let row = work.row_words(r);
+                    assert_eq!(row.len(), stride);
+                    assert_eq!(row.as_ptr().align_offset(bytes), 0);
+                    assert!(row[input.stride_words()..].iter().all(|&word| word == 0));
+                    if !cols.is_multiple_of(64) {
+                        assert_eq!(row[cols / 64] >> (cols % 64), 0);
+                    }
+                }
+            }
+        }
+    }
 
     // Scalar row operations retain an independent oracle for the transform,
     // including its nonunique rows in the left null space.

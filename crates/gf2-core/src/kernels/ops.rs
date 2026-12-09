@@ -61,7 +61,8 @@ pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
 }
 
 /// Returns the [`gf2_kernels_simd::XorTableRowsFn`] for `word_len`-word rows
-/// at the threshold of [`resolve_xor_inplace`].
+/// at the threshold of [`resolve_xor_inplace`]. The pivot window and XOR
+/// suffix have independent starts, and table entries may have a padded stride.
 #[inline]
 pub fn resolve_xor_table_rows(word_len: usize) -> gf2_kernels_simd::XorTableRowsFn {
     resolve(
@@ -302,6 +303,18 @@ pub fn and_popcount(lhs: &[u64], rhs: &[u64]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Eight-word rows resolve to the detected kernel when the resolved route is
+    /// SIMD, otherwise to the portable update.
+    #[test]
+    fn resolve_xor_table_rows_selects_the_detected_kernel() {
+        let simd = popcount_route(8) != PopcountRoute::Scalar;
+        let expected = match (simd, gf2_kernels_simd::detect()) {
+            (true, Some(fns)) => fns.xor_table_rows_fn,
+            _ => gf2_kernels_simd::xor_table_rows_scalar,
+        };
+        assert!(std::ptr::fn_addr_eq(resolve_xor_table_rows(8), expected));
+    }
 
     #[test]
     fn test_xor_inplace_basic() {

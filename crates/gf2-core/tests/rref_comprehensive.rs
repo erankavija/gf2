@@ -4,6 +4,67 @@
 use gf2_core::{BitMatrix, PivotOrder};
 use proptest::prelude::*;
 
+#[test]
+fn elimination_preserves_compact_rows_across_word_and_vector_boundaries() {
+    use gf2_core::alg::gauss::invert_scalar;
+    use gf2_core::alg::rref::TableSchedule;
+    use gf2_core::BitVec;
+
+    let vector_bits = gf2_kernels_simd::detect().map_or(1, |fns| fns.vector_words) * 64;
+    for n in [0, 1, 63, 64, 65, vector_bits, vector_bits + 1] {
+        let mut a = BitMatrix::zeros(n, n);
+        for r in 0..n {
+            a.set(r, n - 1 - r, true);
+        }
+        if n > 1 {
+            a.row_xor(0, n - 1);
+        }
+        assert_eq!(a.rank(), n);
+        let x = BitVec::random_seeded(n, 73);
+        assert_eq!(a.solve(&a.matvec(&x)), Some(x.clone()));
+        assert_eq!(
+            a.inv_with_schedule(TableSchedule::for_shape(n, 2 * n)),
+            invert_scalar(&a)
+        );
+        for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
+            let result = a.rref_with_order(order);
+            assert_eq!(result.rank, n);
+            assert_eq!(result.matrix, BitMatrix::identity(n));
+        }
+
+        if n == 0 {
+            continue;
+        }
+        a.row_words_mut(n - 1).fill(0);
+        assert_eq!(a.rank(), n - 1);
+        assert_eq!(a.solve(&a.matvec(&x)), None);
+        assert_eq!(
+            a.inv_with_schedule(TableSchedule::for_shape(n, 2 * n)),
+            None
+        );
+        for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
+            let result = a.rref_with_order(order);
+            assert_eq!(result.rank, n - 1);
+            let mut expected = BitMatrix::zeros(n, n);
+            let right = order == PivotOrder::RightToLeft;
+            for r in 0..n - 1 {
+                expected.set(r, r + usize::from(right), true);
+            }
+            if n > 1 {
+                let (row, col) = if right { (n - 2, 0) } else { (0, n - 1) };
+                expected.set(row, col, true);
+            }
+            assert_eq!(result.matrix, expected, "n={n} order={order:?}");
+            assert_eq!(result.matrix.stride_words(), n.div_ceil(64));
+            if !n.is_multiple_of(64) {
+                for r in 0..n {
+                    assert_eq!(result.matrix.row_words(r)[n / 64] >> (n % 64), 0);
+                }
+            }
+        }
+    }
+}
+
 fn random_matrix(rows: usize, cols: usize, density: f64, seed: u64) -> BitMatrix {
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};

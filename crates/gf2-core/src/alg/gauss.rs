@@ -2,7 +2,7 @@
 //! [`BitMatrix::inv`] reduces `[A | I]`, and [`invert_route`] reports its
 //! elimination route. [`BitMatrix::solve`] uses packed PLE.
 
-use crate::alg::rref::{ascending_rank, TableSchedule};
+use crate::alg::rref::{ascending_rank, EliminationRows, TableSchedule};
 use crate::kernels::ops::xor_inplace;
 use crate::matrix::BitMatrix;
 use crate::{packed_window, tuning, BitVec};
@@ -86,17 +86,16 @@ impl BitMatrix {
         }
 
         let aug_cols = 2 * n;
-        let mut aug = BitMatrix::zeros(n, aug_cols);
+        let mut storage = Vec::new();
+        let mut aug = EliminationRows::zeroed(&mut storage, n, aug_cols);
         for r in 0..n {
             let src_words = self.row_words(r);
             let stride_in = self.stride_words();
-            let stride_out = aug.stride_words();
             let dst = aug.row_words_mut(r);
             dst[..stride_in].copy_from_slice(src_words);
             let bit = n + r;
             let word = bit / 64;
             let mask = 1u64 << (bit & 63);
-            debug_assert!(word < stride_out);
             dst[word] |= mask;
         }
 
@@ -107,9 +106,10 @@ impl BitMatrix {
 
         let stride = n.div_ceil(64);
         let mut words = Vec::with_capacity(n * stride);
-        for row in aug.row_words_block(0, n).chunks_exact(aug.stride_words()) {
+        for r in 0..n {
+            let row = aug.row_words(r);
             if n.is_multiple_of(64) {
-                words.extend_from_slice(&row[n / 64..]);
+                words.extend_from_slice(&row[stride..2 * stride]);
             } else {
                 words.extend((0..stride).map(|word| packed_window(row, n + 64 * word)));
             }

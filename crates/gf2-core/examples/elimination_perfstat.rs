@@ -1,9 +1,9 @@
 //! Perf-stat harness for bit-packed GF(2) elimination.
 //!
-//! `elimination_perfstat rref|rref-right|invert|solve ORDER CALLS [TABLE_BITS TABLE_BYTES]`
+//! `elimination_perfstat rref|rref-right|rank|invert|solve ORDER CALLS [TABLE_BITS TABLE_BYTES]`
 //! times `CALLS` reductions with pivot metadata (left-to-right or right-to-left),
-//! inversions, or solves on one seeded uniform
-//! square matrix, or of the `_with_schedule` forms of the first three when a
+//! rank computations, inversions, or solves on one seeded uniform
+//! square matrix, or of the `_with_schedule` forms of RREF and inversion when a
 //! `TableSchedule` is given, after one untimed warm-up call, and prints the
 //! mean and the fastest call time. The inversion and solve input is the first
 //! seed whose matrix is invertible; solve takes a right-hand side seeded from
@@ -30,7 +30,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: elimination_perfstat rref|rref-right|invert|solve ORDER CALLS [TABLE_BITS TABLE_BYTES]"
+                "usage: elimination_perfstat rref|rref-right|rank|invert|solve ORDER CALLS [TABLE_BITS TABLE_BYTES]"
             );
             std::process::exit(2);
         }
@@ -55,12 +55,15 @@ fn main() {
         ("rref-right", Some(s)) => drop(black_box(
             black_box(a).rref_with_schedule(PivotOrder::RightToLeft, s),
         )),
+        ("rank", None) => {
+            black_box(black_box(a).rank());
+        }
         ("invert", None) => drop(black_box(black_box(a).inv())),
         ("invert", Some(s)) => drop(black_box(black_box(a).inv_with_schedule(s))),
         ("solve", None) => drop(black_box(black_box(a).solve(black_box(&b)))),
         _ => {
             eprintln!(
-                "operation must be rref, rref-right, invert or solve; solve takes no schedule"
+                "operation must be rref, rref-right, rank, invert or solve; rank and solve take no schedule"
             );
             std::process::exit(2);
         }

@@ -847,27 +847,7 @@ impl BitMatrix {
             return;
         }
 
-        let start_dst = dst * self.stride_words;
-        let start_src = src * self.stride_words;
-        let len = self.stride_words - start_word;
-
-        if start_dst < start_src {
-            let (left, right) = self.data.split_at_mut(start_src);
-            for (d, &s) in left[start_dst + start_word..start_dst + start_word + len]
-                .iter_mut()
-                .zip(&right[start_word..start_word + len])
-            {
-                *d ^= s;
-            }
-        } else {
-            let (left, right) = self.data.split_at_mut(start_dst);
-            for (d, &s) in right[start_word..start_word + len]
-                .iter_mut()
-                .zip(&left[start_src + start_word..start_src + start_word + len])
-            {
-                *d ^= s;
-            }
-        }
+        xor_row_from(&mut self.data, self.stride_words, dst, src, start_word);
     }
 
     /// Find the first row >= start_row that has a 1 in the given column.
@@ -1547,6 +1527,18 @@ impl BitMatrix {
 
         img.save(path)?;
         Ok(())
+    }
+}
+
+/// XORs words `first..stride` of row `src` into row `dst` of row-major `data`
+/// with `stride`-word rows; `dst != src`.
+pub(crate) fn xor_row_from(data: &mut [u64], stride: usize, dst: usize, src: usize, first: usize) {
+    let (left, right) = data.split_at_mut(dst.max(src) * stride);
+    let low = &mut left[dst.min(src) * stride..][first..stride];
+    let high = &mut right[first..stride];
+    let (dst, src) = if dst < src { (low, high) } else { (high, low) };
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        *d ^= s;
     }
 }
 
