@@ -1452,7 +1452,7 @@ fn check_reused_elimination_and_product<F: PanelCarrier + Send + Sync>(
             a.set(n - 1, j, element(j as u64));
         }
     }
-    check(serial, || a.ple());
+    check(serial, || a.clone().ple().into_factors());
     check_reused_product(serial, n, threshold, zero.clone(), &element);
     check(serial, || a.rref());
     // Cyclically permuting the rows changes the RHS order during the solve.

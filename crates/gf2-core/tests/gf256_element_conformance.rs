@@ -304,7 +304,7 @@ fn nonleading_pivots_and_panel_row_swaps_preserve_the_factors() {
         a.row_mut(0).fill(zero.clone());
         a.swap_rows(1, 130);
         a.swap_rows(2, 129);
-        let run = || (a.ple(), a.rref(), a.inv());
+        let run = || (a.clone().ple().into_factors(), a.rref(), a.inv());
         let generic = with_gf256_classical_for_test(false, run);
         assert!(generic.2.is_none());
         assert_eq!(with_gf256_classical_for_test(true, run), generic);

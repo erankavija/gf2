@@ -12,14 +12,15 @@ fn measure_ple<const P: u64>(n: usize, label: &str) {
     let mat: FieldMatrix<Fp<P>> = fp_matrix_from_seed::<P>(n, n, seed);
 
     for _ in 0..2 {
-        let _ = mat.ple();
+        let _ = mat.clone().ple();
     }
 
     const ITERS: usize = 20;
     let mut timings_ns: Vec<u64> = Vec::with_capacity(ITERS);
     for _ in 0..ITERS {
+        let input = mat.clone();
         let t0 = Instant::now();
-        let r = mat.ple();
+        let r = input.ple();
         let elapsed = t0.elapsed().as_nanos() as u64;
         let _ = std::hint::black_box(r);
         timings_ns.push(elapsed);

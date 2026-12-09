@@ -40,8 +40,8 @@ fn main() -> Result<()> {
                 elapsed(|| gemm(&a, &b)).1
             }
             "ple" => {
-                let ((_, _, _, rank), time) = elapsed(|| a.ple());
-                assert_eq!(rank, n, "singular binary fixture");
+                let (factors, time) = elapsed(|| a.ple());
+                assert_eq!(factors.rank(), n, "singular binary fixture");
                 time
             }
             "inv" => {

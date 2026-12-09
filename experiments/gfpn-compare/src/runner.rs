@@ -193,8 +193,10 @@ fn call<F: FieldIdentity>(
             (Output::Data("C", Data::Dense(c)), time)
         }
         Ple => {
-            let a = inputs[0].dense();
-            let ((p, l, e, rank), time) = measure(|| a.ple());
+            let a = inputs[0].dense().clone();
+            let (factors, time) = measure(|| a.ple());
+            let rank = factors.rank();
+            let (p, l, e) = factors.into_factors();
             (Output::Ple(p, l, e, rank), time)
         }
         Rref if rref_mode == RrefMode::WithTransform => {

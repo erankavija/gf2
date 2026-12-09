@@ -66,7 +66,7 @@ support::fresh_tuning_test!(installed_ple_profile_widens_the_scalar_base_window,
     // Each decomposition publishes its top-level route once, on both sides of
     // the installed boundary.
     let narrow = random_fp::<MERSENNE_31>(8, 8, 0xA700);
-    let (np, nl, ne, _) = narrow.ple();
+    let (np, nl, ne) = narrow.clone().ple().into_factors();
     assert_eq!(np.apply(&gemm(&nl, &ne)), narrow);
     assert_eq!(
         last_effective_ple_base_route(),
@@ -75,7 +75,9 @@ support::fresh_tuning_test!(installed_ple_profile_widens_the_scalar_base_window,
 
     let a = random_fp::<MERSENNE_31>(48, 48, 0xA701);
     reset_last_effective_ple_base_route();
-    let (p, l, e, rank) = a.ple();
+    let factors = a.clone().ple();
+    let rank = factors.rank();
+    let (p, l, e) = factors.into_factors();
     assert_eq!(
         last_effective_ple_base_route(),
         Some((8, PleBaseRoute::BlockRecursive))
@@ -90,7 +92,9 @@ support::fresh_tuning_test!(installed_ple_profile_widens_the_scalar_base_window,
         &random_fp::<MERSENNE_31>(40, 12, 0xA702),
         &random_fp::<MERSENNE_31>(12, 40, 0xA703),
     );
-    let (p2, l2, e2, rank2) = deficient.ple();
+    let factors = deficient.clone().ple();
+    let rank2 = factors.rank();
+    let (p2, l2, e2) = factors.into_factors();
     assert!(rank2 > 0 && rank2 <= 12);
     assert_eq!(
         p2.apply(&gemm(&l2, &e2)),

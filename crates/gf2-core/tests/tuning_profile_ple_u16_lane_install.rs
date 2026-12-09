@@ -93,7 +93,9 @@ support::fresh_tuning_test!(installed_u16_lane_width_bounds_the_u16_lane_panel_w
     );
 
     let a = random_fp::<65521>(96, panel_base + 1, 0xC701);
-    let (p, l, e, rank) = a.ple();
+    let factors = a.clone().ple();
+    let rank = factors.rank();
+    let (p, l, e) = factors.into_factors();
     assert_eq!(l.cols(), rank);
     assert_eq!(e.rows(), rank);
     assert_eq!(p.apply(&gemm(&l, &e)), a, "P · L · E != A");

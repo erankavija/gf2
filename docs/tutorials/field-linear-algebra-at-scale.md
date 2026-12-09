@@ -102,27 +102,29 @@ ensure(&ab * &x == &a * &(&b * &x), "(A B) x = A (B x)")?;
 
 ## Decompose, solve and invert
 
-`ple` returns a row permutation $P$, a unit lower-trapezoidal $L$, a
-row-echelon $E$ and the rank, with $PLE = A$ for any shape and rank. `solve`
-and `inv` are built on it: both return `None` exactly when the square input
-is rank-deficient, so the check branches on the result. The checks of
-$PLE = A$, $AA^{-1} = I$ and $Ay = b$ are exact equality tests; the first two
-form their products with `gemm`.
+`ple` consumes the matrix and returns a reusable factorization. The example
+factors a copy so it can check its answers against $A$. The same factorization
+serves `inv` and `solve`, which return `None` exactly when the square input is
+rank-deficient. `into_factors` then extracts the row permutation $P$, unit
+lower-trapezoidal $L$ and row-echelon $E$, with $PLE = A$ for any shape and rank.
+The checks of $PLE = A$, $AA^{-1} = I$ and $Ay = b$ use exact equality.
 
 ```rust
-let (p, l, e, rank) = a.ple();
-ensure(p.apply(&gemm(&l, &e)) == a, "P L E = A")?;
-
+let factors = a.clone().ple();
+let rank = factors.rank();
 let rhs = &a * &x;
-match a.inv() {
+match factors.inv() {
     Some(a_inv) => {
         ensure(rank == n, "invertible A has full rank")?;
         ensure(gemm(&a, &a_inv) == FieldMatrix::identity(n), "A A^-1 = I")?;
-        let y = a.solve(&rhs).ok_or(format!("{name}: solve failed"))?;
+        let y = factors.solve(&rhs).ok_or(format!("{name}: solve failed"))?;
         ensure(&a * &y == rhs, "A y - b = 0")?;
     }
     None => ensure(rank < n, "singular A is rank-deficient")?,
 }
+
+let (p, l, e) = factors.into_factors();
+ensure(p.apply(&gemm(&l, &e)) == a, "P L E = A")?;
 ```
 
 For rank-deficient systems, compose `row_echelon` and `nullspace` from the

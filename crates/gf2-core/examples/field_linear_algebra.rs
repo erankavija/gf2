@@ -86,19 +86,21 @@ fn check_field<F: ConstField>(
     let ab = gemm(&a, &b);
     ensure(&ab * &x == &a * &(&b * &x), "(A B) x = A (B x)")?;
 
-    let (p, l, e, rank) = a.ple();
-    ensure(p.apply(&gemm(&l, &e)) == a, "P L E = A")?;
-
+    let factors = a.clone().ple();
+    let rank = factors.rank();
     let rhs = &a * &x;
-    match a.inv() {
+    match factors.inv() {
         Some(a_inv) => {
             ensure(rank == n, "invertible A has full rank")?;
             ensure(gemm(&a, &a_inv) == FieldMatrix::identity(n), "A A^-1 = I")?;
-            let y = a.solve(&rhs).ok_or(format!("{name}: solve failed"))?;
+            let y = factors.solve(&rhs).ok_or(format!("{name}: solve failed"))?;
             ensure(&a * &y == rhs, "A y - b = 0")?;
         }
         None => ensure(rank < n, "singular A is rank-deficient")?,
     }
+
+    let (p, l, e) = factors.into_factors();
+    ensure(p.apply(&gemm(&l, &e)) == a, "P L E = A")?;
 
     // det(xI - C) has x^(k-1) coefficient -tr(C) and constant (-1)^k det(C).
     let k = cp.rows();

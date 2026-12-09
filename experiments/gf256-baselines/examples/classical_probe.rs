@@ -1,5 +1,4 @@
 //! Matched fused-product, factorization and triangular-solve measurements.
-use gf2_core::field::inverse::solve_prefactored_for_test;
 use gf2_core::field::matrix::{
     gemm, gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
     run_gemm_axpy_dispatch_for_test, run_gemm_axpy_quiet_for_test, FieldMatrix, GemmAxpyRoute,
@@ -13,7 +12,10 @@ use gf2_core::gf2m::{
     Gf256GemmRoute, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
     GF256_TABLE_LANE,
 };
-use gf2_core::tuning;
+use gf2_core::tuning::{
+    self, CompiledProfileProvenance, CoreSelectors, CoreTuning, PleSelectors, PreparedEnvelope,
+    ProfileId,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Carrier {
@@ -26,6 +28,8 @@ const POLY_11B: u8 = 0x1b;
 
 /// The reduction polynomial `x^8 + x^4 + x^3 + x^2 + 1`, low eight bits.
 const POLY_11D: u8 = 0x1d;
+
+const CLASSICAL_CHECK_ORDER: usize = 96;
 
 const SWEEP_POLYNOMIALS: [u8; 2] = [POLY_11B, POLY_11D];
 
@@ -82,15 +86,15 @@ fn time_probe_pair<T>(
     routes: &[&str; 2],
     settings: [bool; 2],
     prepare: impl Fn() -> T,
-    mut run: impl FnMut(usize, &mut T),
+    mut run: impl FnMut(usize, T),
 ) {
     let mut samples = [Vec::new(), Vec::new()];
     for pair in 0..7 {
         for arm in [pair % 2, 1 - pair % 2] {
             with_gf256_classical_for_test(settings[arm], || {
-                let mut inputs: [T; 3] = std::array::from_fn(|_| prepare());
+                let inputs: [T; 3] = std::array::from_fn(|_| prepare());
                 let start = std::time::Instant::now();
-                for input in &mut inputs {
+                for input in inputs {
                     run(arm, input);
                 }
                 samples[arm].push(start.elapsed().as_secs_f64() * 1e9 / (3 * output_cells) as f64);
@@ -152,9 +156,8 @@ fn check_probe_consumers<F: FiniteField>(
     let a = matrix(n, n, &left);
     let x = matrix(n, cols, &x);
     let b = with_gf256_classical_for_test(false, || gemm(&a, &x));
-    let (p, l, e, rank) = with_gf256_classical_for_test(false, || a.ple());
-    assert_eq!(rank, n);
-    let permuted_rhs = p.inverse().apply(&b);
+    let factors = with_gf256_classical_for_test(false, || a.clone().ple());
+    assert_eq!(factors.rank(), n);
     let active = tuning::active();
     let triangular = active.triangular();
     let single_rhs_selectors = [usize::MAX, 0].map(|min_dim| {
@@ -189,11 +192,14 @@ fn check_probe_consumers<F: FiniteField>(
             }
             fused_routes[usize::from(enabled)] = route;
             take_last_gf256_gemm_route();
-            let (arm_p, arm_l, arm_e, arm_rank) = a.ple();
-            assert_eq!((&arm_p, &arm_l, &arm_e, arm_rank), (&p, &l, &e, rank));
+            assert_eq!(a.clone().ple(), factors);
             let ple_route = take_last_gf256_gemm_route();
-            if n == 96 {
-                assert_eq!(ple_route.is_some(), enabled);
+            if n == CLASSICAL_CHECK_ORDER {
+                assert_eq!(
+                    ple_route.is_some(),
+                    enabled,
+                    "{carrier:?} polynomial {poly:#x}, {n} rows, {cols} RHS columns"
+                );
             }
             ple_routes[usize::from(enabled)] = ple_route;
             reset_last_effective_trsm_panel_rows();
@@ -204,10 +210,9 @@ fn check_probe_consumers<F: FiniteField>(
             let panel = last_effective_trsm_panel_rows();
             assert_eq!(panel.is_some(), blocked);
             for observe in [true, false] {
-                let mut rhs = permuted_rhs.clone();
                 reset_last_effective_trsm_panel_rows();
-                solve_prefactored_for_test(&l, &e, &mut rhs, triangular, observe);
-                assert_eq!(rhs, x);
+                let solution = factors.solve_batch_with_selectors_for_test(&b, triangular, observe);
+                assert_eq!(solution.as_ref(), Some(&x));
                 assert_eq!(
                     last_effective_trsm_panel_rows(),
                     if observe { panel } else { None }
@@ -223,13 +228,12 @@ fn check_probe_consumers<F: FiniteField>(
     let single_rhs = cols == 1 && trsm_route(n) == TrsmRoute::Blocked;
     if single_rhs {
         for (arm, selectors) in single_rhs_selectors.iter().enumerate() {
-            let mut rhs = permuted_rhs.clone();
             reset_last_effective_trsm_panel_rows();
-            with_gf256_classical_for_test(true, || {
-                solve_prefactored_for_test(&l, &e, &mut rhs, selectors, true)
+            let solution = with_gf256_classical_for_test(true, || {
+                factors.solve_batch_with_selectors_for_test(&b, selectors, true)
             });
             assert_eq!(last_effective_trsm_panel_rows().is_some(), arm == 1);
-            assert_eq!(rhs, x);
+            assert_eq!(solution.as_ref(), Some(&x));
         }
     }
     if let Some(host) = host {
@@ -258,8 +262,8 @@ fn check_probe_consumers<F: FiniteField>(
             &fused_routes,
             [false, true],
             || x.clone(),
-            |_, out| {
-                run_gemm_axpy_quiet_for_test(&a, &x, out);
+            |_, mut out| {
+                run_gemm_axpy_quiet_for_test(&a, &x, &mut out);
                 std::hint::black_box(out);
             },
         );
@@ -268,9 +272,9 @@ fn check_probe_consumers<F: FiniteField>(
             n * n,
             &ple_routes,
             [false, true],
-            || (),
-            |_, _| {
-                std::hint::black_box(a.ple_quiet_for_test());
+            || a.clone(),
+            |_, input| {
+                std::hint::black_box(input.ple_quiet_for_test());
             },
         );
         time_probe_pair(
@@ -284,27 +288,33 @@ fn check_probe_consumers<F: FiniteField>(
             },
         );
         time_probe_pair(
-            &format!("{cell} consumer=prefactored_trsm"),
+            &format!("{cell} consumer=prefactored_solve_batch"),
             n * cols,
             &solve_routes,
             [false, true],
-            || permuted_rhs.clone(),
-            |_, rhs| {
-                solve_prefactored_for_test(&l, &e, rhs, triangular, false);
-                std::hint::black_box(rhs);
+            || (),
+            |_, ()| {
+                std::hint::black_box(
+                    factors
+                        .solve_batch_with_selectors_for_test(&b, triangular, false)
+                        .unwrap(),
+                );
             },
         );
         if single_rhs {
             time_probe_pair(
-                &format!("{cell} consumer=prefactored_single_rhs_policy"),
+                &format!("{cell} consumer=prefactored_solve_batch_single_rhs_policy"),
                 n,
                 &["forced-recursive", "forced-multi-panel"],
                 [true, true],
-                || permuted_rhs.clone(),
-                |arm, rhs| {
+                || (),
+                |arm, ()| {
                     let selectors = &single_rhs_selectors[arm];
-                    solve_prefactored_for_test(&l, &e, rhs, selectors, false);
-                    std::hint::black_box(rhs);
+                    std::hint::black_box(
+                        factors
+                            .solve_batch_with_selectors_for_test(&b, selectors, false)
+                            .unwrap(),
+                    );
                 },
             );
         }
@@ -321,17 +331,47 @@ fn main() {
         }
         _ => panic!("expected --check or a benchmark-window invocation with --window HOST"),
     };
-    let active = gf2_core::tuning::active();
+    // Send the check order through a recursive split with a classical Schur update.
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
+    let panel_width = CLASSICAL_CHECK_ORDER / 2;
+    selectors.ple = PleSelectors::try_new(
+        panel_width,
+        selectors.ple.blocked_back_sub_min_dim(),
+        selectors.ple.scalar_base_max_cols(),
+        panel_width,
+        selectors.ple.panel_u16_lane_max_cols(),
+    )
+    .unwrap();
+    let profile = ProfileId::parse("gf256-classical-probe").unwrap();
+    let envelope = PreparedEnvelope::compiled(
+        profile.clone(),
+        CompiledProfileProvenance {
+            artifact_id: profile,
+        },
+    )
+    .insert(CoreTuning::from_selectors(selectors))
+    .unwrap()
+    .build()
+    .unwrap();
+    tuning::install(envelope).unwrap();
+    let active = tuning::active();
     let panel = active.triangular().trsm_panel_rows();
     assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
-    assert_eq!(trsm_route(96), TrsmRoute::Blocked);
-    assert!(panel < 96);
+    assert_eq!(trsm_route(CLASSICAL_CHECK_ORDER), TrsmRoute::Blocked);
+    assert!(panel < CLASSICAL_CHECK_ORDER);
     // At 96×1 the full-rank PLE's 48³ trailing product admits the
     // classical route. Only the prefactored lower/upper solves isolate TRSM.
-    assert_eq!(gemm_axpy_route(48, 48, 48), GemmAxpyRoute::WholeGemm);
-    assert_eq!(gemm_axpy_route(48, 48, 1), GemmAxpyRoute::PerCell);
     assert_eq!(
-        gemm_axpy_route(96 - panel, panel, 1),
+        gemm_axpy_route(panel_width, panel_width, panel_width),
+        GemmAxpyRoute::WholeGemm
+    );
+    assert_eq!(
+        gemm_axpy_route(panel_width, panel_width, 1),
+        GemmAxpyRoute::PerCell
+    );
+    assert_eq!(
+        gemm_axpy_route(CLASSICAL_CHECK_ORDER - panel, panel, 1),
         GemmAxpyRoute::PerCell
     );
     if host.is_some() {
@@ -343,10 +383,11 @@ fn main() {
             "the candidate requires a vector byte-product backend"
         );
         println!(
-            "mode=window backend_classical={} panel_rows={panel} trsm_min_dim={} fused_min_volume={} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
+            "mode=window backend_classical={} panel_rows={panel} trsm_min_dim={} fused_min_volume={} packed_log_table_bytes={} ple_panel_width={panel_width} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
             element_field(POLY_11B).element(1).gemm_capability_for(0,0,0).classical,
             active.triangular().trsm_blocked_min_dim(),
-            active.gemm().axpy_fast_path_min_volume()
+            active.gemm().axpy_fast_path_min_volume(),
+            active.extension_field().log_table_bytes()
         );
     }
     for (n, cols) in [
@@ -354,8 +395,8 @@ fn main() {
         (16, 16),
         (32, 16),
         (64, 16),
-        (96, 1),
-        (96, 16),
+        (CLASSICAL_CHECK_ORDER, 1),
+        (CLASSICAL_CHECK_ORDER, 16),
         (128, 32),
     ] {
         for poly in SWEEP_POLYNOMIALS {

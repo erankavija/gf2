@@ -1,5 +1,5 @@
 //! Heap requests on repeated panel products and elimination calls.
-use gf2_core::field::matrix::{gemm_with_panel_threshold, FieldMatrix};
+use gf2_core::field::matrix::{gemm_with_panel_threshold, FieldMatrix, UnitDiag};
 use gf2_core::field::panel_gemm::{
     release_thread_scratch, retained_thread_scratch_bytes, PanelThreshold, PanelWorkspace,
 };
@@ -92,15 +92,28 @@ fn check_warm_allocations<R: Eq + std::fmt::Debug>(
     temporary_count: usize,
     temporary_size: usize,
 ) {
+    check_warm_allocation_budget(
+        call,
+        output_bytes,
+        temporary_size,
+        temporary_count * temporary_size,
+    );
+}
+
+fn check_warm_allocation_budget<R: Eq + std::fmt::Debug>(
+    call: impl Fn() -> R,
+    output_bytes: usize,
+    warm_extra: usize,
+    temporary_bytes: usize,
+) {
     release_thread_scratch();
     let (cold, cold_requests) = count(&call);
     let (warm, warm_requests) = count(&call);
     assert_eq!(cold, warm);
-    let temporary_bytes = temporary_count * temporary_size;
     assert!(warm_requests.bytes >= output_bytes as u64);
     assert!(
-        warm_requests.bytes < (output_bytes + temporary_size) as u64,
-        "warm {warm_requests:?}, outputs {output_bytes}, temporary size {temporary_size}"
+        warm_requests.bytes < (output_bytes + warm_extra) as u64,
+        "warm {warm_requests:?}, outputs {output_bytes}, extra bound {warm_extra}"
     );
     assert!(
         cold_requests.bytes >= warm_requests.bytes + temporary_bytes as u64,
@@ -115,9 +128,14 @@ fn full_rank<const D: usize, C: ConstQuotientConfig<D>>(n: usize) {
     let a = FieldMatrix::<F<D, C>>::identity(n);
     let rhs = gf2_core::field::FieldVec::zeros(n);
     let matrix = n * n * size_of::<F<D, C>>();
-    check_warm_allocations(|| a.ple(), 2 * matrix, 1, matrix);
-    check_warm_allocations(|| a.solve(&rhs).unwrap(), matrix / n, 3, matrix);
-    check_warm_allocations(|| a.inv().unwrap(), matrix, 3, matrix);
+    check_warm_consuming_ple(&a, matrix / 4);
+    check_warm_allocations(
+        || a.solve(&rhs).unwrap(),
+        matrix + matrix / n,
+        1,
+        matrix / 4,
+    );
+    check_warm_allocation_budget(|| a.inv().unwrap(), 2 * matrix, matrix, matrix / 4);
 }
 
 fn elimination_cells() {
@@ -137,16 +155,15 @@ fn elimination_cells() {
             a.set(i, n - 1, F::one());
         }
         let matrix = n * n * size_of::<F>();
-        let factor = n * r * size_of::<F>();
-        check_warm_allocations(|| a.ple(), 2 * factor, 1, matrix);
+        check_warm_consuming_ple(&a, matrix / 2);
         let rhs = gf2_core::field::FieldVec::zeros(n);
-        check_warm_allocations(
+        check_warm_allocation_budget(
             || {
                 assert!(a.solve(&rhs).is_none());
             },
-            0,
-            1,
             matrix,
+            matrix / 2,
+            matrix / 16,
         );
         check_warm_allocations(|| a.rref(), matrix, 2, r * r * size_of::<F>());
     };
@@ -158,13 +175,12 @@ fn octic_on_worker() {
     let n = 64;
     type F = ConstQuotient<8, Gf7Octic>;
     let a = FieldMatrix::<F>::identity(n);
-    let matrix = n * n * size_of::<F>();
     rayon::ThreadPoolBuilder::new()
         .num_threads(6)
         .build()
         .unwrap()
         .install(|| {
-            check_warm_allocations(|| a.ple(), 2 * matrix, 1, matrix);
+            check_warm_consuming_ple(&a, n * n * size_of::<F>() / 2);
         });
 }
 
@@ -229,10 +245,9 @@ fn tower_ple() {
     on_serial_worker(|| {
         let n = 128;
         let a = FieldMatrix::<common::Fq6Small>::identity(n);
-        let output = 2 * n * n * size_of::<common::Fq6Small>() + n * size_of::<usize>();
         // The top-level Schur update is an order-n/2 tower product.
         let prime_plane = (n / 2) * (n / 2) * size_of::<Fp<7>>();
-        check_warm_allocations(|| a.ple(), output, 1, prime_plane);
+        check_warm_consuming_ple(&a, prime_plane);
         assert_retained_prime_plane(prime_plane);
     });
 }
@@ -332,10 +347,12 @@ fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
             &upper.submat(.., ..),
             &mut rhs.submat_mut(.., ..),
             Some(&mut part),
+            UnitDiag::Stored,
         ) && F::try_triangular_leaf::<false>(
             &lower.submat(.., ..),
             &mut rhs.submat_mut(.., ..),
             Some(&mut part),
+            UnitDiag::Stored,
         )
     };
     assert!(leaves(&mut rhs));
@@ -344,8 +361,38 @@ fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
     assert!(warm.is_zero(), "warm triangular leaves: {warm:?}");
 }
 
-// A warm dense PLE whose panel bases run on the byte or u16 lane requests its
-// permutation and its two factors, and nothing else.
+// Every consuming PLE requests its permutation and pivot vectors.
+fn check_warm_consuming_ple<F: FiniteField>(a: &FieldMatrix<F>, other_bytes: usize) -> usize {
+    release_thread_scratch();
+    let input = a.clone();
+    let (cold, cold_requests) = count(|| input.ple());
+    let input = a.clone();
+    let (warm, requests) = count(|| input.ple());
+    assert_eq!(cold, warm);
+    let (m, n) = a.shape();
+    let output_bytes = (m + m.min(n)) * size_of::<usize>();
+    if other_bytes == 0 {
+        assert_eq!(
+            (requests.allocations, requests.reallocations, requests.bytes),
+            (2, 0, output_bytes as u64),
+            "warm {}×{} PLE over {}: {requests:?}",
+            m,
+            n,
+            std::any::type_name::<F>()
+        );
+    }
+    assert!(requests.bytes >= output_bytes as u64);
+    assert!(
+        requests.bytes <= (output_bytes + other_bytes) as u64,
+        "warm {}×{} PLE over {}: {requests:?}",
+        m,
+        n,
+        std::any::type_name::<F>()
+    );
+    assert!(cold_requests.bytes > requests.bytes);
+    warm.rank()
+}
+
 fn warm_dense_ple_requests_outputs<F: ConstField>(entry: impl Fn(usize, usize) -> F) {
     let n = 256;
     let mut a = FieldMatrix::new(n, n, F::zero());
@@ -354,20 +401,8 @@ fn warm_dense_ple_requests_outputs<F: ConstField>(entry: impl Fn(usize, usize) -
             a.set(i, j, entry(i, j));
         }
     }
-    release_thread_scratch();
-    let (cold, _) = count(|| a.ple());
-    let (warm, requests) = count(|| a.ple());
-    assert_eq!(cold, warm);
-    let (_, l, e, rank) = &warm;
-    assert!(*rank >= n - 2, "rank {rank}");
-    let outputs =
-        (l.rows() * l.cols() + e.rows() * e.cols()) * size_of::<F>() + n * size_of::<usize>();
-    assert_eq!(
-        (requests.allocations, requests.reallocations, requests.bytes),
-        (3, 0, outputs as u64),
-        "warm order-{n} PLE over {}: {requests:?}",
-        std::any::type_name::<F>()
-    );
+    let rank = check_warm_consuming_ple(&a, 0);
+    assert!(rank >= n - 2, "rank {rank}");
 }
 
 fn warm_dense_ple_cells() {
@@ -384,24 +419,23 @@ fn warm_dense_ple_cells() {
     });
 }
 
-// An order-256 cubic solve keeps an elimination part, charged first, and a
+// An order-256 cubic PLE keeps an elimination part, charged first, and a
 // panel part for its `Fp<251>` Schur products.
-const SOLVE_ORDER: usize = 256;
+const PLE_ORDER: usize = 256;
 type Cubic251 = ConstQuotient<3, Gf251Cubic>;
-const SOLVE_MATRIX: usize = SOLVE_ORDER * SOLVE_ORDER * size_of::<Cubic251>();
+const PLE_BLOCK: usize = (PLE_ORDER / 2) * (PLE_ORDER / 2) * size_of::<Cubic251>();
 const BOUND_VAR: &str = "GF2_PARTIAL_FIT_BOUND";
 
-fn cubic_solve() -> impl Fn() -> gf2_core::field::FieldVec<Cubic251> {
-    let a = FieldMatrix::<Cubic251>::identity(SOLVE_ORDER);
-    let rhs = gf2_core::field::FieldVec::zeros(SOLVE_ORDER);
-    move || a.solve(&rhs).unwrap()
+fn cubic_ple() -> impl Fn() -> gf2_core::Ple<FieldMatrix<Cubic251>> {
+    let a = FieldMatrix::<Cubic251>::identity(PLE_ORDER);
+    move || a.clone().ple()
 }
 
-/// The idle elimination and panel charges after `calls` solves.
-fn solve_parts(calls: usize) -> (usize, usize) {
-    let solve = cubic_solve();
+/// The idle elimination and panel charges after repeated factorizations.
+fn ple_parts(calls: usize) -> (usize, usize) {
+    let factor = cubic_ple();
     for _ in 0..calls {
-        solve();
+        factor();
     }
     let total = retained_thread_scratch_bytes();
     // Checking out the panel part leaves the elimination part idle.
@@ -414,8 +448,11 @@ fn solve_parts(calls: usize) -> (usize, usize) {
 fn partial_fit_boundaries(module: &str) {
     let Ok(bound) = std::env::var(BOUND_VAR) else {
         install_bound(usize::MAX);
-        let (elimination, panels) = on_serial_worker(|| solve_parts(2));
-        assert!(elimination >= 3 * SOLVE_MATRIX && panels > 0);
+        let (elimination, panels) = on_serial_worker(|| ple_parts(2));
+        assert!(
+            elimination >= PLE_BLOCK && panels > 0,
+            "{elimination} {panels}"
+        );
         let joint = elimination + panels;
         for bound in [joint, joint - 1, elimination, elimination - 1] {
             let case = support::FreshProcessCase::named("partial_fit_at_the_part_boundaries");
@@ -448,24 +485,23 @@ fn partial_fit_boundaries(module: &str) {
     );
     install_bound(bound);
     on_serial_worker(|| {
-        let solve = cubic_solve();
+        let factor = cubic_ple();
         // A first call settles one-time state; the counted cold call then
         // differs from a warm one only by what the thread retained.
-        solve();
+        factor();
         release_thread_scratch();
-        let (cold, cold_requests) = count(&solve);
+        let (cold, cold_requests) = count(&factor);
         for _ in 0..2 {
-            let (warm, warm_requests) = count(&solve);
+            let (warm, warm_requests) = count(&factor);
             assert_eq!(cold, warm);
-            // A kept elimination part spares its three factorization temporaries.
             assert_eq!(
-                cold_requests.bytes >= warm_requests.bytes + 3 * SOLVE_MATRIX as u64,
-                keep_elimination,
+                cold_requests.bytes > warm_requests.bytes,
+                expected != (0, 0),
                 "bound {bound}, cold {cold_requests:?}, warm {warm_requests:?}"
             );
             assert!(retained_thread_scratch_bytes() <= bound);
         }
-        assert_eq!(solve_parts(0), expected, "bound {bound}");
+        assert_eq!(ple_parts(0), expected, "bound {bound}");
     });
 }
 

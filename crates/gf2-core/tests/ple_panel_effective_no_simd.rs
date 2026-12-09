@@ -26,7 +26,7 @@ fn unavailable_panel_kernel_does_not_count_as_effective_execution() {
 
     let matrix = FieldMatrix::<Fp251>::identity(16);
     reset_max_effective_panel_dispatch_cols();
-    let (_, _, _, rank) = matrix.ple();
+    let rank = matrix.ple().rank();
     assert_eq!(rank, 16);
     assert_eq!(
         max_effective_panel_dispatch_cols(),

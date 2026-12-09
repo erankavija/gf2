@@ -64,7 +64,9 @@ support::fresh_tuning_test!(installed_ple_profile_lowers_both_route_boundaries, 
     // recursion on hosts whose `Fp<251>` exposes a SIMD panel lane, and the
     // recursive trsm + gemm split elsewhere; both reconstruct their input.
     let a = random_fp::<251>(96, 96, 0x9E01);
-    let (p, l, e, rank) = a.ple();
+    let factors = a.clone().ple();
+    let rank = factors.rank();
+    let (p, l, e) = factors.into_factors();
     assert_eq!(l.cols(), rank);
     assert_eq!(e.rows(), rank);
     assert_eq!(p.apply(&gemm(&l, &e)), a, "P · L · E != A");

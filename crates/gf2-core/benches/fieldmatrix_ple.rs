@@ -4,7 +4,7 @@
 
 use std::cell::LazyCell;
 
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
@@ -87,10 +87,7 @@ fn run_field<F, FillUniform, FillDeficient>(
             });
             group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bench, _| {
                 let a = LazyCell::force(&a);
-                bench.iter(|| {
-                    let r = black_box(a).ple();
-                    black_box(r);
-                });
+                bench.iter_batched(|| a.clone(), |a| black_box(a).ple(), BatchSize::LargeInput);
             });
         }
         group.finish();

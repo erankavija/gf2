@@ -115,7 +115,8 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
     assert_eq!(last_effective_ple_base_route(), None);
 
     reset_last_effective_ple_base_route();
-    let recorded_ple = b.ple();
+    let recorded_ple = b.clone().ple();
+    let rank = recorded_ple.rank();
     assert_eq!(
         last_effective_ple_base_route(),
         Some((1, PleBaseRoute::BlockRecursive))
@@ -125,7 +126,8 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
     reset_last_effective_triangular_route();
     reset_max_effective_panel_dispatch_cols();
     let (quiet_ple, observation) = observe_gemm(|| b.ple_quiet_for_test());
-    assert_eq!(quiet_ple, recorded_ple);
+    assert_eq!(quiet_ple.rank(), rank);
+    assert_eq!(quiet_ple.into_factors(), recorded_ple.into_factors());
     assert_eq!(last_effective_ple_base_route(), None);
     assert!(observation.tiles().is_empty());
     assert_eq!(last_gemm_axpy_dispatch_route(), None);
