@@ -105,16 +105,17 @@ pub fn xor_table_rows_scalar(
         return;
     };
     let (first, shift) = (lo / 64, lo % 64);
-    let key = first - first_word;
-    let count = rows.len() / stride;
+    let ahead = (PREFETCH_ROWS - 1) * stride + first;
     // Each entry's XOR suffix is its last `suffix` words.
     let tables = &tables[table_stride - suffix..];
     let mut sources: [&[u64]; 8] = [&[]; 8];
-    for row in 0..count {
-        let ahead = row.saturating_add(PREFETCH_ROWS).min(count - 1);
-        crate::prefetch_read_l1(core::ptr::from_ref(&rows[ahead * stride + first]).cast());
-        let dst = &mut rows[row * stride + first_word..][..suffix];
-        let pattern = window(&dst[key..], shift) & pivot_mask;
+    let mut remaining = rows;
+    while let Some((row, tail)) = remaining.split_at_mut_checked(stride) {
+        remaining = tail;
+        if let Some(word) = remaining.get(ahead) {
+            crate::prefetch_read_l1(core::ptr::from_ref(word).cast());
+        }
+        let pattern = window(&row[first..], shift) & pivot_mask;
         if pattern == 0 {
             continue;
         }
@@ -122,7 +123,7 @@ pub fn xor_table_rows_scalar(
             let row = (group << bits) | table_index(pattern, group * bits, bits);
             *slot = &tables[row * table_stride..][..suffix];
         }
-        xor_source_chunk(dst, &sources[..groups]);
+        xor_source_chunk(&mut row[first_word..], &sources[..groups]);
     }
 }
 
