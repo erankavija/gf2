@@ -1703,8 +1703,9 @@ mod tests {
                 a.set(1, 1, &pivot + &one);
                 a.set(0, width - 1, one.clone());
 
-                let (_, _, echelon, rank) = a.ple();
-                assert_eq!(rank, 2);
+                let factors = a.clone().ple();
+                assert_eq!(factors.rank(), 2);
+                let (_, _, echelon) = factors.into_factors();
                 assert_eq!(echelon[(0, 0)], pivot);
                 assert_eq!(echelon[(1, 1)], pivot);
                 let (x, reduced) = a.rref_with_transform();
