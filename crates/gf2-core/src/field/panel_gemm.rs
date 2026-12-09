@@ -693,6 +693,10 @@ pub(crate) struct ThreadWorkspace {
 
 #[cfg(not(verify_lean))]
 impl ThreadWorkspace {
+    pub(super) fn elimination_scratch<W: RetainedWorkspace + Default>(&mut self) -> &mut W {
+        self.elimination.get()
+    }
+
     /// The elimination workspace, then the parts lent to panel products and
     /// to the field's Schur and triangular-leaf hooks.
     pub(super) fn elimination<F: FiniteField>(

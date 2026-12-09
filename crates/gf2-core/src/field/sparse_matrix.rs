@@ -16,6 +16,37 @@ use crate::matrix_like::MatrixLike;
 #[cfg(not(verify_lean))]
 mod convolution;
 
+struct RrefWorkspace<F> {
+    rows: Vec<Vec<(usize, F)>>,
+    merged: Vec<(usize, F)>,
+    products: Vec<F>,
+    pivot_values: Vec<F>,
+}
+
+impl<F> Default for RrefWorkspace<F> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            merged: Vec::new(),
+            products: Vec::new(),
+            pivot_values: Vec::new(),
+        }
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<F: 'static> super::panel_gemm::RetainedWorkspace for RrefWorkspace<F> {
+    fn idle_buffer_bytes(&mut self) -> usize {
+        self.merged.clear();
+        self.products.clear();
+        self.pivot_values.clear();
+        self.rows.capacity() * size_of::<Vec<(usize, F)>>()
+            + (self.merged.capacity() + self.rows.iter().map(Vec::capacity).sum::<usize>())
+                * size_of::<(usize, F)>()
+            + (self.products.capacity() + self.pivot_values.capacity()) * size_of::<F>()
+    }
+}
+
 /// Packing retained by an immutable CSR matrix for forward dense products.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "io", derive(serde::Serialize, serde::Deserialize))]
@@ -1826,18 +1857,37 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             };
         }
 
+        #[cfg(not(verify_lean))]
+        {
+            super::panel_gemm::with_retained_workspace(
+                crate::tuning::active().gemm().panel_workspace_limit(),
+                |w| self.rref_in(w.elimination_scratch()),
+            )
+        }
+        #[cfg(verify_lean)]
+        self.rref_in(&mut RrefWorkspace::default())
+    }
+
+    fn rref_in(&self, workspace: &mut RrefWorkspace<F>) -> Self {
+        let m = self.rows;
+        let n = self.cols;
+        let RrefWorkspace {
+            rows,
+            merged,
+            products,
+            pivot_values,
+        } = workspace;
         // Working copy: each row as a sorted `Vec<(usize, F)>` of non-zeros.
-        let mut rows: Vec<Vec<(usize, F)>> = (0..m)
-            .map(|r| {
-                let s = self.row_ptr[r];
-                let e = self.row_ptr[r + 1];
-                self.col_idx[s..e]
+        rows.resize_with(m, Vec::new);
+        for (row, bounds) in rows.iter_mut().zip(self.row_ptr.windows(2)) {
+            let range = bounds[0]..bounds[1];
+            row.extend(
+                self.col_idx[range.clone()]
                     .iter()
                     .copied()
-                    .zip(self.values[s..e].iter().cloned())
-                    .collect()
-            })
-            .collect();
+                    .zip(self.values[range].iter().cloned()),
+            );
+        }
 
         fn find_at<G: FiniteField>(row: &[(usize, G)], col: usize) -> Option<usize> {
             let first = row.first()?.0;
@@ -1866,10 +1916,6 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             batch: bool,
         ) {
             debug_assert!(scaled.is_empty());
-            if factor.is_one() {
-                scaled.extend_from_slice(values);
-                return;
-            }
             if batch {
                 // x + (factor - 1) x reuses the batch AXPY hook for scaling.
                 scaled.extend_from_slice(values);
@@ -1939,15 +1985,73 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             std::mem::swap(target, merged);
         }
 
+        // A reduced panel pivot has no entries in the other panel pivot columns.
+        // Each multiplier can therefore be read from the original target row.
+        fn reduce_panel<G: FiniteField>(
+            rows: &mut [Vec<(usize, G)>],
+            start: usize,
+            pivot_at: &mut [usize],
+            dense: &mut [G],
+            zero: &G,
+            batch: bool,
+        ) {
+            let rank = rows.len();
+            for (i, row) in rows.iter().enumerate().skip(start) {
+                pivot_at[row[0].0] = i;
+            }
+            let mut values = Vec::new();
+            let mut scaled = Vec::new();
+            for i in (0..rank - 1).rev() {
+                let (head, later) = rows.split_at_mut(i + 1);
+                let target = &mut head[i];
+                let mut factors = target
+                    .iter()
+                    .filter(|(col, _)| pivot_at[*col] > i && pivot_at[*col] < rank)
+                    .peekable();
+                if factors.peek().is_none() {
+                    continue;
+                }
+                for (col, value) in target.iter() {
+                    dense[*col] = value.clone();
+                }
+                for (col, factor) in factors {
+                    let pivot = &later[pivot_at[*col] - i - 1][1..];
+                    dense[*col] = zero.clone();
+                    if factor.is_one() {
+                        for (c, x) in pivot {
+                            dense[*c] -= x;
+                        }
+                    } else if batch {
+                        values.clear();
+                        values.extend(pivot.iter().map(|(_, x)| x.clone()));
+                        scaled.clear();
+                        scale_values(&values, factor, &mut scaled, true);
+                        for ((c, _), v) in pivot.iter().zip(&scaled) {
+                            dense[*c] -= v;
+                        }
+                    } else {
+                        for (c, x) in pivot {
+                            dense[*c] -=
+                                &G::reduce_product_sum_wide(&x.mul_product_sum_wide(factor));
+                        }
+                    }
+                }
+                target.clear();
+                target.extend(dense.iter_mut().enumerate().filter_map(|(col, v)| {
+                    (!v.is_zero()).then(|| (col, std::mem::replace(v, zero.clone())))
+                }));
+            }
+            for row in &rows[start..] {
+                pivot_at[row[0].0] = usize::MAX;
+            }
+        }
+
         let tuning = crate::tuning::active();
         let sparse = tuning.sparse();
         let batch = self.values.first().is_some_and(|value| {
             let degree = value.extension_degree();
             degree == 1 || degree > sparse.rref_direct_max_degree()
         });
-        let mut merged = Vec::new();
-        let mut products = Vec::new();
-        let mut pivot_values = Vec::new();
         let mut eliminate = |pivot: &[(usize, F)], targets: &mut [Vec<(usize, F)>]| {
             let pc = pivot[0].0;
             pivot_values.clear();
@@ -1961,15 +2065,19 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             };
             for target in targets {
                 if let Some(pos) = find_at(target, pc) {
-                    products.clear();
-                    products.reserve(pivot_values.len());
-                    scale_values(to_scale, &target[pos].1, &mut products, batch);
-                    axpy(target, pivot, pos, &products[first_product..], &mut merged);
+                    if target[pos].1.is_one() {
+                        axpy(target, pivot, pos, &pivot_values[1..], merged);
+                    } else {
+                        products.clear();
+                        scale_values(to_scale, &target[pos].1, products, batch);
+                        axpy(target, pivot, pos, &products[first_product..], merged);
+                    }
                 }
             }
         };
 
         let lookahead = sparse.rref_pivot_lookahead();
+        let mut dense_panel = None;
         let mut rank = 0;
         while let Some(first) = rows[rank..]
             .iter()
@@ -2000,20 +2108,29 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 eliminate(pivot, unused);
                 rank += 1;
             }
-            for i in (start..rank).rev() {
-                let (earlier, rest) = rows.split_at_mut(i);
-                eliminate(&rest[0], earlier);
+            // Bound column-indexed scratch by the sparse input size.
+            if rank - start > 1 && n <= self.nnz() {
+                let (pivot_at, dense, zero) = dense_panel.get_or_insert_with(|| {
+                    let zero = self.values[0].zero_like();
+                    (vec![usize::MAX; n], vec![zero.clone(); n], zero)
+                });
+                reduce_panel(&mut rows[..rank], start, pivot_at, dense, zero, batch);
+            } else {
+                for i in (start..rank).rev() {
+                    let (earlier, rest) = rows.split_at_mut(i);
+                    eliminate(&rest[0], earlier);
+                }
             }
         }
         rows[..rank].sort_unstable_by_key(|row| row[0].0);
 
-        // Grow the CSR arrays as the working rows release their storage.
+        let nnz = rows.iter().map(Vec::len).sum();
         let mut row_ptr = Vec::with_capacity(m + 1);
-        let mut col_idx = Vec::new();
-        let mut values = Vec::new();
+        let mut col_idx = Vec::with_capacity(nnz);
+        let mut values = Vec::with_capacity(nnz);
         row_ptr.push(0);
         for row in rows {
-            for (c, v) in row {
+            for (c, v) in row.drain(..) {
                 col_idx.push(c);
                 values.push(v);
             }
