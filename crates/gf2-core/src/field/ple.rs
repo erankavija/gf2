@@ -9,7 +9,7 @@ use crate::field::matrix::{
     gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
 };
 use crate::field::triangular::{trsm_lower, trsm_lower_with_product, trsm_upper};
-use crate::field::vec::FieldVec;
+use crate::field::vec::{scale_slice, FieldVec};
 use crate::field::{FiniteField, PlePanelLane};
 use crate::tuning;
 
@@ -261,6 +261,34 @@ impl<F: FiniteField> PleWorkspace<F> {
     }
 }
 
+#[inline]
+fn scale_pivot_column<F: FiniteField>(a: &mut MatViewMut<'_, F>, rank: usize, col: usize, inv: &F) {
+    let (data, stride, row_offset, col_offset, rows, _) = a.raw_parts_mut();
+    if rank + 1 == rows {
+        return;
+    }
+    let col = col_offset + col;
+    let first = (row_offset + rank + 1) * stride + col;
+    let last = (row_offset + rows - 1) * stride + col;
+    // Ending at the last selected entry leaves full strides in the prefix.
+    let (last, prefix) = data[first..=last].split_last_mut().unwrap();
+    for row in prefix.chunks_exact_mut(stride) {
+        row[0] *= inv;
+    }
+    *last *= inv;
+}
+
+#[inline]
+fn scale_pivot_rows<F: FiniteField>(
+    x: &mut FieldMatrix<F>,
+    e: &mut FieldMatrix<F>,
+    row: usize,
+    inv: &F,
+) {
+    scale_slice(e.row_mut(row), inv);
+    scale_slice(x.row_mut(row), inv);
+}
+
 /// Direct column-by-column elimination of the column window
 /// `[col_lo, col_hi)`, the [`PleBaseRoute::ScalarBase`] arm, in the compact
 /// storage of [`split_compact`]. Returns the number of pivots found.
@@ -303,10 +331,7 @@ fn ple_base_direct<F: FiniteField>(
         let inv = pivot.inv().unwrap_or_else(|| {
             panic!("ple_base_direct: pivot a[{rank}, {col}] failed to invert (zero pivot)")
         });
-        for k in (rank + 1)..m {
-            let v = a.get(k, col) * inv.clone();
-            a.set(k, col, v);
-        }
+        scale_pivot_column(a, rank, col, &inv);
 
         for c in (col + 1)..col_hi {
             let pivot_c = a.get(rank, c);
@@ -1364,14 +1389,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 let inv = pivot_val.inv().unwrap_or_else(|| {
                     panic!("rref_with_transform: pivot at ({pi}, {pc}) failed to invert")
                 });
-                for j in 0..n {
-                    let v = e.get(pi, j) * inv.clone();
-                    e.set(pi, j, v);
-                }
-                for j in 0..x.cols() {
-                    let v = x.get(pi, j) * inv.clone();
-                    x.set(pi, j, v);
-                }
+                scale_pivot_rows(&mut x, &mut e, pi, &inv);
             }
             // Rows below `pi` are already zero in column `pc` by the echelon
             // form; the zero-factor test skips them.
@@ -1585,14 +1603,7 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
                     pi, pc
                 )
             });
-            for j in 0..n {
-                let v = e.get(pi, j) * inv.clone();
-                e.set(pi, j, v);
-            }
-            for j in 0..x.cols() {
-                let v = x.get(pi, j) * inv.clone();
-                x.set(pi, j, v);
-            }
+            scale_pivot_rows(x, e, pi, &inv);
         }
     }
 
@@ -1641,6 +1652,96 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
 
 #[cfg(test)]
 mod tests {
+    mod pivot_scaling {
+        use super::super::*;
+        use crate::field::{matrix::gemm, FieldExtension, FieldPoly};
+        use crate::gfp::Fp;
+        use crate::gfpn::{QuotientElement, QuotientField};
+        use thread_allocations::{count, CountingAllocator};
+
+        #[global_allocator]
+        static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+        type Element = QuotientElement<Fp<7>>;
+
+        fn pivot() -> Element {
+            // x² + 1 is irreducible over Fp<7>.
+            let field = QuotientField::new(
+                Fp::new(0),
+                FieldPoly::new(vec![Fp::new(1), Fp::new(0), Fp::new(1)]),
+            )
+            .unwrap();
+            let pivot = field.indeterminate();
+            assert_ne!(pivot, field.ext_one());
+            pivot
+        }
+
+        #[test]
+        fn ple_pivot_column_scaling_reuses_coefficient_buffers() {
+            let pivot = pivot();
+            let inverse = pivot.inv().unwrap();
+            let mut a = FieldMatrix::new(4, 4, pivot.clone());
+            let mut window = a.submat_mut(1.., 1..3);
+            let (_, counts) = count(|| {
+                scale_pivot_column(&mut window, 0, 0, &inverse);
+                scale_pivot_column(&mut window, 1, 1, &inverse);
+                scale_pivot_column(&mut window, 2, 0, &inverse);
+            });
+            assert!(counts.is_zero(), "{counts:?}");
+
+            let mut expected = FieldMatrix::new(4, 4, pivot.clone());
+            expected.set(2, 1, pivot.one_like());
+            expected.set(3, 1, pivot.one_like());
+            expected.set(3, 2, pivot.one_like());
+            assert_eq!(a, expected);
+        }
+
+        #[test]
+        fn rref_with_transform_pivot_row_scaling_reuses_coefficient_buffers() {
+            let pivot = pivot();
+            let inverse = pivot.inv().unwrap();
+            let mut x = FieldMatrix::new(2, 3, pivot.clone());
+            let mut e = FieldMatrix::new(2, 4, pivot.clone());
+            let (_, counts) = count(|| scale_pivot_rows(&mut x, &mut e, 1, &inverse));
+            assert!(counts.is_zero(), "{counts:?}");
+
+            assert!(x.row(0).iter().chain(e.row(0)).all(|value| *value == pivot));
+            let one = pivot.one_like();
+            assert!(x.row(1).iter().chain(e.row(1)).all(|value| *value == one));
+        }
+
+        #[test]
+        fn rref_with_transform_normalizes_quotient_pivots_on_both_routes() {
+            let pivot = pivot();
+            let one = pivot.one_like();
+            let zero = pivot.zero_like();
+            let blocked_width = tuning::active().ple().blocked_back_sub_min_dim();
+            for (width, route) in [
+                (2, BackSubRoute::Scalar),
+                (blocked_width, BackSubRoute::Blocked),
+            ] {
+                assert_eq!(back_sub_route(2, width), route);
+                let mut a = FieldMatrix::new(2, width, zero.clone());
+                a.set(0, 0, pivot.clone());
+                a.set(0, 1, one.clone());
+                a.set(1, 0, pivot.clone());
+                a.set(1, 1, &pivot + &one);
+                a.set(0, width - 1, one.clone());
+
+                let (_, _, echelon, rank) = a.ple();
+                assert_eq!(rank, 2);
+                assert_eq!(echelon[(0, 0)], pivot);
+                assert_eq!(echelon[(1, 1)], pivot);
+                let (x, reduced) = a.rref_with_transform();
+                assert_eq!(gemm(&x, &a), reduced);
+                assert_eq!(reduced[(0, 0)], one);
+                assert_eq!(reduced[(1, 1)], one);
+                assert_eq!(reduced[(0, 1)], zero);
+                assert_eq!(reduced[(1, 0)], zero);
+            }
+        }
+    }
+
     use super::*;
     use crate::field::matrix::{fieldmatrix_new_count, gemm, reset_fieldmatrix_new_count};
     use crate::field::test_random_matrix::{
