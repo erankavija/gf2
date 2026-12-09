@@ -4,7 +4,7 @@
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::alg::m4rm::multiply;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
+use gf2_core::gf2m::{Gf2mByte, Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::tuning::{
     self, CompiledProfileProvenance, CoreSelectors, CoreTuning, Gf251GemmRoute, PreparedEnvelope,
@@ -268,8 +268,8 @@ fn small_binary_extensions(
         ($degree:literal, $low:literal, $label:literal) => {
             visit(
                 $label,
-                bench_reference_extension::<RectBinaryCfg<$degree, $low>>,
-                emit_extension::<RectBinaryCfg<$degree, $low>>,
+                bench_byte_extension::<RectBinaryCfg<$degree, $low>>,
+                emit_byte_extension::<RectBinaryCfg<$degree, $low>>,
             )
         };
     }
@@ -287,6 +287,30 @@ fn reference_extension_shapes<C: Gf2mWideConfig<1>>() -> &'static [(usize, usize
     } else {
         RECT_SHAPES
     }
+}
+
+/// Fills the wide carrier's seeded matrix into `Gf2mByte`, the carrier for degrees 2 to 8.
+fn gf2m_byte_matrix_from_seed<C: Gf2mWideConfig<1>>(
+    rows: usize,
+    cols: usize,
+    seed: u64,
+) -> FieldMatrix<Gf2mByte<C>> {
+    let wide = gf2m_wide_1_matrix_from_seed::<C>(rows, cols, seed);
+    let entries = (0..rows)
+        .flat_map(|i| (0..cols).map(move |j| (i, j)))
+        .map(|(i, j)| Gf2mByte::<C>::new(wide.get(i, j).words()[0] as u8))
+        .collect();
+    FieldMatrix::from_row_major(rows, cols, entries)
+}
+
+fn bench_byte_extension<C: Gf2mWideConfig<1>>(c: &mut Criterion, label: &str) {
+    bench_rect(
+        c,
+        &format!("gemm_rect/{label}"),
+        label,
+        reference_extension_shapes::<C>(),
+        gf2m_byte_matrix_from_seed::<C>,
+    );
 }
 
 fn bench_reference_extension<C: Gf2mWideConfig<1>>(c: &mut Criterion, label: &str) {
@@ -309,7 +333,7 @@ fn bench_gemm_reference_binary(c: &mut Criterion) {
         multiply,
     );
     small_binary_extensions(|label, bench, _| bench(c, label));
-    bench_reference_extension::<Conway8>(c, "Gf2m8_0x11d");
+    bench_byte_extension::<Conway8>(c, "Gf2m8_0x11d");
     bench_reference_extension::<Conway32>(c, "Gf2m32_0x100008299");
 }
 
@@ -372,6 +396,22 @@ fn emit_prime<const P: u64>(listing: ProductListing) {
     );
 }
 
+fn emit_byte_extension<C: Gf2mWideConfig<1>>(listing: ProductListing) {
+    let modulus = (1 << C::M) | C::MODULUS[0];
+    assert_eq!(
+        gf2_core::primitive_polys::PrimitivePolynomialDatabase::standard(C::M),
+        Some(modulus)
+    );
+    emit_products(
+        modulus,
+        reference_extension_shapes::<C>(),
+        listing,
+        gf2m_byte_matrix_from_seed::<C>,
+        gemm,
+        |mat, i, j| u64::from(mat.get(i, j).value()),
+    );
+}
+
 fn emit_extension<C: Gf2mWideConfig<1>>(listing: ProductListing) {
     let modulus = (1 << C::M) | C::MODULUS[0];
     assert_eq!(
@@ -417,7 +457,7 @@ fn main() {
                 |mat, i, j| u64::from(mat.get(i, j)),
             );
             small_binary_extensions(|_, _, emit| emit(listing));
-            emit_extension::<Conway8>(listing);
+            emit_byte_extension::<Conway8>(listing);
             emit_extension::<GemmGf2m16Cfg>(listing);
             emit_extension::<Conway32>(listing);
         }
