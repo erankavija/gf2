@@ -401,9 +401,13 @@ fn conformance_rectangular<F: PanelCarrier>(
         scalars[3].inv().is_some(),
         "the general scalar must be a unit"
     );
+    let mut part = Default::default();
     for &k in inner {
         for &n in columns {
-            let a_parent = fixture(m + 3, k + 5, &element);
+            let mut a_parent = fixture(m + 3, k + 5, &element);
+            if m > 0 {
+                a_parent.row_mut(m)[2..k + 2].fill(zero.clone());
+            }
             let b_parent = fixture(k + 4, n + 3, &element);
             let before = fixture(m + 4, n + 5, &element);
             let a = a_parent.submat(1..m + 1, 2..k + 2);
@@ -472,6 +476,20 @@ fn conformance_rectangular<F: PanelCarrier>(
                                     got.submat_mut(2..m + 2, 3..n + 3),
                                     threshold,
                                 ),
+                            }
+                            if diagonals.is_none() && k == n && alpha == &one && beta == &one {
+                                let mut lent = before.clone();
+                                let used = F::try_panel_gemm_with_workspace(
+                                    (alpha, beta),
+                                    &a,
+                                    &b,
+                                    &mut lent.submat_mut(2..m + 2, 3..n + 3),
+                                    threshold,
+                                    true,
+                                    &mut part,
+                                );
+                                assert_eq!(used, m > 0 && k > 0 && n > 0);
+                                assert_coefficients(&lent, if used { &expected } else { &before });
                             }
                             assert_coefficients(&got, &expected);
                             if m > 0 && k > 0 && n > 0 {
@@ -621,7 +639,11 @@ macro_rules! carrier_boundaries {
             #[cfg(feature = "parallel")]
             #[test]
             fn worker_counts() {
-                panel_products::each_pool(|| conformance_shapes(3, $element, &[5]));
+                panel_products::each_pool(|| {
+                    for &m in &BOUNDARIES {
+                        conformance_shapes(m, $element, &[5]);
+                    }
+                });
             }
             #[test]
             fn m1() {

@@ -27,13 +27,90 @@ fn warm_byte_lane_product_reuses_packed_storage() {
     let a = vec![F::one(); m * k];
     let b = vec![F::one(); k * n];
     let mut out = vec![F::zero(); m * n];
-    let product = |out: &mut [F]| F::try_simd_gemm_row_major(&a, &b, m, k, n, out);
+    let product = |out: &mut [F]| {
+        F::with_panel_workspace(|_, fields| {
+            F::try_simd_gemm_row_major(&a, &b, m, k, n, out, Some(fields))
+        })
+    };
     assert!(product(&mut out));
     out.fill(F::zero());
     let (used, requests) = count(|| product(&mut out));
     assert!(used);
     assert!(requests.is_zero(), "warm byte-lane product: {requests:?}");
     assert!(out.iter().all(|&x| x == F::new(k as u64)));
+}
+
+#[test]
+#[ignore = "stage 2: classical GEMM packing still uses kernel-local storage"]
+fn classical_gemm_pack_belongs_to_each_loan() {
+    fn check<F: ConstField>() {
+        release_thread_scratch();
+        let n = 64;
+        let a = vec![F::one(); n * n];
+        let b_t = a.clone();
+        let mut out = vec![F::zero(); n * n];
+        let (mut first, mut second) = (Default::default(), Default::default());
+        macro_rules! product {
+            ($loan:expr) => {{
+                let (ran, requests) =
+                    count(|| F::try_simd_gemm_classical(&a, &b_t, n, n, n, &mut out, $loan));
+                assert!(ran);
+                requests
+            }};
+        }
+        let first_cold = product!(Some(&mut first));
+        let second_cold = product!(Some(&mut second));
+        let first_warm = product!(Some(&mut first));
+        let second_warm = product!(Some(&mut second));
+        let lone = product!(None);
+        assert!(
+            first_cold.allocations > 0 && second_cold.allocations > 0,
+            "independent first packs over {}: {first_cold:?}, {second_cold:?}",
+            std::any::type_name::<F>()
+        );
+        assert!(first_warm.is_zero() && second_warm.is_zero());
+        assert!(lone.allocations > 0, "lone product: {lone:?}");
+        assert_eq!(
+            lone.allocations, lone.deallocations,
+            "lone product: {lone:?}"
+        );
+    }
+
+    on_serial_worker(|| {
+        check::<Fp<7>>();
+        #[cfg(feature = "simd")]
+        check::<Fp<65521>>();
+        check::<Gf256<Poly11d>>();
+    });
+}
+
+fn warm_public_panel_product() {
+    use gf2_core::field::panel_gemm::{panel_gemm, PanelAlgorithm};
+
+    type F = ConstQuotient<3, Gf251Cubic>;
+    install_bound(usize::MAX);
+    on_serial_worker(|| {
+        let n = 64;
+        let a = FieldMatrix::<F>::identity(n);
+        let mut out = FieldMatrix::new(n, n, F::zero());
+        let mut workspace = PanelWorkspace::new();
+        workspace.set_algorithm(Some(PanelAlgorithm::EvaluationInterpolation));
+        let mut product = || {
+            panel_gemm(
+                &F::one(),
+                &a,
+                &a,
+                &F::zero(),
+                &mut out.submat_mut(.., ..),
+                &mut workspace,
+            );
+        };
+        release_thread_scratch();
+        product();
+        let (_, requests) = count(product);
+        assert!(requests.is_zero(), "warm public panel_gemm: {requests:?}");
+        assert_eq!(out, a);
+    });
 }
 
 fn check<const D: usize, C: ConstQuotientConfig<D>>(threshold: PanelThreshold, retained: bool) {
@@ -213,7 +290,7 @@ fn on_serial_worker<R: Send>(test: impl FnOnce() -> R + Send) -> R {
 // Checking out the prime base removes its panels from the idle total.
 fn assert_retained_prime_plane(plane_bytes: usize) {
     let idle = retained_thread_scratch_bytes();
-    Fp::<7>::with_panel_workspace(|_| {
+    Fp::<7>::with_panel_workspace(|_, _| {
         assert!(idle >= retained_thread_scratch_bytes() + plane_bytes);
     });
 }
@@ -263,8 +340,8 @@ fn aggregate_cap() {
     let base = size_of::<PanelWorkspace<Base>>();
     let bound = prime.max(base) + prime.min(base) / 2;
     install_bound(bound);
-    let use_prime = || Prime::with_panel_workspace(|_| ());
-    let use_base = || Base::with_panel_workspace(|_| ());
+    let use_prime = || Prime::with_panel_workspace(|_, _| ());
+    let use_base = || Base::with_panel_workspace(|_, _| ());
     // Resolve the host selectors outside the allocation count.
     use_prime();
     release_thread_scratch();
@@ -281,7 +358,7 @@ fn aggregate_cap() {
     assert_eq!(count(use_base).1.bytes, 0);
     assert!(count(use_prime).1.bytes >= prime as u64);
 
-    Prime::with_panel_workspace(|_| {
+    Prime::with_panel_workspace(|_, _| {
         use_base();
         assert!((base..=bound).contains(&retained_thread_scratch_bytes()));
         assert_eq!(count(use_base).1.bytes, 0);
@@ -443,7 +520,7 @@ fn ple_parts(calls: usize) -> (usize, usize) {
     }
     let total = retained_thread_scratch_bytes();
     // Checking out the panel part leaves the elimination part idle.
-    let elimination = Fp::<251>::with_panel_workspace(|_| retained_thread_scratch_bytes());
+    let elimination = Fp::<251>::with_panel_workspace(|_, _| retained_thread_scratch_bytes());
     (elimination, total - elimination)
 }
 
@@ -598,6 +675,10 @@ support::fresh_tuning_test!(
             (1, 0),
             "{requests:?}"
         );
+    },
+    warm_public_panel_gemm_keeps_its_allocation_budget,
+    {
+        warm_public_panel_product();
     },
     warm_dense_ple_requests_only_its_outputs,
     {

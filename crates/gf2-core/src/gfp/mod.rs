@@ -653,7 +653,9 @@ impl<const P: u64> FiniteField for Fp<P> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        let _ = scratch;
         #[cfg(feature = "simd")]
         if simd_ops::fp_m31_try_gemm(a, simd_ops::RightOperand::RowMajor(b), (m, k, n), out) {
             return true;
@@ -688,7 +690,9 @@ impl<const P: u64> FiniteField for Fp<P> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        let _ = scratch;
         #[cfg(feature = "simd")]
         if simd_ops::fp_m31_try_gemm(a, simd_ops::RightOperand::Transposed(b_t), (m, k, n), out) {
             return true;

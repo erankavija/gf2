@@ -858,7 +858,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        let _ = scratch;
         use crate::gf2m::byte_table::{gemm_region_padded, gf256_table_dispatch, GemmShape};
         use crate::tuning;
 
@@ -951,7 +953,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        let _ = scratch;
         if let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             Cfg::M,
             N == 1,

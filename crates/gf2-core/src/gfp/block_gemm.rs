@@ -832,12 +832,26 @@ mod tests {
             } else {
                 assert_eq!(serves::<P>(), !use_specialized_storage(P));
             }
-            set_force_scalar(true);
-            let ran = Fp::<P>::try_simd_gemm_classical(&a, &b_t, 3, 65, 5, &mut out);
-            set_force_scalar(false);
-            assert_eq!(ran, available);
-            if ran {
-                assert!(out.iter().all(|x| *x == Fp::<P>::new(65)));
+            let mut part = Default::default();
+            for lend in [false, true] {
+                out.fill(Fp::<P>::zero());
+                set_force_scalar(true);
+                let ran = Fp::<P>::try_simd_gemm_classical(
+                    &a,
+                    &b_t,
+                    3,
+                    65,
+                    5,
+                    &mut out,
+                    lend.then_some(&mut part),
+                );
+                set_force_scalar(false);
+                assert_eq!(ran, available);
+                if ran {
+                    assert!(out.iter().all(|x| *x == Fp::<P>::new(65)));
+                } else {
+                    assert!(out.iter().all(|x| *x == Fp::<P>::zero()));
+                }
             }
         }
         check::<65_521>();

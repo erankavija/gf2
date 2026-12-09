@@ -357,12 +357,12 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                 };
                 let len = m.checked_mul(n).expect("matrix size overflow");
                 let mut result = Vec::with_capacity(len);
-                Fp::<P>::with_panel_workspace(|workspace| {
+                Fp::<P>::with_panel_workspace(|workspace, fields| {
                     workspace.set_algorithm(Some(algorithm));
                     super::panel_gemm::panel_product(
                         &zero,
                         (m, k, n),
-                        workspace,
+                        (workspace, fields),
                         true,
                         true,
                         (
@@ -546,6 +546,48 @@ mod tests {
             [[Fp::zero(), -Fp::one()]]
         );
         assert_ne!(a.modulus, basis::<5>(1).modulus);
+    }
+
+    #[test]
+    fn permuted_flat_product_matches_native_with_each_gemm_loan() {
+        struct Beta2;
+        impl ExtConfig for Beta2 {
+            type BaseField = Fp<5>;
+            const NON_RESIDUE: Fp<5> = Fp::new(2);
+        }
+        type Base = QuadraticExt<Beta2>;
+
+        struct Tower;
+        impl ExtConfig for Tower {
+            type BaseField = Base;
+            const NON_RESIDUE: Base = Base::new(Fp::new(0), Fp::new(1));
+        }
+        type F = QuadraticExt<Tower>;
+
+        struct Flat;
+        impl ConstQuotientConfig<4> for Flat {
+            type BaseField = Fp<5>;
+            const MODULUS: [Fp<5>; 4] = [Fp::new(3), Fp::new(0), Fp::new(0), Fp::new(0)];
+        }
+
+        let generator = F::new(Base::zero(), Base::one());
+        let basis = Basis::<5, 4>::interleaved(generator).expect("interleaved tower");
+        assert_eq!(basis.modulus, Flat::MODULUS);
+        for n in [0, 1, 63, 64, 65] {
+            let mut a = FieldMatrix::new(n, n, generator);
+            if n > 0 {
+                a.row_mut(n - 1).fill(F::zero());
+            }
+            let b = FieldMatrix::new(n, n, generator + F::one());
+            let expected =
+                crate::field::matrix::gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+            super::super::matrix::each_gemm_loan(|| {
+                let actual = <Basis<5, 4> as BasisConversion<F, ConstQuotient<4, Flat>>>::gemm(
+                    &basis, &a, &b,
+                );
+                assert_eq!(actual, expected);
+            });
+        }
     }
 
     #[test]

@@ -250,7 +250,8 @@ pub trait FiniteField:
     /// `a` is the `m × k` row-major left operand, `b_t` the `n × k` row-major
     /// transpose of the right operand, and `out` the `m × n` row-major
     /// destination. Returns `true` when `out` is populated and `false` (the
-    /// default) when the caller should take the per-cell path.
+    /// default) when the caller should take the per-cell path. Declining
+    /// leaves `out` untouched. `scratch` lends the caller's field buffers.
     #[doc(hidden)]
     #[inline]
     fn try_simd_gemm_classical(
@@ -260,8 +261,9 @@ pub trait FiniteField:
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        let _ = (a, b_t, m, k, n, out);
+        let _ = (a, b_t, m, k, n, out, scratch);
         false
     }
 
@@ -321,7 +323,7 @@ pub trait FiniteField:
     /// [`crate::field::matrix::gemm`] offers it before transposing `b` for
     /// [`try_simd_gemm_classical`](Self::try_simd_gemm_classical), so a field
     /// whose kernel reads `b` by rows skips both transposes. The default
-    /// declines.
+    /// declines. `scratch` lends the caller's field buffers.
     #[doc(hidden)]
     fn try_simd_gemm_row_major(
         a: &[Self],
@@ -330,8 +332,9 @@ pub trait FiniteField:
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        let _ = (a, b, m, k, n, out);
+        let _ = (a, b, m, k, n, out, scratch);
         false
     }
 
@@ -376,7 +379,8 @@ pub trait FiniteField:
     }
 
     /// Offers an owned panel product into an output initialized from the input
-    /// field's `zero`. The default delegates to the fused panel hook.
+    /// field's `zero`. A lent part supplies the immediate base's panel storage.
+    /// The default delegates to the fused panel hook.
     ///
     /// # Panics
     ///
@@ -392,11 +396,13 @@ pub trait FiniteField:
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
         threshold: crate::field::panel_gemm::PanelThreshold,
         record_observations: bool,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool
     where
         A: crate::matrix_like::MatrixLike<Self> + ?Sized,
         B: crate::matrix_like::MatrixLike<Self> + ?Sized,
     {
+        let _ = scratch;
         Self::try_panel_gemm(
             &zero.one_like(),
             a,
@@ -410,21 +416,25 @@ pub trait FiniteField:
 
     crate::field::panel_gemm::elimination_panel_hook!(default);
 
-    /// Supplies scratch for a panel product over this immediate base field.
+    /// Supplies panel buffers and field-hook scratch for this immediate base.
     /// The default shares the calling thread's retained scratch with elimination.
     /// Nested products over other bases reuse their own panel buffers.
     /// See [`crate::field::panel_gemm::release_thread_scratch`] for the
     /// capacity rule, tuning override, and idle memory bounds.
     #[cfg(not(verify_lean))]
     fn with_panel_workspace<R>(
-        product: impl FnOnce(&mut crate::field::panel_gemm::PanelWorkspace<Self>) -> R,
+        product: impl FnOnce(
+            &mut crate::field::panel_gemm::PanelWorkspace<Self>,
+            &mut crate::field::panel_gemm::WorkspacePart,
+        ) -> R,
     ) -> R {
-        use crate::field::panel_gemm::{with_retained_panels, PanelWorkspace};
+        use crate::field::panel_gemm::with_retained_workspace;
 
         let bound = crate::tuning::active().gemm().panel_workspace_limit();
-        with_retained_panels(bound, |workspace: &mut PanelWorkspace<Self>| {
+        with_retained_workspace(bound, |thread| {
+            let (workspace, fields) = thread.panels().panel();
             workspace.set_algorithm(None);
-            product(workspace)
+            product(workspace, fields)
         })
     }
 

@@ -192,14 +192,18 @@ fn declining_base_hooks() {
     const P: u64 = (1 << 61) - 1;
     let mut y = [Fp::<P>::one()];
     assert!(!Fp::try_simd_axpy(&mut y, &Fp::one(), &[Fp::one()]));
-    assert!(!Fp::try_simd_gemm_classical(
-        &[Fp::one()],
-        &[Fp::one()],
-        1,
-        1,
-        1,
-        &mut y
-    ));
+    let mut part = Default::default();
+    for lend in [false, true] {
+        assert!(!Fp::try_simd_gemm_classical(
+            &[Fp::one()],
+            &[Fp::one()],
+            1,
+            1,
+            1,
+            &mut y,
+            lend.then_some(&mut part)
+        ));
+    }
     let mut declined = [ConstQuotient::<2, Quadratic<P>>::new([
         Fp::new(2),
         Fp::new(3),

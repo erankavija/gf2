@@ -15,6 +15,9 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+#[path = "support/gemm_hooks.rs"]
+mod gemm_hooks;
+
 #[path = "support/panel_products.rs"]
 mod panel_products;
 
@@ -121,6 +124,34 @@ fn prime_gemm_boundaries<const P: u64>() {
 }
 
 #[test]
+fn prime_gemm_hook_workspace_conformance() {
+    fn check<const P: u64>() {
+        type Matrix<const P: u64> = FieldMatrix<Fp<P>>;
+        let cases = SHAPES.into_iter().chain([128]).flat_map(|n| {
+            let mut a = matrix(n, n, 9, &Fp::zero(), &coordinate::<P>);
+            if n > 0 {
+                a.row_mut(n - 1).fill(Fp::zero());
+            }
+            let b = matrix(n, n, 11, &Fp::zero(), &coordinate::<P>);
+            let c = matrix(n, n, 13, &Fp::zero(), &coordinate::<P>);
+            let zero = Matrix::zeros(n, n);
+            let sum = prime_schoolbook(&a, &b) + prime_schoolbook(&a, &c);
+            [
+                (a.clone(), Matrix::identity(n), a.clone()),
+                (a.clone(), zero.clone(), zero),
+                (a, b + c, sum),
+            ]
+        });
+        gemm_hooks::check(cases, &Fp::<P>::one());
+    }
+
+    check::<251>();
+    check::<65521>();
+    check::<{ (1 << 31) - 1 }>();
+    check::<P62>();
+}
+
+#[test]
 fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<3>();
     prime_gemm_boundaries::<5>();
@@ -131,6 +162,7 @@ fn byte_lane_conversion_matches_scalar() {
 #[test]
 fn byte_lane_row_major_product_covers_partial_tiles() {
     fn check<const P: u64>() {
+        let mut part = Default::default();
         for (k, n) in [(1, 65), (65, 1), (63, 64), (64, 65), (65, 63)] {
             let a = matrix(3, k, 17, &Fp::zero(), &coordinate::<P>);
             let b = matrix(k, n, 41, &Fp::zero(), &coordinate::<P>);
@@ -138,12 +170,20 @@ fn byte_lane_row_major_product_covers_partial_tiles() {
             assert_eq!(gemm(&a, &b), expected);
             let left: Vec<_> = (0..3).flat_map(|r| a.row(r)).copied().collect();
             let right: Vec<_> = (0..k).flat_map(|r| b.row(r)).copied().collect();
-            let mut out = vec![Fp::one(); 3 * n];
-            assert!(Fp::try_simd_gemm_row_major(
-                &left, &right, 3, k, n, &mut out
-            ));
-            for (r, row) in out.chunks_exact(n).enumerate() {
-                assert_eq!(row, expected.row(r));
+            for lend in [false, true] {
+                let mut out = vec![Fp::one(); 3 * n];
+                assert!(Fp::try_simd_gemm_row_major(
+                    &left,
+                    &right,
+                    3,
+                    k,
+                    n,
+                    &mut out,
+                    lend.then_some(&mut part)
+                ));
+                for (r, row) in out.chunks_exact(n).enumerate() {
+                    assert_eq!(row, expected.row(r));
+                }
             }
         }
     }
@@ -525,9 +565,21 @@ fn gf251_forced_skinny_products() {
     let left: Vec<_> = (0..m).flat_map(|i| a.row(i)).copied().collect();
     let transpose = b.transpose();
     let bt: Vec<_> = (0..n).flat_map(|j| transpose.row(j)).copied().collect();
-    assert!(F::try_simd_gemm_classical(&left, &bt, m, k, n, &mut out));
-    for (i, row) in out.chunks_exact(n).enumerate() {
-        assert_eq!(row, expected.row(i));
+    let mut part = Default::default();
+    for lend in [false, true] {
+        out.fill(F::one());
+        assert!(F::try_simd_gemm_classical(
+            &left,
+            &bt,
+            m,
+            k,
+            n,
+            &mut out,
+            lend.then_some(&mut part)
+        ));
+        for (i, row) in out.chunks_exact(n).enumerate() {
+            assert_eq!(row, expected.row(i));
+        }
     }
 }
 
@@ -900,20 +952,26 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
             );
 
             if avx2 && m > 0 && k > 0 && n > 0 {
-                let mut out = vec![F::one(); m * n];
-                let (accepted, observed) = observe_gemm(|| {
-                    F::try_simd_gemm_classical(
-                        a.into_row_major().as_slice(),
-                        b.transpose().into_row_major().as_slice(),
-                        m,
-                        k,
-                        n,
-                        &mut out,
-                    )
-                });
-                assert!(accepted);
-                assert_eq!(FieldMatrix::from_row_major(m, n, out.into()), expected);
-                assert_eq!(observed.prime_route(), executed);
+                let left = a.into_row_major();
+                let right = b.transpose().into_row_major();
+                let mut part = Default::default();
+                for lend in [false, true] {
+                    let mut out = vec![F::one(); m * n];
+                    let (accepted, observed) = observe_gemm(|| {
+                        F::try_simd_gemm_classical(
+                            left.as_slice(),
+                            right.as_slice(),
+                            m,
+                            k,
+                            n,
+                            &mut out,
+                            lend.then_some(&mut part),
+                        )
+                    });
+                    assert!(accepted);
+                    assert_eq!(FieldMatrix::from_row_major(m, n, out.into()), expected);
+                    assert_eq!(observed.prime_route(), executed);
+                }
             }
         }
         for i in 0..m {
@@ -1018,21 +1076,33 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     }
 
     let blocked = blocked(3, 4, 8);
-    let mut out = [F::new(9); 3 * 8];
-    assert!(!F::try_simd_gemm_row_major(
-        &[F::one(); 3 * 4 - 1],
-        &[F::one(); 4 * 8],
-        3,
-        4,
-        8,
-        &mut out
-    ));
-    assert_eq!(out, [F::new(9); 3 * 8]);
-    assert_eq!(
-        F::try_simd_gemm_row_major(&[F::one(); 3 * 4], &[F::one(); 4 * 8], 3, 4, 8, &mut out),
-        blocked
-    );
-    assert_eq!(out, [F::new(if blocked { 4 } else { 9 }); 3 * 8]);
+    let mut part = Default::default();
+    for lend in [false, true] {
+        let mut out = [F::new(9); 3 * 8];
+        assert!(!F::try_simd_gemm_row_major(
+            &[F::one(); 3 * 4 - 1],
+            &[F::one(); 4 * 8],
+            3,
+            4,
+            8,
+            &mut out,
+            lend.then_some(&mut part)
+        ));
+        assert_eq!(out, [F::new(9); 3 * 8]);
+        assert_eq!(
+            F::try_simd_gemm_row_major(
+                &[F::one(); 3 * 4],
+                &[F::one(); 4 * 8],
+                3,
+                4,
+                8,
+                &mut out,
+                lend.then_some(&mut part)
+            ),
+            blocked
+        );
+        assert_eq!(out, [F::new(if blocked { 4 } else { 9 }); 3 * 8]);
+    }
 }
 
 /// Seeds at or above this give elements whose coordinates are all `p - 1`.
@@ -1152,6 +1222,18 @@ fn conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F, empty_inner
             }
         }
     }
+    gemm_hooks::check(
+        SHAPES.into_iter().map(|n| {
+            let mut a = matrix(n, n, 17, &zero, &element);
+            if n > 0 {
+                a.row_mut(n - 1).fill(zero.clone());
+            }
+            let b = matrix(n, n, 19, &zero, &element);
+            let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+            (a, b, expected)
+        }),
+        &zero.one_like(),
+    );
     let extreme = |s: u64| element(EXTREME + s % 512);
     let a = matrix(65, 65, 5, &zero, &extreme);
     let b = matrix(65, 65, 6, &zero, &extreme);
@@ -2450,16 +2532,20 @@ fn wide_base_dispatch(force_digits: bool) {
         if !accelerated {
             // With the exact route unavailable the portable Montgomery hook
             // still accepts this dot and overwrites a nonzero destination.
-            let mut out = [F::one()];
-            assert!(F::try_simd_gemm_classical(
-                a.row(0),
-                a.row(0),
-                1,
-                k,
-                1,
-                &mut out
-            ));
-            assert_eq!(out, [sum]);
+            let mut part = Default::default();
+            for lend in [false, true] {
+                let mut out = [F::one()];
+                assert!(F::try_simd_gemm_classical(
+                    a.row(0),
+                    a.row(0),
+                    1,
+                    k,
+                    1,
+                    &mut out,
+                    lend.then_some(&mut part)
+                ));
+                assert_eq!(out, [sum]);
+            }
         }
     }
 }

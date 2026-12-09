@@ -8,6 +8,8 @@
 
 #![cfg(feature = "test-support")]
 
+#[path = "support/gemm_hooks.rs"]
+mod gemm_hooks;
 #[path = "gf256_gemm_conformance/skinny_route.rs"]
 mod skinny_route;
 #[path = "gf256_gemm_conformance/small_degree.rs"]
@@ -164,6 +166,48 @@ fn wide_matrix<Cfg: Gf2mWideConfig<1>>(
         }
     }
     matrix
+}
+
+#[test]
+fn binary_gemm_hook_workspace_conformance() {
+    use gf2_core::gf2m::Gf256;
+
+    fn check<F: FiniteField>(element: impl Fn(u8) -> F) {
+        let cases = [0, 1, 63, 64, 65, 128].into_iter().map(|n| {
+            let mut left = seeded_bytes(0x9eed_0011, n * n);
+            if n > 0 {
+                left[n * (n - 1)..].fill(0);
+            }
+            let right = seeded_bytes(0x9eed_0012, n * n);
+            let product = schoolbook_gemm(&left, &right, (n, n, n), POLY_11D);
+            let matrix = |bytes: Vec<u8>| {
+                FieldMatrix::from_row_major(n, n, bytes.into_iter().map(&element).collect())
+            };
+            (matrix(left), matrix(right), matrix(product))
+        });
+        gemm_hooks::check(cases, &element(0xc3));
+    }
+
+    let field = element_field(POLY_11D);
+    check(|v| field.element(u64::from(v)));
+    check(|v| Gf2mWide::<1, Poly11d>::from_u64(u64::from(v)));
+    check(Gf256::<Poly11d>::new);
+
+    let other = element_field(POLY_11B);
+    let mut part = Default::default();
+    for lend in [false, true] {
+        let mut output = [field.element(33)];
+        assert!(!Gf2mElement::try_simd_gemm_classical(
+            &[field.element(2)],
+            &[other.element(3)],
+            1,
+            1,
+            1,
+            &mut output,
+            lend.then_some(&mut part),
+        ));
+        assert_eq!(output, [field.element(33)]);
+    }
 }
 
 fn wide_bytes<Cfg: Gf2mWideConfig<1>>(matrix: &FieldMatrix<Gf2mWide<1, Cfg>>) -> Vec<u8> {

@@ -3742,22 +3742,26 @@ mod tests {
             let a = fp_matrix_from_seed::<P>(m, k, 1);
             let b = fp_matrix_from_seed::<P>(k, n, 2);
             let native_product = gemm(&a, &b);
+            let mut part = Default::default();
             let mut packed_product = vec![Fp::<P>::new(0); m * n];
             FORCE_SCALAR_BYTE_GEMM.with(|flag| flag.set(true));
-            let ran = Fp::<P>::try_simd_gemm_row_major(
-                a.as_data_slice(),
-                b.as_data_slice(),
-                m,
-                k,
-                n,
-                &mut packed_product,
-            );
+            for scratch in [None, Some(&mut part)] {
+                packed_product.fill(Fp::<P>::new(0));
+                assert!(Fp::<P>::try_simd_gemm_row_major(
+                    a.as_data_slice(),
+                    b.as_data_slice(),
+                    m,
+                    k,
+                    n,
+                    &mut packed_product,
+                    scratch,
+                ));
+                assert_eq!(packed_product, native_product.as_data_slice());
+            }
             let route = prime_gemm_route::<P>(m, k, n);
             let capability = Fp::<P>::gemm_capability(m, k, n);
             FORCE_SCALAR_BYTE_GEMM.with(|flag| flag.set(false));
 
-            assert!(ran);
-            assert_eq!(packed_product, native_product.as_data_slice());
             assert_eq!(route, PrimeGemmRoute::ScalarByte);
             assert!(capability.classical);
             assert_eq!(

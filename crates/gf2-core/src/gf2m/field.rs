@@ -1667,7 +1667,9 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        let _ = scratch;
         let Some(context) = a.first() else {
             return false;
         };

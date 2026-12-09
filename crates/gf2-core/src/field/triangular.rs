@@ -1293,6 +1293,109 @@ mod tests {
     use crate::gfp::Fp;
     use proptest::prelude::*;
 
+    #[test]
+    fn triangular_workspace_conformance() {
+        use crate::field::ple::EliminationWorkspace;
+        use crate::gf2m::Gf256;
+
+        fn check<F: FiniteField>(zero: F) {
+            let one = zero.one_like();
+            for n in [0, 1, 63, 64, 65] {
+                for (upper, diagonal) in [
+                    (true, UnitDiag::Stored),
+                    (false, UnitDiag::Stored),
+                    (false, UnitDiag::Implicit),
+                ] {
+                    let mut a = FieldMatrix::new(n, n, zero.clone());
+                    let mut rhs = a.clone();
+                    let mut expected = a.clone();
+                    for i in 0..n {
+                        expected.set(i, i / 2, one.clone());
+                        for k in 0..n {
+                            if (upper && k >= i) || (!upper && k <= i) {
+                                if i != k || diagonal == UnitDiag::Stored {
+                                    a.set(i, k, one.clone());
+                                }
+                                let col = k / 2;
+                                rhs.set(i, col, rhs.get(i, col) + one.clone());
+                            }
+                        }
+                    }
+                    EliminationWorkspace::<F>::with_local(|_, updates| {
+                        for lend in [false, true] {
+                            for blocked in [false, true] {
+                                let mut actual = rhs.clone();
+                                let input = a.submat(.., ..);
+                                let output = actual.submat_mut(.., ..);
+                                let work = lend.then_some(&mut *updates);
+                                match (upper, blocked) {
+                                    (true, false) => trsm_upper_inner::<F, RecordObservations>(
+                                        input, output, 8, work,
+                                    ),
+                                    (true, true) => {
+                                        trsm_upper_blocked_inner::<F, RecordObservations>(
+                                            input, output, 16, 8, work,
+                                        )
+                                    }
+                                    (false, false) => trsm_lower_inner::<F, RecordObservations>(
+                                        input,
+                                        output,
+                                        8,
+                                        SchurProduct::Fused,
+                                        work,
+                                        diagonal,
+                                    ),
+                                    (false, true) => {
+                                        trsm_lower_blocked_inner::<F, RecordObservations>(
+                                            input, output, 16, 8, work, diagonal,
+                                        )
+                                    }
+                                }
+                                assert_eq!(actual, expected, "n={n} upper={upper} {diagonal:?}");
+                            }
+                        }
+                    });
+                }
+            }
+
+            let singular = FieldMatrix::new(1, 1, zero);
+            EliminationWorkspace::<F>::with_local(|_, updates| {
+                for lend in [false, true] {
+                    let mut rhs = FieldMatrix::new(1, 1, one.clone());
+                    for solve in [
+                        trsm_upper_with_policy::<F, RecordObservations>,
+                        trsm_lower_with_policy::<F, RecordObservations>,
+                    ] {
+                        let outcome =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                solve(
+                                    singular.submat(.., ..),
+                                    rhs.submat_mut(.., ..),
+                                    lend.then_some(&mut *updates),
+                                );
+                            }));
+                        assert!(outcome.is_err());
+                    }
+                }
+            });
+        }
+
+        let run = || {
+            check(Fp::<251>::new(0));
+            check(Fp::<65521>::new(0));
+            check(Gf256::<Poly11b>::new(0));
+        };
+        run();
+        #[cfg(feature = "parallel")]
+        for workers in [1, 2, 3, 6] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(run);
+        }
+    }
+
     #[cfg(feature = "parallel")]
     #[test]
     fn library_pool_wait_preserves_triangular_observations() {

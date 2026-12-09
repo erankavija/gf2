@@ -385,7 +385,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        let _ = scratch;
         if Cfg::M < 8 {
             let accepted = !scalar_dispatch::<1, Cfg>()
                 && super::newton_john::try_gemm(
@@ -426,7 +428,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        let _ = scratch;
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }

@@ -7,10 +7,15 @@ use super::panel_gemm::WorkspacePart;
 #[cfg(not(verify_lean))]
 use super::FlatPresentation;
 use crate::alg::rref::Rref;
+#[cfg(test)]
+use crate::field::matrix::gemm_sub_into_view;
 use crate::field::matrix::{
-    gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
+    gemm_sub_with_workspace, FieldMatrix, MatView, MatViewMut, ObservationPolicy,
+    RecordObservations,
 };
-use crate::field::triangular::{trsm_lower, trsm_lower_with_product, trsm_upper};
+use crate::field::triangular::{
+    trsm_lower_with_policy, trsm_lower_with_product, trsm_upper_with_policy,
+};
 use crate::field::vec::{scale_slice, FieldVec};
 use crate::field::{FiniteField, PlePanelLane};
 use crate::tuning;
@@ -1190,15 +1195,22 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
 
         if r > 0 {
-            let (mut x_top, x_bottom) = x.submat_mut(.., ..).split_rows_mut(r);
-            trsm_lower(l.submat(..r, ..), x_top.reborrow());
-            if r < m {
-                gemm_sub_into_view::<F, RecordObservations>(
-                    &l.submat(r.., ..),
-                    &x_top.as_view(),
-                    x_bottom,
+            EliminationWorkspace::<F>::with(|_, updates| {
+                let (mut x_top, x_bottom) = x.submat_mut(.., ..).split_rows_mut(r);
+                trsm_lower_with_policy::<F, RecordObservations>(
+                    l.submat(..r, ..),
+                    x_top.reborrow(),
+                    Some(updates),
                 );
-            }
+                if r < m {
+                    gemm_sub_with_workspace::<F, RecordObservations>(
+                        &l.submat(r.., ..),
+                        &x_top.as_view(),
+                        x_bottom,
+                        Some(updates),
+                    );
+                }
+            });
         }
 
         let mut e_full = FieldMatrix::new(m, n, zero);
@@ -1637,25 +1649,35 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
         m_pp
     };
 
-    if n_free > 0 {
-        let mut e_piv_free = FieldMatrix::new(r, n_free, zero.clone());
-        for (ki, &pi) in pivot_rows.iter().enumerate() {
-            for (fj, &fc) in free_cols.iter().enumerate() {
-                e_piv_free.set(ki, fj, e.get(pi, fc));
+    EliminationWorkspace::<F>::with(|_, updates| {
+        if n_free > 0 {
+            let mut e_piv_free = FieldMatrix::new(r, n_free, zero.clone());
+            for (ki, &pi) in pivot_rows.iter().enumerate() {
+                for (fj, &fc) in free_cols.iter().enumerate() {
+                    e_piv_free.set(ki, fj, e.get(pi, fc));
+                }
+            }
+            trsm_upper_with_policy::<F, RecordObservations>(
+                e_piv_piv.submat(.., ..),
+                e_piv_free.submat_mut(.., ..),
+                Some(updates),
+            );
+            for (ki, &pi) in pivot_rows.iter().enumerate() {
+                for (fj, &fc) in free_cols.iter().enumerate() {
+                    e.set(pi, fc, e_piv_free.get(ki, fj));
+                }
             }
         }
-        trsm_upper(e_piv_piv.submat(.., ..), e_piv_free.submat_mut(.., ..));
-        for (ki, &pi) in pivot_rows.iter().enumerate() {
-            for (fj, &fc) in free_cols.iter().enumerate() {
-                e.set(pi, fc, e_piv_free.get(ki, fj));
-            }
-        }
-    }
 
-    // For `r == 1` the 1×1 unit block makes the solve the identity.
-    if r > 1 {
-        trsm_upper(e_piv_piv.submat(.., ..), x.submat_mut(..r, ..));
-    }
+        // For `r == 1` the 1×1 unit block makes the solve the identity.
+        if r > 1 {
+            trsm_upper_with_policy::<F, RecordObservations>(
+                e_piv_piv.submat(.., ..),
+                x.submat_mut(..r, ..),
+                Some(updates),
+            );
+        }
+    });
 
     for &(pi, pc) in pivots {
         for k in 0..m {
@@ -2656,10 +2678,10 @@ mod tests {
     const EXPECTED_PLE_N4: u64 = 5;
     const EXPECTED_PLE_N64: u64 = 15;
     const MAX_PLE_N1024: u64 = 4736;
-    const EXPECTED_ROW_ECHELON_N64: u64 = 32;
+    const EXPECTED_ROW_ECHELON_N64: u64 = 19;
     // Below `BLOCKED_BACK_SUB_MIN_DIM`, `rref_with_transform` runs the scalar loop and
     // allocates what `row_echelon` does.
-    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = 32;
+    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = EXPECTED_ROW_ECHELON_N64;
 
     // Word boundaries (0, 1, 63, 64, 65) and the 16-byte AVX2 boundary
     // (15, 16, 17).
@@ -3715,6 +3737,10 @@ mod tests {
         }
 
         fn conformance<F: FieldIdentity>(zero: F, m: usize, sizes: &[usize]) {
+            crate::field::matrix::each_gemm_loan(|| check_factorizations(&zero, m, sizes));
+        }
+
+        fn check_factorizations<F: FieldIdentity>(zero: &F, m: usize, sizes: &[usize]) {
             for &n in sizes {
                 for (rank, leading) in [
                     (0, 0),
@@ -3723,7 +3749,7 @@ mod tests {
                     (m.min(n / 2), n - n / 2),
                 ] {
                     let seed = 0xCB2F_9C0E ^ ((m as u64) << 16) ^ n as u64;
-                    let core = field_matrix_with_rank_from_seed(&zero, m, n - leading, rank, seed);
+                    let core = field_matrix_with_rank_from_seed(zero, m, n - leading, rank, seed);
                     let mut a = FieldMatrix::new(m, n, zero.clone());
                     for i in 0..m {
                         for j in leading..n {
@@ -3735,6 +3761,17 @@ mod tests {
                     let factors = ple_scalar_oracle(&a);
                     assert_eq!(oracle_tuple(a.clone().ple()), factors, "PLE: {context}");
                     assert_eq!(a.rank(), rank, "rank: {context}");
+                    if m == n {
+                        let inverse = a.inv();
+                        assert_eq!(inverse.is_some(), rank == m, "inverse: {context}");
+                        if let Some(inverse) = inverse {
+                            let mut identity = FieldMatrix::new(m, m, zero.clone());
+                            for i in 0..m {
+                                identity.set(i, i, zero.one_like());
+                            }
+                            assert_eq!(gemm(&a, &inverse), identity, "inverse product: {context}");
+                        }
+                    }
 
                     // Empty runtime-context matrices carry no witness; preserve
                     // the documented panics as well as the successful results.
@@ -3782,7 +3819,7 @@ mod tests {
                     } else {
                         assert_eq!(
                             a.nullspace(),
-                            nullspace_oracle(&transform.1, &zero),
+                            nullspace_oracle(&transform.1, zero),
                             "nullspace: {context}"
                         );
                     }
@@ -3994,16 +4031,24 @@ mod tests {
         #[cfg(feature = "parallel")]
         #[test]
         fn worker_counts_produce_the_same_rref_and_rank() {
+            use crate::field::matrix::each_gemm_loan;
+
             let zero = ConstQuotient::<2, Modulus>::zero();
             let a = field_matrix_with_rank_from_seed(&zero, 128, 256, 96, 0xCB2F_9C0E);
-            let run = |workers| {
-                rayon::ThreadPoolBuilder::new()
+            let oracle = ple_scalar_oracle(&a);
+            let (_, expected) = scalar_back_sub_oracle(row_echelon_oracle(&a, oracle.clone()));
+            let check = || {
+                assert_eq!(oracle_tuple(a.clone().ple()), oracle);
+                assert_eq!(a.rref(), (expected.clone(), 96));
+            };
+            for workers in [1, 2, 3, 6] {
+                let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(workers)
                     .build()
-                    .unwrap()
-                    .install(|| a.rref())
-            };
-            assert_eq!(run(1), run(4));
+                    .unwrap();
+                pool.install(|| each_gemm_loan(check));
+            }
+            each_gemm_loan(check);
         }
 
         fn runtime_zero() -> crate::gfpn::QuotientElement<Fp<7>> {
