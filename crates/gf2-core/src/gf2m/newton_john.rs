@@ -1,6 +1,7 @@
 //! Packed row tables for one-word binary extension products.
 
 use std::alloc::Layout;
+use std::marker::PhantomData;
 
 use super::byte_table::GemmShape;
 use super::{Gf2mByte, Gf2mWide, Gf2mWideConfig};
@@ -33,9 +34,32 @@ pub(super) fn skinny_output_params(degree: usize, caches: HostCaches) -> SkinnyO
     }
 }
 
+/// Zero-sized witness of a carrier whose type fixes its field.
+pub(super) struct TypeWitness<F>(PhantomData<fn() -> F>);
+
+impl<F> TypeWitness<F> {
+    pub(super) const fn new() -> Self {
+        Self(PhantomData)
+    }
+}
+
+impl<F> Clone for TypeWitness<F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F> Copy for TypeWitness<F> {}
+
 /// Residues occupying a single packed lane of a Newton–John table.
 pub(super) trait PackedResidue: FiniteField {
-    fn modulus_low(&self) -> u64;
+    /// Identifies the field. A [`TypeWitness`] keeps the degree and modulus
+    /// compile-time constants for carriers whose type fixes the field.
+    type Witness<'a>: Copy
+    where
+        Self: 'a;
+    fn degree(w: Self::Witness<'_>) -> usize;
+    fn modulus_low(w: Self::Witness<'_>) -> u64;
     fn residue(&self) -> u64;
     fn store_residue<const ADD: bool>(&mut self, value: u64);
 
@@ -47,39 +71,40 @@ pub(super) trait PackedResidue: FiniteField {
     }
 
     #[inline]
-    fn pack(lanes: &[Self], bits: usize) -> u64 {
-        pack_lanes(lanes, bits)
+    fn pack(w: Self::Witness<'_>, lanes: &[Self]) -> u64 {
+        pack_lanes(w, lanes)
     }
 
     #[inline]
-    fn unpack<const ADD: bool>(word: u64, lanes: &mut [Self], bits: usize, mask: u64) {
-        unpack_lanes::<ADD, _>(word, lanes, bits, mask);
+    fn unpack<const ADD: bool>(w: Self::Witness<'_>, word: u64, lanes: &mut [Self]) {
+        unpack_lanes::<ADD, _>(w, word, lanes);
     }
 }
 
 #[inline]
-fn pack_lanes<F: PackedResidue>(lanes: &[F], bits: usize) -> u64 {
-    lanes
-        .iter()
-        .rev()
-        .fold(0, |word, value| (word << bits) | value.residue())
+fn pack_lanes<F: PackedResidue>(w: F::Witness<'_>, lanes: &[F]) -> u64 {
+    lanes.iter().rev().fold(0, |word, value| {
+        (word << F::degree(w).next_power_of_two()) | value.residue()
+    })
 }
 
 #[inline]
-fn unpack_lanes<const ADD: bool, F: PackedResidue>(
-    word: u64,
-    lanes: &mut [F],
-    bits: usize,
-    mask: u64,
-) {
+fn unpack_lanes<const ADD: bool, F: PackedResidue>(w: F::Witness<'_>, word: u64, lanes: &mut [F]) {
+    let bits = F::degree(w).next_power_of_two();
+    let mask = (1 << F::degree(w)) - 1;
     for (i, dst) in lanes.iter_mut().enumerate() {
         dst.store_residue::<ADD>((word >> (i * bits)) & mask);
     }
 }
 
 impl<const N: usize, Cfg: Gf2mWideConfig<N>> PackedResidue for Gf2mWide<N, Cfg> {
+    type Witness<'a> = TypeWitness<Self>;
     #[inline]
-    fn modulus_low(&self) -> u64 {
+    fn degree(_: TypeWitness<Self>) -> usize {
+        Cfg::M
+    }
+    #[inline]
+    fn modulus_low(_: TypeWitness<Self>) -> u64 {
         Cfg::MODULUS[0]
     }
     #[inline]
@@ -101,8 +126,13 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> PackedResidue for Gf2mWide<N, Cfg> 
 }
 
 impl<Cfg: Gf2mWideConfig<1>> PackedResidue for Gf2mByte<Cfg> {
+    type Witness<'a> = TypeWitness<Self>;
     #[inline]
-    fn modulus_low(&self) -> u64 {
+    fn degree(_: TypeWitness<Self>) -> usize {
+        Cfg::M
+    }
+    #[inline]
+    fn modulus_low(_: TypeWitness<Self>) -> u64 {
         Cfg::MODULUS[0]
     }
     #[inline]
@@ -126,18 +156,18 @@ impl<Cfg: Gf2mWideConfig<1>> PackedResidue for Gf2mByte<Cfg> {
     }
 
     #[inline]
-    fn pack(lanes: &[Self], _bits: usize) -> u64 {
+    fn pack(w: TypeWitness<Self>, lanes: &[Self]) -> u64 {
         // A full quartic word pairs columns i and i+8 in the two nibbles
         // of byte i. The table operations act independently on each nibble.
         match (Cfg::M, Self::as_byte_slice(lanes).as_chunks::<8>()) {
             (4, ([lo, hi], [])) => u64::from_le_bytes(*lo) | (u64::from_le_bytes(*hi) << 4),
             (5..=8, ([bytes], [])) => u64::from_le_bytes(*bytes),
-            _ => pack_lanes(lanes, Cfg::M.next_power_of_two()),
+            _ => pack_lanes(w, lanes),
         }
     }
 
     #[inline]
-    fn unpack<const ADD: bool>(word: u64, lanes: &mut [Self], _bits: usize, _mask: u64) {
+    fn unpack<const ADD: bool>(w: TypeWitness<Self>, word: u64, lanes: &mut [Self]) {
         let store = |dst: &mut [u8; 8], mut bits| {
             if ADD {
                 bits ^= u64::from_le_bytes(*dst);
@@ -154,7 +184,7 @@ impl<Cfg: Gf2mWideConfig<1>> PackedResidue for Gf2mByte<Cfg> {
                 store(hi, (word >> 4) & mask);
             }
             (5..=8, ([bytes], [])) => store(bytes, word),
-            _ => unpack_lanes::<ADD, _>(word, lanes, Cfg::M.next_power_of_two(), (1 << Cfg::M) - 1),
+            _ => unpack_lanes::<ADD, _>(w, word, lanes),
         }
     }
 }
@@ -170,7 +200,6 @@ struct Packing {
 }
 
 impl Packing {
-    #[inline]
     fn new(degree: usize, modulus_low: u64) -> Self {
         let slot_bits = degree.next_power_of_two();
         let slots = slots_per_word(degree);
@@ -194,37 +223,42 @@ impl Packing {
         ((word & self.shift_mask) << 1) ^ (carries * self.modulus_low)
     }
 
-    #[inline(always)]
-    fn table<F: PackedResidue>(&self, b_row: &[F], table: &mut [u64], words: usize) {
+    fn table<F: PackedResidue>(w: F::Witness<'_>, b_row: &[F], table: &mut [u64], words: usize) {
         match words {
-            1 => self.fill_table(b_row, table, 1),
-            2 => self.fill_table(b_row, table, 2),
-            4 => self.fill_table(b_row, table, 4),
-            8 => self.fill_table(b_row, table, 8),
-            16 => self.fill_table(b_row, table, 16),
-            _ => self.fill_table(b_row, table, words),
+            1 => Self::fill_table(w, b_row, table, 1),
+            2 => Self::fill_table(w, b_row, table, 2),
+            4 => Self::fill_table(w, b_row, table, 4),
+            8 => Self::fill_table(w, b_row, table, 8),
+            16 => Self::fill_table(w, b_row, table, 16),
+            _ => Self::fill_table(w, b_row, table, words),
         }
     }
 
     #[inline(always)]
-    fn fill_table<F: PackedResidue>(&self, b_row: &[F], table: &mut [u64], words: usize) {
+    fn fill_table<F: PackedResidue>(
+        w: F::Witness<'_>,
+        b_row: &[F],
+        table: &mut [u64],
+        words: usize,
+    ) {
+        let packing = Self::new(F::degree(w), F::modulus_low(w));
         table[..words].fill(0);
-        let chunks = b_row.chunks_exact(self.slots);
+        let chunks = b_row.chunks_exact(packing.slots);
         let tail = chunks.remainder();
         for (dst, residues) in table[words..2 * words].iter_mut().zip(chunks) {
-            *dst = F::pack(residues, self.slot_bits);
+            *dst = F::pack(w, residues);
         }
         if !tail.is_empty() {
-            table[2 * words - 1] = F::pack(tail, self.slot_bits);
+            table[2 * words - 1] = F::pack(w, tail);
         }
 
         // Direct coefficient order: T[2^r + s] = T[2^r] XOR T[s].
-        for bit in 1..self.degree {
+        for bit in 1..F::degree(w) {
             let basis = 1 << bit;
             let (earlier, block) = table.split_at_mut(basis * words);
             let (power, sums) = block[..basis * words].split_at_mut(words);
             for (dst, &src) in power.iter_mut().zip(&earlier[(basis / 2) * words..]) {
-                *dst = self.times_x(src);
+                *dst = packing.times_x(src);
             }
             for (sum, lower) in sums
                 .chunks_exact_mut(words)
@@ -237,24 +271,22 @@ impl Packing {
         }
     }
 
-    #[inline(always)]
-    fn widen<const ADD: bool, F: PackedResidue>(&self, packed: &[u64], out: &mut [F]) {
-        let mut chunks = out.chunks_exact_mut(self.slots);
-        let mask = (self.order - 1) as u64;
+    fn widen<const ADD: bool, F: PackedResidue>(w: F::Witness<'_>, packed: &[u64], out: &mut [F]) {
+        let mut chunks = out.chunks_exact_mut(slots_per_word(F::degree(w)));
         let full = chunks.len();
         for (residues, &word) in chunks.by_ref().zip(packed) {
-            F::unpack::<ADD>(word, residues, self.slot_bits, mask);
+            F::unpack::<ADD>(w, word, residues);
         }
         let tail = chunks.into_remainder();
         if !tail.is_empty() {
-            F::unpack::<ADD>(packed[full], tail, self.slot_bits, mask);
+            F::unpack::<ADD>(w, packed[full], tail);
         }
     }
 
     /// One packed 32-bit result per lookup, indexed directly by the left residue.
-    #[inline(always)]
     fn quartic_u32_gemm<const ADD: bool, F: PackedResidue>(
         &self,
+        w: F::Witness<'_>,
         a: &MatView<'_, F>,
         b: &MatView<'_, F>,
         word_group_depth: usize,
@@ -270,7 +302,7 @@ impl Packing {
         for start in (0..k).step_by(depth) {
             let tables = &mut work.narrow_tables[..depth.min(k - start)];
             for (p, table) in tables.iter_mut().enumerate() {
-                self.table(b.row_slice(start + p), &mut work.narrow_row, 1);
+                Self::table(w, b.row_slice(start + p), &mut work.narrow_row, 1);
                 *table = work.narrow_row.map(|entry| entry as u32);
             }
 
@@ -284,7 +316,7 @@ impl Packing {
             }
         }
         for (i, &sum) in work.narrow_sums.iter().enumerate() {
-            self.widen::<ADD, F>(&[u64::from(sum)], out.row_slice_mut(i));
+            Self::widen::<ADD, F>(w, &[u64::from(sum)], out.row_slice_mut(i));
         }
     }
 }
@@ -380,7 +412,7 @@ impl Plan {
 }
 
 pub(super) fn try_gemm<F: PackedResidue>(
-    w: &F,
+    w: F::Witness<'_>,
     a: &[F],
     b: &[F],
     shape: GemmShape,
@@ -406,7 +438,7 @@ pub(super) fn try_gemm<F: PackedResidue>(
 
 #[cfg(not(verify_lean))]
 pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
-    w: &F,
+    w: F::Witness<'_>,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
@@ -416,8 +448,8 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
     use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
 
     let mut options = tuning::active().gemm().skinny_output();
-    if w.extension_degree() == 8 && options.route != SkinnyOutputRoute::ForceSkinny {
-        return with_scratch(scratch, w, |w, s| schur(w, a, b, out, s));
+    if F::degree(w) == 8 && options.route != SkinnyOutputRoute::ForceSkinny {
+        return with_scratch(scratch, |s| schur(w, a, b, out, s));
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if options.route == SkinnyOutputRoute::Baseline
@@ -432,7 +464,7 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
     assert_eq!((out.rows(), out.cols()), (m, n));
     // Schur updates can be wide. Stream cache-sized output tiles.
     options.route = SkinnyOutputRoute::ForceSkinny;
-    with_scratch(scratch, w, |w, s: &mut Scratch<F>| {
+    with_scratch(scratch, |s: &mut Scratch<F>| {
         s.wide.product::<true, F>(w, a, b, out, Some(options))
     })
 }
@@ -447,19 +479,19 @@ impl Workspace {
 
     fn product<const ADD: bool, F: PackedResidue>(
         &mut self,
-        w: &F,
+        w: F::Witness<'_>,
         a: &MatView<'_, F>,
         b: &MatView<'_, F>,
         out: &mut MatViewMut<'_, F>,
         options: Option<SkinnyOutputGemm>,
     ) -> bool {
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
-        let packing = Packing::new(w.extension_degree(), w.modulus_low());
+        let packing = Packing::new(F::degree(w), F::modulus_low(w));
         let Some(plan) = Plan::new(&GemmShape { m, k, n }, &packing, options) else {
             return false;
         };
-        if packing.degree == 4 && n <= u32::BITS as usize / packing.slot_bits {
-            packing.quartic_u32_gemm::<ADD, F>(a, b, plan.group_depth, out, self);
+        if F::degree(w) == 4 && n <= u32::BITS as usize / packing.slot_bits {
+            packing.quartic_u32_gemm::<ADD, F>(w, a, b, plan.group_depth, out, self);
             return true;
         }
 
@@ -497,7 +529,7 @@ impl Workspace {
                 let end = depth + plan.group_depth.min(k - depth);
                 let tables = &mut storage[..(end - depth) * table_stride];
                 for (p, table) in (depth..end).zip(tables.chunks_exact_mut(table_stride)) {
-                    packing.table(&b.row_slice(p)[col..col + cols], table, words);
+                    Packing::table(w, &b.row_slice(p)[col..col + cols], table, words);
                 }
 
                 accumulate(
@@ -510,7 +542,7 @@ impl Workspace {
                 );
             }
             for (i, packed) in self.sums.chunks_exact(words).enumerate() {
-                packing.widen::<ADD, F>(packed, &mut out.row_slice_mut(i)[col..col + cols]);
+                Packing::widen::<ADD, F>(w, packed, &mut out.row_slice_mut(i)[col..col + cols]);
             }
         }
         true

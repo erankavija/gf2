@@ -1362,9 +1362,16 @@ impl<V: UintExt> MulAssign<&Self> for Gf2mElement_<V> {
 
 #[cfg(not(verify_lean))]
 impl<V: UintExt> super::newton_john::PackedResidue for Gf2mElement_<V> {
+    type Witness<'a> = &'a Self;
+
     #[inline]
-    fn modulus_low(&self) -> u64 {
-        self.params.primitive_poly.as_u64_truncated() & 0xff
+    fn degree(w: &Self) -> usize {
+        w.params.m
+    }
+
+    #[inline]
+    fn modulus_low(w: &Self) -> u64 {
+        w.params.primitive_poly.as_u64_truncated() & 0xff
     }
 
     #[inline]
@@ -1385,23 +1392,30 @@ impl<V: UintExt> super::newton_john::PackedResidue for Gf2mElement_<V> {
 #[cfg(not(verify_lean))]
 impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
     #[inline]
-    fn eligible(&self) -> bool {
-        V::IS_U64 && self.params.m == 8 && !self.params.scalar_dispatch()
+    fn eligible(w: &Self) -> bool {
+        V::IS_U64 && w.params.m == 8 && !w.params.scalar_dispatch()
     }
 
-    fn tables(&self) -> &'static super::byte_table::Gf256SplitTables {
-        super::byte_table::split_tables(super::newton_john::PackedResidue::modulus_low(self) as u8)
+    fn tables(w: &Self) -> &'static super::byte_table::Gf256SplitTables {
+        use super::newton_john::PackedResidue;
+        super::byte_table::split_tables(Self::modulus_low(w) as u8)
     }
 
     fn byte(&self) -> u8 {
         self.value.as_u64_truncated() as u8
     }
 
-    fn element(&self, byte: u8) -> Self {
+    fn element(w: &Self, byte: u8) -> Self {
         Self {
             value: V::from_u64(u64::from(byte)),
-            params: Arc::clone(&self.params),
+            params: Arc::clone(&w.params),
         }
+    }
+
+    #[inline]
+    fn set_byte<const ADD: bool>(&mut self, _: &Self, byte: u8) {
+        use super::newton_john::PackedResidue;
+        self.store_residue::<ADD>(u64::from(byte));
     }
 }
 
@@ -1413,7 +1427,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 
     #[cfg(not(verify_lean))]
     fn simd_ple_panel_lane(sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
-        super::elimination::panel_lane(sample?)
+        super::elimination::panel_lane::<Self>(sample?)
     }
 
     #[cfg(not(verify_lean))]
@@ -1443,8 +1457,16 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return None;
         }
         let witness = sample.clone();
-        Some(with_scratch(scratch, &witness, |w, s| {
-            ple_panel(w, matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
+        Some(with_scratch(scratch, |s| {
+            ple_panel(
+                &witness,
+                matrix,
+                parent_cols,
+                col_lo..col_hi,
+                perm,
+                pivot_cols,
+                s,
+            )
         }))
     }
 
@@ -1468,7 +1490,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                     .is_some_and(|cell| Arc::ptr_eq(&cell.params, &sample.params))
             })
         };
-        if !sample.eligible()
+        if !Self::eligible(sample)
             || !shares_context(a)
             || !shares_context(b)
             || !shares_context(&out.as_view())

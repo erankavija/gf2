@@ -3,64 +3,88 @@
 use super::byte_table::{
     classical_capability, gemm_bytes, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
+use super::newton_john::{PackedResidue, TypeWitness};
 use super::wide_config::scalar_dispatch;
 use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut};
 use crate::field::FiniteField;
 
 /// Byte conversion is valid after the carrier admits its degree and width.
-pub(super) trait ByteCarrier: super::newton_john::PackedResidue {
-    fn quartic_reduction(&self) -> Option<u8> {
+pub(super) trait ByteCarrier: PackedResidue {
+    #[inline(always)]
+    fn quartic_reduction(_: Self::Witness<'_>) -> Option<u8> {
         None
     }
-    fn eligible(&self) -> bool;
-    fn tables(&self) -> &'static Gf256SplitTables;
+    fn eligible(w: Self::Witness<'_>) -> bool;
+    fn tables(w: Self::Witness<'_>) -> &'static Gf256SplitTables;
     fn byte(&self) -> u8;
-    fn element(&self, byte: u8) -> Self;
+    fn element(w: Self::Witness<'_>, byte: u8) -> Self;
+
+    /// Stores, or with `ADD` accumulates, the element numbered `byte`.
+    #[inline]
+    fn set_byte<const ADD: bool>(&mut self, w: Self::Witness<'_>, byte: u8) {
+        let element = Self::element(w, byte);
+        if ADD {
+            *self += element;
+        } else {
+            *self = element;
+        }
+    }
 }
 
 impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mWide<N, Cfg> {
-    #[inline]
-    fn quartic_reduction(&self) -> Option<u8> {
-        (N == 1 && Cfg::M == 4 && !scalar_dispatch::<N, Cfg>()).then_some(Cfg::MODULUS[0] as u8)
+    #[inline(always)]
+    fn quartic_reduction(_: TypeWitness<Self>) -> Option<u8> {
+        const {
+            if N == 1 && Cfg::M == 4 && !scalar_dispatch::<N, Cfg>() {
+                Some(Cfg::MODULUS[0] as u8)
+            } else {
+                None
+            }
+        }
     }
-    #[inline]
-    fn eligible(&self) -> bool {
-        N == 1 && Cfg::M == 8 && !scalar_dispatch::<N, Cfg>()
+    #[inline(always)]
+    fn eligible(_: TypeWitness<Self>) -> bool {
+        const { N == 1 && Cfg::M == 8 && !scalar_dispatch::<N, Cfg>() }
     }
-    fn tables(&self) -> &'static Gf256SplitTables {
+    fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
         super::byte_table::split_tables(Cfg::MODULUS[0] as u8)
     }
     fn byte(&self) -> u8 {
         self.words()[0] as u8
     }
-    fn element(&self, byte: u8) -> Self {
+    fn element(_: TypeWitness<Self>, byte: u8) -> Self {
         Self::from_u64(u64::from(byte))
     }
 }
 
 impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
-    #[inline]
-    fn quartic_reduction(&self) -> Option<u8> {
-        (Cfg::M == 4 && !scalar_dispatch::<1, Cfg>()).then_some(Cfg::MODULUS[0] as u8)
+    #[inline(always)]
+    fn quartic_reduction(_: TypeWitness<Self>) -> Option<u8> {
+        const {
+            if Cfg::M == 4 && !scalar_dispatch::<1, Cfg>() {
+                Some(Cfg::MODULUS[0] as u8)
+            } else {
+                None
+            }
+        }
     }
-    #[inline]
-    fn eligible(&self) -> bool {
-        Cfg::M == 8 && !scalar_dispatch::<1, Cfg>()
+    #[inline(always)]
+    fn eligible(_: TypeWitness<Self>) -> bool {
+        const { Cfg::M == 8 && !scalar_dispatch::<1, Cfg>() }
     }
-    fn tables(&self) -> &'static Gf256SplitTables {
+    fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
         Self::tables()
     }
     fn byte(&self) -> u8 {
         self.value()
     }
-    fn element(&self, byte: u8) -> Self {
+    fn element(_: TypeWitness<Self>, byte: u8) -> Self {
         Self::new(byte)
     }
 }
 
-#[inline]
-pub(super) fn panel_lane<F: ByteCarrier>(w: &F) -> Option<crate::field::PlePanelLane> {
-    ((w.eligible() || w.quartic_reduction().is_some()) && classical_capability(true).classical)
+pub(super) fn panel_lane<F: ByteCarrier>(w: F::Witness<'_>) -> Option<crate::field::PlePanelLane> {
+    ((F::eligible(w) || F::quartic_reduction(w).is_some()) && classical_capability(true).classical)
         .then_some(crate::field::PlePanelLane::Byte)
 }
 
@@ -93,16 +117,14 @@ impl<F: FiniteField> crate::field::panel_gemm::RetainedWorkspace for Scratch<F> 
     }
 }
 
-/// Lends scratch to `f`. Passing the witness separately lets const carriers
-/// erase it from the callback.
-pub(super) fn with_scratch<F: FiniteField, W, R>(
+/// Runs `f` on the scratch lent by the caller, or on fresh buffers.
+pub(super) fn with_scratch<F: FiniteField, R>(
     lent: Option<&mut crate::field::panel_gemm::WorkspacePart>,
-    witness: W,
-    f: impl FnOnce(W, &mut Scratch<F>) -> R,
+    f: impl FnOnce(&mut Scratch<F>) -> R,
 ) -> R {
     match lent {
-        Some(part) => f(witness, part.get()),
-        None => f(witness, &mut Scratch::default()),
+        Some(part) => f(part.get()),
+        None => f(&mut Scratch::default()),
     }
 }
 
@@ -115,15 +137,15 @@ fn pack<F: ByteCarrier>(view: &MatView<'_, F>, packed: &mut Vec<u8>) {
 }
 
 pub(super) fn schur<F: ByteCarrier>(
-    w: &F,
+    w: F::Witness<'_>,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
     scratch: &mut Scratch<F>,
 ) -> bool {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    if !w.eligible()
-        || panel_lane(w).is_none()
+    if !F::eligible(w)
+        || panel_lane::<F>(w).is_none()
         || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
     {
         return false;
@@ -144,7 +166,7 @@ pub(super) fn schur<F: ByteCarrier>(
     // `gemm_bytes` zeroes the product itself.
     product.resize(m * n, 0);
     gemm_bytes(
-        w.tables(),
+        F::tables(w),
         &GemmShape { m, k, n },
         Gf256GemmBlocking::structural(),
         &left,
@@ -158,7 +180,7 @@ pub(super) fn schur<F: ByteCarrier>(
             .iter_mut()
             .zip(&product[i * n..(i + 1) * n])
         {
-            dst.store_residue::<true>(u64::from(p));
+            dst.set_byte::<true>(w, p);
         }
     }
     scratch.bytes = [left, right, product];
@@ -166,7 +188,7 @@ pub(super) fn schur<F: ByteCarrier>(
 }
 
 pub(super) fn ple_panel<F: ByteCarrier>(
-    w: &F,
+    w: F::Witness<'_>,
     matrix: &mut [F],
     stride: usize,
     cols: std::ops::Range<usize>,
@@ -182,8 +204,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     let strip = region.gemm_strip;
     // A tall panel updates all remaining rows with one region operation per column.
     // Offset adjacent packed columns when their starts repeat an even cache-line stride.
-    let quartic = w.quartic_reduction();
-    let pitch = if quartic.is_some()
+    let pitch = if F::quartic_reduction(w).is_some()
         && m.is_multiple_of(crate::tuning::host_caches().line.max(1).saturating_mul(2))
     {
         m + strip
@@ -203,11 +224,11 @@ pub(super) fn ple_panel<F: ByteCarrier>(
         }
     }
     let small;
-    let tables: &[_] = if let Some(reduction) = quartic {
+    let tables: &[_] = if let Some(reduction) = F::quartic_reduction(w) {
         small = super::byte_table::build::<16>(reduction);
         &small
     } else {
-        w.tables()
+        F::tables(w)
     };
     let mut rank = 0;
     for col in 0..width {
@@ -225,7 +246,10 @@ pub(super) fn ple_panel<F: ByteCarrier>(
             perm.swap(rank, p);
         }
         let (left, right) = panel.split_at_mut((col + 1) * pitch);
-        let inv = w.element(left[start]).inv().expect("nonzero pivot").byte();
+        let inv = F::element(w, left[start])
+            .inv()
+            .expect("nonzero pivot")
+            .byte();
         let factors = &mut left[start + 1..col * pitch + m];
         (region.scale)(&tables[usize::from(inv)], factors);
         for column in right.chunks_exact_mut(pitch) {
@@ -246,7 +270,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     }
     for (i, row) in matrix.chunks_exact_mut(stride).take(m).enumerate() {
         for (dst, column) in row[cols.clone()].iter_mut().zip(panel.chunks_exact(pitch)) {
-            dst.store_residue::<false>(u64::from(column[i]));
+            dst.set_byte::<false>(w, column[i]);
         }
     }
     scratch.panel = storage;

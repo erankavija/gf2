@@ -9,6 +9,7 @@ use std::marker::PhantomData;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use super::barrett::BarrettReducerWide;
+use super::newton_john::TypeWitness;
 use super::wide_config::{scalar_dispatch, Gf2mWideConfig};
 
 mod split;
@@ -652,7 +653,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
 
     #[cfg(not(verify_lean))]
     fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
-        super::elimination::panel_lane(&Self::zero())
+        super::elimination::panel_lane::<Self>(TypeWitness::new())
     }
 
     #[cfg(not(verify_lean))]
@@ -666,12 +667,18 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         pivot_cols: &mut Vec<usize>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
-        use super::elimination::{ple_panel, with_scratch};
-
-        Self::simd_ple_panel_lane(matrix.first())?;
+        Self::simd_ple_panel_lane(None)?;
         assert_eq!(perm.len(), m);
-        Some(with_scratch(scratch, &Self::zero(), |w, s| {
-            ple_panel(w, matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
+        Some(super::elimination::with_scratch(scratch, |s| {
+            super::elimination::ple_panel(
+                TypeWitness::new(),
+                matrix,
+                parent_cols,
+                col_lo..col_hi,
+                perm,
+                pivot_cols,
+                s,
+            )
         }))
     }
 
@@ -685,7 +692,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         if N != 1 || !(2..=8).contains(&Cfg::M) || scalar_dispatch::<N, Cfg>() {
             return false;
         }
-        super::newton_john::try_schur(&Self::zero(), a, b, out, scratch)
+        super::newton_john::try_schur(TypeWitness::new(), a, b, out, scratch)
     }
 
     #[cfg(not(verify_lean))]
@@ -695,7 +702,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
-        super::elimination::with_scratch(scratch, (), |(), s| {
+        super::elimination::with_scratch(scratch, |s| {
             super::elimination::triangular::<_, UPPER>(a, b, s, diagonal).is_some()
         })
     }
@@ -715,7 +722,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         2
     }
 
-    #[inline]
     fn extension_degree(&self) -> usize {
         Cfg::M
     }
@@ -863,7 +869,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             2..=7 => {
                 let accepted = !scalar_dispatch::<N, Cfg>()
                     && super::newton_john::try_gemm(
-                        &Self::zero(),
+                        TypeWitness::new(),
                         a,
                         b,
                         GemmShape { m, k, n },
