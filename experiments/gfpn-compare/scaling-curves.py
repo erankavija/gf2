@@ -57,7 +57,7 @@ def timed(command, cpus, stop, log, key):
     freq = [Path(f"/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq") for i in cpus]
     held = [str(HELD), "--cpus", mask, "taskset", "-c", mask, *command]
     with subprocess.Popen(held, env=env, text=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT) as proc:
+                          stderr=subprocess.PIPE) as proc:
         try:
             while True:
                 record(log, dict(key=key, unix_ns=time.time_ns(), cpus=cpus,
@@ -66,7 +66,7 @@ def timed(command, cpus, stop, log, key):
                 if remaining <= 0:
                     raise TimeoutError
                 try:
-                    output, _ = proc.communicate(timeout=min(0.1, remaining))
+                    output, errors = proc.communicate(timeout=min(0.1, remaining))
                     break
                 except subprocess.TimeoutExpired:
                     pass
@@ -89,7 +89,7 @@ def timed(command, cpus, stop, log, key):
         if proc.returncode:
             if command[0] == "podman" and time.monotonic() >= stop - 3:
                 raise TimeoutError
-            raise RuntimeError(f"{key} exited {proc.returncode}: {output}")
+            raise RuntimeError(f"{key} exited {proc.returncode}: {output}{errors}")
         return output
 
 
