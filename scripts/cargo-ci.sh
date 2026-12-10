@@ -262,7 +262,7 @@ FEAT_FLAGS=$("$CARGO_FEATURES")
 # only.
 run_step fmt    cargo fmt --all -- --check
 run_step standalone-lockfiles bash scripts/check-standalone-lockfiles.sh
-run_step gfpn-compare-render python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_render.py'
+run_step gfpn-compare-scripts python3 -B -m unittest discover -s experiments/gfpn-compare/tests -p 'test_*.py'
 run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-gaps
 # The optional native witness requires a staged executable and is skipped by
 # its unittest class when that executable is not supplied.

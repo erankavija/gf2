@@ -1,0 +1,9 @@
+{
+  "causes": [
+    {"field": "7^2", "op": "ple", "order": 1024, "workers": [2, 4], "evidence": "estimate", "remedy": "filed", "issue": "f1100001"},
+    {"field": "7^2", "op": "ple", "order": 2048, "workers": [2, 4], "evidence": "evidenced", "remedy": "filed", "issue": "f1100001"},
+    {"field": "7^2", "op": "ple", "order": 4096, "workers": [2, 4], "evidence": "evidenced", "remedy": "none"},
+    {"field": "7^2", "op": "inv", "order": 1024, "workers": [2, 4], "evidence": "evidenced", "remedy": "landed", "issue": "f1100002"},
+    {"field": "7^2", "op": "inv", "order": 2048, "workers": [2, 4], "evidence": "estimate", "remedy": "none"}
+  ]
+}
