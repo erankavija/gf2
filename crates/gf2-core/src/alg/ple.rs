@@ -15,9 +15,11 @@ impl BitMatrix {
 
     /// [`BitMatrix::ple`] with an explicit table schedule.
     ///
-    /// Each stripe builds one table of up to `schedule.table_bits` pivot rows,
-    /// clamped to `1..=10`; `table_bytes` is unused. The factors do not depend
-    /// on the schedule. Complexity is that of [`BitMatrix::ple`].
+    /// Each table covers up to `schedule.table_bits` pivot rows, clamped to
+    /// `1..=10`. A stripe fuses as many tables as `table_bytes` holds over the
+    /// stripe's suffix, at most 8 and at most `64 / table_bits`, so later
+    /// stripes with shorter suffixes fuse more. The factors do not depend on
+    /// the schedule. Complexity is that of [`BitMatrix::ple`].
     pub fn ple_with_schedule(self, schedule: TableSchedule) -> Ple<Self> {
         Ple::<Self>::new(self, schedule)
     }
