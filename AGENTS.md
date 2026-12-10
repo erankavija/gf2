@@ -21,7 +21,10 @@ results. Optimization never relaxes mathematical or standards conformance.
 - `./scripts/cargo-ci.sh --all` runs every step and is the epic-level
   `cargo-ci-all` gate. A change to an area only its steps check (docs, a
   feature matrix, the Lean extraction's cfg build, the scalar lane, tuning inventories, MSRV snapshots, script
-  self-tests) runs those steps with `CARGO_CI_STEPS` before it lands.
+  self-tests) runs those steps with `CARGO_CI_STEPS` before it lands. Both
+  tiers run their steps in ascending cost: static checks and self-tests,
+  check-only builds, clippy, test builds and tests, then the benchmark build
+  and the compile-fail guard.
 - Workspace commands take their features from `./scripts/cargo-features.sh`,
   as the CI contract does: `--all-features` where ROCm `hipcc` exists, a set
   without the `hip` features elsewhere.

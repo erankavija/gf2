@@ -10,9 +10,13 @@ set -euo pipefail
 #
 # `--all` runs every step and is the epic-level `cargo-ci-all` gate: the light
 # tier plus the mechanical checks, the feature-matrix checks, the scalar lane,
-# the tuning packages, the Lean extraction's cfg build, the benchmark build, the MSRV compile-fail guard, doc,
-# and doctest, a superset of the hosted Test job's
+# the tuning packages, the Lean extraction's cfg build, the benchmark build, the
+# MSRV compile-fail guard, doc, and doctest, a superset of the hosted Test job's
 # steps. A failed quick check stops it before the compile and test steps.
+#
+# Both tiers run their steps in ascending cost: static checks and self-tests,
+# check-only builds (check, feature matrix, Lean cfg, doc), clippy, test builds
+# and tests, then the benchmark build and the compile-fail guard.
 #
 # Output is concise: one-line summaries on success, full diagnostics on
 # failure.
@@ -322,8 +326,15 @@ if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 
-# Run the remaining steps in order; continue through failures to report all of
-# them.
+# Run the remaining steps; continue through failures to report all of them.
+#
+# Step order: ascending cost, so a cheap failure shows first. The groups are
+# the quick checks above, the check-only builds, clippy, the test builds and
+# tests, then the benchmark build and the compile-fail guard. A step that needs
+# another step's artifacts stays after it: doctest and the tuning artifacts
+# follow the test steps. A failed step prints its `✗` line at once.
+
+# Check-only builds.
 run_step check  cargo check --workspace $FEAT_FLAGS
 
 # The Lean extraction's view of the extracted crates: the same crate set, cargo
@@ -344,11 +355,37 @@ run_step tuning-coding-codec-only cargo check -p gf2-coding --no-default-feature
 # `default` set of crates/gf2-core/Cargo.toml, which includes `simd`, plus the
 # features its dev-dependencies enable: the build a bare
 # `cargo nextest run -p <package>` selects. The check compiles every target,
-# so a test or bench that needs a feature it does not name fails here. The execution step runs the target of
-# the kernel-dispatch fallback contract (`gf2_core::dispatch_contract`) in this
+# so a test or bench that needs a feature it does not name fails here. The
+# `default-features-core-nextest` step below runs the target of the
+# kernel-dispatch fallback contract (`gf2_core::dispatch_contract`) in this
 # build, which has a kernel route to select. The same target runs without
-# `simd` in `scalar-lane-nextest` below, whose selection includes it.
+# `simd` in `scalar-lane-nextest`, whose selection includes it.
 run_step default-features-core-check cargo check -p gf2-core --all-targets --profile ci-test
+
+# The shared doc mode keeps doc and doctest features independent of the host.
+# The doc steps build under `ci-test` to skip release-mode LTO.
+DOC_FEAT_FLAGS=$("$CARGO_FEATURES" doc)
+run_step doc     env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --profile ci-test --no-deps $DOC_FEAT_FLAGS
+
+# Documents every gf2-coding item the workspace feature selection above leaves
+# out. The `hip` feature compiles only where hipcc exists, so hosts without it
+# document the remaining features.
+CODING_DOC_FEAT_FLAGS=$("$CARGO_FEATURES" simd,parallel,visualization,bench-csv,sim-observability,tuning-profile,test-support)
+run_step doc-coding env RUSTDOCFLAGS="-D warnings" cargo doc -p gf2-coding --profile ci-test --no-deps $CODING_DOC_FEAT_FLAGS
+
+# Add profile I/O to the same host-appropriate feature selection used by the
+# workspace lint. On ordinary hosts FEAT_FLAGS is the explicit non-HIP set, so
+# this reaches both owner codecs without pulling in the excluded ROCm crate.
+# The `--lib` pass denies output macros in every workspace library target
+# outside `cfg(test)`; binaries, examples, tests and benches keep printing.
+clippy_lint() {
+  cargo clippy --workspace --all-targets $FEAT_FLAGS --features tuning-profile -- -D warnings &&
+    cargo clippy --workspace --lib $FEAT_FLAGS --features tuning-profile -- -D warnings \
+      -D clippy::print_stdout -D clippy::print_stderr -D clippy::dbg_macro
+}
+run_step clippy clippy_lint
+
+# Test builds and tests.
 run_step default-features-core-build cargo nextest run -p gf2-core --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE" --test dispatch_fallback --no-run
 run_step default-features-core-nextest cargo nextest run -p gf2-core --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE" --test dispatch_fallback
 
@@ -381,18 +418,17 @@ run_step tuning-campaign-support-build cargo nextest run -p tuning-campaign-supp
 run_step tuning-campaign-support-nextest cargo nextest run -p tuning-campaign-support --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE"
 run_step tuning-lifecycle-cargo cargo test -p gf2-core --profile ci-test --no-default-features --test tuning_process_lifecycle
 
-# Add profile I/O to the same host-appropriate feature selection used by the
-# workspace lint. On ordinary hosts FEAT_FLAGS is the explicit non-HIP set, so
-# this reaches both owner codecs without pulling in the excluded ROCm crate.
-# The `--lib` pass denies output macros in every workspace library target
-# outside `cfg(test)`; binaries, examples, tests and benches keep printing.
-clippy_lint() {
-  cargo clippy --workspace --all-targets $FEAT_FLAGS --features tuning-profile -- -D warnings &&
-    cargo clippy --workspace --lib $FEAT_FLAGS --features tuning-profile -- -D warnings \
-      -D clippy::print_stdout -D clippy::print_stderr -D clippy::dbg_macro
-}
-run_step clippy clippy_lint
+run_step doctest cargo test --doc --workspace --profile ci-test $DOC_FEAT_FLAGS
 
+# Format-2 artifacts are opt-in I/O surfaces rather than ordinary feature
+# defaults. Validate each explicit owner and the mechanically composed complete
+# repository envelope without filesystem discovery.
+run_step tuning-core-artifact cargo test -p gf2-core --profile ci-test --features tuning-profile --test tuning_profile_committed --test tuning_profile_prime_k_chunk_install --test tuning_profile_sparse_block_rows_install
+run_step tuning-algebra-artifacts cargo test -p gf2-algebra --profile ci-test --features parallel,tuning-profile --test tuning_section --test tuning_repository_envelopes --test tuning_profile_permanent_install --test tuning_profile_permanent_install_large_chunk
+run_step tuning-coding-codec cargo test -p gf2-coding --profile ci-test --features parallel,tuning-profile --test bch_encode_dispatch_profile --test bch_encode_dispatch_allocation
+run_step tuning-composer cargo test --release --manifest-path dev/tools/tuning-profile-compose/Cargo.toml
+
+# Benchmark build and compile-fail guard.
 # The hosted Test job's benchmark build: default features, release profile.
 run_step bench-build cargo build --workspace --release --benches
 
@@ -403,27 +439,6 @@ if rustup run 1.95.0 rustc --version >/dev/null 2>&1; then
 else
   skip_step compile-fail-msrv "rustc 1.95.0 is not installed (rustup toolchain install 1.95.0)"
 fi
-
-# The shared doc mode keeps doc and doctest features independent of the host.
-# The three doc steps build under `ci-test` so they reuse the test build's
-# artifacts and skip release-mode LTO.
-DOC_FEAT_FLAGS=$("$CARGO_FEATURES" doc)
-run_step doc     env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --profile ci-test --no-deps $DOC_FEAT_FLAGS
-run_step doctest cargo test --doc --workspace --profile ci-test $DOC_FEAT_FLAGS
-
-# Documents every gf2-coding item the workspace feature selection above leaves
-# out. The `hip` feature compiles only where hipcc exists, so hosts without it
-# document the remaining features.
-CODING_DOC_FEAT_FLAGS=$("$CARGO_FEATURES" simd,parallel,visualization,bench-csv,sim-observability,tuning-profile,test-support)
-run_step doc-coding env RUSTDOCFLAGS="-D warnings" cargo doc -p gf2-coding --profile ci-test --no-deps $CODING_DOC_FEAT_FLAGS
-
-# Format-2 artifacts are opt-in I/O surfaces rather than ordinary feature
-# defaults. Validate each explicit owner and the mechanically composed complete
-# repository envelope without filesystem discovery.
-run_step tuning-core-artifact cargo test -p gf2-core --profile ci-test --features tuning-profile --test tuning_profile_committed --test tuning_profile_prime_k_chunk_install --test tuning_profile_sparse_block_rows_install
-run_step tuning-algebra-artifacts cargo test -p gf2-algebra --profile ci-test --features parallel,tuning-profile --test tuning_section --test tuning_repository_envelopes --test tuning_profile_permanent_install --test tuning_profile_permanent_install_large_chunk
-run_step tuning-coding-codec cargo test -p gf2-coding --profile ci-test --features parallel,tuning-profile --test bch_encode_dispatch_profile --test bch_encode_dispatch_allocation
-run_step tuning-composer cargo test --release --manifest-path dev/tools/tuning-profile-compose/Cargo.toml
 
 leaked_fixtures=$(scratch_fixtures | sort)
 if [ -n "$leaked_fixtures" ]; then
