@@ -56,8 +56,8 @@ def timed(command, cpus, stop, log, key):
     mask = ",".join(map(str, cpus))
     freq = [Path(f"/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq") for i in cpus]
     held = [str(HELD), "--cpus", mask, "taskset", "-c", mask, *command]
-    with subprocess.Popen(held, env=env, text=True,
-                          stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen(held, env=env, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT) as proc:
         try:
             while True:
                 record(log, dict(key=key, unix_ns=time.time_ns(), cpus=cpus,
@@ -72,7 +72,11 @@ def timed(command, cpus, stop, log, key):
                     pass
         finally:
             if proc.poll() is None:
-                proc.kill()
+                proc.terminate()  # the wrapper forwards TERM to the job's group and releases the hold
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
                 if command[0] == "podman":
                     cid = Path(command[command.index("--cidfile") + 1])
                     if cid.is_file() and cid.read_text().strip():
