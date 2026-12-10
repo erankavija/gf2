@@ -1695,19 +1695,21 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_sparse_matmul_route).
     pub fn matmul(&self, other: &Self) -> Self {
         #[cfg(not(verify_lean))]
-        let pairs = self.nnz().saturating_mul(other.nnz()) / other.rows.max(1);
-        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
-            pairs,
-            // The result holds at most one entry per visited pair.
-            self.nnz()
-                .saturating_add(other.nnz())
-                .saturating_add(pairs.min(self.rows.saturating_mul(other.cols))),
-        )) {
-            let b = other.map_values(|v| plan.enter(v));
-            return self
-                .map_values(|v| plan.enter(v))
-                .matmul_native(&b)
-                .into_mapped_values(|v| plan.leave(v));
+        {
+            let pairs = self.nnz().saturating_mul(other.nnz()) / other.rows.max(1);
+            if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
+                pairs,
+                // The result holds at most one entry per visited pair.
+                self.nnz()
+                    .saturating_add(other.nnz())
+                    .saturating_add(pairs.min(self.rows.saturating_mul(other.cols))),
+            )) {
+                let b = other.map_values(|v| plan.enter(v));
+                return self
+                    .map_values(|v| plan.enter(v))
+                    .matmul_native(&b)
+                    .into_mapped_values(|v| plan.leave(v));
+            }
         }
 
         self.matmul_native(other)
