@@ -4133,6 +4133,13 @@ mod tests {
     }
 
     #[test]
+    fn single_frame_batch_on_normal_frame_dvb_t2() {
+        let code = dvb_t2_bch_code(FrameSize::Normal, CodeRate::Rate1_2).unwrap();
+        let messages: Vec<_> = (0..3).map(|i| BitVec::random_seeded(code.k(), i)).collect();
+        conformance::single_frame_batch_contract(&code, &messages);
+    }
+
+    #[test]
     fn cache_tile_cap_honours_open_thresholds_only_within_the_cap() {
         let group = NonZeroUsize::new(BITSLICE_LANES).unwrap();
         let bytes = 128;
