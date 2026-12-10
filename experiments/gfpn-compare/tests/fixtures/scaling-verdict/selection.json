@@ -1,0 +1,11 @@
+{
+  "digests": {"gf2": "aaaaaaaaaaaa", "flint": "bbbbbbbbbbbb"},
+  "exclude": [
+    {
+      "journal": "held",
+      "key": ["31^2", "gemm", 1024, 4, "gf2"],
+      "reason": "disturbed",
+      "replacement": {"journal": "rerun"}
+    }
+  ]
+}
