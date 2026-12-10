@@ -2999,12 +2999,14 @@ fn gemm_axpy_into_view_threshold_tiled<
             let one = beta.one_like();
             let subtract = beta == one && alpha == -one;
             for (i, products) in scratch.chunks_exact(n).enumerate() {
-                for (cell, prod) in out.row_slice_mut(i).iter_mut().zip(products) {
-                    *cell = if subtract {
-                        cell.clone() - prod.clone()
+                for (j, prod) in products.iter().enumerate() {
+                    let c_old = out.get(i, j);
+                    let value = if subtract {
+                        c_old - prod.clone()
                     } else {
-                        alpha.clone() * prod.clone() + beta.clone() * cell.clone()
+                        alpha.clone() * prod.clone() + beta.clone() * c_old
                     };
+                    out.set(i, j, value);
                 }
             }
             O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
@@ -3034,6 +3036,25 @@ fn gemm_axpy_into_view_threshold_tiled<
         }
     };
 
+    let packed = medium_pack_ok.then_some((a_pack_buf.as_slice(), b_pack_buf.as_slice()));
+    gemm_axpy_cells::<F, ROW_TILE, COL_TILE>((&alpha, &beta), a, b_t, packed, &zero, &mut out);
+    O::gemm_tiles(GemmTileSite::MatrixGemmAxpyIntoView, ROW_TILE, COL_TILE);
+    O::gemm_axpy_route(GemmAxpyRoute::PerCell);
+}
+
+/// The per-cell tiles of [`gemm_axpy_into_view_threshold_tiled`]. Out of line,
+/// so the dot loop's register allocation is independent of the dispatcher's
+/// other routes.
+#[inline(never)]
+fn gemm_axpy_cells<F: FiniteField, const ROW_TILE: usize, const COL_TILE: usize>(
+    (alpha, beta): (&F, &F),
+    a: &MatView<'_, F>,
+    b_t: &FieldMatrix<F>,
+    packed: Option<(&[u16], &[u16])>,
+    zero: &F,
+    out: &mut MatViewMut<'_, F>,
+) {
+    let (m, k, n) = (a.rows(), a.cols(), b_t.rows());
     for i_blk in (0..m).step_by(ROW_TILE) {
         let i_end = (i_blk + ROW_TILE).min(m);
         for j_blk in (0..n).step_by(COL_TILE) {
@@ -3044,15 +3065,15 @@ fn gemm_axpy_into_view_threshold_tiled<
                 for j in j_blk..j_end {
                     let b_col = b_t.row(j);
                     debug_assert_eq!(b_col.len(), k);
-                    let prod = if medium_pack_ok {
+                    let prod = if let Some((a_pack_buf, b_pack_buf)) = packed {
                         let a_packed = &a_pack_buf[i * k..(i + 1) * k];
                         let b_packed = &b_pack_buf[j * k..(j + 1) * k];
                         match F::try_fp_simd_dot_packed_u16(a_packed, b_packed) {
                             Some(v) => v,
-                            None => crate::field::vec::dot_product_slices(a_row, b_col, &zero),
+                            None => crate::field::vec::dot_product_slices(a_row, b_col, zero),
                         }
                     } else {
-                        crate::field::vec::dot_product_slices(a_row, b_col, &zero)
+                        crate::field::vec::dot_product_slices(a_row, b_col, zero)
                     };
                     let c_old = out.get(i, j);
                     out.set(i, j, alpha.clone() * prod + beta.clone() * c_old);
@@ -3060,8 +3081,6 @@ fn gemm_axpy_into_view_threshold_tiled<
             }
         }
     }
-    O::gemm_tiles(GemmTileSite::MatrixGemmAxpyIntoView, ROW_TILE, COL_TILE);
-    O::gemm_axpy_route(GemmAxpyRoute::PerCell);
 }
 
 /// Runs the production GEMM AXPY dispatcher as `out ← a · b` for

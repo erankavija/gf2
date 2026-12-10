@@ -830,7 +830,9 @@ pub(crate) fn with_retained_panels<W: RetainedWorkspace + Default, R>(
 
 /// Runs `product` with a field part that is checked out and retained only if
 /// a hook materializes it; a declining hook costs no thread-local access, no
-/// retention bound and no walk over the idle list.
+/// retention bound and no walk over the idle list. Out of line, so the
+/// workspace's drop and retention code stays out of the callers' hot loops.
+#[inline(never)]
 pub(super) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) -> R {
     #[cfg(not(verify_lean))]
     return {
