@@ -3526,6 +3526,23 @@ where
             return Ok(Vec::new());
         }
         let plan = self.systematic_plan(layout);
+        // A single frame moves its buffer into the vector; `vec![_; n]` would
+        // spend a clone loop on it. The separate tail keeps the multi-frame
+        // codegen unchanged; one shared tail costs it about 0.4 % instructions.
+        if messages.len() == 1 {
+            let mut codewords = vec![S::zeroed(plan.length(), plan.symbol_zero())];
+            validate_batch(&plan, messages, &codewords)?;
+            let (family, selectors) = select_family::<X::Base, S>(&plan, 1);
+            S::encode_prevalidated_unchecked(
+                family,
+                &plan,
+                selectors,
+                messages,
+                None,
+                &mut codewords,
+            );
+            return Ok(codewords);
+        }
         let mut codewords = vec![S::zeroed(plan.length(), plan.symbol_zero()); messages.len()];
         validate_batch(&plan, messages, &codewords)?;
         let (family, selectors) = select_family::<X::Base, S>(&plan, messages.len());
