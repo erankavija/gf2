@@ -144,7 +144,31 @@ done
   CARGO_CI_ALL=1
   run_step doc touch "$TMP/tier/doc-ran"
   [ -e "$TMP/tier/doc-ran" ] || fail "--all skipped a step"
+  # A failed step prints its line at once, before the final summary.
+  # shellcheck disable=SC2329 # invoked by the loaded run_step function
+  keep_failed_log() { :; }
+  # shellcheck disable=SC2329 # invoked by the loaded run_step function
+  summarize_fail() { :; }
+  out=$(run_step boom false)
+  has "$out" '^✗ boom: FAILED \(exit 1, '
 )
+
+# The Lean cfg build is declared as a step and is outside the light tier.
+grep -q '^run_step lean-cfg-check ' "$ROOT/scripts/cargo-ci.sh" || fail "lean-cfg-check step missing"
+light=$(sed -n 's/^LIGHT_STEPS="\(.*\)"$/\1/p' "$ROOT/scripts/cargo-ci.sh")
+[[ "$light" != *" lean-cfg-check "* ]] || fail "lean-cfg-check is in the light tier"
+
+# Steps run in ascending cost: check-only builds, clippy, tests, then the
+# benchmark build and the compile-fail guard; dependents follow their inputs.
+order=$(grep -oE '^(  )?(run_step|skip_step) [a-z0-9-]+' "$ROOT/scripts/cargo-ci.sh" | awk '{print $2}' | awk '!seen[$0]++')
+pos() { grep -nx -- "$1" <<<"$order" | cut -d: -f1; }
+prev=0
+for name in fmt check lean-cfg-check doc doc-coding clippy hip-crate-default-features-clippy test-build test doctest tuning-core-artifact bench-build compile-fail-msrv; do
+  at=$(pos "$name")
+  [ -n "$at" ] || fail "step $name is not declared"
+  [ "$at" -gt "$prev" ] || fail "step $name is out of cost order"
+  prev=$at
+done
 
 # An unwritable log directory is reported and does not abort the caller.
 touch "$TMP/file"
