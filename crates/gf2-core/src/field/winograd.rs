@@ -76,7 +76,7 @@ pub fn gemm_winograd<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> 
 
 /// [`gemm_winograd`] that also returns the route its top level executed:
 /// [`WinogradRoute::Classical`] when the threshold or the theorem-4 headroom
-/// check sent the product to [`gemm`], [`WinogradRoute::Winograd`] when it
+/// check sent the product to [`gemm`](crate::field::matrix::gemm), [`WinogradRoute::Winograd`] when it
 /// peeled a level.
 ///
 /// # Panics
