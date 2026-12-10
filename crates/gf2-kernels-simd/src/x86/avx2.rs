@@ -161,9 +161,9 @@ unsafe fn avx2_extend_table_rows(
             }
             i += VECTOR_WORDS;
         }
-        for i in vectors..len {
+        for (i, word) in pivot.iter().enumerate().skip(vectors) {
             // SAFETY: `i < len` as above.
-            unsafe { *dst.add(i) = *prev.add(i) ^ pivot[i] };
+            unsafe { *dst.add(i) = *prev.add(i) ^ word };
         }
     }
 }
