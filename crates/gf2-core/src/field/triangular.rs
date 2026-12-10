@@ -635,6 +635,13 @@ fn trsm_upper_base<F: FiniteField>(
     }
     #[cfg(verify_lean)]
     let _ = scratch;
+    trsm_upper_cells(a, b);
+}
+
+/// The per-cell back substitution of [`trsm_upper_base`]. Out of line, so its
+/// register allocation is independent of the leaf hook's dispatch.
+#[inline(never)]
+fn trsm_upper_cells<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
     let m = a.rows();
     let n = b.cols();
     for i in (0..m).rev() {
@@ -714,6 +721,17 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
     }
     #[cfg(verify_lean)]
     let _ = scratch;
+    trsm_lower_cells(a, b, diagonal);
+}
+
+/// The per-cell forward substitution of [`trsm_lower_base`]. Out of line, so
+/// its register allocation is independent of the leaf hook's dispatch.
+#[inline(never)]
+fn trsm_lower_cells<F: FiniteField>(
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    diagonal: UnitDiag,
+) {
     let m = a.rows();
     let n = b.cols();
     for i in 0..m {
