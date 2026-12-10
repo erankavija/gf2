@@ -146,6 +146,11 @@ done
   [ -e "$TMP/tier/doc-ran" ] || fail "--all skipped a step"
 )
 
+# The Lean cfg build is declared as a step and is outside the light tier.
+grep -q '^run_step lean-cfg-check ' "$ROOT/scripts/cargo-ci.sh" || fail "lean-cfg-check step missing"
+light=$(sed -n 's/^LIGHT_STEPS="\(.*\)"$/\1/p' "$ROOT/scripts/cargo-ci.sh")
+[[ "$light" != *" lean-cfg-check "* ]] || fail "lean-cfg-check is in the light tier"
+
 # An unwritable log directory is reported and does not abort the caller.
 touch "$TMP/file"
 out=$(CARGO_CI_LOG_DIR="$TMP/file/sub" keep_failed_log x "$TMP/plain.out")

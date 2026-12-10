@@ -109,6 +109,35 @@ class FreshExtractionTests(unittest.TestCase):
         git("init", "-q")
         return verify, commit
 
+    def test_cargo_check_builds_extracted_crates_under_the_extraction_cfg(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            shutil.copyfile(SCRIPT, root / "scripts/verify-lean.sh")
+            stub = root / "bin"
+            stub.mkdir()
+            cargo = stub / "cargo"
+            cargo.write_text(
+                '#!/bin/sh\necho "$CARGO_TARGET_DIR|$RUSTFLAGS|$*" >> "$CARGO_LOG"\n'
+            )
+            cargo.chmod(0o755)
+            log = root / "cargo.log"
+            result = subprocess.run(
+                ["bash", str(root / "scripts/verify-lean.sh"), "--cargo-check"],
+                env=dict(os.environ, PATH=f"{stub}:{os.environ['PATH']}",
+                         CARGO_LOG=str(log), CARGO_TARGET_DIR=str(root / "t"), RUSTFLAGS=""),
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            core, algebra, coding = log.read_text().splitlines()
+            self.assertIn("crates/gf2-core/Cargo.toml --no-default-features -- --cfg=verify_lean", core)
+            self.assertIn("--features f5,f7 -- --cfg=verify_lean", algebra)
+            self.assertIn("|--cfg=verify_lean|", algebra)
+            self.assertIn("crates/gf2-coding/Cargo.toml", coding)
+            self.assertNotIn("verify_lean", coding)
+            for line in (core, algebra, coding):
+                self.assertTrue(line.startswith(f"{root}/t/lean-cfg-check|"), line)
+
     def test_check_compares_all_generated_files_with_committed_extraction(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
