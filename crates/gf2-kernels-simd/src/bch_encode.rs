@@ -1952,6 +1952,29 @@ mod tests {
     }
 
     #[test]
+    fn every_bundle_folds_one_word_as_fold_reflected_does() {
+        let bundles = [Some(scalar()), detect()];
+        let mut seeded = Seeded(0x9d1c_580c_0000_0004);
+        for fns in bundles.iter().flatten() {
+            for redundancy in [1usize, 63, 64] {
+                let generator = reflected_generator(&mut seeded, redundancy);
+                let inverse = fold_reflected_inverse(generator[0]);
+                for _ in 0..32 {
+                    let block = seeded.next();
+                    let mut expected = [0u64];
+                    (fns.fold_reflected)(&mut expected, &generator, inverse, &[block], 1);
+                    assert_eq!(
+                        (fns.fold_reflected_word)(generator[0], generator[1], inverse, block),
+                        expected[0],
+                        "{} diverged at r={redundancy}",
+                        fns.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_reflected_inverse_inverts_modulo_x64() {
         let mut seeded = Seeded(0x9d1c_580c_0000_0003);
         for low in [1u64, 3, u64::MAX]
