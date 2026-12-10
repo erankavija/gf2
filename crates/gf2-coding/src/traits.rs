@@ -950,6 +950,47 @@ pub mod block {
         use super::*;
         use crate::error::RepresentationId;
 
+        /// Asserts that the owning batch encode of each message alone equals
+        /// the caller-buffer encode of it and the first output of a 16-message
+        /// owning batch led by it. [`batch_encoder_contract`] runs it.
+        ///
+        /// # Panics
+        ///
+        /// Panics when `messages` is empty, an encode fails, or two paths differ.
+        pub fn single_frame_batch_contract<C>(code: &C, messages: &[C::Symbols])
+        where
+            C: BatchEncoder,
+            C::EncodeError: std::fmt::Debug,
+        {
+            const WIDE: usize = 16;
+            assert!(!messages.is_empty());
+            let mut workspace = code.encode_workspace().unwrap();
+            for (index, message) in messages.iter().enumerate() {
+                let single = code.encode_batch(std::slice::from_ref(message)).unwrap();
+                let mut expected = vec![C::Symbols::zeroed(code.n(), &code.symbol_zero())];
+                code.encode_batch_into(
+                    std::slice::from_ref(message),
+                    &mut workspace,
+                    &mut expected,
+                )
+                .unwrap();
+                assert_eq!(
+                    single, expected,
+                    "message {index}: owning versus caller buffer"
+                );
+                let wide: Vec<C::Symbols> = std::iter::once(message)
+                    .chain(messages.iter().cycle().skip(index + 1))
+                    .take(WIDE)
+                    .cloned()
+                    .collect();
+                let wide = code.encode_batch(&wide).unwrap();
+                assert_eq!(
+                    wide[0], single[0],
+                    "message {index}: single versus wide batch"
+                );
+            }
+        }
+
         /// Checks owning, reused, parallel and single-message workspace results
         /// against `oracle` at batch lengths 0, 1, 63, 64 and 65, including
         /// changed inputs and atomic shape, field and workspace rejection.
@@ -993,6 +1034,7 @@ pub mod block {
                 .encode_batch_into(&[], &mut incompatible_workspace, &mut [])
                 .is_err());
             let valid = vec![message(0), message(1)];
+            single_frame_batch_contract(code, &valid);
             let mut outputs: Vec<_> = valid.iter().map(&oracle).collect();
             let unchanged = outputs.clone();
             assert!(code
