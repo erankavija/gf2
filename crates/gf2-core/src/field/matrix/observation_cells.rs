@@ -180,6 +180,7 @@ mod tests {
         "FIELDMATRIX_NEW_COUNT",      // Worker-wide allocation tally across its tasks.
         "FORCE_SCALAR",               // Test forces the scalar block GEMM route.
         "FORCE_SCALAR_BYTE_GEMM",     // Test forces the scalar byte GEMM route.
+        "OMIT_GEMM_LOAN",             // Test mode that withholds the lent GEMM part.
         "GEMM_SMALL_A_SCRATCH",       // Reusable packed left operand.
         "GEMM_SMALL_BT_SCRATCH",      // Reusable packed right transpose.
         "GEMM_SMALL_OUT_SCRATCH",     // Reusable byte GEMM output.

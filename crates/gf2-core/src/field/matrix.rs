@@ -13,7 +13,7 @@ use crate::matrix_like::{MatrixLike, MatrixLikeMut};
 
 #[cfg(not(verify_lean))]
 use crate::field::panel_gemm::{fused_panel_route, PanelCarrier, PanelRoute};
-use crate::field::panel_gemm::{with_gemm_field, PanelThreshold, WorkspacePart};
+use crate::field::panel_gemm::{with_gemm_field, with_lent_fields, PanelThreshold, WorkspacePart};
 pub use crate::field::ple::Permutation;
 
 /// Basis of column vectors for the `cyclic_decomposition` reduce loop, held
@@ -1832,8 +1832,6 @@ pub struct GemmTileObservation {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GemmObservation {
     tiles: [Option<(usize, usize)>; GemmTileSite::ALL.len()],
-    #[cfg(test)]
-    omit_loan: bool,
     #[cfg(feature = "simd")]
     pub(crate) prime_route: Option<crate::gfp::simd_ops::PrimeGemmRoute>,
 }
@@ -2209,11 +2207,9 @@ pub(super) fn gemm_nonempty_into<
         return;
     }
 
-    let ran = if let Some(fields) = fields {
+    let ran = with_lent_fields(fields, |fields| {
         try_whole_gemm_with(a, b, out, transpose, Some(fields))
-    } else {
-        with_gemm_field(|fields| try_whole_gemm_with(a, b, out, transpose, Some(fields)))
-    };
+    });
     if ran {
         return;
     }
@@ -2285,8 +2281,14 @@ pub(super) fn try_whole_gemm<F: FiniteField>(
 }
 
 #[cfg(test)]
+std::thread_local! {
+    // Outside the observation frame, which nested observations reset.
+    static OMIT_GEMM_LOAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
 pub(super) fn gemm_loan_is_omitted() -> bool {
-    GEMM_OBSERVATION.get().omit_loan
+    OMIT_GEMM_LOAN.get()
 }
 
 #[cfg(test)]
@@ -2301,12 +2303,12 @@ pub(super) fn with_gemm_loan_mode<R>(omit: bool, check: impl FnOnce() -> R) -> R
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            record_gemm_observation(|frame| frame.omit_loan = self.0);
+            OMIT_GEMM_LOAN.set(self.0);
         }
     }
 
     let _restore = Restore(gemm_loan_is_omitted());
-    record_gemm_observation(|frame| frame.omit_loan = omit);
+    OMIT_GEMM_LOAN.set(omit);
     check()
 }
 
@@ -2984,9 +2986,14 @@ fn gemm_axpy_into_view_threshold_tiled<
         let scratch = &mut buffers.product;
         scratch.clear();
         scratch.resize(m * n, zero.clone());
-        #[cfg(test)]
-        let fields = if gemm_loan_is_omitted() { None } else { fields };
-        if F::try_simd_gemm_classical(a_flat, b_t.data.as_slice(), m, k, n, scratch, fields) {
+        let ran = with_lent_fields(fields, |fields| {
+            #[cfg(test)]
+            let fields = (!gemm_loan_is_omitted()).then_some(fields);
+            #[cfg(not(test))]
+            let fields = Some(fields);
+            F::try_simd_gemm_classical(a_flat, b_t.data.as_slice(), m, k, n, scratch, fields)
+        });
+        if ran {
             // The elimination update `α = −1, β = 1` subtracts without the
             // two per-cell multiplications of the general form.
             let one = beta.one_like();

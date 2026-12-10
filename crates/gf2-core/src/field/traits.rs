@@ -274,7 +274,7 @@ pub trait FiniteField:
     /// The views bound all accesses and give exclusive access to the output.
     /// Implementations must check CPU support before calling a SIMD kernel.
     /// `scratch` is the caller's elimination workspace, from which an
-    /// implementation takes its buffers; `None` leaves the scratch to it.
+    /// implementation takes its buffers.
     ///
     /// # Panics
     ///
@@ -416,26 +416,16 @@ pub trait FiniteField:
 
     crate::field::panel_gemm::elimination_panel_hook!(default);
 
-    /// Supplies panel buffers and field-hook scratch for this immediate base.
+    /// Supplies scratch for a panel product over this immediate base field.
     /// The default shares the calling thread's retained scratch with elimination.
     /// Nested products over other bases reuse their own panel buffers.
     /// See [`crate::field::panel_gemm::release_thread_scratch`] for the
     /// capacity rule, tuning override, and idle memory bounds.
     #[cfg(not(verify_lean))]
     fn with_panel_workspace<R>(
-        product: impl FnOnce(
-            &mut crate::field::panel_gemm::PanelWorkspace<Self>,
-            &mut crate::field::panel_gemm::WorkspacePart,
-        ) -> R,
+        product: impl FnOnce(&mut crate::field::panel_gemm::PanelWorkspace<Self>) -> R,
     ) -> R {
-        use crate::field::panel_gemm::with_retained_workspace;
-
-        let bound = crate::tuning::active().gemm().panel_workspace_limit();
-        with_retained_workspace(bound, |thread| {
-            let (workspace, fields) = thread.panels().panel();
-            workspace.set_algorithm(None);
-            product(workspace, fields)
-        })
+        crate::field::panel_gemm::with_panel_parts::<Self, _>(|workspace, _| product(workspace))
     }
 
     /// Runs independent matrix products over this base field in the caller's

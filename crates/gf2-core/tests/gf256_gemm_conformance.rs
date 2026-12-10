@@ -173,17 +173,34 @@ fn binary_gemm_hook_workspace_conformance() {
     use gf2_core::gf2m::Gf256;
 
     fn check<F: FiniteField>(element: impl Fn(u8) -> F) {
-        let cases = [0, 1, 63, 64, 65, 128].into_iter().map(|n| {
+        let cases = [0, 1, 63, 64, 65, 128].into_iter().flat_map(|n| {
             let mut left = seeded_bytes(0x9eed_0011, n * n);
             if n > 0 {
                 left[n * (n - 1)..].fill(0);
             }
             let right = seeded_bytes(0x9eed_0012, n * n);
-            let product = schoolbook_gemm(&left, &right, (n, n, n), POLY_11D);
+            let other = seeded_bytes(0x9eed_0013, n * n);
+            let product = |right: &[u8]| schoolbook_gemm(&left, right, (n, n, n), POLY_11D);
+            let sum: Vec<u8> = right.iter().zip(&other).map(|(x, y)| x ^ y).collect();
+            let distributed: Vec<u8> = product(&right)
+                .iter()
+                .zip(product(&other))
+                .map(|(x, y)| x ^ y)
+                .collect();
+            let mut identity = vec![0; n * n];
+            for i in 0..n {
+                identity[i * n + i] = 1;
+            }
             let matrix = |bytes: Vec<u8>| {
                 FieldMatrix::from_row_major(n, n, bytes.into_iter().map(&element).collect())
             };
-            (matrix(left), matrix(right), matrix(product))
+            [
+                (left.clone(), right.clone(), product(&right)),
+                (left.clone(), identity, left.clone()),
+                (left.clone(), vec![0; n * n], vec![0; n * n]),
+                (left, sum, distributed),
+            ]
+            .map(|(a, b, c)| (matrix(a), matrix(b), matrix(c)))
         });
         gemm_hooks::check(cases, &element(0xc3));
     }

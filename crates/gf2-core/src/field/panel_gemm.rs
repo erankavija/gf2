@@ -562,7 +562,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Releases the calling thread's idle elimination and panel buffers and its
+/// Releases the calling thread's idle elimination, panel and field buffers and its
 /// retained packed-power table. After release, the next elimination or serial
 /// panel product starts cold.
 /// A call with no idle workspace does nothing.
@@ -735,6 +735,22 @@ impl ThreadWorkspace {
         (self.elimination.get(), &mut self.panels, &mut self.fields)
     }
 
+    /// Returns parts checked out after the fact, as `with_retained_workspace`
+    /// does around its closure. A bound of zero drops them and the idle list.
+    fn retain_within(self, bound: usize) {
+        let _ = RETAINED_WORKSPACE.try_with(|slot| {
+            // Ordered parallel tasks hold a shared borrow and own their scratch.
+            let Ok(mut idle) = slot.try_borrow_mut() else {
+                return;
+            };
+            if bound == 0 {
+                idle.take();
+            } else {
+                self.retain(&mut idle, bound);
+            }
+        });
+    }
+
     fn retain(self, idle: &mut Option<Box<StoredPart>>, bound: usize) {
         let parts = [self.elimination.storage, self.panels.storage];
         // Most eliminations lend no field part; they keep the two-part walk.
@@ -812,14 +828,46 @@ pub(crate) fn with_retained_panels<W: RetainedWorkspace + Default, R>(
     with_retained_workspace(bound, |w| product(w.panels.get()))
 }
 
+/// Runs `product` with a field part that is checked out and retained only if
+/// a hook materializes it; a declining hook costs no thread-local access, no
+/// retention bound and no walk over the idle list.
 pub(super) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) -> R {
     #[cfg(not(verify_lean))]
-    return with_retained_workspace(
-        crate::tuning::active().gemm().panel_workspace_limit(),
-        |w| product(&mut w.fields),
-    );
+    return {
+        let mut workspace = ThreadWorkspace::default();
+        let result = product(&mut workspace.fields);
+        if workspace.fields.storage.is_some() {
+            workspace.retain_within(crate::tuning::active().gemm().panel_workspace_limit());
+        }
+        result
+    };
     #[cfg(verify_lean)]
     product(&mut WorkspacePart::default())
+}
+
+/// [`with_gemm_field`] unless the caller already lent a part.
+pub(super) fn with_lent_fields<R>(
+    lent: Option<&mut WorkspacePart>,
+    product: impl FnOnce(&mut WorkspacePart) -> R,
+) -> R {
+    match lent {
+        Some(part) => product(part),
+        None => with_gemm_field(product),
+    }
+}
+
+/// Runs `product` with the immediate base's panel buffers and the field part
+/// they carry, under the thread's retention bound.
+#[cfg(not(verify_lean))]
+pub(crate) fn with_panel_parts<B: FiniteField, R>(
+    product: impl FnOnce(&mut PanelWorkspace<B>, &mut WorkspacePart) -> R,
+) -> R {
+    let bound = crate::tuning::active().gemm().panel_workspace_limit();
+    with_retained_workspace(bound, |thread| {
+        let (workspace, fields) = thread.panels().panel();
+        workspace.set_algorithm(None);
+        product(workspace, fields)
+    })
 }
 
 #[cfg(not(verify_lean))]
@@ -1245,7 +1293,7 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
         let (workspace, fields) = lent.panel();
         product(workspace, fields);
     } else {
-        F::Base::with_panel_workspace(product);
+        with_panel_parts::<F::Base, _>(product);
     }
     true
 }

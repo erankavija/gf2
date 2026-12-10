@@ -399,7 +399,9 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
     assert_eq!(fy, fb[..n], "a declined axpy leaves its destination");
 
     let mut out = vec![Dispatched::zero(); n * n];
+    // A lent part serves one field type.
     let mut part = Default::default();
+    let mut forced_part = Default::default();
     for lend in [false, true] {
         assert!(Dispatched::try_simd_gemm_row_major(
             &a,
@@ -419,7 +421,7 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
                 n,
                 n,
                 &mut fout,
-                lend.then_some(&mut part)
+                lend.then_some(&mut forced_part)
             ),
             "forced row-major GEMM"
         );
@@ -431,7 +433,7 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
                 n,
                 n,
                 &mut fout,
-                lend.then_some(&mut part)
+                lend.then_some(&mut forced_part)
             ),
             "forced classical GEMM"
         );
