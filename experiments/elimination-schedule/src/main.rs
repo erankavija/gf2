@@ -216,7 +216,6 @@ struct Schedule {
 struct Caches {
     l1d: usize,
     l2: usize,
-    l3_share: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -237,7 +236,6 @@ impl Configuration {
         Caches {
             l1d: self.l1d,
             l2: self.l2,
-            l3_share: self.l3_share,
         }
     }
 }
@@ -317,26 +315,10 @@ fn ascending_schedules(shape: Shape, size: Size, bits: usize) -> Vec<Schedule> {
     schedules
 }
 
-/// First-stripe table counts of the bounded fused PLE sweep at `bits`: the
-/// powers of two and the largest counts whose tables fit L1d, L2 and the L3
-/// share, up to the fused maximum and at most the L3-share count.
-fn bounded_counts(stride: usize, bits: usize, caches: Caches) -> Vec<usize> {
-    let table = (stride * 8) << bits;
-    let most = TableSchedule::new(bits, usize::MAX)
-        .tables(stride)
-        .min((caches.l3_share / table).max(1));
-    let edges =
-        [caches.l1d, caches.l2, caches.l3_share].map(|cache| (cache / table).clamp(1, most));
-    (1..=most)
-        .filter(|tables| tables.is_power_of_two() || edges.contains(tables))
-        .collect()
-}
-
-/// Part A includes the default and every width. For ascending elimination it
-/// includes the smallest budget per first-stripe table count, bounded for
-/// fused PLE by [`bounded_counts`], with other distinct ascending schedules in
-/// part B.
-fn arms(part: Part, shape: Shape, size: Size, caches: Caches) -> Vec<Option<Schedule>> {
+/// Part A includes the default and every width. For ascending elimination,
+/// fused PLE included, it includes the smallest budget per first-stripe table
+/// count, with other distinct ascending schedules in part B.
+fn arms(part: Part, shape: Shape, size: Size) -> Vec<Option<Schedule>> {
     let row_bytes = shape.stride(size) * 8;
     let mut arms = if part == Part::A { vec![None] } else { vec![] };
     for bits in shape.widths() {
@@ -350,18 +332,13 @@ fn arms(part: Part, shape: Shape, size: Size, caches: Caches) -> Vec<Option<Sche
             }
             continue;
         }
-        let bounded =
-            (shape == Shape::PleFused).then(|| bounded_counts(shape.stride(size), bits, caches));
         arms.extend(
             ascending_schedules(shape, size, bits)
                 .into_iter()
                 .filter(|s| {
                     let first = s.budget == 0
                         || (s.tables > 1 && s.budget == s.tables * (row_bytes << bits));
-                    let admitted = bounded
-                        .as_ref()
-                        .is_none_or(|counts| counts.contains(&s.tables));
-                    (first && admitted) == (part == Part::A)
+                    first == (part == Part::A)
                 })
                 .map(Some),
         );
@@ -370,17 +347,12 @@ fn arms(part: Part, shape: Shape, size: Size, caches: Caches) -> Vec<Option<Sche
 }
 
 /// Every unit in run order: all of part A, then part B.
-fn plan(
-    mode: Mode,
-    sizes: &[Size],
-    rounds: usize,
-    caches: Caches,
-) -> Vec<(Unit, Vec<Option<Schedule>>)> {
+fn plan(mode: Mode, sizes: &[Size], rounds: usize) -> Vec<(Unit, Vec<Option<Schedule>>)> {
     let mut units = Vec::new();
     for part in [Part::A, Part::B] {
         for &size in sizes {
             for &shape in mode.shapes() {
-                let arms = arms(part, shape, size, caches);
+                let arms = arms(part, shape, size);
                 if arms.is_empty() {
                     continue;
                 }
@@ -921,13 +893,7 @@ fn fit_table(
 /// the fastest with whether their ranges are disjoint.
 fn layout_summary(sizes: &[Size], stats: &Stats, events: &[Event]) -> String {
     let shape = Shape::OrderedLayout;
-    // Single-table arms do not depend on the caches.
-    let no_caches = Caches {
-        l1d: 0,
-        l2: 0,
-        l3_share: 0,
-    };
-    let arms_of = |size| arms(Part::A, shape, size, no_caches);
+    let arms_of = |size| arms(Part::A, shape, size);
     // Large-block offsets mod 64 per arm and placement, over every round.
     let mut offsets: BTreeMap<(Size, Option<Schedule>, Option<Placement>), BTreeSet<usize>> =
         BTreeMap::new();
@@ -1116,7 +1082,7 @@ fn run() -> io::Result<()> {
         cpus_allowed: cpus,
         window: env::var_os("GF2_BENCH_WINDOW").is_some_and(|value| value == "1"),
     };
-    let plan = plan(mode, &configuration.sizes, rounds, configuration.caches());
+    let plan = plan(mode, &configuration.sizes, rounds);
     let record = RunRecord::observe(
         &RepositoryRoot::containing(&env::current_dir()?)?,
         Sha256Digest::of(&serde_json::to_vec(&configuration)?),
@@ -1227,13 +1193,6 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
-    /// fraktaali's caches, as the bdb6ade1 sweeps record them.
-    const CACHES: Caches = Caches {
-        l1d: 32 << 10,
-        l2: 512 << 10,
-        l3_share: 5_592_405,
-    };
-
     /// The enumeration of ef2769609, verbatim.
     fn ef2769609_arms(shape: Shape, order: usize, l3_share: usize) -> Vec<Option<Schedule>> {
         let row_bytes = match shape {
@@ -1279,7 +1238,7 @@ mod tests {
         for &shape in Mode::Original.shapes() {
             for order in ORDERS {
                 assert_eq!(
-                    arms(Part::A, shape, Size::square(order), CACHES),
+                    arms(Part::A, shape, Size::square(order)),
                     ef2769609_arms(shape, order, usize::MAX),
                     "{shape:?} {order}"
                 );
@@ -1302,7 +1261,7 @@ mod tests {
             );
         }
         assert!(
-            arms(Part::B, Shape::Rref, size, CACHES).contains(&Some(Schedule {
+            arms(Part::B, Shape::Rref, size).contains(&Some(Schedule {
                 bits: 4,
                 tables: 2,
                 budget: 640
@@ -1320,7 +1279,7 @@ mod tests {
             for size in sizes {
                 let mut maps = BTreeSet::new();
                 for part in [Part::A, Part::B] {
-                    for schedule in arms(part, shape, size, CACHES).into_iter().flatten() {
+                    for schedule in arms(part, shape, size).into_iter().flatten() {
                         assert!(
                             maps.insert((schedule.bits, tables_map(shape, size, schedule))),
                             "{shape:?} {size} {schedule:?}"
@@ -1372,7 +1331,7 @@ mod tests {
             assert!(ORDERS.into_iter().all(|n| sizes.contains(&Size::square(n))));
             assert!(RECTANGLES.iter().all(|size| sizes.contains(size)));
             assert_eq!(mode.sizes(Some(64)), vec![Size::square(64)]);
-            let plan = plan(mode, &sizes, ROUNDS, CACHES);
+            let plan = plan(mode, &sizes, ROUNDS);
             assert_eq!(plan.len(), sizes.len() * ROUNDS);
             let mut units = BTreeSet::new();
             for (unit, arms) in plan {
@@ -1398,12 +1357,12 @@ mod tests {
     }
 
     #[test]
-    fn fused_ple_part_a_holds_the_bounded_counts_and_part_b_the_other_maps() {
+    fn fused_ple_part_a_holds_every_first_stripe_count_and_part_b_the_other_maps() {
         for size in Mode::PleFused.sizes(None) {
             let shape = Shape::PleFused;
             let stride = size.cols / 64;
-            let a = arms(Part::A, shape, size, CACHES);
-            let b = arms(Part::B, shape, size, CACHES);
+            let a = arms(Part::A, shape, size);
+            let b = arms(Part::B, shape, size);
             assert_eq!(a[0], None);
             for bits in 1..=10 {
                 let width = |arms: &[Option<Schedule>]| -> Vec<Schedule> {
@@ -1414,9 +1373,8 @@ mod tests {
                         .collect()
                 };
                 let counts: Vec<_> = width(&a).iter().map(|s| s.tables).collect();
-                let bounded = bounded_counts(stride, bits, CACHES);
-                assert_eq!(counts, bounded, "{size} b{bits}");
-                assert_eq!(bounded[0], 1, "{size} b{bits}");
+                let fused = TableSchedule::new(bits, usize::MAX).tables(stride);
+                assert!(counts.into_iter().eq(1..=fused), "{size} b{bits}");
                 let mut all: Vec<_> = width(&a).into_iter().chain(width(&b)).collect();
                 all.sort();
                 let mut expected = ascending_schedules(shape, size, bits);
@@ -1430,7 +1388,7 @@ mod tests {
     fn ordered_layout_times_the_contested_widths_at_both_placements() {
         let sizes = Mode::OrderedLayout.sizes(None);
         assert_eq!(sizes, LAYOUT_SIZES);
-        let plan = plan(Mode::OrderedLayout, &sizes, ROUNDS, CACHES);
+        let plan = plan(Mode::OrderedLayout, &sizes, ROUNDS);
         assert_eq!(plan.len(), sizes.len() * ROUNDS);
         for (unit, arms) in plan {
             assert_eq!(unit.part, Part::A);

@@ -69,12 +69,10 @@ builds one table per stripe.
 ### Fused PLE schedules
 
 `--mode ple-fused` treats PLE as the ascending routes are treated above: an
-arm is the smallest budget of a distinct map from suffix to table count. The
-distinct maps grow with the stride, so part A holds a bounded set, as the
-first @/issue/6b6e0658 sweep did. Per width it holds the smallest budget of
-each first-stripe table count that is a power of two or the largest count
-whose tables fit L1d, L2 or the per-core L3 share, up to the fused maximum
-and the L3-share count. Part B holds every other distinct map.
+arm is the smallest budget of a distinct map from suffix to table count. Part
+A holds the default and, per width, the smallest budget of every
+first-stripe table count up to the fused maximum. Part B holds every other
+distinct map.
 `--last-part a` stops before part B; a later invocation with the same output
 directory and without it continues there.
 
