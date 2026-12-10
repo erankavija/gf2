@@ -23,6 +23,10 @@ WORKERS = (1, 2, 4, 6, 12)
 BINARY_BUILDS = ("default", "m4ri-nosse2", "m4ri-l2-256k", "m4ri-l2-1m")
 SEED = 0xC0FFEE
 MAX_BUDGET_SECONDS = 820
+LOOKUP = subprocess.run(["git", "-C", ROOT, "ls-files", "--", ":(glob)**/repository_files.py"],
+                        capture_output=True, text=True, check=True).stdout.strip()
+HELD = ROOT / subprocess.run([sys.executable, ROOT / LOOKUP, "file", "with-held-clock.sh"],
+                             cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def physical_cpus():
@@ -51,7 +55,8 @@ def timed(command, cpus, stop, log, key):
                OMP_NUM_THREADS=w, OMP_DYNAMIC="FALSE")
     mask = ",".join(map(str, cpus))
     freq = [Path(f"/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq") for i in cpus]
-    with subprocess.Popen(["taskset", "-c", mask, *command], env=env, text=True,
+    held = [str(HELD), "--cpus", mask, "taskset", "-c", mask, *command]
+    with subprocess.Popen(held, env=env, text=True,
                           stdout=subprocess.PIPE) as proc:
         try:
             while True:
@@ -73,6 +78,10 @@ def timed(command, cpus, stop, log, key):
                     if cid.is_file() and cid.read_text().strip():
                         subprocess.run(["podman", "rm", "--force", "--time", "0",
                                         cid.read_text().strip()], timeout=15, check=False)
+        clock = [line for line in output.splitlines() if line.startswith("clock:")]
+        if clock:
+            record(log, dict(key=key, unix_ns=time.time_ns(), clock=clock))
+        output = "\n".join(line for line in output.splitlines() if not line.startswith("clock:"))
         if proc.returncode:
             if command[0] == "podman" and time.monotonic() >= stop - 3:
                 raise TimeoutError
