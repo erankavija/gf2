@@ -139,7 +139,7 @@ pub struct SystematicPlan<'a, F: FiniteField> {
     layout: SystematicLayout,
     /// The kernel bundle this plan's encodes run on every worker, resolved
     /// once when the plan is built.
-    kernels: PlanKernels,
+    kernels: &'a PlanKernels,
 }
 
 /// A resolved kernel bundle. Its choice is the dispatch identity; its name is
@@ -748,7 +748,10 @@ where
 /// resolves the process's tuning authority. Encode entry points and workspace
 /// construction call this; representation-level register construction does not.
 fn active_encode_selectors() -> &'static EncodeSelectors {
-    crate::tuning::active().section.encode()
+    // Valid because `PROCESS_TUNING` freezes on its first resolution and `install`
+    // fails after it; a thread-local tuning override would make this cache wrong.
+    static SELECTORS: OnceLock<&'static EncodeSelectors> = OnceLock::new();
+    SELECTORS.get_or_init(|| crate::tuning::active().section.encode())
 }
 
 /// The encode selectors registers are built with: the structural defaults of
@@ -1694,7 +1697,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                 fns: bch_encode::scalar(),
                 choice: EncodeKernelChoice::Portable,
             };
-            for kernels in [detected_encode_plan_kernels(), portable] {
+            for kernels in [detected_encode_plan_kernels(), &portable] {
                 let plan = SystematicPlan {
                     kernels,
                     ..plan.clone()
@@ -2906,16 +2909,12 @@ fn reflected_block(coefficients: &[u64], index: usize, shift: usize) -> u64 {
 /// the single block of [`ReflectedBlockFold::reduce`], read from the word.
 fn reflected_fold_word(plan: &SystematicPlan<'_, Fp<2>>, head: &[u64], message: u64) -> u64 {
     let shift = plan.dimension().wrapping_neg() % 64;
-    let mut remainder = [0];
-    let generator = &head[FOLD_HEADER_WORDS..FOLD_HEADER_WORDS + 2];
-    (encode_kernels(plan).fold_reflected)(
-        &mut remainder,
-        generator,
+    (encode_kernels(plan).fold_reflected_word)(
+        head[FOLD_HEADER_WORDS],
+        head[FOLD_HEADER_WORDS + 1],
         head[0],
-        &[message << shift],
-        1,
-    );
-    remainder[0]
+        message << shift,
+    )
 }
 
 /// Writes in one call the codeword of a message of at most 64 coordinates
@@ -3095,7 +3094,7 @@ fn reversed_parity_window(parity: &[u64], redundancy: usize, placed: usize) -> u
 /// Detection is one process-wide decision rather than a per-batch one: the
 /// host's feature set does not change, and the two bundles compute the same
 /// words, so which one runs is a question of speed alone.
-fn code_kernels<X, S, M>(code: &BchCode<X, S, M>) -> PlanKernels
+fn code_kernels<X, S, M>(code: &BchCode<X, S, M>) -> &'static PlanKernels
 where
     X: FieldExtension,
     S: SymbolSequence<X::Base>,
@@ -3103,10 +3102,7 @@ where
 {
     #[cfg(any(test, feature = "test-support"))]
     if code.scalar_encode_kernels {
-        return PlanKernels {
-            fns: bch_encode::scalar(),
-            choice: EncodeKernelChoice::Portable,
-        };
+        return portable_plan_kernels();
     }
     let _ = code;
     detected_encode_plan_kernels()
@@ -3121,9 +3117,19 @@ fn detected_encode_kernels() -> BchEncodeFns {
     detected_encode_plan_kernels().fns
 }
 
-fn detected_encode_plan_kernels() -> PlanKernels {
+/// The portable bundle a test-forced code runs.
+#[cfg(any(test, feature = "test-support"))]
+fn portable_plan_kernels() -> &'static PlanKernels {
+    static PORTABLE: OnceLock<PlanKernels> = OnceLock::new();
+    PORTABLE.get_or_init(|| PlanKernels {
+        fns: bch_encode::scalar(),
+        choice: EncodeKernelChoice::Portable,
+    })
+}
+
+fn detected_encode_plan_kernels() -> &'static PlanKernels {
     static DETECTED: OnceLock<PlanKernels> = OnceLock::new();
-    *DETECTED.get_or_init(|| match bch_encode::detect() {
+    DETECTED.get_or_init(|| match bch_encode::detect() {
         Some(fns) => PlanKernels {
             fns,
             choice: EncodeKernelChoice::Detected,
@@ -4085,7 +4091,14 @@ mod tests {
         assert!(encode_kernels_accelerated(&detected_plan));
         assert!(!encode_kernels_accelerated(&forced_plan));
 
-        detected_plan.kernels.fns.name = forced_plan.kernels.fns.name;
+        let renamed = PlanKernels {
+            fns: BchEncodeFns {
+                name: forced_plan.kernels.fns.name,
+                ..detected_plan.kernels.fns
+            },
+            ..*detected_plan.kernels
+        };
+        detected_plan.kernels = &renamed;
         assert_eq!(detected_plan.kernels.fns.name, forced_plan.kernels.fns.name);
         assert_ne!(detected_plan, forced_plan);
         assert!(encode_kernels_accelerated(&detected_plan));
@@ -5733,10 +5746,7 @@ mod tests {
         };
         for forced in [false, true] {
             let kernels = if forced {
-                PlanKernels {
-                    fns: bch_encode::scalar(),
-                    choice: EncodeKernelChoice::Portable,
-                }
+                portable_plan_kernels()
             } else {
                 detected_encode_plan_kernels()
             };
@@ -5798,11 +5808,7 @@ mod tests {
     fn the_prepared_paths_hold_at_the_word_boundaries() {
         // Every family through the code's preparation, over call-local and
         // workspace registers, singly and batched, on both bundles.
-        let portable = PlanKernels {
-            fns: bch_encode::scalar(),
-            choice: EncodeKernelChoice::Portable,
-        };
-        for (kernels, redundancy) in [detected_encode_plan_kernels(), portable]
+        for (kernels, redundancy) in [detected_encode_plan_kernels(), portable_plan_kernels()]
             .into_iter()
             .flat_map(|kernels| [1, 32, 63, 64, 65, 192, 257].map(|r| (kernels, r)))
         {
@@ -5924,10 +5930,7 @@ mod tests {
                 for &layout in LAYOUTS {
                     let mut plan = code.systematic_plan(layout);
                     if forced {
-                        plan.kernels = PlanKernels {
-                            fns: bch_encode::scalar(),
-                            choice: EncodeKernelChoice::Portable,
-                        };
+                        plan.kernels = portable_plan_kernels();
                     }
                     let chunk = plan_chunk(&plan)
                         .expect("the chunk fold unrolls this width")
@@ -6014,10 +6017,7 @@ mod tests {
                 for &layout in LAYOUTS {
                     let mut plan = code.systematic_plan(layout);
                     if forced {
-                        plan.kernels = PlanKernels {
-                            fns: bch_encode::scalar(),
-                            choice: EncodeKernelChoice::Portable,
-                        };
+                        plan.kernels = portable_plan_kernels();
                     }
                     let messages = seeded_bit_batch(code.k(), 65, 17);
                     let expected = bit_serial_batch(code, &messages, layout);

@@ -170,6 +170,32 @@ pub(crate) unsafe fn fold_reflected_pclmul(
     );
 }
 
+/// PCLMULQDQ implementation of `crate::bch_encode::BchEncodeFns::fold_reflected_word`.
+///
+/// # Safety
+///
+/// The caller must establish PCLMULQDQ and SSE4.1 support.
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+pub(crate) unsafe fn fold_reflected_word_pclmul(
+    low: u64,
+    top: u64,
+    inverse: u64,
+    block: u64,
+) -> u64 {
+    let mut state = [0];
+    crate::bch_encode::fold_reflected_step(
+        // SAFETY: this function's safety condition is exactly what
+        // `crate::x86::clmul::clmul_u64` requires.
+        &|a, b| unsafe { crate::x86::clmul::clmul_u64(a, b) },
+        &mut state,
+        &[low],
+        top,
+        inverse,
+        block,
+    );
+    state[0]
+}
+
 /// PCLMULQDQ implementation of [`crate::bch_encode::BchFoldFramesFn`].
 ///
 /// # Safety

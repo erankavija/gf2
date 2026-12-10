@@ -210,6 +210,15 @@ pub type BchFoldChunksFn = fn(&mut [u64], &[u64], &[u64]);
 /// [`FOLD_UNROLLED_WORDS`] remainder words, and one more beyond.
 pub type BchFoldReflectedFn = fn(&mut [u64], &[u64], u64, &[u64], usize);
 
+/// Reflected remainder of one block folded from zero under a generator of
+/// one remainder word.
+///
+/// Arguments are the generator's low word, its top word, the inverse of the
+/// low word and the message block. The result equals the remainder word
+/// [`BchFoldReflectedFn`] leaves for one frame of one block from a zero
+/// register. Never panics.
+pub type BchFoldReflectedWordFn = fn(u64, u64, u64, u64) -> u64;
+
 /// The inverse modulo $x^{64}$ of a polynomial whose low 64 coefficients are
 /// `low`, the `inverse` [`BchFoldReflectedFn`] reduces through.
 ///
@@ -394,6 +403,9 @@ pub struct BchEncodeFns {
     /// Folds runs of reflected message blocks into independent frames'
     /// reflected remainders, lowest degrees first.
     pub fold_reflected: BchFoldReflectedFn,
+    /// `fold_reflected` on one frame of one block from zero, with arguments
+    /// `(generator[0], generator[1], inverse, block)`.
+    pub fold_reflected_word: BchFoldReflectedWordFn,
     /// Independent carry-less multiplies `fold_chunks` needs in flight to
     /// keep its multiplier busy, which [`fold_accumulators`] reads.
     pub fold_in_flight: usize,
@@ -601,6 +613,7 @@ pub fn scalar() -> BchEncodeFns {
         fold_frames: fold_frames_scalar,
         fold_chunks: fold_chunks_scalar,
         fold_reflected: fold_reflected_scalar,
+        fold_reflected_word: fold_reflected_word_scalar,
         fold_in_flight: FOLD_SCALAR_IN_FLIGHT,
         name: "scalar",
     }
@@ -628,6 +641,7 @@ fn detect_x86() -> Option<BchEncodeFns> {
         fold_frames: fold_frames_pclmul_safe,
         fold_chunks: fold_chunks_pclmul_safe,
         fold_reflected: fold_reflected_pclmul_safe,
+        fold_reflected_word: fold_reflected_word_pclmul_safe,
         fold_in_flight: FOLD_PCLMUL_IN_FLIGHT,
         name: "avx2-pclmul",
     })
@@ -687,6 +701,15 @@ fn fold_chunks_pclmul_safe(state: &mut [u64], constants: &[u64], blocks: &[u64])
     // `x86::bch_encode::fold_chunks_pclmul`; the
     // kernel decides the buffer geometry itself.
     unsafe { crate::x86::bch_encode::fold_chunks_pclmul(state, constants, blocks) }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn fold_reflected_word_pclmul_safe(low: u64, top: u64, inverse: u64, block: u64) -> u64 {
+    // SAFETY: `detect_x86` publishes this pointer only when
+    // `is_x86_feature_detected!("pclmulqdq")` and
+    // `is_x86_feature_detected!("sse4.1")` both hold, the whole safety
+    // condition of `x86::bch_encode::fold_reflected_word_pclmul`.
+    unsafe { crate::x86::bch_encode::fold_reflected_word_pclmul(low, top, inverse, block) }
 }
 
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
@@ -1334,7 +1357,7 @@ fn fold_reflected_words<M, const W: usize, const F: usize>(
 /// generator's top word `top` is zero or one, so its product with the
 /// quotient needs no multiply.
 #[inline(always)]
-fn fold_reflected_step<M, const W: usize>(
+pub(crate) fn fold_reflected_step<M, const W: usize>(
     mul: &M,
     register: &mut [u64; W],
     low: &[u64; W],
@@ -1354,6 +1377,13 @@ fn fold_reflected_step<M, const W: usize>(
             (quotient & top.wrapping_neg()) ^ carried
         }
     });
+}
+
+fn fold_reflected_word_scalar(low: u64, top: u64, inverse: u64, block: u64) -> u64 {
+    let mut state = [0];
+    let mul = crate::clmul_scalar::clmul_u64_scalar;
+    fold_reflected_step(&mul, &mut state, &[low], top, inverse, block);
+    state[0]
 }
 
 /// Portable [`BchFoldReflectedFn`] over [`crate::clmul_u64_scalar`], the
