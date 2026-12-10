@@ -304,11 +304,6 @@ run_step cargo-target-collision-self-test bash scripts/cargo-target-collision.te
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
-if /bin/sh "$(dirname "$0")/../crates/gf2-kernels-hip/find-rocm.sh" >/dev/null 2>&1; then
-  run_step hip-crate-default-features-clippy cargo clippy --manifest-path crates/gf2-kernels-hip/Cargo.toml --all-targets -- -D warnings
-else
-  skip_step hip-crate-default-features-clippy "no ROCm hipcc (crates/gf2-kernels-hip/find-rocm.sh)"
-fi
 # These fixtures exercise benchmark wrappers and the window runner without
 # touching the host clock, host lock, or benchmark state.
 run_step bench-ccx1-flock-self-test bash dev/scripts/ccx1-bench-flock.test.sh
@@ -328,13 +323,10 @@ if [ "$failed" -ne 0 ]; then
   exit 1
 fi
 
-# Run the remaining steps; continue through failures to report all of them.
-#
-# Step order: ascending cost, so a cheap failure shows first. The groups are
-# the quick checks above, the check-only builds, clippy, the test builds and
-# tests, then the benchmark build and the compile-fail guard. A step that needs
-# another step's artifacts stays after it: doctest and the tuning artifacts
-# follow the test steps. A failed step prints its `✗` line at once.
+# Run the remaining steps in the order the header states, so a cheap failure
+# shows first; continue through failures to report all of them. A step that
+# needs another step's artifacts stays after it: doctest and the tuning
+# artifacts follow the test steps. A failed step prints its `✗` line at once.
 
 # Check-only builds.
 run_step check  cargo check --workspace $FEAT_FLAGS
@@ -386,6 +378,11 @@ clippy_lint() {
       -D clippy::print_stdout -D clippy::print_stderr -D clippy::dbg_macro
 }
 run_step clippy clippy_lint
+if /bin/sh "$(dirname "$0")/../crates/gf2-kernels-hip/find-rocm.sh" >/dev/null 2>&1; then
+  run_step hip-crate-default-features-clippy cargo clippy --manifest-path crates/gf2-kernels-hip/Cargo.toml --all-targets -- -D warnings
+else
+  skip_step hip-crate-default-features-clippy "no ROCm hipcc (crates/gf2-kernels-hip/find-rocm.sh)"
+fi
 
 # Test builds and tests.
 run_step default-features-core-build cargo nextest run -p gf2-core --cargo-profile ci-test --profile "$NEXTEST_CI_PROFILE" --test dispatch_fallback --no-run

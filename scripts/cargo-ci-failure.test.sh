@@ -145,8 +145,10 @@ done
   run_step doc touch "$TMP/tier/doc-ran"
   [ -e "$TMP/tier/doc-ran" ] || fail "--all skipped a step"
   # A failed step prints its line at once, before the final summary.
-  # shellcheck disable=SC2329,SC2034 # invoked and read by the loaded functions
-  keep_failed_log() { :; }; summarize_fail() { :; }
+  # shellcheck disable=SC2329 # invoked by the loaded run_step function
+  keep_failed_log() { :; }
+  # shellcheck disable=SC2329 # invoked by the loaded run_step function
+  summarize_fail() { :; }
   out=$(run_step boom false)
   has "$out" '^✗ boom: FAILED \(exit 1, '
 )
@@ -161,7 +163,7 @@ light=$(sed -n 's/^LIGHT_STEPS="\(.*\)"$/\1/p' "$ROOT/scripts/cargo-ci.sh")
 order=$(grep -oE '^(  )?(run_step|skip_step) [a-z0-9-]+' "$ROOT/scripts/cargo-ci.sh" | awk '{print $2}' | awk '!seen[$0]++')
 pos() { grep -nx -- "$1" <<<"$order" | cut -d: -f1; }
 prev=0
-for name in fmt check lean-cfg-check doc doc-coding clippy test-build test doctest tuning-core-artifact bench-build compile-fail-msrv; do
+for name in fmt check lean-cfg-check doc doc-coding clippy hip-crate-default-features-clippy test-build test doctest tuning-core-artifact bench-build compile-fail-msrv; do
   at=$(pos "$name")
   [ -n "$at" ] || fail "step $name is not declared"
   [ "$at" -gt "$prev" ] || fail "step $name is out of cost order"
