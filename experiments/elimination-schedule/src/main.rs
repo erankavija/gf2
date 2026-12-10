@@ -1260,13 +1260,11 @@ mod tests {
                 "budget {budget}"
             );
         }
-        assert!(
-            arms(Part::B, Shape::Rref, size).contains(&Some(Schedule {
-                bits: 4,
-                tables: 2,
-                budget: 640
-            }))
-        );
+        assert!(arms(Part::B, Shape::Rref, size).contains(&Some(Schedule {
+            bits: 4,
+            tables: 2,
+            budget: 640
+        })));
     }
 
     #[test]
