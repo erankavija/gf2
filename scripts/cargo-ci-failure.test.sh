@@ -140,6 +140,13 @@ done
   [ -e "$TMP/tier/fmt-ran" ] || fail "light tier skipped its own step"
   [ "$all_only" = 1 ] || fail "light tier miscounted: $all_only"
   has "$summary" '^  - doc: runs under --all$'
+  # A failed step prints its line at once, before the final summary.
+  # shellcheck disable=SC2329,SC2034 # invoked and read by the loaded functions
+  keep_failed_log() { :; }; summarize_fail() { :; }
+  # shellcheck disable=SC2034
+  CARGO_CI_ALL=1
+  out=$(run_step boom false)
+  has "$out" '^✗ boom: FAILED \(exit 1, '
   # shellcheck disable=SC2034 # read by the loaded run_step function
   CARGO_CI_ALL=1
   run_step doc touch "$TMP/tier/doc-ran"
