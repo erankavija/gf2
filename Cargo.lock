@@ -681,6 +681,7 @@ version = "0.1.0"
 dependencies = [
  "experiments-common",
  "gf2-core",
+ "gf2-kernels-simd",
  "rayon",
  "rustix",
  "serde",
