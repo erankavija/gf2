@@ -3,13 +3,17 @@
 # Install the pinned upstream pair with scripts/install-lean-tools.sh.
 # Extraction limits and post-processing are documented in proofs/WORKAROUNDS.md.
 # --inputs prints the repository paths whose content decides the check.
+# --cargo-check compiles the extracted crates under the extraction's cfg
+# without the Lean tools; it is the `lean-cfg-check` step of
+# `./scripts/cargo-ci.sh --all`.
 set -euo pipefail
 
 case "$#:${1:-}" in
   0:) mode=check ;;
   1:--regenerate) mode=regenerate ;;
   1:--inputs) mode=inputs ;;
-  *) echo "Usage: ./scripts/verify-lean.sh [--regenerate | --inputs]" >&2; exit 2 ;;
+  1:--cargo-check) mode=cargo-check ;;
+  *) echo "Usage: ./scripts/verify-lean.sh [--regenerate | --inputs | --cargo-check]" >&2; exit 2 ;;
 esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,6 +25,25 @@ CODING_MANIFEST="crates/gf2-coding/Cargo.toml"
 FIX_DUPES="scripts/fix-aeneas-dupes.py"
 FIX_ALGEBRA="scripts/fix-aeneas-gf2algebra.py"
 LAKE_BUILD="scripts/lake-build-strict.sh"
+# The cfg of the extraction build and the cargo arguments of each extraction,
+# shared by the Charon invocations and --cargo-check.
+LEAN_CFG="--cfg=verify_lean"
+CORE_CARGO_ARGS=(--manifest-path "$REPO_ROOT/$CORE_MANIFEST" --no-default-features)
+ALGEBRA_CARGO_ARGS=(--manifest-path "$REPO_ROOT/$ALGEBRA_MANIFEST" --no-default-features --features "f5,f7")
+CODING_CARGO_ARGS=(--manifest-path "$REPO_ROOT/$CODING_MANIFEST" --no-default-features --lib)
+
+if [ "$mode" = cargo-check ]; then
+  # `cargo rustc` passes the cfg to the primary package only, as Charon's
+  # `--rustc-arg` does; RUSTFLAGS reaches the dependencies as well, as in the
+  # gf2-algebra extraction. A separate target directory keeps the ordinary
+  # build's cache valid.
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$REPO_ROOT/target}/lean-cfg-check"
+  cargo rustc --profile check --lib "${CORE_CARGO_ARGS[@]}" -- "$LEAN_CFG"
+  RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$LEAN_CFG" \
+    cargo rustc --profile check --lib "${ALGEBRA_CARGO_ARGS[@]}" -- "$LEAN_CFG"
+  cargo check "${CODING_CARGO_ARGS[@]}"
+  exit 0
+fi
 
 if [ "$mode" = inputs ]; then
   # The extracted crates' directories and those of their non-development path
@@ -97,7 +120,7 @@ rm -f "$LLBC_FILE" "$LLBC_FILE_ALGEBRA" "$LLBC_FILE_CODING"
 # Normal Rust builds retain their associated constant and SIMD hooks.
 charon cargo \
   --preset aeneas \
-  --rustc-arg=--cfg=verify_lean \
+  "--rustc-arg=$LEAN_CFG" \
   --start-from 'gf2_core::gfp' \
   --start-from 'gf2_core::gfpn' \
   --start-from 'gf2_core::gf2m::mul_raw' \
@@ -125,7 +148,7 @@ charon cargo \
   --opaque 'gf2_core::io' \
   --opaque 'gf2_core::macros' \
   --dest-file "$LLBC_FILE" \
-  -- --manifest-path "$REPO_ROOT/$CORE_MANIFEST" --no-default-features
+  -- "${CORE_CARGO_ARGS[@]}"
 
 if [ ! -f "$LLBC_FILE" ]; then
   echo "ERROR: Charon did not produce $LLBC_FILE"
@@ -164,9 +187,9 @@ echo "=== Step 1b: Charon extraction (gf2-algebra) ==="
 # `--rustc-arg` reaches only gf2-algebra; RUSTFLAGS sets `verify_lean` for the
 # gf2-core dependency as well, which removes the trait items the extraction
 # cannot translate, as it does for gf2-core's own extraction above.
-RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg=verify_lean" charon cargo \
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$LEAN_CFG" charon cargo \
   --preset aeneas \
-  --rustc-arg=--cfg=verify_lean \
+  "--rustc-arg=$LEAN_CFG" \
   --start-from 'gf2_algebra::packed::bipedal3' \
   --start-from 'gf2_algebra::packed::packed5' \
   --start-from 'gf2_algebra::packed::packed7' \
@@ -201,7 +224,7 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg=verify_lean" charon cargo \
   --opaque 'gf2_core::io' \
   --opaque 'gf2_core::macros' \
   --dest-file "$LLBC_FILE_ALGEBRA" \
-  -- --manifest-path "$REPO_ROOT/$ALGEBRA_MANIFEST" --no-default-features --features f5,f7
+  -- "${ALGEBRA_CARGO_ARGS[@]}"
 
 if [ ! -f "$LLBC_FILE_ALGEBRA" ]; then
   echo "ERROR: Charon did not produce $LLBC_FILE_ALGEBRA"
@@ -219,7 +242,7 @@ charon cargo \
   --preset aeneas \
   --start-from 'gf2_coding::bch::spec::witness_longest_run' \
   --dest-file "$LLBC_FILE_CODING" \
-  -- --manifest-path "$REPO_ROOT/$CODING_MANIFEST" --no-default-features --lib
+  -- "${CODING_CARGO_ARGS[@]}"
 
 if [ ! -f "$LLBC_FILE_CODING" ]; then
   echo "ERROR: Charon did not produce $LLBC_FILE_CODING"

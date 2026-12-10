@@ -10,7 +10,7 @@ set -euo pipefail
 #
 # `--all` runs every step and is the epic-level `cargo-ci-all` gate: the light
 # tier plus the mechanical checks, the feature-matrix checks, the scalar lane,
-# the tuning packages, the benchmark build, the MSRV compile-fail guard, doc,
+# the tuning packages, the Lean extraction's cfg build, the benchmark build, the MSRV compile-fail guard, doc,
 # and doctest, a superset of the hosted Test job's
 # steps. A failed quick check stops it before the compile and test steps.
 #
@@ -325,6 +325,10 @@ fi
 # Run the remaining steps in order; continue through failures to report all of
 # them.
 run_step check  cargo check --workspace $FEAT_FLAGS
+
+# The Lean extraction's view of the extracted crates: the same crate set, cargo
+# arguments and `verify_lean` cfg as `scripts/verify-lean.sh`, which owns them.
+run_step lean-cfg-check bash scripts/verify-lean.sh --cargo-check
 
 # Typed selector sections and active accessors are always built; JSON codecs
 # are separately opt-in. Keep the no-default and codec-only surfaces explicit
