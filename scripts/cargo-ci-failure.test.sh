@@ -109,6 +109,8 @@ done
 (
   # shellcheck disable=SC1090 # load only these function definitions
   source <(sed -n '/^outside_tier() {/,/^}/p; /^run_step() {/,/^}/p; /^summarize_fail() {/,/^}/p' "$ROOT/scripts/cargo-ci.sh")
+  # shellcheck disable=SC2329 # invoked by the loaded run_step function
+  preflight_once() { :; } # the provenance preflight has its own self-test
   RUN_ROOT="$TMP/run"
   LOGDIR="$RUN_ROOT/logs"
   mkdir -p "$LOGDIR"
@@ -128,6 +130,8 @@ done
 (
   # shellcheck disable=SC1090 # load only these function definitions
   source <(sed -n '/^outside_tier() {/,/^}/p; /^run_step() {/,/^}/p' "$ROOT/scripts/cargo-ci.sh")
+  # shellcheck disable=SC2329 # invoked by the loaded run_step function
+  preflight_once() { :; } # the provenance preflight has its own self-test
   LOGDIR="$TMP/tier"
   mkdir -p "$LOGDIR"
   # shellcheck disable=SC2329 # invoked by the loaded run_step function
