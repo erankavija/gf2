@@ -610,18 +610,25 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
     );
     assert_eq!(out, expected);
 
-    let different_handle = Gf2mField::new(8, 0x100 | field.modulus_tail()).element(5);
-    for operand in 0..3 {
-        let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
-        [&mut a, &mut b, &mut out][operand].set(n, 2, different_handle.clone());
-        let expected = out.clone();
-        assert!(!Gf2mElement::try_simd_schur_update(
-            &a.submat(rows.clone(), cols.clone()),
-            &b.submat(rows.clone(), cols.clone()),
-            &mut out.submat_mut(rows.clone(), cols.clone()),
-            None,
-        ));
-        assert_eq!(out, expected);
+    if accepted {
+        // A separately constructed equal field stays on the packed path.
+        let separate = Gf2mField::new(8, 0x100 | field.modulus_tail());
+        for operand in 0..3 {
+            let run = |cell: Gf2mElement| {
+                let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
+                [&mut a, &mut b, &mut out][operand].set(n, 2, cell);
+                let used = Gf2mElement::try_simd_schur_update(
+                    &a.submat(rows.clone(), cols.clone()),
+                    &b.submat(rows.clone(), cols.clone()),
+                    &mut out.submat_mut(rows.clone(), cols.clone()),
+                    None,
+                );
+                (used, out)
+            };
+            let packed = run(separate.element(5));
+            assert!(packed.0, "operand {operand}");
+            assert_eq!(packed, run(field.element(5)));
+        }
     }
 }
 
@@ -729,35 +736,50 @@ fn runtime_elimination_with_foreign_element_matches_scalar_path() {
 }
 
 #[test]
-fn mixed_runtime_panel_rows_decline_before_writing() {
+fn runtime_panel_of_equal_separate_fields_matches_const_type() {
     with_gf256_classical_for_test(true, || {
         let field = Gf2mField::new(8, 0x11d);
         let separate = Gf2mField::new(8, 0x11d);
-        let panel = [
-            field.element(3),
-            field.element(0),
-            field.element(4),
-            separate.element(1),
-        ];
-        let mut actual = panel.clone();
-        let mut perm = [0, 1];
-        let mut pivots = vec![0];
-        assert_eq!(
-            Gf2mElement::try_simd_ple_panel_base(
-                &mut actual,
-                2,
-                2,
-                1,
-                2,
-                &mut perm,
-                &mut pivots,
-                None
-            ),
-            None
+        let (m, cols) = (4, 5);
+        let bytes: Vec<u8> = (0..m * cols).map(|i| (37 * i + 1) as u8).collect();
+        let mut runtime: Vec<_> = bytes
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| [&field, &separate][usize::from(i == 7)].element(b.into()))
+            .collect();
+        let mut constant: Vec<_> = bytes.iter().map(|&b| Gf256::<Poly11d>::new(b)).collect();
+        let (mut runtime_perm, mut const_perm) = ([0, 1, 2, 3], [0, 1, 2, 3]);
+        let (mut runtime_pivots, mut const_pivots) = (vec![], vec![]);
+        let rank = Gf2mElement::try_simd_ple_panel_base(
+            &mut runtime,
+            cols,
+            m,
+            0,
+            cols,
+            &mut runtime_perm,
+            &mut runtime_pivots,
+            None,
         );
-        assert_eq!(actual, panel);
-        assert_eq!(perm, [0, 1]);
-        assert_eq!(pivots, [0]);
+        assert!(rank.is_some());
+        assert_eq!(
+            rank,
+            Gf256::<Poly11d>::try_simd_ple_panel_base(
+                &mut constant,
+                cols,
+                m,
+                0,
+                cols,
+                &mut const_perm,
+                &mut const_pivots,
+                None,
+            )
+        );
+        assert_eq!((runtime_perm, runtime_pivots), (const_perm, const_pivots));
+        let values = |v: &[Gf2mElement]| v.iter().map(|x| x.value() as u8).collect::<Vec<_>>();
+        assert_eq!(
+            values(&runtime),
+            constant.iter().map(|x| x.value()).collect::<Vec<_>>()
+        );
     });
 }
 

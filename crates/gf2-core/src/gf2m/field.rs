@@ -68,9 +68,9 @@ pub(crate) fn small_field_log_tables<F>(
 ///
 /// At degree 8 with `u64` storage, [`FieldMatrix`](crate::field::matrix::FieldMatrix)
 /// elimination sends Schur updates and PLE panels to the packed GF(2^8)
-/// kernels when every element involved shares one field context (the same
-/// `Arc`, as elements made by one field and its clones do). Elements from
-/// equal but separately constructed fields take the generic path.
+/// kernels when every element involved belongs to one field, as ordinary
+/// arithmetic decides it; an element of another field sends the operation to
+/// the generic path, whose arithmetic panics on it.
 ///
 /// `Debug` reports the degree and defining polynomial without formatting any
 /// precomputed lookup tables.
@@ -1423,6 +1423,11 @@ impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
         use super::newton_john::PackedResidue;
         self.store_residue::<ADD>(u64::from(byte));
     }
+
+    #[inline]
+    fn in_field(&self, w: &Self) -> bool {
+        w.same_field(self)
+    }
 }
 
 #[cfg(not(verify_lean))]
@@ -1448,6 +1453,10 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         super::elimination::panel_lane::<Self>()
     }
 
+    /// Declines, before writing, unless every element of rows `0..m` ×
+    /// columns `col_lo..col_hi` belongs to the sample's field. The packing
+    /// loop decides it with the arithmetic operators' test (pointer, then
+    /// degree and polynomial), so separately constructed equal fields stay packed.
     #[cfg(not(verify_lean))]
     fn try_simd_ple_panel_base(
         matrix: &mut [Self],
@@ -1459,7 +1468,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         pivot_cols: &mut Vec<usize>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
-        use super::elimination::{ple_panel, with_scratch};
+        use super::elimination::{ple_panel, with_scratch, OUTSIDE_FIELD};
 
         if m == 0 || col_lo == col_hi {
             return None;
@@ -1467,22 +1476,18 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         let sample = matrix.get(col_lo)?;
         Self::simd_ple_panel_lane(Some(sample))?;
         assert_eq!(perm.len(), m);
-        // Decline, before writing, unless every panel element shares the
-        // sample's context, so that the generic path diagnoses a foreign one.
-        if !matrix.chunks_exact(parent_cols).take(m).all(|row| {
-            row[col_lo..col_hi]
-                .iter()
-                .all(|cell| Arc::ptr_eq(&cell.params, &sample.params))
-        }) {
-            return None;
-        }
         // The sample borrows `matrix`, which the panel then borrows mutably.
         let witness = sample.clone();
-        Some(with_scratch(scratch, &witness, |w, s| {
+        let rank = with_scratch(scratch, &witness, |w, s| {
             ple_panel(w, matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
-        }))
+        });
+        (rank != OUTSIDE_FIELD).then_some(rank)
     }
 
+    /// Declines, before writing, unless every element of `a`, `b` and `out`
+    /// belongs to the sample's field. The packing loops and a pass over `out`
+    /// decide it with the arithmetic operators' test (pointer, then degree and
+    /// polynomial), so separately constructed equal fields stay packed.
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
         a: &crate::field::matrix::MatView<'_, Self>,
@@ -1496,21 +1501,14 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         let sample = &a.row_slice(0)[0];
-        // Every operand element must share the sample's context; a foreign
-        // one declines here so that the generic path diagnoses it.
-        let shares_context = |view: &crate::field::matrix::MatView<'_, Self>| {
-            (0..view.rows()).all(|i| {
-                view.row_slice(i)
-                    .iter()
-                    .all(|cell| Arc::ptr_eq(&cell.params, &sample.params))
-            })
-        };
-        if !Self::ELIGIBLE
-            || !sample.byte_admitted()
-            || !shares_context(a)
-            || !shares_context(b)
-            || !shares_context(&out.as_view())
-        {
+        // The packing of `a` and `b` checks their fields; `out` is only written.
+        let out_in_field = (0..out.rows()).all(|i| {
+            out.as_view()
+                .row_slice(i)
+                .iter()
+                .all(|cell| sample.same_field(cell))
+        });
+        if !Self::ELIGIBLE || !sample.byte_admitted() || !out_in_field {
             return false;
         }
         super::newton_john::try_schur(sample, a, b, out, scratch)

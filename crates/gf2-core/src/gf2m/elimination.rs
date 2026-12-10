@@ -17,6 +17,13 @@ pub(super) trait ByteCarrier: PackedResidue {
     fn byte(&self) -> u8;
     fn element(w: Self::Witness<'_>, byte: u8) -> Self;
 
+    /// Whether `self` belongs to the field `w` identifies. A carrier whose
+    /// type fixes the field has no other.
+    #[inline]
+    fn in_field(&self, _w: Self::Witness<'_>) -> bool {
+        true
+    }
+
     /// Stores, or with `ADD` accumulates, the element numbered `byte`.
     #[inline]
     fn set_byte<const ADD: bool>(&mut self, w: Self::Witness<'_>, byte: u8) {
@@ -115,12 +122,18 @@ pub(super) fn with_scratch<F: FiniteField, W, R>(
     }
 }
 
-/// Appends the bytes of `view` in row-major order.
-fn pack<F: ByteCarrier>(view: &MatView<'_, F>, packed: &mut Vec<u8>) {
+/// Appends the bytes of `view` in row-major order and reports whether every
+/// element belongs to the field `w` identifies.
+fn pack<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>, packed: &mut Vec<u8>) -> bool {
     packed.reserve(view.rows() * view.cols());
+    let mut in_field = true;
     for i in 0..view.rows() {
-        packed.extend(view.row_slice(i).iter().map(F::byte));
+        packed.extend(view.row_slice(i).iter().map(|v| {
+            in_field &= v.in_field(w);
+            v.byte()
+        }));
     }
+    in_field
 }
 
 pub(super) fn schur<F: ByteCarrier>(
@@ -142,14 +155,18 @@ pub(super) fn schur<F: ByteCarrier>(
     // Local vectors keep their lengths in registers across the pushes.
     let [mut left, mut right, mut product] = std::mem::take(&mut scratch.bytes);
     left.clear();
-    pack(a, &mut left);
+    let mut in_field = pack(w, a, &mut left);
     // An aligned right operand spares `gemm_bytes` its aligning copy.
     let strip = crate::gf256_region(false).gemm_strip;
     right.clear();
     right.reserve(k * n + strip - 1);
     let offset = right.as_ptr().align_offset(strip);
     right.resize(offset, 0);
-    pack(b, &mut right);
+    in_field &= pack(w, b, &mut right);
+    if !in_field {
+        scratch.bytes = [left, right, product];
+        return false;
+    }
     // `gemm_bytes` zeroes the product itself.
     product.resize(m * n, 0);
     gemm_bytes(
@@ -173,6 +190,12 @@ pub(super) fn schur<F: ByteCarrier>(
     scratch.bytes = [left, right, product];
     true
 }
+
+/// The result of [`ple_panel`] when an element of the window lies outside the
+/// field `w` identifies; nothing was written. A `usize` result, rather than an
+/// `Option`, keeps the const carriers' panel code unchanged (the REQ-13 count
+/// guard of @/issue/25775b93).
+pub(super) const OUTSIDE_FIELD: usize = usize::MAX;
 
 pub(super) fn ple_panel<F: ByteCarrier>(
     w: F::Witness<'_>,
@@ -205,10 +228,16 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     storage.resize(width * pitch + strip, 0);
     let skip = (storage.as_ptr().align_offset(strip) + strip / 2) % strip;
     let panel = &mut storage[skip..skip + width * pitch];
+    let mut in_field = true;
     for (i, row) in matrix.chunks_exact(stride).take(m).enumerate() {
         for (column, v) in panel.chunks_exact_mut(pitch).zip(&row[cols.clone()]) {
+            in_field &= v.in_field(w);
             column[i] = v.byte();
         }
+    }
+    if !in_field {
+        scratch.panel = storage;
+        return OUTSIDE_FIELD;
     }
     let small;
     let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {
