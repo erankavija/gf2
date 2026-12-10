@@ -22,6 +22,11 @@ ORDERS = (1024, 2048, 4096)
 WORKERS = (1, 2, 4, 6, 12)
 BINARY_BUILDS = ("default", "m4ri-nosse2", "m4ri-l2-256k", "m4ri-l2-1m")
 SEED = 0xC0FFEE
+MAX_BUDGET_SECONDS = 820
+LOOKUP = subprocess.run(["git", "-C", ROOT, "ls-files", "--", ":(glob)**/repository_files.py"],
+                        capture_output=True, text=True, check=True).stdout.strip()
+HELD = ROOT / subprocess.run([sys.executable, ROOT / LOOKUP, "file", "with-held-clock.sh"],
+                             cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def physical_cpus():
@@ -50,8 +55,9 @@ def timed(command, cpus, stop, log, key):
                OMP_NUM_THREADS=w, OMP_DYNAMIC="FALSE")
     mask = ",".join(map(str, cpus))
     freq = [Path(f"/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq") for i in cpus]
-    with subprocess.Popen(["taskset", "-c", mask, *command], env=env, text=True,
-                          stdout=subprocess.PIPE) as proc:
+    held = [str(HELD), "--cpus", mask, "taskset", "-c", mask, *command]
+    with subprocess.Popen(held, env=env, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
         try:
             while True:
                 record(log, dict(key=key, unix_ns=time.time_ns(), cpus=cpus,
@@ -60,22 +66,30 @@ def timed(command, cpus, stop, log, key):
                 if remaining <= 0:
                     raise TimeoutError
                 try:
-                    output, _ = proc.communicate(timeout=min(0.1, remaining))
+                    output, errors = proc.communicate(timeout=min(0.1, remaining))
                     break
                 except subprocess.TimeoutExpired:
                     pass
         finally:
             if proc.poll() is None:
-                proc.kill()
+                proc.terminate()  # the wrapper forwards TERM to the job's group and releases the hold
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
                 if command[0] == "podman":
                     cid = Path(command[command.index("--cidfile") + 1])
                     if cid.is_file() and cid.read_text().strip():
                         subprocess.run(["podman", "rm", "--force", "--time", "0",
                                         cid.read_text().strip()], timeout=15, check=False)
+        clock = [line for line in output.splitlines() if line.startswith("clock:")]
+        if clock:
+            record(log, dict(key=key, unix_ns=time.time_ns(), clock=clock))
+        output = "\n".join(line for line in output.splitlines() if not line.startswith("clock:"))
         if proc.returncode:
             if command[0] == "podman" and time.monotonic() >= stop - 3:
                 raise TimeoutError
-            raise RuntimeError(f"{key} exited {proc.returncode}: {output}")
+            raise RuntimeError(f"{key} exited {proc.returncode}: {output}{errors}")
         return output
 
 
@@ -97,11 +111,11 @@ def m4rie(driver, image, method, op, n, cpus, remaining, directory):
              "--seed", str(SEED)])
     mask = ",".join(map(str, cpus))
     command = ["podman", "run", "--rm", "--pull=never", "--network=none", "--read-only",
-               "--timeout", str(max(1, int(remaining) - 2)), "--cpuset-cpus", mask,
+               "--timeout", str(max(1, int(remaining) - 2)),
                "--cidfile", str(Path(directory) / "cid"),
                "-e", f"OMP_NUM_THREADS={len(cpus)}", "-e", "OMP_DYNAMIC=FALSE",
-               "-v", f"{driver}:/m4rie_bench:ro", "--entrypoint", "/m4rie_bench",
-               image, *args]
+               "-v", f"{driver}:/m4rie_bench:ro", "--entrypoint", "/usr/bin/taskset",
+               image, "-c", mask, "/m4rie_bench", *args]
     return command
 
 
@@ -112,7 +126,7 @@ def best_reference(rows, expected, point):
     return min((rows[(*point, name)], name) for name in names)
 
 
-def summary(rows, expected, out):
+def summary(rows, expected, out, seed_times):
     with (out / "curves.csv").open("w") as stream:
         writer = csv.writer(stream)
         writer.writerow(["field", "operation", "order", "workers", "gf2_ms", "gf2_speedup",
@@ -125,15 +139,18 @@ def summary(rows, expected, out):
             gf2_one = rows.get((*baseline, "gf2"))
             ref = best_reference(rows, expected, point)
             ref_one = best_reference(rows, expected, baseline)
-            fixed = rows.get((*point, ref_one[1])) if ref_one else None
+            seeded = best_reference(seed_times, expected, baseline) if seed_times else None
+            fixed_name = seeded[1] if seeded else ref_one[1] if ref_one else None
+            fixed = rows.get((*point, fixed_name))
+            fixed_one = rows.get((*baseline, fixed_name))
             pending = [name for name in names if (*point, name) not in rows]
             writer.writerow([*point, gf2 / 1e6 if gf2 else "",
                              gf2_one / gf2 if gf2 and gf2_one else "",
                              ref[0] / 1e6 if ref else "",
                              ref_one[0] / ref[0] if ref and ref_one else "",
-                             ref[1] if ref else "", ref_one[1] if ref_one else "",
+                             ref[1] if ref else "", fixed_name or "",
                              fixed / 1e6 if fixed else "",
-                             ref_one[0] / fixed if fixed else "", ",".join(pending)])
+                             fixed_one / fixed if fixed and fixed_one else "", ",".join(pending)])
 
 
 def main():
@@ -144,9 +161,19 @@ def main():
     parser.add_argument("--order", type=int, choices=ORDERS, nargs="+", default=ORDERS)
     parser.add_argument("--op", choices=OPS, nargs="+", default=OPS)
     parser.add_argument("--arm", default="all",
-                        help="all, fixed (gf2 and the one-worker winner), gf2, reference or an exact arm")
+                        help="all, fixed, fixed-reference, gf2, reference or an exact arm")
+    parser.add_argument("--winners-from", type=Path,
+                        help="prior complete one-worker reference screen (timings.jsonl)")
+    parser.add_argument("--budget-seconds", type=int, default=MAX_BUDGET_SECONDS,
+                        help="stretch budget before cleanup, at most %(default)s seconds")
     parser.add_argument("--list", action="store_true", help="print the selected cells and arms")
     args = parser.parse_args()
+    if not 1 <= args.budget_seconds <= MAX_BUDGET_SECONDS:
+        parser.error(f"--budget-seconds must be between 1 and {MAX_BUDGET_SECONDS}")
+    fixed = args.arm in ("fixed", "fixed-reference")
+    if args.winners_from and not fixed:
+        parser.error("--winners-from requires --arm fixed or fixed-reference")
+    stop = time.monotonic() + args.budget_seconds
     out = args.out.resolve()
     if out == ROOT or ROOT in out.parents:
         parser.error("output must be outside the worktree")
@@ -161,23 +188,55 @@ def main():
                  [arm["name"] for arm in arms if f"{op}/{field}" in arm["pairs"]])
         expected[field, op, n, w] = ["gf2", *names]
     selected = {point: [name for name in names if args.arm in ("all", "fixed", name) or
-                         (args.arm == "reference" and name != "gf2")]
+                         (args.arm in ("reference", "fixed-reference") and name != "gf2")]
                 for point, names in expected.items()
                 if all(value in allowed for value, allowed in
                        zip(point, (args.field, args.op, args.order, args.workers)))}
     if not any(selected.values()):
         parser.error("no arms match the selection")
+    seeds = {}
+    seed_times = {}
+    if args.winners_from:
+        with args.winners_from.open() as stream:
+            for line in stream:
+                row = json.loads(line)
+                key = tuple(row["key"])
+                if key[3] == 1 and key[4] != "gf2":
+                    seeds[key] = row
+        seed_times = {key: row["ns"] for key, row in seeds.items()}
+        for point, names in selected.items():
+            baseline = (*point[:3], 1)
+            winner = best_reference(seed_times, expected, baseline)
+            if winner is None:
+                parser.error(f"{point[:3]} needs a complete one-worker reference screen")
+            selected[point] = [name for name in names if name in ("gf2", winner[1])]
     if args.list:
         for point, names in selected.items():
             if names:
-                if args.arm == "fixed" and point[3] > 1:
-                    names = ["gf2", "fastest-one-worker-reference"]
+                if fixed and not seeds and point[3] > 1:
+                    names = [name for name in names if name == "gf2"]
+                    names.append("fastest-one-worker-reference")
                 print(*point, *names, sep="\t")
         return 0
     if len(pool) < max(args.workers):
         parser.error("insufficient distinct physical cores in inherited affinity")
     ext = Path(os.environ["GF2_EXT_ROOT"]).resolve()
-    helper = ROOT / "target/release/examples/scaling-cell"
+    target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    helper = (Path.cwd() / target / "release/examples/scaling-cell").resolve()
+    if seeds:
+        checked = set()
+        for point, names in selected.items():
+            for name in names:
+                if name == "gf2":
+                    continue
+                row = seeds[(*point[:3], 1, name)]
+                identity = (name, row["sha256"], row["image"])
+                if identity in checked:
+                    continue
+                binary, image = build(name, ext, helper, commands)
+                if executable_digest(binary) != row["sha256"] or image != row["image"]:
+                    parser.error(f"{name} build changed since the one-worker screen")
+                checked.add(identity)
     out.mkdir(parents=True, exist_ok=True)
     journal = out / "timings.jsonl"
     rows = {}
@@ -192,18 +251,17 @@ def main():
             parser.error(f"{name} build changed, start a new output directory")
         rows[tuple(r["key"])] = r["ns"]
         walls[tuple(r["key"])] = r["wall_s"]
-    stop = time.monotonic() + 840
     completed = 0
     try:
         for point, names in selected.items():
             field, op, n, w = point
             cpus = pool[:w]
             fixture = out / "fixtures" / f"{field}-{op}-{n}"
-            if args.arm == "fixed" and w > 1:
+            if fixed and not seeds and w > 1:
                 winner = best_reference(rows, expected, (*point[:3], 1))
                 if winner is None:
                     parser.error(f"{point[:3]} needs a --workers 1 screen in this directory")
-                names = ["gf2", winner[1]]
+                names = [name for name in names if name in ("gf2", winner[1])]
             for name in names:
                 key = (*point, name)
                 if key in rows:
@@ -259,7 +317,7 @@ def main():
         print("Stretch ended. Resume the same command in the next stretch.", file=sys.stderr)
         return 3
     finally:
-        summary(rows, expected, out)
+        summary(rows, expected, out, seed_times)
     return 0
 
 
