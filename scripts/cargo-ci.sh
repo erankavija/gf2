@@ -50,7 +50,8 @@ NEXTEST_CI_PROFILE=ci
 # filtered run is a focused re-run: its summary states the filter and the
 # skipped steps, and it is not the CI contract's verdict. The summary lists
 # every step with its status, so `CARGO_CI_STEPS='^$'`, which matches no step,
-# prints the step names without running any.
+# prints the step names without running any or the artifact provenance
+# preflight, which runs before the first step that executes.
 
 # Resolve the real cargo binary. Some local setups place a debugging shim
 # at ~/.cargo/bin/cargo (or its rustup proxy target) that exits 0 for every
@@ -138,12 +139,19 @@ for arg in "$@"; do
   esac
 done
 
-python3 "$(dirname "$0")/cargo-target-provenance.py"
-
 failed=0
 skipped=0
 all_only=0
 summary=""
+
+# The provenance preflight guards verdicts, so it runs once, before the first
+# step that executes; a run selecting no step lists the steps and runs none.
+preflight_done=0
+preflight_once() {
+  [ "$preflight_done" = 0 ] || return 0
+  preflight_done=1
+  python3 "$(dirname "$0")/cargo-target-provenance.py" || exit 1
+}
 
 # Whether the step belongs to the tier this invocation runs. A step outside
 # it is listed in the summary and not run.
@@ -165,6 +173,7 @@ run_step() {
     return 0
   fi
 
+  preflight_once
   local started=$SECONDS
 
   if "$@" >"$LOGDIR/$name.out" 2>&1; then
@@ -301,6 +310,7 @@ run_step fixture-leak-self-test bash scripts/cargo-ci-fixture-leak.test.sh
 run_step cargo-features-self-test sh scripts/cargo-features.test.sh
 run_step standalone-lockfiles-self-test sh scripts/check-standalone-lockfiles.test.sh
 run_step cargo-target-collision-self-test bash scripts/cargo-target-collision.test.sh
+run_step cargo-ci-listing-self-test bash scripts/cargo-ci-listing.test.sh
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
