@@ -2614,7 +2614,7 @@ fn execute_follow_on(
             digest_field_matrix(&result)
         }
         (CalibratedField::PlePanelBaseMaxCols, FollowOnFixture::PlePanel(banks)) => {
-            let lane = <Fp251 as FiniteField>::simd_ple_panel_lane();
+            let lane = <Fp251 as FiniteField>::simd_ple_panel_lane(None);
             observation.observed_route = match ple_panel_route(lane, spec.size) {
                 PlePanelRoute::PanelBase => "panel_base",
                 PlePanelRoute::SubPanelRecursion => "sub_panel_recursion",
@@ -2843,7 +2843,7 @@ fn execute_follow_on(
             digest_m31_matrix(&result)
         }
         (CalibratedField::PleScalarBaseMaxCols, FollowOnFixture::PleScalarBase(banks)) => {
-            let lane = <M31 as FiniteField>::simd_ple_panel_lane();
+            let lane = <M31 as FiniteField>::simd_ple_panel_lane(None);
             if lane.is_some() {
                 return Err(format!(
                     "Mersenne-31 registers PLE panel lane {lane:?}; the panel selectors must stay unreachable"
@@ -10701,7 +10701,7 @@ mod campaign_owner {
             timed_children: 0,
             fp251_whole_gemm: <Fp251 as FiniteField>::gemm_capability(0, 0, 0).classical,
             m31_whole_gemm: <M31 as FiniteField>::gemm_capability(0, 0, 0).classical,
-            m31_ple_panel_lane: <M31 as FiniteField>::simd_ple_panel_lane()
+            m31_ple_panel_lane: <M31 as FiniteField>::simd_ple_panel_lane(None)
                 .map(|lane| format!("{lane:?}")),
             simd_backend: simd_backend().map(|backend| backend.name().to_owned()),
             dedicated_pool_width,
