@@ -426,3 +426,80 @@ fn indexed_and_accumulated_table_rows_select_the_detected_kernels() {
         expected
     ));
 }
+
+fn extend_updates() -> Vec<Implementation<gf2_kernels_simd::ExtendTableRowsFn>> {
+    let mut updates = vec![Implementation::new(
+        "portable",
+        gf2_kernels_simd::extend_table_rows_scalar as gf2_kernels_simd::ExtendTableRowsFn,
+    )];
+    if let Some(fns) = gf2_kernels_simd::detect() {
+        updates.push(Implementation::new("detected", fns.extend_table_rows_fn));
+    }
+    updates
+}
+
+/// Words outside the written suffix keep a sentinel; the suffix is the
+/// bitwise definition.
+#[test]
+fn extend_table_rows_matches_the_word_definition() {
+    const SENTINEL: u64 = 0xdead_beef_dead_beef;
+    assert_each(&extend_updates(), |extend| {
+        for pivot_len in [0usize, 1, 2, 3, 4, 5, 63, 64, 65] {
+            for padding in [0usize, 1, 3] {
+                let stride = pivot_len + padding;
+                for bit in [0usize, 1, 2, 4] {
+                    let rows = 1usize << bit;
+                    let pivot: Vec<u64> = (0..pivot_len)
+                        .map(|i| (i as u64 + 7).wrapping_mul(0xbf58_476d_1ce4_e5b9))
+                        .collect();
+                    let mut table = vec![SENTINEL; 2 * rows * stride];
+                    for (i, word) in table[..rows * stride].iter_mut().enumerate() {
+                        *word = (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                    }
+                    let mut expected = table.clone();
+                    for r in 0..rows {
+                        for w in stride - pivot_len..stride {
+                            expected[(rows + r) * stride + w] =
+                                table[r * stride + w] ^ pivot[w - (stride - pivot_len)];
+                        }
+                    }
+                    extend(&mut table, stride, bit, &pivot);
+                    assert_eq!(
+                        table, expected,
+                        "pivot {pivot_len}, stride {stride}, bit {bit}"
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn extend_table_rows_rejects_invalid_shapes_before_updating() {
+    assert_each(&extend_updates(), |extend| {
+        for (table_words, stride, bit, pivot) in [
+            (7, 2, 1, 2),
+            (8, 2, 1, 3),
+            (8, 2, 64, 1),
+            (8, 2, usize::MAX, 1),
+        ] {
+            let mut table = vec![5u64; table_words];
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                extend(&mut table, stride, bit, &vec![1; pivot]);
+            }));
+            assert!(result.is_err(), "{table_words} {stride} {bit} {pivot}");
+            assert!(table.iter().all(|&word| word == 5));
+        }
+    });
+}
+
+#[test]
+fn extend_table_rows_selects_the_detected_kernel() {
+    use gf2_core::kernels::ops::{popcount_route, resolve_extend_table_rows, PopcountRoute};
+    let simd = popcount_route(8) != PopcountRoute::Scalar;
+    let expected = match (simd, gf2_kernels_simd::detect()) {
+        (true, Some(fns)) => fns.extend_table_rows_fn,
+        _ => gf2_kernels_simd::extend_table_rows_scalar,
+    };
+    assert!(std::ptr::fn_addr_eq(resolve_extend_table_rows(8), expected));
+}

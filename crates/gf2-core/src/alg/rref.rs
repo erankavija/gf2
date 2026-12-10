@@ -672,16 +672,7 @@ pub(super) fn extend_table(table: &mut [u64], bit: usize, pivot: &[u64]) {
 
 #[inline]
 fn extend_table_suffix(table: &mut [u64], words: usize, bit: usize, pivot: &[u64]) {
-    let skip = words - pivot.len();
-    let (lower, upper) = table.split_at_mut((1 << bit) * words);
-    for (prev, dst) in lower.chunks_exact(words).zip(upper.chunks_exact_mut(words)) {
-        let prev = &prev[skip..];
-        let dst = &mut dst[skip..];
-        for i in 0..pivot.len() {
-            let word = if skip == 0 { i } else { pivot.len() - 1 - i };
-            dst[word] = prev[word] ^ pivot[word];
-        }
-    }
+    crate::kernels::ops::resolve_extend_table_rows(words)(table, words, bit, pivot);
 }
 
 fn tail_has_nonzero_from(work: &EliminationRows<'_>, start_row: usize, start_col: usize) -> bool {

@@ -124,6 +124,52 @@ unsafe fn xor_full_vectors<const N: usize>(
 
 /// # Safety
 ///
+/// The host supports AVX2, `pivot.len() <= table_stride`, and `table` holds
+/// at least `2 * rows` rows of `table_stride` words.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_extend_table_rows(
+    table: &mut [u64],
+    table_stride: usize,
+    rows: usize,
+    pivot: &[u64],
+) {
+    let len = pivot.len();
+    let skip = table_stride - len;
+    let vectors = len / VECTOR_WORDS * VECTOR_WORDS;
+    let (lower, upper) = table.split_at_mut(rows * table_stride);
+    let (lower, upper) = (lower.as_ptr(), upper.as_mut_ptr());
+    for row in 0..rows {
+        // SAFETY: `row < rows`, so both rows lie within their halves, and
+        // `skip + len == table_stride` keeps every access inside the row.
+        // The halves are disjoint.
+        let (prev, dst) = unsafe {
+            (
+                lower.add(row * table_stride + skip),
+                upper.add(row * table_stride + skip),
+            )
+        };
+        let mut i = 0;
+        while i < vectors {
+            // SAFETY: `i + VECTOR_WORDS <= vectors <= len`, so each 32-byte
+            // access lies within the pivot suffix of the row.
+            unsafe {
+                let sum = _mm256_xor_si256(
+                    loadu(prev.add(i).cast()),
+                    loadu(pivot.as_ptr().add(i).cast()),
+                );
+                storeu(dst.add(i).cast(), sum);
+            }
+            i += VECTOR_WORDS;
+        }
+        for i in vectors..len {
+            // SAFETY: `i < len` as above.
+            unsafe { *dst.add(i) = *prev.add(i) ^ pivot[i] };
+        }
+    }
+}
+
+/// # Safety
+///
 /// The host supports AVX2, `N` is in `1..=8`, and `checked_suffix` returned
 /// `suffix` for these arguments with `groups = N`, so `tables` holds `N` full
 /// tables of `2^bits` entries of `table_stride >= suffix` words. The key
@@ -1085,6 +1131,12 @@ pub(crate) fn fns() -> LogicalFns {
             }
         }
     }
+    fn extend_table_rows_fn(table: &mut [u64], table_stride: usize, bit: usize, pivot: &[u64]) {
+        let rows = crate::table_rows::checked_extend(table.len(), table_stride, bit, pivot.len());
+        // SAFETY: the bundle requires AVX2, and `checked_extend` established
+        // `pivot.len() <= table_stride` and `2 * rows` complete rows.
+        unsafe { avx2_extend_table_rows(table, table_stride, rows, pivot) }
+    }
     #[allow(clippy::too_many_arguments)]
     fn xor_table_rows_fn(
         rows: &mut [u64],
@@ -1367,6 +1419,7 @@ pub(crate) fn fns() -> LogicalFns {
         or_fn,
         xor_fn,
         xor_sources_fn,
+        extend_table_rows_fn,
         xor_table_rows_fn,
         xor_table_rows_indexed_fn,
         xor_table_rows_accumulate_fn,

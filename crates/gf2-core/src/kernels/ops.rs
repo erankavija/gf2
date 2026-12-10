@@ -60,6 +60,17 @@ pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
     )
 }
 
+/// Returns the [`gf2_kernels_simd::ExtendTableRowsFn`] for `word_len`-word
+/// table rows at the threshold of [`resolve_xor_inplace`].
+#[inline]
+pub fn resolve_extend_table_rows(word_len: usize) -> gf2_kernels_simd::ExtendTableRowsFn {
+    resolve(
+        word_len,
+        |fns| fns.extend_table_rows_fn,
+        gf2_kernels_simd::extend_table_rows_scalar,
+    )
+}
+
 /// Returns the [`gf2_kernels_simd::XorTableRowsFn`] for `word_len`-word rows
 /// at the threshold of [`resolve_xor_inplace`]. The pivot window and XOR
 /// suffix have independent starts, and table entries may have a padded stride.

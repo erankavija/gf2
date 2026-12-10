@@ -25,6 +25,58 @@ pub type XorTableRowsFn = fn(
     groups: usize,
 );
 
+/// Doubles a table by one bit: for each row `r` in `0..2^bit`, the last
+/// `pivot.len()` words of row `2^bit + r` become the last `pivot.len()` words
+/// of row `r` XOR `pivot`. Rows are `table_stride` words wide. Earlier words
+/// of the written rows and all other rows are untouched.
+///
+/// # Panics
+///
+/// Panics unless `pivot.len() <= table_stride` and `table` holds at least
+/// `2^(bit + 1)` rows of `table_stride` words.
+pub type ExtendTableRowsFn = fn(table: &mut [u64], table_stride: usize, bit: usize, pivot: &[u64]);
+
+/// Applies the [`ExtendTableRowsFn`] checks and returns the row count `2^bit`.
+pub(crate) fn checked_extend(table: usize, table_stride: usize, bit: usize, pivot: usize) -> usize {
+    assert!(
+        pivot <= table_stride,
+        "extend_table_rows: pivot of {pivot} words exceeds the row stride {table_stride}"
+    );
+    let rows = u32::try_from(bit)
+        .ok()
+        .and_then(|bit| 1usize.checked_shl(bit))
+        .filter(|rows| {
+            rows.checked_mul(2)
+                .and_then(|rows| rows.checked_mul(table_stride))
+                .is_some_and(|words| table >= words)
+        });
+    rows.unwrap_or_else(|| {
+        panic!("extend_table_rows: {table} words do not hold 2^({bit} + 1) rows of {table_stride}")
+    })
+}
+
+/// Portable [`ExtendTableRowsFn`].
+///
+/// # Panics
+///
+/// As [`ExtendTableRowsFn`].
+pub fn extend_table_rows_scalar(table: &mut [u64], table_stride: usize, bit: usize, pivot: &[u64]) {
+    let rows = checked_extend(table.len(), table_stride, bit, pivot.len());
+    if pivot.is_empty() {
+        return;
+    }
+    let skip = table_stride - pivot.len();
+    let (lower, upper) = table.split_at_mut(rows * table_stride);
+    for (prev, dst) in lower
+        .chunks_exact(table_stride)
+        .zip(upper.chunks_exact_mut(table_stride))
+    {
+        for ((dst, prev), pivot) in dst[skip..].iter_mut().zip(&prev[skip..]).zip(pivot) {
+            *dst = prev ^ pivot;
+        }
+    }
+}
+
 /// Rows ahead of the current one whose window word is prefetched, so that a
 /// matrix beyond L2 arrives while earlier rows are updated.
 pub(crate) const PREFETCH_ROWS: usize = 4;
