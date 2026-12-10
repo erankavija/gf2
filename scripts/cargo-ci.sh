@@ -145,7 +145,8 @@ all_only=0
 summary=""
 
 # The provenance preflight guards verdicts, so it runs once, before the first
-# step that executes; a run selecting no step lists the steps and runs none.
+# selected step, run or host-skipped; a run selecting no step lists the steps
+# and runs none.
 preflight_done=0
 preflight_once() {
   [ "$preflight_done" = 0 ] || return 0
@@ -200,6 +201,7 @@ skip_step() {
     summary+="  - $name: skipped by CARGO_CI_STEPS"$'\n'
     return 0
   fi
+  preflight_once
   summary+="  - $name: skipped: $reason"$'\n'
 }
 

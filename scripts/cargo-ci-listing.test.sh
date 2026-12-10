@@ -42,4 +42,11 @@ for filter in '' '^fmt$'; do
   grep -qE '✓ ' <<<"$out" && fail "a step ran before the refusal: $out"
   [ "$(wc -l <"$TMP/preflight-calls")" = 1 ] || fail "preflight must run once"
 done
+
+# A selected step the host skips is still guarded. The copy has no ROCm
+# crate, so the HIP clippy step is always host-skipped there.
+rm -f "$TMP/preflight-calls"
+run '^hip-crate-default-features-clippy$' --all
+[ "$status" = 1 ] || fail "selected host-skipped step exited $status: $out"
+grep -qF 'REFUSED' <<<"$out" || fail "selected host-skipped step lacks the refusal: $out"
 echo "ok"
