@@ -173,7 +173,9 @@ run_step() {
     summary+="  ✓ $name: $detail ($((SECONDS - started))s)"$'\n'
   else
     local rc=$?
-    summary+="  ✗ $name: FAILED (exit $rc, $((SECONDS - started))s)"$'\n'
+    local line="✗ $name: FAILED (exit $rc, $((SECONDS - started))s)"
+    summary+="  $line"$'\n'
+    echo "$line"
     keep_failed_log "$name" "$LOGDIR/$name.out"
     summarize_fail "$name"
     failed=1
