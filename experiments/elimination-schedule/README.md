@@ -45,9 +45,9 @@ Ordered elimination includes the word-aligned, $m$-column transform in
 every table row, so $r = 8(\lceil n/64\rceil + \lceil m/64\rceil)$.
 
 PLE factors in place, so each timed call clones the input; it sets the width
-through `BitMatrix::ple_with_schedule(schedule)`. Ordered
-elimination through `ordered_column_elimination_with_schedule(matrix,
-preference, schedule)`; the schedule is `TableSchedule::new(bits, budget)`.
+through `BitMatrix::ple_with_schedule(schedule)`. Ordered elimination uses
+`ordered_column_elimination_with_schedule(matrix, preference, schedule)`. The
+schedule is `TableSchedule::new(bits, budget)`.
 
 ## Running the sweep
 
@@ -82,7 +82,7 @@ A dry run adds estimated unit durations in place of elapsed time.
 A chunked queue line repeats the window command with `--budget-minutes 25`
 and the same `$OUT` until the summary reports completion. Run one window line
 per new mode with `--mode ple --budget-minutes 25` or
-`--mode ordered --budget-minutes 25` after the ordered binding is available.
+`--mode ordered --budget-minutes 25`.
 
 Each new mode has 11 sizes with 11 arms and six rounds, for 145.2 seconds
 (2.42 minutes) of nominal arm time. For planning, allow about 3 minutes per
