@@ -1467,9 +1467,12 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         let sample = matrix.get(col_lo)?;
         Self::simd_ple_panel_lane(Some(sample))?;
         assert_eq!(perm.len(), m);
+        // Decline, before writing, unless every panel element shares the
+        // sample's context, so that the generic path diagnoses a foreign one.
         if !matrix.chunks_exact(parent_cols).take(m).all(|row| {
-            Arc::ptr_eq(&row[col_lo].params, &sample.params)
-                && Arc::ptr_eq(&row[col_hi - 1].params, &sample.params)
+            row[col_lo..col_hi]
+                .iter()
+                .all(|cell| Arc::ptr_eq(&cell.params, &sample.params))
         }) {
             return None;
         }
@@ -1493,11 +1496,13 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         let sample = &a.row_slice(0)[0];
+        // Every operand element must share the sample's context; a foreign
+        // one declines here so that the generic path diagnoses it.
         let shares_context = |view: &crate::field::matrix::MatView<'_, Self>| {
             (0..view.rows()).all(|i| {
                 view.row_slice(i)
-                    .first()
-                    .is_some_and(|cell| Arc::ptr_eq(&cell.params, &sample.params))
+                    .iter()
+                    .all(|cell| Arc::ptr_eq(&cell.params, &sample.params))
             })
         };
         if !Self::ELIGIBLE

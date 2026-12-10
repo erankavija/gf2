@@ -625,6 +625,109 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
     }
 }
 
+/// An element of another degree-8 field.
+fn foreign(field: &Gf2mField) -> Gf2mElement {
+    let tail = if field.modulus_tail() == 0x1d {
+        0x1b
+    } else {
+        0x1d
+    };
+    Gf2mField::new(8, 0x100 | tail).element(7)
+}
+
+#[test]
+fn runtime_schur_declines_interior_foreign_context() {
+    with_gf256_classical_for_test(true, || {
+        let field = Gf2mField::new(8, 0x11d);
+        let n = 65;
+        let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
+        let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
+        let out = FieldMatrix::new(n, n, field.element(5));
+        for operand in 0..3 {
+            for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
+                let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
+                [&mut a, &mut b, &mut out][operand].set(row, col, foreign(&field));
+                let expected = out.clone();
+                assert!(
+                    !Gf2mElement::try_simd_schur_update(
+                        &a.submat(.., ..),
+                        &b.submat(.., ..),
+                        &mut out.submat_mut(.., ..),
+                        None,
+                    ),
+                    "operand {operand} at ({row}, {col})"
+                );
+                assert_eq!(out, expected);
+            }
+        }
+    });
+}
+
+#[test]
+fn runtime_panel_declines_interior_foreign_context() {
+    with_gf256_classical_for_test(true, || {
+        let field = Gf2mField::new(8, 0x11d);
+        let (m, cols) = (4, 5);
+        let panel: Vec<_> = (0..m * cols).map(|i| field.element(1 + i as u64)).collect();
+        for (row, col) in [(1, 2), (3, 1), (0, 3)] {
+            let mut actual = panel.clone();
+            actual[row * cols + col] = foreign(&field);
+            let before = actual.clone();
+            let mut perm = [0, 1, 2, 3];
+            let mut pivots = vec![];
+            assert_eq!(
+                Gf2mElement::try_simd_ple_panel_base(
+                    &mut actual,
+                    cols,
+                    m,
+                    0,
+                    cols,
+                    &mut perm,
+                    &mut pivots,
+                    None
+                ),
+                None,
+                "foreign element at ({row}, {col})"
+            );
+            assert_eq!(actual, before);
+            assert_eq!(perm, [0, 1, 2, 3]);
+            assert!(pivots.is_empty());
+        }
+    });
+}
+
+/// Elimination over a matrix holding an element of another field fails as the
+/// scalar path does, wherever the element sits.
+#[test]
+fn runtime_elimination_with_foreign_element_matches_scalar_path() {
+    with_gf256_classical_for_test(true, || {
+        let field = Gf2mField::new(8, 0x11d);
+        let scalar = field.clone().with_scalar_dispatch(true);
+        let n = 65;
+        let base = field_matrix_with_rank_from_seed(&Gf256::<Poly11d>::zero(), n, n, n, 0x13);
+        for (row, col) in [(n / 2, n / 2), (n - 1, n - 2)] {
+            for op in 0..3 {
+                let outcome = |field: &Gf2mField| {
+                    let mut m =
+                        map_matrix(&base, field.element(0), |x| field.element(x.value().into()));
+                    m.set(row, col, foreign(field));
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match op {
+                        0 => format!("{:?}", m.clone().ple().into_factors().1),
+                        1 => format!("{:?}", m.rref_with_metadata()),
+                        _ => format!("{:?}", m.inv()),
+                    }))
+                    .map_err(|_| ())
+                };
+                assert_eq!(
+                    outcome(&field),
+                    outcome(&scalar),
+                    "op {op}, foreign element at ({row}, {col})"
+                );
+            }
+        }
+    });
+}
+
 #[test]
 fn mixed_runtime_panel_rows_decline_before_writing() {
     with_gf256_classical_for_test(true, || {
