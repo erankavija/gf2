@@ -80,7 +80,10 @@ fn every_table_width_matches_the_default() {
     for rows in BOUNDARY_SIZES {
         for cols in BOUNDARY_SIZES {
             // Duplicated rows make dependent columns.
-            for m in [random_matrix(rows, cols, 0.5, 29), duplicated_rows(rows, cols, 31)] {
+            for m in [
+                random_matrix(rows, cols, 0.5, 29),
+                duplicated_rows(rows, cols, 31),
+            ] {
                 for preference in [natural_preference(cols), reversed_preference(cols)] {
                     let expected = ordered_column_elimination(&m, &preference).unwrap();
                     for bits in 1..=10 {

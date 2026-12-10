@@ -97,7 +97,11 @@ fn packed_ple_factors_do_not_depend_on_the_table_width() {
                 assert_eq!(held.rank(), rank, "{rows}x{cols} bits={bits}");
                 let (p, pl, pe) = held.into_factors();
                 assert_eq!(p.indices(), perm.indices(), "{rows}x{cols} bits={bits}");
-                assert_eq!((pl, pe), (l.clone(), e.clone()), "{rows}x{cols} bits={bits}");
+                assert_eq!(
+                    (pl, pe),
+                    (l.clone(), e.clone()),
+                    "{rows}x{cols} bits={bits}"
+                );
             }
         }
     }
