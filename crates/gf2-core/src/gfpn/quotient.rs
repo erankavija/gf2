@@ -61,7 +61,7 @@ use crate::field::extension::{
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
 #[cfg(not(verify_lean))]
-use crate::field::panel_gemm::PanelCarrier;
+use crate::field::{panel_gemm::PanelCarrier, FlatPresentation, FlatShape};
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
 
 struct QuotientParams<F: FieldIdentity> {
@@ -1207,6 +1207,17 @@ pub trait ConstQuotientConfig<const R: usize>: 'static {
     /// The base field $B$, itself a compile-time carrier with an identity.
     type BaseField: ConstField + FieldIdentity;
 
+    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    #[cfg(not(verify_lean))]
+    fn quotient_flat(
+        _: FlatShape,
+    ) -> Option<FlatPresentation<ConstQuotient<R, Self>, impl FiniteField>>
+    where
+        Self: Sized,
+    {
+        None::<FlatPresentation<_, Self::BaseField>>
+    }
+
     /// The low modulus coefficients $f_0, \ldots, f_{R-1}$, constant first.
     ///
     /// The leading coefficient $f_R = 1$ is implicit, so the declared modulus
@@ -1282,6 +1293,15 @@ impl<W: AddAssign, const R: usize> Add for ConstQuotientWide<W, R> {
     }
 }
 
+#[inline]
+fn subtract_modulus_term<B: ConstField>(slot: &mut B, carry: B, coefficient: B) {
+    if coefficient.is_one() {
+        *slot = *slot - carry;
+    } else if !coefficient.is_zero() {
+        *slot = *slot - carry * coefficient;
+    }
+}
+
 impl<W: Clone + AddAssign, const R: usize> ConstQuotientWide<W, R> {
     #[inline]
     fn product<B: ConstField<Wide = W>>(
@@ -1324,7 +1344,7 @@ impl<W: Clone + AddAssign, const R: usize> ConstQuotientWide<W, R> {
                     } else {
                         &mut high[offset + j - R]
                     };
-                    *slot = *slot - carry * *coefficient;
+                    subtract_modulus_term(slot, carry, *coefficient);
                 }
             }
         }
@@ -1561,7 +1581,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstQuotient<R, C> {
             accumulator[0] = zero;
             if !carry.is_zero() {
                 for (slot, coefficient) in accumulator.iter_mut().zip(modulus.iter()) {
-                    *slot = *slot - carry * *coefficient;
+                    subtract_modulus_term(slot, carry, *coefficient);
                 }
             }
             let scalar = self.coefficients[index];
@@ -1779,6 +1799,12 @@ impl<const R: usize, C: ConstQuotientConfig<R>> Neg for &ConstQuotient<R, C> {
 impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R, C> {
     type Characteristic = u64;
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
+
+    #[cfg(not(verify_lean))]
+    #[inline(always)]
+    fn flat_presentation(shape: FlatShape) -> Option<FlatPresentation<Self, impl FiniteField>> {
+        C::quotient_flat(shape)
+    }
 
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(

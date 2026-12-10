@@ -2,6 +2,8 @@
 //! arbitrary [`FiniteField`], composed from the PLE decomposition and the
 //! triangular kernels (`@/citation/DumasPernet2012` §2.3, Table 2).
 
+#[cfg(not(verify_lean))]
+use super::FlatPresentation;
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::matrix::QuietObservations;
 use crate::field::matrix::{FieldMatrix, SchurProduct, UnitDiag, UpdateWorkspace};
@@ -115,7 +117,21 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Panics
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<Self> {
-        let held = self.clone().ple();
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.as_data_slice().len()) {
+            return self
+                .map_entries(|v| plan.enter(v))
+                .inv_native()
+                .map(|m| plan.leave_matrix(m));
+        }
+
+        self.inv_native()
+    }
+
+    fn inv_native(&self) -> Option<Self> {
+        let held = self
+            .clone()
+            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
         EliminationWorkspace::<F>::with(|w, u| held.inv_in(&mut w.block, u))
     }
 
@@ -124,6 +140,16 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Panics
     /// Panics if the matrix is not square or `b.len() != self.rows()`.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) =
+            self.flat_elimination(b.len().saturating_add(self.cols()))
+        {
+            return self
+                .map_entries(|v| plan.enter(v))
+                .solve_with_product(&plan.enter(b.as_slice()).into(), SchurProduct::Fused)
+                .map(|v| plan.leave(v.into()).into());
+        }
+
         self.solve_with_product(b, SchurProduct::Fused)
     }
 

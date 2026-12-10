@@ -70,6 +70,24 @@ pub trait PresentationCoordinates<F> {
     /// May panic if the destination length differs from the absolute degree.
     fn encode(&self, value: &F, digits: &mut [u64]) -> Option<()>;
 
+    /// Encodes into native prime-field storage for a typed change of basis.
+    /// The caller supplies the presentation's prime and room for all its digits
+    /// in the scratch bound `D`.
+    #[cfg(not(verify_lean))]
+    fn encode_prime<const P: u64, const D: usize>(
+        &self,
+        value: &F,
+        out: &mut [crate::gfp::Fp<P>],
+    ) -> Option<()> {
+        encode_canonical_prime::<F, P, D>(self, value, out)
+    }
+
+    /// Decodes native prime-field coefficients with the same shape as `decode`.
+    #[cfg(not(verify_lean))]
+    fn decode_prime<const P: u64>(&self, value: &mut F, digits: &[crate::gfp::Fp<P>]) {
+        self.decode_residues(value, |i| digits[i].value());
+    }
+
     /// Sets an element of this presentation from its canonical digits.
     ///
     /// `value` must already be an element of this codec's presentation, for
@@ -116,6 +134,21 @@ pub trait PresentationCoordinates<F> {
         ) && self.degree() >= 2
             && self.small_order().is_some()
     }
+}
+
+#[cfg(not(verify_lean))]
+fn encode_canonical_prime<F, const P: u64, const D: usize>(
+    codec: &(impl PresentationCoordinates<F> + ?Sized),
+    value: &F,
+    out: &mut [crate::gfp::Fp<P>],
+) -> Option<()> {
+    let mut raw = [0; D];
+    let raw = &mut raw[..out.len()];
+    codec.encode(value, raw)?;
+    for (c, &digit) in out.iter_mut().zip(raw.iter()) {
+        *c = crate::gfp::Fp::new(digit);
+    }
+    Some(())
 }
 
 fn index_from_digits<F>(
@@ -167,6 +200,7 @@ impl<F: PanelCarrier> ExtensionIdentity<F> for BinomialIdentity<F::Base>
 where
     F::Base: super::ConstField,
 {
+    #[inline(never)]
     fn field_id(&self, witness: &F, base: &impl PresentationCoordinates<F::Base>) -> FieldId {
         super::extension::binomial_presentation(base, self.0, witness.relative_degree())
     }
@@ -250,6 +284,30 @@ where
             self.base.encode(value.coefficient(i), chunk)?;
         }
         Some(())
+    }
+
+    #[inline]
+    fn encode_prime<const P: u64, const D: usize>(
+        &self,
+        value: &F,
+        out: &mut [crate::gfp::Fp<P>],
+    ) -> Option<()> {
+        if !(self.geometry.compatible)(self.geometry.witness, value) {
+            return None;
+        }
+        for (i, chunk) in out.chunks_exact_mut(self.base.degree()).enumerate() {
+            self.base
+                .encode_prime::<P, D>(value.coefficient(i), chunk)?;
+        }
+        Some(())
+    }
+
+    #[inline]
+    fn decode_prime<const P: u64>(&self, value: &mut F, digits: &[crate::gfp::Fp<P>]) {
+        for (i, chunk) in digits.chunks_exact(self.base.degree()).enumerate() {
+            self.base
+                .decode_prime((self.geometry.coefficient_mut)(value, i), chunk);
+        }
     }
 
     #[inline]
@@ -371,6 +429,26 @@ impl<F: super::FieldIdentity, C: PresentationCoordinates<F>> PresentationCoordin
         }
         write_identity_digits(value, digits);
         Some(())
+    }
+    #[inline]
+    fn encode_prime<const P: u64, const D: usize>(
+        &self,
+        value: &F,
+        out: &mut [crate::gfp::Fp<P>],
+    ) -> Option<()> {
+        if let Some(codec) = &self.direct {
+            codec.encode_prime::<P, D>(value, out)
+        } else {
+            encode_canonical_prime::<F, P, D>(self, value, out)
+        }
+    }
+    #[inline]
+    fn decode_prime<const P: u64>(&self, value: &mut F, digits: &[crate::gfp::Fp<P>]) {
+        if let Some(codec) = &self.direct {
+            codec.decode_prime(value, digits);
+        } else {
+            self.decode_residues(value, |i| digits[i].value());
+        }
     }
     fn encode_u16_unchecked(&self, value: &F) -> Option<u16> {
         if let Some(codec) = &self.direct {

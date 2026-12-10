@@ -729,6 +729,11 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         .as_object_mut()
         .unwrap()
         .remove("sparse_convolution");
+    assert_eq!(selectors["extension_field"]["tower_flat_route"], 0);
+    canonical["extension_field"]
+        .as_object_mut()
+        .unwrap()
+        .remove("tower_flat_route");
     assert_eq!(selectors["extension_field"]["sparse_matmul_route"], 0);
     canonical["extension_field"]
         .as_object_mut()
@@ -851,6 +856,35 @@ fn sparse_convolution_presence_round_trips() {
             family: "extension_field",
             field: "sparse_convolution",
             value: 2,
+        })
+    ));
+}
+
+#[test]
+fn tower_presentation_profile_round_trip() {
+    use gf2_core::tuning::TowerFlatRoute;
+    for route in [
+        TowerFlatRoute::Auto,
+        TowerFlatRoute::Native,
+        TowerFlatRoute::Flat,
+    ] {
+        let json = serde_json::json!({"extension_field":{"tower_flat_route":route as u64}});
+        let body: CanonicalValue = serde_json::from_value(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(
+            section.extension_field(),
+            &CoreSelectors::CONSERVATIVE
+                .extension_field
+                .with_tower_flat_route(route)
+        );
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+    let invalid = serde_json::json!({"extension_field":{"tower_flat_route":3}});
+    assert!(matches!(
+        CoreTuningCodec::decode_body(serde_json::from_value(invalid).unwrap()),
+        Err(SectionError::SelectorOutOfRange {
+            field: "tower_flat_route",
+            ..
         })
     ));
 }

@@ -2,6 +2,8 @@
 //! extensions `x² − β` (`QuadraticExt<C>`) and `x³ − β` (`CubicExt<C>`).
 
 use crate::field::ConstField;
+#[cfg(not(verify_lean))]
+use crate::field::{FiniteField, FlatPresentation, FlatShape};
 
 /// Configuration specifying the irreducible polynomial for a field extension.
 ///
@@ -20,6 +22,26 @@ use crate::field::ConstField;
 ///
 /// [`FiniteField`]: crate::field::FiniteField
 pub trait ExtConfig: 'static {
+    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    #[cfg(not(verify_lean))]
+    fn quadratic_flat(
+        _: FlatShape,
+    ) -> Option<FlatPresentation<super::QuadraticExt<Self>, impl FiniteField>>
+    where
+        Self: Sized,
+    {
+        None::<FlatPresentation<_, Self::BaseField>>
+    }
+
+    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    #[cfg(not(verify_lean))]
+    fn cubic_flat(_: FlatShape) -> Option<FlatPresentation<super::CubicExt<Self>, impl FiniteField>>
+    where
+        Self: Sized,
+    {
+        None::<FlatPresentation<_, Self::BaseField>>
+    }
+
     /// The base field being extended.
     ///
     /// Only [`ConstField`] is required at the algebra layer. The

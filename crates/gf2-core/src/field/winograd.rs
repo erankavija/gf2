@@ -2,19 +2,19 @@
 //! [`FiniteField`] (`@/citation/DumasPernet2012` §1.4, algorithm 1.6):
 //! 7 recursive half-size multiplies and 15 block additions per level.
 
-use crate::field::matrix::{gemm, FieldMatrix};
+use crate::field::matrix::FieldMatrix;
 use crate::field::{FieldVec, FiniteField};
 use crate::tuning;
 
 /// Conservative default for `gemm.winograd_min_dim`, consumed by
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`]: the dimension below which
-/// [`gemm_winograd`] falls back to the classical blocked [`gemm`].
+/// [`gemm_winograd`] falls back to the classical blocked [`gemm`](crate::field::matrix::gemm).
 pub(crate) const WINOGRAD_MIN_DIM_DEFAULT: usize = 128;
 
 /// The selected arm of the [`gemm_winograd`] dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WinogradRoute {
-    /// Use the classical blocked [`gemm`] base case.
+    /// Use the classical blocked [`gemm`](crate::field::matrix::gemm) base case.
     Classical,
     /// Peel a Winograd level and continue through the recursive kernel.
     Winograd,
@@ -51,17 +51,17 @@ fn winograd_route_resolved(winograd_min_dim: usize, m: usize, k: usize, n: usize
 /// (`k × n`).
 ///
 /// A product with any dimension below the active `gemm.winograd_min_dim`
-/// profile field goes to the classical blocked [`gemm`]. Otherwise one
+/// profile field goes to the classical blocked [`gemm`](crate::field::matrix::gemm). Otherwise one
 /// level of the 7-multiply split is peeled and the seven half-size
 /// products recurse, unless [`theorem_4_bound`] at the next depth exceeds
-/// `F::max_unreduced_additions() · (p − 1)²`, which also selects [`gemm`].
+/// `F::max_unreduced_additions() · (p − 1)²`, which also selects [`gemm`](crate::field::matrix::gemm).
 /// Odd dimensions are padded with zeros to the next even value and the
 /// output is sliced back.
 ///
 /// # Panics
 ///
 /// Panics if `a.cols != b.rows`. Also panics (with the same contract as
-/// [`gemm`]) for the `(m, 0) × (0, n)` shape on runtime-context fields
+/// [`gemm`](crate::field::matrix::gemm)) for the `(m, 0) × (0, n)` shape on runtime-context fields
 /// when both factors carry empty storage and `F::zero_hint()` returns
 /// `None`.
 ///
@@ -156,7 +156,7 @@ fn gemm_winograd_inner<F: FiniteField>(
         || winograd_takes_base_case(threshold, m, k, n)
         || !within_winograd_headroom::<F>(level, k)
     {
-        return (gemm(a, b), WinogradRoute::Classical);
+        return (super::matrix::gemm_native(a, b), WinogradRoute::Classical);
     }
 
     debug_assert!(!a.is_empty() && !b.is_empty());

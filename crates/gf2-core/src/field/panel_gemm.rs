@@ -23,6 +23,8 @@
 //! `try_panel_gemm`.
 
 #[cfg(not(verify_lean))]
+use crate::field::expr::{add_slices, sub_slices};
+#[cfg(not(verify_lean))]
 use crate::field::matrix::{
     gemm_nonempty_into, FieldMatrix, MatViewMut, QuietObservations, RecordObservations,
     GEMM_COL_TILE, GEMM_ROW_TILE,
@@ -31,7 +33,6 @@ use crate::field::matrix::{
 use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
 #[cfg(not(verify_lean))]
 use crate::field::vec::{scale_slice, FieldVec};
-#[cfg(not(verify_lean))]
 use crate::field::FiniteField;
 #[cfg(not(verify_lean))]
 use crate::matrix_like::MatrixLike;
@@ -692,6 +693,10 @@ pub(crate) struct ThreadWorkspace {
 
 #[cfg(not(verify_lean))]
 impl ThreadWorkspace {
+    pub(super) fn elimination_scratch<W: RetainedWorkspace + Default>(&mut self) -> &mut W {
+        self.elimination.get()
+    }
+
     /// The elimination workspace, then the parts lent to panel products and
     /// to the field's Schur and triangular-leaf hooks.
     pub(super) fn elimination<F: FiniteField>(
@@ -940,18 +945,68 @@ fn panel_gemm_with_observations<
         return;
     }
     let template = a.get(0, 0);
+    panel_product(
+        &template,
+        (m, k, n),
+        workspace,
+        record_observations,
+        owned,
+        (
+            |left: &mut [_]| gather(a, &template, left),
+            |right: &mut [_]| gather(b, &template, right),
+        ),
+        |coefficients, cell| {
+            if owned || (alpha.is_one() && beta.is_zero()) {
+                template.assert_same_field(alpha);
+                template.assert_same_field(beta);
+                scatter_owned(&template, coefficients, cell, out, owned);
+            } else {
+                *cell = scatter_scaled(
+                    (alpha, beta),
+                    &template,
+                    coefficients,
+                    std::mem::take(cell),
+                    out,
+                );
+            }
+        },
+    );
+}
+
+#[cfg(not(verify_lean))]
+pub(super) fn panel_product<F: PanelCarrier, R>(
+    template: &F,
+    (m, k, n): (usize, usize, usize),
+    workspace: &mut PanelWorkspace<F::Base>,
+    record_observations: bool,
+    owned: bool,
+    (gather_a, gather_b): (
+        impl FnOnce(&mut [FieldMatrix<F::Base>]),
+        impl FnOnce(&mut [FieldMatrix<F::Base>]),
+    ),
+    scatter: impl FnOnce(&[FieldMatrix<F::Base>], &mut Vec<F::Base>) -> R,
+) -> R {
     let d = template.relative_degree();
     let base_zero = template.coefficient(0).zero_like();
-    gather(a, &template, d, &mut workspace.a_panels);
-    gather(b, &template, d, &mut workspace.b_panels);
-    let algorithm = select_algorithm(&template, (m, k, n), workspace.algorithm);
+    // Gathering each operand right after sizing its planes is measurably
+    // faster than sizing both operands first.
+    let prepare = |panels: &mut Vec<FieldMatrix<F::Base>>, (rows, cols)| {
+        if panels.len() != d || panels.iter().any(|p| p.shape() != (rows, cols)) {
+            size_panels(panels, d, rows, cols, &base_zero);
+        }
+    };
+    prepare(&mut workspace.a_panels, (m, k));
+    gather_a(&mut workspace.a_panels);
+    prepare(&mut workspace.b_panels, (k, n));
+    gather_b(&mut workspace.b_panels);
+    let algorithm = select_algorithm(template, (m, k, n), workspace.algorithm);
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();
     let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n));
     let use_signed_fold =
         owned && algorithm == PanelAlgorithm::Karatsuba && gemm.panel_signed_owned_finish();
     let signed = if use_signed_fold {
-        signed_modulus(&template, d, &base_zero)
+        signed_modulus(template, d, &base_zero)
     } else {
         None
     };
@@ -979,13 +1034,13 @@ fn panel_gemm_with_observations<
             if let Some(signed) = &signed {
                 fold_signed(signed, d, coefficients);
             } else {
-                fold(&template, d, coefficients, &base_zero);
+                fold(template, d, coefficients, &base_zero);
             }
             coefficients
         }
         PanelAlgorithm::EvaluationInterpolation => {
             evaluation_product(
-                &template,
+                template,
                 workspace,
                 &mut base_products,
                 record_observations,
@@ -996,16 +1051,8 @@ fn panel_gemm_with_observations<
             &mut workspace.coefficients
         }
     };
-    // A local cell keeps its length and pointer in registers across the
-    // per-cell loop; through the workspace reference each push reloads them.
     let mut cell = std::mem::take(&mut workspace.cell);
-    if owned || (alpha.is_one() && beta.is_zero()) {
-        template.assert_same_field(alpha);
-        template.assert_same_field(beta);
-        scatter_owned(&template, &coefficients[..d], &mut cell, out, owned);
-    } else {
-        cell = scatter_scaled((alpha, beta), &template, coefficients, cell, out);
-    }
+    let result = scatter(&coefficients[..d], &mut cell);
     workspace.cell = cell;
     #[cfg(any(test, feature = "test-support"))]
     if record_observations {
@@ -1016,6 +1063,7 @@ fn panel_gemm_with_observations<
             concurrent: batch.is_some(),
         }));
     }
+    result
 }
 
 #[cfg(not(verify_lean))]
@@ -1432,21 +1480,14 @@ impl<F: PanelCarrier> crate::field::matrix::PackedMatvec<F> for PanelMatvec<'_, 
     }
 }
 
-/// Fills `panels[i]` with the coefficients of $t^i$ of `view`, growing
-/// the backing storage only when its capacity is insufficient.
+/// Fills `panels[i]` with the coefficients of $t^i$ of `view`.
 #[cfg(not(verify_lean))]
 fn gather<F: PanelCarrier, A: MatrixLike<F> + ?Sized>(
     view: &A,
     template: &F,
-    d: usize,
-    panels: &mut Vec<FieldMatrix<F::Base>>,
+    panels: &mut [FieldMatrix<F::Base>],
 ) {
     let (rows, cols) = (view.rows(), view.cols());
-    let reusable = panels.len() == d && panels.iter().all(|p| p.shape() == (rows, cols));
-    if !reusable {
-        let zero = template.coefficient(0).zero_like();
-        size_panels(panels, d, rows, cols, &zero);
-    }
     for r in 0..rows {
         for c in 0..cols {
             let element = view.get(r, c);
@@ -1595,21 +1636,16 @@ fn size_panels<B: FiniteField>(
 }
 
 #[cfg(not(verify_lean))]
-fn scaled_add_assign<B: FiniteField>(
-    dst: &mut FieldMatrix<B>,
-    factor: &B,
-    src: &FieldMatrix<B>,
-    scratch: &mut B,
-) {
+fn scaled_add_assign<B: FiniteField>(dst: &mut [B], factor: &B, src: &[B], scratch: &mut B) {
     if factor.is_zero() {
         return;
     }
     if factor.is_one() {
-        *dst += src;
+        add_slices(dst, src);
     } else if (-factor.clone()).is_one() {
-        *dst -= src;
+        sub_slices(dst, src);
     } else {
-        for (x, y) in dst.as_data_mut_slice().iter_mut().zip(src.as_data_slice()) {
+        for (x, y) in dst.iter_mut().zip(src) {
             x.mul_add_assign(factor, y, scratch);
         }
     }
@@ -1627,7 +1663,12 @@ fn evaluate<B: FiniteField>(
         x.clone_from(zero);
     }
     for (panel, factor) in panels.iter().zip(weights) {
-        scaled_add_assign(out, factor, panel, scratch);
+        scaled_add_assign(
+            out.as_data_mut_slice(),
+            factor,
+            panel.as_data_slice(),
+            scratch,
+        );
     }
 }
 
@@ -1688,9 +1729,9 @@ fn evaluation_product<F: PanelCarrier>(
     let mut fold_point = |j: usize, product: &FieldMatrix<F::Base>, scratch: &mut F::Base| {
         for (i, coefficient) in workspace.coefficients.iter_mut().enumerate() {
             scaled_add_assign(
-                coefficient,
+                coefficient.as_data_mut_slice(),
                 &plan.recombination.as_data_slice()[i * r + j],
-                product,
+                product.as_data_slice(),
                 scratch,
             );
         }
@@ -1782,7 +1823,12 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
             .for_each(|(i, coefficient)| {
                 let mut scratch = zero.clone();
                 for (factor, product) in plan.recombination.row(i).iter().zip(&values) {
-                    scaled_add_assign(coefficient, factor, product, &mut scratch);
+                    scaled_add_assign(
+                        coefficient.as_data_mut_slice(),
+                        factor,
+                        product.as_data_slice(),
+                        &mut scratch,
+                    );
                 }
             });
     });
@@ -2103,7 +2149,7 @@ fn multiply_base<B: FiniteField>(
 ) -> FieldMatrix<B> {
     assert_eq!(x.cols(), y.rows());
     if x.is_empty() || y.is_empty() {
-        return crate::field::matrix::gemm(x, y);
+        return crate::field::matrix::gemm_native(x, y);
     }
     let zero = x.as_data_slice()[0].zero_like();
     let mut out = if let Some(mut out) = out {
@@ -2379,12 +2425,12 @@ impl<B: FiniteField> crate::field::matrix::BasisReducer<B> for ScalarBasis<B> {
 
     fn reduce(&self, v: &[B], pivot_row_of_col: &[usize]) -> (Vec<B>, Vec<B>) {
         let (residual, coeffs) = crate::field::charpoly::reduce_with_pivot_inverses(
-            &FieldVec::from(v.to_vec()),
+            v,
             &self.columns,
             pivot_row_of_col,
             Some(&self.pivot_inverses),
         );
-        (residual.as_slice().to_vec(), coeffs)
+        (residual.into(), coeffs)
     }
 
     fn len(&self) -> usize {
@@ -2546,13 +2592,10 @@ fn fold_convolution<B: FiniteField>(
     // t^s = t^(s-d) · t^d with t^d = -Σ f_i t^i, from the top degree down.
     for s in (d..2 * d - 1).rev() {
         let (low, high) = convolution.split_at_mut(s * m);
-        for (r, top) in high[..m].iter().enumerate() {
-            if top.is_zero() {
-                continue;
-            }
-            for (i, neg_f) in neg_modulus.iter().enumerate() {
-                low[(s - d + i) * m + r].mul_add_assign(top, neg_f, product);
-            }
+        let top = &high[..m];
+        for (i, factor) in neg_modulus.iter().enumerate() {
+            let start = (s - d + i) * m;
+            scaled_add_assign(&mut low[start..start + m], factor, top, product);
         }
     }
 }

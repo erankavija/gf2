@@ -384,6 +384,23 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
         Some(())
     }
     #[inline]
+    fn encode_prime<const Q: u64, const D: usize>(
+        &self,
+        value: &Fp<P>,
+        out: &mut [Fp<Q>],
+    ) -> Option<()> {
+        assert_eq!(P, Q);
+        out[0] = Fp::from_raw_storage(value.raw_storage());
+        Some(())
+    }
+
+    #[inline]
+    fn decode_prime<const Q: u64>(&self, value: &mut Fp<P>, digits: &[Fp<Q>]) {
+        assert_eq!(P, Q);
+        *value = Fp::from_raw_storage(digits[0].raw_storage());
+    }
+
+    #[inline]
     fn encode_u16_unchecked(&self, value: &Fp<P>) -> Option<u16> {
         let scale = const { Fp::<P>::new(1).raw_storage() };
         if scale == 1 {

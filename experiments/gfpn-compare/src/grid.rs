@@ -3,7 +3,10 @@
 use std::sync::LazyLock;
 
 use gf2_core::field::panel_gemm::PanelCarrier;
-use gf2_core::field::{prove_irreducible, ConstExt, ConstField, FieldIdentity, FieldPoly};
+use gf2_core::field::{
+    prove_irreducible, ConstExt, ConstField, FieldIdentity, FieldPoly, FiniteField,
+    FlatPresentation, FlatShape,
+};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
 use serde::{Deserialize, Serialize};
@@ -127,8 +130,19 @@ impl<const P: u64, const A: u64> ExtConfig for TowerCubic<P, A> {
 
 type TowerBase<const P: u64, const A: u64> = CubicExt<TowerCubic<P, A>>;
 
-struct TowerQuadratic<const P: u64, const A: u64>;
-impl<const P: u64, const A: u64> ExtConfig for TowerQuadratic<P, A> {
+struct TowerQuadratic<const P: u64, const A: u64, C>(std::marker::PhantomData<C>);
+impl<const P: u64, const A: u64, C: ConstQuotientConfig<6, BaseField = Fp<P>>> ExtConfig
+    for TowerQuadratic<P, A, C>
+{
+    #[inline(always)]
+    fn quadratic_flat(
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+        ConstQuotient::<6, C>::for_tower(
+            shape,
+            QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),
+        )
+    }
     type BaseField = TowerBase<P, A>;
     const NON_RESIDUE: Self::BaseField = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
 }
@@ -138,19 +152,26 @@ fn binomial<F: ConstField>(degree: usize, non_residue: F) -> FieldPoly<F> {
 }
 
 #[allow(dead_code, reason = "a configuration may omit the tower carrier")]
-fn run_tower<const P: u64, const A: u64, T: FieldTask>(task: T) -> Result<T::Output> {
+fn run_tower<
+    const P: u64,
+    const A: u64,
+    C: ConstQuotientConfig<6, BaseField = Fp<P>>,
+    T: FieldTask,
+>(
+    task: T,
+) -> Result<T::Output> {
     let cubic = prove_irreducible(
         &binomial(3, TowerCubic::<P, A>::NON_RESIDUE),
         &Fp::<P>::zero(),
     )?;
     ConstExt::<TowerBase<P, A>>::from_certificate_unchecked(cubic.extension_certificate())?;
     let quadratic = prove_irreducible(
-        &binomial(2, TowerQuadratic::<P, A>::NON_RESIDUE),
+        &binomial(2, TowerQuadratic::<P, A, C>::NON_RESIDUE),
         &TowerBase::<P, A>::zero(),
     )?;
-    type Tower<const P: u64, const A: u64> = QuadraticExt<TowerQuadratic<P, A>>;
-    ConstExt::<Tower<P, A>>::from_certificate_unchecked(quadratic.extension_certificate())?;
-    task.run_panel::<Tower<P, A>>()
+    type Tower<const P: u64, const A: u64, C> = QuadraticExt<TowerQuadratic<P, A, C>>;
+    ConstExt::<Tower<P, A, C>>::from_certificate_unchecked(quadratic.extension_certificate())?;
+    task.run_panel::<Tower<P, A, C>>()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

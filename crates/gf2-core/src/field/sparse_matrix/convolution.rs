@@ -2,6 +2,7 @@
 
 use super::{FieldVec, FiniteField, SparseFieldMatrix, SparseProductPacking};
 use crate::field::{CoordinateLayout, PresentationCoordinates};
+use crate::gfp::Fp;
 
 type Halves = [u64; 2];
 const WORD_BITS: usize = u64::BITS as usize;
@@ -39,13 +40,17 @@ impl Geometry {
     }
 
     #[inline]
-    fn pack<F>(self, codec: &impl PresentationCoordinates<F>, values: &[F]) -> Option<Vec<Halves>> {
+    fn pack<F>(
+        self,
+        values: &[F],
+        encode: impl Fn(&F, &mut [u64]) -> Option<()>,
+    ) -> Option<Vec<Halves>> {
         let mut scratch = [0; WORD_BITS];
         let digits = &mut scratch[..self.degree];
         let pack_half = |digits: &[u64]| digits.iter().rev().fold(0, |v, d| (v << self.bits) | d);
         let mut result = Vec::with_capacity(values.len());
         for value in values {
-            codec.encode(value, digits)?;
+            encode(value, digits)?;
             let (lo, hi) = digits.split_at(self.half);
             result.push([pack_half(lo), pack_half(hi)]);
         }
@@ -68,13 +73,10 @@ pub(super) struct Packing {
 impl Packing {
     fn build<F: FiniteField>(
         matrix: &SparseFieldMatrix<F>,
-        codec: &impl PresentationCoordinates<F>,
         geometry: Geometry,
+        coefficients: &[u64],
+        pack: impl FnOnce(&[F]) -> Option<Vec<Halves>>,
     ) -> Option<Self> {
-        let id = codec.field_id();
-        if id.base()?.degree() != 1 {
-            return None;
-        }
         let mut fits = false;
         let mut mixed = false;
         for bounds in matrix.row_ptr.windows(2) {
@@ -85,7 +87,6 @@ impl Packing {
         if !fits {
             return None;
         }
-        let coefficients = &id.modulus()?.coefficients()[..geometry.degree];
         let negative = |c| if c == 0 { 0 } else { geometry.prime - c };
         let fold = if coefficients[2..].iter().all(|&c| c == 0) {
             Fold::Linear {
@@ -96,7 +97,7 @@ impl Packing {
             Fold::General(coefficients.iter().copied().map(negative).collect())
         };
         Some(Self {
-            values: geometry.pack(codec, &matrix.values)?,
+            values: pack(&matrix.values)?,
             fold,
             mixed,
         })
@@ -138,13 +139,101 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         width: usize,
     ) -> Option<FieldVec<F>> {
         let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
+        let pack = |values: &[F]| geometry.pack(values, |v, digits| codec.encode(v, digits));
         let packing = self
             .products
             .get_or_init(Default::default)
             .convolution
-            .get_or_init(|| Packing::build(self, &codec, geometry))
+            .get_or_init(|| {
+                let id = codec.field_id();
+                if id.base()?.degree() != 1 {
+                    return None;
+                }
+                Packing::build(
+                    self,
+                    geometry,
+                    &id.modulus()?.coefficients()[..geometry.degree],
+                    pack,
+                )
+            })
             .as_ref()?;
-        let packed_rhs = geometry.pack(&codec, rhs)?;
+        let packed_rhs = pack(rhs)?;
+        let witness = &self.values[0];
+        let decode = |digits: &[u64]| {
+            let mut value = witness.clone();
+            codec.decode_residues(&mut value, |i| digits[i]);
+            value
+        };
+        Some(self.packed_product(rhs, width, geometry, packing, &packed_rhs, decode))
+    }
+
+    pub(in crate::field) fn permuted_convolution<const P: u64, const D: usize>(
+        &self,
+        rhs: &[F],
+        width: usize,
+        enter: &[usize; D],
+        leave: &[usize; D],
+        modulus: &[Fp<P>; D],
+    ) -> Option<FieldVec<F>> {
+        if width == 0
+            || !crate::tuning::active()
+                .extension_field()
+                .sparse_convolution()
+        {
+            return None;
+        }
+        let geometry = Geometry::new(P, D)?;
+        let witness = self.values.first()?;
+        let codec = witness.presentation_coordinates()?;
+        let coordinates = |v: &F| {
+            let mut digits = [Fp::new(0); D];
+            codec.encode_prime::<P, D>(v, &mut digits)?;
+            Some(enter.map(|i| digits[i]))
+        };
+        let (order, packing) = self
+            .products
+            .get_or_init(Default::default)
+            .flat_convolution
+            .get_or_init(|| {
+                let packing = Packing::build(self, geometry, &modulus.map(Fp::value), |v| {
+                    geometry.pack(v, |x, out| {
+                        out.copy_from_slice(&coordinates(x)?.map(Fp::value));
+                        Some(())
+                    })
+                })?;
+                Some((enter.as_slice().into(), packing))
+            })
+            .as_ref()?;
+        // A tower hook may supply a different generator on the next call.
+        if order.as_ref() != enter {
+            return None;
+        }
+        // Canonical matrix coefficients preserve the RHS's prime-storage scale
+        // through convolution and folding, so reduction gives raw output coordinates.
+        let packed_rhs = geometry.pack(rhs, |x, out| {
+            out.copy_from_slice(&coordinates(x)?.map(Fp::raw_storage));
+            Some(())
+        })?;
+        let decode = |digits: &[u64]| {
+            let mut value = witness.clone();
+            codec.decode_prime(
+                &mut value,
+                &leave.map(|i| Fp::<P>::from_raw_storage(digits[i] % P)),
+            );
+            value
+        };
+        Some(self.packed_product(rhs, width, geometry, packing, &packed_rhs, decode))
+    }
+
+    fn packed_product(
+        &self,
+        rhs: &[F],
+        width: usize,
+        geometry: Geometry,
+        packing: &Packing,
+        packed_rhs: &[Halves],
+        decode: impl Fn(&[u64]) -> F,
+    ) -> FieldVec<F> {
         let row_ptr = &self.row_ptr;
         let columns = &self.col_idx;
         let row = |r: usize| {
@@ -161,15 +250,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 digits,
             );
         };
-        // Scalar products can decode straight into the result without staging
-        // a second output matrix. Parallel workers exchange only digit slices:
-        // FiniteField also supports thread-local field descriptors.
         let witness = &self.values[0];
-        let decode = |digits: &[u64]| {
-            let mut value = witness.clone();
-            codec.decode_residues(&mut value, |i| digits[i]);
-            value
-        };
         let native = |r: usize, lane: usize| {
             let range = row_ptr[r]..row_ptr[r + 1];
             super::native_row_dot(
@@ -177,9 +258,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 &columns[range],
                 witness,
                 F::max_unreduced_additions(),
+                |v| v,
                 |col| &rhs[col * width + lane],
             )
         };
+        // Workers exchange only digit slices: field descriptors can be thread-local.
         #[cfg(feature = "parallel")]
         if rayon::current_num_threads() > 1 {
             use rayon::prelude::*;
@@ -204,7 +287,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     result.extend(out.chunks_exact(geometry.degree).map(&decode));
                 }
             }
-            return Some(result.into());
+            return result.into();
         }
         let mut scratch = [0; WORD_BITS];
         let digits = &mut scratch[..geometry.degree];
@@ -221,7 +304,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 result.push(value);
             }
         }
-        Some(result.into())
+        result.into()
     }
 }
 

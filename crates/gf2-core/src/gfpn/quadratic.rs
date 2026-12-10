@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 #[cfg(not(verify_lean))]
-use crate::field::panel_gemm::PanelCarrier;
+use crate::field::{panel_gemm::PanelCarrier, FlatPresentation, FlatShape};
 use crate::field::{ConstField, FiniteField};
 
 use super::ExtConfig;
@@ -406,6 +406,12 @@ impl<C: ExtConfig> Neg for &QuadraticExt<C> {
 impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
     type Characteristic = <C::BaseField as FiniteField>::Characteristic;
     type Wide = QuadraticExtWide<<C::BaseField as FiniteField>::Wide>;
+
+    #[cfg(not(verify_lean))]
+    #[inline(always)]
+    fn flat_presentation(shape: FlatShape) -> Option<FlatPresentation<Self, impl FiniteField>> {
+        C::quadratic_flat(shape)
+    }
 
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(

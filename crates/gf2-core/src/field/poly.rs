@@ -169,6 +169,11 @@ impl<F: FiniteField> FieldPoly<F> {
         self.coeffs.len()
     }
 
+    #[cfg(not(verify_lean))]
+    pub(super) fn into_coefficients(self) -> Vec<F> {
+        self.coeffs
+    }
+
     /// Returns an iterator over the coefficients in ascending-degree
     /// order.
     pub fn iter(&self) -> impl Iterator<Item = &F> {

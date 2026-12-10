@@ -6,6 +6,8 @@
 //! duplicate triplets sum where the GF(2) type cancels them. Rows and
 //! columns stay in natural order.
 
+#[cfg(not(verify_lean))]
+use super::{FlatPresentation, FlatShape};
 use crate::field::matrix::FieldMatrix;
 use crate::field::vec::FieldVec;
 use crate::field::{ConstField, FiniteField};
@@ -13,6 +15,37 @@ use crate::matrix_like::MatrixLike;
 
 #[cfg(not(verify_lean))]
 mod convolution;
+
+struct RrefWorkspace<F> {
+    rows: Vec<Vec<(usize, F)>>,
+    merged: Vec<(usize, F)>,
+    products: Vec<F>,
+    pivot_values: Vec<F>,
+}
+
+impl<F> Default for RrefWorkspace<F> {
+    fn default() -> Self {
+        Self {
+            rows: Vec::new(),
+            merged: Vec::new(),
+            products: Vec::new(),
+            pivot_values: Vec::new(),
+        }
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<F: 'static> super::panel_gemm::RetainedWorkspace for RrefWorkspace<F> {
+    fn idle_buffer_bytes(&mut self) -> usize {
+        self.merged.clear();
+        self.products.clear();
+        self.pivot_values.clear();
+        self.rows.capacity() * size_of::<Vec<(usize, F)>>()
+            + (self.merged.capacity() + self.rows.iter().map(Vec::capacity).sum::<usize>())
+                * size_of::<(usize, F)>()
+            + (self.products.capacity() + self.pivot_values.capacity()) * size_of::<F>()
+    }
+}
 
 /// Packing retained by an immutable CSR matrix for forward dense products.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -53,6 +86,8 @@ struct MatrixProducts {
     logs: std::sync::OnceLock<Option<log_products::MatrixLogs>>,
     #[cfg(not(verify_lean))]
     convolution: std::sync::OnceLock<Option<convolution::Packing>>,
+    #[cfg(not(verify_lean))]
+    flat_convolution: std::sync::OnceLock<Option<(Box<[usize]>, convolution::Packing)>>,
 }
 
 impl<F: FiniteField> std::fmt::Debug for SparseFieldMatrix<F> {
@@ -92,6 +127,38 @@ pub struct SparseFieldMatrixCsc<F: FiniteField> {
     values: Vec<F>,
 }
 
+pub(super) fn csr_matvec<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
+    row_ptr: &[usize],
+    col_idx: &[usize],
+    values: &'a [V],
+    xs: &[F],
+    zero: &F,
+    value: impl Fn(&'a V) -> B,
+) -> FieldVec<F> {
+    let mut y: FieldVec<F> = FieldVec::zeros_from(row_ptr.len() - 1, zero);
+    // Per-row delayed-reduction dot product over the CSR slices, with
+    // no gather buffer: products accumulate in `F::Wide` and are reduced
+    // once per chunk of at most `max_unreduced_additions()` terms.
+    let kmax = F::max_unreduced_additions();
+    for r in 0..row_ptr.len() - 1 {
+        let start = row_ptr[r];
+        let end = row_ptr[r + 1];
+        if start == end {
+            continue;
+        }
+        let dot = native_row_dot(
+            &values[start..end],
+            &col_idx[start..end],
+            zero,
+            kmax,
+            &value,
+            |c| &xs[c],
+        );
+        y.set(r, dot);
+    }
+    y
+}
+
 /// Returns a field zero from the first element of `from_values`, else from
 /// [`FiniteField::zero_hint`]. Panics when neither exists.
 fn zero_witness<F: FiniteField>(from_values: &[F]) -> F {
@@ -125,27 +192,29 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
 
 // The CSR row is nonempty and the gather maps its columns into one RHS lane.
 #[inline(always)]
-fn native_row_dot<'a, F: FiniteField>(
-    values_row: &[F],
+fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
+    values_row: &'v [V],
     cols_row: &[usize],
     zero: &F,
     kmax: usize,
+    value: impl Fn(&'v V) -> B,
     rhs: impl Fn(usize) -> &'a F,
 ) -> F {
     let n = values_row.len();
+    let at = |i: usize| value(&values_row[i]);
 
     if kmax == usize::MAX {
         // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
-        let mut acc = values_row[0].mul_product_sum_wide(rhs(cols_row[0]));
-        for i in 1..n {
-            acc += values_row[i].mul_product_sum_wide(rhs(cols_row[i]));
+        let mut acc = at(0).borrow().mul_product_sum_wide(rhs(cols_row[0]));
+        for (i, &c) in cols_row.iter().enumerate().skip(1) {
+            acc += at(i).borrow().mul_product_sum_wide(rhs(c));
         }
         F::reduce_product_sum_wide(&acc)
     } else if kmax == 0 {
         // Degenerate: reduce after every multiply.
-        let mut acc = values_row[0].clone() * rhs(cols_row[0]).clone();
-        for i in 1..n {
-            acc += &(values_row[i].clone() * rhs(cols_row[i]).clone());
+        let mut acc = at(0).borrow().clone() * rhs(cols_row[0]).clone();
+        for (i, &c) in cols_row.iter().enumerate().skip(1) {
+            acc += &(at(i).borrow().clone() * rhs(c).clone());
         }
         acc
     } else {
@@ -153,9 +222,13 @@ fn native_row_dot<'a, F: FiniteField>(
         let mut offset = 0usize;
         while offset < n {
             let chunk_size = (n - offset).min(kmax);
-            let mut acc = values_row[offset].mul_product_sum_wide(rhs(cols_row[offset]));
+            let mut acc = at(offset)
+                .borrow()
+                .mul_product_sum_wide(rhs(cols_row[offset]));
             for i in 1..chunk_size {
-                acc += values_row[offset + i].mul_product_sum_wide(rhs(cols_row[offset + i]));
+                acc += at(offset + i)
+                    .borrow()
+                    .mul_product_sum_wide(rhs(cols_row[offset + i]));
             }
             result += &F::reduce_product_sum_wide(&acc);
             offset += chunk_size;
@@ -336,7 +409,16 @@ pub(crate) mod log_products {
             }
         }
 
-        fn row_sum(&self, mut columns: &[usize], mut values: &[u16], rhs: &[u32]) -> u64 {
+        #[inline]
+        fn row_sum(&self, columns: &[usize], values: &[u16], rhs: &[u32]) -> u64 {
+            if values.len() <= self.chunk {
+                return self.accumulate(0, columns, values, rhs);
+            }
+            self.long_row_sum(columns, values, rhs)
+        }
+
+        #[inline(never)]
+        fn long_row_sum(&self, mut columns: &[usize], mut values: &[u16], rhs: &[u32]) -> u64 {
             let mut sum = 0;
             while values.len() > self.chunk {
                 let (cols, remaining_cols) = columns.split_at(self.chunk);
@@ -410,8 +492,9 @@ pub(crate) mod log_products {
             {
                 let witness = &self.values[0];
                 let lanes = PackedLanes::new(witness.extension_degree());
-                let presentation = codec.presentation();
-                if presentation.layout() == CoordinateLayout::FixedPrimeQuotient {
+                if F::zero_hint().is_some()
+                    || codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient
+                {
                     let decode = |sum| codec.fixed_element(sum, lanes);
                     #[cfg(test)]
                     MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
@@ -604,7 +687,6 @@ pub(crate) mod log_products {
                 let mut start = 0;
                 while start < width {
                     let sums = &mut sums[..block.min(width - start)];
-                    sums.fill(0);
                     let (mut cols, mut logs) = (cols, logs);
                     while logs.len() > tables.chunk {
                         let (c, tail_cols) = cols.split_at(tables.chunk);
@@ -617,7 +699,7 @@ pub(crate) mod log_products {
                     }
                     tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
                     start += sums.len();
-                    out.extend(sums.iter().copied().map(&decode));
+                    out.extend(sums.iter_mut().map(|sum| decode(std::mem::take(sum))));
                 }
             }
             FieldMatrix::from_raw_parts(self.rows, width, out.into())
@@ -819,8 +901,8 @@ pub(crate) mod log_products {
             {
                 install_selectors(usize::MAX, true, true);
                 assert_route(ConstGf125::one(), Some(Fixed));
-                assert_route(ConstGf81::one(), Some(General));
-                assert_route(Gf9::one(), Some(General));
+                assert_route(ConstGf81::one(), Some(Fixed));
+                assert_route(Gf9::one(), Some(Fixed));
                 assert_route(Fp::<3>::one(), None);
                 let binary = crate::gf2m::Gf2mField::gf256();
                 assert_route(binary.one(), None);
@@ -1283,7 +1365,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
     /// Returns the cached forward-product representation and its CSR value bytes.
     /// Inspect after a product with compatible operands to identify its packing.
-    /// Calling this method does not initialize either cache.
+    /// Calling this method does not initialize a cache.
     pub fn product_packing(&self) -> (SparseProductPacking, usize) {
         if self.cached_logs().is_some_and(Option::is_some) {
             return (
@@ -1295,7 +1377,39 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if let Some(Some(packing)) = self.products.get().and_then(|p| p.convolution.get()) {
             return packing.report();
         }
+        #[cfg(not(verify_lean))]
+        if let Some(Some((_, packing))) = self.products.get().and_then(|p| p.flat_convolution.get())
+        {
+            return packing.report();
+        }
         (SparseProductPacking::Native, 0)
+    }
+
+    #[cfg(not(verify_lean))]
+    fn map_values<G: FiniteField>(&self, map: impl FnOnce(&[F]) -> Vec<G>) -> SparseFieldMatrix<G> {
+        SparseFieldMatrix {
+            rows: self.rows,
+            cols: self.cols,
+            row_ptr: self.row_ptr.clone(),
+            col_idx: self.col_idx.clone(),
+            values: map(&self.values),
+            products: Default::default(),
+        }
+    }
+
+    #[cfg(not(verify_lean))]
+    fn into_mapped_values<G: FiniteField>(
+        self,
+        map: impl FnOnce(Vec<F>) -> Vec<G>,
+    ) -> SparseFieldMatrix<G> {
+        SparseFieldMatrix {
+            rows: self.rows,
+            cols: self.cols,
+            row_ptr: self.row_ptr,
+            col_idx: self.col_idx,
+            values: map(self.values),
+            products: Default::default(),
+        }
     }
 
     /// Computes `y = A · x` using CSR row iteration.
@@ -1309,7 +1423,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// O(nnz) multiply-adds. Eligible small extensions cache one log per
     /// stored entry on the first product and encode the input on each call.
-    /// Static prime-base quotients can use fixed coordinates, controlled by
+    /// Fields whose type fixes their presentation can use fixed coordinates, controlled by
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates).
     /// The cache holds one `u16` per stored entry (2·nnz bytes) and shares,
     /// per field of order q, a `u16` log table and a doubled `u64` power
@@ -1333,6 +1447,19 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             x.len(),
             self.cols
         );
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
+            self.nnz(),
+            self.nnz().saturating_add(self.rows).saturating_add(x.len()),
+        )) {
+            if let Some(product) = plan.packed_csr_product(self, x.as_slice(), 1) {
+                return product;
+            }
+            let x = plan.enter(x.as_slice());
+            let zero = zero_witness(x.as_slice());
+            return plan.leave(plan.csr_product(self, &x, &zero).into()).into();
+        }
+
         if self.rows == 0 {
             return FieldVec::new();
         }
@@ -1345,24 +1472,14 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
-        let mut y: FieldVec<F> = FieldVec::zeros_from(self.rows, &zero);
-        let xs = x.as_slice();
-        // Per-row delayed-reduction dot product over the CSR slices, with
-        // no gather buffer: products accumulate in `F::Wide` and are reduced
-        // once per chunk of at most `max_unreduced_additions()` terms.
-        let kmax = F::max_unreduced_additions();
-        for r in 0..self.rows {
-            let start = self.row_ptr[r];
-            let end = self.row_ptr[r + 1];
-            if start == end {
-                continue;
-            }
-            let values_row = &self.values[start..end];
-            let cols_row = &self.col_idx[start..end];
-            let dot = native_row_dot(values_row, cols_row, &zero, kmax, |c| &xs[c]);
-            y.set(r, dot);
-        }
-        y
+        csr_matvec(
+            &self.row_ptr,
+            &self.col_idx,
+            &self.values,
+            x.as_slice(),
+            &zero,
+            |v| v,
+        )
     }
 
     /// Computes `y = Aᵀ · x`, with `x.len() == self.rows()` and
@@ -1443,6 +1560,24 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             self.cols,
             b.rows()
         );
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
+            self.nnz().saturating_mul(b.cols()),
+            self.nnz()
+                .saturating_add(b.rows().saturating_add(self.rows).saturating_mul(b.cols())),
+        )) {
+            if let Some(product) = plan.packed_csr_product(self, b.as_data_slice(), b.cols()) {
+                return FieldMatrix::from_raw_parts(self.rows, b.cols(), product);
+            }
+            let b = b.map_entries(|v| plan.enter(v));
+            return plan.leave_matrix(self.map_values(|v| plan.enter(v)).matmat_native(&b));
+        }
+
+        self.matmat_native(b)
+    }
+
+    #[inline(always)]
+    fn matmat_native(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         let out_cols = b.cols();
         if self.rows == 0 || out_cols == 0 {
             return FieldMatrix::<F>::from_raw_parts(self.rows, out_cols, FieldVec::new());
@@ -1559,6 +1694,28 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// logs plus q − 1, set through
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_sparse_matmul_route).
     pub fn matmul(&self, other: &Self) -> Self {
+        #[cfg(not(verify_lean))]
+        {
+            let pairs = self.nnz().saturating_mul(other.nnz()) / other.rows.max(1);
+            if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
+                pairs,
+                // The result holds at most one entry per visited pair.
+                self.nnz()
+                    .saturating_add(other.nnz())
+                    .saturating_add(pairs.min(self.rows.saturating_mul(other.cols))),
+            )) {
+                let b = other.map_values(|v| plan.enter(v));
+                return self
+                    .map_values(|v| plan.enter(v))
+                    .matmul_native(&b)
+                    .into_mapped_values(|v| plan.leave(v));
+            }
+        }
+
+        self.matmul_native(other)
+    }
+
+    fn matmul_native(&self, other: &Self) -> Self {
         assert_eq!(
             self.cols, other.rows,
             "SparseFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
@@ -1672,6 +1829,22 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// Worst-case `O(rows · cols · min(rows, cols))` field operations.
     pub fn rref(&self) -> Self {
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse_elimination(
+            self.nnz(),
+            self.rows,
+            self.cols,
+        )) {
+            return self
+                .map_values(|v| plan.enter(v))
+                .rref_native()
+                .into_mapped_values(|v| plan.leave(v));
+        }
+
+        self.rref_native()
+    }
+
+    fn rref_native(&self) -> Self {
         let m = self.rows;
         let n = self.cols;
 
@@ -1686,25 +1859,56 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             };
         }
 
+        #[cfg(not(verify_lean))]
+        {
+            super::panel_gemm::with_retained_workspace(
+                crate::tuning::active().gemm().panel_workspace_limit(),
+                |w| self.rref_in(w.elimination_scratch()),
+            )
+        }
+        #[cfg(verify_lean)]
+        self.rref_in(&mut RrefWorkspace::default())
+    }
+
+    fn rref_in(&self, workspace: &mut RrefWorkspace<F>) -> Self {
+        let m = self.rows;
+        let n = self.cols;
+        let RrefWorkspace {
+            rows,
+            merged,
+            products,
+            pivot_values,
+        } = workspace;
         // Working copy: each row as a sorted `Vec<(usize, F)>` of non-zeros.
-        let mut rows: Vec<Vec<(usize, F)>> = (0..m)
-            .map(|r| {
-                let s = self.row_ptr[r];
-                let e = self.row_ptr[r + 1];
-                self.col_idx[s..e]
+        rows.resize_with(m, Vec::new);
+        for (row, bounds) in rows.iter_mut().zip(self.row_ptr.windows(2)) {
+            let range = bounds[0]..bounds[1];
+            row.extend(
+                self.col_idx[range.clone()]
                     .iter()
                     .copied()
-                    .zip(self.values[s..e].iter().cloned())
-                    .collect()
-            })
-            .collect();
+                    .zip(self.values[range].iter().cloned()),
+            );
+        }
 
-        fn find_at<G: FiniteField>(row: &[(usize, G)], col: usize) -> Result<usize, usize> {
-            match row.first() {
-                Some(&(first, _)) if first < col => row.binary_search_by_key(&col, |&(c, _)| c),
-                Some(&(first, _)) if first == col => Ok(0),
-                _ => Err(0),
+        fn find_at<G: FiniteField>(row: &[(usize, G)], col: usize) -> Option<usize> {
+            let first = row.first()?.0;
+            if first == col {
+                return Some(0);
             }
+            if col < first || col > row.last()?.0 {
+                return None;
+            }
+            // Bracket pivots near the front before binary-searching the remaining interval.
+            let mut end = 1;
+            while end < row.len() && row[end].0 < col {
+                end *= 2;
+            }
+            let start = end / 2 + 1;
+            row[start..row.len().min(end + 1)]
+                .binary_search_by_key(&col, |&(c, _)| c)
+                .ok()
+                .map(|offset| start + offset)
         }
 
         fn scale_values<G: FiniteField>(
@@ -1713,11 +1917,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             scaled: &mut Vec<G>,
             batch: bool,
         ) {
-            scaled.clear();
-            if factor.is_one() {
-                scaled.extend_from_slice(values);
-                return;
-            }
+            debug_assert!(scaled.is_empty());
             if batch {
                 // x + (factor - 1) x reuses the batch AXPY hook for scaling.
                 scaled.extend_from_slice(values);
@@ -1748,46 +1948,104 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         fn axpy<G: FiniteField>(
             target: &mut Vec<(usize, G)>,
             source: &[(usize, G)],
+            pos: usize,
             products: &[G],
             merged: &mut Vec<(usize, G)>,
         ) {
             merged.clear();
             merged.reserve(target.len() + source.len());
-            let mut ti = 0usize;
-            let mut si = 0usize;
+            // The normalized pivot cancels target[pos].
+            let source = &source[1..];
+            let products = &products[..source.len()];
+            merged.extend_from_slice(&target[..pos]);
+            let (mut ti, mut si) = (pos + 1, 0);
             while ti < target.len() && si < source.len() {
-                let tc = target[ti].0;
+                let (tc, value) = &target[ti];
                 let sc = source[si].0;
-                if tc < sc {
+                if *tc == sc {
+                    let v = value.clone() - &products[si];
+                    if !v.is_zero() {
+                        merged.push((sc, v));
+                    }
+                    ti += 1;
+                    si += 1;
+                } else if *tc < sc {
                     merged.push(target[ti].clone());
                     ti += 1;
-                } else if tc > sc {
-                    let neg = -products[si].clone();
-                    if !neg.is_zero() {
-                        merged.push((sc, neg));
-                    }
-                    si += 1;
                 } else {
-                    let v = target[ti].1.clone() - &products[si];
-                    if !v.is_zero() {
-                        merged.push((tc, v));
-                    }
-                    ti += 1;
+                    merged.push((sc, -products[si].clone()));
                     si += 1;
                 }
             }
-            while ti < target.len() {
-                merged.push(target[ti].clone());
-                ti += 1;
-            }
-            while si < source.len() {
-                let neg = -products[si].clone();
-                if !neg.is_zero() {
-                    merged.push((source[si].0, neg));
-                }
-                si += 1;
-            }
+            merged.extend_from_slice(&target[ti..]);
+            merged.extend(
+                source[si..]
+                    .iter()
+                    .zip(&products[si..])
+                    .map(|((col, _), v)| (*col, -v.clone())),
+            );
             std::mem::swap(target, merged);
+        }
+
+        // A reduced panel pivot has no entries in the other panel pivot columns.
+        // Each multiplier can therefore be read from the original target row.
+        fn reduce_panel<G: FiniteField>(
+            rows: &mut [Vec<(usize, G)>],
+            start: usize,
+            pivot_at: &mut [usize],
+            dense: &mut [G],
+            zero: &G,
+            batch: bool,
+        ) {
+            let rank = rows.len();
+            for (i, row) in rows.iter().enumerate().skip(start) {
+                pivot_at[row[0].0] = i;
+            }
+            let mut values = Vec::new();
+            let mut scaled = Vec::new();
+            for i in (0..rank - 1).rev() {
+                let (head, later) = rows.split_at_mut(i + 1);
+                let target = &mut head[i];
+                let mut factors = target
+                    .iter()
+                    .filter(|(col, _)| pivot_at[*col] > i && pivot_at[*col] < rank)
+                    .peekable();
+                if factors.peek().is_none() {
+                    continue;
+                }
+                for (col, value) in target.iter() {
+                    dense[*col] = value.clone();
+                }
+                for (col, factor) in factors {
+                    let pivot = &later[pivot_at[*col] - i - 1][1..];
+                    dense[*col] = zero.clone();
+                    if factor.is_one() {
+                        for (c, x) in pivot {
+                            dense[*c] -= x;
+                        }
+                    } else if batch {
+                        values.clear();
+                        values.extend(pivot.iter().map(|(_, x)| x.clone()));
+                        scaled.clear();
+                        scale_values(&values, factor, &mut scaled, true);
+                        for ((c, _), v) in pivot.iter().zip(&scaled) {
+                            dense[*c] -= v;
+                        }
+                    } else {
+                        for (c, x) in pivot {
+                            dense[*c] -=
+                                &G::reduce_product_sum_wide(&x.mul_product_sum_wide(factor));
+                        }
+                    }
+                }
+                target.clear();
+                target.extend(dense.iter_mut().enumerate().filter_map(|(col, v)| {
+                    (!v.is_zero()).then(|| (col, std::mem::replace(v, zero.clone())))
+                }));
+            }
+            for row in &rows[start..] {
+                pivot_at[row[0].0] = usize::MAX;
+            }
         }
 
         let tuning = crate::tuning::active();
@@ -1796,22 +2054,32 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             let degree = value.extension_degree();
             degree == 1 || degree > sparse.rref_direct_max_degree()
         });
-        let mut merged = Vec::new();
-        let mut products = Vec::new();
-        let mut pivot_values = Vec::new();
         let mut eliminate = |pivot: &[(usize, F)], targets: &mut [Vec<(usize, F)>]| {
             let pc = pivot[0].0;
             pivot_values.clear();
             pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
+            // The batch hook sizes its packed buffers from the whole pivot row.
+            // Direct scaling can omit the entry that cancels at pos.
+            let (to_scale, first_product) = if batch {
+                (pivot_values.as_slice(), 1)
+            } else {
+                (&pivot_values[1..], 0)
+            };
             for target in targets {
-                if let Ok(pos) = find_at(target, pc) {
-                    scale_values(&pivot_values, &target[pos].1, &mut products, batch);
-                    axpy(target, pivot, &products, &mut merged);
+                if let Some(pos) = find_at(target, pc) {
+                    if target[pos].1.is_one() {
+                        axpy(target, pivot, pos, &pivot_values[1..], merged);
+                    } else {
+                        products.clear();
+                        scale_values(to_scale, &target[pos].1, products, batch);
+                        axpy(target, pivot, pos, &products[first_product..], merged);
+                    }
                 }
             }
         };
 
         let lookahead = sparse.rref_pivot_lookahead();
+        let mut dense_panel = None;
         let mut rank = 0;
         while let Some(first) = rows[rank..]
             .iter()
@@ -1842,19 +2110,29 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 eliminate(pivot, unused);
                 rank += 1;
             }
-            for i in (start..rank).rev() {
-                let (earlier, rest) = rows.split_at_mut(i);
-                eliminate(&rest[0], earlier);
+            // Bound column-indexed scratch by the sparse input size.
+            if rank - start > 1 && n <= self.nnz() {
+                let (pivot_at, dense, zero) = dense_panel.get_or_insert_with(|| {
+                    let zero = self.values[0].zero_like();
+                    (vec![usize::MAX; n], vec![zero.clone(); n], zero)
+                });
+                reduce_panel(&mut rows[..rank], start, pivot_at, dense, zero, batch);
+            } else {
+                for i in (start..rank).rev() {
+                    let (earlier, rest) = rows.split_at_mut(i);
+                    eliminate(&rest[0], earlier);
+                }
             }
         }
         rows[..rank].sort_unstable_by_key(|row| row[0].0);
 
+        let nnz = rows.iter().map(Vec::len).sum();
         let mut row_ptr = Vec::with_capacity(m + 1);
-        let mut col_idx: Vec<usize> = Vec::new();
-        let mut values: Vec<F> = Vec::new();
+        let mut col_idx = Vec::with_capacity(nnz);
+        let mut values = Vec::with_capacity(nnz);
         row_ptr.push(0);
         for row in rows {
-            for (c, v) in row {
+            for (c, v) in row.drain(..) {
                 col_idx.push(c);
                 values.push(v);
             }
@@ -2529,11 +2807,13 @@ mod tests {
     #[test]
     fn test_matmul_matches_dense_fp7() {
         let a_dense = dense_random_fp::<7>(5, 7, 0.3, 0x1100);
-        let b_dense = dense_random_fp::<7>(7, 4, 0.4, 0x1101);
         let a = SparseFieldMatrix::from_dense(&a_dense);
-        let b = SparseFieldMatrix::from_dense(&b_dense);
-        let expected: FieldMatrix<F7> = (&a_dense * &b_dense).into();
-        assert_eq!(a.matmul(&b).to_dense(), expected);
+        for cols in [0, 1, 63, 64, 65] {
+            let b_dense = dense_random_fp::<7>(7, cols, 0.4, 0x1101);
+            let b = SparseFieldMatrix::from_dense(&b_dense);
+            let expected: FieldMatrix<F7> = (&a_dense * &b_dense).into();
+            assert_eq!(a.matmul(&b).to_dense(), expected);
+        }
     }
 
     #[test]

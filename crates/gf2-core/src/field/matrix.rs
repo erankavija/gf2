@@ -2,6 +2,8 @@
 //! [`FiniteField`], its zero-copy views [`MatView`], [`MatViewMut`] and
 //! [`ColView`], and the classical `gemm` kernels.
 
+#[cfg(not(verify_lean))]
+use super::{FlatPresentation, FlatShape};
 use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
 
@@ -2021,6 +2023,20 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// The classical fallback takes `O(m · k · n)` field operations and stores one
 /// transpose of `B`. Byte-lane base products pack `B` directly into transposed bytes.
 pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+    #[cfg(not(verify_lean))]
+    if let Some(FlatPresentation(plan)) =
+        F::flat_presentation(FlatShape::gemm(a.rows(), a.cols(), b.cols()))
+    {
+        return plan.gemm(a, b);
+    }
+
+    gemm_native(a, b)
+}
+
+pub(super) fn gemm_native<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+) -> FieldMatrix<F> {
     gemm_with_panel_threshold(a, b, PanelThreshold::Structural)
 }
 

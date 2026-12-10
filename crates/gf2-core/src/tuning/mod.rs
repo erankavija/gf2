@@ -375,6 +375,8 @@ pub enum ProfileField {
     FixedSparseMatmatDecode,
     /// The forward sparse polynomial-convolution switch.
     SparseConvolution,
+    /// The whole-operation compiled tower presentation.
+    TowerFlatRoute,
     /// The product route of sparse-times-sparse matmul.
     SparseMatmulRoute,
     /// The row count per block of the default block-CSR layout.
@@ -440,6 +442,7 @@ impl ProfileField {
             Self::FixedSparseMatvecCoordinates => "fixed_sparse_matvec_coordinates",
             Self::FixedSparseMatmatDecode => "fixed_sparse_matmat_decode",
             Self::SparseConvolution => "sparse_convolution",
+            Self::TowerFlatRoute => "tower_flat_route",
             Self::SparseMatmulRoute => "sparse_matmul_route",
             Self::BlockCsrDefaultRows => "block_csr_default_rows",
             Self::RrefDirectMaxDegree => "rref_direct_max_degree",
@@ -1855,6 +1858,18 @@ pub enum SparseMatmulRoute {
     Table = 2,
 }
 
+/// Presentation for whole matrix operations on a tower with a compiled flat carrier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TowerFlatRoute {
+    /// Compare operation work and the cost of mapping operands and results.
+    #[default]
+    Auto = 0,
+    /// Use the native tower algorithms.
+    Native = 1,
+    /// Use the compiled power basis whenever the tower supplies one.
+    Flat = 2,
+}
+
 /// Selector values for extension-field arithmetic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionFieldSelectors {
@@ -1863,10 +1878,18 @@ pub struct ExtensionFieldSelectors {
     fixed_sparse_matvec_coordinates: bool,
     fixed_sparse_matmat_decode: bool,
     sparse_convolution: bool,
+    pub(crate) tower_flat_route: TowerFlatRoute,
     sparse_matmul_route: SparseMatmulRoute,
 }
 
 impl ExtensionFieldSelectors {
+    /// Selects the presentation used at the matrix operation boundary.
+    #[must_use]
+    pub fn with_tower_flat_route(mut self, route: TowerFlatRoute) -> Self {
+        self.tower_flat_route = route;
+        self
+    }
+
     /// Enables automatic fixed-coordinate conversion in forward sparse
     /// matvec. When disabled, admitted tables use the general codec.
     /// Profiles encode this switch as 0 or 1 and default to enabled.
@@ -2147,6 +2170,7 @@ impl CoreSelectors {
             fixed_sparse_matvec_coordinates: true,
             fixed_sparse_matmat_decode: true,
             sparse_convolution: true,
+            tower_flat_route: TowerFlatRoute::Auto,
             sparse_matmul_route: SparseMatmulRoute::Auto,
         },
         sparse: SparseSelectors {
@@ -2325,6 +2349,7 @@ struct CorePresence {
 impl CorePresence {
     const FIXED_SPARSE_MATVEC_COORDINATES: u128 = 1 << 51;
     const FIXED_SPARSE_MATMAT_DECODE: u128 = 1 << 52;
+    const TOWER_FLAT_ROUTE: u128 = 1 << 66;
     const SPARSE_MATMUL_ROUTE: u128 = 1 << 56;
     const M4RM_PARALLEL_MIN_WORKER_BYTES: u128 = 1 << 58;
     const SKINNY_OUTPUT: u128 = 1 << 59;
@@ -2345,7 +2370,8 @@ impl CorePresence {
             | Self::FIXED_SPARSE_MATVEC_COORDINATES
             | Self::FIXED_SPARSE_MATMAT_DECODE
             | Self::SPARSE_MATMUL_ROUTE
-            | Self::SPARSE_CONVOLUTION,
+            | Self::SPARSE_CONVOLUTION
+            | Self::TOWER_FLAT_ROUTE,
         ..Self::CONSERVATIVE
     };
 
@@ -2947,6 +2973,18 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     )));
                 }
             },
+            tower_flat_route: match section_optional(extension_field.tower_flat_route)? {
+                None | Some(0) => TowerFlatRoute::Auto,
+                Some(1) => TowerFlatRoute::Native,
+                Some(2) => TowerFlatRoute::Flat,
+                Some(value) => {
+                    return Err(core_section_error(out_of_range(
+                        ProfileFamily::ExtensionField,
+                        ProfileField::TowerFlatRoute,
+                        value,
+                    )))
+                }
+            },
             sparse_matmul_route: match section_optional(extension_field.sparse_matmul_route)? {
                 None => {
                     CoreSelectors::CONSERVATIVE
@@ -3197,6 +3235,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             fixed_sparse_matvec_coordinates => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES,
             fixed_sparse_matmat_decode => CorePresence::FIXED_SPARSE_MATMAT_DECODE,
             sparse_convolution => CorePresence::SPARSE_CONVOLUTION,
+            tower_flat_route => CorePresence::TOWER_FLAT_ROUTE,
             sparse_matmul_route => CorePresence::SPARSE_MATMUL_ROUTE,
         ]
     );
@@ -3375,6 +3414,7 @@ fn encode_core_body(
             "fixed_sparse_matmat_decode" => CorePresence::FIXED_SPARSE_MATMAT_DECODE
                 => usize::from(selectors.extension_field.fixed_sparse_matmat_decode),
             "sparse_convolution" => CorePresence::SPARSE_CONVOLUTION => usize::from(selectors.extension_field.sparse_convolution),
+            "tower_flat_route" => CorePresence::TOWER_FLAT_ROUTE => selectors.extension_field.tower_flat_route as usize,
             "sparse_matmul_route" => CorePresence::SPARSE_MATMUL_ROUTE
                 => selectors.extension_field.sparse_matmul_route as usize,
         ]
@@ -3679,6 +3719,7 @@ struct JsonExtensionField {
     fixed_sparse_matvec_coordinates: Present<u64>,
     fixed_sparse_matmat_decode: Present<u64>,
     sparse_convolution: Present<u64>,
+    tower_flat_route: Present<u64>,
     sparse_matmul_route: Present<u64>,
 }
 

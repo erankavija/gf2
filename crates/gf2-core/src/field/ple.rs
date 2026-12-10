@@ -4,6 +4,8 @@
 
 use super::matrix::{SchurProduct, UpdateBuffers, UpdateWorkspace};
 use super::panel_gemm::WorkspacePart;
+#[cfg(not(verify_lean))]
+use super::FlatPresentation;
 use crate::alg::rref::Rref;
 use crate::field::matrix::{
     gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
@@ -1023,6 +1025,22 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// Costs `O(m · n · min(m, n))` field operations for an `m × n` matrix.
     pub fn ple(self) -> Ple<Self> {
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(
+            self.rows()
+                .saturating_add(self.cols())
+                .saturating_mul(self.rows().min(self.cols())),
+        ) {
+            let flat = self
+                .map_entries(|v| plan.enter(v))
+                .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
+            return Ple {
+                matrix: plan.leave_matrix(flat.matrix),
+                rows: flat.rows,
+                pivots: flat.pivots,
+            };
+        }
+
         self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
     }
 
@@ -1149,7 +1167,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// The remaining columns are the last `m − r` columns of the identity.
     fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
         let (m, n) = self.shape();
-        let held = self.clone().ple();
+        let held = self
+            .clone()
+            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
         let r = held.rank();
         let (p, l, e) = held.into_factors();
         let zero = self.get(0, 0).zero_like();
@@ -1200,6 +1220,16 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// `O(m · n · r)` field operations for PLE and `O(r² · (n − r))` for the
     /// triangular solve, where `r = rank(self)`.
     pub fn rref(&self) -> (Self, usize) {
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.as_data_slice().len()) {
+            let (r, rank) = self.map_entries(|v| plan.enter(v)).rref_native();
+            return (plan.leave_matrix(r), rank);
+        }
+
+        self.rref_native()
+    }
+
+    fn rref_native(&self) -> (Self, usize) {
         if self.is_empty() {
             return (self.clone(), 0);
         }
@@ -1338,6 +1368,20 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// `O(m · n · min(m, n) + m² · (r + 1))` field operations, where
     /// `r = rank(self)`.
     pub fn rref_with_transform(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(
+            self.rows()
+                .saturating_mul(self.rows())
+                .saturating_add(self.as_data_slice().len()),
+        ) {
+            let (x, r) = self.map_entries(|v| plan.enter(v)).rref_transform_native();
+            return (plan.leave_matrix(x), plan.leave_matrix(r));
+        }
+
+        self.rref_transform_native()
+    }
+
+    fn rref_transform_native(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
         let (m, n) = self.shape();
         if m == 0 || n == 0 {
             return self.row_echelon();
@@ -1377,12 +1421,8 @@ impl<F: FiniteField> FieldMatrix<F> {
                 });
                 scale_pivot_rows(&mut x, &mut e, pi, &inv);
             }
-            // Rows below `pi` are already zero in column `pc` by the echelon
-            // form; the zero-factor test skips them.
-            for k in 0..m {
-                if k == pi {
-                    continue;
-                }
+            // Echelon form already has zeros below the pivot.
+            for k in 0..pi {
                 let factor = e.get(k, pc);
                 if factor == zero {
                     continue;

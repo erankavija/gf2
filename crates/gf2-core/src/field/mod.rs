@@ -6,6 +6,10 @@ pub(crate) mod coordinates;
 pub mod expr;
 pub mod extension;
 pub mod extension_wiedemann;
+#[cfg(not(verify_lean))]
+mod flat;
+#[cfg(not(verify_lean))]
+pub use flat::{FlatPresentation, FlatShape};
 pub mod inverse;
 pub mod irreducibility;
 pub mod matrix;

@@ -1,5 +1,7 @@
 //! Trait hierarchy for finite field arithmetic.
 
+#[cfg(not(verify_lean))]
+use super::{FlatPresentation, FlatShape};
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
@@ -96,6 +98,12 @@ pub trait FiniteField:
     /// on `None`.
     fn cardinality_log2_hint() -> Option<u32> {
         None
+    }
+
+    /// Selects a compiled flat presentation for a matrix operation on this carrier.
+    #[cfg(not(verify_lean))]
+    fn flat_presentation(_: FlatShape) -> Option<FlatPresentation<Self, impl FiniteField>> {
+        None::<FlatPresentation<_, Self>>
     }
 
     /// Resolves the presentation identity and its constant-coefficient-first

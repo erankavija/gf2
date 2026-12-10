@@ -2,6 +2,8 @@
 //! form of a square [`FieldMatrix`] over an arbitrary [`FiniteField`].
 //! Singular inputs are accepted.
 
+#[cfg(not(verify_lean))]
+use super::FlatPresentation;
 use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{BasisReducer, ChainPolyArith, FieldMatrix, PackedMatvec};
 use crate::field::poly::FieldPoly;
@@ -748,26 +750,26 @@ fn reduce<F: FiniteField>(
     basis: &[FieldVec<F>],
     pivot_row_of_col: &[usize],
 ) -> (FieldVec<F>, Vec<F>) {
-    reduce_with_pivot_inverses(v, basis, pivot_row_of_col, None)
+    reduce_with_pivot_inverses(v.as_slice(), basis, pivot_row_of_col, None)
 }
 
 /// [`reduce`] with the inverses of the pivot values supplied, one per
 /// column, when the caller caches them; `None` inverts each pivot it uses.
 pub(crate) fn reduce_with_pivot_inverses<F: FiniteField>(
-    v: &FieldVec<F>,
+    v: &[F],
     basis: &[FieldVec<F>],
     pivot_row_of_col: &[usize],
     pivot_inverses: Option<&[F]>,
 ) -> (FieldVec<F>, Vec<F>) {
     let n = v.len();
     let zero: F = if n > 0 {
-        v.get(0).zero_like()
+        v[0].zero_like()
     } else if let Some(z) = F::zero_hint() {
         z
     } else {
         return (FieldVec::<F>::new(), Vec::new());
     };
-    let mut residual = v.clone();
+    let mut residual = FieldVec::from(v.to_vec());
     let mut coeffs: Vec<F> = vec![zero.clone(); basis.len()];
     for (j, col) in basis.iter().enumerate() {
         let r = pivot_row_of_col[j];
@@ -786,7 +788,16 @@ pub(crate) fn reduce_with_pivot_inverses<F: FiniteField>(
             }
         };
         let neg_factor = zero.clone() - factor.clone();
-        residual.axpy(&neg_factor, col);
+        // The designated pivot can follow another nonzero entry.
+        let first = col.as_slice()[..r]
+            .iter()
+            .position(|x| !x.is_zero())
+            .unwrap_or(r);
+        FieldVec::axpy_slices(
+            &mut residual.as_mut_slice()[first..],
+            &neg_factor,
+            &col.as_slice()[first..],
+        );
         coeffs[j] = factor;
     }
     (residual, coeffs)
@@ -800,6 +811,15 @@ fn append_to_basis<F: FiniteField>(
     col_at_pivot_row: &mut [Option<usize>],
     pivot_row_of_col: &mut Vec<usize>,
 ) {
+    record_basis_pivot(&column, col_at_pivot_row, pivot_row_of_col);
+    basis.push(column);
+}
+
+fn record_basis_pivot<F: FiniteField>(
+    column: &FieldVec<F>,
+    col_at_pivot_row: &mut [Option<usize>],
+    pivot_row_of_col: &mut Vec<usize>,
+) -> usize {
     let n = column.len();
     let mut pivot_row: Option<usize> = None;
     for (r, slot) in col_at_pivot_row.iter().enumerate().take(n) {
@@ -812,10 +832,9 @@ fn append_to_basis<F: FiniteField>(
         "append_to_basis: residual was reported non-zero but no fresh pivot \
          row exists; this is an invariant violation in the reduction loop",
     );
-    let new_col_index = basis.len();
-    col_at_pivot_row[pr] = Some(new_col_index);
+    col_at_pivot_row[pr] = Some(pivot_row_of_col.len());
     pivot_row_of_col.push(pr);
-    basis.push(column);
+    pr
 }
 
 fn charpoly_dispatch<F: FiniteField>(a: &FieldMatrix<F>) -> FieldPoly<F> {
@@ -970,7 +989,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
         k_mat = new_k;
         cols = new_cols;
         if cols < n {
-            b = crate::field::matrix::gemm(&b, &b);
+            b = crate::field::matrix::gemm_native(&b, &b);
         }
     }
     debug_assert_eq!(k_mat.cols(), n);
@@ -1349,11 +1368,14 @@ fn seeded_projection_vector<F: FiniteField>(state: &mut u64, n: usize, zero: &F)
     let mut v = FieldVec::<F>::zeros_from(n, zero);
     for i in 0..n {
         let count = (splitmix64(state) & 0x3F) as u32;
-        let mut acc = zero.clone();
-        for _ in 0..count {
-            acc += one.clone();
-        }
         if (splitmix64(state) & 1) == 1 {
+            let mut acc = zero.clone();
+            for bit in (0..u32::BITS - count.leading_zeros()).rev() {
+                acc += acc.clone();
+                if count & (1 << bit) != 0 {
+                    acc += &one;
+                }
+            }
             v.set(i, acc);
         }
     }
@@ -1559,7 +1581,7 @@ fn annihilates_on_generators<F: FiniteField>(
         }
     };
     for i in 0..n {
-        if basis.len() == n {
+        if pivot_row_of_col.len() == n {
             break;
         }
         let mut e_i = FieldVec::<F>::zeros_from(n, &zero);
@@ -1593,11 +1615,12 @@ fn annihilates_on_generators<F: FiniteField>(
             if r.iter().all(FiniteField::is_zero) {
                 break;
             }
-            append_to_basis(r, &mut basis, &mut col_at_pivot_row, &mut pivot_row_of_col);
-            if let (Some(pb), Some(col), Some(&pivot_row)) =
-                (reducer.as_mut(), basis.last(), pivot_row_of_col.last())
-            {
-                pb.push_col_with_pivot_row(col.as_slice(), pivot_row);
+            let pivot = record_basis_pivot(&r, &mut col_at_pivot_row, &mut pivot_row_of_col);
+            // A field reducer keeps its own representation of the column.
+            if let Some(pb) = reducer.as_mut() {
+                pb.push_col_with_pivot_row(r.as_slice(), pivot);
+            } else {
+                basis.push(r);
             }
         }
     }
@@ -1838,6 +1861,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// known derogatory inputs [`charpoly_cubic`](Self::charpoly_cubic)
     /// bypasses both projections.
     pub fn charpoly(&self) -> FieldPoly<F> {
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.cols().saturating_add(1)) {
+            let a = self.map_entries(|v| plan.enter(v));
+            return FieldPoly::new(plan.leave(charpoly_dispatch(&a).into_coefficients()));
+        }
+
         charpoly_dispatch(self)
     }
 
@@ -1985,6 +2014,16 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// each verification of a candidate of degree `d < n`, `O(n³)` when `A`
     /// has `n / d` cyclic blocks of degree `d`.
     pub fn minpoly(&self) -> FieldPoly<F> {
+        #[cfg(not(verify_lean))]
+        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.cols().saturating_add(1)) {
+            let a = self.map_entries(|v| plan.enter(v));
+            return FieldPoly::new(plan.leave(a.minpoly_native().into_coefficients()));
+        }
+
+        self.minpoly_native()
+    }
+
+    fn minpoly_native(&self) -> FieldPoly<F> {
         let (m, n) = self.shape();
         assert_eq!(
             m, n,
