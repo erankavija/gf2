@@ -657,8 +657,9 @@ pub trait FiniteField:
     }
 
     /// Returns the registered [panel lane](Self::try_simd_ple_panel_base)
-    /// in constant time without allocation or panics. A runtime field needs
-    /// a sample element to identify its field.
+    /// in constant time without allocation or panics, or `None` (the
+    /// default) when there is none. A runtime field needs a sample element
+    /// to identify its field.
     #[doc(hidden)]
     #[inline]
     fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<PlePanelLane> {

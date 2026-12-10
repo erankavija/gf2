@@ -230,7 +230,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
 
     #[cfg(not(verify_lean))]
     fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
-        super::elimination::panel_lane::<Self>(TypeWitness::new())
+        super::elimination::panel_lane::<Self>()
     }
 
     #[cfg(not(verify_lean))]
@@ -246,7 +246,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     ) -> Option<usize> {
         Self::simd_ple_panel_lane(None)?;
         assert_eq!(perm.len(), m);
-        Some(super::elimination::with_scratch(scratch, |s| {
+        Some(super::elimination::with_scratch(scratch, (), |(), s| {
             super::elimination::ple_panel(
                 TypeWitness::new(),
                 matrix,
@@ -279,7 +279,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
-        super::elimination::with_scratch(scratch, |s| {
+        super::elimination::with_scratch(scratch, (), |(), s| {
             super::elimination::triangular::<_, UPPER>(a, b, s, diagonal).is_some()
         })
     }

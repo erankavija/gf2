@@ -1,5 +1,6 @@
 //! Single-call dense driver for the paired reference window.
-//! Set `GF2_DENSE_COMPARE_GF256=1` for the three GF(2^8) elimination arms.
+//! Set `GF2_DENSE_COMPARE_GF256=1` for the three GF(2^8) elimination arms;
+//! without it the driver's default arms are unchanged.
 
 use std::hint::black_box;
 use std::process::ExitCode;

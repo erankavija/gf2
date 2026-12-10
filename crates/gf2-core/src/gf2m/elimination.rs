@@ -9,12 +9,10 @@ use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut};
 use crate::field::FiniteField;
 
 /// Byte conversion is valid after the carrier admits its degree and width.
+/// A runtime carrier's hooks check its witness before entering this module.
 pub(super) trait ByteCarrier: PackedResidue {
-    #[inline(always)]
-    fn quartic_reduction(_: Self::Witness<'_>) -> Option<u8> {
-        None
-    }
-    fn eligible(w: Self::Witness<'_>) -> bool;
+    const QUARTIC_REDUCTION: Option<u8> = None;
+    const ELIGIBLE: bool;
     fn tables(w: Self::Witness<'_>) -> &'static Gf256SplitTables;
     fn byte(&self) -> u8;
     fn element(w: Self::Witness<'_>, byte: u8) -> Self;
@@ -32,20 +30,12 @@ pub(super) trait ByteCarrier: PackedResidue {
 }
 
 impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mWide<N, Cfg> {
-    #[inline(always)]
-    fn quartic_reduction(_: TypeWitness<Self>) -> Option<u8> {
-        const {
-            if N == 1 && Cfg::M == 4 && !scalar_dispatch::<N, Cfg>() {
-                Some(Cfg::MODULUS[0] as u8)
-            } else {
-                None
-            }
-        }
-    }
-    #[inline(always)]
-    fn eligible(_: TypeWitness<Self>) -> bool {
-        const { N == 1 && Cfg::M == 8 && !scalar_dispatch::<N, Cfg>() }
-    }
+    const QUARTIC_REDUCTION: Option<u8> = if N == 1 && Cfg::M == 4 && !scalar_dispatch::<N, Cfg>() {
+        Some(Cfg::MODULUS[0] as u8)
+    } else {
+        None
+    };
+    const ELIGIBLE: bool = N == 1 && Cfg::M == 8 && !scalar_dispatch::<N, Cfg>();
     fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
         super::byte_table::split_tables(Cfg::MODULUS[0] as u8)
     }
@@ -58,20 +48,12 @@ impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mW
 }
 
 impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
-    #[inline(always)]
-    fn quartic_reduction(_: TypeWitness<Self>) -> Option<u8> {
-        const {
-            if Cfg::M == 4 && !scalar_dispatch::<1, Cfg>() {
-                Some(Cfg::MODULUS[0] as u8)
-            } else {
-                None
-            }
-        }
-    }
-    #[inline(always)]
-    fn eligible(_: TypeWitness<Self>) -> bool {
-        const { Cfg::M == 8 && !scalar_dispatch::<1, Cfg>() }
-    }
+    const QUARTIC_REDUCTION: Option<u8> = if Cfg::M == 4 && !scalar_dispatch::<1, Cfg>() {
+        Some(Cfg::MODULUS[0] as u8)
+    } else {
+        None
+    };
+    const ELIGIBLE: bool = Cfg::M == 8 && !scalar_dispatch::<1, Cfg>();
     fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
         Self::tables()
     }
@@ -83,8 +65,8 @@ impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
     }
 }
 
-pub(super) fn panel_lane<F: ByteCarrier>(w: F::Witness<'_>) -> Option<crate::field::PlePanelLane> {
-    ((F::eligible(w) || F::quartic_reduction(w).is_some()) && classical_capability(true).classical)
+pub(super) fn panel_lane<F: ByteCarrier>() -> Option<crate::field::PlePanelLane> {
+    ((F::ELIGIBLE || F::QUARTIC_REDUCTION.is_some()) && classical_capability(true).classical)
         .then_some(crate::field::PlePanelLane::Byte)
 }
 
@@ -118,13 +100,18 @@ impl<F: FiniteField> crate::field::panel_gemm::RetainedWorkspace for Scratch<F> 
 }
 
 /// Runs `f` on the scratch lent by the caller, or on fresh buffers.
-pub(super) fn with_scratch<F: FiniteField, R>(
+/// Passing `witness` as an argument keeps a const carrier's zero-sized
+/// witness out of the closure's captures, so its hooks compile to the same
+/// instructions as the witnessless code (the REQ-13 count guard of
+/// @/issue/25775b93).
+pub(super) fn with_scratch<F: FiniteField, W, R>(
     lent: Option<&mut crate::field::panel_gemm::WorkspacePart>,
-    f: impl FnOnce(&mut Scratch<F>) -> R,
+    witness: W,
+    f: impl FnOnce(W, &mut Scratch<F>) -> R,
 ) -> R {
     match lent {
-        Some(part) => f(part.get()),
-        None => f(&mut Scratch::default()),
+        Some(part) => f(witness, part.get()),
+        None => f(witness, &mut Scratch::default()),
     }
 }
 
@@ -144,8 +131,8 @@ pub(super) fn schur<F: ByteCarrier>(
     scratch: &mut Scratch<F>,
 ) -> bool {
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    if !F::eligible(w)
-        || panel_lane::<F>(w).is_none()
+    if !F::ELIGIBLE
+        || panel_lane::<F>().is_none()
         || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
     {
         return false;
@@ -204,7 +191,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     let strip = region.gemm_strip;
     // A tall panel updates all remaining rows with one region operation per column.
     // Offset adjacent packed columns when their starts repeat an even cache-line stride.
-    let pitch = if F::quartic_reduction(w).is_some()
+    let pitch = if F::QUARTIC_REDUCTION.is_some()
         && m.is_multiple_of(crate::tuning::host_caches().line.max(1).saturating_mul(2))
     {
         m + strip
@@ -224,7 +211,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
         }
     }
     let small;
-    let tables: &[_] = if let Some(reduction) = F::quartic_reduction(w) {
+    let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {
         small = super::byte_table::build::<16>(reduction);
         &small
     } else {

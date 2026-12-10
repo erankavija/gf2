@@ -449,7 +449,7 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
 
     let mut options = tuning::active().gemm().skinny_output();
     if F::degree(w) == 8 && options.route != SkinnyOutputRoute::ForceSkinny {
-        return with_scratch(scratch, |s| schur(w, a, b, out, s));
+        return with_scratch(scratch, w, |w, s| schur(w, a, b, out, s));
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
     if options.route == SkinnyOutputRoute::Baseline
@@ -464,7 +464,7 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
     assert_eq!((out.rows(), out.cols()), (m, n));
     // Schur updates can be wide. Stream cache-sized output tiles.
     options.route = SkinnyOutputRoute::ForceSkinny;
-    with_scratch(scratch, |s: &mut Scratch<F>| {
+    with_scratch(scratch, w, |w, s: &mut Scratch<F>| {
         s.wide.product::<true, F>(w, a, b, out, Some(options))
     })
 }

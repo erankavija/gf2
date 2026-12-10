@@ -66,6 +66,12 @@ pub(crate) fn small_field_log_tables<F>(
 /// `u64` case. A `u128`-backed field can carry degree 128. Elements are
 /// created via [`Self::element`].
 ///
+/// At degree 8 with `u64` storage, [`FieldMatrix`](crate::field::matrix::FieldMatrix)
+/// elimination sends Schur updates and PLE panels to the packed GF(2^8)
+/// kernels when every element involved shares one field context (the same
+/// `Arc`, as elements made by one field and its clones do). Elements from
+/// equal but separately constructed fields take the generic path.
+///
 /// `Debug` reports the degree and defining polynomial without formatting any
 /// precomputed lookup tables.
 #[derive(Clone)]
@@ -1369,9 +1375,12 @@ impl<V: UintExt> super::newton_john::PackedResidue for Gf2mElement_<V> {
         w.params.m
     }
 
+    /// The defining polynomial without its degree-`m` term, truncated to
+    /// the low word.
     #[inline]
     fn modulus_low(w: &Self) -> u64 {
-        w.params.primitive_poly.as_u64_truncated() & 0xff
+        let m = w.params.m;
+        w.params.primitive_poly.as_u64_truncated() & (u64::MAX >> 64usize.saturating_sub(m))
     }
 
     #[inline]
@@ -1391,10 +1400,7 @@ impl<V: UintExt> super::newton_john::PackedResidue for Gf2mElement_<V> {
 
 #[cfg(not(verify_lean))]
 impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
-    #[inline]
-    fn eligible(w: &Self) -> bool {
-        V::IS_U64 && w.params.m == 8 && !w.params.scalar_dispatch()
-    }
+    const ELIGIBLE: bool = V::IS_U64;
 
     fn tables(w: &Self) -> &'static super::byte_table::Gf256SplitTables {
         use super::newton_john::PackedResidue;
@@ -1419,6 +1425,15 @@ impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
     }
 }
 
+#[cfg(not(verify_lean))]
+impl<V: UintExt> Gf2mElement_<V> {
+    /// The degree and dispatch admission the byte hooks need beyond `ByteCarrier::ELIGIBLE`.
+    #[inline]
+    fn byte_admitted(&self) -> bool {
+        self.params.m == 8 && !self.params.scalar_dispatch()
+    }
+}
+
 impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     type Characteristic = u64;
 
@@ -1427,7 +1442,10 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 
     #[cfg(not(verify_lean))]
     fn simd_ple_panel_lane(sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
-        super::elimination::panel_lane::<Self>(sample?)
+        if !sample?.byte_admitted() {
+            return None;
+        }
+        super::elimination::panel_lane::<Self>()
     }
 
     #[cfg(not(verify_lean))]
@@ -1449,24 +1467,16 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         let sample = matrix.get(col_lo)?;
         Self::simd_ple_panel_lane(Some(sample))?;
         assert_eq!(perm.len(), m);
-        if !matrix
-            .chunks_exact(parent_cols)
-            .take(m)
-            .all(|row| Arc::ptr_eq(&row[col_lo].params, &sample.params))
-        {
+        if !matrix.chunks_exact(parent_cols).take(m).all(|row| {
+            Arc::ptr_eq(&row[col_lo].params, &sample.params)
+                && Arc::ptr_eq(&row[col_hi - 1].params, &sample.params)
+        }) {
             return None;
         }
+        // The sample borrows `matrix`, which the panel then borrows mutably.
         let witness = sample.clone();
-        Some(with_scratch(scratch, |s| {
-            ple_panel(
-                &witness,
-                matrix,
-                parent_cols,
-                col_lo..col_hi,
-                perm,
-                pivot_cols,
-                s,
-            )
+        Some(with_scratch(scratch, &witness, |w, s| {
+            ple_panel(w, matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
         }))
     }
 
@@ -1490,7 +1500,8 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                     .is_some_and(|cell| Arc::ptr_eq(&cell.params, &sample.params))
             })
         };
-        if !Self::eligible(sample)
+        if !Self::ELIGIBLE
+            || !sample.byte_admitted()
             || !shares_context(a)
             || !shares_context(b)
             || !shares_context(&out.as_view())
