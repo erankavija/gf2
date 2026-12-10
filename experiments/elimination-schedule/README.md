@@ -1,11 +1,19 @@
 # GF(2) elimination schedule sweep
 
 `elimination-schedule` defaults to `--mode original`, the square RREF
-(left and right pivots) and inversion sweep for @/issue/6b6e0658.
-`--mode ple` and `--mode ordered` plan single-table sweeps for
-@/issue/bdb6ade1. Each cell compares the library default with every table
-width from 1 to 10. A sweep uses one seeded matrix per cell and six rounds
-of at least 200 ms per arm, alternating arm order between rounds.
+(left and right pivots) and inversion sweep for @/issue/6b6e0658. The other
+modes serve @/issue/bdb6ade1:
+
+| Mode | Route | Arms per cell |
+|---|---|---|
+| `ple` | PLE | the default and one budget `r·2^b` per width |
+| `ordered` | ordered column elimination | the default and one table per width |
+| `ple-fused` | PLE | the default and every distinct fused-table schedule per width |
+| `ordered-layout` | ordered column elimination | the default and widths 7 to 9, each at two heap placements |
+
+Each cell compares the library default with explicit schedules. A sweep uses
+one seeded matrix per cell and six rounds of at least 200 ms per arm,
+alternating arm order between rounds.
 
 Ascending elimination gives each stripe `TableSchedule::tables(suffix)` tables,
 where `suffix` is the row length in words from the stripe's first word. A
@@ -24,8 +32,9 @@ any of part B. A unit is one round of one part's arms for one route and size.
 
 ## PLE and ordered column elimination
 
-Both modes cover the existing square orders from 64 to 4096 and four
-rectangles. They share the input matrix for each size. Ordered elimination
+The `ple`, `ordered` and `ple-fused` modes cover the existing square orders
+from 64 to 4096 and four rectangles. All modes share the input matrix for
+each size. Ordered elimination
 visits the even-numbered columns followed by the odd-numbered columns.
 Preference construction is outside the timing, while validation and building
 and splitting the augmented matrix are inside it.
@@ -48,6 +57,53 @@ PLE factors in place, so each timed call clones the input; it sets the width
 through `BitMatrix::ple_with_schedule(schedule)`. Ordered elimination uses
 `ordered_column_elimination_with_schedule(matrix, preference, schedule)`. The
 schedule is `TableSchedule::new(bits, budget)`.
+
+PLE fuses tables like ascending elimination. A stripe starting in word `w`
+has a suffix of `s = stride − w` words and covers
+`b·TableSchedule::tables(s)` columns, capped by the rest of its 64-column
+window and by the columns left. A `--mode ple` arm with budget `r·2^b`
+therefore has one table on the first stripe and `⌊stride/s⌋`, up to the fused
+maximum, on later ones. Ordered elimination uses `table_bits` alone and
+builds one table per stripe.
+
+### Fused PLE schedules
+
+`--mode ple-fused` treats PLE as the ascending routes are treated above: an
+arm is the smallest budget of a distinct map from suffix to table count. The
+distinct maps grow with the stride, so part A holds a bounded set, as the
+first @/issue/6b6e0658 sweep did. Per width it holds the smallest budget of
+each first-stripe table count that is a power of two or the largest count
+whose tables fit L1d, L2 or the per-core L3 share, up to the fused maximum
+and the L3-share count. Part B holds every other distinct map.
+`--last-part a` stops before part B; a later invocation with the same output
+directory and without it continues there.
+
+`summary.md` adds a fit table per size for this mode. Each row gives an arm's
+width, its table counts on the full and on a one-word suffix, its budget
+against L1d and L2, the full-width table against L2, its time and its ratio
+to the fastest arm. The size header gives the row count $m$, the row bytes
+$r$ and $mr$ against L2.
+
+### Ordered elimination in matched layouts
+
+`--mode ordered-layout` times ordered elimination at 1024 × 1024,
+1024 × 4096, 2048 × 2048 and 4096 × 4096, with the library default and widths
+7, 8 and 9. Every arm runs at two heap placements in each round, so all arms
+of a placement see the same row-storage placement:
+
+- **default:** the system allocator, as a caller gets it;
+- **aligned:** every block of at least 4096 bytes the timed calls allocate,
+  including the augmented work matrix and the combination table, starts on a
+  64-byte boundary. The augmented row strides at these sizes are multiples of
+  eight words, so every row and table row is aligned too.
+
+The executable's global allocator places the blocks: it forwards to the
+system allocator and, inside an aligned section on the timing thread,
+allocates large blocks at 64-byte alignment. A run stops with an error if a
+block could not be placed. Each timing records the start addresses mod 64 of
+the large blocks its calls allocated, and the summary lists them per arm and
+placement beside the medians, the aligned/default ratio, and each arm's ratio
+to the fastest arm of its placement with disjoint ranges marked.
 
 ## Running the sweep
 
@@ -80,18 +136,14 @@ time, budget and next pending unit, publishes the partial summary and exits 0.
 A dry run adds estimated unit durations in place of elapsed time.
 
 A chunked queue line repeats the window command with `--budget-minutes 25`
-and the same `$OUT` until the summary reports completion. Run one window line
-per new mode with `--mode ple --budget-minutes 25` or
-`--mode ordered --budget-minutes 25`.
+and the same `$OUT` until the summary reports completion. The `ple` and
+`ordered` modes each fit one chunk, as do part A of `ple-fused` and the whole
+of `ordered-layout`. Part B of `ple-fused` takes many chunks.
 
-Each new mode has 11 sizes with 11 arms and six rounds, for 145.2 seconds
-(2.42 minutes) of nominal arm time. For planning, allow about 3 minutes per
-mode in one chunk. The @/issue/6b6e0658 reference sweep's slowest single-table
-right-pivot call at order 4096 is about 166 ms. Doubling that for the ordered
-route's doubled square stride gives a 0.34-second estimate for its slowest
-large arm. Charging that duration to all 11 arms and the warm-up in each of
-the six largest rounds adds less than 15 seconds to the nominal mode estimate.
-Use the dry run to update the estimate on the sweep host.
+The dry run gives the arm counts and estimates. Each timing takes the longer
+of 200 ms and one call. A dry run's estimate for a unit it did not time, such
+as part B under `--last-part a`, uses the slowest call timed in the same cell
+and is marked `~`.
 
 `$OUT/execution.jsonl` is the append-only log of `experiments-common`. It
 contains a start record with the run identity, one record per part, route,
@@ -100,4 +152,5 @@ output directory resumes at the next pending unit when the executable,
 configuration, seed and host match, and refuses otherwise. The budget is
 independent of the run identity. `$OUT/summary.md` reports part completion,
 the default versus the best arm, the median and range over rounds for each
-part-A arm, and the best part-B arm per width.
+part-A arm, and the best part-B arm per width. The fused PLE and
+matched-layout modes add the tables described above.
