@@ -218,10 +218,25 @@ struct Caches {
     l2: usize,
 }
 
+/// An inclusive range of table widths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Widths {
+    first: usize,
+    last: usize,
+}
+
+impl Widths {
+    fn range(self) -> std::ops::RangeInclusive<usize> {
+        self.first..=self.last
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Configuration {
     mode: Mode,
     sizes: Vec<Size>,
+    /// Table widths replacing the mode's own.
+    widths: Option<Widths>,
     rounds: usize,
     target_ns: u64,
     l1d: usize,
@@ -318,10 +333,15 @@ fn ascending_schedules(shape: Shape, size: Size, bits: usize) -> Vec<Schedule> {
 /// Part A includes the default and every width. For ascending elimination,
 /// fused PLE included, it includes the smallest budget per first-stripe table
 /// count, with other distinct ascending schedules in part B.
-fn arms(part: Part, shape: Shape, size: Size) -> Vec<Option<Schedule>> {
+fn arms(
+    part: Part,
+    shape: Shape,
+    size: Size,
+    widths: std::ops::RangeInclusive<usize>,
+) -> Vec<Option<Schedule>> {
     let row_bytes = shape.stride(size) * 8;
     let mut arms = if part == Part::A { vec![None] } else { vec![] };
-    for bits in shape.widths() {
+    for bits in widths {
         if shape.is_single_table() {
             if part == Part::A {
                 arms.push(Some(Schedule {
@@ -347,12 +367,23 @@ fn arms(part: Part, shape: Shape, size: Size) -> Vec<Option<Schedule>> {
 }
 
 /// Every unit in run order: all of part A, then part B.
-fn plan(mode: Mode, sizes: &[Size], rounds: usize) -> Vec<(Unit, Vec<Option<Schedule>>)> {
+/// `widths` replaces the shapes' table widths where given.
+fn plan(
+    mode: Mode,
+    sizes: &[Size],
+    widths: Option<Widths>,
+    rounds: usize,
+) -> Vec<(Unit, Vec<Option<Schedule>>)> {
     let mut units = Vec::new();
     for part in [Part::A, Part::B] {
         for &size in sizes {
             for &shape in mode.shapes() {
-                let arms = arms(part, shape, size);
+                let arms = arms(
+                    part,
+                    shape,
+                    size,
+                    widths.map_or(shape.widths(), Widths::range),
+                );
                 if arms.is_empty() {
                     continue;
                 }
@@ -552,9 +583,30 @@ struct Args {
     output: PathBuf,
     mode: Mode,
     order: Option<usize>,
+    sizes: Option<Vec<Size>>,
+    widths: Option<Widths>,
     dry_run: bool,
     budget_minutes: Option<u64>,
     last_part: Part,
+}
+
+/// `ROWSxCOLS[,ROWSxCOLS...]` with both multiples of 64, so random rows have no padding bits.
+fn parse_sizes(list: &str) -> Option<Vec<Size>> {
+    list.split(',')
+        .map(|item| {
+            let (rows, cols) = item.split_once('x')?;
+            let (rows, cols) = (rows.parse::<usize>().ok()?, cols.parse::<usize>().ok()?);
+            (rows > 0 && cols > 0 && rows % 64 == 0 && cols % 64 == 0)
+                .then_some(Size { rows, cols })
+        })
+        .collect()
+}
+
+/// `FIRST-LAST` within the table widths 1 to 10 the other modes sweep.
+fn parse_widths(range: &str) -> Option<Widths> {
+    let (first, last) = range.split_once('-')?;
+    let (first, last) = (first.parse().ok()?, last.parse().ok()?);
+    (1 <= first && first <= last && last <= 10).then_some(Widths { first, last })
 }
 
 fn parse_args() -> io::Result<Args> {
@@ -563,11 +615,13 @@ fn parse_args() -> io::Result<Args> {
             "usage: elimination-schedule --output DIR \
              [--mode original|ple|ordered|ple-fused|ordered-layout] \
              [--order 64|128|256|512|1024|2048|4096] [--dry-run] [--budget-minutes N] \
-             [--last-part a|b]",
+             [--last-part a|b] \
+             [--sizes ROWSxCOLS[,ROWSxCOLS...] --widths FIRST-LAST (ordered-layout only)]",
         )
     };
     let (mut output, mut dry_run, mut budget_minutes) = (None, false, None);
     let (mut mode, mut order, mut last_part) = (Mode::default(), None, Part::B);
+    let (mut sizes, mut widths) = (None, None);
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -599,6 +653,24 @@ fn parse_args() -> io::Result<Args> {
                         .ok_or_else(usage)?,
                 );
             }
+            Some("--sizes") => {
+                sizes = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(|value| value.to_str())
+                        .and_then(parse_sizes)
+                        .ok_or_else(usage)?,
+                );
+            }
+            Some("--widths") => {
+                widths = Some(
+                    args.next()
+                        .as_deref()
+                        .and_then(|value| value.to_str())
+                        .and_then(parse_widths)
+                        .ok_or_else(usage)?,
+                );
+            }
             Some("--dry-run") => dry_run = true,
             Some("--budget-minutes") => {
                 let value = args.next().ok_or_else(usage)?;
@@ -612,10 +684,15 @@ fn parse_args() -> io::Result<Args> {
             _ => return Err(usage()),
         }
     }
+    if (sizes.is_some() || widths.is_some()) && (mode != Mode::OrderedLayout || order.is_some()) {
+        return Err(usage());
+    }
     Ok(Args {
         output: output.ok_or_else(usage)?,
         mode,
         order,
+        sizes,
+        widths,
         dry_run,
         budget_minutes,
         last_part,
@@ -723,7 +800,7 @@ fn summary(
     let sizes = &configuration.sizes;
     for &shape in configuration.mode.shapes() {
         if shape == Shape::OrderedLayout {
-            out += &layout_summary(sizes, &stats, events);
+            out += &layout_summary(sizes, configuration.widths, &stats, events);
             continue;
         }
         out += &format!(
@@ -891,9 +968,21 @@ fn fit_table(
 
 /// Each arm's cells at both placements, and per placement each arm against
 /// the fastest with whether their ranges are disjoint.
-fn layout_summary(sizes: &[Size], stats: &Stats, events: &[Event]) -> String {
+fn layout_summary(
+    sizes: &[Size],
+    widths: Option<Widths>,
+    stats: &Stats,
+    events: &[Event],
+) -> String {
     let shape = Shape::OrderedLayout;
-    let arms_of = |size| arms(Part::A, shape, size);
+    let arms_of = |size| {
+        arms(
+            Part::A,
+            shape,
+            size,
+            widths.map_or(shape.widths(), Widths::range),
+        )
+    };
     // Large-block offsets mod 64 per arm and placement, over every round.
     let mut offsets: BTreeMap<(Size, Option<Schedule>, Option<Placement>), BTreeSet<usize>> =
         BTreeMap::new();
@@ -1057,6 +1146,8 @@ fn run() -> io::Result<()> {
         output,
         mode,
         order,
+        sizes,
+        widths,
         dry_run,
         budget_minutes,
         last_part,
@@ -1069,11 +1160,12 @@ fn run() -> io::Result<()> {
     } else {
         (ROUNDS, TARGET)
     };
-    let sizes = mode.sizes(order);
+    let sizes = sizes.unwrap_or_else(|| mode.sizes(order));
     let caches = host_caches();
     let configuration = Configuration {
         mode,
         sizes,
+        widths,
         rounds,
         target_ns: target.as_nanos() as u64,
         l1d: caches.l1d,
@@ -1082,7 +1174,7 @@ fn run() -> io::Result<()> {
         cpus_allowed: cpus,
         window: env::var_os("GF2_BENCH_WINDOW").is_some_and(|value| value == "1"),
     };
-    let plan = plan(mode, &configuration.sizes, rounds);
+    let plan = plan(mode, &configuration.sizes, configuration.widths, rounds);
     let record = RunRecord::observe(
         &RepositoryRoot::containing(&env::current_dir()?)?,
         Sha256Digest::of(&serde_json::to_vec(&configuration)?),
@@ -1238,7 +1330,7 @@ mod tests {
         for &shape in Mode::Original.shapes() {
             for order in ORDERS {
                 assert_eq!(
-                    arms(Part::A, shape, Size::square(order)),
+                    arms(Part::A, shape, Size::square(order), shape.widths()),
                     ef2769609_arms(shape, order, usize::MAX),
                     "{shape:?} {order}"
                 );
@@ -1260,11 +1352,13 @@ mod tests {
                 "budget {budget}"
             );
         }
-        assert!(arms(Part::B, Shape::Rref, size).contains(&Some(Schedule {
-            bits: 4,
-            tables: 2,
-            budget: 640
-        })));
+        assert!(
+            arms(Part::B, Shape::Rref, size, Shape::Rref.widths()).contains(&Some(Schedule {
+                bits: 4,
+                tables: 2,
+                budget: 640
+            }))
+        );
     }
 
     #[test]
@@ -1277,7 +1371,10 @@ mod tests {
             for size in sizes {
                 let mut maps = BTreeSet::new();
                 for part in [Part::A, Part::B] {
-                    for schedule in arms(part, shape, size).into_iter().flatten() {
+                    for schedule in arms(part, shape, size, shape.widths())
+                        .into_iter()
+                        .flatten()
+                    {
                         assert!(
                             maps.insert((schedule.bits, tables_map(shape, size, schedule))),
                             "{shape:?} {size} {schedule:?}"
@@ -1329,7 +1426,7 @@ mod tests {
             assert!(ORDERS.into_iter().all(|n| sizes.contains(&Size::square(n))));
             assert!(RECTANGLES.iter().all(|size| sizes.contains(size)));
             assert_eq!(mode.sizes(Some(64)), vec![Size::square(64)]);
-            let plan = plan(mode, &sizes, ROUNDS);
+            let plan = plan(mode, &sizes, None, ROUNDS);
             assert_eq!(plan.len(), sizes.len() * ROUNDS);
             let mut units = BTreeSet::new();
             for (unit, arms) in plan {
@@ -1359,8 +1456,8 @@ mod tests {
         for size in Mode::PleFused.sizes(None) {
             let shape = Shape::PleFused;
             let stride = size.cols / 64;
-            let a = arms(Part::A, shape, size);
-            let b = arms(Part::B, shape, size);
+            let a = arms(Part::A, shape, size, shape.widths());
+            let b = arms(Part::B, shape, size, shape.widths());
             assert_eq!(a[0], None);
             for bits in 1..=10 {
                 let width = |arms: &[Option<Schedule>]| -> Vec<Schedule> {
@@ -1386,7 +1483,7 @@ mod tests {
     fn ordered_layout_times_the_contested_widths_at_both_placements() {
         let sizes = Mode::OrderedLayout.sizes(None);
         assert_eq!(sizes, LAYOUT_SIZES);
-        let plan = plan(Mode::OrderedLayout, &sizes, ROUNDS);
+        let plan = plan(Mode::OrderedLayout, &sizes, None, ROUNDS);
         assert_eq!(plan.len(), sizes.len() * ROUNDS);
         for (unit, arms) in plan {
             assert_eq!(unit.part, Part::A);
@@ -1403,5 +1500,39 @@ mod tests {
             Shape::OrderedLayout.placements(),
             [Some(Placement::Default), Some(Placement::Aligned)]
         );
+    }
+
+    #[test]
+    fn ordered_layout_takes_its_sizes_and_widths_from_options() {
+        let sizes = parse_sizes("512x512,1024x4096").unwrap();
+        assert_eq!(
+            sizes,
+            [
+                Size::square(512),
+                Size {
+                    rows: 1024,
+                    cols: 4096
+                }
+            ]
+        );
+        let widths = parse_widths("6-8").unwrap();
+        let plan = plan(Mode::OrderedLayout, &sizes, Some(widths), 2);
+        assert_eq!(plan.len(), sizes.len() * 2);
+        for (unit, arms) in plan {
+            let row_bytes = (unit.size.cols + unit.size.rows) / 8;
+            assert!(arms
+                .into_iter()
+                .eq([None].into_iter().chain((6..=8).map(|bits| Some(Schedule {
+                    bits,
+                    tables: 1,
+                    budget: row_bytes << bits,
+                })))));
+        }
+        for bad in ["512", "512x", "100x100", "0x64", "512x512,"] {
+            assert_eq!(parse_sizes(bad), None, "{bad}");
+        }
+        for bad in ["6", "8-6", "0-3", "7-11", "a-b"] {
+            assert_eq!(parse_widths(bad), None, "{bad}");
+        }
     }
 }

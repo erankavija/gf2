@@ -9,7 +9,7 @@ modes serve @/issue/bdb6ade1:
 | `ple` | PLE | the default and one budget `r·2^b` per width |
 | `ordered` | ordered column elimination | the default and one table per width |
 | `ple-fused` | PLE | the default and every distinct fused-table schedule per width |
-| `ordered-layout` | ordered column elimination | the default and widths 7 to 9, each at two heap placements |
+| `ordered-layout` | ordered column elimination | the default and widths 7 to 9 (`--widths`), each at two heap placements |
 
 Each cell compares the library default with explicit schedules. A sweep uses
 one seeded matrix per cell and six rounds of at least 200 ms per arm,
@@ -86,7 +86,10 @@ $r$ and $mr$ against L2.
 
 `--mode ordered-layout` times ordered elimination at 1024 × 1024,
 1024 × 4096, 2048 × 2048 and 4096 × 4096, with the library default and widths
-7, 8 and 9. Every arm runs at two heap placements in each round, so all arms
+7, 8 and 9. `--sizes ROWSxCOLS[,ROWSxCOLS...]` (multiples of 64) and
+`--widths FIRST-LAST` (within 1 to 10) replace those sets; the output
+directory records the run's sizes and widths, so a different selection takes
+its own directory. Every arm runs at two heap placements in each round, so all arms
 of a placement see the same row-storage placement:
 
 - **default:** the system allocator, as a caller gets it;
