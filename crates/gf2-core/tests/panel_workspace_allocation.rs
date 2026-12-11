@@ -711,3 +711,61 @@ support::fresh_tuning_test!(
         serial_products(0);
     }
 );
+
+/// Warm order-256 PLE requests of fields whose classical product takes no lent
+/// part, listed under REQ-02 of @/issue/4681d2c3. The output budget is the
+/// permutation and pivot vectors.
+mod listed_fields {
+    use super::*;
+    use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+
+    struct Degree16;
+    impl Gf2mWideConfig<1> for Degree16 {
+        const M: usize = 16;
+        const MODULUS: [u64; 1] = [0x100b];
+    }
+    struct Degree128;
+    impl Gf2mWideConfig<2> for Degree128 {
+        const M: usize = 128;
+        const MODULUS: [u64; 2] = [0x87, 0];
+    }
+
+    fn warm_ple_requests<F: ConstField>(entry: impl Fn(u64) -> F) -> (u64, u64) {
+        let n = 256;
+        let mut a = FieldMatrix::new(n, n, F::zero());
+        for i in 0..n {
+            for j in 0..n {
+                let x = ((i << 16 | j) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                a.set(i, j, entry(x ^ x >> 31));
+            }
+        }
+        release_thread_scratch();
+        a.clone().ple();
+        let input = a.clone();
+        let (_, requests) = count(|| input.ple());
+        (requests.allocations, requests.bytes)
+    }
+
+    #[test]
+    fn warm_ple_requests_of_the_listed_fields() {
+        install_bound(usize::MAX);
+        let outputs = (2 * PLE_ORDER * size_of::<usize>()) as u64;
+        on_serial_worker(|| {
+            // A multiword product declines the hook and runs per cell.
+            let wide = warm_ple_requests(|x| Gf2mWide::<2, Degree128>::new([x, x.rotate_left(7)]));
+            assert_eq!(wide, (2, outputs), "multiword GF(2^128)");
+            // One-word degree 16 packs a_flat, b_flat and the output words per call.
+            let word = warm_ple_requests(|x| Gf2mWide::<1, Degree16>::new([x & 0xffff]));
+            assert!(word.1 > 100 * outputs, "one-word GF(2^16): {word:?}");
+            // The packed-power coordinate and identity vectors of each Schur subtraction.
+            let tower = warm_ple_requests(|x| {
+                carriers::Gf49Tower::new(Fp::new(x % 7), Fp::new((x >> 8) % 7))
+            });
+            assert!(tower.1 > outputs, "tower: {tower:?}");
+            let quotient = warm_ple_requests(carriers::const_quotient::<2, carriers::Gf961>(|s| {
+                Fp::new(s % 31)
+            }));
+            assert!(quotient.1 > outputs, "quotient: {quotient:?}");
+        });
+    }
+}
