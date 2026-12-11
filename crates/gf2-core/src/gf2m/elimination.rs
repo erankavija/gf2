@@ -374,7 +374,10 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
 /// Solves `a · x = rhs` in place on the packed right-hand sides `rhs`, `n`
 /// bytes per row, numbering the elements of `a` by `encode`. Declines with
 /// `None` where `encode` does.
-#[inline(always)]
+///
+/// Not inlined: inside its callers the loop's live values raise the register
+/// pressure of their pack and scatter loops.
+#[inline(never)]
 fn substitute<F: FiniteField, const UPPER: bool>(
     a: &MatView<'_, F>,
     rhs: &mut [u8],
