@@ -4010,6 +4010,8 @@ mod tests {
         }
 
         carrier_boundaries!(prime, Fp::<7>::zero());
+        carrier_boundaries!(byte_prime, Fp::<251>::zero());
+        carrier_boundaries!(medium_prime, Fp::<65521>::zero());
         carrier_boundaries!(mersenne31, Fp::<MERSENNE_31>::zero());
         carrier_boundaries!(binary, Gf2m8::zero());
         carrier_boundaries!(quadratic, QuadraticExt::<Beta3>::zero());
