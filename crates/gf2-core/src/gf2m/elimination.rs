@@ -126,6 +126,14 @@ pub(super) fn view_in_field<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_
     (0..view.rows()).all(|i| view.row_slice(i).iter().all(|v| v.in_field(w)))
 }
 
+/// The three byte buffers of the lent part's scratch for a whole product, or
+/// `None` for a lone call.
+pub(super) fn lent_bytes<F: FiniteField>(
+    lent: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+) -> Option<&mut [Vec<u8>; 3]> {
+    lent.map(|part| &mut part.get::<Scratch<F>>().bytes)
+}
+
 /// Appends the bytes of `view` in row-major order and reports whether every
 /// element belongs to the field `w` identifies.
 fn pack<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>, packed: &mut Vec<u8>) -> bool {

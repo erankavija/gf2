@@ -430,7 +430,6 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         out: &mut [Self],
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        let _ = scratch;
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }
@@ -442,6 +441,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
             Self::as_byte_slice(b_t),
             Self::as_byte_slice_mut_unchecked(out),
             false,
+            super::byte_table::lent_bytes::<Self>(scratch).map(|[_, right, _]| right),
         );
         true
     }

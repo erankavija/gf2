@@ -852,6 +852,7 @@ impl Gf2mField_ {
             b_t,
             c,
             self.params.scalar_dispatch(),
+            None,
         );
     }
 
@@ -1669,7 +1670,6 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         out: &mut [Self],
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        let _ = scratch;
         let Some(context) = a.first() else {
             return false;
         };
@@ -1697,6 +1697,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             crate::gf2m::Gf256GemmBlocking::structural(),
             |source| source.value.as_u64_truncated() as u8,
             |destination, product| destination.value = V::from_u64(u64::from(product)),
+            super::byte_table::lent_bytes::<Self>(scratch),
         );
         true
     }

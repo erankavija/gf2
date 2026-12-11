@@ -955,7 +955,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         out: &mut [Self],
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        let _ = scratch;
         if let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             Cfg::M,
             N == 1,
@@ -972,6 +971,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
                 crate::gf2m::Gf256GemmBlocking::structural(),
                 |source| source.words[0] as u8,
                 |destination, product| destination.words[0] = u64::from(product),
+                super::byte_table::lent_bytes::<Self>(scratch),
             );
             return true;
         }

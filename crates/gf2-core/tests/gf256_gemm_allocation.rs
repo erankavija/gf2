@@ -100,3 +100,28 @@ fn narrow_quartic_product_uses_less_scratch_than_a_byte_per_left_entry() {
     );
     assert!(out.iter().all(|value| value.words() == &[3]));
 }
+
+#[test]
+fn a_lent_part_serves_the_warm_element_and_wide_products() {
+    fn check<F: FiniteField>(value: impl Fn(u64) -> F) {
+        let (a, b_t, mut out) = operands(value);
+        let (m, k, n) = SHAPE;
+        let mut part = Default::default();
+        let mut product = |out: &mut [F], lend: bool| {
+            let loan = lend.then_some(&mut part);
+            F::try_simd_gemm_classical(&a, &b_t, m, k, n, out, loan)
+        };
+        assert!(product(&mut out, true));
+        let (accepted, warm) = count(|| product(&mut out, true));
+        assert!(accepted);
+        assert!(warm.is_zero(), "warm lent product: {warm:?}");
+        let lent = out.clone();
+        let (accepted, own) = count(|| product(&mut out, false));
+        assert!(accepted);
+        assert_eq!(own.allocations + own.reallocations, 3, "{own:?}");
+        assert_eq!(out, lent);
+    }
+    let field = Gf2mField::new(8, 0x11d);
+    check(|v| field.element(v));
+    check(Gf2mWide::<1, Poly11d>::from_u64);
+}
