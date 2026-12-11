@@ -7,6 +7,7 @@ use super::newton_john::{PackedResidue, TypeWitness};
 use super::wide_config::scalar_dispatch;
 use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, UnitDiag};
 use crate::field::FiniteField;
+use gf2_kernels_simd::gf256_region::{Gf256RegionFns, SplitTable};
 
 /// Byte conversion is valid after the carrier admits its degree and width.
 /// A runtime carrier's hooks check its witness before entering this module.
@@ -299,7 +300,7 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: &mut Scratch<F>,
-    diagonal: crate::field::matrix::UnitDiag,
+    diagonal: UnitDiag,
 ) -> Option<()> {
     use crate::field::{CoordinateLayout, PlePanelLane, PresentationCoordinates};
 
@@ -357,29 +358,9 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
             rhs.push(codec.encode_u16_unchecked(v)? as u8);
         }
     }
-    for step in 0..m {
-        let i = if UPPER { m - 1 - step } else { step };
-        let (before, tail) = rhs.split_at_mut(i * n);
-        let (pivot, after) = tail.split_at_mut(n);
-        let diag = &a.row_slice(i)[i];
-        if diagonal == crate::field::matrix::UnitDiag::Stored && !diag.is_one() {
-            let inv = diag.inv().unwrap_or_else(|| {
-                let op = if UPPER { "trsm_upper" } else { "trsm_lower" };
-                panic!("{op}: zero pivot at A[{i}, {i}] = 0 — matrix is singular");
-            });
-            (region.scale)(
-                &tables[usize::from(codec.encode_u16_unchecked(&inv)?)],
-                pivot,
-            );
-        }
-        let (start, remaining) = if UPPER { (0, before) } else { (i + 1, after) };
-        for (k, row) in remaining.chunks_exact_mut(n).enumerate() {
-            let coeff = codec.encode_u16_unchecked(&a.row_slice(start + k)[i])?;
-            if coeff != 0 {
-                (region.mul_add)(&tables[usize::from(coeff)], pivot, row);
-            }
-        }
-    }
+    substitute::<F, UPPER>(a, &mut rhs, n, tables, region, diagonal, |v| {
+        codec.encode_u16_unchecked(v)
+    })?;
     for (i, row) in rhs.chunks_exact(n).enumerate() {
         for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
             dst.clone_from(&table[usize::from(v)]);
@@ -387,6 +368,43 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     }
     scratch.elements = elements;
     scratch.bytes[0] = rhs;
+    Some(())
+}
+
+/// Solves `a · x = rhs` in place on the packed right-hand sides `rhs`, `n`
+/// bytes per row, numbering the elements of `a` by `encode`. Declines with
+/// `None` where `encode` does.
+#[inline(always)]
+fn substitute<F: FiniteField, const UPPER: bool>(
+    a: &MatView<'_, F>,
+    rhs: &mut [u8],
+    n: usize,
+    tables: &[SplitTable],
+    region: &Gf256RegionFns,
+    diagonal: UnitDiag,
+    encode: impl Fn(&F) -> Option<u16>,
+) -> Option<()> {
+    let m = a.rows();
+    for step in 0..m {
+        let i = if UPPER { m - 1 - step } else { step };
+        let (before, tail) = rhs.split_at_mut(i * n);
+        let (pivot, after) = tail.split_at_mut(n);
+        let diag = &a.row_slice(i)[i];
+        if diagonal == UnitDiag::Stored && !diag.is_one() {
+            let inv = diag.inv().unwrap_or_else(|| {
+                let op = if UPPER { "trsm_upper" } else { "trsm_lower" };
+                panic!("{op}: zero pivot at A[{i}, {i}] = 0 — matrix is singular");
+            });
+            (region.scale)(&tables[usize::from(encode(&inv)?)], pivot);
+        }
+        let (start, remaining) = if UPPER { (0, before) } else { (i + 1, after) };
+        for (k, row) in remaining.chunks_exact_mut(n).enumerate() {
+            let coeff = encode(&a.row_slice(start + k)[i])?;
+            if coeff != 0 {
+                (region.mul_add)(&tables[usize::from(coeff)], pivot, row);
+            }
+        }
+    }
     Some(())
 }
 
@@ -427,30 +445,11 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
         scratch.bytes[0] = rhs;
         return false;
     }
-    // The substitution of `triangular`, which keeps its own copy so the const
-    // carriers' leaf code stays unchanged (the REQ-13 count guard of
-    // @/issue/25775b93).
-    let (region, tables) = (crate::gf256_region(false), F::tables(w));
-    for step in 0..m {
-        let i = if UPPER { m - 1 - step } else { step };
-        let (before, tail) = rhs.split_at_mut(i * n);
-        let (pivot, after) = tail.split_at_mut(n);
-        let diag = &a.row_slice(i)[i];
-        if diagonal == UnitDiag::Stored && !diag.is_one() {
-            let inv = diag.inv().unwrap_or_else(|| {
-                let op = if UPPER { "trsm_upper" } else { "trsm_lower" };
-                panic!("{op}: zero pivot at A[{i}, {i}] = 0 — matrix is singular");
-            });
-            (region.scale)(&tables[usize::from(inv.byte())], pivot);
-        }
-        let (start, remaining) = if UPPER { (0, before) } else { (i + 1, after) };
-        for (k, row) in remaining.chunks_exact_mut(n).enumerate() {
-            let coeff = a.row_slice(start + k)[i].byte();
-            if coeff != 0 {
-                (region.mul_add)(&tables[usize::from(coeff)], pivot, row);
-            }
-        }
-    }
+    let region = crate::gf256_region(false);
+    let solved = substitute::<F, UPPER>(a, &mut rhs, n, F::tables(w), region, diagonal, |v| {
+        Some(u16::from(v.byte()))
+    });
+    debug_assert!(solved.is_some());
     for (i, row) in rhs.chunks_exact(n).enumerate() {
         for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
             dst.set_byte::<false>(w, v);
