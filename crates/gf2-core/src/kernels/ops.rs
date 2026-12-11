@@ -71,6 +71,35 @@ pub fn resolve_extend_table_rows(word_len: usize) -> gf2_kernels_simd::ExtendTab
     )
 }
 
+/// The SIMD kernel [`resolve_extend_table_rows`] selects for `word_len`-word
+/// table rows, or `None` below the threshold. A loop over extensions resolves
+/// once and passes the result to [`extend_table_rows`].
+#[inline]
+#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
+pub(crate) fn extend_table_kernel(word_len: usize) -> Option<gf2_kernels_simd::ExtendTableRowsFn> {
+    #[cfg(feature = "simd")]
+    if let Some(backend) = crate::kernels::simd::simd_for(word_len) {
+        return Some(backend.fns.extend_table_rows_fn);
+    }
+    None
+}
+
+/// Extends a table with the `kernel` from [`extend_table_kernel`]. Without one
+/// the portable loop is called directly and inlines into the caller.
+#[inline(always)]
+pub(crate) fn extend_table_rows(
+    kernel: Option<gf2_kernels_simd::ExtendTableRowsFn>,
+    table: &mut [u64],
+    table_stride: usize,
+    bit: usize,
+    pivot: &[u64],
+) {
+    match kernel {
+        Some(kernel) => kernel(table, table_stride, bit, pivot),
+        None => gf2_kernels_simd::extend_table_rows_scalar(table, table_stride, bit, pivot),
+    }
+}
+
 /// Returns the [`gf2_kernels_simd::XorTableRowsFn`] for `word_len`-word rows
 /// at the threshold of [`resolve_xor_inplace`]. The pivot window and XOR
 /// suffix have independent starts, and table entries may have a padded stride.

@@ -627,12 +627,14 @@ fn fused_elimination(
                 table[..table_stride].fill(0);
             }
             let mut pivot_mask = 0;
+            let extend = extend_kernel(table_stride);
             for (row, &col) in stripe.clone().zip(&pivots[stripe.clone()]) {
                 let pos = col - lo;
                 pivot_mask |= 1u64 << pos;
                 let group = pos / bits;
                 let table = &mut tables[group * entries * table_stride..][..entries * table_stride];
                 extend_table_suffix(
+                    extend,
                     table,
                     table_stride,
                     pos % bits,
@@ -666,13 +668,28 @@ fn fused_elimination(
 
 /// Setting `bit` adds `pivot` to each combination of lower bits.
 #[inline]
-pub(super) fn extend_table(table: &mut [u64], bit: usize, pivot: &[u64]) {
-    extend_table_suffix(table, pivot.len(), bit, pivot);
+pub(super) fn extend_table(kernel: ExtendKernel, table: &mut [u64], bit: usize, pivot: &[u64]) {
+    extend_table_suffix(kernel, table, pivot.len(), bit, pivot);
+}
+
+/// The kernel for tables of `words`-word rows, resolved once per loop of
+/// extensions.
+pub(super) type ExtendKernel = Option<gf2_kernels_simd::ExtendTableRowsFn>;
+
+#[inline]
+pub(super) fn extend_kernel(words: usize) -> ExtendKernel {
+    crate::kernels::ops::extend_table_kernel(words)
 }
 
 #[inline]
-fn extend_table_suffix(table: &mut [u64], words: usize, bit: usize, pivot: &[u64]) {
-    crate::kernels::ops::resolve_extend_table_rows(words)(table, words, bit, pivot);
+fn extend_table_suffix(
+    kernel: ExtendKernel,
+    table: &mut [u64],
+    words: usize,
+    bit: usize,
+    pivot: &[u64],
+) {
+    crate::kernels::ops::extend_table_rows(kernel, table, words, bit, pivot);
 }
 
 fn tail_has_nonzero_from(work: &EliminationRows<'_>, start_row: usize, start_col: usize) -> bool {
@@ -777,13 +794,20 @@ impl SingleTableUpdate {
         #[cfg(test)]
         tests::observe_layout(table, table_stride, false);
         table[..table_stride].fill(0);
+        let extend = extend_kernel(table_stride);
         for bit in 0..bits {
             let row = if packed && first > last {
                 end - 1 - bit
             } else {
                 start + bit
             };
-            extend_table_suffix(table, table_stride, bit, &work.row_words(row)[first_word..]);
+            extend_table_suffix(
+                extend,
+                table,
+                table_stride,
+                bit,
+                &work.row_words(row)[first_word..],
+            );
         }
         self.taps.clear();
         if !packed {

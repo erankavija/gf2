@@ -37,22 +37,18 @@ pub type XorTableRowsFn = fn(
 pub type ExtendTableRowsFn = fn(table: &mut [u64], table_stride: usize, bit: usize, pivot: &[u64]);
 
 /// Applies the [`ExtendTableRowsFn`] checks and returns the row count `2^bit`.
+#[inline]
 pub(crate) fn checked_extend(table: usize, table_stride: usize, bit: usize, pivot: usize) -> usize {
     assert!(
         pivot <= table_stride,
         "extend_table_rows: pivot of {pivot} words exceeds the row stride {table_stride}"
     );
-    let rows = u32::try_from(bit)
-        .ok()
-        .and_then(|bit| 1usize.checked_shl(bit))
-        .filter(|rows| {
-            rows.checked_mul(2)
-                .and_then(|rows| rows.checked_mul(table_stride))
-                .is_some_and(|words| table >= words)
-        });
-    rows.unwrap_or_else(|| {
-        panic!("extend_table_rows: {table} words do not hold 2^({bit} + 1) rows of {table_stride}")
-    })
+    // `table >= stride * 2^(bit + 1)` as a shift, which cannot overflow.
+    assert!(
+        bit < usize::BITS as usize - 1 && table >> (bit + 1) >= table_stride,
+        "extend_table_rows: {table} words do not hold 2^({bit} + 1) rows of {table_stride}"
+    );
+    1 << bit
 }
 
 /// Portable [`ExtendTableRowsFn`].
@@ -60,6 +56,7 @@ pub(crate) fn checked_extend(table: usize, table_stride: usize, bit: usize, pivo
 /// # Panics
 ///
 /// As [`ExtendTableRowsFn`].
+#[inline(always)]
 pub fn extend_table_rows_scalar(table: &mut [u64], table_stride: usize, bit: usize, pivot: &[u64]) {
     let rows = checked_extend(table.len(), table_stride, bit, pivot.len());
     if pivot.is_empty() {
@@ -71,8 +68,11 @@ pub fn extend_table_rows_scalar(table: &mut [u64], table_stride: usize, bit: usi
         .chunks_exact(table_stride)
         .zip(upper.chunks_exact_mut(table_stride))
     {
-        for ((dst, prev), pivot) in dst[skip..].iter_mut().zip(&prev[skip..]).zip(pivot) {
-            *dst = prev ^ pivot;
+        let prev = &prev[skip..];
+        let dst = &mut dst[skip..];
+        for i in 0..pivot.len() {
+            let word = if skip == 0 { i } else { pivot.len() - 1 - i };
+            dst[word] = prev[word] ^ pivot[word];
         }
     }
 }
