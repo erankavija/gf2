@@ -492,14 +492,3 @@ fn extend_table_rows_rejects_invalid_shapes_before_updating() {
         }
     });
 }
-
-#[test]
-fn extend_table_rows_selects_the_detected_kernel() {
-    use gf2_core::kernels::ops::{popcount_route, resolve_extend_table_rows, PopcountRoute};
-    let simd = popcount_route(8) != PopcountRoute::Scalar;
-    let expected = match (simd, gf2_kernels_simd::detect()) {
-        (true, Some(fns)) => fns.extend_table_rows_fn,
-        _ => gf2_kernels_simd::extend_table_rows_scalar,
-    };
-    assert!(std::ptr::fn_addr_eq(resolve_extend_table_rows(8), expected));
-}

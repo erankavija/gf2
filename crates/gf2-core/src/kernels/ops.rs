@@ -10,13 +10,20 @@
 /// threshold is the installed `bit_backend.simd_min_words`, or the detected
 /// bundle's vector width without one.
 #[inline]
-#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
 fn resolve<F>(word_len: usize, simd: fn(&gf2_kernels_simd::LogicalFns) -> F, scalar: F) -> F {
+    resolve_simd(word_len, simd).unwrap_or(scalar)
+}
+
+/// The SIMD entry `resolve` picks, or `None` below the threshold or without a
+/// detected bundle.
+#[inline]
+#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
+fn resolve_simd<F>(word_len: usize, simd: fn(&gf2_kernels_simd::LogicalFns) -> F) -> Option<F> {
     #[cfg(feature = "simd")]
     if let Some(backend) = crate::kernels::simd::simd_for(word_len) {
-        return simd(&backend.fns);
+        return Some(simd(&backend.fns));
     }
-    scalar
+    None
 }
 
 /// In-place XOR resolved by [`resolve_xor_inplace`] for one word width, so a
@@ -60,28 +67,12 @@ pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
     )
 }
 
-/// Returns the [`gf2_kernels_simd::ExtendTableRowsFn`] for `word_len`-word
-/// table rows at the threshold of [`resolve_xor_inplace`].
+/// The SIMD table-extension kernel for `word_len`-word table rows, at the
+/// threshold of [`resolve_xor_inplace`], or `None` below it. A loop over
+/// extensions resolves once and passes the result to [`extend_table_rows`].
 #[inline]
-pub fn resolve_extend_table_rows(word_len: usize) -> gf2_kernels_simd::ExtendTableRowsFn {
-    resolve(
-        word_len,
-        |fns| fns.extend_table_rows_fn,
-        gf2_kernels_simd::extend_table_rows_scalar,
-    )
-}
-
-/// The SIMD kernel [`resolve_extend_table_rows`] selects for `word_len`-word
-/// table rows, or `None` below the threshold. A loop over extensions resolves
-/// once and passes the result to [`extend_table_rows`].
-#[inline]
-#[cfg_attr(not(feature = "simd"), allow(unused_variables))]
 pub(crate) fn extend_table_kernel(word_len: usize) -> Option<gf2_kernels_simd::ExtendTableRowsFn> {
-    #[cfg(feature = "simd")]
-    if let Some(backend) = crate::kernels::simd::simd_for(word_len) {
-        return Some(backend.fns.extend_table_rows_fn);
-    }
-    None
+    resolve_simd(word_len, |fns| fns.extend_table_rows_fn)
 }
 
 /// Extends a table with the `kernel` from [`extend_table_kernel`]. Without one
@@ -698,6 +689,22 @@ mod tests {
                     "count_ones, {len} bits"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn extend_table_kernel_selects_the_detected_kernel() {
+        let simd = popcount_route(8) != PopcountRoute::Scalar;
+        match (simd, gf2_kernels_simd::detect(), extend_table_kernel(8)) {
+            (true, Some(fns), Some(kernel)) => {
+                assert!(std::ptr::fn_addr_eq(kernel, fns.extend_table_rows_fn))
+            }
+            (false, _, None) | (_, None, None) => {}
+            (simd, detected, kernel) => panic!(
+                "simd route {simd}, detected {}, kernel {}",
+                detected.is_some(),
+                kernel.is_some()
+            ),
         }
     }
 }
