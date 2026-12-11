@@ -669,7 +669,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
     ) -> Option<usize> {
         Self::simd_ple_panel_lane(None)?;
         assert_eq!(perm.len(), m);
-        Some(super::elimination::with_scratch(scratch, (), |(), s| {
+        super::elimination::with_scratch(scratch, (), |(), s| {
             super::elimination::ple_panel(
                 TypeWitness::new(),
                 matrix,
@@ -679,7 +679,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
                 pivot_cols,
                 s,
             )
-        }))
+        })
     }
 
     #[cfg(not(verify_lean))]

@@ -1468,7 +1468,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         pivot_cols: &mut Vec<usize>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
-        use super::elimination::{ple_panel, with_scratch, OUTSIDE_FIELD};
+        use super::elimination::{ple_panel, with_scratch};
 
         if m == 0 || col_lo == col_hi {
             return None;
@@ -1478,10 +1478,9 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         assert_eq!(perm.len(), m);
         // The sample borrows `matrix`, which the panel then borrows mutably.
         let witness = sample.clone();
-        let rank = with_scratch(scratch, &witness, |w, s| {
+        with_scratch(scratch, &witness, |w, s| {
             ple_panel(w, matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
-        });
-        (rank != OUTSIDE_FIELD).then_some(rank)
+        })
     }
 
     /// Declines, before writing, unless every element of `a`, `b` and `out`

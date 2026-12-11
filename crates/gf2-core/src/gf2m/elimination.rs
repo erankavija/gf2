@@ -109,9 +109,7 @@ impl<F: FiniteField> crate::field::panel_gemm::RetainedWorkspace for Scratch<F> 
 
 /// Runs `f` on the scratch lent by the caller, or on fresh buffers.
 /// Passing `witness` as an argument keeps a const carrier's zero-sized
-/// witness out of the closure's captures, so its hooks compile to the same
-/// instructions as the witnessless code (the REQ-13 count guard of
-/// @/issue/25775b93).
+/// witness out of the closure's captures.
 pub(super) fn with_scratch<F: FiniteField, W, R>(
     lent: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     witness: W,
@@ -192,12 +190,9 @@ pub(super) fn schur<F: ByteCarrier>(
     true
 }
 
-/// The result of [`ple_panel`] when an element of the window lies outside the
-/// field `w` identifies; nothing was written. A `usize` result, rather than an
-/// `Option`, keeps the const carriers' panel code unchanged (the REQ-13 count
-/// guard of @/issue/25775b93).
-pub(super) const OUTSIDE_FIELD: usize = usize::MAX;
-
+/// Runs a panel PLE on the packed window, returning its rank, or `None` before
+/// any write when an element of the window lies outside the field `w`
+/// identifies.
 pub(super) fn ple_panel<F: ByteCarrier>(
     w: F::Witness<'_>,
     matrix: &mut [F],
@@ -206,10 +201,10 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
     scratch: &mut Scratch<F>,
-) -> usize {
+) -> Option<usize> {
     let (m, width) = (perm.len(), cols.len());
     if m == 0 || width == 0 {
-        return 0;
+        return Some(0);
     }
     let region = crate::gf256_region(false);
     let strip = region.gemm_strip;
@@ -238,7 +233,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     }
     if !in_field {
         scratch.panel = storage;
-        return OUTSIDE_FIELD;
+        return None;
     }
     let small;
     let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {
@@ -291,7 +286,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
         }
     }
     scratch.panel = storage;
-    rank
+    Some(rank)
 }
 
 /// Solves an admitted triangular leaf with one pack of its right-hand sides.
