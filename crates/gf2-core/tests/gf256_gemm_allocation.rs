@@ -1,4 +1,7 @@
 //! Scratch allocation bounds for binary-extension dense products.
+//!
+//! Every route the classical GEMM hook admits is bound by these tests, including
+//! a byte route added later.
 
 #![cfg(feature = "test-support")]
 

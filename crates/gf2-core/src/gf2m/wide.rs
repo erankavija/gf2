@@ -860,6 +860,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         out: &mut [Self],
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        // @/issue/4681d2c3 lists the allocation sites of this hook. Its PLE,
+        // rref, inverse and solve probes never reached it.
         let _ = scratch;
         use crate::gf2m::byte_table::{gemm_region_padded, gf256_table_dispatch, GemmShape};
         use crate::tuning;
