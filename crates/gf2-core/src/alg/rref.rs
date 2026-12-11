@@ -769,6 +769,25 @@ impl SingleTableUpdate {
         pivots: &[usize],
         first_word: usize,
     ) {
+        // An indirect call in the table-build loop, even one never taken,
+        // makes the inlined portable extension cost about 16 more
+        // instructions per table row, so the sub-threshold stripe runs an
+        // instance without it.
+        let table_stride = (work.stride - first_word).next_multiple_of(work.alignment);
+        match extend_kernel(table_stride) {
+            None => self.eliminate_with::<false>(None, work, start, pivots, first_word),
+            kernel => self.eliminate_with::<true>(kernel, work, start, pivots, first_word),
+        }
+    }
+
+    fn eliminate_with<const SIMD: bool>(
+        &mut self,
+        extend: ExtendKernel,
+        work: &mut EliminationRows<'_>,
+        start: usize,
+        pivots: &[usize],
+        first_word: usize,
+    ) {
         let bits = pivots.len();
         let stride = work.stride;
         let table_stride = (stride - first_word).next_multiple_of(work.alignment);
@@ -794,7 +813,7 @@ impl SingleTableUpdate {
         #[cfg(test)]
         tests::observe_layout(table, table_stride, false);
         table[..table_stride].fill(0);
-        let extend = extend_kernel(table_stride);
+        let extend = if SIMD { extend } else { None };
         for bit in 0..bits {
             let row = if packed && first > last {
                 end - 1 - bit
