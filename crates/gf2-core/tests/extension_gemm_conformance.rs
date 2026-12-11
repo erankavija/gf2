@@ -151,6 +151,52 @@ fn prime_gemm_hook_workspace_conformance() {
     check::<P62>();
 }
 
+/// Every whole-product prime route runs on a lent part and on fresh buffers
+/// with the same results, across the word-boundary orders and the wide shapes
+/// that select the float cascades.
+#[cfg(feature = "simd")]
+#[test]
+fn prime_routes_agree_with_and_without_a_loan() {
+    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+
+    fn check<const P: u64>(wide: &[(usize, usize, usize)]) {
+        let square = SHAPES.into_iter().map(|n| (n, n, n));
+        let shapes: Vec<_> = square.chain(wide.iter().copied()).collect();
+        let cases = shapes.iter().map(|&(m, k, n)| {
+            let mut a = matrix(m, k, 21, &Fp::zero(), &coordinate::<P>);
+            if m > 0 {
+                a.row_mut(m - 1).fill(Fp::zero());
+            }
+            let b = matrix(k, n, 23, &Fp::zero(), &coordinate::<P>);
+            let expected = prime_schoolbook(&a, &b);
+            (a, b, expected)
+        });
+        gemm_hooks::check(cases, &Fp::<P>::one());
+        let mut part = Default::default();
+        for (m, k, n) in shapes {
+            let a = vec![Fp::<P>::one(); m * k];
+            let b_t = vec![Fp::<P>::one(); n * k];
+            let mut out = vec![Fp::<P>::zero(); m * n];
+            let (accepted, observed) = observe_gemm(|| {
+                Fp::<P>::try_simd_gemm_classical(&a, &b_t, m, k, n, &mut out, Some(&mut part))
+            });
+            let route = prime_gemm_route::<P>(m, k, n);
+            if accepted && !matches!(route, PrimeGemmRoute::Digits(_) | PrimeGemmRoute::Deferred) {
+                assert_eq!(observed.prime_route(), Some(route), "{m}×{k}×{n}");
+            }
+        }
+    }
+
+    // Byte lanes, the f32 cascade, the u16 panel, the f64 cascade and the
+    // Mersenne31 dot, strip and panel routes.
+    check::<7>(&[(2, 65, 512)]);
+    check::<251>(&[(2, 65, 512), (3, 64, 1024)]);
+    check::<257>(&[(2, 65, 512)]);
+    check::<65521>(&[(3, 64, 600)]);
+    check::<{ (1 << 31) - 1 }>(&[(2, 65, 512), (8, 300, 100)]);
+    check::<65537>(&[(64, 1024, 64)]);
+}
+
 #[test]
 fn byte_lane_conversion_matches_scalar() {
     prime_gemm_boundaries::<3>();

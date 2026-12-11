@@ -43,7 +43,6 @@ fn warm_byte_lane_product_reuses_packed_storage() {
 }
 
 #[test]
-#[ignore = "slow: classical GEMM packing joins the loan in stage 2 of @/issue/4681d2c3"]
 fn classical_gemm_pack_belongs_to_each_loan() {
     fn check<F: ConstField>() {
         release_thread_scratch();
@@ -83,10 +82,15 @@ fn classical_gemm_pack_belongs_to_each_loan() {
     }
 
     on_serial_worker(|| {
+        check::<Fp<7>>();
         check::<Fp<251>>();
         #[cfg(feature = "simd")]
-        check::<Fp<65521>>();
+        {
+            check::<Fp<65521>>();
+            check::<Fp<2_147_483_647>>();
+        }
         check::<Gf256<Poly11d>>();
+        check::<gf2_core::gf2m::Gf2mWide<1, Poly11d>>();
     });
 }
 
