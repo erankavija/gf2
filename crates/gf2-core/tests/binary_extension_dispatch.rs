@@ -568,7 +568,183 @@ fn check_runtime_declines<F: FiniteField>(sample: F) {
         &mut out.submat_mut(.., ..),
         None,
     ));
+    for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
+        assert!(!leaf::<F, true>(&a, &mut out, diagonal));
+        assert!(!leaf::<F, false>(&a, &mut out, diagonal));
+    }
     assert_eq!(out, a);
+}
+
+fn bytes<F: FiniteField>(m: &FieldMatrix<F>, byte: impl Fn(&F) -> u8) -> Vec<u8> {
+    (0..m.rows())
+        .flat_map(|i| m.row(i).iter().map(&byte))
+        .collect()
+}
+
+/// Offers `a · x = b` to the triangular leaf hook, which solves in place of `b`.
+fn leaf<F: FiniteField, const UPPER: bool>(
+    a: &FieldMatrix<F>,
+    b: &mut FieldMatrix<F>,
+    diagonal: UnitDiag,
+) -> bool {
+    F::try_triangular_leaf::<UPPER>(&a.submat(.., ..), &mut b.submat_mut(.., ..), None, diagonal)
+}
+
+/// A seeded `n × n` matrix over GF(2^8) whose diagonal is nonzero, or zero in
+/// every third row when `singular`. The triangle a solve leaves unread keeps
+/// its seeded entries.
+fn triangular_fixture(n: usize, singular: bool) -> FieldMatrix<Gf256<Poly11d>> {
+    let mut a = field_matrix_from_seed(&Gf256::<Poly11d>::zero(), n, n, 0x13);
+    for i in 0..n {
+        let diagonal = if singular && i % 3 == 1 {
+            0
+        } else {
+            a.get(i, i).value().max(1)
+        };
+        a.set(i, i, Gf256::new(diagonal));
+    }
+    a
+}
+
+fn check_runtime_leaf<const UPPER: bool>(
+    field: &Gf2mField,
+    a: &FieldMatrix<Gf256<Poly11d>>,
+    b: &FieldMatrix<Gf256<Poly11d>>,
+    diagonal: UnitDiag,
+) {
+    let to_runtime = |m: &FieldMatrix<Gf256<Poly11d>>| {
+        map_matrix(m, field.element(0), |x| field.element(x.value().into()))
+    };
+    let solve = |a: FieldMatrix<Gf2mElement>, b: FieldMatrix<Gf2mElement>| {
+        std::panic::catch_unwind(move || {
+            let mut x = b;
+            let used = leaf::<_, UPPER>(&a, &mut x, diagonal);
+            (used, bytes(&x, |v| v.value() as u8))
+        })
+        .map_err(|_| ())
+    };
+    let constant = std::panic::catch_unwind(|| {
+        let mut x = b.clone();
+        let used = leaf::<_, UPPER>(a, &mut x, diagonal);
+        (used, bytes(&x, |v| v.value()))
+    })
+    .map_err(|_| ());
+    let runtime = solve(to_runtime(a), to_runtime(b));
+    let n = a.rows();
+    let context = format!("upper {UPPER}, order {n}, {diagonal:?}");
+    assert_eq!(runtime, constant, "{context}");
+    if n == 65 && !runtime.as_ref().is_err() {
+        assert_eq!(runtime.as_ref().map(|r| r.0), Ok(true), "{context}");
+    }
+    if let Ok((false, x)) = &runtime {
+        assert_eq!(x, &bytes(b, |v| v.value()));
+    }
+    // The generic substitution of the scalar-dispatch field agrees.
+    if diagonal == UnitDiag::Stored && matches!(runtime, Ok((true, _))) {
+        let scalar = field.clone().with_scalar_dispatch(true);
+        let a = map_matrix(a, scalar.element(0), |x| scalar.element(x.value().into()));
+        let mut x = map_matrix(b, scalar.element(0), |x| scalar.element(x.value().into()));
+        if UPPER {
+            gf2_core::field::triangular::trsm_upper(a.submat(.., ..), x.submat_mut(.., ..));
+        } else {
+            gf2_core::field::triangular::trsm_lower(a.submat(.., ..), x.submat_mut(.., ..));
+        }
+        let generic = bytes(&x, |v| v.value() as u8);
+        assert_eq!(runtime.map(|r| r.1), Ok(generic), "{context}");
+    }
+}
+
+#[test]
+fn runtime_degree_eight_takes_packed_triangular_leaf() {
+    with_gf256_classical_for_test(true, || {
+        let field = Gf2mField::new(8, 0x11d);
+        for n in [0usize, 1, 63, 64, 65] {
+            let b = field_matrix_from_seed(&Gf256::<Poly11d>::zero(), n, n + 2, 0x31);
+            for singular in [false, true] {
+                let a = triangular_fixture(n, singular);
+                for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
+                    check_runtime_leaf::<true>(&field, &a, &b, diagonal);
+                    check_runtime_leaf::<false>(&field, &a, &b, diagonal);
+                }
+            }
+        }
+    });
+}
+
+/// Writes `cell` at `(row, col)` of the triangle an `UPPER` solve reads.
+fn set_read<F: FiniteField, const UPPER: bool>(
+    a: &mut FieldMatrix<F>,
+    (row, col): (usize, usize),
+    cell: F,
+) {
+    if UPPER {
+        a.set(col, row, cell);
+    } else {
+        a.set(row, col, cell);
+    }
+}
+
+fn check_runtime_leaf_contexts<const UPPER: bool>() {
+    let field = Gf2mField::new(8, 0x11d);
+    let n = 65;
+    let to_runtime = |m: &FieldMatrix<Gf256<Poly11d>>| {
+        map_matrix(m, field.element(0), |x| field.element(x.value().into()))
+    };
+    let a = to_runtime(&triangular_fixture(n, false));
+    let b = to_runtime(&field_matrix_from_seed(
+        &Gf256::<Poly11d>::zero(),
+        n,
+        n + 2,
+        0x31,
+    ));
+    // `(row, col)` with `row >= col` lies in the lower triangle.
+    let in_a = [(0, 0), (n / 2, n / 2), (n - 1, 0), (n / 2, n / 4)];
+    let in_b = [(n / 2, n / 2), (0, n + 1), (n - 1, 0)];
+    let run = |a: &FieldMatrix<Gf2mElement>, b: &FieldMatrix<Gf2mElement>| {
+        let mut x = b.clone();
+        (leaf::<_, UPPER>(a, &mut x, UnitDiag::Stored), x)
+    };
+    let expected = run(&a, &b);
+    assert!(expected.0);
+    for at in in_a {
+        let mut foreign_a = a.clone();
+        let cell = foreign(&field);
+        set_read::<_, UPPER>(&mut foreign_a, at, cell);
+        assert_eq!(run(&foreign_a, &b), (false, b.clone()), "a at {at:?}");
+    }
+    for (row, col) in in_b {
+        let mut foreign_b = b.clone();
+        foreign_b.set(row, col, foreign(&field));
+        assert_eq!(
+            run(&a, &foreign_b),
+            (false, foreign_b.clone()),
+            "b at {:?}",
+            (row, col)
+        );
+    }
+    // A separately constructed equal field stays on the packed path.
+    let separate = Gf2mField::new(8, 0x11d);
+    for (row, col) in in_a {
+        let (i, j) = if UPPER { (col, row) } else { (row, col) };
+        let mut mixed_a = a.clone();
+        mixed_a.set(i, j, separate.element(a.get(i, j).value()));
+        let mut mixed_b = b.clone();
+        mixed_b.set(row, col, separate.element(b.get(row, col).value()));
+        assert_eq!(
+            run(&mixed_a, &mixed_b),
+            expected,
+            "separate field at {:?}",
+            (i, j)
+        );
+    }
+}
+
+#[test]
+fn runtime_triangular_leaf_declines_interior_foreign_context() {
+    with_gf256_classical_for_test(true, || {
+        check_runtime_leaf_contexts::<true>();
+        check_runtime_leaf_contexts::<false>();
+    });
 }
 
 fn check_runtime_schur(field: &Gf2mField, accepted: bool) {

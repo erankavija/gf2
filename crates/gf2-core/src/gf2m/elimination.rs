@@ -5,7 +5,7 @@ use super::byte_table::{
 };
 use super::newton_john::{PackedResidue, TypeWitness};
 use super::wide_config::scalar_dispatch;
-use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut};
+use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, UnitDiag};
 use crate::field::FiniteField;
 
 /// Byte conversion is valid after the carrier admits its degree and width.
@@ -388,4 +388,74 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     scratch.elements = elements;
     scratch.bytes[0] = rhs;
     Some(())
+}
+
+/// Solves a GF(2^8) triangular leaf of a carrier whose field `w` identifies,
+/// with one pack of its right-hand sides. Declines before any write unless
+/// `b` and the triangle of `a` the solve reads lie in that field.
+pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
+    w: F::Witness<'_>,
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    scratch: &mut Scratch<F>,
+    diagonal: UnitDiag,
+) -> bool {
+    let (m, n) = (a.rows(), b.cols());
+    if !F::ELIGIBLE
+        || panel_lane::<F>().is_none()
+        || m == 0
+        || n == 0
+        || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
+    {
+        return false;
+    }
+    // Row `i` of `a` contributes its diagonal entry when stored, and its
+    // entries right of the diagonal (`UPPER`) or left of it.
+    let stored = usize::from(diagonal == UnitDiag::Stored);
+    let a_in_field = (0..m).all(|i| {
+        let row = a.row_slice(i);
+        let read = if UPPER {
+            &row[i + 1 - stored..m]
+        } else {
+            &row[..i + stored]
+        };
+        read.iter().all(|v| v.in_field(w))
+    });
+    let mut rhs = std::mem::take(&mut scratch.bytes[0]);
+    rhs.clear();
+    if !(a_in_field && pack(w, &b.as_view(), &mut rhs)) {
+        scratch.bytes[0] = rhs;
+        return false;
+    }
+    // The substitution of `triangular`, which keeps its own copy so the const
+    // carriers' leaf code stays unchanged (the REQ-13 count guard of
+    // @/issue/25775b93).
+    let (region, tables) = (crate::gf256_region(false), F::tables(w));
+    for step in 0..m {
+        let i = if UPPER { m - 1 - step } else { step };
+        let (before, tail) = rhs.split_at_mut(i * n);
+        let (pivot, after) = tail.split_at_mut(n);
+        let diag = &a.row_slice(i)[i];
+        if diagonal == UnitDiag::Stored && !diag.is_one() {
+            let inv = diag.inv().unwrap_or_else(|| {
+                let op = if UPPER { "trsm_upper" } else { "trsm_lower" };
+                panic!("{op}: zero pivot at A[{i}, {i}] = 0 — matrix is singular");
+            });
+            (region.scale)(&tables[usize::from(inv.byte())], pivot);
+        }
+        let (start, remaining) = if UPPER { (0, before) } else { (i + 1, after) };
+        for (k, row) in remaining.chunks_exact_mut(n).enumerate() {
+            let coeff = a.row_slice(start + k)[i].byte();
+            if coeff != 0 {
+                (region.mul_add)(&tables[usize::from(coeff)], pivot, row);
+            }
+        }
+    }
+    for (i, row) in rhs.chunks_exact(n).enumerate() {
+        for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
+            dst.set_byte::<false>(w, v);
+        }
+    }
+    scratch.bytes[0] = rhs;
+    true
 }

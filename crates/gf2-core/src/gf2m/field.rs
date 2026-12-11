@@ -1514,6 +1514,30 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         super::newton_john::try_schur(sample, a, b, out, scratch)
     }
 
+    /// Declines, before writing, unless `b` and the triangle of `a` the solve
+    /// reads belong to the field of `a`'s first element, decided as in the
+    /// panel hook.
+    #[cfg(not(verify_lean))]
+    fn try_triangular_leaf<const UPPER: bool>(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+        diagonal: crate::field::matrix::UnitDiag,
+    ) -> bool {
+        use super::elimination::{triangular_carrier, with_scratch};
+
+        if a.rows() == 0 {
+            return false;
+        }
+        let sample = &a.row_slice(0)[0];
+        if !sample.byte_admitted() {
+            return false;
+        }
+        with_scratch(scratch, sample, |w, s| {
+            triangular_carrier::<_, UPPER>(w, a, b, s, diagonal)
+        })
+    }
+
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(
         &self,
