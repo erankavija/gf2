@@ -1950,9 +1950,13 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
         if !ran {
             return false;
         }
-        for (j, value) in y.iter_mut().enumerate() {
-            for (i, coefficient) in value.coefficients.iter_mut().enumerate() {
-                *coefficient += products[i * x.len() + j];
+        // One pass over `y`; the rows share length `n`, so no per-element checks remain.
+        let n = x.len();
+        let y = &mut y[..n];
+        let rows: [&[C::BaseField]; R] = std::array::from_fn(|i| &products[i * n..(i + 1) * n]);
+        for j in 0..n {
+            for i in 0..R {
+                y[j].coefficients[i] += rows[i][j];
             }
         }
         true
