@@ -82,6 +82,20 @@ def measure(runner, fixture, batch, operation):
     return checked_time(json.loads(runner.stdout.readline()), fixture[operation])
 
 
+def applies(arm, fixture):
+    cell = [fixture[k] for k in ('q', 'n', 'seed')]
+    return cell[0] in arm['fields'] and ('cells' not in arm or cell in arm['cells'])
+
+
+def start(stack, argv):
+    process = stack.enter_context(subprocess.Popen(
+        argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+    info = json.loads(process.stdout.readline())
+    if not all(info.get(k) for k in ('name', 'version', 'threads', 'executable', 'sha256')):
+        raise ValueError(f'missing runner identity for {argv}')
+    return process, info
+
+
 def run(args, stack):
     cfg = json.loads(args.config.read_text())
     fixtures = [json.loads(line) for line in args.fixtures.read_text().splitlines()]
@@ -108,17 +122,11 @@ def run(args, stack):
         for fixture in fixtures:
             group = []
             for arm in cfg[operation]:
-                if fixture['q'] not in arm['fields']:
+                if not applies(arm, fixture):
                     continue
                 key = json.dumps(arm['argv'])
                 if key not in runners:
-                    process = stack.enter_context(subprocess.Popen(
-                        arm['argv'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
-                    runners[key] = process
-                    info = json.loads(process.stdout.readline())
-                    if not all(info.get(k) for k in ('name', 'version', 'threads', 'executable', 'sha256')):
-                        raise ValueError('missing runner identity')
-                    identities[key] = info
+                    runners[key], identities[key] = start(stack, arm['argv'])
                 if not args.baseline and (identities[key]['name'] == 'gf2') != (not group):
                     raise ValueError('expected gf2 followed by independent references')
                 group.append(key)

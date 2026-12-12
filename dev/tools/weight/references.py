@@ -19,6 +19,8 @@ def runner(operation="weights", fields=WORKLOADS):
 
 
 RUNNERS = {
+    "pylinear-weights": runner(),
+    "pylinear-dual": runner("dual"),
     "sage-binary": runner(fields=[2]),
     "sage-native": runner(fields=[2]),
     "sage-gap": runner(),
@@ -61,6 +63,35 @@ def measure(prepare, operation, batch, unpack=lambda a: a):
             raise ValueError("inconsistent batch")
         bins = values
     return dict(ns=ns, bins=bins)
+
+
+def pylinear(name):
+    import pylinearcode as plc
+
+    def execute(case, batch):
+        q, n = case["q"], case["n"]
+        if name == "pylinear-weights":
+            field = plc.GF(q, modulus={4: [1, 1, 1], 9: [1, 0, 1]}.get(q))
+            def calculate(rows):
+                return list(plc.LinearCode(field, rows).weight_distribution().values())
+            return measure(lambda: [r[:] for r in case["rows"]], calculate, batch)
+
+        def transform(counts):
+            total = sum(counts.values())
+            rank = 0
+            while total > 1:
+                total //= q
+                rank += 1
+            return list(plc.macwilliams_transform(
+                counts, q=q, length=n, dimension=rank).values())
+
+        sparse = {i: x for i, x in enumerate(case["weights"]) if x}
+        return measure(sparse.copy, transform, batch)
+
+    source = Path(plc.__file__).parent
+    modules = {str(p): digest(p) for p in source.glob("*.py")}
+    version = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True)
+    return Path(sys.executable), version.strip(), modules, execute
 
 
 def sage(name):
@@ -172,7 +203,9 @@ def native(name, threads, stack):
 def serve(name, threads, stack):
     if threads < 1 or (not name.startswith("flint") and name != "ntl" and threads != 1):
         raise ValueError("unsupported thread count")
-    if name.startswith(("sage-", "guava")) or name == "gap":
+    if name.startswith("pylinear-"):
+        executable, version, modules, execute = pylinear(name)
+    elif name.startswith(("sage-", "guava")) or name == "gap":
         executable, version, modules, execute = sage(name)
     else:
         executable, version, modules, execute = native(name, threads, stack)

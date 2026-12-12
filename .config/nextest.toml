@@ -129,7 +129,7 @@ filter = '''
         or binary(batch_decode_worker_determinism) or binary(nr_5g_sweep)
     )) or (package(gf2-algebra) and (
         binary(cas_cross_validation) or test(gray_blocks_agree_across_worker_counts)
-    ))
+    )) or (package(gf2-coding) and test(/weight::/))
 '''
 threads-required = 4
 

@@ -194,6 +194,7 @@ fn main() -> RunnerResult<()> {
     #[cfg(feature = "parallel")]
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
+        .use_current_thread()
         .build_global()?;
     #[cfg(not(feature = "parallel"))]
     if threads != 1 {

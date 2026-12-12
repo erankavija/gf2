@@ -136,3 +136,41 @@ individual runner on a pinned core.
 head -n 1 "$work/fixtures" | sed 's/^/{"batch":2,"fixture":/;s/$/}/' |
     taskset -c "$core" python "$tool/references.py" sage-binary
 ```
+
+## Window comparison
+
+[The window driver](window.py) uses the frozen corpus and external builds
+in `$GF2_EXT_ROOT/3378e9fc/inputs`. Name the corpus `weight.jsonl`, the
+Julia project `oscar18-pinned` and the OpenCL source `weightDistribution.cl`.
+Use the sibling `julia` directory for Julia and its depot. Install GUAVA
+and SONATA with the inputs directory as HOME. Place the MIT-licensed
+[PyLinearCode](https://github.com/yanglimath/pylinearcode) checkout at
+revision `1c709505457033eba1621d4fd48eba810ddc81d0` under
+`$GF2_EXT_ROOT/e44ed89d/pylinearcode`. Its MacWilliams routine receives
+a sparse histogram and its enumerator constructs a fresh code per call.
+
+Build the resident gf2 runner before the window. The calling thread joins
+the Rayon pool and counts toward its size.
+
+```sh
+RUSTFLAGS='-C target-cpu=native' cargo build -p gf2-coding --features parallel --release --example weight_benchmark
+out="$GF2_EXT_ROOT/e44ed89d"
+cp target/release/examples/weight_benchmark "$out/"
+taskset -c 0,1 python dev/tools/weight/window.py "$out/weight_benchmark" "$out/indication" --devices 2 --indication
+```
+
+The indication uses a subset of the CPU references. The window queue
+runs the same driver without `--indication`, with the CPU and GPU locks
+and a separate output directory. Set `--devices` to the number of OpenCL
+GPUs. The screen makes one warmup and seven single calls per configuration
+and input. It selects the lowest median gf2 configuration and retains
+every reference whose minimum is at most the smallest reference maximum.
+This includes the fastest observed reference and every overlapping range.
+The Julia screen shares a process across options for each thread count.
+
+The paired run uses fresh measurements with two enumerations or eight
+transforms per batch for every participant. The selected configuration
+identifies cells by field order, length and seed. Repeat the command with
+the same output directory to resume at the next configuration or paired
+block. The screen records all candidates in `screen.jsonl`. The independent
+experiment records its configuration and timings in `paired.jsonl`.
