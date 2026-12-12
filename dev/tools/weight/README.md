@@ -140,7 +140,7 @@ head -n 1 "$work/fixtures" | sed 's/^/{"batch":2,"fixture":/;s/$/}/' |
 ## Window comparison
 
 [The window driver](window.py) uses the frozen corpus and external builds
-in `$GF2_EXT_ROOT/3378e9fc/inputs`. Name the corpus `weight.jsonl`, the
+in `$GF2_EXT_ROOT/3378e9fc/inputs`. Use `$GF2_EXT_ROOT/3378e9fc/inputs/weight.jsonl` for the corpus, the
 Julia project `oscar18-pinned` and the OpenCL source `weightDistribution.cl`.
 Use the sibling `julia` directory for Julia and its depot. Install GUAVA
 and SONATA with the inputs directory as HOME. Place the MIT-licensed
@@ -172,5 +172,5 @@ The paired run uses fresh measurements with two enumerations or eight
 transforms per batch for every participant. The selected configuration
 identifies cells by field order, length and seed. Repeat the command with
 the same output directory to resume at the next configuration or paired
-block. The screen records all candidates in `screen.jsonl`. The independent
-experiment records its configuration and timings in `paired.jsonl`.
+block. The screen records all candidates in `$output/screen.jsonl`. The independent
+experiment records its configuration and timings in `$output/paired.jsonl`.
