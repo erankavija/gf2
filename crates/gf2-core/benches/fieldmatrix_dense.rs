@@ -1,6 +1,8 @@
 //! Single-call dense driver for the paired reference window.
-//! Set `GF2_DENSE_COMPARE_GF256=1` for the three GF(2^8) elimination arms;
-//! without it the driver's default arms are unchanged.
+//! Set `GF2_DENSE_COMPARE_GF256=1` for the three GF(2^8) elimination arms and
+//! the `construct` cell; without it the driver's default arms are unchanged.
+//! `GF2_DENSE_ARM_ROTATION=R` starts the arms at position `R mod 3`, so a
+//! caller alternates which arm runs first across rounds.
 
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -31,6 +33,8 @@ enum Operation {
     Charpoly,
     Minpoly,
     Fgemm,
+    /// Builds and drops the input matrix; valid only with `GF2_DENSE_COMPARE_GF256=1`.
+    Construct,
 }
 
 impl Operation {
@@ -45,6 +49,7 @@ impl Operation {
             "charpoly" => Some(Self::Charpoly),
             "minpoly" => Some(Self::Minpoly),
             "fgemm" => Some(Self::Fgemm),
+            "construct" => Some(Self::Construct),
             _ => None,
         }
     }
@@ -99,6 +104,7 @@ impl Cell<'_> {
             let work = match self.operation {
                 Operation::Minpoly => side.powi(4),
                 Operation::Fgemm => 2.0 * side.powi(3),
+                Operation::Construct => side.powi(2),
                 _ => side.powi(3),
             };
             let throughput = work * 1e9 / ns as f64;
@@ -192,7 +198,7 @@ impl Cell<'_> {
                 },
                 |poly| dump(poly.iter().cloned().map(residue)),
             ),
-            Operation::Fgemm => usage(),
+            Operation::Fgemm | Operation::Construct => usage(),
         }
     }
 
@@ -262,29 +268,54 @@ impl Cell<'_> {
         let mut state = self.seed;
         let bytes: Vec<_> = (0..n * n).map(|_| splitmix64(&mut state) as u8).collect();
         let field = Gf2mField::new(8, 0x11d);
+        let construct = matches!(self.operation, Operation::Construct);
         macro_rules! arm {
-            ($label:literal, $element:expr, $residue:expr) => {{
-                let matrix = FieldMatrix::from_row_major(
-                    n,
-                    n,
-                    bytes.iter().copied().map($element).collect(),
-                );
-                let status = self.field($label, matrix, |_, _| unreachable!(), $residue);
-                if status != ExitCode::SUCCESS {
-                    return status;
+            ($label:literal, $element:expr, $residue:expr) => {
+                || {
+                    let build = || {
+                        FieldMatrix::from_row_major(
+                            n,
+                            n,
+                            bytes.iter().copied().map($element).collect(),
+                        )
+                    };
+                    if construct {
+                        // The timer covers the drop of what the call built.
+                        return self.measure(
+                            $label,
+                            || {
+                                drop(black_box(build()));
+                                Some(())
+                            },
+                            drop,
+                        );
+                    }
+                    self.field($label, build(), |_, _| unreachable!(), $residue)
                 }
-            }};
+            };
         }
-        arm!("Gf2mField", |byte| field.element(u64::from(byte)), |v| v
-            .value());
-        arm!("Gf256<Poly11d>", Gf256::<Poly11d>::new, |v| u64::from(
-            v.value()
-        ));
-        arm!(
-            "Gf2mWide",
-            |byte| Gf2mWide::<1, Poly11d>::from_u64(u64::from(byte)),
-            |v| v.words()[0]
-        );
+        let arms: [&dyn Fn() -> ExitCode; 3] = [
+            &arm!("Gf2mField", |byte| field.element(u64::from(byte)), |v| v
+                .value()),
+            &arm!("Gf256<Poly11d>", Gf256::<Poly11d>::new, |v| u64::from(
+                v.value()
+            )),
+            &arm!(
+                "Gf2mWide",
+                |byte| Gf2mWide::<1, Poly11d>::from_u64(u64::from(byte)),
+                |v| v.words()[0]
+            ),
+        ];
+        let rotation = std::env::var("GF2_DENSE_ARM_ROTATION")
+            .ok()
+            .and_then(|r| r.parse::<usize>().ok())
+            .unwrap_or(0);
+        for i in 0..arms.len() {
+            let status = arms[(i + rotation) % arms.len()]();
+            if status != ExitCode::SUCCESS {
+                return status;
+            }
+        }
         ExitCode::SUCCESS
     }
 
@@ -408,7 +439,7 @@ fn main() -> ExitCode {
             if !cell.smoke
                 && matches!(
                     operation,
-                    Operation::Pluq | Operation::Rref | Operation::Invert
+                    Operation::Pluq | Operation::Rref | Operation::Invert | Operation::Construct
                 )
                 && std::env::var("GF2_DENSE_COMPARE_GF256").as_deref() == Ok("1") =>
         {
