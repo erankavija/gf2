@@ -1047,25 +1047,42 @@ mod forced_skinny_foreign {
             .unwrap();
             with_gf256_classical_for_test(false, || {
                 let field = Gf2mField::new(8, 0x12b);
-                let n = 65;
-                let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
-                let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
-                let out = FieldMatrix::new(n, n, field.element(5));
-                for operand in 0..3 {
-                    for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
-                        let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
-                        [&mut a, &mut b, &mut out][operand].set(row, col, foreign(&field));
-                        let expected = out.clone();
-                        assert!(
-                            !Gf2mElement::try_simd_schur_update(
-                                &a.submat(.., ..),
-                                &b.submat(.., ..),
-                                &mut out.submat_mut(.., ..),
-                                None,
-                            ),
-                            "operand {operand} at ({row}, {col})"
-                        );
-                        assert_eq!(out, expected);
+                // The whole-GEMM bound is `m * k * n >= axpy_fast_path_min_volume`
+                // (16^3 by default): 16 is the smallest admitted order, 15 the
+                // order below it.
+                assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
+                assert_eq!(gemm_axpy_route(15, 15, 15), GemmAxpyRoute::PerCell);
+                for n in [65, 16, 15] {
+                    let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
+                    let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
+                    let out = FieldMatrix::new(n, n, field.element(5));
+                    for (in_a, in_b, in_out) in [
+                        (true, false, false),
+                        (false, true, false),
+                        (true, true, false),
+                        (false, false, true),
+                    ] {
+                        for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
+                            let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
+                            for (hit, matrix) in
+                                [(in_a, &mut a), (in_b, &mut b), (in_out, &mut out)]
+                            {
+                                if hit {
+                                    matrix.set(row, col, foreign(&field));
+                                }
+                            }
+                            let expected = out.clone();
+                            assert!(
+                                !Gf2mElement::try_simd_schur_update(
+                                    &a.submat(.., ..),
+                                    &b.submat(.., ..),
+                                    &mut out.submat_mut(.., ..),
+                                    None,
+                                ),
+                                "order {n}, a {in_a}, b {in_b}, out {in_out} at ({row}, {col})"
+                            );
+                            assert_eq!(out, expected);
+                        }
                     }
                 }
             });
