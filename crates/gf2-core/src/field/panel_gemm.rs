@@ -875,7 +875,7 @@ pub(crate) fn with_retained_panels<W: RetainedWorkspace + Default, R>(
 /// retention bound and no walk over the idle list. Out of line, so the
 /// workspace's drop and retention code stays out of the callers' hot loops.
 #[inline(never)]
-pub(super) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) -> R {
+pub(crate) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) -> R {
     #[cfg(not(verify_lean))]
     return {
         let mut workspace = ThreadWorkspace::default();

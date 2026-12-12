@@ -421,6 +421,14 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         true
     }
 
+    /// The thread's bounded field part lends the byte buffers of the whole-product,
+    /// Schur and triangular hooks.
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
+    }
+
     /// Runs the blocked byte product on the element storage of `a` and
     /// `out`; only the right operand, which this hook receives transposed, is
     /// copied back into row order.

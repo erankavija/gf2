@@ -1650,6 +1650,14 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         2
     }
 
+    /// The thread's bounded field part lends the byte buffers of the whole-product,
+    /// Schur and triangular hooks.
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
+    }
+
     /// Routes a dense GF(2^8) product through the blocked byte product;
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
     /// that selects this lane.

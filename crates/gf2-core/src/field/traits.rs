@@ -420,13 +420,16 @@ pub trait FiniteField:
 
     /// Supplies the buffers of the whole-product hooks for a call whose
     /// caller lends none; the hooks allocate their own for `None`. The
-    /// default is the calling thread's bounded field part, kept only if a hook
-    /// materializes it. `Fp` draws from the thread's prime GEMM scratch.
+    /// default lends none, for fields whose hooks draw no buffers from a part.
+    /// The binary fields lend the calling thread's bounded field part, kept
+    /// only if a hook materializes it. `Fp` draws from the thread's prime GEMM
+    /// scratch.
     #[doc(hidden)]
+    #[inline]
     fn with_gemm_scratch<R>(
         f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
     ) -> R {
-        crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
+        f(None)
     }
 
     /// Supplies scratch for a panel product over this immediate base field.

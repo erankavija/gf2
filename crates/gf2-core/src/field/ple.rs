@@ -1057,26 +1057,32 @@ impl<F: FiniteField> FieldMatrix<F> {
         self.ple_with_policy::<crate::field::matrix::QuietObservations>(SchurProduct::Fused)
     }
 
-    pub(super) fn ple_with_policy<O: ObservationPolicy>(
+    pub(super) fn ple_with_policy<O: ObservationPolicy>(self, product: SchurProduct) -> Ple<Self> {
+        if self.is_empty() {
+            return Ple {
+                rows: Permutation {
+                    perm: (0..self.rows()).collect(),
+                },
+                matrix: self,
+                pivots: Vec::new(),
+            };
+        }
+        EliminationWorkspace::<F>::with(|w, updates| {
+            self.ple_in::<O>(product, &mut w.block, updates)
+        })
+    }
+
+    /// [`ple_with_policy`](Self::ple_with_policy) of a nonempty matrix in
+    /// the caller's checked-out workspace.
+    fn ple_in<O: ObservationPolicy>(
         mut self,
         product: SchurProduct,
+        block: &mut FieldMatrix<F>,
+        updates: &mut UpdateWorkspace<'_, F>,
     ) -> Ple<Self> {
         let mut perm = Vec::new();
         let mut pivots = Vec::new();
-        if self.is_empty() {
-            perm.extend(0..self.rows());
-        } else {
-            EliminationWorkspace::<F>::with(|w, updates| {
-                ple_in_place::<F, O>(
-                    &mut self,
-                    &mut perm,
-                    &mut pivots,
-                    &mut w.block,
-                    updates,
-                    product,
-                )
-            });
-        }
+        ple_in_place::<F, O>(&mut self, &mut perm, &mut pivots, block, updates, product);
         Ple {
             matrix: self,
             rows: Permutation { perm },
@@ -1170,13 +1176,27 @@ impl<F: FiniteField> FieldMatrix<F> {
         })
     }
 
+    /// PLE and the solve of [`Self::transform_columns_in`] share one
+    /// workspace checkout.
+    fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
+        EliminationWorkspace::<F>::with(|w, updates| {
+            let held = self.clone().ple_in::<RecordObservations>(
+                SchurProduct::Fused,
+                &mut w.block,
+                updates,
+            );
+            self.transform_columns_in(held, updates)
+        })
+    }
+
     /// For `0 < r < m`, only the first `r` columns of `L_full⁻¹` need a solve.
     /// The remaining columns are the last `m − r` columns of the identity.
-    fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
+    fn transform_columns_in(
+        &self,
+        held: Ple<Self>,
+        updates: &mut UpdateWorkspace<'_, F>,
+    ) -> (Permutation, Self, Self) {
         let (m, n) = self.shape();
-        let held = self
-            .clone()
-            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
         let r = held.rank();
         let (p, l, e) = held.into_factors();
         let zero = self.get(0, 0).zero_like();
@@ -1195,22 +1215,20 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
 
         if r > 0 {
-            EliminationWorkspace::<F>::with(|_, updates| {
-                let (mut x_top, x_bottom) = x.submat_mut(.., ..).split_rows_mut(r);
-                trsm_lower_with_policy::<F, RecordObservations>(
-                    l.submat(..r, ..),
-                    x_top.reborrow(),
+            let (mut x_top, x_bottom) = x.submat_mut(.., ..).split_rows_mut(r);
+            trsm_lower_with_policy::<F, RecordObservations>(
+                l.submat(..r, ..),
+                x_top.reborrow(),
+                Some(&mut *updates),
+            );
+            if r < m {
+                gemm_sub_with_workspace::<F, RecordObservations>(
+                    &l.submat(r.., ..),
+                    &x_top.as_view(),
+                    x_bottom,
                     Some(updates),
                 );
-                if r < m {
-                    gemm_sub_with_workspace::<F, RecordObservations>(
-                        &l.submat(r.., ..),
-                        &x_top.as_view(),
-                        x_bottom,
-                        Some(updates),
-                    );
-                }
-            });
+            }
         }
 
         let mut e_full = FieldMatrix::new(m, n, zero);

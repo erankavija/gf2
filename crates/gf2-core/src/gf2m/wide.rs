@@ -941,6 +941,14 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
     }
 
+    /// The thread's bounded field part lends the byte buffers of the whole-product,
+    /// Schur and triangular hooks.
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
+    }
+
     /// Computes the dense product through the blocked GF(2^8) byte product
     /// when `crate::gf2m::byte_table::gf256_table_dispatch` accepts.
     ///
