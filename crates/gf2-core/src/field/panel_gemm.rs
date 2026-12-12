@@ -920,6 +920,21 @@ pub(super) fn with_lone_gemm_parts<F: FiniteField, R>(
     product(parts, None)
 }
 
+/// Runs `check` while the calling thread's lone-call fallback is borrowed, so
+/// a lone product inside it takes the reentrant route and allocates fresh
+/// buffers.
+///
+/// # Panics
+///
+/// Panics if the fallback is already borrowed.
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+pub fn with_lone_gemm_fallback_borrowed<R>(check: impl FnOnce() -> R) -> R {
+    LONE_GEMM_PART.with(|slot| {
+        let _held = slot.borrow_mut();
+        check()
+    })
+}
+
 /// [`with_gemm_field`] unless the caller already lent a part.
 pub(super) fn with_lent_fields<R>(
     lent: Option<&mut WorkspacePart>,
