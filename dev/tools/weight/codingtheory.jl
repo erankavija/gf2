@@ -5,7 +5,10 @@
 # PROJECT provides CodingTheory and JSON3. Each input line contains the
 # fixture and batch size supplied by campaign.py. After the identity line,
 # each response carries elapsed nanoseconds for the batch and the full bins.
-import CodingTheory as CT
+# Package startup can emit a carriage return before the first JSON line.
+redirect_stdout(stderr) do
+    @eval import CodingTheory as CT
+end
 import JSON3, Random, SHA
 
 # Untyped JSON3 parsing converts counts beyond Int64 to floating point.
