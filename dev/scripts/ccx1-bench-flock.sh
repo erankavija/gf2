@@ -6,8 +6,8 @@
 #   ./dev/scripts/ccx1-bench-flock.sh --full-host <args>
 #
 # Takes the /tmp/gf2-ccx1.lock mutex, holds the performance policy, and
-# reports it before running the command pinned to GF2_CCX1_CPUS with
-# best-effort nice -n -5. It releases the policy before unlocking.
+# reports it before running the command pinned to GF2_CCX1_CPUS. It
+# releases the policy before unlocking.
 #
 # GF2_CCX1_CPUS is a `taskset -c` CPU list and the only pinning configuration
 # point. Its default, 6-11, is the CCX1 cores of the reference host; a host
@@ -73,4 +73,4 @@ flock -x "$LOCK_FD"
 
 trap 'clock_exit "$?" flock -u "$LOCK_FD"' EXIT
 clock_hold "$cpus" || exit $?
-clock_run "${PIN[@]}" nice -n -5 "$@"
+clock_run "${PIN[@]}" "$@"

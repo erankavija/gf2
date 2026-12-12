@@ -32,7 +32,7 @@ export GF2_BENCH_WINDOW=1
 # The default-list cases below run without a caller's CPU list.
 unset GF2_CCX1_CPUS
 
-# --- 1. Command composition, against stubbed flock, taskset and nice ---------
+# --- 1. Command composition, against stubbed flock, taskset and command -----
 #
 # The stubs print what they are asked to do instead of doing it, so this
 # asserts the order of the mutex, policy and command. The flock stub names
@@ -47,8 +47,8 @@ cat >"$TMP/bin/taskset" <<'EOF'
 #!/usr/bin/env bash
 echo "$(basename "$0") $*"
 EOF
-cp "$TMP/bin/taskset" "$TMP/bin/nice"
-chmod +x "$TMP/bin/flock" "$TMP/bin/taskset" "$TMP/bin/nice"
+cp "$TMP/bin/taskset" "$TMP/bin/probe"
+chmod +x "$TMP/bin/flock" "$TMP/bin/taskset" "$TMP/bin/probe"
 touch "$TMP/lock"
 lock=$(readlink -f "$TMP/lock")
 
@@ -64,9 +64,9 @@ full_host=$(
 policy0='clock: cpus=0,1,2,3 governor=performance epp=balance_performance min_khz=800000 max_khz=4500000 held=yes'
 policy6='clock: cpus=6,7,8,9,10,11 governor=performance epp=unavailable min_khz=800000 max_khz=4500000 held=yes'
 expected_default=$(printf '%s\n' "flock -x $lock" 'helper hold' "$policy6" \
-  "taskset -c 6-11 nice -n -5 probe arg" 'helper release' "flock -u $lock")
+  "taskset -c 6-11 probe arg" 'helper release' "flock -u $lock")
 expected_full_host=$(printf '%s\n' "flock -x $lock" 'helper hold' "$policy0" "$policy6" \
-  "nice -n -5 probe arg" 'helper release' "flock -u $lock")
+  "probe arg" 'helper release' "flock -u $lock")
 
 test "$default" = "$expected_default"
 test "$full_host" = "$expected_full_host"
