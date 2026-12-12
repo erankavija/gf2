@@ -8,8 +8,6 @@
 
 use crate::error::CodeError;
 use gf2_core::field::FieldId;
-#[cfg(test)]
-use gf2_core::{BitMatrix, BitVec};
 
 mod enumerate;
 pub use enumerate::{weight_distribution, weight_distribution_over};
@@ -48,7 +46,9 @@ pub fn macwilliams(distribution: &[u128]) -> Result<Vec<u128>, CodeError> {
 /// $\sum_{u=0}^n A_u(1+(q-1)z)^{n-u}(1-z)^u$ divided by $\sum_{u=0}^n A_u$.
 /// The same transform recovers the original distribution from the dual's.
 ///
-/// The transform costs `O(n^3)` integer operations and `O(n^2)` space.
+/// Two Taylor shifts cost `O(n^2)` integer operations and `O(n)` space.
+/// If the shifts or their scaling exceed the signed range, direct binomial
+/// expansion costs `O(n^3)` operations and `O(n^2)` space.
 /// The order $q$ is represented as `u128`. The number of nonzero symbols
 /// $q-1$, input total, and all intermediate values must fit in `i128`,
 /// even when the final counts fit in `u128`.
@@ -72,7 +72,27 @@ fn transform(distribution: &[u128], nonzero_symbols: i128) -> Result<Vec<u128>, 
     let Some(n) = distribution.len().checked_sub(1) else {
         return Err(CodeError::NotAWeightDistribution);
     };
-    let binomial = binomials(n)?;
+    // The scaled leading term needs q^n for a nonzero constant bin.
+    // Avoid even scanning oversized inputs if Pascal's triangle overflows.
+    if n >= i128::BITS as usize - 1 {
+        return direct_transform(distribution, nonzero_symbols);
+    }
+    let size = total(distribution)?;
+    if nonzero_symbols == 1 && size <= i128::from(i64::MAX) && (size as u128).is_power_of_two() {
+        if let Some(bins) = binary_shift(distribution, size.trailing_zeros()) {
+            return Ok(bins);
+        }
+    }
+    if let Some(coefficients) = shifted_numerator(distribution, nonzero_symbols) {
+        return coefficients
+            .into_iter()
+            .map(|x| normalize(x, size))
+            .collect();
+    }
+    direct_transform(distribution, nonzero_symbols)
+}
+
+fn total(distribution: &[u128]) -> Result<i128, CodeError> {
     let size = distribution
         .iter()
         .try_fold(0u128, |acc, &a| acc.checked_add(a))
@@ -81,6 +101,13 @@ fn transform(distribution: &[u128], nonzero_symbols: i128) -> Result<Vec<u128>, 
     if size == 0 {
         return Err(CodeError::NotAWeightDistribution);
     }
+    Ok(size)
+}
+
+fn direct_transform(distribution: &[u128], nonzero_symbols: i128) -> Result<Vec<u128>, CodeError> {
+    let n = distribution.len() - 1;
+    let binomial = binomials(n)?;
+    let size = total(distribution)?;
     let mut symbol_powers = vec![1i128; n + 1];
     for exponent in 1..=n {
         symbol_powers[exponent] = symbol_powers[exponent - 1]
@@ -114,18 +141,87 @@ fn transform(distribution: &[u128], nonzero_symbols: i128) -> Result<Vec<u128>, 
                     .and_then(|term| sum.checked_add(term))
                     .ok_or(CodeError::CountOverflow)?;
             }
-            if sum < 0 || sum % size != 0 {
-                return Err(CodeError::NotAWeightDistribution);
-            }
-            Ok((sum / size) as u128)
+            normalize(sum, size)
         })
         .collect()
+}
+
+fn normalize(sum: i128, size: i128) -> Result<u128, CodeError> {
+    if sum < 0 || sum % size != 0 {
+        return Err(CodeError::NotAWeightDistribution);
+    }
+    Ok((sum / size) as u128)
+}
+
+// For P(t) = sum A_u t^(n-u), write P(1+t) = sum g_i t^i. The numerator is
+// sum g_i (qz)^i (1-z)^(n-i). Reversing around degree n turns the remaining
+// substitution into a shift by -1, even when either end has zero coefficients.
+fn shifted_numerator(distribution: &[u128], nonzero_symbols: i128) -> Option<Vec<i128>> {
+    let order = nonzero_symbols.checked_add(1)?;
+    // The total already bounds every input by i128::MAX.
+    let mut coefficients: Vec<_> = distribution.iter().rev().map(|&x| x as i128).collect();
+    shift(&mut coefficients, i128::checked_add)?;
+    let mut power = 1i128;
+    for coefficient in &mut coefficients[1..] {
+        power = power.checked_mul(order)?;
+        *coefficient = coefficient.checked_mul(power)?;
+    }
+    coefficients.reverse();
+    shift(&mut coefficients, i128::checked_sub)?;
+    coefficients.reverse();
+    Some(coefficients)
+}
+
+// In the binary case start with A(t) itself, omitting trailing zeros.
+// The scale is (-2)^i / 2^rank, followed by a shift by +1. Its inverse
+// also has integer coefficients, so exact division can precede the shift.
+fn binary_shift(distribution: &[u128], rank: u32) -> Option<Vec<u128>> {
+    let degree = distribution.iter().rposition(|&x| x != 0)?;
+    let mut coefficients: Vec<_> = distribution.iter().map(|&x| x as i64).collect();
+    shift(&mut coefficients[..=degree], i64::checked_add)?;
+    for (i, coefficient) in coefficients[..=degree].iter_mut().enumerate() {
+        let i = i as u32;
+        let scaled = if i < rank {
+            let bits = rank - i;
+            if coefficient.trailing_zeros() < bits {
+                return None;
+            }
+            *coefficient >> bits
+        } else {
+            let bits = i - rank;
+            // Keep the sign bit clear, including before negation.
+            if coefficient.leading_zeros() <= bits {
+                return None;
+            }
+            *coefficient << bits
+        };
+        *coefficient = if i % 2 == 0 { scaled } else { -scaled };
+    }
+    coefficients.reverse();
+    shift(&mut coefficients, i64::checked_add)?;
+    let mut bins = Vec::with_capacity(coefficients.len());
+    for x in coefficients.into_iter().rev() {
+        bins.push(u128::try_from(x).ok()?);
+    }
+    Some(bins)
+}
+
+// Horner step on a suffix: multiply by x ± 1 and add the next coefficient.
+fn shift<T: Copy>(coefficients: &mut [T], combine: impl Fn(T, T) -> Option<T>) -> Option<()> {
+    for start in (0..coefficients.len() - 1).rev() {
+        let coefficients = &mut coefficients[start..];
+        for i in 0..coefficients.len() - 1 {
+            coefficients[i] = combine(coefficients[i], coefficients[i + 1])?;
+        }
+    }
+    Some(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gf2_core::field::{Basis, ModulusId};
+    use gf2_core::BitMatrix;
     use proptest::prelude::*;
 
     /// Basis of the row space of `g` and of its dual (the null space of `g`),
@@ -171,7 +267,7 @@ mod tests {
 
     #[test]
     fn distribution_of_repetition_and_even_weight_codes() {
-        for n in [1usize, 2, 63, 64, 65] {
+        for n in [1usize, 2, 62, 63, 64, 65, 129] {
             let mut repetition = BitMatrix::zeros(1, n);
             (0..n).for_each(|c| repetition.set(0, c, true));
             let a = weight_distribution(&repetition);
@@ -180,8 +276,9 @@ mod tests {
 
             let even = macwilliams(&a).unwrap();
             let mut expected = vec![0u128; n + 1];
+            let binomial = binomials(n).unwrap();
             for (w, slot) in expected.iter_mut().enumerate().step_by(2) {
-                *slot = binomials(n).unwrap()[n][w] as u128;
+                *slot = binomial[n][w] as u128;
             }
             assert_eq!(even, expected);
         }
@@ -375,6 +472,9 @@ mod tests {
             Err(CodeError::NotAWeightDistribution)
         );
         assert_eq!(macwilliams(&[0, 0]), Err(CodeError::NotAWeightDistribution));
+        // A power-of-two total does not imply exact division or valid signs.
+        assert_eq!(macwilliams(&[3, 1]), Err(CodeError::NotAWeightDistribution));
+        assert_eq!(macwilliams(&[0, 1]), Err(CodeError::NotAWeightDistribution));
     }
 
     proptest! {
