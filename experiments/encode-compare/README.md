@@ -41,11 +41,17 @@ The pre-cutover adapter compiles only against the pre-cutover API. It times
 W1 only and reports each W2 cell as skipped (@/issue/027ce155); W2's last
 pre-cutover reading, `BchCode::generator_matrix` at `da47ec768`, is the
 2026-12-06 evidence section of @/issue/ae03bcd0. Both adapters
-write the descending `[message | parity]` layout. The current W1 arm times
-`BatchEncoder::encode_batch_into` with a reused workspace and preallocated
-codewords, and `BatchEncoder::encode_batch` with owning outputs. Charter D-7
-counts the caller-buffer row. `LayoutView` and `DvbT2BchCode` declare
-descending `[message | parity]` coordinates, and W2 calls `generator_matrix`.
+write the descending `[message | parity]` layout.
+
+The W1 counted cell (D-7) is the like-for-like comparison.
+`BatchEncoder::encode_batch_into` reuses the workspace and codeword buffers.
+The allocating `BatchEncoder::encode_batch` row is an unlike comparison under
+@/inv/performance-deliverable. Its timed call allocates the new batch and
+drops the previous one. Neither bchlib nor AFF3CT allocates or frees memory
+in its timed call.
+
+`LayoutView` and `DvbT2BchCode` declare descending `[message | parity]`
+coordinates, and W2 calls `generator_matrix`.
 Rounds of the pre, current and external arms interleave in a rotating order.
 The table header names the host, the cores, both revisions and the SHA-256 of
 both `bch_cutover` executables, the comparison binary and the AFF3CT and M4RI
