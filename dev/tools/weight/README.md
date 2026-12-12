@@ -145,7 +145,7 @@ Julia project `oscar18-pinned` and the OpenCL source `weightDistribution.cl`.
 Use the sibling `julia` directory for Julia and its depot. Install GUAVA
 and SONATA with the inputs directory as HOME. Place the MIT-licensed
 [PyLinearCode](https://github.com/yanglimath/pylinearcode) checkout at
-revision `1c709505457033eba1621d4fd48eba810ddc81d0` under
+revision `1c709505457033eba1621d4fd48eba810ddc81d0` [PyLinearCode2026] under
 `$GF2_EXT_ROOT/e44ed89d/pylinearcode`. Its MacWilliams routine receives
 a sparse histogram and its enumerator constructs a fresh code per call.
 
