@@ -2173,13 +2173,7 @@ pub(super) fn gemm_nonempty_into<
     threshold: PanelThreshold,
     parts: (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
 ) {
-    with_lone_gemm_parts::<F, _>(parts, |parts, retained| {
-        // A caller's own buffer outranks the retained one.
-        let lent = transpose.is_none().then_some(retained).flatten();
-        let transpose = match lent {
-            Some(retained) => retained,
-            None => transpose,
-        };
+    with_lone_gemm_parts::<F, _>(parts, |parts| {
         gemm_nonempty_with_parts::<F, ROW_TILE, COL_TILE, O>(
             a, b, zero, out, transpose, threshold, parts,
         );

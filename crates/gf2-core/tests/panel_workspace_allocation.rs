@@ -275,8 +275,9 @@ fn octic_on_worker() {
         });
 }
 
-/// `metadata` bounds the bytes of the panel route's small per-call vectors, which
-/// the lone-call part does not hold; every buffer of matrix size is retained.
+/// `metadata` bounds the bytes a warm call requests beyond its output: the panel
+/// route's small per-call vectors and, for the medium prime, the transposed
+/// right operand. The lone-call part retains every other buffer.
 fn warm_lone_product<F: ConstField>(metadata: u64, entry: impl Fn(usize, usize) -> F) {
     let n = 256;
     let mut a = FieldMatrix::new(n, n, F::zero());
@@ -724,10 +725,19 @@ support::fresh_tuning_test!(
             warm_lone_product(0, |i, j| Fp::<251>::new(((i * 31 + j * 7) % 251) as u64));
             // The scalar lane's word-prime route keeps one row of accumulators per call.
             let scalar_rows = if cfg!(feature = "simd") { 0 } else { 16 << 10 };
-            warm_lone_product(scalar_rows, |i, j| {
+            // The medium prime's classical hooks read a transposed copy of the
+            // right operand, built per call as the lone product always did.
+            let transposed = (256 * 256 * size_of::<Fp<65521>>()) as u64;
+            warm_lone_product(scalar_rows + transposed, |i, j| {
                 Fp::<65521>::new(((i * 31 + j * 7) % 65521) as u64)
             });
-            warm_lone_product(scalar_rows, |i, j| {
+            // Its scalar lane also transposes the right operand per call.
+            let scalar_transpose = if cfg!(feature = "simd") {
+                0
+            } else {
+                transposed
+            };
+            warm_lone_product(scalar_rows + scalar_transpose, |i, j| {
                 Fp::<2147483647>::new(((i * 31 + j * 7) % 65521) as u64)
             });
             let ext = carriers::const_quotient::<2, carriers::Gf49A>(|x| Fp::<7>::new(x % 7));
