@@ -121,6 +121,11 @@ pub(super) fn with_scratch<F: FiniteField, W, R>(
     }
 }
 
+/// Whether every element of `view` belongs to the field `w` identifies.
+pub(super) fn view_in_field<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>) -> bool {
+    (0..view.rows()).all(|i| view.row_slice(i).iter().all(|v| v.in_field(w)))
+}
+
 /// Appends the bytes of `view` in row-major order and reports whether every
 /// element belongs to the field `w` identifies.
 fn pack<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>, packed: &mut Vec<u8>) -> bool {

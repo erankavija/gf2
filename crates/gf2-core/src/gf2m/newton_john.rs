@@ -444,7 +444,7 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
     out: &mut MatViewMut<'_, F>,
     scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
-    use super::elimination::{schur, with_scratch, Scratch};
+    use super::elimination::{schur, view_in_field, with_scratch, Scratch};
     use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
 
     let mut options = tuning::active().gemm().skinny_output();
@@ -462,6 +462,10 @@ pub(super) fn try_schur<F: super::elimination::ByteCarrier>(
     }
     assert_eq!(b.rows(), k);
     assert_eq!((out.rows(), out.cols()), (m, n));
+    // The packing below reads residues unchecked; `out` is checked by the caller.
+    if !view_in_field(w, a) || !view_in_field(w, b) {
+        return false;
+    }
     // Schur updates can be wide. Stream cache-sized output tiles.
     options.route = SkinnyOutputRoute::ForceSkinny;
     with_scratch(scratch, w, |w, s: &mut Scratch<F>| {
