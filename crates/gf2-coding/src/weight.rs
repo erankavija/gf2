@@ -8,57 +8,11 @@
 
 use crate::error::CodeError;
 use gf2_core::field::FieldId;
+#[cfg(test)]
 use gf2_core::{BitMatrix, BitVec};
 
 mod enumerate;
-pub use enumerate::weight_distribution_over;
-
-/// Weight distribution of the code spanned by the rows of `generators`:
-/// entry `w` counts the codewords of Hamming weight `w`.
-///
-/// The rows may be dependent or zero. [`BitMatrix::rref`] first
-/// reduces them to an independent basis of rank `k`, at the cost its rustdoc
-/// states. The walk then visits the `2^k` codewords in Gray-code order, so
-/// each costs one row XOR and one popcount: `O(2^k · n / 64)` after the
-/// reduction. `k` beyond the low 30s is impractical, and the transform of the
-/// dual's distribution ([`macwilliams`]) replaces enumeration when `n - k` is
-/// the smaller dimension.
-///
-/// # Panics
-///
-/// Panics if the rank of `generators` is 64 or more.
-///
-/// # Examples
-///
-/// The distribution of BCH(63, 45) from the `2^18` words of its dual:
-///
-/// ```
-/// use gf2_coding::bch::{BinaryBchCode, DesignedDistance};
-/// use gf2_coding::traits::block::ParityCheckMatrixAccess;
-/// use gf2_coding::weight::{macwilliams, weight_distribution};
-///
-/// let code = BinaryBchCode::<u64>::primitive_narrow_sense_auto(
-///     6,
-///     DesignedDistance::try_from(7u64)?,
-/// )?;
-/// let dual = weight_distribution(&code.parity_check_matrix()?);
-/// let primal = macwilliams(&dual)?;
-/// assert_eq!(primal.iter().sum::<u128>(), 1 << 45);
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
-pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
-    let (reduced, rank) = generators.rref();
-    assert!(rank < 64, "cannot enumerate a code of dimension {rank}");
-    let rows: Vec<BitVec> = (0..rank).map(|r| reduced.row_as_bitvec(r)).collect();
-    let mut counts = vec![0u128; generators.cols() + 1];
-    let mut word = BitVec::zeros(generators.cols());
-    counts[0] = 1;
-    for step in 1u64..1 << rows.len() {
-        word.xor_into(&rows[step.trailing_zeros() as usize]);
-        counts[word.count_ones()] += 1;
-    }
-    counts
-}
+pub use enumerate::{weight_distribution, weight_distribution_over};
 
 /// Pascal's triangle rows `0..=n` in exact arithmetic.
 fn binomials(n: usize) -> Result<Vec<Vec<i128>>, CodeError> {
