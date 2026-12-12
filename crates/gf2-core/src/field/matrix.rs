@@ -13,9 +13,7 @@ use crate::matrix_like::{MatrixLike, MatrixLikeMut};
 
 #[cfg(not(verify_lean))]
 use crate::field::panel_gemm::{fused_panel_route, PanelCarrier, PanelRoute};
-use crate::field::panel_gemm::{
-    with_gemm_field, with_lent_fields, with_lone_gemm_parts, PanelThreshold, WorkspacePart,
-};
+use crate::field::panel_gemm::{with_lent_fields, PanelThreshold, WorkspacePart};
 pub use crate::field::ple::Permutation;
 
 /// Basis of column vectors for the `cyclic_decomposition` reduce loop, held
@@ -2156,9 +2154,7 @@ fn gemm_tiled_with<
     out
 }
 
-/// The owned GEMM dispatch for conforming nonempty operands and a zeroed
-/// destination. A caller that lends no part borrows the thread's lone-call
-/// part (`LONE_GEMM_PART` in [`crate::field::panel_gemm`]).
+/// The owned GEMM dispatch for conforming nonempty operands and a zeroed destination.
 pub(super) fn gemm_nonempty_into<
     F: FiniteField,
     const ROW_TILE: usize,
@@ -2171,28 +2167,7 @@ pub(super) fn gemm_nonempty_into<
     out: &mut FieldMatrix<F>,
     transpose: &mut Option<FieldMatrix<F>>,
     threshold: PanelThreshold,
-    parts: (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
-) {
-    with_lone_gemm_parts::<F, _>(parts, |parts| {
-        gemm_nonempty_with_parts::<F, ROW_TILE, COL_TILE, O>(
-            a, b, zero, out, transpose, threshold, parts,
-        );
-    });
-}
-
-fn gemm_nonempty_with_parts<
-    F: FiniteField,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    zero: &F,
-    out: &mut FieldMatrix<F>,
-    transpose: &mut Option<FieldMatrix<F>>,
-    threshold: PanelThreshold,
-    (mut panels, fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
+    (panels, fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
 ) {
     // `dot_product_slices` chunks by `kmax`, so the `Wide` accumulator does
     // not overflow for any inner dimension.
@@ -2213,7 +2188,7 @@ fn gemm_nonempty_with_parts<
         &mut out.submat_mut(.., ..),
         threshold,
         O::ENABLED,
-        panels.as_deref_mut(),
+        panels,
     ) {
         return;
     }
@@ -2232,9 +2207,8 @@ fn gemm_nonempty_with_parts<
         return;
     }
 
-    // A part lent as the panel part serves the field hooks once panels decline.
-    let ran = with_lent_fields(fields.or(panels), |fields| {
-        try_whole_gemm_with(a, b, out, transpose, Some(fields))
+    let ran = with_lent_fields::<F, _>(fields, |fields| {
+        try_whole_gemm_with(a, b, out, transpose, fields)
     });
     if ran {
         return;
@@ -2299,7 +2273,7 @@ pub(super) fn try_whole_gemm<F: FiniteField>(
     out: &mut FieldMatrix<F>,
 ) -> Result<(), FieldMatrix<F>> {
     let mut transpose = None;
-    if with_gemm_field(|fields| try_whole_gemm_with(a, b, out, &mut transpose, Some(fields))) {
+    if F::with_gemm_scratch(|fields| try_whole_gemm_with(a, b, out, &mut transpose, fields)) {
         Ok(())
     } else {
         Err(transpose.expect("declining kernel transposed b"))
@@ -2823,7 +2797,9 @@ pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
         return;
     }
     #[cfg(not(verify_lean))]
-    if F::try_simd_schur_update(a, b, &mut out, work.as_deref_mut().map(|w| &mut *w.fields)) {
+    if with_lent_fields::<F, _>(work.as_deref_mut().map(|w| &mut *w.fields), |fields| {
+        F::try_simd_schur_update(a, b, &mut out, fields)
+    }) {
         O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
         return;
     }
@@ -3012,11 +2988,9 @@ fn gemm_axpy_into_view_threshold_tiled<
         let scratch = &mut buffers.product;
         scratch.clear();
         scratch.resize(m * n, zero.clone());
-        let ran = with_lent_fields(fields, |fields| {
+        let ran = with_lent_fields::<F, _>(fields, |fields| {
             #[cfg(test)]
-            let fields = (!gemm_loan_is_omitted()).then_some(fields);
-            #[cfg(not(test))]
-            let fields = Some(fields);
+            let fields = fields.filter(|_| !gemm_loan_is_omitted());
             F::try_simd_gemm_classical(a_flat, b_t.data.as_slice(), m, k, n, scratch, fields)
         });
         if ran {

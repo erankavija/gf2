@@ -277,7 +277,7 @@ fn octic_on_worker() {
 
 /// `metadata` bounds the bytes a warm call requests beyond its output: the panel
 /// route's small per-call vectors and, for the medium prime, the transposed
-/// right operand. The lone-call part retains every other buffer.
+/// right operand. The thread's prime GEMM scratch retains every other buffer.
 fn warm_lone_product<F: ConstField>(metadata: u64, entry: impl Fn(usize, usize) -> F) {
     let n = 256;
     let mut a = FieldMatrix::new(n, n, F::zero());

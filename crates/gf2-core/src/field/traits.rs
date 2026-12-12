@@ -251,7 +251,9 @@ pub trait FiniteField:
     /// transpose of the right operand, and `out` the `m × n` row-major
     /// destination. Returns `true` when `out` is populated and `false` (the
     /// default) when the caller should take the per-cell path. Declining
-    /// leaves `out` untouched. `scratch` lends the caller's field buffers.
+    /// leaves `out` untouched. `scratch` lends the caller's field buffers;
+    /// `None` allocates the call's own, and callers that want the thread's
+    /// retained buffers pass those through [`with_gemm_scratch`](Self::with_gemm_scratch).
     #[doc(hidden)]
     #[inline]
     fn try_simd_gemm_classical(
@@ -416,6 +418,17 @@ pub trait FiniteField:
 
     crate::field::panel_gemm::elimination_panel_hook!(default);
 
+    /// Supplies the buffers of the whole-product hooks for a call whose
+    /// caller lends none; the hooks allocate their own for `None`. The
+    /// default is the calling thread's bounded field part, kept only if a hook
+    /// materializes it. `Fp` draws from the thread's prime GEMM scratch.
+    #[doc(hidden)]
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
+    }
+
     /// Supplies scratch for a panel product over this immediate base field.
     /// The default shares the calling thread's retained scratch with elimination.
     /// Nested products over other bases reuse their own panel buffers.
@@ -425,7 +438,7 @@ pub trait FiniteField:
     fn with_panel_workspace<R>(
         product: impl FnOnce(&mut crate::field::panel_gemm::PanelWorkspace<Self>) -> R,
     ) -> R {
-        crate::field::panel_gemm::with_panel_parts::<Self, _>(|workspace, _| product(workspace))
+        crate::field::panel_gemm::with_panel_parts::<Self, _>(product)
     }
 
     /// Runs independent matrix products over this base field in the caller's

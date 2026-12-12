@@ -483,8 +483,8 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
         return false;
     };
 
-    with_fp_scratch::<P, _>(scratch, |scratch| {
-        let [left, right, acc] = &mut scratch.gemm.m31;
+    with_gemm_buffers::<P, _>(scratch, |scratch| {
+        let [left, right, acc] = &mut scratch.m31;
         if left
             .try_reserve(a.len().saturating_sub(left.len()))
             .is_err()
@@ -609,8 +609,8 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
         return false;
     };
 
-    with_fp_scratch::<P, _>(scratch, |scratch| {
-        let [a_u32, bt_u32, _] = &mut scratch.gemm.m31;
+    with_gemm_buffers::<P, _>(scratch, |scratch| {
+        let [a_u32, bt_u32, _] = &mut scratch.m31;
         a_u32.resize(m * k, 0u32);
         bt_u32.resize(n * k, 0u32);
         for (dst, src) in a_u32.iter_mut().zip(a.iter()) {
@@ -979,33 +979,36 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         true
     };
     // One call site keeps the tile loop in a single copy.
-    with_fp_scratch::<P, _>(scratch, |s| tiles(&mut s.left, &mut s.right))
+    with_gemm_buffers::<P, _>(scratch, |s| {
+        let [left, right] = &mut s.f32;
+        tiles(left, right)
+    })
 }
 
-/// The packed operand panels of [`fp_try_schur_update`], the whole-product
-/// pack buffers of the classical hooks and the buffers of
+/// The buffers of [`fp_try_schur_update`], of the whole-product routes and of
 /// [`fp_try_ple_panel_base`], kept in a caller's elimination workspace.
 #[derive(Default)]
 struct FpScratch<const P: u64> {
-    #[cfg(feature = "simd")]
-    left: Vec<f32>,
-    #[cfg(feature = "simd")]
-    right: Vec<f32>,
+    gemm: PrimeGemmScratch,
     #[cfg(all(feature = "simd", not(verify_lean)))]
     panel: PanelScratch<P>,
-    gemm: GemmScratch,
     // Keeps `P` in use on the scalar lane, where only `gemm` remains.
     #[cfg(any(not(feature = "simd"), verify_lean))]
     prime: std::marker::PhantomData<Fp<P>>,
 }
 
-/// The pack and output buffers of the whole-product routes. A route takes the
+/// The pack and output buffers of the whole-product and Schur routes and of
+/// the reusable medium-prime matvec, for every prime. A route takes the
 /// buffers it names and overwrites every word it reads.
 #[derive(Default)]
-struct GemmScratch {
+pub(crate) struct PrimeGemmScratch {
+    /// Left and right operand floats.
+    #[cfg(feature = "simd")]
+    f32: [Vec<f32>; 2],
     /// Left, right transpose and output bytes.
     bytes: [Vec<u8>; 3],
-    /// Left, right transpose, output and the kernel's packed panels.
+    /// Left, right transpose, output and the kernel's packed panels. The
+    /// matvec packs its vector in the first and sums its rows in the third.
     #[cfg(feature = "simd")]
     words: [Vec<u16>; 4],
     /// Canonical left and right transpose of the f64 cascade.
@@ -1031,22 +1034,31 @@ struct PanelScratch<const P: u64> {
 }
 
 #[cfg(not(verify_lean))]
-impl<const P: u64> crate::field::panel_gemm::RetainedWorkspace for FpScratch<P> {
+impl crate::field::panel_gemm::RetainedWorkspace for PrimeGemmScratch {
     fn idle_buffer_bytes(&mut self) -> usize {
-        let [left, right, out] = &self.gemm.bytes;
+        let [left, right, out] = &self.bytes;
         let bytes = left.capacity() + right.capacity() + out.capacity();
         #[cfg(not(feature = "simd"))]
         return bytes;
         #[cfg(feature = "simd")]
+        return bytes
+            + self.f32.iter().map(Vec::capacity).sum::<usize>() * size_of::<f32>()
+            + self.words.iter().map(Vec::capacity).sum::<usize>() * size_of::<u16>()
+            + self.floats.iter().map(Vec::capacity).sum::<usize>() * size_of::<f64>()
+            + self.m31.iter().map(Vec::capacity).sum::<usize>() * size_of::<u32>();
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<const P: u64> crate::field::panel_gemm::RetainedWorkspace for FpScratch<P> {
+    fn idle_buffer_bytes(&mut self) -> usize {
+        let gemm = self.gemm.idle_buffer_bytes();
+        #[cfg(not(feature = "simd"))]
+        return gemm;
+        #[cfg(feature = "simd")]
         {
             let panel = &self.panel;
-            let gemm = &self.gemm;
-            bytes
-                + (self.left.capacity() + self.right.capacity()) * size_of::<f32>()
-                + gemm.words.iter().map(Vec::capacity).sum::<usize>() * size_of::<u16>()
-                + gemm.floats.iter().map(Vec::capacity).sum::<usize>() * size_of::<f64>()
-                + gemm.m31.iter().map(Vec::capacity).sum::<usize>() * size_of::<u32>()
-                + panel.bytes.capacity()
+            gemm + panel.bytes.capacity()
                 + panel.words.capacity() * size_of::<u16>()
                 + (panel.row_perm.capacity()
                     + panel.pivot_cols.capacity()
@@ -1062,18 +1074,49 @@ impl<const P: u64> crate::field::panel_gemm::RetainedWorkspace for FpScratch<P> 
 /// The caller's lent workspace part, absent for a lone call.
 type Loan<'a> = Option<&'a mut crate::field::panel_gemm::WorkspacePart>;
 
-/// Runs `f` on the scratch of the lent `part`, or on fresh buffers that
-/// the call frees. The part is drawn only here, after the route's
-/// eligibility checks.
+/// Runs `f` on the GEMM buffers of the lent `part`, or on fresh buffers that
+/// the call frees. The thread's prime GEMM store serves as the part it lent,
+/// and an elimination's part holds them in its [`FpScratch`]; the part is
+/// drawn only here, after the route's eligibility checks.
 #[inline]
-fn with_fp_scratch<const P: u64, R>(part: Loan<'_>, f: impl FnOnce(&mut FpScratch<P>) -> R) -> R {
+fn with_gemm_buffers<const P: u64, R>(
+    part: Loan<'_>,
+    f: impl FnOnce(&mut PrimeGemmScratch) -> R,
+) -> R {
     #[cfg(not(verify_lean))]
     if let Some(part) = part {
-        return f(part.get::<FpScratch<P>>());
+        // A type check, never a replacement: the store keeps what it holds.
+        return if part.holds::<PrimeGemmScratch>() {
+            f(part.get::<PrimeGemmScratch>())
+        } else {
+            f(&mut part.get::<FpScratch<P>>().gemm)
+        };
     }
     #[cfg(verify_lean)]
     let _ = part;
-    f(&mut FpScratch::default())
+    f(&mut PrimeGemmScratch::default())
+}
+
+/// [`FiniteField::with_gemm_scratch`] of the prime fields: `f` runs with the
+/// calling thread's prime GEMM store, or with `None` when that is in use.
+#[cfg(not(verify_lean))]
+pub(crate) fn with_prime_gemm_store<R>(
+    f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+) -> R {
+    crate::field::panel_gemm::with_prime_gemm_part::<PrimeGemmScratch, R>(f)
+}
+
+/// Runs `f` on the thread's prime GEMM store for the reusable matvec, or on
+/// fresh buffers when the store is in use.
+#[cfg(feature = "simd")]
+fn with_matvec_buffers<R>(f: impl FnOnce(&mut PrimeGemmScratch) -> R) -> R {
+    #[cfg(not(verify_lean))]
+    return with_prime_gemm_store(|part| match part {
+        Some(part) => f(part.get::<PrimeGemmScratch>()),
+        None => f(&mut PrimeGemmScratch::default()),
+    });
+    #[cfg(verify_lean)]
+    f(&mut PrimeGemmScratch::default())
 }
 
 /// The transposed whole-product hook and callers with a prepared word transpose.
@@ -1128,14 +1171,9 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
             let from_mont_f32 = tables.from_mont_f32.as_slice();
             let to_mont = tables.to_mont.as_slice();
             let k_chunk_cap = f32_k_chunk_cap();
-            return with_fp_scratch::<P, _>(scratch, |s| {
-                let FpScratch {
-                    left: a_f32_scratch,
-                    right: bt_f32_scratch,
-                    gemm,
-                    ..
-                } = s;
-                let [_, _, out_u8_scratch] = &mut gemm.bytes;
+            return with_gemm_buffers::<P, _>(scratch, |s| {
+                let [a_f32_scratch, bt_f32_scratch] = &mut s.f32;
+                let [_, _, out_u8_scratch] = &mut s.bytes;
                 a_f32_scratch.resize(m * k, 0.0);
                 bt_f32_scratch.resize(n * k, 0.0);
                 out_u8_scratch.resize(m * n, 0u8);
@@ -1269,8 +1307,8 @@ fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool>(
     kernel: impl FnOnce(&[u8], &[u8], &mut [u8]),
     scratch: Loan<'_>,
 ) {
-    with_fp_scratch::<P, _>(scratch, |scratch| {
-        let [a_u8, bt_u8, out_u8] = &mut scratch.gemm.bytes;
+    with_gemm_buffers::<P, _>(scratch, |scratch| {
+        let [a_u8, bt_u8, out_u8] = &mut scratch.bytes;
         a_u8.resize(m * k, 0);
         bt_u8.resize(n * k, 0);
         out_u8.resize(m * n, 0);
@@ -1320,15 +1358,17 @@ pub fn montgomery_byte_lane_gemm_with<const P: u64>(
     assert_eq!(m.checked_mul(k), Some(a.len()));
     assert_eq!(n.checked_mul(k), Some(b_t.len()));
     assert_eq!(m.checked_mul(n), Some(out.len()));
-    fp_small_gemm_row_panel::<P, false>(
-        a,
-        RightOperand::Transposed(b_t),
-        (m, k, n),
-        out,
-        1,
-        row_panel,
-        None,
-    );
+    <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
+        fp_small_gemm_row_panel::<P, false>(
+            a,
+            RightOperand::Transposed(b_t),
+            (m, k, n),
+            out,
+            1,
+            row_panel,
+            scratch,
+        );
+    });
 }
 
 /// Runs byte-lane GEMM with both operands in canonical bytes. Returns `false`
@@ -1355,15 +1395,17 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
     let Some(fns) = gf2_kernels_simd::fp_small::detect().filter(|_| fp_small_enabled::<P>()) else {
         return false;
     };
-    fp_small_gemm_row_panel::<P, true>(
-        a,
-        RightOperand::Transposed(b_t),
-        (m, k, n),
-        out,
-        1,
-        fns.gemm_row_panel_fn,
-        None,
-    );
+    <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
+        fp_small_gemm_row_panel::<P, true>(
+            a,
+            RightOperand::Transposed(b_t),
+            (m, k, n),
+            out,
+            1,
+            fns.gemm_row_panel_fn,
+            scratch,
+        );
+    });
     true
 }
 
@@ -2177,8 +2219,8 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
                 return false;
             };
 
-            with_fp_scratch::<P, _>(scratch, |scratch| {
-                let [a_u16, bt_u16, out_u16, pack] = &mut scratch.gemm.words;
+            with_gemm_buffers::<P, _>(scratch, |scratch| {
+                let [a_u16, bt_u16, out_u16, pack] = &mut scratch.words;
                 a_u16.resize(m * k, 0u16);
                 bt_u16.resize(n * k, 0u16);
                 out_u16.resize(m * n, 0u16);
@@ -2233,9 +2275,9 @@ fn fp_medium_f64_try_gemm<const P: u64>(
         return false;
     };
     let k_chunk_cap = f64_k_chunk_cap();
-    with_fp_scratch::<P, _>(scratch, |scratch| {
-        let [a_f64, bt_f64] = &mut scratch.gemm.floats;
-        let out_u16 = &mut scratch.gemm.words[2];
+    with_gemm_buffers::<P, _>(scratch, |scratch| {
+        let [a_f64, bt_f64] = &mut scratch.floats;
+        let out_u16 = &mut scratch.words[2];
         a_f64.resize(m * k, 0.0f64);
         bt_f64.resize(n * k, 0.0f64);
         out_u16.resize(m * n, 0u16);
@@ -2275,16 +2317,13 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
 // calls of `cyclic_decomposition` and `wiedemann_minpoly_attempt`.
 
 // Thread-local scratch buffers of the matvec pack and output stages. They grow
-// as needed and are never shrunk. GEMM scratch belongs to `FpScratch`.
+// as needed and are never shrunk. The medium prime's matvec shares the GEMM
+// buffers of `PrimeGemmScratch`.
 #[cfg(feature = "simd")]
 thread_local! {
     static SMALL_X_SCRATCH: std::cell::RefCell<Vec<u8>> =
         const { std::cell::RefCell::new(Vec::new()) };
     static SMALL_OUT_SCRATCH: std::cell::RefCell<Vec<u8>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    static MEDIUM_A_SCRATCH: std::cell::RefCell<Vec<u16>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-    static MEDIUM_OUT_SCRATCH: std::cell::RefCell<Vec<u16>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// The word-prime matvec's `x` and `w` planes.
     static WORD_SCRATCH: std::cell::RefCell<[Vec<f64>; 2]> =
@@ -2581,7 +2620,8 @@ impl<const P: u64> PackedFpMatrix<P> {
                     medium_matvec_dots(data, &packed, out, fns.batch_dot_fn);
                     return;
                 }
-                MEDIUM_A_SCRATCH.with_borrow_mut(|packed| {
+                with_matvec_buffers(|scratch| {
+                    let [packed, _, sums, _] = &mut scratch.words;
                     packed.clear();
                     packed.extend(x.iter().map(|v| v.raw_storage() as u16));
                     let row_panel = match route {
@@ -2595,13 +2635,11 @@ impl<const P: u64> PackedFpMatrix<P> {
                         medium_matvec_dots(data, packed, out, fns.batch_dot_fn);
                         return;
                     }
-                    MEDIUM_OUT_SCRATCH.with_borrow_mut(|sums| {
-                        sums.resize(*m, 0);
-                        (fns.row_panel_fn)(packed, data, P as u16, sums);
-                        for (result, &sum) in out.iter_mut().zip(sums.iter()) {
-                            *result = medium_matvec_redc(u32::from(sum));
-                        }
-                    });
+                    sums.resize(*m, 0);
+                    (fns.row_panel_fn)(packed, data, P as u16, sums);
+                    for (result, &sum) in out.iter_mut().zip(sums.iter()) {
+                        *result = medium_matvec_redc(u32::from(sum));
+                    }
                 });
             }
         }

@@ -628,8 +628,8 @@ fn trsm_upper_base<F: FiniteField>(
     scratch: Option<&mut WorkspacePart>,
 ) {
     #[cfg(not(verify_lean))]
-    if super::panel_gemm::with_lent_fields(scratch, |part| {
-        F::try_triangular_leaf::<true>(a, b, Some(part), UnitDiag::Stored)
+    if super::panel_gemm::with_lent_fields::<F, _>(scratch, |part| {
+        F::try_triangular_leaf::<true>(a, b, part, UnitDiag::Stored)
     }) {
         return;
     }
@@ -714,8 +714,8 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
     diagonal: UnitDiag,
 ) {
     #[cfg(not(verify_lean))]
-    if super::panel_gemm::with_lent_fields(scratch, |part| {
-        F::try_triangular_leaf::<false>(a, b, Some(part), diagonal)
+    if super::panel_gemm::with_lent_fields::<F, _>(scratch, |part| {
+        F::try_triangular_leaf::<false>(a, b, part, diagonal)
     }) {
         return;
     }

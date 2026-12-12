@@ -645,6 +645,13 @@ impl<const P: u64> FiniteField for Fp<P> {
     }
 
     #[cfg(not(verify_lean))]
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        simd_ops::with_prime_gemm_store(f)
+    }
+
+    #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_gemm_row_major(
         a: &[Self],

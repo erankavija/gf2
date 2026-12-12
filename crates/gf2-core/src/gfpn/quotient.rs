@@ -1936,8 +1936,18 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
             packed.extend_from_slice(&value.coefficients);
         }
         let mut products = vec![zero; R * x.len()];
-        if !C::BaseField::try_simd_gemm_classical(&map, &packed, R, R, x.len(), &mut products, None)
-        {
+        let ran = C::BaseField::with_gemm_scratch(|scratch| {
+            C::BaseField::try_simd_gemm_classical(
+                &map,
+                &packed,
+                R,
+                R,
+                x.len(),
+                &mut products,
+                scratch,
+            )
+        });
+        if !ran {
             return false;
         }
         for (j, value) in y.iter_mut().enumerate() {

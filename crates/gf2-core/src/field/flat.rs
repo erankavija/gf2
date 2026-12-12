@@ -357,12 +357,12 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                 };
                 let len = m.checked_mul(n).expect("matrix size overflow");
                 let mut result = Vec::with_capacity(len);
-                super::panel_gemm::with_lone_panel_parts::<T, Fp<P>, _>(|workspace, fields| {
+                super::panel_gemm::with_panel_parts::<Fp<P>, _>(|workspace| {
                     workspace.set_algorithm(Some(algorithm));
                     super::panel_gemm::panel_product(
                         &zero,
                         (m, k, n),
-                        (workspace, fields),
+                        (workspace, None),
                         true,
                         true,
                         (
