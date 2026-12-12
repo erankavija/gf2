@@ -102,7 +102,10 @@ def main(path):
             others += [(name, v[1], v[2]) for name, v in best.items()]
             for external, other_rates, other_median in others:
                 ratios.append(f"{external}={median / other_median:.2f}")
-                verdicts.append(f"{external}: {verdict(rates, other_rates)}")
+                judgment = verdict(rates, other_rates)
+                if external != "pre" and "unlike comparison" in config:
+                    judgment += " (unlike comparison)"
+                verdicts.append(f"{external}: {judgment}")
             emit_timing(
                 name, arm, config, rates, median,
                 "; ".join(ratios) or "-", "; ".join(verdicts) or "-",
