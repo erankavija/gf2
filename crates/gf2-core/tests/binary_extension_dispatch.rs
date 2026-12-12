@@ -1030,6 +1030,49 @@ mod forced_skinny {
     });
 }
 
+mod forced_skinny_foreign {
+    use super::*;
+
+    support::fresh_tuning_test!(
+        runtime_forced_skinny_schur_declines_interior_foreign_context,
+        {
+            let mut selectors = CoreSelectors::CONSERVATIVE;
+            selectors.gemm = selectors.gemm.with_skinny_output(SkinnyOutputGemm {
+                route: SkinnyOutputRoute::ForceSkinny,
+                ..SkinnyOutputGemm::default()
+            });
+            tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                selectors,
+            )))
+            .unwrap();
+            with_gf256_classical_for_test(false, || {
+                let field = Gf2mField::new(8, 0x12b);
+                let n = 65;
+                let a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
+                let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
+                let out = FieldMatrix::new(n, n, field.element(5));
+                for operand in 0..3 {
+                    for (row, col) in [(n / 2, n / 2), (0, n - 1), (n - 1, 1)] {
+                        let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
+                        [&mut a, &mut b, &mut out][operand].set(row, col, foreign(&field));
+                        let expected = out.clone();
+                        assert!(
+                            !Gf2mElement::try_simd_schur_update(
+                                &a.submat(.., ..),
+                                &b.submat(.., ..),
+                                &mut out.submat_mut(.., ..),
+                                None,
+                            ),
+                            "operand {operand} at ({row}, {col})"
+                        );
+                        assert_eq!(out, expected);
+                    }
+                }
+            });
+        }
+    );
+}
+
 #[test]
 fn matrix_products_and_elimination_match_scalar_across_worker_counts() {
     let check = || {
