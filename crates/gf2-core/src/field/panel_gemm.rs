@@ -635,6 +635,12 @@ pub(crate) trait RetainedWorkspace: std::any::Any {
 
     /// Exchanges the base-field scratch part this workspace holds with `other`.
     fn swap_scratch(&mut self, _other: &mut WorkspacePart) {}
+
+    /// Whether this workspace holds panel planes, which stay under the
+    /// retention bound where base-field scratch does not.
+    fn holds_planes(&self) -> bool {
+        false
+    }
 }
 
 // The link travels with its workspace, so checkout and return never allocate
@@ -668,7 +674,9 @@ mod lent {
         #[cfg(not(verify_lean))]
         pub(super) storage: Option<Box<super::StoredPart>>,
         /// The lone-call fallback's base-field scratch, exchanged into the
-        /// checked-out panel part while a product runs.
+        /// checked-out panel part while a product runs. A part lent to a
+        /// nested base product carries its own, so the scratch of the
+        /// innermost prime base is reached at any depth.
         #[cfg(not(verify_lean))]
         pub(super) scratch: Option<Box<super::WorkspacePart>>,
         #[cfg(not(verify_lean))]
@@ -686,7 +694,10 @@ impl WorkspacePart {
 
     #[inline]
     fn get_in<W: RetainedWorkspace + Default>(storage: &mut Option<Box<StoredPart>>) -> &mut W {
-        // Each lent part serves one field type throughout a checkout.
+        // Each lent part serves one field type throughout a checkout. A lone
+        // call's scratch part outlives checkouts, and a shape that takes
+        // another route leaves a buffer of another type, which is replaced.
+        storage.take_if(|part| part.workspace.type_id() != std::any::TypeId::of::<W>());
         let part = storage.get_or_insert_with(|| {
             RETAINED_WORKSPACE
                 .with(|slot| {
@@ -713,18 +724,38 @@ impl WorkspacePart {
             if let Some(scratch) = self.scratch.as_deref_mut() {
                 std::mem::swap(&mut part.fields, scratch);
                 self.scratch_in = true;
+                // The part now lent to the base's products may serve a nested
+                // panel product, which exchanges the next scratch part.
+                part.fields.scratch.get_or_insert_with(Box::default);
             }
         }
         (&mut part.workspace, &mut part.fields)
     }
 
-    /// Takes the exchanged base-field scratch back from the panel part.
+    /// Takes the exchanged base-field scratch back from the panel part, and
+    /// returns the panel planes that nested products checked out of the
+    /// scratch part to the idle list under the thread's limit.
     fn return_scratch(&mut self) {
         if std::mem::take(&mut self.scratch_in) {
             if let (Some(part), Some(scratch)) =
                 (self.storage.as_deref_mut(), self.scratch.as_deref_mut())
             {
                 part.workspace.swap_scratch(scratch);
+                scratch.return_scratch();
+                if scratch
+                    .storage
+                    .as_deref()
+                    .is_some_and(|part| part.workspace.holds_planes())
+                {
+                    ThreadWorkspace {
+                        panels: WorkspacePart {
+                            storage: scratch.storage.take(),
+                            ..WorkspacePart::default()
+                        },
+                        ..ThreadWorkspace::default()
+                    }
+                    .retain_within(crate::tuning::active().gemm().panel_workspace_limit());
+                }
             }
         }
     }
@@ -885,8 +916,9 @@ pub(super) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) 
 
 /// The parts a lone owned product borrows when its caller lent none, keyed by
 /// the field they serve. Buffers stay with the thread until the field changes
-/// or [`release_thread_scratch`] runs. The panel part's base-field scratch and
-/// the field part stay unbounded; the panel planes are retained as any panel
+/// or [`release_thread_scratch`] runs. The base-field scratch of the products
+/// below the panel part, at any nesting depth of towers, and the field part
+/// stay unbounded; the panel planes of every level are retained as any panel
 /// product's, in the idle list under the thread's limit.
 #[cfg(not(verify_lean))]
 struct LoneGemmParts {
@@ -902,9 +934,10 @@ thread_local! {
 }
 
 /// Runs `product` with the caller's parts, or, when it lent neither, with the
-/// thread's [`LONE_GEMM_PART`] parts for `F`. A reentrant call on the thread
-/// and a thread being destroyed run `product` with no parts, which allocates
-/// fresh buffers.
+/// thread's [`LONE_GEMM_PART`] parts for `F`. The panel part carries a chain of
+/// base-field scratch parts, one exchanged into each nested panel product.
+/// A reentrant call on the thread and a thread being destroyed run `product`
+/// with no parts, which allocates fresh buffers.
 pub(super) fn with_lone_gemm_parts<F: FiniteField, R>(
     parts: (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
     product: impl FnOnce((Option<&mut WorkspacePart>, Option<&mut WorkspacePart>)) -> R,
@@ -975,6 +1008,24 @@ pub(super) fn with_lent_fields<R>(
     }
 }
 
+/// [`with_panel_parts`] for a lone owned product over `T` that routes through
+/// the immediate base `B`'s panels directly: the base-field scratch of the
+/// products below comes from the thread's lone-call part for `T`, and the
+/// panel planes stay under the thread's retention bound.
+#[cfg(not(verify_lean))]
+pub(crate) fn with_lone_panel_parts<T: FiniteField, B: FiniteField, R>(
+    product: impl FnOnce(&mut PanelWorkspace<B>, &mut WorkspacePart) -> R,
+) -> R {
+    with_lone_gemm_parts::<T, _>((None, None), |(panels, _)| match panels {
+        Some(panels) => {
+            let (workspace, fields) = panels.panel::<B>();
+            workspace.set_algorithm(None);
+            product(workspace, fields)
+        }
+        None => with_panel_parts::<B, _>(product),
+    })
+}
+
 /// Runs `product` with the immediate base's panel buffers and the field part
 /// they carry, under the thread's retention bound.
 #[cfg(not(verify_lean))]
@@ -1013,6 +1064,10 @@ impl<B: FiniteField> RetainedWorkspace for RetainedPanelWorkspace<B> {
 
     fn swap_scratch(&mut self, other: &mut WorkspacePart) {
         std::mem::swap(&mut self.fields, other);
+    }
+
+    fn holds_planes(&self) -> bool {
+        true
     }
 }
 
@@ -2456,7 +2511,7 @@ fn multiply_base<B: FiniteField>(
             &mut out,
             transpose,
             PanelThreshold::Structural,
-            (None, Some(fields)),
+            lent_parts(fields),
         );
     } else {
         gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, QuietObservations>(
@@ -2466,10 +2521,24 @@ fn multiply_base<B: FiniteField>(
             &mut out,
             transpose,
             PanelThreshold::Structural,
-            (None, Some(fields)),
+            lent_parts(fields),
         );
     }
     out
+}
+
+/// The parts a base product receives from `fields`. A part of the lone-call
+/// chain serves the base's own panel product if it takes one and its field
+/// hooks otherwise, so the scratch below nested panels stays in the chain.
+#[cfg(not(verify_lean))]
+fn lent_parts(
+    fields: &mut WorkspacePart,
+) -> (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>) {
+    if fields.scratch.is_some() {
+        (Some(fields), None)
+    } else {
+        (None, Some(fields))
+    }
 }
 
 // Both records belong to the calling thread: an observed product writes them

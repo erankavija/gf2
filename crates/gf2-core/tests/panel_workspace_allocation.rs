@@ -715,6 +715,10 @@ support::fresh_tuning_test!(
     {
         warm_dense_ple_cells();
     },
+    nested_tower_keeps_prime_scratch_beyond_the_plane_bound,
+    {
+        nested_tower::keeps_prime_scratch();
+    },
     warm_lone_gemm_requests_only_its_output,
     {
         install_bound(usize::MAX);
@@ -826,6 +830,96 @@ mod listed_fields {
                 Fp::new(s % 31)
             }));
             assert!(quotient.1 > outputs, "quotient: {quotient:?}");
+        });
+    }
+}
+
+/// A lone product over a quadratic-over-cubic tower of `F_31` keeps the prime
+/// base's scratch across calls when the retention bound sheds every panel plane.
+mod nested_tower {
+    use super::*;
+    use gf2_core::field::{FlatPresentation, FlatShape};
+    use gf2_core::gfpn::{CubicExt, ExtConfig, QuadraticExt};
+
+    struct Cubic;
+    impl ExtConfig for Cubic {
+        type BaseField = Fp<31>;
+        const NON_RESIDUE: Fp<31> = Fp::new(3);
+    }
+
+    /// $x^6 - 3$ over $\mathbb{F}_{31}$, the tower's power-basis presentation.
+    struct Sextic;
+    impl ConstQuotientConfig<6> for Sextic {
+        type BaseField = Fp<31>;
+        const MODULUS: [Fp<31>; 6] = [
+            Fp::new(28),
+            Fp::new(0),
+            Fp::new(0),
+            Fp::new(0),
+            Fp::new(0),
+            Fp::new(0),
+        ];
+    }
+
+    struct Quadratic;
+    impl ExtConfig for Quadratic {
+        type BaseField = CubicExt<Cubic>;
+        const NON_RESIDUE: CubicExt<Cubic> = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+    }
+
+    /// The same tower with the compiled presentation of the comparison grid.
+    struct FlatQuadratic;
+    impl ExtConfig for FlatQuadratic {
+        fn quadratic_flat(
+            shape: FlatShape,
+        ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+            ConstQuotient::<6, Sextic>::for_tower(
+                shape,
+                QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),
+            )
+        }
+        type BaseField = CubicExt<Cubic>;
+        const NON_RESIDUE: CubicExt<Cubic> = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+    }
+
+    fn matrix<F: ConstField>(n: usize, entry: impl Fn(u64) -> F) -> FieldMatrix<F> {
+        let mut a = FieldMatrix::new(n, n, F::zero());
+        for i in 0..n {
+            for j in 0..n {
+                a.set(i, j, entry((i * 31 + j * 7) as u64));
+            }
+        }
+        a
+    }
+
+    /// Bytes a cold lone product requests beyond its output, and how many of
+    /// them a warm one saves.
+    fn saved_by_warming<F: ConstField>(a: &FieldMatrix<F>) -> (u64, u64) {
+        let output = (a.rows() * a.cols() * size_of::<F>()) as u64;
+        release_thread_scratch();
+        let (_, cold) = count(|| gemm(a, a));
+        let (_, warm) = count(|| gemm(a, a));
+        (cold.bytes - output, cold.bytes - warm.bytes)
+    }
+
+    pub(super) fn keeps_prime_scratch() {
+        // A bound of one byte sheds every panel plane at every nesting level.
+        install_bound(1);
+        on_serial_worker(|| {
+            let n = 256;
+            let prime = |x: u64| Fp::<31>::new(x % 31);
+            let (scratch, _) = saved_by_warming(&matrix(n, prime));
+            assert!(scratch > 0, "the prime base holds scratch at order {n}");
+            let cubic = |x: u64| CubicExt::<Cubic>::new(prime(x), prime(x >> 3), prime(x + 5));
+            let tower = |x: u64| QuadraticExt::<Quadratic>::new(cubic(x), cubic(x + 9));
+            let (_, saved) = saved_by_warming(&matrix(n, tower));
+            assert!(
+                saved >= scratch / 4,
+                "nested panel route: {saved} of {scratch}"
+            );
+            let flat = |x: u64| QuadraticExt::<FlatQuadratic>::new(cubic(x), cubic(x + 9));
+            let (_, saved) = saved_by_warming(&matrix(n, flat));
+            assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
         });
     }
 }

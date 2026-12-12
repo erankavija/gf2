@@ -2192,7 +2192,7 @@ fn gemm_nonempty_with_parts<
     out: &mut FieldMatrix<F>,
     transpose: &mut Option<FieldMatrix<F>>,
     threshold: PanelThreshold,
-    (panels, fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
+    (mut panels, fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
 ) {
     // `dot_product_slices` chunks by `kmax`, so the `Wide` accumulator does
     // not overflow for any inner dimension.
@@ -2213,7 +2213,7 @@ fn gemm_nonempty_with_parts<
         &mut out.submat_mut(.., ..),
         threshold,
         O::ENABLED,
-        panels,
+        panels.as_deref_mut(),
     ) {
         return;
     }
@@ -2232,7 +2232,8 @@ fn gemm_nonempty_with_parts<
         return;
     }
 
-    let ran = with_lent_fields(fields, |fields| {
+    // A part lent as the panel part serves the field hooks once panels decline.
+    let ran = with_lent_fields(fields.or(panels), |fields| {
         try_whole_gemm_with(a, b, out, transpose, Some(fields))
     });
     if ran {
