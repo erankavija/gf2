@@ -1,17 +1,18 @@
 use crate::error::CodeError;
 use gf2_core::field::{matrix::FieldMatrix, FieldIdentity};
-use gf2_core::{BitMatrix, BitVec};
+use gf2_core::BitMatrix;
 
-/// Weight distribution of the code spanned by the rows of `generators`:
-/// entry `w` counts the codewords of Hamming weight `w`.
+mod binary;
+mod packed;
+
+/// Counts distinct binary words of each Hamming weight in the row space of
+/// `generators`. Entry `w` counts the words of weight `w`.
 ///
-/// The rows may be dependent or zero. [`BitMatrix::rref`] first
-/// reduces them to an independent basis of rank `k`, at the cost its rustdoc
-/// states. The walk then visits the `2^k` codewords in Gray-code order, so
-/// each costs one row XOR and one popcount: `O(2^k · n / 64)` after the
-/// reduction. `k` beyond the low 30s is impractical, and the transform of the
-/// dual's distribution ([`super::macwilliams`]) replaces enumeration when `n - k` is
-/// the smaller dimension.
+/// After [row reduction](BitMatrix::rref) to rank `k`, Gray traversal takes
+/// `O(2^k · ⌈n/64⌉)` word operations. For `n ≤ 64` it groups words in
+/// cosets and the `parallel` feature partitions the walk over the active
+/// Rayon pool. For `n - k < k`, enumerating the dual and applying
+/// [the MacWilliams transform](super::macwilliams) reduces the exponent.
 ///
 /// # Panics
 ///
@@ -38,13 +39,21 @@ use gf2_core::{BitMatrix, BitVec};
 pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
     let (reduced, rank) = generators.rref();
     assert!(rank < 64, "cannot enumerate a code of dimension {rank}");
-    let rows: Vec<BitVec> = (0..rank).map(|r| reduced.row_as_bitvec(r)).collect();
+    if generators.cols() <= u64::BITS as usize {
+        let rows: Vec<_> = (0..rank).map(|r| reduced.row_words(r)[0]).collect();
+        return binary::single_word(&rows, generators.cols());
+    }
     let mut counts = vec![0u128; generators.cols() + 1];
-    let mut word = BitVec::zeros(generators.cols());
+    let mut word = vec![0u64; generators.cols().div_ceil(64)];
     counts[0] = 1;
-    for step in 1u64..1 << rows.len() {
-        word.xor_into(&rows[step.trailing_zeros() as usize]);
-        counts[word.count_ones()] += 1;
+    for step in 1u64..1 << rank {
+        let row = reduced.row_words(step.trailing_zeros() as usize);
+        let mut weight = 0;
+        for (x, y) in word.iter_mut().zip(row) {
+            *x ^= y;
+            weight += x.count_ones() as usize;
+        }
+        counts[weight] += 1;
     }
     counts
 }
@@ -53,10 +62,11 @@ pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
 /// `generators`. Entry `w` counts words with `w` nonzero symbols. Rank zero,
 /// including either empty dimension, gives just the zero word.
 ///
-/// For rank `r`, length `n` and field order `q = p^d`, the walk after
-/// [row reduction](FieldMatrix::echelon_form) takes `O(n · q^r)` field
+/// After [row reduction](FieldMatrix::echelon_form) to rank `r`, the walk
+/// counts one representative per line of the code. For length `n` and
+/// order `q = p^d`, it takes `O(n · (r · d + (q^r - 1)/(q - 1)))` field
 /// operations and stores `O(n · r · d)` field elements. For packed binary
-/// generators use [`super::weight_distribution`].
+/// generators use [`weight_distribution`].
 ///
 /// # Errors
 ///
@@ -75,70 +85,209 @@ pub fn weight_distribution_over<F: FieldIdentity>(
     if size > (isize::MAX as usize / size_of::<u128>()) as u128 {
         return Err(CodeError::UnsupportedSize { size });
     }
+    let (basis, rank) = generators.echelon_form();
     let mut counts = vec![0; n + 1];
     counts[0] = 1;
-    let (basis, rank) = generators.echelon_form();
     if rank == 0 {
         return Ok(counts);
     }
 
     let witness = &basis.row(0)[0];
     let field = witness.field_id();
-    let words = field
-        .order()
-        .and_then(|q| q.checked_pow(u32::try_from(rank).ok()?))
+    let q = field.order().ok_or(CodeError::CountOverflow)?;
+    let words = q
+        .checked_pow(u32::try_from(rank).map_err(|_| CodeError::CountOverflow)?)
         .ok_or(CodeError::CountOverflow)?;
 
-    // Scale each independent row by every prime-coordinate unit vector.
-    // These r·d rows form a basis of the same code over the prime field.
-    let mut increments = Vec::with_capacity(rank * field.degree());
-    let mut coords = vec![0; field.degree()];
-    for j in 0..coords.len() {
+    if rank == 1 {
+        counts[basis.row(0).iter().filter(|x| !x.is_zero()).count()] = q - 1;
+        return Ok(counts);
+    }
+    let single_word = n <= u64::BITS as usize && words <= u128::from(u64::MAX);
+    if q == 2 && single_word {
+        let rows: Vec<_> = (0..rank)
+            .map(|r| {
+                basis
+                    .row(r)
+                    .iter()
+                    .enumerate()
+                    .fold(0, |row, (i, x)| row | (u64::from(!x.is_zero()) << i))
+            })
+            .collect();
+        return Ok(binary::single_word(&rows, n));
+    }
+
+    // Scale each basis row by every prime-coordinate unit vector. The
+    // resulting rows form a basis over the prime field.
+    let d = field.degree();
+    let mut coords = vec![0; d];
+    let mut units = Vec::with_capacity(d);
+    for j in 0..d {
         coords[j] = 1;
-        let scalar = witness
-            .from_prime_coords(&coords)
-            .expect("canonical basis vector");
+        units.push(
+            witness
+                .from_prime_coords(&coords)
+                .expect("canonical basis vector"),
+        );
         coords[j] = 0;
-        for i in 0..rank {
+    }
+    let mut increments = Vec::with_capacity(rank * d);
+    for i in 0..rank {
+        for scalar in &units {
             increments.push(
                 basis
                     .row(i)
                     .iter()
-                    .map(|x| x.clone() * &scalar)
+                    .map(|x| x.clone() * scalar)
                     .collect::<Vec<_>>(),
             );
         }
     }
 
-    // Base-p counter digits a_i encode coefficients a_i - a_{i+1} mod p
-    // (zero above the top digit). This is invertible, and a carry increments
-    // only the coefficient at the last changed digit.
-    let p = field.characteristic();
-    let mut digits = vec![0u64; increments.len()];
-    let mut word = vec![witness.zero_like(); n];
-    for _ in 1..words {
-        let mut i = 0;
-        while digits[i] == p - 1 {
-            digits[i] = 0;
-            i += 1;
-        }
-        digits[i] += 1;
-        let mut weight = 0;
-        for (x, delta) in word.iter_mut().zip(&increments[i]) {
-            *x += delta;
-            weight += usize::from(!x.is_zero());
-        }
-        counts[weight] += 1;
+    if single_word && q <= u128::from(u64::BITS) {
+        packed::count(&increments, &field, q as usize, &mut counts);
+        return Ok(counts);
     }
+
+    projective(
+        &increments,
+        d,
+        field.characteristic(),
+        q,
+        |word, delta| {
+            for (x, y) in word.iter_mut().zip(delta) {
+                *x += y;
+            }
+        },
+        |word| counts[word.iter().filter(|x| !x.is_zero()).count()] += q - 1,
+    );
     Ok(counts)
+}
+
+// Fix the last nonzero coefficient at the first prime-coordinate unit.
+// Every nonzero word is a unique nonzero multiple of one such representative.
+fn projective<T: Clone>(
+    increments: &[T],
+    degree: usize,
+    p: u64,
+    q: u128,
+    mut add: impl FnMut(&mut T, &T),
+    mut visit: impl FnMut(&T),
+) {
+    let mut size = 1;
+    let mut digits = vec![0u64; increments.len()];
+    for pivot in increments.chunks_exact(degree) {
+        let mut word = pivot[0].clone();
+        visit(&word);
+        digits.fill(0);
+        for _ in 1..size {
+            // Base-p digits a_i encode coefficients a_i - a_{i+1} mod p
+            // (zero above the top digit). This is invertible, and a carry
+            // increments only the coefficient at the last changed digit.
+            let mut i = 0;
+            while digits[i] == p - 1 {
+                digits[i] = 0;
+                i += 1;
+            }
+            digits[i] += 1;
+            add(&mut word, &increments[i]);
+            visit(&word);
+        }
+        size *= q;
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::weight::weight_distribution;
-    use gf2_core::{gf2m::Gf2mField, gfp::Fp, BitMatrix};
+    use gf2_core::{gf2m::Gf2mField, gfp::Fp};
     use std::collections::HashSet;
+
+    #[test]
+    fn large_prime_line_counts_all_multiples() {
+        type F = Fp<2305843009213693951>;
+        let g = FieldMatrix::from_row_major(1, 3, [0, 7, 42].map(F::new).into_iter().collect());
+        assert_eq!(
+            weight_distribution_over(&g).unwrap(),
+            [1, 0, 2305843009213693950, 0]
+        );
+    }
+
+    #[test]
+    fn repeated_columns_scale_weights_across_word_boundaries() {
+        for n in [1, 63, 64, 65] {
+            let g = BitMatrix::random_seeded(12, n, n as u64);
+            let mut doubled = BitMatrix::zeros(g.rows(), n * 2);
+            for row in 0..g.rows() {
+                for col in 0..n {
+                    doubled.set(row, col, g.get(row, col));
+                    doubled.set(row, col + n, g.get(row, col));
+                }
+            }
+            let mut expected = vec![0; n * 2 + 1];
+            for (w, c) in weight_distribution(&g).into_iter().enumerate() {
+                expected[w * 2] = c;
+            }
+            assert_eq!(weight_distribution(&doubled), expected);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn binary_cosets_agree_inside_and_outside_the_pool() {
+        use gf2_core::compute::field::run_in_dedicated_parallel_pool;
+        let g = BitMatrix::random_seeded(14, 64, 42);
+        let run = || weight_distribution(&g);
+        let serial = run_in_dedicated_parallel_pool(1, run);
+        assert_eq!(run(), serial);
+        assert_eq!(run_in_dedicated_parallel_pool(3, run), serial);
+    }
+
+    fn check_zero_column<F: FieldIdentity>(alphabet: &[F]) {
+        let q = alphabet.len();
+        let zero = alphabet[0].clone();
+        for n in [63, 64] {
+            let mut short = FieldMatrix::new(3, n, zero.clone());
+            let mut long = FieldMatrix::new(3, 65, zero.clone());
+            for i in 0..3 {
+                for j in 0..n {
+                    let index = if j < 3 {
+                        usize::from(i == j)
+                    } else {
+                        (j * (2 * i + 1) + i) % q
+                    };
+                    short.set(i, j, alphabet[index].clone());
+                    long.set(i, j, alphabet[index].clone());
+                }
+            }
+            let mut counts = weight_distribution_over(&short).unwrap();
+            assert_eq!(counts.iter().sum::<u128>(), (q as u128).pow(3));
+            counts.resize(66, 0);
+            assert_eq!(counts, weight_distribution_over(&long).unwrap());
+        }
+    }
+
+    #[test]
+    fn bit_planes_agree_with_scalar_walk_after_zero_padding() {
+        fn prime<const P: u64>() {
+            check_zero_column(&(0..P).map(Fp::<P>::new).collect::<Vec<_>>());
+        }
+        prime::<3>();
+        prime::<5>();
+        prime::<11>();
+        prime::<17>();
+        prime::<61>();
+        let field = Gf2mField::new(6, 0b1000011);
+        check_zero_column(&(0..64).map(|x| field.element(x)).collect::<Vec<_>>());
+
+        use gf2_core::{field::FieldPoly, gfpn::QuotientField};
+        let m = FieldPoly::new([1, 0, 1].map(Fp::<3>::new).into());
+        let gf9 = QuotientField::new(Fp::<3>::new(0), m).unwrap();
+        let alphabet = (0..9)
+            .map(|x| gf9.element(vec![Fp::new(x % 3), Fp::new(x / 3)]).unwrap())
+            .collect::<Vec<_>>();
+        check_zero_column(&alphabet);
+    }
 
     #[test]
     fn ternary_dependencies_match_deduplicated_combinations() {
