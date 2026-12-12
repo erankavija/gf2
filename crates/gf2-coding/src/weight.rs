@@ -1,14 +1,13 @@
 //! Weight enumeration and the MacWilliams transform for linear codes.
 //!
-//! [`weight_distribution`] counts the codewords of each Hamming weight and
-//! [`macwilliams`] maps the distribution of a code to that of its dual.
-//! Enumeration is exponential in the dimension, so a code is analysed from
-//! whichever of itself and its dual has the smaller dimension.
-//!
+//! [`weight_distribution`] counts packed binary words by Hamming weight.
 //! [`weight_distribution_over`] enumerates the row space over any finite field
-//! with canonical prime coordinates.
+//! with canonical prime coordinates. Enumeration is exponential in the rank.
+//! When the dual is smaller, enumerate it and recover the original distribution
+//! with [`macwilliams`] for binary codes or [`macwilliams_over`] for any field.
 
 use crate::error::CodeError;
+use gf2_core::field::FieldId;
 use gf2_core::{BitMatrix, BitVec};
 
 mod enumerate;
@@ -78,22 +77,44 @@ fn binomials(n: usize) -> Result<Vec<Vec<i128>>, CodeError> {
     Ok(rows)
 }
 
-/// The distribution of the dual code from the distribution of the code,
-/// by the MacWilliams identity
-/// $B_w = \frac{1}{|C|} \sum_u A_u K_w(u)$ with the Krawtchouk polynomial
-/// $K_w(u) = \sum_i (-1)^i \binom{u}{i}\binom{n-u}{w-i}$.
-///
-/// The transform is an involution, so it also maps a dual's distribution to
-/// the primal's. Arithmetic is exact in 128-bit integers and costs `O(n^3)`
-/// integer operations for length `n`.
+/// Returns the Hamming weight distribution of the dual of a binary linear code.
 ///
 /// # Errors
 ///
-/// - [`CodeError::CountOverflow`] when an intermediate value exceeds the
-///   128-bit range, which includes codes of more than `2^126` words.
-/// - [`CodeError::NotAWeightDistribution`] when a result is not a
-///   non-negative integer, which no code's distribution produces.
+/// See [`macwilliams_over`].
 pub fn macwilliams(distribution: &[u128]) -> Result<Vec<u128>, CodeError> {
+    transform(distribution, 1)
+}
+
+/// Returns the Hamming weight distribution of the Euclidean dual of a linear code.
+///
+/// Entry `w` counts the words of weight `w`; the slice has `n + 1` entries
+/// for code length `n`. For field order $q$ and input counts $A_u$, output
+/// entry $w$ is the coefficient of $z^w$ in
+/// $\sum_{u=0}^n A_u(1+(q-1)z)^{n-u}(1-z)^u$ divided by $\sum_{u=0}^n A_u$.
+/// The same transform recovers the original distribution from the dual's.
+///
+/// The transform costs `O(n^3)` integer operations and `O(n^2)` space.
+/// The order $q$ is represented as `u128`. The number of nonzero symbols
+/// $q-1$, input total, and all intermediate values must fit in `i128`,
+/// even when the final counts fit in `u128`.
+///
+/// # Errors
+///
+/// - [`CodeError::CountOverflow`] when the order, number of nonzero symbols,
+///   or checked intermediate exceeds its range.
+/// - [`CodeError::NotAWeightDistribution`] for empty or zero-total input or
+///   a negative or fractional output coefficient. These checks validate
+///   the arithmetic only.
+pub fn macwilliams_over(field: &FieldId, distribution: &[u128]) -> Result<Vec<u128>, CodeError> {
+    let nonzero_symbols = field
+        .order()
+        .and_then(|order| i128::try_from(order - 1).ok())
+        .ok_or(CodeError::CountOverflow)?;
+    transform(distribution, nonzero_symbols)
+}
+
+fn transform(distribution: &[u128], nonzero_symbols: i128) -> Result<Vec<u128>, CodeError> {
     let Some(n) = distribution.len().checked_sub(1) else {
         return Err(CodeError::NotAWeightDistribution);
     };
@@ -106,6 +127,12 @@ pub fn macwilliams(distribution: &[u128]) -> Result<Vec<u128>, CodeError> {
     if size == 0 {
         return Err(CodeError::NotAWeightDistribution);
     }
+    let mut symbol_powers = vec![1i128; n + 1];
+    for exponent in 1..=n {
+        symbol_powers[exponent] = symbol_powers[exponent - 1]
+            .checked_mul(nonzero_symbols)
+            .ok_or(CodeError::CountOverflow)?;
+    }
     (0..=n)
         .map(|w| {
             let mut sum = 0i128;
@@ -117,6 +144,7 @@ pub fn macwilliams(distribution: &[u128]) -> Result<Vec<u128>, CodeError> {
                     } else {
                         binomial[u][i]
                             .checked_mul(binomial[n - u][w - i])
+                            .and_then(|term| term.checked_mul(symbol_powers[w - i]))
                             .ok_or(CodeError::CountOverflow)?
                     };
                     krawtchouk = if i % 2 == 0 {
@@ -143,6 +171,7 @@ pub fn macwilliams(distribution: &[u128]) -> Result<Vec<u128>, CodeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gf2_core::field::{Basis, ModulusId};
     use proptest::prelude::*;
 
     /// Basis of the row space of `g` and of its dual (the null space of `g`),
@@ -242,6 +271,143 @@ mod tests {
                 .collect();
             assert_eq!(dual, all);
         }
+    }
+
+    fn quotient_id(characteristic: u64, coefficients: Vec<u64>) -> FieldId {
+        let base = FieldId::prime(characteristic).unwrap();
+        let modulus = ModulusId::new(&base, coefficients).unwrap();
+        FieldId::quotient(base, modulus, Basis::Polynomial).unwrap()
+    }
+
+    fn expansion(distribution: &[u128], order: i128) -> Vec<u128> {
+        let n = distribution.len() - 1;
+        let mut numerator = vec![0i128; n + 1];
+        for (u, &count) in distribution.iter().enumerate() {
+            let mut term = vec![0i128; n + 1];
+            term[0] = count as i128;
+            for degree in 0..n {
+                let slope = if degree < u { -1 } else { order - 1 };
+                for w in (1..=degree + 1).rev() {
+                    term[w] += slope * term[w - 1];
+                }
+            }
+            for (sum, coefficient) in numerator.iter_mut().zip(term) {
+                *sum += coefficient;
+            }
+        }
+        let size = distribution.iter().sum::<u128>() as i128;
+        numerator
+            .into_iter()
+            .map(|coefficient| {
+                assert!(coefficient >= 0 && coefficient % size == 0);
+                (coefficient / size) as u128
+            })
+            .collect()
+    }
+
+    #[test]
+    fn transform_over_fields_matches_expansion_and_round_trips() {
+        let fields = [
+            (2, FieldId::prime(2).unwrap()),
+            (3, FieldId::prime(3).unwrap()),
+            (4, quotient_id(2, vec![1, 1, 1])),
+            (5, FieldId::prime(5).unwrap()),
+            (9, quotient_id(3, vec![1, 0, 1])),
+        ];
+        for (order, field) in fields {
+            for n in 0..=6 {
+                let mut zero = vec![0; n + 1];
+                zero[0] = 1;
+                let full = expansion(&zero, order);
+                let mut repetition = zero.clone();
+                if n != 0 {
+                    repetition[n] = (order - 1) as u128;
+                }
+                for distribution in [zero, full, repetition] {
+                    let dual = macwilliams_over(&field, &distribution).unwrap();
+                    assert_eq!(
+                        dual,
+                        expansion(&distribution, order),
+                        "q = {order}, n = {n}"
+                    );
+                    assert_eq!(macwilliams_over(&field, &dual).unwrap(), distribution);
+                    if order == 2 {
+                        assert_eq!(macwilliams(&distribution).unwrap(), dual);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn transform_depends_only_on_order() {
+        use gf2_core::field::{BinaryPrimeExt, FieldExtension, FieldIdentity};
+        use gf2_core::gf2m::{Gf2mField, Gf2mWide, Gf2mWideConfig};
+
+        struct Gf4Config;
+        impl Gf2mWideConfig<1> for Gf4Config {
+            const M: usize = 2;
+            const MODULUS: [u64; 1] = [0b11];
+        }
+
+        let static_id = Gf2mWide::<1, Gf4Config>::field_id_hint().unwrap();
+        let runtime = BinaryPrimeExt::new(Gf2mField::new(2, 0b111)).unwrap();
+        assert_eq!(
+            macwilliams_over(&static_id, &[1, 0, 0, 3]).unwrap(),
+            macwilliams_over(runtime.ext_id(), &[1, 0, 0, 3]).unwrap()
+        );
+
+        let first = quotient_id(3, vec![1, 0, 1]);
+        let second = quotient_id(3, vec![2, 1, 1]);
+        assert_ne!(first, second);
+        assert_eq!(
+            macwilliams_over(&first, &[1, 0, 0, 8]).unwrap(),
+            macwilliams_over(&second, &[1, 0, 0, 8]).unwrap()
+        );
+    }
+
+    #[test]
+    fn transform_preserves_binary_range_for_full_code() {
+        let n = 85;
+        let mut zero = vec![0; n + 1];
+        zero[0] = 1;
+        let full = expansion(&zero, 2);
+        assert_eq!(macwilliams(&full).unwrap(), zero);
+        assert_eq!(
+            macwilliams_over(&FieldId::prime(2).unwrap(), &full).unwrap(),
+            zero
+        );
+    }
+
+    #[test]
+    fn transform_over_fields_checks_input_and_intermediates() {
+        let ternary = FieldId::prime(3).unwrap();
+        for invalid in [&[][..], &[0, 0], &[0, 1], &[1, 1]] {
+            assert_eq!(
+                macwilliams_over(&ternary, invalid),
+                Err(CodeError::NotAWeightDistribution)
+            );
+        }
+        for overflow in [[u128::MAX, 1], [1u128 << 127, 0]] {
+            assert_eq!(
+                macwilliams_over(&ternary, &overflow),
+                Err(CodeError::CountOverflow)
+            );
+        }
+        let gf9 = quotient_id(3, vec![1, 0, 1]);
+        for n in [42, 43] {
+            let mut zero = vec![0; n + 1];
+            zero[0] = 1;
+            assert_eq!(macwilliams_over(&gf9, &zero), Err(CodeError::CountOverflow));
+        }
+
+        let mut modulus = vec![0; 129];
+        for exponent in [0, 1, 2, 7, 128] {
+            modulus[exponent] = 1;
+        }
+        let wide = quotient_id(2, modulus);
+        assert_eq!(wide.order(), None);
+        assert_eq!(macwilliams_over(&wide, &[1]), Err(CodeError::CountOverflow));
     }
 
     #[test]

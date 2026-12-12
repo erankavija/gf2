@@ -118,8 +118,8 @@ pub enum CodeError {
     },
     /// An exact integer computation exceeded the 128-bit range of its counts.
     CountOverflow,
-    /// A sequence is not the weight distribution of any binary code, so a
-    /// transform of it is not a non-negative integer.
+    /// The weight distribution is empty or has zero total, or its transform
+    /// has a negative or fractional coefficient.
     NotAWeightDistribution,
     /// The requested operation is not a capability of this code value.
     CapabilityUnavailable {
@@ -178,7 +178,7 @@ impl fmt::Display for CodeError {
                 formatter.write_str("exact count exceeds the 128-bit integer range")
             }
             Self::NotAWeightDistribution => {
-                formatter.write_str("sequence is not the weight distribution of a binary code")
+                formatter.write_str("invalid weight distribution")
             }
             Self::CapabilityUnavailable { capability } => {
                 write!(formatter, "{capability} capability is unavailable")
