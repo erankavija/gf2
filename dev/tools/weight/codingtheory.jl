@@ -86,22 +86,30 @@ function emit(data)
     flush(stdout)
 end
 
-function main()
-    mode = first(ARGS)
+function options(args)
+    mode = first(args)
     mode in ("weights", "dual") || error("expected weights or dual")
-    length(ARGS) <= (mode == "weights" ? 3 : 1) || error("unexpected argument")
-    trials = length(ARGS) >= 2 ? parse(Int, ARGS[2]) : nothing
+    rest = args[2:end]
+    mode == "dual" && !isempty(rest) && error("unexpected argument")
+    carrier = !isempty(rest) && last(rest) in ("native", "fq") ? pop!(rest) : "native"
+    length(rest) <= 1 || error("unexpected argument")
+    trials = isempty(rest) ? nothing : parse(Int, only(rest))
     !isnothing(trials) && trials < 0 && error("negative permutation trials")
-    carrier = length(ARGS) == 3 ? ARGS[3] : "native"
-    carrier in ("native", "fq") || error("expected native or fq")
+    (mode, trials, carrier == "native")
+end
+
+function main()
+    mode, trials, native = options(ARGS)
     executable = realpath(first(Base.julia_cmd().exec))
     version = (; julia=string(VERSION), CodingTheory=string(pkgversion(CT)),
                JSON3=string(pkgversion(JSON3)))
     emit((; name="CodingTheory.jl", version, threads=Threads.nthreads(), executable,
           sha256=bytes2hex(open(SHA.sha256, executable))))
     for line in eachline(stdin)
-        emit(execute(JSON3.read(line, Request), mode, trials, carrier == "native"))
+        emit(execute(JSON3.read(line, Request), mode, trials, native))
     end
 end
 
-main()
+if abspath(PROGRAM_FILE) == @__FILE__
+    main()
+end

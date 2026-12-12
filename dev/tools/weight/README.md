@@ -114,8 +114,10 @@ julia --project="$project" --threads 1 "$tool/codingtheory.jl" dual
 ```
 
 Pass a trellis permutation trial count after `weights` to select the
-explicit trellis route. Append `fq` to select the general representation
-on prime fields. The default prime-field representation is Nemo's native
+explicit trellis route. Use `weights fq` for the default algorithm with
+the general prime-field representation or `weights 0 fq` for a trellis
+with zero permutation trials. Run `test_codingtheory.jl` in the same project
+to check these selections. The default prime-field representation is Nemo's native
 one. Sweep Julia threads through the runtime option.
 
 ## Resident protocol
