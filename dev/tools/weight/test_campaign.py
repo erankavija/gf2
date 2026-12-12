@@ -25,3 +25,18 @@ class CampaignTests(unittest.TestCase):
 
     def test_pairing_preserved(self):
         self.assertEqual(c.lower_bound([[[1, 2], [100, 200]] * 50], draws=100), 2)
+
+class InventoryTests(unittest.TestCase):
+    def test_reference_projection(self):
+        from references import RUNNERS
+        config = c.baseline_config([1, 4])
+        for operation in ('weights', 'dual'):
+            arms = config[operation]
+            for name, spec in RUNNERS.items():
+                matches = [a for a in arms if a['argv'][-3] == name]
+                if spec['operation'] != operation:
+                    self.assertFalse(matches)
+                    continue
+                count = 2 if name.startswith('flint') or name == 'ntl' else 1
+                self.assertEqual(len(matches), count)
+                self.assertTrue(all(a['fields'] == spec['q'] for a in matches))

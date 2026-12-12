@@ -1,24 +1,45 @@
 """Run paired weight experiments from a frozen JSON configuration.
 
+Generate a starting configuration with --inventory 1 2 4 (native thread
+counts). Add standalone Julia and blcutil arms and pin external files.
 Each of weights and dual maps to a list of arms. Each arm has argv (a
 resident runner command) and fields (supported orders). The first applicable
 arm in each cell is gf2. A reference-only run omits gf2 and uses --baseline.
 Set batch per operation and blocks globally. Pin additional runner inputs
-through files (paths). Review the inventory for completeness before deciding.
+through files (paths to measurement inputs). Review the inventory for
+completeness before deciding. Each command must deliver a fresh histogram
+per repetition. Place the append-only log outside the checkout. Use --limit
+to bound each invocation and repeat with identical inputs to finish.
+Use --indication only for short pinned checks. For a result, run under
+the repository benchmark-window lock with at least 100 blocks. The lower
+bound uses 10000 paired bootstrap draws with seed 17 and a lower empirical
+fifth percentile of the minimum speed ratio across all cells.
 """
 import argparse
 import contextlib
-import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import random
 import subprocess
+import sys
 
 import numpy as np
 
 from fixtures import WORKLOADS, SEEDS, matrix
+from references import RUNNERS, digest
+
+
+def baseline_config(threads):
+    """Project the reference registry, with a sweep for native thread pools."""
+    runner = Path(__file__).with_name('references.py').resolve()
+    cfg = dict(blocks=100, batch=dict(weights=1, dual=1), weights=[], dual=[], files=[])
+    for name, spec in RUNNERS.items():
+        for count in threads if name.startswith('flint') or name == 'ntl' else [1]:
+            cfg[spec['operation']].append(dict(
+                fields=spec['q'], argv=[sys.executable, str(runner), name, '--threads', str(count)]))
+    return cfg
 
 
 def checked_time(result, expected):
@@ -54,11 +75,6 @@ def lower_bound(data, draws=10000):
             med = np.median(samples[idx], axis=1)
             np.minimum(dest, med[:, 1:].min(axis=1) / med[:, 0], out=dest)
     return float(np.quantile(minima, 0.05, method='lower'))
-
-
-def digest(path):
-    with open(path, 'rb') as f:
-        return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
 def measure(runner, fixture, batch, operation):
@@ -141,7 +157,7 @@ def run(args, stack):
                 print(json.dumps(dict(cell=cell, block=block, times=times)), file=log, flush=True)
                 data[cell].append(times)
                 remaining -= 1
-                if remaining == 0:
+                if remaining == 0 and any(len(d) < blocks for d in data.values()):
                     print('Block limit reached. Resume with the same inputs.')
                     return
     if not args.baseline and not args.indication:
@@ -152,7 +168,11 @@ def run(args, stack):
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    if sys.argv[1:2] == ['--inventory']:
+        parser.add_argument('--inventory', nargs='+', type=int)
+        print(json.dumps(baseline_config(parser.parse_args().inventory), indent=2))
+        sys.exit()
     for name in ('config', 'fixtures', 'log'):
         parser.add_argument(name, type=Path)
     parser.add_argument('--limit', type=int, required=True, help='maximum new paired blocks')
