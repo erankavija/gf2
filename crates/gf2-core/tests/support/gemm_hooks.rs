@@ -1,5 +1,5 @@
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::field::panel_gemm::with_lone_gemm_fallback_borrowed;
+use gf2_core::field::panel_gemm::with_prime_gemm_scratch_borrowed;
 use gf2_core::field::FiniteField;
 
 pub fn check<F: FiniteField>(
@@ -12,7 +12,7 @@ pub fn check<F: FiniteField>(
         // that is held, it allocates its own buffers.
         assert_eq!(gemm(&a, &b), expected, "lone product");
         assert_eq!(
-            with_lone_gemm_fallback_borrowed(|| gemm(&a, &b)),
+            with_prime_gemm_scratch_borrowed(|| gemm(&a, &b)),
             expected,
             "lone product with the fallback borrowed"
         );

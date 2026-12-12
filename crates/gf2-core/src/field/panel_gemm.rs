@@ -997,6 +997,38 @@ pub fn with_lone_gemm_fallback_borrowed<R>(check: impl FnOnce() -> R) -> R {
     })
 }
 
+/// Runs `check` while the calling thread's prime GEMM scratch is borrowed, so
+/// a product inside it allocates its own buffers.
+///
+/// # Panics
+///
+/// Panics if the scratch is already borrowed.
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+pub fn with_prime_gemm_scratch_borrowed<R>(check: impl FnOnce() -> R) -> R {
+    with_lone_gemm_fallback_borrowed(check)
+}
+
+/// Bytes of base-field GEMM scratch the calling thread keeps for its lone
+/// products, excluding panel planes.
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+#[must_use]
+pub fn prime_gemm_scratch_bytes() -> usize {
+    fn walk(part: &mut WorkspacePart) -> usize {
+        let own = part.storage.as_deref_mut().map_or(0, |stored| {
+            if stored.workspace.holds_planes() {
+                0
+            } else {
+                stored.workspace.idle_buffer_bytes()
+            }
+        });
+        own + part.scratch.as_deref_mut().map_or(0, walk)
+    }
+    LONE_GEMM_PART.with_borrow_mut(|slot| {
+        slot.as_mut()
+            .map_or(0, |held| walk(&mut held.panels) + walk(&mut held.fields))
+    })
+}
+
 /// [`with_gemm_field`] unless the caller already lent a part.
 pub(super) fn with_lent_fields<R>(
     lent: Option<&mut WorkspacePart>,
