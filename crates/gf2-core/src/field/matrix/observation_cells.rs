@@ -190,6 +190,7 @@ mod tests {
         "INV_COUNT",              // Local arithmetic tally for serial batch tests.
         "MUL_COUNT",              // Local arithmetic tally for serial batch tests.
         "MULTI_WAVE_BASE_BATCH",  // Scoped input to base product dispatch.
+        "LONE_GEMM_PART",         // Retained parts of lone owned products.
         "RETAINED_WORKSPACE",     // Retained panel buffers and packed-power cache.
         "SCRATCH",                // Reusable wide Karatsuba workspace.
     ];

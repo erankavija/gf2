@@ -13,7 +13,9 @@ use crate::matrix_like::{MatrixLike, MatrixLikeMut};
 
 #[cfg(not(verify_lean))]
 use crate::field::panel_gemm::{fused_panel_route, PanelCarrier, PanelRoute};
-use crate::field::panel_gemm::{with_gemm_field, with_lent_fields, PanelThreshold, WorkspacePart};
+use crate::field::panel_gemm::{
+    with_gemm_field, with_lent_fields, with_lone_gemm_parts, PanelThreshold, WorkspacePart,
+};
 pub use crate::field::ple::Permutation;
 
 /// Basis of column vectors for the `cyclic_decomposition` reduce loop, held
@@ -2154,8 +2156,37 @@ fn gemm_tiled_with<
     out
 }
 
-/// The owned GEMM dispatch for conforming nonempty operands and a zeroed destination.
+/// The owned GEMM dispatch for conforming nonempty operands and a zeroed
+/// destination. A caller that lends no part borrows the thread's lone-call
+/// part (`LONE_GEMM_PART` in [`crate::field::panel_gemm`]).
 pub(super) fn gemm_nonempty_into<
+    F: FiniteField,
+    const ROW_TILE: usize,
+    const COL_TILE: usize,
+    O: ObservationPolicy,
+>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    zero: &F,
+    out: &mut FieldMatrix<F>,
+    transpose: &mut Option<FieldMatrix<F>>,
+    threshold: PanelThreshold,
+    parts: (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
+) {
+    with_lone_gemm_parts::<F, _>(parts, |parts, retained| {
+        // A caller's own buffer outranks the retained one.
+        let lent = transpose.is_none().then_some(retained).flatten();
+        let transpose = match lent {
+            Some(retained) => retained,
+            None => transpose,
+        };
+        gemm_nonempty_with_parts::<F, ROW_TILE, COL_TILE, O>(
+            a, b, zero, out, transpose, threshold, parts,
+        );
+    });
+}
+
+fn gemm_nonempty_with_parts<
     F: FiniteField,
     const ROW_TILE: usize,
     const COL_TILE: usize,

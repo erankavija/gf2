@@ -608,6 +608,11 @@ pub fn release_thread_scratch() {
             idle.take();
         }
     });
+    let _ = LONE_GEMM_PART.try_with(|slot| {
+        if let Ok(mut parts) = slot.try_borrow_mut() {
+            parts.take();
+        }
+    });
 }
 
 /// Sums the allocated bytes in the calling thread's idle workspace parts
@@ -845,6 +850,74 @@ pub(super) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) 
     };
     #[cfg(verify_lean)]
     product(&mut WorkspacePart::default())
+}
+
+/// The panel and field parts a lone owned product borrows when its caller
+/// lent none, keyed by the field they serve. Buffers stay with the thread
+/// until the field changes, [`release_thread_scratch`] runs, or a product
+/// leaves more than the thread's retention limit.
+#[cfg(not(verify_lean))]
+struct LoneGemmParts {
+    field: std::any::TypeId,
+    panels: WorkspacePart,
+    fields: WorkspacePart,
+    // An `Option<FieldMatrix<F>>` of the keyed field: the transposed right operand.
+    transpose: Box<dyn std::any::Any>,
+}
+
+#[cfg(not(verify_lean))]
+thread_local! {
+    static LONE_GEMM_PART: std::cell::RefCell<Option<LoneGemmParts>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `product` with the caller's parts, or, when it lent neither, with the
+/// thread's [`LONE_GEMM_PART`] parts and transpose buffer for `F`. A reentrant call on the thread
+/// and a thread being destroyed run `product` with no parts, which allocates
+/// fresh buffers.
+pub(super) fn with_lone_gemm_parts<F: FiniteField, R>(
+    parts: (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
+    product: impl FnOnce(
+        (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
+        Option<&mut Option<crate::field::matrix::FieldMatrix<F>>>,
+    ) -> R,
+) -> R {
+    #[cfg(not(verify_lean))]
+    if let (None, None) = parts {
+        let mut product = Some(product);
+        let ran = LONE_GEMM_PART.try_with(|slot| {
+            let mut slot = slot.try_borrow_mut().ok()?;
+            let field = std::any::TypeId::of::<F>();
+            if slot.as_ref().is_none_or(|held| held.field != field) {
+                *slot = Some(LoneGemmParts {
+                    field,
+                    panels: WorkspacePart::default(),
+                    fields: WorkspacePart::default(),
+                    transpose: Box::new(None::<FieldMatrix<F>>),
+                });
+            }
+            let held = slot.as_mut()?;
+            let run = product.take()?;
+            let transpose = held.transpose.downcast_mut::<Option<FieldMatrix<F>>>();
+            let result = run((Some(&mut held.panels), Some(&mut held.fields)), transpose);
+            let kept = held.panels.idle_bytes()
+                + held.fields.idle_bytes()
+                + held
+                    .transpose
+                    .downcast_mut::<Option<FieldMatrix<F>>>()
+                    .and_then(Option::as_mut)
+                    .map_or(0, FieldMatrix::idle_bytes);
+            if kept > crate::tuning::active().gemm().panel_workspace_limit() {
+                *slot = None;
+            }
+            Some(result)
+        });
+        return match ran {
+            Ok(Some(result)) => result,
+            _ => (product.take().expect("the product ran at most once"))((None, None), None),
+        };
+    }
+    product(parts, None)
 }
 
 /// [`with_gemm_field`] unless the caller already lent a part.
@@ -3325,7 +3398,9 @@ mod tests {
             PanelThreshold::EvaluationInterpolation,
         );
         assert_eq!(local, default);
-        RETAINED_WORKSPACE.with(|slot| {
+        // A lone product keeps its parts in the lone-call fallback, not the idle list.
+        RETAINED_WORKSPACE.with(|slot| assert!(slot.borrow().is_none()));
+        LONE_GEMM_PART.with(|slot| {
             assert_eq!(
                 slot.borrow().is_some(),
                 bytes + size_of::<StoredPart<RetainedPanelWorkspace<Fp<11>>>>()
@@ -3336,7 +3411,8 @@ mod tests {
             assert_eq!(product(w, 4), local);
             w.idle_buffer_bytes()
         });
-        let bound = retained_thread_scratch_bytes();
+        // Room for the checked-out workspace and the re-entrant one below.
+        let bound = 2 * retained_thread_scratch_bytes();
         with_retained_panels::<PanelWorkspace<Fp<11>>, _>(bound, |w| {
             assert_eq!(w.idle_buffer_bytes(), bytes);
             assert!(w.evaluation.is_some());
@@ -3916,6 +3992,35 @@ mod tests {
                     assert_eq!(reused.sum(&x, Some(&z)), sum, "{rows}x{cols}");
                 }
             }
+        }
+    }
+
+    #[cfg(not(verify_lean))]
+    #[test]
+    fn lone_product_while_the_fallback_is_borrowed_allocates_its_own() {
+        use crate::field::matrix::gemm;
+        for n in [0usize, 1, 63, 64, 65] {
+            let mut a = FieldMatrix::new(n, n, Fp::<251>::new(0));
+            for i in 0..n {
+                for j in 0..n {
+                    a.set(i, j, Fp::<251>::new((i * 7 + j * 3 + 1) as u64));
+                }
+            }
+            let expected = gemm(&a, &a);
+            // A product nested in a lone product finds the fallback borrowed.
+            let nested = with_lone_gemm_parts::<Fp<251>, _>((None, None), |parts, _| {
+                assert!(parts.0.is_some() && parts.1.is_some());
+                with_lone_gemm_parts::<Fp<251>, _>((None, None), |inner, spare| {
+                    assert!(inner.0.is_none() && inner.1.is_none() && spare.is_none());
+                    gemm(&a, &a)
+                })
+            });
+            assert_eq!(nested, expected, "order {n}");
+            let held = LONE_GEMM_PART.with(|slot| {
+                let _borrow = slot.borrow_mut();
+                gemm(&a, &a)
+            });
+            assert_eq!(held, expected, "order {n}");
         }
     }
 }
