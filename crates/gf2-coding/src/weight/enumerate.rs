@@ -8,8 +8,9 @@ mod packed;
 /// Counts distinct binary words of each Hamming weight in the row space of
 /// `generators`. Entry `w` counts the words of weight `w`.
 ///
-/// After [row reduction](BitMatrix::rref) to rank `k`, Gray traversal takes
-/// `O(2^k · ⌈n/64⌉)` word operations. For `n ≤ 64` it groups words in
+/// Single-word rows with distinct leading bits already form a basis.
+/// Otherwise [row reduction](BitMatrix::rref) finds one. At rank `k`, Gray
+/// traversal takes `O(2^k · ⌈n/64⌉)` word operations. For `n ≤ 64` it groups words in
 /// cosets and the `parallel` feature partitions the walk over the active
 /// Rayon pool. For `n - k < k`, enumerating the dual and applying
 /// [the MacWilliams transform](super::macwilliams) reduces the exponent.
@@ -37,6 +38,18 @@ mod packed;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
+    if generators.stride_words() == 1 && generators.rows() < u64::BITS as usize {
+        let mut rows = [0; u64::BITS as usize];
+        let rows = &mut rows[..generators.rows()];
+        let mut pivots = 0u64;
+        for (i, row) in rows.iter_mut().enumerate() {
+            *row = generators.row_words(i)[0];
+            pivots |= *row & row.wrapping_neg();
+        }
+        if pivots.count_ones() as usize == rows.len() {
+            return binary::single_word(rows, generators.cols());
+        }
+    }
     let (reduced, rank) = generators.rref();
     assert!(rank < 64, "cannot enumerate a code of dimension {rank}");
     if generators.cols() <= u64::BITS as usize {
@@ -211,6 +224,19 @@ mod tests {
             weight_distribution_over(&g).unwrap(),
             [1, 0, 2305843009213693950, 0]
         );
+    }
+
+    #[test]
+    fn permuted_binary_pivots_include_the_high_bit() {
+        let mut rows = BitMatrix::zeros(4, 64);
+        for (i, pivot) in [63, 5, 0, 42].into_iter().enumerate() {
+            rows.set(i, pivot, true);
+            rows.set(i, 63, true);
+        }
+        assert_eq!(&weight_distribution(&rows)[..5], &[1, 4, 6, 4, 1]);
+        rows.set(0, 0, true);
+        // Two identical rows collapse to a basis of dimension three.
+        assert_eq!(&weight_distribution(&rows)[..5], &[1, 0, 6, 0, 1]);
     }
 
     #[test]

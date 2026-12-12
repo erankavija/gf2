@@ -1,9 +1,11 @@
+const LOW_ROWS: usize = 3;
+const OFFSETS: usize = 1 << LOW_ROWS;
 const BINS: usize = u64::BITS as usize + 1;
 type Counts = [u64; BINS];
 
 pub(super) fn single_word(rows: &[u64], n: usize) -> Vec<u128> {
     let mut counts = [0; BINS];
-    if rows.len() < 3 {
+    if rows.len() < LOW_ROWS {
         let mut word = 0u64;
         counts[0] = 1;
         for step in 1usize..1 << rows.len() {
@@ -11,8 +13,8 @@ pub(super) fn single_word(rows: &[u64], n: usize) -> Vec<u128> {
             counts[word.count_ones() as usize] += 1;
         }
     } else {
-        let (low, high) = rows.split_at(3);
-        let mut masks = [0; 8];
+        let (low, high) = rows.split_at(LOW_ROWS);
+        let mut masks = [0; OFFSETS];
         for i in 1usize..masks.len() {
             masks[i] = masks[i - 1] ^ low[i.trailing_zeros() as usize];
         }
@@ -21,7 +23,7 @@ pub(super) fn single_word(rows: &[u64], n: usize) -> Vec<u128> {
     counts[..=n].iter().map(|&x| u128::from(x)).collect()
 }
 
-fn enumerate(masks: &[u64; 8], high: &[u64]) -> Counts {
+fn enumerate(masks: &[u64; OFFSETS], high: &[u64]) -> Counts {
     let groups = 1u64 << high.len();
     #[cfg(feature = "parallel")]
     if let Ok(total) = usize::try_from(groups) {
@@ -46,21 +48,23 @@ fn enumerate(masks: &[u64; 8], high: &[u64]) -> Counts {
 
 // The low rows produce a Gray table of coset offsets. Separate bin arrays
 // break dependencies between nearby writes of the same weight.
-fn cosets(masks: &[u64; 8], high: &[u64], start: u64, end: u64) -> Counts {
-    let mut lanes = [[0u64; BINS]; 4];
+fn cosets(masks: &[u64; OFFSETS], high: &[u64], start: u64, end: u64) -> Counts {
+    let mut lanes = [[0u64; BINS]; OFFSETS];
     let mut word = 0u64;
     let mut gray = start ^ (start >> 1);
     while gray != 0 {
         word ^= high[gray.trailing_zeros() as usize];
         gray &= gray - 1;
     }
-    for step in start..end {
-        if step != start {
-            word ^= high[step.trailing_zeros() as usize];
+    let mut visit = |word: u64| {
+        for (bins, &mask) in lanes.iter_mut().zip(masks) {
+            bins[(word ^ mask).count_ones() as usize] += 1;
         }
-        for (i, &mask) in masks.iter().enumerate() {
-            lanes[i % 4][(word ^ mask).count_ones() as usize] += 1;
-        }
+    };
+    visit(word);
+    for step in start + 1..end {
+        word ^= high[step.trailing_zeros() as usize];
+        visit(word);
     }
     std::array::from_fn(|w| lanes.iter().map(|lane| lane[w]).sum())
 }
