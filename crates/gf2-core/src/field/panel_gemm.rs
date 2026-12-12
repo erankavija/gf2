@@ -670,6 +670,19 @@ impl StoredPart {
     }
 }
 
+#[cfg(all(test, not(verify_lean)))]
+std::thread_local! {
+    static CHECKOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The workspace parts `f` checks out on the calling thread, warm or cold.
+#[cfg(all(test, not(verify_lean)))]
+pub(super) fn count_checkouts<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    let before = CHECKOUTS.get();
+    let result = f();
+    (result, CHECKOUTS.get() - before)
+}
+
 // A public type in a private module: carrier hooks receive it, and no path
 // outside the crate names it.
 mod lent {
@@ -696,6 +709,8 @@ impl WorkspacePart {
     pub(crate) fn get<W: RetainedWorkspace + Default>(&mut self) -> &mut W {
         // Each lent part serves one field type throughout a checkout.
         let part = self.storage.get_or_insert_with(|| {
+            #[cfg(test)]
+            CHECKOUTS.set(CHECKOUTS.get() + 1);
             RETAINED_WORKSPACE
                 .with(|slot| {
                     slot.try_borrow_mut().ok().and_then(|mut idle| {

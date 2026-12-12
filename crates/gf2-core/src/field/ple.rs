@@ -4030,6 +4030,21 @@ mod tests {
             conformance(CubicExt::<TowerCubic>::zero(), 7, &[5, 7, 9]);
         }
 
+        #[test]
+        fn tower_transform_checks_out_only_the_parts_of_its_ple() {
+            use crate::field::panel_gemm::count_checkouts;
+
+            let zero = CubicExt::<TowerCubic>::zero();
+            for (m, n) in [(1, 1), (2, 2), (3, 5)] {
+                let a = field_matrix_with_rank_from_seed(&zero, m, n, m, 0x51A7 ^ n as u64);
+                let (ple, ple_parts) = count_checkouts(|| a.clone().ple());
+                let (transform, parts) = count_checkouts(|| a.rref_with_transform());
+                assert_eq!(parts, ple_parts, "{m}×{n}");
+                assert_eq!(ple.rank(), m, "{m}×{n}");
+                assert_eq!(gemm(&transform.0, &a), transform.1, "{m}×{n}");
+            }
+        }
+
         #[cfg(feature = "parallel")]
         #[test]
         fn worker_counts_produce_the_same_rref_and_rank() {
