@@ -168,8 +168,18 @@ every reference whose minimum is at most the smallest reference maximum.
 This includes the fastest observed reference and every overlapping range.
 The Julia screen shares a process across options for each thread count.
 
-The paired run uses fresh measurements with two enumerations or eight
-transforms per batch for every participant. The selected configuration
+Every binary enumeration cell includes the union of binary reference
+finalists. Resident OpenMP workers can keep spinning after a call. Before
+each binary timing the driver waits 10 ms for the previous team to park
+and warms the next team with eight fresh calls. Each timed batch contains
+64 binary enumerations, two nonbinary enumerations or eight transforms,
+equally for every participant in that cell.
+
+To repeat the paired experiment with a rebuilt gf2 runner, pass
+`--finalists "$previous/paired.jsonl"` and use a new output directory.
+This preserves the selected thread counts and references. Recheck that
+the reference programs, dependencies and screening conditions are unchanged.
+All paired measurements are fresh. The selected configuration
 identifies cells by field order, length and seed. Repeat the command with
 the same output directory to resume at the next configuration or paired
 block. The screen records all candidates in `$output/screen.jsonl`. The independent

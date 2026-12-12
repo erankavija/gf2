@@ -27,7 +27,7 @@ def select(samples, own):
 def inventory(root, binary, threads, devices):
     inputs = root / 'inputs'
     cfg = c.baseline_config(threads)
-    cfg['batch'] = dict(weights=2, dual=8)
+    cfg['batch'] = dict(weights=2, binary_weights=64, dual=8)
     fields = list(c.WORKLOADS)
     for op in ('weights', 'dual'):
         own = [dict(fields=fields, argv=['env', f'RAYON_NUM_THREADS={t}', str(binary), op])
@@ -135,11 +135,43 @@ def screen(cfg, fixtures, log, indication, stack):
     return selected
 
 
+def share_binary(arms, cells):
+    """Challenge every binary input with the union of binary finalists."""
+    for arm in arms:
+        if arm['argv'][0] != 'env' and any(q == 2 for q, _, _ in arm['cells']):
+            arm['cells'] = [cell for cell in arm['cells'] if cell[0] != 2] + cells
+
+
+def finalists(previous, header, binary):
+    """Repeat the independent comparison with the same screened references."""
+    with previous.open() as log:
+        source = json.loads(log.readline())
+    for key in ('host', 'affinity', 'fixtures', 'indication'):
+        if source[key] != header[key]:
+            raise ValueError(f'changed {key} requires screening')
+    selected = dict(header['config'])
+    for op in ('weights', 'dual'):
+        arms = source['config'][op]
+        for arm in arms:
+            argv = arm['argv']
+            info = source['identities'][json.dumps(argv)]
+            if info['name'] == 'gf2':
+                argv[2] = str(binary)
+            elif c.digest(info['executable']) != info['sha256']:
+                raise ValueError('changed reference requires screening')
+            if dict(argv=argv, fields=arm['fields']) not in selected[op]:
+                raise ValueError('unsupported finalist')
+        selected[op] = arms
+    selected['files'] = [*selected['files'], str(previous.resolve())]
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--devices', type=int, required=True)
+    parser.add_argument('--finalists', type=Path, help='paired log from a completed screen')
     parser.add_argument('--indication', action='store_true')
     args = parser.parse_args()
     if not args.indication and os.getenv('GF2_BENCH_WINDOW') != '1':
@@ -171,14 +203,18 @@ def main():
     header = dict(config=cfg, host=list(platform.uname()), affinity=affinity,
                   fixtures=c.digest(corpus), indication=args.indication,
                   files={p: c.digest(p) for p in cfg['files']})
-    with (out / 'screen.jsonl').open('a+') as log, ExitStack() as stack:
-        log.seek(0)
-        first = log.readline()
-        if first and json.loads(first) != header:
-            raise ValueError('screening inputs changed')
-        if not first:
-            print(json.dumps(header), file=log, flush=True)
-        selected = screen(cfg, fixtures, log, args.indication, stack)
+    if args.finalists:
+        selected = finalists(args.finalists, header, args.binary.resolve())
+    else:
+        with (out / 'screen.jsonl').open('a+') as log, ExitStack() as stack:
+            log.seek(0)
+            first = log.readline()
+            if first and json.loads(first) != header:
+                raise ValueError('screening inputs changed')
+            if not first:
+                print(json.dumps(header), file=log, flush=True)
+            selected = screen(cfg, fixtures, log, args.indication, stack)
+    share_binary(selected['weights'], [[2, f['n'], f['seed']] for f in fixtures if f['q'] == 2])
     args.config = out / 'selected.json'
     args.config.write_text(json.dumps(selected, indent=2))
     args.fixtures = corpus
