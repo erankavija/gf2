@@ -1,12 +1,18 @@
-//! Weight enumeration of binary linear codes and the MacWilliams transform.
+//! Weight enumeration and the MacWilliams transform for linear codes.
 //!
 //! [`weight_distribution`] counts the codewords of each Hamming weight and
 //! [`macwilliams`] maps the distribution of a code to that of its dual.
 //! Enumeration is exponential in the dimension, so a code is analysed from
 //! whichever of itself and its dual has the smaller dimension.
+//!
+//! [`weight_distribution_over`] enumerates the row space over any finite field
+//! with canonical prime coordinates.
 
 use crate::error::CodeError;
 use gf2_core::{BitMatrix, BitVec};
+
+mod enumerate;
+pub use enumerate::weight_distribution_over;
 
 /// Weight distribution of the code spanned by the rows of `generators`:
 /// entry `w` counts the codewords of Hamming weight `w`.
