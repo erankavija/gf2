@@ -10,7 +10,7 @@ use crate::error::CodeError;
 use gf2_core::field::FieldId;
 
 mod enumerate;
-pub use enumerate::{weight_distribution, weight_distribution_over};
+pub use enumerate::{weight_distribution, weight_distribution_over, WeightEnumerationOptions};
 
 /// Pascal's triangle rows `0..=n` in exact arithmetic.
 fn binomials(n: usize) -> Result<Vec<Vec<i128>>, CodeError> {

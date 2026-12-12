@@ -11,8 +11,8 @@ mod packed;
 /// Single-word rows with distinct leading bits already form a basis.
 /// Otherwise [row reduction](BitMatrix::rref) finds one. At rank `k`, Gray
 /// traversal takes `O(2^k · ⌈n/64⌉)` word operations. For `n ≤ 64` it groups words in
-/// cosets and the `parallel` feature partitions the walk over the active
-/// Rayon pool. For `n - k < k`, enumerating the dual and applying
+/// cosets (see [`WeightEnumerationOptions`]). The `parallel` feature partitions
+/// the walk over the active Rayon pool. For `n - k < k`, enumerating the dual and applying
 /// [the MacWilliams transform](super::macwilliams) reduces the exponent.
 ///
 /// # Panics
@@ -38,37 +38,7 @@ mod packed;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
-    if generators.stride_words() == 1 && generators.rows() < u64::BITS as usize {
-        let mut rows = [0; u64::BITS as usize];
-        let rows = &mut rows[..generators.rows()];
-        let mut pivots = 0u64;
-        for (i, row) in rows.iter_mut().enumerate() {
-            *row = generators.row_words(i)[0];
-            pivots |= *row & row.wrapping_neg();
-        }
-        if pivots.count_ones() as usize == rows.len() {
-            return binary::single_word(rows, generators.cols());
-        }
-    }
-    let (reduced, rank) = generators.rref();
-    assert!(rank < 64, "cannot enumerate a code of dimension {rank}");
-    if generators.cols() <= u64::BITS as usize {
-        let rows: Vec<_> = (0..rank).map(|r| reduced.row_words(r)[0]).collect();
-        return binary::single_word(&rows, generators.cols());
-    }
-    let mut counts = vec![0u128; generators.cols() + 1];
-    let mut word = vec![0u64; generators.cols().div_ceil(64)];
-    counts[0] = 1;
-    for step in 1u64..1 << rank {
-        let row = reduced.row_words(step.trailing_zeros() as usize);
-        let mut weight = 0;
-        for (x, y) in word.iter_mut().zip(row) {
-            *x ^= y;
-            weight += x.count_ones() as usize;
-        }
-        counts[weight] += 1;
-    }
-    counts
+    WeightEnumerationOptions::default().weight_distribution(generators)
 }
 
 /// Counts the distinct words of each Hamming weight in the row space of
@@ -79,7 +49,8 @@ pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
 /// counts one representative per line of the code. For length `n` and
 /// order `q = p^d`, it takes `O(n · (r · d + (q^r - 1)/(q - 1)))` field
 /// operations and stores `O(n · r · d)` field elements. For packed binary
-/// generators use [`weight_distribution`].
+/// generators use [`weight_distribution`]. See [`WeightEnumerationOptions`]
+/// to adjust grouping and lookup size.
 ///
 /// # Errors
 ///
@@ -93,88 +64,202 @@ pub fn weight_distribution(generators: &BitMatrix) -> Vec<u128> {
 pub fn weight_distribution_over<F: FieldIdentity>(
     generators: &FieldMatrix<F>,
 ) -> Result<Vec<u128>, CodeError> {
-    let n = generators.cols();
-    let size = n as u128 + 1;
-    if size > (isize::MAX as usize / size_of::<u128>()) as u128 {
-        return Err(CodeError::UnsupportedSize { size });
-    }
-    let (basis, rank) = generators.echelon_form();
-    let mut counts = vec![0; n + 1];
-    counts[0] = 1;
-    if rank == 0 {
-        return Ok(counts);
-    }
+    WeightEnumerationOptions::default().weight_distribution_over(generators)
+}
 
-    let witness = &basis.row(0)[0];
-    let field = witness.field_id();
-    let q = field.order().ok_or(CodeError::CountOverflow)?;
-    let words = q
-        .checked_pow(u32::try_from(rank).map_err(|_| CodeError::CountOverflow)?)
-        .ok_or(CodeError::CountOverflow)?;
+/// Controls grouping and lookup size for single-word weight enumeration.
+/// The free functions use the defaults. Tuning changes the traversal, while
+/// each word still contributes once to the histogram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WeightEnumerationOptions {
+    binary_low_rows: usize,
+    packed_lookup_words: usize,
+}
 
-    if rank == 1 {
-        counts[basis.row(0).iter().filter(|x| !x.is_zero()).count()] = q - 1;
-        return Ok(counts);
-    }
-    let single_word = n <= u64::BITS as usize && words <= u128::from(u64::MAX);
-    if q == 2 && single_word {
-        let rows: Vec<_> = (0..rank)
-            .map(|r| {
-                basis
-                    .row(r)
-                    .iter()
-                    .enumerate()
-                    .fold(0, |row, (i, x)| row | (u64::from(!x.is_zero()) << i))
-            })
-            .collect();
-        return Ok(binary::single_word(&rows, n));
-    }
-
-    // Scale each basis row by every prime-coordinate unit vector. The
-    // resulting rows form a basis over the prime field.
-    let d = field.degree();
-    let mut coords = vec![0; d];
-    let mut units = Vec::with_capacity(d);
-    for j in 0..d {
-        coords[j] = 1;
-        units.push(
-            witness
-                .from_prime_coords(&coords)
-                .expect("canonical basis vector"),
-        );
-        coords[j] = 0;
-    }
-    let mut increments = Vec::with_capacity(rank * d);
-    for i in 0..rank {
-        for scalar in &units {
-            increments.push(
-                basis
-                    .row(i)
-                    .iter()
-                    .map(|x| x.clone() * scalar)
-                    .collect::<Vec<_>>(),
-            );
+impl Default for WeightEnumerationOptions {
+    fn default() -> Self {
+        Self {
+            binary_low_rows: binary::default_low_rows(),
+            packed_lookup_words: packed::DEFAULT_LOOKUP_WORDS,
         }
     }
+}
 
-    if single_word && q <= u128::from(u64::BITS) {
-        packed::count(&increments, &field, q as usize, &mut counts);
-        return Ok(counts);
+impl WeightEnumerationOptions {
+    /// Groups binary words into cosets of size `2^min(rows, rank)`.
+    /// The default fits up to 16 masks in one cache line. Zero visits
+    /// one word at a time. Both binary matrix representations use this setting.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `rows` exceeds four.
+    #[must_use]
+    pub fn with_binary_low_rows(mut self, rows: usize) -> Self {
+        assert!(rows <= binary::MAX_LOW_ROWS, "at most four binary low rows");
+        self.binary_low_rows = rows;
+        self
     }
 
-    projective(
-        &increments,
-        d,
-        field.characteristic(),
-        q,
-        |word, delta| {
-            for (x, y) in word.iter_mut().zip(delta) {
-                *x += y;
+    /// Limits precomputation to `words` entries per bit plane for
+    /// nonbinary fields of order at most 64. The default allows one entry
+    /// per bit of a packed word. A limit of one disables precomputation.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `words` is outside `1..=64`.
+    #[must_use]
+    pub fn with_packed_lookup_words(mut self, words: usize) -> Self {
+        assert!(
+            (1..=packed::DEFAULT_LOOKUP_WORDS).contains(&words),
+            "expected 1 to 64 lookup words"
+        );
+        self.packed_lookup_words = words;
+        self
+    }
+
+    /// Counts binary words with the configured grouping. See
+    /// [`weight_distribution`] for the histogram and complexity.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the rank is 64 or more.
+    pub fn weight_distribution(self, generators: &BitMatrix) -> Vec<u128> {
+        if generators.stride_words() == 1 && generators.rows() < u64::BITS as usize {
+            let mut rows = [0; u64::BITS as usize];
+            let rows = &mut rows[..generators.rows()];
+            let mut pivots = 0u64;
+            for (i, row) in rows.iter_mut().enumerate() {
+                *row = generators.row_words(i)[0];
+                pivots |= *row & row.wrapping_neg();
             }
-        },
-        |word| counts[word.iter().filter(|x| !x.is_zero()).count()] += q - 1,
-    );
-    Ok(counts)
+            if pivots.count_ones() as usize == rows.len() {
+                return binary::single_word(rows, generators.cols(), self.binary_low_rows);
+            }
+        }
+        let (reduced, rank) = generators.rref();
+        assert!(rank < 64, "cannot enumerate a code of dimension {rank}");
+        if generators.cols() <= u64::BITS as usize {
+            let rows: Vec<_> = (0..rank).map(|r| reduced.row_words(r)[0]).collect();
+            return binary::single_word(&rows, generators.cols(), self.binary_low_rows);
+        }
+        let mut counts = vec![0u128; generators.cols() + 1];
+        let mut word = vec![0u64; generators.cols().div_ceil(64)];
+        counts[0] = 1;
+        for step in 1u64..1 << rank {
+            let row = reduced.row_words(step.trailing_zeros() as usize);
+            let mut weight = 0;
+            for (x, y) in word.iter_mut().zip(row) {
+                *x ^= y;
+                weight += x.count_ones() as usize;
+            }
+            counts[weight] += 1;
+        }
+        counts
+    }
+
+    /// Counts distinct row-space words with the configured traversal.
+    /// See [`weight_distribution_over`] for the histogram and complexity.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same count and size errors as [`weight_distribution_over`].
+    ///
+    /// # Panics
+    ///
+    /// Field arithmetic may panic if entries come from different runtime fields.
+    pub fn weight_distribution_over<F: FieldIdentity>(
+        self,
+        generators: &FieldMatrix<F>,
+    ) -> Result<Vec<u128>, CodeError> {
+        let n = generators.cols();
+        let size = n as u128 + 1;
+        if size > (isize::MAX as usize / size_of::<u128>()) as u128 {
+            return Err(CodeError::UnsupportedSize { size });
+        }
+        let (basis, rank) = generators.echelon_form();
+        let mut counts = vec![0; n + 1];
+        counts[0] = 1;
+        if rank == 0 {
+            return Ok(counts);
+        }
+
+        let witness = &basis.row(0)[0];
+        let field = witness.field_id();
+        let q = field.order().ok_or(CodeError::CountOverflow)?;
+        let words = q
+            .checked_pow(u32::try_from(rank).map_err(|_| CodeError::CountOverflow)?)
+            .ok_or(CodeError::CountOverflow)?;
+
+        if rank == 1 {
+            counts[basis.row(0).iter().filter(|x| !x.is_zero()).count()] = q - 1;
+            return Ok(counts);
+        }
+        let single_word = n <= u64::BITS as usize && words <= u128::from(u64::MAX);
+        if q == 2 && single_word {
+            let rows: Vec<_> = (0..rank)
+                .map(|r| {
+                    basis
+                        .row(r)
+                        .iter()
+                        .enumerate()
+                        .fold(0, |row, (i, x)| row | (u64::from(!x.is_zero()) << i))
+                })
+                .collect();
+            return Ok(binary::single_word(&rows, n, self.binary_low_rows));
+        }
+
+        // Scale each basis row by every prime-coordinate unit vector. The
+        // resulting rows form a basis over the prime field.
+        let d = field.degree();
+        let mut coords = vec![0; d];
+        let mut units = Vec::with_capacity(d);
+        for j in 0..d {
+            coords[j] = 1;
+            units.push(
+                witness
+                    .from_prime_coords(&coords)
+                    .expect("canonical basis vector"),
+            );
+            coords[j] = 0;
+        }
+        let mut increments = Vec::with_capacity(rank * d);
+        for i in 0..rank {
+            for scalar in &units {
+                increments.push(
+                    basis
+                        .row(i)
+                        .iter()
+                        .map(|x| x.clone() * scalar)
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+
+        if single_word && q <= u128::from(u64::BITS) {
+            packed::count(
+                &increments,
+                &field,
+                q as usize,
+                &mut counts,
+                self.packed_lookup_words,
+            );
+            return Ok(counts);
+        }
+
+        projective(
+            &increments,
+            d,
+            field.characteristic(),
+            q,
+            |word, delta| {
+                for (x, y) in word.iter_mut().zip(delta) {
+                    *x += y;
+                }
+            },
+            |word| counts[word.iter().filter(|x| !x.is_zero()).count()] += q - 1,
+        );
+        Ok(counts)
+    }
 }
 
 // Fix the last nonzero coefficient at the first prime-coordinate unit.
@@ -215,6 +300,35 @@ mod tests {
     use super::*;
     use gf2_core::{gf2m::Gf2mField, gfp::Fp};
     use std::collections::HashSet;
+
+    #[test]
+    #[should_panic(expected = "at most four binary low rows")]
+    fn rejects_unsupported_grouping() {
+        let _ = WeightEnumerationOptions::default().with_binary_low_rows(5);
+    }
+
+    #[test]
+    fn rejects_invalid_table_limits() {
+        for words in [0, 65] {
+            assert!(std::panic::catch_unwind(|| {
+                WeightEnumerationOptions::default().with_packed_lookup_words(words)
+            })
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn caller_grouping_preserves_binary_histograms() {
+        use crate::weight::WeightEnumerationOptions;
+        for n in [0, 1, 63, 64, 65] {
+            let g = BitMatrix::random_seeded(12, n, 17);
+            let expected = weight_distribution(&g);
+            for low in 0..=4 {
+                let opts = WeightEnumerationOptions::default().with_binary_low_rows(low);
+                assert_eq!(opts.weight_distribution(&g), expected);
+            }
+        }
+    }
 
     #[test]
     fn large_prime_line_counts_all_multiples() {
@@ -288,6 +402,12 @@ mod tests {
             }
             let mut counts = weight_distribution_over(&short).unwrap();
             assert_eq!(counts.iter().sum::<u128>(), (q as u128).pow(3));
+            for limit in [1, 2, 9, 64] {
+                let opts = crate::weight::WeightEnumerationOptions::default()
+                    .with_packed_lookup_words(limit)
+                    .with_binary_low_rows(1);
+                assert_eq!(opts.weight_distribution_over(&short).unwrap(), counts);
+            }
             counts.resize(66, 0);
             assert_eq!(counts, weight_distribution_over(&long).unwrap());
         }
@@ -298,6 +418,7 @@ mod tests {
         fn prime<const P: u64>() {
             check_zero_column(&(0..P).map(Fp::<P>::new).collect::<Vec<_>>());
         }
+        prime::<2>();
         prime::<3>();
         prime::<5>();
         prime::<11>();

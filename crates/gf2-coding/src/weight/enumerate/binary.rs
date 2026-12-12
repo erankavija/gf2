@@ -1,29 +1,31 @@
-const LOW_ROWS: usize = 3;
-const OFFSETS: usize = 1 << LOW_ROWS;
+pub(super) const MAX_LOW_ROWS: usize = 4;
 const BINS: usize = u64::BITS as usize + 1;
 type Counts = [u64; BINS];
 
-pub(super) fn single_word(rows: &[u64], n: usize) -> Vec<u128> {
-    let mut counts = [0; BINS];
-    if rows.len() < LOW_ROWS {
-        let mut word = 0u64;
-        counts[0] = 1;
-        for step in 1usize..1 << rows.len() {
-            word ^= rows[step.trailing_zeros() as usize];
-            counts[word.count_ones() as usize] += 1;
-        }
-    } else {
-        let (low, high) = rows.split_at(LOW_ROWS);
-        let mut masks = [0; OFFSETS];
-        for i in 1usize..masks.len() {
-            masks[i] = masks[i - 1] ^ low[i.trailing_zeros() as usize];
-        }
-        counts = enumerate(&masks, high);
-    }
+pub(super) fn default_low_rows() -> usize {
+    // Each low row doubles the number of masks sharing one cache line.
+    let masks = gf2_core::tuning::host_caches().line / size_of::<u64>();
+    (masks.max(1).ilog2() as usize).min(MAX_LOW_ROWS)
+}
+
+pub(super) fn single_word(rows: &[u64], n: usize, low_rows: usize) -> Vec<u128> {
+    let counts = match low_rows.min(rows.len()) {
+        0 => enumerate::<1>(rows),
+        1 => enumerate::<2>(rows),
+        2 => enumerate::<4>(rows),
+        3 => enumerate::<8>(rows),
+        MAX_LOW_ROWS => enumerate::<16>(rows),
+        _ => unreachable!("validated binary grouping"),
+    };
     counts[..=n].iter().map(|&x| u128::from(x)).collect()
 }
 
-fn enumerate(masks: &[u64; OFFSETS], high: &[u64]) -> Counts {
+fn enumerate<const OFFSETS: usize>(rows: &[u64]) -> Counts {
+    let (low, high) = rows.split_at(OFFSETS.ilog2() as usize);
+    let mut masks = [0; OFFSETS];
+    for i in 1usize..OFFSETS {
+        masks[i] = masks[i - 1] ^ low[i.trailing_zeros() as usize];
+    }
     let groups = 1u64 << high.len();
     #[cfg(feature = "parallel")]
     if let Ok(total) = usize::try_from(groups) {
@@ -37,18 +39,23 @@ fn enumerate(masks: &[u64; OFFSETS], high: &[u64]) -> Counts {
                 let start = |i| partition_offset(total, tasks, i) as u64;
                 return (0..tasks)
                     .into_par_iter()
-                    .map(|i| cosets(masks, high, start(i), start(i + 1)))
+                    .map(|i| cosets(&masks, high, start(i), start(i + 1)))
                     .reduce_with(|a, b| std::array::from_fn(|w| a[w] + b[w]))
                     .expect("nonempty partition");
             }
         }
     }
-    cosets(masks, high, 0, groups)
+    cosets(&masks, high, 0, groups)
 }
 
 // The low rows produce a Gray table of coset offsets. Separate bin arrays
 // break dependencies between nearby writes of the same weight.
-fn cosets(masks: &[u64; OFFSETS], high: &[u64], start: u64, end: u64) -> Counts {
+fn cosets<const OFFSETS: usize>(
+    masks: &[u64; OFFSETS],
+    high: &[u64],
+    start: u64,
+    end: u64,
+) -> Counts {
     let mut lanes = [[0u64; BINS]; OFFSETS];
     let mut word = 0u64;
     let mut gray = start ^ (start >> 1);

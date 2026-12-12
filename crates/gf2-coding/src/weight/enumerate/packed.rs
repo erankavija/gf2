@@ -4,12 +4,14 @@
 use gf2_core::field::{FieldId, FieldIdentity};
 
 const LANES: usize = u64::BITS as usize;
+pub(super) const DEFAULT_LOOKUP_WORDS: usize = LANES;
 
 pub(super) fn count<F: FieldIdentity>(
     increments: &[Vec<F>],
     field: &FieldId,
     q: usize,
     counts: &mut [u128],
+    lookup_words: usize,
 ) {
     let p = field.characteristic();
     let degree = field.degree();
@@ -31,12 +33,15 @@ pub(super) fn count<F: FieldIdentity>(
             planes
         })
         .collect();
+    // Every low row multiplies the number of lookup words per plane by q.
+    // Balance the halves subject to that budget.
+    let low_rows = (rows.len() / degree / 2).min(lookup_words.ilog(q) as usize);
     let hist = match bits * degree {
-        2 => walk::<2>(&rows, p, q, degree),
-        3 => walk::<3>(&rows, p, q, degree),
-        4 => walk::<4>(&rows, p, q, degree),
-        5 => walk::<5>(&rows, p, q, degree),
-        6 => walk::<6>(&rows, p, q, degree),
+        2 => walk::<2>(&rows, p, q, degree, low_rows),
+        3 => walk::<3>(&rows, p, q, degree, low_rows),
+        4 => walk::<4>(&rows, p, q, degree, low_rows),
+        5 => walk::<5>(&rows, p, q, degree, low_rows),
+        6 => walk::<6>(&rows, p, q, degree, low_rows),
         _ => unreachable!("prime coordinate label width for 2 < q <= 64"),
     };
     for (count, representatives) in counts.iter_mut().zip(hist) {
@@ -44,16 +49,19 @@ pub(super) fn count<F: FieldIdentity>(
     }
 }
 
-fn walk<const B: usize>(rows: &[[u64; 6]], p: u64, q: usize, degree: usize) -> [u64; LANES + 1] {
+fn walk<const B: usize>(
+    rows: &[[u64; 6]],
+    p: u64,
+    q: usize,
+    degree: usize,
+    low_rows: usize,
+) -> [u64; LANES + 1] {
     let rows: Vec<[u64; B]> = rows
         .iter()
         .map(|row| std::array::from_fn(|i| row[i]))
         .collect();
     let mut bins = [0u64; LANES + 1];
-    // Balance the two halves while limiting each bit plane to a table
-    // of at most LANES words.
-    let split = (rows.len() / degree / 2).min(LANES.ilog(q) as usize);
-    let (low, high) = rows.split_at(split * degree);
+    let (low, high) = rows.split_at(low_rows * degree);
     let mut table = [[0u64; B]; LANES];
     let mut len = 1;
     for (i, row) in low.iter().enumerate() {
