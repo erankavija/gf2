@@ -1,0 +1,27 @@
+import unittest
+
+import campaign as c
+
+
+class CampaignTests(unittest.TestCase):
+    def test_exact(self):
+        for result in ({"ns": 0, "bins": [1]}, {"ns": 5, "bins": [0]},
+                       {"ns": 5, "bins": [1.0]}):
+            with self.assertRaises(ValueError):
+                c.checked_time(result, [1])
+
+    def test_restart(self):
+        records = [{"cell": 2, "block": 0, "times": [2, 4]}]
+        self.assertEqual(c.resume(records, {2: 2}, 2), {2: [[2, 4]]})
+        for bad in (records * 2, [dict(records[0], block=1)],
+                    [dict(records[0], times=[1])]):
+            with self.assertRaises(ValueError):
+                c.resume(bad, {2: 2}, 2)
+
+    def test_fastest_in_each_cell(self):
+        for t, expected in [(4, 2), (2, 1), (1, 0.5)]:
+            data = [[[1, 8, 4]] * 100, [[2, t, 10]] * 100]
+            self.assertEqual(c.lower_bound(data, draws=100), expected)
+
+    def test_pairing_preserved(self):
+        self.assertEqual(c.lower_bound([[[1, 2], [100, 200]] * 50], draws=100), 2)
