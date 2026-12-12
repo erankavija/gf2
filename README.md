@@ -18,6 +18,34 @@ standards test vectors and Lean 4 proofs, seeded and resumable simulation
 campaigns, and SIMD and GPU backends whose results match their scalar and CPU
 equivalents within a declared numerical contract.
 
+## From a ternary code to a Steiner system
+
+The extended ternary Golay code has 264 minimum-weight words, paired as
+$c$ and $-c$. Their 132 supports form the Steiner system $S(5,6,12)$.
+Every five coordinates lie in exactly one block.
+
+Rank six and $GG^T=0$ establish self-duality in length 12. The MacWilliams
+transform checks the spectrum, and the support incidence check verifies the
+design.
+
+<!-- Ternary Golay design -->
+
+```rust
+let g = golay_generator();
+assert_eq!(g.rank(), 6);
+assert_eq!(gemm(&g, &g.transpose()), FieldMatrix::<F3>::zeros(6, 6));
+let counts = weight_distribution_over(&g)?;
+assert_eq!(counts, [1, 0, 0, 0, 0, 0, 264, 0, 0, 440, 0, 0, 24]);
+assert_eq!(macwilliams_over(&F3::new(0).field_id(), &counts)?, counts);
+let blocks = minimum_supports(&g);
+assert_eq!(blocks.len(), 132);
+assert!(five_subset_multiplicities(&blocks).all(|count| count == 1));
+```
+
+The [runnable example](crates/gf2-coding/examples/ternary_golay_design.rs)
+includes the [SageMath generator](https://doc.sagemath.org/html/en/reference/coding/sage/coding/golay_code.html)
+and the support incidence check.
+
 ## Crates
 
 | Crate | Choose it for |
