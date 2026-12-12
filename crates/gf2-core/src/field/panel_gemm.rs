@@ -632,6 +632,15 @@ pub fn retained_thread_scratch_bytes() -> usize {
 pub(crate) trait RetainedWorkspace: std::any::Any {
     /// Releases heap-owning cells and returns the capacity of the remaining buffers.
     fn idle_buffer_bytes(&mut self) -> usize;
+
+    /// The share of [`Self::idle_buffer_bytes`] the lone-call fallback keeps
+    /// only within the thread's retention limit; the rest it keeps always.
+    fn bounded_buffer_bytes(&mut self) -> usize {
+        0
+    }
+
+    /// Releases the buffers counted by [`Self::bounded_buffer_bytes`].
+    fn shed_bounded_buffers(&mut self) {}
 }
 
 // The link travels with its workspace, so checkout and return never allocate
@@ -700,6 +709,18 @@ impl WorkspacePart {
 
     fn idle_bytes(&mut self) -> usize {
         self.storage.as_deref_mut().map_or(0, StoredPart::charge)
+    }
+
+    fn bounded_bytes(&mut self) -> usize {
+        self.storage
+            .as_deref_mut()
+            .map_or(0, |part| part.workspace.bounded_buffer_bytes())
+    }
+
+    fn shed_bounded(&mut self) {
+        if let Some(part) = self.storage.as_deref_mut() {
+            part.workspace.shed_bounded_buffers();
+        }
     }
 }
 
@@ -854,8 +875,9 @@ pub(super) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) 
 
 /// The panel and field parts a lone owned product borrows when its caller
 /// lent none, keyed by the field they serve. Buffers stay with the thread
-/// until the field changes, [`release_thread_scratch`] runs, or a product
-/// leaves more than the thread's retention limit.
+/// until the field changes or [`release_thread_scratch`] runs. A product that
+/// leaves more than the thread's retention limit in coefficient planes and
+/// transpose sheds those; the base-field GEMM scratch stays.
 #[cfg(not(verify_lean))]
 struct LoneGemmParts {
     field: std::any::TypeId,
@@ -900,15 +922,21 @@ pub(super) fn with_lone_gemm_parts<F: FiniteField, R>(
             let run = product.take()?;
             let transpose = held.transpose.downcast_mut::<Option<FieldMatrix<F>>>();
             let result = run((Some(&mut held.panels), Some(&mut held.fields)), transpose);
-            let kept = held.panels.idle_bytes()
-                + held.fields.idle_bytes()
-                + held
-                    .transpose
-                    .downcast_mut::<Option<FieldMatrix<F>>>()
+            // The panel planes and the transpose stay within the retention
+            // limit; the base-field scratch of the lent parts stays unbounded.
+            let mut transpose = held.transpose.downcast_mut::<Option<FieldMatrix<F>>>();
+            let bounded = held.panels.bounded_bytes()
+                + held.fields.bounded_bytes()
+                + transpose
+                    .as_deref_mut()
                     .and_then(Option::as_mut)
                     .map_or(0, FieldMatrix::idle_bytes);
-            if kept > crate::tuning::active().gemm().panel_workspace_limit() {
-                *slot = None;
+            if bounded > crate::tuning::active().gemm().panel_workspace_limit() {
+                held.panels.shed_bounded();
+                held.fields.shed_bounded();
+                if let Some(transpose) = transpose {
+                    *transpose = None;
+                }
             }
             Some(result)
         });
@@ -980,6 +1008,16 @@ impl<B: FiniteField> Default for RetainedPanelWorkspace<B> {
 impl<B: FiniteField> RetainedWorkspace for RetainedPanelWorkspace<B> {
     fn idle_buffer_bytes(&mut self) -> usize {
         self.workspace.idle_buffer_bytes() + self.fields.idle_bytes()
+    }
+
+    // The coefficient planes scale with the product; the base-field scratch of
+    // `fields` is what lone products of the base field keep unbounded.
+    fn bounded_buffer_bytes(&mut self) -> usize {
+        self.workspace.idle_buffer_bytes()
+    }
+
+    fn shed_bounded_buffers(&mut self) {
+        self.workspace = PanelWorkspace::new();
     }
 }
 
