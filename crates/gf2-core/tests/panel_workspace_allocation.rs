@@ -275,6 +275,26 @@ fn octic_on_worker() {
         });
 }
 
+/// `metadata` bounds the bytes of the panel route's small per-call vectors, which
+/// the lone-call part does not hold; every buffer of matrix size is retained.
+fn warm_lone_product<F: ConstField>(metadata: u64, entry: impl Fn(usize, usize) -> F) {
+    let n = 256;
+    let mut a = FieldMatrix::new(n, n, F::zero());
+    for i in 0..n {
+        for j in 0..n {
+            a.set(i, j, entry(i, j));
+        }
+    }
+    gemm(&a, &a);
+    let (_, requests) = count(|| gemm(&a, &a));
+    let output = (n * n * size_of::<F>()) as u64;
+    assert!(
+        requests.bytes >= output && requests.bytes - output <= metadata,
+        "warm lone product over {}: {requests:?}",
+        std::any::type_name::<F>()
+    );
+}
+
 fn install_bound(bound: usize) {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.gemm = selectors
@@ -693,6 +713,30 @@ support::fresh_tuning_test!(
     warm_dense_ple_requests_only_its_outputs,
     {
         warm_dense_ple_cells();
+    },
+    warm_lone_gemm_requests_only_its_output,
+    {
+        install_bound(usize::MAX);
+        on_serial_worker(|| {
+            let coord = |i: usize, j: usize| (i * 31 + j * 7) as u64;
+            warm_lone_product(0, |i, j| Gf256::<Poly11d>::new((i * 31 + j * 7) as u8));
+            warm_lone_product(0, |i, j| Fp::<7>::new(((i * 31 + j * 7) % 7) as u64));
+            warm_lone_product(0, |i, j| Fp::<251>::new(((i * 31 + j * 7) % 251) as u64));
+            // The scalar lane's word-prime route keeps one row of accumulators per call.
+            let scalar_rows = if cfg!(feature = "simd") { 0 } else { 16 << 10 };
+            warm_lone_product(scalar_rows, |i, j| {
+                Fp::<65521>::new(((i * 31 + j * 7) % 65521) as u64)
+            });
+            warm_lone_product(scalar_rows, |i, j| {
+                Fp::<2147483647>::new(((i * 31 + j * 7) % 65521) as u64)
+            });
+            let ext = carriers::const_quotient::<2, carriers::Gf49A>(|x| Fp::<7>::new(x % 7));
+            warm_lone_product(4096, |i, j| ext(coord(i, j)));
+            let ext = carriers::const_quotient::<2, carriers::Gf961>(|x| Fp::<31>::new(x % 31));
+            warm_lone_product(4096, |i, j| ext(coord(i, j)));
+            let ext = carriers::const_quotient::<5, carriers::Gf243>(|x| Fp::<3>::new(x % 3));
+            warm_lone_product(4096, |i, j| ext(coord(i, j)));
+        });
     },
     partial_fit_at_the_part_boundaries,
     {
