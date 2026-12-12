@@ -103,10 +103,12 @@ accepted ranges, with their sum bounded by the generator rank.
 ## CodingTheory.jl
 
 Use an external Julia project at `project`. Include its package manifest
-and the worker script in the campaign's pinned files.
+and the worker script in the campaign's pinned files. The selected
+CodingTheory revision imports `Oscar.field`, which Oscar 1.8.2 provides.
+With Oscar 1.9.0 the package fails to load.
 
 ```sh
-julia --project="$project" -e 'using Pkg; Pkg.add([PackageSpec(name="JSON3"), PackageSpec(url="https://github.com/esabo/CodingTheory.git", rev="cb56c055ded0ecf199d7a5953011c7627a37952d")])'
+julia --project="$project" -e 'using Pkg; Pkg.add([PackageSpec(name="JSON3"), PackageSpec(name="Oscar", version="1.8.2"), PackageSpec(url="https://github.com/esabo/CodingTheory.git", rev="cb56c055ded0ecf199d7a5953011c7627a37952d")])'
 julia --project="$project" --threads 1 "$tool/codingtheory.jl" weights
 julia --project="$project" --threads 1 "$tool/codingtheory.jl" dual
 ```
