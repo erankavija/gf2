@@ -195,7 +195,7 @@ fn binary_shift(distribution: &[u128], rank: u32) -> Option<Vec<u128>> {
             }
             *coefficient << bits
         };
-        *coefficient = if i % 2 == 0 { scaled } else { -scaled };
+        *coefficient = if i.is_multiple_of(2) { scaled } else { -scaled };
     }
     coefficients.reverse();
     shift(&mut coefficients, i64::checked_add)?;
