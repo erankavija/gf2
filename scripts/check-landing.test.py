@@ -282,6 +282,21 @@ def review_cases(h):
                   "rev: refused", absent=(SUCCESS,))
     expect_status("review: dropped issue commit", check(reviewed, f"{clean}^"), 1,
                   "rev: refused", absent=(SUCCESS,))
+    # An ancestor verdict can cover new work only for an opted-in gate.
+    expect_status("review: direct descendant without opt-in", check(clean, added), 1,
+                  "rev: refused", absent=(SUCCESS,))
+    policy = dict(DEFINITIONS["rev"]["reserved"], counts_for_descendants=True)
+    h.write_gates(gates_toml(dict(DEFINITIONS, rev=dict(DEFINITIONS["rev"], reserved=policy))))
+    expect_status("review: direct descendant", check(clean, added), 0, SUCCESS,
+                  f"ran at {clean}", "reviewed commit is an ancestor")
+    expect_status("review: diverged patch", check(reviewed, changed), 1,
+                  "rev: refused", absent=(SUCCESS,))
+    expect_status("review: clean rebase with descendant opt-in", check(reviewed, clean), 0,
+                  SUCCESS, "issue patches identical (2)")
+    failed = fixture({"rev": executed("rev", clean, 1, RunStatus.FAILED)})
+    expect_status("review: failed at ancestor", h.check(failed, short, added), 1,
+                  "rev: refused", absent=(SUCCESS,))
+    h.write_gates(gates_toml(DEFINITIONS))
     reworded = h.commit({"src/b": "head\nissue\ntail\n"}, parent=f"{clean}^",
                         message=tag + "two\n\nExtra message body.")
     expect_status("review: amended message body", check(reviewed, reworded), 1,

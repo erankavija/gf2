@@ -73,6 +73,13 @@ the issue's commits, its tree differs from `git merge-tree --write-tree` of
 its parents or that mechanical merge conflicts. A manual gate counts by its
 attestation and a built-in checker by its pass.
 
+A gate with `reserved.counts_for_descendants = true` accepts a pass for
+every descendant of the reviewed commit. The research review enables
+this rule even when later commits change the research. The verdict still
+identifies the commit the reviewer inspected. A clean rebase can instead
+qualify by issue patch identity. Campaign evidence remains subject to
+@/inv/campaign-evidence independently of review reuse.
+
 `scripts/tracker-env` pins a gate evaluation's recorded commit under
 `refs/jit/pinned/<short-id>/<sha>`. `scripts/check-landing` also pins each
 counting executed-command verdict's recorded commit and refuses a verdict
