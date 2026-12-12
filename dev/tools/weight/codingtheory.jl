@@ -99,14 +99,20 @@ function options(args)
 end
 
 function main()
-    mode, trials, native = options(ARGS)
+    screening = ARGS == ["screen"]
+    config = screening ? nothing : options(ARGS)
     executable = realpath(first(Base.julia_cmd().exec))
     version = (; julia=string(VERSION), CodingTheory=string(pkgversion(CT)),
                JSON3=string(pkgversion(JSON3)))
     emit((; name="CodingTheory.jl", version, threads=Threads.nthreads(), executable,
           sha256=bytes2hex(open(SHA.sha256, executable))))
     for line in eachline(stdin)
-        emit(execute(JSON3.read(line, Request), mode, trials, native))
+        if screening && startswith(line, "[")
+            config = options(JSON3.read(line, Vector{String}))
+            continue
+        end
+        isnothing(config) && error("missing screen options")
+        emit(execute(JSON3.read(line, Request), config...))
     end
 end
 

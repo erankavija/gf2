@@ -572,6 +572,9 @@ def verdict_counts(definition, short_id, recorded, commit):
             "differing input paths: unknown, the recorded commit is not in this"
             " repository"
         )
+    if (definition.get("reserved") or {}).get("counts_for_descendants") is True:
+        if is_ancestor(recorded, commit):
+            return True, "reviewed commit is an ancestor"
     [(counts, detail)] = _input_verdicts(definition, recorded, [commit])
     if not counts and counts_by_issue_commits(definition):
         try:
