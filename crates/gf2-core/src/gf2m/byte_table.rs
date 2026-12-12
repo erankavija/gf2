@@ -238,6 +238,23 @@ pub(crate) fn gemm_bytes(
     c: &mut [u8],
     scalar_only: bool,
 ) {
+    gemm_bytes_aligning(tables, shape, blocking, a, b, c, scalar_only, None);
+}
+
+/// [`gemm_bytes`] with the caller's buffer for the vector-aligned copy of `b`
+/// that an unaligned right operand needs, or `None` for a copy of this call's
+/// own. A lent buffer grows and is never cleared.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemm_bytes_aligning(
+    tables: &Gf256SplitTables,
+    shape: &GemmShape,
+    blocking: Gf256GemmBlocking,
+    a: &[u8],
+    b: &[u8],
+    c: &mut [u8],
+    scalar_only: bool,
+    aligned: Option<&mut Vec<u8>>,
+) {
     let GemmShape { m, k, n } = *shape;
     debug_assert_eq!((a.len(), b.len(), c.len()), (m * k, k * n, m * n));
     c.fill(0);
@@ -249,13 +266,16 @@ pub(crate) fn gemm_bytes(
     let strip = fns.gemm_strip;
     // Whole-strip rows and blocks preserve an aligned base. Copy once so
     // every row group reuses loads that do not straddle cache lines.
-    let mut packed = Vec::new();
+    let mut own = Vec::new();
     let b: &[u8] = if n.is_multiple_of(strip)
         && blocking.width().is_multiple_of(strip)
         && b.as_ptr().align_offset(strip) != 0
     {
-        packed.resize(b.len() + strip - 1, 0);
-        let aligned = aligned_bytes(&mut packed, b.len(), strip);
+        let packed = aligned.unwrap_or(&mut own);
+        if packed.len() < b.len() + strip - 1 {
+            packed.resize(b.len() + strip - 1, 0);
+        }
+        let aligned = aligned_bytes(packed, b.len(), strip);
         aligned.copy_from_slice(b);
         aligned
     } else {
