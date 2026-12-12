@@ -61,6 +61,9 @@ struct Cell<'a> {
     order: usize,
     seed: u64,
     smoke: bool,
+    /// Times the drop of the consumed input and the produced result, for the
+    /// comparison arms.
+    timed_drops: bool,
 }
 
 fn dump(values: impl IntoIterator<Item = u64>) {
@@ -87,15 +90,37 @@ impl Cell<'_> {
         operation: impl FnOnce() -> Option<T>,
         emit: impl FnOnce(T),
     ) -> ExitCode {
+        self.measure_held(label, (), |_| operation(), |result, _| emit(result))
+    }
+
+    /// Times `operation` on `held`. With `timed_drops` outside smoke mode the
+    /// timer also covers the drop of `held` and of the result.
+    fn measure_held<H, T>(
+        &self,
+        label: &str,
+        held: H,
+        operation: impl FnOnce(&mut Option<H>) -> Option<T>,
+        emit: impl FnOnce(T, Option<H>),
+    ) -> ExitCode {
+        let mut held = Some(held);
         let start = Instant::now();
-        let result = black_box(operation());
-        let ns = start.elapsed().as_nanos();
-        let Some(result) = result else {
+        let result = black_box(operation(&mut held));
+        let (found, ns, emit_args) = if self.timed_drops && !self.smoke {
+            drop(held);
+            let found = result.is_some();
+            drop(result);
+            (found, start.elapsed().as_nanos(), None)
+        } else {
+            let ns = start.elapsed().as_nanos();
+            (result.is_some(), ns, result.map(|r| (r, held)))
+        };
+        if !found {
             eprintln!("seeded uniform input is singular");
             return ExitCode::from(3);
-        };
+        }
         if self.smoke {
-            emit(result);
+            let (result, held) = emit_args.expect("result of a smoke run");
+            emit(result, held);
         } else {
             let Self {
                 token, order, seed, ..
@@ -128,10 +153,11 @@ impl Cell<'_> {
         match self.operation {
             Operation::Pluq => {
                 let source = self.smoke.then(|| matrix.clone());
-                self.measure(
+                self.measure_held(
                     label,
-                    || Some(matrix.ple()),
-                    |factors| {
+                    matrix,
+                    |held| Some(held.take().expect("held input").ple()),
+                    |factors, _| {
                         let rank = factors.rank();
                         let (permutation, lower, echelon) = factors.into_factors();
                         assert_eq!(
@@ -144,11 +170,12 @@ impl Cell<'_> {
                 )
             }
             // NTL's `gauss` returns the echelon form and rank without a transform.
-            Operation::Ref => self.measure(
+            Operation::Ref => self.measure_held(
                 label,
-                || Some(matrix.echelon_form()),
-                |(echelon, rank)| {
-                    let zero = matrix.get(0, 0).zero_like();
+                matrix,
+                |held| Some(held.as_ref().expect("held input").echelon_form()),
+                |(echelon, rank), matrix| {
+                    let zero = matrix.expect("held input").get(0, 0).zero_like();
                     let nonzero = (0..echelon.rows())
                         .filter(|&row| echelon.row(row).iter().any(|value| *value != zero))
                         .count();
@@ -156,47 +183,55 @@ impl Cell<'_> {
                     dump_matrix(&echelon, residue);
                 },
             ),
-            Operation::RrefWithTransform => self.measure(
+            Operation::RrefWithTransform => self.measure_held(
                 label,
-                || Some(matrix.rref_with_transform()),
-                |(transform, echelon)| {
+                matrix,
+                |held| Some(held.as_ref().expect("held input").rref_with_transform()),
+                |(transform, echelon), matrix| {
                     assert!(
-                        gemm(&transform, &matrix) == echelon,
+                        gemm(&transform, &matrix.expect("held input")) == echelon,
                         "wrong echelon transform"
                     );
                     dump_matrix(&echelon, residue);
                 },
             ),
-            Operation::Rref => self.measure(
+            Operation::Rref => self.measure_held(
                 label,
-                || Some(matrix.rref()),
-                |(reduced, _)| dump_matrix(&reduced, residue),
+                matrix,
+                |held| Some(held.as_ref().expect("held input").rref()),
+                |(reduced, _), _| dump_matrix(&reduced, residue),
             ),
-            Operation::Invert => {
-                self.measure(label, || matrix.inv(), |inv| dump_matrix(&inv, residue))
-            }
+            Operation::Invert => self.measure_held(
+                label,
+                matrix,
+                |held| held.as_ref().expect("held input").inv(),
+                |inv, _| dump_matrix(&inv, residue),
+            ),
             Operation::Solve => {
                 let rhs = fill_vector(self.order, self.seed ^ RHS_SALT);
                 if self.smoke {
                     dump(rhs.as_slice().iter().cloned().map(residue));
                 }
-                self.measure(
+                self.measure_held(
                     label,
-                    || matrix.solve(&rhs),
-                    |x| {
+                    matrix,
+                    |held| held.as_ref().expect("held input").solve(&rhs),
+                    |x, _| {
                         dump(x.as_slice().iter().cloned().map(residue));
                     },
                 )
             }
-            Operation::Charpoly | Operation::Minpoly => self.measure(
+            Operation::Charpoly | Operation::Minpoly => self.measure_held(
                 label,
-                || {
+                matrix,
+                |held| {
+                    let matrix = held.as_ref().expect("held input");
                     Some(match self.operation {
                         Operation::Charpoly => matrix.charpoly(),
                         _ => matrix.minpoly(),
                     })
                 },
-                |poly| dump(poly.iter().cloned().map(residue)),
+                |poly, _| dump(poly.iter().cloned().map(residue)),
             ),
             Operation::Fgemm | Operation::Construct => usage(),
         }
@@ -290,7 +325,11 @@ impl Cell<'_> {
                             drop,
                         );
                     }
-                    self.field($label, build(), |_, _| unreachable!(), $residue)
+                    Cell {
+                        timed_drops: true,
+                        ..*self
+                    }
+                    .field($label, build(), |_, _| unreachable!(), $residue)
                 }
             };
         }
@@ -423,6 +462,7 @@ fn main() -> ExitCode {
         order,
         seed,
         smoke: mode == "--dense-smoke",
+        timed_drops: false,
     };
     macro_rules! comparison_primes {
         ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
