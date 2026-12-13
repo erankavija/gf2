@@ -512,3 +512,19 @@ bdb6ade1	.	25	bash "$GF2_EXT_ROOT/bdb6ade1/window-line-57da64a9b.sh"
 1592100a	.	5	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 NULL_OUT=out-r2 "./$flock" bash "$GF2_EXT_ROOT/1592100a/window-null/run.sh"
 # 1592100a window null line, fifteen rounds (steward ruling 2026-12-13; rerun key 22fb07748c281209 inconclusive under its rule): same kit and arms, TIMED_ROUNDS=15, output root out-r3; rule registered in the issue before launch
 1592100a	.	8	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 NULL_OUT=out-r3 TIMED_ROUNDS=15 "./$flock" bash "$GF2_EXT_ROOT/1592100a/window-null/run.sh"
+# 1592100a REQ-02 evidence, tracked d37_timed.py as a window line, gfpn-compare and small passes (steward ruling 2026-12-13, option b): 11de722ec against 8fc421865, tools at 579024014; the tool takes the lock and held clock per sample
+1592100a	.	3	GF2_BENCH=1 bash "$GF2_EXT_ROOT/1592100a/req02-line/run-gfpn.sh"
+# 1592100a REQ-02 evidence, elimination_perfstat pass on the fixed tool (steward ruling 2026-12-13, up to 10 min): tools at 579024014
+1592100a	.	2	GF2_BENCH=1 bash "$GF2_EXT_ROOT/1592100a/req02-line/run-elim.sh"
+# 345f4216 path-length audit timed line, fifteen rounds (steward ruling 2026-12-13, up to 10 min): p62^2/minpoly/n256-degree8 one-core and core-set, 83c020b85 against 82cd80696, A6 and A7
+345f4216	.	4	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/345f4216/d37-pl-minpoly/run.sh"
+# 1829ed3d path-length audit timed line (steward ruling 2026-12-13, up to 10 min): 7^8/charpoly/n64 and 3^5/charpoly/n256, e90087c6e against 404c6526d, A6 and A7
+1829ed3d	.	2	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/1829ed3d/d37-pl-audit/run.sh"
+# c2fa90bc path-length audit timed line (steward standing rule 2026-12-13): 65521^2 and 31^6 charpoly/n256, 8f8f4d57f against f0f4b7445, A6 and A7
+c2fa90bc	.	2	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/c2fa90bc/d37-pl-audit/run.sh"
+# 4b188d7c path-length audit timed line (steward standing rule 2026-12-13): 10 affected sparse units, 483683c86 against 1bae0704f, A6 and A7
+4b188d7c	.	6	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/4b188d7c/d37-pl-audit/run.sh"
+# 27ebc563 path-length audit timed line (steward standing rule 2026-12-13): 6 affected units, 78e201a9b against a46903020, A6 and A7
+27ebc563	.	3	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/27ebc563/d37-pl-audit/run.sh"
+# a9c0b4cf A6 timed line, D-61 refined list (59 rises, 59 twins, 3 A7 units; steward ruling 2026-12-13, pre-approved up to 30 min): base 5c5bf297d against tip 0eff29363
+a9c0b4cf	.	28	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/a9c0b4cf/d37-timed-eq/run.sh"
