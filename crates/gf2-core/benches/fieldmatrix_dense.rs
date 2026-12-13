@@ -4,6 +4,9 @@
 //! `GF2_DENSE_ARM_ROTATION=R` starts the arms at position `R mod 3`, so a
 //! caller alternates which arm runs first across rounds.
 
+#[path = "common/d37.rs"]
+mod d37;
+
 use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -61,6 +64,7 @@ struct Cell<'a> {
     order: usize,
     seed: u64,
     smoke: bool,
+    guard: Option<d37::Request>,
     /// Times the drop of the consumed input and the produced result, for the
     /// comparison arms.
     timed_drops: bool,
@@ -255,7 +259,39 @@ impl Cell<'_> {
         )
     }
 
+    fn guard<F: FiniteField>(
+        &self,
+        request: d37::Request,
+        carrier: &str,
+        fill: impl Fn(u64) -> FieldMatrix<F>,
+    ) -> ExitCode {
+        let seed_b = matches!(self.operation, Operation::Fgemm).then_some(self.seed ^ PRODUCT_SALT);
+        let inputs = serde_json::json!({
+            "selector": self.token, "carrier": carrier, "shape": ([self.order; 3]),
+            "seed_a": self.seed, "seed_b": seed_b,
+        });
+        request.run(
+            inputs,
+            || (fill(self.seed), seed_b.map(fill)),
+            |(a, b)| match self.operation {
+                Operation::Pluq => {
+                    let input = a.clone();
+                    d37::timed(|| Some(input.ple()))
+                }
+                Operation::Rref => d37::timed(|| Some(a.rref())),
+                Operation::Invert => d37::timed(|| a.inv()),
+                Operation::Fgemm => d37::timed(|| Some(gemm(a, b.as_ref().unwrap()))),
+                _ => unreachable!(),
+            },
+        )
+    }
+
     fn prime<const P: u64>(&self, label: &str) -> ExitCode {
+        if let Some(request) = self.guard {
+            return self.guard(request, &format!("Fp<{P}>"), |seed| {
+                fp_matrix_from_seed::<P>(self.order, self.order, seed)
+            });
+        }
         if matches!(self.operation, Operation::Fgemm) {
             return self.product(
                 label,
@@ -290,6 +326,11 @@ impl Cell<'_> {
     }
 
     fn extension<C: Gf2mWideConfig<1>>(&self, label: &str) -> ExitCode {
+        if let Some(request) = self.guard {
+            return self.guard(request, "Gf2mWide<1,Poly11d>", |seed| {
+                gf2m_wide_1_matrix_from_seed::<C>(self.order, self.order, seed)
+            });
+        }
         self.field(
             label,
             gf2m_wide_1_matrix_from_seed::<C>(self.order, self.order, self.seed),
@@ -441,10 +482,26 @@ fn main() -> ExitCode {
     if args.is_empty() || args == ["--test"] || args == ["--bench"] {
         return ExitCode::SUCCESS;
     }
-    let [mode, token, field, order, flag, seed] = args.as_slice() else {
+    let (guard, args) = match args.as_slice() {
+        [prefix, count, rest @ ..] if prefix == "--d37" => {
+            let Some(request) = d37::Request::parse(count) else {
+                return usage();
+            };
+            (Some(request), rest)
+        }
+        args => (None, args),
+    };
+    let [mode, token, field, order, flag, seed] = args else {
         return usage();
     };
     if !matches!(mode.as_str(), "--dense-cell" | "--dense-smoke") || flag != "--seed" {
+        return usage();
+    }
+    if guard.is_some()
+        && (mode != "--dense-cell"
+            || !matches!(token.as_str(), "pluq" | "rref" | "invert" | "fgemm")
+            || (field.starts_with("0x") && (field != "0x11d" || token == "fgemm")))
+    {
         return usage();
     }
     let binary = field.strip_prefix("0x");
@@ -463,6 +520,7 @@ fn main() -> ExitCode {
         seed,
         smoke: mode == "--dense-smoke",
         timed_drops: false,
+        guard,
     };
     macro_rules! comparison_primes {
         ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
@@ -471,6 +529,9 @@ fn main() -> ExitCode {
     }
     if binary.is_none() {
         include!("../../../benchmarks/reference/comparison-primes.inc");
+        if guard.is_some() {
+            return usage();
+        }
     }
     match field {
         2 => cell.binary(),

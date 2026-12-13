@@ -264,7 +264,7 @@ class Verdicts(unittest.TestCase):
 
     def test_unequal_exec_strings_are_refused(self):
         def side(size, env="e", cwd="/w"):
-            record = dict(argv_bytes=size, env_bytes=10, env_sha256=env, cwd=cwd)
+            record = dict(argv_bytes=size, path_bytes=[10+(size-100)//3]*3, env_bytes=10, env_sha256=env, cwd=cwd)
             return dict(short=dict(exec=record), long=dict(exec=record))
         count.check_exec(dict(base=side(100), tip=side(100), null=side(100), layout=side(148)))
         for row in (dict(base=side(100), tip=side(101)),
@@ -298,6 +298,13 @@ class Verdicts(unittest.TestCase):
 
 
 HERE = Path(__file__).resolve().parent
+
+
+DENSE_HEADER = "harness\targuments\tcarrier\tseed_a\tseed_b\tbudget\tfixture"
+DENSE_INVERSE = ("fieldmatrix_dense\t--dense-cell invert 0x11d 64 --seed 12648430\t"
+                 "Gf2mWide<1,Poly11d>\t12648430\t-\tone-core\tuniform")
+DENSE_M31 = ("fieldmatrix_gemm\t--test ^gemm/Fp_M31/Fp_M31/16$\tFp_M31\t"
+             "14998965907096525217\t13522574482209246213\tcore-set\tsquare")
 
 
 class WitnessRun(unittest.TestCase):
@@ -469,9 +476,9 @@ class WitnessRun(unittest.TestCase):
                 timed.main()
             self.assertIn("requires a held-clock benchmark window", error.getvalue())
 
-    def run_count(self, driver="gfpn-compare"):
+    def run_count(self, driver="gfpn-compare", *extra):
         argv = ["count", self.arms, self.units, self.counts, "--cpu", "3", "--lock",
-                self.root / "lock", "--paired-callgrind", "2", "--driver", driver]
+                self.root / "lock", "--paired-callgrind", "2", "--driver", driver, *extra]
         with patch.object(sys, "argv", list(map(str, argv))):
             count.main()
 
@@ -486,6 +493,232 @@ class WitnessRun(unittest.TestCase):
               contextlib.redirect_stderr(io.StringIO()) as stderr):
             timed.main()
         return json.loads(stderr.getvalue().splitlines()[-1])
+
+    def test_dense_exact_units(self):
+        self.units.write_text(DENSE_HEADER + "\n" + DENSE_INVERSE + "\n" + DENSE_M31)
+        inverse, product = d37.units(self.units, "dense")
+        self.assertEqual(inverse.key, DENSE_INVERSE)
+        self.assertEqual(product.twin.key, DENSE_M31.replace("core-set", "one-core"))
+        for bad in (DENSE_M31.replace("16$", "1.*$"), DENSE_M31.replace("16$", "16"),
+                    DENSE_M31.replace("core-set", "one-core-tower"),
+                    DENSE_INVERSE.replace("--seed", "--seed 2 --seed"),
+                    DENSE_INVERSE.replace("invert", "inv"), DENSE_M31 + "\n" + DENSE_M31,
+                    DENSE_M31 + "\n" + DENSE_M31.replace("square", "duplicate"),
+                    DENSE_INVERSE + "\n" + DENSE_INVERSE.replace("30", "31").replace(
+                        "one-core", "core-set")):
+            self.units.write_text(bad)
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                d37.units(self.units, "dense")
+
+    def test_dense_layout_and_dump_cardinality(self):
+        base = d37.exec_record([Path("/arm/witness"), "--d37", "1"], {})
+        for pad in (16, 17):
+            padded = d37.exec_record([Path("/arm/" + "-" * pad + "witness"), "--d37", "1"], {})
+            row = dict(base=base, tip=base, null=base, layout=padded, layout_tip=padded,
+                       layout_null=padded)
+            if pad == 16:
+                count.check_exec_records(row)
+                row["layout_null"] = dict(padded, env_sha256="changed")
+            with self.assertRaisesRegex(ValueError, "unequal"):
+                count.check_exec_records(row)
+        for i in range(1, 7):
+            write_dump(self.root, i)
+        with self.assertRaisesRegex(ValueError, "dump"):
+            count.read_calls(self.root, 2, exact=True)
+        (self.root / "ir.6").unlink()
+        self.assertEqual(count.read_calls(self.root, 2, exact=True), [20, 30, 40, 50])
+        (self.root / "ir.2").unlink()
+        with self.assertRaisesRegex(ValueError, "dump"):
+            count.read_calls(self.root, 2, exact=True)
+
+    def dense_witnesses(self):
+        for alignment in d37.ALIGNMENTS:
+            for side in d37.SIDES:
+                dest = d37.arm_path(self.arms, side, alignment)
+                dest.mkdir(parents=True)
+                for name in d37.Dense.binaries:
+                    (dest / name).write_text(f"{side}-{alignment}")
+        (self.arms / "build.json").write_text(json.dumps(
+            dict(driver="dense", sha256=d37.fingerprints(self.arms, "dense"))))
+
+    def test_dense_build_uses_cargo_artifacts(self):
+        target = self.root / "target"
+        target.mkdir()
+        artifacts = []
+        for name in d37.Dense.binaries:
+            path = target / f"{name}-hash"
+            path.write_text(name)
+            artifacts.append(json.dumps(dict(reason="compiler-artifact",
+                                             target=dict(name=name, kind=["bench"]),
+                                             executable=str(path))))
+        for messages, valid in ((artifacts[:1], False), (artifacts * 2, False), (artifacts, True)):
+            log = target / "build.log"
+            log.write_text("\n".join(messages))
+            if not valid:
+                with self.assertRaises(ValueError):
+                    build.bench_artifacts(log)
+        def cargo(cmd, **kwargs):
+            self.assertIn("--message-format=json-render-diagnostics", cmd)
+            self.assertIn("parallel", cmd)
+            self.assertEqual(cmd.count("--bench"), 2)
+            kwargs["stdout"].write(log.read_text())
+
+        with patch.object(subprocess, "run", cargo):
+            for alignment in d37.ALIGNMENTS:
+                for side in d37.SIDES:
+                    build.build(self.arms, side, self.root, target, alignment, {}, "dense")
+                    for name in d37.Dense.binaries:
+                        self.assertEqual((d37.arm_path(self.arms, side, alignment) / name).read_text(),
+                                         name)
+        self.assertEqual(len(d37.fingerprints(self.arms, "dense")), 8)
+
+    def test_dense_inversion_rejects_tip_and_bad_baseline(self):
+        self.dense_witnesses()
+        self.units.write_text(DENSE_INVERSE)
+        unit = d37.Dense.parse(DENSE_INVERSE)
+        for side, status in (("base", 2), ("tip", 3)):
+            seen = []
+            def witness(cmd, **kwargs):
+                seen.append(cmd)
+                if d37.SIDE_DIRS[side] in cmd[3].parts:
+                    raise subprocess.CalledProcessError(status, cmd)
+                return json.dumps(dict(calls=1, elapsed_ns=123, after_first_ns=0, inputs=unit.inputs, workers=1))
+            self.counts = self.root / side
+            with (patch.object(subprocess, "check_output", witness),
+                  self.assertRaises(subprocess.CalledProcessError)):
+                self.run_count("dense")
+            self.assertEqual({cmd[-1] for cmd in seen}, {"12648430"})
+            self.assertFalse((self.counts / "run.jsonl").exists())
+
+    def test_dense_pins_nulls_paired_counts_budget_timing_and_resume(self):
+        self.dense_witnesses()
+        core = d37.Dense.parse(DENSE_INVERSE.replace("one-core", "core-set"))
+        self.units.write_text(core.key)
+        singular = core.seed_a
+        inputs = core._replace(pin=singular + 1).inputs
+        profiles, timings, probes = [], [], []
+        padded_bases = 0
+
+        def witness(cmd, **kwargs):
+            nonlocal padded_bases
+            if cmd[0] == "nm":
+                return "0000 t test_d37_invoke\n"
+            exe, _, calls, *arguments = cmd[cmd.index("--d37")-1:]
+            workers = int(kwargs["env"]["RAYON_NUM_THREADS"])
+            tip = d37.SIDE_DIRS["tip"] in exe.parts
+            padded = "-" * d37.LAYOUT_PAD in str(exe)
+            calls = int(calls)
+            seed = int(arguments[-1])
+            elapsed = calls * 100_000_000
+            after_first = max(0, calls - 1) * 100_000_000
+            prefix = ""
+            if "perf" in cmd:
+                self.assertEqual(cmd[2], "3" if workers == 1 else "6-11")
+                self.assertIn(calls, (0, 1, 3))
+                setup = 30_000 if tip else 4_000
+                # Only the padded baseline duplicate is noisy. Each 0/1/3 batch
+                # counts a different fixed setup for the two arms.
+                if padded and not tip and calls == 0:
+                    padded_bases += 1
+                noisy = padded and not tip and padded_bases % 2 == 0
+                elapsed += 900_000_000 if calls else 0
+                instructions = setup + calls * (1000 + 100 * noisy)
+                faults = 17 + calls * (4 if workers > 1 and tip else 1)
+                cmd[cmd.index("-o")+1].write_text(perf_count_text(instructions, faults))
+            elif "valgrind" in cmd:
+                self.assertIn("--dump-before=test_d37_invoke", cmd)
+                self.assertIn("--separate-threads=no", cmd)
+                self.assertEqual((workers, calls), (1, 5))
+                profiles.append((tip, padded))
+                dest = next(str(s).split("=")[1] for s in cmd
+                            if str(s).startswith("--callgrind-out-file="))
+                for i in range(1, calls + 1):
+                    total = (1 if tip else 900) if i < 4 else 1000 + 65 * (tip and padded)
+                    Path(f"{dest}.{i}").write_text(callgrind_part(CALLGRIND_IR1, i, total))
+            elif cmd[0] == "taskset":
+                probes.append((exe, workers, seed))
+                if seed == singular:
+                    raise subprocess.CalledProcessError(3, cmd)
+            else:
+                self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
+                self.assertEqual(calls, 5)
+                timings.append((exe.parent.name, tip, workers))
+                prefix = "clock: held=yes\n"
+                elapsed *= 2 if tip else 1
+            self.assertEqual(seed, singular + 1)
+            return prefix + json.dumps(dict(workers=workers, inputs=inputs, calls=calls,
+                                            elapsed_ns=elapsed, after_first_ns=after_first))
+
+        with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
+              patch.object(subprocess, "check_output", witness),
+              patch.object(os, "getloadavg", return_value=(0, 0, 0)),
+              patch.object(timed, "quiet", return_value=None)):
+            self.run_count("dense", "--preflight-only")
+            self.assertEqual(len(probes), 9)
+            header, rejected, accepted, other = map(
+                json.loads, (self.counts / "preflight.jsonl").read_text().splitlines())
+            self.assertTrue(rejected["singular"])
+            self.assertEqual(rejected["inputs"]["seed_a"], singular)
+            self.assertEqual(accepted["inputs"], other["inputs"])
+            self.assertFalse((self.counts / "run.jsonl").exists())
+            self.run_count("dense")
+            self.run_count("dense")
+            with (patch.object(timed, "quiet", side_effect=[None, {"load_1m": 10}] + [None]*100),
+                  patch.object(timed.time, "sleep")):
+                self.run_timed("dense")
+            self.run_timed("dense")
+            rows = list(map(json.loads, (self.results / "run.jsonl").read_text().splitlines()))
+            self.assertEqual(len([r for r in rows if r.get("event") == "quiet-wait"]), 1)
+            void, = [r for r in rows if r.get("status") == "void"]
+            self.assertEqual((void["calls"], void["elapsed_ns"]), (5, 500_000_000))
+            self.assertEqual(len(probes), 9)
+            self.assertEqual(profiles, [(False, False), (True, False), (False, True), (True, True)])
+            self.assertEqual(len(timings), 41)
+            self.assertEqual({(a, w) for a, _, w in timings},
+                             {(a, w) for a in ("a6", "a7") for w in (1, 6)})
+            preflight = self.counts / "preflight.jsonl"
+            original = preflight.read_text()
+            preflight.write_text(original.replace(str(singular + 1), str(singular + 2)))
+            with self.assertRaisesRegex(ValueError, "inconsistent preflight"):
+                self.run_count("dense")
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.run_timed("dense")
+            preflight.write_text(original)
+            self.units.write_text(DENSE_INVERSE)
+            with self.assertRaisesRegex(ValueError, "configuration"):
+                self.run_count("dense")
+        _, twin, core_row = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+        self.assertEqual(twin["source"], "callgrind")
+        self.assertEqual((twin["null_spread"], twin["padded_null_spread"]), (0, 100))
+        self.assertEqual(twin["perf"]["delta"], 0)
+        self.assertEqual(twin["callgrind"]["padded"]["upper"], 65)
+        self.assertEqual(twin["instructions"]["verdict"], "rise")
+        self.assertEqual(core_row["instructions"], twin["instructions"])
+        self.assertEqual(core_row["inputs"], inputs)
+        self.assertEqual(core_row["faults"]["verdict"], "rise")
+        self.assertEqual(twin["faults"]["verdict"], "within")
+        for record in (twin, core_row):
+            for row in record["repetitions"]:
+                self.assertEqual(row["tip"]["setup"][count.IR], 30_000)
+                self.assertEqual(row["base"]["setup"][count.IR], 4_000)
+                self.assertEqual(row["layout_null"]["setup"]["calls"], 0)
+        results = json.loads((self.results / "timed.json").read_text())
+        self.assertEqual(results[core.key]["verdict"], "block")
+
+    def test_dense_mismatched_triplets_and_zero_call_difference(self):
+        unit = d37.Dense.parse(DENSE_M31)
+        valid = dict(calls=1, workers=1, inputs=unit.inputs, elapsed_ns=120, after_first_ns=0)
+        for args in (dict(calls=0), dict(workers=2), dict(inputs=dict(unit.inputs, seed_b=1)),
+                     dict(inputs=dict(unit.inputs, carrier="other")), dict(elapsed_ns=0)):
+            with self.assertRaises(ValueError):
+                unit.sample(json.dumps(dict(valid, **args)), 1, 1)
+        args = SimpleNamespace(cpu=3, view=lambda path, pad: path, arms=self.arms)
+        with (patch.object(subprocess, "check_output", return_value=""),
+              patch.object(d37.Dense, "sample", return_value=valid),
+              patch.object(count, "perf_values", return_value={}),
+              self.assertRaisesRegex(ValueError, "call-count difference")):
+            (self.root / "perf.csv").touch()
+            count.slope(args, unit.twin, None, "base", self.root)
 
     def test_elimination_units(self):
         for mode in ("rref", "rref-right", "invert", "rank", "solve", "ple", "ordered", "other"):
@@ -676,7 +909,7 @@ class WitnessRun(unittest.TestCase):
             return "clock: cpus=6-11 held=yes\n" + json.dumps(sample)
 
         def profile(args, unit, fx, side, out, pad):
-            return dict(calls=[50, 60, 700, 800], exec=dict(argv_bytes=100 + pad))
+            return dict(calls=[50, 60, 700, 800], exec=dict(argv_bytes=100 + pad, path_bytes=[30 + pad]))
 
         with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
               patch.object(subprocess, "run", fixture),
@@ -821,5 +1054,55 @@ class WitnessRun(unittest.TestCase):
                 self.assertEqual((result["count"], result["relative"], result["verdict"]),
                                  ("rise", 0.02, expected))
 
+
+def dense_release(source):
+    """Use a retained arm directory or a focused release build's Cargo JSON output."""
+    binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
+                else build.bench_artifacts(source))
+    dense, gemm = (binaries[name] for name in d37.Dense.binaries)
+    env = dict(os.environ, RAYON_NUM_THREADS="1")
+    test = unittest.TestCase()
+
+    def run(*cmd, status=0):
+        result = subprocess.run(cmd, env=env, text=True, capture_output=True)
+        test.assertEqual(result.returncode, status, (cmd, result.stderr))
+        return result.stdout
+
+    for binary in (dense, gemm):
+        count.dump_symbol(binary)
+    listing = [json.loads(line)["inputs"]
+               for line in run(gemm, "--d37", "describe", "--list").splitlines()]
+    field_ids = [line.split(":")[0] for line in run(gemm, "--list").splitlines()
+                 if line and not line.startswith("gemm_rect/Gf2/")]
+    test.assertEqual([x["selector"] for x in listing], [f"^{name}$" for name in field_ids])
+    test.assertEqual(len(field_ids), len(set(field_ids)))
+    for row in (DENSE_M31, DENSE_INVERSE,
+                "fieldmatrix_gemm\t--test ^gemm_rect/Gf2m4_0x13/Gf2m4_0x13/64x64x64$\t"
+                "Gf2mByte Gf2m4_0x13\t13428542715040001011\t12207273274375569134\tone-core\tsquare"):
+        unit = d37.Dense.parse(row)
+        for calls in ("describe", 0, 3):
+            output = run(binaries[unit.harness], "--d37", str(calls), *unit.arguments.split())
+            unit.sample(output, 1, calls)
+    product = d37.Dense.parse(DENSE_M31)
+    run(gemm, *product.arguments.split())
+    for bad in ("^gemm/Fp_M31/Fp_M31/1", "^gemm/Fp_M31/Fp_M31/1$", ".*"):
+        run(gemm, "--d37", "describe", "--test", bad, status=2)
+    run(gemm, "--d37", "describe", *(product.arguments.split() * 2), status=2)
+    args = "--dense-cell invert 7 1 --seed 15".split()
+    run(dense, *args, status=3)
+    run(dense, "--d37", "0", *args)
+    run(dense, "--d37", "1", *args, status=3)
+    run(dense, "--d37", "1", *args, "--seed", "2", status=2)
+    run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
+    for name in ("GF2_DENSE_COMPARE_GF256", "GF2_GF251_ROUTE_A", "GF2_GF251_ROUTE_C"):
+        with patch.dict(env, {name: "1"}):
+            run(dense, "--d37", "describe", *args, status=2)
+            run(gemm, "--d37", "describe", *product.arguments.split(), status=2)
+    print(f"Dense release checks passed on {len(field_ids)} field registrations and the dense CLI.")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--dense-release":
+        dense_release(Path(sys.argv[2]))
+    else:
+        unittest.main()

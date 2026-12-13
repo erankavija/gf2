@@ -184,9 +184,9 @@ a test-budget verdict. GPU locking and thread reservations apply in both profile
 
 ## No-regression guard
 
-The D-37 guard runs three tracked tools, each with one `--driver` for the
-whole pass: `gfpn-compare` or `elimination_perfstat`.
-Every elimination mode in a unit list must exist in both arms' witness.
+The D-37 guard runs three tracked tools with the same `--driver` throughout.
+The default is `gfpn-compare`. For `elimination_perfstat`, every mode in a
+unit list must exist in both arms' witness.
 
 ```sh
 python3 dev/scripts/d37_build.py --driver DRIVER BASE TIP ARMS --asm-compare SCRIPT
@@ -209,6 +209,27 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   of D-60, and D-59 for a split reading with a count rise. Supply the location
   of the rise with `--locations`. `--dry` rehearses the line outside the window
   and measures nothing citable.
+
+For `--driver dense`, build from the checkout containing the committed guard
+harness. Both library revisions use those benchmark sources and the parallel
+feature. Leave `GF2_DENSE_COMPARE_GF256`, `GF2_GF251_ROUTE_A` and
+`GF2_GF251_ROUTE_C` unset. Supply units and the fixed sample as TSV with the
+columns printed by `d37_count.py --help`. The arguments column holds one
+`--dense-cell OP FIELD N --seed S` or one literal anchored Criterion selector
+such as `--test ^gemm/Fp_251/Fp_251/256$`. Use `-` for an absent second seed.
+The GEMM witness lists its field registrations and seeds with
+`--d37 describe --list`.
+
+Run the dense count command with `--preflight-only` to verify the selections
+separately. Reuse its output directory for counting with
+`--paired-callgrind PAIRS`. Preflight checks both alignments and records each
+singular inversion at the alignment-6 one-core baseline. Only status 3 there
+advances the seed by one. Every other run uses the first accepted seed.
+The zero-call reading includes process startup, fixture generation and
+teardown. The short-to-long counter slope and Callgrind pairs include the
+consumed PLE input clone and result drop. Timed samples exclude those costs
+and fixture generation. Both timed arms use the same call count for a unit,
+calibrated from the baseline long batch after its first call.
 
 The witness's per-call count depends on the byte lengths of its argument
 strings through allocator state set before the timed loop. Charter D-61
@@ -234,7 +255,10 @@ check in the launch notice.
 
 Every output directory lies outside the tracked tree, and each run log opens
 with the arm digests, configuration and host. The self-test runs by hand with
-`python3 dev/scripts/d37_test.py`.
+`python3 dev/scripts/d37_test.py`. Check the release witnesses with
+`python3 dev/scripts/d37_test.py --dense-release SOURCE`. Supply a retained
+dense arm's alignment directory or the Cargo JSON log of a focused release
+build.
 
 The timed pass appends quiet waits and sample timestamps to the run log.
 Each quiet wait records its start time, the load or blocking process names and

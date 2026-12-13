@@ -11,6 +11,8 @@ retains every five-round reading. timed.json reports the final decisions.
 of a count rise. Supply it on resume to complete D-59 without retiming.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
+Dense samples use a fixed call count per unit calibrated from the base count
+pass, timing operations without input generation, PLE clone or result drop.
 
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
@@ -155,6 +157,8 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order, log,
             sample = unit.sample(output, workers, size)
             if sample.get("inputs", inputs) != inputs:
                 raise ValueError(f"{unit.key}: seed or checksum differs from count")
+            if isinstance(unit, d37.Dense):
+                operation.update(calls=sample["calls"], elapsed_ns=sample["elapsed_ns"])
             return sample
 
         for side in order:
@@ -164,6 +168,7 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order, log,
             while True:
                 wait_quiet(log, reason, sample, sleep, clock)
                 reports = []
+                operation = {}
                 started_at = timestamp(clock)
                 ended_at = None
                 status = "failed"
@@ -174,7 +179,7 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order, log,
                     status = "accepted" if reason is None else "void"
                 finally:
                     d37.append(log, event="sample", started_at=started_at,
-                               ended_at=ended_at or timestamp(clock), status=status, **sample)
+                               ended_at=ended_at or timestamp(clock), status=status, **sample, **operation)
                 if reason is None:
                     values[side].append(ns)
                     clocks.append(reports)
@@ -189,6 +194,11 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order, log,
 def run_unit(args, wrapper, unit, count, log, rows):
     fx = args.counts / count["fixture"] if count["fixture"] else None
     inputs = count["inputs"]
+    if isinstance(unit, d37.Dense):
+        pin = inputs["seed_a"] if unit.inputs["selector"] == "invert" else None
+        unit = unit._replace(pin=pin, timed_calls=count["timed_calls"])
+        if unit.inputs != inputs or unit.timed_calls < 1:
+            raise ValueError(f"{unit.key}: invalid dense count record")
     if fx and d37.fixture_record(unit, fx) != inputs:
         raise ValueError(f"{unit.key}: fixture changed since count")
     ratios = []
@@ -242,7 +252,17 @@ def main():
     if header["driver"] != args.driver or header["sha256"] != d37.fingerprints(args.arms, args.driver):
         cli.error("timed witnesses differ from counted arms")
     by_key = {r["unit"]: r for r in records}
+    if d37.DRIVERS[args.driver] is d37.Dense:
+        preflight = args.counts / "preflight.jsonl"
+        if header["preflight_sha256"] != d37.digest(preflight):
+            cli.error("preflight changed since counting")
+        pins = {r["unit"]: r["inputs"] for r in map(json.loads, preflight.read_text().splitlines()[1:])
+                if not r.get("singular")}
+        if len(by_key) != len(records) or {k: r["inputs"] for k, r in by_key.items()} != pins:
+            cli.error("duplicate, incomplete or mismatched dense counts")
     args.units = select_units(d37.units(args.units, args.driver, allow_empty=True), by_key, args.driver)
+    if any(u.key not in by_key for u in args.units):
+        cli.error("timed selection absent from count pass")
     locations = json.loads(args.locations.read_text()) if args.locations else {}
     log, rows = d37.start(args, dry=args.dry, rounds=ROUNDS, bound=BOUND,
                           counts_sha256=d37.digest(counts), placements=list(d37.ALIGNMENTS),

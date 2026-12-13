@@ -1,6 +1,11 @@
 //! Benchmarks `gemm` on square and skinny-output rectangular shapes over prime
 //! and binary fields, with inputs derived from the shared bench seed.
 
+#[path = "common/d37.rs"]
+mod d37;
+
+use std::process::ExitCode;
+
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::alg::m4rm::multiply;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
@@ -58,73 +63,140 @@ fn rect_seeds(index: usize) -> (u64, u64) {
     )
 }
 
-fn bench_square<F, FillFn>(
-    c: &mut Criterion,
-    group_name: &str,
-    field_label: &str,
-    sizes: &[usize],
-    mut fill: FillFn,
-) where
-    F: gf2_core::field::FiniteField,
-    FillFn: FnMut(usize, usize, u64) -> FieldMatrix<F>,
-{
-    let mut group = c.benchmark_group(group_name);
-    group.sample_size(10);
-    group.measurement_time(std::time::Duration::from_secs(5));
-    for (si, &n) in sizes.iter().enumerate() {
-        group.throughput(Throughput::Elements(seed::ops_gemm(n, n, n) as u64));
-        let seed_a = derive_seed(MASTER_SEED, "fgemm", 0, si as u64, 0);
-        let seed_b = derive_seed(MASTER_SEED, "fgemm_b", 0, si as u64, 0);
-        let mut operands = None;
-        group.bench_with_input(BenchmarkId::new(field_label, n), &n, |bench, _| {
-            let (a, b) = operands.get_or_insert_with(|| (fill(n, n, seed_a), fill(n, n, seed_b)));
-            bench.iter(|| {
-                let out = gemm(black_box(&*a), black_box(&*b));
-                black_box(out);
-            });
-        });
-    }
-    group.finish();
+struct Guard<'a> {
+    request: d37::Request,
+    selector: Option<&'a str>,
+    status: Option<ExitCode>,
 }
 
-fn bench_rect<F, FillFn>(
-    c: &mut Criterion,
+enum Runner<'a> {
+    Criterion(&'a mut Criterion),
+    Guard(Guard<'a>),
+}
+
+enum Carrier {
+    Prime,
+    Byte,
+    Wide,
+    Bit,
+}
+
+impl Carrier {
+    fn name(&self, label: &str) -> String {
+        match self {
+            Self::Prime => label.to_owned(),
+            Self::Byte => format!("Gf2mByte {label}"),
+            Self::Wide => format!("Gf2mWide {label}"),
+            Self::Bit => "BitMatrix".to_owned(),
+        }
+    }
+}
+
+type Product = (String, (usize, usize, usize), (u64, u64));
+
+fn bench_products<M>(
+    runner: &mut Runner<'_>,
     group_name: &str,
     field_label: &str,
-    shapes: &[(usize, usize, usize)],
+    carrier: Carrier,
+    shapes: impl Iterator<Item = Product>,
+    mut fill: impl FnMut(usize, usize, u64) -> M,
+    product: impl Fn(&M, &M) -> M,
+) {
+    let (mut group, mut guard) = match runner {
+        Runner::Criterion(c) => {
+            let mut group = c.benchmark_group(group_name);
+            group.sample_size(10);
+            group.measurement_time(std::time::Duration::from_secs(5));
+            (Some(group), None)
+        }
+        Runner::Guard(guard) => (None, Some(guard)),
+    };
+    for (size, (m, k, n), (seed_a, seed_b)) in shapes {
+        let mut setup = || (fill(m, k, seed_a), fill(k, n, seed_b));
+        if let Some(guard) = &mut guard {
+            let id = format!("^{group_name}/{field_label}/{size}$");
+            if guard.selector.is_some_and(|s| s != id) {
+                continue;
+            }
+            if guard.selector.is_some() && guard.status.is_some() {
+                guard.status = Some(ExitCode::from(2));
+                return;
+            }
+            let inputs = serde_json::json!({
+                "selector": id, "carrier": carrier.name(field_label), "shape": [m, k, n],
+                "seed_a": seed_a, "seed_b": seed_b,
+            });
+            guard.status = Some(
+                guard
+                    .request
+                    .run(inputs, setup, |(a, b)| d37::timed(|| Some(product(a, b)))),
+            );
+        } else if let Some(group) = &mut group {
+            group.throughput(Throughput::Elements(seed::ops_gemm(m, k, n) as u64));
+            let mut operands = None;
+            let id = BenchmarkId::new(field_label, size);
+            group.bench_with_input(id, &(m, k, n), |bench, _| {
+                let (a, b) = operands.get_or_insert_with(&mut setup);
+                bench.iter(|| {
+                    let out = product(black_box(&*a), black_box(&*b));
+                    black_box(out);
+                });
+            });
+        }
+    }
+    if let Some(group) = group {
+        group.finish();
+    }
+}
+
+fn bench_square<F, FillFn>(
+    c: &mut Runner<'_>,
+    field_label: &str,
+    carrier: Carrier,
+    sizes: &[usize],
     fill: FillFn,
 ) where
     F: gf2_core::field::FiniteField,
     FillFn: FnMut(usize, usize, u64) -> FieldMatrix<F>,
 {
-    bench_rect_product(c, group_name, field_label, shapes, fill, gemm);
+    let shapes = sizes.iter().enumerate().map(|(i, &n)| {
+        let a = derive_seed(MASTER_SEED, "fgemm", 0, i as u64, 0);
+        let b = derive_seed(MASTER_SEED, "fgemm_b", 0, i as u64, 0);
+        (n.to_string(), (n, n, n), (a, b))
+    });
+    bench_products(
+        c,
+        &format!("gemm/{field_label}"),
+        field_label,
+        carrier,
+        shapes,
+        fill,
+        gemm,
+    );
 }
 
 fn bench_rect_product<M>(
-    c: &mut Criterion,
-    group_name: &str,
+    c: &mut Runner<'_>,
     field_label: &str,
+    carrier: Carrier,
     shapes: &[(usize, usize, usize)],
-    mut fill: impl FnMut(usize, usize, u64) -> M,
+    fill: impl FnMut(usize, usize, u64) -> M,
     product: impl Fn(&M, &M) -> M,
 ) {
-    let mut group = c.benchmark_group(group_name);
-    group.sample_size(10);
-    group.measurement_time(std::time::Duration::from_secs(5));
-    for (si, &(m, k, n)) in shapes.iter().enumerate() {
-        group.throughput(Throughput::Elements(seed::ops_gemm(m, k, n) as u64));
-        let (seed_a, seed_b) = rect_seeds(si);
-        let mut operands = None;
-        let id = BenchmarkId::new(field_label, format!("{m}x{k}x{n}"));
-        group.bench_with_input(id, &(m, k, n), |bench, _| {
-            let (a, b) = operands.get_or_insert_with(|| (fill(m, k, seed_a), fill(k, n, seed_b)));
-            bench.iter(|| {
-                let out = product(black_box(&*a), black_box(&*b));
-                black_box(out);
-            });
-        });
-    }
-    group.finish();
+    let shapes = shapes
+        .iter()
+        .enumerate()
+        .map(|(i, &(m, k, n))| (format!("{m}x{k}x{n}"), (m, k, n), rect_seeds(i)));
+    bench_products(
+        c,
+        &format!("gemm_rect/{field_label}"),
+        field_label,
+        carrier,
+        shapes,
+        fill,
+        product,
+    );
 }
 
 fn install_gf251_benchmark_route() {
@@ -147,7 +219,7 @@ fn install_gf251_benchmark_route() {
     tuning::install(prepared).unwrap();
 }
 
-fn bench_prime<const P: u64>(c: &mut Criterion, label: &str, rectangular: bool) {
+fn bench_prime<const P: u64>(c: &mut Runner<'_>, label: &str, rectangular: bool) {
     // A square's position is its seed index, including the appended M31 sizes.
     let sizes: &[usize] = match P {
         11 | 13 | 17 | 19 | 23 | 29 => &[256, 1024],
@@ -155,25 +227,20 @@ fn bench_prime<const P: u64>(c: &mut Criterion, label: &str, rectangular: bool) 
         2_147_483_647 => &[64, 256, 1024, 4096, 16, 32, 128, 512, 2048],
         _ => SQUARE_SIZES,
     };
-    bench_square(
-        c,
-        &format!("gemm/{label}"),
-        label,
-        sizes,
-        fp_matrix_from_seed::<P>,
-    );
+    bench_square(c, label, Carrier::Prime, sizes, fp_matrix_from_seed::<P>);
     if rectangular {
-        bench_rect(
+        bench_rect_product(
             c,
-            &format!("gemm_rect/{label}"),
             label,
+            Carrier::Prime,
             RECT_SHAPES,
             fp_matrix_from_seed::<P>,
+            gemm,
         );
     }
 }
 
-fn bench_prime_grid(c: &mut Criterion) {
+fn bench_prime_grid(c: &mut Runner<'_>) {
     macro_rules! comparison_primes {
         ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
             $(bench_prime::<$p>(c, $rust, true);)*
@@ -206,37 +273,39 @@ fn bench_prime_grid(c: &mut Criterion) {
     );
 }
 
-fn bench_gemm_gf2m8(c: &mut Criterion) {
+fn bench_gemm_gf2m8(c: &mut Runner<'_>) {
     bench_square::<Gf2m8, _>(
         c,
-        "gemm/Gf2m8",
         "Gf2m8",
+        Carrier::Wide,
         SQUARE_SIZES,
         gf2m_wide_1_matrix_from_seed::<Poly11b>,
     );
-    bench_rect::<Gf2m8, _>(
+    bench_rect_product(
         c,
-        "gemm_rect/Gf2m8",
         "Gf2m8",
+        Carrier::Wide,
         RECT_SHAPES,
         gf2m_wide_1_matrix_from_seed::<Poly11b>,
+        gemm,
     );
 }
 
-fn bench_gemm_gf2m16(c: &mut Criterion) {
+fn bench_gemm_gf2m16(c: &mut Runner<'_>) {
     bench_square::<Gf2m16, _>(
         c,
-        "gemm/Gf2m16",
         "Gf2m16",
+        Carrier::Wide,
         SQUARE_SIZES,
         gf2m_wide_1_matrix_from_seed::<GemmGf2m16Cfg>,
     );
-    bench_rect::<Gf2m16, _>(
+    bench_rect_product(
         c,
-        "gemm_rect/Gf2m16",
         "Gf2m16",
+        Carrier::Wide,
         RECT_SHAPES,
         gf2m_wide_1_matrix_from_seed::<GemmGf2m16Cfg>,
+        gemm,
     );
 }
 
@@ -262,7 +331,7 @@ fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
 }
 
 fn small_binary_extensions(
-    mut visit: impl FnMut(&str, fn(&mut Criterion, &str), fn(ProductListing)),
+    mut visit: impl FnMut(&str, fn(&mut Runner<'_>, &str), fn(ProductListing)),
 ) {
     macro_rules! field {
         ($degree:literal, $low:literal, $label:literal) => {
@@ -303,38 +372,46 @@ fn gf2m_byte_matrix_from_seed<C: Gf2mWideConfig<1>>(
     FieldMatrix::from_row_major(rows, cols, entries)
 }
 
-fn bench_byte_extension<C: Gf2mWideConfig<1>>(c: &mut Criterion, label: &str) {
-    bench_rect(
-        c,
-        &format!("gemm_rect/{label}"),
-        label,
-        reference_extension_shapes::<C>(),
-        gf2m_byte_matrix_from_seed::<C>,
-    );
-}
-
-fn bench_reference_extension<C: Gf2mWideConfig<1>>(c: &mut Criterion, label: &str) {
-    bench_rect(
-        c,
-        &format!("gemm_rect/{label}"),
-        label,
-        reference_extension_shapes::<C>(),
-        gf2m_wide_1_matrix_from_seed::<C>,
-    );
-}
-
-fn bench_gemm_reference_binary(c: &mut Criterion) {
+fn bench_byte_extension<C: Gf2mWideConfig<1>>(c: &mut Runner<'_>, label: &str) {
     bench_rect_product(
         c,
-        "gemm_rect/Gf2",
-        "Gf2",
-        RECT_SHAPES,
-        splitmix_bits,
-        multiply,
+        label,
+        Carrier::Byte,
+        reference_extension_shapes::<C>(),
+        gf2m_byte_matrix_from_seed::<C>,
+        gemm,
     );
+}
+
+fn bench_reference_extension<C: Gf2mWideConfig<1>>(c: &mut Runner<'_>, label: &str) {
+    bench_rect_product(
+        c,
+        label,
+        Carrier::Wide,
+        reference_extension_shapes::<C>(),
+        gf2m_wide_1_matrix_from_seed::<C>,
+        gemm,
+    );
+}
+
+fn bench_gemm_reference_binary(c: &mut Runner<'_>) {
+    if matches!(c, Runner::Criterion(_)) {
+        bench_rect_product(c, "Gf2", Carrier::Bit, RECT_SHAPES, splitmix_bits, multiply);
+    }
     small_binary_extensions(|label, bench, _| bench(c, label));
     bench_byte_extension::<Conway8>(c, "Gf2m8_0x11d");
     bench_reference_extension::<Conway32>(c, "Gf2m32_0x100008299");
+}
+
+fn register(runner: &mut Runner<'_>) {
+    bench_prime_grid(runner);
+    bench_gemm_gf2m8(runner);
+    bench_gemm_gf2m16(runner);
+    bench_gemm_reference_binary(runner);
+}
+
+fn criterion_grid(c: &mut Criterion) {
+    register(&mut Runner::Criterion(c));
 }
 
 criterion_group! {
@@ -342,11 +419,7 @@ criterion_group! {
     config = Criterion::default()
         .sample_size(10)
         .measurement_time(std::time::Duration::from_secs(5));
-    targets =
-        bench_prime_grid,
-        bench_gemm_gf2m8,
-        bench_gemm_gf2m16,
-        bench_gemm_reference_binary
+    targets = criterion_grid
 }
 fn emit_products<M>(
     field: u64,
@@ -428,9 +501,30 @@ fn emit_extension<C: Gf2mWideConfig<1>>(listing: ProductListing) {
     );
 }
 
-fn main() {
+fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        Some("--d37") => {
+            let Some(request) = args.next().and_then(|n| d37::Request::parse(&n)) else {
+                return ExitCode::from(2);
+            };
+            let args = args.collect::<Vec<_>>();
+            let selector = match args.as_slice() {
+                [flag, id] if flag == "--test" => Some(id.as_str()),
+                [flag] if flag == "--list" && matches!(request, d37::Request::Describe) => None,
+                _ => return ExitCode::from(2),
+            };
+            let mut guard = Runner::Guard(Guard {
+                request,
+                selector,
+                status: None,
+            });
+            register(&mut guard);
+            let Runner::Guard(Guard { status, .. }) = guard else {
+                unreachable!()
+            };
+            return status.unwrap_or(ExitCode::from(2));
+        }
         Some(mode @ ("--rect-list" | "--rect-smoke")) => {
             let listing = ProductListing {
                 square: false,
@@ -467,4 +561,5 @@ fn main() {
             Criterion::default().configure_from_args().final_summary();
         }
     }
+    ExitCode::SUCCESS
 }
