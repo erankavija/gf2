@@ -1,6 +1,8 @@
 """D-37 timed pass.
 
-Queue python3 d37_timed.py ARMS UNITS OUT --counts COUNT_OUT directly.
+Queue python3 d37_timed.py ARMS SAMPLE OUT --counts COUNT_OUT directly.
+The schedule includes the fixed sample and every count rise, fault-unstable
+unit or layout-sensitive unit.
 Each sample takes the benchmark lock and held clock via the CCX1 wrapper.
 The command exits successfully for any completed measurement, including
 a block, so the window cannot give a final unit another draw. run.jsonl
@@ -12,9 +14,9 @@ Elimination samples use the task-clock slope between 1 and CALLS.
 
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
-each reading records all three. A layout-sensitive unit is decided on the
-count delta the count pass chose for it, the larger relative delta of its two
-lengths (provisional steward rule of 2026-12-13).
+each reading records all three. For a layout-sensitive unit with split timed
+readings, the larger relative count delta of its two lengths selects D-43
+placement or D-59 (provisional steward rule of 2026-12-13).
 
 --dry runs the same schedule outside the window, pinned by taskset to the
 lane, without the lock, the held clock or the quiet-host wait. It writes
@@ -69,15 +71,15 @@ def reading(base, tip):
                 above=ratio > BOUND, undecided=ratio > BOUND and (noisy(base) or noisy(tip)))
 
 
-def decide(a6, a7, verdict, relative, location):
+def decide(a6, a7, verdict, relative, location, chosen_verdict=None):
     if max(a6, a7) <= BOUND:
         return "pass"
     if min(a6, a7) > BOUND:
         return "block"
     if verdict == "layout-sensitive":
-        # A layout-sensitive record without the two-length count lies outside
-        # the provisional rule; count records carry the chosen delta's verdict.
-        return "needs-ruling"
+        if chosen_verdict not in ("within", "rise"):
+            return "needs-ruling"
+        verdict = chosen_verdict
     if verdict == "within":
         return "placement"
     # Subtract decimal readings exactly at the strict D-59 boundary.
@@ -164,6 +166,18 @@ def run_unit(args, wrapper, unit, count, log, rows):
     return ratios
 
 
+def select_units(sample, counts, driver):
+    selected = {unit.key: unit for unit in sample}
+    for key, row in counts.items():
+        faults = row["faults"]
+        if "unstable" not in faults:
+            raise ValueError("count record lacks a fault instability flag; rerun the count pass")
+        if key not in selected and (row["instructions"]["verdict"] in ("rise", "layout-sensitive")
+                                    or faults["verdict"] == "rise" or faults["unstable"]):
+            selected[key] = d37.DRIVERS[driver].parse(key)
+    return list(selected.values())
+
+
 def main():
     cli = d37.parser(__doc__)
     cli.add_argument("--counts", type=Path, required=True, help="count pass output directory")
@@ -182,6 +196,7 @@ def main():
     if header["driver"] != args.driver or header["sha256"] != d37.fingerprints(args.arms, args.driver):
         cli.error("timed witnesses differ from counted arms")
     by_key = {r["unit"]: r for r in records}
+    args.units = select_units(d37.units(args.units, args.driver, allow_empty=True), by_key, args.driver)
     locations = json.loads(args.locations.read_text()) if args.locations else {}
     log, rows = d37.start(args, dry=args.dry, rounds=ROUNDS, bound=BOUND,
                           counts_sha256=d37.digest(counts), placements=list(d37.ALIGNMENTS),
@@ -201,10 +216,13 @@ def time_units(args, wrapper, by_key, locations, log, rows):
         count = by_key[unit.key]
         a6, a7 = run_unit(args, wrapper, unit, count, log, rows)
         ir = count["instructions"]
-        relative = ir["delta"] / ir["base"]["mean"]
+        chosen = ir.get("chosen_verdict")
+        relative = ir["relative"][ir["length"]] if chosen else ir["delta"] / ir["base"]["mean"]
         location = locations.get(unit.key, locations.get(unit.twin.key))
         result = dict(a6=a6, a7=a7, count=ir["verdict"], relative=relative, location=location,
-                      verdict=decide(a6, a7, ir["verdict"], relative, location))
+                      verdict=decide(a6, a7, ir["verdict"], relative, location, chosen))
+        if chosen:
+            result["chosen_verdict"] = chosen
         print(unit.key, json.dumps(result), flush=True)
         results[unit.key] = result
     return results

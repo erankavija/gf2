@@ -143,15 +143,33 @@ class EliminationPerfstat(NamedTuple):
     @classmethod
     def parse(cls, line):
         mode, order, calls, *schedule = line.split()
-        scheduled = ("rref", "rref-right", "invert")
-        if mode not in scheduled + ("rank", "solve", "ple", "ordered"):
-            raise ValueError(f"unknown elimination mode: {mode}")
-        if schedule and (mode not in scheduled or len(schedule) != 2):
+        if schedule and len(schedule) != 2:
             raise ValueError(f"invalid table schedule: {line}")
         unit = cls(mode, int(order), int(calls), tuple(map(int, schedule)))
         if unit.order < 0 or unit.calls < 2 or any(x < 0 for x in unit.schedule):
             raise ValueError(f"need nonnegative dimensions and at least two calls: {line}")
         return unit
+
+    @staticmethod
+    def check_modes(arms, units):
+        probes = dict.fromkeys(unit._replace(order=1, calls=1) for unit in units)
+        missing = {}
+        for side in SIDES:
+            for alignment in ALIGNMENTS:
+                arm = arm_path(arms, side, alignment)
+                for probe in probes:
+                    cmd = probe.command(arm, None, None, 1, probe.calls)
+                    try:
+                        subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT)
+                    except subprocess.CalledProcessError:
+                        mode = " ".join((probe.mode, *map(str, probe.schedule)))
+                        missing.setdefault((side, alignment), []).append(mode)
+        if missing:
+            details = "\n".join(f"{side} alignment {alignment}: {', '.join(modes)}"
+                                for (side, alignment), modes in missing.items())
+            raise ValueError("elimination_perfstat rejected requested modes. "
+                             "Check witness support or supply a harness --patch to d37_build.py.\n"
+                             + details)
 
     @property
     def key(self):
@@ -221,7 +239,7 @@ def add_driver(cli):
                           "Omit the driver name from each line.")
 
 
-def units(path, driver=DEFAULT_DRIVER):
+def units(path, driver=DEFAULT_DRIVER, *, allow_empty=False):
     result = []
     for line in Path(path).read_text().splitlines():
         if line.strip():
@@ -229,7 +247,7 @@ def units(path, driver=DEFAULT_DRIVER):
             if unit in result:
                 raise ValueError(f"duplicate unit: {line}")
             result.append(unit)
-    if not result:
+    if not result and not allow_empty:
         raise ValueError("empty unit list")
     return result
 
@@ -325,13 +343,14 @@ def append(path, **record):
 
 def start(args, **configuration):
     args.arms = args.arms.resolve()
-    args.units = units(args.units, args.driver)
     build = json.loads((args.arms / "build.json").read_text())
     if build["driver"] != args.driver:
         raise ValueError("driver differs from build")
     arms = fingerprints(args.arms, args.driver)
     if arms != build["sha256"]:
         raise ValueError("witness digests differ from build")
+    if DRIVERS[args.driver] is EliminationPerfstat:
+        EliminationPerfstat.check_modes(args.arms, args.units)
     header = dict(driver=args.driver, sha256=arms, host=host(), units=[u.key for u in args.units],
                   cpu=args.cpu, core_set=args.core_set, arms=str(args.arms), side_dirs=SIDE_DIRS,
                   **configuration)

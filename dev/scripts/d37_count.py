@@ -2,6 +2,8 @@
 
 The instruction verdict compares the mean delta to ±max(64, max(base)/10^7).
 Fault ranges overlap within one page. Only rises exceed a one-sided bound.
+Faults are unstable when an arm averages at least 100 per call and its
+spread exceeds 1% of its mean.
 Use --reps to cover both arms' huge-page steps under the load gate. With
 --paired-callgrind N, also measure a base/base null pair each repetition.
 If a null difference exceeds the instruction bound, use N pilot-selected
@@ -10,9 +12,9 @@ Both arms and every null run with argument vectors of equal byte length,
 through fixed-length views under /tmp, in one environment and working
 directory; each measurement records all three. Each one-core unit
 also counts both arms with every path d37.LAYOUT_PAD bytes longer. A unit whose
-two base counts differ by more than the instruction bound is layout-sensitive:
-its count is the tip-against-base delta at whichever length gives the larger
-relative delta, with both deltas reported (provisional steward rule of
+two base counts differ by more than the instruction bound is layout-sensitive.
+The record keeps that verdict and both tip-against-base deltas, and identifies
+the larger relative delta for the timed pass (provisional steward rule of
 2026-12-13).
 Resume with the same arguments. run.jsonl holds the configuration followed
 by one record per completed unit, including any implicit one-core twin.
@@ -37,6 +39,8 @@ import d37
 
 IR = "instructions:u"
 FAULT = "page-faults:u"
+FAULT_MIN_MEAN = 100
+FAULT_SPREAD_PERCENT = 1
 
 
 def classify(delta, bound):
@@ -57,9 +61,13 @@ def instructions(base, tip):
 
 
 def faults(base, tip):
+    result = summary(base, tip)
     verdict = ("rise" if min(tip) - max(base) > 1 else
                "fall" if min(base) - max(tip) > 1 else "within")
-    return dict(summary(base, tip), verdict=verdict, overlap=verdict == "within")
+    unstable = any(arm["mean"] >= FAULT_MIN_MEAN
+                   and 100 * arm["spread"] > FAULT_SPREAD_PERCENT * arm["mean"]
+                   for arm in (result["base"], result["tip"]))
+    return dict(result, verdict=verdict, overlap=verdict == "within", unstable=unstable)
 
 
 PADDED = dict(base="layout", tip="layout_tip")
@@ -70,12 +78,12 @@ def layout_count(short, padded):
     def relative(reading):
         return Fraction(reading["delta"]) / Fraction(reading["base"]["mean"])
     chosen, length = max((short, "short"), (padded, "padded"), key=lambda r: relative(r[0]))
-    return dict(chosen, length=length, deltas=dict(short=short["delta"], padded=padded["delta"]),
+    return dict(chosen, verdict="layout-sensitive", chosen_verdict=chosen["verdict"],
+                length=length, deltas=dict(short=short["delta"], padded=padded["delta"]),
                 relative=dict(short=relative(short), padded=relative(padded)))
 
 
 def layout(base, shifted, bound):
-    """Base counted at two exec-string lengths; beyond the bound, no count verdict."""
     delta = statistics.mean(shifted) - statistics.mean(base)
     return dict(values=shifted, delta=delta, pad=d37.LAYOUT_PAD, sensitive=abs(delta) > bound)
 
@@ -267,8 +275,11 @@ def main():
     if (args.reps < 2 or (pairs is not None and pairs < 2)
             or not 0 < args.load_max < math.inf or args.cpu < 0):
         cli.error("need at least two repetitions and pairs, positive load limit and valid CPU")
+    args.units = d37.units(args.units, args.driver)
     log, records = d37.start(args, reps=args.reps, pairs=pairs, load_max=args.load_max,
                              layout_pad=d37.LAYOUT_PAD,
+                             fault_instability=dict(min_mean=FAULT_MIN_MEAN,
+                                                    spread_percent=FAULT_SPREAD_PERCENT),
                              lock=str(args.lock), alignment=6, **d37.DRIVERS[args.driver].count_config)
     done = {row["unit"]: row for row in records}
     args.view = d37.Views(arm=args.arms, out=args.out)
