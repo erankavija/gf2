@@ -182,6 +182,62 @@ work makes the host busy during a run, the gate retries after it becomes quiet.
 The gate runner bounds the wait; a sustained busy host produces an error, not
 a test-budget verdict. GPU locking and thread reservations apply in both profiles.
 
+## No-regression guard
+
+The D-37 guard runs three tracked tools, each with one `--driver` for the
+whole pass: `gfpn-compare` or `elimination_perfstat`.
+Every elimination mode in a unit list must exist in both arms' witness.
+
+```sh
+python3 dev/scripts/d37_build.py --driver DRIVER BASE TIP ARMS --asm-compare SCRIPT
+python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU --lock LOCK [--paired-callgrind PAIRS]
+python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS [--locations JSON]
+```
+
+- `dev/scripts/d37_build.py` builds both arms from one private checkout and
+  one target directory at `align-all-functions` 6 and 7, and runs the external
+  assembly comparison on those binaries. Its build record holds the revisions,
+  flags, digests and the comparison script's path and SHA-256 (D-58).
+- `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
+  A unit whose null spread exceeds the D-37 bound is judged by paired
+  Callgrind with the pair count a pilot fixed, and a core-set unit by its
+  one-core twin (D-42, D-44). The record flags a unit as fault-unstable if
+  either arm averages at least 100 faults per call and its spread exceeds 1%.
+- `dev/scripts/d37_timed.py` is a benchmark-window queue line for the fixed
+  sample and every count rise, fault-unstable unit, and layout-sensitive unit.
+  It applies the single rerun and placement test of D-43, the bimodality test
+  of D-60, and D-59 for a split reading with a count rise. Supply the location
+  of the rise with `--locations`. `--dry` rehearses the line outside the window
+  and measures nothing citable.
+
+The witness's per-call count depends on the byte lengths of its argument
+strings, through allocator state set before the timed loop. Under provisional
+steward rules of 2026-12-13, pending their entry into the charter:
+
+- Both arms and every null run with argument vectors of equal byte length,
+  through fixed-length views in the system temporary directory, in one
+  environment and working directory, and each reading records all three.
+- The count pass also counts both arms with every path 16 bytes longer. A unit
+  whose two base counts differ by more than the D-37 bound keeps the
+  layout-sensitive verdict and always enters the timed pass. The count record
+  reports both tip-against-base deltas and identifies the larger relative delta.
+- For a layout-sensitive unit with split timed readings, the chosen delta
+  selects D-43 placement if it is within the bound or D-59 if it is a rise.
+  A unit above 1.01 at both alignments blocks.
+
+Before each window launch, the lead checks with `ps` that no process of its
+workers runs (cargo, rustc, nextest, perf, valgrind, the witness binaries, or
+anything under the workers' target and output directories) and states the
+check in the launch notice.
+
+Every output directory lies outside the tracked tree, and each run log opens
+with the arm digests, configuration and host. The self-test runs by hand with
+`python3 dev/scripts/d37_test.py`.
+
+A reading taken before these tools landed stays cited with the copied script
+that produced it. A line launched after they landed uses these tools, and one
+issue's pass does not mix the two.
+
 ## Cargo CI cache
 
 When `scripts/cargo-ci.sh` finds `sccache` and no `RUSTC_WRAPPER` is set, it
