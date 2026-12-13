@@ -1,8 +1,8 @@
 """D-37 timed pass.
 
 Queue python3 d37_timed.py ARMS SAMPLE OUT --counts COUNT_OUT directly.
-The schedule includes the fixed sample and every count rise, fault-unstable
-unit or layout-sensitive unit.
+The schedule includes the fixed sample, every instruction or fault rise,
+and every fault-unstable unit.
 Each sample takes the benchmark lock and held clock via the CCX1 wrapper.
 The command exits successfully for any completed measurement, including
 a block, so the window cannot give a final unit another draw. run.jsonl
@@ -14,9 +14,9 @@ Elimination samples use the task-clock slope between 1 and CALLS.
 
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
-each reading records all three. For a layout-sensitive unit with split timed
-readings, the larger relative count delta of its two lengths selects D-43
-placement or D-59 (provisional steward rule of 2026-12-13).
+each reading records all three. For split timed readings under D-61, D-43
+uses the within class for placement and D-59 compares a rise's larger
+relative delta to the spread between alignments.
 
 --dry runs the same schedule outside the window, pinned by taskset to the
 lane, without the lock, the held clock or the quiet-host wait. It writes
@@ -71,15 +71,11 @@ def reading(base, tip):
                 above=ratio > BOUND, undecided=ratio > BOUND and (noisy(base) or noisy(tip)))
 
 
-def decide(a6, a7, verdict, relative, location, chosen_verdict=None):
+def decide(a6, a7, verdict, relative, location):
     if max(a6, a7) <= BOUND:
         return "pass"
     if min(a6, a7) > BOUND:
         return "block"
-    if verdict == "layout-sensitive":
-        if chosen_verdict not in ("within", "rise"):
-            return "needs-ruling"
-        verdict = chosen_verdict
     if verdict == "within":
         return "placement"
     # Subtract decimal readings exactly at the strict D-59 boundary.
@@ -172,7 +168,7 @@ def select_units(sample, counts, driver):
         faults = row["faults"]
         if "unstable" not in faults:
             raise ValueError("count record lacks a fault instability flag; rerun the count pass")
-        if key not in selected and (row["instructions"]["verdict"] in ("rise", "layout-sensitive")
+        if key not in selected and (row["instructions"]["verdict"] == "rise"
                                     or faults["verdict"] == "rise" or faults["unstable"]):
             selected[key] = d37.DRIVERS[driver].parse(key)
     return list(selected.values())
@@ -193,6 +189,8 @@ def main():
     args.counts = args.counts.resolve()
     counts = args.counts / "run.jsonl"
     header, *records = map(json.loads, counts.read_text().splitlines())
+    if header.get("count_rule") != d37.COUNT_RULE:
+        cli.error(f"requires a count pass under {d37.COUNT_RULE}")
     if header["driver"] != args.driver or header["sha256"] != d37.fingerprints(args.arms, args.driver):
         cli.error("timed witnesses differ from counted arms")
     by_key = {r["unit"]: r for r in records}
@@ -216,13 +214,10 @@ def time_units(args, wrapper, by_key, locations, log, rows):
         count = by_key[unit.key]
         a6, a7 = run_unit(args, wrapper, unit, count, log, rows)
         ir = count["instructions"]
-        chosen = ir.get("chosen_verdict")
-        relative = ir["relative"][ir["length"]] if chosen else ir["delta"] / ir["base"]["mean"]
+        relative = ir["relative"][ir["length"]]
         location = locations.get(unit.key, locations.get(unit.twin.key))
         result = dict(a6=a6, a7=a7, count=ir["verdict"], relative=relative, location=location,
-                      verdict=decide(a6, a7, ir["verdict"], relative, location, chosen))
-        if chosen:
-            result["chosen_verdict"] = chosen
+                      verdict=decide(a6, a7, ir["verdict"], relative, location))
         print(unit.key, json.dumps(result), flush=True)
         results[unit.key] = result
     return results

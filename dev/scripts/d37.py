@@ -22,9 +22,10 @@ SIDES = ("base", "tip")
 # byte lengths of its argument strings (allocator state), so both arms run
 # under argument vectors of equal length.
 SIDE_DIRS = dict(base="arm-b", tip="arm-t")
-# The layout null reruns base with every path this many bytes longer, which
+# The second layout reruns both arms with every path this many bytes longer, which
 # moves each argument string into the next 16-byte allocation size.
 LAYOUT_PAD = 16
+COUNT_RULE = "D-61"
 ALIGNMENTS = (6, 7)
 ARM = "gfpn-gf2-arm"
 FIXTURE = "gfpn-fixture"
