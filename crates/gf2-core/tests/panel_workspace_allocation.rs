@@ -1116,6 +1116,7 @@ mod elimination_loans {
                 Cubic251::new(std::array::from_fn(|i| Fp::new((x >> (8 * i)) % 251)))
             }),
         );
+        sparse_rref_lends_its_batch_products();
         // Its Schur products run over GF(7^2), whose products run over F_7.
         check(
             "GF(7^6) tower",
@@ -1123,5 +1124,65 @@ mod elimination_loans {
                 common::fq6_from_flat(std::array::from_fn(|i| (x >> (8 * i)) % 7))
             }),
         );
+    }
+
+    /// Sparse RREF over a cubic quotient of F_251 runs the quotient's batch
+    /// AXPY, whose F_251 products take the elimination's lent part.
+    fn sparse_rref_lends_its_batch_products() {
+        use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+
+        let n = 96;
+        let entries = (0..n).flat_map(|i| {
+            (0..n).filter_map(move |j| {
+                let x = ((i << 16 | j) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let x = x ^ x >> 31;
+                (x.is_multiple_of(5) || i == j).then(|| {
+                    let value =
+                        Cubic251::new(std::array::from_fn(|k| Fp::new((x >> (8 * k)) % 251)));
+                    (
+                        i,
+                        j,
+                        if value.is_zero() {
+                            Cubic251::one()
+                        } else {
+                            value
+                        },
+                    )
+                })
+            })
+        });
+        let a = SparseFieldMatrix::from_triplets(n, n, entries);
+        let mut expected = None;
+        for workers in [1, 6] {
+            let run = || {
+                release_thread_scratch();
+                let cold = a.rref();
+                assert!(cold == a.rref());
+                cold
+            };
+            #[cfg(feature = "parallel")]
+            let (unlent, rref) = {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .unwrap();
+                let tally = || {
+                    pool.broadcast(|_| unlent_prime_gemm_calls())
+                        .iter()
+                        .sum::<usize>()
+                };
+                let before = tally();
+                let rref = pool.install(run);
+                (tally() - before, rref)
+            };
+            #[cfg(not(feature = "parallel"))]
+            let (unlent, rref) = {
+                let before = unlent_prime_gemm_calls();
+                let rref = run();
+                (unlent_prime_gemm_calls() - before, rref)
+            };
+            assert_eq!(unlent, 0, "sparse RREF on {workers} workers");
+            assert!(*expected.get_or_insert(rref.clone()) == rref);
+        }
     }
 }
