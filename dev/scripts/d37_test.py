@@ -111,12 +111,15 @@ class Verdicts(unittest.TestCase):
             self.assertEqual((result["delta"], result["sensitive"]), (shift, expected))
 
     def test_unequal_exec_strings_are_refused(self):
-        def side(size):
-            return dict(short=dict(exec_bytes=size), long=dict(exec_bytes=size))
+        def side(size, env="e", cwd="/w"):
+            record = dict(argv_bytes=size, env_bytes=10, env_sha256=env, cwd=cwd)
+            return dict(short=dict(exec=record), long=dict(exec=record))
         count.check_exec(dict(base=side(100), tip=side(100), null=side(100), layout=side(148)))
         for row in (dict(base=side(100), tip=side(101)),
                     dict(base=side(100), tip=side(100), null=side(99)),
-                    dict(base=side(100), tip=side(100), layout=side(100))):
+                    dict(base=side(100), tip=side(100), layout=side(100)),
+                    dict(base=side(100), tip=side(100, env="f")),
+                    dict(base=side(100), tip=side(100), layout=side(148, cwd="/x"))):
             with self.assertRaisesRegex(ValueError, "unequal"):
                 count.check_exec(row)
 
@@ -418,7 +421,7 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
 
         def witness(cmd, **kwargs):
             argv = cmd[cmd.index("--")+1:]
-            argvs.append(argv)
+            argvs.append((argv, kwargs["env"], kwargs.get("cwd")))
             calls = int(argv[argv.index("--min-sample-ms")+1])
             workers = int(argv[argv.index("--workers")+1])
             ir = 1100 if "-" * d37.LAYOUT_PAD in str(argv[0]) else 1000
@@ -436,25 +439,45 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
                 self.run_count()
             self.assertEqual(cg.call_count, 0)
             logs.append([json.loads(line) for line in (self.counts / "run.jsonl").read_text().splitlines()])
-        for argv in argvs:
+        # The arms, the null and the layout null run in one environment and
+        # working directory; per window, the arms and the null have argv of one
+        # byte length and the layout null is longer by the pad on three paths.
+        envs = {}
+        for argv, env, _ in argvs:
+            workers = argv[argv.index("--workers")+1]
+            self.assertEqual(env["RAYON_NUM_THREADS"], workers)
+            envs.setdefault(workers, set()).add(json.dumps(env, sort_keys=True))
+        self.assertEqual({w: len(e) for w, e in envs.items()}, {"1": 1, "6": 1})
+        self.assertEqual({cwd for _, _, cwd in argvs}, {None})
+        lengths = {}
+        for argv, _, _ in argvs:
             self.assertTrue(str(argv[0]).startswith("/tmp/d37-"), argv)
+            padded = "-" * d37.LAYOUT_PAD in str(argv[0])
+            window = argv[argv.index("--min-sample-ms")+1]
+            lengths.setdefault((padded, window), set()).add(
+                sum(len(os.fsencode(str(a))) + 1 for a in argv))
+        for (padded, window), size in lengths.items():
+            self.assertEqual(len(size), 1, (padded, window, size))
+            if padded:
+                self.assertEqual(size, {min(lengths[False, window]) + 3 * d37.LAYOUT_PAD})
         for _, twin, core in logs:
             self.assertEqual(twin["instructions"]["verdict"], "layout-sensitive")
             self.assertEqual(twin["layout"]["delta"], 100)
             self.assertEqual(core["instructions"]["verdict"], "layout-sensitive")
             self.assertEqual(core["source"], twin["unit"])
-            for row in twin["repetitions"]:
+            for row in twin["repetitions"] + core["repetitions"]:
                 for end in ("short", "long"):
-                    size = row["base"][end]["exec_bytes"]
-                    for side in ("tip", "null"):
-                        self.assertEqual(row[side][end]["exec_bytes"], size)
-                    # Binary, fixture and output paths each grow by the pad.
-                    self.assertEqual(row["layout"][end]["exec_bytes"], size + 3 * d37.LAYOUT_PAD)
-            for row in core["repetitions"]:
-                self.assertEqual(row["base"]["long"]["exec_bytes"], row["tip"]["long"]["exec_bytes"])
-        self.assertEqual(logs[0][1]["repetitions"][0]["base"]["long"]["exec_bytes"],
-                         logs[1][1]["repetitions"][0]["base"]["long"]["exec_bytes"])
-
+                    window = str(row["base"][end]["size"])
+                    for side, record in row.items():
+                        if side == "load":
+                            continue
+                        padded = side == "layout"
+                        self.assertEqual(record[end]["exec"]["argv_bytes"],
+                                         min(lengths[padded, window]))
+                        self.assertEqual(record[end]["exec"]["cwd"], os.getcwd())
+        # The output directory's own length does not reach the witness.
+        self.assertEqual(logs[0][1]["repetitions"][0]["base"]["long"]["exec"],
+                         logs[1][1]["repetitions"][0]["base"]["long"]["exec"])
 
 if __name__ == "__main__":
     unittest.main()
