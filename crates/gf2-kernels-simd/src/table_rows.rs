@@ -25,6 +25,58 @@ pub type XorTableRowsFn = fn(
     groups: usize,
 );
 
+/// Doubles a table by one bit: for each row `r` in `0..2^bit`, the last
+/// `pivot.len()` words of row `2^bit + r` become the last `pivot.len()` words
+/// of row `r` XOR `pivot`. Rows are `table_stride` words wide. Earlier words
+/// of the written rows and all other rows are untouched.
+///
+/// # Panics
+///
+/// Panics unless `pivot.len() <= table_stride` and `table` holds at least
+/// `2^(bit + 1)` rows of `table_stride` words.
+pub type ExtendTableRowsFn = fn(table: &mut [u64], table_stride: usize, bit: usize, pivot: &[u64]);
+
+/// Applies the [`ExtendTableRowsFn`] checks and returns the row count `2^bit`.
+#[inline]
+pub(crate) fn checked_extend(table: usize, table_stride: usize, bit: usize, pivot: usize) -> usize {
+    assert!(
+        pivot <= table_stride,
+        "extend_table_rows: pivot of {pivot} words exceeds the row stride {table_stride}"
+    );
+    // `table >= stride * 2^(bit + 1)` as a shift, which cannot overflow.
+    assert!(
+        bit < usize::BITS as usize - 1 && table >> (bit + 1) >= table_stride,
+        "extend_table_rows: {table} words do not hold 2^({bit} + 1) rows of {table_stride}"
+    );
+    1 << bit
+}
+
+/// Portable [`ExtendTableRowsFn`].
+///
+/// # Panics
+///
+/// As [`ExtendTableRowsFn`].
+#[inline(always)]
+pub fn extend_table_rows_scalar(table: &mut [u64], table_stride: usize, bit: usize, pivot: &[u64]) {
+    let rows = checked_extend(table.len(), table_stride, bit, pivot.len());
+    if pivot.is_empty() {
+        return;
+    }
+    let skip = table_stride - pivot.len();
+    let (lower, upper) = table.split_at_mut(rows * table_stride);
+    for (prev, dst) in lower
+        .chunks_exact(table_stride)
+        .zip(upper.chunks_exact_mut(table_stride))
+    {
+        let prev = &prev[skip..];
+        let dst = &mut dst[skip..];
+        for i in 0..pivot.len() {
+            let word = if skip == 0 { i } else { pivot.len() - 1 - i };
+            dst[word] = prev[word] ^ pivot[word];
+        }
+    }
+}
+
 /// Rows ahead of the current one whose window word is prefetched, so that a
 /// matrix beyond L2 arrives while earlier rows are updated.
 pub(crate) const PREFETCH_ROWS: usize = 4;

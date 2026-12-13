@@ -1,6 +1,6 @@
 //! Rank-revealing PLE of bit-packed GF(2) matrices.
 
-use super::rref::{extend_table, TableSchedule};
+use super::rref::{extend_kernel, extend_table, TableSchedule};
 use crate::field::{Permutation, Ple};
 use crate::kernels::ops::{resolve_xor_inplace, resolve_xor_table_rows};
 use crate::{BitMatrix, BitVec};
@@ -9,14 +9,20 @@ impl BitMatrix {
     /// Factors a rectangular matrix in its input buffer over GF(2).
     /// At most `O(m · n · ⌈n/64⌉)` word operations are needed with fixed-width tables.
     pub fn ple(self) -> Ple<Self> {
-        let schedule = TableSchedule::for_shape(self.rows(), self.cols());
+        let schedule = TableSchedule::for_trailing_rows(self.rows(), self.cols());
+        self.ple_with_schedule(schedule)
+    }
+
+    /// [`BitMatrix::ple`] with an explicit table schedule.
+    ///
+    /// Each table covers up to `schedule.table_bits` pivot rows, clamped to
+    /// `1..=10`. A stripe fuses as many tables as `table_bytes` holds over the
+    /// stripe's suffix, at most 8 and at most `64 / table_bits`, so later
+    /// stripes with shorter suffixes fuse more. The factors do not depend on
+    /// the schedule. Complexity is that of [`BitMatrix::ple`].
+    pub fn ple_with_schedule(self, schedule: TableSchedule) -> Ple<Self> {
         Ple::<Self>::new(self, schedule)
     }
-}
-
-#[cfg(test)]
-pub(crate) fn ple_with_block_size(matrix: BitMatrix, bits: usize) -> Ple<BitMatrix> {
-    Ple::<BitMatrix>::new(matrix, TableSchedule::new(bits, 0))
 }
 
 impl Ple<BitMatrix> {
@@ -116,11 +122,12 @@ impl Ple<BitMatrix> {
                 let groups = width.div_ceil(bits);
                 let table_words = (1 << bits) * suffix;
                 tables.resize(groups * table_words, 0u64);
+                let extend = extend_kernel(suffix);
                 for (g, table) in tables.chunks_exact_mut(table_words).enumerate() {
                     table[..suffix].fill(0);
                     for i in 0..bits.min(width - g * bits) {
                         let j = g * bits + i;
-                        extend_table(table, i, &deltas[j * suffix..][..suffix]);
+                        extend_table(extend, table, i, &deltas[j * suffix..][..suffix]);
                     }
                 }
                 let rank = pivots.len();
@@ -298,6 +305,7 @@ impl Ple<BitMatrix> {
                 let table_words = (1 << bits) * suffix;
                 tables.resize(groups * table_words, 0);
                 let xor = resolve_xor_inplace(suffix - 1);
+                let extend = extend_kernel(suffix);
                 for step in 0..groups {
                     let g = if lower { step } else { groups - 1 - step };
                     let start = g * bits;
@@ -335,7 +343,7 @@ impl Ple<BitMatrix> {
                         let i = start + j;
                         let row = &mut x.row_words_mut(lo + i)[first..];
                         row[0] = 1u64 << i;
-                        extend_table(table, j, row);
+                        extend_table(extend, table, j, row);
                         row[0] = 0;
                     }
                 }

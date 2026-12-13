@@ -5,7 +5,10 @@
 //! preferences and dimensions, and agreement with RREF under the natural and
 //! reversed column orders.
 
-use gf2_core::alg::rref::{ordered_column_elimination, OrderedEliminationError};
+use gf2_core::alg::rref::{
+    ordered_column_elimination, ordered_column_elimination_with_schedule, OrderedEliminationError,
+    TableSchedule,
+};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::BitVec;
 use gf2_core::PivotOrder;
@@ -70,6 +73,37 @@ fn duplicated_rows(rows: usize, cols: usize, seed: u64) -> BitMatrix {
 /// space, so equal fingerprints mean equal row spaces.
 fn row_space(m: &BitMatrix) -> BitMatrix {
     m.rref().0
+}
+
+#[test]
+fn ordered_elimination_matches_the_default_at_every_table_width() {
+    for rows in BOUNDARY_SIZES {
+        for cols in BOUNDARY_SIZES {
+            // Duplicated rows make dependent columns.
+            for m in [
+                random_matrix(rows, cols, 0.5, 29),
+                duplicated_rows(rows, cols, 31),
+            ] {
+                let even_then_odd = (0..cols).step_by(2).chain((1..cols).step_by(2)).collect();
+                for preference in [
+                    natural_preference(cols),
+                    reversed_preference(cols),
+                    even_then_odd,
+                ] {
+                    let expected = ordered_column_elimination(&m, &preference).unwrap();
+                    for bits in 1..=10 {
+                        let schedule = TableSchedule::new(bits, 0);
+                        assert_eq!(
+                            ordered_column_elimination_with_schedule(&m, &preference, schedule)
+                                .unwrap(),
+                            expected,
+                            "{rows}x{cols} bits={bits}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

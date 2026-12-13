@@ -1887,7 +1887,7 @@ mod tests {
 
     #[test]
     fn packed_ple_satisfies_the_field_matrix_contract() {
-        use crate::alg::ple::ple_with_block_size;
+        use crate::alg::rref::TableSchedule;
         use crate::BitMatrix;
 
         fn unpack(a: &BitMatrix) -> FieldMatrix<Fp<2>> {
@@ -1907,7 +1907,15 @@ mod tests {
             let field = unpack(a);
             let expected = ple_scalar_oracle(&field);
             assert_eq!(a.rank(), expected.3);
-            for held in [a.clone().ple(), ple_with_block_size(a.clone(), 7)] {
+            // A zero budget keeps one table; two and four full-width tables
+            // are the other first-stripe counts the default selects.
+            let row_bytes = a.cols().div_ceil(64) * 8;
+            let schedules = (1..=10).flat_map(|bits| {
+                [0, 2, 4].map(|tables| TableSchedule::new(bits, tables * (row_bytes << bits)))
+            });
+            for held in std::iter::once(a.clone().ple())
+                .chain(schedules.map(|schedule| a.clone().ple_with_schedule(schedule)))
+            {
                 let r = held.rank();
                 let (p, l, e) = held.into_factors();
                 let factors = (p, unpack(&l), unpack(&e), r);

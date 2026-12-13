@@ -56,8 +56,9 @@ pub use clmul_scalar::clmul_u64_scalar;
 pub use m4rm::m4rm_gray_build_scalar;
 pub use prefetch::prefetch_read_l1;
 pub use table_rows::{
-    xor_sources_scalar, xor_table_rows_accumulate_scalar, xor_table_rows_indexed_scalar,
-    xor_table_rows_scalar, XorTableRowsAccumulateFn, XorTableRowsFn, XorTableRowsIndexedFn,
+    extend_table_rows_scalar, xor_sources_scalar, xor_table_rows_accumulate_scalar,
+    xor_table_rows_indexed_scalar, xor_table_rows_scalar, ExtendTableRowsFn,
+    XorTableRowsAccumulateFn, XorTableRowsFn, XorTableRowsIndexedFn,
 };
 
 /// Words one Harley-Seal carry-save block of [`LogicalFns::popcnt_csa_fn`]
@@ -181,6 +182,8 @@ pub struct LogicalFns {
     /// `dst[i] ^= s₀[i] ^ s₁[i] ^ …` over the shortest of `dst` and the
     /// sources.
     pub xor_sources_fn: fn(&mut [u64], &[&[u64]]),
+    /// See [`ExtendTableRowsFn`].
+    pub extend_table_rows_fn: ExtendTableRowsFn,
     /// See [`XorTableRowsFn`].
     pub xor_table_rows_fn: XorTableRowsFn,
     /// See [`XorTableRowsIndexedFn`].

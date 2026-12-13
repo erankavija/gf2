@@ -1,3 +1,4 @@
+use gf2_core::alg::rref::TableSchedule;
 use gf2_core::{BitMatrix, BitVec};
 
 #[test]
@@ -74,4 +75,35 @@ fn packed_ple_inverts_dense_permuted_identity_rhs_across_stripes() {
     let inverse = f.inv().unwrap();
     assert_eq!(&a * &inverse, BitMatrix::identity(n));
     assert_eq!(f.solve_batch(&BitMatrix::identity(n)), Some(inverse));
+}
+
+#[test]
+fn packed_ple_factors_do_not_depend_on_the_table_width() {
+    for rows in [0, 1, 63, 64, 65] {
+        for cols in [0, 1, 63, 64, 65] {
+            let mut a = BitMatrix::random_seeded(rows, cols, 17);
+            if cols > 1 {
+                // A repeated column is dependent on its original.
+                for r in 0..rows {
+                    let bit = a.get(r, 0);
+                    a.set(r, cols - 1, bit);
+                }
+            }
+            let expected = a.clone().ple();
+            let rank = expected.rank();
+            let (perm, l, e) = expected.into_factors();
+            // A zero budget keeps one table; two and four full-width tables
+            // are the other first-stripe counts the default selects.
+            let row_bytes = cols.div_ceil(64) * 8;
+            for (bits, tables) in (1..=10).flat_map(|bits| [0, 2, 4].map(|t| (bits, t))) {
+                let schedule = TableSchedule::new(bits, tables * (row_bytes << bits));
+                let held = a.clone().ple_with_schedule(schedule);
+                let case = format!("{rows}x{cols} {schedule:?}");
+                assert_eq!(held.rank(), rank, "{case}");
+                let (p, pl, pe) = held.into_factors();
+                assert_eq!(p.indices(), perm.indices(), "{case}");
+                assert_eq!((pl, pe), (l.clone(), e.clone()), "{case}");
+            }
+        }
+    }
 }
