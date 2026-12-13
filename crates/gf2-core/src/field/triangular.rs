@@ -2311,22 +2311,33 @@ mod tests {
 
     // Budgets hold with no tuning profile installed
     // (`triangular.base_case_max_dim()` = 8). A public entry runs on the
-    // calling thread's retained elimination workspace, whose two
-    // transposed-operand buffers grow at most once per recursion level with
-    // a GEMM node (four for m = 65, three for m = 64), and `trtri`'s chain
-    // scratch once per level; a warm call of the same shape allocates nothing.
+    // calling thread's retained elimination workspace. On that lent path the
+    // counted buffers are the one transposed-operand buffer every GEMM fills
+    // and, for `trtri`, its chain scratch. Each grows at most once per
+    // recursion level with a GEMM node, since a level bounds the shapes it
+    // requests; a warm call of the same shape allocates nothing.
     use crate::field::matrix::{fieldmatrix_new_count, reset_fieldmatrix_new_count};
     use serial_test::serial;
 
-    /// Asserts that a cold `run` makes between one and `budget`
+    /// The transposed-operand buffer of the lent GEMMs.
+    const TRANSPOSE: u64 = 1;
+    /// `trtri`'s transposed-operand buffer and chain scratch.
+    const TRANSPOSE_AND_CHAIN: u64 = 2;
+    /// GEMM levels for m = 65: nodes of sizes 65, 32/33, 16/17 and 8/9.
+    const LEVELS_AT_65: u64 = 4;
+    /// GEMM levels for m = 64: nodes of sizes 64, 32 and 16.
+    const LEVELS_AT_64: u64 = 3;
+
+    /// Asserts that a cold `run` makes between one and `buffers · levels`
     /// FieldMatrix-class allocations and a warm one none.
-    fn assert_cold_budget_warm_free(budget: u64, mut run: impl FnMut()) {
+    fn assert_cold_budget_warm_free(buffers: u64, levels: u64, mut run: impl FnMut()) {
         crate::field::panel_gemm::release_thread_scratch();
         let [cold, warm] = [(); 2].map(|()| {
             reset_fieldmatrix_new_count();
             run();
             fieldmatrix_new_count()
         });
+        let budget = buffers * levels;
         assert!((1..=budget).contains(&cold), "cold {cold} over {budget}");
         assert_eq!(warm, 0);
     }
@@ -2338,10 +2349,14 @@ mod tests {
         let b = random_fp::<MERSENNE_31>(m, n, 0xA0FD);
         let a = random_upper_fp::<MERSENNE_31>(m, 0xA0FC);
         let mut x = b.clone();
-        assert_cold_budget_warm_free(2 * 4, || trsm_upper(a.submat(.., ..), x.submat_mut(.., ..)));
+        assert_cold_budget_warm_free(TRANSPOSE, LEVELS_AT_65, || {
+            trsm_upper(a.submat(.., ..), x.submat_mut(.., ..))
+        });
         let a = random_lower_fp::<MERSENNE_31>(m, 0xA0FE);
         let mut x = b.clone();
-        assert_cold_budget_warm_free(2 * 4, || trsm_lower(a.submat(.., ..), x.submat_mut(.., ..)));
+        assert_cold_budget_warm_free(TRANSPOSE, LEVELS_AT_65, || {
+            trsm_lower(a.submat(.., ..), x.submat_mut(.., ..))
+        });
     }
 
     #[test]
@@ -2351,10 +2366,14 @@ mod tests {
         let b = random_fp::<MERSENNE_31>(m, n, 0xA1FD);
         let a = random_upper_fp::<MERSENNE_31>(m, 0xA1FC);
         let mut x = b.clone();
-        assert_cold_budget_warm_free(2 * 4, || trmm_upper(a.submat(.., ..), x.submat_mut(.., ..)));
+        assert_cold_budget_warm_free(TRANSPOSE, LEVELS_AT_65, || {
+            trmm_upper(a.submat(.., ..), x.submat_mut(.., ..))
+        });
         let a = random_lower_fp::<MERSENNE_31>(m, 0xA1FE);
         let mut x = b.clone();
-        assert_cold_budget_warm_free(2 * 4, || trmm_lower(a.submat(.., ..), x.submat_mut(.., ..)));
+        assert_cold_budget_warm_free(TRANSPOSE, LEVELS_AT_65, || {
+            trmm_lower(a.submat(.., ..), x.submat_mut(.., ..))
+        });
     }
 
     #[test]
@@ -2362,9 +2381,13 @@ mod tests {
     fn test_trtri_allocation_budget() {
         let m = 64;
         let mut a = random_upper_fp::<MERSENNE_31>(m, 0xA2FC);
-        assert_cold_budget_warm_free(3 * 3, || trtri_upper(a.submat_mut(.., ..)));
+        assert_cold_budget_warm_free(TRANSPOSE_AND_CHAIN, LEVELS_AT_64, || {
+            trtri_upper(a.submat_mut(.., ..))
+        });
         let mut a = random_lower_fp::<MERSENNE_31>(m, 0xA2FD);
-        assert_cold_budget_warm_free(3 * 3, || trtri_lower(a.submat_mut(.., ..)));
+        assert_cold_budget_warm_free(TRANSPOSE_AND_CHAIN, LEVELS_AT_64, || {
+            trtri_lower(a.submat_mut(.., ..))
+        });
     }
 
     #[test]
@@ -2400,7 +2423,9 @@ mod tests {
                 u.set(r, c, Fp::<MERSENNE_31>::new(0));
             }
         }
-        assert_cold_budget_warm_free(2 * 3, || trtrm(l.submat_mut(.., ..), u.submat(.., ..)));
+        assert_cold_budget_warm_free(TRANSPOSE, LEVELS_AT_64, || {
+            trtrm(l.submat_mut(.., ..), u.submat(.., ..))
+        });
     }
 
     #[test]
