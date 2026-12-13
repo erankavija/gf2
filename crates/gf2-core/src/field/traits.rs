@@ -24,10 +24,14 @@ pub enum PlePanelLane {
 /// Elements are `'static`, so per-thread retained workspaces can hold any field's
 /// matrices; a field defined at run time owns or shares its tables, as
 /// [`QuotientElement`](crate::gfpn::QuotientElement) shares its parameters
-/// through an `Arc`, instead of borrowing them.
+/// through an `Arc`, instead of borrowing them. Elements are `Send` and `Sync`,
+/// so an elimination's workspace, which holds them, can move to the pool
+/// worker that runs one of its concurrent base products.
 pub trait FiniteField:
     Sized
     + 'static
+    + Send
+    + Sync
     + Clone
     + PartialEq
     + Eq
