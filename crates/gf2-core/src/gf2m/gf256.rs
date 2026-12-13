@@ -387,8 +387,6 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         out: &mut [Self],
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        // @/issue/4681d2c3 lists the allocation sites of this hook. Its PLE,
-        // rref, inverse and solve probes never reached it.
         if Cfg::M < 8 {
             let accepted = !scalar_dispatch::<1, Cfg>()
                 && super::newton_john::try_gemm(
