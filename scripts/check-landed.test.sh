@@ -236,4 +236,68 @@ expect 'missing issue reply' \
   ISSUE_NOT_FOUND
 land review-and-built-in 'rev val'
 
+# Use the mounted CI inputs with a one-reference checker in the scratch
+# repository. Both jit evaluation and check-landing read this projection.
+ci_inputs() {
+  (cd "$ROOT" && PYTHONPATH=scripts scripts/tracker-env python3 -B -c '
+from landing_gates import gate_definition, parse_gate_key
+from landing_gates_fixture import DEFINITIONS, gates_toml
+ci = DEFINITIONS["ci"]
+for key in ("cargo-ci",):
+    inputs = gate_definition(parse_gate_key(key))["inputs"]
+    checker = dict(ci["checker"], command="sh check-index")
+    print(gates_toml({key: dict(ci, key=key, inputs=inputs, checker=checker)}))
+') >>"$CODE/.jit/gates.toml"
+
+  window=dev/scripts/bench-window
+  mkdir -p "$CODE/$window"
+  echo 'test -f "$(cat dev/index.md)"' >"$CODE/check-index"
+  echo "$window/run-window.sh" >"$CODE/dev/index.md"
+  : >"$CODE/$window/run-window.sh"
+  : >"$CODE/$window/queue.tsv"
+  git -C "$CODE" add check-index dev
+  git -C "$CODE" commit -qm 'valid index'
+  gate=cargo-ci
+  issue=$(new_issue "$gate inputs" --gate "$gate" --gate landed)
+  two issue claim "$issue" agent:lead-two -q
+  two gate evaluate "$issue" "$gate" -q
+
+  echo "$window/missing" >"$CODE/dev/index.md"
+  ci_change 'broken reference' executed dev/index.md 4
+  echo scripts/check-landing >"$CODE/dev/index.md"
+  ci_change 'repaired reference' executed dev/index.md
+  echo row >>"$CODE/$window/queue.tsv"
+  ci_change 'queue append' reused
+}
+
+# Check the previous verdict before evaluating the new tree. A failed
+# verdict also refuses landing, so require the differing path on repair.
+ci_change() {
+  git -C "$CODE" commit -qam "$1"
+  rc=0
+  result=$(cd "$CODE" && scripts/tracker-env scripts/check-landing "$issue" HEAD 2>&1) || rc=$?
+  if [ "$2" = reused ]; then
+    expect "$gate $1 landing ($result)" "$rc" 0
+  else
+    expect "$gate $1 landing ($result)" "$rc" 1
+    case "$result" in
+      *"differing input paths: $3"*) ;;
+      *) fail "$gate $1 landing: $result" ;;
+    esac
+  fi
+  rc=0
+  two gate evaluate "$issue" "$gate" -q >/dev/null 2>&1 || rc=$?
+  expect "$gate $1 evaluation" "$rc" "${4:-0}"
+  origin=$(two gate status "$issue" "$gate" --json |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["results"][0]["origin"]["derivation"])')
+  expect "$gate $1 origin" "$origin" "$2"
+}
+
+common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)
+if [ -f "$(dirname "$common")/.jit/index.json" ]; then
+  ci_inputs
+else
+  echo 'CI input cases skipped: no tracker mounted'
+fi
+
 echo 'check-landed integration test passed'
