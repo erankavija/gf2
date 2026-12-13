@@ -6,6 +6,11 @@ Use --reps to cover both arms' huge-page steps under the load gate. With
 --paired-callgrind N, also measure a base/base null pair each repetition.
 If a null difference exceeds the instruction bound, use N pilot-selected
 pairs after skipping calls 0 and 1. Only one-core twins run Callgrind.
+Both arms, and every null, run under argument vectors and environments of
+equal byte length through fixed-length views under /tmp. Each one-core unit
+also counts base with every path d37.LAYOUT_PAD bytes longer; a unit whose
+two base counts differ by more than the instruction bound is layout-sensitive
+and gets no count verdict (provisional steward rule of 2026-12-13).
 Resume with the same arguments. run.jsonl holds the configuration followed
 by one record per completed unit, including any implicit one-core twin.
 
@@ -54,6 +59,12 @@ def faults(base, tip):
     return dict(summary(base, tip), verdict=verdict, overlap=verdict == "within")
 
 
+def layout(base, shifted, bound):
+    """Base counted at two exec-string lengths; beyond the bound, no count verdict."""
+    delta = statistics.mean(shifted) - statistics.mean(base)
+    return dict(values=shifted, delta=delta, pad=d37.LAYOUT_PAD, sensitive=abs(delta) > bound)
+
+
 def paired(base, tip, bound):
     if len(base) != len(tip) or len(base) < 4:
         raise ValueError("need matching call indices and at least two measured pairs")
@@ -81,13 +92,17 @@ def read_calls(out, pairs):
     return calls
 
 
+def view(args, path, pad=0):
+    return None if path is None else args.view(path, pad)
+
+
 def callgrind(args, unit, fx, side, out):
     out.mkdir()
     cmd = ["taskset", "-c", str(args.cpu), "valgrind", "--tool=callgrind",
            "--collect-atstart=yes", "--separate-threads=no", "--demangle=no",
-           f"--dump-before={unit.dump_before}", f"--callgrind-out-file={out}/ir",
-           *unit.command(d37.arm_path(args.arms, side, 6), fx, out, 1,
-                         unit.profile_size(args.paired_callgrind))]
+           f"--dump-before={unit.dump_before}", f"--callgrind-out-file={view(args, out)}/ir",
+           *unit.command(view(args, d37.arm_path(args.arms, side, 6)), view(args, fx),
+                         view(args, out), 1, unit.profile_size(args.paired_callgrind))]
     last = out / f"ir.{args.paired_callgrind + 3}"
     env = dict(os.environ, RAYON_NUM_THREADS="1")
     with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, env=env) as proc:
@@ -118,19 +133,19 @@ def perf_values(text):
     return result
 
 
-def slope(args, unit, fx, side, out):
+def slope(args, unit, fx, side, out, pad=0):
     cpus, workers = unit.lane(args)
     env = dict(os.environ, LC_ALL="C", RAYON_NUM_THREADS=str(workers))
-    arm = d37.arm_path(args.arms, side, 6)
+    arm = view(args, d37.arm_path(args.arms, side, 6), pad)
     stats = out / "perf.csv"
 
     def measure(size):
+        witness = unit.command(arm, view(args, fx, pad), view(args, out, pad), workers, size)
         cmd = ["taskset", "-c", cpus, "perf", "stat", "--no-big-num", "-x,",
-               "-e", f"{IR},{FAULT}", "-o", stats, "--",
-               *unit.command(arm, fx, out, workers, size)]
+               "-e", f"{IR},{FAULT}", "-o", stats, "--", *witness]
         sample = unit.sample(subprocess.check_output(cmd, text=True, env=env), workers, size)
         return dict(size=size, calls=sample["calls"], inputs=sample.get("inputs"),
-                    **perf_values(stats.read_text()))
+                    exec_bytes=d37.exec_bytes(witness, env), **perf_values(stats.read_text()))
 
     for low, high in unit.windows:
         short, long = measure(low), measure(high)
@@ -148,7 +163,16 @@ def lane_lock(path):
         yield
 
 
-def repetitions(args, unit, fx, out, null):
+def check_exec(row):
+    """Equal argument and environment bytes for the arms and the null; more for layout."""
+    sizes = {side: {r[end]["exec_bytes"] for end in ("short", "long")} for side, r in row.items()}
+    equal = [sizes[side] for side in ("base", "tip", "null") if side in sizes]
+    if any(size != equal[0] for size in equal) or (
+            "layout" in sizes and min(sizes["layout"]) <= max(equal[0])):
+        raise ValueError(f"unequal witness exec strings: {sizes}")
+
+
+def repetitions(args, unit, fx, out, null, layout=False):
     rows = []
     for i in range(args.reps):
         order = d37.SIDES if i % 2 == 0 else d37.SIDES[::-1]
@@ -159,6 +183,9 @@ def repetitions(args, unit, fx, out, null):
                     row = {side: slope(args, unit, fx, side, out) for side in order}
                     if null:
                         row["null"] = slope(args, unit, fx, "base", out)
+                    if layout:
+                        row["layout"] = slope(args, unit, fx, "base", out, d37.LAYOUT_PAD)
+                    check_exec(row)
                     end = os.getloadavg()[0]
                     if end < args.load_max:
                         rows.append(dict(row, load=[start, end]))
@@ -168,11 +195,12 @@ def repetitions(args, unit, fx, out, null):
 
 
 def count(args, unit, fx, out, twin):
-    rows = repetitions(args, unit, fx, out, args.paired_callgrind and not twin)
+    rows = repetitions(args, unit, fx, out, args.paired_callgrind and not twin, not twin)
     if fx is None:
         inputs = rows[0]["base"]["short"]["inputs"]
         if any(row[side][end]["inputs"] != inputs for row in rows
-               for side in ("base", "tip", "null") if side in row for end in ("short", "long")):
+               for side in ("base", "tip", "null", "layout") if side in row
+               for end in ("short", "long")):
             raise ValueError(f"{unit.key}: seed or checksum mismatch")
     else:
         inputs = d37.fixture_record(unit, fx)
@@ -187,13 +215,17 @@ def count(args, unit, fx, out, twin):
         result.update(instructions=twin["instructions"], source=unit.twin.key)
     else:
         perf = instructions(*series(IR))
-        result.update(instructions=perf, source="perf")
-        if args.paired_callgrind:
+        shifted = layout(series(IR)[0], [row["layout"][IR] for row in rows], perf["bound"])
+        result.update(instructions=perf, source="perf", layout=shifted)
+        if shifted["sensitive"]:
+            result.update(instructions=dict(perf, verdict="layout-sensitive"), perf=perf)
+        elif args.paired_callgrind:
             spread = max(abs(row["base"][IR] - row["null"][IR]) for row in rows)
             result.update(null_spread=spread, perf=perf)
             if spread > perf["bound"]:
                 with lane_lock(args.lock):
-                    calls = [callgrind(args, unit, fx, s, out / s) for s in d37.SIDES]
+                    calls = [callgrind(args, unit, fx, s, out / d37.SIDE_DIRS[s])
+                             for s in d37.SIDES]
                 result.update(instructions=paired(*calls, perf["bound"]), source="callgrind")
     return result
 
@@ -211,8 +243,17 @@ def main():
             or not 0 < args.load_max < math.inf or args.cpu < 0):
         cli.error("need at least two repetitions and pairs, positive load limit and valid CPU")
     log, records = d37.start(args, reps=args.reps, pairs=pairs, load_max=args.load_max,
+                             layout_pad=d37.LAYOUT_PAD,
                              lock=str(args.lock), alignment=6, **d37.DRIVERS[args.driver].count_config)
     done = {row["unit"]: row for row in records}
+    args.view = d37.Views(arm=args.arms, out=args.out)
+    try:
+        run_units(args, log, done)
+    finally:
+        args.view.close()
+
+
+def run_units(args, log, done):
     for requested in args.units:
         for unit in (requested.twin, requested):
             if unit.key in done:

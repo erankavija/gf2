@@ -10,6 +10,10 @@ of a count rise. Supply it on resume to complete D-59 without retiming.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
 
+Both arms run under argument vectors and environments of equal byte length
+through fixed-length views under /tmp; each reading records that size. A
+split reading of a layout-sensitive unit returns needs-ruling.
+
 --dry runs the same schedule outside the window, pinned by taskset to the
 lane, without the lock, the held clock or the quiet-host wait. It writes
 timed-dry.json in place of timed.json; nothing it measures is a result.
@@ -68,6 +72,9 @@ def decide(a6, a7, verdict, relative, location):
         return "pass"
     if min(a6, a7) > BOUND:
         return "block"
+    if verdict == "layout-sensitive":
+        # The provisional layout rule gives a split reading no count to decide by.
+        return "needs-ruling"
     if verdict == "within":
         return "placement"
     # Subtract decimal readings exactly at the strict D-59 boundary.
@@ -92,14 +99,17 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order):
     env = dict(os.environ, GF2_CCX1_CPUS=cpus, GF2_BENCH="1", LC_ALL="C",
                RAYON_NUM_THREADS=str(workers))
     values = {s: [] for s in d37.SIDES}
+    sizes = {s: set() for s in d37.SIDES}
     clocks = []
     void = 0
     with tempfile.TemporaryDirectory(dir=args.out) as temp:
         out = Path(temp)
 
         def run(size, prefix):
-            cmd = [*launcher, *prefix, *unit.command(arm, fx, out, workers, size)]
-            output = subprocess.check_output(cmd, env=env, text=True)
+            witness = unit.command(args.view(arm), fx and args.view(fx), args.view(out),
+                                   workers, size)
+            sizes[side].add(d37.exec_bytes(witness, env))
+            output = subprocess.check_output([*launcher, *prefix, *witness], env=env, text=True)
             clock = [line for line in output.splitlines() if line.startswith("clock:")]
             if not args.dry and (not clock or not all("held=yes" in line for line in clock)):
                 raise ValueError(f"missing held-clock report: {clock}")
@@ -121,7 +131,10 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order):
                     clocks.append(reports)
                     break
                 void += 1
-    return dict(reading(**values), clocks=clocks, void=void)
+    if sizes["base"] != sizes["tip"]:
+        raise ValueError(f"unequal witness exec strings: {sizes}")
+    return dict(reading(**values), clocks=clocks, void=void,
+                exec_bytes=sorted(sizes["base"]))
 
 
 def run_unit(args, wrapper, unit, count, log, rows):
@@ -160,6 +173,7 @@ def main():
     if not (held or args.dry):
         cli.error("requires a held-clock benchmark window or --dry")
     wrapper = None if args.dry else d37.ROOT / repository_files.live_file(d37.ROOT, "ccx1-bench-flock.sh")
+    args.counts = args.counts.resolve()
     counts = args.counts / "run.jsonl"
     header, *records = map(json.loads, counts.read_text().splitlines())
     if header["driver"] != args.driver or header["sha256"] != d37.fingerprints(args.arms, args.driver):
@@ -169,6 +183,16 @@ def main():
     log, rows = d37.start(args, dry=args.dry, rounds=ROUNDS, bound=BOUND,
                           counts_sha256=d37.digest(counts), placements=list(d37.ALIGNMENTS),
                           **d37.DRIVERS[args.driver].timed_config)
+    args.view = d37.Views(arm=args.arms, out=args.out, cnt=args.counts)
+    try:
+        results = time_units(args, wrapper, by_key, locations, log, rows)
+    finally:
+        args.view.close()
+    name = "timed-dry.json" if args.dry else "timed.json"
+    (args.out / name).write_text(json.dumps(results, indent=2) + "\n")
+
+
+def time_units(args, wrapper, by_key, locations, log, rows):
     results = {}
     for unit in args.units:
         count = by_key[unit.key]
@@ -180,8 +204,7 @@ def main():
                       verdict=decide(a6, a7, ir["verdict"], relative, location))
         print(unit.key, json.dumps(result), flush=True)
         results[unit.key] = result
-    name = "timed-dry.json" if args.dry else "timed.json"
-    (args.out / name).write_text(json.dumps(results, indent=2) + "\n")
+    return results
 
 
 if __name__ == "__main__":

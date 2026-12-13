@@ -18,6 +18,13 @@ import repository_files
 
 ROOT = repository_files.repository_root(Path(__file__).resolve())
 SIDES = ("base", "tip")
+# Equal-length directory names: the witness's per-call count depends on the
+# byte lengths of its argument strings (allocator state), so both arms run
+# under argument vectors of equal length.
+SIDE_DIRS = dict(base="arm-b", tip="arm-t")
+# The layout null reruns base with every path this many bytes longer, which
+# moves each argument string into the next 16-byte allocation size.
+LAYOUT_PAD = 16
 ALIGNMENTS = (6, 7)
 ARM = "gfpn-gf2-arm"
 FIXTURE = "gfpn-fixture"
@@ -239,7 +246,48 @@ def parser(doc):
 
 
 def arm_path(arms, side, alignment):
-    return arms / side / f"a{alignment}"
+    return arms / SIDE_DIRS[side] / f"a{alignment}"
+
+
+class Views:
+    """Fixed-length views of the run's directories under /tmp.
+
+    Each keyword names a three-letter symlink to a directory, present in
+    `roots[0]` and in `roots[LAYOUT_PAD]`, whose name is LAYOUT_PAD bytes
+    longer. Every witness argument path goes through a view, so its length is
+    the same for both arms and independent of the caller's directories.
+    """
+
+    def __init__(self, **targets):
+        if any(len(name) != 3 for name in targets):
+            raise ValueError("view names have three letters")
+        self.targets = targets
+        # /tmp rather than $TMPDIR keeps the length independent of the caller.
+        root = Path(tempfile.mkdtemp(prefix="d37-", dir="/tmp"))
+        self.roots = {0: root, LAYOUT_PAD: Path(f"{root}{'-' * LAYOUT_PAD}")}
+        self.roots[LAYOUT_PAD].mkdir()
+        for base in self.roots.values():
+            for name, target in targets.items():
+                (base / name).symlink_to(target)
+
+    def __call__(self, path, pad=0):
+        path = Path(path)
+        for name, target in self.targets.items():
+            if path.is_relative_to(target):
+                return self.roots[pad] / name / path.relative_to(target)
+        raise ValueError(f"{path} lies outside the viewed directories")
+
+    def close(self):
+        for base in self.roots.values():
+            for link in base.iterdir():
+                link.unlink()
+            base.rmdir()
+
+
+def exec_bytes(cmd, env):
+    """Bytes the kernel copies for the witness's argv and environment."""
+    return (sum(len(os.fsencode(str(a))) + 1 for a in cmd)
+            + sum(len(os.fsencode(f"{k}={v}")) + 1 for k, v in env.items()))
 
 
 def fingerprints(arms, driver=DEFAULT_DRIVER):
@@ -278,7 +326,8 @@ def start(args, **configuration):
     if arms != build["sha256"]:
         raise ValueError("witness digests differ from build")
     header = dict(driver=args.driver, sha256=arms, host=host(), units=[u.key for u in args.units],
-                  cpu=args.cpu, core_set=args.core_set, arms=str(args.arms), **configuration)
+                  cpu=args.cpu, core_set=args.core_set, arms=str(args.arms), side_dirs=SIDE_DIRS,
+                  **configuration)
     args.out.mkdir(parents=True, exist_ok=True)
     log = args.out / "run.jsonl"
     if log.exists():
