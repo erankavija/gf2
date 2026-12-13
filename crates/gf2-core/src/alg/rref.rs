@@ -167,8 +167,8 @@ pub(crate) fn default_block_size(cols: usize) -> usize {
     }
 }
 
-/// Pivot-stripe schedule of the blocked GF(2) elimination behind [`BitMatrix::rref`]
-/// and [`BitMatrix::inv`].
+/// Pivot-stripe schedule of the blocked GF(2) elimination behind [`BitMatrix::rref`],
+/// [`BitMatrix::ple`] and [`BitMatrix::inv`].
 ///
 /// A table holds the combinations of up to `table_bits` pivot rows. Ascending
 /// elimination can fuse several tables, each covering `table_bits` consecutive
@@ -244,11 +244,82 @@ impl TableSchedule {
         Self::new(bits, row_bytes << bits)
     }
 
+    /// The default for [`BitMatrix::ple`], from the trailing-row count and
+    /// detected per-core caches; fitted to the fused-table sweep on @/issue/bdb6ade1.
+    ///
+    /// A stripe of `t` fused tables of `b` pivots builds about `t·2^b` table
+    /// rows and passes once over the trailing rows, whose count falls from
+    /// `m` to `m − min(m, n)` and averages `a = m − min(m, n)/2`. The width
+    /// is the smallest `b ≤ 10` minimising `(2^b + a/t) / b`, capped so that
+    /// `t` full-width tables of `r·2^b` bytes fit the capacity `C` and
+    /// `t·b ≤ 64`; rows have `r = 8·⌈n/64⌉` bytes. The count comes from
+    /// the cache tiers:
+    ///
+    /// - A pair with `C = L1d`, budgeted at two tables, is the start.
+    /// - If the rows plus the pair fit L2 and the pair's fused count reaches
+    ///   the source limit `min(8, 64/b)` on the suffix of the last pivot
+    ///   under consecutive dense pivots, one table with `C = L1d` and a zero
+    ///   budget, so later stripes never fuse.
+    /// - Otherwise, if the rows plus the pair fit L2, the pair.
+    /// - Beyond that, four tables budgeted with `C = L2`. Each source table
+    ///   costs one suffix read, and a streamed destination row costs a read
+    ///   and a writeback across each of the L1d–L2 and L2–outer interfaces,
+    ///   so four sources balance one destination pass.
+    ///
+    /// The tiers choose one, two or four tables. Where the rows fit L2 beside
+    /// a pair that never reaches the source limit, the pair stays although a
+    /// three-table first stripe can be faster: on two-word rows the pair at
+    /// width 4 fuses at most four tables on the one-word suffix. Such shapes
+    /// take an explicit schedule through [`BitMatrix::ple_with_schedule`].
+    pub fn for_trailing_rows(rows: usize, cols: usize) -> Self {
+        Self::for_trailing_rows_with_caches(rows, cols, crate::tuning::host_caches())
+    }
+
+    fn for_trailing_rows_with_caches(
+        rows: usize,
+        cols: usize,
+        caches: crate::compute::HostCaches,
+    ) -> Self {
+        let words = cols.div_ceil(64);
+        let row_bytes = words * 8;
+        let pivots = rows.min(cols);
+        let doubled_mean = 2 * rows as u128 - pivots as u128;
+        let tier = |tables: usize, capacity: usize| {
+            let bits = Self::shared_count_bits(doubled_mean, 2 * tables as u128)
+                .min(Self::cache_bits(tables, row_bytes, capacity))
+                .min(64 / tables);
+            let budget = if tables == 1 {
+                0
+            } else {
+                tables * (row_bytes << bits)
+            };
+            Self::new(bits, budget)
+        };
+        let pair = tier(2, caches.l1d);
+        if rows
+            .saturating_mul(row_bytes)
+            .saturating_add(pair.table_bytes)
+            > caches.l2
+        {
+            return tier(STREAMED_SOURCES, caches.l2);
+        }
+        let last_suffix = words - pivots.saturating_sub(1) / 64;
+        if pair.tables(last_suffix) == pair.source_limit() {
+            tier(1, caches.l1d)
+        } else {
+            pair
+        }
+    }
+
     fn count_bits(rows: usize) -> usize {
+        Self::shared_count_bits(rows as u128, 1)
+    }
+
+    /// The smallest `b` in `1..=10` minimising `(2^b + rows / tables) / b`.
+    fn shared_count_bits(rows: u128, tables: u128) -> usize {
         (1..=10usize)
             .min_by(|&a, &b| {
-                let cost =
-                    |bits: usize, other: usize| ((1u128 << bits) + rows as u128) * other as u128;
+                let cost = |bits: usize, other: usize| ((tables << bits) + rows) * other as u128;
                 cost(a, b).cmp(&cost(b, a))
             })
             .unwrap_or(1)
@@ -271,7 +342,11 @@ impl TableSchedule {
     /// maximum for `table_bits`.
     pub fn tables(self, suffix_words: usize) -> usize {
         let table_bytes = (suffix_words.max(1) * 8) << self.bits();
-        (self.table_bytes / table_bytes).clamp(1, (64 / self.bits()).min(FUSED_SOURCES))
+        (self.table_bytes / table_bytes).clamp(1, self.source_limit())
+    }
+
+    fn source_limit(self) -> usize {
+        (64 / self.bits()).min(FUSED_SOURCES)
     }
 }
 
@@ -741,6 +816,10 @@ fn find_block_pivot<const ASCENDING: bool>(
 /// Tables one stripe update reads, the bound of
 /// [`gf2_kernels_simd::XorTableRowsFn`].
 const FUSED_SOURCES: usize = 8;
+
+/// Fused tables of a PLE stripe whose rows stream from beyond L2, from
+/// [`TableSchedule::for_trailing_rows`].
+const STREAMED_SOURCES: usize = 4;
 
 /// Reuses one combination table and its index scratch across stripes.
 struct SingleTableUpdate {
@@ -1494,6 +1573,52 @@ mod tests {
         let rows = 4096;
         assert!(check(rows, 65536) < count_bits(rows));
         assert_eq!(check(rows, 8 * CACHES.l2), 1);
+    }
+
+    /// Picks as width and first-stripe table count. Orders 256 to 1024 meet
+    /// the pair's source limit on their last suffix and take one table; from
+    /// 2048 columns the pair no longer fits beside the rows and four tables
+    /// share the outer level.
+    #[test]
+    fn trailing_row_schedule_picks_width_and_first_count_by_cache_tier() {
+        let caches = crate::compute::HostCaches {
+            l1d: 32 << 10,
+            l2: 512 << 10,
+            line: 64,
+        };
+        for (rows, cols, bits, first) in [
+            (64, 64, 3, 2),
+            (128, 128, 4, 2),
+            (256, 256, 5, 1),
+            (512, 512, 6, 1),
+            (1024, 1024, 7, 1),
+            (2048, 2048, 6, 4),
+            (4096, 4096, 7, 4),
+            (256, 1024, 5, 2),
+            (256, 1792, 5, 2),
+            (1024, 4096, 5, 4),
+            (1024, 8192, 5, 4),
+        ] {
+            let row_bytes = cols / 8;
+            let schedule = TableSchedule::for_trailing_rows_with_caches(rows, cols, caches);
+            let budget = if first == 1 {
+                0
+            } else {
+                first * (row_bytes << bits)
+            };
+            assert_eq!(
+                schedule,
+                TableSchedule::new(bits, budget),
+                "{rows} x {cols}"
+            );
+            assert_eq!(schedule.tables(row_bytes / 8), first, "{rows} x {cols}");
+        }
+        for rows in [0, 1, 63, 64, 65] {
+            for cols in [0, 1, 63, 64, 65] {
+                let schedule = TableSchedule::for_trailing_rows_with_caches(rows, cols, caches);
+                assert!((1..=10).contains(&schedule.table_bits), "{rows} x {cols}");
+            }
+        }
     }
 
     /// Missing pivots include both zero columns and copies of earlier columns

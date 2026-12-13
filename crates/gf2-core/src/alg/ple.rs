@@ -9,7 +9,7 @@ impl BitMatrix {
     /// Factors a rectangular matrix in its input buffer over GF(2).
     /// At most `O(m · n · ⌈n/64⌉)` word operations are needed with fixed-width tables.
     pub fn ple(self) -> Ple<Self> {
-        let schedule = TableSchedule::for_shape(self.rows(), self.cols());
+        let schedule = TableSchedule::for_trailing_rows(self.rows(), self.cols());
         self.ple_with_schedule(schedule)
     }
 

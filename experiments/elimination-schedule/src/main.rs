@@ -703,7 +703,8 @@ fn parse_args() -> io::Result<Args> {
 fn library_default(shape: Shape, size: Size) -> Option<TableSchedule> {
     let (rows, cols) = (size.rows, size.cols);
     match shape {
-        Shape::Rref | Shape::Ple | Shape::PleFused => Some(TableSchedule::for_shape(rows, cols)),
+        Shape::Rref => Some(TableSchedule::for_shape(rows, cols)),
+        Shape::Ple | Shape::PleFused => Some(TableSchedule::for_trailing_rows(rows, cols)),
         Shape::RrefRight => Some(TableSchedule::for_right_pivot(rows, cols)),
         Shape::Invert if invert_route(rows) == InvertRoute::Scalar => None,
         Shape::Invert => Some(TableSchedule::for_shape(rows, 2 * cols)),
