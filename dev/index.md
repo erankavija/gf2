@@ -236,6 +236,12 @@ Every output directory lies outside the tracked tree, and each run log opens
 with the arm digests, configuration and host. The self-test runs by hand with
 `python3 dev/scripts/d37_test.py`.
 
+The timed pass appends quiet waits and sample timestamps to the run log.
+Each quiet wait records its start time, the load or blocking process names and
+PIDs, and the wait duration. Stderr reports each wait and summarizes the total
+quiet-gate wait time and count for the run, including completed waits from
+earlier invocations on resume. Dry runs skip the gate and report zero waits.
+
 A pass that starts on copied scripts before a tool change lands finishes on
 the copies. A pass that starts after the change lands uses the tracked tools.
 

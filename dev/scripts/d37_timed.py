@@ -25,6 +25,7 @@ timed-dry.json in place of timed.json; nothing it measures is a result.
 Self-test: python3 dev/scripts/d37_test.py, from the repository root.
 """
 
+from datetime import datetime, timezone
 from fractions import Fraction
 import itertools
 import json
@@ -33,6 +34,7 @@ import os
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -86,17 +88,52 @@ def decide(a6, a7, verdict, relative, location):
 
 
 def quiet():
-    if os.getloadavg()[0] >= 4:
-        return False
-    processes = subprocess.check_output(["ps", "-eo", "stat=,comm="], text=True)
-    return not any(name in BUILD and not status.startswith("T")
-                   for status, name in (line.split(None, 1) for line in processes.splitlines()))
+    """Return the blocking reason, or None when the host is quiet."""
+    load = os.getloadavg()[0]
+    if load >= 4:
+        return {"load_1m": load}
+    processes = subprocess.check_output(["ps", "-eo", "stat=,pid=,comm="], text=True)
+    blocked = []
+    for line in processes.splitlines():
+        status, pid, name = line.split(None, 2)
+        if name in BUILD and status[0] not in {"T", "t"}:
+            blocked.append(dict(name=name, pid=int(pid)))
+    return {"processes": blocked} if blocked else None
 
 
-def measure(args, wrapper, unit, fx, inputs, alignment, order):
+def timestamp(clock):
+    return datetime.fromtimestamp(clock.time(), timezone.utc).isoformat(timespec="milliseconds").replace(
+        "+00:00", "Z")
+
+
+def wait_quiet(log, reason, sample, sleep, clock):
+    while reason is not None:
+        started_at = timestamp(clock)
+        started = clock.monotonic()
+        try:
+            sleep(20)
+        finally:
+            record = dict(event="quiet-wait", time=started_at, reason=reason,
+                          duration_seconds=clock.monotonic() - started, **sample)
+            d37.append(log, **record)
+            print(json.dumps(record), file=sys.stderr, flush=True)
+        reason = quiet()
+
+
+def report_wait_summary(log):
+    with log.open() as records:
+        durations = [row["duration_seconds"] for row in map(json.loads, records)
+                     if row.get("event") == "quiet-wait"]
+    summary = dict(event="summary", quiet_wait_seconds=sum(durations, 0.0),
+                   quiet_waits=len(durations))
+    print(json.dumps(summary), file=sys.stderr, flush=True)
+
+
+def measure(args, wrapper, unit, fx, inputs, alignment, order, log,
+            *, sleep=None, clock=time):
     cpus, workers = unit.lane(args)
     launcher = ["taskset", "-c", cpus] if args.dry else [wrapper]
-    ready = (lambda: True) if args.dry else quiet
+    sleep = time.sleep if sleep is None else sleep
     env = dict(os.environ, GF2_CCX1_CPUS=cpus, GF2_BENCH="1", LC_ALL="C",
                RAYON_NUM_THREADS=str(workers))
     values = {s: [] for s in d37.SIDES}
@@ -122,12 +159,23 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order):
 
         for side in order:
             arm = d37.arm_path(args.arms, side, alignment)
+            sample = dict(unit=unit.key, alignment=alignment, side=side)
+            reason = None if args.dry else quiet()
             while True:
-                while not ready():
-                    time.sleep(20)
+                wait_quiet(log, reason, sample, sleep, clock)
                 reports = []
-                ns = unit.timed(run, out)
-                if ready():
+                started_at = timestamp(clock)
+                ended_at = None
+                status = "failed"
+                try:
+                    ns = unit.timed(run, out)
+                    ended_at = timestamp(clock)
+                    reason = None if args.dry else quiet()
+                    status = "accepted" if reason is None else "void"
+                finally:
+                    d37.append(log, event="sample", started_at=started_at,
+                               ended_at=ended_at or timestamp(clock), status=status, **sample)
+                if reason is None:
                     values[side].append(ns)
                     clocks.append(reports)
                     break
@@ -151,7 +199,7 @@ def run_unit(args, wrapper, unit, count, log, rows):
             if attempt < len(previous):
                 result = previous[attempt]
             else:
-                result = measure(args, wrapper, unit, fx, inputs, alignment, order)
+                result = measure(args, wrapper, unit, fx, inputs, alignment, order, log)
                 if attempt:
                     result["undecided"] = False
                 d37.append(log, unit=unit.key, alignment=alignment, inputs=inputs,
@@ -199,11 +247,13 @@ def main():
     log, rows = d37.start(args, dry=args.dry, rounds=ROUNDS, bound=BOUND,
                           counts_sha256=d37.digest(counts), placements=list(d37.ALIGNMENTS),
                           **d37.DRIVERS[args.driver].timed_config)
+    rows = [row for row in rows if row.get("event") is None]
     args.view = d37.Views(arm=args.arms, out=args.out, cnt=args.counts)
     try:
         results = time_units(args, wrapper, by_key, locations, log, rows)
     finally:
         args.view.close()
+        report_wait_summary(log)
     name = "timed-dry.json" if args.dry else "timed.json"
     (args.out / name).write_text(json.dumps(results, indent=2) + "\n")
 
