@@ -123,11 +123,33 @@ class Verdicts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unequal"):
                 count.check_exec(row)
 
-    def test_layout_sensitive_split_needs_ruling(self):
-        decide = timed.decide
-        self.assertEqual(decide(1.00, 1.01, "layout-sensitive", 0, None), "pass")
-        self.assertEqual(decide(1.02, 1.00, "layout-sensitive", 0, None), "needs-ruling")
-        self.assertEqual(decide(1.02, 1.02, "layout-sensitive", 0, None), "block")
+    def test_layout_sensitive_takes_larger_relative_delta(self):
+        short = count.instructions([1_000_000] * 2, [1_000_030] * 2)
+        for padded_tip, length in [(1_016_090, "padded"), (1_016_010, "short")]:
+            padded = count.instructions([1_016_000] * 2, [padded_tip] * 2)
+            result = count.layout_count(short, padded)
+            self.assertEqual(result["length"], length)
+            self.assertEqual(result["deltas"], dict(short=30, padded=padded_tip - 1_016_000))
+            chosen = padded if length == "padded" else short
+            self.assertEqual((result["delta"], result["verdict"]), (chosen["delta"], chosen["verdict"]))
+
+    def test_layout_sensitive_decisions(self):
+        """Within: D-43 placement. Rise: D-59 on the larger relative delta. Both above: block."""
+        def decided(a6, a7, short_tip, padded_tip, location="f"):
+            unit = count.layout_count(count.instructions([10_000] * 2, [short_tip] * 2),
+                                      count.instructions([12_000] * 2, [padded_tip] * 2))
+            relative = unit["delta"] / unit["base"]["mean"]
+            return timed.decide(a6, a7, unit["verdict"], relative, location)
+        self.assertEqual(decided(1.02, 1.00, 10_010, 12_020), "placement")
+        # Padded rise of 100 on 12,000 is 0.83 %, below the 1.2 % split: D-59.
+        self.assertEqual(decided(1.02, 1.008, 10_010, 12_100), "D-59")
+        self.assertEqual(decided(1.02, 1.008, 10_010, 12_100, None), "needs-location")
+        # Short rise of 200 on 10,000 is 2 %, above the 1.2 % split: block.
+        self.assertEqual(decided(1.02, 1.008, 10_200, 12_100), "block")
+        self.assertEqual(decided(1.02, 1.03, 10_010, 12_020), "block")
+        self.assertEqual(decided(1.00, 1.01, 10_200, 12_100), "pass")
+        # A layout-sensitive record without both deltas is outside the rule.
+        self.assertEqual(timed.decide(1.02, 1.00, "layout-sensitive", 0, None), "needs-ruling")
 
     def test_schedule(self):
         self.assertEqual(list(timed.schedule()), [
@@ -424,7 +446,10 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
             argvs.append((argv, kwargs["env"], kwargs.get("cwd")))
             calls = int(argv[argv.index("--min-sample-ms")+1])
             workers = int(argv[argv.index("--workers")+1])
-            ir = 1100 if "-" * d37.LAYOUT_PAD in str(argv[0]) else 1000
+            padded = "-" * d37.LAYOUT_PAD in str(argv[0])
+            tip = d37.SIDE_DIRS["tip"] in Path(argv[0]).parts
+            # Layout-sensitive by 100; tip rises by 10 short (1 %) and 5 padded.
+            ir = (1100 if padded else 1000) + (5 if padded else 10) * tip
             cmd[cmd.index("-o")+1].write_text(f"{ir*calls},,instructions:u,1,100.00,,\n"
                                               f"{calls},,page-faults:u,1,100.00,,\n")
             return json.dumps(dict(cell="field/op/n1", workers=workers, calls=calls))
@@ -461,9 +486,12 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
             if padded:
                 self.assertEqual(size, {min(lengths[False, window]) + 3 * d37.LAYOUT_PAD})
         for _, twin, core in logs:
-            self.assertEqual(twin["instructions"]["verdict"], "layout-sensitive")
             self.assertEqual(twin["layout"]["delta"], 100)
-            self.assertEqual(core["instructions"]["verdict"], "layout-sensitive")
+            self.assertTrue(twin["layout"]["sensitive"])
+            ir = twin["instructions"]
+            self.assertEqual((ir["length"], ir["deltas"], ir["delta"], ir["verdict"]),
+                             ("short", dict(short=10, padded=5), 10, "within"))
+            self.assertEqual(core["instructions"], ir)
             self.assertEqual(core["source"], twin["unit"])
             for row in twin["repetitions"] + core["repetitions"]:
                 for end in ("short", "long"):
@@ -471,7 +499,7 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
                     for side, record in row.items():
                         if side == "load":
                             continue
-                        padded = side == "layout"
+                        padded = side in ("layout", "layout_tip")
                         self.assertEqual(record[end]["exec"]["argv_bytes"],
                                          min(lengths[padded, window]))
                         self.assertEqual(record[end]["exec"]["cwd"], os.getcwd())
