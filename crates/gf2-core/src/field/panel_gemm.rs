@@ -786,8 +786,11 @@ pub(crate) struct ThreadWorkspace {
 
 #[cfg(not(verify_lean))]
 impl ThreadWorkspace {
-    pub(super) fn elimination_scratch<W: RetainedWorkspace + Default>(&mut self) -> &mut W {
-        self.elimination.get()
+    /// An elimination scratch `W` and the part lent to the field's hooks.
+    pub(super) fn elimination_scratch<W: RetainedWorkspace + Default>(
+        &mut self,
+    ) -> (&mut W, &mut WorkspacePart) {
+        (self.elimination.get(), &mut self.base.fields)
     }
 
     pub(super) fn panels(&mut self) -> &mut WorkspacePart {
@@ -995,7 +998,7 @@ pub fn prime_gemm_scratch_bytes() -> usize {
 
 /// `product` on the caller's lent part, or on the buffers `F` draws for a call
 /// that lends none ([`FiniteField::with_gemm_scratch`]).
-pub(super) fn with_lent_fields<F: FiniteField, R>(
+pub(crate) fn with_lent_fields<F: FiniteField, R>(
     lent: Option<&mut WorkspacePart>,
     product: impl FnOnce(Option<&mut WorkspacePart>) -> R,
 ) -> R {

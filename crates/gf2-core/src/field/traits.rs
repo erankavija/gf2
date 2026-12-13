@@ -24,9 +24,9 @@ pub enum PlePanelLane {
 /// Elements are `'static`, so per-thread retained workspaces can hold any field's
 /// matrices; a field defined at run time owns or shares its tables, as
 /// [`QuotientElement`](crate::gfpn::QuotientElement) shares its parameters
-/// through an `Arc`, instead of borrowing them. Elements are `Send` and `Sync`,
-/// so an elimination's workspace, which holds them, can move to the pool
-/// worker that runs one of its concurrent base products.
+/// through an `Arc`, instead of borrowing them. Elements are `Send` and `Sync`
+/// because the workspace parts an elimination lends hold them and move to the
+/// Rayon workers that run its concurrent base products.
 pub trait FiniteField:
     Sized
     + 'static
@@ -552,6 +552,21 @@ pub trait FiniteField:
     fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let _ = (y, a, x);
         false
+    }
+
+    /// [`try_simd_axpy`](Self::try_simd_axpy) whose base-field products run
+    /// on a lent part; `None` draws [`with_gemm_scratch`](Self::with_gemm_scratch).
+    /// The default delegates to `try_simd_axpy`.
+    #[doc(hidden)]
+    #[inline]
+    fn try_simd_axpy_with_workspace(
+        y: &mut [Self],
+        a: &Self,
+        x: &[Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        let _ = scratch;
+        Self::try_simd_axpy(y, a, x)
     }
 
     /// Packs the row-major `m × k` matrix `a` once and returns a

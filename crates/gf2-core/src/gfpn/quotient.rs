@@ -1898,6 +1898,18 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     /// Panics if the slice lengths differ.
     #[cfg(not(verify_lean))]
     fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
+        Self::try_simd_axpy_with_workspace(y, a, x, None)
+    }
+
+    /// [`try_simd_axpy`](Self::try_simd_axpy) with the base product on
+    /// `scratch`.
+    #[cfg(not(verify_lean))]
+    fn try_simd_axpy_with_workspace(
+        y: &mut [Self],
+        a: &Self,
+        x: &[Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
         assert_eq!(y.len(), x.len(), "axpy: slice lengths differ");
         if x.is_empty() || a.is_zero() {
             return true;
@@ -1936,17 +1948,18 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
             packed.extend_from_slice(&value.coefficients);
         }
         let mut products = vec![zero; R * x.len()];
-        let ran = C::BaseField::with_gemm_scratch(|scratch| {
-            C::BaseField::try_simd_gemm_classical(
-                &map,
-                &packed,
-                R,
-                R,
-                x.len(),
-                &mut products,
-                scratch,
-            )
-        });
+        let ran =
+            crate::field::panel_gemm::with_lent_fields::<C::BaseField, _>(scratch, |scratch| {
+                C::BaseField::try_simd_gemm_classical(
+                    &map,
+                    &packed,
+                    R,
+                    R,
+                    x.len(),
+                    &mut products,
+                    scratch,
+                )
+            });
         if !ran {
             return false;
         }
