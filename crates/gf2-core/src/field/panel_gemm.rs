@@ -896,6 +896,8 @@ pub(crate) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) 
 pub(crate) fn with_prime_gemm_part<W: RetainedWorkspace + Default, R>(
     f: impl FnOnce(Option<&mut WorkspacePart>) -> R,
 ) -> R {
+    #[cfg(any(test, feature = "test-support"))]
+    UNLENT_PRIME_GEMM_CALLS.set(UNLENT_PRIME_GEMM_CALLS.get() + 1);
     let mut f = Some(f);
     let ran = PRIME_GEMM_SCRATCH.try_with(|slot| {
         let mut part = slot.try_borrow_mut().ok()?;
@@ -912,6 +914,20 @@ pub(crate) fn with_prime_gemm_part<W: RetainedWorkspace + Default, R>(
         Ok(Some(result)) => result,
         _ => f.take().expect("the closure ran at most once")(None),
     }
+}
+
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+thread_local! {
+    static UNLENT_PRIME_GEMM_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The prime products and matrix-vector products the calling thread has run
+/// without a lent part, on its prime GEMM scratch or on fresh buffers. The
+/// count only grows.
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+#[must_use]
+pub fn unlent_prime_gemm_calls() -> usize {
+    UNLENT_PRIME_GEMM_CALLS.get()
 }
 
 /// Runs `check` while the calling thread's prime GEMM scratch is borrowed, so

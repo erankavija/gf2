@@ -174,24 +174,25 @@ mod tests {
     use std::{fs, path::Path};
 
     const EXEMPT_CELLS: &[&str] = &[
-        "ARRAY_BYTE_LIMIT",       // Test input limit for sparse I/O.
-        "CHECKOUTS",              // Monotone tally of workspace part checkouts.
-        "CLASSICAL",              // Scoped GF(256) eligibility override.
-        "FIELD",                  // Shared field fixture for polynomial tests.
-        "FIELDMATRIX_NEW_COUNT",  // Worker-wide allocation tally across its tasks.
-        "FORCE_SCALAR",           // Test forces the scalar block GEMM route.
-        "FORCE_SCALAR_BYTE_GEMM", // Test forces the scalar byte GEMM route.
-        "OMIT_GEMM_LOAN",         // Test mode that withholds the lent GEMM part.
-        "SMALL_X_SCRATCH",        // Reusable packed input vector.
-        "SMALL_OUT_SCRATCH",      // Reusable packed output vector.
-        "WORD_SCRATCH",           // Reusable word-prime matvec planes.
-        "WORD_SUMS_SCRATCH",      // Reusable word-prime matvec residues.
-        "INV_COUNT",              // Local arithmetic tally for serial batch tests.
-        "MUL_COUNT",              // Local arithmetic tally for serial batch tests.
-        "MULTI_WAVE_BASE_BATCH",  // Scoped input to base product dispatch.
-        "PRIME_GEMM_SCRATCH",     // Reusable base-prime GEMM and matvec buffers.
-        "RETAINED_WORKSPACE",     // Retained panel buffers and packed-power cache.
-        "SCRATCH",                // Reusable wide Karatsuba workspace.
+        "ARRAY_BYTE_LIMIT",        // Test input limit for sparse I/O.
+        "CHECKOUTS",               // Monotone tally of workspace part checkouts.
+        "CLASSICAL",               // Scoped GF(256) eligibility override.
+        "FIELD",                   // Shared field fixture for polynomial tests.
+        "FIELDMATRIX_NEW_COUNT",   // Worker-wide allocation tally across its tasks.
+        "FORCE_SCALAR",            // Test forces the scalar block GEMM route.
+        "FORCE_SCALAR_BYTE_GEMM",  // Test forces the scalar byte GEMM route.
+        "OMIT_GEMM_LOAN",          // Test mode that withholds the lent GEMM part.
+        "SMALL_X_SCRATCH",         // Reusable packed input vector.
+        "SMALL_OUT_SCRATCH",       // Reusable packed output vector.
+        "WORD_SCRATCH",            // Reusable word-prime matvec planes.
+        "WORD_SUMS_SCRATCH",       // Reusable word-prime matvec residues.
+        "INV_COUNT",               // Local arithmetic tally for serial batch tests.
+        "MUL_COUNT",               // Local arithmetic tally for serial batch tests.
+        "MULTI_WAVE_BASE_BATCH",   // Scoped input to base product dispatch.
+        "PRIME_GEMM_SCRATCH",      // Reusable base-prime GEMM and matvec buffers.
+        "RETAINED_WORKSPACE",      // Retained panel buffers and packed-power cache.
+        "SCRATCH",                 // Reusable wide Karatsuba workspace.
+        "UNLENT_PRIME_GEMM_CALLS", // Monotone tally of prime products without a lent part.
     ];
 
     fn collect_thread_local_statics(dir: &Path, names: &mut Vec<String>) {

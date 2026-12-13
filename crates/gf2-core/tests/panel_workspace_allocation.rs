@@ -719,6 +719,10 @@ support::fresh_tuning_test!(
     {
         nested_tower::keeps_prime_scratch();
     },
+    elimination_lends_nested_and_concurrent_prime_products,
+    {
+        elimination_loans::lends_every_prime_product();
+    },
     warm_lone_gemm_requests_only_its_output,
     {
         install_bound(usize::MAX);
@@ -921,5 +925,120 @@ mod nested_tower {
             let (_, saved) = saved_by_warming(&matrix(n, flat));
             assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
         });
+    }
+}
+
+/// An elimination lends its parts to every prime product it reaches: through
+/// the base products of a tower whose base is an extension, and through the
+/// concurrent base-product batch of a pool.
+mod elimination_loans {
+    use super::*;
+    use gf2_core::field::panel_gemm::{
+        fused_panel_route, panel_route, unlent_prime_gemm_calls, PanelRoute,
+    };
+
+    fn dense<F: ConstField>(n: usize, entry: impl Fn(u64) -> F) -> FieldMatrix<F> {
+        let mut a = FieldMatrix::new(n, n, F::zero());
+        for i in 0..n {
+            for j in 0..n {
+                let x = ((i << 16 | j) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                a.set(i, j, entry(x ^ x >> 31));
+            }
+        }
+        a
+    }
+
+    fn concurrent(route: PanelRoute) -> bool {
+        matches!(
+            route,
+            PanelRoute::Panels {
+                concurrent: true,
+                ..
+            }
+        )
+    }
+
+    /// The unlent prime products of a cold and a warm PLE of `a` on `workers`
+    /// threads, with the factorization and whether the nested Schur product
+    /// over `common::Fq2Small` takes the concurrent batch.
+    fn unlent_ple_products<F: FiniteField + Send + Sync>(
+        workers: usize,
+        a: &FieldMatrix<F>,
+    ) -> (usize, gf2_core::Ple<FieldMatrix<F>>, bool) {
+        let half = a.rows() / 2;
+        let sample = common::Fq2Small::one();
+        let run = || {
+            let batch = concurrent(panel_route(
+                &sample,
+                half,
+                half,
+                half,
+                PanelThreshold::Structural,
+            )) && concurrent(fused_panel_route(
+                &sample,
+                half,
+                half,
+                half,
+                PanelThreshold::Structural,
+            ));
+            release_thread_scratch();
+            let cold = a.clone().ple();
+            let warm = a.clone().ple();
+            assert_eq!(cold, warm);
+            (warm, batch)
+        };
+        #[cfg(feature = "parallel")]
+        {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let tally = || {
+                pool.broadcast(|_| unlent_prime_gemm_calls())
+                    .iter()
+                    .sum::<usize>()
+            };
+            let before = tally();
+            let (ple, batch) = pool.install(run);
+            (tally() - before, ple, batch)
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = workers;
+            let before = unlent_prime_gemm_calls();
+            let (ple, batch) = run();
+            (unlent_prime_gemm_calls() - before, ple, batch)
+        }
+    }
+
+    pub(super) fn lends_every_prime_product() {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        // Route the Schur updates through coefficient panels.
+        selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
+        selectors.gemm = selectors
+            .gemm
+            .with_panel_workspace_retention_bytes(Some(usize::MAX));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        let n = 128;
+        let fp = |x: u64| Fp::<7>::new(x % 7);
+        let quadratic = dense(n, |x| common::Fq2Small::new(fp(x), fp(x >> 8)));
+        let sextic = dense(n, |x| {
+            common::fq6_from_flat(std::array::from_fn(|i| (x >> (8 * i)) % 7))
+        });
+        let mut factors = (None, None);
+        for workers in [1, 6] {
+            let pool = cfg!(feature = "parallel") && workers > 1;
+            let (unlent, ple, batch) = unlent_ple_products(workers, &quadratic);
+            assert_eq!(batch, pool, "{workers} workers");
+            assert_eq!(unlent, 0, "GF(7^2) PLE on {workers} workers");
+            assert_eq!(*factors.0.get_or_insert(ple.clone()), ple);
+            // Its Schur products run over GF(7^2), whose products run over F_7.
+            let (unlent, ple, _) = unlent_ple_products(workers, &sextic);
+            assert_eq!(unlent, 0, "GF(7^6) tower PLE on {workers} workers");
+            assert_eq!(*factors.1.get_or_insert(ple.clone()), ple);
+        }
     }
 }
