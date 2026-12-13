@@ -893,7 +893,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// Returns `None` otherwise.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn simd_ple_panel_lane() -> Option<PlePanelLane> {
+    fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<PlePanelLane> {
         simd_ops::fp_ple_panel_lane::<P>()
     }
 }

@@ -3,17 +3,38 @@
 use super::byte_table::{
     classical_capability, gemm_bytes, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
+use super::newton_john::{PackedResidue, TypeWitness};
 use super::wide_config::scalar_dispatch;
-use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut};
+use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, UnitDiag};
 use crate::field::FiniteField;
+use gf2_kernels_simd::gf256_region::{Gf256RegionFns, SplitTable};
 
 /// Byte conversion is valid after the carrier admits its degree and width.
-pub(super) trait ByteCarrier: FiniteField {
+/// A runtime carrier's hooks check its witness before entering this module.
+pub(super) trait ByteCarrier: PackedResidue {
     const QUARTIC_REDUCTION: Option<u8> = None;
     const ELIGIBLE: bool;
-    fn tables() -> &'static Gf256SplitTables;
+    fn tables(w: Self::Witness<'_>) -> &'static Gf256SplitTables;
     fn byte(&self) -> u8;
-    fn element(byte: u8) -> Self;
+    fn element(w: Self::Witness<'_>, byte: u8) -> Self;
+
+    /// Whether `self` belongs to the field `w` identifies. A carrier whose
+    /// type fixes the field has no other.
+    #[inline]
+    fn in_field(&self, _w: Self::Witness<'_>) -> bool {
+        true
+    }
+
+    /// Stores, or with `ADD` accumulates, the element numbered `byte`.
+    #[inline]
+    fn set_byte<const ADD: bool>(&mut self, w: Self::Witness<'_>, byte: u8) {
+        let element = Self::element(w, byte);
+        if ADD {
+            *self += element;
+        } else {
+            *self = element;
+        }
+    }
 }
 
 impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mWide<N, Cfg> {
@@ -23,13 +44,13 @@ impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mW
         None
     };
     const ELIGIBLE: bool = N == 1 && Cfg::M == 8 && !scalar_dispatch::<N, Cfg>();
-    fn tables() -> &'static Gf256SplitTables {
+    fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
         super::byte_table::split_tables(Cfg::MODULUS[0] as u8)
     }
     fn byte(&self) -> u8 {
         self.words()[0] as u8
     }
-    fn element(byte: u8) -> Self {
+    fn element(_: TypeWitness<Self>, byte: u8) -> Self {
         Self::from_u64(u64::from(byte))
     }
 }
@@ -41,13 +62,13 @@ impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
         None
     };
     const ELIGIBLE: bool = Cfg::M == 8 && !scalar_dispatch::<1, Cfg>();
-    fn tables() -> &'static Gf256SplitTables {
+    fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
         Self::tables()
     }
     fn byte(&self) -> u8 {
         self.value()
     }
-    fn element(byte: u8) -> Self {
+    fn element(_: TypeWitness<Self>, byte: u8) -> Self {
         Self::new(byte)
     }
 }
@@ -87,25 +108,40 @@ impl<F: FiniteField> crate::field::panel_gemm::RetainedWorkspace for Scratch<F> 
 }
 
 /// Runs `f` on the scratch lent by the caller, or on fresh buffers.
-pub(super) fn with_scratch<F: FiniteField, R>(
+/// Passing `witness` as an argument keeps a const carrier's zero-sized
+/// witness out of the closure's captures.
+pub(super) fn with_scratch<F: FiniteField, W, R>(
     lent: Option<&mut crate::field::panel_gemm::WorkspacePart>,
-    f: impl FnOnce(&mut Scratch<F>) -> R,
+    witness: W,
+    f: impl FnOnce(W, &mut Scratch<F>) -> R,
 ) -> R {
     match lent {
-        Some(part) => f(part.get()),
-        None => f(&mut Scratch::default()),
+        Some(part) => f(witness, part.get()),
+        None => f(witness, &mut Scratch::default()),
     }
 }
 
-/// Appends the bytes of `view` in row-major order.
-fn pack<F: ByteCarrier>(view: &MatView<'_, F>, packed: &mut Vec<u8>) {
+/// Whether every element of `view` belongs to the field `w` identifies.
+pub(super) fn view_in_field<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>) -> bool {
+    (0..view.rows()).all(|i| view.row_slice(i).iter().all(|v| v.in_field(w)))
+}
+
+/// Appends the bytes of `view` in row-major order and reports whether every
+/// element belongs to the field `w` identifies.
+fn pack<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>, packed: &mut Vec<u8>) -> bool {
     packed.reserve(view.rows() * view.cols());
+    let mut in_field = true;
     for i in 0..view.rows() {
-        packed.extend(view.row_slice(i).iter().map(F::byte));
+        packed.extend(view.row_slice(i).iter().map(|v| {
+            in_field &= v.in_field(w);
+            v.byte()
+        }));
     }
+    in_field
 }
 
 pub(super) fn schur<F: ByteCarrier>(
+    w: F::Witness<'_>,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
@@ -123,18 +159,22 @@ pub(super) fn schur<F: ByteCarrier>(
     // Local vectors keep their lengths in registers across the pushes.
     let [mut left, mut right, mut product] = std::mem::take(&mut scratch.bytes);
     left.clear();
-    pack(a, &mut left);
+    let mut in_field = pack(w, a, &mut left);
     // An aligned right operand spares `gemm_bytes` its aligning copy.
     let strip = crate::gf256_region(false).gemm_strip;
     right.clear();
     right.reserve(k * n + strip - 1);
     let offset = right.as_ptr().align_offset(strip);
     right.resize(offset, 0);
-    pack(b, &mut right);
+    in_field &= pack(w, b, &mut right);
+    if !in_field {
+        scratch.bytes = [left, right, product];
+        return false;
+    }
     // `gemm_bytes` zeroes the product itself.
     product.resize(m * n, 0);
     gemm_bytes(
-        F::tables(),
+        F::tables(w),
         &GemmShape { m, k, n },
         Gf256GemmBlocking::structural(),
         &left,
@@ -148,24 +188,28 @@ pub(super) fn schur<F: ByteCarrier>(
             .iter_mut()
             .zip(&product[i * n..(i + 1) * n])
         {
-            *dst += F::element(p);
+            dst.set_byte::<true>(w, p);
         }
     }
     scratch.bytes = [left, right, product];
     true
 }
 
+/// Runs a panel PLE on the packed window, returning its rank, or `None` before
+/// any write when an element of the window lies outside the field `w`
+/// identifies.
 pub(super) fn ple_panel<F: ByteCarrier>(
+    w: F::Witness<'_>,
     matrix: &mut [F],
     stride: usize,
     cols: std::ops::Range<usize>,
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
     scratch: &mut Scratch<F>,
-) -> usize {
+) -> Option<usize> {
     let (m, width) = (perm.len(), cols.len());
     if m == 0 || width == 0 {
-        return 0;
+        return Some(0);
     }
     let region = crate::gf256_region(false);
     let strip = region.gemm_strip;
@@ -185,17 +229,23 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     storage.resize(width * pitch + strip, 0);
     let skip = (storage.as_ptr().align_offset(strip) + strip / 2) % strip;
     let panel = &mut storage[skip..skip + width * pitch];
+    let mut in_field = true;
     for (i, row) in matrix.chunks_exact(stride).take(m).enumerate() {
         for (column, v) in panel.chunks_exact_mut(pitch).zip(&row[cols.clone()]) {
+            in_field &= v.in_field(w);
             column[i] = v.byte();
         }
+    }
+    if !in_field {
+        scratch.panel = storage;
+        return None;
     }
     let small;
     let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {
         small = super::byte_table::build::<16>(reduction);
         &small
     } else {
-        F::tables()
+        F::tables(w)
     };
     let mut rank = 0;
     for col in 0..width {
@@ -213,7 +263,10 @@ pub(super) fn ple_panel<F: ByteCarrier>(
             perm.swap(rank, p);
         }
         let (left, right) = panel.split_at_mut((col + 1) * pitch);
-        let inv = F::element(left[start]).inv().expect("nonzero pivot").byte();
+        let inv = F::element(w, left[start])
+            .inv()
+            .expect("nonzero pivot")
+            .byte();
         let factors = &mut left[start + 1..col * pitch + m];
         (region.scale)(&tables[usize::from(inv)], factors);
         for column in right.chunks_exact_mut(pitch) {
@@ -234,11 +287,11 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     }
     for (i, row) in matrix.chunks_exact_mut(stride).take(m).enumerate() {
         for (dst, column) in row[cols.clone()].iter_mut().zip(panel.chunks_exact(pitch)) {
-            *dst = F::element(column[i]);
+            dst.set_byte::<false>(w, column[i]);
         }
     }
     scratch.panel = storage;
-    rank
+    Some(rank)
 }
 
 /// Solves an admitted triangular leaf with one pack of its right-hand sides.
@@ -247,14 +300,14 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: &mut Scratch<F>,
-    diagonal: crate::field::matrix::UnitDiag,
+    diagonal: UnitDiag,
 ) -> Option<()> {
     use crate::field::{CoordinateLayout, PlePanelLane, PresentationCoordinates};
 
     let (m, n) = (a.rows(), b.cols());
     let degree = F::cardinality_log2_hint()? as usize;
     if !matches!(degree, 4 | 8)
-        || F::simd_ple_panel_lane() != Some(PlePanelLane::Byte)
+        || F::simd_ple_panel_lane(None) != Some(PlePanelLane::Byte)
         || m == 0
         || n == 0
         || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
@@ -305,29 +358,9 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
             rhs.push(codec.encode_u16_unchecked(v)? as u8);
         }
     }
-    for step in 0..m {
-        let i = if UPPER { m - 1 - step } else { step };
-        let (before, tail) = rhs.split_at_mut(i * n);
-        let (pivot, after) = tail.split_at_mut(n);
-        let diag = &a.row_slice(i)[i];
-        if diagonal == crate::field::matrix::UnitDiag::Stored && !diag.is_one() {
-            let inv = diag.inv().unwrap_or_else(|| {
-                let op = if UPPER { "trsm_upper" } else { "trsm_lower" };
-                panic!("{op}: zero pivot at A[{i}, {i}] = 0 — matrix is singular");
-            });
-            (region.scale)(
-                &tables[usize::from(codec.encode_u16_unchecked(&inv)?)],
-                pivot,
-            );
-        }
-        let (start, remaining) = if UPPER { (0, before) } else { (i + 1, after) };
-        for (k, row) in remaining.chunks_exact_mut(n).enumerate() {
-            let coeff = codec.encode_u16_unchecked(&a.row_slice(start + k)[i])?;
-            if coeff != 0 {
-                (region.mul_add)(&tables[usize::from(coeff)], pivot, row);
-            }
-        }
-    }
+    substitute::<F, UPPER>(a, &mut rhs, n, tables, region, diagonal, |v| {
+        codec.encode_u16_unchecked(v)
+    })?;
     for (i, row) in rhs.chunks_exact(n).enumerate() {
         for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
             dst.clone_from(&table[usize::from(v)]);
@@ -336,4 +369,95 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     scratch.elements = elements;
     scratch.bytes[0] = rhs;
     Some(())
+}
+
+/// Solves `a · x = rhs` in place on the packed right-hand sides `rhs`, `n`
+/// bytes per row, numbering the elements of `a` by `encode`. Declines with
+/// `None` where `encode` does.
+///
+/// Not inlined: inside its callers the loop's live values raise the register
+/// pressure of their pack and scatter loops.
+#[inline(never)]
+fn substitute<F: FiniteField, const UPPER: bool>(
+    a: &MatView<'_, F>,
+    rhs: &mut [u8],
+    n: usize,
+    tables: &[SplitTable],
+    region: &Gf256RegionFns,
+    diagonal: UnitDiag,
+    encode: impl Fn(&F) -> Option<u16>,
+) -> Option<()> {
+    let m = a.rows();
+    for step in 0..m {
+        let i = if UPPER { m - 1 - step } else { step };
+        let (before, tail) = rhs.split_at_mut(i * n);
+        let (pivot, after) = tail.split_at_mut(n);
+        let diag = &a.row_slice(i)[i];
+        if diagonal == UnitDiag::Stored && !diag.is_one() {
+            let inv = diag.inv().unwrap_or_else(|| {
+                let op = if UPPER { "trsm_upper" } else { "trsm_lower" };
+                panic!("{op}: zero pivot at A[{i}, {i}] = 0 — matrix is singular");
+            });
+            (region.scale)(&tables[usize::from(encode(&inv)?)], pivot);
+        }
+        let (start, remaining) = if UPPER { (0, before) } else { (i + 1, after) };
+        for (k, row) in remaining.chunks_exact_mut(n).enumerate() {
+            let coeff = encode(&a.row_slice(start + k)[i])?;
+            if coeff != 0 {
+                (region.mul_add)(&tables[usize::from(coeff)], pivot, row);
+            }
+        }
+    }
+    Some(())
+}
+
+/// Solves a GF(2^8) triangular leaf of a carrier whose field `w` identifies,
+/// with one pack of its right-hand sides. Declines before any write unless
+/// `b` and the triangle of `a` the solve reads lie in that field.
+pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
+    w: F::Witness<'_>,
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    scratch: &mut Scratch<F>,
+    diagonal: UnitDiag,
+) -> bool {
+    let (m, n) = (a.rows(), b.cols());
+    if !F::ELIGIBLE
+        || panel_lane::<F>().is_none()
+        || m == 0
+        || n == 0
+        || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
+    {
+        return false;
+    }
+    // Row `i` of `a` contributes its diagonal entry when stored, and its
+    // entries right of the diagonal (`UPPER`) or left of it.
+    let stored = usize::from(diagonal == UnitDiag::Stored);
+    let a_in_field = (0..m).all(|i| {
+        let row = a.row_slice(i);
+        let read = if UPPER {
+            &row[i + 1 - stored..m]
+        } else {
+            &row[..i + stored]
+        };
+        read.iter().all(|v| v.in_field(w))
+    });
+    let mut rhs = std::mem::take(&mut scratch.bytes[0]);
+    rhs.clear();
+    if !(a_in_field && pack(w, &b.as_view(), &mut rhs)) {
+        scratch.bytes[0] = rhs;
+        return false;
+    }
+    let region = crate::gf256_region(false);
+    let solved = substitute::<F, UPPER>(a, &mut rhs, n, F::tables(w), region, diagonal, |v| {
+        Some(u16::from(v.byte()))
+    });
+    debug_assert!(solved.is_some());
+    for (i, row) in rhs.chunks_exact(n).enumerate() {
+        for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
+            dst.set_byte::<false>(w, v);
+        }
+    }
+    scratch.bytes[0] = rhs;
+    true
 }

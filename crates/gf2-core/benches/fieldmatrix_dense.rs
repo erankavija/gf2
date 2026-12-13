@@ -1,4 +1,8 @@
 //! Single-call dense driver for the paired reference window.
+//! Set `GF2_DENSE_COMPARE_GF256=1` for the three GF(2^8) elimination arms and
+//! the `construct` cell; without it the driver's default arms are unchanged.
+//! `GF2_DENSE_ARM_ROTATION=R` starts the arms at position `R mod 3`, so a
+//! caller alternates which arm runs first across rounds.
 
 use std::hint::black_box;
 use std::process::ExitCode;
@@ -10,7 +14,7 @@ use gf2_core::bench_seed::{
 };
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::{FieldVec, FiniteField};
-use gf2_core::gf2m::{Gf2mByte, Gf2mWideConfig};
+use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 
@@ -29,6 +33,8 @@ enum Operation {
     Charpoly,
     Minpoly,
     Fgemm,
+    /// Builds and drops the input matrix; valid only with `GF2_DENSE_COMPARE_GF256=1`.
+    Construct,
 }
 
 impl Operation {
@@ -43,6 +49,7 @@ impl Operation {
             "charpoly" => Some(Self::Charpoly),
             "minpoly" => Some(Self::Minpoly),
             "fgemm" => Some(Self::Fgemm),
+            "construct" => Some(Self::Construct),
             _ => None,
         }
     }
@@ -54,6 +61,9 @@ struct Cell<'a> {
     order: usize,
     seed: u64,
     smoke: bool,
+    /// Times the drop of the consumed input and the produced result, for the
+    /// comparison arms.
+    timed_drops: bool,
 }
 
 fn dump(values: impl IntoIterator<Item = u64>) {
@@ -80,15 +90,37 @@ impl Cell<'_> {
         operation: impl FnOnce() -> Option<T>,
         emit: impl FnOnce(T),
     ) -> ExitCode {
+        self.measure_held(label, (), |_| operation(), |result, _| emit(result))
+    }
+
+    /// Times `operation` on `held`. With `timed_drops` outside smoke mode the
+    /// timer also covers the drop of `held` and of the result.
+    fn measure_held<H, T>(
+        &self,
+        label: &str,
+        held: H,
+        operation: impl FnOnce(&mut Option<H>) -> Option<T>,
+        emit: impl FnOnce(T, Option<H>),
+    ) -> ExitCode {
+        let mut held = Some(held);
         let start = Instant::now();
-        let result = black_box(operation());
-        let ns = start.elapsed().as_nanos();
-        let Some(result) = result else {
+        let result = black_box(operation(&mut held));
+        let (found, ns, emit_args) = if self.timed_drops && !self.smoke {
+            drop(held);
+            let found = result.is_some();
+            drop(result);
+            (found, start.elapsed().as_nanos(), None)
+        } else {
+            let ns = start.elapsed().as_nanos();
+            (result.is_some(), ns, result.map(|r| (r, held)))
+        };
+        if !found {
             eprintln!("seeded uniform input is singular");
             return ExitCode::from(3);
-        };
+        }
         if self.smoke {
-            emit(result);
+            let (result, held) = emit_args.expect("result of a smoke run");
+            emit(result, held);
         } else {
             let Self {
                 token, order, seed, ..
@@ -97,6 +129,7 @@ impl Cell<'_> {
             let work = match self.operation {
                 Operation::Minpoly => side.powi(4),
                 Operation::Fgemm => 2.0 * side.powi(3),
+                Operation::Construct => side.powi(2),
                 _ => side.powi(3),
             };
             let throughput = work * 1e9 / ns as f64;
@@ -120,10 +153,11 @@ impl Cell<'_> {
         match self.operation {
             Operation::Pluq => {
                 let source = self.smoke.then(|| matrix.clone());
-                self.measure(
+                self.measure_held(
                     label,
-                    || Some(matrix.ple()),
-                    |factors| {
+                    matrix,
+                    |held| Some(held.take().expect("held input").ple()),
+                    |factors, _| {
                         let rank = factors.rank();
                         let (permutation, lower, echelon) = factors.into_factors();
                         assert_eq!(
@@ -136,11 +170,12 @@ impl Cell<'_> {
                 )
             }
             // NTL's `gauss` returns the echelon form and rank without a transform.
-            Operation::Ref => self.measure(
+            Operation::Ref => self.measure_held(
                 label,
-                || Some(matrix.echelon_form()),
-                |(echelon, rank)| {
-                    let zero = matrix.get(0, 0).zero_like();
+                matrix,
+                |held| Some(held.as_ref().expect("held input").echelon_form()),
+                |(echelon, rank), matrix| {
+                    let zero = matrix.expect("held input").get(0, 0).zero_like();
                     let nonzero = (0..echelon.rows())
                         .filter(|&row| echelon.row(row).iter().any(|value| *value != zero))
                         .count();
@@ -148,49 +183,57 @@ impl Cell<'_> {
                     dump_matrix(&echelon, residue);
                 },
             ),
-            Operation::RrefWithTransform => self.measure(
+            Operation::RrefWithTransform => self.measure_held(
                 label,
-                || Some(matrix.rref_with_transform()),
-                |(transform, echelon)| {
+                matrix,
+                |held| Some(held.as_ref().expect("held input").rref_with_transform()),
+                |(transform, echelon), matrix| {
                     assert!(
-                        gemm(&transform, &matrix) == echelon,
+                        gemm(&transform, &matrix.expect("held input")) == echelon,
                         "wrong echelon transform"
                     );
                     dump_matrix(&echelon, residue);
                 },
             ),
-            Operation::Rref => self.measure(
+            Operation::Rref => self.measure_held(
                 label,
-                || Some(matrix.rref()),
-                |(reduced, _)| dump_matrix(&reduced, residue),
+                matrix,
+                |held| Some(held.as_ref().expect("held input").rref()),
+                |(reduced, _), _| dump_matrix(&reduced, residue),
             ),
-            Operation::Invert => {
-                self.measure(label, || matrix.inv(), |inv| dump_matrix(&inv, residue))
-            }
+            Operation::Invert => self.measure_held(
+                label,
+                matrix,
+                |held| held.as_ref().expect("held input").inv(),
+                |inv, _| dump_matrix(&inv, residue),
+            ),
             Operation::Solve => {
                 let rhs = fill_vector(self.order, self.seed ^ RHS_SALT);
                 if self.smoke {
                     dump(rhs.as_slice().iter().cloned().map(residue));
                 }
-                self.measure(
+                self.measure_held(
                     label,
-                    || matrix.solve(&rhs),
-                    |x| {
+                    matrix,
+                    |held| held.as_ref().expect("held input").solve(&rhs),
+                    |x, _| {
                         dump(x.as_slice().iter().cloned().map(residue));
                     },
                 )
             }
-            Operation::Charpoly | Operation::Minpoly => self.measure(
+            Operation::Charpoly | Operation::Minpoly => self.measure_held(
                 label,
-                || {
+                matrix,
+                |held| {
+                    let matrix = held.as_ref().expect("held input");
                     Some(match self.operation {
                         Operation::Charpoly => matrix.charpoly(),
                         _ => matrix.minpoly(),
                     })
                 },
-                |poly| dump(poly.iter().cloned().map(residue)),
+                |poly, _| dump(poly.iter().cloned().map(residue)),
             ),
-            Operation::Fgemm => usage(),
+            Operation::Fgemm | Operation::Construct => usage(),
         }
     }
 
@@ -253,6 +296,66 @@ impl Cell<'_> {
             gf2m_wide_1_vec_from_seed::<C>,
             |value| value.words()[0],
         )
+    }
+
+    fn compare_gf256(&self) -> ExitCode {
+        let n = self.order;
+        let mut state = self.seed;
+        let bytes: Vec<_> = (0..n * n).map(|_| splitmix64(&mut state) as u8).collect();
+        let field = Gf2mField::new(8, 0x11d);
+        let construct = matches!(self.operation, Operation::Construct);
+        macro_rules! arm {
+            ($label:literal, $element:expr, $residue:expr) => {
+                || {
+                    let build = || {
+                        FieldMatrix::from_row_major(
+                            n,
+                            n,
+                            bytes.iter().copied().map($element).collect(),
+                        )
+                    };
+                    if construct {
+                        // The timer covers the drop of what the call built.
+                        return self.measure(
+                            $label,
+                            || {
+                                drop(black_box(build()));
+                                Some(())
+                            },
+                            drop,
+                        );
+                    }
+                    Cell {
+                        timed_drops: true,
+                        ..*self
+                    }
+                    .field($label, build(), |_, _| unreachable!(), $residue)
+                }
+            };
+        }
+        let arms: [&dyn Fn() -> ExitCode; 3] = [
+            &arm!("Gf2mField", |byte| field.element(u64::from(byte)), |v| v
+                .value()),
+            &arm!("Gf256<Poly11d>", Gf256::<Poly11d>::new, |v| u64::from(
+                v.value()
+            )),
+            &arm!(
+                "Gf2mWide",
+                |byte| Gf2mWide::<1, Poly11d>::from_u64(u64::from(byte)),
+                |v| v.words()[0]
+            ),
+        ];
+        let rotation = std::env::var("GF2_DENSE_ARM_ROTATION")
+            .ok()
+            .and_then(|r| r.parse::<usize>().ok())
+            .unwrap_or(0);
+        for i in 0..arms.len() {
+            let status = arms[(i + rotation) % arms.len()]();
+            if status != ExitCode::SUCCESS {
+                return status;
+            }
+        }
+        ExitCode::SUCCESS
     }
 
     fn binary(&self) -> ExitCode {
@@ -359,6 +462,7 @@ fn main() -> ExitCode {
         order,
         seed,
         smoke: mode == "--dense-smoke",
+        timed_drops: false,
     };
     macro_rules! comparison_primes {
         ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
@@ -371,7 +475,17 @@ fn main() -> ExitCode {
     match field {
         2 => cell.binary(),
         0x13 => cell.byte_extension::<BinaryModulus<4, 0x3>>("GF(2^4)"),
-        0x11d => cell.extension::<BinaryModulus<8, 0x1d>>("GF(2^8)"),
+        0x11d
+            if !cell.smoke
+                && matches!(
+                    operation,
+                    Operation::Pluq | Operation::Rref | Operation::Invert | Operation::Construct
+                )
+                && std::env::var("GF2_DENSE_COMPARE_GF256").as_deref() == Ok("1") =>
+        {
+            cell.compare_gf256()
+        }
+        0x11d => cell.extension::<Poly11d>("GF(2^8)"),
         0x1002d => cell.extension::<BinaryModulus<16, 0x2d>>("GF(2^16)"),
         0x100008299 => cell.extension::<BinaryModulus<32, 0x8299>>("GF(2^32)"),
         _ => usage(),

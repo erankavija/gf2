@@ -1,12 +1,13 @@
 //! Shared dense elimination checks for packed GF(2) and generic field matrices.
 
 use std::fmt::Debug;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use gf2_core::alg::m4rm;
 use gf2_core::bench_seed::{field_matrix_from_seed, field_matrix_with_rank_from_seed};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::{ConstField, FieldIdentity, FieldVec};
-use gf2_core::gf2m::{Gf256, Poly11d};
+use gf2_core::gf2m::{Gf256, Gf2mElement, Gf2mField, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 use gf2_core::{BitVec, PivotOrder, Rref};
@@ -19,8 +20,8 @@ trait EliminationUnderTest {
     type Vector: Debug + PartialEq;
     type Element: Debug + PartialEq;
 
-    fn zero() -> Self::Element;
-    fn one() -> Self::Element;
+    fn zero(&self) -> Self::Element;
+    fn one(&self) -> Self::Element;
     fn from_fn(
         rows: usize,
         cols: usize,
@@ -29,11 +30,11 @@ trait EliminationUnderTest {
     fn shape(a: &Self::Matrix) -> (usize, usize);
     fn entry(a: &Self::Matrix, row: usize, col: usize) -> Self::Element;
     fn vector_entry(v: &Self::Vector, col: usize) -> Self::Element;
-    fn zero_vector(len: usize) -> Self::Vector;
-    fn random_vector(len: usize, seed: u64) -> Self::Vector;
-    fn random_dense(rows: usize, cols: usize, seed: u64) -> Self::Matrix;
-    fn with_rank(rows: usize, cols: usize, rank: usize, seed: u64) -> Self::Matrix;
-    fn identity(order: usize) -> Self::Matrix;
+    fn zero_vector(&self, len: usize) -> Self::Vector;
+    fn random_vector(&self, len: usize, seed: u64) -> Self::Vector;
+    fn random_dense(&self, rows: usize, cols: usize, seed: u64) -> Self::Matrix;
+    fn with_rank(&self, rows: usize, cols: usize, rank: usize, seed: u64) -> Self::Matrix;
+    fn identity(&self, order: usize) -> Self::Matrix;
     fn transpose(a: &Self::Matrix) -> Self::Matrix;
     fn matmul(a: &Self::Matrix, b: &Self::Matrix) -> Self::Matrix;
     fn matvec(a: &Self::Matrix, x: &Self::Vector) -> Self::Vector;
@@ -42,24 +43,31 @@ trait EliminationUnderTest {
     fn rref_with_metadata(a: &Self::Matrix) -> Rref<Self::Matrix>;
     fn inv(a: &Self::Matrix) -> Option<Self::Matrix>;
     fn solve(a: &Self::Matrix, b: &Self::Vector) -> Option<Self::Vector>;
+    fn has_nullspace_witness(a: &Self::Matrix) -> bool;
     fn nullspace(a: &Self::Matrix) -> Vec<Self::Vector>;
 }
 
-impl EliminationUnderTest for BitMatrix {
-    type Matrix = Self;
+struct BitFixture;
+
+impl EliminationUnderTest for BitFixture {
+    type Matrix = BitMatrix;
     type Vector = BitVec;
     type Element = bool;
 
-    fn zero() -> bool {
+    fn zero(&self) -> bool {
         false
     }
 
-    fn one() -> bool {
+    fn one(&self) -> bool {
         true
     }
 
-    fn from_fn(rows: usize, cols: usize, mut entry: impl FnMut(usize, usize) -> bool) -> Self {
-        let mut a = Self::zeros(rows, cols);
+    fn from_fn(
+        rows: usize,
+        cols: usize,
+        mut entry: impl FnMut(usize, usize) -> bool,
+    ) -> Self::Matrix {
+        let mut a = BitMatrix::zeros(rows, cols);
         for row in 0..rows {
             for col in 0..cols {
                 a.set(row, col, entry(row, col));
@@ -68,11 +76,11 @@ impl EliminationUnderTest for BitMatrix {
         a
     }
 
-    fn shape(a: &Self) -> (usize, usize) {
+    fn shape(a: &Self::Matrix) -> (usize, usize) {
         (a.rows(), a.cols())
     }
 
-    fn entry(a: &Self, row: usize, col: usize) -> bool {
+    fn entry(a: &Self::Matrix, row: usize, col: usize) -> bool {
         a.get(row, col)
     }
 
@@ -80,169 +88,186 @@ impl EliminationUnderTest for BitMatrix {
         v.get(col)
     }
 
-    fn zero_vector(len: usize) -> BitVec {
+    fn zero_vector(&self, len: usize) -> BitVec {
         BitVec::zeros(len)
     }
 
-    fn random_vector(len: usize, seed: u64) -> BitVec {
+    fn random_vector(&self, len: usize, seed: u64) -> BitVec {
         BitVec::random_seeded(len, seed)
     }
 
-    fn random_dense(rows: usize, cols: usize, seed: u64) -> Self {
-        Self::random_seeded(rows, cols, seed)
+    fn random_dense(&self, rows: usize, cols: usize, seed: u64) -> Self::Matrix {
+        BitMatrix::random_seeded(rows, cols, seed)
     }
 
-    fn with_rank(rows: usize, cols: usize, rank: usize, seed: u64) -> Self {
+    fn with_rank(&self, rows: usize, cols: usize, rank: usize, seed: u64) -> Self::Matrix {
         let a = field_matrix_with_rank_from_seed(&Fp::<2>::zero(), rows, cols, rank, seed);
         Self::from_fn(rows, cols, |row, col| a.get(row, col).value() != 0)
     }
 
-    fn identity(order: usize) -> Self {
-        Self::identity(order)
+    fn identity(&self, order: usize) -> Self::Matrix {
+        BitMatrix::identity(order)
     }
 
-    fn transpose(a: &Self) -> Self {
+    fn transpose(a: &Self::Matrix) -> Self::Matrix {
         a.transpose()
     }
 
-    fn matmul(a: &Self, b: &Self) -> Self {
+    fn matmul(a: &Self::Matrix, b: &Self::Matrix) -> Self::Matrix {
         m4rm::multiply(a, b)
     }
 
-    fn matvec(a: &Self, x: &BitVec) -> BitVec {
+    fn matvec(a: &Self::Matrix, x: &BitVec) -> BitVec {
         a.matvec(x)
     }
 
-    fn rank(a: &Self) -> usize {
+    fn rank(a: &Self::Matrix) -> usize {
         a.rank()
     }
 
-    fn rref(a: &Self) -> (Self, usize) {
+    fn rref(a: &Self::Matrix) -> (Self::Matrix, usize) {
         a.rref()
     }
 
-    fn rref_with_metadata(a: &Self) -> Rref<Self> {
+    fn rref_with_metadata(a: &Self::Matrix) -> Rref<Self::Matrix> {
         a.rref_with_metadata()
     }
 
-    fn inv(a: &Self) -> Option<Self> {
+    fn inv(a: &Self::Matrix) -> Option<Self::Matrix> {
         a.inv()
     }
 
-    fn solve(a: &Self, b: &BitVec) -> Option<BitVec> {
+    fn solve(a: &Self::Matrix, b: &BitVec) -> Option<BitVec> {
         a.solve(b)
     }
 
-    fn nullspace(a: &Self) -> Vec<BitVec> {
+    fn has_nullspace_witness(_: &Self::Matrix) -> bool {
+        true
+    }
+
+    fn nullspace(a: &Self::Matrix) -> Vec<BitVec> {
         a.nullspace()
     }
 }
 
-impl<F: ConstField + FieldIdentity> EliminationUnderTest for FieldMatrix<F> {
-    type Matrix = Self;
+struct FieldFixture<F>(F);
+
+impl<F: FieldIdentity> EliminationUnderTest for FieldFixture<F> {
+    type Matrix = FieldMatrix<F>;
     type Vector = FieldVec<F>;
     type Element = F;
 
-    fn zero() -> F {
-        F::zero()
+    fn zero(&self) -> F {
+        self.0.zero_like()
     }
 
-    fn one() -> F {
-        F::one()
+    fn one(&self) -> F {
+        self.0.one_like()
     }
 
-    fn from_fn(rows: usize, cols: usize, mut entry: impl FnMut(usize, usize) -> F) -> Self {
+    fn from_fn(rows: usize, cols: usize, mut entry: impl FnMut(usize, usize) -> F) -> Self::Matrix {
         let cells = (0..rows * cols).map(|i| entry(i / cols, i % cols));
-        Self::from_row_major(rows, cols, cells.collect())
+        FieldMatrix::from_row_major(rows, cols, cells.collect())
     }
 
-    fn shape(a: &Self) -> (usize, usize) {
+    fn shape(a: &Self::Matrix) -> (usize, usize) {
         a.shape()
     }
 
-    fn entry(a: &Self, row: usize, col: usize) -> F {
+    fn entry(a: &Self::Matrix, row: usize, col: usize) -> F {
         a.get(row, col)
     }
 
     fn vector_entry(v: &FieldVec<F>, col: usize) -> F {
-        *v.get(col)
+        v.get(col).clone()
     }
 
-    fn zero_vector(len: usize) -> FieldVec<F> {
-        FieldVec::zeros(len)
+    fn zero_vector(&self, len: usize) -> FieldVec<F> {
+        FieldVec::zeros_from(len, &self.0)
     }
 
-    fn random_vector(len: usize, seed: u64) -> FieldVec<F> {
-        Self::random_dense(1, len, seed).into_row_major()
+    fn random_vector(&self, len: usize, seed: u64) -> FieldVec<F> {
+        self.random_dense(1, len, seed).into_row_major()
     }
 
-    fn random_dense(rows: usize, cols: usize, seed: u64) -> Self {
-        field_matrix_from_seed(&F::zero(), rows, cols, seed)
+    fn random_dense(&self, rows: usize, cols: usize, seed: u64) -> Self::Matrix {
+        field_matrix_from_seed(&self.0, rows, cols, seed)
     }
 
-    fn with_rank(rows: usize, cols: usize, rank: usize, seed: u64) -> Self {
-        field_matrix_with_rank_from_seed(&F::zero(), rows, cols, rank, seed)
+    fn with_rank(&self, rows: usize, cols: usize, rank: usize, seed: u64) -> Self::Matrix {
+        field_matrix_with_rank_from_seed(&self.0, rows, cols, rank, seed)
     }
 
-    fn identity(order: usize) -> Self {
-        Self::identity(order)
+    fn identity(&self, order: usize) -> Self::Matrix {
+        Self::from_fn(order, order, |row, col| {
+            if row == col {
+                self.one()
+            } else {
+                self.zero()
+            }
+        })
     }
 
-    fn transpose(a: &Self) -> Self {
+    fn transpose(a: &Self::Matrix) -> Self::Matrix {
         a.transpose()
     }
 
-    fn matmul(a: &Self, b: &Self) -> Self {
+    fn matmul(a: &Self::Matrix, b: &Self::Matrix) -> Self::Matrix {
         gemm(a, b)
     }
 
-    fn matvec(a: &Self, x: &FieldVec<F>) -> FieldVec<F> {
+    fn matvec(a: &Self::Matrix, x: &FieldVec<F>) -> FieldVec<F> {
         a.matvec(x)
     }
 
-    fn rank(a: &Self) -> usize {
+    fn rank(a: &Self::Matrix) -> usize {
         a.rank()
     }
 
-    fn rref(a: &Self) -> (Self, usize) {
+    fn rref(a: &Self::Matrix) -> (Self::Matrix, usize) {
         a.rref()
     }
 
-    fn rref_with_metadata(a: &Self) -> Rref<Self> {
+    fn rref_with_metadata(a: &Self::Matrix) -> Rref<Self::Matrix> {
         a.rref_with_metadata()
     }
 
-    fn inv(a: &Self) -> Option<Self> {
+    fn inv(a: &Self::Matrix) -> Option<Self::Matrix> {
         a.inv()
     }
 
-    fn solve(a: &Self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+    fn solve(a: &Self::Matrix, b: &FieldVec<F>) -> Option<FieldVec<F>> {
         a.solve(b)
     }
 
-    fn nullspace(a: &Self) -> Vec<FieldVec<F>> {
+    fn has_nullspace_witness(a: &Self::Matrix) -> bool {
+        a.rows() != 0 || a.cols() == 0 || F::zero_hint().is_some()
+    }
+
+    fn nullspace(a: &Self::Matrix) -> Vec<FieldVec<F>> {
         a.nullspace()
     }
 }
 
 fn for_each_matrix<T: EliminationUnderTest>(
+    fixture: &T,
     order: usize,
     mut check: impl FnMut(&T::Matrix, Option<usize>),
 ) {
     for (rows, cols) in [(order, order), (order, order + 1), (order + 1, order)] {
         let full = rows.min(cols);
-        check(&T::random_dense(rows, cols, 207), None);
-        check(&T::with_rank(rows, cols, 0, 953), Some(0));
+        check(&fixture.random_dense(rows, cols, 207), None);
+        check(&fixture.with_rank(rows, cols, 0, 953), Some(0));
         if full > 0 {
-            check(&T::with_rank(rows, cols, full, 953), Some(full));
+            check(&fixture.with_rank(rows, cols, full, 953), Some(full));
         }
         if full > 1 {
             // Lead with a zero row and column to require row swaps and a free column before the pivots.
             let rank = full / 2;
-            let interior = T::with_rank(rows - 1, cols - 1, rank, 167);
+            let interior = fixture.with_rank(rows - 1, cols - 1, rank, 167);
             let a = T::from_fn(rows, cols, |row, col| {
                 if row == 0 || col == 0 {
-                    T::zero()
+                    fixture.zero()
                 } else {
                     T::entry(&interior, row - 1, col - 1)
                 }
@@ -252,8 +277,8 @@ fn for_each_matrix<T: EliminationUnderTest>(
     }
 }
 
-fn rank<T: EliminationUnderTest>(order: usize) {
-    for_each_matrix::<T>(order, |a, expected| {
+fn rank<T: EliminationUnderTest>(fixture: &T, order: usize) {
+    for_each_matrix(fixture, order, |a, expected| {
         let (rows, cols) = T::shape(a);
         let case = format!("{rows}×{cols}, prescribed rank {expected:?}");
         let rank = T::rank(a);
@@ -267,8 +292,8 @@ fn rank<T: EliminationUnderTest>(order: usize) {
     });
 }
 
-fn echelon<T: EliminationUnderTest>(order: usize) {
-    for_each_matrix::<T>(order, |a, expected| {
+fn echelon<T: EliminationUnderTest>(fixture: &T, order: usize) {
+    for_each_matrix(fixture, order, |a, expected| {
         let (rows, cols) = T::shape(a);
         let case = format!("{rows}×{cols}, prescribed rank {expected:?}");
         let Rref {
@@ -289,18 +314,22 @@ fn echelon<T: EliminationUnderTest>(order: usize) {
         assert!(pivots.windows(2).all(|p| p[0] < p[1]), "pivots for {case}");
         for (row, &pivot) in pivots.iter().enumerate() {
             assert!(pivot < cols, "pivot column {pivot} for {case}");
-            assert_eq!(T::entry(&reduced, row, pivot), T::one(), "pivot for {case}");
+            assert_eq!(
+                T::entry(&reduced, row, pivot),
+                fixture.one(),
+                "pivot for {case}"
+            );
             for col in 0..pivot {
                 assert_eq!(
                     T::entry(&reduced, row, col),
-                    T::zero(),
+                    fixture.zero(),
                     "leading entry for {case}"
                 );
             }
             for other in (0..rows).filter(|&other| other != row) {
                 assert_eq!(
                     T::entry(&reduced, other, pivot),
-                    T::zero(),
+                    fixture.zero(),
                     "pivot column for {case}"
                 );
             }
@@ -309,7 +338,7 @@ fn echelon<T: EliminationUnderTest>(order: usize) {
             for col in 0..cols {
                 assert_eq!(
                     T::entry(&reduced, row, col),
-                    T::zero(),
+                    fixture.zero(),
                     "zero row for {case}"
                 );
             }
@@ -341,8 +370,8 @@ fn echelon<T: EliminationUnderTest>(order: usize) {
 /// input rows `row_perm[..k]` restricted to columns `pivot_cols[..k]` form a
 /// nonsingular `k × k` matrix, so input rows `row_perm[..rank]` span the row
 /// space. A rank-zero result carries the identity.
-fn row_permutation<T: EliminationUnderTest>(order: usize) {
-    for_each_matrix::<T>(order, |a, expected| {
+fn row_permutation<T: EliminationUnderTest>(fixture: &T, order: usize) {
+    for_each_matrix(fixture, order, |a, expected| {
         let (rows, cols) = T::shape(a);
         let case = format!("{rows}×{cols}, prescribed rank {expected:?}");
         let reduced = T::rref_with_metadata(a);
@@ -366,29 +395,33 @@ fn row_permutation<T: EliminationUnderTest>(order: usize) {
     });
 }
 
-fn inverse<T: EliminationUnderTest>(order: usize) {
-    let a = T::with_rank(order, order, order, 881);
+fn inverse<T: EliminationUnderTest>(fixture: &T, order: usize) {
+    let a = fixture.with_rank(order, order, order, 881);
     let inv = T::inv(&a).expect("every full-rank matrix, including 0×0, has an inverse");
-    let identity = T::identity(order);
+    let identity = fixture.identity(order);
     assert_eq!(T::matmul(&a, &inv), identity, "right inverse");
     assert_eq!(T::matmul(&inv, &a), identity, "left inverse");
 
     if order > 0 {
-        let singular = T::with_rank(order, order, order - 1, 881);
+        let singular = fixture.with_rank(order, order, order - 1, 881);
         assert!(
             T::inv(&singular).is_none(),
             "singular matrix has no inverse"
         );
     }
+    for (rows, cols) in [(order, order + 1), (order + 1, order)] {
+        let a = fixture.with_rank(rows, cols, order, 881);
+        assert!(catch_unwind(AssertUnwindSafe(|| T::inv(&a))).is_err());
+    }
 }
 
-fn solve<T: EliminationUnderTest>(order: usize) {
-    let a = T::with_rank(order, order, order, 768);
-    let x = T::random_vector(order, 301);
+fn solve<T: EliminationUnderTest>(fixture: &T, order: usize) {
+    let a = fixture.with_rank(order, order, order, 768);
+    let x = fixture.random_vector(order, 301);
     let b = T::matvec(&a, &x);
 
     if order > 0 {
-        let singular = T::with_rank(order, order, order - 1, 768);
+        let singular = fixture.with_rank(order, order, order - 1, 768);
         let compatible = T::matvec(&singular, &x);
         assert!(
             T::solve(&singular, &compatible).is_none(),
@@ -397,16 +430,25 @@ fn solve<T: EliminationUnderTest>(order: usize) {
     }
 
     assert_eq!(T::solve(&a, &b), Some(x), "recover the original vector");
+    for (rows, cols) in [(order, order + 1), (order + 1, order)] {
+        let a = fixture.with_rank(rows, cols, order, 768);
+        let b = fixture.zero_vector(rows);
+        assert!(catch_unwind(AssertUnwindSafe(|| T::solve(&a, &b))).is_err());
+    }
 }
 
-fn nullspace<T: EliminationUnderTest>(order: usize) {
-    for_each_matrix::<T>(order, |a, expected| {
+fn nullspace<T: EliminationUnderTest>(fixture: &T, order: usize) {
+    for_each_matrix(fixture, order, |a, expected| {
         let (rows, cols) = T::shape(a);
         let case = format!("{rows}×{cols}, prescribed rank {expected:?}");
+        if !T::has_nullspace_witness(a) {
+            assert!(catch_unwind(AssertUnwindSafe(|| T::nullspace(a))).is_err());
+            return;
+        }
         let basis = T::nullspace(a);
         let rank = expected.unwrap_or_else(|| T::rank(a));
         assert_eq!(basis.len(), cols - rank, "nullity for {case}");
-        let zero = T::zero_vector(rows);
+        let zero = fixture.zero_vector(rows);
         for v in &basis {
             assert_eq!(T::matvec(a, v), zero, "kernel membership for {case}");
         }
@@ -422,36 +464,49 @@ fn nullspace<T: EliminationUnderTest>(order: usize) {
 }
 
 macro_rules! conformance {
-    ($name:ident, $matrix:ty) => {
+    ($name:ident, $fixture:ty, $value:expr) => {
         mod $name {
             use super::*;
 
-            conformance!($matrix; rank, echelon, row_permutation, inverse, solve, nullspace);
+            conformance!($fixture, $value; rank, echelon, row_permutation, inverse, solve, nullspace);
         }
     };
-    ($matrix:ty; $($check:ident),+ $(,)?) => {
+    ($fixture:ty, $value:expr; $($check:ident),+ $(,)?) => {
         $(mod $check {
             use super::*;
 
-            conformance!($matrix, $check; order_0 = 0, order_1 = 1, order_63 = 63, order_64 = 64, order_65 = 65);
+            conformance!($fixture, $value, $check; order_0 = 0, order_1 = 1, order_63 = 63, order_64 = 64, order_65 = 65);
         })+
     };
-    ($matrix:ty, $check:ident; $($name:ident = $order:literal),+ $(,)?) => {
+    ($fixture:ty, $value:expr, $check:ident; $($name:ident = $order:literal),+ $(,)?) => {
         $(#[test]
         fn $name() {
-            super::super::$check::<$matrix>($order);
+            super::super::$check::<$fixture>(&$value, $order);
         })+
     };
 }
 
-conformance!(bit_matrix, BitMatrix);
-conformance!(prime_field_matrix, FieldMatrix<Prime>);
-conformance!(binary_extension_field_matrix, FieldMatrix<BinaryExtension>);
+conformance!(bit_matrix, BitFixture, BitFixture);
+conformance!(
+    prime_field_matrix,
+    FieldFixture<Prime>,
+    FieldFixture(Prime::zero())
+);
+conformance!(
+    binary_extension_field_matrix,
+    FieldFixture<BinaryExtension>,
+    FieldFixture(BinaryExtension::zero())
+);
+conformance!(
+    runtime_binary_extension_field_matrix,
+    FieldFixture<Gf2mElement>,
+    FieldFixture(Gf2mField::new(8, 0x11d).element(0))
+);
 
 #[test]
 fn right_to_left_echelon() {
     for order in [0, 1, 63, 64, 65] {
-        for_each_matrix::<BitMatrix>(order, |a, _| {
+        for_each_matrix(&BitFixture, order, |a, _| {
             let result = a.rref_with_order(PivotOrder::RightToLeft);
             assert_eq!(result.rank, a.rank());
             assert_eq!(result.rank, result.pivot_cols.len());

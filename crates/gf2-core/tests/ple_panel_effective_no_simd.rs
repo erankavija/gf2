@@ -16,7 +16,7 @@ use gf2_core::gfp::Fp;
 fn unavailable_panel_kernel_does_not_count_as_effective_execution() {
     type Fp251 = Fp<251>;
 
-    let lane = <Fp251 as FiniteField>::simd_ple_panel_lane();
+    let lane = <Fp251 as FiniteField>::simd_ple_panel_lane(None);
     assert_eq!(lane, None, "the no-SIMD build must expose no panel lane");
     assert_eq!(
         ple_panel_route(lane, 16),

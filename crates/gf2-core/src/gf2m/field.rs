@@ -66,6 +66,12 @@ pub(crate) fn small_field_log_tables<F>(
 /// `u64` case. A `u128`-backed field can carry degree 128. Elements are
 /// created via [`Self::element`].
 ///
+/// At degree 8 with `u64` storage, [`FieldMatrix`](crate::field::matrix::FieldMatrix)
+/// elimination sends Schur updates and PLE panels to the packed GF(2^8)
+/// kernels when every element involved belongs to one field, as ordinary
+/// arithmetic decides it; an element of another field sends the operation to
+/// the generic path, whose arithmetic panics on it.
+///
 /// `Debug` reports the degree and defining polynomial without formatting any
 /// precomputed lookup tables.
 #[derive(Clone)]
@@ -1360,11 +1366,176 @@ impl<V: UintExt> MulAssign<&Self> for Gf2mElement_<V> {
     }
 }
 
+#[cfg(not(verify_lean))]
+impl<V: UintExt> super::newton_john::PackedResidue for Gf2mElement_<V> {
+    type Witness<'a> = &'a Self;
+
+    #[inline]
+    fn degree(w: &Self) -> usize {
+        w.params.m
+    }
+
+    /// The defining polynomial without its degree-`m` term, truncated to
+    /// the low word.
+    #[inline]
+    fn modulus_low(w: &Self) -> u64 {
+        let m = w.params.m;
+        w.params.primitive_poly.as_u64_truncated() & (u64::MAX >> 64usize.saturating_sub(m))
+    }
+
+    #[inline]
+    fn residue(&self) -> u64 {
+        self.value.as_u64_truncated()
+    }
+
+    #[inline]
+    fn store_residue<const ADD: bool>(&mut self, value: u64) {
+        self.value = V::from_u64(if ADD {
+            self.value.as_u64_truncated() ^ value
+        } else {
+            value
+        });
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
+    const ELIGIBLE: bool = V::IS_U64;
+
+    fn tables(w: &Self) -> &'static super::byte_table::Gf256SplitTables {
+        use super::newton_john::PackedResidue;
+        super::byte_table::split_tables(Self::modulus_low(w) as u8)
+    }
+
+    fn byte(&self) -> u8 {
+        self.value.as_u64_truncated() as u8
+    }
+
+    fn element(w: &Self, byte: u8) -> Self {
+        Self {
+            value: V::from_u64(u64::from(byte)),
+            params: Arc::clone(&w.params),
+        }
+    }
+
+    #[inline]
+    fn set_byte<const ADD: bool>(&mut self, _: &Self, byte: u8) {
+        use super::newton_john::PackedResidue;
+        self.store_residue::<ADD>(u64::from(byte));
+    }
+
+    #[inline]
+    fn in_field(&self, w: &Self) -> bool {
+        w.same_field(self)
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<V: UintExt> Gf2mElement_<V> {
+    /// The degree and dispatch admission the byte hooks need beyond `ByteCarrier::ELIGIBLE`.
+    #[inline]
+    fn byte_admitted(&self) -> bool {
+        self.params.m == 8 && !self.params.scalar_dispatch()
+    }
+}
+
 impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     type Characteristic = u64;
 
     // XOR addition never overflows, so Wide = Self is correct for binary fields.
     type Wide = Self;
+
+    #[cfg(not(verify_lean))]
+    fn simd_ple_panel_lane(sample: Option<&Self>) -> Option<crate::field::PlePanelLane> {
+        if !sample?.byte_admitted() {
+            return None;
+        }
+        super::elimination::panel_lane::<Self>()
+    }
+
+    /// Declines, before writing, unless every element of rows `0..m` ×
+    /// columns `col_lo..col_hi` belongs to the sample's field. The packing
+    /// loop decides it with the arithmetic operators' test (pointer, then
+    /// degree and polynomial), so separately constructed equal fields stay packed.
+    #[cfg(not(verify_lean))]
+    fn try_simd_ple_panel_base(
+        matrix: &mut [Self],
+        parent_cols: usize,
+        m: usize,
+        col_lo: usize,
+        col_hi: usize,
+        perm: &mut [usize],
+        pivot_cols: &mut Vec<usize>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> Option<usize> {
+        use super::elimination::{ple_panel, with_scratch};
+
+        if m == 0 || col_lo == col_hi {
+            return None;
+        }
+        let sample = matrix.get(col_lo)?;
+        Self::simd_ple_panel_lane(Some(sample))?;
+        assert_eq!(perm.len(), m);
+        // The sample borrows `matrix`, which the panel then borrows mutably.
+        let witness = sample.clone();
+        with_scratch(scratch, &witness, |w, s| {
+            ple_panel(w, matrix, parent_cols, col_lo..col_hi, perm, pivot_cols, s)
+        })
+    }
+
+    /// Declines, before writing, unless every element of `a`, `b` and `out`
+    /// belongs to the sample's field. The packing loops and a pass over `out`
+    /// decide it with the arithmetic operators' test (pointer, then degree and
+    /// polynomial), so separately constructed equal fields stay packed.
+    #[cfg(not(verify_lean))]
+    fn try_simd_schur_update(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &crate::field::matrix::MatView<'_, Self>,
+        out: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        use super::elimination::ByteCarrier;
+
+        if a.rows() == 0 || a.cols() == 0 || b.cols() == 0 {
+            return false;
+        }
+        let sample = &a.row_slice(0)[0];
+        // The packing of `a` and `b` checks their fields; `out` is only written.
+        let out_in_field = (0..out.rows()).all(|i| {
+            out.as_view()
+                .row_slice(i)
+                .iter()
+                .all(|cell| sample.same_field(cell))
+        });
+        if !Self::ELIGIBLE || !sample.byte_admitted() || !out_in_field {
+            return false;
+        }
+        super::newton_john::try_schur(sample, a, b, out, scratch)
+    }
+
+    /// Declines, before writing, unless `b` and the triangle of `a` the solve
+    /// reads belong to the field of `a`'s first element, decided as in the
+    /// panel hook.
+    #[cfg(not(verify_lean))]
+    fn try_triangular_leaf<const UPPER: bool>(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+        diagonal: crate::field::matrix::UnitDiag,
+    ) -> bool {
+        use super::elimination::{triangular_carrier, with_scratch};
+
+        if a.rows() == 0 {
+            return false;
+        }
+        let sample = &a.row_slice(0)[0];
+        if !sample.byte_admitted() {
+            return false;
+        }
+        with_scratch(scratch, sample, |w, s| {
+            triangular_carrier::<_, UPPER>(w, a, b, s, diagonal)
+        })
+    }
 
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(

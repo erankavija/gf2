@@ -72,7 +72,7 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
             "the fallback recorded solve must stay on recursive TRSM"
         );
     }
-    if <Fp<251> as FiniteField>::simd_ple_panel_lane().is_some() {
+    if <Fp<251> as FiniteField>::simd_ple_panel_lane(None).is_some() {
         assert_eq!(
             max_effective_panel_dispatch_cols(),
             Some(17),
