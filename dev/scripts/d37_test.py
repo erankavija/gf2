@@ -105,6 +105,27 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(decide(1.00, 1.02, "rise", .019, "f"), "D-59")
         self.assertEqual(decide(1.02, 1.03, "rise", .001, "f"), "block")
 
+    def test_layout_null_edges(self):
+        for shift, expected in [(64, False), (-64, False), (65, True), (-65, True)]:
+            result = count.layout([1000, 1000], [1000 + shift] * 2, 64)
+            self.assertEqual((result["delta"], result["sensitive"]), (shift, expected))
+
+    def test_unequal_exec_strings_are_refused(self):
+        def side(size):
+            return dict(short=dict(exec_bytes=size), long=dict(exec_bytes=size))
+        count.check_exec(dict(base=side(100), tip=side(100), null=side(100), layout=side(148)))
+        for row in (dict(base=side(100), tip=side(101)),
+                    dict(base=side(100), tip=side(100), null=side(99)),
+                    dict(base=side(100), tip=side(100), layout=side(100))):
+            with self.assertRaisesRegex(ValueError, "unequal"):
+                count.check_exec(row)
+
+    def test_layout_sensitive_split_needs_ruling(self):
+        decide = timed.decide
+        self.assertEqual(decide(1.00, 1.01, "layout-sensitive", 0, None), "pass")
+        self.assertEqual(decide(1.02, 1.00, "layout-sensitive", 0, None), "needs-ruling")
+        self.assertEqual(decide(1.02, 1.02, "layout-sensitive", 0, None), "block")
+
     def test_schedule(self):
         self.assertEqual(list(timed.schedule()), [
             (alignment, side) for alignment in (6, 7)
@@ -174,14 +195,14 @@ class WitnessRun(unittest.TestCase):
         self.assertEqual(a, a.twin)
         self.assertEqual(b.twin.key, "b one-core-tower")
         self.witnesses()
-        (self.arms / "tip" / "a6" / d37.ARM).write_text("replacement")
+        (d37.arm_path(self.arms, "tip", 6) / d37.ARM).write_text("replacement")
         with self.assertRaisesRegex(ValueError, "digests"):
             self.run_count()
 
     def test_gate_discards_both_sides_on_load_change(self):
         args = SimpleNamespace(lock=self.root / "lock", reps=2, load_max=4)
         with (patch.object(os, "getloadavg", side_effect=[(v,) for v in [4, 1, 4, 1, 1, 1, 1]]),
-              patch.object(count.time, "sleep"),
+              patch.object(count.time, "sleep"), patch.object(count, "check_exec"),
               patch.object(count, "slope", side_effect=range(6))):
             rows = count.repetitions(args, None, None, None, False)
         self.assertEqual([(r["base"], r["tip"]) for r in rows], [(2, 3), (5, 4)])
@@ -225,7 +246,7 @@ class WitnessRun(unittest.TestCase):
 
     def test_elimination_profile_pairs_after_warmup(self):
         unit = d37.EliminationPerfstat.parse("invert 256 101 4 8192")
-        args = SimpleNamespace(cpu=3, arms=self.arms, paired_callgrind=3)
+        args = SimpleNamespace(cpu=3, arms=self.arms, paired_callgrind=3, view=lambda p, pad=0: p)
         out = self.root / "profile"
         with patch.object(subprocess, "Popen") as launch:
             proc = launch.return_value.__enter__.return_value
@@ -275,7 +296,7 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
             stats = cmd[cmd.index("-o")+1]
             output = real(witness, **kwargs)
             if "task-clock" in cmd:
-                ms = 10 + k * (2 if "tip" in witness[0].parts else 1)
+                ms = 10 + k * (2 if d37.SIDE_DIRS["tip"] in witness[0].parts else 1)
                 stats.write_text(f"{ms},msec,task-clock,1,100.00,,\n")
                 if cmd[0] == "taskset":
                     self.assertEqual(cmd[1:4], ["-c", "3", "perf"])
@@ -313,7 +334,9 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
     def test_count_twin_null_faults_then_timed_rerun_resume(self):
         self.witnesses()
         invoked = []
+        counted = []
         real_run = subprocess.run
+        base, tip = d37.SIDE_DIRS["base"], d37.SIDE_DIRS["tip"]
 
         def fixture(cmd, **kwargs):
             if cmd[0] != "taskset":
@@ -331,8 +354,13 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
             if "perf" in cmd:
                 self.assertEqual(alignment, "a6")
                 calls = int(cmd[cmd.index("--min-sample-ms")+1])
-                ir = 1000 if len(invoked) <= 4 else 2000
-                faults = 10 if workers == 1 or side == "base" else 15
+                if "-" * d37.LAYOUT_PAD in str(binary):
+                    # The layout null repeats its repetition's base: 1000, then 2000.
+                    ir = 1000 if len(counted) <= 6 else 2000
+                else:
+                    ir = 1000 if len(counted) < 4 else 2000
+                    counted.append(ir)
+                faults = 10 if workers == 1 or side == base else 15
                 stats = cmd[cmd.index("-o")+1]
                 stats.write_text(f"{ir*calls},,instructions:u,1,100.00,,\n"
                                  f"{faults*calls},,page-faults:u,1,100.00,,\n")
@@ -341,7 +369,7 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
             self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
             self.assertEqual(kwargs["env"]["GF2_CCX1_CPUS"], "6-11")
             sample["ns_per_call"] = 100
-            if alignment == "a6" and side == "tip":
+            if alignment == "a6" and side == tip:
                 sample["ns_per_call"] = 102 if len(invoked) <= 10 else 104
                 if len(invoked) in (2, 12):
                     sample["ns_per_call"] = 130
@@ -377,6 +405,55 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
             self.assertEqual(result["verdict"], "placement")
             self.assertEqual(result["a6"], 1.04)
             self.assertEqual(result["a7"], 1)
+
+    def test_equal_exec_strings_and_layout_sensitive_count(self):
+        self.witnesses()
+        argvs = []
+        real_run = subprocess.run
+
+        def fixture(cmd, **kwargs):
+            if cmd[0] != "taskset":
+                return real_run(cmd, **kwargs)
+            (Path(cmd[-1]) / "fixture.json").write_text(json.dumps(dict(cell=cmd[-3], master_seed=7)))
+
+        def witness(cmd, **kwargs):
+            argv = cmd[cmd.index("--")+1:]
+            argvs.append(argv)
+            calls = int(argv[argv.index("--min-sample-ms")+1])
+            workers = int(argv[argv.index("--workers")+1])
+            ir = 1100 if "-" * d37.LAYOUT_PAD in str(argv[0]) else 1000
+            cmd[cmd.index("-o")+1].write_text(f"{ir*calls},,instructions:u,1,100.00,,\n"
+                                              f"{calls},,page-faults:u,1,100.00,,\n")
+            return json.dumps(dict(cell="field/op/n1", workers=workers, calls=calls))
+
+        logs = []
+        for name in ("c", "much-longer-count-directory"):
+            self.counts = self.root / name
+            with (patch.object(subprocess, "run", fixture),
+                  patch.object(subprocess, "check_output", witness),
+                  patch.object(os, "getloadavg", return_value=(0, 0, 0)),
+                  patch.object(count, "callgrind") as cg):
+                self.run_count()
+            self.assertEqual(cg.call_count, 0)
+            logs.append([json.loads(line) for line in (self.counts / "run.jsonl").read_text().splitlines()])
+        for argv in argvs:
+            self.assertTrue(str(argv[0]).startswith("/tmp/d37-"), argv)
+        for _, twin, core in logs:
+            self.assertEqual(twin["instructions"]["verdict"], "layout-sensitive")
+            self.assertEqual(twin["layout"]["delta"], 100)
+            self.assertEqual(core["instructions"]["verdict"], "layout-sensitive")
+            self.assertEqual(core["source"], twin["unit"])
+            for row in twin["repetitions"]:
+                for end in ("short", "long"):
+                    size = row["base"][end]["exec_bytes"]
+                    for side in ("tip", "null"):
+                        self.assertEqual(row[side][end]["exec_bytes"], size)
+                    # Binary, fixture and output paths each grow by the pad.
+                    self.assertEqual(row["layout"][end]["exec_bytes"], size + 3 * d37.LAYOUT_PAD)
+            for row in core["repetitions"]:
+                self.assertEqual(row["base"]["long"]["exec_bytes"], row["tip"]["long"]["exec_bytes"])
+        self.assertEqual(logs[0][1]["repetitions"][0]["base"]["long"]["exec_bytes"],
+                         logs[1][1]["repetitions"][0]["base"]["long"]["exec_bytes"])
 
 
 if __name__ == "__main__":
