@@ -20,6 +20,11 @@ Core-set units inherit the instruction count and flag from the one-core twin.
 Resume with the same arguments. run.jsonl holds the configuration followed
 by one record per completed unit, including any implicit one-core twin.
 
+Dense TSV selections require --paired-callgrind PAIRS when counting.
+--preflight-only verifies all dense selections on both arms and both
+alignments, records every singular baseline and pins the accepted input
+in OUT/preflight.jsonl. Reuse OUT for the count pass.
+
 Self-test: python3 dev/scripts/d37_test.py, from the repository root.
 """
 
@@ -100,7 +105,9 @@ def paired(base, tip, bound):
                 sd=sd, upper=upper, bound=bound, verdict=classify(upper, bound))
 
 
-def read_calls(out, pairs):
+def read_calls(out, pairs, *, exact=False):
+    if exact and {p.name for p in out.glob("ir.*")} != {f"ir.{i}" for i in range(1, pairs + 4)}:
+        raise ValueError(f"{out}: missing or extra per-call dump")
     if any(out.glob("ir.*-*")):
         raise ValueError("per-thread dump, expected merged threads")
     calls = []
@@ -121,17 +128,34 @@ def view(args, path, pad=0):
     return None if path is None else args.view(path, pad)
 
 
+def dump_symbol(binary):
+    symbols = subprocess.check_output(["nm", "--defined-only", binary], text=True)
+    matches = [line.split()[-1] for line in symbols.splitlines()
+               if "d37_invoke" in line and line.split()[-2] in ("t", "T")]
+    if len(matches) != 1:
+        raise ValueError(f"{binary}: expected one d37_invoke symbol, found {matches}")
+    return matches[0]
+
+
 def callgrind(args, unit, fx, side, out, pad=0):
     out.mkdir()
     witness = unit.command(view(args, d37.arm_path(args.arms, side, 6), pad),
                            view(args, fx, pad), view(args, out, pad), 1,
                            unit.profile_size(args.paired_callgrind))
+    dense = isinstance(unit, d37.Dense)
+    symbol = dump_symbol(witness[0]) if dense else unit.dump_before
     cmd = ["taskset", "-c", str(args.cpu), "valgrind", "--tool=callgrind",
            "--collect-atstart=yes", "--separate-threads=no", "--demangle=no",
-           f"--dump-before={unit.dump_before}", f"--callgrind-out-file={view(args, out, pad)}/ir",
+           f"--dump-before={symbol}", f"--callgrind-out-file={view(args, out, pad)}/ir",
            *witness]
     last = out / f"ir.{args.paired_callgrind + 3}"
     env = dict(os.environ, RAYON_NUM_THREADS="1")
+    if dense:
+        env["LC_ALL"] = "C"
+        output = subprocess.check_output(cmd, text=True, env=env)
+        unit.sample(output, 1, unit.profile_size(args.paired_callgrind))
+        return dict(calls=read_calls(out, args.paired_callgrind, exact=True),
+                    exec=d37.exec_record(witness, env))
     with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, env=env) as proc:
         try:
             while proc.poll() is None:
@@ -171,14 +195,18 @@ def slope(args, unit, fx, side, out, pad=0):
         cmd = ["taskset", "-c", cpus, "perf", "stat", "--no-big-num", "-x,",
                "-e", f"{IR},{FAULT}", "-o", stats, "--", *witness]
         sample = unit.sample(subprocess.check_output(cmd, text=True, env=env), workers, size)
-        return dict(size=size, calls=sample["calls"], inputs=sample.get("inputs"),
-                    exec=d37.exec_record(witness, env), **perf_values(stats.read_text()))
+        reading = dict(size=size, calls=sample["calls"], inputs=sample.get("inputs"),
+                       exec=d37.exec_record(witness, env), **perf_values(stats.read_text()))
+        if isinstance(unit, d37.Dense):
+            reading.update(elapsed_ns=sample["elapsed_ns"], after_first_ns=sample["after_first_ns"])
+        return reading
 
+    setup = dict(setup=measure(0)) if isinstance(unit, d37.Dense) else {}
     for low, high in unit.windows:
         short, long = measure(low), measure(high)
         n = long["calls"] - short["calls"]
         if n > 0:
-            return dict(short=short, long=long,
+            return dict(short=short, long=long, **setup,
                         **{k: Fraction(long[k] - short[k], n) for k in (IR, FAULT)})
     raise ValueError(f"{unit.key}: no call-count difference")
 
@@ -191,21 +219,24 @@ def lane_lock(path):
 
 
 def check_exec(row):
-    for end in ("short", "long"):
-        check_exec_records({side: r[end]["exec"] for side, r in row.items()})
+    ends = ("short", "long", "setup") if "setup" in row["base"] else ("short", "long")
+    first = row["base"]["short"]["exec"]
+    for end in ends:
+        records = {side: r[end]["exec"] for side, r in row.items()}
+        check_exec_records(records)
+        if any(records["base"][k] != v for k, v in first.items() if k != "argv_bytes"):
+            raise ValueError(f"unequal witness exec strings: {records}")
 
 
 def check_exec_records(records):
     """Equal argv bytes within each layout and one environment and cwd across both."""
     base = records["base"]
-    padded = [records[side]["argv_bytes"] for side in PADDED.values() if side in records]
-    if len(set(padded)) > 1:
-        raise ValueError(f"unequal witness exec strings: {records}")
     for side, record in records.items():
-        grown = record["argv_bytes"] - base["argv_bytes"]
-        if ((grown < d37.LAYOUT_PAD if side in PADDED.values() else grown != 0)
-                or {k: v for k, v in record.items() if k != "argv_bytes"}
-                != {k: v for k, v in base.items() if k != "argv_bytes"}):
+        pad = d37.LAYOUT_PAD if side in (*PADDED.values(), "layout_null") else 0
+        paths = base["path_bytes"]
+        expected = dict(base, path_bytes=[n + pad for n in paths],
+                        argv_bytes=base["argv_bytes"] + pad * len(paths))
+        if record != expected:
             raise ValueError(f"unequal witness exec strings: {records}")
 
 
@@ -223,6 +254,8 @@ def repetitions(args, unit, fx, out, null, layout=False):
                     if layout:
                         for side in order:
                             row[PADDED[side]] = slope(args, unit, fx, side, out, d37.LAYOUT_PAD)
+                        if null and isinstance(unit, d37.Dense):
+                            row["layout_null"] = slope(args, unit, fx, "base", out, d37.LAYOUT_PAD)
                     check_exec(row)
                     end = os.getloadavg()[0]
                     if end < args.load_max:
@@ -248,22 +281,37 @@ def paired_layouts(args, unit, fx, out, bounds):
 
 
 def count(args, unit, fx, out, twin):
-    rows = repetitions(args, unit, fx, out, args.paired_callgrind and not twin, not twin)
+    dense = isinstance(unit, d37.Dense)
+    rows = repetitions(args, unit, fx, out, args.paired_callgrind and (dense or not twin),
+                       dense or not twin)
     if fx is None:
         inputs = rows[0]["base"]["short"]["inputs"]
+        ends = ("short", "long", "setup") if dense else ("short", "long")
         if any(row[side][end]["inputs"] != inputs for row in rows
-               for side in ("base", "tip", "null", *PADDED.values()) if side in row
-               for end in ("short", "long")):
+               for side in row if side != "load" for end in ends):
             raise ValueError(f"{unit.key}: seed or checksum mismatch")
     else:
         inputs = d37.fixture_record(unit, fx)
-        if twin and inputs != twin["inputs"]:
-            raise ValueError(f"{unit.key}: changed fixture")
+    if twin and inputs != twin["inputs"]:
+        raise ValueError(f"{unit.key}: changed fixture")
 
     def series(event, sides=d37.SIDES):
         return [[row[side][event] for row in rows] for side in sides]
 
     result = dict(inputs=inputs, repetitions=rows, faults=faults(*series(FAULT)))
+    if dense:
+        # Keep each fault range intact. Either layout can send this budget to timing.
+        short_faults = result["faults"]
+        padded_faults = faults(*series(FAULT, PADDED.values()))
+        result["fault_layouts"] = dict(short=short_faults, padded=padded_faults)
+        worst = max((short_faults, padded_faults),
+                    key=lambda r: ("fall", "within", "rise").index(r["verdict"]))
+        result["faults"] = dict(worst, unstable=short_faults["unstable"] or padded_faults["unstable"])
+        # Calibrate both timed arms from the same warm baseline, excluding
+        # first-call dispatch and initialization, even for very small matrices.
+        ns = statistics.median(batch["after_first_ns"] / (batch["calls"] - 1)
+                               for batch in (row["base"]["long"] for row in rows))
+        result["timed_calls"] = math.ceil(unit.sample_ms * 1_000_000 / ns)
     if twin:
         return dict(result, instructions=twin["instructions"], layout=twin["layout"],
                     source=unit.twin.key)
@@ -275,12 +323,74 @@ def count(args, unit, fx, out, twin):
     if args.paired_callgrind:
         spread = max(abs(row["base"][IR] - row["null"][IR]) for row in rows)
         result["null_spread"] = spread
-        if spread > bounds[0]:
+        padded_spread = 0
+        if dense:
+            padded_spread = max(abs(row["layout"][IR] - row["layout_null"][IR]) for row in rows)
+            result["padded_null_spread"] = padded_spread
+        if spread > bounds[0] or padded_spread > bounds[1]:
             (short, padded), execs = paired_layouts(args, unit, fx, out, bounds)
             result.update(source="callgrind", callgrind=dict(short=short, padded=padded, exec=execs))
     result.update(instructions=layout_count(short, padded),
                   layout=layout(short["base"]["values"], padded["base"]["values"], bounds[0]))
     return result
+
+
+def preflight(args):
+    """Pin only the first invertible base seed. A different arm never gets another draw."""
+    log, records = d37.start(args, log_name="preflight.jsonl")
+    probes = dict.fromkeys(u for requested in args.units for u in (requested.twin, requested))
+    by_key = {unit.key: unit for unit in probes}
+    ready = {}
+    seeds = {}
+
+    def record(row):
+        unit = by_key[row["unit"]]
+        seed = seeds.get(unit.twin.key, unit.seed_a)
+        if unit.key in ready or row["inputs"] != unit._replace(pin=seed).inputs:
+            raise ValueError(f"{unit.key}: duplicate or inconsistent preflight")
+        if row.get("singular"):
+            if unit != unit.twin or unit.inputs["selector"] != "invert":
+                raise ValueError("only baseline inversion may advance")
+            seeds[unit.key] = seed + 1
+        else:
+            if unit != unit.twin and unit.twin.key not in ready:
+                raise ValueError("missing one-core pin")
+            ready[unit.key] = row["inputs"]
+
+    for row in records:
+        record(row)
+    for unit in probes:
+        if unit.key in ready:
+            continue
+        cpus, workers = unit.lane(args)
+        env = dict(os.environ, LC_ALL="C", RAYON_NUM_THREADS=str(workers))
+        inverse = unit.inputs["selector"] == "invert"
+        size = 1 if inverse else "describe"
+        with lane_lock(args.lock):
+            for side in d37.SIDES:
+                for alignment in d37.ALIGNMENTS:
+                    arm = d37.arm_path(args.arms, side, alignment)
+                    while True:
+                        pinned = unit._replace(pin=seeds.get(unit.twin.key))
+                        cmd = pinned.command(arm, None, None, workers, size)
+                        try:
+                            text = subprocess.check_output(["taskset", "-c", cpus, *cmd],
+                                                           text=True, env=env)
+                        except subprocess.CalledProcessError as error:
+                            if not (inverse and unit == unit.twin and side == "base"
+                                    and alignment == 6 and error.returncode == 3):
+                                raise
+                            rejected = dict(unit=unit.key, inputs=pinned.inputs, singular=True)
+                            d37.append(log, **rejected)
+                            record(rejected)
+                            continue
+                        pinned.sample(text, workers, size)
+                        break
+        accepted = dict(unit=unit.key, inputs=pinned.inputs)
+        record(accepted)
+        d37.append(log, **accepted)
+    args.units = [u._replace(pin=seeds.get(u.twin.key)) for u in args.units]
+    return d37.digest(log)
 
 
 def main():
@@ -290,18 +400,33 @@ def main():
     cli.add_argument("--reps", type=int, default=2)
     cli.add_argument("--load-max", type=float, default=24)
     cli.add_argument("--paired-callgrind", type=int, metavar="PAIRS")
+    cli.add_argument("--preflight-only", action="store_true")
     args = cli.parse_args()
     pairs = args.paired_callgrind
     if (args.reps < 2 or (pairs is not None and pairs < 2)
             or not 0 < args.load_max < math.inf or args.cpu < 0):
         cli.error("need at least two repetitions and pairs, positive load limit and valid CPU")
     args.units = d37.units(args.units, args.driver)
+    configuration = dict(d37.DRIVERS[args.driver].count_config)
+    if d37.DRIVERS[args.driver] is d37.Dense:
+        if pairs is None and not args.preflight_only:
+            cli.error("dense counting requires --paired-callgrind PAIRS")
+        configuration["preflight_sha256"] = preflight(args)
+        if args.preflight_only:
+            return
+    elif args.preflight_only:
+        cli.error("--preflight-only requires --driver dense")
     log, records = d37.start(args, reps=args.reps, pairs=pairs, load_max=args.load_max,
                              layout_pad=d37.LAYOUT_PAD, count_rule=d37.COUNT_RULE,
                              fault_instability=dict(min_mean=FAULT_MIN_MEAN,
                                                     spread_percent=FAULT_SPREAD_PERCENT),
-                             lock=str(args.lock), alignment=6, **d37.DRIVERS[args.driver].count_config)
+                             lock=str(args.lock), alignment=6, **configuration)
     done = {row["unit"]: row for row in records}
+    if d37.DRIVERS[args.driver] is d37.Dense:
+        expected = {unit.key: unit.inputs for u in args.units for unit in (u.twin, u)}
+        if len(done) != len(records) or any(row["inputs"] != expected.get(key)
+                                            for key, row in done.items()):
+            raise ValueError("duplicate or mismatched dense count record")
     args.view = d37.Views(arm=args.arms, out=args.out)
     try:
         run_units(args, log, done)
@@ -318,7 +443,7 @@ def run_units(args, log, done):
             with tempfile.TemporaryDirectory(dir=args.out) as temp:
                 out = Path(temp)
                 if twin:
-                    fx = args.out / twin["fixture"]
+                    fx = args.out / twin["fixture"] if twin["fixture"] else None
                 else:
                     with lane_lock(args.lock):
                         fx = unit.fixture(args)

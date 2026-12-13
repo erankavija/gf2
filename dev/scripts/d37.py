@@ -54,6 +54,18 @@ def external(path):
     return path
 
 
+def worker_lane(one_core, args):
+    if one_core:
+        return str(args.cpu), 1
+    cores = set()
+    for item in args.core_set.split(","):
+        first, _, last = item.partition("-")
+        cores.update(range(int(first), int(last or first) + 1))
+    if len(cores) < 2:
+        raise ValueError("core-set needs at least two CPUs")
+    return args.core_set, len(cores)
+
+
 class GfpnCompare(NamedTuple):
     cell: str
     budget: str
@@ -88,15 +100,7 @@ class GfpnCompare(NamedTuple):
         return self.cell.replace("/rref-transform/", "/rref/")
 
     def lane(self, args):
-        if self == self.twin:
-            return str(args.cpu), 1
-        cores = set()
-        for item in args.core_set.split(","):
-            first, _, last = item.partition("-")
-            cores.update(range(int(first), int(last or first) + 1))
-        if len(cores) < 2:
-            raise ValueError("core-set needs at least two CPUs")
-        return args.core_set, len(cores)
+        return worker_lane(self == self.twin, args)
 
     def fixture(self, args):
         fx = Path(tempfile.mkdtemp(dir=args.out, prefix="fixture-"))
@@ -225,7 +229,109 @@ class EliminationPerfstat(NamedTuple):
         return pairs + 2
 
 
-DRIVERS = {DEFAULT_DRIVER: GfpnCompare, "elimination_perfstat": EliminationPerfstat}
+class Dense(NamedTuple):
+    """Frozen benchmark selection. Seed pins and timing lengths leave its key unchanged."""
+
+    harness: str
+    arguments: str
+    carrier: str
+    seed_a: int
+    seed_b: int | None
+    budget: str
+    fixture_name: str
+    pin: int | None = None
+    timed_calls: int | None = None
+
+    header = "harness\targuments\tcarrier\tseed_a\tseed_b\tbudget\tfixture"
+    binaries = ("fieldmatrix_dense", "fieldmatrix_gemm")
+    cargo = ("-p", "gf2-core", "--features", "parallel",
+             "--bench", binaries[0], "--bench", binaries[1])
+    windows = ((1, 3),)
+    sample_ms = 500
+    count_config = dict(setup_calls=0, short_calls=windows[0][0], long_calls=windows[0][1],
+                        count_scope="process slopes include PLE clone and result drop",
+                        sample_ms=sample_ms)
+    timed_config = dict(sample_ms=sample_ms,
+                        timed_scope="operation excluding setup, PLE clone and result drop")
+
+    @classmethod
+    def parse(cls, line):
+        harness, arguments, carrier, a, b, budget, fixture = line.split("\t")
+        unit = cls(harness, arguments, carrier, int(a), None if b == "-" else int(b),
+                   budget, fixture)
+        if (unit.key != line or budget not in ("one-core", "core-set") or not carrier
+                or any(not 0 <= seed < 2**64 for seed in (unit.seed_a, unit.seed_b or 0))):
+            raise ValueError(f"invalid dense selection: {line}")
+        if harness == cls.binaries[0]:
+            match = re.fullmatch(r"--dense-cell (pluq|rref|invert|fgemm) "
+                                 r"(0x11d|[1-9][0-9]*) ([1-9][0-9]*) --seed ([0-9]+)", arguments)
+            if (not match or match[4] != a or int(match[3]) > 4096
+                    or (match[1] == "fgemm") != (unit.seed_b is not None)):
+                raise ValueError(f"invalid dense cell: {line}")
+        elif harness == cls.binaries[1]:
+            if unit.seed_b is None or not re.fullmatch(
+                    r"--test \^gemm(_rect)?/(\w+)/\2/[1-9][0-9]*(x[1-9][0-9]*x[1-9][0-9]*)?\$",
+                    arguments):
+                raise ValueError(f"need one anchored GEMM id: {line}")
+        else:
+            raise ValueError(f"unknown dense harness: {harness}")
+        return unit
+
+    @property
+    def key(self):
+        return "\t".join("-" if x is None else str(x) for x in self[:7])
+
+    @property
+    def twin(self):
+        return self._replace(budget="one-core")
+
+    @property
+    def selection(self):
+        return self.harness, self.arguments.partition(" --seed ")[0]
+
+    @property
+    def inputs(self):
+        _, selector, *args = self.arguments.split()
+        size = args[1] if args else selector.rsplit("/", 1)[1].removesuffix("$")
+        dims = list(map(int, size.split("x")))
+        return dict(selector=selector, carrier=self.carrier, shape=dims * 3 if len(dims) == 1 else dims,
+                    seed_a=self.seed_a if self.pin is None else self.pin, seed_b=self.seed_b)
+
+    def lane(self, args):
+        return worker_lane(self == self.twin, args)
+
+    def fixture(self, args):
+        return None
+
+    def command(self, arm, fx, out, workers, size):
+        arguments = self.arguments.split()
+        if self.pin is not None:
+            arguments[-1] = str(self.pin)
+        return [arm / self.harness, "--d37", str(size), *arguments]
+
+    def sample(self, text, workers, size):
+        line, = [line for line in text.splitlines() if line.startswith("{")]
+        sample = json.loads(line)
+        calls = 0 if size == "describe" else size
+        if (sample["inputs"] != self.inputs or sample["workers"] != workers
+                or sample["calls"] != calls or not isinstance(sample["elapsed_ns"], int)
+                or (sample["elapsed_ns"] <= 0 if calls else sample["elapsed_ns"] != 0)
+                or not isinstance(sample["after_first_ns"], int)
+                or (not 0 < sample["after_first_ns"] <= sample["elapsed_ns"] if calls > 1
+                    else sample["after_first_ns"] != 0)):
+            raise ValueError(f"unexpected witness output for {self.key}: {sample}")
+        return sample
+
+    def timed(self, run, out):
+        return run(self.timed_calls, [])["elapsed_ns"] / self.timed_calls
+
+    def profile_size(self, pairs):
+        # The final entry closes the last measured call's dump.
+        return pairs + 3
+
+
+DRIVERS = {DEFAULT_DRIVER: GfpnCompare, "elimination_perfstat": EliminationPerfstat,
+           "dense": Dense}
 
 
 def task_clock_ns(text, event):
@@ -241,15 +347,24 @@ def task_clock_ns(text, event):
 def add_driver(cli):
     cli.add_argument("--driver", choices=DRIVERS, default=DEFAULT_DRIVER,
                      help="unit lines: gfpn-compare CELL BUDGET (default), or "
-                          "elimination_perfstat MODE ORDER CALLS [TABLE_BITS TABLE_BYTES]. "
+                          "elimination_perfstat MODE ORDER CALLS [TABLE_BITS TABLE_BYTES], "
+                          "or dense TSV with columns " + Dense.header.replace("\t", ", ") + ". "
                           "Omit the driver name from each line.")
 
 
 def units(path, driver=DEFAULT_DRIVER, *, allow_empty=False):
     result = []
-    for line in Path(path).read_text().splitlines():
+    selections = {}
+    for index, line in enumerate(Path(path).read_text().splitlines()):
+        if driver == "dense" and index == 0 and line == Dense.header:
+            continue
         if line.strip():
             unit = DRIVERS[driver].parse(line)
+            if isinstance(unit, Dense):
+                previous = selections.setdefault(unit.selection, {})
+                if unit.budget in previous or any(other.twin != unit.twin for other in previous.values()):
+                    raise ValueError(f"duplicate or inconsistent dense selection: {line}")
+                previous[unit.budget] = unit
             if unit in result:
                 raise ValueError(f"duplicate unit: {line}")
             result.append(unit)
@@ -316,6 +431,7 @@ def exec_record(cmd, env):
     """
     entries = sorted(f"{k}={v}" for k, v in env.items())
     return dict(argv_bytes=sum(len(os.fsencode(str(a))) + 1 for a in cmd),
+                path_bytes=[len(os.fsencode(a)) for a in cmd if isinstance(a, Path)],
                 env_bytes=sum(len(os.fsencode(e)) + 1 for e in entries),
                 env_sha256=hashlib.sha256("\0".join(entries).encode()).hexdigest(),
                 cwd=os.getcwd())
@@ -347,7 +463,7 @@ def append(path, **record):
         print(json.dumps(record, allow_nan=False, default=float), file=out)
 
 
-def start(args, **configuration):
+def start(args, *, log_name="run.jsonl", **configuration):
     args.arms = args.arms.resolve()
     build = json.loads((args.arms / "build.json").read_text())
     if build["driver"] != args.driver:
@@ -361,7 +477,7 @@ def start(args, **configuration):
                   cpu=args.cpu, core_set=args.core_set, arms=str(args.arms), side_dirs=SIDE_DIRS,
                   **configuration)
     args.out.mkdir(parents=True, exist_ok=True)
-    log = args.out / "run.jsonl"
+    log = args.out / log_name
     if log.exists():
         first, *rows = map(json.loads, log.read_text().splitlines())
         if first != header:
