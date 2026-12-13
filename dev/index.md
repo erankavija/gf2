@@ -208,14 +208,25 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   rehearses the line outside the window and measures nothing citable.
 
 The witness's per-call count depends on the byte lengths of its argument
-strings, through allocator state set before the timed loop. Under a
-provisional steward rule of 2026-12-13, pending its entry into the charter,
-both arms and every null therefore run under argument vectors and environments
-of equal byte length, through fixed-length views in the system temporary
-directory, and each reading records that size. The count pass also counts base
-with every path 16 bytes longer; a unit whose two base counts differ by more
-than the D-37 bound is layout-sensitive, gets no count verdict, and goes to
-the timed pass as a rise does.
+strings, through allocator state set before the timed loop. Under provisional
+steward rules of 2026-12-13, pending their entry into the charter:
+
+- Both arms and every null run with argument vectors of equal byte length,
+  through fixed-length views in the system temporary directory, in one
+  environment and working directory, and each reading records all three.
+- The count pass also counts both arms with every path 16 bytes longer. A unit
+  whose two base counts differ by more than the D-37 bound is layout-sensitive
+  and goes to the timed pass as a rise does.
+- A layout-sensitive unit's count is the tip-against-base delta at whichever
+  length gives the larger relative delta, and the record reports both. Within
+  the bound, the D-43 placement rule applies as for equal counts; a rise is
+  decided by D-59 with that delta; a unit above 1.01 at both alignments
+  blocks.
+
+Before each window launch, the lead checks with `ps` that no process of its
+workers runs (cargo, rustc, nextest, perf, valgrind, the witness binaries, or
+anything under the workers' target and output directories) and states the
+check in the launch notice; a hold message alone has twice failed to hold.
 
 Every output directory lies outside the tracked tree, and each run log opens
 with the arm digests, configuration and host. The self-test runs by hand with
