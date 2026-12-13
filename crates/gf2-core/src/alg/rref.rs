@@ -373,10 +373,13 @@ fn alignment_bytes(width: usize) -> usize {
 }
 
 /// The spare words cover every possible offset from a word-aligned allocation.
+fn aligned_capacity(len: usize, width: usize) -> usize {
+    len.checked_add(width - 1)
+        .expect("elimination buffer too large")
+}
+
 fn reserve_aligned(storage: &mut Vec<u64>, len: usize, width: usize) -> usize {
-    let required = len
-        .checked_add(width - 1)
-        .expect("elimination buffer too large");
+    let required = aligned_capacity(len, width);
     storage.reserve_exact(required.saturating_sub(storage.len()));
     storage.as_ptr().align_offset(alignment_bytes(width))
 }
@@ -389,7 +392,8 @@ fn aligned_words(storage: &mut Vec<u64>, len: usize, width: usize) -> &mut [u64]
     &mut storage[offset..][..len]
 }
 
-/// Returns the working allocation in the matrix's compact layout.
+/// Gathers padded single words directly into the result to avoid a shrinking
+/// reallocation. Other strides reuse the working allocation.
 fn compact(mut storage: Vec<u64>, matrix: &BitMatrix, stride: usize) -> BitMatrix {
     let rows = matrix.rows();
     let words = matrix.stride_words();
@@ -398,6 +402,12 @@ fn compact(mut storage: Vec<u64>, matrix: &BitMatrix, stride: usize) -> BitMatri
         if offset != 0 {
             storage.copy_within(offset.., 0);
         }
+    } else if words == 1 {
+        let data = storage[offset..]
+            .chunks_exact(stride)
+            .map(|row| row[0])
+            .collect();
+        return BitMatrix::from_row_words(rows, matrix.cols(), data);
     } else {
         for row in 0..rows {
             let from = offset + row * stride;
@@ -424,17 +434,21 @@ impl<'a> EliminationRows<'a> {
         storage: &'a mut Vec<u64>,
         rows: usize,
         cols: usize,
-        fill: impl FnOnce(&mut Vec<u64>, usize),
+        fill: impl FnOnce(&mut Vec<u64>, usize, usize),
     ) -> Self {
         let alignment = vector_words();
         let stride = cols.div_ceil(64).next_multiple_of(alignment);
         let len = rows
             .checked_mul(stride)
             .expect("elimination matrix too large");
-        storage.clear();
-        let offset = reserve_aligned(storage, len, alignment);
-        storage.resize(offset, 0);
-        fill(storage, stride);
+        let required = aligned_capacity(len, alignment);
+        if storage.capacity() < required {
+            *storage = Vec::with_capacity(required);
+        } else {
+            storage.clear();
+        }
+        let offset = storage.as_ptr().align_offset(alignment_bytes(alignment));
+        fill(storage, offset, stride);
         let data = &mut storage[offset..];
         debug_assert_eq!(data.len(), len);
         #[cfg(test)]
@@ -449,18 +463,27 @@ impl<'a> EliminationRows<'a> {
     }
 
     pub(super) fn zeroed(storage: &'a mut Vec<u64>, rows: usize, cols: usize) -> Self {
-        Self::new(storage, rows, cols, |data, stride| {
-            data.resize(data.len() + rows * stride, 0);
+        Self::new(storage, rows, cols, |data, offset, stride| {
+            data.resize(offset + rows * stride, 0);
         })
     }
 
     fn from_matrix(storage: &'a mut Vec<u64>, matrix: &BitMatrix) -> Self {
-        Self::new(storage, matrix.rows(), matrix.cols(), |data, stride| {
+        let rows = matrix.rows();
+        Self::new(storage, rows, matrix.cols(), |data, offset, stride| {
             let words = matrix.stride_words();
             if stride == words {
-                data.extend_from_slice(matrix.row_words_block(0, matrix.rows()));
+                data.resize(offset, 0);
+                data.extend_from_slice(matrix.row_words_block(0, rows));
+            } else if words == 1 {
+                data.resize(offset + rows * stride, 0);
+                let input = matrix.row_words_block(0, rows);
+                for (row, &word) in data[offset..].chunks_exact_mut(stride).zip(input) {
+                    row[0] = word;
+                }
             } else {
-                for row in 0..matrix.rows() {
+                data.resize(offset, 0);
+                for row in 0..rows {
                     data.extend_from_slice(matrix.row_words(row));
                     data.resize(data.len() + (stride - words), 0);
                 }
@@ -1390,9 +1413,15 @@ mod tests {
             } else {
                 width * size_of::<u64>()
             };
+            let mut storage = Vec::new();
             for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
-                let mut storage = Vec::new();
+                storage.fill(u64::MAX);
                 let mut work = EliminationRows::from_matrix(&mut storage, &input);
+                for r in 0..input.rows() {
+                    let (copied, padding) = work.row_words(r).split_at(input.stride_words());
+                    assert_eq!(copied, input.row_words(r));
+                    assert!(padding.iter().all(|&word| word == 0));
+                }
                 if order == PivotOrder::RightToLeft {
                     blocked_rows::<false>(&mut work, cols, |i| cols - 1 - i, 3, |_, _| {});
                 } else {
