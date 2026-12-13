@@ -1002,6 +1002,8 @@ struct FpScratch<const P: u64> {
 /// buffers it names and overwrites every word it reads.
 #[derive(Default)]
 pub(crate) struct PrimeGemmScratch {
+    /// Interleaved right panel of the portable integer product.
+    pub(super) block: Vec<u64>,
     /// Left and right operand floats.
     #[cfg(feature = "simd")]
     f32: [Vec<f32>; 2],
@@ -1037,7 +1039,10 @@ struct PanelScratch<const P: u64> {
 impl crate::field::panel_gemm::RetainedWorkspace for PrimeGemmScratch {
     fn idle_buffer_bytes(&mut self) -> usize {
         let [left, right, out] = &self.bytes;
-        let bytes = left.capacity() + right.capacity() + out.capacity();
+        let bytes = left.capacity()
+            + right.capacity()
+            + out.capacity()
+            + self.block.capacity() * size_of::<u64>();
         #[cfg(not(feature = "simd"))]
         return bytes;
         #[cfg(feature = "simd")]
@@ -1079,7 +1084,7 @@ type Loan<'a> = Option<&'a mut crate::field::panel_gemm::WorkspacePart>;
 /// and an elimination's part holds them in its [`FpScratch`]; the part is
 /// drawn only here, after the route's eligibility checks.
 #[inline]
-fn with_gemm_buffers<const P: u64, R>(
+pub(super) fn with_gemm_buffers<const P: u64, R>(
     part: Loan<'_>,
     f: impl FnOnce(&mut PrimeGemmScratch) -> R,
 ) -> R {

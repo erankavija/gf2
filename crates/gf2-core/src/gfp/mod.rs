@@ -729,10 +729,10 @@ impl<const P: u64> FiniteField for Fp<P> {
         {
             return true;
         }
-        if simd_ops::fp_medium_try_gemm_panel::<P>(a, b_t, m, k, n, out, scratch) {
+        if simd_ops::fp_medium_try_gemm_panel::<P>(a, b_t, m, k, n, out, scratch.as_deref_mut()) {
             return true;
         }
-        block_gemm::try_gemm::<P>(a, b_t, m, k, n, out)
+        block_gemm::try_gemm::<P>(a, b_t, m, k, n, out, scratch)
     }
 
     /// Reports the whole-product arm of

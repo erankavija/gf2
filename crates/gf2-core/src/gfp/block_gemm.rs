@@ -130,6 +130,7 @@ pub(crate) fn try_gemm<const P: u64>(
     k: usize,
     n: usize,
     out: &mut [Fp<P>],
+    scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
     if !serves::<P>() || m == 0 || k == 0 || n == 0 || forced_scalar() {
         return false;
@@ -145,7 +146,9 @@ pub(crate) fn try_gemm<const P: u64>(
         simd_ops::record_executed_prime_gemm_route(plan.route());
         return true;
     }
-    integer_product(a, b_t, m, k, n, out);
+    simd_ops::with_gemm_buffers::<P, _>(scratch, |buffers| {
+        integer_product(a, b_t, m, k, n, out, &mut buffers.block);
+    });
     true
 }
 
@@ -156,16 +159,18 @@ fn integer_product<const P: u64>(
     k: usize,
     n: usize,
     out: &mut [Fp<P>],
+    panel: &mut Vec<u64>,
 ) {
-    let mut panel = Vec::with_capacity(k * BLOCK_COLS.min(n));
+    panel.resize(k * BLOCK_COLS.min(n), 0);
     for j0 in (0..n).step_by(BLOCK_COLS) {
         let width = BLOCK_COLS.min(n - j0);
-        pack_panel(&b_t[j0 * k..(j0 + width) * k], k, width, &mut panel);
+        let panel = &mut panel[..k * width];
+        pack_panel(&b_t[j0 * k..(j0 + width) * k], k, width, panel);
         match width {
-            BLOCK_COLS => rows::<P, BLOCK_COLS>(a, &panel, m, k, n, j0, out),
-            3 => rows::<P, 3>(a, &panel, m, k, n, j0, out),
-            2 => rows::<P, 2>(a, &panel, m, k, n, j0, out),
-            _ => rows::<P, 1>(a, &panel, m, k, n, j0, out),
+            BLOCK_COLS => rows::<P, BLOCK_COLS>(a, panel, m, k, n, j0, out),
+            3 => rows::<P, 3>(a, panel, m, k, n, j0, out),
+            2 => rows::<P, 2>(a, panel, m, k, n, j0, out),
+            _ => rows::<P, 1>(a, panel, m, k, n, j0, out),
         }
     }
 }
@@ -355,12 +360,10 @@ fn digit_product<const P: u64>(plan: DigitPlan, a: &[Fp<P>], bt: &[Fp<P>], out: 
 
 /// Interleaves `width` rows of length `k` so that step `l` of row `c` lands
 /// at `panel[l * width + c]`.
-fn pack_panel<const P: u64>(rows: &[Fp<P>], k: usize, width: usize, panel: &mut Vec<u64>) {
-    panel.clear();
-    panel.resize(k * width, 0);
+fn pack_panel<const P: u64>(rows: &[Fp<P>], k: usize, width: usize, panel: &mut [u64]) {
     for (c, row) in rows.chunks_exact(k).enumerate() {
-        for (l, x) in row.iter().enumerate() {
-            panel[l * width + c] = x.raw_storage();
+        for (slot, x) in panel[c..].iter_mut().step_by(width).zip(row) {
+            *slot = x.raw_storage();
         }
     }
 }
@@ -496,7 +499,15 @@ mod tests {
                 let mut out = vec![Fp::one(); m * n];
                 digit_product(plan, a.as_data_slice(), bt.as_data_slice(), &mut out);
                 assert_eq!(out, scalar.as_data_slice());
-                integer_product(a.as_data_slice(), bt.as_data_slice(), m, k, n, &mut out);
+                integer_product(
+                    a.as_data_slice(),
+                    bt.as_data_slice(),
+                    m,
+                    k,
+                    n,
+                    &mut out,
+                    &mut Vec::new(),
+                );
                 assert_eq!(out, scalar.as_data_slice());
             }
         }
@@ -756,7 +767,7 @@ mod tests {
         ] {
             let a = vec![Fp::<P>::from_raw_storage(P - 1); k];
             let b = matrix::<P>(BLOCK_COLS, k, 19);
-            let mut panel = Vec::new();
+            let mut panel = vec![0; k * BLOCK_COLS];
             pack_panel(b.as_data_slice(), k, BLOCK_COLS, &mut panel);
             let got = block_chunked::<P, BLOCK_COLS>(&a, &panel, BLOCK_COLS);
             for (j, raw) in got.into_iter().enumerate() {
@@ -821,7 +832,7 @@ mod tests {
             let mut out = vec![Fp::<P>::zero(); 3 * 5];
             if available {
                 assert!(!serves::<P>());
-                assert!(!try_gemm(&a, &b_t, 3, 65, 5, &mut out));
+                assert!(!try_gemm(&a, &b_t, 3, 65, 5, &mut out, None));
                 assert!(out.iter().all(|x| *x == Fp::<P>::zero()));
                 let capability = Fp::<P>::gemm_capability(3, 65, 5);
                 assert!(capability.classical);
