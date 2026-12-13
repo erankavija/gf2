@@ -158,23 +158,15 @@ pub fn rref_with_block_size_for_test(
     matrix.rref_with_schedule(order, TableSchedule::new(block_size, 0))
 }
 
-/// Default block width for packed elimination.
-pub(crate) fn default_block_size(cols: usize) -> usize {
-    match cols {
-        0..=64 => 4,
-        65..=512 => 4,
-        _ => 8,
-    }
-}
-
 /// Pivot-stripe schedule of the blocked GF(2) elimination behind [`BitMatrix::rref`],
-/// [`BitMatrix::ple`] and [`BitMatrix::inv`].
+/// [`BitMatrix::ple`], [`BitMatrix::inv`] and [`ordered_column_elimination`].
 ///
 /// A table holds the combinations of up to `table_bits` pivot rows. Ascending
 /// elimination can fuse several tables, each covering `table_bits` consecutive
 /// columns. The table count per ascending stripe is bounded by `table_bytes`,
 /// one 64-column window and the eight tables of one row update, with a minimum
-/// of one table. Right pivots use one full-width table per stripe.
+/// of one table. Right pivots and ordered elimination use one full-width
+/// table per stripe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableSchedule {
     /// Pivots per combination table, clamped to `1..=10`.
@@ -241,6 +233,17 @@ impl TableSchedule {
     ) -> Self {
         let row_bytes = cols.div_ceil(64) * 8;
         let bits = Self::count_bits(rows).min(Self::cache_bits(1, row_bytes, caches.l2 / 4));
+        Self::new(bits, row_bytes << bits)
+    }
+
+    fn for_augmented_rows(rows: usize, cols: usize, caches: crate::compute::HostCaches) -> Self {
+        let row_bytes = 8 * (cols.div_ceil(64) + rows.div_ceil(64));
+        let limit = Self::cache_bits(2, row_bytes, caches.l2);
+        let bits = Self::min_cost_bits(limit, |b| {
+            let table = (row_bytes as u128) << b;
+            let spill = table.saturating_sub(caches.l1d as u128);
+            3 * (row_bytes as u128 * rows as u128 + table) + 2 * spill
+        });
         Self::new(bits, row_bytes << bits)
     }
 
@@ -317,11 +320,13 @@ impl TableSchedule {
 
     /// The smallest `b` in `1..=10` minimising `(2^b + rows / tables) / b`.
     fn shared_count_bits(rows: u128, tables: u128) -> usize {
-        (1..=10usize)
-            .min_by(|&a, &b| {
-                let cost = |bits: usize, other: usize| ((tables << bits) + rows) * other as u128;
-                cost(a, b).cmp(&cost(b, a))
-            })
+        Self::min_cost_bits(10, |b| (tables << b) + rows)
+    }
+
+    /// Compare costs per pivot exactly, preferring the narrower stripe on ties.
+    fn min_cost_bits(limit: usize, stripe_cost: impl Fn(usize) -> u128) -> usize {
+        (1..=limit)
+            .min_by(|&a, &b| (stripe_cost(a) * b as u128).cmp(&(stripe_cost(b) * a as u128)))
             .unwrap_or(1)
     }
 
@@ -1142,6 +1147,17 @@ impl OrderedEliminationResult {
 /// Blocked Gauss-Jordan elimination visits columns in preference order. An
 /// identity matrix appended to the packed rows accumulates the same operations.
 ///
+/// Each stripe builds one table of `T = r·2^b` bytes for augmented rows of
+/// `r = 8·(⌈cols/64⌉ + ⌈rows/64⌉)` bytes. The default minimises
+/// `(3·(r·rows + T) + 2·max(0, T − L1d)) / b` over widths `1..=10` with
+/// `2T ≤ L2`, falling back to one if none fit. Each row XOR reads twice
+/// and writes once. Bytes beyond L1d incur a writeback and a reload, and
+/// half of L2 is reserved for rows streaming past the table.
+///
+/// The sweep on @/issue/bdb6ade1 found that wider tables can be faster
+/// when the table fits in L1d. Use [`ordered_column_elimination_with_schedule`]
+/// to override the width.
+///
 /// # Complexity
 ///
 /// O(rank × rows × (cols + rows) / 64) word operations for the elimination
@@ -1185,7 +1201,11 @@ pub fn ordered_column_elimination(
     matrix: &BitMatrix,
     preference: &[usize],
 ) -> Result<OrderedEliminationResult, OrderedEliminationError> {
-    let schedule = TableSchedule::new(default_block_size(matrix.cols()), 0);
+    let schedule = TableSchedule::for_augmented_rows(
+        matrix.rows(),
+        matrix.cols(),
+        crate::tuning::host_caches(),
+    );
     ordered_column_elimination_with_schedule(matrix, preference, schedule)
 }
 
@@ -1223,7 +1243,7 @@ pub fn ordered_column_elimination_with_schedule(
         &mut work,
         matrix.cols(),
         |i| preference[i],
-        schedule.table_bits.clamp(1, 10),
+        schedule.bits(),
         |_, _| {},
     );
     let rank = selected_cols.len();
@@ -1575,6 +1595,27 @@ mod tests {
         assert_eq!(check(rows, 8 * CACHES.l2), 1);
     }
 
+    #[test]
+    fn ordered_schedule_accounts_for_spill_and_the_word_aligned_transform() {
+        let bits = |rows, cols, l1d, l2| {
+            let caches = crate::compute::HostCaches { l1d, l2, line: 64 };
+            TableSchedule::for_augmented_rows(rows, cols, caches).table_bits
+        };
+        let l1d = 32 << 10;
+        let l2 = 512 << 10;
+        // The build and update count ties at widths four and five.
+        assert_eq!(bits(48, 64, l1d, l2), 4);
+        assert_eq!(bits(49, 64, l1d, l2), 5);
+        // Width eight spills half its table at the smaller L1d.
+        assert_eq!(bits(1024, 1024, l1d, l2), 7);
+        assert_eq!(bits(1024, 1024, 2 * l1d, l2), 8);
+        // The 65-bit input and transform each occupy two whole words.
+        assert_eq!(bits(65, 65, l1d, 2 * 32 * 32), 5);
+        assert_eq!(bits(65, 65, l1d, 2 * 32 * 32 - 1), 4);
+        assert_eq!(bits(65, 65, l1d, 1), 1);
+        assert_eq!(bits(4096, 4096, l1d, l2), 8);
+    }
+
     /// Picks as width and first-stripe table count. Orders 256 to 1024 meet
     /// the pair's source limit on their last suffix and take one table; from
     /// 2048 columns the pair no longer fits beside the rows and four tables
@@ -1914,8 +1955,6 @@ mod tests {
         }
     }
 
-    /// `default_block_size` returns 8 only for `cols > 512`, which the
-    /// boundary test and the proptests do not reach.
     #[test]
     fn test_blocked_rref_block_size_8_equivalence() {
         for n in [513usize, 1024] {

@@ -76,7 +76,7 @@ fn row_space(m: &BitMatrix) -> BitMatrix {
 }
 
 #[test]
-fn every_table_width_matches_the_default() {
+fn ordered_elimination_matches_the_default_at_every_table_width() {
     for rows in BOUNDARY_SIZES {
         for cols in BOUNDARY_SIZES {
             // Duplicated rows make dependent columns.
@@ -84,7 +84,12 @@ fn every_table_width_matches_the_default() {
                 random_matrix(rows, cols, 0.5, 29),
                 duplicated_rows(rows, cols, 31),
             ] {
-                for preference in [natural_preference(cols), reversed_preference(cols)] {
+                let even_then_odd = (0..cols).step_by(2).chain((1..cols).step_by(2)).collect();
+                for preference in [
+                    natural_preference(cols),
+                    reversed_preference(cols),
+                    even_then_odd,
+                ] {
                     let expected = ordered_column_elimination(&m, &preference).unwrap();
                     for bits in 1..=10 {
                         let schedule = TableSchedule::new(bits, 0);
