@@ -54,6 +54,17 @@ class Verdicts(unittest.TestCase):
         records = {unit.key: dict(instructions=dict(verdict="within"), faults=readings)}
         self.assertEqual(timed.select_units([], records, d37.DEFAULT_DRIVER), [unit])
 
+    def test_timed_selection_keeps_the_fixed_sample_and_all_rises(self):
+        sample = d37.GfpnCompare.parse("sample/op/n1 one-core")
+        units = [d37.GfpnCompare.parse(f"{name}/op/n1 one-core")
+                 for name in ("ir-rise", "fault-rise", "fall", "within")]
+        records = {unit.key: dict(instructions=dict(verdict=ir),
+                                  faults=dict(verdict=fault, unstable=False))
+                   for unit, ir, fault in zip(units, ("rise", "within", "fall", "within"),
+                                              ("within", "rise", "within", "within"))}
+        self.assertEqual(timed.select_units([sample, units[0]], records, d37.DEFAULT_DRIVER),
+                         [sample, *units[:2]])
+
     def test_fault_instability_thresholds_in_either_arm(self):
         for values, expected in [([50, 149], False), ([99.5, 100.5], False),
                                  ([99, 101], True)]:
@@ -138,52 +149,20 @@ class Verdicts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unequal"):
                 count.check_exec(row)
 
-    def test_layout_sensitive_takes_larger_relative_delta(self):
-        short = count.instructions([1_000_000] * 2, [1_000_030] * 2)
-        for padded_tip, length in [(1_016_090, "padded"), (1_016_010, "short")]:
-            padded = count.instructions([1_016_000] * 2, [padded_tip] * 2)
-            result = count.layout_count(short, padded)
-            self.assertEqual(result["length"], length)
-            self.assertEqual(result["deltas"], dict(short=30, padded=padded_tip - 1_016_000))
-            chosen = padded if length == "padded" else short
-            self.assertEqual(result["verdict"], "layout-sensitive")
-            self.assertEqual((result["delta"], result["chosen_verdict"]),
-                             (chosen["delta"], chosen["verdict"]))
-
-    def test_layout_sensitive_decisions(self):
-        """Within: D-43 placement. Rise: D-59 on the larger relative delta. Both above: block."""
-        def decided(a6, a7, short_tip, padded_tip, location="f"):
-            unit = count.layout_count(count.instructions([10_000] * 2, [short_tip] * 2),
-                                      count.instructions([12_000] * 2, [padded_tip] * 2))
-            relative = unit["delta"] / unit["base"]["mean"]
-            return timed.decide(a6, a7, unit["verdict"], relative, location,
-                                unit["chosen_verdict"])
-        self.assertEqual(decided(1.02, 1.00, 10_010, 12_020), "placement")
-        # Padded rise of 100 on 12,000 is 0.83 %, below the 1.2 % split: D-59.
-        self.assertEqual(decided(1.02, 1.008, 10_010, 12_100), "D-59")
-        self.assertEqual(decided(1.02, 1.008, 10_010, 12_100, None), "needs-location")
-        # Short rise of 200 on 10,000 is 2 %, above the 1.2 % split: block.
-        self.assertEqual(decided(1.02, 1.008, 10_200, 12_100), "block")
-        self.assertEqual(decided(1.02, 1.03, 10_010, 12_020), "block")
-        self.assertEqual(decided(1.00, 1.01, 10_200, 12_100), "pass")
-        self.assertEqual(decided(1.02, 1.00, 9_900, 11_910), "needs-ruling")
-        # A layout-sensitive record without both deltas is outside the rule.
-        self.assertEqual(timed.decide(1.02, 1.00, "layout-sensitive", 0, None), "needs-ruling")
-
-    def test_timed_sample_includes_every_layout_sensitive_unit(self):
-        sample = d37.GfpnCompare.parse("sample/op/n1 one-core")
-        records = {}
-        selected = [sample]
-        for chosen in ("within", "rise", "fall"):
-            unit = d37.GfpnCompare.parse(f"{chosen}/op/n1 one-core")
-            records[unit.key] = dict(instructions=dict(verdict="layout-sensitive",
-                                                       chosen_verdict=chosen),
-                                     faults=dict(verdict="within", unstable=False))
-            selected.append(unit)
-        records["steady/op/n1 one-core"] = dict(instructions=dict(verdict="within"),
-                                               faults=dict(verdict="within", unstable=False))
-        self.assertEqual(timed.select_units([sample, selected[1]], records, d37.DEFAULT_DRIVER),
-                         selected)
+    def test_layout_class_uses_both_lengths(self):
+        for short_delta, padded_delta, expected, length in [
+                (64, -64, "within", "short"), (-65, -64, "within", "padded"),
+                (-65, -65, "fall", "padded"), (65, -80, "rise", "short"),
+                (-65, 65, "rise", "padded"), (64, 65, "rise", "short")]:
+            with self.subTest(short=short_delta, padded=padded_delta):
+                short = count.instructions([1000] * 2, [1000 + short_delta] * 2)
+                padded = count.instructions([1200] * 2, [1200 + padded_delta] * 2)
+                result = count.layout_count(short, padded)
+                self.assertEqual(result["verdict"], expected)
+                self.assertEqual(result["deltas"], dict(short=short_delta, padded=padded_delta))
+                self.assertEqual(result["length"], length)
+                self.assertEqual(float(result["relative"][length]),
+                                 max(short_delta / 1000, padded_delta / 1200))
 
     def test_schedule(self):
         self.assertEqual(list(timed.schedule()), [
@@ -282,9 +261,11 @@ class WitnessRun(unittest.TestCase):
         with patch.object(sys, "argv", list(map(str, argv))):
             count.main()
 
-    def run_timed(self, driver="gfpn-compare", dry=False):
+    def run_timed(self, driver="gfpn-compare", dry=False, locations=None):
         argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts,
                 "--driver", driver, *(["--cpu", "3", "--dry"] if dry else [])]
+        if locations is not None:
+            argv.extend(["--locations", locations])
         window = dict(GF2_BENCH_WINDOW="", GF2_CLOCK_UNHELD="1") if dry else dict(
             GF2_BENCH_WINDOW="1", GF2_CLOCK_UNHELD="0")
         with patch.object(sys, "argv", list(map(str, argv))), patch.dict(os.environ, window):
@@ -305,8 +286,11 @@ class WitnessRun(unittest.TestCase):
 
     def test_elimination_profile_pairs_after_warmup(self):
         unit = d37.EliminationPerfstat.parse("invert 256 101 4 8192")
-        args = SimpleNamespace(cpu=3, arms=self.arms, paired_callgrind=3, view=lambda p, pad=0: p)
+        views = d37.Views(arm=self.arms, out=self.root)
+        self.addCleanup(views.close)
+        args = SimpleNamespace(cpu=3, arms=self.arms, paired_callgrind=3, view=views)
         out = self.root / "profile"
+        pad = d37.LAYOUT_PAD
         with patch.object(subprocess, "Popen") as launch:
             proc = launch.return_value.__enter__.return_value
             proc.poll.return_value = proc.returncode = 0
@@ -314,14 +298,16 @@ class WitnessRun(unittest.TestCase):
             def dumps(cmd, **kwargs):
                 self.assertIn("--separate-threads=no", cmd)
                 self.assertIn("--dump-before=*20elimination_perfstat4mains_*", cmd)
+                self.assertIn(f"--callgrind-out-file={views(out, pad)}/ir", cmd)
+                self.assertEqual(cmd[-6].parent, views(d37.arm_path(self.arms, "base", 6), pad))
                 self.assertEqual(cmd[-5:], ["invert", "256", "5", "4", "8192"])
                 for i in range(1, 7):
                     write_dump(out, i)
                 return launch.return_value
 
             launch.side_effect = dumps
-            calls = count.callgrind(args, unit, None, "base", out)
-            self.assertEqual(calls[2:], [40, 50, 60])
+            run = count.callgrind(args, unit, None, "base", out, pad)
+            self.assertEqual(run["calls"][2:], [40, 50, 60])
 
     def test_elimination_refuses_missing_modes_before_counting(self):
         driver = "elimination_perfstat"
@@ -393,7 +379,10 @@ class WitnessRun(unittest.TestCase):
                     return output
                 self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
                 return "clock: held=yes\n" + output
-            stats.write_text(f"{500+k*1500},,instructions:u,1,100.00,,\n"
+            padded = "-" * d37.LAYOUT_PAD in str(argv[0])
+            tip = d37.SIDE_DIRS["tip"] in argv[0].parts
+            ir = 1600 if padded and tip and argv[1] == "ordered" else 1500
+            stats.write_text(f"{500+k*ir},,instructions:u,1,100.00,,\n"
                              f"{100+2*k},,page-faults:u,1,100.00,,\n")
             return output
 
@@ -414,9 +403,12 @@ class WitnessRun(unittest.TestCase):
         self.assertEqual(header["driver"], driver)
         self.assertEqual(ordered["inputs"]["checksum"], "0123456789abcdef")
         self.assertNotIn("checksum", scheduled["inputs"])
-        for row in (ordered, scheduled):
+        for row, padded_delta, verdict in [(ordered, 100, "rise"), (scheduled, 0, "within")]:
             self.assertEqual(row["inputs"]["seed"], 12648430)
             self.assertEqual(row["instructions"]["base"]["mean"], 1500)
+            self.assertEqual(row["instructions"]["deltas"], dict(short=0, padded=padded_delta))
+            self.assertEqual(row["instructions"]["verdict"], verdict)
+            self.assertFalse(row["layout"]["sensitive"])
             self.assertEqual(row["faults"]["tip"]["mean"], 2)
             result = json.loads((self.results / "timed.json").read_text())[row["unit"]]
             self.assertEqual((result["a6"], result["a7"], result["verdict"]), (2, 2, "block"))
@@ -445,8 +437,8 @@ class WitnessRun(unittest.TestCase):
                 self.assertEqual(alignment, "a6")
                 calls = int(cmd[cmd.index("--min-sample-ms")+1])
                 if "-" * d37.LAYOUT_PAD in str(binary):
-                    # The layout null repeats its repetition's base: 1000, then 2000.
-                    ir = 1000 if len(counted) <= 6 else 2000
+                    # The layout shift exceeds the bound even though the null is noisy.
+                    ir = 1100 if len(counted) <= 6 else 2100
                 else:
                     ir = 1000 if len(counted) < 4 else 2000
                     counted.append(ir)
@@ -465,13 +457,17 @@ class WitnessRun(unittest.TestCase):
                     sample["ns_per_call"] = 130
             return "clock: cpus=6-11 held=yes\n" + json.dumps(sample)
 
+        def profile(args, unit, fx, side, out, pad):
+            return dict(calls=[50, 60, 700, 800], exec=dict(argv_bytes=100 + pad))
+
         with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
               patch.object(subprocess, "run", fixture),
               patch.object(subprocess, "check_output", witness),
               patch.object(os, "getloadavg", return_value=(0, 0, 0)),
-              patch.object(count, "callgrind", return_value=[50, 60, 700, 800]) as cg):
+              patch.object(count, "callgrind", side_effect=profile) as cg):
             self.run_count()
-            self.assertEqual(cg.call_count, 2)
+            self.assertEqual(cg.call_count, 4)
+            self.assertEqual([call.args[-1] for call in cg.call_args_list], [0, 0, d37.LAYOUT_PAD, d37.LAYOUT_PAD])
             header, twin, core = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
             self.assertEqual(header["windows_ms"][0], [200, 1000])
             self.assertEqual(header["sha256"], d37.fingerprints(self.arms))
@@ -479,6 +475,7 @@ class WitnessRun(unittest.TestCase):
             self.assertEqual(twin["source"], "callgrind")
             self.assertEqual(core["source"], twin["unit"])
             self.assertEqual(core["instructions"]["verdict"], "within")
+            self.assertEqual(core["instructions"]["deltas"], dict(short=0, padded=0))
             self.assertEqual(core["faults"]["verdict"], "rise")
             invoked.clear()
             with patch.object(timed, "quiet", return_value=True):
@@ -513,14 +510,13 @@ class WitnessRun(unittest.TestCase):
             workers = int(argv[argv.index("--workers")+1])
             padded = "-" * d37.LAYOUT_PAD in str(argv[0])
             tip = d37.SIDE_DIRS["tip"] in Path(argv[0]).parts
-            # Layout-sensitive by 100; tip rises by 10 short (1 %) and 5 padded.
-            ir = (1100 if padded else 1000) + (5 if padded else 10) * tip
+            ir = (12_000 if padded else 10_000) + (padded_delta if padded else 10) * tip
             cmd[cmd.index("-o")+1].write_text(f"{ir*calls},,instructions:u,1,100.00,,\n"
                                               f"{calls},,page-faults:u,1,100.00,,\n")
             return json.dumps(dict(cell="field/op/n1", workers=workers, calls=calls))
 
         logs = []
-        for name in ("c", "much-longer-count-directory"):
+        for name, padded_delta in [("c", 5), ("much-longer-count-directory", 5), ("rise", 240)]:
             self.counts = self.root / name
             with (patch.object(subprocess, "run", fixture),
                   patch.object(subprocess, "check_output", witness),
@@ -550,15 +546,14 @@ class WitnessRun(unittest.TestCase):
             self.assertEqual(len(size), 1, (padded, window, size))
             if padded:
                 self.assertEqual(size, {min(lengths[False, window]) + 3 * d37.LAYOUT_PAD})
-        for _, twin, core in logs:
-            self.assertEqual(twin["layout"]["delta"], 100)
+        for _, twin, core in logs[:2]:
+            self.assertEqual(twin["layout"]["delta"], 2000)
             self.assertTrue(twin["layout"]["sensitive"])
             ir = twin["instructions"]
-            self.assertEqual((ir["bound"], ir["length"], ir["deltas"], ir["delta"], ir["verdict"],
-                              ir["chosen_verdict"]),
-                             (64, "short", dict(short=10, padded=5), 10, "layout-sensitive",
-                              "within"))
+            self.assertEqual((ir["bound"], ir["length"], ir["deltas"], ir["delta"], ir["verdict"]),
+                             (64, "short", dict(short=10, padded=5), 10, "within"))
             self.assertEqual(core["instructions"], ir)
+            self.assertEqual(core["layout"], twin["layout"])
             self.assertEqual(core["source"], twin["unit"])
             for row in twin["repetitions"] + core["repetitions"]:
                 for end in ("short", "long"):
@@ -574,14 +569,39 @@ class WitnessRun(unittest.TestCase):
         self.assertEqual(logs[0][1]["repetitions"][0]["base"]["long"]["exec"],
                          logs[1][1]["repetitions"][0]["base"]["long"]["exec"])
         self.units.write_text("")
-        with patch.object(timed, "run_unit", return_value=(1.02, 1.00)) as run_unit:
+        self.counts = self.root / "c"
+        with patch.object(timed, "run_unit") as run_unit:
+            self.run_timed(dry=True)
+        run_unit.assert_not_called()
+        self.assertEqual(json.loads((self.results / "timed-dry.json").read_text()), {})
+
+        _, twin, _ = logs[0]
+        self.units.write_text(twin["unit"] + "\n")
+        self.results = self.root / "placement"
+        with patch.object(timed, "run_unit", return_value=(1.02, 1)):
             self.run_timed(dry=True)
         results = json.loads((self.results / "timed-dry.json").read_text())
-        self.assertEqual(run_unit.call_count, 2)
-        self.assertEqual(set(results), {twin["unit"], core["unit"]})
-        for result in results.values():
-            self.assertEqual((result["count"], result["chosen_verdict"], result["verdict"]),
-                             ("layout-sensitive", "within", "placement"))
+        result = results[twin["unit"]]
+        self.assertEqual((result["count"], result["relative"], result["verdict"]),
+                         ("within", 0.001, "placement"))
+
+        self.units.write_text("")
+        self.counts = self.root / "rise"
+        _, twin, core = logs[-1]
+        self.assertTrue(twin["layout"]["sensitive"])
+        self.assertEqual(twin["instructions"]["deltas"], dict(short=10, padded=240))
+        locations = self.root / "locations.json"
+        locations.write_text(json.dumps({twin["unit"]: "kernel"}))
+        for spread, expected in [(0.015, "block"), (0.03, "D-59")]:
+            self.results = self.root / expected
+            with patch.object(timed, "run_unit", return_value=(1 + spread, 1)) as run_unit:
+                self.run_timed(dry=True, locations=locations)
+            results = json.loads((self.results / "timed-dry.json").read_text())
+            self.assertEqual(run_unit.call_count, 2)
+            self.assertEqual(set(results), {twin["unit"], core["unit"]})
+            for result in results.values():
+                self.assertEqual((result["count"], result["relative"], result["verdict"]),
+                                 ("rise", 0.02, expected))
 
 if __name__ == "__main__":
     unittest.main()
