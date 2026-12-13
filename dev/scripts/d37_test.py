@@ -1,0 +1,383 @@
+"""Self-test of the D-37 guard tools: python3 dev/scripts/d37_test.py, from the repository root."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import d37
+import d37_build as build
+import d37_count as count
+import d37_timed as timed
+
+
+def write_dump(out, index):
+    (out / f"ir.{index}").write_text(
+        f"part: {index}\ndesc: Trigger: --dump-before=x\nevents: Ir\ntotals: {index*10}\n")
+
+
+class Verdicts(unittest.TestCase):
+    def test_instruction_edges(self):
+        for base, bound in [(1000, 64), (900_000_000.0, 90)]:
+            for delta, expected in [(-bound-1, "fall"), (-bound, "within"),
+                                    (bound, "within"), (bound+1, "rise")]:
+                with self.subTest(base=base, delta=delta):
+                    result = count.instructions([base]*2, [base+delta]*2)
+                    self.assertEqual(result["bound"], bound)
+                    self.assertEqual(result["verdict"], expected)
+
+    def test_bound_uses_largest_base_but_delta_uses_means(self):
+        result = count.instructions([800_000_000, 1_000_000_000], [900_000_095]*2)
+        self.assertEqual(result["verdict"], "within")
+        self.assertEqual(result["delta"], 95)
+
+    def test_fault_ranges(self):
+        for tip, expected in [([21, 99], "within"), ([10, 11], "within"),
+                              ([22, 23], "rise"), ([4, 8], "fall"), ([7, 9], "within")]:
+            result = count.faults([10, 20], tip)
+            self.assertEqual(result["verdict"], expected)
+            self.assertEqual(result["overlap"], expected == "within")
+
+    def test_incomplete_counters(self):
+        complete = "1000,,instructions:u,1,100.00,,\n10,,page-faults:u,1,100.00,,"
+        for invalid in [complete.splitlines()[0], complete.replace("100.00", "90.00"),
+                        complete.replace("1000", "<not counted>")]:
+            with self.assertRaises(ValueError):
+                count.perf_values(invalid)
+
+    def test_paired_upper_skips_two_warmups(self):
+        base = [99, 99, 100, 800]
+        for last, expected in [(864, "within"), (865, "rise")]:
+            result = count.paired(base, [1, 2, 164, last], 64)
+            self.assertEqual(result["upper"], 64 + (last-864)*1.5)
+            self.assertEqual(result["verdict"], expected)
+        for tip in ([0, 0, 0], [1, 2, 3, 4, 5]):
+            with self.assertRaises(ValueError):
+                count.paired(base, tip, 64)
+
+    def test_dump_index_and_completeness(self):
+        with tempfile.TemporaryDirectory(dir=HERE) as tmp:
+            out = Path(tmp)
+            for i in [3, 1, 2, 5, 4, 6]:
+                write_dump(out, i)
+            self.assertEqual(count.read_calls(out, 2), [20, 30, 40, 50])
+            (out / "ir.2-1").touch()
+            with self.assertRaises(ValueError):
+                count.read_calls(out, 2)
+            (out / "ir.2-1").unlink()
+            (out / "ir.3").write_text("summary: 5\n")
+            with self.assertRaises(ValueError):
+                count.read_calls(out, 2)
+
+    def test_undecided_only_above_and_strictly_over_five_percent(self):
+        steady = [102]*5
+        for base, expected in [([95, 100, 100, 100, 105], False),
+                               ([94, 100, 100, 100, 100], True),
+                               ([100, 100, 100, 100, 106], True),
+                               ([98, 98, 100, 100, 100], True),
+                               ([98, 99, 100, 101, 102], False)]:
+            self.assertEqual(timed.reading(base, steady)["undecided"], expected)
+        self.assertFalse(timed.reading([100]*5, [101]*4+[200])["undecided"])
+
+    def test_d60_strict_gap_and_minimum_cluster_sizes(self):
+        # D-60 permits either split of five rounds, but no singleton.
+        for samples, expected in [([100, 101, 103, 104, 104], False),
+                                  ([104, 100, 104, 101, 104], True),
+                                  ([100, 100, 100, 103, 104], True),
+                                  ([100, 100, 100, 100, 104], False)]:
+            self.assertEqual(timed.reading([95]*5, samples)["undecided"], expected)
+
+    def test_placement_and_strict_d59(self):
+        decide = timed.decide
+        self.assertEqual(decide(1, 1.01, "rise", .05, None), "pass")
+        self.assertEqual(decide(1.02, 1.01, "within", 0, None), "placement")
+        self.assertEqual(decide(1.02, 1.05, "within", 0, None), "block")
+        self.assertEqual(decide(1.02, 1.00, "rise", .02, "f"), "block")
+        self.assertEqual(decide(1.02, 1.00, "rise", .019, None), "needs-location")
+        self.assertEqual(decide(1.02, 1.00, "rise", .019, "f"), "D-59")
+        self.assertEqual(decide(1.00, 1.02, "rise", .019, "f"), "D-59")
+        self.assertEqual(decide(1.02, 1.03, "rise", .001, "f"), "block")
+
+    def test_schedule(self):
+        self.assertEqual(list(timed.schedule()), [
+            (alignment, side) for alignment in (6, 7)
+            for side in "base tip tip base base tip tip base base tip".split()
+        ])
+
+
+HERE = Path(__file__).resolve().parent
+
+
+class WitnessRun(unittest.TestCase):
+    def setUp(self):
+        scratch = HERE / "__pycache__"
+        scratch.mkdir(exist_ok=True)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=scratch)))
+        self.arms = self.root / "arms"
+        self.units = self.root / "units"
+        self.units.write_text("field/op/n1\tcore-set-tower\n")
+        self.counts = self.root / "count"
+        self.results = self.root / "timed"
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def witnesses(self):
+        for alignment in d37.ALIGNMENTS:
+            for side in d37.SIDES:
+                dest = d37.arm_path(self.arms, side, alignment)
+                dest.mkdir(parents=True)
+                (dest / d37.ARM).write_text(f"{side}-{alignment}")
+                (dest / d37.FIXTURE).write_text("fixture")
+                (dest / "gfpn-compare").write_text("driver")
+        (self.arms / "build.json").write_text(json.dumps(
+            dict(driver="gfpn-compare", sha256=d37.fingerprints(self.arms))))
+
+    def test_build_paths_flags_and_external_comparison(self):
+        target = self.root / "target"
+        release = target / "release"
+        release.mkdir(parents=True)
+        checkout = self.root / "checkout"
+        script = self.root / "compare.py"
+        script.write_text("import repository_files, sys\nprint(*sys.argv[1:])\nsys.exit(3)\n")
+        for alignment in d37.ALIGNMENTS:
+            for side in d37.SIDES:
+                for name in (d37.ARM, d37.FIXTURE, "gfpn-compare"):
+                    (release / name).write_text(f"{side}-{alignment}")
+                with patch.object(subprocess, "run") as invoke:
+                    flags = build.build(self.arms, side, checkout, target, alignment, {})
+                self.assertEqual(invoke.call_args.kwargs["cwd"], checkout)
+                env = invoke.call_args.kwargs["env"]
+                self.assertEqual(env["CARGO_TARGET_DIR"], str(target))
+                self.assertEqual(env["RUSTFLAGS"], flags)
+                self.assertIn(f"-align-all-functions={alignment}", flags)
+                self.assertIn("-align-loops=64", flags)
+                self.assertIn(f"--remap-path-prefix={checkout}=/gf2-d37", flags)
+            self.assertEqual(build.compare(script, self.arms, alignment), 3)
+            paths = (self.arms / f"comparison-a{alignment}.txt").read_text().split()
+            self.assertEqual([Path(p).read_text() for p in paths],
+                             [f"base-{alignment}", f"tip-{alignment}"])
+
+    def test_paths_units_and_digest_mismatch(self):
+        with self.assertRaises(ValueError):
+            d37.external(HERE / "evidence")
+        stray = self.root / "stray"
+        (stray / ".git").mkdir(parents=True)
+        self.assertEqual(d37.external(stray / "out"), stray / "out")
+        self.units.write_text("a one-core\nb\tcore-set-tower\n")
+        a, b = d37.units(self.units)
+        self.assertEqual(a, a.twin)
+        self.assertEqual(b.twin.key, "b one-core-tower")
+        self.witnesses()
+        (self.arms / "tip" / "a6" / d37.ARM).write_text("replacement")
+        with self.assertRaisesRegex(ValueError, "digests"):
+            self.run_count()
+
+    def test_gate_discards_both_sides_on_load_change(self):
+        args = SimpleNamespace(lock=self.root / "lock", reps=2, load_max=4)
+        with (patch.object(os, "getloadavg", side_effect=[(v,) for v in [4, 1, 4, 1, 1, 1, 1]]),
+              patch.object(count.time, "sleep"),
+              patch.object(count, "slope", side_effect=range(6))):
+            rows = count.repetitions(args, None, None, None, False)
+        self.assertEqual([(r["base"], r["tip"]) for r in rows], [(2, 3), (5, 4)])
+
+    def test_requires_window_and_held_clock(self):
+        argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts]
+        for window, unheld in [("", "0"), ("1", "1")]:
+            error = io.StringIO()
+            with (patch.object(sys, "argv", list(map(str, argv))),
+                  patch.dict(os.environ, GF2_BENCH_WINDOW=window, GF2_CLOCK_UNHELD=unheld),
+                  contextlib.redirect_stderr(error), self.assertRaises(SystemExit)):
+                timed.main()
+            self.assertIn("requires a held-clock benchmark window", error.getvalue())
+
+    def run_count(self, driver="gfpn-compare"):
+        argv = ["count", self.arms, self.units, self.counts, "--cpu", "3", "--lock",
+                self.root / "lock", "--paired-callgrind", "2", "--driver", driver]
+        with patch.object(sys, "argv", list(map(str, argv))):
+            count.main()
+
+    def run_timed(self, driver="gfpn-compare", dry=False):
+        argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts,
+                "--driver", driver, *(["--cpu", "3", "--dry"] if dry else [])]
+        window = dict(GF2_BENCH_WINDOW="", GF2_CLOCK_UNHELD="1") if dry else dict(
+            GF2_BENCH_WINDOW="1", GF2_CLOCK_UNHELD="0")
+        with patch.object(sys, "argv", list(map(str, argv))), patch.dict(os.environ, window):
+            timed.main()
+
+    def test_elimination_units(self):
+        for mode in ("rref", "rref-right", "invert", "rank", "solve", "ple", "ordered"):
+            line = f"{mode} 64 101"
+            self.units.write_text(line)
+            unit, = d37.units(self.units, "elimination_perfstat")
+            self.assertEqual(unit.key, line)
+            self.assertEqual(unit.command(self.root, None, None, 1, 101),
+                             [self.root / "elimination_perfstat", mode, "64", "101"])
+        for invalid in ("rank 64 10 2 32", "ple 64 1", "other 64 3", "rref 64 3 2"):
+            self.units.write_text(invalid)
+            with self.assertRaises(ValueError):
+                d37.units(self.units, "elimination_perfstat")
+
+    def test_elimination_profile_pairs_after_warmup(self):
+        unit = d37.EliminationPerfstat.parse("invert 256 101 4 8192")
+        args = SimpleNamespace(cpu=3, arms=self.arms, paired_callgrind=3)
+        out = self.root / "profile"
+        with patch.object(subprocess, "Popen") as launch:
+            proc = launch.return_value.__enter__.return_value
+            proc.poll.return_value = proc.returncode = 0
+
+            def dumps(cmd, **kwargs):
+                self.assertIn("--separate-threads=no", cmd)
+                self.assertIn("--dump-before=*20elimination_perfstat4mains_*", cmd)
+                self.assertEqual(cmd[-5:], ["invert", "256", "5", "4", "8192"])
+                for i in range(1, 7):
+                    write_dump(out, i)
+                return launch.return_value
+
+            launch.side_effect = dumps
+            calls = count.callgrind(args, unit, None, "base", out)
+            self.assertEqual(calls[2:], [40, 50, 60])
+
+    def test_elimination_build_count_and_timed(self):
+        driver = "elimination_perfstat"
+        self.units.write_text("ordered 64 101\nrref-right 256 21 4 8192\n")
+        target = self.root / "target"
+        example = target / "release" / "examples" / "elimination_perfstat"
+        example.parent.mkdir(parents=True)
+        example.write_text("""#!/usr/bin/env python3
+import sys
+mode, n, k, *schedule = sys.argv[1:]
+assert (mode, n, schedule) in [('ordered', '64', []), ('rref-right', '256', ['4', '8192'])]
+suffix = ',checksum=0123456789abcdef' if mode == 'ordered' else ''
+print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
+""")
+        example.chmod(0o755)
+        for alignment in d37.ALIGNMENTS:
+            for side in d37.SIDES:
+                with patch.object(subprocess, "run") as invoke:
+                    build.build(self.arms, side, self.root, target, alignment, {}, driver)
+                self.assertEqual(invoke.call_args.args[0][-4:],
+                                 ["-p", "gf2-core", "--example", example.name])
+        (self.arms / "build.json").write_text(json.dumps(
+            dict(driver=driver, sha256=d37.fingerprints(self.arms, driver))))
+        real = subprocess.check_output
+
+        def run(cmd, **kwargs):
+            if "perf" not in cmd:
+                return real(cmd, **kwargs)
+            witness = cmd[cmd.index("--")+1:]
+            k = int(witness[3])
+            stats = cmd[cmd.index("-o")+1]
+            output = real(witness, **kwargs)
+            if "task-clock" in cmd:
+                ms = 10 + k * (2 if "tip" in witness[0].parts else 1)
+                stats.write_text(f"{ms},msec,task-clock,1,100.00,,\n")
+                if cmd[0] == "taskset":
+                    self.assertEqual(cmd[1:4], ["-c", "3", "perf"])
+                    return output
+                self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
+                return "clock: held=yes\n" + output
+            stats.write_text(f"{500+k*1500},,instructions:u,1,100.00,,\n"
+                             f"{100+2*k},,page-faults:u,1,100.00,,\n")
+            return output
+
+        with (patch.object(subprocess, "check_output", run),
+              patch.object(os, "getloadavg", return_value=(0, 0, 0)),
+              patch.object(timed, "quiet", return_value=True)):
+            self.run_count(driver)
+            self.run_timed(driver)
+            timed_result = self.results
+            self.results = self.root / "dry"
+            self.run_timed(driver, dry=True)
+        self.assertTrue(json.loads((self.results / "run.jsonl").read_text().splitlines()[0])["dry"])
+        self.assertFalse((self.results / "timed.json").exists())
+        self.assertEqual(json.loads((self.results / "timed-dry.json").read_text()),
+                         json.loads((timed_result / "timed.json").read_text()))
+        self.results = timed_result
+        header, ordered, scheduled = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+        self.assertEqual(header["driver"], driver)
+        self.assertEqual(ordered["inputs"]["checksum"], "0123456789abcdef")
+        self.assertNotIn("checksum", scheduled["inputs"])
+        for row in (ordered, scheduled):
+            self.assertEqual(row["inputs"]["seed"], 12648430)
+            self.assertEqual(row["instructions"]["base"]["mean"], 1500)
+            self.assertEqual(row["faults"]["tip"]["mean"], 2)
+            result = json.loads((self.results / "timed.json").read_text())[row["unit"]]
+            self.assertEqual((result["a6"], result["a7"], result["verdict"]), (2, 2, "block"))
+
+    def test_count_twin_null_faults_then_timed_rerun_resume(self):
+        self.witnesses()
+        invoked = []
+        real_run = subprocess.run
+
+        def fixture(cmd, **kwargs):
+            if cmd[0] != "taskset":
+                return real_run(cmd, **kwargs)
+            fx = Path(cmd[-1])
+            (fx / "fixture.json").write_text(json.dumps(dict(cell=cmd[-3], master_seed=111)))
+
+        def witness(cmd, **kwargs):
+            binary = Path(cmd[cmd.index("--cell")-1])
+            side, alignment = binary.parts[-3:-1]
+            workers = int(cmd[cmd.index("--workers")+1])
+            self.assertEqual(cmd[-2:], ["--carrier", "tower"])
+            invoked.append((side, alignment, workers))
+            sample = dict(cell="field/op/n1", workers=workers, calls=1)
+            if "perf" in cmd:
+                self.assertEqual(alignment, "a6")
+                calls = int(cmd[cmd.index("--min-sample-ms")+1])
+                ir = 1000 if len(invoked) <= 4 else 2000
+                faults = 10 if workers == 1 or side == "base" else 15
+                stats = cmd[cmd.index("-o")+1]
+                stats.write_text(f"{ir*calls},,instructions:u,1,100.00,,\n"
+                                 f"{faults*calls},,page-faults:u,1,100.00,,\n")
+                sample["calls"] = calls
+                return json.dumps(sample)
+            self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
+            self.assertEqual(kwargs["env"]["GF2_CCX1_CPUS"], "6-11")
+            sample["ns_per_call"] = 100
+            if alignment == "a6" and side == "tip":
+                sample["ns_per_call"] = 102 if len(invoked) <= 10 else 104
+                if len(invoked) in (2, 12):
+                    sample["ns_per_call"] = 130
+            return "clock: cpus=6-11 held=yes\n" + json.dumps(sample)
+
+        with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
+              patch.object(subprocess, "run", fixture),
+              patch.object(subprocess, "check_output", witness),
+              patch.object(os, "getloadavg", return_value=(0, 0, 0)),
+              patch.object(count, "callgrind", return_value=[50, 60, 700, 800]) as cg):
+            self.run_count()
+            self.assertEqual(cg.call_count, 2)
+            header, twin, core = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+            self.assertEqual(header["windows_ms"][0], [200, 1000])
+            self.assertEqual(header["sha256"], d37.fingerprints(self.arms))
+            self.assertEqual(core["inputs"]["seed"], 111)
+            self.assertEqual(twin["source"], "callgrind")
+            self.assertEqual(core["source"], twin["unit"])
+            self.assertEqual(core["instructions"]["verdict"], "within")
+            self.assertEqual(core["faults"]["verdict"], "rise")
+            invoked.clear()
+            with patch.object(timed, "quiet", return_value=True):
+                self.run_count()
+                self.run_timed()
+                self.run_timed()
+            self.assertEqual(len(invoked), 30)
+            config, first, final, relink = map(json.loads, (self.results / "run.jsonl").read_text().splitlines())
+            self.assertEqual(config["sample_ms"], 500)
+            self.assertTrue(first["undecided"])
+            self.assertFalse(final["undecided"])
+            self.assertEqual(relink["alignment"], 7)
+            result = json.loads((self.results / "timed.json").read_text())[core["unit"]]
+            self.assertEqual(result["verdict"], "placement")
+            self.assertEqual(result["a6"], 1.04)
+            self.assertEqual(result["a7"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
