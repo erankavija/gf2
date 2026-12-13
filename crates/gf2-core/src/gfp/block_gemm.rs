@@ -876,7 +876,7 @@ mod tests {
             let a = vec![Fp::<P>::one(); m * k];
             let b_t = vec![Fp::<P>::one(); n * k];
             let mut out = vec![Fp::<P>::zero(); m * n];
-            try_gemm::<P>(&a, &b_t, m, k, n, &mut out)
+            try_gemm::<P>(&a, &b_t, m, k, n, &mut out, None)
         }
         assert!(runs::<P62>(2, 3, 5));
         assert!(!runs::<P62>(0, 3, 5) && !runs::<P62>(2, 0, 5) && !runs::<P62>(2, 3, 0));
