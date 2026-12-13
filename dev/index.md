@@ -182,6 +182,39 @@ work makes the host busy during a run, the gate retries after it becomes quiet.
 The gate runner bounds the wait; a sustained busy host produces an error, not
 a test-budget verdict. GPU locking and thread reservations apply in both profiles.
 
+## No-regression guard
+
+The D-37 guard runs three tracked tools, each with one `--driver` for the
+whole pass: `gfpn-compare` or `elimination_perfstat`.
+
+```sh
+python3 dev/scripts/d37_build.py --driver DRIVER BASE TIP ARMS --asm-compare SCRIPT
+python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU --lock LOCK [--paired-callgrind PAIRS]
+python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS [--locations JSON]
+```
+
+- `dev/scripts/d37_build.py` builds both arms from one private checkout and
+  one target directory at `align-all-functions` 6 and 7, and runs the external
+  assembly comparison on those binaries. Its build record holds the revisions,
+  flags, digests and the comparison script's path and SHA-256 (D-58).
+- `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
+  A unit whose null spread exceeds the D-37 bound is judged by paired
+  Callgrind with the pair count a pilot fixed, and a core-set unit by its
+  one-core twin (D-42, D-44).
+- `dev/scripts/d37_timed.py` is a benchmark-window queue line for the counted
+  units that moved and the fixed sample. It applies the single rerun and the
+  placement test of D-43, the bimodality test of D-60, and D-59 for a split
+  reading with a count rise, whose location `--locations` supplies. `--dry`
+  rehearses the line outside the window and measures nothing citable.
+
+Every output directory lies outside the tracked tree, and each run log opens
+with the arm digests, configuration and host. The self-test runs by hand with
+`python3 dev/scripts/d37_test.py`.
+
+A reading taken before these tools landed stays cited with the copied script
+that produced it. A line launched after they landed uses these tools, and one
+issue's pass does not mix the two.
+
 ## Cargo CI cache
 
 When `scripts/cargo-ci.sh` finds `sccache` and no `RUSTC_WRAPPER` is set, it
