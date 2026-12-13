@@ -257,6 +257,40 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(decide(1.00, 1.02, "rise", .019, "f"), "D-59")
         self.assertEqual(decide(1.02, 1.03, "rise", .001, "f"), "block")
 
+    def test_d63_final_ratios_and_paired_faults_by_budget(self):
+        core = d37.GfpnCompare.parse("field/op/n1 core-set")
+        args = SimpleNamespace(units=[core.twin, core])
+        within = count.faults([10, 10], [11, 11])
+        rise = count.faults([10, 10], [12, 12])
+        fewer = count.faults([10, 10], [8, 8])
+        unstable_within = count.faults([100, 200], [150, 200])
+        unstable_rise = count.faults([100, 200], [202, 300])
+        for a6, a7, short, padded, one, many, expected in [
+                (1, 1.02, -65, -91, unstable_within, unstable_rise, ("D-63", "block")),
+                (1.01, 1.02, -65, -91, within, rise, ("D-63", "block")),
+                (1.02, 1.01, -65, -91, rise, fewer, ("block", "D-63")),
+                (1.01, 1.02, -65, -91, {}, {"verdict": "unknown"}, ("block", "block")),
+                (1.011, 1.02, -65, -91, within, fewer, ("block", "block")),
+                (1.01, 1, -65, -91, rise, rise, ("pass", "pass")),
+                (1.01, 1.02, -64, -91, within, within, ("placement", "placement")),
+                (1.01, 1.02, -65, -90, within, within, ("placement", "placement"))]:
+            with self.subTest(a6=a6, a7=a7, short=short, padded=padded, expected=expected):
+                ir = count.layout_count(
+                    count.instructions([1000]*2, [1000 + short]*2),
+                    count.instructions([900_000_000]*2, [900_000_000 + padded]*2))
+                counts = {u.key: dict(fixture=None, inputs={}, instructions=ir, faults=faults)
+                          for u, faults in zip(args.units, (one, many))}
+                counts = json.loads(json.dumps(counts, default=float))
+                rows = [dict(unit=u.key, alignment=alignment, ratio=ratio, undecided=undecided)
+                        for u in args.units for alignment, ratio, undecided in
+                        [(6, 1.03, True), (6, a6, False), (7, a7, False)]]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    results = timed.time_units(args, None, counts, {}, None, rows)
+                for unit, verdict in zip(args.units, expected):
+                    result = results[unit.key]
+                    self.assertEqual((result["a6"], result["a7"], result["verdict"]),
+                                     (a6, a7, verdict))
+
     def test_layout_null_edges(self):
         for shift, expected in [(64, False), (-64, False), (65, True), (-65, True)]:
             result = count.layout([1000, 1000], [1000 + shift] * 2, 64)
