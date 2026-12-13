@@ -59,10 +59,19 @@ A gate verdict counts for a commit under one counting rule, which
 an executed-command gate, judged by the run that executed the checker (the
 origin of a reused verdict), counts for the commit that run records and, when
 the gate declares inputs, for every commit at which `git diff` reports
-nothing over the input roots less the exclusions. A gate whose registry entry
-declares `reserved.counts_by = "issue-commits"`, such as `code-review` or
-`doc-review`, also counts by patch identity. The reviewed and candidate tips
-must have equally long sequences of non-merge commits with scope
+nothing over the input roots less the exclusions.
+
+Both `cargo-ci` and `cargo-ci-all` check references in `dev/index.md`. An edit
+to that file invalidates both verdicts. A change confined to
+`dev/scripts/bench-window/queue.tsv` permits reuse at evaluation and landing
+for both tiers. Task CI excludes the whole benchmark-window directory.
+Full CI runs the window runner's self-test, so a runner edit invalidates
+the full verdict.
+
+A gate whose registry entry declares `reserved.counts_by = "issue-commits"`,
+such as `code-review` or `doc-review`, also counts by patch identity. The
+reviewed and candidate tips must have equally long sequences of non-merge
+commits with scope
 `jit:<short-id>`, in oldest-first topological order. At each position, the
 commit is identical or has the same full message and the tree produced by
 replaying the reviewed commit onto the candidate commit's parent without a
@@ -72,6 +81,10 @@ first-parent path outside `main` ends the review when, in a file touched by
 the issue's commits, its tree differs from `git merge-tree --write-tree` of
 its parents or that mechanical merge conflicts. A manual gate counts by its
 attestation and a built-in checker by its pass.
+
+A queue commit carries the scope of the issue it serves. Adding or removing
+such a commit changes that issue's commit count, so its earlier code review
+no longer counts even when both CI verdicts still do.
 
 A gate with `reserved.counts_for_descendants = true` accepts a pass for
 every descendant of the reviewed commit. The research review enables
