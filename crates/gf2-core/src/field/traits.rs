@@ -554,9 +554,13 @@ pub trait FiniteField:
         false
     }
 
-    /// [`try_simd_axpy`](Self::try_simd_axpy) whose base-field products run
-    /// on a lent part; `None` draws [`with_gemm_scratch`](Self::with_gemm_scratch).
-    /// The default delegates to `try_simd_axpy`.
+    /// The lent-workspace form of [`try_simd_axpy`](Self::try_simd_axpy):
+    /// base-field products run on the lent part, and `None` draws
+    /// [`with_gemm_scratch`](Self::with_gemm_scratch). The pairing follows
+    /// [`try_panel_gemm_owned`](Self::try_panel_gemm_owned). A field whose
+    /// axpy runs base-field products overrides this method and forwards
+    /// `try_simd_axpy` to it with `None`; any other field overrides only
+    /// `try_simd_axpy`, which the default here delegates to.
     #[doc(hidden)]
     #[inline]
     fn try_simd_axpy_with_workspace(
