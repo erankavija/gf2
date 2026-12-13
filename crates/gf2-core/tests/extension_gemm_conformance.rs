@@ -2620,7 +2620,7 @@ fn observation_excludes_a_sibling_run_while_waiting() {
 
 #[cfg(all(feature = "simd", feature = "parallel"))]
 fn wide_batch_dispatch(explicit_cutoff: bool) {
-    use gf2_core::field::panel_gemm::parallel_base_products;
+    use gf2_core::field::panel_gemm::{parallel_base_products, BatchScratch};
     use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning, MontgomeryGemm};
 
@@ -2677,8 +2677,9 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
             let submitted = vec![(&a, &b); pairs];
             let batch_exact = standalone_exact
                 && (explicit_cutoff || workers == 1 || workers >= pairs || n > side);
-            let (products, observed) =
-                pool.install(|| observe_gemm(|| parallel_base_products(&submitted, true)));
+            let (products, observed) = pool.install(|| {
+                observe_gemm(|| parallel_base_products(&submitted, true, BatchScratch::Lone))
+            });
             assert_eq!(products, vec![expected_product; pairs]);
             assert_eq!(
                 observed.prime_route(),

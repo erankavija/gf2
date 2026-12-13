@@ -742,7 +742,7 @@ fn the_table_lane_accepts_both_single_word_gf256_representations() {
 #[test]
 fn parallel_base_products_return_their_gf256_records() {
     use gf2_core::field::matrix::observe_gemm;
-    use gf2_core::field::panel_gemm::parallel_base_products;
+    use gf2_core::field::panel_gemm::{parallel_base_products, BatchScratch};
 
     let field = Gf2mField::gf256();
     let a = FieldMatrix::new(1, 1, field.one());
@@ -755,8 +755,9 @@ fn parallel_base_products_return_their_gf256_records() {
         let expected = gemm(&a, last);
         let route = take_last_gf256_gemm_route().unwrap();
         let (products, records) = pool.install(|| {
-            let (products, _) =
-                observe_gemm(|| parallel_base_products(&[(&a, first), (&a, last)], true));
+            let (products, _) = observe_gemm(|| {
+                parallel_base_products(&[(&a, first), (&a, last)], true, BatchScratch::Lone)
+            });
             (
                 products,
                 (last_gf256_table_lane(), take_last_gf256_gemm_route()),

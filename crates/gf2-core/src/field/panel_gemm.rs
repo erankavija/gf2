@@ -154,14 +154,36 @@ pub enum PanelAlgorithm {
 #[doc(hidden)]
 #[cfg(not(verify_lean))]
 pub type PanelProductBatch<B> =
-    fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool) -> Vec<FieldMatrix<B>>;
+    fn(&[(&FieldMatrix<B>, &FieldMatrix<B>)], bool, BatchScratch) -> Vec<FieldMatrix<B>>;
 
 /// Evaluates both operands, runs the base GEMM batch, and folds the products.
 /// Returns the number of base products.
 #[doc(hidden)]
 #[cfg(not(verify_lean))]
 pub type PanelEvaluationBatch<B> =
-    fn(&mut PanelWorkspace<B>, &B, PanelProductBatch<B>, bool) -> usize;
+    fn(&mut PanelWorkspace<B>, &B, PanelProductBatch<B>, bool, BatchScratch) -> usize;
+
+/// Where each product of a concurrent base-product batch takes its scratch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(not(verify_lean))]
+pub enum BatchScratch {
+    /// As a lone product on the worker that runs it.
+    Lone,
+    /// From the retained workspace of the worker that runs it, as an
+    /// elimination does, because the submitting product runs on lent parts.
+    Retained,
+}
+
+#[cfg(not(verify_lean))]
+impl BatchScratch {
+    fn of(lent: bool) -> Self {
+        if lent {
+            Self::Retained
+        } else {
+            Self::Lone
+        }
+    }
+}
 
 #[cfg(not(verify_lean))]
 struct ConcurrentProducts<B: FiniteField> {
@@ -497,10 +519,10 @@ impl<B: FiniteField> PanelBuffers<B> {
         x: &FieldMatrix<B>,
         y: &FieldMatrix<B>,
         observe: bool,
-        fields: Option<&mut WorkspacePart>,
+        parts: Option<&mut ProductParts>,
     ) -> FieldMatrix<B> {
         let out = self.take(x.rows(), y.cols());
-        multiply_base(x, y, out, &mut self.transpose, observe, fields)
+        multiply_base(x, y, out, &mut self.transpose, observe, parts)
     }
 }
 
@@ -584,7 +606,9 @@ thread_local! {
 /// per-thread bound `B`. Older idle parts are evicted as needed to keep the
 /// total at or below `B`. The charge includes spare capacity, matrix descriptors,
 /// the evaluation plan and storage for the parts themselves. A panel part
-/// includes the charge for its immediate base's field part. Repeated compatible
+/// includes the charge for the panel and field parts it lends to its base
+/// products, so an elimination keeps its nested panel products' buffers and
+/// its base fields' GEMM buffers inside its own parts. Repeated compatible
 /// calls reuse the large temporaries of every kept part. Elimination drops
 /// heap-owning cells before keeping their backing arrays. Returned outputs
 /// belong to the caller. Each packed-power table lookup of an extension field
@@ -603,10 +627,12 @@ thread_local! {
 /// overrides the per-thread bound. Zero disables retention.
 ///
 /// The pack and output buffers of base-prime products outside an elimination
-/// (lone products, nested panel products, parallel base-product tasks and
-/// medium-prime matrix-vector products) are one set per thread, as large as
-/// the thread's largest such product, and sit outside `B`. A product that
-/// runs while the thread's set is in use allocates its own buffers.
+/// (lone products, the nested panel products and parallel base-product tasks
+/// of a lone product, and medium-prime matrix-vector products) are one set per
+/// thread, as large as the thread's largest such product, and sit outside `B`.
+/// A product that runs while the thread's set is in use allocates its own
+/// buffers. A parallel base-product task of an elimination takes its parts
+/// from its worker's idle workspace instead, under that worker's `B`.
 ///
 /// # Complexity
 ///
@@ -695,6 +721,14 @@ mod lent {
 }
 pub(crate) use lent::WorkspacePart;
 
+/// The parts a product lends to its own panel route and to its field hooks.
+#[cfg(not(verify_lean))]
+#[derive(Default)]
+pub(crate) struct ProductParts {
+    panels: WorkspacePart,
+    fields: WorkspacePart,
+}
+
 #[cfg(not(verify_lean))]
 impl WorkspacePart {
     /// Whether the part holds a `W`.
@@ -730,9 +764,11 @@ impl WorkspacePart {
             .expect("workspace part has the checkout's field type")
     }
 
-    pub(super) fn panel<B: FiniteField>(&mut self) -> (&mut PanelWorkspace<B>, &mut Self) {
+    /// The panel workspace over base `B` and the parts its base products lend
+    /// to their own panel routes and field hooks.
+    pub(super) fn panel<B: FiniteField>(&mut self) -> (&mut PanelWorkspace<B>, &mut ProductParts) {
         let part = self.get::<RetainedPanelWorkspace<B>>();
-        (&mut part.workspace, &mut part.fields)
+        (&mut part.workspace, &mut part.base)
     }
 
     fn idle_bytes(&mut self) -> usize {
@@ -750,9 +786,8 @@ impl StoredPart {
 #[cfg(not(verify_lean))]
 #[derive(Default)]
 pub(crate) struct ThreadWorkspace {
-    panels: WorkspacePart,
     elimination: WorkspacePart,
-    fields: WorkspacePart,
+    base: ProductParts,
 }
 
 #[cfg(not(verify_lean))]
@@ -762,7 +797,7 @@ impl ThreadWorkspace {
     }
 
     pub(super) fn panels(&mut self) -> &mut WorkspacePart {
-        &mut self.panels
+        &mut self.base.panels
     }
 
     /// The elimination workspace, then the parts lent to panel products and
@@ -774,7 +809,11 @@ impl ThreadWorkspace {
         &mut WorkspacePart,
         &mut WorkspacePart,
     ) {
-        (self.elimination.get(), &mut self.panels, &mut self.fields)
+        (
+            self.elimination.get(),
+            &mut self.base.panels,
+            &mut self.base.fields,
+        )
     }
 
     /// Returns parts checked out after the fact, as `with_retained_workspace`
@@ -794,9 +833,9 @@ impl ThreadWorkspace {
     }
 
     fn retain(self, idle: &mut Option<Box<StoredPart>>, bound: usize) {
-        let parts = [self.elimination.storage, self.panels.storage];
+        let parts = [self.elimination.storage, self.base.panels.storage];
         // Most eliminations lend no field part; they keep the two-part walk.
-        match self.fields.storage {
+        match self.base.fields.storage {
             None => retain_parts(parts, idle, bound),
             fields => {
                 let [elimination, panels] = parts;
@@ -867,7 +906,7 @@ pub(crate) fn with_retained_panels<W: RetainedWorkspace + Default, R>(
     bound: usize,
     product: impl FnOnce(&mut W) -> R,
 ) -> R {
-    with_retained_workspace(bound, |w| product(w.panels.get()))
+    with_retained_workspace(bound, |w| product(w.base.panels.get()))
 }
 
 /// Runs `product` with a field part that is checked out and retained only if
@@ -879,8 +918,8 @@ pub(crate) fn with_gemm_field<R>(product: impl FnOnce(&mut WorkspacePart) -> R) 
     #[cfg(not(verify_lean))]
     return {
         let mut workspace = ThreadWorkspace::default();
-        let result = product(&mut workspace.fields);
-        if workspace.fields.storage.is_some() {
+        let result = product(&mut workspace.base.fields);
+        if workspace.base.fields.storage.is_some() {
             workspace.retain_within(crate::tuning::active().gemm().panel_workspace_limit());
         }
         result
@@ -989,7 +1028,7 @@ pub(crate) fn with_panel_parts<B: FiniteField, R>(
 #[cfg(not(verify_lean))]
 struct RetainedPanelWorkspace<B: FiniteField> {
     workspace: PanelWorkspace<B>,
-    fields: WorkspacePart,
+    base: ProductParts,
 }
 
 #[cfg(not(verify_lean))]
@@ -997,7 +1036,7 @@ impl<B: FiniteField> Default for RetainedPanelWorkspace<B> {
     fn default() -> Self {
         Self {
             workspace: PanelWorkspace::new(),
-            fields: WorkspacePart::default(),
+            base: ProductParts::default(),
         }
     }
 }
@@ -1005,7 +1044,9 @@ impl<B: FiniteField> Default for RetainedPanelWorkspace<B> {
 #[cfg(not(verify_lean))]
 impl<B: FiniteField> RetainedWorkspace for RetainedPanelWorkspace<B> {
     fn idle_buffer_bytes(&mut self) -> usize {
-        self.workspace.idle_buffer_bytes() + self.fields.idle_bytes()
+        self.workspace.idle_buffer_bytes()
+            + self.base.panels.idle_bytes()
+            + self.base.fields.idle_bytes()
     }
 }
 
@@ -1127,7 +1168,7 @@ fn panel_gemm_with_observations<
     a: &A,
     b: &B,
     out: &mut MatViewMut<'_, F>,
-    (workspace, fields): (&mut PanelWorkspace<F::Base>, Option<&mut WorkspacePart>),
+    (workspace, loan): (&mut PanelWorkspace<F::Base>, Option<&mut ProductParts>),
     record_observations: bool,
     owned: bool,
 ) {
@@ -1171,7 +1212,7 @@ fn panel_gemm_with_observations<
     panel_product(
         &template,
         (m, k, n),
-        (workspace, fields),
+        (workspace, loan),
         record_observations,
         owned,
         (
@@ -1200,7 +1241,7 @@ fn panel_gemm_with_observations<
 pub(super) fn panel_product<F: PanelCarrier, R>(
     template: &F,
     (m, k, n): (usize, usize, usize),
-    workspace: (&mut PanelWorkspace<F::Base>, Option<&mut WorkspacePart>),
+    workspace: (&mut PanelWorkspace<F::Base>, Option<&mut ProductParts>),
     record_observations: bool,
     owned: bool,
     (gather_a, gather_b): (
@@ -1209,7 +1250,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     ),
     scatter: impl FnOnce(&[FieldMatrix<F::Base>], &mut Vec<F::Base>) -> R,
 ) -> R {
-    let (workspace, fields) = workspace;
+    let (workspace, loan) = workspace;
     let d = template.relative_degree();
     let base_zero = template.coefficient(0).zero_like();
     // Gathering each operand right after sizing its planes is measurably
@@ -1254,7 +1295,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
                 record_observations,
                 batch.as_ref(),
                 buffers,
-                fields,
+                loan,
             );
             if let Some(signed) = &signed {
                 fold_signed(signed, d, coefficients);
@@ -1266,7 +1307,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
         PanelAlgorithm::EvaluationInterpolation => {
             evaluation_product(
                 template,
-                (workspace, fields),
+                (workspace, loan),
                 &mut base_products,
                 record_observations,
                 batch.as_ref().map(|batch| batch.multiply),
@@ -1386,22 +1427,21 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
         PanelDestination::Owned(lent) => (true, lent),
         PanelDestination::Fused(lent) => (false, lent),
     };
-    let mut product = |workspace: &mut PanelWorkspace<F::Base>,
-                       fields: Option<&mut WorkspacePart>| {
+    let mut product = |workspace: &mut PanelWorkspace<F::Base>, loan: Option<&mut ProductParts>| {
         workspace.set_algorithm(Some(algorithm));
         panel_gemm_with_observations(
             scalars,
             a,
             b,
             out,
-            (workspace, fields),
+            (workspace, loan),
             record_observations,
             owned,
         );
     };
     if let Some(lent) = lent {
-        let (workspace, fields) = lent.panel();
-        product(workspace, Some(fields));
+        let (workspace, loan) = lent.panel();
+        product(workspace, Some(loan));
     } else {
         with_panel_parts::<F::Base, _>(|workspace| product(workspace, None));
     }
@@ -1917,7 +1957,7 @@ fn evaluate<B: FiniteField>(
 #[inline(never)]
 fn evaluation_product<F: PanelCarrier>(
     template: &F,
-    (workspace, mut fields): (&mut PanelWorkspace<F::Base>, Option<&mut WorkspacePart>),
+    (workspace, mut loan): (&mut PanelWorkspace<F::Base>, Option<&mut ProductParts>),
     products: &mut usize,
     record_observations: bool,
     batch: Option<PanelProductBatch<F::Base>>,
@@ -1953,7 +1993,8 @@ fn evaluation_product<F: PanelCarrier>(
                     .unwrap_or_else(private_l2)
         })
     {
-        *products += evaluate_in_pool(workspace, &zero, batch, record_observations);
+        let scratch = BatchScratch::of(loan.is_some());
+        *products += evaluate_in_pool(workspace, &zero, batch, record_observations, scratch);
         record_executed_panel_evaluation(record_observations, true);
         return;
     }
@@ -1989,6 +2030,7 @@ fn evaluation_product<F: PanelCarrier>(
             &workspace.evaluated_b,
             batch,
             record_observations,
+            BatchScratch::of(loan.is_some()),
         );
         *products += values.len();
         for (j, product) in values.iter().enumerate() {
@@ -2006,7 +2048,7 @@ fn evaluation_product<F: PanelCarrier>(
                 &workspace.evaluated_a[0],
                 &workspace.evaluated_b[0],
                 record_observations,
-                fields.as_deref_mut(),
+                loan.as_deref_mut(),
             );
             *products += 1;
             fold_point(j, &product, &mut scratch);
@@ -2022,9 +2064,10 @@ fn multiply_evaluated<B: FiniteField>(
     b: &[FieldMatrix<B>],
     batch: PanelProductBatch<B>,
     record_observations: bool,
+    scratch: BatchScratch,
 ) -> Vec<FieldMatrix<B>> {
     let pairs: Vec<_> = a.iter().zip(b).collect();
-    batch(&pairs, record_observations)
+    batch(&pairs, record_observations, scratch)
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
@@ -2033,6 +2076,7 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
     zero: &B,
     batch: PanelProductBatch<B>,
     record_observations: bool,
+    scratch: BatchScratch,
 ) -> usize {
     use rayon::prelude::*;
 
@@ -2054,6 +2098,7 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField + Send + Sync>(
         &workspace.evaluated_b,
         batch,
         record_observations,
+        scratch,
     );
     crate::field::matrix::exclude_pool_waits(|| {
         workspace
@@ -2085,14 +2130,14 @@ fn karatsuba<B: FiniteField>(
     record_observations: bool,
     batch: Option<&ConcurrentProducts<B>>,
     buffers: &mut PanelBuffers<B>,
-    mut fields: Option<&mut WorkspacePart>,
+    mut loan: Option<&mut ProductParts>,
 ) -> Vec<FieldMatrix<B>> {
     let d = a.len();
     debug_assert_eq!(d, b.len());
     match d {
         1 => {
             *products += 1;
-            vec![buffers.product(&a[0], &b[0], record_observations, fields.as_deref_mut())]
+            vec![buffers.product(&a[0], &b[0], record_observations, loan)]
         }
         2 => {
             let pairs = [(0, 0), (0, 1), (1, 1)];
@@ -2103,7 +2148,7 @@ fn karatsuba<B: FiniteField>(
                 batch,
                 buffers,
                 record_observations,
-                fields.as_deref_mut(),
+                loan.as_deref_mut(),
             );
             *products += pairs.len();
             p1 -= &p0;
@@ -2119,7 +2164,7 @@ fn karatsuba<B: FiniteField>(
                 batch,
                 buffers,
                 record_observations,
-                fields.as_deref_mut(),
+                loan.as_deref_mut(),
             );
             *products += pairs.len();
             p01 -= &p0;
@@ -2143,7 +2188,7 @@ fn karatsuba<B: FiniteField>(
                 record_observations,
                 batch,
                 buffers,
-                fields.as_deref_mut(),
+                loan.as_deref_mut(),
             );
             let high = karatsuba(
                 a_hi,
@@ -2152,7 +2197,7 @@ fn karatsuba<B: FiniteField>(
                 record_observations,
                 batch,
                 buffers,
-                fields.as_deref_mut(),
+                loan.as_deref_mut(),
             );
             let a_mid: Vec<_> = (0..h).map(|i| buffers.sum(&a_lo[i], a_hi.get(i))).collect();
             let b_mid: Vec<_> = (0..h).map(|i| buffers.sum(&b_lo[i], b_hi.get(i))).collect();
@@ -2163,7 +2208,7 @@ fn karatsuba<B: FiniteField>(
                 record_observations,
                 batch,
                 buffers,
-                fields,
+                loan,
             );
             buffers.free.extend(a_mid);
             buffers.free.extend(b_mid);
@@ -2200,16 +2245,16 @@ fn terminal_products<B: FiniteField, const N: usize>(
     batch: Option<&ConcurrentProducts<B>>,
     buffers: &mut PanelBuffers<B>,
     record_observations: bool,
-    mut fields: Option<&mut WorkspacePart>,
+    mut loan: Option<&mut ProductParts>,
 ) -> [FieldMatrix<B>; N] {
     let Some((batch, width)) = batch.and_then(|batch| batch.width(N).map(|w| (batch, w))) else {
         return pairs.map(|(i, j)| {
             if i == j {
-                return buffers.product(&a[i], &b[i], record_observations, fields.as_deref_mut());
+                return buffers.product(&a[i], &b[i], record_observations, loan.as_deref_mut());
             }
             let left = buffers.sum(&a[i], Some(&a[j]));
             let right = buffers.sum(&b[i], Some(&b[j]));
-            let out = buffers.product(&left, &right, record_observations, fields.as_deref_mut());
+            let out = buffers.product(&left, &right, record_observations, loan.as_deref_mut());
             buffers.free.extend([left, right]);
             out
         });
@@ -2235,7 +2280,8 @@ fn terminal_products<B: FiniteField, const N: usize>(
                     .map_or((&a[i], &b[i]), |(left, right)| (left, right))
             })
             .collect();
-        values.extend((batch.multiply)(&operands, record_observations));
+        let scratch = BatchScratch::of(loan.is_some());
+        values.extend((batch.multiply)(&operands, record_observations, scratch));
         for (left, right) in sums.into_iter().flatten() {
             buffers.free.extend([left, right]);
         }
@@ -2377,6 +2423,7 @@ fn multi_wave_base_batch_restores_context_on_unwind() {
 }
 
 /// Runs independent base GEMMs in the caller's pool and returns their results in pair order.
+/// Each product takes its scratch on the worker that runs it, as `scratch` selects.
 ///
 /// # Panics
 ///
@@ -2385,6 +2432,7 @@ fn multi_wave_base_batch_restores_context_on_unwind() {
 pub fn parallel_base_products<B: FiniteField + Send + Sync>(
     pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
     record_observations: bool,
+    scratch: BatchScratch,
 ) -> Vec<FieldMatrix<B>> {
     use rayon::prelude::*;
 
@@ -2393,19 +2441,34 @@ pub fn parallel_base_products<B: FiniteField + Send + Sync>(
     #[cfg(test)]
     let omit_loan = super::matrix::gemm_loan_is_omitted();
     let product = |&(a, b): &(&FieldMatrix<B>, &FieldMatrix<B>)| {
-        let multiply = || multiply_base(a, b, None, &mut None, record_observations, None);
+        let multiply = || match scratch {
+            BatchScratch::Retained => {
+                let bound = crate::tuning::active().gemm().panel_workspace_limit();
+                with_retained_workspace(bound, |thread| {
+                    multiply_base(
+                        a,
+                        b,
+                        None,
+                        &mut None,
+                        record_observations,
+                        Some(&mut thread.base),
+                    )
+                })
+            }
+            // Keep nested extension products call-local even when this task
+            // runs on a worker with an idle serial workspace.
+            BatchScratch::Lone => RETAINED_WORKSPACE.with(|slot| {
+                let _task = slot.try_borrow();
+                multiply_base(a, b, None, &mut None, record_observations, None)
+            }),
+        };
         #[cfg(test)]
         let multiply = || super::matrix::with_gemm_loan_mode(omit_loan, multiply);
-        // Keep nested extension products call-local even when this task
-        // runs on a worker with an idle serial workspace.
-        RETAINED_WORKSPACE.with(|slot| {
-            let _task = slot.try_borrow();
-            #[cfg(feature = "simd")]
-            if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
-                return with_multi_wave_base_batch(multi_wave, multiply);
-            }
-            multiply()
-        })
+        #[cfg(feature = "simd")]
+        if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
+            return with_multi_wave_base_batch(multi_wave, multiply);
+        }
+        multiply()
     };
     let batch = || crate::field::matrix::map_pool_tasks(pairs.par_iter(), product);
     #[cfg(any(test, feature = "test-support"))]
@@ -2423,7 +2486,7 @@ fn multiply_base<B: FiniteField>(
     out: Option<FieldMatrix<B>>,
     transpose: &mut Option<FieldMatrix<B>>,
     record_observations: bool,
-    fields: Option<&mut WorkspacePart>,
+    parts: Option<&mut ProductParts>,
 ) -> FieldMatrix<B> {
     assert_eq!(x.cols(), y.rows());
     if x.is_empty() || y.is_empty() {
@@ -2440,6 +2503,10 @@ fn multiply_base<B: FiniteField>(
     } else {
         FieldMatrix::new(x.rows(), y.cols(), zero.clone())
     };
+    // A nested extension base takes its own panel route on the lent panels.
+    let parts = parts.map_or((None, None), |parts| {
+        (Some(&mut parts.panels), Some(&mut parts.fields))
+    });
     if record_observations {
         gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
             x,
@@ -2448,7 +2515,7 @@ fn multiply_base<B: FiniteField>(
             &mut out,
             transpose,
             PanelThreshold::Structural,
-            (None, fields),
+            parts,
         );
     } else {
         gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, QuietObservations>(
@@ -2458,7 +2525,7 @@ fn multiply_base<B: FiniteField>(
             &mut out,
             transpose,
             PanelThreshold::Structural,
-            (None, fields),
+            parts,
         );
     }
     out
@@ -3558,7 +3625,7 @@ mod tests {
             pool.broadcast(|_| reset_fieldmatrix_new_count());
             let outputs = pool.install(|| {
                 crate::field::matrix::with_gemm_loan_mode(omit, || {
-                    parallel_base_products(&pairs, false)
+                    parallel_base_products(&pairs, false, BatchScratch::Lone)
                 })
             });
             assert_eq!(outputs, inputs);
@@ -3570,6 +3637,34 @@ mod tests {
             assert!(per_worker.iter().all(|count| count % 2 == 0));
             assert_eq!(per_worker.iter().sum::<u64>(), 2 * pairs.len() as u64);
         }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn retained_base_batch_takes_worker_parts() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(6)
+            .build()
+            .unwrap();
+        let n = 64;
+        let identity = FieldMatrix::<Fp<251>>::identity(n);
+        let inputs: Vec<_> = (0..7)
+            .map(|salt| random_matrix::<251>(n, n, salt))
+            .collect();
+        let pairs: Vec<_> = inputs.iter().map(|a| (a, &identity)).collect();
+        let unlent = || {
+            pool.broadcast(|_| unlent_prime_gemm_calls())
+                .iter()
+                .sum::<usize>()
+        };
+        let before = unlent();
+        let outputs =
+            pool.install(|| parallel_base_products(&pairs, false, BatchScratch::Retained));
+        assert_eq!(outputs, inputs);
+        assert_eq!(unlent(), before);
+        let lone = pool.install(|| parallel_base_products(&pairs, false, BatchScratch::Lone));
+        assert_eq!(lone, inputs);
+        assert_eq!(unlent(), before + pairs.len());
     }
 
     #[cfg(feature = "parallel")]
@@ -3731,7 +3826,7 @@ mod tests {
                         let mut products = 0;
                         evaluation_product(
                             &template,
-                            (&mut workspace, Some(&mut WorkspacePart::default())),
+                            (&mut workspace, Some(&mut ProductParts::default())),
                             &mut products,
                             true,
                             batch.map(|batch| batch.multiply),
@@ -3770,7 +3865,7 @@ mod tests {
             false,
             batch,
             &mut PanelBuffers::default(),
-            Some(&mut WorkspacePart::default()),
+            Some(&mut ProductParts::default()),
         );
         assert_eq!(products, base_product_count(d), "d = {d}");
         assert_eq!(coefficients.len(), 2 * d - 1, "d = {d}");
@@ -3810,6 +3905,7 @@ mod tests {
         fn record(
             pairs: &[(&FieldMatrix<Base>, &FieldMatrix<Base>)],
             record_observations: bool,
+            _: BatchScratch,
         ) -> Vec<FieldMatrix<Base>> {
             assert!(!record_observations);
             WIDTHS.lock().unwrap().push(pairs.len());
@@ -4011,17 +4107,17 @@ mod tests {
             let (k, n) = (SIDES[(t + 1) % 5], SIDES[(t + 2) % 5]);
             let (x, y, z) = (matrix(m, k, 1), matrix(k, n, 2), matrix(m, k, 4));
             let mut fresh = PanelBuffers::default();
-            let product = fresh.product(&x, &y, false, Some(&mut WorkspacePart::default()));
+            let product = fresh.product(&x, &y, false, Some(&mut ProductParts::default()));
             let sum = fresh.sum(&x, Some(&z));
             assert_eq!(product, crate::field::matrix::gemm(&x, &y));
-            let mut fields = WorkspacePart::default();
+            let mut parts = ProductParts::default();
             for &rows in &SIDES {
                 for &cols in &SIDES {
                     let donor = || matrix(rows, cols, 7);
                     let mut reused = PanelBuffers::<Fp<11>>::default();
                     reused.free.push(donor());
                     assert_eq!(
-                        reused.product(&x, &y, false, Some(&mut fields)),
+                        reused.product(&x, &y, false, Some(&mut parts)),
                         product,
                         "{rows}x{cols}"
                     );

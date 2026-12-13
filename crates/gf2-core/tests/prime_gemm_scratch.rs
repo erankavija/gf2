@@ -85,7 +85,9 @@ fn matvec_while_the_store_is_borrowed() {
 #[cfg(feature = "parallel")]
 mod workers {
     use super::*;
-    use gf2_core::field::panel_gemm::{parallel_base_products, unlent_prime_gemm_calls};
+    use gf2_core::field::panel_gemm::{
+        parallel_base_products, unlent_prime_gemm_calls, BatchScratch,
+    };
 
     const WIDTH: usize = 6;
 
@@ -103,7 +105,7 @@ mod workers {
         let held = pool.broadcast(|_| {
             release_thread_scratch();
             let before = unlent_prime_gemm_calls();
-            let product = parallel_base_products(&[(&a, &a)], false);
+            let product = parallel_base_products(&[(&a, &a)], false, BatchScratch::Lone);
             let held = (
                 unlent_prime_gemm_calls() > before,
                 prime_gemm_scratch_bytes(),

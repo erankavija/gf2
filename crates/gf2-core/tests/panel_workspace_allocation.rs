@@ -349,10 +349,11 @@ fn on_serial_worker<R: Send>(test: impl FnOnce() -> R + Send) -> R {
     test()
 }
 
-// Checking out the prime base removes its panels from the idle total.
-fn assert_retained_prime_plane(plane_bytes: usize) {
+// Checking out the panel part over base `B` removes its planes, and those of
+// the parts it lends to its base products, from the idle total.
+fn assert_retained_plane<B: FiniteField>(plane_bytes: usize) {
     let idle = retained_thread_scratch_bytes();
-    Fp::<7>::with_panel_workspace(|_| {
+    B::with_panel_workspace(|_| {
         assert!(idle >= retained_thread_scratch_bytes() + plane_bytes);
     });
 }
@@ -370,7 +371,7 @@ fn tower_product() {
             1,
             prime_plane,
         );
-        assert_retained_prime_plane(prime_plane);
+        assert_retained_plane::<Fp<7>>(prime_plane);
     });
 }
 
@@ -391,7 +392,9 @@ fn tower_ple() {
         // The top-level Schur update is an order-n/2 tower product.
         let prime_plane = (n / 2) * (n / 2) * size_of::<Fp<7>>();
         check_warm_consuming_ple(&a, prime_plane);
-        assert_retained_prime_plane(prime_plane);
+        // The elimination's panel part over GF(7^2) holds the prime planes
+        // of its base products.
+        assert_retained_plane::<common::Fq2Small>(prime_plane);
     });
 }
 
