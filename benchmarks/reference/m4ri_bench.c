@@ -100,9 +100,9 @@ static const char* const rect_configs[] = {
 };
 
 static mzd_t* rect_product(enum rect_product config, const mzd_t* A, const mzd_t* B,
-                           const mzd_t* At, const mzd_t* Bt, djb_t* map) {
+                           const mzd_t* At, const mzd_t* Bt, djb_t* map, int cutoff) {
     switch (config) {
-        case AUTO: return mzd_mul(NULL, A, B, 0);
+        case AUTO: return mzd_mul(NULL, A, B, cutoff);
         case M4RM: return mzd_mul_m4rm(NULL, A, B, 0);
         case NAIVE: return mzd_mul_naive(NULL, A, B);
         case AUTO_TRANSPOSED:
@@ -144,13 +144,13 @@ static mzd_t* rect_product(enum rect_product config, const mzd_t* A, const mzd_t
 }
 
 static void mul_sample(mzd_t* C, enum rect_product config, const mzd_t* A, const mzd_t* B,
-                       const mzd_t* At, const mzd_t* Bt, djb_t* map) {
+                       const mzd_t* At, const mzd_t* Bt, djb_t* map, int cutoff) {
     if (C) mzd_mul(C, A, B, 0);
-    else mzd_free(rect_product(config, A, B, At, Bt, map));
+    else mzd_free(rect_product(config, A, B, At, Bt, map, cutoff));
 }
 
 static void bench_product(GemmCell cell, const char* regime,
-                          int warmup, int iters, int paired, int dump, enum rect_product config) {
+                          int warmup, int iters, int paired, int dump, enum rect_product config, int cutoff) {
     const rci_t m = (rci_t)cell.m, k = (rci_t)cell.k, n = (rci_t)cell.n;
     mzd_t* A;
     if (strcmp(regime, "deficient") == 0 && n > 1) {
@@ -175,16 +175,16 @@ static void bench_product(GemmCell cell, const char* regime,
     }
 
     if (dump) {
-        C = rect_product(config, A, B, At, Bt, map);
+        C = rect_product(config, A, B, At, Bt, map, cutoff);
         dump_matrix(A);
         dump_matrix(B);
         dump_matrix(C);
     } else {
-        for (int i = 0; i < warmup; ++i) mul_sample(C, config, A, B, At, Bt, map);
+        for (int i = 0; i < warmup; ++i) mul_sample(C, config, A, B, At, Bt, map, cutoff);
         uint64_t total_ns = 0;
         for (int i = 0; i < iters; ++i) {
             uint64_t start = monotonic_ns();
-            mul_sample(C, config, A, B, At, Bt, map);
+            mul_sample(C, config, A, B, At, Bt, map, cutoff);
             total_ns += monotonic_ns() - start;
         }
         uint64_t mean_ns = total_ns / (uint64_t)iters;
@@ -204,7 +204,7 @@ static void bench_product(GemmCell cell, const char* regime,
 static void bench_matmul(rci_t n, const char* regime, uint64_t seed,
                          int warmup, int iters) {
     const GemmCell cell = {n, n, n, seed, seed ^ 0x1111111111111111ULL};
-    bench_product(cell, regime, warmup, iters, 0, 0, AUTO);
+    bench_product(cell, regime, warmup, iters, 0, 0, AUTO, 0);
 }
 
 /* PLUQ benchmark (issue 5dea7457).
@@ -654,6 +654,7 @@ int main(int argc, char** argv) {
     }
 
     RectGemm rect = {0};
+    uint64_t cutoff = 0;
     uint64_t master_seed = 0x6F73AC91D31E4A7CULL;
     int warmup = 3;
     int iters  = 5;
@@ -672,6 +673,9 @@ int main(int argc, char** argv) {
             warmup = (int)strtol(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
             iters = (int)strtol(argv[++i], NULL, 10);
+        } else if (strcmp(argv[i], "--cutoff") == 0) {
+            if (cutoff || i + 1 >= argc || !cell_arg_u64(argv[++i], &cutoff) ||
+                !cutoff || cutoff > INT_MAX) return 2;
         } else if (strcmp(argv[i], "--smoke") == 0) {
             smoke = 1;
         } else {
@@ -680,21 +684,22 @@ int main(int argc, char** argv) {
             if (parsed < 0) return 2;
             fprintf(stderr,
                     "usage: m4ri_bench [--seed N] [--warmup K] [--iters K] [--smoke] "
-                    GF2_RECT_BINARY_GEMM_USAGE "\n");
+                    GF2_RECT_BINARY_GEMM_USAGE " [--cutoff N for auto]\n");
             return 2;
         }
     }
 
-    if (rect.config && !rect.field) return 2;
+    if ((rect.config || cutoff) && !rect.field) return 2;
     if (rect.field != 0) {
         const int config = rect_gemm_config(&rect, rect_configs, sizeof(rect_configs) / sizeof(*rect_configs));
-        if (config < 0) return 2;
+        if (config < 0 || (cutoff && config != AUTO)) return 2;
         if (!rect.binary || rect.field != 2 || smoke || warmup < 0 || iters < 1 ||
             rect.cell.m > INT_MAX || rect.cell.k > INT_MAX || rect.cell.n > INT_MAX) {
             fprintf(stderr, "unsupported GF(2) rectangle descriptor or options\n");
             return 2;
         }
-        bench_product(rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump, (enum rect_product)config);
+        bench_product(rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump,
+                      (enum rect_product)config, (int)cutoff);
         return 0;
     }
 
