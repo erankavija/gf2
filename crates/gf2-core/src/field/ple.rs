@@ -1177,8 +1177,18 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     /// PLE and the solve of [`Self::transform_columns_in`] share one
-    /// workspace checkout.
+    /// workspace checkout. A single row is its own echelon form with the
+    /// identity transform, so it takes no checkout; `rref_with_transform`
+    /// scales its pivot afterwards, as for every shape.
     fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
+        if self.rows() == 1 && self.cols() > 0 {
+            let one = self.get(0, 0).one_like();
+            return (
+                Permutation::identity(1),
+                FieldMatrix::new(1, 1, one),
+                self.clone(),
+            );
+        }
         EliminationWorkspace::<F>::with(|w, updates| {
             let held = self.clone().ple_in::<RecordObservations>(
                 SchurProduct::Fused,
@@ -2206,6 +2216,79 @@ mod tests {
         for seed in 0..3u64 {
             let a = random_gf2m8(4, 5, seed);
             check_rref(&a);
+        }
+    }
+
+    /// One-row inputs of width `n`: a leading entry other than one, a
+    /// leading zero and a zero row; only the zero row at `n = 0`.
+    fn one_row_inputs(n: usize) -> Vec<FieldMatrix<Fp<MERSENNE_31>>> {
+        let zero = FieldMatrix::new(1, n, Fp::<MERSENNE_31>::new(0));
+        if n == 0 {
+            return vec![zero];
+        }
+        let mut leading = random_fp::<MERSENNE_31>(1, n, n as u64);
+        leading.set(0, 0, Fp::new(5));
+        let mut leading_zero = leading.clone();
+        leading_zero.set(0, 0, Fp::new(0));
+        if n > 1 {
+            leading_zero.set(0, 1, Fp::new(7));
+        }
+        vec![leading, leading_zero, zero]
+    }
+
+    const ONE_ROW_WIDTHS: [usize; 6] = [0, 1, 2, 63, 64, 65];
+
+    #[test]
+    fn one_row_echelon_transform_matches_ple_route() {
+        for n in ONE_ROW_WIDTHS {
+            for a in one_row_inputs(n) {
+                if n == 0 {
+                    // The public entry points return before either route.
+                    let one = FieldMatrix::new(1, 1, Fp::<MERSENNE_31>::new(1));
+                    assert_eq!(a.row_echelon(), (one.clone(), a.clone()));
+                    assert_eq!(a.rref_with_transform(), (one, a.clone()));
+                    continue;
+                }
+                let (p, x, e) = a.echelon_transform_columns();
+                let (q, y, f) = EliminationWorkspace::with_local(|w, updates| {
+                    let held = a.clone().ple_in::<RecordObservations>(
+                        SchurProduct::Fused,
+                        &mut w.block,
+                        updates,
+                    );
+                    a.transform_columns_in(held, updates)
+                });
+                assert_eq!(p.indices(), q.indices(), "n = {n}");
+                assert_eq!((x, e), (y, f), "n = {n}");
+            }
+        }
+    }
+
+    /// The shortcut returns the row unscaled; `rref_with_transform` scales
+    /// the pivot row after it, so its transform is the pivot's inverse.
+    #[test]
+    fn one_row_public_echelon_forms() {
+        let one = Fp::<MERSENNE_31>::new(1);
+        for n in ONE_ROW_WIDTHS {
+            for a in one_row_inputs(n) {
+                let (x, e) = a.row_echelon();
+                assert_eq!(x, FieldMatrix::new(1, 1, one), "n = {n}");
+                assert_eq!(e, a, "n = {n}");
+
+                let (t, r) = a.rref_with_transform();
+                assert_eq!(gemm(&t, &a), r, "n = {n}");
+                let lead = a.row(0).iter().copied().find(|v| *v != Fp::new(0));
+                let scale = lead.map_or(one, |v| v.inv().unwrap());
+                assert_eq!(t, FieldMatrix::new(1, 1, scale), "n = {n}");
+                let mut scaled = a.clone();
+                for j in 0..n {
+                    scaled.set(0, j, a.get(0, j) * scale);
+                }
+                assert_eq!(r, scaled, "n = {n}");
+                if lead.is_some() {
+                    assert_eq!(r.row(0).iter().find(|v| **v != Fp::new(0)), Some(&one));
+                }
+            }
         }
     }
 
@@ -4057,7 +4140,9 @@ mod tests {
                 let a = field_matrix_with_rank_from_seed(&zero, m, n, m, 0x51A7 ^ n as u64);
                 let (ple, ple_parts) = count_checkouts(|| a.clone().ple());
                 let (transform, parts) = count_checkouts(|| a.rref_with_transform());
-                assert_eq!(parts, ple_parts, "{m}×{n}");
+                // A single row is its own echelon form and checks out nothing.
+                let expected = if m == 1 { 0 } else { ple_parts };
+                assert_eq!(parts, expected, "{m}×{n}");
                 assert_eq!(ple.rank(), m, "{m}×{n}");
                 assert_eq!(gemm(&transform.0, &a), transform.1, "{m}×{n}");
             }
