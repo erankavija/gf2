@@ -9,7 +9,7 @@ from pathlib import Path
 
 SUMMARY = Path(__file__).with_name("summarize.py")
 COUNTED = "encode_batch_into (D-7 counted cell)"
-OWNING = "encode_batch (D-7 allocating row)"
+OWNING = "encode_batch (allocating, unlike comparison)"
 
 
 def run_summary(*configs):
@@ -49,9 +49,22 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("bchlib: within spread; AFF3CT: gf2 faster", rows[0])
         self.assertIn(OWNING, rows[1])
         self.assertIn("bchlib=0.54; AFF3CT=1.23", rows[1])
-        self.assertIn("bchlib: gf2 slower; AFF3CT: within spread", rows[1])
+        self.assertIn("bchlib: gf2 slower (unlike comparison)", rows[1])
+        self.assertIn("AFF3CT: within spread (unlike comparison)", rows[1])
         self.assertEqual(result.stdout.count("fast (fastest)"), 1)
         self.assertNotIn("| slow |", result.stdout)
+
+    def test_only_allocating_external_verdict_is_an_unlike_comparison(self):
+        result = run_summary(
+            ("pre", "gf2 da47ec768", "BchEncoder::encode_batch", samples(3)),
+            ("current", "gf2", f"BatchEncoder::{COUNTED} on LayoutView", samples(1)),
+            ("current", "gf2", f"BatchEncoder::{OWNING} on LayoutView", samples(1)),
+            ("external", "bchlib", "fast", samples(2)),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        counted, allocating = [row for row in result.stdout.splitlines() if "| gf2 |" in row]
+        self.assertNotIn("unlike comparison", counted)
+        self.assertIn("| pre: gf2 faster; bchlib: gf2 faster (unlike comparison) |", allocating)
 
     def test_pre_cutover_arm_gets_a_ratio_and_a_row(self):
         result = run_summary(

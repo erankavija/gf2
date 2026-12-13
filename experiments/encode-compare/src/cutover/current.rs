@@ -1,7 +1,9 @@
 //! Current BCH adapter in the declared descending systematic layout.
 //! Owning and caller-buffer batch contracts are timed separately, with all
-//! preparation outside the measured calls. `cutover.sh` also builds this
-//! adapter as an example with `super::harness`.
+//! preparation outside the measured calls. The allocating `encode_batch` row
+//! is an unlike comparison: the external arms allocate nothing in their timed
+//! call. `cutover.sh` also builds this adapter as an example with
+//! `super::harness`.
 
 use super::harness::{
     digest, Arm, Cell, Config, ConfigurationLabel, Frame, Prepared, Row, Workload,
@@ -80,7 +82,7 @@ impl Config for Encode {
         let entry = if self.workspace.is_some() {
             "encode_batch_into (D-7 counted cell)"
         } else {
-            "encode_batch (D-7 allocating row)"
+            "encode_batch (allocating, unlike comparison)"
         };
         format!("BatchEncoder::{entry} on {owner}").into()
     }
@@ -238,12 +240,18 @@ mod tests {
                 let input = messages(row, batch);
                 let [mut counted, mut allocating] = encode_configs(&cell, &input);
                 assert!(
-                    counted.label().as_ref().contains("D-7 counted cell"),
+                    counted
+                        .label()
+                        .as_ref()
+                        .contains("encode_batch_into (D-7 counted cell)"),
                     "{}",
                     cell.id()
                 );
                 assert!(
-                    allocating.label().as_ref().contains("D-7 allocating row"),
+                    allocating
+                        .label()
+                        .as_ref()
+                        .contains("encode_batch (allocating, unlike comparison)"),
                     "{}",
                     cell.id()
                 );

@@ -116,9 +116,12 @@ of the CPU set. The client and native library options are defined by the
   rate-$1/2$ outer codes $(7200, 7032)$ and $(32400, 32208)$
   (`@/citation/Etsi2015`), cycling a pool of $1$ or $256$ distinct messages.
 - **gf2 path, `../../experiments/encode-compare/cutover.sh`:**
-  `BatchEncoder::encode_batch_into` on `LayoutView`/`DvbT2BchCode` with reused
-  scratch and preallocated outputs is the D-7 W1 entry point; owning
-  `BatchEncoder::encode_batch` is reported separately. Batches contain $1$,
+  The W1 counted cell (D-7) is the like-for-like comparison.
+  `BatchEncoder::encode_batch_into` on `LayoutView`/`DvbT2BchCode` reuses the
+  workspace and codeword buffers. The allocating `BatchEncoder::encode_batch`
+  row is an unlike comparison under @/inv/performance-deliverable. Its timed
+  call allocates the new batch and drops the previous one. Neither bchlib nor
+  AFF3CT allocates or frees memory in its timed call. Batches contain $1$,
   $16$, $256$ or $4096$ messages. Preparation, view cloning and profile
   installation occur outside timing. W2 times `generator_matrix`, against
   external arms over the rows of `experiments/encode-compare/src/cutover/harness.rs`.
