@@ -284,10 +284,17 @@ class Views:
             base.rmdir()
 
 
-def exec_bytes(cmd, env):
-    """Bytes the kernel copies for the witness's argv and environment."""
-    return (sum(len(os.fsencode(str(a))) + 1 for a in cmd)
-            + sum(len(os.fsencode(f"{k}={v}")) + 1 for k, v in env.items()))
+def exec_record(cmd, env):
+    """What the kernel copies for the witness, and where it starts.
+
+    Argument and environment bytes include each string's terminator; the
+    environment is identified by digest.
+    """
+    entries = sorted(f"{k}={v}" for k, v in env.items())
+    return dict(argv_bytes=sum(len(os.fsencode(str(a))) + 1 for a in cmd),
+                env_bytes=sum(len(os.fsencode(e)) + 1 for e in entries),
+                env_sha256=hashlib.sha256("\0".join(entries).encode()).hexdigest(),
+                cwd=os.getcwd())
 
 
 def fingerprints(arms, driver=DEFAULT_DRIVER):

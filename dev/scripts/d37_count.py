@@ -6,8 +6,9 @@ Use --reps to cover both arms' huge-page steps under the load gate. With
 --paired-callgrind N, also measure a base/base null pair each repetition.
 If a null difference exceeds the instruction bound, use N pilot-selected
 pairs after skipping calls 0 and 1. Only one-core twins run Callgrind.
-Both arms, and every null, run under argument vectors and environments of
-equal byte length through fixed-length views under /tmp. Each one-core unit
+Both arms and every null run with argument vectors of equal byte length,
+through fixed-length views under /tmp, in one environment and working
+directory; each measurement records all three. Each one-core unit
 also counts base with every path d37.LAYOUT_PAD bytes longer; a unit whose
 two base counts differ by more than the instruction bound is layout-sensitive
 and gets no count verdict (provisional steward rule of 2026-12-13).
@@ -145,7 +146,7 @@ def slope(args, unit, fx, side, out, pad=0):
                "-e", f"{IR},{FAULT}", "-o", stats, "--", *witness]
         sample = unit.sample(subprocess.check_output(cmd, text=True, env=env), workers, size)
         return dict(size=size, calls=sample["calls"], inputs=sample.get("inputs"),
-                    exec_bytes=d37.exec_bytes(witness, env), **perf_values(stats.read_text()))
+                    exec=d37.exec_record(witness, env), **perf_values(stats.read_text()))
 
     for low, high in unit.windows:
         short, long = measure(low), measure(high)
@@ -164,12 +165,17 @@ def lane_lock(path):
 
 
 def check_exec(row):
-    """Equal argument and environment bytes for the arms and the null; more for layout."""
-    sizes = {side: {r[end]["exec_bytes"] for end in ("short", "long")} for side, r in row.items()}
-    equal = [sizes[side] for side in ("base", "tip", "null") if side in sizes]
-    if any(size != equal[0] for size in equal) or (
-            "layout" in sizes and min(sizes["layout"]) <= max(equal[0])):
-        raise ValueError(f"unequal witness exec strings: {sizes}")
+    """Equal argv bytes for the arms and the null, longer by the pad for the layout
+    null, and one environment and working directory for all of them."""
+    for end in ("short", "long"):
+        records = {side: r[end]["exec"] for side, r in row.items()}
+        base = records["base"]
+        for side, record in records.items():
+            grown = record["argv_bytes"] - base["argv_bytes"]
+            if ((grown < d37.LAYOUT_PAD if side == "layout" else grown != 0)
+                    or {k: v for k, v in record.items() if k != "argv_bytes"}
+                    != {k: v for k, v in base.items() if k != "argv_bytes"}):
+                raise ValueError(f"unequal witness exec strings: {records}")
 
 
 def repetitions(args, unit, fx, out, null, layout=False):

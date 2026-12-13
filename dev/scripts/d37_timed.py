@@ -10,8 +10,9 @@ of a count rise. Supply it on resume to complete D-59 without retiming.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
 
-Both arms run under argument vectors and environments of equal byte length
-through fixed-length views under /tmp; each reading records that size. A
+Both arms run with argument vectors of equal byte length, through
+fixed-length views under /tmp, in one environment and working directory;
+each reading records all three. A
 split reading of a layout-sensitive unit returns needs-ruling.
 
 --dry runs the same schedule outside the window, pinned by taskset to the
@@ -108,7 +109,7 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order):
         def run(size, prefix):
             witness = unit.command(args.view(arm), fx and args.view(fx), args.view(out),
                                    workers, size)
-            sizes[side].add(d37.exec_bytes(witness, env))
+            sizes[side].add(json.dumps(d37.exec_record(witness, env), sort_keys=True))
             output = subprocess.check_output([*launcher, *prefix, *witness], env=env, text=True)
             clock = [line for line in output.splitlines() if line.startswith("clock:")]
             if not args.dry and (not clock or not all("held=yes" in line for line in clock)):
@@ -134,7 +135,7 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order):
     if sizes["base"] != sizes["tip"]:
         raise ValueError(f"unequal witness exec strings: {sizes}")
     return dict(reading(**values), clocks=clocks, void=void,
-                exec_bytes=sorted(sizes["base"]))
+                exec=[json.loads(r) for r in sorted(sizes["base"])])
 
 
 def run_unit(args, wrapper, unit, count, log, rows):
