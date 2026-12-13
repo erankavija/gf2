@@ -9,9 +9,11 @@ pairs after skipping calls 0 and 1. Only one-core twins run Callgrind.
 Both arms and every null run with argument vectors of equal byte length,
 through fixed-length views under /tmp, in one environment and working
 directory; each measurement records all three. Each one-core unit
-also counts base with every path d37.LAYOUT_PAD bytes longer; a unit whose
-two base counts differ by more than the instruction bound is layout-sensitive
-and gets no count verdict (provisional steward rule of 2026-12-13).
+also counts both arms with every path d37.LAYOUT_PAD bytes longer. A unit whose
+two base counts differ by more than the instruction bound is layout-sensitive:
+its count is the tip-against-base delta at whichever length gives the larger
+relative delta, with both deltas reported (provisional steward rule of
+2026-12-13).
 Resume with the same arguments. run.jsonl holds the configuration followed
 by one record per completed unit, including any implicit one-core twin.
 
@@ -58,6 +60,18 @@ def faults(base, tip):
     verdict = ("rise" if min(tip) - max(base) > 1 else
                "fall" if min(base) - max(tip) > 1 else "within")
     return dict(summary(base, tip), verdict=verdict, overlap=verdict == "within")
+
+
+PADDED = dict(base="layout", tip="layout_tip")
+
+
+def layout_count(short, padded):
+    """Count of a layout-sensitive unit: the larger relative delta of two lengths."""
+    def relative(reading):
+        return Fraction(reading["delta"]) / Fraction(reading["base"]["mean"])
+    chosen, length = max((short, "short"), (padded, "padded"), key=lambda r: relative(r[0]))
+    return dict(chosen, length=length, deltas=dict(short=short["delta"], padded=padded["delta"]),
+                relative=dict(short=relative(short), padded=relative(padded)))
 
 
 def layout(base, shifted, bound):
@@ -165,14 +179,17 @@ def lane_lock(path):
 
 
 def check_exec(row):
-    """Equal argv bytes for the arms and the null, longer by the pad for the layout
-    null, and one environment and working directory for all of them."""
+    """Equal argv bytes for the arms and the null, equal and longer by at least the
+    pad for both padded arms, one environment and working directory for all."""
     for end in ("short", "long"):
         records = {side: r[end]["exec"] for side, r in row.items()}
         base = records["base"]
+        padded = [records[side]["argv_bytes"] for side in PADDED.values() if side in records]
+        if len(set(padded)) > 1:
+            raise ValueError(f"unequal witness exec strings: {records}")
         for side, record in records.items():
             grown = record["argv_bytes"] - base["argv_bytes"]
-            if ((grown < d37.LAYOUT_PAD if side == "layout" else grown != 0)
+            if ((grown < d37.LAYOUT_PAD if side in PADDED.values() else grown != 0)
                     or {k: v for k, v in record.items() if k != "argv_bytes"}
                     != {k: v for k, v in base.items() if k != "argv_bytes"}):
                 raise ValueError(f"unequal witness exec strings: {records}")
@@ -190,7 +207,8 @@ def repetitions(args, unit, fx, out, null, layout=False):
                     if null:
                         row["null"] = slope(args, unit, fx, "base", out)
                     if layout:
-                        row["layout"] = slope(args, unit, fx, "base", out, d37.LAYOUT_PAD)
+                        for side in order:
+                            row[PADDED[side]] = slope(args, unit, fx, side, out, d37.LAYOUT_PAD)
                     check_exec(row)
                     end = os.getloadavg()[0]
                     if end < args.load_max:
@@ -205,7 +223,7 @@ def count(args, unit, fx, out, twin):
     if fx is None:
         inputs = rows[0]["base"]["short"]["inputs"]
         if any(row[side][end]["inputs"] != inputs for row in rows
-               for side in ("base", "tip", "null", "layout") if side in row
+               for side in ("base", "tip", "null", *PADDED.values()) if side in row
                for end in ("short", "long")):
             raise ValueError(f"{unit.key}: seed or checksum mismatch")
     else:
@@ -224,7 +242,8 @@ def count(args, unit, fx, out, twin):
         shifted = layout(series(IR)[0], [row["layout"][IR] for row in rows], perf["bound"])
         result.update(instructions=perf, source="perf", layout=shifted)
         if shifted["sensitive"]:
-            result.update(instructions=dict(perf, verdict="layout-sensitive"), perf=perf)
+            padded = instructions(*([row[PADDED[side]][IR] for row in rows] for side in d37.SIDES))
+            result.update(instructions=layout_count(perf, padded), perf=perf, padded=padded)
         elif args.paired_callgrind:
             spread = max(abs(row["base"][IR] - row["null"][IR]) for row in rows)
             result.update(null_spread=spread, perf=perf)

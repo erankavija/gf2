@@ -12,8 +12,9 @@ Elimination samples use the task-clock slope between 1 and CALLS.
 
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
-each reading records all three. A
-split reading of a layout-sensitive unit returns needs-ruling.
+each reading records all three. A layout-sensitive unit is decided on the
+count delta the count pass chose for it, the larger relative delta of its two
+lengths (provisional steward rule of 2026-12-13).
 
 --dry runs the same schedule outside the window, pinned by taskset to the
 lane, without the lock, the held clock or the quiet-host wait. It writes
@@ -74,7 +75,8 @@ def decide(a6, a7, verdict, relative, location):
     if min(a6, a7) > BOUND:
         return "block"
     if verdict == "layout-sensitive":
-        # The provisional layout rule gives a split reading no count to decide by.
+        # A layout-sensitive record without the two-length count lies outside
+        # the provisional rule; count records carry the chosen delta's verdict.
         return "needs-ruling"
     if verdict == "within":
         return "placement"
