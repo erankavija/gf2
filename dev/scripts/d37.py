@@ -215,12 +215,7 @@ class EliminationPerfstat(NamedTuple):
         def clock(calls):
             run(calls, ["perf", "stat", "--no-big-num", "-x,", "-e", event,
                         "-o", stats, "--"])
-            row, = [line.split(",") for line in stats.read_text().splitlines()
-                    if f",{event}," in line]
-            value, unit, _, running, percent = row[:5]
-            if unit not in ("msec", "ms") or int(running) <= 0 or float(percent) != 100:
-                raise ValueError(f"incomplete task-clock: {row}")
-            return float(value) * 1_000_000
+            return task_clock_ns(stats.read_text(), event)
 
         low, high = self.windows[0]
         short = clock(low)
@@ -231,6 +226,16 @@ class EliminationPerfstat(NamedTuple):
 
 
 DRIVERS = {DEFAULT_DRIVER: GfpnCompare, "elimination_perfstat": EliminationPerfstat}
+
+
+def task_clock_ns(text, event):
+    rows = [fields for fields in (line.split(",") for line in text.splitlines())
+            if len(fields) > 2 and fields[2] in (event, f"{event}:u")]
+    row, = rows
+    value, unit, _, running, percent = row[:5]
+    if unit not in ("msec", "ms") or int(running) <= 0 or float(percent) != 100:
+        raise ValueError(f"incomplete task-clock: {row}")
+    return float(value) * 1_000_000
 
 
 def add_driver(cli):
