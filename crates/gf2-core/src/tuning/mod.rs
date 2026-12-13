@@ -321,6 +321,10 @@ pub enum ProfileField {
     WinogradMinDim,
     /// The minimum number of simultaneously runnable panel products.
     PanelParallelMinProducts,
+    /// Output rows per GF(2^8) GEMM task.
+    Gf256GemmRowGrain,
+    /// Extra L2 lines per aligned GF(2^8) right operand row.
+    Gf256GemmPaddingLines,
     /// The cap on concurrently staged recursive Karatsuba pairs.
     PanelParallelBatchCap,
     /// The maximum dimension for triangular base cases.
@@ -411,6 +415,8 @@ impl ProfileField {
             Self::TrsmPanelRows => "trsm_panel_rows",
             Self::WinogradMinDim => "winograd_min_dim",
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
+            Self::Gf256GemmRowGrain => "gf256_gemm_row_grain",
+            Self::Gf256GemmPaddingLines => "gf256_gemm_padding_lines",
             Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
             Self::BaseCaseMaxDim => "base_case_max_dim",
             Self::PanelBaseMaxCols => "panel_base_max_cols",
@@ -1378,6 +1384,8 @@ pub struct GemmSelectors {
     gf251_route: Gf251GemmRoute,
     byte_prime_register_block: bool,
     skinny_output: SkinnyOutputGemm,
+    gf256_gemm_row_grain: Option<NonZeroUsize>,
+    gf256_gemm_padding_lines: Option<NonZeroUsize>,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
     panel_parallel_min_vector_chunks: Option<usize>,
     panel_evaluation_min_operand_bytes: Option<usize>,
@@ -1495,6 +1503,35 @@ impl GemmSelectors {
     /// Returns the route, admission, and slab overrides for skinny-output products.
     pub fn skinny_output(&self) -> SkinnyOutputGemm {
         self.skinny_output
+    }
+
+    /// Sets the output rows per task for GF(2^8) byte products. With
+    /// `None`, the blocking, shape and pool width determine the grain.
+    /// A single worker or an enclosing base-product batch stays serial.
+    #[must_use]
+    pub fn with_gf256_gemm_row_grain(mut self, rows: Option<NonZeroUsize>) -> Self {
+        self.gf256_gemm_row_grain = rows;
+        self
+    }
+
+    /// Output rows per GF(2^8) GEMM task if explicitly requested.
+    pub fn gf256_gemm_row_grain(&self) -> Option<NonZeroUsize> {
+        self.gf256_gemm_row_grain
+    }
+
+    /// Requests extra L2 lines per aligned GF(2^8) right operand row.
+    /// `None` or more than one set span selects the cache-derived padding.
+    /// The stride gains another line if it would repeatedly start in
+    /// the same set of a cache with multiple sets.
+    #[must_use]
+    pub fn with_gf256_gemm_padding_lines(mut self, lines: Option<NonZeroUsize>) -> Self {
+        self.gf256_gemm_padding_lines = lines;
+        self
+    }
+
+    /// Extra L2 lines per aligned GF(2^8) right operand row if explicitly requested.
+    pub fn gf256_gemm_padding_lines(&self) -> Option<NonZeroUsize> {
+        self.gf256_gemm_padding_lines
     }
 
     /// Caps the staged pairs per recursive Karatsuba batch. One disables
@@ -2102,6 +2139,8 @@ impl CoreSelectors {
             gf251_route: Gf251GemmRoute::Auto,
             byte_prime_register_block: false,
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
+            gf256_gemm_row_grain: None,
+            gf256_gemm_padding_lines: None,
             panel_parallel_batch_cap: None,
             panel_parallel_min_vector_chunks: None,
             panel_evaluation_min_operand_bytes: None,
@@ -2349,6 +2388,8 @@ impl CorePresence {
         ..Self::CONSERVATIVE
     };
 
+    const GF256_GEMM_ROW_GRAIN: u128 = 1 << 68;
+    const GF256_GEMM_PADDING_LINES: u128 = 1 << 69;
     const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
     const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u128 = 1 << 54;
     const PANEL_SIGNED_OWNED_FINISH: u128 = 1 << 55;
@@ -2360,6 +2401,12 @@ impl CorePresence {
         let gemm = &selectors.gemm;
         if selectors.bit_backend.simd_min_words.is_some() {
             presence.fields |= Self::SIMD_MIN_WORDS;
+        }
+        if gemm.gf256_gemm_row_grain.is_some() {
+            presence.fields |= Self::GF256_GEMM_ROW_GRAIN;
+        }
+        if gemm.gf256_gemm_padding_lines.is_some() {
+            presence.fields |= Self::GF256_GEMM_PADDING_LINES;
         }
         if gemm.panel_parallel_batch_cap.is_some() {
             presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
@@ -2695,28 +2742,21 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
-        let batch_cap = section_optional(gemm.panel_parallel_batch_cap)?
-            .map(|cap| {
-                NonZeroUsize::new(cap).ok_or_else(|| {
-                    core_section_error(out_of_range(
-                        ProfileFamily::Gemm,
-                        ProfileField::PanelParallelBatchCap,
-                        0u64,
-                    ))
+        let positive = |value, field| {
+            section_optional(value)?
+                .map(|n| {
+                    NonZeroUsize::new(n).ok_or_else(|| {
+                        core_section_error(out_of_range(ProfileFamily::Gemm, field, 0u64))
+                    })
                 })
-            })
-            .transpose()?;
-        let byte_row_panel_cols = section_optional(gemm.byte_row_panel_cols)?
-            .map(|cols| {
-                NonZeroUsize::new(cols).ok_or_else(|| {
-                    core_section_error(out_of_range(
-                        ProfileFamily::Gemm,
-                        ProfileField::ByteRowPanelCols,
-                        0u64,
-                    ))
-                })
-            })
-            .transpose()?;
+                .transpose()
+        };
+        let batch_cap = positive(
+            gemm.panel_parallel_batch_cap,
+            ProfileField::PanelParallelBatchCap,
+        )?;
+        let byte_row_panel_cols =
+            positive(gemm.byte_row_panel_cols, ProfileField::ByteRowPanelCols)?;
         let gemm = GemmSelectors::try_new(
             section_optional(gemm.row_tile)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.gemm.row_tile),
@@ -2797,6 +2837,14 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             slab_bytes: section_optional(gemm.skinny_output_slab_bytes)?
                 .and_then(NonZeroUsize::new),
         })
+        .with_gf256_gemm_row_grain(positive(
+            gemm.gf256_gemm_row_grain,
+            ProfileField::Gf256GemmRowGrain,
+        )?)
+        .with_gf256_gemm_padding_lines(positive(
+            gemm.gf256_gemm_padding_lines,
+            ProfileField::Gf256GemmPaddingLines,
+        )?)
         .with_panel_parallel_batch_cap(batch_cap)
         .with_panel_parallel_min_vector_chunks(section_optional(
             gemm.panel_parallel_min_vector_chunks,
@@ -3152,6 +3200,8 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             montgomery_min_operand_bytes => 1 << 48,
             montgomery_panel_group => 1 << 49,
             montgomery_digit_width => 1 << 50,
+            gf256_gemm_row_grain => CorePresence::GF256_GEMM_ROW_GRAIN,
+            gf256_gemm_padding_lines => CorePresence::GF256_GEMM_PADDING_LINES,
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
             panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
             panel_evaluation_min_operand_bytes => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES,
@@ -3322,6 +3372,8 @@ fn encode_core_body(
             "montgomery_min_operand_bytes" => 1 << 48 => selectors.gemm.montgomery.min_operand_bytes.map_or(0, std::num::NonZeroUsize::get),
             "montgomery_panel_group" => 1 << 49 => selectors.gemm.montgomery.panel_group.map_or(0, std::num::NonZeroUsize::get),
             "montgomery_digit_width" => 1 << 50 => selectors.gemm.montgomery.digit_width.map_or(0, |v| v.get() as usize),
+            "gf256_gemm_row_grain" => CorePresence::GF256_GEMM_ROW_GRAIN => selectors.gemm.gf256_gemm_row_grain.expect("declared rows"),
+            "gf256_gemm_padding_lines" => CorePresence::GF256_GEMM_PADDING_LINES => selectors.gemm.gf256_gemm_padding_lines.expect("declared lines"),
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
             "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
             "panel_evaluation_min_operand_bytes" => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES => selectors.gemm.panel_evaluation_min_operand_bytes.expect("declared operand size"),
@@ -3624,6 +3676,8 @@ struct JsonGemm {
     montgomery_min_operand_bytes: Present<usize>,
     montgomery_panel_group: Present<usize>,
     montgomery_digit_width: Present<u32>,
+    gf256_gemm_row_grain: Present<usize>,
+    gf256_gemm_padding_lines: Present<usize>,
     panel_parallel_batch_cap: Present<usize>,
     panel_parallel_min_vector_chunks: Present<usize>,
     panel_evaluation_min_operand_bytes: Present<usize>,

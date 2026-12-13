@@ -7,8 +7,8 @@
 
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    last_gf256_table_lane, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d,
-    GF256_TABLE_LANE,
+    gf256_gemm_strip, last_gf256_table_lane, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig,
+    Poly11d, GF256_TABLE_LANE,
 };
 use thread_allocations::{count, CountingAllocator};
 
@@ -19,8 +19,13 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 const SHAPE: (usize, usize, usize) = (40, 24, 72);
 
 /// Bytes of scratch the accepted path is allowed: the packed left operand, the
-/// restored right operand and the byte accumulator.
-const EXPECTED_BYTES: u64 = (SHAPE.0 * SHAPE.1 + SHAPE.1 * SHAPE.2 + SHAPE.0 * SHAPE.2) as u64;
+/// restored right operand with the slack that aligns it to a vector strip, and
+/// the byte accumulator. `SHAPE`'s 72 columns are no multiple of a vector
+/// strip, so the restored rows carry no L2 padding.
+fn expected_bytes() -> u64 {
+    let (m, k, n) = SHAPE;
+    (m * k + k * n + (gf256_gemm_strip() - 1) + m * n) as u64
+}
 
 /// Buffers of the named shape: left operand, transposed right operand and a
 /// zeroed destination, as the whole-product hook receives them.
@@ -56,7 +61,7 @@ fn the_element_product_allocates_three_byte_buffers() {
 
     assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
     assert_eq!(counts.allocations + counts.reallocations, 3);
-    assert_eq!(counts.bytes, EXPECTED_BYTES);
+    assert_eq!(counts.bytes, expected_bytes());
 }
 
 #[test]
@@ -77,7 +82,7 @@ fn the_wide_product_allocates_three_byte_buffers() {
 
     assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
     assert_eq!(counts.allocations + counts.reallocations, 3);
-    assert_eq!(counts.bytes, EXPECTED_BYTES);
+    assert_eq!(counts.bytes, expected_bytes());
 }
 
 #[test]

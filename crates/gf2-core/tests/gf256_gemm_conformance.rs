@@ -458,6 +458,19 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
 }
 
 support::fresh_tuning_test!(
+    forced_byte_row_grain_and_padding_preserve_the_product,
+    {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_gf256_gemm_row_grain(NonZeroUsize::new(7))
+            .with_gf256_gemm_padding_lines(NonZeroUsize::new(3));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        byte_row_partitions_preserve_every_output_at_each_pool_width();
+    },
     forced_strided_schur_products_use_newton_john,
     {
         install_skinny_output(SkinnyOutputGemm {
@@ -546,6 +559,47 @@ fn gf256_padding_indication() {
         }
         samples.sort_unstable();
         println!("n={n} median_ns={}", samples[samples.len() / 2]);
+    }
+}
+
+#[test]
+fn byte_row_partitions_preserve_every_output_at_each_pool_width() {
+    #[cfg(feature = "parallel")]
+    use gf2_core::compute::field::run_in_dedicated_parallel_pool;
+    use gf2_core::gf2m::Gf256GemmBlocking;
+
+    let field = element_field(POLY_11D);
+    for (m, k, n) in [
+        (0, 1, 63),
+        (1, 63, 64),
+        (63, 65, 65),
+        (64, 65, 63),
+        (65, 63, 64),
+        (9, 257, 2048),
+    ] {
+        let a = seeded_bytes(0x9eed_0015, m * k);
+        let b = seeded_bytes(0x9eed_0016, k * n);
+        let expected = schoolbook_gemm(&a, &b, (m, k, n), POLY_11D);
+        let blocking = Gf256GemmBlocking::new(
+            NonZeroUsize::new(if n == 2048 { 256 } else { 7 }).unwrap(),
+            NonZeroUsize::new(32).unwrap(),
+            NonZeroUsize::new(8).unwrap(),
+        );
+        let check = || {
+            for scalar in [false, true] {
+                let mut c = vec![0xa5; m * n];
+                field
+                    .clone()
+                    .with_scalar_dispatch(scalar)
+                    .gf256_gemm_with(m, k, n, &a, &b, &mut c, blocking);
+                assert_eq!(c, expected);
+            }
+        };
+        check();
+        #[cfg(feature = "parallel")]
+        for workers in [1, 2, 3, 6] {
+            run_in_dedicated_parallel_pool(workers, check);
+        }
     }
 }
 

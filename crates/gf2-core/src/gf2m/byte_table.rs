@@ -2,7 +2,7 @@
 //! Each monic reduction polynomial identifies one table set, initialized
 //! on first use. The region kernels multiply directly from its nibble tables.
 
-use crate::compute::HostCaches;
+use crate::compute::{HostCaches, L2Geometry};
 use gf2_kernels_simd::gf256_region::{GemmBlock, SplitTable};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -52,6 +52,14 @@ const REGISTRY_SLOTS: usize = 1 << 9;
 /// the dispatched kernel's strip; [`crate::gf2m::Gf2mField::gf256_gemm_with`]
 /// and [`crate::gf2m::Gf2mField::gf256_gemm_transposed_with`] take a
 /// caller's blocking instead. Every blocking gives the same product.
+///
+/// A group of output rows targets at least `depth * width` strip operations.
+/// When two groups fit, the current pool shares the rows up to its worker
+/// count. Within a parallel base-product batch each product stays serial.
+/// Whole-strip rows of the right operand can be copied to an aligned buffer.
+/// The stride gains cache lines when the block would fill every way of its
+/// L2 sets. The [GEMM selectors](crate::tuning::GemmSelectors) override both
+/// the row grain and the padding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gf256GemmBlocking {
     depth: NonZeroUsize,
@@ -223,6 +231,77 @@ pub(crate) struct GemmShape {
     pub(crate) n: usize,
 }
 
+fn right_stride(
+    shape: &GemmShape,
+    blocking: Gf256GemmBlocking,
+    l2: L2Geometry,
+    strip: usize,
+    requested: Option<NonZeroUsize>,
+) -> usize {
+    let L2Geometry { line, sets, ways } = l2;
+    let n = shape.n;
+    if !n.is_multiple_of(strip) || !line.is_multiple_of(strip) {
+        return n;
+    }
+
+    let padded = |lines: usize| {
+        let mut stride = n.checked_add(lines.checked_mul(line)?)?;
+        // A fully associative cache has no second set to shift into.
+        if sets > 1 && stride.is_multiple_of(line) && (stride / line).is_multiple_of(sets) {
+            stride = stride.checked_add(line)?;
+        }
+        let bytes = shape.k.checked_mul(stride)?.checked_add(line - 1)?;
+        (bytes <= isize::MAX as usize).then_some(stride)
+    };
+    if let Some(stride) = requested
+        .map(NonZeroUsize::get)
+        .filter(|&lines| lines <= sets && blocking.width().is_multiple_of(strip))
+        .and_then(padded)
+    {
+        return stride;
+    }
+    if sets == 1 || !n.is_multiple_of(line) {
+        return n;
+    }
+    let gcd = crate::gcd_u64(sets as u64, (n / line) as u64) as usize;
+    let depth = blocking.depth().min(shape.k);
+    let width = blocking.width().min(n).div_ceil(line);
+    // Row starts cycle through sets/gcd positions, each gcd sets apart.
+    let period = sets / gcd;
+    let available = (period * width.min(gcd)).saturating_mul(ways);
+    if period > 1 && depth.saturating_mul(width) < available {
+        return n;
+    }
+    // With power-of-two blocking this spreads one block over the sets.
+    padded((sets / depth).clamp(1, sets - 1)).unwrap_or(n)
+}
+
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+fn row_grain(
+    shape: &GemmShape,
+    blocking: Gf256GemmBlocking,
+    strip: usize,
+    requested: Option<NonZeroUsize>,
+) -> usize {
+    let m = shape.m;
+    let groups = if let Some(rows) = requested {
+        m.div_ceil(rows.get())
+    } else {
+        let block = blocking.depth().saturating_mul(blocking.width());
+        let chunks = shape.k.saturating_mul(shape.n.div_ceil(strip));
+        m / block.div_ceil(chunks)
+    };
+    // Small products need not initialize Rayon's global pool.
+    if groups < 2 || crate::field::panel_gemm::in_parallel_base_batch() {
+        return m;
+    }
+    let workers = rayon::current_num_threads();
+    if workers == 1 {
+        return m;
+    }
+    requested.map_or_else(|| m.div_ceil(groups.min(workers)), NonZeroUsize::get)
+}
+
 /// `c = a · b` over bytes, `a` `m × k`, `b` `k × n` and `c` `m × n`, all
 /// row-major, overwriting `c`.
 ///
@@ -241,9 +320,43 @@ pub(crate) fn gemm_bytes(
     gemm_bytes_aligning(tables, shape, blocking, a, b, c, scalar_only, None);
 }
 
-/// [`gemm_bytes`] with the caller's buffer for the vector-aligned copy of `b`
-/// that an unaligned right operand needs, or `None` for a copy of this call's
-/// own. A lent buffer grows and is never cleared.
+/// Layout shared by whole products, transposed operands and Schur updates.
+pub(super) struct RightLayout {
+    pub(super) stride: usize,
+    pub(super) alignment: usize,
+}
+
+impl RightLayout {
+    pub(super) fn new(shape: &GemmShape, blocking: Gf256GemmBlocking, strip: usize) -> Self {
+        let l2 = HostCaches::l2_geometry();
+        let stride = if shape.k == 0 || shape.n == 0 {
+            shape.n
+        } else {
+            right_stride(
+                shape,
+                blocking,
+                l2,
+                strip,
+                crate::tuning::active().gemm().gf256_gemm_padding_lines(),
+            )
+        };
+        Self {
+            stride,
+            alignment: if stride == shape.n { strip } else { l2.line },
+        }
+    }
+
+    fn buffer<'a>(&self, storage: &'a mut Vec<u8>, k: usize) -> &'a mut [u8] {
+        let len = k * self.stride;
+        let required = len + (self.alignment - 1);
+        if storage.len() < required {
+            storage.resize(required, 0);
+        }
+        aligned_bytes(storage, len, self.alignment)
+    }
+}
+
+/// A lent buffer holds the aligned or padded copy when needed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_bytes_aligning(
     tables: &Gf256SplitTables,
@@ -257,48 +370,95 @@ pub(crate) fn gemm_bytes_aligning(
 ) {
     let GemmShape { m, k, n } = *shape;
     debug_assert_eq!((a.len(), b.len(), c.len()), (m * k, k * n, m * n));
-    c.fill(0);
     // An empty operand has no block to address past its first.
     if m == 0 || k == 0 || n == 0 {
+        c.fill(0);
         return;
     }
-    let fns = crate::gf256_region(scalar_only);
-    let strip = fns.gemm_strip;
-    // Whole-strip rows and blocks preserve an aligned base. Copy once so
-    // every row group reuses loads that do not straddle cache lines.
+    let strip = crate::gf256_region(scalar_only).gemm_strip;
+    let layout = RightLayout::new(shape, blocking, strip);
     let mut own = Vec::new();
-    let b: &[u8] = if n.is_multiple_of(strip)
-        && blocking.width().is_multiple_of(strip)
-        && b.as_ptr().align_offset(strip) != 0
+    let b = if layout.stride != n
+        || (n.is_multiple_of(strip)
+            && blocking.width().is_multiple_of(strip)
+            && b.as_ptr().align_offset(strip) != 0
+            && b.len() <= isize::MAX as usize - (strip - 1))
     {
-        let packed = aligned.unwrap_or(&mut own);
-        if packed.len() < b.len() + strip - 1 {
-            packed.resize(b.len() + strip - 1, 0);
+        let dest = layout.buffer(aligned.unwrap_or(&mut own), k);
+        if layout.stride == n {
+            dest.copy_from_slice(b);
+        } else {
+            for (src, dst) in b.chunks_exact(n).zip(dest.chunks_exact_mut(layout.stride)) {
+                dst[..n].copy_from_slice(src);
+            }
         }
-        let aligned = aligned_bytes(packed, b.len(), strip);
-        aligned.copy_from_slice(b);
-        aligned
+        &*dest
     } else {
         b
     };
+    gemm_packed(tables, shape, blocking, a, b, c, scalar_only);
+}
+
+/// The right operand contains exactly `k` complete rows including their padding.
+pub(super) fn gemm_packed(
+    tables: &Gf256SplitTables,
+    shape: &GemmShape,
+    blocking: Gf256GemmBlocking,
+    a: &[u8],
+    b: &[u8],
+    c: &mut [u8],
+    scalar_only: bool,
+) {
+    let GemmShape { m, k, n } = *shape;
+    c.fill(0);
+    if m == 0 || n == 0 || k == 0 {
+        return;
+    }
+    let stride = b.len() / k;
+    debug_assert!(stride >= n && stride * k == b.len());
+    let fns = crate::gf256_region(scalar_only);
+    let strip = fns.gemm_strip;
     let kernel = fns.gemm_block;
-    for depth_start in (0..k).step_by(blocking.depth()) {
-        let depth = blocking.depth().min(k - depth_start);
-        for column in (0..n).step_by(blocking.width()) {
-            let width = blocking.width().min(n - column);
-            let block = GemmBlock {
-                tables,
-                a: &a[depth_start..],
-                a_stride: k,
-                b: &b[depth_start * n + column..],
-                b_stride: n,
-                rows: m,
-                depth,
-                width,
-            };
-            kernel(&block, &mut c[column..], n);
+    let multiply = |start: usize, output: &mut [u8]| {
+        for depth_start in (0..k).step_by(blocking.depth()) {
+            let depth = blocking.depth().min(k - depth_start);
+            for column in (0..n).step_by(blocking.width()) {
+                let width = blocking.width().min(n - column);
+                let block = GemmBlock {
+                    tables,
+                    a: &a[start * k + depth_start..],
+                    a_stride: k,
+                    b: &b[depth_start * stride + column..],
+                    b_stride: stride,
+                    rows: output.len() / n,
+                    depth,
+                    width,
+                };
+                kernel(&block, &mut output[column..], n);
+            }
+        }
+    };
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    {
+        use rayon::prelude::*;
+        let grain = row_grain(
+            shape,
+            blocking,
+            strip,
+            crate::tuning::active().gemm().gf256_gemm_row_grain(),
+        );
+        if grain < m {
+            crate::field::matrix::exclude_pool_waits(|| {
+                c.par_chunks_mut(grain * n)
+                    .enumerate()
+                    .for_each(|(i, rows)| multiply(i * grain, rows));
+            });
+        } else {
+            multiply(0, c);
         }
     }
+    #[cfg(any(not(feature = "parallel"), verify_lean))]
+    multiply(0, c);
     #[cfg(any(test, feature = "test-support"))]
     LAST_GF256_GEMM_ROUTE.set(Some(if strip > 1 && n.min(blocking.width()) >= strip {
         Gf256GemmRoute::Vector
@@ -383,13 +543,7 @@ pub(super) fn lent_bytes<F>(
     None
 }
 
-/// [`gemm_bytes`] with the right operand given transposed, `n × k`
-/// row-major, which [`untranspose`] restores in `blocking`'s tiles.
-///
-/// `right` is the caller's buffer for the restored operand, or `None` for a
-/// buffer of this call's own. A lent buffer grows and is never cleared, and
-/// the restored operand lies at the kernel's vector alignment inside it, which
-/// spares [`gemm_bytes`] its aligning copy.
+/// Restores the transposed right operand directly into its padded layout.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_transposed_bytes(
     tables: &Gf256SplitTables,
@@ -401,16 +555,18 @@ pub(crate) fn gemm_transposed_bytes(
     scalar_only: bool,
     right: Option<&mut Vec<u8>>,
 ) {
-    let Some(right) = right else {
-        let b = untranspose(b_t, shape.k, shape.n, blocking.tile(), |byte| *byte);
-        return gemm_bytes(tables, shape, blocking, a, &b, c, scalar_only);
-    };
-    let b = restore_aligned(right, b_t, shape, blocking, scalar_only, |byte| *byte);
-    gemm_bytes(tables, shape, blocking, a, b, c, scalar_only);
+    let mut own = Vec::new();
+    let b = restore_aligned(
+        right.unwrap_or(&mut own),
+        b_t,
+        shape,
+        blocking,
+        scalar_only,
+        |byte| *byte,
+    );
+    gemm_packed(tables, shape, blocking, a, b, c, scalar_only);
 }
 
-/// [`untranspose`] into the vector-aligned `k × n` bytes of `storage`, which
-/// grows to fit.
 fn restore_aligned<'s, T>(
     storage: &'s mut Vec<u8>,
     b_t: &[T],
@@ -421,17 +577,21 @@ fn restore_aligned<'s, T>(
 ) -> &'s mut [u8] {
     let GemmShape { k, n, .. } = *shape;
     let strip = crate::gf256_region(scalar_only).gemm_strip;
-    // Every byte read is written first, so the buffer only grows.
-    if storage.len() < k * n + strip - 1 {
-        storage.resize(k * n + strip - 1, 0);
-    }
-    let right = aligned_bytes(storage, k * n, strip);
-    crate::matrix_like::pack_transposed_bytes(b_t, (n, k), right, blocking.tile().max(1), byte_of);
+    let layout = RightLayout::new(shape, blocking, strip);
+    let right = layout.buffer(storage, k);
+    crate::matrix_like::pack_transposed_bytes_strided(
+        b_t,
+        (n, k),
+        right,
+        layout.stride,
+        blocking.tile(),
+        byte_of,
+    );
     right
 }
 
 /// Writes the product of `a` and the operand `b_t` holds transposed into
-/// `out`, through [`gemm_bytes`].
+/// `out`, through [`gemm_packed`].
 ///
 /// `b_t` is the right operand in `n × k` row-major order, the form the
 /// whole-product hook receives; restoring it to `k × n` lets the block kernel
@@ -450,9 +610,9 @@ fn restore_aligned<'s, T>(
 ///
 /// # Complexity
 ///
-/// `O(mkn)` table lookups over three byte buffers totalling `mk + kn + mn`
-/// bytes. `lent` is the caller's three buffers for the left operand, the
-/// restored right operand and the products; without it the call allocates
+/// `O(mkn)` table lookups over three byte buffers holding `mk + kn + mn`
+/// bytes plus alignment and row padding. The caller can lend buffers for the left operand,
+/// restored right operand and products. Otherwise the call allocates
 /// exactly those three.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_region<T>(
@@ -474,43 +634,20 @@ pub(crate) fn gemm_region<T>(
         return;
     }
 
-    let Some([left, right, products]) = lent else {
-        let left: Vec<u8> = a.iter().map(&byte_of).collect();
-        let right = untranspose(b_t, k, n, blocking.tile(), byte_of);
-        let mut products = vec![0u8; m * n];
-        gemm_bytes(tables, shape, blocking, &left, &right, &mut products, false);
-        for (slot, &product) in out.iter_mut().zip(products.iter()) {
-            store(slot, product);
-        }
-        return;
-    };
+    let mut own = Default::default();
+    let [left, right, products] = lent.unwrap_or(&mut own);
     left.clear();
     left.extend(a.iter().map(&byte_of));
     let right = restore_aligned(right, b_t, shape, blocking, false, byte_of);
-    // `gemm_bytes` zeroes the products itself.
+    // `gemm_packed` zeroes the products itself.
     if products.len() < m * n {
         products.resize(m * n, 0);
     }
     let products = &mut products[..m * n];
-    gemm_bytes(tables, shape, blocking, left, right, products, false);
+    gemm_packed(tables, shape, blocking, left, right, products, false);
     for (slot, &product) in out.iter_mut().zip(products.iter()) {
         store(slot, product);
     }
-}
-
-/// The `k × n` row-major bytes of the operand `b_t` holds in `n × k`
-/// row-major order, moved in square tiles of `tile` a side so both sides of
-/// a tile stay in cache.
-pub(crate) fn untranspose<T>(
-    b_t: &[T],
-    k: usize,
-    n: usize,
-    tile: usize,
-    byte_of: impl Fn(&T) -> u8,
-) -> Vec<u8> {
-    let mut right = vec![0u8; k * n];
-    crate::matrix_like::pack_transposed_bytes(b_t, (n, k), &mut right, tile.max(1), byte_of);
-    right
 }
 
 /// Name the GF(2^8) table dispatch reports when it runs the byte-region
@@ -609,6 +746,13 @@ pub enum Gf256GemmRoute {
 #[cfg(any(test, feature = "test-support"))]
 pub fn take_last_gf256_gemm_route() -> Option<Gf256GemmRoute> {
     LAST_GF256_GEMM_ROUTE.replace(None)
+}
+
+/// Byte width of the dispatched GF(2^8) GEMM kernel's strip, the alignment of
+/// the copy the product makes of a misaligned right operand.
+#[cfg(any(test, feature = "test-support"))]
+pub fn gf256_gemm_strip() -> usize {
+    crate::gf256_region(false).gemm_strip
 }
 
 /// The lane the most recent GF(2^8) table dispatch took on this thread:
@@ -789,6 +933,117 @@ mod tests {
     }
 
     #[test]
+    fn right_rows_leave_ways_free_for_the_other_operands() {
+        let caches = HostCaches {
+            l1d: 32 << 10,
+            l2: 512 << 10,
+            line: 64,
+        };
+        let blocking = Gf256GemmBlocking::for_caches(caches, 32);
+        let (line, sets, ways) = (64, 1024, 8);
+        for n in [1024, 2048, 4096, 8192, 65536] {
+            let shape = GemmShape {
+                m: 4096,
+                k: 4096,
+                n,
+            };
+            let stride = right_stride(&shape, blocking, L2Geometry { line, sets, ways }, 32, None);
+            assert!(stride >= n && stride.is_multiple_of(line));
+            let mut occupancy = vec![0; sets];
+            for i in 0..blocking.depth() {
+                for j in 0..blocking.width() / line {
+                    occupancy[(i * (stride / line) + j) % sets] += 1;
+                }
+            }
+            assert!(!stride.is_multiple_of(line * sets));
+            assert!(occupancy.into_iter().max().unwrap() < ways, "order {n}");
+        }
+    }
+
+    #[test]
+    fn padding_respects_alignment_overrides_and_storage_bounds() {
+        let l2 = L2Geometry {
+            line: 64,
+            sets: 16,
+            ways: 4,
+        };
+        let blocking = Gf256GemmBlocking::new(
+            NonZeroUsize::new(16).unwrap(),
+            NonZeroUsize::new(256).unwrap(),
+            NonZeroUsize::MIN,
+        );
+        let shape = GemmShape {
+            m: 1,
+            k: 16,
+            n: 15 * l2.line,
+        };
+        let stride = |n, lines| {
+            right_stride(
+                &GemmShape { n, ..shape },
+                blocking,
+                l2,
+                32,
+                NonZeroUsize::new(lines),
+            )
+        };
+        // A one-line shift would put every row in the same set.
+        assert_eq!(stride(shape.n, 0), shape.n + 2 * l2.line);
+        assert_eq!(stride(shape.n, 1), shape.n + 2 * l2.line);
+        assert_eq!(stride(shape.n, usize::MAX), stride(shape.n, 0));
+        assert_eq!(stride(96, 3), 96 + 3 * l2.line);
+        assert_eq!(stride(65, 3), 65);
+        assert_eq!(stride(96, l2.sets + 1), 96);
+        let one_set = L2Geometry { sets: 1, ..l2 };
+        assert_eq!(right_stride(&shape, blocking, one_set, 32, None), shape.n);
+        let huge = (isize::MAX as usize / shape.k) & !31;
+        assert_eq!(stride(huge, 3), huge);
+    }
+
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn row_partition_respects_the_enclosing_batch_and_pool() {
+        use crate::compute::field::run_in_dedicated_parallel_pool;
+        use crate::field::panel_gemm::{with_base_batch, with_retained_workspace};
+        let caches = HostCaches {
+            l1d: 32 << 10,
+            l2: 512 << 10,
+            line: 64,
+        };
+        let blocking = Gf256GemmBlocking::for_caches(caches, 32);
+        let large = GemmShape {
+            m: 4096,
+            k: 4096,
+            n: 4096,
+        };
+        let tiny = GemmShape {
+            m: 65,
+            k: 63,
+            n: 64,
+        };
+        let forced = || row_grain(&tiny, blocking, 32, NonZeroUsize::new(7));
+        run_in_dedicated_parallel_pool(1, || {
+            assert_eq!(forced(), tiny.m);
+            assert_eq!(row_grain(&large, blocking, 32, None), large.m);
+        });
+        run_in_dedicated_parallel_pool(3, || {
+            let rows = row_grain(&large, blocking, 32, None);
+            assert_eq!(large.m.div_ceil(rows), 3);
+            assert_eq!(row_grain(&tiny, blocking, 32, None), tiny.m);
+            assert_eq!(
+                row_grain(&tiny, blocking, 32, Some(NonZeroUsize::MAX)),
+                tiny.m
+            );
+            for multi_wave in [false, true] {
+                with_base_batch(multi_wave, || {
+                    assert_eq!(forced(), tiny.m);
+                    assert_eq!(row_grain(&large, blocking, 32, None), large.m);
+                });
+            }
+            assert_eq!(with_retained_workspace(0, |_| forced()), 7);
+        });
+    }
+
+    #[test]
     fn the_structural_blocking_follows_the_caches_and_the_strip() {
         let caches = |l1d: usize, l2: usize, line: usize| HostCaches { l1d, l2, line };
         for (caches, strip, (depth, width, tile)) in [
@@ -823,7 +1078,18 @@ mod tests {
             let expected: Vec<u8> = (0..k * n).map(|i| b_t[(i % n) * k + i / n]).collect();
             for tile in [1usize, 2, 3, 7, 63, 64, 65, 200] {
                 assert_eq!(
-                    untranspose(&b_t, k, n, tile, |byte| *byte),
+                    restore_aligned(
+                        &mut Vec::new(),
+                        &b_t,
+                        &GemmShape { m: 1, k, n },
+                        Gf256GemmBlocking::new(
+                            NonZeroUsize::MIN,
+                            NonZeroUsize::MIN,
+                            NonZeroUsize::new(tile).unwrap()
+                        ),
+                        false,
+                        |byte| *byte
+                    ),
                     expected,
                     "{k}x{n} at tile {tile}"
                 );

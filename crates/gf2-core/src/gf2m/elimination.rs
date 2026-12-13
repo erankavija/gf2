@@ -1,7 +1,7 @@
 //! Byte-packed Schur products over GF(2^8) and elimination leaves over GF(2^4) and GF(2^8).
 
 use super::byte_table::{
-    classical_capability, gemm_bytes, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
+    classical_capability, gemm_packed, GemmShape, Gf256GemmBlocking, Gf256SplitTables, RightLayout,
 };
 use super::newton_john::{PackedResidue, TypeWitness};
 use super::wide_config::scalar_dispatch;
@@ -136,14 +136,22 @@ pub(super) fn lent_bytes<F: FiniteField>(
 
 /// Appends the bytes of `view` in row-major order and reports whether every
 /// element belongs to the field `w` identifies.
-fn pack<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>, packed: &mut Vec<u8>) -> bool {
-    packed.reserve(view.rows() * view.cols());
+fn pack<F: ByteCarrier>(
+    w: F::Witness<'_>,
+    view: &MatView<'_, F>,
+    packed: &mut Vec<u8>,
+    padding: usize,
+) -> bool {
+    packed.reserve(view.rows() * (view.cols() + padding));
     let mut in_field = true;
     for i in 0..view.rows() {
         packed.extend(view.row_slice(i).iter().map(|v| {
             in_field &= v.in_field(w);
             v.byte()
         }));
+        if padding > 0 {
+            packed.resize(packed.len() + padding, 0);
+        }
     }
     in_field
 }
@@ -167,24 +175,25 @@ pub(super) fn schur<F: ByteCarrier>(
     // Local vectors keep their lengths in registers across the pushes.
     let [mut left, mut right, mut product] = std::mem::take(&mut scratch.bytes);
     left.clear();
-    let mut in_field = pack(w, a, &mut left);
-    // An aligned right operand spares `gemm_bytes` its aligning copy.
-    let strip = crate::gf256_region(false).gemm_strip;
+    let mut in_field = pack(w, a, &mut left, 0);
+    let shape = GemmShape { m, k, n };
+    let blocking = Gf256GemmBlocking::structural();
+    let layout = RightLayout::new(&shape, blocking, crate::gf256_region(false).gemm_strip);
     right.clear();
-    right.reserve(k * n + strip - 1);
-    let offset = right.as_ptr().align_offset(strip);
+    right.reserve(k * layout.stride + (layout.alignment - 1));
+    let offset = right.as_ptr().align_offset(layout.alignment);
     right.resize(offset, 0);
-    in_field &= pack(w, b, &mut right);
+    in_field &= pack(w, b, &mut right, layout.stride - n);
     if !in_field {
         scratch.bytes = [left, right, product];
         return false;
     }
-    // `gemm_bytes` zeroes the product itself.
+    // `gemm_packed` zeroes the product itself.
     product.resize(m * n, 0);
-    gemm_bytes(
+    gemm_packed(
         F::tables(w),
-        &GemmShape { m, k, n },
-        Gf256GemmBlocking::structural(),
+        &shape,
+        blocking,
         &left,
         &right[offset..],
         &mut product,
@@ -452,7 +461,7 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     });
     let mut rhs = std::mem::take(&mut scratch.bytes[0]);
     rhs.clear();
-    if !(a_in_field && pack(w, &b.as_view(), &mut rhs)) {
+    if !(a_in_field && pack(w, &b.as_view(), &mut rhs, 0)) {
         scratch.bytes[0] = rhs;
         return false;
     }

@@ -739,10 +739,10 @@ impl Gf2mField_ {
     /// The product runs in the cache blocks of
     /// [`Gf256GemmBlocking::structural`](crate::gf2m::Gf256GemmBlocking::structural)
     /// through the dispatched byte kernel, which holds four rows of `c` in
-    /// registers across each block's inner dimension. Whole-strip rows in
-    /// whole-strip blocks use an aligned copy of `b` when needed, taking
-    /// O(`k · n`) scratch bytes. Takes O(`m · k · n`) time; already aligned
-    /// operands need no scratch allocation.
+    /// registers across each block's inner dimension. The product takes
+    /// O(`m · k · n`) work. Alignment or cache-set padding can require
+    /// O(`k · n`) scratch bytes for a shared copy of `b`. With `parallel`,
+    /// large products split output rows across the caller's Rayon pool.
     ///
     /// # Panics
     ///
