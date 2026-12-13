@@ -1157,6 +1157,7 @@ mod elimination_loans {
             }),
         );
         sparse_rref_lends_its_batch_products();
+        lone_quotient_axpy_draws_the_thread_scratch();
         // Its Schur products run over GF(7^2), whose products run over F_7.
         check(
             "GF(7^6) tower",
@@ -1223,6 +1224,22 @@ mod elimination_loans {
             };
             assert_eq!(unlent, 0, "sparse RREF on {workers} workers");
             assert!(*expected.get_or_insert(rref.clone()) == rref);
+        }
+    }
+
+    /// A batch AXPY outside an elimination lends no part: its F_251 product,
+    /// when the hook runs one, draws the thread's prime GEMM scratch.
+    fn lone_quotient_axpy_draws_the_thread_scratch() {
+        let element = |x: u64| Cubic251::new(std::array::from_fn(|k| Fp::new((x >> k) % 251)));
+        let x: Vec<_> = (0..96).map(|i| element(i * 77 + 5)).collect();
+        let a = element(0x1234_5678);
+        let mut y: Vec<_> = (0..96).map(|i| element(i * 31 + 1)).collect();
+        let expected: Vec<_> = y.iter().zip(&x).map(|(y, x)| *y + a * *x).collect();
+        let before = unlent_prime_gemm_calls();
+        let ran = Cubic251::try_simd_axpy(&mut y, &a, &x);
+        assert_eq!(unlent_prime_gemm_calls() - before, usize::from(ran));
+        if ran {
+            assert!(y == expected);
         }
     }
 }
