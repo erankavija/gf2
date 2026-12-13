@@ -45,6 +45,21 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(result["verdict"], expected)
             self.assertEqual(result["overlap"], expected == "within")
 
+    def test_fault_instability_selects_overlapping_ranges(self):
+        readings = count.faults([1000, 2000], [1000, 2000])
+        self.assertEqual(readings["verdict"], "within")
+        self.assertTrue(readings["overlap"])
+        self.assertTrue(readings["unstable"])
+        unit = d37.GfpnCompare.parse("field/op/n1 one-core")
+        records = {unit.key: dict(instructions=dict(verdict="within"), faults=readings)}
+        self.assertEqual(timed.select_units([], records, d37.DEFAULT_DRIVER), [unit])
+
+    def test_fault_instability_thresholds_in_either_arm(self):
+        for values, expected in [([50, 149], False), ([99.5, 100.5], False),
+                                 ([99, 101], True)]:
+            for base, tip in ((values, [100, 100]), ([100, 100], values)):
+                self.assertEqual(count.faults(base, tip)["unstable"], expected)
+
     def test_incomplete_counters(self):
         complete = "1000,,instructions:u,1,100.00,,\n10,,page-faults:u,1,100.00,,"
         for invalid in [complete.splitlines()[0], complete.replace("100.00", "90.00"),
@@ -131,7 +146,9 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(result["length"], length)
             self.assertEqual(result["deltas"], dict(short=30, padded=padded_tip - 1_016_000))
             chosen = padded if length == "padded" else short
-            self.assertEqual((result["delta"], result["verdict"]), (chosen["delta"], chosen["verdict"]))
+            self.assertEqual(result["verdict"], "layout-sensitive")
+            self.assertEqual((result["delta"], result["chosen_verdict"]),
+                             (chosen["delta"], chosen["verdict"]))
 
     def test_layout_sensitive_decisions(self):
         """Within: D-43 placement. Rise: D-59 on the larger relative delta. Both above: block."""
@@ -139,7 +156,8 @@ class Verdicts(unittest.TestCase):
             unit = count.layout_count(count.instructions([10_000] * 2, [short_tip] * 2),
                                       count.instructions([12_000] * 2, [padded_tip] * 2))
             relative = unit["delta"] / unit["base"]["mean"]
-            return timed.decide(a6, a7, unit["verdict"], relative, location)
+            return timed.decide(a6, a7, unit["verdict"], relative, location,
+                                unit["chosen_verdict"])
         self.assertEqual(decided(1.02, 1.00, 10_010, 12_020), "placement")
         # Padded rise of 100 on 12,000 is 0.83 %, below the 1.2 % split: D-59.
         self.assertEqual(decided(1.02, 1.008, 10_010, 12_100), "D-59")
@@ -148,8 +166,24 @@ class Verdicts(unittest.TestCase):
         self.assertEqual(decided(1.02, 1.008, 10_200, 12_100), "block")
         self.assertEqual(decided(1.02, 1.03, 10_010, 12_020), "block")
         self.assertEqual(decided(1.00, 1.01, 10_200, 12_100), "pass")
+        self.assertEqual(decided(1.02, 1.00, 9_900, 11_910), "needs-ruling")
         # A layout-sensitive record without both deltas is outside the rule.
         self.assertEqual(timed.decide(1.02, 1.00, "layout-sensitive", 0, None), "needs-ruling")
+
+    def test_timed_sample_includes_every_layout_sensitive_unit(self):
+        sample = d37.GfpnCompare.parse("sample/op/n1 one-core")
+        records = {}
+        selected = [sample]
+        for chosen in ("within", "rise", "fall"):
+            unit = d37.GfpnCompare.parse(f"{chosen}/op/n1 one-core")
+            records[unit.key] = dict(instructions=dict(verdict="layout-sensitive",
+                                                       chosen_verdict=chosen),
+                                     faults=dict(verdict="within", unstable=False))
+            selected.append(unit)
+        records["steady/op/n1 one-core"] = dict(instructions=dict(verdict="within"),
+                                               faults=dict(verdict="within", unstable=False))
+        self.assertEqual(timed.select_units([sample, selected[1]], records, d37.DEFAULT_DRIVER),
+                         selected)
 
     def test_schedule(self):
         self.assertEqual(list(timed.schedule()), [
@@ -257,14 +291,14 @@ class WitnessRun(unittest.TestCase):
             timed.main()
 
     def test_elimination_units(self):
-        for mode in ("rref", "rref-right", "invert", "rank", "solve", "ple", "ordered"):
+        for mode in ("rref", "rref-right", "invert", "rank", "solve", "ple", "ordered", "other"):
             line = f"{mode} 64 101"
             self.units.write_text(line)
             unit, = d37.units(self.units, "elimination_perfstat")
             self.assertEqual(unit.key, line)
             self.assertEqual(unit.command(self.root, None, None, 1, 101),
                              [self.root / "elimination_perfstat", mode, "64", "101"])
-        for invalid in ("rank 64 10 2 32", "ple 64 1", "other 64 3", "rref 64 3 2"):
+        for invalid in ("ple 64 1", "rref 64 3 2"):
             self.units.write_text(invalid)
             with self.assertRaises(ValueError):
                 d37.units(self.units, "elimination_perfstat")
@@ -289,20 +323,44 @@ class WitnessRun(unittest.TestCase):
             calls = count.callgrind(args, unit, None, "base", out)
             self.assertEqual(calls[2:], [40, 50, 60])
 
+    def test_elimination_refuses_missing_modes_before_counting(self):
+        driver = "elimination_perfstat"
+        self.units.write_text("rref 64 10\nple 64 101\nordered 64 101\nple 128 11\n")
+        for alignment in d37.ALIGNMENTS:
+            for side in d37.SIDES:
+                arm = d37.arm_path(self.arms, side, alignment)
+                arm.mkdir(parents=True)
+                (arm / driver).write_text(side)
+        (self.arms / "build.json").write_text(json.dumps(
+            dict(driver=driver, sha256=d37.fingerprints(self.arms, driver))))
+        probes = []
+
+        def witness(cmd, **kwargs):
+            exe, mode, order, calls = cmd
+            self.assertEqual((order, calls), ("1", "1"))
+            probes.append((exe, mode))
+            if exe.read_text() == "tip" and mode in ("ple", "ordered"):
+                raise subprocess.CalledProcessError(2, cmd, output="operation must be supported")
+            return f"{mode},1,12648430,1,0.0040 ms/call mean,0.0030 ms/call min"
+
+        with (patch.object(subprocess, "check_output", witness),
+              patch.object(count, "run_units") as run_units,
+              self.assertRaisesRegex(ValueError, r"tip.*(ordered.*ple|ple.*ordered)")):
+            self.run_count(driver)
+        run_units.assert_not_called()
+        self.assertFalse(self.counts.exists())
+        self.assertEqual(sorted(probes), sorted(
+            (d37.arm_path(self.arms, side, alignment) / driver, mode)
+            for side in d37.SIDES for alignment in d37.ALIGNMENTS
+            for mode in ("rref", "ple", "ordered")))
+
     def test_elimination_build_count_and_timed(self):
         driver = "elimination_perfstat"
         self.units.write_text("ordered 64 101\nrref-right 256 21 4 8192\n")
         target = self.root / "target"
         example = target / "release" / "examples" / "elimination_perfstat"
         example.parent.mkdir(parents=True)
-        example.write_text("""#!/usr/bin/env python3
-import sys
-mode, n, k, *schedule = sys.argv[1:]
-assert (mode, n, schedule) in [('ordered', '64', []), ('rref-right', '256', ['4', '8192'])]
-suffix = ',checksum=0123456789abcdef' if mode == 'ordered' else ''
-print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
-""")
-        example.chmod(0o755)
+        example.write_text("capable witness")
         for alignment in d37.ALIGNMENTS:
             for side in d37.SIDES:
                 with patch.object(subprocess, "run") as invoke:
@@ -311,17 +369,24 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
                                  ["-p", "gf2-core", "--example", example.name])
         (self.arms / "build.json").write_text(json.dumps(
             dict(driver=driver, sha256=d37.fingerprints(self.arms, driver))))
-        real = subprocess.check_output
+        def witness(cmd):
+            exe, mode, n, k, *schedule = cmd
+            self.assertEqual(exe.read_text(), "capable witness")
+            self.assertIn((mode, n, schedule), [("ordered", "64", []), ("ordered", "1", []),
+                                               ("rref-right", "256", ["4", "8192"]),
+                                               ("rref-right", "1", ["4", "8192"])])
+            suffix = ",checksum=0123456789abcdef" if mode == "ordered" else ""
+            return f"{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}"
 
         def run(cmd, **kwargs):
             if "perf" not in cmd:
-                return real(cmd, **kwargs)
-            witness = cmd[cmd.index("--")+1:]
-            k = int(witness[3])
+                return witness(cmd)
+            argv = cmd[cmd.index("--")+1:]
+            k = int(argv[3])
             stats = cmd[cmd.index("-o")+1]
-            output = real(witness, **kwargs)
+            output = witness(argv)
             if "task-clock" in cmd:
-                ms = 10 + k * (2 if d37.SIDE_DIRS["tip"] in witness[0].parts else 1)
+                ms = 10 + k * (2 if d37.SIDE_DIRS["tip"] in argv[0].parts else 1)
                 stats.write_text(f"{ms},msec,task-clock,1,100.00,,\n")
                 if cmd[0] == "taskset":
                     self.assertEqual(cmd[1:4], ["-c", "3", "perf"])
@@ -489,8 +554,10 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
             self.assertEqual(twin["layout"]["delta"], 100)
             self.assertTrue(twin["layout"]["sensitive"])
             ir = twin["instructions"]
-            self.assertEqual((ir["length"], ir["deltas"], ir["delta"], ir["verdict"]),
-                             ("short", dict(short=10, padded=5), 10, "within"))
+            self.assertEqual((ir["bound"], ir["length"], ir["deltas"], ir["delta"], ir["verdict"],
+                              ir["chosen_verdict"]),
+                             (64, "short", dict(short=10, padded=5), 10, "layout-sensitive",
+                              "within"))
             self.assertEqual(core["instructions"], ir)
             self.assertEqual(core["source"], twin["unit"])
             for row in twin["repetitions"] + core["repetitions"]:
@@ -506,6 +573,15 @@ print(f'{mode},{n},12648430,{k},0.0040 ms/call mean,0.0030 ms/call min{suffix}')
         # The output directory's own length does not reach the witness.
         self.assertEqual(logs[0][1]["repetitions"][0]["base"]["long"]["exec"],
                          logs[1][1]["repetitions"][0]["base"]["long"]["exec"])
+        self.units.write_text("")
+        with patch.object(timed, "run_unit", return_value=(1.02, 1.00)) as run_unit:
+            self.run_timed(dry=True)
+        results = json.loads((self.results / "timed-dry.json").read_text())
+        self.assertEqual(run_unit.call_count, 2)
+        self.assertEqual(set(results), {twin["unit"], core["unit"]})
+        for result in results.values():
+            self.assertEqual((result["count"], result["chosen_verdict"], result["verdict"]),
+                             ("layout-sensitive", "within", "placement"))
 
 if __name__ == "__main__":
     unittest.main()
