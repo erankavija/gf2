@@ -526,5 +526,15 @@ c2fa90bc	.	2	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py'
 4b188d7c	.	6	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/4b188d7c/d37-pl-audit/run.sh"
 # 27ebc563 path-length audit timed line (steward standing rule 2026-12-13): 6 affected units, 78e201a9b against a46903020, A6 and A7
 27ebc563	.	3	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/27ebc563/d37-pl-audit/run.sh"
+# 23670175 path-length audit timed line (steward standing rule, 2026-12-13): merge f15f021c7 against its first parent 77bc8f208 (merge tree = second parent 794f99c5e); p62^4/ple/n256-full-rank one-core, A6 and A7, five rounds
+23670175	.	2	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/23670175/d37-pl-audit/run.sh"
+# 4ab1979b path-length audit timed line (steward standing rule, 2026-12-13): merge 0744d2cdb against its first parent 2ff924c3d (merge tree = second parent 5714b5588); 2^7/gemm/n64 core-set (+64.7 against 64) and its one-core twin, A6 and A7, five rounds, off-grid cell config
+4ab1979b	.	3	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/4ab1979b/d37-pl-audit/run.sh"
+# 4b188d7c confirming line (steward ruling 2026-12-13, pre-approved up to 10 min): 251^3/sparse-rref/m256-n512-w4 and 7^3/sparse-rref/m256-n512-w16 one-core, 15 rounds, A6 and A7; (a) 1bae0704f against 483683c86 (window-1 pair), (c) merge 04c818900 against its first parent 483683c86, (b) main c44c1efee against 483683c86
+4b188d7c	.	6	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/4b188d7c/d37-confirm/run.sh"
+# 58ac9161 path-length audit timed line (steward standing rule, 2026-12-13; count not auditable): merge 92b1e91a5 against its first parent e9890ceee (merge tree = second parent 8463de5eb); 21 units, A6 and A7, five rounds
+58ac9161	.	7	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/58ac9161/d37-pl-audit/run.sh"
+# 447c65c1 path-length audit timed line (steward standing rule, 2026-12-13; count not auditable): merge 2c774308d against its first parent 622c8071b (merge tree = second parent 5281af4fa); 47 one-core units, A6, five rounds
+447c65c1	.	8	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/447c65c1/d37-pl-audit/run.sh"
 # a9c0b4cf A6 timed line, D-61 refined list (59 rises, 59 twins, 3 A7 units; steward ruling 2026-12-13, pre-approved up to 30 min): base 5c5bf297d against tip 0eff29363
 a9c0b4cf	.	28	flock="$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" && GF2_BENCH=1 "./$flock" bash "$GF2_EXT_ROOT/a9c0b4cf/d37-timed-eq/run.sh"
