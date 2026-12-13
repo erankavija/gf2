@@ -244,9 +244,14 @@ refines the D-37 and D-42 counts.
   otherwise. The record reports both deltas and identifies the larger relative
   delta. It flags a unit as layout-sensitive when the two base counts differ
   by more than the bound. The flag is informational.
-- For a split timed reading, D-43 attributes a within result to placement.
-  D-59 compares the larger relative delta of a rise to the spread between
-  alignments. A unit above 1.01 at both alignments blocks.
+- The timed pass records both final ratios. A unit above 1.01 at both
+  alignments blocks. When only one ratio exceeds 1.01, D-43 attributes a
+  within result to placement and D-59 compares the larger relative delta
+  of a rise to the spread between alignments.
+- D-63 accepts a split when both instruction counts fall strictly beyond
+  their respective bounds and the timed budget's paired page fault verdict
+  is `within` or `fall`. Fault instability selects the unit for timing.
+  Check D-44 huge-page step coverage separately for both arms.
 
 Before each window launch, the lead checks with `ps` that no process of its
 workers runs (cargo, rustc, nextest, perf, valgrind, the witness binaries, or

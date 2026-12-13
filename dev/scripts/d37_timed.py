@@ -17,8 +17,9 @@ pass, timing operations without input generation, PLE clone or result drop.
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
 each reading records all three. For split timed readings under D-61, D-43
-uses the within class for placement and D-59 compares a rise's larger
-relative delta to the spread between alignments.
+uses the within class for placement, D-59 compares a rise's larger
+relative delta to the spread between alignments, and D-63 accepts a
+fall when that budget's paired page faults pass.
 
 --dry runs the same schedule outside the window, pinned by taskset to the
 lane, without the lock, the held clock or the quiet-host wait. It writes
@@ -75,13 +76,15 @@ def reading(base, tip):
                 above=ratio > BOUND, undecided=ratio > BOUND and (noisy(base) or noisy(tip)))
 
 
-def decide(a6, a7, verdict, relative, location):
+def decide(a6, a7, verdict, relative, location, fault_verdict=None):
     if max(a6, a7) <= BOUND:
         return "pass"
     if min(a6, a7) > BOUND:
         return "block"
     if verdict == "within":
         return "placement"
+    if verdict == "fall" and fault_verdict in ("within", "fall"):
+        return "D-63"
     # Subtract decimal readings exactly at the strict D-59 boundary.
     spread = abs(Fraction(str(a6)) - Fraction(str(a7)))
     if verdict == "rise" and 0 < Fraction(str(relative)) < spread:
@@ -286,8 +289,9 @@ def time_units(args, wrapper, by_key, locations, log, rows):
         ir = count["instructions"]
         relative = ir["relative"][ir["length"]]
         location = locations.get(unit.key, locations.get(unit.twin.key))
+        faults = count.get("faults", {})
         result = dict(a6=a6, a7=a7, count=ir["verdict"], relative=relative, location=location,
-                      verdict=decide(a6, a7, ir["verdict"], relative, location))
+                      verdict=decide(a6, a7, ir["verdict"], relative, location, faults.get("verdict")))
         print(unit.key, json.dumps(result), flush=True)
         results[unit.key] = result
     return results
