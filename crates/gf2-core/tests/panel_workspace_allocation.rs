@@ -1005,13 +1005,26 @@ mod elimination_loans {
         )
     }
 
-    /// The unlent prime products of a cold and a warm PLE of `a` on `workers`
-    /// threads, with the factorization and whether the nested Schur product
-    /// over `common::Fq2Small` takes the concurrent batch.
-    fn unlent_ple_products<F: FiniteField + Send + Sync>(
+    type Outcome<F> = (
+        gf2_core::Ple<FieldMatrix<F>>,
+        (FieldMatrix<F>, usize),
+        Option<FieldMatrix<F>>,
+        Option<gf2_core::field::FieldVec<F>>,
+    );
+
+    /// PLE, RREF, inverse and solve of `a`.
+    fn eliminate<F: FiniteField>(a: &FieldMatrix<F>) -> Outcome<F> {
+        let rhs = gf2_core::field::FieldVec::zeros_from(a.rows(), &a.get(0, 0).zero_like());
+        (a.clone().ple(), a.rref(), a.inv(), a.solve(&rhs))
+    }
+
+    /// The unlent prime products of a cold and a warm elimination of `a` on
+    /// `workers` threads, with its outcome and whether the Schur product over
+    /// `common::Fq2Small` at half the order takes the concurrent batch.
+    fn unlent_products<F: FiniteField>(
         workers: usize,
         a: &FieldMatrix<F>,
-    ) -> (usize, gf2_core::Ple<FieldMatrix<F>>, bool) {
+    ) -> (usize, Outcome<F>, bool) {
         let half = a.rows() / 2;
         let sample = common::Fq2Small::one();
         let run = || {
@@ -1029,9 +1042,9 @@ mod elimination_loans {
                 PanelThreshold::Structural,
             ));
             release_thread_scratch();
-            let cold = a.clone().ple();
-            let warm = a.clone().ple();
-            assert_eq!(cold, warm);
+            let cold = eliminate(a);
+            let warm = eliminate(a);
+            assert!(cold == warm);
             (warm, batch)
         };
         #[cfg(feature = "parallel")]
@@ -1046,15 +1059,34 @@ mod elimination_loans {
                     .sum::<usize>()
             };
             let before = tally();
-            let (ple, batch) = pool.install(run);
-            (tally() - before, ple, batch)
+            let (outcome, batch) = pool.install(run);
+            (tally() - before, outcome, batch)
         }
         #[cfg(not(feature = "parallel"))]
         {
             let _ = workers;
             let before = unlent_prime_gemm_calls();
-            let (ple, batch) = run();
-            (unlent_prime_gemm_calls() - before, ple, batch)
+            let (outcome, batch) = run();
+            (unlent_prime_gemm_calls() - before, outcome, batch)
+        }
+    }
+
+    /// Every elimination of `a` lends all its prime products on one and six
+    /// workers, with equal outcomes.
+    fn check<F: FiniteField>(name: &str, a: &FieldMatrix<F>) {
+        let mut expected = None;
+        for workers in [1, 6] {
+            let (unlent, outcome, batch) = unlent_products(workers, a);
+            assert_eq!(
+                batch,
+                cfg!(feature = "parallel") && workers > 1,
+                "{workers} workers"
+            );
+            assert_eq!(unlent, 0, "{name} on {workers} workers");
+            assert!(
+                *expected.get_or_insert(outcome.clone()) == outcome,
+                "{name}"
+            );
         }
     }
 
@@ -1071,21 +1103,25 @@ mod elimination_loans {
         .unwrap();
         let n = 128;
         let fp = |x: u64| Fp::<7>::new(x % 7);
-        let quadratic = dense(n, |x| common::Fq2Small::new(fp(x), fp(x >> 8)));
-        let sextic = dense(n, |x| {
-            common::fq6_from_flat(std::array::from_fn(|i| (x >> (8 * i)) % 7))
-        });
-        let mut factors = (None, None);
-        for workers in [1, 6] {
-            let pool = cfg!(feature = "parallel") && workers > 1;
-            let (unlent, ple, batch) = unlent_ple_products(workers, &quadratic);
-            assert_eq!(batch, pool, "{workers} workers");
-            assert_eq!(unlent, 0, "GF(7^2) PLE on {workers} workers");
-            assert_eq!(*factors.0.get_or_insert(ple.clone()), ple);
-            // Its Schur products run over GF(7^2), whose products run over F_7.
-            let (unlent, ple, _) = unlent_ple_products(workers, &sextic);
-            assert_eq!(unlent, 0, "GF(7^6) tower PLE on {workers} workers");
-            assert_eq!(*factors.1.get_or_insert(ple.clone()), ple);
-        }
+        check("F_251", &dense(n, |x| Fp::<251>::new(x % 251)));
+        check("F_65521", &dense(n, |x| Fp::<65521>::new(x % 65521)));
+        check("GF(2^8)", &dense(n, |x| Gf256::<Poly11d>::new(x as u8)));
+        check(
+            "GF(7^2)",
+            &dense(n, |x| common::Fq2Small::new(fp(x), fp(x >> 8))),
+        );
+        check(
+            "cubic quotient over F_251",
+            &dense(n, |x| {
+                Cubic251::new(std::array::from_fn(|i| Fp::new((x >> (8 * i)) % 251)))
+            }),
+        );
+        // Its Schur products run over GF(7^2), whose products run over F_7.
+        check(
+            "GF(7^6) tower",
+            &dense(n, |x| {
+                common::fq6_from_flat(std::array::from_fn(|i| (x >> (8 * i)) % 7))
+            }),
+        );
     }
 }
