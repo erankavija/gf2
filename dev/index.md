@@ -204,26 +204,28 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   one-core twin (D-42, D-44). The record flags a unit as fault-unstable if
   either arm averages at least 100 faults per call and its spread exceeds 1%.
 - `dev/scripts/d37_timed.py` is a benchmark-window queue line for the fixed
-  sample and every count rise, fault-unstable unit, and layout-sensitive unit.
+  sample, every instruction or fault rise, and every fault-unstable unit.
   It applies the single rerun and placement test of D-43, the bimodality test
   of D-60, and D-59 for a split reading with a count rise. Supply the location
   of the rise with `--locations`. `--dry` rehearses the line outside the window
   and measures nothing citable.
 
 The witness's per-call count depends on the byte lengths of its argument
-strings, through allocator state set before the timed loop. Under provisional
-steward rules of 2026-12-13, pending their entry into the charter:
+strings through allocator state set before the timed loop. Charter D-61
+refines the D-37 and D-42 counts.
 
 - Both arms and every null run with argument vectors of equal byte length,
   through fixed-length views in the system temporary directory, in one
   environment and working directory, and each reading records all three.
-- The count pass also counts both arms with every path 16 bytes longer. A unit
-  whose two base counts differ by more than the D-37 bound keeps the
-  layout-sensitive verdict and always enters the timed pass. The count record
-  reports both tip-against-base deltas and identifies the larger relative delta.
-- For a layout-sensitive unit with split timed readings, the chosen delta
-  selects D-43 placement if it is within the bound or D-59 if it is a rise.
-  A unit above 1.01 at both alignments blocks.
+- The count pass counts tip against base at two lengths, with every path 16
+  bytes longer at the second length. A unit is a rise if either delta exceeds
+  the bound, a fall if both deltas are falls beyond the bound, and within
+  otherwise. The record reports both deltas and identifies the larger relative
+  delta. It flags a unit as layout-sensitive when the two base counts differ
+  by more than the bound. The flag is informational.
+- For a split timed reading, D-43 attributes a within result to placement.
+  D-59 compares the larger relative delta of a rise to the spread between
+  alignments. A unit above 1.01 at both alignments blocks.
 
 Before each window launch, the lead checks with `ps` that no process of its
 workers runs (cargo, rustc, nextest, perf, valgrind, the witness binaries, or
@@ -234,9 +236,8 @@ Every output directory lies outside the tracked tree, and each run log opens
 with the arm digests, configuration and host. The self-test runs by hand with
 `python3 dev/scripts/d37_test.py`.
 
-A reading taken before these tools landed stays cited with the copied script
-that produced it. A line launched after they landed uses these tools, and one
-issue's pass does not mix the two.
+A pass that starts on copied scripts before a tool change lands finishes on
+the copies. A pass that starts after the change lands uses the tracked tools.
 
 ## Cargo CI cache
 

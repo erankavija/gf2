@@ -1,6 +1,7 @@
 """Count D-37 instructions and faults per call.
 
-The instruction verdict compares the mean delta to ±max(64, max(base)/10^7).
+At each length the instruction reading compares the delta to
+±max(64, max(base)/10^7).
 Fault ranges overlap within one page. Only rises exceed a one-sided bound.
 Faults are unstable when an arm averages at least 100 per call and its
 spread exceeds 1% of its mean.
@@ -10,12 +11,12 @@ If a null difference exceeds the instruction bound, use N pilot-selected
 pairs after skipping calls 0 and 1. Only one-core twins run Callgrind.
 Both arms and every null run with argument vectors of equal byte length,
 through fixed-length views under /tmp, in one environment and working
-directory; each measurement records all three. Each one-core unit
-also counts both arms with every path d37.LAYOUT_PAD bytes longer. A unit whose
-two base counts differ by more than the instruction bound is layout-sensitive.
-The record keeps that verdict and both tip-against-base deltas, and identifies
-the larger relative delta for the timed pass (provisional steward rule of
-2026-12-13).
+directory. D-61 counts both arms of each one-core unit with every path
+16 bytes longer in the second layout, including paired Callgrind when used.
+Either rise makes the unit a rise, two falls make it a fall, and the rest
+are within. The record includes both deltas, the larger relative delta and
+the layout-sensitive flag for base counts that differ by more than the bound.
+Core-set units inherit the instruction count and flag from the one-core twin.
 Resume with the same arguments. run.jsonl holds the configuration followed
 by one record per completed unit, including any implicit one-core twin.
 
@@ -74,13 +75,14 @@ PADDED = dict(base="layout", tip="layout_tip")
 
 
 def layout_count(short, padded):
-    """Count of a layout-sensitive unit: the larger relative delta of two lengths."""
-    def relative(reading):
-        return Fraction(reading["delta"]) / Fraction(reading["base"]["mean"])
-    chosen, length = max((short, "short"), (padded, "padded"), key=lambda r: relative(r[0]))
-    return dict(chosen, verdict="layout-sensitive", chosen_verdict=chosen["verdict"],
-                length=length, deltas=dict(short=short["delta"], padded=padded["delta"]),
-                relative=dict(short=relative(short), padded=relative(padded)))
+    readings = dict(short=short, padded=padded)
+    deltas = {length: reading["delta"] for length, reading in readings.items()}
+    relative = {length: Fraction(deltas[length]) / Fraction(reading["base"]["mean"])
+                for length, reading in readings.items()}
+    length = max(relative, key=relative.__getitem__)
+    verdicts = {short["verdict"], padded["verdict"]}
+    verdict = "rise" if "rise" in verdicts else "fall" if verdicts == {"fall"} else "within"
+    return dict(readings[length], verdict=verdict, length=length, deltas=deltas, relative=relative)
 
 
 def layout(base, shifted, bound):
@@ -119,13 +121,15 @@ def view(args, path, pad=0):
     return None if path is None else args.view(path, pad)
 
 
-def callgrind(args, unit, fx, side, out):
+def callgrind(args, unit, fx, side, out, pad=0):
     out.mkdir()
+    witness = unit.command(view(args, d37.arm_path(args.arms, side, 6), pad),
+                           view(args, fx, pad), view(args, out, pad), 1,
+                           unit.profile_size(args.paired_callgrind))
     cmd = ["taskset", "-c", str(args.cpu), "valgrind", "--tool=callgrind",
            "--collect-atstart=yes", "--separate-threads=no", "--demangle=no",
-           f"--dump-before={unit.dump_before}", f"--callgrind-out-file={view(args, out)}/ir",
-           *unit.command(view(args, d37.arm_path(args.arms, side, 6)), view(args, fx),
-                         view(args, out), 1, unit.profile_size(args.paired_callgrind))]
+           f"--dump-before={unit.dump_before}", f"--callgrind-out-file={view(args, out, pad)}/ir",
+           *witness]
     last = out / f"ir.{args.paired_callgrind + 3}"
     env = dict(os.environ, RAYON_NUM_THREADS="1")
     with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, env=env) as proc:
@@ -139,7 +143,7 @@ def callgrind(args, unit, fx, side, out):
                 proc.terminate()
             elif proc.returncode:
                 raise RuntimeError(f"Callgrind exited {proc.returncode} for {unit.key}")
-    return read_calls(out, args.paired_callgrind)
+    return dict(calls=read_calls(out, args.paired_callgrind), exec=d37.exec_record(witness, env))
 
 
 def perf_values(text):
@@ -187,20 +191,22 @@ def lane_lock(path):
 
 
 def check_exec(row):
-    """Equal argv bytes for the arms and the null, equal and longer by at least the
-    pad for both padded arms, one environment and working directory for all."""
     for end in ("short", "long"):
-        records = {side: r[end]["exec"] for side, r in row.items()}
-        base = records["base"]
-        padded = [records[side]["argv_bytes"] for side in PADDED.values() if side in records]
-        if len(set(padded)) > 1:
+        check_exec_records({side: r[end]["exec"] for side, r in row.items()})
+
+
+def check_exec_records(records):
+    """Equal argv bytes within each layout and one environment and cwd across both."""
+    base = records["base"]
+    padded = [records[side]["argv_bytes"] for side in PADDED.values() if side in records]
+    if len(set(padded)) > 1:
+        raise ValueError(f"unequal witness exec strings: {records}")
+    for side, record in records.items():
+        grown = record["argv_bytes"] - base["argv_bytes"]
+        if ((grown < d37.LAYOUT_PAD if side in PADDED.values() else grown != 0)
+                or {k: v for k, v in record.items() if k != "argv_bytes"}
+                != {k: v for k, v in base.items() if k != "argv_bytes"}):
             raise ValueError(f"unequal witness exec strings: {records}")
-        for side, record in records.items():
-            grown = record["argv_bytes"] - base["argv_bytes"]
-            if ((grown < d37.LAYOUT_PAD if side in PADDED.values() else grown != 0)
-                    or {k: v for k, v in record.items() if k != "argv_bytes"}
-                    != {k: v for k, v in base.items() if k != "argv_bytes"}):
-                raise ValueError(f"unequal witness exec strings: {records}")
 
 
 def repetitions(args, unit, fx, out, null, layout=False):
@@ -226,6 +232,21 @@ def repetitions(args, unit, fx, out, null, layout=False):
     return rows
 
 
+def paired_layouts(args, unit, fx, out, bounds):
+    readings = []
+    execs = {}
+    with lane_lock(args.lock):
+        for index, (pad, bound) in enumerate(zip((0, d37.LAYOUT_PAD), bounds)):
+            calls = []
+            for side in d37.SIDES:
+                run = callgrind(args, unit, fx, side, out / f"{d37.SIDE_DIRS[side]}-{index}", pad)
+                calls.append(run["calls"])
+                execs[PADDED[side] if pad else side] = run["exec"]
+            readings.append(paired(*calls, bound))
+    check_exec_records(execs)
+    return readings, execs
+
+
 def count(args, unit, fx, out, twin):
     rows = repetitions(args, unit, fx, out, args.paired_callgrind and not twin, not twin)
     if fx is None:
@@ -239,27 +260,26 @@ def count(args, unit, fx, out, twin):
         if twin and inputs != twin["inputs"]:
             raise ValueError(f"{unit.key}: changed fixture")
 
-    def series(event):
-        return [[row[side][event] for row in rows] for side in d37.SIDES]
+    def series(event, sides=d37.SIDES):
+        return [[row[side][event] for row in rows] for side in sides]
 
     result = dict(inputs=inputs, repetitions=rows, faults=faults(*series(FAULT)))
     if twin:
-        result.update(instructions=twin["instructions"], source=unit.twin.key)
-    else:
-        perf = instructions(*series(IR))
-        shifted = layout(series(IR)[0], [row["layout"][IR] for row in rows], perf["bound"])
-        result.update(instructions=perf, source="perf", layout=shifted)
-        if shifted["sensitive"]:
-            padded = instructions(*([row[PADDED[side]][IR] for row in rows] for side in d37.SIDES))
-            result.update(instructions=layout_count(perf, padded), perf=perf, padded=padded)
-        elif args.paired_callgrind:
-            spread = max(abs(row["base"][IR] - row["null"][IR]) for row in rows)
-            result.update(null_spread=spread, perf=perf)
-            if spread > perf["bound"]:
-                with lane_lock(args.lock):
-                    calls = [callgrind(args, unit, fx, s, out / d37.SIDE_DIRS[s])
-                             for s in d37.SIDES]
-                result.update(instructions=paired(*calls, perf["bound"]), source="callgrind")
+        return dict(result, instructions=twin["instructions"], layout=twin["layout"],
+                    source=unit.twin.key)
+
+    short = instructions(*series(IR))
+    padded = instructions(*series(IR, PADDED.values()))
+    bounds = short["bound"], padded["bound"]
+    result.update(source="perf", perf=short, padded=padded)
+    if args.paired_callgrind:
+        spread = max(abs(row["base"][IR] - row["null"][IR]) for row in rows)
+        result["null_spread"] = spread
+        if spread > bounds[0]:
+            (short, padded), execs = paired_layouts(args, unit, fx, out, bounds)
+            result.update(source="callgrind", callgrind=dict(short=short, padded=padded, exec=execs))
+    result.update(instructions=layout_count(short, padded),
+                  layout=layout(short["base"]["values"], padded["base"]["values"], bounds[0]))
     return result
 
 
@@ -277,7 +297,7 @@ def main():
         cli.error("need at least two repetitions and pairs, positive load limit and valid CPU")
     args.units = d37.units(args.units, args.driver)
     log, records = d37.start(args, reps=args.reps, pairs=pairs, load_max=args.load_max,
-                             layout_pad=d37.LAYOUT_PAD,
+                             layout_pad=d37.LAYOUT_PAD, count_rule=d37.COUNT_RULE,
                              fault_instability=dict(min_mean=FAULT_MIN_MEAN,
                                                     spread_percent=FAULT_SPREAD_PERCENT),
                              lock=str(args.lock), alignment=6, **d37.DRIVERS[args.driver].count_config)
@@ -310,7 +330,7 @@ def run_units(args, log, done):
 
 def append_result(log, row):
     d37.append(log, **row)
-    print(row["unit"], json.dumps({k: row[k] for k in ("instructions", "faults")},
+    print(row["unit"], json.dumps({k: row[k] for k in ("instructions", "faults", "layout")},
                                   default=float), flush=True)
 
 
