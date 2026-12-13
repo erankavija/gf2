@@ -18,9 +18,114 @@ import d37_count as count
 import d37_timed as timed
 
 
+# Captured 2026-12-13 at perf_event_paranoid=2: `perf stat --no-big-num -x, -e task-clock -o FILE -- true` and
+# `perf stat --no-big-num -x, -e instructions:u,page-faults:u -o FILE -- true`; Callgrind parts are from
+# Valgrind 3.25.1 with `valgrind --tool=callgrind --dump-before=exit --callgrind-out-file=FILE -- true`.
+PERF_TASK_CLOCK = """# started on Sun Dec 13 09:45:35 2026
+
+0.81,msec,task-clock:u,811900,100.00,,
+"""
+PERF_TASK_CLOCK_LOW_PARANOIA = PERF_TASK_CLOCK.replace("task-clock:u", "task-clock")
+PERF_COUNT = """# started on Sun Dec 13 09:45:35 2026
+
+154176,,instructions:u,725220,100.00,,
+55,,page-faults:u,725220,100.00,,
+"""
+PERF_COUNT_NO_BIG = """# started on Sun Dec 13 09:45:35 2026
+
+154174,,instructions:u,473650,100.00,,
+54,,page-faults:u,473650,100.00,,
+"""
+CALLGRIND_IR = """# callgrind format
+version: 1
+creator: callgrind-3.25.1
+pid: 3152131
+cmd:  true
+part: 2
+
+
+desc: I1 cache:
+desc: D1 cache:
+desc: LL cache:
+
+desc: Timerange: Basic block 34822 - 35181
+desc: Trigger: Program termination
+
+positions: line
+events: Ir
+summary: 1427
+
+
+totals: 1427
+"""
+CALLGRIND_IR1 = """# callgrind format
+version: 1
+creator: callgrind-3.25.1
+pid: 3152131
+cmd:  true
+part: 1
+
+
+desc: I1 cache:
+desc: D1 cache:
+desc: LL cache:
+
+desc: Timerange: Basic block 0 - 34822
+desc: Trigger: --dump-before=exit
+
+positions: line
+events: Ir
+summary: 168014
+
+
+totals: 168014
+"""
+CALLGRIND_IR = (CALLGRIND_IR.replace("desc: I1 cache:\n", "desc: I1 cache: \n")
+                .replace("desc: D1 cache:\n", "desc: D1 cache: \n")
+                .replace("desc: LL cache:\n", "desc: LL cache: \n"))
+CALLGRIND_IR1 = (CALLGRIND_IR1.replace("desc: I1 cache:\n", "desc: I1 cache: \n")
+                 .replace("desc: D1 cache:\n", "desc: D1 cache: \n")
+                 .replace("desc: LL cache:\n", "desc: LL cache: \n"))
+
+
+def perf_count_text(instructions, faults, fixture=PERF_COUNT):
+    values = iter((instructions, faults))
+    lines = []
+    for line in fixture.splitlines(keepends=True):
+        fields = line.rstrip("\n").split(",")
+        if len(fields) > 2 and fields[2] in (count.IR, count.FAULT):
+            fields[0] = str(next(values))
+            line = ",".join(fields) + "\n"
+        lines.append(line)
+    return "".join(lines)
+
+
+def task_clock_text(milliseconds, event="task-clock:u"):
+    fixture = PERF_TASK_CLOCK if event.endswith(":u") else PERF_TASK_CLOCK_LOW_PARANOIA
+    lines = []
+    for line in fixture.splitlines(keepends=True):
+        if line.startswith("0.81,"):
+            fields = line.rstrip("\n").split(",")
+            fields[0] = f"{milliseconds:.2f}"
+            fields[3] = str(round(milliseconds * 1_000_000))
+            line = ",".join(fields) + "\n"
+        lines.append(line)
+    return "".join(lines)
+
+
+def callgrind_part(fixture, part, total):
+    lines = []
+    for line in fixture.splitlines(keepends=True):
+        if line.startswith("part: "):
+            line = f"part: {part}\n"
+        elif line.startswith("summary: ") or line.startswith("totals: "):
+            line = f"{line.split(':', 1)[0]}: {total}\n"
+        lines.append(line)
+    return "".join(lines)
+
+
 def write_dump(out, index):
-    (out / f"ir.{index}").write_text(
-        f"part: {index}\ndesc: Trigger: --dump-before=x\nevents: Ir\ntotals: {index*10}\n")
+    (out / f"ir.{index}").write_text(callgrind_part(CALLGRIND_IR1, index, index * 10))
 
 
 class Verdicts(unittest.TestCase):
@@ -72,11 +177,22 @@ class Verdicts(unittest.TestCase):
                 self.assertEqual(count.faults(base, tip)["unstable"], expected)
 
     def test_incomplete_counters(self):
-        complete = "1000,,instructions:u,1,100.00,,\n10,,page-faults:u,1,100.00,,"
-        for invalid in [complete.splitlines()[0], complete.replace("100.00", "90.00"),
-                        complete.replace("1000", "<not counted>")]:
+        for invalid in [PERF_COUNT.splitlines()[-2], PERF_COUNT.replace("100.00", "90.00"),
+                        PERF_COUNT.replace("154176", "<not counted>"),
+                        PERF_COUNT.replace("instructions:u", "instructions")]:
             with self.assertRaises(ValueError):
                 count.perf_values(invalid)
+
+    def test_recorded_perf_outputs_and_task_clock_spellings(self):
+        self.assertEqual(count.perf_values(PERF_COUNT), {count.IR: 154176, count.FAULT: 55})
+        self.assertEqual(count.perf_values(PERF_COUNT_NO_BIG),
+                         {count.IR: 154174, count.FAULT: 54})
+        self.assertEqual(d37.task_clock_ns(PERF_TASK_CLOCK, "task-clock"), 810_000)
+        # Perf uses the bare task-clock spelling at lower paranoid levels.
+        self.assertEqual(d37.task_clock_ns(PERF_TASK_CLOCK_LOW_PARANOIA, "task-clock"), 810_000)
+        with self.assertRaises(ValueError):
+            d37.task_clock_ns(PERF_TASK_CLOCK.replace("task-clock:u", "task-cpu-clock"),
+                              "task-clock")
 
     def test_paired_upper_skips_two_warmups(self):
         base = [99, 99, 100, 800]
@@ -98,7 +214,17 @@ class Verdicts(unittest.TestCase):
             with self.assertRaises(ValueError):
                 count.read_calls(out, 2)
             (out / "ir.2-1").unlink()
-            (out / "ir.3").write_text("summary: 5\n")
+            (out / "ir.3").write_text(CALLGRIND_IR1.replace("events: Ir", "events: Instructions"))
+            with self.assertRaises(ValueError):
+                count.read_calls(out, 2)
+            (out / "ir.3").write_text(
+                callgrind_part(CALLGRIND_IR1, 3, 30).replace(
+                    "desc: Trigger: --dump-before=exit", "desc: Trigger: invented"))
+            with self.assertRaises(ValueError):
+                count.read_calls(out, 2)
+            # Callgrind writes the termination dump to the unsuffixed file; a
+            # numbered part with this trigger means the run ended early.
+            (out / "ir.3").write_text(callgrind_part(CALLGRIND_IR, 3, 30))
             with self.assertRaises(ValueError):
                 count.read_calls(out, 2)
 
@@ -373,7 +499,9 @@ class WitnessRun(unittest.TestCase):
             output = witness(argv)
             if "task-clock" in cmd:
                 ms = 10 + k * (2 if d37.SIDE_DIRS["tip"] in argv[0].parts else 1)
-                stats.write_text(f"{ms},msec,task-clock,1,100.00,,\n")
+                # The bare spelling is perf's form at lower paranoid levels.
+                event = "task-clock:u" if k == 1 else "task-clock"
+                stats.write_text(task_clock_text(ms, event))
                 if cmd[0] == "taskset":
                     self.assertEqual(cmd[1:4], ["-c", "3", "perf"])
                     return output
@@ -382,8 +510,7 @@ class WitnessRun(unittest.TestCase):
             padded = "-" * d37.LAYOUT_PAD in str(argv[0])
             tip = d37.SIDE_DIRS["tip"] in argv[0].parts
             ir = 1600 if padded and tip and argv[1] == "ordered" else 1500
-            stats.write_text(f"{500+k*ir},,instructions:u,1,100.00,,\n"
-                             f"{100+2*k},,page-faults:u,1,100.00,,\n")
+            stats.write_text(perf_count_text(500 + k * ir, 100 + 2 * k))
             return output
 
         with (patch.object(subprocess, "check_output", run),
@@ -444,8 +571,7 @@ class WitnessRun(unittest.TestCase):
                     counted.append(ir)
                 faults = 10 if workers == 1 or side == base else 15
                 stats = cmd[cmd.index("-o")+1]
-                stats.write_text(f"{ir*calls},,instructions:u,1,100.00,,\n"
-                                 f"{faults*calls},,page-faults:u,1,100.00,,\n")
+                stats.write_text(perf_count_text(ir * calls, faults * calls))
                 sample["calls"] = calls
                 return json.dumps(sample)
             self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
@@ -511,8 +637,7 @@ class WitnessRun(unittest.TestCase):
             padded = "-" * d37.LAYOUT_PAD in str(argv[0])
             tip = d37.SIDE_DIRS["tip"] in Path(argv[0]).parts
             ir = (12_000 if padded else 10_000) + (padded_delta if padded else 10) * tip
-            cmd[cmd.index("-o")+1].write_text(f"{ir*calls},,instructions:u,1,100.00,,\n"
-                                              f"{calls},,page-faults:u,1,100.00,,\n")
+            cmd[cmd.index("-o")+1].write_text(perf_count_text(ir * calls, calls))
             return json.dumps(dict(cell="field/op/n1", workers=workers, calls=calls))
 
         logs = []
