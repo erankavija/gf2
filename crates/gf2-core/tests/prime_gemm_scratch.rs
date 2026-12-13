@@ -85,74 +85,38 @@ fn matvec_while_the_store_is_borrowed() {
 #[cfg(feature = "parallel")]
 mod workers {
     use super::*;
-    use gf2_core::field::{FlatPresentation, FlatShape};
-    use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
-
-    struct Cubic;
-    impl ExtConfig for Cubic {
-        type BaseField = Fp<31>;
-        const NON_RESIDUE: Fp<31> = Fp::new(3);
-    }
-
-    /// $x^6 - 3$ over $\mathbb{F}_{31}$, the tower's power-basis presentation.
-    struct Sextic;
-    impl ConstQuotientConfig<6> for Sextic {
-        type BaseField = Fp<31>;
-        const MODULUS: [Fp<31>; 6] = [
-            Fp::new(28),
-            Fp::new(0),
-            Fp::new(0),
-            Fp::new(0),
-            Fp::new(0),
-            Fp::new(0),
-        ];
-    }
-
-    /// The comparison grid's quadratic-over-cubic tower with its compiled
-    /// flat presentation.
-    struct FlatQuadratic;
-    impl ExtConfig for FlatQuadratic {
-        fn quadratic_flat(
-            shape: FlatShape,
-        ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
-            ConstQuotient::<6, Sextic>::for_tower(
-                shape,
-                QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),
-            )
-        }
-        type BaseField = CubicExt<Cubic>;
-        const NON_RESIDUE: CubicExt<Cubic> = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
-    }
+    use gf2_core::field::panel_gemm::{parallel_base_products, unlent_prime_gemm_calls};
 
     const WIDTH: usize = 6;
 
-    /// Every pool thread keeps the prime scratch of the base products it ran,
-    /// with a bound that sheds every panel plane.
+    /// Every pool thread that runs a base-product task keeps that product's
+    /// prime scratch, with a bound that sheds every panel plane.
     pub(super) fn keep_prime_scratch() {
         install_bound(1);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(WIDTH)
             .build()
             .unwrap();
-        let prime = |x: u64| Fp::<31>::new(x % 31);
-        let cubic = |x: u64| CubicExt::<Cubic>::new(prime(x), prime(x >> 3), prime(x + 5));
-        let flat = |x: u64| QuadraticExt::<FlatQuadratic>::new(cubic(x), cubic(x + 9));
-        let a = matrix(512, flat);
-        let held = pool.install(|| {
-            let mut held = Vec::new();
-            // Work stealing decides which workers run base products; a bounded
-            // number of warm calls reaches all of them.
-            for _ in 0..32 {
-                gemm(&a, &a);
-                held = pool.broadcast(|_| prime_gemm_scratch_bytes());
-                if held.iter().all(|&bytes| bytes > 0) {
-                    break;
-                }
-            }
+        let a = matrix(256, |x| Fp::<31>::new(x % 31));
+        // Each worker submits a one-pair batch and reports whether a product
+        // ran on it, and what it then holds.
+        let held = pool.broadcast(|_| {
+            release_thread_scratch();
+            let before = unlent_prime_gemm_calls();
+            let product = parallel_base_products(&[(&a, &a)], false);
+            let held = (
+                unlent_prime_gemm_calls() > before,
+                prime_gemm_scratch_bytes(),
+            );
+            assert_eq!(product, [gemm(&a, &a)]);
             held
         });
         assert_eq!(held.len(), WIDTH);
-        assert!(held.iter().all(|&bytes| bytes > 0), "{held:?}");
+        assert!(held.iter().any(|&(ran, _)| ran), "{held:?}");
+        assert!(
+            held.iter().all(|&(ran, bytes)| !ran || bytes > 0),
+            "{held:?}"
+        );
     }
 }
 
