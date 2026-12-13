@@ -1010,12 +1010,52 @@ mod elimination_loans {
         (FieldMatrix<F>, usize),
         Option<FieldMatrix<F>>,
         Option<gf2_core::field::FieldVec<F>>,
+        Vec<FieldMatrix<F>>,
     );
 
-    /// PLE, RREF, inverse and solve of `a`.
+    /// PLE, RREF, inverse, solve, batch solve and RREF with transform of
+    /// `a`, and every public triangular entry on the unit triangles of `a`.
     fn eliminate<F: FiniteField>(a: &FieldMatrix<F>) -> Outcome<F> {
-        let rhs = gf2_core::field::FieldVec::zeros_from(a.rows(), &a.get(0, 0).zero_like());
-        (a.clone().ple(), a.rref(), a.inv(), a.solve(&rhs))
+        use gf2_core::field::matrix::{MatView, MatViewMut};
+        use gf2_core::field::triangular::*;
+
+        let n = a.rows();
+        let zero = a.get(0, 0).zero_like();
+        let (mut upper, mut lower) = (a.clone(), a.clone());
+        for i in 0..n {
+            upper.set(i, i, zero.one_like());
+            lower.set(i, i, zero.one_like());
+            for j in 0..i {
+                upper.set(i, j, zero.clone());
+                lower.set(j, i, zero.clone());
+            }
+        }
+        let apply = |t: &FieldMatrix<F>, op: &dyn Fn(MatView<'_, F>, MatViewMut<'_, F>)| {
+            let mut b = a.clone();
+            op(t.submat(.., ..), b.submat_mut(.., ..));
+            b
+        };
+        let mut derived = vec![
+            apply(&upper, &|t, b| trsm_upper(t, b)),
+            apply(&lower, &|t, b| trsm_lower(t, b)),
+            apply(&upper, &|t, b| trsm_upper_blocked(t, b, n / 4)),
+            apply(&lower, &|t, b| trsm_lower_blocked(t, b, n / 4)),
+            apply(&upper, &|t, b| trmm_upper(t, b)),
+            apply(&lower, &|t, b| trmm_lower(t, b)),
+        ];
+        let mut inverse = upper.clone();
+        trtri_upper(inverse.submat_mut(.., ..));
+        derived.push(inverse);
+        let mut inverse = lower.clone();
+        trtri_lower(inverse.submat_mut(.., ..));
+        derived.push(inverse);
+        trtrm(lower.submat_mut(.., ..), upper.submat(.., ..));
+        derived.push(lower);
+        let (rref, transform) = a.rref_with_transform();
+        derived.extend([rref, transform]);
+        derived.extend(a.solve_batch(a));
+        let rhs = gf2_core::field::FieldVec::zeros_from(n, &zero);
+        (a.clone().ple(), a.rref(), a.inv(), a.solve(&rhs), derived)
     }
 
     /// The unlent prime products of a cold and a warm elimination of `a` on
