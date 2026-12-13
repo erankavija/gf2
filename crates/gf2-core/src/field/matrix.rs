@@ -1545,10 +1545,10 @@ pub const fn selected_gemm_tiles() -> (usize, usize) {
 
 /// Conservative default for the tuning-profile field
 /// `gemm.axpy_fast_path_min_volume`: the smallest work volume `m · k · n` at
-/// which [`gemm_axpy_into_view`] takes the classical whole-GEMM fast path.
+/// which [`gemm_axpy_with_workspace`] takes the classical whole-GEMM fast path.
 pub(crate) const GEMM_AXPY_FAST_PATH_THRESHOLD: usize = 16 * 16 * 16;
 
-/// The selected volume arm of the crate-private `gemm_axpy_into_view`
+/// The selected volume arm of the crate-private `gemm_axpy_with_workspace`
 /// dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GemmAxpyRoute {
@@ -1618,7 +1618,7 @@ pub enum GemmTileSite {
     MatrixGemm,
     /// The view-writing `gemm_into_view` kernel.
     MatrixGemmIntoView,
-    /// The fused `gemm_axpy_into_view` kernel.
+    /// The fused `gemm_axpy_with_workspace` kernel.
     MatrixGemmAxpyIntoView,
     /// The implicit-diagonal `gemm_axpy_into_view_diag` kernel.
     MatrixGemmAxpyIntoViewDiag,
@@ -2820,7 +2820,21 @@ pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
     gemm_axpy_with_workspace::<F, O>(-one.clone(), a, b, one, out, work);
 }
 
-/// Fused kernel `out ← α · A · B + β · out`.
+/// [`gemm_axpy_with_workspace`] with no workspace.
+#[cfg(test)]
+pub(crate) fn gemm_axpy_into_view<F>(
+    alpha: F,
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    beta: F,
+    out: MatViewMut<'_, F>,
+) where
+    F: FiniteField,
+{
+    gemm_axpy_with_workspace::<F, RecordObservations>(alpha, a, b, beta, out, None);
+}
+
+/// Fused kernel `out ← α · A · B + β · out`, on `work`'s buffers and parts when given.
 ///
 /// Each cell reads `out[i, j]` before writing it, so `out` serves as its own
 /// `C` operand: `α = −1, β = 1` is the `trsm` update and `α = 1, β = 1` the
@@ -2844,18 +2858,6 @@ pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
 ///
 /// Panel routes gather operands directly into base-field panels; otherwise
 /// `O(m · k · n)` field multiplications, plus one transposed copy of `B`.
-pub(crate) fn gemm_axpy_into_view<F>(
-    alpha: F,
-    a: &MatView<'_, F>,
-    b: &MatView<'_, F>,
-    beta: F,
-    out: MatViewMut<'_, F>,
-) where
-    F: FiniteField,
-{
-    gemm_axpy_with_workspace::<F, RecordObservations>(alpha, a, b, beta, out, None);
-}
-
 pub(super) fn gemm_axpy_with_workspace<F: FiniteField, O: ObservationPolicy>(
     alpha: F,
     a: &MatView<'_, F>,
@@ -2922,13 +2924,13 @@ fn gemm_axpy_into_view_threshold_tiled<
     let (kb, n) = (b.rows(), b.cols());
     assert_eq!(
         k, kb,
-        "gemm_axpy_into_view: inner dimensions must match ({} vs {})",
+        "gemm_axpy_with_workspace: inner dimensions must match ({} vs {})",
         k, kb
     );
     assert_eq!(
         (m, n),
         (out.rows(), out.cols()),
-        "gemm_axpy_into_view: output shape mismatch (expected {}×{}, got {}×{})",
+        "gemm_axpy_with_workspace: output shape mismatch (expected {}×{}, got {}×{})",
         m,
         n,
         out.rows(),
@@ -3226,7 +3228,7 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
     }
 }
 
-/// [`gemm_axpy_into_view`] for operands with implicit unit diagonals: under
+/// [`gemm_axpy_with_workspace`] for operands with implicit unit diagonals: under
 /// `UnitDiag::Implicit` a diagonal read of that operand yields `F::one()`
 /// and its storage cell is not read.
 ///

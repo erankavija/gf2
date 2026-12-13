@@ -9,9 +9,9 @@
 //! `@/citation/Higham2002` §14.1.
 
 use crate::field::matrix::{
-    gemm_axpy_into_view, gemm_axpy_into_view_diag, gemm_axpy_with_workspace,
-    gemm_into_view_with_workspace, gemm_sub_with_workspace, FieldMatrix, MatView, MatViewMut,
-    ObservationPolicy, RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
+    gemm_axpy_into_view_diag, gemm_axpy_with_workspace, gemm_into_view_with_workspace,
+    gemm_sub_with_workspace, FieldMatrix, MatView, MatViewMut, ObservationPolicy,
+    RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
 };
 use crate::field::panel_gemm::WorkspacePart;
 use crate::field::vec::scale_slice;
@@ -183,7 +183,9 @@ pub fn last_effective_triangular_route() -> Option<(usize, TriangularRoute)> {
 ///
 /// `O(m² · n)` field operations.
 pub fn trsm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
-    trsm_upper_with_policy::<F, RecordObservations>(a, b, None);
+    super::ple::EliminationWorkspace::<F>::with(|_, u| {
+        trsm_upper_with_policy::<F, RecordObservations>(a, b, Some(u))
+    });
 }
 
 pub(super) fn trsm_upper_with_policy<F: FiniteField, O: ObservationPolicy>(
@@ -228,7 +230,9 @@ pub(super) fn trsm_upper_with_policy<F: FiniteField, O: ObservationPolicy>(
 ///
 /// `O(m² · n)` field operations.
 pub fn trsm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
-    trsm_lower_with_policy::<F, RecordObservations>(a, b, None);
+    super::ple::EliminationWorkspace::<F>::with(|_, u| {
+        trsm_lower_with_policy::<F, RecordObservations>(a, b, Some(u))
+    });
 }
 
 pub(super) fn trsm_lower_with_policy<F: FiniteField, O: ObservationPolicy>(
@@ -287,7 +291,9 @@ pub fn trsm_upper_blocked<F: FiniteField>(
     b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
-    trsm_upper_blocked_with_policy::<F, RecordObservations>(a, b, block_size, None);
+    super::ple::EliminationWorkspace::<F>::with(|_, u| {
+        trsm_upper_blocked_with_policy::<F, RecordObservations>(a, b, block_size, Some(u));
+    });
 }
 
 pub(super) fn trsm_upper_blocked_with_policy<F: FiniteField, O: ObservationPolicy>(
@@ -333,13 +339,15 @@ pub fn trsm_lower_blocked<F: FiniteField>(
     b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
-    trsm_lower_blocked_with_policy::<F, RecordObservations>(
-        a,
-        b,
-        block_size,
-        None,
-        UnitDiag::Stored,
-    );
+    super::ple::EliminationWorkspace::<F>::with(|_, u| {
+        trsm_lower_blocked_with_policy::<F, RecordObservations>(
+            a,
+            b,
+            block_size,
+            Some(u),
+            UnitDiag::Stored,
+        );
+    });
 }
 
 pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolicy>(
@@ -401,7 +409,9 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    trmm_upper_inner(a, b, base_case_max_dim, None);
+    super::ple::EliminationWorkspace::<F>::with(|_, u| {
+        trmm_upper_inner(a, b, base_case_max_dim, Some(u))
+    });
     RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
@@ -436,7 +446,9 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    trmm_lower_inner(a, b, base_case_max_dim);
+    super::ple::EliminationWorkspace::<F>::with(|_, u| {
+        trmm_lower_inner(a, b, base_case_max_dim, u)
+    });
     RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
@@ -453,7 +465,9 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
 ///
 /// `O(m³)` field operations.
 pub fn trtri_upper<F: FiniteField>(a: MatViewMut<'_, F>) {
-    trtri_upper_with_scratch(a, &mut FieldMatrix::empty_scratch(), None);
+    super::ple::EliminationWorkspace::<F>::with(|w, u| {
+        trtri_upper_with_scratch(a, &mut w.block, Some(u))
+    });
 }
 
 pub(super) fn trtri_upper_with_scratch<F: FiniteField>(
@@ -487,7 +501,9 @@ pub(super) fn trtri_upper_with_scratch<F: FiniteField>(
 ///
 /// `O(m³)` field operations.
 pub fn trtri_lower<F: FiniteField>(a: MatViewMut<'_, F>) {
-    trtri_lower_with_scratch(a, &mut FieldMatrix::empty_scratch(), None);
+    super::ple::EliminationWorkspace::<F>::with(|w, u| {
+        trtri_lower_with_scratch(a, &mut w.block, Some(u))
+    });
 }
 
 pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
@@ -554,7 +570,9 @@ pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
 /// assert_eq!(l_compressed, expected);
 /// ```
 pub fn trtrm<F: FiniteField>(l: MatViewMut<'_, F>, u: MatView<'_, F>) {
-    trtrm_with_workspace(l, u, None);
+    super::ple::EliminationWorkspace::<F>::with(|_, updates| {
+        trtrm_with_workspace(l, u, Some(updates))
+    });
 }
 
 pub(super) fn trtrm_with_workspace<F: FiniteField>(
@@ -907,6 +925,7 @@ fn trmm_lower_inner<F: FiniteField>(
     a: MatView<'_, F>,
     b: MatViewMut<'_, F>,
     base_case_max_dim: usize,
+    updates: &mut UpdateWorkspace<'_, F>,
 ) {
     let m = a.rows();
     let n = b.cols();
@@ -922,15 +941,27 @@ fn trmm_lower_inner<F: FiniteField>(
     // B1 stays unmodified until the final recursion, so the fold reads its
     // original value.
     let (b1_mut, mut b2_mut) = b.split_rows_mut(h);
-    trmm_lower_inner(a.submat(h..m, h..m), b2_mut.reborrow(), base_case_max_dim);
+    trmm_lower_inner(
+        a.submat(h..m, h..m),
+        b2_mut.reborrow(),
+        base_case_max_dim,
+        updates,
+    );
     // B2 ← B2 + A21 · B1.
     {
         let a21 = a.submat(h..m, 0..h);
         let b1 = b1_mut.as_view();
         let one = a.get(0, 0).one_like();
-        gemm_axpy_into_view(one.clone(), &a21, &b1, one, b2_mut.reborrow());
+        gemm_axpy_with_workspace::<F, RecordObservations>(
+            one.clone(),
+            &a21,
+            &b1,
+            one,
+            b2_mut.reborrow(),
+            Some(updates),
+        );
     }
-    trmm_lower_inner(a.submat(0..h, 0..h), b1_mut, base_case_max_dim);
+    trmm_lower_inner(a.submat(0..h, 0..h), b1_mut, base_case_max_dim, updates);
 }
 
 fn trmm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
@@ -2278,107 +2309,62 @@ mod tests {
         assert_eq!(owned, m);
     }
 
-    // Counts hold with no tuning profile installed
-    // (`triangular.base_case_max_dim()` = 8). Each `gemm_axpy_into_view` or
-    // `gemm_into_view` call adds 2 for its transposed operand;
-    // `gemm_axpy_into_view_diag` adds 0.
+    // Budgets hold with no tuning profile installed
+    // (`triangular.base_case_max_dim()` = 8). A public entry runs on the
+    // calling thread's retained elimination workspace, whose two
+    // transposed-operand buffers grow at most once per recursion level with
+    // a GEMM node (four for m = 65, three for m = 64), and `trtri`'s chain
+    // scratch once per level; a warm call of the same shape allocates nothing.
     use crate::field::matrix::{fieldmatrix_new_count, reset_fieldmatrix_new_count};
     use serial_test::serial;
+
+    /// Asserts that a cold `run` makes between one and `budget`
+    /// FieldMatrix-class allocations and a warm one none.
+    fn assert_cold_budget_warm_free(budget: u64, mut run: impl FnMut()) {
+        crate::field::panel_gemm::release_thread_scratch();
+        let [cold, warm] = [(); 2].map(|()| {
+            reset_fieldmatrix_new_count();
+            run();
+            fieldmatrix_new_count()
+        });
+        assert!((1..=budget).contains(&cold), "cold {cold} over {budget}");
+        assert_eq!(warm, 0);
+    }
 
     #[test]
     #[serial]
     fn test_trsm_zero_allocation() {
-        let m = 65;
-        let n = 6;
-        // 8 internal-recursion gemm calls × 2 alloc-counter bumps per gemm
-        // (the `MatView::transpose` path) at threshold = 8.
-        const EXPECTED: u64 = 16;
-        let a_upper = random_upper_fp::<MERSENNE_31>(m, 0xA0FC);
-        let b_upper = random_fp::<MERSENNE_31>(m, n, 0xA0FD);
-        let mut x_upper = b_upper.clone();
-        reset_fieldmatrix_new_count();
-        trsm_upper(a_upper.submat(.., ..), x_upper.submat_mut(.., ..));
-        let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED,
-            "trsm_upper at m={} expected {} FieldMatrix-class allocs (8 gemm calls × 2 \
-             bumps each: to_owned + transpose in `MatView::transpose`); got {}",
-            m, EXPECTED, allocs
-        );
-
-        let a_lower = random_lower_fp::<MERSENNE_31>(m, 0xA0FE);
-        let b_lower = random_fp::<MERSENNE_31>(m, n, 0xA0FF);
-        let mut x_lower = b_lower.clone();
-        reset_fieldmatrix_new_count();
-        trsm_lower(a_lower.submat(.., ..), x_lower.submat_mut(.., ..));
-        let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED,
-            "trsm_lower at m={} expected {} FieldMatrix-class allocs; got {}",
-            m, EXPECTED, allocs
-        );
+        let (m, n) = (65, 6);
+        let b = random_fp::<MERSENNE_31>(m, n, 0xA0FD);
+        let a = random_upper_fp::<MERSENNE_31>(m, 0xA0FC);
+        let mut x = b.clone();
+        assert_cold_budget_warm_free(2 * 4, || trsm_upper(a.submat(.., ..), x.submat_mut(.., ..)));
+        let a = random_lower_fp::<MERSENNE_31>(m, 0xA0FE);
+        let mut x = b.clone();
+        assert_cold_budget_warm_free(2 * 4, || trsm_lower(a.submat(.., ..), x.submat_mut(.., ..)));
     }
 
     #[test]
     #[serial]
     fn test_trmm_zero_allocation() {
-        let m = 65;
-        let n = 6;
-        const EXPECTED: u64 = 16;
-        let a_upper = random_upper_fp::<MERSENNE_31>(m, 0xA1FC);
+        let (m, n) = (65, 6);
         let b = random_fp::<MERSENNE_31>(m, n, 0xA1FD);
-        let mut got_upper = b.clone();
-        reset_fieldmatrix_new_count();
-        trmm_upper(a_upper.submat(.., ..), got_upper.submat_mut(.., ..));
-        let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED,
-            "trmm_upper at m={} expected {} FieldMatrix-class allocs (8 gemm calls × 2 \
-             bumps each: to_owned + transpose in `MatView::transpose`); got {}",
-            m, EXPECTED, allocs
-        );
-
-        let a_lower = random_lower_fp::<MERSENNE_31>(m, 0xA1FE);
-        let mut got_lower = b.clone();
-        reset_fieldmatrix_new_count();
-        trmm_lower(a_lower.submat(.., ..), got_lower.submat_mut(.., ..));
-        let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED,
-            "trmm_lower at m={} expected {} FieldMatrix-class allocs; got {}",
-            m, EXPECTED, allocs
-        );
+        let a = random_upper_fp::<MERSENNE_31>(m, 0xA1FC);
+        let mut x = b.clone();
+        assert_cold_budget_warm_free(2 * 4, || trmm_upper(a.submat(.., ..), x.submat_mut(.., ..)));
+        let a = random_lower_fp::<MERSENNE_31>(m, 0xA1FE);
+        let mut x = b.clone();
+        assert_cold_budget_warm_free(2 * 4, || trmm_lower(a.submat(.., ..), x.submat_mut(.., ..)));
     }
 
     #[test]
     #[serial]
     fn test_trtri_allocation_budget() {
         let m = 64;
-        // One scratch grows at sizes 8, 16 and 32. Each internal node
-        // transposes two strided operands in two allocations apiece.
-        const EXPECTED: u64 = 3 + 7 * 2 * 2;
-        let a_upper = random_upper_fp::<MERSENNE_31>(m, 0xA2FC);
-        let mut a_inv = a_upper.clone();
-        reset_fieldmatrix_new_count();
-        trtri_upper(a_inv.submat_mut(.., ..));
-        let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED,
-            "trtri_upper at m={} expected {} FieldMatrix-class allocs \
-             including the shared chain scratch; got {}",
-            m, EXPECTED, allocs
-        );
-
-        let a_lower = random_lower_fp::<MERSENNE_31>(m, 0xA2FD);
-        let mut a_inv = a_lower.clone();
-        reset_fieldmatrix_new_count();
-        trtri_lower(a_inv.submat_mut(.., ..));
-        let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED,
-            "trtri_lower at m={} expected {} FieldMatrix-class allocs; got {}",
-            m, EXPECTED, allocs
-        );
+        let mut a = random_upper_fp::<MERSENNE_31>(m, 0xA2FC);
+        assert_cold_budget_warm_free(3 * 3, || trtri_upper(a.submat_mut(.., ..)));
+        let mut a = random_lower_fp::<MERSENNE_31>(m, 0xA2FD);
+        assert_cold_budget_warm_free(3 * 3, || trtri_lower(a.submat_mut(.., ..)));
     }
 
     #[test]
@@ -2402,12 +2388,6 @@ mod tests {
     #[serial]
     fn test_trtrm_allocation_budget() {
         let m = 64;
-        // Two allocs per `gemm_axpy_into_view`: one call for the `U12 · L21`
-        // fold at each of the 7 non-leaf `trtrm` nodes (sizes 64, 32×2,
-        // 16×4) and one per non-leaf node of each in-place `A21`
-        // `trmm_upper` (3 for the size-32 call, 1 for each of the 2 size-16
-        // calls, none at size 8).
-        const EXPECTED: u64 = 2 * (7 + 3 + 2);
         let mut l = random_fp::<MERSENNE_31>(m, m, 0xA4FC);
         for r in 0..m {
             for c in r..m {
@@ -2420,15 +2400,7 @@ mod tests {
                 u.set(r, c, Fp::<MERSENNE_31>::new(0));
             }
         }
-        reset_fieldmatrix_new_count();
-        trtrm(l.submat_mut(.., ..), u.submat(.., ..));
-        let allocs = fieldmatrix_new_count();
-        assert_eq!(
-            allocs, EXPECTED,
-            "trtrm at m={} expected {} FieldMatrix-class allocs (2 per gemm_axpy: \
-             7 U12 · L21 folds + 5 non-leaf A21 trmm_upper nodes); got {}",
-            m, EXPECTED, allocs
-        );
+        assert_cold_budget_warm_free(2 * 3, || trtrm(l.submat_mut(.., ..), u.submat(.., ..)));
     }
 
     #[test]
