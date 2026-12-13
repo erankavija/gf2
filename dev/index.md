@@ -207,6 +207,16 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   reading with a count rise, whose location `--locations` supplies. `--dry`
   rehearses the line outside the window and measures nothing citable.
 
+The witness's per-call count depends on the byte lengths of its argument
+strings, through allocator state set before the timed loop. Under a
+provisional steward rule of 2026-12-13, pending its entry into the charter,
+both arms and every null therefore run under argument vectors and environments
+of equal byte length, through fixed-length views in the system temporary
+directory, and each reading records that size. The count pass also counts base
+with every path 16 bytes longer; a unit whose two base counts differ by more
+than the D-37 bound is layout-sensitive, gets no count verdict, and goes to
+the timed pass as a rise does.
+
 Every output directory lies outside the tracked tree, and each run log opens
 with the arm digests, configuration and host. The self-test runs by hand with
 `python3 dev/scripts/d37_test.py`.
