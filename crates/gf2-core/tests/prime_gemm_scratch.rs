@@ -85,14 +85,11 @@ fn matvec_while_the_store_is_borrowed() {
 #[cfg(feature = "parallel")]
 mod workers {
     use super::*;
-    use gf2_core::field::panel_gemm::{
-        parallel_base_products, unlent_prime_gemm_calls, BatchScratch,
-    };
 
     const WIDTH: usize = 6;
 
-    /// Every pool thread that runs a base-product task keeps that product's
-    /// prime scratch, with a bound that sheds every panel plane.
+    /// Every pool thread keeps the prime scratch of the lone product it ran,
+    /// with a bound that sheds every panel plane.
     pub(super) fn keep_prime_scratch() {
         install_bound(1);
         let pool = rayon::ThreadPoolBuilder::new()
@@ -100,25 +97,16 @@ mod workers {
             .build()
             .unwrap();
         let a = matrix(256, |x| Fp::<31>::new(x % 31));
-        // Each worker submits a one-pair batch and reports whether a product
-        // ran on it, and what it then holds.
-        let held = pool.broadcast(|_| {
+        let expected = gemm(&a, &a);
+        // Each worker runs one product of its own, then reports what it holds.
+        let products = pool.broadcast(|_| {
             release_thread_scratch();
-            let before = unlent_prime_gemm_calls();
-            let product = parallel_base_products(&[(&a, &a)], false, BatchScratch::Lone);
-            let held = (
-                unlent_prime_gemm_calls() > before,
-                prime_gemm_scratch_bytes(),
-            );
-            assert_eq!(product, [gemm(&a, &a)]);
-            held
+            gemm(&a, &a)
         });
+        assert!(products.iter().all(|product| *product == expected));
+        let held = pool.broadcast(|_| prime_gemm_scratch_bytes());
         assert_eq!(held.len(), WIDTH);
-        assert!(held.iter().any(|&(ran, _)| ran), "{held:?}");
-        assert!(
-            held.iter().all(|&(ran, bytes)| !ran || bytes > 0),
-            "{held:?}"
-        );
+        assert!(held.iter().all(|&bytes| bytes > 0), "{held:?}");
     }
 }
 
