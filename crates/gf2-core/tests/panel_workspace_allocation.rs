@@ -58,7 +58,7 @@ fn classical_gemm_pack_belongs_to_each_loan() {
                 out.fill(F::zero());
                 let (ran, requests) =
                     count(|| F::try_simd_gemm_classical(&a, &b_t, n, n, n, &mut out, $loan));
-                assert!(ran || !lent, "lent route over {field}");
+                assert_eq!(ran, lent, "classical route over {field}");
                 assert!(
                     !ran || out.iter().all(|x| *x == dot),
                     "product over {field}"
@@ -72,11 +72,11 @@ fn classical_gemm_pack_belongs_to_each_loan() {
         let second_warm = product!(Some(&mut second));
         let lone = product!(None);
         if !lent {
-            // The fallback keeps nothing in the part between calls.
+            // A declining hook keeps nothing in the part.
             for requests in [first_cold, second_cold, first_warm, second_warm, lone] {
                 assert_eq!(
                     requests.allocations, requests.deallocations,
-                    "fallback over {field}: {requests:?}"
+                    "declined over {field}: {requests:?}"
                 );
             }
             return;
@@ -99,23 +99,21 @@ fn classical_gemm_pack_belongs_to_each_loan() {
     on_serial_worker(|| {
         check::<Fp<7>>(true);
         check::<Fp<251>>(true);
-        check::<Fp<65521>>(lent_prime_route::<65521>(64));
-        check::<Fp<2_147_483_647>>(lent_prime_route::<2_147_483_647>(64));
+        check::<Fp<65521>>(true);
+        check::<Fp<2_147_483_647>>(m31_lent_route(64));
         check::<Gf256<Poly11d>>(true);
         check::<gf2_core::gf2m::Gf2mWide<1, Poly11d>>(true);
     });
 }
 
-/// Whether the host runs `Fp<P>`'s order-`n` classical product on a route
-/// that packs into the lent part, as the library's runtime dispatch reports
-/// it. The block and digit fallbacks pack per call.
-fn lent_prime_route<const P: u64>(n: usize) -> bool {
+/// Whether Mersenne31 uses its packed whole-product kernel.
+fn m31_lent_route(n: usize) -> bool {
     #[cfg(feature = "simd")]
     {
         use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
-        !matches!(
-            prime_gemm_route::<P>(n, n, n),
-            PrimeGemmRoute::Deferred | PrimeGemmRoute::Digits(_)
+        matches!(
+            prime_gemm_route::<2_147_483_647>(n, n, n),
+            PrimeGemmRoute::Mersenne31RowMajor | PrimeGemmRoute::Mersenne31Dot
         )
     }
     #[cfg(not(feature = "simd"))]
@@ -561,22 +559,7 @@ fn warm_dense_ple_cells() {
     on_serial_worker(|| {
         warm_dense_ple_requests_outputs(|i, j| Gf256::<Poly11d>::new((mix(i, j) % 256) as u8));
         warm_dense_ple_requests_outputs(|i, j| Fp::<251>::new((mix(i, j) % 251) as u64));
-        let medium = |i, j| Fp::<65521>::new((mix(i, j) % 65521) as u64);
-        if lent_prime_route::<65521>(PLE_ORDER / 2) {
-            warm_dense_ple_requests_outputs(medium);
-        } else {
-            // The block fallback packs per call; the factorization stays exact.
-            let n = PLE_ORDER;
-            let mut a = FieldMatrix::new(n, n, Fp::zero());
-            for i in 0..n {
-                for j in 0..n {
-                    a.set(i, j, medium(i, j));
-                }
-            }
-            let cold = a.clone().ple();
-            assert_eq!(cold, a.clone().ple());
-            assert!(cold.rank() >= n - 2, "rank {}", cold.rank());
-        }
+        warm_dense_ple_requests_outputs(|i, j| Fp::<65521>::new((mix(i, j) % 65521) as u64));
     });
 }
 
@@ -780,19 +763,16 @@ support::fresh_tuning_test!(
             warm_lone_product(0, |i, j| Gf256::<Poly11d>::new((i * 31 + j * 7) as u8));
             warm_lone_product(0, |i, j| Fp::<7>::new(((i * 31 + j * 7) % 7) as u64));
             warm_lone_product(0, |i, j| Fp::<251>::new(((i * 31 + j * 7) % 251) as u64));
-            // The block fallback of a word prime keeps one row of accumulators per call.
-            let block_rows = |lent: bool| if lent { 0 } else { 16 << 10 };
             // The medium prime's classical hooks read a transposed copy of the
-            // right operand, built per call as the lone product always did.
+            // right operand, built per lone call.
             let transposed = (256 * 256 * size_of::<Fp<65521>>()) as u64;
-            warm_lone_product(
-                block_rows(lent_prime_route::<65521>(256)) + transposed,
-                |i, j| Fp::<65521>::new(((i * 31 + j * 7) % 65521) as u64),
-            );
-            // Its block fallback also transposes the right operand per call.
-            let m31_lent = lent_prime_route::<2147483647>(256);
+            warm_lone_product(transposed, |i, j| {
+                Fp::<65521>::new(((i * 31 + j * 7) % 65521) as u64)
+            });
+            // The scalar Mersenne31 fallback also transposes the right operand.
+            let m31_lent = m31_lent_route(256);
             let block_transpose = if m31_lent { 0 } else { transposed };
-            warm_lone_product(block_rows(m31_lent) + block_transpose, |i, j| {
+            warm_lone_product(block_transpose, |i, j| {
                 Fp::<2147483647>::new(((i * 31 + j * 7) % 65521) as u64)
             });
             let ext = carriers::const_quotient::<2, carriers::Gf49A>(|x| Fp::<7>::new(x % 7));

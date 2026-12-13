@@ -154,11 +154,8 @@ fn prime_gemm_hook_workspace_conformance() {
 /// Every whole-product prime route runs on a lent part and on fresh buffers
 /// with the same results, across the word-boundary orders and the wide shapes
 /// that select the float cascades.
-#[cfg(feature = "simd")]
 #[test]
 fn prime_routes_agree_with_and_without_a_loan() {
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
-
     fn check<const P: u64>(wide: &[(usize, usize, usize)]) {
         let square = SHAPES.into_iter().map(|n| (n, n, n));
         let shapes: Vec<_> = square.chain(wide.iter().copied()).collect();
@@ -172,17 +169,23 @@ fn prime_routes_agree_with_and_without_a_loan() {
             (a, b, expected)
         });
         gemm_hooks::check(cases, &Fp::<P>::one());
-        let mut part = Default::default();
-        for (m, k, n) in shapes {
-            let a = vec![Fp::<P>::one(); m * k];
-            let b_t = vec![Fp::<P>::one(); n * k];
-            let mut out = vec![Fp::<P>::zero(); m * n];
-            let (accepted, observed) = observe_gemm(|| {
-                Fp::<P>::try_simd_gemm_classical(&a, &b_t, m, k, n, &mut out, Some(&mut part))
-            });
-            let route = prime_gemm_route::<P>(m, k, n);
-            if accepted && !matches!(route, PrimeGemmRoute::Digits(_) | PrimeGemmRoute::Deferred) {
-                assert_eq!(observed.prime_route(), Some(route), "{m}×{k}×{n}");
+        #[cfg(feature = "simd")]
+        {
+            use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+            let mut part = Default::default();
+            for (m, k, n) in shapes {
+                let a = vec![Fp::<P>::one(); m * k];
+                let b_t = vec![Fp::<P>::one(); n * k];
+                let mut out = vec![Fp::<P>::zero(); m * n];
+                let (accepted, observed) = observe_gemm(|| {
+                    Fp::<P>::try_simd_gemm_classical(&a, &b_t, m, k, n, &mut out, Some(&mut part))
+                });
+                let route = prime_gemm_route::<P>(m, k, n);
+                if accepted
+                    && !matches!(route, PrimeGemmRoute::Digits(_) | PrimeGemmRoute::Deferred)
+                {
+                    assert_eq!(observed.prime_route(), Some(route), "{m}×{k}×{n}");
+                }
             }
         }
     }
