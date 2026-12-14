@@ -132,7 +132,7 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
     let tri = &selectors.triangular;
     selectors.triangular = TriangularSelectors::try_new(
         tri.trsm_blocked_min_dim(),
-        tri.trsm_panel_rows(),
+        13, // Panels end inside a four-row register tile.
         TRIANGULAR_BASE_MAX_DIM,
     )
     .unwrap();

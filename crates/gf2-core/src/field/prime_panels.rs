@@ -75,7 +75,13 @@ fn subtract(
         .max(1)
         .min(tuning::active().prime_route().f64_k_chunk_cap())
         .min(src.len());
-    let mut left = vec![[0.; MR]; kc];
+    // Hold a triangular panel of multipliers while each solved strip
+    // feeds every register tile in that panel.
+    let panel_rows = tuning::active()
+        .triangular()
+        .trsm_panel_rows()
+        .min(dst.len());
+    let mut packed = vec![[0.; MR]; kc * panel_rows.div_ceil(MR)];
     for t in src.clone().step_by(kc) {
         let d = kc.min(src.end - t);
         let live_strips = if zero_prefix {
@@ -84,38 +90,45 @@ fn subtract(
             rhs.len()
         };
         let run = coeff.run(t..t + d);
-        for i in dst.clone().step_by(MR) {
-            let live = MR.min(dst.end - i);
-            match run {
-                // Adjacent columns are copied strip block by strip block.
-                Some(c) if live == MR => {
-                    let mut steps = left[..d].iter_mut();
-                    for (s, strip) in coeff.strips[c / NR..(c + d).div_ceil(NR)]
-                        .iter()
-                        .enumerate()
-                    {
-                        let rows = &strip[i..i + MR];
-                        let lanes = if s == 0 { c % NR } else { 0 }..NR;
-                        for (lane, step) in lanes.zip(&mut steps) {
-                            *step = std::array::from_fn(|r| -rows[r][lane]);
+        for start in dst.clone().step_by(panel_rows) {
+            let end = dst.end.min(start + panel_rows);
+            let block = &mut packed[..(end - start).div_ceil(MR) * d];
+            for (i, left) in (start..end).step_by(MR).zip(block.chunks_exact_mut(d)) {
+                let live = MR.min(end - i);
+                match run {
+                    // Adjacent columns are copied strip block by strip block.
+                    Some(c) if live == MR => {
+                        let mut steps = left.iter_mut();
+                        for (s, strip) in coeff.strips[c / NR..(c + d).div_ceil(NR)]
+                            .iter()
+                            .enumerate()
+                        {
+                            let rows = &strip[i..i + MR];
+                            let lanes = if s == 0 { c % NR } else { 0 }..NR;
+                            for (lane, step) in lanes.zip(&mut steps) {
+                                *step = std::array::from_fn(|r| -rows[r][lane]);
+                            }
                         }
                     }
-                }
-                _ => {
-                    for (l, step) in left[..d].iter_mut().enumerate() {
-                        for (r, a) in step[..live].iter_mut().enumerate() {
-                            *a = -coeff.get(i + r, t + l);
+                    _ => {
+                        for (l, step) in left.iter_mut().enumerate() {
+                            for (r, a) in step[..live].iter_mut().enumerate() {
+                                *a = -coeff.get(i + r, t + l);
+                            }
                         }
                     }
                 }
             }
             for strip in &mut rhs[..live_strips] {
-                if i < t {
+                let (solved, target) = if start < t {
                     let (top, bot) = strip.split_at_mut(t);
-                    update(&left[..d], &bot[..d], &mut top[i..i + live]);
+                    (&bot[..d], &mut top[start..end])
                 } else {
-                    let (top, bot) = strip.split_at_mut(i);
-                    update(&left[..d], &top[t..t + d], &mut bot[..live]);
+                    let (top, bot) = strip.split_at_mut(start);
+                    (&top[t..t + d], &mut bot[..end - start])
+                };
+                for (left, rows) in block.chunks_exact(d).zip(target.chunks_mut(MR)) {
+                    update(left, solved, rows);
                 }
             }
         }

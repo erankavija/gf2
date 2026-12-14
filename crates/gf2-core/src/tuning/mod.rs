@@ -984,7 +984,9 @@ impl TriangularSelectors {
         self.trsm_blocked_min_dim
     }
 
-    /// Returns the row extent of a blocked triangular panel.
+    /// Returns the row extent of a blocked triangular panel. Resident
+    /// binary64 elimination packs this many multiplier rows together to
+    /// reuse each solved strip across their updates.
     pub fn trsm_panel_rows(&self) -> usize {
         self.trsm_panel_rows
     }
