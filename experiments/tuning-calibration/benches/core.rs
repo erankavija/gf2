@@ -162,6 +162,23 @@ fn core_registry() -> Result<ProfileRegistry, gf2_core::tuning::RegistryError> {
         .build()
 }
 
+// The codec inventory needs the optional M4RM geometry keys and an explicit
+// PLE base, even when the measured threshold equals the direct base's default.
+fn calibration_defaults() -> CoreTuning {
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.m4rm = M4rmSelectors::try_new(Some(1), Some(1), Some(1)).unwrap();
+    let p = &selectors.ple;
+    selectors.ple = PleSelectors::try_new(
+        p.panel_base_max_cols(),
+        p.blocked_back_sub_min_dim(),
+        p.scalar_base_max_cols(),
+        p.panel_byte_lane_max_cols(),
+        p.panel_u16_lane_max_cols(),
+    )
+    .expect("conservative PLE widths are valid");
+    CoreTuning::from_selectors(selectors)
+}
+
 #[allow(dead_code)]
 fn complete_selector_value(section: &CoreTuning) -> Result<serde_json::Value, String> {
     let complete = CoreTuning::from_selectors(section.selectors().clone());
@@ -4928,10 +4945,7 @@ fn print_sweep(sweep: &FieldSweep) -> Result<(), String> {
 #[cfg(test)]
 #[allow(dead_code)]
 fn print_omitted(omitted: &[SchemaField], sweeps: &[FieldSweep]) -> Result<(), String> {
-    let conservative = CoreTuningCodec::encode_body(&CoreTuning::CONSERVATIVE)
-        .map_err(|error| format!("the conservative section does not encode: {error}"))?;
-    let conservative = serde_json::to_value(conservative)
-        .map_err(|error| format!("the conservative section is not JSON: {error}"))?;
+    let conservative = complete_selector_value(&calibration_defaults())?;
     let uncomparable: Vec<SchemaField> = uncalibrated_fields(sweeps)
         .into_iter()
         .map(CalibratedField::schema_field)
@@ -8055,14 +8069,8 @@ mod campaign_owner {
         Ok(values)
     }
 
-    // Include optional geometry keys when checking the codec inventory.
-    fn inventory_section() -> CoreTuning {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.m4rm = M4rmSelectors::try_new(Some(1), Some(1), Some(1)).unwrap();
-        CoreTuning::from_selectors(selectors)
-    }
     fn measured_inventory() -> Result<Vec<String>, String> {
-        let all = flatten_selectors(&complete_selector_value(&inventory_section())?)?;
+        let all = flatten_selectors(&complete_selector_value(&calibration_defaults())?)?;
         let mut measured: Vec<_> = CalibratedField::ALL
             .into_iter()
             .map(|field| field.schema_field().to_string())
@@ -9958,7 +9966,7 @@ mod campaign_owner {
             .collect::<Vec<_>>();
         let joint =
             statistics::analyze_joint_vector(&joint_series[0], &joint_series[1]).map_err(err)?;
-        let mut body = complete_selector_value(&CoreTuning::CONSERVATIVE)?;
+        let mut body = complete_selector_value(&calibration_defaults())?;
         for field in CalibratedField::ALL {
             let selection = &thresholds
                 .iter()
@@ -10926,10 +10934,8 @@ mod campaign_owner {
             let reopened =
                 ProducedCoreProfile::from_json(&String::from_utf8(bytes).unwrap()).unwrap();
             assert_eq!(reopened.id.as_str(), LAUNCHER_CAMPAIGN_ID);
-            assert_eq!(
-                reopened.section.selectors(),
-                CoreTuning::CONSERVATIVE.selectors()
-            );
+            let expected = super::super::tests::profile_from(&SelectedValues::from_sweeps(&[]));
+            assert_eq!(reopened.section.selectors(), expected.section.selectors());
             assert!(matches!(
                 reopened.measurement,
                 MeasurementProvenance::Calibrated {
@@ -11093,7 +11099,8 @@ mod campaign_owner {
             )
             .unwrap();
             let (section, decisions) = decide_owner(&input).unwrap();
-            assert_eq!(section.selectors(), CoreTuning::CONSERVATIVE.selectors());
+            let mut profile = super::super::tests::profile_from(&SelectedValues::from_sweeps(&[]));
+            assert_eq!(section.selectors(), profile.section.selectors());
             assert_eq!(decisions.measured.len(), CORE_FIELDS);
             assert_eq!(decisions.omitted.len(), CORE_OMITTED_FIELDS);
             assert_eq!(
@@ -11105,7 +11112,6 @@ mod campaign_owner {
                 .iter()
                 .filter(|d| d.field.is_m4rm())
                 .all(|d| d.decision.selected == d.field.default_candidate()));
-            let mut profile = super::super::tests::profile_from(&SelectedValues::from_sweeps(&[]));
             profile.section = section;
             let document = profile.to_json();
             let reopened = ProducedCoreProfile::from_json(&document).unwrap();
@@ -11411,7 +11417,7 @@ mod campaign_owner {
             assert_eq!(cells.len() + EXPECTED_GRID_ARM_CELLS + 24, CORE_CELLS);
             let measured = measured_inventory().unwrap();
             assert_eq!(measured.len(), CORE_FIELDS);
-            let all = complete_selector_value(&inventory_section()).unwrap();
+            let all = complete_selector_value(&calibration_defaults()).unwrap();
             let leaves = flatten_selectors(&all).unwrap();
             assert_eq!(
                 leaves.len(),

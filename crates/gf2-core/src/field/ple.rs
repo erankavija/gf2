@@ -458,20 +458,27 @@ pub(super) struct PleWidths {
     /// The active width for the carrier's own panel-kernel lane class, or
     /// `None` when the carrier registers no panel kernel.
     panel_lane_max_cols: Option<usize>,
+    sub_panel_cols: usize,
 }
 
 impl PleWidths {
+    #[cfg(all(feature = "simd", not(verify_lean)))]
     pub(super) fn resolve(
         product: SchurProduct,
         lane: impl FnOnce() -> Option<PlePanelLane>,
     ) -> Self {
+        Self::for_lane(product, lane(), false)
+    }
+
+    fn for_lane(product: SchurProduct, lane: Option<PlePanelLane>, packed_byte: bool) -> Self {
         let tuning = tuning::active();
         let ple = tuning.ple();
         Self {
             product,
             scalar_base_max_cols: ple.scalar_base_max_cols(),
             panel_base_max_cols: ple.panel_base_max_cols(),
-            panel_lane_max_cols: ple_lane_max_cols(ple, lane()),
+            panel_lane_max_cols: ple_lane_max_cols(ple, lane),
+            sub_panel_cols: ple.sub_panel_cols(packed_byte),
         }
     }
 
@@ -531,9 +538,18 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     perm.extend(0..m);
     pivots.clear();
     pivots.reserve(m.min(n));
-    let widths = PleWidths::resolve(product, || {
-        F::simd_ple_panel_lane(working.as_data_slice().first())
-    });
+    let first = working.as_data_slice().first();
+    let lane = F::simd_ple_panel_lane(first);
+    // Binary extensions share the byte lane but update with split tables.
+    let packed_byte = lane == Some(PlePanelLane::Byte)
+        && crate::simd::maybe_fp_small_f32().is_some()
+        && first.is_some_and(|x| {
+            x.presentation_coordinates().is_some_and(|codec| {
+                super::PresentationCoordinates::<F>::layout(&codec)
+                    == super::CoordinateLayout::Prime
+            })
+        });
+    let widths = PleWidths::for_lane(product, lane, packed_byte);
     let rank = ple_in_place_window::<F, O>(
         working.submat_mut(.., ..),
         0,
@@ -578,8 +594,7 @@ pub(super) fn ple_window<F: FiniteField>(
 }
 
 /// Conservative default for `ple.panel_base_max_cols()`: the widest column
-/// window the panel base handles directly, and the sub-panel width of the walk
-/// over windows up to the lane width. It is the narrower of the two lane
+/// window the panel base handles directly. It is the narrower of the two lane
 /// kernels' L1d column blocks, [`gf2_kernels_simd::fp_small_panel::KC`] and
 /// [`gf2_kernels_simd::fp_medium_ple::KC_U16`], so one sub-panel fits either
 /// lane's block.
@@ -656,7 +671,8 @@ pub enum PlePanelRoute {
     /// kernel may still decline at run time, in which case the window falls
     /// through to the binary-halving split.
     PanelBase,
-    /// Walk the whole window in blocks of the smaller of the two selectors.
+    /// Walk in blocks of the [panel base](tuning::PleSelectors::panel_base_max_cols)
+    /// selector's walk width, bounded by the lane width.
     /// Each panel updates the right tail with a triangular solve and a GEMM.
     SubPanelRecursion,
     /// Halve the window recursively. Each level grows the inner dimension
@@ -673,7 +689,7 @@ pub enum PlePanelRoute {
 /// By default the base width is at most the lane width. Windows above the
 /// base walk up to the lane width and split beyond it. Setting the base
 /// above the lane reverses the order of those routes: windows above the lane
-/// split up to the base width and walk in lane-sized blocks beyond it.
+/// split up to the base width and walk beyond it.
 #[must_use]
 pub fn ple_panel_route(lane: Option<PlePanelLane>, win: usize) -> PlePanelRoute {
     let tuning = tuning::active();
@@ -806,7 +822,7 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
     let mut col_cur = col_lo;
     let mut rank_total = 0usize;
 
-    let sub_panel_cols = widths.panel_base_max_cols.min(
+    let sub_panel_cols = widths.sub_panel_cols.min(
         widths
             .panel_lane_max_cols
             .expect("the sub-panel walk requires a panel lane"),
@@ -4806,6 +4822,42 @@ mod tests {
     #[test]
     fn test_ple_lane_split_boundary_matches_oracle_fp31() {
         lane_split_boundary_sweep_fp::<31>(tuning::active().ple().panel_byte_lane_max_cols());
+    }
+
+    #[test]
+    fn ple_byte_walk_keeps_the_binary_extension_block() {
+        let tuning = tuning::active();
+        let ple = tuning.ple();
+        let a = random_gf2m8(65, ple.panel_byte_lane_max_cols() - 1, 42);
+        reset_max_effective_panel_dispatch_cols();
+        assert_eq!(oracle_tuple(a.clone().ple()), ple_scalar_oracle(&a));
+        assert_eq!(
+            max_effective_panel_dispatch_cols(),
+            Gf2m8::simd_ple_panel_lane(None).map(|_| ple.panel_base_max_cols())
+        );
+    }
+
+    #[test]
+    fn ple_byte_walk_preserves_swaps_across_packed_subpanels() {
+        let n = tuning::active().ple().panel_byte_lane_max_cols() - 1;
+        let mut a = random_fp::<251>(n + 1, n, 42);
+        for i in 0..n {
+            a.row_mut(i)[..n - i - 1].fill(Fp::new(0));
+            a.set(i, n - i - 1, Fp::new(250));
+        }
+        a.swap_rows(0, 1);
+        reset_max_effective_panel_dispatch_cols();
+        assert_eq!(oracle_tuple(a.clone().ple()), ple_scalar_oracle(&a));
+        if Fp::<251>::simd_ple_panel_lane(None).is_some()
+            && crate::simd::maybe_fp_small_f32().is_some()
+        {
+            use gf2_kernels_simd::{
+                fp_small_f32::N_R,
+                fp_small_panel::{KC, NR},
+            };
+            let width = max_effective_panel_dispatch_cols().unwrap();
+            assert_eq!(width * size_of::<[f32; N_R]>(), KC * NR);
+        }
     }
 
     #[test]

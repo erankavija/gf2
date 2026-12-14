@@ -881,6 +881,13 @@ pub(crate) fn schur_route_admits<const P: u64>(m: usize, k: usize, n: usize) -> 
         && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
 }
 
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn byte_schur_depth(p: u16, cap: usize) -> usize {
+    // Only the integer sum includes C. Reserve its largest raw residue.
+    let max = u32::from(p - 1);
+    cap.min(((u32::MAX - max) / (max * max)) as usize)
+}
+
 /// Pack the two factors directly into the register kernel's k-major panels.
 /// Multiplying the raw right word by `−R⁻¹` makes every product a negated
 /// Montgomery residue, so the final sum can include the raw destination.
@@ -909,21 +916,32 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     assert_eq!(b.rows(), k);
     assert_eq!((out.rows(), out.cols()), (m, n));
 
-    let cap = if P <= 251 {
-        f32_k_chunk_cap()
+    // Byte panels can span several exact, zero-seeded f32 tiles. Accumulate
+    // their integer outputs before visiting the strided destination.
+    let exact = max_schur_depth(P as u16);
+    let depth = if P <= 251 {
+        byte_schur_depth(P as u16, k.min(f32_k_chunk_cap()))
     } else {
-        f64_k_chunk_cap()
+        k.min(f64_k_chunk_cap()).min(exact)
     };
-    let depth = k.min(cap).min(max_schur_depth(P as u16));
+    // A group of exact tiles makes the packed right operand wider than a
+    // single tile's working set. Reuse each strip across half an L2 of rows.
+    let row_tiles = if depth > exact {
+        (tuning::host_caches().l2 / 2 / size_of::<[f32; M_R]>() / depth).clamp(1, m.div_ceil(M_R))
+    } else {
+        1
+    };
+    let left_words = row_tiles * depth * M_R;
     let panels = n.div_ceil(N_R);
     let Some(right_words) = panels.checked_mul(depth).and_then(|v| v.checked_mul(N_R)) else {
         return false;
     };
     let neg_scale = const { (P - Fp::<P>::from_raw_storage(1).value()) as u32 };
+    let byte_table = (P <= 251).then(|| &build_small_prime_tables::<P>().from_mont_f32);
 
     let mut tiles = |left: &mut Vec<f32>, right: &mut Vec<f32>| {
         if left
-            .try_reserve((depth * M_R).saturating_sub(left.len()))
+            .try_reserve(left_words.saturating_sub(left.len()))
             .is_err()
             || right
                 .try_reserve(right_words.saturating_sub(right.len()))
@@ -933,15 +951,16 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         }
         // Every word read is written first, so the buffers only grow and a
         // smaller update zeroes nothing.
-        if left.len() < depth * M_R {
-            left.resize(depth * M_R, 0.0);
+        if left.len() < left_words {
+            left.resize(left_words, 0.0);
         }
         if right.len() < right_words {
             right.resize(right_words, 0.0);
         }
-        let (left, _) = left[..depth * M_R].as_chunks_mut::<M_R>();
+        let (left, _) = left[..left_words].as_chunks_mut::<M_R>();
         let (right, _) = right[..right_words].as_chunks_mut::<N_R>();
         let mut sums = [[0u64; N_R]; M_R];
+        let mut partial = [[0u64; N_R]; M_R];
         for start in (0..k).step_by(depth) {
             let live_k = depth.min(k - start);
             let right = &mut right[..panels * live_k];
@@ -953,34 +972,61 @@ pub(super) fn fp_try_schur_update<const P: u64>(
                     let (live, padding) = strip.split_at_mut(live_n);
                     padding.fill(0.0);
                     for (dst, x) in live.iter_mut().zip(src) {
-                        *dst = (x.raw_storage() as u32 * neg_scale % P as u32) as f32;
+                        *dst = if let Some(table) = byte_table {
+                            table[(P as u8 - x.raw_storage() as u8) as usize]
+                        } else {
+                            (x.raw_storage() as u32 * neg_scale % P as u32) as f32
+                        };
                     }
                 }
             }
-            let left = &mut left[..live_k];
-            for i in (0..m).step_by(M_R) {
-                let live_m = M_R.min(m - i);
-                // Repeating the last row fills the unused lanes of a ragged tile.
-                let rows: [_; M_R] = std::array::from_fn(|r| {
-                    &a.row_slice(i + r.min(live_m - 1))[start..start + live_k]
-                });
-                for (t, step) in left.iter_mut().enumerate() {
-                    *step = rows.map(|row| f32::from(row[t].raw_storage() as u16));
+            for base in (0..m).step_by(row_tiles * M_R) {
+                let tiles = row_tiles.min((m - base).div_ceil(M_R));
+                let left = &mut left[..tiles * live_k];
+                for (tile, packed) in left.chunks_exact_mut(live_k).enumerate() {
+                    let i = base + tile * M_R;
+                    let live_m = M_R.min(m - i);
+                    // Repeating the last row fills the unused lanes of a ragged tile.
+                    let rows: [_; M_R] = std::array::from_fn(|r| {
+                        &a.row_slice(i + r.min(live_m - 1))[start..start + live_k]
+                    });
+                    for (t, step) in packed.iter_mut().enumerate() {
+                        *step = rows.map(|row| f32::from(row[t].raw_storage() as u16));
+                    }
                 }
 
                 for (j, panel) in right.chunks_exact(live_k).enumerate() {
                     let col = j * N_R;
                     let live_n = N_R.min(n - col);
-                    (kernel.schur_tile_unchecked_fn)(left, panel, P as u16, &mut sums);
-                    for (r, row) in sums[..live_m].iter().enumerate() {
-                        let dst = &mut out.row_slice_mut(i + r)[col..col + live_n];
-                        for (cell, &sum) in dst.iter_mut().zip(row) {
-                            let raw = if P <= 251 {
-                                u64::from((sum as u32 + cell.raw_storage() as u32) % P as u32)
-                            } else {
-                                (sum + cell.raw_storage()) % P
-                            };
-                            *cell = Fp::from_raw_storage(raw);
+                    let first = live_k.min(exact);
+                    let (b0, rest_b) = panel.split_at(first);
+                    for (tile, packed) in left.chunks_exact(live_k).enumerate() {
+                        let i = base + tile * M_R;
+                        let live_m = M_R.min(m - i);
+                        let (a0, rest_a) = packed.split_at(first);
+                        (kernel.schur_tile_unchecked_fn)(a0, b0, P as u16, &mut sums);
+                        if P <= 251 && live_k > first {
+                            for (a, b) in rest_a.chunks(exact).zip(rest_b.chunks(exact)) {
+                                (kernel.schur_tile_unchecked_fn)(a, b, P as u16, &mut partial);
+                                for (sum, &term) in sums
+                                    .as_flattened_mut()
+                                    .iter_mut()
+                                    .zip(partial.as_flattened())
+                                {
+                                    *sum += term;
+                                }
+                            }
+                        }
+                        for (r, row) in sums[..live_m].iter().enumerate() {
+                            let dst = &mut out.row_slice_mut(i + r)[col..col + live_n];
+                            for (cell, &sum) in dst.iter_mut().zip(row) {
+                                let raw = if P <= 251 {
+                                    u64::from((sum as u32 + cell.raw_storage() as u32) % P as u32)
+                                } else {
+                                    (sum + cell.raw_storage()) % P
+                                };
+                                *cell = Fp::from_raw_storage(raw);
+                            }
                         }
                     }
                 }
@@ -2408,7 +2454,8 @@ pub(crate) struct SmallPrimeTables {
     barrett_mu: u16,
     /// `from_mont_f32[raw]` — canonical value as `f32` for a Montgomery
     /// word `raw` in `[0, P)`; the pack table of the route-A f32 cascade.
-    from_mont_f32: Vec<f32>,
+    /// The zero at index P lets Schur pack the negation with P − raw.
+    from_mont_f32: Box<[f32; 256]>,
     /// `inv_table[v]` — modular inverse of `v` in canonical-byte form,
     /// for `v ∈ [1, P)`. `inv_table[0]` is unused (kept 0). The pivot-inverse
     /// table of the panelized PLE base-case kernel.
@@ -2433,7 +2480,7 @@ fn build_small_prime_tables<const P: u64>() -> &'static SmallPrimeTables {
         let p = P as usize;
         let mut from_mont = Box::new([0u8; 256]);
         let mut to_mont = vec![0u64; p];
-        let mut from_mont_f32 = vec![0.0f32; p];
+        let mut from_mont_f32 = Box::new([0.0f32; 256]);
         for (a, slot) in from_mont[..p].iter_mut().enumerate() {
             let canon = Fp::<P>::from_raw_storage(a as u64).value(); // from_mont(a)
             *slot = canon as u8;
@@ -3835,6 +3882,69 @@ mod tests {
     }
 
     use crate::kernels::backend::contract::{assert_each, Implementation};
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn prime_schur_depth_reserves_one_residue_and_honors_the_cap() {
+        for p in [7, 31, 251] {
+            let max = u64::from(p - 1);
+            let depth = byte_schur_depth(p, usize::MAX);
+            let limit = u64::from(u32::MAX);
+            assert!(max + depth as u64 * max * max <= limit);
+            assert!(max + (depth + 1) as u64 * max * max > limit);
+            for cap in [1, f32_k_chunk_cap(), depth - 1] {
+                assert_eq!(byte_schur_depth(p, cap), cap);
+            }
+        }
+    }
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn prime_schur_max_products_across_exact_chunks_and_ragged_tiles() {
+        use crate::field::matrix::FieldMatrix;
+        use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
+
+        if crate::simd::maybe_fp_small_f32().is_none() {
+            return;
+        }
+        type F = Fp<251>;
+        let (m, n) = (65, N_R + 1);
+        let exact = max_schur_depth(251);
+        let cap = f32_k_chunk_cap();
+        let max = F::from_raw_storage(250);
+        let one = F::new(1);
+        for k in [
+            exact - 1,
+            exact,
+            exact + 1,
+            2 * exact,
+            cap - 1,
+            cap,
+            cap + 1,
+        ] {
+            let mut a = FieldMatrix::new(m, k, max);
+            for i in (0..m).step_by(M_R) {
+                a.row_mut(i).fill(F::new(i as u64));
+            }
+            // Negating the canonical right operand packs 250.
+            let mut b = FieldMatrix::new(k, n, one);
+            for i in 0..k {
+                b.set(i, 0, F::new(0));
+            }
+            let mut out = FieldMatrix::new(m, n, max);
+            assert!(fp_try_schur_update(
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                &mut out.submat_mut(.., ..),
+                None,
+            ));
+            let mut expected = FieldMatrix::new(m, n, max);
+            for i in 0..m {
+                expected.row_mut(i)[1..].fill(max - a.get(i, 0) * F::new(k as u64));
+            }
+            assert_eq!(out, expected);
+        }
+    }
 
     const WORD_BOUNDARY_LENS: &[usize] = &[0, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257];
 
