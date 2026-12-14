@@ -686,7 +686,6 @@ fn trsm_upper_base<F: FiniteField>(
 #[inline(never)]
 fn trsm_upper_cells<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
     let m = a.rows();
-    let n = b.cols();
     for i in (0..m).rev() {
         let pivot = a.get(i, i);
         let inv = pivot.inv().unwrap_or_else(|| {
@@ -696,11 +695,13 @@ fn trsm_upper_cells<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F
             )
         });
         scale_slice(b.row_slice_mut(i), &inv);
+        let (mut above, solved) = b.reborrow().split_rows_mut(i);
+        let src = solved.as_view();
+        let src = src.row_slice(0);
         for k in 0..i {
             let aki = a.get(k, i);
-            for j in 0..n {
-                let v = b.get(k, j) - aki.clone() * b.get(i, j);
-                b.set(k, j, v);
+            for (dst, x) in above.row_slice_mut(k).iter_mut().zip(src) {
+                *dst = dst.clone() - aki.clone() * x.clone();
             }
         }
     }
@@ -782,7 +783,6 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
     #[cfg(verify_lean)]
     let _ = scratch;
     let m = a.rows();
-    let n = b.cols();
     for i in 0..m {
         if diagonal == UnitDiag::Stored && !a.get(i, i).is_one() {
             let pivot = a.get(i, i);
@@ -794,11 +794,13 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
             });
             scale_slice(b.row_slice_mut(i), &inv);
         }
+        let (solved, mut below) = b.reborrow().split_rows_mut(i + 1);
+        let src = solved.as_view();
+        let src = src.row_slice(i);
         for k in (i + 1)..m {
             let aki = a.get(k, i);
-            for j in 0..n {
-                let v = b.get(k, j) - aki.clone() * b.get(i, j);
-                b.set(k, j, v);
+            for (dst, x) in below.row_slice_mut(k - i - 1).iter_mut().zip(src) {
+                *dst = dst.clone() - aki.clone() * x.clone();
             }
         }
     }
