@@ -133,8 +133,6 @@ observation_cells! {
     }
     observed {
         // The `None` variants and route 0 are written only by resets.
-        last(crate::alg::m4rm::M4rmTiledEffectiveObservation::None)
-            crate::alg::m4rm::M4RM_TILED_EFFECTIVE_OBSERVATION;
         last(crate::alg::m4rm::M4rmEffectiveScheduleObservation::None)
             crate::alg::m4rm::M4RM_EFFECTIVE_SCHEDULE_OBSERVATION;
         #[cfg(all(test, feature = "parallel"))]

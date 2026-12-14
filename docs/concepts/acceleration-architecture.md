@@ -59,8 +59,8 @@ detected bundle is used:
 - **Compile-time word thresholds.** `gf2_core::matrix::matvec_route` compares
   a word count with the conservative constant. A runtime profile does not
   move this boundary.
-- **Runtime tuning selectors.** Algorithm schedules (M4RM tiers and panel
-  widths, PLE, triangular solves, polynomial arithmetic, BCH encode family,
+- **Runtime tuning selectors.** Algorithm schedules (M4RM table groups and row
+  blocks, PLE, triangular solves, polynomial arithmetic, BCH encode family,
   parallel thresholds, LDPC batch decode route) read the process-wide tuning
   authority in `gf2_core::tuning`. `tuning::install` accepts one `PreparedEnvelope` of
   crate-owned sections (`CoreTuning`, `CodingTuning`, `AlgebraTuning`) before
@@ -217,23 +217,20 @@ uses one. Admitted products run serially, including through `CpuBackend::matmul`
 `GemmSelectors::with_skinny_output` can override the bounds, force parity
 across multiple output words, or select baseline M4RM (@/issue/0598cfec).
 
-For M4RM, `CpuBackend::matmul` shares each Gray table across disjoint strips of
-output rows. To amortize the fan-out, it requires at least one whole output
-tile per worker and estimates work from an even share of the rows rounded down
-to whole tiles. It selects rayon when the estimated per-worker output reads
-and writes across all panels cover the bytes written by the serial Gray-table
-builds. The selected panel width comes from the M4RM schedule and its
-cache-oriented table budgets. The direct row-XOR schedule estimates work from
-the bytes of output it initializes and uses the Gray-table budget for that
-stride as the minimum. The `m4rm.parallel_min_worker_bytes` tuning selector
-can replace the minimum work in bytes. A single worker always runs serially.
+For M4RM, a worker builds a group of tables by doubling. Each output row
+reads one packed window of the left operand and combines the indexed table
+entries in a single XOR pass. The
+[product schedule](../../crates/gf2-core/src/alg/m4rm.rs) sizes groups and
+row blocks from the output stride, selected vector width and per-core caches.
+The `m4rm` selectors `table_width`, `table_count` and `row_block` override
+the inner columns per table, tables per group and output rows per block.
 
-The benchmark window in @/issue/c11640f2 illustrates the rule. At twelve
-workers, the square product at dimension 2048 estimates 84 KiB of output
-work per worker per panel against 128 KiB written for a full Gray table.
-At 4096, the corresponding volumes are 336 KiB and 256 KiB. The rule selects
-serial at the smaller measured dimensions and rayon at 4096, matching the
-faster route in the window.
+`CpuBackend::matmul` partitions output rows into independent Rayon strips
+when each worker has at least one row and the estimated output reads and
+writes across all groups cover that worker's table builds. A single inner
+column uses direct row XOR and compares initialized output bytes with L2
+capacity. The `m4rm.parallel_min_worker_bytes` selector replaces either
+minimum. A single worker runs serially.
 
 Results do not depend on worker count or scheduling
 (`@/inv/deterministic-seeded-execution`):

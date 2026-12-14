@@ -319,8 +319,16 @@ fn matmul_routes_match_bitwise_on_rectangular_boundaries() {
             }
         }
     }
-    // A complete eight-row tile, a trailing row, and a trailing column word.
-    shapes.extend([(8, 65, 256), (65, 65, 257), (65, 1, 257)]);
+    // Cross word boundaries with a partial table, group and output block.
+    shapes.extend([
+        (8, 65, 256),
+        (65, 65, 257),
+        (65, 1, 257),
+        (17, 131, 513),
+        (9, 127, 1024),
+        (7, 129, 2048),
+        (9, 113, 4096),
+    ]);
     let cases = shapes
         .into_iter()
         .map(|(m, k, n)| {
@@ -330,6 +338,29 @@ fn matmul_routes_match_bitwise_on_rectangular_boundaries() {
             (a, b, expected)
         })
         .collect::<Vec<_>>();
+
+    for (a, b, expected) in &cases {
+        assert_eq!(a * b, *expected);
+        for (width, count, block) in [
+            (1, 8, 1),
+            (3, 1, 7),
+            (5, 3, 11),
+            (7, 8, 16),
+            (8, 8, usize::MAX),
+        ] {
+            let selectors =
+                gf2_core::tuning::M4rmSelectors::try_new(Some(width), Some(count), Some(block))
+                    .unwrap();
+            assert_eq!(
+                gf2_core::alg::m4rm::multiply_with_selectors_for_test(a, b, &selectors),
+                *expected,
+                "{} × {} × {} with {selectors:?}",
+                a.rows(),
+                a.cols(),
+                b.cols()
+            );
+        }
+    }
 
     let backend = CpuBackend::new();
     let check_routes = |workers| {
@@ -356,4 +387,20 @@ fn matmul_routes_match_bitwise_on_rectangular_boundaries() {
     }
     #[cfg(not(feature = "parallel"))]
     check_routes(1);
+}
+
+#[test]
+fn product_ignores_padding_in_a_partial_group() {
+    let mut lhs = BitMatrix::zeros(2, 65);
+    let mut rhs = BitMatrix::zeros(65, 257);
+    lhs.row_words_mut(0)[1] = 2;
+    lhs.set(1, 64, true);
+    for r in 0..64 {
+        rhs.set(r, 0, true);
+    }
+    rhs.set(64, 256, true);
+    rhs.row_words_mut(64)[4] = u64::MAX;
+    let mut expected = BitMatrix::zeros(2, 257);
+    expected.set(1, 256, true);
+    assert_eq!(&lhs * &rhs, expected);
 }

@@ -26,6 +26,11 @@ fn resolve_simd<F>(word_len: usize, simd: fn(&gf2_kernels_simd::LogicalFns) -> F
     None
 }
 
+/// Vector width used by the row kernels at this stride, in words.
+pub(crate) fn resolve_vector_words(word_len: usize) -> usize {
+    resolve(word_len, |fns| fns.vector_words, 1)
+}
+
 /// In-place XOR resolved by [`resolve_xor_inplace`] for one word width, so a
 /// loop over rows of that width selects the backend once.
 pub type XorInplaceFn = fn(&mut [u64], &[u64]);
@@ -64,6 +69,15 @@ pub fn resolve_xor_sources(word_len: usize) -> XorSourcesFn {
         word_len,
         |fns| fns.xor_sources_fn,
         gf2_kernels_simd::xor_sources_scalar,
+    )
+}
+
+/// Resolves a grouped product update at the same stride as the table build.
+pub(crate) fn resolve_xor_product_rows(word_len: usize) -> gf2_kernels_simd::XorProductRowsFn {
+    resolve(
+        word_len,
+        |fns| fns.xor_product_rows_fn,
+        gf2_kernels_simd::xor_product_rows_scalar,
     )
 }
 

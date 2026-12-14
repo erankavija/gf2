@@ -184,6 +184,84 @@ pub(crate) fn table_index(pattern: u64, from: usize, bits: usize) -> usize {
     (pattern >> from & (u64::MAX >> (64 - bits))) as usize
 }
 
+/// One group of packed GF(2) product tables and the rows indexing them.
+#[derive(Clone, Copy)]
+pub struct ProductRows<'a> {
+    /// Packed left operand, one row per destination row.
+    pub left: &'a [u64],
+    /// Words per left row.
+    pub left_stride: usize,
+    /// First inner column of the group.
+    pub start: usize,
+    /// Consecutive tables, each with `2^width` entries of `stride` words.
+    pub tables: &'a [u64],
+    /// Words per destination row.
+    pub stride: usize,
+    /// Index bits per table.
+    pub width: usize,
+    /// Tables in the group.
+    pub count: usize,
+}
+
+impl ProductRows<'_> {
+    /// Sources consumed in one fused XOR.
+    pub const MAX_TABLES: usize = 8;
+    /// Index bits per source when a full group fits in one word.
+    pub const MAX_WIDTH: usize = u64::BITS as usize / Self::MAX_TABLES;
+
+    pub(crate) fn check(self, words: usize) {
+        assert!(
+            self.stride != 0
+                && words.is_multiple_of(self.stride)
+                && self.start / 64 < self.left_stride
+                && (words / self.stride).checked_mul(self.left_stride) == Some(self.left.len()),
+            "xor_product_rows: incompatible row shapes"
+        );
+        assert!(
+            (1..=Self::MAX_WIDTH).contains(&self.width)
+                && (1..=Self::MAX_TABLES).contains(&self.count)
+                && (self.tables.len() / self.stride) >> self.width >= self.count,
+            "xor_product_rows: incomplete table group"
+        );
+    }
+
+    #[inline(always)]
+    pub(crate) fn offset(self, pattern: u64, group: usize) -> usize {
+        let index = table_index(pattern, group * self.width, self.width);
+        ((group << self.width) | index) * self.stride
+    }
+}
+
+/// XORs the selected entries into each output row in one pass. Each index is
+/// the next `width` bits of the left row from `start`, zero beyond the row.
+///
+/// # Panics
+///
+/// Panics for zero strides, partial or unequal row counts, a start outside
+/// the left stride, a width or count outside 1..=8, or incomplete tables.
+pub type XorProductRowsFn = fn(&mut [u64], ProductRows<'_>);
+
+/// Portable [`XorProductRowsFn`].
+///
+/// # Panics
+///
+/// As [`XorProductRowsFn`].
+pub fn xor_product_rows_scalar(rows: &mut [u64], group: ProductRows<'_>) {
+    group.check(rows.len());
+    let mut sources = [&[][..]; ProductRows::MAX_TABLES];
+    let sources = &mut sources[..group.count];
+    for (row, left) in rows
+        .chunks_exact_mut(group.stride)
+        .zip(group.left.chunks_exact(group.left_stride))
+    {
+        let pattern = window(&left[group.start / 64..], group.start % 64);
+        for (i, source) in sources.iter_mut().enumerate() {
+            *source = &group.tables[group.offset(pattern, i)..][..group.stride];
+        }
+        xor_source_chunk(row, sources);
+    }
+}
+
 /// Portable multi-source XOR, the scalar form of `LogicalFns::xor_sources_fn`:
 /// `dst[i] ^= s₀[i] ^ s₁[i] ^ …` over the shortest of `dst` and the sources,
 /// with one load and store of `dst` per eight sources.
@@ -427,6 +505,104 @@ pub(crate) fn accumulate(
                     let start = (usize::from(index) & (order - 1)) * words;
                     for (sum, &value) in row.iter_mut().zip(&table[start..start + words]) {
                         *sum ^= value;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod product_tests {
+    use super::*;
+
+    #[test]
+    fn product_rows_reject_incomplete_groups_before_writing() {
+        let group = ProductRows {
+            left: &[1],
+            left_stride: 1,
+            start: 0,
+            tables: &[0, 1],
+            stride: 1,
+            width: 1,
+            count: 1,
+        };
+        for update in [
+            Some(xor_product_rows_scalar as XorProductRowsFn),
+            crate::detect().map(|fns| fns.xor_product_rows_fn),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for invalid in [
+                ProductRows {
+                    tables: &[0],
+                    ..group
+                },
+                ProductRows { count: 9, ..group },
+                ProductRows { width: 0, ..group },
+                ProductRows { left: &[], ..group },
+                ProductRows { start: 64, ..group },
+            ] {
+                let mut row = [42];
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    update(&mut row, invalid);
+                }))
+                .is_err());
+                assert_eq!(row, [42]);
+            }
+        }
+    }
+
+    #[test]
+    fn product_rows_match_independent_bit_indices() {
+        for stride in [1, 3, 4, 5, 8, 17] {
+            for count in 1..=8 {
+                for width in [1, 5, 8] {
+                    let tables: Vec<_> = (0..((count * stride) << width))
+                        .map(|i| (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+                        .collect();
+                    let left = [u64::MAX, 0, 0xabc0, 0xdead_beef, 1 << 63, 1 << 62];
+                    for start in [0, 1, 63, 64, 65] {
+                        let group = ProductRows {
+                            left: &left,
+                            left_stride: 2,
+                            start,
+                            tables: &tables,
+                            stride,
+                            width,
+                            count,
+                        };
+                        let mut expected = vec![42; 3 * stride];
+                        for (row, input) in expected
+                            .chunks_exact_mut(stride)
+                            .zip(left.as_chunks::<2>().0)
+                        {
+                            for i in 0..count {
+                                let mut index = 0;
+                                for bit in 0..width {
+                                    let col = start + i * width + bit;
+                                    if col < 128 && (input[col / 64] >> (col % 64)) & 1 != 0 {
+                                        index |= 1 << bit;
+                                    }
+                                }
+                                let offset = ((i << width) + index) * stride;
+                                for (j, word) in row.iter_mut().enumerate() {
+                                    *word ^= tables[offset + j];
+                                }
+                            }
+                        }
+                        for update in [
+                            Some(xor_product_rows_scalar as XorProductRowsFn),
+                            crate::detect().map(|fns| fns.xor_product_rows_fn),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            let mut rows = vec![42; expected.len()];
+                            update(&mut rows, group);
+                            assert_eq!(rows, expected);
+                        }
                     }
                 }
             }

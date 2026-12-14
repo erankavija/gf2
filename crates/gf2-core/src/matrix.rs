@@ -273,6 +273,7 @@ impl BitMatrix {
             }
         });
 
+        out.mask_padding_bits();
         out
     }
 
@@ -1066,7 +1067,7 @@ impl BitMatrix {
     }
 
     /// Masks padding bits in each row to zero.
-    fn mask_padding_bits(&mut self) {
+    pub(crate) fn mask_padding_bits(&mut self) {
         if self.cols == 0 || self.stride_words == 0 {
             return;
         }

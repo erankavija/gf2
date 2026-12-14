@@ -305,7 +305,7 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
     #[cfg(feature = "tuning-profile")]
     if route == SkinnyOutputRoute::Auto {
         // Earlier format-2 sections omit the whole skinny-output family.
-        tuning::install(support::prepared_core_json(r#"{"m4rm":{"small_n_max_k":8}}"#).unwrap())
+        tuning::install(support::prepared_core_json(r#"{"m4rm":{"table_width":8}}"#).unwrap())
             .unwrap();
     } else {
         install_skinny_output(options);
@@ -455,7 +455,7 @@ fn gf256_padding_indication() {
     #[cfg(feature = "tuning-profile")]
     if route == SkinnyOutputRoute::Auto {
         // Earlier format-2 sections omit the whole skinny-output family.
-        tuning::install(support::prepared_core_json(r#"{"m4rm":{"small_n_max_k":8}}"#).unwrap())
+        tuning::install(support::prepared_core_json(r#"{"m4rm":{"table_width":8}}"#).unwrap())
             .unwrap();
     } else {
         install_skinny_output(options);

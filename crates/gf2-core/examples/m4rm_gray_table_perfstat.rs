@@ -2,7 +2,6 @@
 //! builds of the `k = 8` table over a 1024×1024 matrix.
 
 use gf2_core::alg::m4rm::build_gray_table_flat;
-use gf2_core::kernels::ops::resolve_xor_inplace;
 use gf2_core::matrix::BitMatrix;
 
 fn random_matrix(rows: usize, cols: usize, seed: u64) -> BitMatrix {
@@ -33,10 +32,9 @@ fn main() {
     let stride_words = n.div_ceil(64);
     let table_size = 1usize << k_block;
     let mut buffer = vec![0u64; table_size * stride_words];
-    let xor = resolve_xor_inplace(stride_words);
 
     for _ in 0..1024 {
-        build_gray_table_flat(&b, 0, k_block, n, &mut buffer, xor);
+        build_gray_table_flat(&b, 0, k_block, &mut buffer);
     }
 
     for _ in 0..iters {
@@ -44,9 +42,7 @@ fn main() {
             std::hint::black_box(&b),
             0,
             k_block,
-            n,
             std::hint::black_box(&mut buffer),
-            xor,
         );
     }
 
