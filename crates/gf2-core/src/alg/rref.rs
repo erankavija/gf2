@@ -41,6 +41,9 @@ impl BitMatrix {
         if self.rows() == 0 || self.cols() == 0 {
             return (self.clone(), 0);
         }
+        if self.fits_pivot_table() {
+            return self.reduce_word_rows(PivotOrder::LeftToRight, |_, _, _| {});
+        }
         let mut storage = Vec::new();
         let (work, rank) = EliminationRows::reduced(&mut storage, self);
         let stride = work.stride;
@@ -57,10 +60,32 @@ impl BitMatrix {
     /// Reduces the matrix in the given pivot order. Each pivot is the first
     /// set bit of its row in search order. Both orders return ascending pivot columns.
     ///
+    /// One-word rows fitting together in two vectors (the zero and pivot rows
+    /// of the smallest combination table) use direct Gauss–Jordan elimination
+    /// on a compact clone. [`Self::rref_with_schedule`] forces blocked elimination.
+    ///
     /// Blocked M4RI elimination (`@/citation/AlbrechtBard2026`) clears a stripe
     /// of pivots with at most one row XOR per combination table and target row.
     /// A dense `m × n` matrix costs O(m² × ⌈n/64⌉) word operations.
     pub fn rref_with_order(&self, order: PivotOrder) -> Rref<BitMatrix> {
+        if self.fits_pivot_table() {
+            let mut row_perm: Vec<_> = (0..self.rows()).collect();
+            let mut pivot_cols = Vec::with_capacity(self.rows().min(self.cols()));
+            let (matrix, rank) = self.reduce_word_rows(order, |row, src, col| {
+                row_perm.swap(row, src);
+                pivot_cols.push(col);
+            });
+            if order == PivotOrder::RightToLeft {
+                pivot_cols.reverse();
+                row_perm[..rank].reverse();
+            }
+            return Rref {
+                matrix,
+                rank,
+                pivot_cols,
+                row_perm: Permutation::from_indices(row_perm),
+            };
+        }
         let (rows, cols) = (self.rows(), self.cols());
         let schedule = match order {
             PivotOrder::LeftToRight => TableSchedule::for_shape(rows, cols),
@@ -118,11 +143,58 @@ impl BitMatrix {
     }
 
     /// Returns the dimension of the row space, at the cost of one reduction.
+    /// Uses the same layout as [`Self::rref_with_order`]. For an explicit
+    /// blocked schedule, take the rank from [`Self::rref_with_schedule`].
     pub fn rank(&self) -> usize {
         if self.rows() == 0 || self.cols() == 0 {
             return 0;
         }
+        if self.fits_pivot_table() {
+            return self
+                .reduce_word_rows(PivotOrder::LeftToRight, |_, _, _| {})
+                .1;
+        }
         EliminationRows::reduced(&mut Vec::new(), self).1
+    }
+
+    fn fits_pivot_table(&self) -> bool {
+        self.stride_words() == 1 && self.rows() <= 2 * vector_words()
+    }
+
+    fn reduce_word_rows(
+        &self,
+        order: PivotOrder,
+        mut record_pivot: impl FnMut(usize, usize, usize),
+    ) -> (Self, usize) {
+        let rows = self.rows();
+        let mut words = self.row_words_block(0, rows).to_vec();
+        let mut rank = 0;
+        for i in 0..self.cols() {
+            if rank == rows {
+                break;
+            }
+            let col = match order {
+                PivotOrder::LeftToRight => i,
+                PivotOrder::RightToLeft => self.cols() - 1 - i,
+            };
+            let mask = 1 << col;
+            let Some(src) = (rank..rows).find(|&r| words[r] & mask != 0) else {
+                continue;
+            };
+            words.swap(rank, src);
+            record_pivot(rank, src, col);
+            let pivot = words[rank];
+            for (r, word) in words.iter_mut().enumerate() {
+                if r != rank && *word & mask != 0 {
+                    *word ^= pivot;
+                }
+            }
+            rank += 1;
+        }
+        if order == PivotOrder::RightToLeft {
+            words[..rank].reverse();
+        }
+        (Self::from_row_words(rows, self.cols(), words), rank)
     }
 
     /// Returns a basis of the right null space, one vector per free column
@@ -1370,12 +1442,37 @@ mod tests {
             assert!(layout.workspace_strides.into_iter().eq(expected));
             assert_eq!(layout.tables != 0, cols.is_some());
         };
-        for n in [0, 1, 63, 64, 65, 192, 256, 1024, 2048, 4096] {
+        let limit = 2 * width;
+        for n in [
+            0,
+            1,
+            limit,
+            limit + 1,
+            63,
+            64,
+            65,
+            192,
+            256,
+            1024,
+            2048,
+            4096,
+        ] {
             let a = BitMatrix::identity(n);
+            let blocked = (n > limit).then_some(n);
+            if n <= limit + 1 {
+                check(blocked, &|| assert_eq!(a.rank(), n));
+                check(blocked, &|| assert_eq!(a.rref().1, n));
+            }
             for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
-                check((n > 0).then_some(n), &|| {
-                    assert_eq!(a.rref_with_order(order).rank, n)
-                });
+                check(blocked, &|| assert_eq!(a.rref_with_order(order).rank, n));
+                if n > 0 && blocked.is_none() {
+                    check(Some(n), &|| {
+                        assert_eq!(
+                            a.rref_with_schedule(order, TableSchedule::new(1, 0)).rank,
+                            n
+                        )
+                    });
+                }
             }
             check(
                 (n > 0 && invert_route(n) == InvertRoute::M4ri).then_some(2 * n),
@@ -1395,6 +1492,30 @@ mod tests {
             let rhs = crate::BitVec::random_seeded(n, 17);
             // Solve factors its compact clone in place through PLE.
             check(None, &|| assert_eq!(a.solve(&rhs).as_ref(), Some(&rhs)));
+        }
+    }
+
+    #[test]
+    fn compact_clones_match_scheduled_reduction_at_the_layout_boundary() {
+        let limit = 2 * vector_words();
+        for rows in [1, limit - 1, limit, limit + 1] {
+            for cols in [0, 1, 63, 64, 65] {
+                let input = BitMatrix::random_seeded(rows, cols, 91);
+                for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
+                    let expected = input.rref_with_schedule(order, TableSchedule::new(1, 0));
+                    let result = input.rref_with_order(order);
+                    assert_eq!(result, expected, "{rows} × {cols}, {order:?}");
+                    if !cols.is_multiple_of(64) {
+                        for row in 0..rows {
+                            assert_eq!(result.matrix.row_words(row)[cols / 64] >> (cols % 64), 0);
+                        }
+                    }
+                    if order == PivotOrder::LeftToRight {
+                        assert_eq!(input.rank(), expected.rank);
+                        assert_eq!(input.rref(), (expected.matrix, expected.rank));
+                    }
+                }
+            }
         }
     }
 
