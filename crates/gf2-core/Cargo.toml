@@ -461,17 +461,8 @@ required-features = ["tuning-profile"]
 name = "tuning_profile_prime_k_chunk_install"
 required-features = ["tuning-profile"]
 
-# ── Issue `aa904331` (epic `6dc81018`) — M4RM schedule route observation ──
-#
-# One installed profile per binary, because `tuning::install` is one-shot per
-# process: the first file moves the wide-tier boundary below the conservative
-# default, the second above it.
 [[test]]
 name = "tuning_profile_m4rm_install"
-required-features = ["tuning-profile"]
-
-[[test]]
-name = "tuning_profile_m4rm_wide_tier_install"
 required-features = ["tuning-profile"]
 
 [[test]]

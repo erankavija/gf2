@@ -56,9 +56,10 @@ pub use clmul_scalar::clmul_u64_scalar;
 pub use m4rm::m4rm_gray_build_scalar;
 pub use prefetch::prefetch_read_l1;
 pub use table_rows::{
-    extend_table_rows_scalar, xor_sources_scalar, xor_table_rows_accumulate_scalar,
-    xor_table_rows_indexed_scalar, xor_table_rows_scalar, ExtendTableRowsFn,
-    XorTableRowsAccumulateFn, XorTableRowsFn, XorTableRowsIndexedFn,
+    extend_table_rows_scalar, xor_product_rows_scalar, xor_sources_scalar,
+    xor_table_rows_accumulate_scalar, xor_table_rows_indexed_scalar, xor_table_rows_scalar,
+    ExtendTableRowsFn, ProductRows, XorProductRowsFn, XorTableRowsAccumulateFn, XorTableRowsFn,
+    XorTableRowsIndexedFn,
 };
 
 /// Words one Harley-Seal carry-save block of [`LogicalFns::popcnt_csa_fn`]
@@ -69,32 +70,7 @@ pub use table_rows::{
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 pub const POPCOUNT_CSA_BLOCK_WORDS: usize = x86::popcount::CSA_BLOCK_WORDS;
 
-/// Register-tiled M4RM 8×4 C-update function.
-///
-/// `c_block` contains eight contiguous output rows with `stride_words` words per
-/// row. The function XORs four words beginning at `word_start` from each indexed
-/// Gray-table entry into the matching output row.
-///
-/// # Panics
-///
-/// Panics if `c_block` does not contain eight full rows, if `word_start..word_start+4`
-/// is outside the row stride, or if `table_buffer` does not cover every indexed
-/// Gray-table row.
-pub type M4rmTile8x4Fn = fn(&mut [u64], usize, usize, &[u64], &[usize; 8]);
-
-/// Register-tiled M4RM full-row C-update function.
-///
-/// Processes a row block as repeated 8×4 YMM tiles across the full row width,
-/// leaving any non-multiple-of-four tail to the safe caller.
-///
-/// # Panics
-///
-/// Panics if `c_block` does not contain eight full rows or if `table_buffer`
-/// does not cover every indexed Gray-table row up to the largest processed
-/// multiple-of-four word offset.
-pub type M4rmTile8xNFn = fn(&mut [u64], usize, &[u64], &[usize; 8]);
-
-/// Full Gray-code table builder for narrow rows.
+/// Portable Gray-code table builder.
 ///
 /// Builds an entire `table_size`-entry Gray-code table into `buffer`, given the
 /// `valid_rows` contiguous panel rows of B in `panel` (each `stride_words` wide).
@@ -105,8 +81,7 @@ pub type M4rmTile8xNFn = fn(&mut [u64], usize, &[u64], &[usize; 8]);
 ///
 /// # Panics
 ///
-/// Panics if `stride_words` is not the width this builder specializes for, if
-/// `table_size` is zero or not a power of two, if `table_size * stride_words`
+/// Panics if `table_size` is zero or not a power of two, if `table_size * stride_words`
 /// or `valid_rows * stride_words` overflows `usize`, if `buffer` is smaller
 /// than `table_size * stride_words`, or if `panel` is smaller than
 /// `valid_rows * stride_words`.
@@ -182,6 +157,8 @@ pub struct LogicalFns {
     /// `dst[i] ^= s₀[i] ^ s₁[i] ^ …` over the shortest of `dst` and the
     /// sources.
     pub xor_sources_fn: fn(&mut [u64], &[&[u64]]),
+    /// See [`XorProductRowsFn`].
+    pub xor_product_rows_fn: XorProductRowsFn,
     /// See [`ExtendTableRowsFn`].
     pub extend_table_rows_fn: ExtendTableRowsFn,
     /// See [`XorTableRowsFn`].
@@ -190,11 +167,6 @@ pub struct LogicalFns {
     pub xor_table_rows_indexed_fn: XorTableRowsIndexedFn,
     /// See [`XorTableRowsAccumulateFn`].
     pub xor_table_rows_accumulate_fn: XorTableRowsAccumulateFn,
-    pub m4rm_gray_xor16_fn: fn(&mut [[u64; 8]; 2], &[u64]),
-    pub m4rm_gray_build4_fn: M4rmGrayBuildFn,
-    pub m4rm_gray_build8_fn: M4rmGrayBuildFn,
-    pub m4rm_tile8x4_fn: M4rmTile8x4Fn,
-    pub m4rm_tile8xn_fn: M4rmTile8xNFn,
     pub not_fn: fn(&mut [u64]),
     pub popcnt_fn: fn(&[u64]) -> u64,
     pub and_popcnt_fn: fn(&[u64], &[u64]) -> u64,

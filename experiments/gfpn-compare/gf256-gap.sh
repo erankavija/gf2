@@ -104,7 +104,7 @@ case "$part" in
     for _ in 1 2; do for n in 1024 2048 4096; do
       r=$((n == 4096 ? 3 : 5))
       g binary "$n" "$r"
-      for kb in 65536:8 131072:8 262144:9 524288:9 524288:10 1048576:10; do g sched "$n" "${kb%:*}" "${kb#*:}" "$r"; done
+      for geometry in 6:4 7:4 8:4 6:8 7:8 8:8; do g sched "$n" "${geometry%:*}" "${geometry#*:}" "$r"; done
       for b in default m4ri-nosse2 m4ri-l2-256k m4ri-l2-1m; do
         reference m4ri "$b" 2 "$n" auto 5; reference m4ri "$b" 2 "$n" m4rm 5
       done

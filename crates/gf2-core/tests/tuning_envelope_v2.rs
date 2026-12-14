@@ -1229,6 +1229,23 @@ fn panel_gemm_selectors_round_trip_independently() {
 }
 
 #[test]
+fn tuning_m4rm_geometry_round_trips_independently() {
+    for (key, value) in [("table_width", 8), ("table_count", 3), ("row_block", 33)] {
+        let json = |value| {
+            serde_json::from_str::<CanonicalValue>(&format!(r#"{{"m4rm":{{"{key}":{value}}}}}"#))
+                .unwrap()
+        };
+        let body = json(value);
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+        assert!(CoreTuningCodec::decode_body(json(0)).is_err());
+        if key != "row_block" {
+            assert!(CoreTuningCodec::decode_body(json(9)).is_err());
+        }
+    }
+}
+
+#[test]
 fn tuning_m4rm_parallel_threshold_round_trips_independently() {
     use std::num::NonZeroUsize;
 

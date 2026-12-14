@@ -41,6 +41,17 @@ const SQUARE_SIZES: &[usize] = &[64, 256, 1024, 4096];
 
 /// `(m, k, n)` shapes with a skinny output: `1024^0.5 = 32`, `1024^0.3 = 8`.
 const RECT_SHAPES: &[(usize, usize, usize)] = &[(1024, 1024, 32), (1024, 1024, 8)];
+/// GF(2) product shapes: the skinny-output rectangles, then squares across
+/// the M4RM table-width and cache regimes.
+const BIT_GUARD_SHAPES: &[(usize, usize, usize)] = &[
+    RECT_SHAPES[0],
+    RECT_SHAPES[1],
+    (64, 64, 64),
+    (256, 256, 256),
+    (1024, 1024, 1024),
+    (2048, 2048, 2048),
+    (4096, 4096, 4096),
+];
 const GF2M4_PRODUCT_SHAPES: &[(usize, usize, usize)] = &[
     RECT_SHAPES[0],
     RECT_SHAPES[1],
@@ -395,9 +406,14 @@ fn bench_reference_extension<C: Gf2mWideConfig<1>>(c: &mut Runner<'_>, label: &s
 }
 
 fn bench_gemm_reference_binary(c: &mut Runner<'_>) {
-    if matches!(c, Runner::Criterion(_)) {
-        bench_rect_product(c, "Gf2", Carrier::Bit, RECT_SHAPES, splitmix_bits, multiply);
-    }
+    bench_rect_product(
+        c,
+        "Gf2",
+        Carrier::Bit,
+        BIT_GUARD_SHAPES,
+        splitmix_bits,
+        multiply,
+    );
     small_binary_extensions(|label, bench, _| bench(c, label));
     bench_byte_extension::<Conway8>(c, "Gf2m8_0x11d");
     bench_reference_extension::<Conway32>(c, "Gf2m32_0x100008299");

@@ -365,11 +365,15 @@ fn karatsuba(a: &[&BitMatrix], b: &[&BitMatrix], leaf: usize) -> Vec<BitMatrix> 
         } else if leaf == 1 {
             tiled(a[0], b[0])
         } else if leaf == 2 {
-            gf2_core::alg::m4rm::multiply_with_table_schedule_for_test(
+            gf2_core::alg::m4rm::multiply_with_selectors_for_test(
                 a[0],
                 b[0],
-                env_or("SCHED_BYTES", 256 * 1024),
-                env_or("SCHED_K", 9),
+                &gf2_core::tuning::M4rmSelectors::try_new(
+                    Some(env_or("SCHED_WIDTH", 8)),
+                    Some(env_or("SCHED_COUNT", 8)),
+                    None,
+                )
+                .unwrap(),
             )
         } else {
             a[0].strassen_mul_for_test(b[0], leaf, 16)
@@ -461,7 +465,7 @@ usage: gf256-gap-probe MODE N ARGS... (N the order, REPS the timed calls after o
   block N DEPTH WIDTH PAD REPS   measurement arm: production AVX2 block kernel, B at stride N+PAD
   order N DEPTH WIDTH PAD REPS   measurement arm: as block, width-outer block order
   binary N REPS                  BitMatrix product (M4RM)
-  sched N BYTES MAXK REPS        M4RM with a forced table schedule
+  sched N WIDTH COUNT REPS        M4RM with a forced table schedule
   tiled N REPS                   eight-bit-table GF(2) product (TILE_W, TILE_D)
   strassen N LEAF REPS           test-support Strassen over M4RM leaves
   sliced N LEAF REPS             measurement arm: bytes to 8 bit planes, 27 Karatsuba products, reduce, bytes
@@ -505,13 +509,14 @@ fn main() {
         "sched" => {
             let a = BitMatrix::random_seeded(n, n, 1);
             let b = BitMatrix::random_seeded(n, n, 2);
-            let (bytes, k) = (num(2), num(3));
+            let selectors =
+                gf2_core::tuning::M4rmSelectors::try_new(Some(num(2)), Some(num(3)), None).unwrap();
             let r = gf2_core::alg::m4rm::m4rm_schedule_route(n, n);
             print!("default_route={:?} ", r);
-            let f = || gf2_core::alg::m4rm::multiply_with_table_schedule_for_test(&a, &b, bytes, k);
+            let f = || gf2_core::alg::m4rm::multiply_with_selectors_for_test(&a, &b, &selectors);
             assert!(f() == &a * &b);
             let c = measured(f, num(4));
-            println!("route m4rm forced_table_bytes={bytes} forced_max_k={k} default={r:?}");
+            println!("route m4rm forced={selectors:?} default={r:?}");
             report("bitmatrix-mul", &bit_bytes(&c), &bit_bytes(&(&a * &b)));
         }
         "tiled" => {

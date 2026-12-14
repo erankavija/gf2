@@ -301,20 +301,12 @@ pub enum ProfileField {
     ParallelMinLen,
     /// The structure-of-arrays parallel chunk length.
     ParallelChunkLen,
-    /// The M4RM wide-tier stride threshold.
-    WideTierMinStrideWords,
-    /// The M4RM tiled-schedule stride threshold.
-    TiledMinStrideWords,
-    /// The default M4RM table byte budget.
-    DefaultTableBytes,
-    /// The middle M4RM table byte budget.
-    MidTableBytes,
-    /// The wide M4RM table byte budget.
-    WideTableBytes,
-    /// The wide M4RM panel-width ceiling.
-    WideMaxK,
-    /// The small-N M4RM panel-width ceiling.
-    SmallNMaxK,
+    /// Inner columns per M4RM table.
+    TableWidth,
+    /// M4RM tables per output pass.
+    TableCount,
+    /// Output rows per M4RM block.
+    RowBlock,
     /// The per-worker output work threshold for the Rayon M4RM product.
     ParallelMinWorkerBytes,
     /// The M4RI inversion dimension threshold.
@@ -407,13 +399,9 @@ impl ProfileField {
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
             Self::ParallelMinLen => "parallel_min_len",
             Self::ParallelChunkLen => "parallel_chunk_len",
-            Self::WideTierMinStrideWords => "wide_tier_min_stride_words",
-            Self::TiledMinStrideWords => "tiled_min_stride_words",
-            Self::DefaultTableBytes => "default_table_bytes",
-            Self::MidTableBytes => "mid_table_bytes",
-            Self::WideTableBytes => "wide_table_bytes",
-            Self::WideMaxK => "wide_max_k",
-            Self::SmallNMaxK => "small_n_max_k",
+            Self::TableWidth => "table_width",
+            Self::TableCount => "table_count",
+            Self::RowBlock => "row_block",
             Self::ParallelMinWorkerBytes => "parallel_min_worker_bytes",
             Self::M4riMinDim => "m4ri_min_dim",
             Self::BlockedMinDim => "blocked_min_dim",
@@ -824,100 +812,64 @@ impl SoaBatchSelectors {
 /// Selector values for M4RM algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct M4rmSelectors {
-    wide_tier_min_stride_words: usize,
-    tiled_min_stride_words: usize,
-    default_table_bytes: usize,
-    mid_table_bytes: usize,
-    wide_table_bytes: usize,
-    wide_max_k: usize,
-    small_n_max_k: usize,
+    table_width: Option<usize>,
+    table_count: Option<usize>,
+    row_block: Option<usize>,
     parallel_min_worker_bytes: Option<NonZeroUsize>,
 }
 
 impl M4rmSelectors {
-    /// Builds a validated M4RM selector family.
+    /// Overrides inner columns per table, tables per pass and rows per block.
+    /// Each omitted extent follows [the product schedule](crate::alg::m4rm::m4rm_schedule_route).
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when
-    /// `tiled_min_stride_words` is below `M4RM_TILE_WORDS`, when `wide_max_k`
-    /// is zero, or when `small_n_max_k` is below two. The bounds preserve a
-    /// complete tile and valid panel widths.
+    /// Returns [`ProfileError::SelectorOutOfRange`] for zero extents, more
+    /// than eight tables or more than eight bits per table.
     pub fn try_new(
-        wide_tier_min_stride_words: usize,
-        tiled_min_stride_words: usize,
-        default_table_bytes: usize,
-        mid_table_bytes: usize,
-        wide_table_bytes: usize,
-        wide_max_k: usize,
-        small_n_max_k: usize,
+        table_width: Option<usize>,
+        table_count: Option<usize>,
+        row_block: Option<usize>,
     ) -> Result<Self, ProfileError> {
-        if tiled_min_stride_words < crate::alg::m4rm::M4RM_TILE_WORDS {
-            return Err(out_of_range(
-                ProfileFamily::M4rm,
-                ProfileField::TiledMinStrideWords,
-                tiled_min_stride_words as u64,
-            ));
-        }
-        if wide_max_k == 0 {
-            return Err(out_of_range(
-                ProfileFamily::M4rm,
-                ProfileField::WideMaxK,
-                wide_max_k as u64,
-            ));
-        }
-        if small_n_max_k < 2 {
-            return Err(out_of_range(
-                ProfileFamily::M4rm,
-                ProfileField::SmallNMaxK,
-                small_n_max_k as u64,
-            ));
+        use gf2_kernels_simd::ProductRows;
+        for (field, value, limit) in [
+            (
+                ProfileField::TableWidth,
+                table_width,
+                ProductRows::MAX_WIDTH,
+            ),
+            (
+                ProfileField::TableCount,
+                table_count,
+                ProductRows::MAX_TABLES,
+            ),
+            (ProfileField::RowBlock, row_block, usize::MAX),
+        ] {
+            if let Some(value) = value.filter(|v| !(1..=limit).contains(v)) {
+                return Err(out_of_range(ProfileFamily::M4rm, field, value as u64));
+            }
         }
         Ok(Self {
-            wide_tier_min_stride_words,
-            tiled_min_stride_words,
-            default_table_bytes,
-            mid_table_bytes,
-            wide_table_bytes,
-            wide_max_k,
-            small_n_max_k,
-            ..CoreSelectors::CONSERVATIVE.m4rm
+            table_width,
+            table_count,
+            row_block,
+            parallel_min_worker_bytes: None,
         })
     }
 
-    /// Returns the minimum stride for the wide tier.
-    pub fn wide_tier_min_stride_words(&self) -> usize {
-        self.wide_tier_min_stride_words
+    /// Inner columns per table, if specified.
+    pub fn table_width(&self) -> Option<usize> {
+        self.table_width
     }
 
-    /// Returns the minimum stride for tiled M4RM updates.
-    pub fn tiled_min_stride_words(&self) -> usize {
-        self.tiled_min_stride_words
+    /// Tables per pass, if specified.
+    pub fn table_count(&self) -> Option<usize> {
+        self.table_count
     }
 
-    /// Returns the default M4RM table byte budget.
-    pub fn default_table_bytes(&self) -> usize {
-        self.default_table_bytes
-    }
-
-    /// Returns the middle-tier M4RM table byte budget.
-    pub fn mid_table_bytes(&self) -> usize {
-        self.mid_table_bytes
-    }
-
-    /// Returns the wide-tier M4RM table byte budget.
-    pub fn wide_table_bytes(&self) -> usize {
-        self.wide_table_bytes
-    }
-
-    /// Returns the maximum panel width for the wide tier.
-    pub fn wide_max_k(&self) -> usize {
-        self.wide_max_k
-    }
-
-    /// Returns the maximum panel width for the small-N tier.
-    pub fn small_n_max_k(&self) -> usize {
-        self.small_n_max_k
+    /// Output rows per block, if specified.
+    pub fn row_block(&self) -> Option<usize> {
+        self.row_block
     }
 
     /// Overrides the minimum estimated output bytes per worker for Rayon
@@ -2100,13 +2052,9 @@ impl CoreSelectors {
             parallel_chunk_len: crate::compute::SOA_PARALLEL_CHUNK_LEN,
         },
         m4rm: M4rmSelectors {
-            wide_tier_min_stride_words: crate::alg::m4rm::M4RM_WIDE_TIER_MIN_STRIDE_WORDS,
-            tiled_min_stride_words: crate::alg::m4rm::M4RM_TILED_MIN_STRIDE_WORDS,
-            default_table_bytes: crate::alg::m4rm::M4RM_DEFAULT_TABLE_BYTES,
-            mid_table_bytes: crate::alg::m4rm::M4RM_MID_TABLE_BYTES,
-            wide_table_bytes: crate::alg::m4rm::M4RM_WIDE_TABLE_BYTES,
-            wide_max_k: crate::alg::m4rm::M4RM_WIDE_MAX_K,
-            small_n_max_k: crate::alg::m4rm::M4RM_SMALL_N_MAX_K,
+            table_width: None,
+            table_count: None,
+            row_block: None,
             parallel_min_worker_bytes: None,
         },
         dense_inverse: DenseInverseSelectors {
@@ -2351,6 +2299,9 @@ impl CorePresence {
     const FIXED_SPARSE_MATMAT_DECODE: u128 = 1 << 52;
     const TOWER_FLAT_ROUTE: u128 = 1 << 66;
     const SPARSE_MATMUL_ROUTE: u128 = 1 << 56;
+    const M4RM_TABLE_WIDTH: u128 = 1 << 6;
+    const M4RM_TABLE_COUNT: u128 = 1 << 7;
+    const M4RM_ROW_BLOCK: u128 = 1 << 8;
     const M4RM_PARALLEL_MIN_WORKER_BYTES: u128 = 1 << 58;
     const SKINNY_OUTPUT: u128 = 1 << 59;
     const GF251_ROUTE: u128 = 1 << 60;
@@ -2363,7 +2314,9 @@ impl CorePresence {
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
-        fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1) & !Self::SIMD_MIN_WORDS,
+        fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1)
+            & !Self::SIMD_MIN_WORDS
+            & !((1 << 13) - Self::M4RM_TABLE_WIDTH),
     };
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields
@@ -2413,6 +2366,15 @@ impl CorePresence {
         }
         if gemm.byte_prime_register_block {
             presence.fields |= Self::BYTE_PRIME_REGISTER_BLOCK;
+        }
+        if selectors.m4rm.table_width.is_some() {
+            presence.fields |= Self::M4RM_TABLE_WIDTH;
+        }
+        if selectors.m4rm.table_count.is_some() {
+            presence.fields |= Self::M4RM_TABLE_COUNT;
+        }
+        if selectors.m4rm.row_block.is_some() {
+            presence.fields |= Self::M4RM_ROW_BLOCK;
         }
         if selectors.m4rm.parallel_min_worker_bytes.is_some() {
             presence.fields |= Self::M4RM_PARALLEL_MIN_WORKER_BYTES;
@@ -2642,28 +2604,9 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             })
             .transpose()?;
         let m4rm = M4rmSelectors::try_new(
-            section_optional(m4rm.wide_tier_min_stride_words)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .m4rm
-                    .wide_tier_min_stride_words,
-            ),
-            section_optional(m4rm.tiled_min_stride_words)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .m4rm
-                    .tiled_min_stride_words,
-            ),
-            section_optional(m4rm.default_table_bytes)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.m4rm.default_table_bytes),
-            section_optional(m4rm.mid_table_bytes)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.m4rm.mid_table_bytes),
-            section_optional(m4rm.wide_table_bytes)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.m4rm.wide_table_bytes),
-            section_optional(m4rm.wide_max_k)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.m4rm.wide_max_k),
-            section_optional(m4rm.small_n_max_k)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.m4rm.small_n_max_k),
+            section_optional(m4rm.table_width)?,
+            section_optional(m4rm.table_count)?,
+            section_optional(m4rm.row_block)?,
         )
         .map_err(core_section_error)?
         .with_parallel_min_worker_bytes(parallel_min_worker_bytes);
@@ -3128,13 +3071,9 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         m4rm,
         1 << 3,
         [
-            wide_tier_min_stride_words => 1 << 6,
-            tiled_min_stride_words => 1 << 7,
-            default_table_bytes => 1 << 8,
-            mid_table_bytes => 1 << 9,
-            wide_table_bytes => 1 << 10,
-            wide_max_k => 1 << 11,
-            small_n_max_k => 1 << 12,
+            table_width => CorePresence::M4RM_TABLE_WIDTH,
+            table_count => CorePresence::M4RM_TABLE_COUNT,
+            row_block => CorePresence::M4RM_ROW_BLOCK,
             parallel_min_worker_bytes => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES,
         ]
     );
@@ -3298,13 +3237,9 @@ fn encode_core_body(
         "m4rm",
         1 << 3,
         [
-            "wide_tier_min_stride_words" => 1 << 6 => selectors.m4rm.wide_tier_min_stride_words,
-            "tiled_min_stride_words" => 1 << 7 => selectors.m4rm.tiled_min_stride_words,
-            "default_table_bytes" => 1 << 8 => selectors.m4rm.default_table_bytes,
-            "mid_table_bytes" => 1 << 9 => selectors.m4rm.mid_table_bytes,
-            "wide_table_bytes" => 1 << 10 => selectors.m4rm.wide_table_bytes,
-            "wide_max_k" => 1 << 11 => selectors.m4rm.wide_max_k,
-            "small_n_max_k" => 1 << 12 => selectors.m4rm.small_n_max_k,
+            "table_width" => CorePresence::M4RM_TABLE_WIDTH => selectors.m4rm.table_width.expect("declared M4RM extent"),
+            "table_count" => CorePresence::M4RM_TABLE_COUNT => selectors.m4rm.table_count.expect("declared M4RM extent"),
+            "row_block" => CorePresence::M4RM_ROW_BLOCK => selectors.m4rm.row_block.expect("declared M4RM extent"),
             "parallel_min_worker_bytes" => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES => selectors.m4rm.parallel_min_worker_bytes.expect("declared M4RM threshold").get(),
         ]
     );
@@ -3602,13 +3537,9 @@ struct JsonSoaBatch {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonM4rm {
-    wide_tier_min_stride_words: Present<usize>,
-    tiled_min_stride_words: Present<usize>,
-    default_table_bytes: Present<usize>,
-    mid_table_bytes: Present<usize>,
-    wide_table_bytes: Present<usize>,
-    wide_max_k: Present<usize>,
-    small_n_max_k: Present<usize>,
+    table_width: Present<usize>,
+    table_count: Present<usize>,
+    row_block: Present<usize>,
     parallel_min_worker_bytes: Present<usize>,
 }
 

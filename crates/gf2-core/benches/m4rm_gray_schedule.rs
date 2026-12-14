@@ -1,5 +1,5 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::alg::m4rm::{multiply, multiply_with_table_schedule_for_test};
+use gf2_core::alg::m4rm::{multiply, multiply_with_selectors_for_test};
 use gf2_core::matrix::BitMatrix;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -35,35 +35,13 @@ fn bench_gray_schedule(c: &mut Criterion) {
             },
         );
 
-        group.bench_with_input(
-            BenchmarkId::new("legacy_64k_max8", size),
-            &size,
-            |bench, _| {
-                bench.iter(|| {
-                    let _result = multiply_with_table_schedule_for_test(
-                        black_box(&a),
-                        black_box(&b),
-                        64 * 1024,
-                        8,
-                    );
-                });
-            },
-        );
-
-        for (label, target_bytes) in [
-            ("gray_64k_max10", 64 * 1024),
-            ("gray_128k_max10", 128 * 1024),
-            ("gray_256k_max10", 256 * 1024),
-            ("gray_512k_max10", 512 * 1024),
-        ] {
+        for (width, count) in [(6, 8), (7, 8), (8, 8), (8, 4)] {
+            let selectors =
+                gf2_core::tuning::M4rmSelectors::try_new(Some(width), Some(count), None).unwrap();
+            let label = format!("tables_{count}_width_{width}");
             group.bench_with_input(BenchmarkId::new(label, size), &size, |bench, _| {
                 bench.iter(|| {
-                    let _result = multiply_with_table_schedule_for_test(
-                        black_box(&a),
-                        black_box(&b),
-                        target_bytes,
-                        10,
-                    );
+                    multiply_with_selectors_for_test(black_box(&a), black_box(&b), &selectors)
                 });
             });
         }

@@ -13,11 +13,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gf2_core::alg::gauss::{invert_route, InvertRoute};
-use gf2_core::alg::m4rm::{m4rm_schedule_route, multiply as m4rm_multiply, M4rmScheduleTier};
-use gf2_core::alg::m4rm::{
-    m4rm_tiled_effective_observation, reset_m4rm_tiled_effective_observation,
-    M4rmTiledEffectiveObservation,
-};
+use gf2_core::alg::m4rm::{m4rm_schedule_route, multiply as m4rm_multiply};
+
 use gf2_core::compute::field::{
     last_effective_soa_chunk, reset_last_effective_soa_chunk, run_in_dedicated_parallel_pool,
 };
@@ -212,27 +209,27 @@ const DEFAULT_REPETITIONS: u64 = tuning_campaign_support::timing::WINDOWS;
 const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis() as u64;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_MEASURED_FIELDS: usize = 19;
-// Structural panel defaults are omitted from the programmatic selector inventory.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 55;
+const EXPECTED_MEASURED_FIELDS: usize = 17;
+// The conservative profile omits structural defaults.
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 48;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 360;
+const EXPECTED_GRID_ARM_CELLS: usize = 324;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_PROBE_CHILDREN: usize = 360;
+const EXPECTED_PROBE_CHILDREN: usize = 324;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_TIMED_CHILDREN: usize = 1_800;
+const EXPECTED_TIMED_CHILDREN: usize = 1_620;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_FRESH_CHILDREN: usize = 2_160;
+const EXPECTED_FRESH_CHILDREN: usize = 1_944;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_RAW_WINDOWS: usize = 9_000;
+const EXPECTED_RAW_WINDOWS: usize = 8_100;
 /// Upper bound on the calibrated call count of one timed window.
 const MAX_CALLS: u64 = tuning_campaign_support::timing::MAX_CALLS;
 /// Fixture bank depth, matching the sibling harness.
@@ -257,14 +254,6 @@ const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
             ("cubic_lhs", 0x202),
             ("cubic_rhs", 0x203),
         ],
-    ),
-    (
-        CalibratedField::M4rmWideTierMinStrideWords,
-        &[("lhs", 0x300), ("rhs", 0x301)],
-    ),
-    (
-        CalibratedField::M4rmTiledMinStrideWords,
-        &[("lhs", 0x310), ("rhs", 0x311)],
     ),
     (
         CalibratedField::DenseInverseM4riMinDim,
@@ -366,8 +355,6 @@ enum CalibratedField {
     SubproductMinLen,
     TransposeSimpleMaxBlocks,
     SoaParallelMinLen,
-    M4rmWideTierMinStrideWords,
-    M4rmTiledMinStrideWords,
     DenseInverseM4riMinDim,
     DenseInverseBlockedMinDim,
     TrsmBlockedMinDim,
@@ -382,15 +369,13 @@ enum CalibratedField {
 }
 
 impl CalibratedField {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 17] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
         Self::SubproductMinLen,
         Self::TransposeSimpleMaxBlocks,
         Self::SoaParallelMinLen,
-        Self::M4rmWideTierMinStrideWords,
-        Self::M4rmTiledMinStrideWords,
         Self::DenseInverseM4riMinDim,
         Self::DenseInverseBlockedMinDim,
         Self::TrsmBlockedMinDim,
@@ -414,8 +399,6 @@ impl CalibratedField {
             Self::SubproductMinLen => 4,
             Self::TransposeSimpleMaxBlocks => 5,
             Self::SoaParallelMinLen => 6,
-            Self::M4rmWideTierMinStrideWords => 7,
-            Self::M4rmTiledMinStrideWords => 8,
             Self::DenseInverseM4riMinDim => 9,
             Self::DenseInverseBlockedMinDim => 10,
             Self::TrsmBlockedMinDim => 11,
@@ -439,7 +422,6 @@ impl CalibratedField {
             | Self::InterpolateFastMinPoints => "polynomial",
             Self::TransposeSimpleMaxBlocks | Self::MatvecSimdMinWords => "bit_matrix",
             Self::SoaParallelMinLen => "soa_batch",
-            Self::M4rmWideTierMinStrideWords | Self::M4rmTiledMinStrideWords => "m4rm",
             Self::DenseInverseM4riMinDim | Self::DenseInverseBlockedMinDim => "dense_inverse",
             Self::TrsmBlockedMinDim | Self::TriangularBaseCaseMaxDim => "triangular",
             Self::PlePanelBaseMaxCols
@@ -497,8 +479,6 @@ impl CalibratedField {
             Self::SubproductMinLen => profile.polynomial().subproduct_min_len(),
             Self::TransposeSimpleMaxBlocks => profile.bit_matrix().transpose_simple_max_blocks(),
             Self::SoaParallelMinLen => profile.soa_batch().parallel_min_len(),
-            Self::M4rmWideTierMinStrideWords => profile.m4rm().wide_tier_min_stride_words(),
-            Self::M4rmTiledMinStrideWords => profile.m4rm().tiled_min_stride_words(),
             Self::DenseInverseM4riMinDim => profile.dense_inverse().m4ri_min_dim(),
             Self::DenseInverseBlockedMinDim => profile.dense_inverse().blocked_min_dim(),
             Self::TrsmBlockedMinDim => profile.triangular().trsm_blocked_min_dim(),
@@ -521,8 +501,6 @@ impl CalibratedField {
             Self::SubproductMinLen => "eval_batch",
             Self::TransposeSimpleMaxBlocks => "simple",
             Self::SoaParallelMinLen => "sequential",
-            Self::M4rmWideTierMinStrideWords => "small_n",
-            Self::M4rmTiledMinStrideWords => "row_wise",
             Self::DenseInverseM4riMinDim => "scalar",
             Self::DenseInverseBlockedMinDim => "scalar_ple",
             Self::TrsmBlockedMinDim => "recursive",
@@ -545,8 +523,6 @@ impl CalibratedField {
             Self::SubproductMinLen => "subproduct_auto",
             Self::TransposeSimpleMaxBlocks => "macro_tiled",
             Self::SoaParallelMinLen => "parallel",
-            Self::M4rmWideTierMinStrideWords => "wide",
-            Self::M4rmTiledMinStrideWords => "register_tiled",
             Self::DenseInverseM4riMinDim => "m4ri",
             Self::DenseInverseBlockedMinDim => "blocked_panelized",
             Self::TrsmBlockedMinDim => "blocked",
@@ -591,9 +567,7 @@ impl CalibratedField {
             Self::SubproductMinLen => "coefficients = points",
             Self::TransposeSimpleMaxBlocks => "64-row blocks",
             Self::SoaParallelMinLen => "batch elements",
-            Self::M4rmWideTierMinStrideWords
-            | Self::M4rmTiledMinStrideWords
-            | Self::MatvecSimdMinWords => "stride words",
+            Self::MatvecSimdMinWords => "stride words",
             Self::DenseInverseM4riMinDim
             | Self::DenseInverseBlockedMinDim
             | Self::TrsmBlockedMinDim
@@ -608,10 +582,6 @@ impl CalibratedField {
     }
 
     /// The size grid this field is swept over.
-    ///
-    /// Ordinary grids straddle `conservative_default`. The M4RM tiled grid is
-    /// domain-clipped to begin at its boundary default of four words, where
-    /// both arms remain forceable.
     ///
     /// `karatsuba_max_out_len` counts product lengths, and a product of two
     /// equal-length operands has odd length `2n - 1`; its grid therefore uses
@@ -640,13 +610,11 @@ impl CalibratedField {
                 vec![128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192]
             }
             Self::TransposeSimpleMaxBlocks
-            | Self::M4rmWideTierMinStrideWords
             | Self::DenseInverseBlockedMinDim
             | Self::InterpolateFastMinPoints => vec![2, 4, 8, 15, 16, 17, 32, 64, 128],
             Self::SoaParallelMinLen => vec![
                 4096, 8192, 16_384, 32_767, 32_768, 32_769, 65_536, 131_072, 262_144,
             ],
-            Self::M4rmTiledMinStrideWords => vec![4, 5, 6, 8, 12, 16, 24, 32, 64],
             Self::TrsmBlockedMinDim => vec![8, 16, 32, 63, 64, 65, 96, 128, 256],
             Self::PlePanelBaseMaxCols => vec![16, 32, 64, 96, 127, 128, 129, 160, 256],
             Self::PleBlockedBackSubMinDim => {
@@ -683,8 +651,6 @@ impl fmt::Display for CalibratedField {
             Self::SubproductMinLen => "subproduct_min_len",
             Self::TransposeSimpleMaxBlocks => "transpose_simple_max_blocks",
             Self::SoaParallelMinLen => "parallel_min_len",
-            Self::M4rmWideTierMinStrideWords => "wide_tier_min_stride_words",
-            Self::M4rmTiledMinStrideWords => "tiled_min_stride_words",
             Self::DenseInverseM4riMinDim => "m4ri_min_dim",
             Self::DenseInverseBlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
@@ -1406,7 +1372,6 @@ enum FollowOnFixture {
         cubic_lhs: Vec<BatchExtField<F, 3>>,
         cubic_rhs: Vec<BatchExtField<F, 3>>,
     },
-    M4rm(Vec<(BitMatrix, BitMatrix)>),
     BitInverse(Vec<BitMatrix>),
     FieldInverse(Vec<FieldMatrix<Fp251>>),
     Trsm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
@@ -1709,44 +1674,7 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
                 cubic_rhs,
             }
         }
-        CalibratedField::M4rmWideTierMinStrideWords | CalibratedField::M4rmTiledMinStrideWords => {
-            FollowOnFixture::M4rm(
-                banks
-                    .map(|bank| {
-                        (
-                            bit_matrix_from_words(
-                                64,
-                                512,
-                                bank_seed(
-                                    field,
-                                    size,
-                                    if field == CalibratedField::M4rmWideTierMinStrideWords {
-                                        0x300
-                                    } else {
-                                        0x310
-                                    },
-                                    bank,
-                                ),
-                            ),
-                            bit_matrix_from_words(
-                                512,
-                                64 * size,
-                                bank_seed(
-                                    field,
-                                    size,
-                                    if field == CalibratedField::M4rmWideTierMinStrideWords {
-                                        0x301
-                                    } else {
-                                        0x311
-                                    },
-                                    bank,
-                                ),
-                            ),
-                        )
-                    })
-                    .collect(),
-            )
-        }
+
         CalibratedField::DenseInverseM4riMinDim => FollowOnFixture::BitInverse(
             banks
                 .map(|bank| bit_lu_fixture(size, field, bank))
@@ -2011,12 +1939,7 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
                 ]
             }),
         ),
-        FollowOnFixture::M4rm(banks) => digest_tuple(
-            b"gf2-calibration-binary-bit-banks-v1",
-            banks
-                .iter()
-                .flat_map(|(lhs, rhs)| [digest_bit_matrix(lhs), digest_bit_matrix(rhs)]),
-        ),
+
         FollowOnFixture::FieldInverse(banks)
         | FollowOnFixture::PlePanel(banks)
         | FollowOnFixture::PleBackSub(banks) => digest_tuple(
@@ -2062,9 +1985,6 @@ fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String
     Ok(match field {
         CalibratedField::TransposeSimpleMaxBlocks => format!("{}x{}", 64 * size, 64 * size),
         CalibratedField::SoaParallelMinLen => format!("quadratic+cubic length={size}"),
-        CalibratedField::M4rmWideTierMinStrideWords | CalibratedField::M4rmTiledMinStrideWords => {
-            format!("64x512 * 512x{}", 64 * size)
-        }
         CalibratedField::DenseInverseM4riMinDim
         | CalibratedField::DenseInverseBlockedMinDim
         | CalibratedField::PlePanelBaseMaxCols
@@ -2130,16 +2050,6 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
                 }
             },
             "dedicated_pool_width=4".to_owned(),
-        ),
-        CalibratedField::M4rmWideTierMinStrideWords => {
-            ("panel_width".to_owned(), "not_required".to_owned())
-        }
-        CalibratedField::M4rmTiledMinStrideWords => (
-            match spec.arm {
-                Arm::Conservative => "RowWise".to_owned(),
-                Arm::Asymptotic => "RegisterTiled".to_owned(),
-            },
-            "simd_tile8xn=resolved".to_owned(),
         ),
         CalibratedField::TrsmBlockedMinDim => (
             match spec.arm {
@@ -2436,61 +2346,7 @@ fn execute_follow_on(
                 ],
             )
         }
-        (
-            field @ (CalibratedField::M4rmWideTierMinStrideWords
-            | CalibratedField::M4rmTiledMinStrideWords),
-            FollowOnFixture::M4rm(banks),
-        ) => {
-            let route = m4rm_schedule_route(512, 64 * spec.size);
-            observation.observed_route = if field == CalibratedField::M4rmWideTierMinStrideWords {
-                match route.tier() {
-                    M4rmScheduleTier::SmallN => "small_n",
-                    M4rmScheduleTier::Wide => "wide",
-                }
-            } else if route.tiled_stride_admitted() {
-                "register_tiled"
-            } else {
-                "row_wise"
-            }
-            .to_owned();
-            reset_m4rm_tiled_effective_observation();
-            let result = m4rm_multiply(&banks[bank].0, &banks[paired_bank(bank)].1);
-            let effective = m4rm_tiled_effective_observation();
-            if result != scalar_m4rm_oracle(&banks[bank].0, &banks[paired_bank(bank)].1) {
-                return Err("M4RM result differs from scalar multiplication".to_owned());
-            }
-            if field == CalibratedField::M4rmTiledMinStrideWords {
-                {
-                    let expected = match spec.arm {
-                        Arm::Conservative => M4rmTiledEffectiveObservation::RowWise,
-                        Arm::Asymptotic => M4rmTiledEffectiveObservation::RegisterTiled,
-                    };
-                    if effective != expected {
-                        if spec.arm == Arm::Asymptotic
-                            && effective == M4rmTiledEffectiveObservation::RowWise
-                        {
-                            observation.observed_route = "row_wise".to_owned();
-                            observation.effective_observation = "RowWise".to_owned();
-                            observation.capability_observation =
-                                "simd_tile8xn=unavailable".to_owned();
-                            observation.availability = ChildAvailability::Unavailable {
-                                omission: CapabilityOmission::M4rmRegisterTiledUnavailable,
-                            };
-                            return Ok(observation);
-                        }
-                        return Err(format!(
-                            "M4RM effective observation {effective:?}, expected {expected:?}"
-                        ));
-                    }
-                    observation.effective_observation = format!("{effective:?}");
-                }
 
-                observation.capability_observation = "simd_tile8xn=resolved".to_owned();
-            } else {
-                observation.effective_observation = format!("panel_width={}", route.panel_width());
-            }
-            digest_bit_matrix(&result)
-        }
         (CalibratedField::MatvecSimdMinWords, FollowOnFixture::Matvec(banks)) => {
             observation.effective_observation = "baked_selector_direct_lane".to_owned();
             observation.capability_observation = match (spec.arm, simd_backend()) {
@@ -2958,12 +2814,7 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
             black_box(cubic_lhs[bank].batch_mul_cubic::<CubicBeta3>(&cubic_rhs[paired_bank(bank)]));
             black_box(cubic_lhs[bank].batch_square_cubic::<CubicBeta3>());
         }
-        (
-            CalibratedField::M4rmWideTierMinStrideWords | CalibratedField::M4rmTiledMinStrideWords,
-            FollowOnFixture::M4rm(banks),
-        ) => {
-            black_box(m4rm_multiply(&banks[bank].0, &banks[paired_bank(bank)].1));
-        }
+
         (CalibratedField::MatvecSimdMinWords, FollowOnFixture::Matvec(banks)) => {
             black_box(
                 banks[bank]
@@ -3164,7 +3015,6 @@ fn classify_gemm_effective(
 enum CapabilityOmission {
     SimdBackendUnavailable,
     SoaPoolWidth { observed: usize },
-    M4rmRegisterTiledUnavailable,
     PleByteLaneUnavailable,
     PlePanelKernelDeclined,
     Fp251WholeGemmUnavailable,
@@ -3405,45 +3255,7 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
             values.push(ForcedValue::new("soa_batch", "parallel_min_len", value));
             values.push(ForcedValue::new("soa_batch", "parallel_chunk_len", chunk));
         }
-        CalibratedField::M4rmWideTierMinStrideWords => {
-            let value = forced(spec.size + 1, spec.size);
-            let p = &selectors.m4rm;
-            selectors.m4rm = M4rmSelectors::try_new(
-                value,
-                usize::MAX,
-                p.default_table_bytes(),
-                p.mid_table_bytes(),
-                p.wide_table_bytes(),
-                p.wide_max_k(),
-                p.small_n_max_k(),
-            )
-            .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new(
-                "m4rm",
-                "wide_tier_min_stride_words",
-                value,
-            ));
-            values.push(ForcedValue::new(
-                "m4rm",
-                "tiled_min_stride_words",
-                usize::MAX,
-            ));
-        }
-        CalibratedField::M4rmTiledMinStrideWords => {
-            let value = forced(spec.size + 1, spec.size);
-            let p = &selectors.m4rm;
-            selectors.m4rm = M4rmSelectors::try_new(
-                p.wide_tier_min_stride_words(),
-                value,
-                p.default_table_bytes(),
-                p.mid_table_bytes(),
-                p.wide_table_bytes(),
-                p.wide_max_k(),
-                p.small_n_max_k(),
-            )
-            .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new("m4rm", "tiled_min_stride_words", value));
-        }
+
         CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
             let value = forced(spec.size + 1, spec.size);
             let p = &selectors.dense_inverse;
@@ -4178,7 +3990,6 @@ fn verify_routes(
 
 fn expected_omission_effective(omission: &CapabilityOmission) -> &'static str {
     match omission {
-        CapabilityOmission::M4rmRegisterTiledUnavailable => "RowWise",
         CapabilityOmission::PlePanelKernelDeclined => "max_panel_cols=None",
         CapabilityOmission::TrsmBlockedCalleeDeclined => "panel_rows=None",
         CapabilityOmission::GemmWholeKernelDeclined => "PerCell",
@@ -4198,7 +4009,6 @@ fn verify_unavailable_routes(
     omission: &CapabilityOmission,
 ) -> Result<(), String> {
     let expected_observed = match omission {
-        CapabilityOmission::M4rmRegisterTiledUnavailable => "row_wise",
         CapabilityOmission::PlePanelKernelDeclined => "kernel_declined",
         CapabilityOmission::TrsmBlockedCalleeDeclined => "blocked_callee_declined",
         CapabilityOmission::GemmWholeKernelDeclined => "per_cell",
@@ -4222,14 +4032,7 @@ fn verify_probe_observations(
     capability: &str,
 ) -> Result<(), String> {
     let (expected_effective, expected_capability) = expected_observation_contract(spec)?;
-    let effective_matches = if expected_effective == "panel_width" {
-        effective
-            .strip_prefix("panel_width=")
-            .and_then(|value| value.parse::<usize>().ok())
-            .is_some_and(|value| value > 0)
-    } else {
-        effective == expected_effective
-    };
+    let effective_matches = effective == expected_effective;
     let capability_matches = if spec.arm == Arm::Conservative
         && matches!(
             spec.field,
@@ -4266,11 +4069,7 @@ fn verify_capability_omission(
                 && *observed != 4
                 && capability == format!("dedicated_pool_width={observed}")
         }
-        CapabilityOmission::M4rmRegisterTiledUnavailable => {
-            spec.field == CalibratedField::M4rmTiledMinStrideWords
-                && spec.arm == Arm::Asymptotic
-                && capability == "simd_tile8xn=unavailable"
-        }
+
         CapabilityOmission::PleByteLaneUnavailable => {
             spec.field == CalibratedField::PlePanelBaseMaxCols
                 && capability.starts_with("carrier_lane=")
@@ -4413,7 +4212,6 @@ fn run_capability_report(protocol: &Protocol) -> Result<(), String> {
     let capability_fields = [
         CalibratedField::MatvecSimdMinWords,
         CalibratedField::SoaParallelMinLen,
-        CalibratedField::M4rmTiledMinStrideWords,
         CalibratedField::TrsmBlockedMinDim,
         CalibratedField::PlePanelBaseMaxCols,
         CalibratedField::GemmAxpyFastPathMinVolume,
@@ -4702,8 +4500,6 @@ struct SelectedValues {
     subproduct_min_len: usize,
     transpose_simple_max_blocks: usize,
     soa_parallel_min_len: usize,
-    m4rm_wide_tier_min_stride_words: usize,
-    m4rm_tiled_min_stride_words: usize,
     dense_inverse_m4ri_min_dim: usize,
     dense_inverse_blocked_min_dim: usize,
     trsm_blocked_min_dim: usize,
@@ -4735,8 +4531,6 @@ impl SelectedValues {
             subproduct_min_len: value_of(CalibratedField::SubproductMinLen),
             transpose_simple_max_blocks: value_of(CalibratedField::TransposeSimpleMaxBlocks),
             soa_parallel_min_len: value_of(CalibratedField::SoaParallelMinLen),
-            m4rm_wide_tier_min_stride_words: value_of(CalibratedField::M4rmWideTierMinStrideWords),
-            m4rm_tiled_min_stride_words: value_of(CalibratedField::M4rmTiledMinStrideWords),
             dense_inverse_m4ri_min_dim: value_of(CalibratedField::DenseInverseM4riMinDim),
             dense_inverse_blocked_min_dim: value_of(CalibratedField::DenseInverseBlockedMinDim),
             trsm_blocked_min_dim: value_of(CalibratedField::TrsmBlockedMinDim),
@@ -4792,16 +4586,7 @@ fn build_profile(
         conservative.soa_batch().parallel_chunk_len(),
     )
     .map_err(|error| error.to_string())?;
-    let m4rm = M4rmSelectors::try_new(
-        selected.m4rm_wide_tier_min_stride_words,
-        selected.m4rm_tiled_min_stride_words,
-        conservative.m4rm().default_table_bytes(),
-        conservative.m4rm().mid_table_bytes(),
-        conservative.m4rm().wide_table_bytes(),
-        conservative.m4rm().wide_max_k(),
-        conservative.m4rm().small_n_max_k(),
-    )
-    .map_err(|error| error.to_string())?;
+
     let dense_inverse = DenseInverseSelectors::try_new(
         selected.dense_inverse_m4ri_min_dim,
         selected.dense_inverse_blocked_min_dim,
@@ -4853,7 +4638,7 @@ fn build_profile(
             bit_backend,
             bit_matrix,
             soa_batch,
-            m4rm,
+
             dense_inverse,
             triangular,
             ple,
@@ -5444,8 +5229,6 @@ mod tests {
         subproduct_min_len: 55,
         transpose_simple_max_blocks: 16,
         soa_parallel_min_len: 32_768,
-        m4rm_wide_tier_min_stride_words: 16,
-        m4rm_tiled_min_stride_words: 8,
         dense_inverse_m4ri_min_dim: 8,
         dense_inverse_blocked_min_dim: 16,
         trsm_blocked_min_dim: 64,
@@ -6094,16 +5877,6 @@ mod tests {
             ],
         ),
         (
-            CalibratedField::M4rmWideTierMinStrideWords,
-            SweepVariant::Standard,
-            &[2, 4, 8, 15, 16, 17, 32, 64, 128],
-        ),
-        (
-            CalibratedField::M4rmTiledMinStrideWords,
-            SweepVariant::Standard,
-            &[4, 5, 6, 8, 12, 16, 24, 32, 64],
-        ),
-        (
             CalibratedField::DenseInverseM4riMinDim,
             SweepVariant::Standard,
             &[1, 2, 4, 7, 8, 9, 16, 32, 64],
@@ -6208,7 +5981,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(9000_u64 * protocol.target_ms, 2_250_000);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 2_025_000);
     }
 
     #[allow(dead_code)]
@@ -6264,13 +6037,6 @@ mod tests {
                 ForcedValue::new("soa_batch", "parallel_min_len", lower),
                 ForcedValue::new("soa_batch", "parallel_chunk_len", 16_384),
             ],
-            CalibratedField::M4rmWideTierMinStrideWords => vec![
-                ForcedValue::new("m4rm", "wide_tier_min_stride_words", lower),
-                ForcedValue::new("m4rm", "tiled_min_stride_words", usize::MAX),
-            ],
-            CalibratedField::M4rmTiledMinStrideWords => {
-                vec![ForcedValue::new("m4rm", "tiled_min_stride_words", lower)]
-            }
             CalibratedField::DenseInverseM4riMinDim => {
                 vec![ForcedValue::new("dense_inverse", "m4ri_min_dim", lower)]
             }
@@ -6373,8 +6139,6 @@ mod tests {
         assert_forcing_and_codec(&[
             CalibratedField::TransposeSimpleMaxBlocks,
             CalibratedField::SoaParallelMinLen,
-            CalibratedField::M4rmWideTierMinStrideWords,
-            CalibratedField::M4rmTiledMinStrideWords,
             CalibratedField::DenseInverseM4riMinDim,
         ]);
     }
@@ -6411,13 +6175,8 @@ mod tests {
         for field in CalibratedField::ALL {
             let grid = field.grid();
             let default = field.conservative_default();
-            if field == CalibratedField::M4rmTiledMinStrideWords {
-                assert_eq!(
-                    grid.first(),
-                    Some(&default),
-                    "{field} must start at its codec-enforced boundary default"
-                );
-            } else if field.is_upper_bound() && default == field.upper_bound_floor() {
+
+            if field.is_upper_bound() && default == field.upper_bound_floor() {
                 assert_eq!(
                     grid.first(),
                     Some(&(default + 1)),
@@ -6758,10 +6517,7 @@ mod tests {
                 transpose_simple_max_blocks: CalibratedField::TransposeSimpleMaxBlocks
                     .conservative_default(),
                 soa_parallel_min_len: CalibratedField::SoaParallelMinLen.conservative_default(),
-                m4rm_wide_tier_min_stride_words: CalibratedField::M4rmWideTierMinStrideWords
-                    .conservative_default(),
-                m4rm_tiled_min_stride_words: CalibratedField::M4rmTiledMinStrideWords
-                    .conservative_default(),
+
                 dense_inverse_m4ri_min_dim: CalibratedField::DenseInverseM4riMinDim
                     .conservative_default(),
                 dense_inverse_blocked_min_dim: CalibratedField::DenseInverseBlockedMinDim
@@ -6873,7 +6629,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 28, 29, 30, 31]
+            [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 28, 29, 30, 31]
         );
         for (field, size, role, expected) in [
             (
@@ -6934,8 +6690,6 @@ mod tests {
                 ("cubic_lhs", 0x202),
                 ("cubic_rhs", 0x203),
             ],
-            CalibratedField::M4rmWideTierMinStrideWords => &[("lhs", 0x300), ("rhs", 0x301)],
-            CalibratedField::M4rmTiledMinStrideWords => &[("lhs", 0x310), ("rhs", 0x311)],
             CalibratedField::DenseInverseM4riMinDim => {
                 &[("unit_lower", 0x400), ("unit_upper", 0x401)]
             }
@@ -7263,14 +7017,6 @@ mod tests {
                 "unavailable_before_dispatch",
                 CapabilityOmission::SoaPoolWidth { observed: 3 },
                 "dedicated_pool_width=3",
-            ),
-            (
-                CalibratedField::M4rmTiledMinStrideWords,
-                4,
-                Arm::Asymptotic,
-                "row_wise",
-                CapabilityOmission::M4rmRegisterTiledUnavailable,
-                "simd_tile8xn=unavailable",
             ),
             (
                 CalibratedField::PlePanelBaseMaxCols,
@@ -7693,24 +7439,7 @@ mod tests {
                     // field, arm and observed capability. Never call it a route hit.
                     eprintln!("UNAVAILABLE {spec}: {omission:?}; accelerated route untested");
                 }
-                if field == CalibratedField::M4rmWideTierMinStrideWords {
-                    // Canonical minimum-grid schedule witness: 64x512 by
-                    // 512x128 under the predeclared conservative table budgets.
-                    let ChildOutcome::Complete {
-                        effective_observation,
-                        ..
-                    } = &report.outcome
-                    else {
-                        panic!("M4RM wide has no optional capability");
-                    };
-                    assert_eq!(
-                        effective_observation.as_deref(),
-                        Some(match arm {
-                            Arm::Conservative => "panel_width=6",
-                            Arm::Asymptotic => "panel_width=9",
-                        })
-                    );
-                }
+
                 reports.push(report);
             }
             if reports
@@ -7741,8 +7470,6 @@ mod tests {
         fresh_pair_evaluation: SubproductMinLen,
         fresh_pair_transpose: TransposeSimpleMaxBlocks,
         fresh_pair_soa: SoaParallelMinLen,
-        fresh_pair_m4rm_wide: M4rmWideTierMinStrideWords,
-        fresh_pair_m4rm_tiled: M4rmTiledMinStrideWords,
         fresh_pair_bit_inverse: DenseInverseM4riMinDim,
         fresh_pair_field_inverse: DenseInverseBlockedMinDim,
         fresh_pair_trsm: TrsmBlockedMinDim,
@@ -7829,7 +7556,7 @@ mod tests {
             .map(|field| expected_operand_digest(field, field.grid()[0]).unwrap());
         assert_eq!(
             digest_tuple(b"retained-fixtures", digests),
-            "60b069454264ea54ea3fc302cf4809b5672c9a3f2df0f6b602dada94663d00a0"
+            "a0e4fe208b44ed307c7a1ad8de3abc5107fa0fda1c31f76798ce0b074b343054"
         );
     }
 
@@ -7901,22 +7628,26 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v4";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 756;
-    const CORE_FIELDS: usize = 30;
+    const CORE_CELLS: usize = 642;
+    const CORE_FIELDS: usize = 26;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
-    const CORE_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - CORE_FIELDS;
+    const CORE_OMITTED_FIELDS: usize =
+        EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len() - CORE_FIELDS;
+    const M4RM_FIELDS: [ExtentField; 3] = [
+        ExtentField::M4rmWidth,
+        ExtentField::M4rmCount,
+        ExtentField::M4rmBlock,
+    ];
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     enum ExtentField {
         Transpose,
         Soa,
-        M4rmDefaultBytes,
-        M4rmMidBytes,
-        M4rmWideBytes,
-        M4rmWideCap,
-        M4rmSmallCap,
+        M4rmWidth,
+        M4rmCount,
+        M4rmBlock,
         Trsm,
         GemmTiles,
         Dot,
@@ -7924,14 +7655,12 @@ mod campaign_owner {
     }
 
     impl ExtentField {
-        const ALL: [Self; 10] = [
+        const ALL: [Self; 8] = [
             Self::Transpose,
             Self::Soa,
-            Self::M4rmDefaultBytes,
-            Self::M4rmMidBytes,
-            Self::M4rmWideBytes,
-            Self::M4rmWideCap,
-            Self::M4rmSmallCap,
+            Self::M4rmWidth,
+            Self::M4rmCount,
+            Self::M4rmBlock,
             Self::Trsm,
             Self::GemmTiles,
             Self::Dot,
@@ -7941,11 +7670,9 @@ mod campaign_owner {
             match self {
                 Self::Transpose => 16,
                 Self::Soa => 17,
-                Self::M4rmDefaultBytes => 18,
-                Self::M4rmMidBytes => 19,
-                Self::M4rmWideBytes => 20,
-                Self::M4rmWideCap => 21,
-                Self::M4rmSmallCap => 22,
+                Self::M4rmWidth => 18,
+                Self::M4rmCount => 19,
+                Self::M4rmBlock => 20,
                 Self::Trsm => 23,
                 Self::GemmTiles => 24,
                 Self::Dot => 26,
@@ -7957,21 +7684,13 @@ mod campaign_owner {
             match self {
                 Self::Transpose => &["bit_matrix.transpose_macro_tile_blocks"],
                 Self::Soa => &["soa_batch.parallel_chunk_len"],
-                Self::M4rmDefaultBytes => &["m4rm.default_table_bytes"],
-                Self::M4rmMidBytes => &["m4rm.mid_table_bytes"],
-                Self::M4rmWideBytes => &["m4rm.wide_table_bytes"],
-                Self::M4rmWideCap => &["m4rm.wide_max_k"],
-                Self::M4rmSmallCap => &["m4rm.small_n_max_k"],
+                Self::M4rmWidth => &["m4rm.table_width"],
+                Self::M4rmCount => &["m4rm.table_count"],
+                Self::M4rmBlock => &["m4rm.row_block"],
                 Self::Trsm => &["triangular.trsm_panel_rows"],
                 Self::GemmTiles => &["gemm.row_tile", "gemm.col_tile"],
                 Self::Dot => &["field_vec.dot_chunk_len"],
-                Self::M4rmJoint => &[
-                    "m4rm.default_table_bytes",
-                    "m4rm.mid_table_bytes",
-                    "m4rm.wide_table_bytes",
-                    "m4rm.wide_max_k",
-                    "m4rm.small_n_max_k",
-                ],
+                Self::M4rmJoint => &["m4rm.table_width", "m4rm.table_count", "m4rm.row_block"],
             }
         }
 
@@ -7979,10 +7698,11 @@ mod campaign_owner {
             let scalars: &[usize] = match self {
                 Self::Transpose => &[2, 4, 8, 16, 32],
                 Self::Soa => &[4096, 8192, 16384, 32768, 65536],
-                Self::M4rmDefaultBytes => &[16384, 32768, 65536, 131072, 262144],
-                Self::M4rmMidBytes => &[32768, 65536, 131072, 262144, 524288],
-                Self::M4rmWideBytes => &[65536, 131072, 262144, 524288, 1048576],
-                Self::M4rmWideCap | Self::M4rmSmallCap => &[4, 5, 6, 7, 8, 9, 10],
+                // The one-factor fixtures have 512 inner columns, so the
+                // structural width reaches at most seven bits.
+                Self::M4rmWidth => &[3, 4, 5, 6, 7],
+                Self::M4rmCount => &[1, 2, 4, 8],
+                Self::M4rmBlock => &[4, 8, 16, 32, 64],
                 Self::Trsm => &[8, 16, 32, 64, 128],
                 Self::Dot => &[128, 256, 512],
                 Self::GemmTiles => {
@@ -7996,10 +7716,16 @@ mod campaign_owner {
                 }
                 Self::M4rmJoint => return vec![self.default_candidate()],
             };
-            scalars
+            let mut candidates: Vec<_> = scalars
                 .iter()
                 .map(|&value| ExtentCandidate::Scalar { value })
-                .collect()
+                .collect();
+            if self.is_m4rm() {
+                // Keep the structural choice adjacent to the largest
+                // explicit extent when they execute the same schedule.
+                candidates.push(ExtentCandidate::Derived);
+            }
+            candidates
         }
 
         fn default_candidate(self) -> ExtentCandidate {
@@ -8016,6 +7742,9 @@ mod campaign_owner {
                     values: M4rmVector::conservative(),
                 };
             }
+            if self.is_m4rm() {
+                return ExtentCandidate::Derived;
+            }
             let body =
                 complete_selector_value(&CoreTuning::CONSERVATIVE).expect("conservative codec");
             let pointer = format!("/{}", self.paths()[0].replace('.', "/"));
@@ -8029,22 +7758,13 @@ mod campaign_owner {
 
         fn shape_count(self) -> usize {
             match self {
-                Self::M4rmWideCap => 9,
                 Self::M4rmJoint => 12,
                 _ => 3,
             }
         }
 
         fn is_m4rm(self) -> bool {
-            matches!(
-                self,
-                Self::M4rmDefaultBytes
-                    | Self::M4rmMidBytes
-                    | Self::M4rmWideBytes
-                    | Self::M4rmWideCap
-                    | Self::M4rmSmallCap
-                    | Self::M4rmJoint
-            )
+            self == Self::M4rmJoint || M4RM_FIELDS.contains(&self)
         }
     }
 
@@ -8052,6 +7772,7 @@ mod campaign_owner {
     #[serde(rename_all = "snake_case", tag = "kind", deny_unknown_fields)]
     enum ExtentCandidate {
         Scalar { value: usize },
+        Derived,
         Tiles { row: usize, col: usize },
         Vector { proposed: bool, values: M4rmVector },
     }
@@ -8059,47 +7780,28 @@ mod campaign_owner {
     #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct M4rmVector {
-        default_table_bytes: usize,
-        mid_table_bytes: usize,
-        wide_table_bytes: usize,
-        wide_max_k: usize,
-        small_n_max_k: usize,
+        table_width: Option<usize>,
+        table_count: Option<usize>,
+        row_block: Option<usize>,
     }
     impl M4rmVector {
         fn conservative() -> Self {
             let p = CoreTuning::CONSERVATIVE.m4rm();
             Self {
-                default_table_bytes: p.default_table_bytes(),
-                mid_table_bytes: p.mid_table_bytes(),
-                wide_table_bytes: p.wide_table_bytes(),
-                wide_max_k: p.wide_max_k(),
-                small_n_max_k: p.small_n_max_k(),
+                table_width: p.table_width(),
+                table_count: p.table_count(),
+                row_block: p.row_block(),
             }
         }
-        fn values(&self) -> [usize; 5] {
-            [
-                self.default_table_bytes,
-                self.mid_table_bytes,
-                self.wide_table_bytes,
-                self.wide_max_k,
-                self.small_n_max_k,
-            ]
+        fn values(&self) -> [Option<usize>; 3] {
+            [self.table_width, self.table_count, self.row_block]
         }
         fn validate(&self) -> Result<(), String> {
-            for (field, value) in [
-                ExtentField::M4rmDefaultBytes,
-                ExtentField::M4rmMidBytes,
-                ExtentField::M4rmWideBytes,
-                ExtentField::M4rmWideCap,
-                ExtentField::M4rmSmallCap,
-            ]
-            .into_iter()
-            .zip(self.values())
-            {
-                if !field
-                    .candidates()
-                    .contains(&ExtentCandidate::Scalar { value })
-                {
+            for (field, value) in M4RM_FIELDS.into_iter().zip(self.values()) {
+                let candidate = value.map_or(ExtentCandidate::Derived, |value| {
+                    ExtentCandidate::Scalar { value }
+                });
+                if !field.candidates().contains(&candidate) {
                     return Err("joint vector leaves the declared one-factor grids".to_owned());
                 }
             }
@@ -8182,10 +7884,9 @@ mod campaign_owner {
             if self.field.is_m4rm() {
                 let strides = [16, 24, 31, 32, 48, 63, 64, 96, 128];
                 return match self.field {
-                    ExtentField::M4rmDefaultBytes => (64, 512, 64 * strides[self.shape_index]),
-                    ExtentField::M4rmMidBytes => (64, 512, 64 * strides[self.shape_index + 3]),
-                    ExtentField::M4rmWideBytes => (64, 512, 64 * strides[self.shape_index + 6]),
-                    ExtentField::M4rmSmallCap => (64, 2048, [512, 768, 960][self.shape_index]),
+                    ExtentField::M4rmWidth | ExtentField::M4rmCount | ExtentField::M4rmBlock => {
+                        (64, 512, 64 * strides[3 * self.shape_index])
+                    }
                     ExtentField::M4rmJoint if self.shape_index >= 9 => {
                         (64, 2048, [512, 768, 960][self.shape_index - 9])
                     }
@@ -8278,12 +7979,15 @@ mod campaign_owner {
             self.validate()?;
             let mut body = complete_selector_value(&CoreTuning::CONSERVATIVE)?;
             let values = match &self.candidate {
-                ExtentCandidate::Scalar { value } => vec![*value],
-                ExtentCandidate::Tiles { row, col } => vec![*row, *col],
+                ExtentCandidate::Derived => Vec::new(),
+                ExtentCandidate::Scalar { value } => vec![Some(*value)],
+                ExtentCandidate::Tiles { row, col } => vec![Some(*row), Some(*col)],
                 ExtentCandidate::Vector { values, .. } => values.values().to_vec(),
             };
             for (path, value) in self.field.paths().iter().zip(values) {
-                set_leaf(&mut body, path, value)?;
+                if let Some(value) = value {
+                    set_leaf(&mut body, path, value)?;
+                }
             }
             match self.field {
                 ExtentField::Transpose => {
@@ -8296,10 +8000,7 @@ mod campaign_owner {
                 }
                 _ => {}
             }
-            if self.field.is_m4rm() {
-                set_leaf(&mut body, "m4rm.wide_tier_min_stride_words", 16)?;
-                set_leaf(&mut body, "m4rm.tiled_min_stride_words", usize::MAX)?;
-            }
+
             CoreTuningCodec::decode_body(
                 CanonicalValue::serialize(&body).map_err(|e| e.to_string())?,
             )
@@ -8319,6 +8020,10 @@ mod campaign_owner {
     }
 
     fn set_leaf(body: &mut serde_json::Value, path: &str, value: usize) -> Result<(), String> {
+        if let Some(field) = path.strip_prefix("m4rm.") {
+            body["m4rm"][field] = serde_json::json!(value);
+            return Ok(());
+        }
         let pointer = format!("/{}", path.replace('.', "/"));
         let leaf = body
             .pointer_mut(&pointer)
@@ -8350,8 +8055,14 @@ mod campaign_owner {
         Ok(values)
     }
 
+    // Include optional geometry keys when checking the codec inventory.
+    fn inventory_section() -> CoreTuning {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.m4rm = M4rmSelectors::try_new(Some(1), Some(1), Some(1)).unwrap();
+        CoreTuning::from_selectors(selectors)
+    }
     fn measured_inventory() -> Result<Vec<String>, String> {
-        let all = flatten_selectors(&complete_selector_value(&CoreTuning::CONSERVATIVE)?)?;
+        let all = flatten_selectors(&complete_selector_value(&inventory_section())?)?;
         let mut measured: Vec<_> = CalibratedField::ALL
             .into_iter()
             .map(|field| field.schema_field().to_string())
@@ -8364,7 +8075,7 @@ mod campaign_owner {
         measured.sort();
         measured.dedup();
         if measured.len() != CORE_FIELDS
-            || all.len() != EXPECTED_CORE_SCHEMA_FIELDS
+            || all.len() != EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len()
             || measured.iter().any(|path| {
                 !all.iter()
                     .any(|leaf| format!("{}.{}", leaf.family, leaf.field) == *path)
@@ -8769,9 +8480,9 @@ mod campaign_owner {
             chunk: usize,
         },
         M4rm {
-            tier: M4rmTier,
-            panel_width: usize,
-            c_update: RowWise,
+            table_width: usize,
+            table_count: usize,
+            row_block: usize,
         },
         TrsmBlocked {
             panel_rows: usize,
@@ -8785,38 +8496,19 @@ mod campaign_owner {
             chunk: usize,
         },
     }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    enum M4rmTier {
-        SmallN,
-        Wide,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    enum RowWise {
-        RowWise,
-    }
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    enum BudgetBand {
-        SmallN,
-        Default,
-        Mid,
-        Wide,
-    }
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct M4rmConsumed {
-        band: BudgetBand,
-        table_bytes: Option<usize>,
-        panel_width_cap: usize,
-        tiled_stride_admitted: bool,
+    impl From<gf2_core::alg::m4rm::M4rmScheduleRoute> for EffectiveSchedule {
+        fn from(route: gf2_core::alg::m4rm::M4rmScheduleRoute) -> Self {
+            Self::M4rm {
+                table_width: route.table_width(),
+                table_count: route.table_count(),
+                row_block: route.row_block(),
+            }
+        }
     }
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct ExtentObservation {
         schedule: EffectiveSchedule,
-        m4rm_consumed: Option<M4rmConsumed>,
         dedicated_pool_width: Option<usize>,
         fp251_whole_gemm: Option<bool>,
         quiet_timing: bool,
@@ -8898,7 +8590,7 @@ mod campaign_owner {
         bound_gemm: Option<&BoundGemm>,
         bound_dot: Option<gf2_core::field::vec::DotChunkCandidateFn>,
     ) -> Result<(String, Vec<ExtentObservation>), String> {
-        use gf2_core::alg::m4rm::{M4rmEffectiveScheduleObservation, M4rmTableBand};
+        use gf2_core::alg::m4rm::M4rmEffectiveScheduleObservation;
         use gf2_core::matrix::{
             reset_transpose_effective_observation, transpose_effective_observation,
             TransposeEffectiveObservation,
@@ -8907,7 +8599,7 @@ mod campaign_owner {
         let mut observations = Vec::new();
         for bank in 0..BIT_FIXTURES {
             let rhs = paired_bank(bank);
-            let mut consumed = None;
+
             let mut pool = None;
             let mut fp251 = None;
             let (output, schedule) = match fixture {
@@ -8987,41 +8679,10 @@ mod campaign_owner {
                     else {
                         return Err("M4RM missing completed schedule".to_owned());
                     };
-                    if executed.tier() != reported.tier()
-                        || executed.panel_width() != reported.panel_width()
-                        || executed.panel_width() < 2
-                        || executed.c_update() != M4rmTiledEffectiveObservation::RowWise
-                        || executed.tiled_stride_admitted()
-                    {
-                        return Err(
-                            "M4RM executed a different schedule or bypassed RowWise panels"
-                                .to_owned(),
-                        );
+                    if executed != reported {
+                        return Err("M4RM executed a different schedule".to_owned());
                     }
-                    let tier = match executed.tier() {
-                        M4rmScheduleTier::SmallN => M4rmTier::SmallN,
-                        M4rmScheduleTier::Wide => M4rmTier::Wide,
-                    };
-                    let band = match executed.table_band() {
-                        M4rmTableBand::SmallN => BudgetBand::SmallN,
-                        M4rmTableBand::Default => BudgetBand::Default,
-                        M4rmTableBand::Mid => BudgetBand::Mid,
-                        M4rmTableBand::Wide => BudgetBand::Wide,
-                    };
-                    consumed = Some(M4rmConsumed {
-                        band,
-                        table_bytes: executed.table_bytes(),
-                        panel_width_cap: executed.panel_width_cap(),
-                        tiled_stride_admitted: executed.tiled_stride_admitted(),
-                    });
-                    (
-                        digest_bit_matrix(&result),
-                        EffectiveSchedule::M4rm {
-                            tier,
-                            panel_width: executed.panel_width(),
-                            c_update: RowWise::RowWise,
-                        },
-                    )
+                    (digest_bit_matrix(&result), executed.into())
                 }
                 ExtentFixture::Trsm(banks) => {
                     let capable = <Fp251 as FiniteField>::gemm_capability(0, 0, 0).classical;
@@ -9101,7 +8762,7 @@ mod campaign_owner {
             };
             let observation = ExtentObservation {
                 schedule,
-                m4rm_consumed: consumed,
+
                 dedicated_pool_width: pool,
                 fp251_whole_gemm: fp251,
                 quiet_timing: cell.field == ExtentField::Trsm,
@@ -9116,37 +8777,12 @@ mod campaign_owner {
         ))
     }
 
-    fn expected_m4rm_schedule(
-        cell: &ExtentCell,
-    ) -> Result<(EffectiveSchedule, M4rmConsumed), String> {
-        use gf2_core::alg::m4rm::{m4rm_schedule_route_for_selectors, M4rmTableBand};
+    fn expected_m4rm_schedule(cell: &ExtentCell) -> Result<EffectiveSchedule, String> {
+        use gf2_core::alg::m4rm::m4rm_schedule_route_for_selectors;
         let (_, k, n) = cell.dimensions();
         let section = cell.section()?;
         let route = m4rm_schedule_route_for_selectors(section.m4rm(), k, n);
-        if route.panel_width() < 2 || route.tiled_stride_admitted() {
-            return Err("M4RM declared controls do not select RowWise Gray-code panels".to_owned());
-        }
-        Ok((
-            EffectiveSchedule::M4rm {
-                tier: match route.tier() {
-                    M4rmScheduleTier::SmallN => M4rmTier::SmallN,
-                    M4rmScheduleTier::Wide => M4rmTier::Wide,
-                },
-                panel_width: route.panel_width(),
-                c_update: RowWise::RowWise,
-            },
-            M4rmConsumed {
-                band: match route.table_band() {
-                    M4rmTableBand::SmallN => BudgetBand::SmallN,
-                    M4rmTableBand::Default => BudgetBand::Default,
-                    M4rmTableBand::Mid => BudgetBand::Mid,
-                    M4rmTableBand::Wide => BudgetBand::Wide,
-                },
-                table_bytes: route.table_bytes(),
-                panel_width_cap: route.panel_width_cap(),
-                tiled_stride_admitted: route.tiled_stride_admitted(),
-            },
-        ))
+        Ok(route.into())
     }
 
     fn validate_extent_observation(
@@ -9174,13 +8810,7 @@ mod campaign_owner {
             ExtentField::Dot => EffectiveSchedule::DotClmulBarrett {
                 chunk: cell.scalar(),
             },
-            _ => {
-                let (schedule, consumed) = expected_m4rm_schedule(cell)?;
-                if observation.m4rm_consumed.as_ref() != Some(&consumed) {
-                    return Err("M4RM consumed selector context mismatch".to_owned());
-                }
-                schedule
-            }
+            _ => expected_m4rm_schedule(cell)?,
         };
         if observation.schedule != expected
             || observation.dedicated_pool_width
@@ -9196,7 +8826,6 @@ mod campaign_owner {
                     None
                 }
             || observation.quiet_timing != (cell.field == ExtentField::Trsm)
-            || observation.m4rm_consumed.is_some() != cell.field.is_m4rm()
         {
             return Err("extent capability/route context mismatch".to_owned());
         }
@@ -9361,6 +8990,7 @@ mod campaign_owner {
                     None => format!("shape-{}", cell.shape_index),
                 };
                 let candidate = match &cell.candidate {
+                    ExtentCandidate::Derived => "derived".to_owned(),
                     ExtentCandidate::Scalar { value } => format!("candidate-{value}"),
                     ExtentCandidate::Tiles { row, col } => format!("row-{row}-col-{col}"),
                     ExtentCandidate::Vector { proposed, .. } => {
@@ -10196,23 +9826,22 @@ mod campaign_owner {
             .collect()
     }
     fn suggested_m4rm(decisions: &[NamedExtentDecision]) -> Result<M4rmVector, String> {
-        let get = |field| -> Result<usize, String> {
+        let get = |field| -> Result<Option<usize>, String> {
             let decision = &decisions
                 .iter()
                 .find(|d| d.field == field)
                 .ok_or("missing one-factor M4RM decision")?
                 .decision;
             match decision.selected {
-                ExtentCandidate::Scalar { value } => Ok(value),
+                ExtentCandidate::Derived => Ok(None),
+                ExtentCandidate::Scalar { value } => Ok(Some(value)),
                 _ => Err("M4RM one-factor suggestion is not scalar".to_owned()),
             }
         };
         Ok(M4rmVector {
-            default_table_bytes: get(ExtentField::M4rmDefaultBytes)?,
-            mid_table_bytes: get(ExtentField::M4rmMidBytes)?,
-            wide_table_bytes: get(ExtentField::M4rmWideBytes)?,
-            wide_max_k: get(ExtentField::M4rmWideCap)?,
-            small_n_max_k: get(ExtentField::M4rmSmallCap)?,
+            table_width: get(ExtentField::M4rmWidth)?,
+            table_count: get(ExtentField::M4rmCount)?,
+            row_block: get(ExtentField::M4rmBlock)?,
         })
     }
     fn derive_manifest(
@@ -10357,7 +9986,9 @@ mod campaign_owner {
             .iter()
             .zip(joint.selected.values())
         {
-            set_leaf(&mut body, path, value)?;
+            if let Some(value) = value {
+                set_leaf(&mut body, path, value)?;
+            }
         }
         let measured = measured_inventory()?;
         let mut omitted = Vec::new();
@@ -10800,7 +10431,6 @@ mod campaign_owner {
 
         #[allow(dead_code)]
         fn synthetic_observation(cell: &ExtentCell) -> ExtentObservation {
-            let mut consumed = None;
             let schedule = match cell.field {
                 ExtentField::Transpose => EffectiveSchedule::MacroTiled {
                     blocks: cell.scalar(),
@@ -10822,15 +10452,11 @@ mod campaign_owner {
                 ExtentField::Dot => EffectiveSchedule::DotClmulBarrett {
                     chunk: cell.scalar(),
                 },
-                _ => {
-                    let (schedule, context) = expected_m4rm_schedule(cell).unwrap();
-                    consumed = Some(context);
-                    schedule
-                }
+                _ => expected_m4rm_schedule(cell).unwrap(),
             };
             ExtentObservation {
                 schedule,
-                m4rm_consumed: consumed,
+
                 dedicated_pool_width: if cell.field == ExtentField::Soa {
                     Some(4)
                 } else {
@@ -10861,10 +10487,8 @@ mod campaign_owner {
                 OwnerCaseKind::Threshold { spec } => {
                     let (prepared, active_values) = forced_profile_for(*spec).unwrap();
                     let digests = forced_profile_digests(&prepared).unwrap();
-                    let (mut effective, capability) = expected_observation_contract(*spec).unwrap();
-                    if effective == "panel_width" {
-                        effective = "panel_width=4".to_owned();
-                    }
+                    let (effective, capability) = expected_observation_contract(*spec).unwrap();
+
                     OwnerEvidence::Threshold {
                         schema: RAW_WINDOWS.to_owned(),
                         ordinary_companions: OrdinaryCompanionConstants::observe(),
@@ -10998,15 +10622,19 @@ mod campaign_owner {
         #[allow(dead_code)]
         fn nondefault_m4rm() -> M4rmVector {
             M4rmVector {
-                wide_max_k: 4,
-                small_n_max_k: 4,
+                table_width: Some(4),
+                table_count: Some(4),
                 ..M4rmVector::conservative()
             }
         }
         #[allow(dead_code)]
         fn m4rm_elapsed(cell: &ExtentCell, reject_joint: bool) -> u64 {
             match cell.field {
-                ExtentField::M4rmWideCap | ExtentField::M4rmSmallCap => 100 * cell.scalar() as u64,
+                ExtentField::M4rmWidth | ExtentField::M4rmCount
+                    if cell.candidate == (ExtentCandidate::Scalar { value: 4 }) =>
+                {
+                    400
+                }
                 ExtentField::M4rmJoint
                     if matches!(
                         cell.candidate,
@@ -11043,7 +10671,7 @@ mod campaign_owner {
             });
             assert_eq!(
                 digest_tuple(b"extent-fixtures", digests),
-                "ee92070830e5955a563fa85079e7cd052732da8c98c59b2c3b4ae7598878aded"
+                "d771e5042abe02a29f6b2671915a9aecb0083832c25dd91ccd295df10030cd9c"
             );
         }
         #[test]
@@ -11119,8 +10747,8 @@ mod campaign_owner {
             let (section, decisions) = decide_owner(&input).unwrap();
             assert_eq!(decisions.proposed_m4rm, proposed);
             assert_eq!(decisions.joint_m4rm.selected, proposed);
-            assert_eq!(section.m4rm().wide_max_k(), 4);
-            assert_eq!(section.m4rm().small_n_max_k(), 4);
+            assert_eq!(section.m4rm().table_width(), Some(4));
+            assert_eq!(section.m4rm().table_count(), Some(4));
         }
         #[test]
         fn accepted_owner_falls_back_as_a_whole_after_one_joint_shape_fails() {
@@ -11144,7 +10772,7 @@ mod campaign_owner {
         fn accepted_owner_rejects_a_joint_vector_inconsistent_with_one_factor_evidence() {
             require_simd_arm(simd_backend());
             let wrong = M4rmVector {
-                wide_max_k: 5,
+                table_width: Some(5),
                 ..nondefault_m4rm()
             };
             let (request, manifest, bundle) =
@@ -11486,7 +11114,7 @@ mod campaign_owner {
                 serde_json::to_value(CoreTuningCodec::encode_body(&reopened.section).unwrap())
                     .unwrap();
             let present = flatten_selectors(&encoded).unwrap();
-            assert_eq!(present.len(), CORE_FIELDS);
+            assert_eq!(present.len(), CORE_FIELDS - M4RM_FIELDS.len());
             assert!(present.iter().all(|leaf| decisions
                 .measured
                 .contains(&format!("{}.{}", leaf.family, leaf.field))));
@@ -11722,12 +11350,12 @@ mod campaign_owner {
             fresh_probe(scalar_cell(ExtentField::Soa, 4096));
         }
         #[test]
-        fn extent_m4rm_fresh_probe_proves_consumed_budget_and_rowwise_schedule() {
-            fresh_probe(scalar_cell(ExtentField::M4rmDefaultBytes, 16384));
+        fn extent_m4rm_fresh_probe_proves_consumed_width() {
+            fresh_probe(scalar_cell(ExtentField::M4rmWidth, 6));
         }
         #[test]
-        fn extent_m4rm_small_n_fresh_probe_uses_shared_fixture_identity() {
-            fresh_probe(scalar_cell(ExtentField::M4rmSmallCap, 4));
+        fn extent_m4rm_fresh_probe_uses_shared_fixture_identity() {
+            fresh_probe(scalar_cell(ExtentField::M4rmCount, 4));
         }
         #[test]
         fn extent_trsm_fresh_probe_proves_quiet_timing_subtree() {
@@ -11772,7 +11400,7 @@ mod campaign_owner {
         #[test]
         fn extent_grid_adds_exactly_the_declared_cells_and_codec_leaves() {
             let cells = extent_cells();
-            assert_eq!(cells.len(), 372);
+            assert_eq!(cells.len(), 294);
             assert_eq!(
                 cells
                     .iter()
@@ -11783,9 +11411,12 @@ mod campaign_owner {
             assert_eq!(cells.len() + EXPECTED_GRID_ARM_CELLS + 24, CORE_CELLS);
             let measured = measured_inventory().unwrap();
             assert_eq!(measured.len(), CORE_FIELDS);
-            let all = complete_selector_value(&CoreTuning::CONSERVATIVE).unwrap();
+            let all = complete_selector_value(&inventory_section()).unwrap();
             let leaves = flatten_selectors(&all).unwrap();
-            assert_eq!(leaves.len(), EXPECTED_CORE_SCHEMA_FIELDS);
+            assert_eq!(
+                leaves.len(),
+                EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len()
+            );
             assert_eq!(
                 leaves
                     .iter()
@@ -11809,28 +11440,23 @@ mod campaign_owner {
                 let expected = same_shape[0].seed_inventory();
                 assert!(same_shape.iter().all(|c| c.seed_inventory() == expected));
             }
-            let mut wide = cells
+            let seeds: Vec<_> = M4RM_FIELDS
                 .iter()
-                .find(|c| c.field == ExtentField::M4rmWideCap)
-                .unwrap()
-                .clone();
-            let budget = cells
-                .iter()
-                .find(|c| c.field == ExtentField::M4rmDefaultBytes)
-                .unwrap();
-            assert_eq!(wide.seed_inventory(), budget.seed_inventory());
-            wide.shape_index = 3;
-            let middle = cells
-                .iter()
-                .find(|c| c.field == ExtentField::M4rmMidBytes)
-                .unwrap();
-            assert_eq!(wide.seed_inventory(), middle.seed_inventory());
+                .map(|field| {
+                    cells
+                        .iter()
+                        .find(|c| c.field == *field)
+                        .unwrap()
+                        .seed_inventory()
+                })
+                .collect();
+            assert!(seeds.windows(2).all(|pair| pair[0] == pair[1]));
         }
 
         #[test]
         fn owner_rejects_every_mutated_m4rm_schedule_component() {
             let request = request();
-            let cell = scalar_cell(ExtentField::M4rmDefaultBytes, 16384);
+            let cell = scalar_cell(ExtentField::M4rmWidth, 6);
             let case =
                 OwnerCase::new(&request, OwnerCaseKind::Extent { cell }, Task::Probe).unwrap();
             let unit = LaunchUnit::new(
@@ -11843,16 +11469,9 @@ mod campaign_owner {
             let result = synthetic_result(&case, 1000);
             validate_result(&unit, &result, false).unwrap();
             let mutations = [
-                ("/schedule/tier", serde_json::json!("small_n")),
-                ("/schedule/panel_width", serde_json::json!(2)),
-                ("/schedule/c_update", serde_json::json!("tiled")),
-                ("/m4rm_consumed/band", serde_json::json!("wide")),
-                ("/m4rm_consumed/table_bytes", serde_json::json!(32768)),
-                ("/m4rm_consumed/panel_width_cap", serde_json::json!(4)),
-                (
-                    "/m4rm_consumed/tiled_stride_admitted",
-                    serde_json::json!(true),
-                ),
+                ("/schedule/table_width", serde_json::json!(2)),
+                ("/schedule/table_count", serde_json::json!(0)),
+                ("/schedule/row_block", serde_json::json!(0)),
             ];
             for (path, value) in mutations {
                 let mut changed = result.clone();
@@ -11863,40 +11482,33 @@ mod campaign_owner {
                     assert_ne!(*target, value, "mutation must change {path}");
                     *target = value.clone();
                 }
-                match serde_json::from_value::<OwnerEvidence>(payload) {
-                    Ok(evidence) => {
-                        changed.payload = CanonicalJson::from_serializable(&evidence).unwrap();
-                        assert!(
-                            validate_result(&unit, &changed, false).is_err(),
-                            "accepted changed {path}"
-                        );
-                    }
-                    Err(_) => assert_eq!(
-                        path, "/schedule/c_update",
-                        "only the closed C-update vocabulary mutation fails decoding"
-                    ),
-                }
+                let evidence = serde_json::from_value::<OwnerEvidence>(payload).unwrap();
+                changed.payload = CanonicalJson::from_serializable(&evidence).unwrap();
+                assert!(
+                    validate_result(&unit, &changed, false).is_err(),
+                    "accepted changed {path}"
+                );
             }
         }
 
         #[test]
-        fn m4rm_rejects_an_alternate_in_range_panel_width() {
-            let cell = scalar_cell(ExtentField::M4rmDefaultBytes, 16384);
+        fn m4rm_rejects_an_alternate_in_range_table_width() {
+            let cell = scalar_cell(ExtentField::M4rmWidth, 6);
             let mut observation = synthetic_observation(&cell);
             let (_, k, n) = cell.dimensions();
             let section = cell.section().unwrap();
             let route =
                 gf2_core::alg::m4rm::m4rm_schedule_route_for_selectors(section.m4rm(), k, n);
-            let EffectiveSchedule::M4rm { panel_width, .. } = &mut observation.schedule else {
+            let EffectiveSchedule::M4rm { table_width, .. } = &mut observation.schedule else {
                 unreachable!()
             };
-            *panel_width = route.panel_width();
+            *table_width = route.table_width();
             validate_extent_observation(&cell, &observation).unwrap();
-            let EffectiveSchedule::M4rm { panel_width, .. } = &mut observation.schedule else {
+            let EffectiveSchedule::M4rm { table_width, .. } = &mut observation.schedule else {
                 unreachable!()
             };
-            *panel_width = if *panel_width == 2 { 3 } else { 2 };
-            assert!(*panel_width <= route.panel_width_cap());
+            *table_width = if *table_width == 2 { 3 } else { 2 };
+
             assert!(validate_extent_observation(&cell, &observation).is_err());
         }
 

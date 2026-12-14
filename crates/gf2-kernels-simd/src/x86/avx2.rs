@@ -2,9 +2,6 @@
 use crate::LogicalFns;
 use core::arch::x86_64::*;
 
-const M4RM_TILE_ROWS: usize = 8;
-const M4RM_TILE_WORDS: usize = 4;
-
 /// # Safety
 ///
 /// `ptr` is valid for a 32-byte read at any alignment, nothing writes those
@@ -119,6 +116,27 @@ unsafe fn xor_full_vectors<const N: usize>(
             a = _mm256_xor_si256(a, loadu(source.add(at).cast()));
         }
         storeu(dst.add(at).cast(), a);
+    }
+}
+
+/// # Safety
+///
+/// The host supports AVX2, `group.check(rows.len())` passed and `N == group.count`.
+#[target_feature(enable = "avx2")]
+unsafe fn avx2_xor_product_rows<const N: usize>(rows: &mut [u64], group: crate::ProductRows<'_>) {
+    let (first, shift) = (group.start / 64, group.start % 64);
+    for (row, left) in rows
+        .chunks_exact_mut(group.stride)
+        .zip(group.left.chunks_exact(group.left_stride))
+    {
+        let pattern = crate::table_rows::window(&left[first..], shift);
+        // SAFETY: For i < N the masked index selects a complete entry in table i.
+        // Each entry has row.len() words and cannot overlap the exclusive row.
+        unsafe {
+            let sources =
+                core::array::from_fn(|i| group.tables.as_ptr().add(group.offset(pattern, i)));
+            xor_sources_raw::<N>(row.as_mut_ptr(), sources, group.stride);
+        }
     }
 }
 
@@ -292,179 +310,6 @@ unsafe fn avx2_xor_table_rows_indexed(
                 suffix,
             );
         }
-    }
-}
-
-/// # Safety
-///
-/// The host supports AVX2 and `src` holds at least 16 words. The references
-/// carry pointer validity and exclusive access to `acc`; the four 32-byte
-/// loads and stores stay inside those 16 words.
-#[target_feature(enable = "avx2")]
-unsafe fn avx2_m4rm_gray_xor16(acc: &mut [[u64; 8]; 2], src: &[u64]) {
-    debug_assert!(src.len() >= 16);
-    let acc_ptr = acc.as_mut_ptr() as *mut u8;
-    let src_ptr = src.as_ptr() as *const u8;
-    let mut i = 0usize;
-    while i < 4 {
-        let off = (i * 32) as isize;
-        let a = loadu(acc_ptr.offset(off));
-        let b = loadu(src_ptr.offset(off));
-        storeu(acc_ptr.offset(off), _mm256_xor_si256(a, b));
-        i += 1;
-    }
-}
-
-/// AVX2 full Gray-code table build for stride_words == 4 (256-bit rows).
-///
-/// One YMM register holds the running accumulator; each Gray step is a single
-/// load + XOR + store. The Gray-walk control (curr_gray, flipped bit) is scalar
-/// and matrix-data-independent, so it stays out of the SIMD critical path.
-///
-/// # Safety
-///
-/// The host supports AVX2. `stride_words` is 4, `table_size` is a power of
-/// two, `buffer` holds at least `table_size * stride_words` words and `panel`
-/// at least `valid_rows * stride_words`, neither product overflowing. Every
-/// store then targets a Gray index below `table_size` and every load a panel
-/// row below `valid_rows`. The references carry pointer validity and exclusive
-/// access to `buffer`.
-#[target_feature(enable = "avx2")]
-unsafe fn avx2_m4rm_gray_build4(
-    buffer: &mut [u64],
-    panel: &[u64],
-    stride_words: usize,
-    table_size: usize,
-    valid_rows: usize,
-) {
-    debug_assert_eq!(stride_words, 4);
-    debug_assert!(buffer.len() >= table_size * stride_words);
-    debug_assert!(panel.len() >= valid_rows * stride_words);
-    let buf = buffer.as_mut_ptr() as *mut u8;
-    let pan = panel.as_ptr() as *const u8;
-
-    // Entry 0 is the zero vector.
-    let zero = _mm256_setzero_si256();
-    storeu(buf, zero);
-
-    let mut acc = zero;
-    let mut prev_gray = 0usize;
-    let mut i = 1usize;
-    while i < table_size {
-        let curr_gray = i ^ (i >> 1);
-        let bit_pos = (prev_gray ^ curr_gray).trailing_zeros() as usize;
-        if bit_pos < valid_rows {
-            let row = loadu(pan.add(bit_pos * 32));
-            acc = _mm256_xor_si256(acc, row);
-        }
-        storeu(buf.add(curr_gray * 32), acc);
-        prev_gray = curr_gray;
-        i += 1;
-    }
-}
-
-/// AVX2 full Gray-code table build for stride_words == 8 (512-bit rows).
-///
-/// Two YMM accumulators cover the 8-word row; identical Gray-walk control flow
-/// to the stride-4 builder.
-///
-/// # Safety
-///
-/// As [`avx2_m4rm_gray_build4`], with `stride_words` equal to 8.
-#[target_feature(enable = "avx2")]
-unsafe fn avx2_m4rm_gray_build8(
-    buffer: &mut [u64],
-    panel: &[u64],
-    stride_words: usize,
-    table_size: usize,
-    valid_rows: usize,
-) {
-    debug_assert_eq!(stride_words, 8);
-    debug_assert!(buffer.len() >= table_size * stride_words);
-    debug_assert!(panel.len() >= valid_rows * stride_words);
-    let buf = buffer.as_mut_ptr() as *mut u8;
-    let pan = panel.as_ptr() as *const u8;
-
-    let zero = _mm256_setzero_si256();
-    storeu(buf, zero);
-    storeu(buf.add(32), zero);
-
-    let mut acc0 = zero;
-    let mut acc1 = zero;
-    let mut prev_gray = 0usize;
-    let mut i = 1usize;
-    while i < table_size {
-        let curr_gray = i ^ (i >> 1);
-        let bit_pos = (prev_gray ^ curr_gray).trailing_zeros() as usize;
-        if bit_pos < valid_rows {
-            let base = bit_pos * 64;
-            acc0 = _mm256_xor_si256(acc0, loadu(pan.add(base)));
-            acc1 = _mm256_xor_si256(acc1, loadu(pan.add(base + 32)));
-        }
-        let dst = buf.add(curr_gray * 64);
-        storeu(dst, acc0);
-        storeu(dst.add(32), acc1);
-        prev_gray = curr_gray;
-        i += 1;
-    }
-}
-
-/// # Safety
-///
-/// The host supports AVX2. `c_block` holds at least `8 * stride_words` words,
-/// `word_start + 4 <= stride_words`, and `table_buffer` holds the four words
-/// from `idx[r] * stride_words + word_start` for every row `r`. The references
-/// carry pointer validity and exclusive access to `c_block`.
-#[target_feature(enable = "avx2")]
-unsafe fn avx2_m4rm_tile8x4(
-    c_block: &mut [u64],
-    stride_words: usize,
-    word_start: usize,
-    table_buffer: &[u64],
-    idx: &[usize; M4RM_TILE_ROWS],
-) {
-    debug_assert!(c_block.len() >= 8 * stride_words);
-    debug_assert!(word_start + 4 <= stride_words);
-
-    let c = c_block.as_mut_ptr();
-    let table = table_buffer.as_ptr();
-    let load_c = |row: usize| loadu(c.add(row * stride_words + word_start).cast::<u8>());
-    let load_t = |row: usize| loadu(table.add(idx[row] * stride_words + word_start).cast::<u8>());
-
-    let acc0 = _mm256_xor_si256(load_c(0), load_t(0));
-    let acc1 = _mm256_xor_si256(load_c(1), load_t(1));
-    let acc2 = _mm256_xor_si256(load_c(2), load_t(2));
-    let acc3 = _mm256_xor_si256(load_c(3), load_t(3));
-    let acc4 = _mm256_xor_si256(load_c(4), load_t(4));
-    let acc5 = _mm256_xor_si256(load_c(5), load_t(5));
-    let acc6 = _mm256_xor_si256(load_c(6), load_t(6));
-    let acc7 = _mm256_xor_si256(load_c(7), load_t(7));
-
-    storeu(c.add(word_start).cast::<u8>(), acc0);
-    storeu(c.add(stride_words + word_start).cast::<u8>(), acc1);
-    storeu(c.add(2 * stride_words + word_start).cast::<u8>(), acc2);
-    storeu(c.add(3 * stride_words + word_start).cast::<u8>(), acc3);
-    storeu(c.add(4 * stride_words + word_start).cast::<u8>(), acc4);
-    storeu(c.add(5 * stride_words + word_start).cast::<u8>(), acc5);
-    storeu(c.add(6 * stride_words + word_start).cast::<u8>(), acc6);
-    storeu(c.add(7 * stride_words + word_start).cast::<u8>(), acc7);
-}
-
-/// # Safety
-///
-/// As [`avx2_m4rm_tile8x4`] for every `word_start` that is a multiple of four
-/// with `word_start + 4 <= stride_words`.
-#[target_feature(enable = "avx2")]
-unsafe fn avx2_m4rm_tile8xn(
-    c_block: &mut [u64],
-    stride_words: usize,
-    table_buffer: &[u64],
-    idx: &[usize; M4RM_TILE_ROWS],
-) {
-    let mut word_start = 0usize;
-    while word_start + M4RM_TILE_WORDS <= stride_words {
-        avx2_m4rm_tile8x4(c_block, stride_words, word_start, table_buffer, idx);
-        word_start += M4RM_TILE_WORDS;
     }
 }
 
@@ -1131,6 +976,23 @@ pub(crate) fn fns() -> LogicalFns {
             }
         }
     }
+    fn xor_product_rows_fn(rows: &mut [u64], group: crate::ProductRows<'_>) {
+        group.check(rows.len());
+        // SAFETY: The detected bundle requires AVX2. The check bounds count
+        // to the eight specializations and validates both operands and tables.
+        unsafe {
+            match group.count {
+                1 => avx2_xor_product_rows::<1>(rows, group),
+                2 => avx2_xor_product_rows::<2>(rows, group),
+                3 => avx2_xor_product_rows::<3>(rows, group),
+                4 => avx2_xor_product_rows::<4>(rows, group),
+                5 => avx2_xor_product_rows::<5>(rows, group),
+                6 => avx2_xor_product_rows::<6>(rows, group),
+                7 => avx2_xor_product_rows::<7>(rows, group),
+                _ => avx2_xor_product_rows::<8>(rows, group),
+            }
+        }
+    }
     fn extend_table_rows_fn(table: &mut [u64], table_stride: usize, bit: usize, pivot: &[u64]) {
         let rows = crate::table_rows::checked_extend(table.len(), table_stride, bit, pivot.len());
         // SAFETY: the bundle requires AVX2, and `checked_extend` established
@@ -1190,112 +1052,6 @@ pub(crate) fn fns() -> LogicalFns {
                 _ => with_tables!(8),
             }
         }
-    }
-    fn m4rm_gray_xor16_fn(acc: &mut [[u64; 8]; 2], src: &[u64]) {
-        assert!(
-            src.len() >= 16,
-            "m4rm_gray_xor16: src must contain at least 16 words"
-        );
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
-        // The assertion above gives the 16 source words.
-        unsafe { avx2_m4rm_gray_xor16(acc, src) }
-    }
-    fn m4rm_gray_build4_fn(
-        buffer: &mut [u64],
-        panel: &[u64],
-        stride_words: usize,
-        table_size: usize,
-        valid_rows: usize,
-    ) {
-        assert_eq!(stride_words, 4, "m4rm_gray_build4: stride_words must be 4");
-        crate::m4rm::assert_gray_build_lengths(
-            "m4rm_gray_build4",
-            buffer.len(),
-            panel.len(),
-            stride_words,
-            table_size,
-            valid_rows,
-        );
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
-        // The assertions above fix the stride, require a power-of-two
-        // `table_size` and bound both buffers with checked products.
-        unsafe { avx2_m4rm_gray_build4(buffer, panel, stride_words, table_size, valid_rows) }
-    }
-    fn m4rm_gray_build8_fn(
-        buffer: &mut [u64],
-        panel: &[u64],
-        stride_words: usize,
-        table_size: usize,
-        valid_rows: usize,
-    ) {
-        assert_eq!(stride_words, 8, "m4rm_gray_build8: stride_words must be 8");
-        crate::m4rm::assert_gray_build_lengths(
-            "m4rm_gray_build8",
-            buffer.len(),
-            panel.len(),
-            stride_words,
-            table_size,
-            valid_rows,
-        );
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
-        // The assertions above fix the stride, require a power-of-two
-        // `table_size` and bound both buffers with checked products.
-        unsafe { avx2_m4rm_gray_build8(buffer, panel, stride_words, table_size, valid_rows) }
-    }
-    fn m4rm_tile8x4_fn(
-        c_block: &mut [u64],
-        stride_words: usize,
-        word_start: usize,
-        table_buffer: &[u64],
-        idx: &[usize; M4RM_TILE_ROWS],
-    ) {
-        assert!(
-            m4rm_c_block_covers_rows(c_block.len(), stride_words),
-            "m4rm_tile8x4: c_block must contain 8 rows of stride_words words"
-        );
-        assert!(
-            word_start
-                .checked_add(M4RM_TILE_WORDS)
-                .is_some_and(|end| end <= stride_words),
-            "m4rm_tile8x4: word_start + 4 must be within stride_words"
-        );
-        assert!(
-            m4rm_table_rows_cover(
-                table_buffer.len(),
-                stride_words,
-                word_start,
-                M4RM_TILE_WORDS,
-                idx,
-            ),
-            "m4rm_tile8x4: table_buffer must cover all indexed 8x4 table rows"
-        );
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
-        // The three assertions above are the kernel's length conditions.
-        unsafe { avx2_m4rm_tile8x4(c_block, stride_words, word_start, table_buffer, idx) }
-    }
-    fn m4rm_tile8xn_fn(
-        c_block: &mut [u64],
-        stride_words: usize,
-        table_buffer: &[u64],
-        idx: &[usize; M4RM_TILE_ROWS],
-    ) {
-        assert!(
-            m4rm_c_block_covers_rows(c_block.len(), stride_words),
-            "m4rm_tile8xn: c_block must contain 8 rows of stride_words words"
-        );
-
-        let full_words = stride_words / M4RM_TILE_WORDS * M4RM_TILE_WORDS;
-        if full_words == 0 {
-            return;
-        }
-        assert!(
-            m4rm_table_rows_cover(table_buffer.len(), stride_words, 0, full_words, idx),
-            "m4rm_tile8xn: table_buffer must cover all indexed 8xN table rows"
-        );
-        // SAFETY: `detect_x86` returns this bundle only after detecting AVX2.
-        // The assertions above cover `c_block` and every table row up to
-        // `full_words`, which bounds each tile the kernel visits.
-        unsafe { avx2_m4rm_tile8xn(c_block, stride_words, table_buffer, idx) }
     }
     fn not_fn(dst: &mut [u64]) {
         if dst.is_empty() {
@@ -1419,15 +1175,11 @@ pub(crate) fn fns() -> LogicalFns {
         or_fn,
         xor_fn,
         xor_sources_fn,
+        xor_product_rows_fn,
         extend_table_rows_fn,
         xor_table_rows_fn,
         xor_table_rows_indexed_fn,
         xor_table_rows_accumulate_fn,
-        m4rm_gray_xor16_fn,
-        m4rm_gray_build4_fn,
-        m4rm_gray_build8_fn,
-        m4rm_tile8x4_fn,
-        m4rm_tile8xn_fn,
         not_fn,
         popcnt_fn,
         and_popcnt_fn,
@@ -1448,38 +1200,6 @@ pub(crate) fn fns() -> LogicalFns {
         shift_left_words_fn,
         shift_right_words_fn,
     }
-}
-
-#[inline]
-fn m4rm_c_block_covers_rows(c_block_len: usize, stride_words: usize) -> bool {
-    stride_words
-        .checked_mul(M4RM_TILE_ROWS)
-        .is_some_and(|required| c_block_len >= required)
-}
-
-#[inline]
-fn m4rm_table_rows_cover(
-    table_len: usize,
-    stride_words: usize,
-    word_start: usize,
-    word_count: usize,
-    idx: &[usize; M4RM_TILE_ROWS],
-) -> bool {
-    if word_count == 0 {
-        return true;
-    }
-    match word_start.checked_add(word_count) {
-        Some(end) if end <= stride_words => {}
-        _ => return false,
-    }
-
-    idx.iter().all(|&entry| {
-        entry
-            .checked_mul(stride_words)
-            .and_then(|base| base.checked_add(word_start))
-            .and_then(|start| start.checked_add(word_count))
-            .is_some_and(|end| end <= table_len)
-    })
 }
 
 #[cfg(test)]
@@ -1671,24 +1391,5 @@ mod tests {
             );
             assert_eq!(expected, actual, "lo {lo}");
         }
-    }
-
-    #[test]
-    fn test_m4rm_table_rows_cover_accepts_valid_tile() {
-        let idx = [0, 1, 2, 3, 4, 5, 6, 7];
-        assert!(m4rm_table_rows_cover(8 * 16, 16, 12, 4, &idx));
-        assert!(m4rm_table_rows_cover(8 * 16, 16, 0, 16, &idx));
-    }
-
-    #[test]
-    fn test_m4rm_table_rows_cover_rejects_short_buffer() {
-        let idx = [0, 1, 2, 3, 4, 5, 6, 7];
-        assert!(!m4rm_table_rows_cover(8 * 16 - 1, 16, 12, 4, &idx));
-    }
-
-    #[test]
-    fn test_m4rm_table_rows_cover_rejects_overflowing_index() {
-        let idx = [usize::MAX, 1, 2, 3, 4, 5, 6, 7];
-        assert!(!m4rm_table_rows_cover(8 * 16, 16, 0, 4, &idx));
     }
 }

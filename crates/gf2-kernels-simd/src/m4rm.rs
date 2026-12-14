@@ -114,11 +114,9 @@ pub mod contract {
         pub build: Build<'a>,
     }
 
-    /// Every builder this crate publishes: the portable reference at strides
-    /// on both sides of the specialized widths, and each specialized builder
-    /// of the detected bundle. The reference is always present.
+    /// The portable reference at representative word strides.
     pub fn kernel_builders() -> Vec<Builder<'static>> {
-        let mut builders: Vec<Builder<'static>> = [1usize, 4, 5, 8, 16]
+        [1usize, 4, 5, 8, 16]
             .into_iter()
             .map(|stride_words| Builder {
                 label: format!("m4rm_gray_build_scalar, stride {stride_words}"),
@@ -127,26 +125,7 @@ pub mod contract {
                 takes_sizes: true,
                 build: &m4rm_gray_build_scalar,
             })
-            .collect();
-        static DETECTED: std::sync::OnceLock<Option<crate::LogicalFns>> =
-            std::sync::OnceLock::new();
-        if let Some(fns) = DETECTED.get_or_init(crate::detect) {
-            builders.push(Builder {
-                label: "m4rm_gray_build4, stride 4".to_owned(),
-                panic_prefix: "m4rm_gray_build4",
-                stride_words: 4,
-                takes_sizes: true,
-                build: &fns.m4rm_gray_build4_fn,
-            });
-            builders.push(Builder {
-                label: "m4rm_gray_build8, stride 8".to_owned(),
-                panic_prefix: "m4rm_gray_build8",
-                stride_words: 8,
-                takes_sizes: true,
-                build: &fns.m4rm_gray_build8_fn,
-            });
-        }
-        builders
+            .collect()
     }
 
     const SENTINEL: u64 = 0xA5A5_5A5A_A5A5_5A5A;
