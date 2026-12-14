@@ -417,7 +417,6 @@ pub(super) fn gemm_packed(
     let stride = b.len() / k;
     debug_assert!(stride >= n && stride * k == b.len());
     let fns = crate::gf256_region(scalar_only);
-    let strip = fns.gemm_strip;
     let kernel = fns.gemm_block;
     let multiply = |start: usize, output: &mut [u8]| {
         for depth_start in (0..k).step_by(blocking.depth()) {
@@ -444,7 +443,7 @@ pub(super) fn gemm_packed(
         let grain = row_grain(
             shape,
             blocking,
-            strip,
+            fns.gemm_strip,
             crate::tuning::active().gemm().gf256_gemm_row_grain(),
         );
         if grain < m {
@@ -460,11 +459,13 @@ pub(super) fn gemm_packed(
     #[cfg(any(not(feature = "parallel"), verify_lean))]
     multiply(0, c);
     #[cfg(any(test, feature = "test-support"))]
-    LAST_GF256_GEMM_ROUTE.set(Some(if strip > 1 && n.min(blocking.width()) >= strip {
-        Gf256GemmRoute::Vector
-    } else {
-        Gf256GemmRoute::Scalar
-    }));
+    LAST_GF256_GEMM_ROUTE.set(Some(
+        if fns.gemm_strip > 1 && n.min(blocking.width()) >= fns.gemm_strip {
+            Gf256GemmRoute::Vector
+        } else {
+            Gf256GemmRoute::Scalar
+        },
+    ));
 }
 
 fn aligned_bytes(storage: &mut [u8], len: usize, strip: usize) -> &mut [u8] {
