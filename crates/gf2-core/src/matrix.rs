@@ -1704,6 +1704,23 @@ mod tests {
     }
 
     #[test]
+    fn tall_rref_returns_compact_storage() {
+        use crate::PivotOrder;
+
+        for cols in [0, 1, 63, 64, 65] {
+            let input = BitMatrix::random_seeded(257, cols, 91);
+            let check = |matrix: &BitMatrix| {
+                assert_eq!(matrix.data.len(), input.data.len());
+                assert!(matrix.data.capacity() <= input.data.capacity());
+            };
+            check(&input.rref().0);
+            for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
+                check(&input.rref_with_order(order).matrix);
+            }
+        }
+    }
+
+    #[test]
     fn truncate_rows_keeps_the_prefix_and_allocation() {
         for cols in [0, 1, 63, 64, 65] {
             let mut original = BitMatrix::ones(5, cols);
