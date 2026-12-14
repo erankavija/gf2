@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 # Diagnostic runs of @/issue/ddb90ffb, the GF(2^8) square product against
-# M4RIE at orders 1024-4096.
+# M4RIE at orders 1024-4096, and the go/no-go part `req01` of @/issue/49c91433
+# under the rule of ddb90ffb's recommendation.
 #
 # Usage: gf256-gap.sh --list | build | PART. CPUS (a taskset list; one CPU for
 # every part but `slot`) is required for every timed part. Each part writes
 # its output, held-clock lines included, to
-# $GF2_EXT_ROOT/ddb90ffb/runs/PART-<UTC time>.txt and echoes it. The
-# reference parts read the staged images and drivers of @/issue/3d593744 from
-# REF_STAGE (default $GF2_EXT_ROOT/3d593744).
+# $GF2_EXT_ROOT/ISSUE/runs/PART-<UTC time>.txt and echoes it, ISSUE being
+# 49c91433 for `req01` and ddb90ffb otherwise. The reference parts read the
+# staged images and drivers of @/issue/3d593744 from REF_STAGE (default
+# $GF2_EXT_ROOT/3d593744). PROBE names the probe executable (default the
+# checkout's release build). GF2_CLOCK_UNHELD=1 runs outside the benchmark
+# window with the clock policy as found; such output is an indication.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
-probe="$root/target/release/examples/gf256-gap-probe"
+probe=${PROBE:-$root/target/release/examples/gf256-gap-probe}
 tools="$here/gf256-gap-tools.py"
 lookup=$(git -C "$root" ls-files -- ':(glob)**/repository_files.py')
 held="$root/$(cd "$root" && python3 "$root/$lookup" file with-held-clock.sh)"
@@ -60,6 +64,7 @@ case "$part" in
     echo "blm: M4RIE sliced Karatsuba, sliced-blm-direct and sliced-blm-djb on four builds, two rounds"
     echo "thp: anonymous huge-page backing of the probe during a 4096 block run"
     echo "slot: multi-worker slot (CPUS a list, workers 1, 6, 12; under 290 s)"
+    echo "req01: closure screen, then three rounds of the selected M4RIE reference, the serial sliced route, M4RI auto and the BitMatrix product at 2048 and 4096, and the sliced route and default gemm at 1024; reduced to the go/no-go verdict"
     exit 0
     ;;
   build)
@@ -69,7 +74,9 @@ case "$part" in
 esac
 : "${CPUS:?CPUS names the taskset list}"
 ref=${REF_STAGE:-${GF2_EXT_ROOT:?GF2_EXT_ROOT names the measurement root}/3d593744}
-out="${GF2_EXT_ROOT:?GF2_EXT_ROOT names the measurement root}/ddb90ffb/runs"
+issue=ddb90ffb
+[[ $part == req01 ]] && issue=49c91433
+out="${GF2_EXT_ROOT:?GF2_EXT_ROOT names the measurement root}/$issue/runs"
 mkdir -p "$out"
 log="$out/$part-$(date -u +%Y%m%dT%H%M%SZ).txt"
 exec > >(tee "$log") 2>&1
@@ -141,5 +148,27 @@ case "$part" in
       done
     done
     echo "## elapsed_s=$((SECONDS - start))" ;;
+  req01)
+    # The screen's selection is fixed before the first round.
+    screen=$(for n in 2048 4096; do for b in default m4ri-nosse2 m4ri-l2-256k m4ri-l2-1m; do
+      for c in sliced-karatsuba sliced-blm-direct; do reference m4rie "$b" 285 "$n" "$c" 3; done
+    done; done 2>&1)
+    selection=$(python3 "$tools" screen <<<"$screen")
+    raw="${log%.txt}-raw.txt"
+    {
+      printf '%s\n%s\n' "$screen" "$selection"
+      for round in 1 2 3; do
+        echo "## round $round"
+        while read -r _ n b c _; do
+          reference m4rie "$b" 285 "$n" "$c" 3
+          g sliced "$n" 0 3
+          reference m4ri "$b" 2 "$n" auto 3
+          g binary "$n" 3
+        done <<<"$selection"
+        g sliced 1024 0 3
+        g auto 1024 3
+      done
+    } 2>&1 | tee "$raw"
+    python3 "$tools" req01 "$raw" ;;
   *) echo "unknown part $part; see --list" >&2; exit 2 ;;
 esac
