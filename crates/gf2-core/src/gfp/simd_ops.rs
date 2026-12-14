@@ -1023,6 +1023,52 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     })
 }
 
+/// Unit lower substitution for byte primes. A Montgomery product with a
+/// canonical factor is an ordinary residue product, so each row sums the
+/// negated multiples of the solved rows in `u32` and reduces once per cell.
+/// Declines a stored non-unit diagonal and wider primes.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(super) fn fp_try_lower_leaf<const P: u64>(
+    a: &crate::field::matrix::MatView<'_, Fp<P>>,
+    b: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
+    diagonal: crate::field::matrix::UnitDiag,
+) -> bool {
+    const CELLS: usize = 64;
+    let m = a.rows();
+    let top = P.saturating_sub(1);
+    if P > 251
+        || (m as u64).saturating_mul(top * top) + top > u64::from(u32::MAX)
+        || (diagonal == crate::field::matrix::UnitDiag::Stored
+            && (0..m).any(|i| !a.get(i, i).is_one()))
+    {
+        return false;
+    }
+    let n = b.cols();
+    for k in 1..m {
+        let (solved, mut rest) = b.reborrow().split_rows_mut(k);
+        let solved = solved.as_view();
+        let row = rest.row_slice_mut(0);
+        for start in (0..n).step_by(CELLS) {
+            let cells = &mut row[start..n.min(start + CELLS)];
+            let mut sums = [0u32; CELLS];
+            for (sum, cell) in sums.iter_mut().zip(&*cells) {
+                *sum = cell.raw_storage() as u32;
+            }
+            for i in 0..k {
+                let scale = ((P - a.get(k, i).value()) % P) as u32;
+                let src = &solved.row_slice(i)[start..start + cells.len()];
+                for (sum, x) in sums.iter_mut().zip(src) {
+                    *sum += scale * x.raw_storage() as u32;
+                }
+            }
+            for (cell, &sum) in cells.iter_mut().zip(&sums) {
+                *cell = Fp::from_raw_storage(u64::from(sum % P as u32));
+            }
+        }
+    }
+    true
+}
+
 /// The buffers of [`fp_try_schur_update`], of the whole-product routes and of
 /// [`fp_try_ple_panel_base`], kept in a caller's elimination workspace.
 #[derive(Default)]
@@ -3864,6 +3910,63 @@ mod tests {
     }
 
     use crate::kernels::backend::contract::{assert_each, Implementation};
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn byte_prime_lower_leaf_matches_substitution() {
+        use crate::field::matrix::{FieldMatrix, UnitDiag};
+
+        fn check<const P: u64>() {
+            let max = Fp::<P>::new(P - 1);
+            for m in [1, 2, 7, 8, 9] {
+                for n in [0, 1, 63, 64, 65] {
+                    for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
+                        // Maximal residues below a unit or junk diagonal.
+                        let mut a = FieldMatrix::new(m, m, max);
+                        for i in 0..m {
+                            a.set(i, (i + 1) % m, Fp::new(i as u64 % P));
+                            if diagonal == UnitDiag::Stored {
+                                a.set(i, i, Fp::new(1));
+                            }
+                        }
+                        let mut b = FieldMatrix::new(m, n, max);
+                        for i in 0..m {
+                            for j in (i % 3..n).step_by(3) {
+                                b.set(i, j, Fp::new((i * n + j) as u64 % P));
+                            }
+                        }
+                        let mut want = b.clone();
+                        for i in 0..m {
+                            for k in i + 1..m {
+                                for j in 0..n {
+                                    let v = want.get(k, j) - a.get(k, i) * want.get(i, j);
+                                    want.set(k, j, v);
+                                }
+                            }
+                        }
+                        let mut got = b.clone();
+                        assert!(fp_try_lower_leaf(
+                            &a.submat(.., ..),
+                            &mut got.submat_mut(.., ..),
+                            diagonal
+                        ));
+                        assert_eq!(got, want, "P={P} m={m} n={n} {diagonal:?}");
+                    }
+                }
+            }
+            // A stored non-unit diagonal takes the generic loop.
+            let a = FieldMatrix::new(2, 2, max);
+            let mut b = FieldMatrix::new(2, 1, max);
+            assert!(!fp_try_lower_leaf(
+                &a.submat(.., ..),
+                &mut b.submat_mut(.., ..),
+                UnitDiag::Stored
+            ));
+        }
+        check::<3>();
+        check::<7>();
+        check::<251>();
+    }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
     #[test]
