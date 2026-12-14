@@ -9,6 +9,8 @@ a block, so the window cannot give a final unit another draw. run.jsonl
 retains every five-round reading. timed.json reports the final decisions.
 --locations takes a JSON object mapping the unit key to the code location
 of a count rise. Supply it on resume to complete D-59 without retiming.
+Outside the window, --locations reruns the decisions over the readings a
+window run recorded, and is refused if any selected unit lacks one.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
 Dense samples use a fixed call count per unit calibrated from the base count
@@ -231,6 +233,18 @@ def run_unit(args, wrapper, unit, count, log, rows):
     return ratios
 
 
+def unread(units, rows):
+    """Keys of units without a decided reading, or both attempts, at every alignment."""
+    missing = []
+    for unit in units:
+        for alignment in d37.ALIGNMENTS:
+            previous = [r for r in rows if r["unit"] == unit.key and r["alignment"] == alignment]
+            if len(previous) < 2 and not any(not r["undecided"] for r in previous):
+                missing.append(unit.key)
+                break
+    return missing
+
+
 def select_units(sample, counts, driver):
     selected = {unit.key: unit for unit in sample}
     incomplete = []
@@ -277,7 +291,8 @@ def main():
                      help="rehearse the schedule outside the window; measures nothing citable")
     args = cli.parse_args()
     held = os.environ.get("GF2_BENCH_WINDOW") == "1" and os.environ.get("GF2_CLOCK_UNHELD") != "1"
-    if not (held or args.dry):
+    decide_only = not (held or args.dry)
+    if decide_only and not (args.locations and (args.out / "run.jsonl").exists()):
         cli.error("requires a held-clock benchmark window or --dry")
     wrapper = None if args.dry else d37.ROOT / repository_files.live_file(d37.ROOT, "ccx1-bench-flock.sh")
     args.counts = args.counts.resolve()
@@ -319,9 +334,12 @@ def main():
                           placements=list(d37.ALIGNMENTS),
                           resume=None if args.driver == "dense" else resume,
                           **d37.DRIVERS[args.driver].timed_config)
+    rows = [row for row in rows if row.get("event") is None]
+    if decide_only and (missing := unread(args.units, rows)):
+        cli.error(f"requires a held-clock benchmark window: {len(missing)} units lack a "
+                  f"completed reading, first {missing[0]}")
     if resumed_counts:
         d37.append(log, event="count-resume", **resumed_counts)
-    rows = [row for row in rows if row.get("event") is None]
     args.view = d37.Views(arm=args.arms, out=args.out, cnt=args.counts)
     try:
         results = time_units(args, wrapper, by_key, locations, log, rows)

@@ -224,8 +224,9 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   fault layout.
   It applies the single rerun and placement test of D-43, the bimodality test
   of D-60, and D-59 for a split reading with a count rise. Supply the location
-  of the rise with `--locations`. `--dry` rehearses the line outside the window
-  and measures nothing citable.
+  of the rise with `--locations`; outside the window it re-decides the
+  readings a window run recorded, without timing. `--dry` rehearses the line
+  outside the window and measures nothing citable.
 
 For `--driver dense`, build from the checkout containing the committed guard
 harness. Both library revisions use those benchmark sources and the parallel

@@ -947,6 +947,46 @@ class WitnessRun(unittest.TestCase):
             result = json.loads((self.results / "timed.json").read_text())[row["unit"]]
             self.assertEqual((result["a6"], result["a7"], result["verdict"]), (2, 2, "block"))
 
+        # Outside the window, --locations re-decides the readings a window run recorded.
+        self.results = self.root / "split"
+
+        def split(args, wrapper, unit, fx, inputs, alignment, *rest):
+            return dict(ratio=1.2 if alignment == 6 else 1.0, undecided=False)
+
+        with (patch.object(timed, "measure", side_effect=split),
+              patch.object(subprocess, "check_output", run)):
+            self.run_timed(driver)
+        timed_json = self.results / "timed.json"
+        self.assertEqual(json.loads(timed_json.read_text())[ordered["unit"]]["verdict"],
+                         "needs-location")
+        locations = self.root / "locations.json"
+        locations.write_text(json.dumps({ordered["unit"]: "kernel"}))
+        argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts,
+                "--driver", driver, "--locations", locations]
+
+        def decide_only(results=self.results):
+            argv[3] = results
+            with (patch.object(timed, "measure", side_effect=AssertionError("retimed")),
+                  patch.object(sys, "argv", list(map(str, argv))),
+                  patch.dict(os.environ, GF2_BENCH_WINDOW="", GF2_CLOCK_UNHELD="1"),
+                  contextlib.redirect_stderr(io.StringIO()) as error):
+                try:
+                    timed.main()
+                except SystemExit:
+                    return error.getvalue()
+            return None
+
+        log = self.results / "run.jsonl"
+        recorded = log.read_text().splitlines()
+        self.assertIsNone(decide_only())
+        result = json.loads(timed_json.read_text())[ordered["unit"]]
+        self.assertEqual((result["location"], result["verdict"]), ("kernel", "D-59"))
+        appended = log.read_text().splitlines()[len(recorded):]
+        self.assertEqual([json.loads(row)["event"] for row in appended], ["decision"])
+        self.assertIn("requires a held-clock benchmark window", decide_only(self.root / "none"))
+        log.write_text("\n".join(recorded[:-1]) + "\n")
+        self.assertIn("lack a completed reading", decide_only())
+
     @contextlib.contextmanager
     def gfpn_fault_witness(self, fault_rate, invoked, *, faults_only=False):
         real_run = subprocess.run
