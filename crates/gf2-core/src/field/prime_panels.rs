@@ -1,9 +1,12 @@
-//! Compact PLE in binary64 column strips shared by RREF and triangular solves.
+//! Compact PLE in binary64 column strips shared by PLE, echelon forms and
+//! triangular solves over primes whose products stay exact in binary64.
 //!
 //! The recursion takes its arms from the word route's selectors: a column
 //! window splits at a strip boundary where [`ple_window`] would halve it, goes
 //! to the u16 panel kernel where [`ple_window`] would, and is otherwise
-//! factored by [`ple_window`] as a word matrix. A triangle at or below
+//! factored by [`ple_window`] as a word matrix. Without a panel lane the word
+//! route only halves windows and eliminates them column by column, which the
+//! strips do directly. A triangle at or below
 //! `triangular.base_case_max_dim()` rows is solved directly.
 use super::matrix::{FieldMatrix, ObservationPolicy, RecordObservations, SchurProduct};
 use super::ple::{ple_window, PleWidths};
@@ -76,7 +79,9 @@ enum Triangle {
 #[derive(Clone, Copy)]
 struct Solver<'a> {
     update: Update,
-    inv: &'a [u16],
+    p: u64,
+    // The inverse of the pivot of each solved row.
+    pivot_inv: &'a [u64],
     base_case_max_dim: usize,
 }
 
@@ -103,7 +108,12 @@ fn solve_rows(
     rows: Range<usize>,
     tri: Triangle,
 ) {
-    let Solver { update, inv, .. } = solver;
+    let Solver {
+        update,
+        p,
+        pivot_inv,
+        ..
+    } = solver;
     if rhs.is_empty() {
         return;
     }
@@ -116,7 +126,7 @@ fn solve_rows(
             };
             let scale = match tri {
                 Triangle::UnitLower => 1,
-                Triangle::Upper => u64::from(inv[coeff(i, i) as usize]),
+                Triangle::Upper => pivot_inv[i],
             };
             for strip in &mut *rhs {
                 let mut row = strip[i];
@@ -127,7 +137,7 @@ fn solve_rows(
                     }
                 }
                 for v in &mut row {
-                    *v = (residue(*v, inv.len() as u64) * scale % inv.len() as u64) as f64;
+                    *v = (residue(*v, p) * scale % p) as f64;
                 }
                 strip[i] = row;
             }
@@ -152,7 +162,10 @@ pub(super) struct Factor<F, C> {
     cols: usize,
     perm: Vec<usize>,
     pivots: Vec<usize>,
-    inv: &'static [u16],
+    pivot_inv: Vec<u64>,
+    p: u64,
+    // The u16 inverse table of a carrier with a u16 panel lane.
+    panel_inv: Option<&'static [u16]>,
     widths: PleWidths,
     base_case_max_dim: usize,
     // Inverse strips per unit-lower solve, one u16 panel width.
@@ -162,10 +175,13 @@ pub(super) struct Factor<F, C> {
 
 // A delayed cell receives at most one product per earlier pivot. Each
 // solved row is reduced before becoming a multiplicand in the next update.
+// Byte primes keep the byte lane's word elimination.
 fn exact_order(p: u64, order: usize) -> bool {
+    let hi = u128::from(p.saturating_sub(1));
     p > u64::from(u8::MAX)
-        && p <= u64::from(u16::MAX)
-        && order as u64 <= ((1u64 << f64::MANTISSA_DIGITS) - 1 - (p - 1)) / (p - 1).pow(2)
+        && (order as u128)
+            .checked_mul(hi * hi)
+            .is_some_and(|products| hi + products < 1 << f64::MANTISSA_DIGITS)
 }
 
 pub(super) fn factor<F: FiniteField>(
@@ -178,20 +194,23 @@ pub(super) fn factor<F: FiniteField>(
         return None;
     }
     let witness = &input.row(0)[0];
-    if F::simd_ple_panel_lane(Some(witness)) != Some(PlePanelLane::U16) {
-        return None;
-    }
     let codec = witness.presentation_coordinates()?;
     let p = codec.characteristic();
     if codec.layout() != super::CoordinateLayout::Prime || !exact_order(p, order) {
         return None;
     }
+    let lane = F::simd_ple_panel_lane(Some(witness));
+    if lane == Some(PlePanelLane::Byte) {
+        return None;
+    }
     let update = Update::try_from(ExactTile::FourByTwelve).ok()?;
     let mut data = strips(m, n);
+    let mut digit = [0];
     for (s, strip) in data.iter_mut().enumerate() {
         for (i, row) in strip.iter_mut().enumerate() {
             for (dst, x) in row.iter_mut().zip(&input.row(i)[s * NR..]) {
-                *dst = f64::from(codec.encode_u16_unchecked(x)?);
+                codec.encode(x, &mut digit)?;
+                *dst = digit[0] as f64;
             }
         }
     }
@@ -202,8 +221,11 @@ pub(super) fn factor<F: FiniteField>(
         cols: n,
         perm: (0..m).collect(),
         pivots: Vec::new(),
-        inv: crate::gfp::simd_ops::build_medium_prime_inv_table(p),
-        widths: PleWidths::resolve(SchurProduct::Fused, || Some(PlePanelLane::U16)),
+        pivot_inv: Vec::new(),
+        p,
+        panel_inv: (lane == Some(PlePanelLane::U16))
+            .then(|| crate::gfp::simd_ops::build_medium_prime_inv_table(p)),
+        widths: PleWidths::resolve(SchurProduct::Fused, || lane),
         base_case_max_dim: profile.triangular().base_case_max_dim(),
         group_strips: (profile.ple().panel_u16_lane_max_cols() / NR).max(1),
         update,
@@ -214,10 +236,11 @@ pub(super) fn factor<F: FiniteField>(
 }
 
 impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
-    fn solver(&self) -> Solver<'static> {
+    fn solver(&self) -> Solver<'_> {
         Solver {
             update: self.update,
-            inv: self.inv,
+            p: self.p,
+            pivot_inv: &self.pivot_inv,
             base_case_max_dim: self.base_case_max_dim,
         }
     }
@@ -236,7 +259,13 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
         let mid = strips.start + strips.len() / 2;
         self.factor(cols.start..mid * NR)?;
         let next = self.pivots.len();
-        let solver = self.solver();
+        // The unit-lower solve reads no pivot inverse.
+        let solver = Solver {
+            update: self.update,
+            p: self.p,
+            pivot_inv: &[],
+            base_case_max_dim: self.base_case_max_dim,
+        };
         let (left, right) = self.data[..strips.end].split_at_mut(mid);
         let coeff = |i: usize, t: usize| {
             let c = self.pivots[t];
@@ -247,9 +276,73 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
         self.factor(mid * NR..cols.end)
     }
 
-    /// Factors the rows from `rank` on over `cols`.
+    /// Factors the rows from `rank` on over `cols` and inverts the new pivots.
     fn factor_leaf(&mut self, cols: Range<usize>, rank: usize) -> Option<()> {
-        let p = self.inv.len() as u64;
+        match self.panel_inv {
+            Some(inv) => self.factor_u16_leaf(cols, rank, inv)?,
+            None => self.factor_columns(cols, rank)?,
+        }
+        for i in self.pivot_inv.len()..self.pivots.len() {
+            let inv = self.invert(self.get(i, self.pivots[i]))?;
+            self.pivot_inv.push(inv);
+        }
+        Some(())
+    }
+
+    /// Eliminates `cols` column by column from row `rank` on, the strip form
+    /// of the word route's direct base case: the first nonzero entry pivots,
+    /// its swap covers all strips and the rows below keep their multipliers.
+    fn factor_columns(&mut self, cols: Range<usize>, mut rank: usize) -> Option<()> {
+        let (m, p) = (self.perm.len(), self.p);
+        let mut multipliers = Vec::with_capacity(m);
+        for c in cols.clone() {
+            if rank == m {
+                break;
+            }
+            let (s, k) = (c / NR, c % NR);
+            for row in &mut self.data[s][rank..] {
+                row[k] = residue(row[k], p) as f64;
+            }
+            let Some(pivot) = (rank..m).find(|&i| self.data[s][i][k] != 0.) else {
+                continue;
+            };
+            self.perm.swap(rank, pivot);
+            for strip in &mut self.data {
+                strip.swap(rank, pivot);
+            }
+            for j in c + 1..cols.end {
+                let v = &mut self.data[j / NR][rank][j % NR];
+                *v = residue(*v, p) as f64;
+            }
+            let inv = self.invert(self.data[s][rank][k])?;
+            self.pivot_inv.push(inv);
+            multipliers.clear();
+            for row in &mut self.data[s][rank + 1..] {
+                row[k] = (row[k] as u64 * inv % p) as f64;
+                multipliers.push(row[k]);
+            }
+            let window = &mut self.data[s..cols.end.div_ceil(NR)];
+            for (t, strip) in (s..).zip(window) {
+                let lo = if t == s { k + 1 } else { 0 };
+                let hi = NR.min(cols.end - t * NR);
+                let (top, below) = strip[rank..].split_first_mut()?;
+                for (row, &l) in below.iter_mut().zip(&multipliers) {
+                    for (v, &b) in row[lo..hi].iter_mut().zip(&top[lo..hi]) {
+                        *v -= l * b;
+                    }
+                }
+            }
+            self.pivots.push(c);
+            rank += 1;
+        }
+        Some(())
+    }
+
+    /// Factors the rows from `rank` on over `cols` as one u16 window: by the
+    /// panel kernel where the word route would select it, otherwise by the
+    /// word driver.
+    fn factor_u16_leaf(&mut self, cols: Range<usize>, rank: usize, inv: &[u16]) -> Option<()> {
+        let p = self.p;
         let height = self.perm.len() - rank;
         let width = cols.len();
         let window = cols.start / NR..cols.end.div_ceil(NR);
@@ -275,7 +368,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
                 height,
                 width,
                 p as u16,
-                self.inv,
+                inv,
                 &mut perm,
                 &mut pivots,
             );
@@ -319,15 +412,48 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
         Some(())
     }
 
+    /// The canonical coordinate of the inverse of the nonzero residue `x`.
+    fn invert(&self, x: f64) -> Option<u64> {
+        let mut digit = [0];
+        self.codec.encode(&self.decode(x).inv()?, &mut digit)?;
+        Some(digit[0])
+    }
+
     fn decode(&self, x: f64) -> F {
         let mut value = self.zero.clone();
         self.codec
-            .decode_residues(&mut value, |_| residue(x, self.inv.len() as u64));
+            .decode_residues(&mut value, |_| residue(x, self.p));
         value
     }
 
     fn get(&self, i: usize, j: usize) -> f64 {
         self.data[j / NR][i][j % NR]
+    }
+
+    /// The compact PLE matrix with its row permutation and pivot columns.
+    pub(super) fn into_compact(self) -> (FieldMatrix<F>, Vec<usize>, Vec<usize>) {
+        let mut out = FieldMatrix::new(self.perm.len(), self.cols, self.zero.clone());
+        for (i, row) in out
+            .as_data_mut_slice()
+            .chunks_exact_mut(self.cols)
+            .enumerate()
+        {
+            for (j, x) in row.iter_mut().enumerate() {
+                *x = self.decode(self.get(i, j));
+            }
+        }
+        (out, self.perm, self.pivots)
+    }
+
+    /// The echelon form of [`FieldMatrix::echelon_form`] and the rank.
+    pub(super) fn echelon(&self) -> (FieldMatrix<F>, usize) {
+        let mut out = FieldMatrix::new(self.perm.len(), self.cols, self.zero.clone());
+        for (i, &pivot) in self.pivots.iter().enumerate() {
+            for (j, x) in out.row_mut(i).iter_mut().enumerate().skip(pivot) {
+                *x = self.decode(self.get(i, j));
+            }
+        }
+        (out, self.pivots.len())
     }
 
     pub(super) fn rref(&self) -> (FieldMatrix<F>, usize) {
@@ -366,8 +492,10 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             return None;
         }
         let mut rhs = strips(n, 1);
+        let mut digit = [0];
         for (row, &i) in rhs[0].iter_mut().zip(&self.perm) {
-            row[0] = f64::from(self.codec.encode_u16_unchecked(&b[i])?);
+            self.codec.encode(&b[i], &mut digit)?;
+            row[0] = digit[0] as f64;
         }
         let coeff = |i, t| self.get(i, t);
         self.solver()
@@ -414,7 +542,7 @@ mod tests {
 
     #[test]
     fn exact_order_bounds_the_seed_and_every_product() {
-        for p in [257, 32749, 65521] {
+        for p in [257, 32749, 65521, 1000003, 4161881] {
             let exceeds = |k: usize| {
                 let hi = u128::from(p - 1);
                 hi + k as u128 * hi * hi >= 1u128 << 53
@@ -426,18 +554,36 @@ mod tests {
                 }
             }
         }
-        for p in [0, 251, 65537, u64::MAX] {
+        assert!(exact_order(1000003, 9007) && !exact_order(1000003, 9008));
+        for p in [0, 251, 4294967291, u64::MAX] {
             assert!(!exact_order(p, 1));
         }
     }
 
     #[test]
-    fn resident_compact_factors_match_word_ple() {
+    fn admission_follows_the_exactness_bound() {
         let n = tuning::CoreTuning::CONSERVATIVE
             .prime_route()
             .f64_min_cols();
-        assert!(factor(&FieldMatrix::<Fp<65521>>::identity(n - 1)).is_none());
-        let mut a = fp_matrix_from_seed::<65521>(n, n + 3, 42);
+        let a = fp_matrix_from_seed::<1000003>(n, n, 5);
+        let Some(f) = factor(&a) else {
+            assert!(Update::try_from(ExactTile::FourByTwelve).is_err());
+            return;
+        };
+        assert_eq!(f.pivots.len(), n);
+        // Exact to order 520.
+        assert!(n <= 520);
+        assert!(factor(&fp_matrix_from_seed::<4161881>(520, 520, 5)).is_some());
+        assert!(factor(&fp_matrix_from_seed::<4161881>(521, 521, 5)).is_none());
+        assert!(factor(&fp_matrix_from_seed::<4294967291>(n, n, 5)).is_none());
+    }
+
+    fn compact_factors_match_word_ple<const P: u64>() {
+        let n = tuning::CoreTuning::CONSERVATIVE
+            .prime_route()
+            .f64_min_cols();
+        assert!(factor(&FieldMatrix::<Fp<P>>::identity(n - 1)).is_none());
+        let mut a = fp_matrix_from_seed::<P>(n, n + 3, 42);
         for i in 0..n {
             for j in 0..a.cols() {
                 if i % 11 == 0 || j % 3 == 0 {
@@ -449,7 +595,7 @@ mod tests {
             assert!(Update::try_from(ExactTile::FourByTwelve).is_err());
             return;
         };
-        let (p, l, e) = a.clone().ple().into_factors();
+        let (p, l, e) = a.clone().ple_quiet_for_test().into_factors();
         let r = e.rows();
         assert_eq!(f.perm, p.inverse().indices());
         assert_eq!(f.pivots.len(), r);
@@ -462,5 +608,11 @@ mod tests {
                 assert_eq!(f.get(row, pivot), l.get(row, i).value() as f64);
             }
         }
+    }
+
+    #[test]
+    fn resident_compact_factors_match_word_ple() {
+        compact_factors_match_word_ple::<65521>();
+        compact_factors_match_word_ple::<1000003>();
     }
 }

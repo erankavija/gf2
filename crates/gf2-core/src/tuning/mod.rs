@@ -1864,8 +1864,8 @@ impl PrimeRouteSelectors {
     }
 
     /// Minimum f64 product width and resident prime elimination order.
-    /// RREF, single-RHS solve and blocked inverse compare the smaller matrix
-    /// dimension with this bound. `usize::MAX` selects word elimination.
+    /// PLE, echelon form, RREF, single-RHS solve and blocked inverse compare
+    /// the smaller matrix dimension with this bound. `usize::MAX` selects word elimination.
     pub fn f64_min_cols(&self) -> usize {
         self.f64_min_cols
     }

@@ -1107,11 +1107,24 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Factors any rectangular matrix in its input buffer.
     ///
     /// Costs `O(m · n · min(m, n))` field operations for an `m × n` matrix.
+    /// Primes above a byte factor in f64 panels under the conditions of
+    /// [`rref`](Self::rref).
     pub fn ple(self) -> Ple<Self> {
         #[cfg(not(verify_lean))]
         if let Some(held) = self.flat_ple() {
             return held;
         }
+
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if let Some(factors) = super::prime_panels::factor(&self) {
+            let (matrix, perm, pivots) = factors.into_compact();
+            return Ple {
+                matrix,
+                rows: Permutation { perm },
+                pivots,
+            };
+        }
+
         self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
     }
 
@@ -1250,13 +1263,17 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// One [`ple`](Self::ple) factorization and `O(m · n)` further work;
+    /// One [`ple`](Self::ple) factorization, on its route, and `O(m · n)` further work;
     /// [`row_echelon`](Self::row_echelon) adds a triangular solve for its
     /// `m × m` transform.
     pub fn echelon_form(&self) -> (FieldMatrix<F>, usize) {
         let (m, n) = self.shape();
         if m == 0 || n == 0 {
             return (self.clone(), 0);
+        }
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if let Some(factors) = super::prime_panels::factor(self) {
+            return factors.echelon();
         }
 
         EliminationWorkspace::<F>::with(|w, updates| {
@@ -1361,10 +1378,11 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Uses the blocked PLE route of [`ple`](Self::ple). The compact copy becomes
     /// the reduced matrix. The thread can reuse pivot, permutation, upper-block
     /// and free-column storage. Empty inputs retain their shape and have rank zero.
-    /// Medium primes can keep the compact factors in f64 panels through back
-    /// substitution, subject to the
+    /// Primes above a byte can keep the compact factors in f64 panels through
+    /// back substitution, subject to the
     /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols)
-    /// and exact integer accumulation bound.
+    /// and the exact accumulation bound `(p-1) + r(p-1)² < 2⁵³` at order
+    /// `r = min(m, n)`.
     ///
     /// # Complexity
     ///

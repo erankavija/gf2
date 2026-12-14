@@ -20,11 +20,18 @@ use gf2_core::tuning::{
 mod support;
 
 fn check<const P: u64>(a: FieldMatrix<Fp<P>>) {
-    let (p, l, e) = a.clone().ple().into_factors();
+    let word = a.clone().ple_quiet_for_test();
+    assert_eq!(a.clone().ple(), word);
+    let (p, l, e) = word.into_factors();
     let rank = e.rows();
     assert_eq!(p.apply(&gemm(&l, &e)), a);
-    assert_eq!(a.rref(), (direct_rref_oracle_fp(&a), rank));
     let (m, n) = a.shape();
+    let mut echelon = FieldMatrix::new(m, n, Fp::new(0));
+    for i in 0..rank {
+        echelon.row_mut(i).clone_from_slice(e.row(i));
+    }
+    assert_eq!(a.echelon_form(), (echelon, rank));
+    assert_eq!(a.rref(), (direct_rref_oracle_fp(&a), rank));
     if m == n {
         let b = fp_vec_from_seed(n, 31);
         let x = a.solve(&b);
@@ -97,6 +104,8 @@ fn check_route(min_order: usize) {
     cases::<257>();
     cases::<65521>();
     cases::<1000003>();
+    // Exact to order 520 (`(p-1)+520(p-1)^2 < 2^53`), above every case.
+    cases::<4161881>();
     cases::<4294967291>();
 }
 
@@ -181,6 +190,7 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
     cases::<7>();
     cases::<251>();
     cases::<65521>();
+    cases::<1000003>();
 }
 
 support::fresh_tuning_test!(
