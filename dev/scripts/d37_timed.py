@@ -1,8 +1,8 @@
 """D-37 timed pass.
 
 Queue python3 d37_timed.py ARMS SAMPLE OUT --counts COUNT_OUT directly.
-The schedule includes the fixed sample, every instruction or fault rise,
-and every fault-unstable unit.
+The schedule includes the fixed sample, every instruction rise, and every
+rise or instability in either fault layout of a unit.
 Each sample takes the benchmark lock and held clock via the CCX1 wrapper.
 The command exits successfully for any completed measurement, including
 a block, so the window cannot give a final unit another draw. run.jsonl
@@ -19,7 +19,9 @@ fixed-length views under /tmp, in one environment and working directory;
 each reading records all three. For split timed readings under D-61, D-43
 uses the within class for placement, D-59 compares a rise's larger
 relative delta to the spread between alignments, and D-63 accepts a
-fall when that budget's paired page faults pass.
+fall when paired page faults on both layouts of that budget are within
+or fall. Results report instability. A count log with a missing fault
+layout is refused until d37_count.py --fill-missing-faults completes it.
 
 --dry runs the same schedule outside the window, pinned by taskset to the
 lane, without the lock, the held clock or the quiet-host wait. It writes
@@ -30,6 +32,7 @@ Self-test: python3 dev/scripts/d37_test.py, from the repository root.
 
 from datetime import datetime, timezone
 from fractions import Fraction
+import hashlib
 import itertools
 import json
 import math
@@ -42,6 +45,7 @@ import tempfile
 import time
 
 import d37
+import d37_count
 import repository_files
 
 ROUNDS = 5
@@ -76,14 +80,18 @@ def reading(base, tip):
                 above=ratio > BOUND, undecided=ratio > BOUND and (noisy(base) or noisy(tip)))
 
 
-def decide(a6, a7, verdict, relative, location, fault_verdict=None):
+def decide(a6, a7, verdict, relative, location, fault_layouts=None):
     if max(a6, a7) <= BOUND:
         return "pass"
     if min(a6, a7) > BOUND:
         return "block"
     if verdict == "within":
         return "placement"
-    if verdict == "fall" and fault_verdict in ("within", "fall"):
+    if verdict == "fall":
+        layouts = fault_layouts or {}
+        if (d37_count.fault_status(layouts)["missing_fault_layouts"]
+                or any(layouts[length]["verdict"] == "rise" for length in d37_count.FAULT_SIDES)):
+            return "block"
         return "D-63"
     # Subtract decimal readings exactly at the strict D-59 boundary.
     spread = abs(Fraction(str(a6)) - Fraction(str(a7)))
@@ -225,14 +233,39 @@ def run_unit(args, wrapper, unit, count, log, rows):
 
 def select_units(sample, counts, driver):
     selected = {unit.key: unit for unit in sample}
+    incomplete = []
     for key, row in counts.items():
-        faults = row["faults"]
-        if "unstable" not in faults:
-            raise ValueError("count record lacks a fault instability flag; rerun the count pass")
+        faults = row.get("fault_layouts") or {}
+        status = d37_count.fault_status(faults)
+        if status["missing_fault_layouts"]:
+            d37_count.report_incomplete_faults(key, status)
+            incomplete.append(key)
+            continue
         if key not in selected and (row["instructions"]["verdict"] == "rise"
-                                    or faults["verdict"] == "rise" or faults["unstable"]):
+                                    or status["unstable"]
+                                    or any(d37_count.valid_fault_reading(reading)
+                                           and reading["verdict"] == "rise"
+                                           for reading in faults.values())):
             selected[key] = d37.DRIVERS[driver].parse(key)
+    if incomplete:
+        raise ValueError(f"{len(incomplete)} count records lack a fault layout; "
+                         "complete them with d37_count.py --fill-missing-faults")
     return list(selected.values())
+
+
+def resume_counts(previous, current, contents):
+    """Keep timing rounds when the selection grows over an append-only count log."""
+    changing = {"counts_sha256", "units"}
+    if ({k: v for k, v in previous.items() if k not in changing}
+            != {k: v for k, v in current.items() if k not in changing}
+            or not set(previous["units"]).issubset(current["units"])):
+        return False
+    digest = hashlib.sha256()
+    for line in contents.splitlines(keepends=True):
+        digest.update(line)
+        if digest.hexdigest() == previous["counts_sha256"]:
+            return True
+    return False
 
 
 def main():
@@ -249,12 +282,13 @@ def main():
     wrapper = None if args.dry else d37.ROOT / repository_files.live_file(d37.ROOT, "ccx1-bench-flock.sh")
     args.counts = args.counts.resolve()
     counts = args.counts / "run.jsonl"
-    header, *records = map(json.loads, counts.read_text().splitlines())
+    contents = counts.read_bytes()
+    header, *records = map(json.loads, contents.splitlines())
     if header.get("count_rule") != d37.COUNT_RULE:
         cli.error(f"requires a count pass under {d37.COUNT_RULE}")
     if header["driver"] != args.driver or header["sha256"] != d37.fingerprints(args.arms, args.driver):
         cli.error("timed witnesses differ from counted arms")
-    by_key = {r["unit"]: r for r in records}
+    by_key = d37_count.count_records(records, header["reps"])
     if d37.DRIVERS[args.driver] is d37.Dense:
         preflight = args.counts / "preflight.jsonl"
         if header["preflight_sha256"] != d37.digest(preflight):
@@ -267,9 +301,26 @@ def main():
     if any(u.key not in by_key for u in args.units):
         cli.error("timed selection absent from count pass")
     locations = json.loads(args.locations.read_text()) if args.locations else {}
+    resumed_counts = {}
+
+    def resume(old, new, rows):
+        for row in rows:
+            if row.get("event") == "count-resume":
+                old = dict(old, counts_sha256=row["counts_sha256"], units=row["units"])
+        if old == new:
+            return True
+        if resume_counts(old, new, contents):
+            resumed_counts.update(counts_sha256=new["counts_sha256"], units=new["units"])
+            return True
+        return False
+
     log, rows = d37.start(args, dry=args.dry, rounds=ROUNDS, bound=BOUND,
-                          counts_sha256=d37.digest(counts), placements=list(d37.ALIGNMENTS),
+                          counts_sha256=hashlib.sha256(contents).hexdigest(),
+                          placements=list(d37.ALIGNMENTS),
+                          resume=None if args.driver == "dense" else resume,
                           **d37.DRIVERS[args.driver].timed_config)
+    if resumed_counts:
+        d37.append(log, event="count-resume", **resumed_counts)
     rows = [row for row in rows if row.get("event") is None]
     args.view = d37.Views(arm=args.arms, out=args.out, cnt=args.counts)
     try:
@@ -278,7 +329,12 @@ def main():
         args.view.close()
         report_wait_summary(log)
     name = "timed-dry.json" if args.dry else "timed.json"
-    (args.out / name).write_text(json.dumps(results, indent=2) + "\n")
+    output = args.out / name
+    if output.exists():
+        for key, previous in json.loads(output.read_text()).items():
+            if key in results and previous["verdict"] != results[key]["verdict"]:
+                d37.append(log, event="decision", unit=key, **previous)
+    output.write_text(json.dumps(results, indent=2) + "\n")
 
 
 def time_units(args, wrapper, by_key, locations, log, rows):
@@ -289,9 +345,10 @@ def time_units(args, wrapper, by_key, locations, log, rows):
         ir = count["instructions"]
         relative = ir["relative"][ir["length"]]
         location = locations.get(unit.key, locations.get(unit.twin.key))
-        faults = count.get("faults", {})
+        faults = count.get("fault_layouts") or {}
         result = dict(a6=a6, a7=a7, count=ir["verdict"], relative=relative, location=location,
-                      verdict=decide(a6, a7, ir["verdict"], relative, location, faults.get("verdict")))
+                      verdict=decide(a6, a7, ir["verdict"], relative, location, faults),
+                      **d37_count.fault_status(faults))
         print(unit.key, json.dumps(result), flush=True)
         results[unit.key] = result
     return results

@@ -150,13 +150,24 @@ class Verdicts(unittest.TestCase):
             self.assertEqual(result["verdict"], expected)
             self.assertEqual(result["overlap"], expected == "within")
 
+    def test_historical_fault_recovery_keeps_the_exact_one_page_bound(self):
+        def slope(total):
+            return dict(short={"calls": 1, count.FAULT: 0},
+                        long={"calls": 4, count.FAULT: total}, **{count.FAULT: total / 3})
+
+        rep = dict(base=slope(4), tip=slope(7), layout=slope(4), layout_tip=slope(7))
+        record = dict(unit="field/op/n1 one-core", repetitions=[rep, rep])
+        recovered = count.count_records([record], 2)[record["unit"]]
+        self.assertEqual(recovered["faults"]["verdict"], "within")
+
     def test_fault_instability_selects_overlapping_ranges(self):
         readings = count.faults([1000, 2000], [1000, 2000])
         self.assertEqual(readings["verdict"], "within")
         self.assertTrue(readings["overlap"])
         self.assertTrue(readings["unstable"])
         unit = d37.GfpnCompare.parse("field/op/n1 one-core")
-        records = {unit.key: dict(instructions=dict(verdict="within"), faults=readings)}
+        records = {unit.key: dict(instructions=dict(verdict="within"),
+                                  fault_layouts=dict(short=readings, padded=readings))}
         self.assertEqual(timed.select_units([], records, d37.DEFAULT_DRIVER), [unit])
 
     def test_timed_selection_keeps_the_fixed_sample_and_all_rises(self):
@@ -164,11 +175,20 @@ class Verdicts(unittest.TestCase):
         units = [d37.GfpnCompare.parse(f"{name}/op/n1 one-core")
                  for name in ("ir-rise", "fault-rise", "fall", "within")]
         records = {unit.key: dict(instructions=dict(verdict=ir),
-                                  faults=dict(verdict=fault, unstable=False))
+                                  fault_layouts={length: dict(verdict=fault, unstable=False)
+                                                 for length in ("short", "padded")})
                    for unit, ir, fault in zip(units, ("rise", "within", "fall", "within"),
                                               ("within", "rise", "within", "within"))}
-        self.assertEqual(timed.select_units([sample, units[0]], records, d37.DEFAULT_DRIVER),
+        missing = d37.GfpnCompare.parse("missing/op/n1 one-core")
+        records[missing.key] = dict(instructions=dict(verdict="within"),
+                                    faults=dict(verdict="rise", unstable=True))
+        complete = {key: row for key, row in records.items() if key != missing.key}
+        self.assertEqual(timed.select_units([sample, units[0]], complete, d37.DEFAULT_DRIVER),
                          [sample, *units[:2]])
+        with (contextlib.redirect_stderr(io.StringIO()) as stderr,
+              self.assertRaisesRegex(ValueError, "fill-missing-faults")):
+            timed.select_units([sample, units[0]], records, d37.DEFAULT_DRIVER)
+        self.assertIn('"missing_fault_layouts": ["short", "padded"]', stderr.getvalue())
 
     def test_fault_instability_thresholds_in_either_arm(self):
         for values, expected in [([50, 149], False), ([99.5, 100.5], False),
@@ -278,7 +298,8 @@ class Verdicts(unittest.TestCase):
                 ir = count.layout_count(
                     count.instructions([1000]*2, [1000 + short]*2),
                     count.instructions([900_000_000]*2, [900_000_000 + padded]*2))
-                counts = {u.key: dict(fixture=None, inputs={}, instructions=ir, faults=faults)
+                counts = {u.key: dict(fixture=None, inputs={}, instructions=ir, faults=faults,
+                                      fault_layouts=dict(short=faults, padded=faults))
                           for u, faults in zip(args.units, (one, many))}
                 counts = json.loads(json.dumps(counts, default=float))
                 rows = [dict(unit=u.key, alignment=alignment, ratio=ratio, undecided=undecided)
@@ -290,6 +311,31 @@ class Verdicts(unittest.TestCase):
                     result = results[unit.key]
                     self.assertEqual((result["a6"], result["a7"], result["verdict"]),
                                      (a6, a7, verdict))
+
+    def test_d63_requires_both_layouts_and_reports_instability(self):
+        unit = d37.GfpnCompare.parse("field/op/n1 one-core")
+        within = count.faults([10, 10], [10, 10])
+        fall = count.faults([10, 10], [8, 8])
+        rise = count.faults([10, 10], [12, 12])
+        unstable = count.faults([205, 0], [1, 0])
+        ir = dict(verdict="fall", relative=dict(short=-0.1), length="short")
+        for layouts, missing, verdict, is_unstable in [
+                ({}, ["short", "padded"], "block", False),
+                (dict(short=fall), ["padded"], "block", False),
+                (dict(padded=unstable), ["short"], "block", True),
+                (dict(short=fall, padded=rise), [], "block", False),
+                (dict(short=rise, padded=fall), [], "block", False),
+                (dict(short=within, padded=unstable), [], "D-63", True)]:
+            with self.subTest(layouts=layouts):
+                record = dict(instructions=ir, faults=within, fault_layouts=layouts)
+                with (contextlib.redirect_stdout(io.StringIO()),
+                      patch.object(timed, "run_unit", return_value=(1, 1.02))):
+                    result = timed.time_units(SimpleNamespace(units=[unit]), None,
+                                              {unit.key: record}, {}, None, [])[unit.key]
+                self.assertEqual(result["verdict"], verdict)
+                self.assertEqual(result["unstable"], is_unstable)
+                self.assertEqual(result["fault_evidence"], "incomplete" if missing else "complete")
+                self.assertEqual(result["missing_fault_layouts"], missing)
 
     def test_layout_null_edges(self):
         for shift, expected in [(64, False), (-64, False), (65, True), (-65, True)]:
@@ -408,9 +454,10 @@ class WitnessRun(unittest.TestCase):
         args = SimpleNamespace(lock=self.root / "lock", reps=2, load_max=4)
         with (patch.object(os, "getloadavg", side_effect=[(v,) for v in [4, 1, 4, 1, 1, 1, 1]]),
               patch.object(count.time, "sleep"), patch.object(count, "check_exec"),
-              patch.object(count, "slope", side_effect=range(6))):
+              patch.object(count, "slope", side_effect=range(12))):
             rows = count.repetitions(args, None, None, None, False)
-        self.assertEqual([(r["base"], r["tip"]) for r in rows], [(2, 3), (5, 4)])
+        self.assertEqual([(r["base"], r["tip"], r["layout"], r["layout_tip"]) for r in rows],
+                         [(4, 5, 6, 7), (9, 8, 11, 10)])
 
     def test_timed_gate_logs_wait_sample_times_and_summary(self):
         blocked = "R 4321 cargo\nR 777 cc1plus\nT 555 make\n"
@@ -896,8 +943,164 @@ class WitnessRun(unittest.TestCase):
             self.assertEqual(row["instructions"]["verdict"], verdict)
             self.assertFalse(row["layout"]["sensitive"])
             self.assertEqual(row["faults"]["tip"]["mean"], 2)
+            self.assertEqual(set(row["fault_layouts"]), {"short", "padded"})
             result = json.loads((self.results / "timed.json").read_text())[row["unit"]]
             self.assertEqual((result["a6"], result["a7"], result["verdict"]), (2, 2, "block"))
+
+    @contextlib.contextmanager
+    def gfpn_fault_witness(self, fault_rate, invoked, *, faults_only=False):
+        real_run = subprocess.run
+        repeats = {}
+
+        def fixture(cmd, **kwargs):
+            if cmd[0] != "taskset":
+                return real_run(cmd, **kwargs)
+            (Path(cmd[-1]) / "fixture.json").write_text(json.dumps(dict(cell=cmd[-3], master_seed=7)))
+
+        def witness(cmd, **kwargs):
+            argv = cmd[cmd.index("--") + 1:]
+            calls = int(argv[argv.index("--min-sample-ms") + 1])
+            workers = int(argv[argv.index("--workers") + 1])
+            side = next(side for side in d37.SIDES if d37.SIDE_DIRS[side] in argv[0].parts)
+            padded = "-" * d37.LAYOUT_PAD in str(argv[0])
+            key = workers, padded, side, calls
+            rep = repeats.get(key, 0)
+            repeats[key] = rep + 1
+            invoked.append(key)
+            faults = fault_rate(workers, padded, side, rep)
+            events = count.FAULT if faults_only else f"{count.IR},{count.FAULT}"
+            self.assertEqual(cmd[cmd.index("-e") + 1], events)
+            stats = perf_count_text(1000 * calls, faults * calls)
+            if faults_only:
+                stats = "\n".join(line for line in stats.splitlines() if count.FAULT in line)
+            cmd[cmd.index("-o") + 1].write_text(stats)
+            return json.dumps(dict(cell="field/op/n1", workers=workers, calls=calls))
+
+        with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
+              patch.object(subprocess, "run", fixture),
+              patch.object(subprocess, "check_output", witness),
+              patch.object(os, "getloadavg", return_value=(0, 0, 0))):
+            yield
+
+    def test_padded_faults_select_each_budget_independently(self):
+        self.witnesses()
+        for affected in (1, 6):
+            for verdict in ("within", "rise"):
+                with self.subTest(workers=affected, verdict=verdict):
+                    self.counts = self.root / f"{affected}-{verdict}"
+
+                    def rate(workers, padded, side, rep):
+                        if workers != affected:
+                            return 10
+                        if not padded:
+                            return 10 if side == "base" else 8
+                        if verdict == "rise":
+                            return 10 if side == "base" else 12
+                        return (205, 0)[rep] if side == "base" else (1, 0)[rep]
+
+                    with self.gfpn_fault_witness(rate, []):
+                        self.run_count()
+                    _, one, many = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+                    flagged, stable = (one, many) if affected == 1 else (many, one)
+                    self.assertEqual(many["instructions"], one["instructions"])
+                    self.assertEqual(stable["faults"]["verdict"], "within")
+                    self.assertFalse(stable["faults"]["unstable"])
+                    layouts = flagged["fault_layouts"]
+                    self.assertEqual(layouts["short"]["verdict"], "fall")
+                    self.assertEqual(layouts["padded"]["verdict"], verdict)
+                    self.assertEqual(flagged["faults"]["verdict"], verdict)
+                    self.assertEqual(flagged["faults"]["unstable"], verdict == "within")
+                    selected = timed.select_units([], {r["unit"]: r for r in (one, many)},
+                                                  d37.DEFAULT_DRIVER)
+                    self.assertEqual([u.key for u in selected], [flagged["unit"]])
+
+    def test_resume_reuses_complete_count_without_measurement(self):
+        self.witnesses()
+        with self.gfpn_fault_witness(lambda *args: 10, []):
+            self.run_count()
+        log = self.counts / "run.jsonl"
+        original = log.read_bytes()
+        with (patch.object(count, "slope", side_effect=AssertionError("repeated count")),
+              patch.object(count, "callgrind", side_effect=AssertionError("repeated Callgrind"))):
+            self.run_count()
+            self.run_count(d37.DEFAULT_DRIVER, "--fill-missing-faults")
+        self.assertEqual(log.read_bytes(), original)
+
+    def test_historical_raw_recovery_and_fill_only_resume(self):
+        self.witnesses()
+
+        def rate(workers, padded, side, rep):
+            return (205, 0)[rep] if workers == 1 and padded and side == "base" else 10
+
+        with self.gfpn_fault_witness(rate, []):
+            self.run_count()
+        log = self.counts / "run.jsonl"
+        header, one, many = map(json.loads, log.read_text().splitlines())
+        fall = count.instructions([1000, 1000], [900, 900])
+        one["instructions"] = many["instructions"] = count.layout_count(fall, fall)
+        one["faults"] = count.faults([10, 10], [10, 10])
+        one.pop("fault_layouts", None)
+        many.pop("fault_layouts", None)
+        for rep in many["repetitions"]:
+            for side in ("layout", "layout_tip"):
+                rep.pop(side, None)
+        log.write_text("".join(json.dumps(row, default=float) + "\n" for row in (header, one, many)))
+        original = log.read_bytes()
+
+        def split(args, wrapper, unit, fx, inputs, alignment, *rest):
+            return dict(ratio=1 if alignment == 6 else 1.02, undecided=False)
+
+        with (patch.object(timed, "select_units", side_effect=lambda sample, *_: sample),
+              patch.object(timed, "measure", side_effect=split) as measure):
+            self.run_timed(dry=True)
+        self.assertEqual(measure.call_count, 2)
+        result_path = self.results / "timed-dry.json"
+        incomplete = json.loads(result_path.read_text())[many["unit"]]
+        self.assertEqual(incomplete["fault_evidence"], "incomplete")
+        self.assertEqual(incomplete["missing_fault_layouts"], ["padded"])
+        self.assertEqual(incomplete["verdict"], "block")
+        self.assertEqual(log.read_bytes(), original)
+
+        invoked = []
+        with (self.gfpn_fault_witness(lambda *args: 10, invoked, faults_only=True),
+              patch.object(count, "callgrind", side_effect=AssertionError("repeated Callgrind")),
+              patch.object(count, "count", side_effect=AssertionError("repeated full count")),
+              contextlib.redirect_stderr(io.StringIO()) as stderr):
+            self.run_count(d37.DEFAULT_DRIVER, "--fill-missing-faults")
+            self.run_count(d37.DEFAULT_DRIVER, "--fill-missing-faults")
+        notice, = stderr.getvalue().splitlines()
+        self.assertIn(many["unit"], notice)
+        self.assertIn('"missing_fault_layouts": ["padded"]', notice)
+        self.assertEqual(len(invoked), 8)
+        self.assertEqual({(workers, padded) for workers, padded, _, _ in invoked}, {(6, True)})
+        self.assertEqual([(side, calls) for _, _, side, calls in invoked],
+                         [(side, calls) for side in ("base", "tip", "tip", "base")
+                          for calls in (200, 1000)])
+        self.assertEqual(log.read_bytes()[:len(original)], original)
+        supplement, = map(json.loads, log.read_bytes()[len(original):].splitlines())
+        self.assertEqual(supplement["unit"], many["unit"])
+        for rep in supplement["repetitions"]:
+            self.assertEqual(rep["load"], [0, 0])
+            left = rep["layout"]["short"]["exec"]
+            self.assertEqual(left, rep["layout_tip"]["short"]["exec"])
+            short = many["repetitions"][0]["base"]["short"]["exec"]
+            self.assertEqual(left["path_bytes"], [n + d37.LAYOUT_PAD for n in short["path_bytes"]])
+        with patch.object(timed, "measure", side_effect=split) as measure:
+            self.run_timed(dry=True)
+        self.assertEqual([call.args[2].key for call in measure.call_args_list], [one["unit"]] * 2)
+        results = json.loads(result_path.read_text())
+        self.assertTrue(results[one["unit"]]["unstable"])
+        for result in results.values():
+            self.assertEqual(result["fault_evidence"], "complete")
+            self.assertEqual(result["verdict"], "D-63")
+        decisions = [row for row in map(json.loads, (self.results / "run.jsonl").read_text().splitlines())
+                     if row.get("event") == "decision"]
+        self.assertEqual(decisions, [dict(incomplete, event="decision", unit=many["unit"])])
+        with patch.object(timed, "measure", side_effect=AssertionError("repeated timing")):
+            self.run_timed(dry=True)
+            log.write_bytes(original)
+            with self.assertRaisesRegex(ValueError, "fill-missing-faults"):
+                self.run_timed(dry=True)
 
     def test_count_twin_null_faults_then_timed_rerun_resume(self):
         self.witnesses()

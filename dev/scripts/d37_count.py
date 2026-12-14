@@ -11,14 +11,16 @@ If a null difference exceeds the instruction bound, use N pilot-selected
 pairs after skipping calls 0 and 1. Only one-core twins run Callgrind.
 Both arms and every null run with argument vectors of equal byte length,
 through fixed-length views under /tmp, in one environment and working
-directory. D-61 counts both arms of each one-core unit with every path
-16 bytes longer in the second layout, including paired Callgrind when used.
+directory. D-61 counts both arms of every unit with every path 16 bytes
+longer in the second layout, including paired Callgrind when used.
 Either rise makes the unit a rise, two falls make it a fall, and the rest
 are within. The record includes both deltas, the larger relative delta and
 the layout-sensitive flag for base counts that differ by more than the bound.
-Core-set units inherit the instruction count and flag from the one-core twin.
-Resume with the same arguments. run.jsonl holds the configuration followed
-by one record per completed unit, including any implicit one-core twin.
+Core-set units inherit instruction evidence from the one-core twin. Both
+layouts contribute to the fault verdict and instability of each budget.
+Resume with the same arguments to reuse recorded evidence. Add
+--fill-missing-faults to append only missing padded fault pairs for recorded
+non-dense units. run.jsonl retains the original records and the supplements.
 
 Dense TSV selections require --paired-callgrind PAIRS when counting.
 --preflight-only verifies all dense selections on both arms and both
@@ -38,6 +40,7 @@ from pathlib import Path
 import re
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -77,6 +80,86 @@ def faults(base, tip):
 
 
 PADDED = dict(base="layout", tip="layout_tip")
+FAULT_SIDES = dict(short=d37.SIDES, padded=tuple(PADDED.values()))
+FAULT_ORDER = ("fall", "within", "rise")
+PADDED_FAULTS = "padded-faults"
+
+
+def per_call(short, long, event):
+    return Fraction(long[event] - short[event], long["calls"] - short["calls"])
+
+
+def fault_reading(rows, sides, reps):
+    def rate(reading):
+        if all(FAULT in reading.get(end, {}) for end in ("short", "long")):
+            return per_call(reading["short"], reading["long"], FAULT)
+        return reading[FAULT]
+
+    if len(rows) == reps and reps >= 2 and all(
+            FAULT in (row.get(side) or {}) for row in rows for side in sides):
+        return faults(*[[rate(row[side]) for row in rows] for side in sides])
+    return None
+
+
+def valid_fault_reading(reading):
+    return (isinstance(reading, dict) and reading.get("verdict") in FAULT_ORDER
+            and isinstance(reading.get("unstable"), bool))
+
+
+def fault_status(layouts):
+    readings = {length: reading for length, reading in layouts.items()
+                if valid_fault_reading(reading)}
+    missing = [length for length in FAULT_SIDES if length not in readings]
+    return dict(fault_evidence="incomplete" if missing else "complete",
+                missing_fault_layouts=missing,
+                unstable=any(reading["unstable"] for reading in readings.values()))
+
+
+def merge_faults(layouts):
+    worst = max(layouts.values(), key=lambda reading: FAULT_ORDER.index(reading["verdict"]))
+    return dict(worst, unstable=fault_status(layouts)["unstable"])
+
+
+def count_records(records, reps):
+    """Project fault layouts from count records and any appended padded pairs."""
+    counts = {}
+    for row in records:
+        key = row["unit"]
+        if row.get("event") == PADDED_FAULTS:
+            original = counts[key]
+            padded = [dict(rep) for rep in original["repetitions"]]
+            for rep in row["repetitions"]:
+                index = rep["repetition"]
+                if not 0 <= index < reps:
+                    raise ValueError(f"{key}: invalid padded fault repetition")
+                target = padded[index]
+                if any(side in target for side in PADDED.values()):
+                    raise ValueError(f"{key}: duplicate padded fault reading")
+                target.update({side: rep[side] for side in PADDED.values()})
+            reading = fault_reading(padded, FAULT_SIDES["padded"], reps)
+            if reading is None or "padded" in original["fault_layouts"]:
+                raise ValueError(f"{key}: incomplete or duplicate padded fault supplement")
+            original["fault_layouts"]["padded"] = reading
+            continue
+        if key in counts:
+            raise ValueError(f"{key}: duplicate count record")
+        layouts = {}
+        for length, sides in FAULT_SIDES.items():
+            reading = (row.get("fault_layouts") or {}).get(length)
+            if not valid_fault_reading(reading):
+                reading = fault_reading(row.get("repetitions") or [], sides, reps)
+            if reading:
+                layouts[length] = reading
+        counts[key] = dict(row, fault_layouts=layouts)
+    for row in counts.values():
+        if len(row["fault_layouts"]) == len(FAULT_SIDES):
+            row["faults"] = merge_faults(row["fault_layouts"])
+    return counts
+
+
+def report_incomplete_faults(key, status):
+    if status["missing_fault_layouts"]:
+        print(key, json.dumps(status), file=sys.stderr, flush=True)
 
 
 def layout_count(short, padded):
@@ -170,21 +253,21 @@ def callgrind(args, unit, fx, side, out, pad=0):
     return dict(calls=read_calls(out, args.paired_callgrind), exec=d37.exec_record(witness, env))
 
 
-def perf_values(text):
+def perf_values(text, events=(IR, FAULT)):
     result = {}
     for line in text.splitlines():
         fields = line.split(",")
-        if len(fields) >= 5 and fields[2] in (IR, FAULT):
+        if len(fields) >= 5 and fields[2] in events:
             value, _, event, running, percent = fields[:5]
             if event in result or int(running) <= 0 or float(percent) != 100:
                 raise ValueError(f"incomplete counter: {line}")
             result[event] = int(value)
-    if result.keys() != {IR, FAULT}:
+    if result.keys() != set(events):
         raise ValueError(f"missing counter: {text}")
     return result
 
 
-def slope(args, unit, fx, side, out, pad=0):
+def slope(args, unit, fx, side, out, pad=0, *, events=(IR, FAULT)):
     cpus, workers = unit.lane(args)
     env = dict(os.environ, LC_ALL="C", RAYON_NUM_THREADS=str(workers))
     arm = view(args, d37.arm_path(args.arms, side, 6), pad)
@@ -193,10 +276,10 @@ def slope(args, unit, fx, side, out, pad=0):
     def measure(size):
         witness = unit.command(arm, view(args, fx, pad), view(args, out, pad), workers, size)
         cmd = ["taskset", "-c", cpus, "perf", "stat", "--no-big-num", "-x,",
-               "-e", f"{IR},{FAULT}", "-o", stats, "--", *witness]
+               "-e", ",".join(events), "-o", stats, "--", *witness]
         sample = unit.sample(subprocess.check_output(cmd, text=True, env=env), workers, size)
         reading = dict(size=size, calls=sample["calls"], inputs=sample.get("inputs"),
-                       exec=d37.exec_record(witness, env), **perf_values(stats.read_text()))
+                       exec=d37.exec_record(witness, env), **perf_values(stats.read_text(), events))
         if isinstance(unit, d37.Dense):
             reading.update(elapsed_ns=sample["elapsed_ns"], after_first_ns=sample["after_first_ns"])
         return reading
@@ -204,10 +287,9 @@ def slope(args, unit, fx, side, out, pad=0):
     setup = dict(setup=measure(0)) if isinstance(unit, d37.Dense) else {}
     for low, high in unit.windows:
         short, long = measure(low), measure(high)
-        n = long["calls"] - short["calls"]
-        if n > 0:
+        if long["calls"] > short["calls"]:
             return dict(short=short, long=long, **setup,
-                        **{k: Fraction(long[k] - short[k], n) for k in (IR, FAULT)})
+                        **{event: per_call(short, long, event) for event in events})
     raise ValueError(f"{unit.key}: no call-count difference")
 
 
@@ -240,23 +322,31 @@ def check_exec_records(records):
             raise ValueError(f"unequal witness exec strings: {records}")
 
 
-def repetitions(args, unit, fx, out, null, layout=False):
+def repetitions(args, unit, fx, out, null, *, missing_padded=None):
     rows = []
-    for i in range(args.reps):
+    indices = range(args.reps) if missing_padded is None else missing_padded
+    for i in indices:
         order = d37.SIDES if i % 2 == 0 else d37.SIDES[::-1]
         while True:
             with lane_lock(args.lock):
                 start = os.getloadavg()[0]
                 if start < args.load_max:
-                    row = {side: slope(args, unit, fx, side, out) for side in order}
-                    if null:
-                        row["null"] = slope(args, unit, fx, "base", out)
-                    if layout:
+                    if missing_padded is None:
+                        row = {side: slope(args, unit, fx, side, out) for side in order}
+                        if null:
+                            row["null"] = slope(args, unit, fx, "base", out)
                         for side in order:
                             row[PADDED[side]] = slope(args, unit, fx, side, out, d37.LAYOUT_PAD)
                         if null and isinstance(unit, d37.Dense):
                             row["layout_null"] = slope(args, unit, fx, "base", out, d37.LAYOUT_PAD)
-                    check_exec(row)
+                        check_exec(row)
+                    else:
+                        padded = {side: slope(args, unit, fx, side, out, d37.LAYOUT_PAD,
+                                              events=(FAULT,))
+                                  for side in order}
+                        check_exec(padded)
+                        row = {PADDED[side]: reading for side, reading in padded.items()}
+                        row["repetition"] = i
                     end = os.getloadavg()[0]
                     if end < args.load_max:
                         rows.append(dict(row, load=[start, end]))
@@ -282,8 +372,7 @@ def paired_layouts(args, unit, fx, out, bounds):
 
 def count(args, unit, fx, out, twin):
     dense = isinstance(unit, d37.Dense)
-    rows = repetitions(args, unit, fx, out, args.paired_callgrind and (dense or not twin),
-                       dense or not twin)
+    rows = repetitions(args, unit, fx, out, args.paired_callgrind and (dense or not twin))
     if fx is None:
         inputs = rows[0]["base"]["short"]["inputs"]
         ends = ("short", "long", "setup") if dense else ("short", "long")
@@ -298,15 +387,10 @@ def count(args, unit, fx, out, twin):
     def series(event, sides=d37.SIDES):
         return [[row[side][event] for row in rows] for side in sides]
 
-    result = dict(inputs=inputs, repetitions=rows, faults=faults(*series(FAULT)))
+    layouts = {length: faults(*series(FAULT, sides)) for length, sides in FAULT_SIDES.items()}
+    result = dict(inputs=inputs, repetitions=rows, fault_layouts=layouts,
+                  faults=merge_faults(layouts))
     if dense:
-        # Keep each fault range intact. Either layout can send this budget to timing.
-        short_faults = result["faults"]
-        padded_faults = faults(*series(FAULT, PADDED.values()))
-        result["fault_layouts"] = dict(short=short_faults, padded=padded_faults)
-        worst = max((short_faults, padded_faults),
-                    key=lambda r: ("fall", "within", "rise").index(r["verdict"]))
-        result["faults"] = dict(worst, unstable=short_faults["unstable"] or padded_faults["unstable"])
         # Calibrate both timed arms from the same warm baseline, excluding
         # first-call dispatch and initialization, even for very small matrices.
         ns = statistics.median(batch["after_first_ns"] / (batch["calls"] - 1)
@@ -401,6 +485,8 @@ def main():
     cli.add_argument("--load-max", type=float, default=24)
     cli.add_argument("--paired-callgrind", type=int, metavar="PAIRS")
     cli.add_argument("--preflight-only", action="store_true")
+    cli.add_argument("--fill-missing-faults", action="store_true",
+                     help="append missing padded fault pairs to an existing non-dense count pass")
     args = cli.parse_args()
     pairs = args.paired_callgrind
     if (args.reps < 2 or (pairs is not None and pairs < 2)
@@ -408,6 +494,9 @@ def main():
         cli.error("need at least two repetitions and pairs, positive load limit and valid CPU")
     args.units = d37.units(args.units, args.driver)
     configuration = dict(d37.DRIVERS[args.driver].count_config)
+    if args.fill_missing_faults and (args.driver == "dense" or args.preflight_only
+                                    or not (args.out / "run.jsonl").is_file()):
+        cli.error("--fill-missing-faults requires an existing non-dense count pass")
     if d37.DRIVERS[args.driver] is d37.Dense:
         if pairs is None and not args.preflight_only:
             cli.error("dense counting requires --paired-callgrind PAIRS")
@@ -421,7 +510,7 @@ def main():
                              fault_instability=dict(min_mean=FAULT_MIN_MEAN,
                                                     spread_percent=FAULT_SPREAD_PERCENT),
                              lock=str(args.lock), alignment=6, **configuration)
-    done = {row["unit"]: row for row in records}
+    done = count_records(records, args.reps)
     if d37.DRIVERS[args.driver] is d37.Dense:
         expected = {unit.key: unit.inputs for u in args.units for unit in (u.twin, u)}
         if len(done) != len(records) or any(row["inputs"] != expected.get(key)
@@ -429,9 +518,52 @@ def main():
             raise ValueError("duplicate or mismatched dense count record")
     args.view = d37.Views(arm=args.arms, out=args.out)
     try:
-        run_units(args, log, done)
+        if args.fill_missing_faults:
+            fill_missing_faults(args, log, done)
+        else:
+            for key, row in done.items():
+                report_incomplete_faults(key, fault_status(row["fault_layouts"]))
+            run_units(args, log, done)
     finally:
         args.view.close()
+
+
+def fill_missing_faults(args, log, done):
+    units = dict.fromkeys(unit for requested in args.units for unit in (requested.twin, requested))
+    for unit in units:
+        if unit.key not in done:
+            continue
+        record = done[unit.key]
+        status = fault_status(record["fault_layouts"])
+        if not status["missing_fault_layouts"]:
+            continue
+        report_incomplete_faults(unit.key, status)
+        if status["missing_fault_layouts"] != ["padded"]:
+            continue
+        rows = record.get("repetitions") or []
+        if fault_reading(rows, d37.SIDES, args.reps) is None:
+            raise ValueError(f"{unit.key}: padded fill needs the original short pairs")
+        missing = [i for i, row in enumerate(rows) if all(side not in row for side in PADDED.values())]
+        retained = [row for i, row in enumerate(rows) if i not in missing]
+        if not missing or any(FAULT not in (row.get(side) or {})
+                              for row in retained for side in PADDED.values()):
+            raise ValueError(f"{unit.key}: padded fill needs whole missing pairs")
+        fx = args.out / record["fixture"] if record["fixture"] else None
+        if fx and d37.fixture_record(unit, fx) != record["inputs"]:
+            raise ValueError(f"{unit.key}: fixture changed since count")
+        with tempfile.TemporaryDirectory(dir=args.out) as temp:
+            readings = repetitions(args, unit, fx, Path(temp), False, missing_padded=missing)
+        for rep in readings:
+            short = rows[rep["repetition"]]["base"]
+            padded = rep[PADDED["base"]]
+            for end in ("short", "long"):
+                check_exec_records({
+                    side: {key: pair[end]["exec"][key] for key in ("argv_bytes", "path_bytes")}
+                    for side, pair in (("base", short), (PADDED["base"], padded))})
+                if fx is None and any(rep[side][end]["inputs"] != record["inputs"]
+                                      for side in PADDED.values()):
+                    raise ValueError(f"{unit.key}: seed or checksum mismatch")
+        d37.append(log, event=PADDED_FAULTS, unit=unit.key, repetitions=readings)
 
 
 def run_units(args, log, done):
