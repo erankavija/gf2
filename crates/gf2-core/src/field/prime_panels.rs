@@ -227,9 +227,10 @@ pub(super) fn factor<F: FiniteField>(
     let update = Update::try_from(ExactTile::FourByTwelve).ok()?;
     let mut data = strips(m, n);
     let mut digit = [0];
-    for (s, strip) in data.iter_mut().enumerate() {
-        for (i, row) in strip.iter_mut().enumerate() {
-            for (dst, x) in row.iter_mut().zip(&input.row(i)[s * NR..]) {
+    // Each input row is read once, in order.
+    for i in 0..m {
+        for (strip, src) in data.iter_mut().zip(input.row(i).chunks(NR)) {
+            for (dst, x) in strip[i].iter_mut().zip(src) {
                 codec.encode(x, &mut digit)?;
                 *dst = digit[0] as f64;
             }
