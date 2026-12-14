@@ -463,7 +463,7 @@ def append(path, **record):
         print(json.dumps(record, allow_nan=False, default=float), file=out)
 
 
-def start(args, *, log_name="run.jsonl", **configuration):
+def start(args, *, log_name="run.jsonl", resume=None, **configuration):
     args.arms = args.arms.resolve()
     build = json.loads((args.arms / "build.json").read_text())
     if build["driver"] != args.driver:
@@ -471,17 +471,18 @@ def start(args, *, log_name="run.jsonl", **configuration):
     arms = fingerprints(args.arms, args.driver)
     if arms != build["sha256"]:
         raise ValueError("witness digests differ from build")
-    if DRIVERS[args.driver] is EliminationPerfstat:
-        EliminationPerfstat.check_modes(args.arms, args.units)
     header = dict(driver=args.driver, sha256=arms, host=host(), units=[u.key for u in args.units],
                   cpu=args.cpu, core_set=args.core_set, arms=str(args.arms), side_dirs=SIDE_DIRS,
                   **configuration)
-    args.out.mkdir(parents=True, exist_ok=True)
     log = args.out / log_name
     if log.exists():
         first, *rows = map(json.loads, log.read_text().splitlines())
-        if first != header:
+        matches = first == header if resume is None else resume(first, header, rows)
+        if not matches:
             raise ValueError(f"{log}: configuration, host or binaries changed")
         return log, rows
+    if DRIVERS[args.driver] is EliminationPerfstat:
+        EliminationPerfstat.check_modes(args.arms, args.units)
+    args.out.mkdir(parents=True, exist_ok=True)
     append(log, **header)
     return log, []

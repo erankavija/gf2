@@ -203,7 +203,7 @@ unit list must exist in both arms' witness.
 
 ```sh
 python3 dev/scripts/d37_build.py --driver DRIVER BASE TIP ARMS --asm-compare SCRIPT
-python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU --lock LOCK [--paired-callgrind PAIRS]
+python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU --lock LOCK [--paired-callgrind PAIRS] [--fill-missing-faults]
 python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS [--locations JSON]
 ```
 
@@ -212,12 +212,16 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   assembly comparison on those binaries. Its build record holds the revisions,
   flags, digests and the comparison script's path and SHA-256 (D-58).
 - `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
-  A unit whose null spread exceeds the D-37 bound is judged by paired
-  Callgrind with the pair count a pilot fixed, and a core-set unit by its
-  one-core twin (D-42, D-44). The record flags a unit as fault-unstable if
-  either arm averages at least 100 faults per call and its spread exceeds 1%.
+  Paired Callgrind judges instructions when the null spread exceeds the D-37
+  bound, using the pair count fixed by a pilot. Core-set units take their
+  instruction evidence from their one-core twins (D-42, D-44). Each budget
+  records its own paired page faults on both layouts under the per-repetition
+  load gate. The worse layout determines the fault verdict. Either layout
+  flags instability when an arm averages at least 100 faults per call and its
+  spread exceeds 1%.
 - `dev/scripts/d37_timed.py` is a benchmark-window queue line for the fixed
-  sample, every instruction or fault rise, and every fault-unstable unit.
+  sample, every instruction rise, and every rise or instability on either
+  fault layout.
   It applies the single rerun and placement test of D-43, the bimodality test
   of D-60, and D-59 for a split reading with a count rise. Supply the location
   of the rise with `--locations`. `--dry` rehearses the line outside the window
@@ -262,9 +266,19 @@ refines the D-37 and D-42 counts.
   within result to placement and D-59 compares the larger relative delta
   of a rise to the spread between alignments.
 - D-63 accepts a split when both instruction counts fall strictly beyond
-  their respective bounds and the timed budget's paired page fault verdict
-  is `within` or `fall`. Fault instability selects the unit for timing.
-  Check D-44 huge-page step coverage separately for both arms.
+  their respective bounds and the timed budget has paired page fault readings
+  of `within` or `fall` on both layouts. Missing fault evidence blocks D-63.
+  Timed decisions report instability and name any missing fault layouts.
+  Check D-44 huge-page step coverage separately for both arms and both layouts.
+
+Resume counts with the same arguments to reuse recorded evidence. The tools
+recover fault layouts from the raw pairs in historical count logs when
+available. They report `fault_evidence: "incomplete"` with the missing layout
+names when evidence is absent, and the timed pass refuses such a count log. Add `--fill-missing-faults` to an existing
+non-dense count pass to collect missing padded pairs for units with recorded
+short pairs. The supplement appends the measured pairs, their load readings
+and exec records to the count log. A non-dense timed pass can resume from an
+append-only count log and reuse its recorded timings when the selection grows.
 
 Before each window launch, the lead checks with `ps` that no process of its
 workers runs (cargo, rustc, nextest, perf, valgrind, the witness binaries, or
