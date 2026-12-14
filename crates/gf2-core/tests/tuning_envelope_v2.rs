@@ -1229,6 +1229,40 @@ fn panel_gemm_selectors_round_trip_independently() {
 }
 
 #[test]
+fn tuning_byte_row_panel_cols_round_trip() {
+    use std::num::NonZeroUsize;
+
+    for (json, cols) in [
+        (r#"{"gemm":{}}"#, None),
+        (
+            r#"{"gemm":{"byte_row_panel_cols":13}}"#,
+            NonZeroUsize::new(13),
+        ),
+    ] {
+        let body: CanonicalValue = serde_json::from_str(json).unwrap();
+        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+        assert_eq!(section.gemm().byte_row_panel_cols(), cols);
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_byte_row_panel_cols(cols);
+        let section = CoreTuning::from_selectors(selectors);
+        let body = CoreTuningCodec::encode_body(&section).unwrap();
+        assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
+    }
+
+    let zero = serde_json::from_str(r#"{"gemm":{"byte_row_panel_cols":0}}"#).unwrap();
+    assert!(matches!(
+        CoreTuningCodec::decode_body(zero),
+        Err(SectionError::SelectorOutOfRange {
+            family: "gemm",
+            field: "byte_row_panel_cols",
+            value: 0,
+        })
+    ));
+}
+
+#[test]
 fn tuning_m4rm_geometry_round_trips_independently() {
     for (key, value) in [("table_width", 8), ("table_count", 3), ("row_block", 33)] {
         let json = |value| {
