@@ -1313,19 +1313,19 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
                 buffers.free.append(&mut workspace.coefficients);
                 (buffers, &mut workspace.coefficients)
             };
-            *coefficients = karatsuba(
+            karatsuba(
                 &workspace.a_panels,
                 &workspace.b_panels,
                 &mut base_products,
                 record_observations,
                 batch.as_ref(),
-                buffers,
-                loan,
+                (buffers, loan),
+                coefficients,
             );
             if let Some(signed) = &signed {
                 fold_signed(signed, d, coefficients);
             } else {
-                fold(template, d, coefficients, &base_zero);
+                fold(template, d, coefficients, &base_zero, &mut workspace.cell);
             }
             coefficients
         }
@@ -1851,7 +1851,7 @@ impl<B: FiniteField> EvaluationPlan<B> {
             .into_iter()
             .map(|row| FieldMatrix::from_raw_parts(1, r, row.into()))
             .collect();
-        fold(sample, d, &mut rows, &zero);
+        fold(sample, d, &mut rows, &zero, &mut Vec::new());
         let recombination = FieldMatrix::from_raw_parts(
             d,
             r,
@@ -2154,15 +2154,16 @@ fn karatsuba<B: FiniteField>(
     products: &mut usize,
     record_observations: bool,
     batch: Option<&ConcurrentProducts<B>>,
-    buffers: &mut PanelBuffers<B>,
-    mut loan: Option<&mut BaseLoan>,
-) -> Vec<FieldMatrix<B>> {
+    (buffers, mut loan): (&mut PanelBuffers<B>, Option<&mut BaseLoan>),
+    out: &mut Vec<FieldMatrix<B>>,
+) {
+    debug_assert!(out.is_empty());
     let d = a.len();
     debug_assert_eq!(d, b.len());
     match d {
         1 => {
             *products += 1;
-            vec![buffers.product(&a[0], &b[0], record_observations, loan)]
+            out.push(buffers.product(&a[0], &b[0], record_observations, loan));
         }
         2 => {
             let pairs = [(0, 0), (0, 1), (1, 1)];
@@ -2178,7 +2179,7 @@ fn karatsuba<B: FiniteField>(
             *products += pairs.len();
             p1 -= &p0;
             p1 -= &p2;
-            vec![p0, p1, p2]
+            out.extend([p0, p1, p2]);
         }
         3 => {
             let pairs = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
@@ -2200,50 +2201,51 @@ fn karatsuba<B: FiniteField>(
             p12 -= &p1;
             p12 -= &p2;
             buffers.free.push(p1);
-            vec![p0, p01, p02, p12, p2]
+            out.extend([p0, p01, p02, p12, p2]);
         }
         _ => {
             let h = d.div_ceil(2);
             let (a_lo, a_hi) = a.split_at(h);
             let (b_lo, b_hi) = b.split_at(h);
-            let low = karatsuba(
+            karatsuba(
                 a_lo,
                 b_lo,
                 products,
                 record_observations,
                 batch,
-                buffers,
-                loan.as_deref_mut(),
+                (buffers, loan.as_deref_mut()),
+                out,
             );
-            let high = karatsuba(
+            let mut high = Vec::new();
+            karatsuba(
                 a_hi,
                 b_hi,
                 products,
                 record_observations,
                 batch,
-                buffers,
-                loan.as_deref_mut(),
+                (buffers, loan.as_deref_mut()),
+                &mut high,
             );
             let a_mid: Vec<_> = (0..h).map(|i| buffers.sum(&a_lo[i], a_hi.get(i))).collect();
             let b_mid: Vec<_> = (0..h).map(|i| buffers.sum(&b_lo[i], b_hi.get(i))).collect();
-            let mut mid = karatsuba(
+            let mut mid = Vec::new();
+            karatsuba(
                 &a_mid,
                 &b_mid,
                 products,
                 record_observations,
                 batch,
-                buffers,
-                loan,
+                (buffers, loan),
+                &mut mid,
             );
             buffers.free.extend(a_mid);
             buffers.free.extend(b_mid);
             for (i, term) in mid.iter_mut().enumerate() {
-                *term -= &low[i];
+                *term -= &out[i];
                 if let Some(high_term) = high.get(i) {
                     *term -= high_term;
                 }
             }
-            let mut out = low;
             out.reserve_exact(1 + high.len());
             let mut middle = mid.into_iter();
             for (target, term) in out[h..].iter_mut().zip(middle.by_ref()) {
@@ -2257,7 +2259,6 @@ fn karatsuba<B: FiniteField>(
                 *target += &term;
                 buffers.free.push(term);
             }
-            out
         }
     }
 }
@@ -2322,8 +2323,10 @@ fn fold<F: PanelCarrier>(
     d: usize,
     coefficients: &mut [FieldMatrix<F::Base>],
     zero: &F::Base,
+    negated: &mut Vec<F::Base>,
 ) {
-    let negated: Vec<_> = (0..d).map(|i| -template.modulus_coefficient(i)).collect();
+    negated.clear();
+    negated.extend((0..d).map(|i| -template.modulus_coefficient(i)));
     let mut scratch = zero.clone();
     for high in (d..coefficients.len()).rev() {
         let (low, top) = coefficients.split_at_mut(high);
@@ -3913,14 +3916,15 @@ mod tests {
             .map(|t| random_matrix::<P>(k, n, salt + 100 + t as u64))
             .collect();
         let mut products = 0;
-        let coefficients = karatsuba(
+        let mut coefficients = Vec::new();
+        karatsuba(
             &a,
             &b,
             &mut products,
             false,
             batch,
-            &mut PanelBuffers::default(),
-            Some(&mut BaseLoan::default()),
+            (&mut PanelBuffers::default(), Some(&mut BaseLoan::default())),
+            &mut coefficients,
         );
         assert_eq!(products, base_product_count(d), "d = {d}");
         assert_eq!(coefficients.len(), 2 * d - 1, "d = {d}");
@@ -3997,7 +4001,7 @@ mod tests {
     ) -> Vec<FieldMatrix<Fp<P>>> {
         let template = ConstQuotient::<R, Dense<P>>::new([Fp::new(0); R]);
         let mut out = coefficients.to_vec();
-        fold(&template, R, &mut out, &Fp::new(0));
+        fold(&template, R, &mut out, &Fp::new(0), &mut Vec::new());
         out.truncate(R);
         out
     }
