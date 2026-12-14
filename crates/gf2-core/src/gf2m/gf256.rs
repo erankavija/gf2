@@ -385,22 +385,17 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         k: usize,
         n: usize,
         out: &mut [Self],
-        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+        mut scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        if Cfg::M < 8 {
-            let accepted = !scalar_dispatch::<1, Cfg>()
-                && super::newton_john::try_gemm(
-                    TypeWitness::new(),
-                    a,
-                    b,
-                    GemmShape { m, k, n },
-                    out,
-                );
-            #[cfg(any(test, feature = "test-support"))]
-            super::newton_john::record_route(accepted);
-            if accepted {
-                return true;
-            }
+        if super::newton_john::try_byte_gemm(
+            TypeWitness::new(),
+            a,
+            b,
+            GemmShape { m, k, n },
+            out,
+            scratch.as_deref_mut(),
+        ) {
+            return true;
         }
         if scalar_dispatch::<1, Cfg>() {
             return false;
