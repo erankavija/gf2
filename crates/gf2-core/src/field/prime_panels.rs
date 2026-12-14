@@ -21,6 +21,32 @@ const NR: usize = ExactTile::FourByTwelve.shape().1;
 type Strip = Vec<[f64; NR]>;
 type Update = fn(&[[f64; MR]], &[[f64; NR]], &mut [[f64; NR]]);
 
+// The multipliers of a triangle: step t reads resident column `cols[t]`,
+// or column t without `cols`.
+#[derive(Clone, Copy)]
+struct Coeff<'a> {
+    strips: &'a [Strip],
+    cols: Option<&'a [usize]>,
+}
+
+impl Coeff<'_> {
+    fn col(self, t: usize) -> usize {
+        self.cols.map_or(t, |cols| cols[t])
+    }
+
+    fn get(self, i: usize, t: usize) -> f64 {
+        let c = self.col(t);
+        self.strips[c / NR][i][c % NR]
+    }
+
+    // The first column of the nonempty steps when their columns are adjacent;
+    // columns increase with the step.
+    fn run(self, steps: Range<usize>) -> Option<usize> {
+        let c = self.col(steps.start);
+        (self.col(steps.end - 1) - c == steps.len() - 1).then_some(c)
+    }
+}
+
 fn residue(value: f64, prime: u64) -> u64 {
     (value as i64).rem_euclid(prime as i64) as u64
 }
@@ -36,7 +62,7 @@ fn strips(rows: usize, cols: usize) -> Vec<Strip> {
 // source rows all lie there receives nothing.
 fn subtract(
     update: Update,
-    coeff: &impl Fn(usize, usize) -> f64,
+    coeff: Coeff<'_>,
     rhs: &mut [Strip],
     dst: Range<usize>,
     src: Range<usize>,
@@ -57,11 +83,30 @@ fn subtract(
         } else {
             rhs.len()
         };
+        let run = coeff.run(t..t + d);
         for i in dst.clone().step_by(MR) {
             let live = MR.min(dst.end - i);
-            for (l, step) in left[..d].iter_mut().enumerate() {
-                for (r, a) in step[..live].iter_mut().enumerate() {
-                    *a = -coeff(i + r, t + l);
+            match run {
+                // Adjacent columns are copied strip block by strip block.
+                Some(c) if live == MR => {
+                    let mut steps = left[..d].iter_mut();
+                    for (s, strip) in coeff.strips[c / NR..(c + d).div_ceil(NR)]
+                        .iter()
+                        .enumerate()
+                    {
+                        let rows = &strip[i..i + MR];
+                        let lanes = if s == 0 { c % NR } else { 0 }..NR;
+                        for (lane, step) in lanes.zip(&mut steps) {
+                            *step = std::array::from_fn(|r| -rows[r][lane]);
+                        }
+                    }
+                }
+                _ => {
+                    for (l, step) in left[..d].iter_mut().enumerate() {
+                        for (r, a) in step[..live].iter_mut().enumerate() {
+                            *a = -coeff.get(i + r, t + l);
+                        }
+                    }
                 }
             }
             for strip in &mut rhs[..live_strips] {
@@ -97,13 +142,7 @@ struct Solver<'a> {
 impl Solver<'_> {
     /// Solves the triangle on `rows` in place of `rhs` and publishes its
     /// top-level triangular route.
-    fn solve(
-        self,
-        coeff: &impl Fn(usize, usize) -> f64,
-        rhs: &mut [Strip],
-        rows: Range<usize>,
-        tri: Triangle,
-    ) {
+    fn solve(self, coeff: Coeff<'_>, rhs: &mut [Strip], rows: Range<usize>, tri: Triangle) {
         let route = triangular_route_resolved(self.base_case_max_dim, rows.len());
         solve_rows(self, coeff, rhs, rows, tri);
         RecordObservations::triangular_route(self.base_case_max_dim, route);
@@ -112,7 +151,7 @@ impl Solver<'_> {
 
 fn solve_rows(
     solver: Solver<'_>,
-    coeff: &impl Fn(usize, usize) -> f64,
+    coeff: Coeff<'_>,
     rhs: &mut [Strip],
     rows: Range<usize>,
     tri: Triangle,
@@ -145,7 +184,7 @@ fn solve_rows(
             for strip in &mut rhs[..live_strips] {
                 let mut row = strip[i];
                 for t in known.clone() {
-                    let a = coeff(i, t);
+                    let a = coeff.get(i, t);
                     for (v, b) in row.iter_mut().zip(strip[t]) {
                         *v -= a * b;
                     }
@@ -290,12 +329,12 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             zero_prefix: false,
         };
         let (left, right) = self.data[..strips.end].split_at_mut(mid);
-        let coeff = |i: usize, t: usize| {
-            let c = self.pivots[t];
-            left[c / NR][i][c % NR]
+        let coeff = Coeff {
+            strips: left,
+            cols: Some(&self.pivots),
         };
-        solver.solve(&coeff, right, rank..next, Triangle::UnitLower);
-        subtract(self.update, &coeff, right, next..m, rank..next, false);
+        solver.solve(coeff, right, rank..next, Triangle::UnitLower);
+        subtract(self.update, coeff, right, next..m, rank..next, false);
         self.factor(mid * NR..cols.end)
     }
 
@@ -449,6 +488,13 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
         value
     }
 
+    fn coeff<'a>(&'a self, cols: Option<&'a [usize]>) -> Coeff<'a> {
+        Coeff {
+            strips: &self.data,
+            cols,
+        }
+    }
+
     fn get(&self, i: usize, j: usize) -> f64 {
         self.data[j / NR][i][j % NR]
     }
@@ -495,7 +541,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
         }
         if rank > 0 && !free.is_empty() {
             self.solver().solve(
-                &|i, t| self.get(i, self.pivots[t]),
+                self.coeff(Some(&self.pivots)),
                 &mut rhs,
                 0..rank,
                 Triangle::Upper,
@@ -520,10 +566,10 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             self.codec.encode(&b[i], &mut digit)?;
             row[0] = digit[0] as f64;
         }
-        let coeff = |i, t| self.get(i, t);
+        let coeff = self.coeff(None);
         self.solver()
-            .solve(&coeff, &mut rhs, 0..n, Triangle::UnitLower);
-        self.solver().solve(&coeff, &mut rhs, 0..n, Triangle::Upper);
+            .solve(coeff, &mut rhs, 0..n, Triangle::UnitLower);
+        self.solver().solve(coeff, &mut rhs, 0..n, Triangle::Upper);
         Some(rhs[0].iter().map(|row| self.decode(row[0])).collect())
     }
 
@@ -536,14 +582,14 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
         for i in 0..n {
             rhs[i / NR][i][i % NR] = 1.;
         }
-        let coeff = |i, t| self.get(i, t);
+        let coeff = self.coeff(None);
         // Every column of L^-1 has the identity's zero prefix.
         let lower = Solver {
             zero_prefix: true,
             ..self.solver()
         };
-        lower.solve(&coeff, &mut rhs, 0..n, Triangle::UnitLower);
-        self.solver().solve(&coeff, &mut rhs, 0..n, Triangle::Upper);
+        lower.solve(coeff, &mut rhs, 0..n, Triangle::UnitLower);
+        self.solver().solve(coeff, &mut rhs, 0..n, Triangle::Upper);
         let mut out = FieldMatrix::new(n, n, self.zero.clone());
         for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {
             for (j, &col) in self.perm.iter().enumerate() {
@@ -597,7 +643,7 @@ mod tests {
         assert!(factor(&fp_matrix_from_seed::<4294967291>(n, n, 5)).is_none());
     }
 
-    fn compact_factors_match_word_ple<const P: u64>() {
+    fn compact_factors_match_word_ple<const P: u64>(zero: impl Fn(usize, usize) -> bool) {
         let n = tuning::CoreTuning::CONSERVATIVE
             .prime_route()
             .f64_min_cols();
@@ -605,7 +651,7 @@ mod tests {
         let mut a = fp_matrix_from_seed::<P>(n, n + 3, 42);
         for i in 0..n {
             for j in 0..a.cols() {
-                if i % 11 == 0 || j % 3 == 0 {
+                if zero(i, j) {
                     a.set(i, j, Fp::new(0));
                 }
             }
@@ -631,7 +677,16 @@ mod tests {
 
     #[test]
     fn resident_compact_factors_match_word_ple() {
-        compact_factors_match_word_ple::<65521>();
-        compact_factors_match_word_ple::<1000003>();
+        let gaps = |i: usize, j: usize| i.is_multiple_of(11) || j.is_multiple_of(3);
+        compact_factors_match_word_ple::<65521>(gaps);
+        compact_factors_match_word_ple::<1000003>(gaps);
+    }
+
+    #[test]
+    fn resident_factors_with_offset_pivot_runs_match_word_ple() {
+        // Full rank with column 5 skipped: later pivot runs start mid-strip.
+        let skip = |_: usize, j: usize| j == 5;
+        compact_factors_match_word_ple::<65521>(skip);
+        compact_factors_match_word_ple::<1000003>(skip);
     }
 }
