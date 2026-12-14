@@ -32,12 +32,15 @@ fn strips(rows: usize, cols: usize) -> Vec<Strip> {
 }
 
 // RHS rows in src are finalized. They are disjoint from the delayed dst rows.
+// With `zero_prefix`, strip s holds zeros above row s · NR, so a strip whose
+// source rows all lie there receives nothing.
 fn subtract(
     update: Update,
     coeff: &impl Fn(usize, usize) -> f64,
     rhs: &mut [Strip],
     dst: Range<usize>,
     src: Range<usize>,
+    zero_prefix: bool,
 ) {
     if dst.is_empty() || src.is_empty() || rhs.is_empty() {
         return;
@@ -49,7 +52,11 @@ fn subtract(
     let mut left = vec![[0.; MR]; kc];
     for t in src.clone().step_by(kc) {
         let d = kc.min(src.end - t);
-
+        let live_strips = if zero_prefix {
+            rhs.len().min((t + d).div_ceil(NR))
+        } else {
+            rhs.len()
+        };
         for i in dst.clone().step_by(MR) {
             let live = MR.min(dst.end - i);
             for (l, step) in left[..d].iter_mut().enumerate() {
@@ -57,7 +64,7 @@ fn subtract(
                     *a = -coeff(i + r, t + l);
                 }
             }
-            for strip in &mut *rhs {
+            for strip in &mut rhs[..live_strips] {
                 if i < t {
                     let (top, bot) = strip.split_at_mut(t);
                     update(&left[..d], &bot[..d], &mut top[i..i + live]);
@@ -83,6 +90,8 @@ struct Solver<'a> {
     // The inverse of the pivot of each solved row.
     pivot_inv: &'a [u64],
     base_case_max_dim: usize,
+    // The RHS strip s is zero above row s · NR, as in the identity.
+    zero_prefix: bool,
 }
 
 impl Solver<'_> {
@@ -128,7 +137,12 @@ fn solve_rows(
                 Triangle::UnitLower => 1,
                 Triangle::Upper => pivot_inv[i],
             };
-            for strip in &mut *rhs {
+            let live_strips = if solver.zero_prefix {
+                rhs.len().min(i / NR + 1)
+            } else {
+                rhs.len()
+            };
+            for strip in &mut rhs[..live_strips] {
                 let mut row = strip[i];
                 for t in known.clone() {
                     let a = coeff(i, t);
@@ -151,7 +165,14 @@ fn solve_rows(
         Triangle::Upper => (bot, top),
     };
     solve_rows(solver, coeff, rhs, first.clone(), tri);
-    subtract(update, coeff, rhs, second.clone(), first);
+    subtract(
+        update,
+        coeff,
+        rhs,
+        second.clone(),
+        first,
+        solver.zero_prefix,
+    );
     solve_rows(solver, coeff, rhs, second, tri);
 }
 
@@ -168,8 +189,6 @@ pub(super) struct Factor<F, C> {
     panel_inv: Option<&'static [u16]>,
     widths: PleWidths,
     base_case_max_dim: usize,
-    // Inverse strips per unit-lower solve, one u16 panel width.
-    group_strips: usize,
     update: Update,
 }
 
@@ -227,7 +246,6 @@ pub(super) fn factor<F: FiniteField>(
             .then(|| crate::gfp::simd_ops::build_medium_prime_inv_table(p)),
         widths: PleWidths::resolve(SchurProduct::Fused, || lane),
         base_case_max_dim: profile.triangular().base_case_max_dim(),
-        group_strips: (profile.ple().panel_u16_lane_max_cols() / NR).max(1),
         update,
     };
     factors.factor(0..n)?;
@@ -242,6 +260,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             p: self.p,
             pivot_inv: &self.pivot_inv,
             base_case_max_dim: self.base_case_max_dim,
+            zero_prefix: false,
         }
     }
 
@@ -265,6 +284,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             p: self.p,
             pivot_inv: &[],
             base_case_max_dim: self.base_case_max_dim,
+            zero_prefix: false,
         };
         let (left, right) = self.data[..strips.end].split_at_mut(mid);
         let coeff = |i: usize, t: usize| {
@@ -272,7 +292,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             left[c / NR][i][c % NR]
         };
         solver.solve(&coeff, right, rank..next, Triangle::UnitLower);
-        subtract(self.update, &coeff, right, next..m, rank..next);
+        subtract(self.update, &coeff, right, next..m, rank..next, false);
         self.factor(mid * NR..cols.end)
     }
 
@@ -514,16 +534,12 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             rhs[i / NR][i][i % NR] = 1.;
         }
         let coeff = |i, t| self.get(i, t);
-        // Every column of L^-1 has zero prefix. Round the active triangle
-        // down to strip groups so dense interiors share the usual TRSM.
-        for (j, chunk) in rhs.chunks_mut(self.group_strips).enumerate() {
-            self.solver().solve(
-                &coeff,
-                chunk,
-                j * self.group_strips * NR..n,
-                Triangle::UnitLower,
-            );
-        }
+        // Every column of L^-1 has the identity's zero prefix.
+        let lower = Solver {
+            zero_prefix: true,
+            ..self.solver()
+        };
+        lower.solve(&coeff, &mut rhs, 0..n, Triangle::UnitLower);
         self.solver().solve(&coeff, &mut rhs, 0..n, Triangle::Upper);
         let mut out = FieldMatrix::new(n, n, self.zero.clone());
         for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {

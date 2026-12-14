@@ -115,7 +115,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// triangular factors in `O(n³)` field operations. On the blocked
     /// [`inv_route`], primes above a byte can keep the factors in f64 panels
     /// while `(p-1) + n(p-1)²` stays below 2⁵³, and skip the zero prefix of
-    /// each unit-lower inverse strip group, subject to the
+    /// each unit-lower inverse strip, subject to the
     /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
     ///
     /// # Panics
