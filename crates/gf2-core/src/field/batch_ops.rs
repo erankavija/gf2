@@ -351,8 +351,8 @@ mod tests {
         }
     }
 
-    // Only `mul` and `inv` are counted; a `/` in the routine would bypass both
-    // counters.
+    // Multiplication (including wide products) and inversion are counted.
+    // Division bypasses both counters.
 
     impl std::ops::Add for OpCount {
         type Output = Self;
@@ -463,6 +463,7 @@ mod tests {
             self.0.to_wide()
         }
         fn mul_to_wide(&self, rhs: &Self) -> u128 {
+            bump_mul();
             self.0.mul_to_wide(&rhs.0)
         }
         fn reduce_wide(wide: &u128) -> Self {
@@ -525,6 +526,38 @@ mod tests {
         batch_inverse_in_place(&mut xs).unwrap();
         assert_eq!(inv_count(), 1);
         assert_eq!(mul_count(), 3 * 9);
+    }
+
+    #[test]
+    fn held_inverse_skips_structural_zero_products() {
+        use crate::field::matrix::FieldMatrix;
+        use crate::tuning::CoreTuning;
+
+        let panel = CoreTuning::CONSERVATIVE.triangular().trsm_panel_rows();
+        let n = 2 * panel + 1;
+        let zero = OpCount::new(0);
+        let mut a = FieldMatrix::new(n, n, zero);
+        for i in 0..n {
+            // A reversed lower triangle with non-unit pivots and a non-involutive row order.
+            for j in 0..=i {
+                a.set(n - 1 - i, j, OpCount::new((i + j + 2) as u64));
+            }
+        }
+        a.swap_rows(0, 1);
+        let held = a.ple();
+        let mut identity = FieldMatrix::new(n, n, zero);
+        for i in 0..n {
+            identity.set(i, i, OpCount::new(1));
+        }
+        reset_counters();
+        let dense = held.solve_batch(&identity).expect("nonzero pivots");
+        let dense_products = mul_count();
+        reset_counters();
+        assert_eq!(held.inv(), Some(dense));
+        assert!(
+            mul_count() < dense_products,
+            "inverse must skip structural zero products"
+        );
     }
 
     proptest! {

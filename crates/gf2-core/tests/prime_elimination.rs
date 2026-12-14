@@ -13,16 +13,17 @@ use gf2_core::field::{
 };
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::{
-    self, CoreSelectors, CoreTuning, PleSelectors, PrimeRouteSelectors, TriangularSelectors,
+    self, CoreSelectors, CoreTuning, DenseInverseSelectors, PleSelectors, PrimeRouteSelectors,
+    TriangularSelectors,
 };
 
 #[path = "support/core_tuning.rs"]
 mod support;
 
 fn check<const P: u64>(a: FieldMatrix<Fp<P>>) {
-    let word = a.clone().ple_quiet_for_test();
-    assert_eq!(a.clone().ple(), word);
-    let (p, l, e) = word.into_factors();
+    let held = a.clone().ple_quiet_for_test();
+    assert_eq!(a.clone().ple(), held);
+    let (p, l, e) = held.clone().into_factors();
     let rank = e.rows();
     assert_eq!(p.apply(&gemm(&l, &e)), a);
     let (m, n) = a.shape();
@@ -42,6 +43,7 @@ fn check<const P: u64>(a: FieldMatrix<Fp<P>>) {
         let identity = FieldMatrix::identity(n);
         let inverse = a.inv();
         assert_eq!(inverse, a.solve_batch(&identity));
+        assert_eq!(inverse, held.inv());
         if let Some(inverse) = inverse {
             assert_eq!(gemm(&a, &inverse), identity);
         }
@@ -92,8 +94,7 @@ fn with_min_order(mut selectors: CoreSelectors, min_order: usize) -> CoreSelecto
     selectors
 }
 
-fn check_route(min_order: usize) {
-    let selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
+fn check_route(selectors: CoreSelectors) {
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))
@@ -243,11 +244,25 @@ fn check_without_byte_lane(min_order: usize) {
 support::fresh_tuning_test!(
     word,
     {
-        check_route(usize::MAX);
+        let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, usize::MAX);
+        let tri = &selectors.triangular;
+        selectors.triangular =
+            TriangularSelectors::try_new(tri.trsm_blocked_min_dim(), 13, 5).unwrap();
+        selectors.dense_inverse =
+            DenseInverseSelectors::try_new(selectors.dense_inverse.m4ri_min_dim(), 1).unwrap();
+        check_route(selectors);
+    },
+    word_scalar_inverse,
+    {
+        let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, usize::MAX);
+        selectors.dense_inverse =
+            DenseInverseSelectors::try_new(selectors.dense_inverse.m4ri_min_dim(), usize::MAX)
+                .unwrap();
+        check_route(selectors);
     },
     resident_when_available,
     {
-        check_route(0);
+        check_route(with_min_order(CoreSelectors::CONSERVATIVE, 0));
     },
     word_panel_selectors,
     {
