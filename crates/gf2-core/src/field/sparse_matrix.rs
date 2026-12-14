@@ -16,6 +16,8 @@ use crate::matrix_like::MatrixLike;
 #[cfg(not(verify_lean))]
 mod convolution;
 
+use super::panel_gemm::WorkspacePart;
+
 struct RrefWorkspace<F> {
     rows: Vec<Vec<(usize, F)>>,
     merged: Vec<(usize, F)>,
@@ -35,7 +37,7 @@ impl<F> Default for RrefWorkspace<F> {
 }
 
 #[cfg(not(verify_lean))]
-impl<F: 'static> super::panel_gemm::RetainedWorkspace for RrefWorkspace<F> {
+impl<F: 'static + Send> super::panel_gemm::RetainedWorkspace for RrefWorkspace<F> {
     fn idle_buffer_bytes(&mut self) -> usize {
         self.merged.clear();
         self.products.clear();
@@ -1863,14 +1865,18 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         {
             super::panel_gemm::with_retained_workspace(
                 crate::tuning::active().gemm().panel_workspace_limit(),
-                |w| self.rref_in(w.elimination_scratch()),
+                |w| {
+                    let (workspace, fields) = w.elimination_scratch();
+                    self.rref_in(workspace, fields)
+                },
             )
         }
         #[cfg(verify_lean)]
-        self.rref_in(&mut RrefWorkspace::default())
+        self.rref_in(&mut RrefWorkspace::default(), &mut Default::default())
     }
 
-    fn rref_in(&self, workspace: &mut RrefWorkspace<F>) -> Self {
+    /// `fields` is lent to the field's batch AXPY hook.
+    fn rref_in(&self, workspace: &mut RrefWorkspace<F>, fields: &mut WorkspacePart) -> Self {
         let m = self.rows;
         let n = self.cols;
         let RrefWorkspace {
@@ -1916,13 +1922,14 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             factor: &G,
             scaled: &mut Vec<G>,
             batch: bool,
+            fields: &mut WorkspacePart,
         ) {
             debug_assert!(scaled.is_empty());
             if batch {
                 // x + (factor - 1) x reuses the batch AXPY hook for scaling.
                 scaled.extend_from_slice(values);
                 let adjustment = factor.clone() - factor.one_like();
-                if G::try_simd_axpy(scaled, &adjustment, values) {
+                if G::try_simd_axpy_with_workspace(scaled, &adjustment, values, Some(fields)) {
                     return;
                 }
                 scaled.clear();
@@ -1935,10 +1942,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         // `factor` must be non-zero, so no entry becomes zero.
-        fn scale_row<G: FiniteField>(row: &mut [(usize, G)], factor: &G, batch: bool) {
+        fn scale_row<G: FiniteField>(
+            row: &mut [(usize, G)],
+            factor: &G,
+            batch: bool,
+            fields: &mut WorkspacePart,
+        ) {
             let values: Vec<_> = row.iter().map(|(_, v)| v.clone()).collect();
             let mut scaled = Vec::new();
-            scale_values(&values, factor, &mut scaled, batch);
+            scale_values(&values, factor, &mut scaled, batch, fields);
             for ((_, out), value) in row.iter_mut().zip(scaled) {
                 *out = value;
             }
@@ -1996,6 +2008,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             dense: &mut [G],
             zero: &G,
             batch: bool,
+            fields: &mut WorkspacePart,
         ) {
             let rank = rows.len();
             for (i, row) in rows.iter().enumerate().skip(start) {
@@ -2027,7 +2040,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                         values.clear();
                         values.extend(pivot.iter().map(|(_, x)| x.clone()));
                         scaled.clear();
-                        scale_values(&values, factor, &mut scaled, true);
+                        scale_values(&values, factor, &mut scaled, true, fields);
                         for ((c, _), v) in pivot.iter().zip(&scaled) {
                             dense[*c] -= v;
                         }
@@ -2054,29 +2067,30 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             let degree = value.extension_degree();
             degree == 1 || degree > sparse.rref_direct_max_degree()
         });
-        let mut eliminate = |pivot: &[(usize, F)], targets: &mut [Vec<(usize, F)>]| {
-            let pc = pivot[0].0;
-            pivot_values.clear();
-            pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
-            // The batch hook sizes its packed buffers from the whole pivot row.
-            // Direct scaling can omit the entry that cancels at pos.
-            let (to_scale, first_product) = if batch {
-                (pivot_values.as_slice(), 1)
-            } else {
-                (&pivot_values[1..], 0)
-            };
-            for target in targets {
-                if let Some(pos) = find_at(target, pc) {
-                    if target[pos].1.is_one() {
-                        axpy(target, pivot, pos, &pivot_values[1..], merged);
-                    } else {
-                        products.clear();
-                        scale_values(to_scale, &target[pos].1, products, batch);
-                        axpy(target, pivot, pos, &products[first_product..], merged);
+        let mut eliminate =
+            |pivot: &[(usize, F)], targets: &mut [Vec<(usize, F)>], fields: &mut WorkspacePart| {
+                let pc = pivot[0].0;
+                pivot_values.clear();
+                pivot_values.extend(pivot.iter().map(|(_, v)| v.clone()));
+                // The batch hook sizes its packed buffers from the whole pivot row.
+                // Direct scaling can omit the entry that cancels at pos.
+                let (to_scale, first_product) = if batch {
+                    (pivot_values.as_slice(), 1)
+                } else {
+                    (&pivot_values[1..], 0)
+                };
+                for target in targets {
+                    if let Some(pos) = find_at(target, pc) {
+                        if target[pos].1.is_one() {
+                            axpy(target, pivot, pos, &pivot_values[1..], merged);
+                        } else {
+                            products.clear();
+                            scale_values(to_scale, &target[pos].1, products, batch, fields);
+                            axpy(target, pivot, pos, &products[first_product..], merged);
+                        }
                     }
                 }
-            }
-        };
+            };
 
         let lookahead = sparse.rref_pivot_lookahead();
         let mut dense_panel = None;
@@ -2105,9 +2119,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     let inv = value
                         .inv()
                         .expect("SparseFieldMatrix::rref: non-zero pivot must invert in a field");
-                    scale_row(pivot, &inv, batch);
+                    scale_row(pivot, &inv, batch, fields);
                 }
-                eliminate(pivot, unused);
+                eliminate(pivot, unused, fields);
                 rank += 1;
             }
             // Bound column-indexed scratch by the sparse input size.
@@ -2116,11 +2130,19 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     let zero = self.values[0].zero_like();
                     (vec![usize::MAX; n], vec![zero.clone(); n], zero)
                 });
-                reduce_panel(&mut rows[..rank], start, pivot_at, dense, zero, batch);
+                reduce_panel(
+                    &mut rows[..rank],
+                    start,
+                    pivot_at,
+                    dense,
+                    zero,
+                    batch,
+                    fields,
+                );
             } else {
                 for i in (start..rank).rev() {
                     let (earlier, rest) = rows.split_at_mut(i);
-                    eliminate(&rest[0], earlier);
+                    eliminate(&rest[0], earlier, fields);
                 }
             }
         }

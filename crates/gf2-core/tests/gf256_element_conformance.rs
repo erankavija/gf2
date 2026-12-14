@@ -199,12 +199,31 @@ fn degenerate_products_are_zero<Cfg: Gf2mWideConfig<1>>() {
         // guards against these shapes.
         let a = vec![Gf256::<Cfg>::new(0x37); m * k];
         let b = vec![Gf256::<Cfg>::new(0x91); k * n];
-        let mut out = vec![Gf256::<Cfg>::new(0xc3); m * n];
-        assert!(Gf256::try_simd_gemm_row_major(&a, &b, m, k, n, &mut out));
-        assert!(out.iter().all(Gf256::is_zero), "row-major {m}x{k}x{n}");
-        let mut out = vec![Gf256::<Cfg>::new(0xc3); m * n];
-        assert!(Gf256::try_simd_gemm_classical(&a, &b, m, k, n, &mut out));
-        assert!(out.iter().all(Gf256::is_zero), "classical {m}x{k}x{n}");
+        let mut part = Default::default();
+        for lend in [false, true] {
+            let mut out = vec![Gf256::<Cfg>::new(0xc3); m * n];
+            assert!(Gf256::try_simd_gemm_row_major(
+                &a,
+                &b,
+                m,
+                k,
+                n,
+                &mut out,
+                lend.then_some(&mut part)
+            ));
+            assert!(out.iter().all(Gf256::is_zero), "row-major {m}x{k}x{n}");
+            let mut out = vec![Gf256::<Cfg>::new(0xc3); m * n];
+            assert!(Gf256::try_simd_gemm_classical(
+                &a,
+                &b,
+                m,
+                k,
+                n,
+                &mut out,
+                lend.then_some(&mut part)
+            ));
+            assert!(out.iter().all(Gf256::is_zero), "classical {m}x{k}x{n}");
+        }
     }
 }
 

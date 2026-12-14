@@ -858,7 +858,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
+        let _ = scratch;
         use crate::gf2m::byte_table::{gemm_region_padded, gf256_table_dispatch, GemmShape};
         use crate::tuning;
 
@@ -937,6 +939,14 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
     }
 
+    /// The thread's bounded field part lends the byte buffers of the whole-product,
+    /// Schur and triangular hooks.
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
+    }
+
     /// Computes the dense product through the blocked GF(2^8) byte product
     /// when `crate::gf2m::byte_table::gf256_table_dispatch` accepts.
     ///
@@ -951,6 +961,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
         if let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             Cfg::M,
@@ -968,6 +979,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
                 crate::gf2m::Gf256GemmBlocking::structural(),
                 |source| source.words[0] as u8,
                 |destination, product| destination.words[0] = u64::from(product),
+                super::byte_table::lent_bytes::<Self>(scratch),
             );
             return true;
         }

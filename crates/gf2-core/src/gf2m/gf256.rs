@@ -1,7 +1,7 @@
 //! One-byte binary extension fields with a compile-time modulus.
 
 use super::byte_table::{
-    byte_split_tables, gemm_bytes, gemm_transposed_bytes, GemmShape, Gf256GemmBlocking,
+    byte_split_tables, gemm_bytes_aligning, gemm_transposed_bytes, GemmShape, Gf256GemmBlocking,
     Gf256SplitTables,
 };
 use super::newton_john::TypeWitness;
@@ -385,6 +385,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
         if Cfg::M < 8 {
             let accepted = !scalar_dispatch::<1, Cfg>()
@@ -404,7 +405,8 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }
-        gemm_bytes(
+        // An unaligned right operand is copied into the lent buffer.
+        gemm_bytes_aligning(
             Self::tables(),
             &GemmShape { m, k, n },
             Gf256GemmBlocking::structural(),
@@ -412,8 +414,17 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
             Self::as_byte_slice(b),
             Self::as_byte_slice_mut_unchecked(out),
             false,
+            super::byte_table::lent_bytes::<Self>(scratch).map(|[_, right, _]| right),
         );
         true
+    }
+
+    /// The thread's bounded field part lends the byte buffers of the whole-product,
+    /// Schur and triangular hooks.
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
     }
 
     /// Runs the blocked byte product on the element storage of `a` and
@@ -426,6 +437,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
         if scalar_dispatch::<1, Cfg>() {
             return false;
@@ -438,6 +450,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
             Self::as_byte_slice(b_t),
             Self::as_byte_slice_mut_unchecked(out),
             false,
+            super::byte_table::lent_bytes::<Self>(scratch).map(|[_, right, _]| right),
         );
         true
     }

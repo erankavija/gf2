@@ -7,10 +7,15 @@ use super::panel_gemm::WorkspacePart;
 #[cfg(not(verify_lean))]
 use super::FlatPresentation;
 use crate::alg::rref::Rref;
+#[cfg(test)]
+use crate::field::matrix::gemm_sub_into_view;
 use crate::field::matrix::{
-    gemm_sub_into_view, FieldMatrix, MatView, MatViewMut, ObservationPolicy, RecordObservations,
+    gemm_sub_with_workspace, FieldMatrix, MatView, MatViewMut, ObservationPolicy,
+    RecordObservations,
 };
-use crate::field::triangular::{trsm_lower, trsm_lower_with_product, trsm_upper};
+use crate::field::triangular::{
+    trsm_lower_with_policy, trsm_lower_with_product, trsm_upper_with_policy,
+};
 use crate::field::vec::{scale_slice, FieldVec};
 use crate::field::{FiniteField, PlePanelLane};
 use crate::tuning;
@@ -1052,26 +1057,32 @@ impl<F: FiniteField> FieldMatrix<F> {
         self.ple_with_policy::<crate::field::matrix::QuietObservations>(SchurProduct::Fused)
     }
 
-    pub(super) fn ple_with_policy<O: ObservationPolicy>(
+    pub(super) fn ple_with_policy<O: ObservationPolicy>(self, product: SchurProduct) -> Ple<Self> {
+        if self.is_empty() {
+            return Ple {
+                rows: Permutation {
+                    perm: (0..self.rows()).collect(),
+                },
+                matrix: self,
+                pivots: Vec::new(),
+            };
+        }
+        EliminationWorkspace::<F>::with(|w, updates| {
+            self.ple_in::<O>(product, &mut w.block, updates)
+        })
+    }
+
+    /// [`ple_with_policy`](Self::ple_with_policy) of a nonempty matrix in
+    /// the caller's checked-out workspace.
+    fn ple_in<O: ObservationPolicy>(
         mut self,
         product: SchurProduct,
+        block: &mut FieldMatrix<F>,
+        updates: &mut UpdateWorkspace<'_, F>,
     ) -> Ple<Self> {
         let mut perm = Vec::new();
         let mut pivots = Vec::new();
-        if self.is_empty() {
-            perm.extend(0..self.rows());
-        } else {
-            EliminationWorkspace::<F>::with(|w, updates| {
-                ple_in_place::<F, O>(
-                    &mut self,
-                    &mut perm,
-                    &mut pivots,
-                    &mut w.block,
-                    updates,
-                    product,
-                )
-            });
-        }
+        ple_in_place::<F, O>(&mut self, &mut perm, &mut pivots, block, updates, product);
         Ple {
             matrix: self,
             rows: Permutation { perm },
@@ -1165,13 +1176,37 @@ impl<F: FiniteField> FieldMatrix<F> {
         })
     }
 
+    /// PLE and the solve of [`Self::transform_columns_in`] share one
+    /// workspace checkout. A single row is its own echelon form with the
+    /// identity transform, so it takes no checkout; `rref_with_transform`
+    /// scales its pivot afterwards, as for every shape.
+    fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
+        if self.rows() == 1 && self.cols() > 0 {
+            let one = self.get(0, 0).one_like();
+            return (
+                Permutation::identity(1),
+                FieldMatrix::new(1, 1, one),
+                self.clone(),
+            );
+        }
+        EliminationWorkspace::<F>::with(|w, updates| {
+            let held = self.clone().ple_in::<RecordObservations>(
+                SchurProduct::Fused,
+                &mut w.block,
+                updates,
+            );
+            self.transform_columns_in(held, updates)
+        })
+    }
+
     /// For `0 < r < m`, only the first `r` columns of `L_full⁻¹` need a solve.
     /// The remaining columns are the last `m − r` columns of the identity.
-    fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
+    fn transform_columns_in(
+        &self,
+        held: Ple<Self>,
+        updates: &mut UpdateWorkspace<'_, F>,
+    ) -> (Permutation, Self, Self) {
         let (m, n) = self.shape();
-        let held = self
-            .clone()
-            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
         let r = held.rank();
         let (p, l, e) = held.into_factors();
         let zero = self.get(0, 0).zero_like();
@@ -1191,12 +1226,17 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         if r > 0 {
             let (mut x_top, x_bottom) = x.submat_mut(.., ..).split_rows_mut(r);
-            trsm_lower(l.submat(..r, ..), x_top.reborrow());
+            trsm_lower_with_policy::<F, RecordObservations>(
+                l.submat(..r, ..),
+                x_top.reborrow(),
+                Some(&mut *updates),
+            );
             if r < m {
-                gemm_sub_into_view::<F, RecordObservations>(
+                gemm_sub_with_workspace::<F, RecordObservations>(
                     &l.submat(r.., ..),
                     &x_top.as_view(),
                     x_bottom,
+                    Some(updates),
                 );
             }
         }
@@ -1637,25 +1677,35 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
         m_pp
     };
 
-    if n_free > 0 {
-        let mut e_piv_free = FieldMatrix::new(r, n_free, zero.clone());
-        for (ki, &pi) in pivot_rows.iter().enumerate() {
-            for (fj, &fc) in free_cols.iter().enumerate() {
-                e_piv_free.set(ki, fj, e.get(pi, fc));
+    EliminationWorkspace::<F>::with(|_, updates| {
+        if n_free > 0 {
+            let mut e_piv_free = FieldMatrix::new(r, n_free, zero.clone());
+            for (ki, &pi) in pivot_rows.iter().enumerate() {
+                for (fj, &fc) in free_cols.iter().enumerate() {
+                    e_piv_free.set(ki, fj, e.get(pi, fc));
+                }
+            }
+            trsm_upper_with_policy::<F, RecordObservations>(
+                e_piv_piv.submat(.., ..),
+                e_piv_free.submat_mut(.., ..),
+                Some(updates),
+            );
+            for (ki, &pi) in pivot_rows.iter().enumerate() {
+                for (fj, &fc) in free_cols.iter().enumerate() {
+                    e.set(pi, fc, e_piv_free.get(ki, fj));
+                }
             }
         }
-        trsm_upper(e_piv_piv.submat(.., ..), e_piv_free.submat_mut(.., ..));
-        for (ki, &pi) in pivot_rows.iter().enumerate() {
-            for (fj, &fc) in free_cols.iter().enumerate() {
-                e.set(pi, fc, e_piv_free.get(ki, fj));
-            }
-        }
-    }
 
-    // For `r == 1` the 1×1 unit block makes the solve the identity.
-    if r > 1 {
-        trsm_upper(e_piv_piv.submat(.., ..), x.submat_mut(..r, ..));
-    }
+        // For `r == 1` the 1×1 unit block makes the solve the identity.
+        if r > 1 {
+            trsm_upper_with_policy::<F, RecordObservations>(
+                e_piv_piv.submat(.., ..),
+                x.submat_mut(..r, ..),
+                Some(updates),
+            );
+        }
+    });
 
     for &(pi, pc) in pivots {
         for k in 0..m {
@@ -2169,6 +2219,79 @@ mod tests {
         }
     }
 
+    /// One-row inputs of width `n`: a leading entry other than one, a
+    /// leading zero and a zero row; only the zero row at `n = 0`.
+    fn one_row_inputs(n: usize) -> Vec<FieldMatrix<Fp<MERSENNE_31>>> {
+        let zero = FieldMatrix::new(1, n, Fp::<MERSENNE_31>::new(0));
+        if n == 0 {
+            return vec![zero];
+        }
+        let mut leading = random_fp::<MERSENNE_31>(1, n, n as u64);
+        leading.set(0, 0, Fp::new(5));
+        let mut leading_zero = leading.clone();
+        leading_zero.set(0, 0, Fp::new(0));
+        if n > 1 {
+            leading_zero.set(0, 1, Fp::new(7));
+        }
+        vec![leading, leading_zero, zero]
+    }
+
+    const ONE_ROW_WIDTHS: [usize; 6] = [0, 1, 2, 63, 64, 65];
+
+    #[test]
+    fn one_row_echelon_transform_matches_ple_route() {
+        for n in ONE_ROW_WIDTHS {
+            for a in one_row_inputs(n) {
+                if n == 0 {
+                    // The public entry points return before either route.
+                    let one = FieldMatrix::new(1, 1, Fp::<MERSENNE_31>::new(1));
+                    assert_eq!(a.row_echelon(), (one.clone(), a.clone()));
+                    assert_eq!(a.rref_with_transform(), (one, a.clone()));
+                    continue;
+                }
+                let (p, x, e) = a.echelon_transform_columns();
+                let (q, y, f) = EliminationWorkspace::with_local(|w, updates| {
+                    let held = a.clone().ple_in::<RecordObservations>(
+                        SchurProduct::Fused,
+                        &mut w.block,
+                        updates,
+                    );
+                    a.transform_columns_in(held, updates)
+                });
+                assert_eq!(p.indices(), q.indices(), "n = {n}");
+                assert_eq!((x, e), (y, f), "n = {n}");
+            }
+        }
+    }
+
+    /// The shortcut returns the row unscaled; `rref_with_transform` scales
+    /// the pivot row after it, so its transform is the pivot's inverse.
+    #[test]
+    fn one_row_public_echelon_forms() {
+        let one = Fp::<MERSENNE_31>::new(1);
+        for n in ONE_ROW_WIDTHS {
+            for a in one_row_inputs(n) {
+                let (x, e) = a.row_echelon();
+                assert_eq!(x, FieldMatrix::new(1, 1, one), "n = {n}");
+                assert_eq!(e, a, "n = {n}");
+
+                let (t, r) = a.rref_with_transform();
+                assert_eq!(gemm(&t, &a), r, "n = {n}");
+                let lead = a.row(0).iter().copied().find(|v| *v != Fp::new(0));
+                let scale = lead.map_or(one, |v| v.inv().unwrap());
+                assert_eq!(t, FieldMatrix::new(1, 1, scale), "n = {n}");
+                let mut scaled = a.clone();
+                for j in 0..n {
+                    scaled.set(0, j, a.get(0, j) * scale);
+                }
+                assert_eq!(r, scaled, "n = {n}");
+                if lead.is_some() {
+                    assert_eq!(r.row(0).iter().find(|v| **v != Fp::new(0)), Some(&one));
+                }
+            }
+        }
+    }
+
     #[test]
     fn test_row_echelon_rank_deficient() {
         let f1 = random_fp::<MERSENNE_31>(4, 2, 0x55);
@@ -2656,10 +2779,10 @@ mod tests {
     const EXPECTED_PLE_N4: u64 = 5;
     const EXPECTED_PLE_N64: u64 = 15;
     const MAX_PLE_N1024: u64 = 4736;
-    const EXPECTED_ROW_ECHELON_N64: u64 = 32;
+    const EXPECTED_ROW_ECHELON_N64: u64 = 19;
     // Below `BLOCKED_BACK_SUB_MIN_DIM`, `rref_with_transform` runs the scalar loop and
     // allocates what `row_echelon` does.
-    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = 32;
+    const EXPECTED_RREF_WITH_TRANSFORM_N64: u64 = EXPECTED_ROW_ECHELON_N64;
 
     // Word boundaries (0, 1, 63, 64, 65) and the 16-byte AVX2 boundary
     // (15, 16, 17).
@@ -3715,6 +3838,10 @@ mod tests {
         }
 
         fn conformance<F: FieldIdentity>(zero: F, m: usize, sizes: &[usize]) {
+            crate::field::matrix::each_gemm_loan(|| check_factorizations(&zero, m, sizes));
+        }
+
+        fn check_factorizations<F: FieldIdentity>(zero: &F, m: usize, sizes: &[usize]) {
             for &n in sizes {
                 for (rank, leading) in [
                     (0, 0),
@@ -3723,7 +3850,7 @@ mod tests {
                     (m.min(n / 2), n - n / 2),
                 ] {
                     let seed = 0xCB2F_9C0E ^ ((m as u64) << 16) ^ n as u64;
-                    let core = field_matrix_with_rank_from_seed(&zero, m, n - leading, rank, seed);
+                    let core = field_matrix_with_rank_from_seed(zero, m, n - leading, rank, seed);
                     let mut a = FieldMatrix::new(m, n, zero.clone());
                     for i in 0..m {
                         for j in leading..n {
@@ -3735,6 +3862,17 @@ mod tests {
                     let factors = ple_scalar_oracle(&a);
                     assert_eq!(oracle_tuple(a.clone().ple()), factors, "PLE: {context}");
                     assert_eq!(a.rank(), rank, "rank: {context}");
+                    if m == n {
+                        let inverse = a.inv();
+                        assert_eq!(inverse.is_some(), rank == m, "inverse: {context}");
+                        if let Some(inverse) = inverse {
+                            let mut identity = FieldMatrix::new(m, m, zero.clone());
+                            for i in 0..m {
+                                identity.set(i, i, zero.one_like());
+                            }
+                            assert_eq!(gemm(&a, &inverse), identity, "inverse product: {context}");
+                        }
+                    }
 
                     // Empty runtime-context matrices carry no witness; preserve
                     // the documented panics as well as the successful results.
@@ -3782,7 +3920,7 @@ mod tests {
                     } else {
                         assert_eq!(
                             a.nullspace(),
-                            nullspace_oracle(&transform.1, &zero),
+                            nullspace_oracle(&transform.1, zero),
                             "nullspace: {context}"
                         );
                     }
@@ -3973,6 +4111,8 @@ mod tests {
         }
 
         carrier_boundaries!(prime, Fp::<7>::zero());
+        carrier_boundaries!(byte_prime, Fp::<251>::zero());
+        carrier_boundaries!(medium_prime, Fp::<65521>::zero());
         carrier_boundaries!(mersenne31, Fp::<MERSENNE_31>::zero());
         carrier_boundaries!(binary, Gf2m8::zero());
         carrier_boundaries!(quadratic, QuadraticExt::<Beta3>::zero());
@@ -3991,19 +4131,44 @@ mod tests {
             conformance(CubicExt::<TowerCubic>::zero(), 7, &[5, 7, 9]);
         }
 
+        #[test]
+        fn tower_transform_checks_out_only_the_parts_of_its_ple() {
+            use crate::field::panel_gemm::count_checkouts;
+
+            let zero = CubicExt::<TowerCubic>::zero();
+            for (m, n) in [(1, 1), (2, 2), (3, 5)] {
+                let a = field_matrix_with_rank_from_seed(&zero, m, n, m, 0x51A7 ^ n as u64);
+                let (ple, ple_parts) = count_checkouts(|| a.clone().ple());
+                let (transform, parts) = count_checkouts(|| a.rref_with_transform());
+                // A single row is its own echelon form and checks out nothing.
+                let expected = if m == 1 { 0 } else { ple_parts };
+                assert_eq!(parts, expected, "{m}×{n}");
+                assert_eq!(ple.rank(), m, "{m}×{n}");
+                assert_eq!(gemm(&transform.0, &a), transform.1, "{m}×{n}");
+            }
+        }
+
         #[cfg(feature = "parallel")]
         #[test]
         fn worker_counts_produce_the_same_rref_and_rank() {
+            use crate::field::matrix::each_gemm_loan;
+
             let zero = ConstQuotient::<2, Modulus>::zero();
             let a = field_matrix_with_rank_from_seed(&zero, 128, 256, 96, 0xCB2F_9C0E);
-            let run = |workers| {
-                rayon::ThreadPoolBuilder::new()
+            let oracle = ple_scalar_oracle(&a);
+            let (_, expected) = scalar_back_sub_oracle(row_echelon_oracle(&a, oracle.clone()));
+            let check = || {
+                assert_eq!(oracle_tuple(a.clone().ple()), oracle);
+                assert_eq!(a.rref(), (expected.clone(), 96));
+            };
+            for workers in [1, 2, 3, 6] {
+                let pool = rayon::ThreadPoolBuilder::new()
                     .num_threads(workers)
                     .build()
-                    .unwrap()
-                    .install(|| a.rref())
-            };
-            assert_eq!(run(1), run(4));
+                    .unwrap();
+                pool.install(|| each_gemm_loan(check));
+            }
+            each_gemm_loan(check);
         }
 
         fn runtime_zero() -> crate::gfpn::QuotientElement<Fp<7>> {

@@ -24,10 +24,14 @@ pub enum PlePanelLane {
 /// Elements are `'static`, so per-thread retained workspaces can hold any field's
 /// matrices; a field defined at run time owns or shares its tables, as
 /// [`QuotientElement`](crate::gfpn::QuotientElement) shares its parameters
-/// through an `Arc`, instead of borrowing them.
+/// through an `Arc`, instead of borrowing them. Elements are `Send` and `Sync`
+/// because the workspace parts an elimination lends hold them and move to the
+/// Rayon workers that run its concurrent base products.
 pub trait FiniteField:
     Sized
     + 'static
+    + Send
+    + Sync
     + Clone
     + PartialEq
     + Eq
@@ -250,7 +254,10 @@ pub trait FiniteField:
     /// `a` is the `m × k` row-major left operand, `b_t` the `n × k` row-major
     /// transpose of the right operand, and `out` the `m × n` row-major
     /// destination. Returns `true` when `out` is populated and `false` (the
-    /// default) when the caller should take the per-cell path.
+    /// default) when the caller should take the per-cell path. Declining
+    /// leaves `out` untouched. `scratch` lends the caller's field buffers;
+    /// `None` allocates the call's own, and callers that want the thread's
+    /// retained buffers pass those through [`with_gemm_scratch`](Self::with_gemm_scratch).
     #[doc(hidden)]
     #[inline]
     fn try_simd_gemm_classical(
@@ -260,8 +267,9 @@ pub trait FiniteField:
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        let _ = (a, b_t, m, k, n, out);
+        let _ = (a, b_t, m, k, n, out, scratch);
         false
     }
 
@@ -272,7 +280,7 @@ pub trait FiniteField:
     /// The views bound all accesses and give exclusive access to the output.
     /// Implementations must check CPU support before calling a SIMD kernel.
     /// `scratch` is the caller's elimination workspace, from which an
-    /// implementation takes its buffers; `None` leaves the scratch to it.
+    /// implementation takes its buffers.
     ///
     /// # Panics
     ///
@@ -321,7 +329,7 @@ pub trait FiniteField:
     /// [`crate::field::matrix::gemm`] offers it before transposing `b` for
     /// [`try_simd_gemm_classical`](Self::try_simd_gemm_classical), so a field
     /// whose kernel reads `b` by rows skips both transposes. The default
-    /// declines.
+    /// declines. `scratch` lends the caller's field buffers.
     #[doc(hidden)]
     fn try_simd_gemm_row_major(
         a: &[Self],
@@ -330,8 +338,9 @@ pub trait FiniteField:
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        let _ = (a, b, m, k, n, out);
+        let _ = (a, b, m, k, n, out, scratch);
         false
     }
 
@@ -376,7 +385,8 @@ pub trait FiniteField:
     }
 
     /// Offers an owned panel product into an output initialized from the input
-    /// field's `zero`. The default delegates to the fused panel hook.
+    /// field's `zero`. A lent part supplies the immediate base's panel storage.
+    /// The default delegates to the fused panel hook.
     ///
     /// # Panics
     ///
@@ -392,11 +402,13 @@ pub trait FiniteField:
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
         threshold: crate::field::panel_gemm::PanelThreshold,
         record_observations: bool,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool
     where
         A: crate::matrix_like::MatrixLike<Self> + ?Sized,
         B: crate::matrix_like::MatrixLike<Self> + ?Sized,
     {
+        let _ = scratch;
         Self::try_panel_gemm(
             &zero.one_like(),
             a,
@@ -410,6 +422,20 @@ pub trait FiniteField:
 
     crate::field::panel_gemm::elimination_panel_hook!(default);
 
+    /// Supplies the buffers of the whole-product hooks for a call whose
+    /// caller lends none; the hooks allocate their own for `None`. The
+    /// default lends none, for fields whose hooks draw no buffers from a part.
+    /// The binary fields lend the calling thread's bounded field part, kept
+    /// only if a hook materializes it. `Fp` draws from the thread's prime GEMM
+    /// scratch.
+    #[doc(hidden)]
+    #[inline]
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        f(None)
+    }
+
     /// Supplies scratch for a panel product over this immediate base field.
     /// The default shares the calling thread's retained scratch with elimination.
     /// Nested products over other bases reuse their own panel buffers.
@@ -419,13 +445,7 @@ pub trait FiniteField:
     fn with_panel_workspace<R>(
         product: impl FnOnce(&mut crate::field::panel_gemm::PanelWorkspace<Self>) -> R,
     ) -> R {
-        use crate::field::panel_gemm::{with_retained_panels, PanelWorkspace};
-
-        let bound = crate::tuning::active().gemm().panel_workspace_limit();
-        with_retained_panels(bound, |workspace: &mut PanelWorkspace<Self>| {
-            workspace.set_algorithm(None);
-            product(workspace)
-        })
+        crate::field::panel_gemm::with_panel_parts::<Self, _>(product)
     }
 
     /// Runs independent matrix products over this base field in the caller's
@@ -532,6 +552,25 @@ pub trait FiniteField:
     fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let _ = (y, a, x);
         false
+    }
+
+    /// The lent-workspace form of [`try_simd_axpy`](Self::try_simd_axpy):
+    /// base-field products run on the lent part, and `None` draws
+    /// [`with_gemm_scratch`](Self::with_gemm_scratch). The pairing follows
+    /// [`try_panel_gemm_owned`](Self::try_panel_gemm_owned). A field whose
+    /// axpy runs base-field products overrides this method and forwards
+    /// `try_simd_axpy` to it with `None`; any other field overrides only
+    /// `try_simd_axpy`, which the default here delegates to.
+    #[doc(hidden)]
+    #[inline]
+    fn try_simd_axpy_with_workspace(
+        y: &mut [Self],
+        a: &Self,
+        x: &[Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        let _ = scratch;
+        Self::try_simd_axpy(y, a, x)
     }
 
     /// Packs the row-major `m × k` matrix `a` once and returns a

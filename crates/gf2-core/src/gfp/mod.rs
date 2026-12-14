@@ -645,6 +645,13 @@ impl<const P: u64> FiniteField for Fp<P> {
     }
 
     #[cfg(not(verify_lean))]
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        simd_ops::with_prime_gemm_store(f)
+    }
+
+    #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_gemm_row_major(
         a: &[Self],
@@ -653,12 +660,27 @@ impl<const P: u64> FiniteField for Fp<P> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        #[cfg_attr(not(feature = "simd"), allow(unused_mut))] mut scratch: Option<
+            &mut crate::field::panel_gemm::WorkspacePart,
+        >,
     ) -> bool {
         #[cfg(feature = "simd")]
-        if simd_ops::fp_m31_try_gemm(a, simd_ops::RightOperand::RowMajor(b), (m, k, n), out) {
+        if simd_ops::fp_m31_try_gemm(
+            a,
+            simd_ops::RightOperand::RowMajor(b),
+            (m, k, n),
+            out,
+            scratch.as_deref_mut(),
+        ) {
             return true;
         }
-        simd_ops::fp_small_try_gemm(a, simd_ops::RightOperand::RowMajor(b), (m, k, n), out)
+        simd_ops::fp_small_try_gemm(
+            a,
+            simd_ops::RightOperand::RowMajor(b),
+            (m, k, n),
+            out,
+            scratch,
+        )
     }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -688,21 +710,29 @@ impl<const P: u64> FiniteField for Fp<P> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        mut scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
         #[cfg(feature = "simd")]
-        if simd_ops::fp_m31_try_gemm(a, simd_ops::RightOperand::Transposed(b_t), (m, k, n), out) {
+        if simd_ops::fp_m31_try_gemm(
+            a,
+            simd_ops::RightOperand::Transposed(b_t),
+            (m, k, n),
+            out,
+            scratch.as_deref_mut(),
+        ) {
             return true;
         }
-        if simd_ops::fp_m31_try_gemm_classical::<P>(a, b_t, m, k, n, out) {
+        if simd_ops::fp_m31_try_gemm_classical::<P>(a, b_t, m, k, n, out, scratch.as_deref_mut()) {
             return true;
         }
-        if simd_ops::fp_small_try_gemm_classical::<P>(a, b_t, m, k, n, out) {
+        if simd_ops::fp_small_try_gemm_classical::<P>(a, b_t, m, k, n, out, scratch.as_deref_mut())
+        {
             return true;
         }
-        if simd_ops::fp_medium_try_gemm_panel::<P>(a, b_t, m, k, n, out) {
+        if simd_ops::fp_medium_try_gemm_panel::<P>(a, b_t, m, k, n, out, scratch.as_deref_mut()) {
             return true;
         }
-        block_gemm::try_gemm::<P>(a, b_t, m, k, n, out)
+        block_gemm::try_gemm::<P>(a, b_t, m, k, n, out, scratch)
     }
 
     /// Reports the whole-product arm of

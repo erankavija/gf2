@@ -29,7 +29,7 @@ fn gemm<const P: u64>(label: &str, small: (usize, usize, usize), large: (usize, 
         let a = values::<P>(m * k, 1);
         let b_t = values::<P>(n * k, 2);
         let mut out = vec![Fp::<P>::new(0); m * n];
-        count(|| Fp::<P>::try_simd_gemm_classical(&a, &b_t, m, k, n, &mut out)).1
+        count(|| Fp::<P>::try_simd_gemm_classical(&a, &b_t, m, k, n, &mut out, None)).1
     };
     product(small);
     assert_released(label, product(large));

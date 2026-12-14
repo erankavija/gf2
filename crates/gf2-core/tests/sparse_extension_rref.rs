@@ -29,6 +29,12 @@ impl ConstQuotientConfig<3> for SeptenaryThree {
     const MODULUS: [Fp<7>; 3] = [Fp::new(4), Fp::new(0), Fp::new(6)];
 }
 
+struct SeptenaryFour;
+impl ConstQuotientConfig<4> for SeptenaryFour {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 4] = [Fp::new(3), Fp::new(1), Fp::new(0), Fp::new(0)];
+}
+
 struct Quadratic<const P: u64>;
 impl<const P: u64> ConstQuotientConfig<2> for Quadratic<P> {
     type BaseField = Fp<P>;
@@ -160,7 +166,7 @@ fn runtime_quotient_carrier() {
 }
 
 fn batch_products_conformance<F: ConstField>(element: impl Fn(u64) -> F) {
-    for len in [0, 1, 63, 64, 65] {
+    for len in [0, 1, 63, 64, 65, 4099] {
         let x: Vec<_> = (0..len).map(|i| element(i as u64 * 37 + 1)).collect();
         let mut y: Vec<_> = (0..len).map(|i| element((i as u64 + 13) * 53)).collect();
         let factor = element(211);
@@ -181,6 +187,11 @@ fn batched_products_preserve_scalar_output() {
         }))
     });
     batch_products_conformance(|i| {
+        ConstQuotient::<4, SeptenaryFour>::new(std::array::from_fn(|j| {
+            Fp::new(i / 7u64.pow(j as u32))
+        }))
+    });
+    batch_products_conformance(|i| {
         ConstQuotient::<3, SeptenaryThree>::new(std::array::from_fn(|j| {
             Fp::new(i / 7u64.pow(j as u32))
         }))
@@ -192,14 +203,18 @@ fn declining_base_hooks() {
     const P: u64 = (1 << 61) - 1;
     let mut y = [Fp::<P>::one()];
     assert!(!Fp::try_simd_axpy(&mut y, &Fp::one(), &[Fp::one()]));
-    assert!(!Fp::try_simd_gemm_classical(
-        &[Fp::one()],
-        &[Fp::one()],
-        1,
-        1,
-        1,
-        &mut y
-    ));
+    let mut part = Default::default();
+    for lend in [false, true] {
+        assert!(!Fp::try_simd_gemm_classical(
+            &[Fp::one()],
+            &[Fp::one()],
+            1,
+            1,
+            1,
+            &mut y,
+            lend.then_some(&mut part)
+        ));
+    }
     let mut declined = [ConstQuotient::<2, Quadratic<P>>::new([
         Fp::new(2),
         Fp::new(3),

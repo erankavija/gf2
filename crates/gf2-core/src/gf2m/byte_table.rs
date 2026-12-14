@@ -238,6 +238,23 @@ pub(crate) fn gemm_bytes(
     c: &mut [u8],
     scalar_only: bool,
 ) {
+    gemm_bytes_aligning(tables, shape, blocking, a, b, c, scalar_only, None);
+}
+
+/// [`gemm_bytes`] with the caller's buffer for the vector-aligned copy of `b`
+/// that an unaligned right operand needs, or `None` for a copy of this call's
+/// own. A lent buffer grows and is never cleared.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn gemm_bytes_aligning(
+    tables: &Gf256SplitTables,
+    shape: &GemmShape,
+    blocking: Gf256GemmBlocking,
+    a: &[u8],
+    b: &[u8],
+    c: &mut [u8],
+    scalar_only: bool,
+    aligned: Option<&mut Vec<u8>>,
+) {
     let GemmShape { m, k, n } = *shape;
     debug_assert_eq!((a.len(), b.len(), c.len()), (m * k, k * n, m * n));
     c.fill(0);
@@ -249,13 +266,16 @@ pub(crate) fn gemm_bytes(
     let strip = fns.gemm_strip;
     // Whole-strip rows and blocks preserve an aligned base. Copy once so
     // every row group reuses loads that do not straddle cache lines.
-    let mut packed = Vec::new();
+    let mut own = Vec::new();
     let b: &[u8] = if n.is_multiple_of(strip)
         && blocking.width().is_multiple_of(strip)
         && b.as_ptr().align_offset(strip) != 0
     {
-        packed.resize(b.len() + strip - 1, 0);
-        let aligned = aligned_bytes(&mut packed, b.len(), strip);
+        let packed = aligned.unwrap_or(&mut own);
+        if packed.len() < b.len() + strip - 1 {
+            packed.resize(b.len() + strip - 1, 0);
+        }
+        let aligned = aligned_bytes(packed, b.len(), strip);
         aligned.copy_from_slice(b);
         aligned
     } else {
@@ -352,8 +372,25 @@ pub(crate) fn gemm_region_padded<T>(
     true
 }
 
+#[cfg(not(verify_lean))]
+pub(super) use super::elimination::lent_bytes;
+
+/// The Lean extraction has no workspace to lend.
+#[cfg(verify_lean)]
+pub(super) fn lent_bytes<F>(
+    _lent: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+) -> Option<&mut [Vec<u8>; 3]> {
+    None
+}
+
 /// [`gemm_bytes`] with the right operand given transposed, `n × k`
 /// row-major, which [`untranspose`] restores in `blocking`'s tiles.
+///
+/// `right` is the caller's buffer for the restored operand, or `None` for a
+/// buffer of this call's own. A lent buffer grows and is never cleared, and
+/// the restored operand lies at the kernel's vector alignment inside it, which
+/// spares [`gemm_bytes`] its aligning copy.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_transposed_bytes(
     tables: &Gf256SplitTables,
     shape: &GemmShape,
@@ -362,9 +399,35 @@ pub(crate) fn gemm_transposed_bytes(
     b_t: &[u8],
     c: &mut [u8],
     scalar_only: bool,
+    right: Option<&mut Vec<u8>>,
 ) {
-    let b = untranspose(b_t, shape.k, shape.n, blocking.tile(), |byte| *byte);
-    gemm_bytes(tables, shape, blocking, a, &b, c, scalar_only);
+    let Some(right) = right else {
+        let b = untranspose(b_t, shape.k, shape.n, blocking.tile(), |byte| *byte);
+        return gemm_bytes(tables, shape, blocking, a, &b, c, scalar_only);
+    };
+    let b = restore_aligned(right, b_t, shape, blocking, scalar_only, |byte| *byte);
+    gemm_bytes(tables, shape, blocking, a, b, c, scalar_only);
+}
+
+/// [`untranspose`] into the vector-aligned `k × n` bytes of `storage`, which
+/// grows to fit.
+fn restore_aligned<'s, T>(
+    storage: &'s mut Vec<u8>,
+    b_t: &[T],
+    shape: &GemmShape,
+    blocking: Gf256GemmBlocking,
+    scalar_only: bool,
+    byte_of: impl Fn(&T) -> u8,
+) -> &'s mut [u8] {
+    let GemmShape { k, n, .. } = *shape;
+    let strip = crate::gf256_region(scalar_only).gemm_strip;
+    // Every byte read is written first, so the buffer only grows.
+    if storage.len() < k * n + strip - 1 {
+        storage.resize(k * n + strip - 1, 0);
+    }
+    let right = aligned_bytes(storage, k * n, strip);
+    crate::matrix_like::pack_transposed_bytes(b_t, (n, k), right, blocking.tile().max(1), byte_of);
+    right
 }
 
 /// Writes the product of `a` and the operand `b_t` holds transposed into
@@ -388,7 +451,9 @@ pub(crate) fn gemm_transposed_bytes(
 /// # Complexity
 ///
 /// `O(mkn)` table lookups over three byte buffers totalling `mk + kn + mn`
-/// bytes.
+/// bytes. `lent` is the caller's three buffers for the left operand, the
+/// restored right operand and the products; without it the call allocates
+/// exactly those three.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gemm_region<T>(
     a: &[T],
@@ -399,6 +464,7 @@ pub(crate) fn gemm_region<T>(
     blocking: Gf256GemmBlocking,
     byte_of: impl Fn(&T) -> u8,
     store: impl Fn(&mut T, u8),
+    lent: Option<&mut [Vec<u8>; 3]>,
 ) {
     let GemmShape { m, k, n } = *shape;
     debug_assert_eq!(a.len(), m * k);
@@ -408,11 +474,25 @@ pub(crate) fn gemm_region<T>(
         return;
     }
 
-    let left: Vec<u8> = a.iter().map(&byte_of).collect();
-    let right = untranspose(b_t, k, n, blocking.tile(), byte_of);
-    let mut products = vec![0u8; m * n];
-    gemm_bytes(tables, shape, blocking, &left, &right, &mut products, false);
-
+    let Some([left, right, products]) = lent else {
+        let left: Vec<u8> = a.iter().map(&byte_of).collect();
+        let right = untranspose(b_t, k, n, blocking.tile(), byte_of);
+        let mut products = vec![0u8; m * n];
+        gemm_bytes(tables, shape, blocking, &left, &right, &mut products, false);
+        for (slot, &product) in out.iter_mut().zip(products.iter()) {
+            store(slot, product);
+        }
+        return;
+    };
+    left.clear();
+    left.extend(a.iter().map(&byte_of));
+    let right = restore_aligned(right, b_t, shape, blocking, false, byte_of);
+    // `gemm_bytes` zeroes the products itself.
+    if products.len() < m * n {
+        products.resize(m * n, 0);
+    }
+    let products = &mut products[..m * n];
+    gemm_bytes(tables, shape, blocking, left, right, products, false);
     for (slot, &product) in out.iter_mut().zip(products.iter()) {
         store(slot, product);
     }

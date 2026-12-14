@@ -238,19 +238,24 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
         );
         assert_eq!(forced_out, forced);
 
-        let mut product = vec![Gf2mWide::zero(); n * n];
-        assert!(
-            !Gf2mWide::<1, ScalarDispatch<C>>::try_simd_gemm_row_major(
-                &forced_words,
-                &forced_words,
-                n,
-                n,
-                n,
-                &mut product,
-            ),
-            "forced GEMM, degree {}",
-            C::M
-        );
+        let mut part = Default::default();
+        for lend in [false, true] {
+            let mut product = vec![Gf2mWide::one(); n * n];
+            assert!(
+                !Gf2mWide::<1, ScalarDispatch<C>>::try_simd_gemm_row_major(
+                    &forced_words,
+                    &forced_words,
+                    n,
+                    n,
+                    n,
+                    &mut product,
+                    lend.then_some(&mut part),
+                ),
+                "forced GEMM, degree {}",
+                C::M
+            );
+            assert_eq!(product, vec![Gf2mWide::one(); n * n]);
+        }
     }
     for_each_small_degree!(check);
 }
@@ -267,19 +272,24 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
             "capability, degree {}",
             C::M
         );
-        let mut product = vec![Gf2mWide::zero(); n * n];
-        assert!(
-            !Gf2mWide::<1, ScalarDispatch<C>>::try_simd_gemm_row_major(
-                &words,
-                &words,
-                n,
-                n,
-                n,
-                &mut product,
-            ),
-            "row-major GEMM, degree {}",
-            C::M
-        );
+        let mut part = Default::default();
+        for lend in [false, true] {
+            let mut product = vec![Gf2mWide::one(); n * n];
+            assert!(
+                !Gf2mWide::<1, ScalarDispatch<C>>::try_simd_gemm_row_major(
+                    &words,
+                    &words,
+                    n,
+                    n,
+                    n,
+                    &mut product,
+                    lend.then_some(&mut part),
+                ),
+                "row-major GEMM, degree {}",
+                C::M
+            );
+            assert_eq!(product, vec![Gf2mWide::one(); n * n]);
+        }
     }
     check::<Degree16>();
     check::<Degree32>();
@@ -389,18 +399,46 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
     assert_eq!(fy, fb[..n], "a declined axpy leaves its destination");
 
     let mut out = vec![Dispatched::zero(); n * n];
-    assert!(Dispatched::try_simd_gemm_row_major(
-        &a, &b, n, n, n, &mut out
-    ));
-    let mut fout = vec![Forced::zero(); n * n];
-    assert!(
-        !Forced::try_simd_gemm_row_major(&fa, &fb, n, n, n, &mut fout),
-        "forced row-major GEMM"
-    );
-    assert!(
-        !Forced::try_simd_gemm_classical(&fa, &fb, n, n, n, &mut fout),
-        "forced classical GEMM"
-    );
+    // A lent part serves one field type.
+    let mut part = Default::default();
+    let mut forced_part = Default::default();
+    for lend in [false, true] {
+        assert!(Dispatched::try_simd_gemm_row_major(
+            &a,
+            &b,
+            n,
+            n,
+            n,
+            &mut out,
+            lend.then_some(&mut part)
+        ));
+        let mut fout = vec![Forced::one(); n * n];
+        assert!(
+            !Forced::try_simd_gemm_row_major(
+                &fa,
+                &fb,
+                n,
+                n,
+                n,
+                &mut fout,
+                lend.then_some(&mut forced_part)
+            ),
+            "forced row-major GEMM"
+        );
+        assert!(
+            !Forced::try_simd_gemm_classical(
+                &fa,
+                &fb,
+                n,
+                n,
+                n,
+                &mut fout,
+                lend.then_some(&mut forced_part)
+            ),
+            "forced classical GEMM"
+        );
+        assert_eq!(fout, vec![Forced::one(); n * n]);
+    }
 
     let product = gemm(
         &FieldMatrix::from_row_major(n, n, a.into()),
@@ -1175,22 +1213,29 @@ fn scalar_byte_hooks_decline() {
         let x = a.row(0);
         assert_eq!(F::try_simd_dot_product(x, x), None);
         assert!(!F::try_simd_axpy(out.row_mut(0), &F::one(), x));
-        assert!(!F::try_simd_gemm_row_major(
-            x,
-            x,
-            1,
-            n,
-            1,
-            &mut out.row_mut(0)[..1]
-        ));
-        assert!(!F::try_simd_gemm_classical(
-            x,
-            x,
-            1,
-            n,
-            1,
-            &mut out.row_mut(0)[..1]
-        ));
+        let mut part = Default::default();
+        for lend in [false, true] {
+            assert!(!F::try_simd_gemm_row_major(
+                x,
+                x,
+                1,
+                n,
+                1,
+                &mut out.row_mut(0)[..1],
+                lend.then_some(&mut part)
+            ));
+            assert_eq!(out, a);
+            assert!(!F::try_simd_gemm_classical(
+                x,
+                x,
+                1,
+                n,
+                1,
+                &mut out.row_mut(0)[..1],
+                lend.then_some(&mut part)
+            ));
+            assert_eq!(out, a);
+        }
         assert!(F::simd_ple_panel_lane(None).is_none());
         assert_eq!(
             F::try_simd_ple_panel_base(out.row_mut(0), n, 1, 0, n, &mut [0], &mut vec![], None),

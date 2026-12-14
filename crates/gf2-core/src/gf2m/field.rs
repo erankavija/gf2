@@ -852,6 +852,7 @@ impl Gf2mField_ {
             b_t,
             c,
             self.params.scalar_dispatch(),
+            None,
         );
     }
 
@@ -1649,6 +1650,14 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         2
     }
 
+    /// The thread's bounded field part lends the byte buffers of the whole-product,
+    /// Schur and triangular hooks.
+    fn with_gemm_scratch<R>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
+    ) -> R {
+        crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
+    }
+
     /// Routes a dense GF(2^8) product through the blocked byte product;
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
     /// that selects this lane.
@@ -1667,6 +1676,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         k: usize,
         n: usize,
         out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
         let Some(context) = a.first() else {
             return false;
@@ -1695,6 +1705,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             crate::gf2m::Gf256GemmBlocking::structural(),
             |source| source.value.as_u64_truncated() as u8,
             |destination, product| destination.value = V::from_u64(u64::from(product)),
+            super::byte_table::lent_bytes::<Self>(scratch),
         );
         true
     }

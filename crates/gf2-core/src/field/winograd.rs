@@ -2,6 +2,7 @@
 //! [`FiniteField`] (`@/citation/DumasPernet2012` §1.4, algorithm 1.6):
 //! 7 recursive half-size multiplies and 15 block additions per level.
 
+use super::matrix::UpdateWorkspace;
 use crate::field::matrix::FieldMatrix;
 use crate::field::{FieldVec, FiniteField};
 use crate::tuning;
@@ -87,7 +88,7 @@ pub fn gemm_winograd_observed<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> (FieldMatrix<F>, WinogradRoute) {
-    gemm_winograd_inner(a, b, tuning::active().gemm().winograd_min_dim(), 0)
+    gemm_winograd_inner(a, b, tuning::active().gemm().winograd_min_dim(), 0, None)
 }
 
 /// [`gemm_winograd`] with an explicit base-case threshold in place of the
@@ -108,7 +109,16 @@ pub fn gemm_winograd_with_threshold<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: usize,
 ) -> FieldMatrix<F> {
-    gemm_winograd_inner(a, b, threshold, 0).0
+    gemm_winograd_with_workspace(a, b, threshold, None)
+}
+
+pub(super) fn gemm_winograd_with_workspace<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    threshold: usize,
+    work: Option<&mut UpdateWorkspace<'_, F>>,
+) -> FieldMatrix<F> {
+    gemm_winograd_inner(a, b, threshold, 0, work).0
 }
 
 pub(super) fn within_winograd_headroom<F: FiniteField>(level: u32, k: usize) -> bool {
@@ -137,6 +147,7 @@ fn gemm_winograd_inner<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: usize,
     level: u32,
+    work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> (FieldMatrix<F>, WinogradRoute) {
     assert_eq!(
         a.cols(),
@@ -156,7 +167,10 @@ fn gemm_winograd_inner<F: FiniteField>(
         || winograd_takes_base_case(threshold, m, k, n)
         || !within_winograd_headroom::<F>(level, k)
     {
-        return (super::matrix::gemm_native(a, b), WinogradRoute::Classical);
+        return (
+            super::matrix::gemm_native_with_workspace(a, b, work),
+            WinogradRoute::Classical,
+        );
     }
 
     debug_assert!(!a.is_empty() && !b.is_empty());
@@ -170,7 +184,7 @@ fn gemm_winograd_inner<F: FiniteField>(
     let a_padded = pad_to(a, m_even, k_even, &zero);
     let b_padded = pad_to(b, k_even, n_even, &zero);
 
-    let c_padded = winograd_step(&a_padded, &b_padded, &zero, threshold, level);
+    let c_padded = winograd_step(&a_padded, &b_padded, &zero, threshold, level, work);
 
     let c = if (m_even, n_even) == (m, n) {
         c_padded
@@ -194,6 +208,7 @@ fn winograd_step<F: FiniteField>(
     zero: &F,
     threshold: usize,
     level: u32,
+    mut work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> FieldMatrix<F> {
     #[cfg(test)]
     WINOGRAD_SPLITS.set(WINOGRAD_SPLITS.get() + 1);
@@ -228,13 +243,13 @@ fn winograd_step<F: FiniteField>(
     let t3 = sub_mats(&b22, &b12);
     let t4 = sub_mats(&t2, &b21);
 
-    let m1 = gemm_winograd_inner(&a11, &b11, threshold, level + 1).0;
-    let m2 = gemm_winograd_inner(&a12, &b21, threshold, level + 1).0;
-    let m3 = gemm_winograd_inner(&s4, &b22, threshold, level + 1).0;
-    let m4 = gemm_winograd_inner(&a22, &t4, threshold, level + 1).0;
-    let m5 = gemm_winograd_inner(&s1, &t1, threshold, level + 1).0;
-    let m6 = gemm_winograd_inner(&s2, &t2, threshold, level + 1).0;
-    let m7 = gemm_winograd_inner(&s3, &t3, threshold, level + 1).0;
+    let m1 = gemm_winograd_inner(&a11, &b11, threshold, level + 1, work.as_deref_mut()).0;
+    let m2 = gemm_winograd_inner(&a12, &b21, threshold, level + 1, work.as_deref_mut()).0;
+    let m3 = gemm_winograd_inner(&s4, &b22, threshold, level + 1, work.as_deref_mut()).0;
+    let m4 = gemm_winograd_inner(&a22, &t4, threshold, level + 1, work.as_deref_mut()).0;
+    let m5 = gemm_winograd_inner(&s1, &t1, threshold, level + 1, work.as_deref_mut()).0;
+    let m6 = gemm_winograd_inner(&s2, &t2, threshold, level + 1, work.as_deref_mut()).0;
+    let m7 = gemm_winograd_inner(&s3, &t3, threshold, level + 1, work).0;
 
     let c11 = add_mats(&m1, &m2);
     let u2 = add_mats(&m1, &m6);
@@ -1045,9 +1060,13 @@ mod tests {
         let a = random_fp::<7>(6, 6, 0x41);
         let b = random_fp::<7>(6, 6, 0x42);
         let expected = gemm(&a, &b);
-        for threshold in [1usize, 2, 3, 4, 5, 6, 7, 8, usize::MAX] {
-            let got = gemm_winograd_with_threshold(&a, &b, threshold);
-            assert_eq!(got, expected, "threshold = {}", threshold);
-        }
+        crate::field::ple::EliminationWorkspace::with_local(|_, updates| {
+            for threshold in [1usize, 2, 3, 4, 5, 6, 7, 8, usize::MAX] {
+                for work in [None, Some(&mut *updates)] {
+                    let got = gemm_winograd_with_workspace(&a, &b, threshold, work);
+                    assert_eq!(got, expected, "threshold = {threshold}");
+                }
+            }
+        });
     }
 }

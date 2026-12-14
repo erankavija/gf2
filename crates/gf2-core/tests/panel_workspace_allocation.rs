@@ -1,5 +1,5 @@
 //! Heap requests on repeated panel products and elimination calls.
-use gf2_core::field::matrix::{gemm_with_panel_threshold, FieldMatrix, UnitDiag};
+use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix, UnitDiag};
 use gf2_core::field::panel_gemm::{
     release_thread_scratch, retained_thread_scratch_bytes, PanelThreshold, PanelWorkspace,
 };
@@ -24,16 +24,132 @@ fn warm_byte_lane_product_reuses_packed_storage() {
     type F = Fp<7>;
     // A MiB-scale packed right operand, with both dot and output fringes.
     let (m, k, n) = (3, 1025, 1023);
-    let a = vec![F::one(); m * k];
-    let b = vec![F::one(); k * n];
-    let mut out = vec![F::zero(); m * n];
-    let product = |out: &mut [F]| F::try_simd_gemm_row_major(&a, &b, m, k, n, out);
-    assert!(product(&mut out));
-    out.fill(F::zero());
-    let (used, requests) = count(|| product(&mut out));
-    assert!(used);
-    assert!(requests.is_zero(), "warm byte-lane product: {requests:?}");
-    assert!(out.iter().all(|&x| x == F::new(k as u64)));
+    let a = FieldMatrix::new(m, k, F::one());
+    let b = FieldMatrix::new(k, n, F::one());
+    install_bound(usize::MAX);
+    on_serial_worker(|| {
+        gemm(&a, &b);
+        let (product, requests) = count(|| gemm(&a, &b));
+        // The returned matrix is the only request of a warm product.
+        assert_eq!(
+            (requests.allocations, requests.bytes),
+            (1, (m * n * size_of::<F>()) as u64),
+            "warm byte-lane product: {requests:?}"
+        );
+        for i in 0..m {
+            assert!(product.row(i).iter().all(|&x| x == F::new(k as u64)));
+        }
+    });
+}
+
+#[test]
+fn classical_gemm_pack_belongs_to_each_loan() {
+    fn check<F: ConstField>(lent: bool) {
+        release_thread_scratch();
+        let n = 64;
+        let a = vec![F::one(); n * n];
+        let b_t = a.clone();
+        let mut out = vec![F::zero(); n * n];
+        let (mut first, mut second) = (Default::default(), Default::default());
+        let field = std::any::type_name::<F>();
+        let dot = (0..n).fold(F::zero(), |sum, _| sum + F::one());
+        macro_rules! product {
+            ($loan:expr) => {{
+                out.fill(F::zero());
+                let (ran, requests) =
+                    count(|| F::try_simd_gemm_classical(&a, &b_t, n, n, n, &mut out, $loan));
+                assert_eq!(ran, lent, "classical route over {field}");
+                assert!(
+                    !ran || out.iter().all(|x| *x == dot),
+                    "product over {field}"
+                );
+                requests
+            }};
+        }
+        let first_cold = product!(Some(&mut first));
+        let second_cold = product!(Some(&mut second));
+        let first_warm = product!(Some(&mut first));
+        let second_warm = product!(Some(&mut second));
+        let lone = product!(None);
+        if !lent {
+            // A declining hook keeps nothing in the part.
+            for requests in [first_cold, second_cold, first_warm, second_warm, lone] {
+                assert_eq!(
+                    requests.allocations, requests.deallocations,
+                    "declined over {field}: {requests:?}"
+                );
+            }
+            return;
+        }
+        assert!(
+            first_cold.allocations > 0 && second_cold.allocations > 0,
+            "independent first packs over {field}: {first_cold:?}, {second_cold:?}"
+        );
+        assert!(
+            first_warm.is_zero() && second_warm.is_zero(),
+            "warm packs over {field}: {first_warm:?}, {second_warm:?}"
+        );
+        assert!(lone.allocations > 0, "lone product: {lone:?}");
+        assert_eq!(
+            lone.allocations, lone.deallocations,
+            "lone product: {lone:?}"
+        );
+    }
+
+    on_serial_worker(|| {
+        check::<Fp<7>>(true);
+        check::<Fp<251>>(true);
+        check::<Fp<65521>>(true);
+        check::<Fp<2_147_483_647>>(m31_lent_route(64));
+        check::<Gf256<Poly11d>>(true);
+        check::<gf2_core::gf2m::Gf2mWide<1, Poly11d>>(true);
+    });
+}
+
+/// Whether Mersenne31 uses its packed whole-product kernel.
+fn m31_lent_route(n: usize) -> bool {
+    #[cfg(feature = "simd")]
+    {
+        use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+        matches!(
+            prime_gemm_route::<2_147_483_647>(n, n, n),
+            PrimeGemmRoute::Mersenne31RowMajor | PrimeGemmRoute::Mersenne31Dot
+        )
+    }
+    #[cfg(not(feature = "simd"))]
+    {
+        let _ = n;
+        false
+    }
+}
+
+fn warm_public_panel_product() {
+    use gf2_core::field::panel_gemm::{panel_gemm, PanelAlgorithm};
+
+    type F = ConstQuotient<3, Gf251Cubic>;
+    install_bound(usize::MAX);
+    on_serial_worker(|| {
+        let n = 64;
+        let a = FieldMatrix::<F>::identity(n);
+        let mut out = FieldMatrix::new(n, n, F::zero());
+        let mut workspace = PanelWorkspace::new();
+        workspace.set_algorithm(Some(PanelAlgorithm::EvaluationInterpolation));
+        let mut product = || {
+            panel_gemm(
+                &F::one(),
+                &a,
+                &a,
+                &F::zero(),
+                &mut out.submat_mut(.., ..),
+                &mut workspace,
+            );
+        };
+        release_thread_scratch();
+        product();
+        let (_, requests) = count(product);
+        assert!(requests.is_zero(), "warm public panel_gemm: {requests:?}");
+        assert_eq!(out, a);
+    });
 }
 
 fn check<const D: usize, C: ConstQuotientConfig<D>>(threshold: PanelThreshold, retained: bool) {
@@ -188,6 +304,27 @@ fn octic_on_worker() {
         });
 }
 
+/// `metadata` bounds the bytes a warm call requests beyond its output: the panel
+/// route's small per-call vectors and, for the medium prime, the transposed
+/// right operand. The thread's prime GEMM scratch retains every other buffer.
+fn warm_lone_product<F: ConstField>(metadata: u64, entry: impl Fn(usize, usize) -> F) {
+    let n = 256;
+    let mut a = FieldMatrix::new(n, n, F::zero());
+    for i in 0..n {
+        for j in 0..n {
+            a.set(i, j, entry(i, j));
+        }
+    }
+    gemm(&a, &a);
+    let (_, requests) = count(|| gemm(&a, &a));
+    let output = (n * n * size_of::<F>()) as u64;
+    assert!(
+        requests.bytes >= output && requests.bytes - output <= metadata,
+        "warm lone product over {}: {requests:?}",
+        std::any::type_name::<F>()
+    );
+}
+
 fn install_bound(bound: usize) {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.gemm = selectors
@@ -210,10 +347,11 @@ fn on_serial_worker<R: Send>(test: impl FnOnce() -> R + Send) -> R {
     test()
 }
 
-// Checking out the prime base removes its panels from the idle total.
-fn assert_retained_prime_plane(plane_bytes: usize) {
+// Checking out the panel part over base `B` removes its planes, and those of
+// the parts it lends to its base products, from the idle total.
+fn assert_retained_plane<B: FiniteField>(plane_bytes: usize) {
     let idle = retained_thread_scratch_bytes();
-    Fp::<7>::with_panel_workspace(|_| {
+    B::with_panel_workspace(|_| {
         assert!(idle >= retained_thread_scratch_bytes() + plane_bytes);
     });
 }
@@ -231,7 +369,7 @@ fn tower_product() {
             1,
             prime_plane,
         );
-        assert_retained_prime_plane(prime_plane);
+        assert_retained_plane::<Fp<7>>(prime_plane);
     });
 }
 
@@ -252,7 +390,9 @@ fn tower_ple() {
         // The top-level Schur update is an order-n/2 tower product.
         let prime_plane = (n / 2) * (n / 2) * size_of::<Fp<7>>();
         check_warm_consuming_ple(&a, prime_plane);
-        assert_retained_prime_plane(prime_plane);
+        // The elimination's panel part over GF(7^2) holds the prime planes
+        // of its base products.
+        assert_retained_plane::<common::Fq2Small>(prime_plane);
     });
 }
 
@@ -599,9 +739,49 @@ support::fresh_tuning_test!(
             "{requests:?}"
         );
     },
+    warm_public_panel_gemm_keeps_its_allocation_budget,
+    {
+        warm_public_panel_product();
+    },
     warm_dense_ple_requests_only_its_outputs,
     {
         warm_dense_ple_cells();
+    },
+    nested_tower_keeps_prime_scratch_beyond_the_plane_bound,
+    {
+        nested_tower::keeps_prime_scratch();
+    },
+    elimination_lends_nested_and_concurrent_prime_products,
+    {
+        elimination_loans::lends_every_prime_product();
+    },
+    warm_lone_gemm_requests_only_its_output,
+    {
+        install_bound(usize::MAX);
+        on_serial_worker(|| {
+            let coord = |i: usize, j: usize| (i * 31 + j * 7) as u64;
+            warm_lone_product(0, |i, j| Gf256::<Poly11d>::new((i * 31 + j * 7) as u8));
+            warm_lone_product(0, |i, j| Fp::<7>::new(((i * 31 + j * 7) % 7) as u64));
+            warm_lone_product(0, |i, j| Fp::<251>::new(((i * 31 + j * 7) % 251) as u64));
+            // The medium prime's classical hooks read a transposed copy of the
+            // right operand, built per lone call.
+            let transposed = (256 * 256 * size_of::<Fp<65521>>()) as u64;
+            warm_lone_product(transposed, |i, j| {
+                Fp::<65521>::new(((i * 31 + j * 7) % 65521) as u64)
+            });
+            // The scalar Mersenne31 fallback also transposes the right operand.
+            let m31_lent = m31_lent_route(256);
+            let block_transpose = if m31_lent { 0 } else { transposed };
+            warm_lone_product(block_transpose, |i, j| {
+                Fp::<2147483647>::new(((i * 31 + j * 7) % 65521) as u64)
+            });
+            let ext = carriers::const_quotient::<2, carriers::Gf49A>(|x| Fp::<7>::new(x % 7));
+            warm_lone_product(4096, |i, j| ext(coord(i, j)));
+            let ext = carriers::const_quotient::<2, carriers::Gf961>(|x| Fp::<31>::new(x % 31));
+            warm_lone_product(4096, |i, j| ext(coord(i, j)));
+            let ext = carriers::const_quotient::<5, carriers::Gf243>(|x| Fp::<3>::new(x % 3));
+            warm_lone_product(4096, |i, j| ext(coord(i, j)));
+        });
     },
     partial_fit_at_the_part_boundaries,
     {
@@ -620,3 +800,426 @@ support::fresh_tuning_test!(
         serial_products(0);
     }
 );
+
+/// Warm order-256 PLE requests of fields whose classical product takes no lent
+/// part, listed under REQ-02 of @/issue/4681d2c3. The output budget is the
+/// permutation and pivot vectors.
+mod listed_fields {
+    use super::*;
+    use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+
+    struct Degree16;
+    impl Gf2mWideConfig<1> for Degree16 {
+        const M: usize = 16;
+        const MODULUS: [u64; 1] = [0x100b];
+    }
+    struct Degree128;
+    impl Gf2mWideConfig<2> for Degree128 {
+        const M: usize = 128;
+        const MODULUS: [u64; 2] = [0x87, 0];
+    }
+
+    fn warm_ple_requests<F: ConstField>(entry: impl Fn(u64) -> F) -> (u64, u64) {
+        let n = 256;
+        let mut a = FieldMatrix::new(n, n, F::zero());
+        for i in 0..n {
+            for j in 0..n {
+                let x = ((i << 16 | j) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                a.set(i, j, entry(x ^ x >> 31));
+            }
+        }
+        release_thread_scratch();
+        a.clone().ple();
+        let input = a.clone();
+        let (_, requests) = count(|| input.ple());
+        (requests.allocations, requests.bytes)
+    }
+
+    #[test]
+    fn warm_ple_requests_of_the_listed_fields() {
+        install_bound(usize::MAX);
+        let outputs = (2 * PLE_ORDER * size_of::<usize>()) as u64;
+        on_serial_worker(|| {
+            // A multiword product declines the hook and runs per cell.
+            let wide = warm_ple_requests(|x| Gf2mWide::<2, Degree128>::new([x, x.rotate_left(7)]));
+            assert_eq!(wide, (2, outputs), "multiword GF(2^128)");
+            // One-word degree 16 packs a_flat, b_flat and the output words per
+            // call on the vector kernel; the scalar lane declines the hook.
+            let word = warm_ple_requests(|x| Gf2mWide::<1, Degree16>::new([x & 0xffff]));
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+            if std::arch::is_x86_feature_detected!("avx2") {
+                assert!(word.1 > 100 * outputs, "one-word GF(2^16): {word:?}");
+            }
+            #[cfg(not(feature = "simd"))]
+            assert_eq!(word, (2, outputs), "one-word GF(2^16), scalar lane");
+            // The packed-power coordinate and identity vectors of each Schur subtraction.
+            let tower = warm_ple_requests(|x| {
+                carriers::Gf49Tower::new(Fp::new(x % 7), Fp::new((x >> 8) % 7))
+            });
+            assert!(tower.1 > outputs, "tower: {tower:?}");
+            let quotient = warm_ple_requests(carriers::const_quotient::<2, carriers::Gf961>(|s| {
+                Fp::new(s % 31)
+            }));
+            assert!(quotient.1 > outputs, "quotient: {quotient:?}");
+        });
+    }
+}
+
+/// A lone product over a quadratic-over-cubic tower of `F_31` keeps the prime
+/// base's scratch across calls when the retention bound sheds every panel plane.
+mod nested_tower {
+    use super::*;
+    use gf2_core::field::{FlatPresentation, FlatShape};
+    use gf2_core::gfpn::{CubicExt, ExtConfig, QuadraticExt};
+
+    struct Cubic;
+    impl ExtConfig for Cubic {
+        type BaseField = Fp<31>;
+        const NON_RESIDUE: Fp<31> = Fp::new(3);
+    }
+
+    /// $x^6 - 3$ over $\mathbb{F}_{31}$, the tower's power-basis presentation.
+    struct Sextic;
+    impl ConstQuotientConfig<6> for Sextic {
+        type BaseField = Fp<31>;
+        const MODULUS: [Fp<31>; 6] = [
+            Fp::new(28),
+            Fp::new(0),
+            Fp::new(0),
+            Fp::new(0),
+            Fp::new(0),
+            Fp::new(0),
+        ];
+    }
+
+    struct Quadratic;
+    impl ExtConfig for Quadratic {
+        type BaseField = CubicExt<Cubic>;
+        const NON_RESIDUE: CubicExt<Cubic> = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+    }
+
+    /// The same tower with the compiled presentation of the comparison grid.
+    struct FlatQuadratic;
+    impl ExtConfig for FlatQuadratic {
+        fn quadratic_flat(
+            shape: FlatShape,
+        ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+            ConstQuotient::<6, Sextic>::for_tower(
+                shape,
+                QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),
+            )
+        }
+        type BaseField = CubicExt<Cubic>;
+        const NON_RESIDUE: CubicExt<Cubic> = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+    }
+
+    fn matrix<F: ConstField>(n: usize, entry: impl Fn(u64) -> F) -> FieldMatrix<F> {
+        let mut a = FieldMatrix::new(n, n, F::zero());
+        for i in 0..n {
+            for j in 0..n {
+                a.set(i, j, entry((i * 31 + j * 7) as u64));
+            }
+        }
+        a
+    }
+
+    /// Bytes a cold lone product requests beyond its output, and how many of
+    /// them a warm one saves.
+    fn saved_by_warming<F: ConstField>(a: &FieldMatrix<F>) -> (u64, u64) {
+        let output = (a.rows() * a.cols() * size_of::<F>()) as u64;
+        release_thread_scratch();
+        let (_, cold) = count(|| gemm(a, a));
+        let (_, warm) = count(|| gemm(a, a));
+        (cold.bytes - output, cold.bytes - warm.bytes)
+    }
+
+    pub(super) fn keeps_prime_scratch() {
+        // A bound of one byte sheds every panel plane at every nesting level.
+        install_bound(1);
+        on_serial_worker(|| {
+            let n = 256;
+            let prime = |x: u64| Fp::<31>::new(x % 31);
+            let (scratch, _) = saved_by_warming(&matrix(n, prime));
+            assert!(scratch > 0, "the prime base holds scratch at order {n}");
+            let cubic = |x: u64| CubicExt::<Cubic>::new(prime(x), prime(x >> 3), prime(x + 5));
+            let tower = |x: u64| QuadraticExt::<Quadratic>::new(cubic(x), cubic(x + 9));
+            let (_, saved) = saved_by_warming(&matrix(n, tower));
+            assert!(
+                saved >= scratch / 4,
+                "nested panel route: {saved} of {scratch}"
+            );
+            let flat = |x: u64| QuadraticExt::<FlatQuadratic>::new(cubic(x), cubic(x + 9));
+            let (_, saved) = saved_by_warming(&matrix(n, flat));
+            assert!(saved >= scratch / 4, "flat route: {saved} of {scratch}");
+        });
+    }
+}
+
+/// An elimination lends its parts to every prime product it reaches: through
+/// the base products of a tower whose base is an extension, and through the
+/// concurrent base-product batch of a pool.
+mod elimination_loans {
+    use super::*;
+    use gf2_core::field::panel_gemm::{
+        fused_panel_route, panel_route, unlent_prime_gemm_calls, PanelRoute,
+    };
+
+    fn dense<F: ConstField>(n: usize, entry: impl Fn(u64) -> F) -> FieldMatrix<F> {
+        let mut a = FieldMatrix::new(n, n, F::zero());
+        for i in 0..n {
+            for j in 0..n {
+                let x = ((i << 16 | j) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                a.set(i, j, entry(x ^ x >> 31));
+            }
+        }
+        a
+    }
+
+    fn concurrent(route: PanelRoute) -> bool {
+        matches!(
+            route,
+            PanelRoute::Panels {
+                concurrent: true,
+                ..
+            }
+        )
+    }
+
+    type Outcome<F> = (
+        gf2_core::Ple<FieldMatrix<F>>,
+        (FieldMatrix<F>, usize),
+        Option<FieldMatrix<F>>,
+        Option<gf2_core::field::FieldVec<F>>,
+        Vec<FieldMatrix<F>>,
+    );
+
+    /// PLE, RREF, inverse, solve, batch solve and RREF with transform of
+    /// `a`, and every public triangular entry on the unit triangles of `a`.
+    fn eliminate<F: FiniteField>(a: &FieldMatrix<F>) -> Outcome<F> {
+        use gf2_core::field::matrix::{MatView, MatViewMut};
+        use gf2_core::field::triangular::*;
+
+        let n = a.rows();
+        let zero = a.get(0, 0).zero_like();
+        let (mut upper, mut lower) = (a.clone(), a.clone());
+        for i in 0..n {
+            upper.set(i, i, zero.one_like());
+            lower.set(i, i, zero.one_like());
+            for j in 0..i {
+                upper.set(i, j, zero.clone());
+                lower.set(j, i, zero.clone());
+            }
+        }
+        let apply = |t: &FieldMatrix<F>, op: &dyn Fn(MatView<'_, F>, MatViewMut<'_, F>)| {
+            let mut b = a.clone();
+            op(t.submat(.., ..), b.submat_mut(.., ..));
+            b
+        };
+        let mut derived = vec![
+            apply(&upper, &|t, b| trsm_upper(t, b)),
+            apply(&lower, &|t, b| trsm_lower(t, b)),
+            apply(&upper, &|t, b| trsm_upper_blocked(t, b, n / 4)),
+            apply(&lower, &|t, b| trsm_lower_blocked(t, b, n / 4)),
+            apply(&upper, &|t, b| trmm_upper(t, b)),
+            apply(&lower, &|t, b| trmm_lower(t, b)),
+        ];
+        let mut inverse = upper.clone();
+        trtri_upper(inverse.submat_mut(.., ..));
+        derived.push(inverse);
+        let mut inverse = lower.clone();
+        trtri_lower(inverse.submat_mut(.., ..));
+        derived.push(inverse);
+        trtrm(lower.submat_mut(.., ..), upper.submat(.., ..));
+        derived.push(lower);
+        let (rref, transform) = a.rref_with_transform();
+        derived.extend([rref, transform]);
+        derived.extend(a.solve_batch(a));
+        let rhs = gf2_core::field::FieldVec::zeros_from(n, &zero);
+        (a.clone().ple(), a.rref(), a.inv(), a.solve(&rhs), derived)
+    }
+
+    /// The unlent prime products of a cold and a warm elimination of `a` on
+    /// `workers` threads, with its outcome and whether the Schur product over
+    /// `common::Fq2Small` at half the order takes the concurrent batch.
+    fn unlent_products<F: FiniteField>(
+        workers: usize,
+        a: &FieldMatrix<F>,
+    ) -> (usize, Outcome<F>, bool) {
+        let half = a.rows() / 2;
+        let sample = common::Fq2Small::one();
+        let run = || {
+            let batch = concurrent(panel_route(
+                &sample,
+                half,
+                half,
+                half,
+                PanelThreshold::Structural,
+            )) && concurrent(fused_panel_route(
+                &sample,
+                half,
+                half,
+                half,
+                PanelThreshold::Structural,
+            ));
+            release_thread_scratch();
+            let cold = eliminate(a);
+            let warm = eliminate(a);
+            assert!(cold == warm);
+            (warm, batch)
+        };
+        #[cfg(feature = "parallel")]
+        {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap();
+            let tally = || {
+                pool.broadcast(|_| unlent_prime_gemm_calls())
+                    .iter()
+                    .sum::<usize>()
+            };
+            let before = tally();
+            let (outcome, batch) = pool.install(run);
+            (tally() - before, outcome, batch)
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = workers;
+            let before = unlent_prime_gemm_calls();
+            let (outcome, batch) = run();
+            (unlent_prime_gemm_calls() - before, outcome, batch)
+        }
+    }
+
+    /// Every elimination of `a` lends all its prime products on one and six
+    /// workers, with equal outcomes.
+    fn check<F: FiniteField>(name: &str, a: &FieldMatrix<F>) {
+        let mut expected = None;
+        for workers in [1, 6] {
+            let (unlent, outcome, batch) = unlent_products(workers, a);
+            assert_eq!(
+                batch,
+                cfg!(feature = "parallel") && workers > 1,
+                "{workers} workers"
+            );
+            assert_eq!(unlent, 0, "{name} on {workers} workers");
+            assert!(
+                *expected.get_or_insert(outcome.clone()) == outcome,
+                "{name}"
+            );
+        }
+    }
+
+    pub(super) fn lends_every_prime_product() {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        // Route the Schur updates through coefficient panels.
+        selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
+        selectors.gemm = selectors
+            .gemm
+            .with_panel_workspace_retention_bytes(Some(usize::MAX));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        let n = 128;
+        let fp = |x: u64| Fp::<7>::new(x % 7);
+        check("F_251", &dense(n, |x| Fp::<251>::new(x % 251)));
+        check("F_65521", &dense(n, |x| Fp::<65521>::new(x % 65521)));
+        check("GF(2^8)", &dense(n, |x| Gf256::<Poly11d>::new(x as u8)));
+        check(
+            "GF(7^2)",
+            &dense(n, |x| common::Fq2Small::new(fp(x), fp(x >> 8))),
+        );
+        check(
+            "cubic quotient over F_251",
+            &dense(n, |x| {
+                Cubic251::new(std::array::from_fn(|i| Fp::new((x >> (8 * i)) % 251)))
+            }),
+        );
+        sparse_rref_lends_its_batch_products();
+        lone_quotient_axpy_draws_the_thread_scratch();
+        // Its Schur products run over GF(7^2), whose products run over F_7.
+        check(
+            "GF(7^6) tower",
+            &dense(n, |x| {
+                common::fq6_from_flat(std::array::from_fn(|i| (x >> (8 * i)) % 7))
+            }),
+        );
+    }
+
+    /// Sparse RREF over a cubic quotient of F_251 runs the quotient's batch
+    /// AXPY, whose F_251 products take the elimination's lent part.
+    fn sparse_rref_lends_its_batch_products() {
+        use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+
+        let n = 96;
+        let entries = (0..n).flat_map(|i| {
+            (0..n).filter_map(move |j| {
+                let x = ((i << 16 | j) as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let x = x ^ x >> 31;
+                (x.is_multiple_of(5) || i == j).then(|| {
+                    let value =
+                        Cubic251::new(std::array::from_fn(|k| Fp::new((x >> (8 * k)) % 251)));
+                    (
+                        i,
+                        j,
+                        if value.is_zero() {
+                            Cubic251::one()
+                        } else {
+                            value
+                        },
+                    )
+                })
+            })
+        });
+        let a = SparseFieldMatrix::from_triplets(n, n, entries);
+        let mut expected = None;
+        for workers in [1, 6] {
+            let run = || {
+                release_thread_scratch();
+                let cold = a.rref();
+                assert!(cold == a.rref());
+                cold
+            };
+            #[cfg(feature = "parallel")]
+            let (unlent, rref) = {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .unwrap();
+                let tally = || {
+                    pool.broadcast(|_| unlent_prime_gemm_calls())
+                        .iter()
+                        .sum::<usize>()
+                };
+                let before = tally();
+                let rref = pool.install(run);
+                (tally() - before, rref)
+            };
+            #[cfg(not(feature = "parallel"))]
+            let (unlent, rref) = {
+                let before = unlent_prime_gemm_calls();
+                let rref = run();
+                (unlent_prime_gemm_calls() - before, rref)
+            };
+            assert_eq!(unlent, 0, "sparse RREF on {workers} workers");
+            assert!(*expected.get_or_insert(rref.clone()) == rref);
+        }
+    }
+
+    /// A batch AXPY outside an elimination lends no part: its F_251 product,
+    /// when the hook runs one, draws the thread's prime GEMM scratch.
+    fn lone_quotient_axpy_draws_the_thread_scratch() {
+        let element = |x: u64| Cubic251::new(std::array::from_fn(|k| Fp::new((x >> k) % 251)));
+        let x: Vec<_> = (0..96).map(|i| element(i * 77 + 5)).collect();
+        let a = element(0x1234_5678);
+        let mut y: Vec<_> = (0..96).map(|i| element(i * 31 + 1)).collect();
+        let expected: Vec<_> = y.iter().zip(&x).map(|(y, x)| *y + a * *x).collect();
+        let before = unlent_prime_gemm_calls();
+        let ran = Cubic251::try_simd_axpy(&mut y, &a, &x);
+        assert_eq!(unlent_prime_gemm_calls() - before, usize::from(ran));
+        if ran {
+            assert!(y == expected);
+        }
+    }
+}

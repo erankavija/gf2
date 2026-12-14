@@ -67,20 +67,24 @@ fn assert_decline_leaves_output<const N: usize, Cfg: Gf2mWideConfig<N>>(
     value: Gf2mWide<N, Cfg>,
     (m, k, n): Shape,
 ) {
-    let mut out = [value];
-    assert!(!Gf2mWide::try_simd_gemm_row_major(
-        &[value],
-        &[value],
-        m,
-        k,
-        n,
-        &mut out
-    ));
-    assert_eq!(out, [value]);
-    assert_eq!(
-        take_small_degree_gemm_route(),
-        (N == 1 && (2..=7).contains(&Cfg::M)).then_some(SmallDegreeGemmRoute::Baseline)
-    );
+    let mut part = Default::default();
+    for lend in [false, true] {
+        let mut out = [value];
+        assert!(!Gf2mWide::try_simd_gemm_row_major(
+            &[value],
+            &[value],
+            m,
+            k,
+            n,
+            &mut out,
+            lend.then_some(&mut part)
+        ));
+        assert_eq!(out, [value]);
+        assert_eq!(
+            take_small_degree_gemm_route(),
+            (N == 1 && (2..=7).contains(&Cfg::M)).then_some(SmallDegreeGemmRoute::Baseline)
+        );
+    }
 }
 
 support::fresh_tuning_test!(
