@@ -1,7 +1,16 @@
 //! Compact PLE in binary64 column strips shared by RREF and triangular solves.
-use super::{matrix::FieldMatrix, FieldVec, FiniteField, PlePanelLane, PresentationCoordinates};
+//!
+//! The recursion takes its arms from the word route's selectors: a column
+//! window splits at a strip boundary where [`ple_window`] would halve it, goes
+//! to the u16 panel kernel where [`ple_window`] would, and is otherwise
+//! factored by [`ple_window`] as a word matrix. A triangle at or below
+//! `triangular.base_case_max_dim()` rows is solved directly.
+use super::matrix::{FieldMatrix, ObservationPolicy, RecordObservations, SchurProduct};
+use super::ple::{ple_window, PleWidths};
+use super::triangular::{triangular_route_resolved, TriangularRoute};
+use super::{FieldVec, FiniteField, PlePanelLane, PresentationCoordinates};
 use crate::tuning;
-use gf2_kernels_simd::{fp_medium_f64::ExactTile, fp_medium_ple::MediumPrimePlePanelBaseFn};
+use gf2_kernels_simd::fp_medium_f64::ExactTile;
 use std::ops::Range;
 
 const MR: usize = ExactTile::FourByTwelve.shape().0;
@@ -64,18 +73,42 @@ enum Triangle {
     Upper,
 }
 
-fn solve_rows(
+#[derive(Clone, Copy)]
+struct Solver<'a> {
     update: Update,
+    inv: &'a [u16],
+    base_case_max_dim: usize,
+}
+
+impl Solver<'_> {
+    /// Solves the triangle on `rows` in place of `rhs` and publishes its
+    /// top-level triangular route.
+    fn solve(
+        self,
+        coeff: &impl Fn(usize, usize) -> f64,
+        rhs: &mut [Strip],
+        rows: Range<usize>,
+        tri: Triangle,
+    ) {
+        let route = triangular_route_resolved(self.base_case_max_dim, rows.len());
+        solve_rows(self, coeff, rhs, rows, tri);
+        RecordObservations::triangular_route(self.base_case_max_dim, route);
+    }
+}
+
+fn solve_rows(
+    solver: Solver<'_>,
     coeff: &impl Fn(usize, usize) -> f64,
     rhs: &mut [Strip],
     rows: Range<usize>,
     tri: Triangle,
-    inv: &[u16],
 ) {
+    let Solver { update, inv, .. } = solver;
     if rhs.is_empty() {
         return;
     }
-    if rows.len() <= NR {
+    if triangular_route_resolved(solver.base_case_max_dim, rows.len()) == TriangularRoute::BaseCase
+    {
         for step in 0..rows.len() {
             let (i, known) = match tri {
                 Triangle::UnitLower => (rows.start + step, rows.start..rows.start + step),
@@ -107,9 +140,9 @@ fn solve_rows(
         Triangle::UnitLower => (top, bot),
         Triangle::Upper => (bot, top),
     };
-    solve_rows(update, coeff, rhs, first.clone(), tri, inv);
+    solve_rows(solver, coeff, rhs, first.clone(), tri);
     subtract(update, coeff, rhs, second.clone(), first);
-    solve_rows(update, coeff, rhs, second, tri, inv);
+    solve_rows(solver, coeff, rhs, second, tri);
 }
 
 pub(super) struct Factor<F, C> {
@@ -120,8 +153,10 @@ pub(super) struct Factor<F, C> {
     perm: Vec<usize>,
     pivots: Vec<usize>,
     inv: &'static [u16],
-    leaf: MediumPrimePlePanelBaseFn,
-    leaf_strips: usize,
+    widths: PleWidths,
+    base_case_max_dim: usize,
+    // Inverse strips per unit-lower solve, one u16 panel width.
+    group_strips: usize,
     update: Update,
 }
 
@@ -148,15 +183,10 @@ pub(super) fn factor<F: FiniteField>(
     }
     let codec = witness.presentation_coordinates()?;
     let p = codec.characteristic();
-    let leaf_strips = profile.ple().panel_u16_lane_max_cols() / NR;
-    if leaf_strips == 0
-        || codec.layout() != super::CoordinateLayout::Prime
-        || !exact_order(p, order)
-    {
+    if codec.layout() != super::CoordinateLayout::Prime || !exact_order(p, order) {
         return None;
     }
     let update = Update::try_from(ExactTile::FourByTwelve).ok()?;
-    let leaf = crate::simd::maybe_fp_medium_ple()?.ple_panel_base_fn;
     let mut data = strips(m, n);
     for (s, strip) in data.iter_mut().enumerate() {
         for (i, row) in strip.iter_mut().enumerate() {
@@ -173,68 +203,93 @@ pub(super) fn factor<F: FiniteField>(
         perm: (0..m).collect(),
         pivots: Vec::new(),
         inv: crate::gfp::simd_ops::build_medium_prime_inv_table(p),
-        leaf,
-        leaf_strips,
+        widths: PleWidths::resolve(SchurProduct::Fused, || Some(PlePanelLane::U16)),
+        base_case_max_dim: profile.triangular().base_case_max_dim(),
+        group_strips: (profile.ple().panel_u16_lane_max_cols() / NR).max(1),
         update,
     };
-    factors.factor(0..factors.data.len());
+    factors.factor(0..n)?;
+    factors.widths.observe::<RecordObservations>(n);
     Some(factors)
 }
 
 impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
-    fn factor(&mut self, panels: Range<usize>) {
+    fn solver(&self) -> Solver<'static> {
+        Solver {
+            update: self.update,
+            inv: self.inv,
+            base_case_max_dim: self.base_case_max_dim,
+        }
+    }
+
+    /// Factors the columns `cols`, whose start is a strip boundary.
+    fn factor(&mut self, cols: Range<usize>) -> Option<()> {
         let m = self.perm.len();
         let rank = self.pivots.len();
-        if panels.is_empty() || rank == m {
-            return;
+        if cols.is_empty() || rank == m {
+            return Some(());
         }
-        if panels.len() <= self.leaf_strips {
-            self.factor_leaf(panels, rank);
-            return;
+        let strips = cols.start / NR..cols.end.div_ceil(NR);
+        if strips.len() < 2 || !self.widths.splits(cols.len()) {
+            return self.factor_leaf(cols, rank);
         }
-        let mid = panels.start + panels.len() / 2;
-        self.factor(panels.start..mid);
+        let mid = strips.start + strips.len() / 2;
+        self.factor(cols.start..mid * NR)?;
         let next = self.pivots.len();
-        let (left, right) = self.data[..panels.end].split_at_mut(mid);
+        let solver = self.solver();
+        let (left, right) = self.data[..strips.end].split_at_mut(mid);
         let coeff = |i: usize, t: usize| {
             let c = self.pivots[t];
             left[c / NR][i][c % NR]
         };
-        solve_rows(
-            self.update,
-            &coeff,
-            right,
-            rank..next,
-            Triangle::UnitLower,
-            self.inv,
-        );
+        solver.solve(&coeff, right, rank..next, Triangle::UnitLower);
         subtract(self.update, &coeff, right, next..m, rank..next);
-        self.factor(mid..panels.end);
+        self.factor(mid * NR..cols.end)
     }
 
-    fn factor_leaf(&mut self, panels: Range<usize>, rank: usize) {
-        let col = panels.start * NR;
-        let width = (panels.end * NR).min(self.cols) - col;
+    /// Factors the rows from `rank` on over `cols`.
+    fn factor_leaf(&mut self, cols: Range<usize>, rank: usize) -> Option<()> {
+        let p = self.inv.len() as u64;
         let height = self.perm.len() - rank;
+        let width = cols.len();
+        let window = cols.start / NR..cols.end.div_ceil(NR);
         let mut leaf = vec![0u16; height * width];
-        for (c, strip) in self.data[panels.clone()].iter().enumerate() {
-            for (row, src) in leaf.chunks_mut(width).zip(&strip[rank..]) {
+        for (c, strip) in self.data[window.clone()].iter().enumerate() {
+            for (row, src) in leaf.chunks_exact_mut(width).zip(&strip[rank..]) {
                 for (x, &v) in row[c * NR..].iter_mut().zip(src) {
-                    *x = residue(v, self.inv.len() as u64) as u16;
+                    *x = residue(v, p) as u16;
                 }
             }
         }
-        let mut perm: Vec<_> = (0..height).collect();
+        let mut perm = Vec::new();
         let mut pivots = Vec::new();
-        (self.leaf)(
-            &mut leaf,
-            height,
-            width,
-            self.inv.len() as u16,
-            self.inv,
-            &mut perm,
-            &mut pivots,
-        );
+        let kernel = self
+            .widths
+            .panel_base(width)
+            .then(crate::simd::maybe_fp_medium_ple)
+            .flatten();
+        if let Some(kernel) = kernel {
+            perm.extend(0..height);
+            (kernel.ple_panel_base_fn)(
+                &mut leaf,
+                height,
+                width,
+                p as u16,
+                self.inv,
+                &mut perm,
+                &mut pivots,
+            );
+            RecordObservations::ple_panel_cols(width);
+        } else {
+            let mut word = FieldMatrix::new(height, width, self.zero.clone());
+            for (x, &v) in word.as_data_mut_slice().iter_mut().zip(&leaf) {
+                *x = self.decode(f64::from(v));
+            }
+            ple_window(&mut word, &mut perm, &mut pivots, self.widths);
+            for (v, x) in leaf.iter_mut().zip(word.as_data_slice()) {
+                *v = self.codec.encode_u16_unchecked(x)?;
+            }
+        }
         // Recover each cycle once and propagate it through all live strips.
         for i in 0..height {
             let mut j = i;
@@ -251,19 +306,23 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
                 j = next;
             }
         }
-        for (s, strip) in self.data[panels].iter_mut().enumerate() {
-            for (row, dst) in leaf.chunks(width).zip(&mut strip[rank..]) {
-                for (&x, v) in row[s * NR..].iter().zip(dst) {
+        // The leaf holds the window in its final row order.
+        for (c, strip) in self.data[window].iter_mut().enumerate() {
+            for (row, dst) in leaf.chunks_exact(width).zip(&mut strip[rank..]) {
+                for (&x, v) in row[c * NR..].iter().zip(dst) {
                     *v = f64::from(x);
                 }
             }
         }
-        self.pivots.extend(pivots.into_iter().map(|j| col + j));
+        self.pivots
+            .extend(pivots.into_iter().map(|j| cols.start + j));
+        Some(())
     }
 
     fn decode(&self, x: f64) -> F {
         let mut value = self.zero.clone();
-        self.codec.decode_residues(&mut value, |_| x as u64);
+        self.codec
+            .decode_residues(&mut value, |_| residue(x, self.inv.len() as u64));
         value
     }
 
@@ -285,14 +344,14 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
                 rhs[j / NR][i][j % NR] = self.get(i, col);
             }
         }
-        solve_rows(
-            self.update,
-            &|i, t| self.get(i, self.pivots[t]),
-            &mut rhs,
-            0..rank,
-            Triangle::Upper,
-            self.inv,
-        );
+        if rank > 0 && !free.is_empty() {
+            self.solver().solve(
+                &|i, t| self.get(i, self.pivots[t]),
+                &mut rhs,
+                0..rank,
+                Triangle::Upper,
+            );
+        }
         for (j, &col) in free.iter().enumerate() {
             for (i, row) in rhs[j / NR].iter().enumerate() {
                 out.set(i, col, self.decode(row[j % NR]));
@@ -311,22 +370,9 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             row[0] = f64::from(self.codec.encode_u16_unchecked(&b[i])?);
         }
         let coeff = |i, t| self.get(i, t);
-        solve_rows(
-            self.update,
-            &coeff,
-            &mut rhs,
-            0..n,
-            Triangle::UnitLower,
-            self.inv,
-        );
-        solve_rows(
-            self.update,
-            &coeff,
-            &mut rhs,
-            0..n,
-            Triangle::Upper,
-            self.inv,
-        );
+        self.solver()
+            .solve(&coeff, &mut rhs, 0..n, Triangle::UnitLower);
+        self.solver().solve(&coeff, &mut rhs, 0..n, Triangle::Upper);
         Some(rhs[0].iter().map(|row| self.decode(row[0])).collect())
     }
 
@@ -342,24 +388,15 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
         let coeff = |i, t| self.get(i, t);
         // Every column of L^-1 has zero prefix. Round the active triangle
         // down to strip groups so dense interiors share the usual TRSM.
-        for (j, chunk) in rhs.chunks_mut(self.leaf_strips).enumerate() {
-            solve_rows(
-                self.update,
+        for (j, chunk) in rhs.chunks_mut(self.group_strips).enumerate() {
+            self.solver().solve(
                 &coeff,
                 chunk,
-                j * self.leaf_strips * NR..n,
+                j * self.group_strips * NR..n,
                 Triangle::UnitLower,
-                self.inv,
             );
         }
-        solve_rows(
-            self.update,
-            &coeff,
-            &mut rhs,
-            0..n,
-            Triangle::Upper,
-            self.inv,
-        );
+        self.solver().solve(&coeff, &mut rhs, 0..n, Triangle::Upper);
         let mut out = FieldMatrix::new(n, n, self.zero.clone());
         for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {
             for (j, &col) in self.perm.iter().enumerate() {

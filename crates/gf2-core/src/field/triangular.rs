@@ -129,7 +129,7 @@ fn trsm_base_max_dim<F: FiniteField>(a: &MatView<'_, F>, cols: usize) -> usize {
     base
 }
 
-fn triangular_route_resolved(base_case_max_dim: usize, m: usize) -> TriangularRoute {
+pub(super) fn triangular_route_resolved(base_case_max_dim: usize, m: usize) -> TriangularRoute {
     if m <= base_case_max_dim {
         TriangularRoute::BaseCase
     } else {

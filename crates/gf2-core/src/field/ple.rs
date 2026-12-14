@@ -448,7 +448,7 @@ fn try_panel_base_dispatch<F: FiniteField, O: ObservationPolicy>(
 /// through [`ple_in_place_window`], [`ple_panel_recursive_window`] and
 /// [`ple_in_place_window_no_panel`], so no recursion node reads the profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PleWidths {
+pub(super) struct PleWidths {
     product: SchurProduct,
     /// `ple.scalar_base_max_cols()` — the widest window handed to the direct
     /// column-by-column base case.
@@ -461,7 +461,10 @@ struct PleWidths {
 }
 
 impl PleWidths {
-    fn resolve(product: SchurProduct, lane: impl FnOnce() -> Option<PlePanelLane>) -> Self {
+    pub(super) fn resolve(
+        product: SchurProduct,
+        lane: impl FnOnce() -> Option<PlePanelLane>,
+    ) -> Self {
         let tuning = tuning::active();
         let ple = tuning.ple();
         Self {
@@ -470,6 +473,32 @@ impl PleWidths {
             panel_base_max_cols: ple.panel_base_max_cols(),
             panel_lane_max_cols: ple_lane_max_cols(ple, lane()),
         }
+    }
+
+    /// Whether [`ple_in_place_window`] halves a window of `win` columns
+    /// before reaching a base case.
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    pub(super) fn splits(&self, win: usize) -> bool {
+        ple_base_route_resolved(self.scalar_base_max_cols, win) == PleBaseRoute::BlockRecursive
+            && ple_panel_route_resolved(self.panel_base_max_cols, self.panel_lane_max_cols, win)
+                == PlePanelRoute::RecursiveSplit
+    }
+
+    /// Whether [`ple_in_place_window`] hands a window of `win` columns to the
+    /// carrier's panel kernel.
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    pub(super) fn panel_base(&self, win: usize) -> bool {
+        ple_base_route_resolved(self.scalar_base_max_cols, win) == PleBaseRoute::BlockRecursive
+            && ple_panel_route_resolved(self.panel_base_max_cols, self.panel_lane_max_cols, win)
+                == PlePanelRoute::PanelBase
+    }
+
+    /// Publishes the top-level base route of a decomposition over `n` columns.
+    pub(super) fn observe<O: ObservationPolicy>(&self, n: usize) {
+        O::ple_base_route(
+            self.scalar_base_max_cols,
+            ple_base_route_resolved(self.scalar_base_max_cols, n),
+        );
     }
 }
 
@@ -514,12 +543,38 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
         &mut PleUpdate { block, updates },
         widths,
     );
-    O::ple_base_route(
-        widths.scalar_base_max_cols,
-        ple_base_route_resolved(widths.scalar_base_max_cols, n),
-    );
+    widths.observe::<O>(n);
     debug_assert_eq!(pivots.len(), rank);
     rank
+}
+
+/// Factors all of `working` by [`ple_in_place_window`] under resolved
+/// `widths`, leaving the top-level observation to the caller.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(super) fn ple_window<F: FiniteField>(
+    working: &mut FieldMatrix<F>,
+    perm: &mut Vec<usize>,
+    pivots: &mut Vec<usize>,
+    widths: PleWidths,
+) -> usize {
+    let (m, n) = working.shape();
+    perm.clear();
+    perm.extend(0..m);
+    pivots.clear();
+    EliminationWorkspace::<F>::with(|w, updates| {
+        ple_in_place_window::<F, RecordObservations>(
+            working.submat_mut(.., ..),
+            0,
+            n,
+            perm,
+            pivots,
+            &mut PleUpdate {
+                block: &mut w.block,
+                updates,
+            },
+            widths,
+        )
+    })
 }
 
 /// Conservative default for `ple.panel_base_max_cols()`: the widest column

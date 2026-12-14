@@ -842,6 +842,8 @@ fn test_fp_elimination_primes_const_field_axioms() {
     test_const_field_axioms(fp_strategy::<31>(), 31);
     test_const_field_axioms(fp_strategy::<251>(), 251);
     test_const_field_axioms(fp_strategy::<65521>(), 65521);
+    test_const_field_axioms(fp_strategy::<1000003>(), 1000003);
+    test_const_field_axioms(fp_strategy::<4294967291>(), 4294967291);
 }
 
 #[test]
