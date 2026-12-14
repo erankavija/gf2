@@ -100,16 +100,19 @@ fn check_route(min_order: usize) {
     cases::<4294967291>();
 }
 
-const PANEL_BASE_MAX_COLS: usize = 32;
 const TRIANGULAR_BASE_MAX_DIM: usize = 5;
+/// Resident windows over this order span whole 12-column strips, so a panel
+/// base narrower than a strip is reached only through the word driver.
+const SELECTOR_ORDER: usize = 192;
 
-/// Installs PLE and triangular overrides and checks that RREF, solve and
-/// inversion observe the routes word PLE takes under them.
-fn check_selectors(min_order: usize, scalar_base_max_cols: usize) {
+/// Installs PLE and triangular overrides, checks that RREF, solve and
+/// inversion observe the routes word PLE takes under them, and checks their
+/// results under the overrides.
+fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max_cols: usize) {
     let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
     let ple = &selectors.ple;
     selectors.ple = PleSelectors::try_new(
-        PANEL_BASE_MAX_COLS,
+        panel_base_max_cols,
         ple.blocked_back_sub_min_dim(),
         scalar_base_max_cols,
         ple.panel_byte_lane_max_cols(),
@@ -128,7 +131,7 @@ fn check_selectors(min_order: usize, scalar_base_max_cols: usize) {
     )))
     .unwrap();
 
-    let n = 200;
+    let n = SELECTOR_ORDER;
     let a = fp_matrix_from_seed::<65521>(n, n, 7);
     let b = fp_vec_from_seed(n, 31);
     let reset = || {
@@ -141,11 +144,18 @@ fn check_selectors(min_order: usize, scalar_base_max_cols: usize) {
     let panel = max_effective_panel_dispatch_cols();
     let base = last_effective_ple_base_route();
     assert!(base.is_some_and(|(cols, _)| cols == scalar_base_max_cols));
+    // With the u16 panel kernel present, the panel checks below see it run:
+    // directly at 32 columns, and at 8 columns only from the word driver the
+    // resident route falls back to. A scalar base over the whole order runs
+    // that driver's direct elimination.
+    if cfg!(feature = "simd") && gf2_kernels_simd::fp_medium_ple::detect().is_some() {
+        assert_eq!(panel.is_some(), scalar_base_max_cols < n);
+    }
     let check_ple = |op: &str| {
         let cols = max_effective_panel_dispatch_cols();
         assert_eq!(cols.is_some(), panel.is_some(), "{op}: panel base");
         assert!(
-            cols.is_none_or(|c| c <= PANEL_BASE_MAX_COLS),
+            cols.is_none_or(|c| c <= panel_base_max_cols),
             "{op}: {cols:?}"
         );
         assert_eq!(last_effective_ple_base_route(), base, "{op}");
@@ -153,16 +163,24 @@ fn check_selectors(min_order: usize, scalar_base_max_cols: usize) {
     let triangular = Some((TRIANGULAR_BASE_MAX_DIM, TriangularRoute::Recursive));
 
     reset();
-    assert_eq!(a.rref().1, n);
+    assert_eq!(a.rref(), (direct_rref_oracle_fp(&a), n));
     check_ple("rref");
     reset();
-    assert!(a.solve(&b).is_some());
+    let x = a.solve(&b).expect("full rank");
     check_ple("solve");
     assert_eq!(last_effective_triangular_route(), triangular, "solve");
+    assert_eq!(a.matvec(&x), b);
     reset();
-    assert!(a.inv().is_some());
+    let inverse = a.inv().expect("full rank");
     check_ple("inv");
     assert_eq!(last_effective_triangular_route(), triangular, "inv");
+    let identity = FieldMatrix::identity(n);
+    assert_eq!(gemm(&a, &inverse), identity);
+    assert_eq!(Some(inverse), a.solve_batch(&identity));
+
+    cases::<7>();
+    cases::<251>();
+    cases::<65521>();
 }
 
 support::fresh_tuning_test!(
@@ -176,18 +194,26 @@ support::fresh_tuning_test!(
     },
     word_panel_selectors,
     {
-        check_selectors(usize::MAX, 1);
+        check_selectors(usize::MAX, 32, 1);
     },
     resident_panel_selectors,
     {
-        check_selectors(0, 1);
+        check_selectors(0, 32, 1);
+    },
+    word_sub_strip_panel_selector,
+    {
+        check_selectors(usize::MAX, 8, 1);
+    },
+    resident_sub_strip_panel_selector,
+    {
+        check_selectors(0, 8, 1);
     },
     word_scalar_base_selector,
     {
-        check_selectors(usize::MAX, 256);
+        check_selectors(usize::MAX, 32, 256);
     },
     resident_scalar_base_selector,
     {
-        check_selectors(0, 256);
+        check_selectors(0, 32, 256);
     }
 );
