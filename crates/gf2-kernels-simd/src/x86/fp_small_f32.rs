@@ -424,15 +424,17 @@ pub(crate) unsafe fn schur_tile(
         return;
     }
 
-    // Twelve f64 accumulators fit in registers. Two half-panels cover N_R.
+    // The 4x3 f64 tile budgets the 16 ymm registers: 12 accumulators, 3 right
+    // operands and 1 broadcast left operand. Two half-panels cover N_R.
     for offset in [0, N_R / 2] {
         let mut acc = [[_mm256_setzero_pd(); 3]; M_R];
         for (left, right) in a.iter().zip(b) {
             let bv: [__m256d; 3] = std::array::from_fn(|v| {
                 _mm256_cvtps_pd(_mm_loadu_ps(right.as_ptr().add(offset + 4 * v)))
             });
-            for (row, &x) in acc.iter_mut().zip(left) {
-                let av = _mm256_set1_pd(f64::from(x));
+            for (row, x) in acc.iter_mut().zip(left) {
+                // Broadcasting before widening keeps one temporary for all four rows.
+                let av = _mm256_cvtps_pd(_mm_broadcast_ss(x));
                 for (sum, b) in row.iter_mut().zip(bv) {
                     *sum = _mm256_fmadd_pd(av, b, *sum);
                 }
