@@ -195,7 +195,13 @@ mod tests {
     #[test]
     fn schur_panels_preserve_exact_integer_sums() {
         let fns = crate::contract::require_detected("fp_small_f32::detect()", detect());
-        for (p, k) in [(7u16, 63), (31, 65), (251, 268), (65521, 269)] {
+        let primes = [7u16, 31, 251, 257, 65521];
+        let depths = |p| [0, 1, 63, 64, 65, 269, max_schur_depth(p).min(1024)];
+        let within_contract = primes
+            .into_iter()
+            .flat_map(|p| depths(p).map(move |k| (p, k)))
+            .filter(|&(p, k)| k <= max_schur_depth(p));
+        for (p, k) in within_contract {
             let top = usize::from(p) - 1;
             let a: Vec<[f32; M_R]> = (0..k)
                 .map(|t| std::array::from_fn(|r| (top - (t % 2) * r) as f32))
@@ -212,7 +218,7 @@ mod tests {
                         .zip(&b)
                         .map(|(x, y)| x[r] as u64 * y[j] as u64)
                         .sum();
-                    assert_eq!(sum, want, "p={p} r={r} j={j}");
+                    assert_eq!(sum, want, "p={p} k={k} r={r} j={j}");
                 }
             }
         }
