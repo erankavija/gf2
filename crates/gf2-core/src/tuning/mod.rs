@@ -1010,9 +1010,9 @@ impl PleSelectors {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when a panel or scalar
-    /// base width is zero, or when a SIMD panel width exceeds its kernel's
-    /// asserted bound.
+    /// Returns [`ProfileError::SelectorOutOfRange`] when a panel base, scalar
+    /// base or u16-lane width is zero, or when a SIMD panel width exceeds its
+    /// kernel's asserted bound.
     pub fn try_new(
         panel_base_max_cols: usize,
         blocked_back_sub_min_dim: usize,
@@ -1034,9 +1034,7 @@ impl PleSelectors {
                 scalar_base_max_cols as u64,
             ));
         }
-        if panel_byte_lane_max_cols == 0
-            || panel_byte_lane_max_cols > gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS
-        {
+        if panel_byte_lane_max_cols > gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS {
             return Err(out_of_range(
                 ProfileFamily::Ple,
                 ProfileField::PanelByteLaneMaxCols,
@@ -1087,7 +1085,10 @@ impl PleSelectors {
     /// The conservative default is the tuned L1d blocking factor
     /// [`gf2_kernels_simd::fp_small_panel::KC`]. The admissible maximum is
     /// the kernel's structural scratch bound
-    /// [`gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS`].
+    /// [`gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS`]. Zero leaves
+    /// byte primes without the byte panel lane: word elimination splits their
+    /// windows recursively, and the resident f64 route of
+    /// [`PrimeRouteSelectors::f64_min_cols`] admits them.
     pub fn panel_byte_lane_max_cols(&self) -> usize {
         self.panel_byte_lane_max_cols
     }
@@ -1865,7 +1866,10 @@ impl PrimeRouteSelectors {
 
     /// Minimum f64 product width and resident prime elimination order.
     /// PLE, echelon form, RREF, single-RHS solve and blocked inverse compare
-    /// the smaller matrix dimension with this bound. `usize::MAX` selects word elimination.
+    /// the smaller matrix dimension with this bound. The route admits a prime
+    /// field when `(p-1) + r(p-1)²` stays below 2⁵³ at that dimension `r`; a
+    /// byte prime also needs a zero
+    /// [`PleSelectors::panel_byte_lane_max_cols`]. `usize::MAX` selects word elimination.
     pub fn f64_min_cols(&self) -> usize {
         self.f64_min_cols
     }

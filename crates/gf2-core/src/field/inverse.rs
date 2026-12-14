@@ -113,8 +113,8 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns the inverse, or `None` if singular, using one PLE and its
     /// triangular factors in `O(n³)` field operations. On the blocked
-    /// [`inv_route`], primes above a byte can keep the factors in f64 panels
-    /// while `(p-1) + n(p-1)²` stays below 2⁵³, and skip the zero prefix of
+    /// [`inv_route`], primes admitted as for [`rref`](Self::rref) can keep the
+    /// factors in f64 panels while `(p-1) + n(p-1)²` stays below 2⁵³, and skip the zero prefix of
     /// each unit-lower inverse strip, subject to the
     /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
     ///
@@ -161,8 +161,8 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     /// Solves `A · x = b` using one PLE. Returns `None` if singular.
-    /// Primes above a byte keep the factors in f64 panels through both
-    /// triangular solves while `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
+    /// Primes admitted as for [`rref`](Self::rref) keep the factors in f64
+    /// panels through both triangular solves while `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
     /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
     ///
     /// # Panics

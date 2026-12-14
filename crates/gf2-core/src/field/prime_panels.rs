@@ -194,13 +194,11 @@ pub(super) struct Factor<F, C> {
 
 // A delayed cell receives at most one product per earlier pivot. Each
 // solved row is reduced before becoming a multiplicand in the next update.
-// Byte primes keep the byte lane's word elimination.
 fn exact_order(p: u64, order: usize) -> bool {
     let hi = u128::from(p.saturating_sub(1));
-    p > u64::from(u8::MAX)
-        && (order as u128)
-            .checked_mul(hi * hi)
-            .is_some_and(|products| hi + products < 1 << f64::MANTISSA_DIGITS)
+    (order as u128)
+        .checked_mul(hi * hi)
+        .is_some_and(|products| hi + products < 1 << f64::MANTISSA_DIGITS)
 }
 
 pub(super) fn factor<F: FiniteField>(
@@ -219,7 +217,11 @@ pub(super) fn factor<F: FiniteField>(
         return None;
     }
     let lane = F::simd_ple_panel_lane(Some(witness));
-    if lane == Some(PlePanelLane::Byte) {
+    // A byte prime keeps word elimination unless the selectors disable its
+    // byte panel lane.
+    if p <= u64::from(u8::MAX)
+        && (lane != Some(PlePanelLane::Byte) || profile.ple().panel_byte_lane_max_cols() != 0)
+    {
         return None;
     }
     let update = Update::try_from(ExactTile::FourByTwelve).ok()?;
@@ -558,7 +560,7 @@ mod tests {
 
     #[test]
     fn exact_order_bounds_the_seed_and_every_product() {
-        for p in [257, 32749, 65521, 1000003, 4161881] {
+        for p in [7, 251, 257, 32749, 65521, 1000003, 4161881] {
             let exceeds = |k: usize| {
                 let hi = u128::from(p - 1);
                 hi + k as u128 * hi * hi >= 1u128 << 53
@@ -571,7 +573,7 @@ mod tests {
             }
         }
         assert!(exact_order(1000003, 9007) && !exact_order(1000003, 9008));
-        for p in [0, 251, 4294967291, u64::MAX] {
+        for p in [4294967291, u64::MAX] {
             assert!(!exact_order(p, 1));
         }
     }

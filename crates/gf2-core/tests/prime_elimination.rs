@@ -8,7 +8,7 @@ use gf2_core::field::triangular::{
     last_effective_triangular_route, reset_last_effective_triangular_route, TriangularRoute,
 };
 use gf2_core::field::{
-    matrix::{gemm, FieldMatrix},
+    matrix::{gemm, observe_gemm, FieldMatrix},
     test_random_matrix::direct_rref_oracle_fp,
 };
 use gf2_core::gfp::Fp;
@@ -193,6 +193,53 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
     cases::<1000003>();
 }
 
+/// Installs a zero byte panel width, which leaves byte primes without their
+/// panel lane. Below `min_order` they keep word elimination, whose Schur
+/// updates are GEMMs; at or above it they take the resident route, which runs
+/// none. Either way the results equal the word route's.
+fn check_without_byte_lane(min_order: usize) {
+    let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
+    let ple = &selectors.ple;
+    selectors.ple = PleSelectors::try_new(
+        ple.panel_base_max_cols(),
+        ple.blocked_back_sub_min_dim(),
+        ple.scalar_base_max_cols(),
+        0,
+        ple.panel_u16_lane_max_cols(),
+    )
+    .unwrap();
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    assert_eq!(tuning::active().ple().panel_byte_lane_max_cols(), 0);
+
+    fn routes<const P: u64>(resident: bool) {
+        let n = SELECTOR_ORDER;
+        let a = fp_matrix_from_seed::<P>(n, n, 7);
+        let b = fp_vec_from_seed(n, 31);
+        let identity = FieldMatrix::identity(n);
+        let ((rref, x, inverse, echelon), observed) =
+            observe_gemm(|| (a.rref(), a.solve(&b), a.inv(), a.echelon_form()));
+        let products = observed.prime_route().is_some() || !observed.tiles().is_empty();
+        assert_eq!(products, !resident, "GF({P})");
+        assert_eq!(rref, (direct_rref_oracle_fp(&a), n));
+        assert_eq!(a.matvec(&x.expect("full rank")), b);
+        assert_eq!(gemm(&a, &inverse.expect("full rank")), identity);
+        assert_eq!(echelon.1, n);
+    }
+    let resident = min_order == 0 && cfg!(feature = "simd") && {
+        let a = fp_matrix_from_seed::<1000003>(SELECTOR_ORDER, SELECTOR_ORDER, 7);
+        observe_gemm(|| a.rref()).1.prime_route().is_none()
+    };
+    routes::<7>(resident);
+    routes::<31>(resident);
+    routes::<251>(resident);
+    cases::<7>();
+    cases::<31>();
+    cases::<251>();
+}
+
 support::fresh_tuning_test!(
     word,
     {
@@ -225,5 +272,13 @@ support::fresh_tuning_test!(
     resident_scalar_base_selector,
     {
         check_selectors(0, 32, 256);
+    },
+    word_without_byte_lane,
+    {
+        check_without_byte_lane(usize::MAX);
+    },
+    resident_without_byte_lane,
+    {
+        check_without_byte_lane(0);
     }
 );

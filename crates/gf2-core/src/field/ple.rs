@@ -505,14 +505,14 @@ impl PleWidths {
 /// The active profile's panel width for `lane`: `ple.panel_byte_lane_max_cols()`
 /// for [`PlePanelLane::Byte`] and `ple.panel_u16_lane_max_cols()` for
 /// [`PlePanelLane::U16`]. A carrier with no registered panel kernel has no panel
-/// width, so `None` carries through.
+/// width, so `None` carries through, as does a byte width of zero.
 fn ple_lane_max_cols(
     ple: &crate::tuning::PleSelectors,
     lane: Option<PlePanelLane>,
 ) -> Option<usize> {
-    lane.map(|lane| match lane {
-        PlePanelLane::Byte => ple.panel_byte_lane_max_cols(),
-        PlePanelLane::U16 => ple.panel_u16_lane_max_cols(),
+    lane.and_then(|lane| match lane {
+        PlePanelLane::Byte => Some(ple.panel_byte_lane_max_cols()).filter(|&cols| cols > 0),
+        PlePanelLane::U16 => Some(ple.panel_u16_lane_max_cols()),
     })
 }
 
@@ -1107,7 +1107,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Factors any rectangular matrix in its input buffer.
     ///
     /// Costs `O(m · n · min(m, n))` field operations for an `m × n` matrix.
-    /// Primes above a byte factor in f64 panels under the conditions of
+    /// Prime fields factor in f64 panels under the conditions of
     /// [`rref`](Self::rref).
     pub fn ple(self) -> Ple<Self> {
         #[cfg(not(verify_lean))]
@@ -1378,7 +1378,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Uses the blocked PLE route of [`ple`](Self::ple). The compact copy becomes
     /// the reduced matrix. The thread can reuse pivot, permutation, upper-block
     /// and free-column storage. Empty inputs retain their shape and have rank zero.
-    /// Primes above a byte can keep the compact factors in f64 panels through
+    /// Primes above a byte, and byte primes whose
+    /// [byte panel lane](crate::tuning::PleSelectors::panel_byte_lane_max_cols)
+    /// the selectors disable, can keep the compact factors in f64 panels through
     /// back substitution, subject to the
     /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols)
     /// and the exact accumulation bound `(p-1) + r(p-1)² < 2⁵³` at order
