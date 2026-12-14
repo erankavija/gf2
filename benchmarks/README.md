@@ -358,6 +358,37 @@ seeds. A completed cell, timed, excluded or expired, is not run again. A deadlin
 the same row resumes those cells under the same pins, using its
 append-only JSON Lines log.
 
+#### One-core square BitMatrix product
+
+The `--square-m4ri` window row compares the public owned product of two
+`BitMatrix` operands with M4RI on identical SplitMix bits. Stage the release
+`fieldmatrix_gemm` executable at `$GF2_EXT_ROOT/035f0b79/fieldmatrix_gemm`.
+Build it with `cargo bench -p gf2-core --features parallel --bench fieldmatrix_gemm --no-run`.
+The default image and each M4RI variant in the image manifest of
+@/issue/3d593744 supply their own headers and library. For each corresponding
+`label` and full `image` ID, stage the driver from the checkout being measured.
+
+```bash
+dir="$GF2_EXT_ROOT/035f0b79/$label"
+mkdir -p "$dir"
+cp benchmarks/reference/{Makefile,m4ri_bench.c,rect_gemm.h,dense_cell_args.h,cell_args.h,seed_helpers.h,comparison-primes.inc} "$dir/"
+podman run --rm --pull=never --network=none --userns=keep-id \
+  --volume "$dir:/work:Z" --workdir /work --entrypoint /usr/bin/make "$image" -B m4ri_bench &&
+  printf '%s\n' "$image" > "$dir/image-id.txt"
+```
+
+The runtime verifies the staged image IDs and checks both inputs and every
+output bit on a reduced square against scalar multiplication. Run just this check with
+`python3 benchmarks/square-m4ri.py STAGE IMAGES --check`.
+
+For each order the sweep ranks the median of three sample means from
+`mzd_mul_m4rm`, default `mzd_mul`, and explicit power-of-two cutoffs from 64
+through the order. The row compares the winner with gf2 over five rounds,
+alternating which runs first. Each sample warms the operands with one call and
+times five owned products including output destruction. The ratio divides the
+two paired medians. The stage holds the append-only sample log used to resume
+an interrupted row on the same host, configuration and executables.
+
 #### Extended-budget result rows
 
 Rows `r2` and `r3` of `build-triples.tsv` apply the ruling in

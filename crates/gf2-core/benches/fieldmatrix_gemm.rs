@@ -501,9 +501,49 @@ fn emit_extension<C: Gf2mWideConfig<1>>(listing: ProductListing) {
     );
 }
 
+// Match the M4RI owned-result timer, including allocation and destruction of the output.
+fn bit_square(args: &[String]) -> Option<ExitCode> {
+    let [order, seed_a, seed_b, mode] = args else {
+        return None;
+    };
+    let n: usize = order.parse().ok()?;
+    let seed_a = seed_a.parse().ok()?;
+    let seed_b = seed_b.parse().ok()?;
+    let a = splitmix_bits(n, n, seed_a);
+    let b = splitmix_bits(n, n, seed_b);
+    let product = || black_box(&a) * black_box(&b);
+    if mode == "smoke" {
+        for matrix in [&a, &b, &product()] {
+            for i in 0..n {
+                for j in 0..n {
+                    let separator = if i == 0 && j == 0 { "" } else { " " };
+                    print!("{separator}{}", u8::from(matrix.get(i, j)));
+                }
+            }
+            println!();
+        }
+    } else {
+        let calls = mode.parse::<std::num::NonZeroU32>().ok()?.get();
+        drop(black_box(product()));
+        let mut elapsed = std::time::Duration::ZERO;
+        for _ in 0..calls {
+            let start = std::time::Instant::now();
+            drop(black_box(product()));
+            elapsed += start.elapsed();
+        }
+        let ns = elapsed.as_nanos() / u128::from(calls);
+        let throughput = 2.0 * (n as f64).powi(3) / (ns as f64 * 1e-9);
+        println!("gf2,matmul,GF(2),{n},{n},{n},uniform_rect_owned,{seed_a},{ns},{throughput:e}");
+    }
+    Some(ExitCode::SUCCESS)
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        Some("--bit-square") => {
+            return bit_square(&args.collect::<Vec<_>>()).unwrap_or(ExitCode::from(2));
+        }
         Some("--d37") => {
             let Some(request) = args.next().and_then(|n| d37::Request::parse(&n)) else {
                 return ExitCode::from(2);
