@@ -1248,7 +1248,7 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
             #[cfg(any(test, feature = "test-support"))]
             record_executed_prime_gemm_route(PrimeGemmRoute::ByteLaneBaseline);
             let fns = crate::simd::maybe_fp_small().expect("selected byte-lane kernel");
-            fp_small_gemm_row_panel::<P, false>(
+            fp_small_gemm_row_panel::<P, false, FP_SMALL_AVX2_COLUMN_GROUP>(
                 a,
                 right,
                 (m, k, n),
@@ -1265,7 +1265,7 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
         }
         _ => return false,
     }
-    fp_small_gemm_row_panel::<P, false>(
+    fp_small_gemm_row_panel::<P, false, 1>(
         a,
         right,
         (m, k, n),
@@ -1277,8 +1277,23 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
     true
 }
 
+// Rounds the budgeted width down to whole column groups. Below one group it
+// keeps the budget itself, at least one column, since the kernels take any width.
+fn byte_row_panel_width(cols: usize, group: usize, n: usize) -> usize {
+    let cols = if cols >= group {
+        cols / group * group
+    } else {
+        cols.max(1)
+    };
+    cols.min(n)
+}
+
+// Matches the shared left loads in the AVX2 row-panel kernel.
+#[cfg(any(feature = "simd", feature = "test-support"))]
+const FP_SMALL_AVX2_COLUMN_GROUP: usize = 4;
+
 #[inline]
-fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool>(
+fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool, const COLUMN_GROUP: usize>(
     a: &[Fp<P>],
     right: RightOperand<'_, Fp<P>>,
     (m, k, n): (usize, usize, usize),
@@ -1288,15 +1303,35 @@ fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool>(
     scratch: Loan<'_>,
 ) {
     let kernel = |left: &[u8], bt: &[u8], dest: &mut [u8]| {
-        for i in 0..m {
-            row_panel(
-                &left[i * k..(i + 1) * k],
-                bt,
-                k,
-                n,
-                P as u8,
-                &mut dest[i * n..(i + 1) * n],
+        if m == 0 || n == 0 {
+            return;
+        }
+        let cols = crate::tuning::active()
+            .gemm()
+            .byte_row_panel_cols()
+            .map_or_else(
+                || {
+                    (crate::tuning::host_caches().l2 / 2)
+                        .checked_div(k)
+                        .unwrap_or(n)
+                },
+                std::num::NonZeroUsize::get,
             );
+        let block_cols = byte_row_panel_width(cols, COLUMN_GROUP, n);
+        for j0 in (0..n).step_by(block_cols) {
+            let jb = block_cols.min(n - j0);
+            let j1 = j0 + jb;
+            let bt_block = &bt[j0 * k..j1 * k];
+            for i in 0..m {
+                row_panel(
+                    &left[i * k..(i + 1) * k],
+                    bt_block,
+                    k,
+                    jb,
+                    P as u8,
+                    &mut dest[i * n + j0..i * n + j1],
+                );
+            }
         }
     };
     fp_small_gemm_bytes::<P, CANONICAL>(a, right, (m, k, n), out, lanes, kernel, scratch);
@@ -1341,16 +1376,16 @@ fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool>(
     });
 }
 
-/// Runs the production Montgomery byte packing and unpacking with a supplied
-/// row-panel kernel, so conformance tests can reduce the kernel's chunk cap.
+/// Runs the production Montgomery byte GEMM with a supplied row-panel kernel
+/// and its column group.
 ///
 /// # Panics
 ///
-/// Panics if `P` is outside `3..=251` or the slices do not match the row-major
-/// `m × k`, transposed `n × k` and output `m × n` shapes.
-#[cfg(all(feature = "simd", feature = "test-support"))]
+/// Panics if `P` is outside `3..=251`, `COLUMN_GROUP` is zero, or the slices
+/// do not match the row-major `m × k`, transposed `n × k` and output `m × n` shapes.
+#[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub fn montgomery_byte_lane_gemm_with<const P: u64>(
+pub fn montgomery_byte_lane_gemm_with<const P: u64, const COLUMN_GROUP: usize>(
     a: &[Fp<P>],
     b_t: &[Fp<P>],
     m: usize,
@@ -1360,11 +1395,12 @@ pub fn montgomery_byte_lane_gemm_with<const P: u64>(
     row_panel: impl Fn(&[u8], &[u8], usize, usize, u8, &mut [u8]),
 ) {
     assert!(fp_small_enabled::<P>());
+    assert!(COLUMN_GROUP > 0);
     assert_eq!(m.checked_mul(k), Some(a.len()));
     assert_eq!(n.checked_mul(k), Some(b_t.len()));
     assert_eq!(m.checked_mul(n), Some(out.len()));
     <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
-        fp_small_gemm_row_panel::<P, false>(
+        fp_small_gemm_row_panel::<P, false, COLUMN_GROUP>(
             a,
             RightOperand::Transposed(b_t),
             (m, k, n),
@@ -1401,7 +1437,7 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
         return false;
     };
     <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
-        fp_small_gemm_row_panel::<P, true>(
+        fp_small_gemm_row_panel::<P, true, FP_SMALL_AVX2_COLUMN_GROUP>(
             a,
             RightOperand::Transposed(b_t),
             (m, k, n),
@@ -3756,6 +3792,25 @@ pub(crate) fn fp_chain_poly_arith_available<const P: u64>() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_row_panel_width_stays_within_the_budget() {
+        // (budgeted columns, column group, n) -> block width
+        for (cols, group, n, width) in [
+            (64, 4, 4096, 64),
+            (67, 4, 4096, 64),
+            (3, 4, 4096, 3),
+            (0, 4, 4096, 1),
+            (256, 4, 100, 100),
+            (5, 1, 4096, 5),
+        ] {
+            assert_eq!(
+                byte_row_panel_width(cols, group, n),
+                width,
+                "{cols} {group} {n}"
+            );
+        }
+    }
 
     use crate::kernels::backend::contract::{assert_each, Implementation};
 

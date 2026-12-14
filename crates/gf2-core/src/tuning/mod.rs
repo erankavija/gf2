@@ -343,6 +343,8 @@ pub enum ProfileField {
     RowTile,
     /// The GEMM column-tile extent.
     ColTile,
+    /// The small-prime GEMM row-panel width.
+    ByteRowPanelCols,
     /// The GEMM AXPY fast-path volume threshold.
     AxpyFastPathMinVolume,
     /// The field-vector dot-product chunk extent.
@@ -418,6 +420,7 @@ impl ProfileField {
             Self::BlockedBackSubMinDim => "blocked_back_sub_min_dim",
             Self::RowTile => "row_tile",
             Self::ColTile => "col_tile",
+            Self::ByteRowPanelCols => "byte_row_panel_cols",
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::DotChunkLen => "dot_chunk_len",
             Self::KellerGehrigMinDim => "keller_gehrig_min_dim",
@@ -1380,6 +1383,7 @@ pub struct GemmSelectors {
     panel_evaluation_min_operand_bytes: Option<usize>,
     panel_workspace_retention_bytes: Option<usize>,
     transpose_tile_bytes: Option<usize>,
+    byte_row_panel_cols: Option<NonZeroUsize>,
     panel_signed_owned_finish: bool,
 }
 
@@ -1579,6 +1583,21 @@ impl GemmSelectors {
     /// Returns the caller's override of the transpose tile width in bytes.
     pub fn transpose_tile_bytes(&self) -> Option<usize> {
         self.transpose_tile_bytes
+    }
+
+    /// Sets the small-prime GEMM row-panel width in columns. `None` budgets
+    /// half of L2 for the packed right panel, or a single column where one
+    /// column exceeds that budget. A width of at least one kernel column group
+    /// is rounded down to whole groups.
+    #[must_use]
+    pub fn with_byte_row_panel_cols(mut self, cols: Option<NonZeroUsize>) -> Self {
+        self.byte_row_panel_cols = cols;
+        self
+    }
+
+    /// Returns the caller's override of the small-prime GEMM row-panel width.
+    pub fn byte_row_panel_cols(&self) -> Option<NonZeroUsize> {
+        self.byte_row_panel_cols
     }
 
     pub(crate) fn transpose_tile_width_bytes(&self) -> usize {
@@ -2088,6 +2107,7 @@ impl CoreSelectors {
             panel_evaluation_min_operand_bytes: None,
             panel_workspace_retention_bytes: None,
             transpose_tile_bytes: None,
+            byte_row_panel_cols: None,
             panel_signed_owned_finish: true,
         },
         field_vec: FieldVecSelectors {
@@ -2309,6 +2329,7 @@ impl CorePresence {
     const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
     const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
     const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
+    const BYTE_ROW_PANEL_COLS: u128 = 1 << 67;
     const SIMD_MIN_WORDS: u128 = 1 << 0;
     const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
@@ -2357,6 +2378,9 @@ impl CorePresence {
         }
         if gemm.transpose_tile_bytes.is_some() {
             presence.fields |= Self::TRANSPOSE_TILE_BYTES;
+        }
+        if gemm.byte_row_panel_cols.is_some() {
+            presence.fields |= Self::BYTE_ROW_PANEL_COLS;
         }
         if !gemm.skinny_output.is_structural() {
             presence.fields |= Self::SKINNY_OUTPUT;
@@ -2682,6 +2706,17 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 })
             })
             .transpose()?;
+        let byte_row_panel_cols = section_optional(gemm.byte_row_panel_cols)?
+            .map(|cols| {
+                NonZeroUsize::new(cols).ok_or_else(|| {
+                    core_section_error(out_of_range(
+                        ProfileFamily::Gemm,
+                        ProfileField::ByteRowPanelCols,
+                        0u64,
+                    ))
+                })
+            })
+            .transpose()?;
         let gemm = GemmSelectors::try_new(
             section_optional(gemm.row_tile)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.gemm.row_tile),
@@ -2773,6 +2808,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             gemm.panel_workspace_retention_bytes,
         )?)
         .with_transpose_tile_bytes(section_optional(gemm.transpose_tile_bytes)?)
+        .with_byte_row_panel_cols(byte_row_panel_cols)
         .with_panel_signed_owned_finish(
             section_optional(gemm.panel_signed_owned_finish)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.panel_signed_owned_finish),
@@ -3121,6 +3157,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             panel_evaluation_min_operand_bytes => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES,
             panel_workspace_retention_bytes => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES,
             transpose_tile_bytes => CorePresence::TRANSPOSE_TILE_BYTES,
+            byte_row_panel_cols => CorePresence::BYTE_ROW_PANEL_COLS,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
             gf251_route => CorePresence::GF251_ROUTE,
             byte_prime_register_block => CorePresence::BYTE_PRIME_REGISTER_BLOCK,
@@ -3290,6 +3327,7 @@ fn encode_core_body(
             "panel_evaluation_min_operand_bytes" => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES => selectors.gemm.panel_evaluation_min_operand_bytes.expect("declared operand size"),
             "panel_workspace_retention_bytes" => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES => selectors.gemm.panel_workspace_retention_bytes.expect("declared retention limit"),
             "transpose_tile_bytes" => CorePresence::TRANSPOSE_TILE_BYTES => selectors.gemm.transpose_tile_bytes.expect("declared transpose tile width"),
+            "byte_row_panel_cols" => CorePresence::BYTE_ROW_PANEL_COLS => selectors.gemm.byte_row_panel_cols.expect("declared byte row-panel width").get(),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
             "gf251_route" => CorePresence::GF251_ROUTE => selectors.gemm.gf251_route as usize,
             "byte_prime_register_block" => CorePresence::BYTE_PRIME_REGISTER_BLOCK => selectors.gemm.byte_prime_register_block,
@@ -3591,6 +3629,7 @@ struct JsonGemm {
     panel_evaluation_min_operand_bytes: Present<usize>,
     panel_workspace_retention_bytes: Present<usize>,
     transpose_tile_bytes: Present<usize>,
+    byte_row_panel_cols: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
     gf251_route: Present<u64>,
     byte_prime_register_block: Present<bool>,

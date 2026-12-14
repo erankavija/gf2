@@ -531,7 +531,7 @@ fn prime_gemm_storage_reduced_chunk<const P: u64>() {
     let a = vec![Fp::new(left); k];
     let b_t = vec![Fp::new(P - 1); 4 * k];
     let mut out = [Fp::zero(); 4];
-    montgomery_byte_lane_gemm_with(&a, &b_t, 1, k, 4, &mut out, |a, b_t, k, n, p, out| {
+    montgomery_byte_lane_gemm_with::<P, 4>(&a, &b_t, 1, k, 4, &mut out, |a, b_t, k, n, p, out| {
         assert!(a.iter().all(|&byte| byte == p - 1), "Fp<{P}> left storage");
         assert!(
             b_t.iter().all(|&byte| byte == p - 1),
@@ -549,6 +549,81 @@ fn byte_lane_montgomery_gemm_reduced_chunk_boundaries() {
     prime_gemm_storage_reduced_chunk::<17>();
     prime_gemm_storage_reduced_chunk::<31>();
     prime_gemm_storage_reduced_chunk::<251>();
+}
+
+fn byte_row_panel_gemm<const GROUP: usize>(
+    block_cols: usize,
+    kernel: gf2_kernels_simd::fp_small::SmallPrimeGemmRowPanelFn,
+) {
+    use gf2_core::gfp::simd_ops::montgomery_byte_lane_gemm_with;
+    use std::cell::Cell;
+
+    let zero = Fp::<7>::zero();
+    let squares = SHAPES.map(|order| (order, order, order));
+    for (m, k, n) in squares
+        .into_iter()
+        .chain([(2, 0, 9), (3, 17, 0), (0, 17, 9)])
+    {
+        let a = matrix(m, k, 11, &zero, &coordinate::<7>);
+        let b = matrix(k, n, 29, &zero, &coordinate::<7>);
+        let expected = prime_schoolbook(&a, &b);
+        let left: Vec<_> = (0..m).flat_map(|i| a.row(i).iter().copied()).collect();
+        let b_t = b.transpose();
+        let right: Vec<_> = (0..n).flat_map(|j| b_t.row(j).iter().copied()).collect();
+        let mut out = vec![Fp::new(1); m * n];
+        let calls = Cell::new(0);
+        let first_panel = Cell::new(None);
+        montgomery_byte_lane_gemm_with::<7, GROUP>(
+            &left,
+            &right,
+            m,
+            k,
+            n,
+            &mut out,
+            |left, right, k, width, p, out| {
+                let j = calls.get() / m * block_cols;
+                assert!(j < n, "unexpected panel at column {j}");
+                assert_eq!(
+                    width,
+                    block_cols.min(n - j),
+                    "shape {m}×{k}×{n}, column {j}"
+                );
+                let first = first_panel.get().unwrap_or(right.as_ptr());
+                first_panel.set(Some(first));
+                assert_eq!(right.as_ptr(), first.wrapping_add(j * k));
+                kernel(left, right, k, width, p, out);
+                calls.set(calls.get() + 1);
+            },
+        );
+        assert_eq!(calls.get(), m * n.div_ceil(block_cols));
+        for i in 0..m {
+            assert_eq!(&out[i * n..(i + 1) * n], expected.row(i));
+        }
+        assert_eq!(gemm(&a, &b), expected, "shape {m}×{k}×{n}");
+    }
+}
+
+fn check_byte_row_panel_gemm_override(cols: usize, avx2_cols: usize) {
+    #[cfg(feature = "tuning-profile")]
+    let profile =
+        support::prepared_core_json(&format!(r#"{{"gemm":{{"byte_row_panel_cols":{cols}}}}}"#))
+            .unwrap();
+    #[cfg(not(feature = "tuning-profile"))]
+    let profile = {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_byte_row_panel_cols(std::num::NonZeroUsize::new(cols));
+        support::prepared_core(CoreTuning::from_selectors(selectors))
+    };
+    tuning::install(profile).unwrap();
+
+    byte_row_panel_gemm::<1>(cols, gf2_kernels_simd::fp_small::gemm_row_panel_scalar);
+    if cfg!(feature = "simd") {
+        if let Some(fns) = gf2_kernels_simd::fp_small::detect() {
+            byte_row_panel_gemm::<4>(avx2_cols, fns.gemm_row_panel_fn);
+        }
+    }
 }
 
 fn gf251_gemm_ones_by_minus_ones() {
@@ -2750,6 +2825,18 @@ support::fresh_tuning_test!(
         )))
         .unwrap();
         byte_lane_row_major_product_covers_partial_tiles();
+    },
+    byte_row_panel_gemm_one_group,
+    {
+        check_byte_row_panel_gemm_override(1, 1);
+    },
+    byte_row_panel_gemm_partial_block,
+    {
+        check_byte_row_panel_gemm_override(13, 12);
+    },
+    byte_row_panel_gemm_below_block,
+    {
+        check_byte_row_panel_gemm_override(128, 128);
     },
     gf251_byte_lane_product_conformance,
     {
