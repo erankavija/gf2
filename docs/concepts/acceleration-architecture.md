@@ -67,24 +67,33 @@ detected bundle is used:
   first access; a section read before installation resolves to its owner's
   conservative defaults for the rest of the process.
 
-Owned products over one-word binary extension fields of degrees 2 through 8
-offer a skinny-output route after panel selection and before transposing the
-right operand. The row-major hook resolves admission once before packing.
+Owned products over one-word and byte-wide binary extension carriers of
+degrees 2 through 8 can use a row-major route after panel selection and
+before transposing the right operand.
 Use `GemmSelectors::with_skinny_output` in Rust or the integer
 `gemm.skinny_output_*` selectors in a tuning profile to override the
 automatic shape and budget limits or select a route explicitly.
 
-- **Degrees 2 through 7.** The scalar packed Newton–John kernel reuses
+- **Degrees 2 through 7.** The shared packed Newton–John route reuses
   right-row tables across output rows and builds them in cache-sized groups.
   By default, `Auto` checks that a word-rounded output row fits in one
   cache line, one row table fits in half of L1 data cache, and enough left
   rows reuse each table to amortize construction. `ForceSkinny` also handles
   wider outputs by tiling them (@/issue/a6610fce).
-- **Degree 8.** `ForceSkinny` pads eligible short right rows to one AVX2 byte
-  strip and widens only the logical output columns. A padded vector pass
-  costs the same for every live column count, while the scalar tail pays per
-  live column. By default, `Auto` pads every nonempty output narrower than
-  one strip whose padded scratch fits in the packed left operand's size.
+  If the shared route declines, `Auto` can also admit byte-carrier squares.
+  When the right operand fits in half of the private-cache budget, the
+  single-coefficient plan derives its column limit and table budget from the
+  slab limit, which defaults to half of private L1 data cache. Larger
+  degree-four squares can use tiled tables for pairs of coefficients when
+  reuse amortizes construction and the working set fits. The private-cache
+  budget defaults to the size of private L2, and the grouped table slab
+  defaults to a quarter of that cache (@/issue/3eeb57f6).
+- **Degree 8, one-word carrier.** `ForceSkinny` pads eligible short right
+  rows to one AVX2 byte strip and widens only the logical output columns.
+  A padded vector pass costs the same for every live column count, while the
+  scalar tail pays per live column. By default, `Auto` pads every nonempty
+  output narrower than one strip when the padded scratch fits in the packed
+  left operand's size.
   `Baseline` uses the regular byte product, which uses the scalar byte kernel
   when AVX2 is unavailable. The padding comparison is in `@/issue/e5797469`.
 

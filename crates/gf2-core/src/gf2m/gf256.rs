@@ -376,8 +376,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         true
     }
 
-    /// Tries Newton–John below degree eight. The blocked byte product
-    /// also reads the right operand directly in row order.
+    /// Tries shared Newton–John below degree eight, with additional square
+    /// plans in `Auto`. The blocked byte product also reads the right operand
+    /// directly in row order.
     fn try_simd_gemm_row_major(
         a: &[Self],
         b: &[Self],

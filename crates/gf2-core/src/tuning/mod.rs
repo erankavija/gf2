@@ -1190,7 +1190,7 @@ pub enum SkinnyOutputRoute {
 /// `gemm.skinny_output_*` selectors as one encoding group. The route defaults
 /// to `Auto`, and a zero or absent limit means the field's structural bound.
 ///
-/// For an owned field matrix product, the row-major hook resolves admission once
+/// For an owned field matrix product, the row-major hook resolves admission
 /// after the panel offer and carrier and backend checks, before packing or
 /// transposing the right operand. For one-word GF(2^8) with AVX2, `Auto` pads
 /// every nonempty output narrower than one strip whose padded scratch fits in
@@ -1214,14 +1214,19 @@ pub struct SkinnyOutputGemm {
     /// Minimum number of output columns for automatic admission.
     pub min_cols: Option<NonZeroUsize>,
     /// Maximum number of output columns for automatic admission.
-    /// Also limits the tiled panel width for Mersenne31 and packed Newton–John products.
+    /// Also controls the tiled panel width for Mersenne31 and, in `ForceSkinny`,
+    /// for the shared Newton–John route.
     pub max_cols: Option<NonZeroUsize>,
     /// Byte budget for the route's packed working set under automatic admission.
     /// For Mersenne31 this bounds the resident packed right block in `Auto` and `ForceSkinny`.
+    /// For byte-square Newton–John this sets the private-cache budget.
     pub max_bytes: Option<NonZeroUsize>,
-    /// Byte budget for one resident slab, defaulting to half of private L1 data cache.
+    /// Byte budget for Mersenne31 panels and Newton–John table slabs.
     /// Mersenne31 also derives its default panel width from this budget.
-    /// Routes without an L1 slab ignore this override.
+    /// Mersenne31, shared Newton–John in `ForceSkinny`, and byte-square
+    /// single-coefficient tables in `Auto` default to half of private L1 data
+    /// cache. Grouped byte-square tables in `Auto` default to a quarter of
+    /// private L2.
     pub slab_bytes: Option<NonZeroUsize>,
 }
 

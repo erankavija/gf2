@@ -87,10 +87,10 @@ At degree 8, products, axpy and the dense product run the split-table
 byte-region kernels on the element storage itself; an elimination update
 on the shapes the whole-product route selects packs both operands into
 scratch, forms the product with the blocked byte product and adds it back.
-Below degree 8, a dense product tries the packed Newton–John tables of the
-one-word binary extensions and otherwise runs the blocked byte product, and
-an elimination update takes the Newton–John tables on the shapes the
-whole-product route selects. The dispatch is in
+Below degree 8, a dense product tries the
+[packed Newton–John routes](acceleration-architecture.md#route-selection)
+before the blocked byte product. An elimination update uses packed
+Newton–John tables on the shapes the whole-product route selects. See
 [`gf256.rs`](../../crates/gf2-core/src/gf2m/gf256.rs),
 [`elimination.rs`](../../crates/gf2-core/src/gf2m/elimination.rs) and
 [`newton_john.rs`](../../crates/gf2-core/src/gf2m/newton_john.rs).
