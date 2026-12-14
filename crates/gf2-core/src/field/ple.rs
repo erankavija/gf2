@@ -405,6 +405,96 @@ pub(crate) fn record_ple_panel_cols(cols: usize) {
     MAX_EFFECTIVE_PANEL_DISPATCH_COLS.set(MAX_EFFECTIVE_PANEL_DISPATCH_COLS.get().max(cols));
 }
 
+/// A full-rank leading square contains the same first-available pivots as
+/// the whole panel. Share the inverse of its upper factor across the remaining
+/// rows. A missing pivot leaves the input untouched for the full scan.
+fn try_tall_byte_panel<F: FiniteField, O: ObservationPolicy>(
+    a: &mut MatViewMut<'_, F>,
+    cols: std::ops::Range<usize>,
+    perm: &mut [usize],
+    pivots: &mut Vec<usize>,
+    work: &mut PleUpdate<'_, '_, F>,
+) -> Option<usize> {
+    use gf2_kernels_simd::{fp_small_f32::N_R, fp_small_ple::PANEL_SCRATCH_COLS};
+    let n = cols.len();
+    // Require a column tile and at least another square to amortize the solve.
+    if !(N_R..=PANEL_SCRATCH_COLS).contains(&n) || a.rows() < 2 * n {
+        return None;
+    }
+    let zero = a.get(0, cols.start).zero_like();
+    let mut order = std::array::from_fn::<_, PANEL_SCRATCH_COLS, _>(|i| i);
+    let order = &mut order[..n];
+    let start = pivots.len();
+    work.block.refill(a.rows() + n, n, zero.clone());
+    let (mut head, rest) = work.block.submat_mut(.., ..).split_rows_mut(n);
+    for i in 0..n {
+        head.row_slice_mut(i)
+            .clone_from_slice(&a.as_view().row_slice(i)[cols.clone()]);
+    }
+    let rank =
+        try_panel_base_dispatch::<F, O>(&mut head, 0, n, order, pivots, work.updates.fields)?;
+    if rank != n {
+        pivots.truncate(start);
+        return None;
+    }
+    for col in &mut pivots[start..] {
+        *col += cols.start;
+    }
+    // Follow each destination-to-source cycle before overwriting the panel.
+    for i in 0..n {
+        let mut j = i;
+        while order[j] != i {
+            let next = std::mem::replace(&mut order[j], j);
+            a.swap_rows(j, next);
+            perm.swap(j, next);
+            j = next;
+        }
+        order[j] = j;
+    }
+    for i in 0..n {
+        a.row_slice_mut(i)[cols.clone()].clone_from_slice(head.as_view().row_slice(i));
+    }
+
+    // The Schur hook subtracts, so solve U X = -I to form 0 - B X = B U⁻¹.
+    let (mut inverse, mut result) = rest.split_rows_mut(n);
+    for i in 0..n {
+        inverse.set(i, i, -zero.one_like());
+    }
+    trsm_upper_with_policy::<F, O>(head.as_view(), inverse.reborrow(), Some(work.updates));
+    let mut bottom = a.submat_mut(n.., cols);
+    gemm_sub_with_workspace::<F, O>(
+        &bottom.as_view(),
+        &inverse.as_view(),
+        result.reborrow(),
+        Some(work.updates),
+    );
+    for i in 0..bottom.rows() {
+        bottom
+            .row_slice_mut(i)
+            .clone_from_slice(result.as_view().row_slice(i));
+    }
+    Some(n)
+}
+
+/// Factors a panel leaf, trying the shared upper inverse of a tall packed
+/// byte panel before the field's panel kernel.
+fn try_panel_leaf<F: FiniteField, O: ObservationPolicy>(
+    a: &mut MatViewMut<'_, F>,
+    col_lo: usize,
+    col_hi: usize,
+    perm: &mut [usize],
+    pivot_cols: &mut Vec<usize>,
+    work: &mut PleUpdate<'_, '_, F>,
+    packed_byte: bool,
+) -> Option<usize> {
+    if packed_byte {
+        if let Some(rank) = try_tall_byte_panel::<F, O>(a, col_lo..col_hi, perm, pivot_cols, work) {
+            return Some(rank);
+        }
+    }
+    try_panel_base_dispatch::<F, O>(a, col_lo, col_hi, perm, pivot_cols, work.updates.fields)
+}
+
 /// Runs the field's `try_simd_ple_panel_base` hook on the column window
 /// `[col_lo, col_hi)` of the view's rows, lending it the elimination's field
 /// part; `None` when the kernel declines.
@@ -459,6 +549,7 @@ pub(super) struct PleWidths {
     /// `None` when the carrier registers no panel kernel.
     panel_lane_max_cols: Option<usize>,
     sub_panel_cols: usize,
+    packed_byte: bool,
 }
 
 impl PleWidths {
@@ -479,6 +570,7 @@ impl PleWidths {
             panel_base_max_cols: ple.panel_base_max_cols(),
             panel_lane_max_cols: ple_lane_max_cols(ple, lane),
             sub_panel_cols: ple.sub_panel_cols(packed_byte),
+            packed_byte,
         }
     }
 
@@ -758,13 +850,14 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
             );
         }
         PlePanelRoute::PanelBase => {
-            if let Some(rank) = try_panel_base_dispatch::<F, O>(
+            if let Some(rank) = try_panel_leaf::<F, O>(
                 &mut a,
                 col_lo,
                 col_hi,
                 perm,
                 pivot_cols,
-                work.updates.fields,
+                work,
+                widths.packed_byte,
             ) {
                 return rank;
             }
@@ -835,23 +928,25 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
         // The kernel's row permutation indexes from row 0 of the view it is
         // given, so it receives the rows below `rank_total`.
         let r_i_opt = if rank_total == 0 {
-            try_panel_base_dispatch::<F, O>(
+            try_panel_leaf::<F, O>(
                 &mut a.reborrow(),
                 col_cur,
                 sub_hi,
                 perm,
                 pivot_cols,
-                work.updates.fields,
+                work,
+                widths.packed_byte,
             )
         } else {
             let (_top, mut bot) = a.reborrow().split_rows_mut(rank_total);
-            try_panel_base_dispatch::<F, O>(
+            try_panel_leaf::<F, O>(
                 &mut bot,
                 col_cur,
                 sub_hi,
                 &mut perm[rank_total..],
                 pivot_cols,
-                work.updates.fields,
+                work,
+                widths.packed_byte,
             )
         };
 
@@ -4835,6 +4930,34 @@ mod tests {
             max_effective_panel_dispatch_cols(),
             Gf2m8::simd_ple_panel_lane(None).map(|_| ple.panel_base_max_cols())
         );
+    }
+
+    #[test]
+    fn ple_tall_byte_panel_requires_all_pivots_in_the_head() {
+        use crate::field::triangular::{
+            last_effective_triangular_route, reset_last_effective_triangular_route,
+        };
+        let n = tuning::active().ple().sub_panel_cols(true);
+        let mut a = random_fp::<251>(3 * n + 1, n, 42);
+        for i in 0..n {
+            a.row_mut(i)[..i].fill(Fp::new(0));
+            a.set(i, i, Fp::new(250));
+        }
+        a.swap_rows(0, 1);
+        a.swap_rows(1, n - 1);
+        for full in [true, false] {
+            if !full {
+                a.row_mut(n - 1).fill(Fp::new(0));
+            }
+            reset_last_effective_triangular_route();
+            let factors = a.clone().ple();
+            if Fp::<251>::simd_ple_panel_lane(None).is_some()
+                && crate::simd::maybe_fp_small_f32().is_some()
+            {
+                assert_eq!(last_effective_triangular_route().is_some(), full);
+            }
+            assert_eq!(oracle_tuple(factors), ple_scalar_oracle(&a));
+        }
     }
 
     #[test]
