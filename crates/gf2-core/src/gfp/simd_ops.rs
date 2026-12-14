@@ -881,16 +881,9 @@ pub(crate) fn schur_route_admits<const P: u64>(m: usize, k: usize, n: usize) -> 
         && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
 }
 
-#[cfg(all(feature = "simd", not(verify_lean)))]
-fn byte_schur_depth(p: u16, cap: usize) -> usize {
-    // Only the integer sum includes C. Reserve its largest raw residue.
-    let max = u32::from(p - 1);
-    cap.min(((u32::MAX - max) / (max * max)) as usize)
-}
-
 /// Pack the two factors directly into the register kernel's k-major panels.
 /// Multiplying the raw right word by `−R⁻¹` makes every product a negated
-/// Montgomery residue, so the final sum can include the raw destination.
+/// Montgomery residue, so the tile adds the product to the raw destination.
 /// In automatic f32 selection, one full column tile suffices when at least
 /// two complete row tiles reuse its packed right panel. The ordinary width
 /// threshold applies to shorter updates. Explicit GF(251) routes take precedence.
@@ -916,11 +909,11 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     assert_eq!(b.rows(), k);
     assert_eq!((out.rows(), out.cols()), (m, n));
 
-    // Byte panels can span several exact, zero-seeded f32 tiles. Accumulate
-    // their integer outputs before visiting the strided destination.
+    // Byte panels can span several exact tiles, each reducing into the
+    // destination residues of the last.
     let exact = max_schur_depth(P as u16);
     let depth = if P <= 251 {
-        byte_schur_depth(P as u16, k.min(f32_k_chunk_cap()))
+        k.min(f32_k_chunk_cap())
     } else {
         k.min(f64_k_chunk_cap()).min(exact)
     };
@@ -937,7 +930,8 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         return false;
     };
     let neg_scale = const { (P - Fp::<P>::from_raw_storage(1).value()) as u32 };
-    let byte_table = (P <= 251).then(|| &build_small_prime_tables::<P>().from_mont_f32);
+    let byte_table: Option<&[f32; 256]> =
+        (P <= 251).then(|| &*build_small_prime_tables::<P>().from_mont_f32);
 
     let mut tiles = |left: &mut Vec<f32>, right: &mut Vec<f32>| {
         if left
@@ -959,8 +953,7 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         }
         let (left, _) = left[..left_words].as_chunks_mut::<M_R>();
         let (right, _) = right[..right_words].as_chunks_mut::<N_R>();
-        let mut sums = [[0u64; N_R]; M_R];
-        let mut partial = [[0u64; N_R]; M_R];
+        let mut tile_cells = [[0u64; N_R]; M_R];
         for start in (0..k).step_by(depth) {
             let live_k = depth.min(k - start);
             let right = &mut right[..panels * live_k];
@@ -998,34 +991,23 @@ pub(super) fn fp_try_schur_update<const P: u64>(
                 for (j, panel) in right.chunks_exact(live_k).enumerate() {
                     let col = j * N_R;
                     let live_n = N_R.min(n - col);
-                    let first = live_k.min(exact);
-                    let (b0, rest_b) = panel.split_at(first);
                     for (tile, packed) in left.chunks_exact(live_k).enumerate() {
                         let i = base + tile * M_R;
                         let live_m = M_R.min(m - i);
-                        let (a0, rest_a) = packed.split_at(first);
-                        (kernel.schur_tile_unchecked_fn)(a0, b0, P as u16, &mut sums);
-                        if P <= 251 && live_k > first {
-                            for (a, b) in rest_a.chunks(exact).zip(rest_b.chunks(exact)) {
-                                (kernel.schur_tile_unchecked_fn)(a, b, P as u16, &mut partial);
-                                for (sum, &term) in sums
-                                    .as_flattened_mut()
-                                    .iter_mut()
-                                    .zip(partial.as_flattened())
-                                {
-                                    *sum += term;
-                                }
+                        // Lanes outside a ragged tile keep earlier residues.
+                        for (r, row) in tile_cells[..live_m].iter_mut().enumerate() {
+                            let src = &out.row_slice_mut(i + r)[col..col + live_n];
+                            for (word, cell) in row.iter_mut().zip(src) {
+                                *word = cell.raw_storage();
                             }
                         }
-                        for (r, row) in sums[..live_m].iter().enumerate() {
+                        for (a, b) in packed.chunks(exact).zip(panel.chunks(exact)) {
+                            (kernel.schur_tile_unchecked_fn)(a, b, P as u16, &mut tile_cells);
+                        }
+                        for (r, row) in tile_cells[..live_m].iter().enumerate() {
                             let dst = &mut out.row_slice_mut(i + r)[col..col + live_n];
-                            for (cell, &sum) in dst.iter_mut().zip(row) {
-                                let raw = if P <= 251 {
-                                    u64::from((sum as u32 + cell.raw_storage() as u32) % P as u32)
-                                } else {
-                                    (sum + cell.raw_storage()) % P
-                                };
-                                *cell = Fp::from_raw_storage(raw);
+                            for (cell, &word) in dst.iter_mut().zip(row) {
+                                *cell = Fp::from_raw_storage(word);
                             }
                         }
                     }
@@ -3882,21 +3864,6 @@ mod tests {
     }
 
     use crate::kernels::backend::contract::{assert_each, Implementation};
-
-    #[cfg(all(feature = "simd", not(verify_lean)))]
-    #[test]
-    fn prime_schur_depth_reserves_one_residue_and_honors_the_cap() {
-        for p in [7, 31, 251] {
-            let max = u64::from(p - 1);
-            let depth = byte_schur_depth(p, usize::MAX);
-            let limit = u64::from(u32::MAX);
-            assert!(max + depth as u64 * max * max <= limit);
-            assert!(max + (depth + 1) as u64 * max * max > limit);
-            for cap in [1, f32_k_chunk_cap(), depth - 1] {
-                assert_eq!(byte_schur_depth(p, cap), cap);
-            }
-        }
-    }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
     #[test]

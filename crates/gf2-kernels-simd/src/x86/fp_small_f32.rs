@@ -2,8 +2,9 @@
 //! Inputs are canonical residues, one per `f32` lane; a `4 × 24`
 //! register-blocked micro-kernel accumulates exact integer sums in chunks of at
 //! most `floor(2^24 / (p-1)²)` k steps and writes canonical bytes.
-//! The Schur tile returns exact integer sums from k-major panels. For u16
-//! primes it widens the packed f32 operands to f64 before multiplying.
+//! The Schur tile adds the exact products of k-major panels to destination
+//! residues and reduces them. For u16 primes it widens the packed f32
+//! operands to f64 before multiplying.
 //!
 //! # Safety
 //!
@@ -369,20 +370,18 @@ unsafe fn accumulate_chunk<const M_EFF: usize>(
     a_pack_base: *const f32,
     b_panel_base: *const f32,
     steps: std::ops::Range<usize>,
+    mut acc: [[__m256; 3]; M_R],
 ) -> [[__m256; 3]; M_R] {
-    let mut acc = [[_mm256_setzero_ps(); 3]; M_R];
     const PREFETCH_DIST: usize = 4;
-    let prefetch_end = steps.end.saturating_sub(PREFETCH_DIST);
 
     for t in steps {
         let b_row_ptr = b_panel_base.add(t * N_R);
         let a_row_ptr = a_pack_base.add(t * M_R);
 
-        if t < prefetch_end {
-            let pf_ptr = b_row_ptr.add(PREFETCH_DIST * N_R) as *const i8;
-            _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr);
-            _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr.add(64));
-        }
+        // A prefetch never faults, so the last rows need no guard.
+        let pf_ptr = b_row_ptr.wrapping_add(PREFETCH_DIST * N_R) as *const i8;
+        _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr);
+        _mm_prefetch::<{ _MM_HINT_T0 }>(pf_ptr.wrapping_add(64));
 
         let bv = [
             _mm256_loadu_ps(b_row_ptr),
@@ -402,7 +401,8 @@ unsafe fn accumulate_chunk<const M_EFF: usize>(
 /// # Safety
 ///
 /// AVX2 and FMA are available and the two panels have equal depths.
-/// The packed residues and their sum satisfy [`crate::fp_small_f32::SchurTileFn`].
+/// The packed residues, the entry residues and the depth satisfy
+/// [`crate::fp_small_f32::SchurTileFn`].
 #[target_feature(enable = "avx2,fma")]
 pub(crate) unsafe fn schur_tile(
     a: &[[f32; M_R]],
@@ -411,14 +411,39 @@ pub(crate) unsafe fn schur_tile(
     sums: &mut [[u64; N_R]; M_R],
 ) {
     if p <= 251 {
-        let acc = accumulate_chunk::<M_R>(a.as_ptr().cast(), b.as_ptr().cast(), 0..a.len());
+        let pf = _mm256_set1_ps(f32::from(p));
+        let inv = _mm256_set1_ps(1.0 / f32::from(p));
+        let init = std::array::from_fn(|r| {
+            std::array::from_fn(|v| {
+                let words = sums[r].as_ptr().add(8 * v);
+                let lo = _mm256_castsi256_ps(_mm256_loadu_si256(words.cast()));
+                let hi = _mm256_castsi256_ps(_mm256_loadu_si256(words.add(4).cast()));
+                // The low halves of eight words, in order after the lane permute.
+                let low = _mm256_castps_si256(_mm256_shuffle_ps::<0b10_00_10_00>(lo, hi));
+                _mm256_cvtepi32_ps(_mm256_permute4x64_epi64::<0b11_01_10_00>(low))
+            })
+        });
+        let acc = accumulate_chunk::<M_R>(a.as_ptr().cast(), b.as_ptr().cast(), 0..a.len(), init);
         for (row, dst) in acc.iter().zip(sums) {
-            for (&v, chunk) in row.iter().zip(dst.as_chunks_mut::<8>().0) {
-                let mut words = [0u32; 8];
-                _mm256_storeu_si256(words.as_mut_ptr().cast(), _mm256_cvttps_epi32(v));
-                for (slot, word) in chunk.iter_mut().zip(words) {
-                    *slot = u64::from(word);
-                }
+            for (&x, chunk) in row.iter().zip(dst.as_chunks_mut::<8>().0) {
+                // Every sum is an exact integer below 2^24, so the floored
+                // quotient is off by at most one in either direction.
+                let q = _mm256_floor_ps(_mm256_mul_ps(x, inv));
+                let mut r = _mm256_fnmadd_ps(q, pf, x);
+                let low = _mm256_cmp_ps::<_CMP_LT_OQ>(r, _mm256_setzero_ps());
+                r = _mm256_add_ps(r, _mm256_and_ps(low, pf));
+                let high = _mm256_cmp_ps::<_CMP_GE_OQ>(r, pf);
+                r = _mm256_sub_ps(r, _mm256_and_ps(high, pf));
+                let words = _mm256_cvtps_epi32(r);
+                let out = chunk.as_mut_ptr();
+                _mm256_storeu_si256(
+                    out.cast(),
+                    _mm256_cvtepu32_epi64(_mm256_castsi256_si128(words)),
+                );
+                _mm256_storeu_si256(
+                    out.add(4).cast(),
+                    _mm256_cvtepu32_epi64(_mm256_extracti128_si256::<1>(words)),
+                );
             }
         }
         return;
@@ -426,8 +451,17 @@ pub(crate) unsafe fn schur_tile(
 
     // The 4x3 f64 tile budgets the 16 ymm registers: 12 accumulators, 3 right
     // operands and 1 broadcast left operand. Two half-panels cover N_R.
+    // Or-ing a word below 2^52 into the bias puts it in the significand.
+    let bias = _mm256_set1_pd((1u64 << 52) as f64);
+    let pd = _mm256_set1_pd(f64::from(p));
+    let inv = _mm256_set1_pd(1.0 / f64::from(p));
     for offset in [0, N_R / 2] {
-        let mut acc = [[_mm256_setzero_pd(); 3]; M_R];
+        let mut acc: [[__m256d; 3]; M_R] = std::array::from_fn(|r| {
+            std::array::from_fn(|v| {
+                let word = _mm256_loadu_si256(sums[r].as_ptr().add(offset + 4 * v).cast());
+                _mm256_sub_pd(_mm256_or_pd(_mm256_castsi256_pd(word), bias), bias)
+            })
+        });
         for (left, right) in a.iter().zip(b) {
             let bv: [__m256d; 3] = std::array::from_fn(|v| {
                 _mm256_cvtps_pd(_mm_loadu_ps(right.as_ptr().add(offset + 4 * v)))
@@ -440,12 +474,17 @@ pub(crate) unsafe fn schur_tile(
                 }
             }
         }
-        // Adding 2^52 puts each exact integer in the significand.
-        let bias = _mm256_set1_pd((1u64 << 52) as f64);
         for (row, dst) in acc.iter().zip(&mut *sums) {
-            for (v, &sum) in row.iter().enumerate() {
-                let biased = _mm256_add_pd(bias, sum);
-                let words = _mm256_castpd_si256(_mm256_xor_pd(biased, bias));
+            for (v, &x) in row.iter().enumerate() {
+                // Exact sums stay within 2^53, so the floored quotient is
+                // off by at most one in either direction.
+                let q = _mm256_floor_pd(_mm256_mul_pd(x, inv));
+                let mut r = _mm256_fnmadd_pd(q, pd, x);
+                let low = _mm256_cmp_pd::<_CMP_LT_OQ>(r, _mm256_setzero_pd());
+                r = _mm256_add_pd(r, _mm256_and_pd(low, pd));
+                let high = _mm256_cmp_pd::<_CMP_GE_OQ>(r, pd);
+                r = _mm256_sub_pd(r, _mm256_and_pd(high, pd));
+                let words = _mm256_castpd_si256(_mm256_xor_pd(_mm256_add_pd(bias, r), bias));
                 _mm256_storeu_si256(dst.as_mut_ptr().add(offset + 4 * v).cast(), words);
             }
         }
@@ -514,6 +553,7 @@ unsafe fn run_one_panel_route_a<const M_EFF: usize>(
                 a_pack_f32.as_ptr(),
                 b_packed.as_ptr().add(panel_off),
                 t_blk..t_end,
+                [[_mm256_setzero_ps(); 3]; M_R],
             );
 
             if M_EFF >= 1 {
@@ -647,6 +687,7 @@ unsafe fn run_one_panel<const M_EFF: usize>(
                 a_pack_f32.as_ptr(),
                 b_packed.as_ptr().add(panel_off),
                 t_blk..t_end,
+                [[_mm256_setzero_ps(); 3]; M_R],
             );
 
             if M_EFF >= 1 {
