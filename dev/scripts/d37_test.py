@@ -563,12 +563,14 @@ class WitnessRun(unittest.TestCase):
         with patch.object(sys, "argv", list(map(str, argv))):
             count.main()
 
-    def run_timed(self, driver="gfpn-compare", dry=False, locations=None):
+    def run_timed(self, driver="gfpn-compare", dry=False, locations=None, resolve=False):
         argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts,
                 "--driver", driver, *(["--cpu", "3", "--dry"] if dry else [])]
+        if resolve:
+            argv.append("--resolve-splits")
         if locations is not None:
             argv.extend(["--locations", locations])
-        window = dict(GF2_BENCH_WINDOW="", GF2_CLOCK_UNHELD="1") if dry else dict(
+        window = dict(GF2_BENCH_WINDOW="", GF2_CLOCK_UNHELD="1") if dry or resolve else dict(
             GF2_BENCH_WINDOW="1", GF2_CLOCK_UNHELD="0")
         with (patch.object(sys, "argv", list(map(str, argv))), patch.dict(os.environ, window),
               contextlib.redirect_stderr(io.StringIO()) as stderr):
@@ -725,7 +727,7 @@ class WitnessRun(unittest.TestCase):
                 self.assertEqual(calls, 5)
                 timings.append((exe.parent.name, tip, workers))
                 prefix = "clock: held=yes\n"
-                elapsed *= 2 if tip else 1
+                elapsed *= 2 if tip and exe.parent.name == "a6" else 1
             self.assertEqual(seed, singular + 1)
             return prefix + json.dumps(dict(workers=workers, inputs=inputs, calls=calls,
                                             elapsed_ns=elapsed, after_first_ns=after_first))
@@ -744,10 +746,16 @@ class WitnessRun(unittest.TestCase):
             self.assertFalse((self.counts / "run.jsonl").exists())
             self.run_count("dense")
             self.run_count("dense")
+            self.assertFalse(profiles)
             with (patch.object(timed, "quiet", side_effect=[None, {"load_1m": 10}] + [None]*100),
                   patch.object(timed.time, "sleep")):
                 self.run_timed("dense")
             self.run_timed("dense")
+            unresolved = json.loads((self.results / "timed.json").read_text())
+            self.assertEqual({r["verdict"] for r in unresolved.values()}, {"needs-callgrind"})
+            self.assertFalse(profiles)
+            self.run_timed("dense", resolve=True)
+            self.run_timed("dense", resolve=True)
             rows = list(map(json.loads, (self.results / "run.jsonl").read_text().splitlines()))
             self.assertEqual(len([r for r in rows if r.get("event") == "quiet-wait"]), 1)
             void, = [r for r in rows if r.get("status") == "void"]
@@ -769,11 +777,12 @@ class WitnessRun(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "configuration"):
                 self.run_count("dense")
         _, twin, core_row = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
-        self.assertEqual(twin["source"], "callgrind")
+        self.assertEqual(twin["source"], "perf")
         self.assertEqual((twin["null_spread"], twin["padded_null_spread"]), (0, 100))
         self.assertEqual(twin["perf"]["delta"], 0)
-        self.assertEqual(twin["callgrind"]["padded"]["upper"], 65)
-        self.assertEqual(twin["instructions"]["verdict"], "rise")
+        exact, = [r for r in rows if r.get("event") == "callgrind"]
+        self.assertEqual(exact["padded"]["upper"], 65)
+        self.assertEqual(twin["instructions"]["verdict"], "noisy")
         self.assertEqual(core_row["instructions"], twin["instructions"])
         self.assertEqual(core_row["inputs"], inputs)
         self.assertEqual(core_row["faults"]["verdict"], "rise")
@@ -784,7 +793,7 @@ class WitnessRun(unittest.TestCase):
                 self.assertEqual(row["base"]["setup"][count.IR], 4_000)
                 self.assertEqual(row["layout_null"]["setup"]["calls"], 0)
         results = json.loads((self.results / "timed.json").read_text())
-        self.assertEqual(results[core.key]["verdict"], "block")
+        self.assertEqual(results[core.key]["verdict"], "needs-location")
 
     def test_dense_mismatched_triplets_and_zero_call_difference(self):
         unit = d37.Dense.parse(DENSE_M31)
@@ -1054,6 +1063,21 @@ class WitnessRun(unittest.TestCase):
                                                   d37.DEFAULT_DRIVER)
                     self.assertEqual([u.key for u in selected], [flagged["unit"]])
 
+    def test_resumed_noisy_null_keeps_exact_counts_and_nominates_both_budgets(self):
+        self.witnesses()
+        with self.gfpn_fault_witness(lambda *args: 10, []):
+            self.run_count()
+        _, one, many = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+        for field in ("null_spread", "padded_null_spread"):
+            with self.subTest(field=field):
+                old = dict(one, source="callgrind", null_spread=0, padded_null_spread=0)
+                old[field] = 100
+                counts = {row["unit"]: row for row in (old, many)}
+                selected = timed.select_units([], counts, d37.DEFAULT_DRIVER)
+                self.assertEqual([u.key for u in selected], list(counts))
+                self.assertEqual(old["instructions"]["verdict"], "within")
+                self.assertEqual(many["instructions"], old["instructions"])
+
     def test_resume_reuses_complete_count_without_measurement(self):
         self.witnesses()
         with self.gfpn_fault_witness(lambda *args: 10, []):
@@ -1177,7 +1201,7 @@ class WitnessRun(unittest.TestCase):
                 sample["calls"] = calls
                 return json.dumps(sample)
             self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
-            self.assertEqual(kwargs["env"]["GF2_CCX1_CPUS"], "6-11")
+            self.assertEqual(kwargs["env"]["GF2_CCX1_CPUS"], "7" if workers == 1 else "6-11")
             sample["ns_per_call"] = 100
             if alignment == "a6" and side == tip:
                 sample["ns_per_call"] = 102 if len(invoked) <= 10 else 104
@@ -1194,33 +1218,37 @@ class WitnessRun(unittest.TestCase):
               patch.object(os, "getloadavg", return_value=(0, 0, 0)),
               patch.object(count, "callgrind", side_effect=profile) as cg):
             self.run_count()
-            self.assertEqual(cg.call_count, 4)
-            self.assertEqual([call.args[-1] for call in cg.call_args_list], [0, 0, d37.LAYOUT_PAD, d37.LAYOUT_PAD])
+            cg.assert_not_called()
             header, twin, core = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
             self.assertEqual(header["windows_ms"][0], [200, 1000])
             self.assertEqual(header["sha256"], d37.fingerprints(self.arms))
             self.assertEqual(core["inputs"]["seed"], 111)
-            self.assertEqual(twin["source"], "callgrind")
             self.assertEqual(core["source"], twin["unit"])
-            self.assertEqual(core["instructions"]["verdict"], "within")
-            self.assertEqual(core["instructions"]["deltas"], dict(short=0, padded=0))
+            self.assertEqual(core["instructions"]["verdict"], "noisy")
             self.assertEqual(core["faults"]["verdict"], "rise")
+            self.units.write_text("")
             invoked.clear()
             with patch.object(timed, "quiet", return_value=None):
-                self.run_count()
                 self.run_timed()
                 self.run_timed()
-            self.assertEqual(len(invoked), 30)
-            run_rows = [json.loads(line) for line in (self.results / "run.jsonl").read_text().splitlines()]
-            config, first, final, relink = [row for row in run_rows if row.get("event") is None]
-            self.assertEqual(config["sample_ms"], 500)
-            self.assertTrue(first["undecided"])
-            self.assertFalse(final["undecided"])
-            self.assertEqual(relink["alignment"], 7)
+            cg.assert_not_called()
+            results = json.loads((self.results / "timed.json").read_text())
+            self.assertEqual(set(results), {twin["unit"], core["unit"]})
+            self.assertEqual(results[core["unit"]]["verdict"], "needs-callgrind")
+            before = len(invoked)
+            self.run_timed(resolve=True)
+            self.run_timed(resolve=True)
+            self.assertEqual(len(invoked), before)
+            self.assertEqual([call.args[-1] for call in cg.call_args_list], [0, 0, d37.LAYOUT_PAD, d37.LAYOUT_PAD])
             result = json.loads((self.results / "timed.json").read_text())[core["unit"]]
             self.assertEqual(result["verdict"], "placement")
             self.assertEqual(result["a6"], 1.04)
             self.assertEqual(result["a7"], 1)
+
+    def test_noisy_native_decisions(self):
+        for a6, a7, expected in [(1.01, 1, "pass"), (1.02, 1.02, "block"),
+                                 (1.02, 1, "needs-callgrind"), (1, 1.02, "needs-callgrind")]:
+            self.assertEqual(timed.decide(a6, a7, "noisy", 0, None), expected)
 
     def test_equal_exec_strings_and_layout_sensitive_count(self):
         self.witnesses()
