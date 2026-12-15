@@ -471,23 +471,30 @@ pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
     if TypeId::of::<B>() != TypeId::of::<Fp<M31>>() || !fp_m31_gemm_classical_available::<M31>() {
         return false;
     }
-    let (depth, cols) =
-        m31_gemm_plan((m, k, n)).map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
-    m.div_ceil(m31_row_grain(m, depth, cols)) == workers
+    let caches = tuning::host_caches();
+    let active = tuning::active();
+    let gemm = active.gemm();
+    let (depth, cols) = M31GemmPlan::new((m, k, n), gemm.skinny_output(), caches)
+        .map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
+    let grain = m31_row_grain((m, depth, cols), gemm.m31_gemm_row_grain(), caches.l2);
+    m.div_ceil(grain) == workers
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
-fn m31_row_grain(m: usize, depth: usize, cols: usize) -> usize {
+fn m31_row_grain(
+    (m, depth, cols): (usize, usize, usize),
+    requested: Option<std::num::NonZeroUsize>,
+    l2_bytes: usize,
+) -> usize {
     #[cfg(not(feature = "parallel"))]
     {
-        let _ = (depth, cols);
+        let _ = (depth, cols, requested, l2_bytes);
         m
     }
     #[cfg(feature = "parallel")]
     {
         // Amortize each fork over at least an L2's worth of word products.
-        let requested = tuning::active().gemm().m31_gemm_row_grain();
-        let words = (tuning::host_caches().l2 / size_of::<u32>()).max(1);
+        let words = (l2_bytes / size_of::<u32>()).max(1);
         let floor = words
             .div_ceil(depth.saturating_mul(cols))
             .next_multiple_of(M31_GEMM_ROWS);
@@ -557,9 +564,13 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
     let Some(fns) = crate::simd::maybe_mersenne() else {
         return false;
     };
-    let Some(plan) = m31_gemm_plan(shape) else {
+    let caches = tuning::host_caches();
+    let active = tuning::active();
+    let gemm = active.gemm();
+    let Some(plan) = M31GemmPlan::new(shape, gemm.skinny_output(), caches) else {
         return false;
     };
+    let requested = gemm.m31_gemm_row_grain();
 
     with_gemm_buffers::<P, _>(scratch, |scratch| {
         let [left, right, acc] = &mut scratch.m31;
@@ -581,38 +592,38 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
         for (dst, src) in left.iter_mut().zip(a) {
             *dst = src.raw_storage() as u32;
         }
-        let g = M31_GEMM_STRIP;
+        let grain = m31_row_grain(
+            (m, plan.packed_depth, plan.panel_cols),
+            requested,
+            caches.l2,
+        );
+        let scratch = (left.as_slice(), right.as_mut_slice(), acc.as_mut_slice());
         match plan.traversal {
             M31GemmTraversal::Strips { slab_depth } => {
-                let grain = m31_row_grain(m, k, g);
-                for col in (0..n).step_by(g) {
-                    let live = (n - col).min(g);
-                    m31_pack_panel(right, rhs, (k, n), 0, col, live, k);
-                    m31_rows(grain, n, out, acc, |start, out, acc| {
-                        acc.fill(0);
-                        for (slab, rhs) in right.chunks(slab_depth * g).enumerate() {
-                            plan.apply_slab(
-                                fns,
-                                &left[start * k + slab * slab_depth..],
-                                k,
-                                rhs,
-                                acc,
-                            );
-                        }
-                        m31_scatter_strip(out, acc, n, col, live);
-                    });
+                if grain < m {
+                    m31_gemm_strips::<P, true>(
+                        &plan,
+                        slab_depth,
+                        scratch,
+                        rhs,
+                        (k, n, grain),
+                        out,
+                        fns,
+                    );
+                } else {
+                    m31_gemm_strips::<P, false>(
+                        &plan,
+                        slab_depth,
+                        scratch,
+                        rhs,
+                        (k, n, grain),
+                        out,
+                        fns,
+                    );
                 }
             }
             M31GemmTraversal::Panels { fringe_depth } => {
-                m31_gemm_panels(
-                    &plan,
-                    fringe_depth,
-                    (left, right, acc),
-                    rhs,
-                    (k, n),
-                    out,
-                    fns,
-                );
+                m31_gemm_panels(&plan, fringe_depth, scratch, rhs, (k, n, grain), out, fns);
             }
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -623,18 +634,76 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline(never)]
+fn m31_gemm_strips<const P: u64, const PARALLEL: bool>(
+    plan: &M31GemmPlan,
+    slab_depth: usize,
+    (left, right, acc): (&[u32], &mut [u32], &mut [u32]),
+    rhs: RightOperand<'_, Fp<P>>,
+    (k, n, grain): (usize, usize, usize),
+    out: &mut [Fp<P>],
+    fns: &gf2_kernels_simd::mersenne::MersenneFns,
+) {
+    let g = M31_GEMM_STRIP;
+    for col in (0..n).step_by(g) {
+        let live = (n - col).min(g);
+        m31_pack_panel(right, rhs, (k, n), 0, col, live, k);
+        if PARALLEL {
+            m31_rows(grain, n, out, acc, |start, out, acc| {
+                m31_apply_strip(
+                    plan,
+                    fns,
+                    slab_depth,
+                    &left[start * k..],
+                    right,
+                    (k, n, col, live),
+                    (out, acc),
+                );
+            });
+        } else {
+            m31_apply_strip(
+                plan,
+                fns,
+                slab_depth,
+                left,
+                right,
+                (k, n, col, live),
+                (out, acc),
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline(always)]
+fn m31_apply_strip<const P: u64>(
+    plan: &M31GemmPlan,
+    fns: &gf2_kernels_simd::mersenne::MersenneFns,
+    slab_depth: usize,
+    left: &[u32],
+    right: &[u32],
+    (k, n, col, live): (usize, usize, usize, usize),
+    (out, acc): (&mut [Fp<P>], &mut [u32]),
+) {
+    acc.fill(0);
+    for (slab, rhs) in right.chunks(slab_depth * M31_GEMM_STRIP).enumerate() {
+        plan.apply_slab(fns, &left[slab * slab_depth..], k, rhs, acc);
+    }
+    m31_scatter_strip(out, acc, n, col, live);
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline(never)]
 fn m31_gemm_panels<const P: u64>(
     plan: &M31GemmPlan,
     fringe_depth: usize,
     scratch: (&[u32], &mut [u32], &mut [u32]),
     rhs: RightOperand<'_, Fp<P>>,
-    (k, n): (usize, usize),
+    (k, n, grain): (usize, usize, usize),
     out: &mut [Fp<P>],
     fns: &gf2_kernels_simd::mersenne::MersenneFns,
 ) {
     let (left, right, acc) = scratch;
     let g = M31_GEMM_STRIP;
-    let grain = m31_row_grain(out.len() / n, plan.packed_depth, plan.panel_cols);
     for panel in (0..n).step_by(plan.panel_cols) {
         let cols = plan.panel_cols.min(n - panel);
         let packed_depth = if cols == plan.panel_cols {
@@ -724,7 +793,11 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
         #[cfg(all(feature = "parallel", not(verify_lean)))]
         {
             use rayon::prelude::*;
-            let grain = m31_row_grain(m, k, n);
+            let grain = m31_row_grain(
+                (m, k, n),
+                tuning::active().gemm().m31_gemm_row_grain(),
+                tuning::host_caches().l2,
+            );
             if grain < m {
                 return crate::field::matrix::exclude_pool_waits(|| {
                     out.par_chunks_mut(grain * n)
@@ -4394,16 +4467,20 @@ mod tests {
     fn mersenne31_grain_respects_product_share() {
         use crate::field::panel_gemm::with_base_batch;
 
-        let depth = tuning::host_caches().l2;
+        let l2 = tuning::host_caches().l2;
+        let requested = tuning::active().gemm().m31_gemm_row_grain();
         let rows = 17 * M31_GEMM_ROWS;
         with_base_batch(false, 1, || {
-            assert_eq!(m31_row_grain(rows, depth, 1), rows);
+            assert_eq!(m31_row_grain((rows, l2, 1), requested, l2), rows);
         });
         with_base_batch(false, 3, || {
-            let grain = m31_row_grain(rows, depth, 1);
+            let grain = m31_row_grain((rows, l2, 1), requested, l2);
             assert_eq!(rows.div_ceil(grain), 3);
             assert_eq!(grain % M31_GEMM_ROWS, 0);
-            assert_eq!(m31_row_grain(M31_GEMM_ROWS, 1, 1), M31_GEMM_ROWS);
+            assert_eq!(
+                m31_row_grain((M31_GEMM_ROWS, 1, 1), requested, l2),
+                M31_GEMM_ROWS
+            );
         });
     }
 

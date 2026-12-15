@@ -1138,7 +1138,7 @@ fn check_m31_rows() {
     });
     assert!(panic.unwrap_err().is::<()>());
     F::with_gemm_scratch(|part| assert!(part.is_some()));
-    let cases = [(65, 65, 1), (65, 65, 8), (65, 65, 513)].map(|(m, k, n)| {
+    let cases = [(16, 16, 16), (65, 65, 1), (65, 65, 8), (65, 65, 513)].map(|(m, k, n)| {
         let a = matrix(m, k, 21, &F::zero(), &coordinate::<M31>);
         let b = matrix(k, n, 23, &F::zero(), &coordinate::<M31>);
         let expected = prime_schoolbook(&a, &b);
