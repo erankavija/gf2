@@ -4,13 +4,15 @@ use gf2_core::field::axiom_tests::test_const_field_axioms;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
-    take_small_degree_gemm_route, Gf2mByte, Gf2mWide, Gf2mWideConfig, ScalarDispatch,
-    SmallDegreeGemmRoute,
+    take_last_gf256_gemm_route, take_small_degree_gemm_route, Gf2mByte, Gf2mWide, Gf2mWideConfig,
+    Poly11b, Poly11d, ScalarDispatch, SmallDegreeGemmRoute,
 };
 use gf2_core::tuning::{self, SkinnyOutputGemm, SkinnyOutputRoute};
 use proptest::prelude::*;
 
-use super::{binary_schoolbook_gemm, conformance_shapes, seeded_bytes, support, wide_gemm};
+use super::{
+    binary_schoolbook_gemm, conformance_shapes, reaches_the_hook, seeded_bytes, support, wide_gemm,
+};
 
 pub(super) struct Config<const DEGREE: usize, const MODULUS: u16>;
 
@@ -446,6 +448,46 @@ support::fresh_tuning_test!(
             take_small_degree_gemm_route(),
             Some(SmallDegreeGemmRoute::Baseline)
         );
+    },
+    wide_and_byte_carriers_share_the_blocked_fallback,
+    {
+        super::install_skinny_output(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::Baseline,
+            ..SkinnyOutputGemm::default()
+        });
+
+        fn check<Cfg: Gf2mWideConfig<1>>() {
+            let mask = ((1u16 << Cfg::M) - 1) as u8;
+            let operand = |seed, len| {
+                seeded_bytes(seed, len)
+                    .into_iter()
+                    .map(|x| x & mask)
+                    .collect::<Vec<_>>()
+            };
+            let shapes = [0, 1, 63, 64, 65]
+                .into_iter()
+                .flat_map(|n| [(n, n, n), (n, 3, 7), (3, n, 7), (3, 7, n)])
+                .chain([(63, 64, 65)]);
+            for shape @ (m, k, n) in shapes {
+                let a = operand(0x9eed_0041, m * k);
+                let b = operand(0x9eed_0042, k * n);
+                check_product::<Cfg>(shape, &a, &b, || {
+                    assert_eq!(
+                        take_last_gf256_gemm_route().is_some(),
+                        reaches_the_hook(shape),
+                        "degree {}, shape {shape:?}",
+                        Cfg::M
+                    );
+                });
+                check_product::<ScalarDispatch<Cfg>>(shape, &a, &b, || {
+                    assert_eq!(take_last_gf256_gemm_route(), None);
+                });
+            }
+        }
+
+        for_each_config!(check);
+        check::<Poly11b>();
+        check::<Poly11d>();
     },
     forced_single_square_products_match_wide,
     {

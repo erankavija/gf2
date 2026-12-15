@@ -45,9 +45,11 @@ fn gf256_skinny_output_params(
 /// encodes the extension degree and the defining polynomial as compile-time
 /// constants; see [`Gf2mWideConfig`] for its contract.
 ///
-/// Dense products at degrees 16 and 32 use the panelized SIMD kernel when
-/// available, with a scalar fallback. At eligible fused-update sizes, the
-/// same kernel handles Schur products in blocked elimination.
+/// Single-word dense products at degrees 2 through 8 share the byte carrier's
+/// blocked product. Degrees 2 through 7 try Newton–John first. Dense products
+/// at degrees 16 and 32 use the panelized SIMD kernel when available, with a
+/// scalar fallback. At eligible fused-update sizes, the same word kernel
+/// handles Schur products in blocked elimination.
 ///
 /// # Invariants
 ///
@@ -964,8 +966,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
     }
 
-    /// Computes the dense product through the blocked GF(2^8) byte product
-    /// when `crate::gf2m::byte_table::gf256_table_dispatch` accepts.
+    /// Computes a single-word product at degrees 2 through 8 through the
+    /// blocked byte kernel, packing the wide elements into byte buffers.
     ///
     /// Otherwise single-word GF(2^m) for `m` in {8, 16, 32} takes the
     /// `crate::simd::maybe_gf2m_gemm` kernel when the `simd` feature is on and
@@ -980,19 +982,26 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         out: &mut [Self],
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        if let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
+        let reduction_low = Cfg::MODULUS.first().copied().unwrap_or(0) as u8;
+        let scalar_only = scalar_dispatch::<N, Cfg>();
+        let tables = super::byte_table::gf256_table_dispatch(
             Cfg::M,
             N == 1,
-            (Cfg::MODULUS.first().copied().unwrap_or(0) & 0xff) as u8,
-            scalar_dispatch::<N, Cfg>(),
+            reduction_low,
+            scalar_only,
             || true,
-        ) {
+        )
+        .or_else(|| {
+            (N == 1 && (2..=7).contains(&Cfg::M) && !scalar_only)
+                .then(|| super::byte_table::byte_split_tables(Cfg::M, reduction_low))
+        });
+        if let Some(tables) = tables {
             crate::gf2m::byte_table::gemm_region(
                 a,
                 b_t,
                 &crate::gf2m::byte_table::GemmShape { m, k, n },
                 out,
-                table,
+                tables,
                 crate::gf2m::Gf256GemmBlocking::structural(),
                 |source| source.words[0] as u8,
                 |destination, product| destination.words[0] = u64::from(product),
@@ -1001,7 +1010,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             return true;
         }
 
-        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) || scalar_dispatch::<N, Cfg>() {
+        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) || scalar_only {
             return false;
         }
 
