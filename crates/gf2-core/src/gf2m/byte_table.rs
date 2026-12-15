@@ -3,7 +3,7 @@
 //! on first use. The region kernels multiply directly from its nibble tables.
 
 use crate::compute::{HostCaches, L2Geometry};
-use gf2_kernels_simd::gf256_region::{GemmBlock, SplitTable};
+use gf2_kernels_simd::gf256_region::{GemmBlock, Gf256RegionFns, SplitTable};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
 
@@ -240,6 +240,10 @@ fn right_stride(
 ) -> usize {
     let L2Geometry { line, sets, ways } = l2;
     let n = shape.n;
+    // Consecutive lines within one set span cannot conflict.
+    if requested.is_none() && shape.k.saturating_mul(n) < line * sets {
+        return n;
+    }
     if !n.is_multiple_of(strip) || !line.is_multiple_of(strip) {
         return n;
     }
@@ -289,6 +293,9 @@ fn row_grain(
     } else {
         let block = blocking.depth().saturating_mul(blocking.width());
         let chunks = shape.k.saturating_mul(shape.n.div_ceil(strip));
+        if (m / 2).saturating_mul(chunks) < block {
+            return m;
+        }
         m / block.div_ceil(chunks)
     };
     // Small products need not initialize Rayon's global pool.
@@ -320,29 +327,45 @@ pub(crate) fn gemm_bytes(
     gemm_bytes_aligning(tables, shape, blocking, a, b, c, scalar_only, None);
 }
 
-/// Layout shared by whole products, transposed operands and Schur updates.
-pub(super) struct RightLayout {
+/// Packing and multiplication use the same dispatch and tuning lookup.
+pub(super) struct GemmPlan {
     pub(super) stride: usize,
     pub(super) alignment: usize,
+    region: &'static Gf256RegionFns,
+    grain: usize,
 }
 
-impl RightLayout {
-    pub(super) fn new(shape: &GemmShape, blocking: Gf256GemmBlocking, strip: usize) -> Self {
+impl GemmPlan {
+    pub(super) fn new(shape: &GemmShape, blocking: Gf256GemmBlocking, scalar_only: bool) -> Self {
+        let region = crate::gf256_region(scalar_only);
+        let strip = region.gemm_strip;
+        if shape.k == 0 || shape.n == 0 {
+            return Self {
+                stride: shape.n,
+                alignment: strip,
+                region,
+                grain: shape.m,
+            };
+        }
         let l2 = HostCaches::l2_geometry();
-        let stride = if shape.k == 0 || shape.n == 0 {
-            shape.n
-        } else {
-            right_stride(
-                shape,
-                blocking,
-                l2,
-                strip,
-                crate::tuning::active().gemm().gf256_gemm_padding_lines(),
-            )
-        };
+        let tuning = crate::tuning::active();
+        let selectors = tuning.gemm();
+        let stride = right_stride(
+            shape,
+            blocking,
+            l2,
+            strip,
+            selectors.gf256_gemm_padding_lines(),
+        );
+        #[cfg(all(feature = "parallel", not(verify_lean)))]
+        let grain = row_grain(shape, blocking, strip, selectors.gf256_gemm_row_grain());
+        #[cfg(any(not(feature = "parallel"), verify_lean))]
+        let grain = shape.m;
         Self {
             stride,
             alignment: if stride == shape.n { strip } else { l2.line },
+            region,
+            grain,
         }
     }
 
@@ -375,8 +398,8 @@ pub(crate) fn gemm_bytes_aligning(
         c.fill(0);
         return;
     }
-    let strip = crate::gf256_region(scalar_only).gemm_strip;
-    let layout = RightLayout::new(shape, blocking, strip);
+    let layout = GemmPlan::new(shape, blocking, scalar_only);
+    let strip = layout.region.gemm_strip;
     let mut own = Vec::new();
     let b = if layout.stride != n
         || (n.is_multiple_of(strip)
@@ -396,7 +419,7 @@ pub(crate) fn gemm_bytes_aligning(
     } else {
         b
     };
-    gemm_packed(tables, shape, blocking, a, b, c, scalar_only);
+    gemm_packed(tables, shape, blocking, a, b, c, layout);
 }
 
 /// The right operand contains exactly `k` complete rows including their padding.
@@ -407,65 +430,71 @@ pub(super) fn gemm_packed(
     a: &[u8],
     b: &[u8],
     c: &mut [u8],
-    scalar_only: bool,
+    plan: GemmPlan,
 ) {
     let GemmShape { m, k, n } = *shape;
     c.fill(0);
     if m == 0 || n == 0 || k == 0 {
         return;
     }
-    let stride = b.len() / k;
-    debug_assert!(stride >= n && stride * k == b.len());
-    let fns = crate::gf256_region(scalar_only);
-    let kernel = fns.gemm_block;
+    debug_assert!(plan.stride >= n && plan.stride * k == b.len());
+    let whole = GemmBlock {
+        tables,
+        a,
+        a_stride: k,
+        b,
+        b_stride: plan.stride,
+        rows: m,
+        depth: k,
+        width: n,
+    };
+    if plan.grain == m && k <= blocking.depth() && n <= blocking.width() {
+        (plan.region.gemm_block)(&whole, c, n);
+    } else {
+        gemm_blocked(&whole, c, blocking, &plan);
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_GF256_GEMM_ROUTE.set(Some(
+        if plan.region.gemm_strip > 1 && n.min(blocking.width()) >= plan.region.gemm_strip {
+            Gf256GemmRoute::Vector
+        } else {
+            Gf256GemmRoute::Scalar
+        },
+    ));
+}
+
+fn gemm_blocked(whole: &GemmBlock<'_>, c: &mut [u8], blocking: Gf256GemmBlocking, plan: &GemmPlan) {
+    let (k, n) = (whole.depth, whole.width);
+    let kernel = plan.region.gemm_block;
     let multiply = |start: usize, output: &mut [u8]| {
+        let rows = output.len() / n;
         for depth_start in (0..k).step_by(blocking.depth()) {
             let depth = blocking.depth().min(k - depth_start);
             for column in (0..n).step_by(blocking.width()) {
                 let width = blocking.width().min(n - column);
                 let block = GemmBlock {
-                    tables,
-                    a: &a[start * k + depth_start..],
-                    a_stride: k,
-                    b: &b[depth_start * stride + column..],
-                    b_stride: stride,
-                    rows: output.len() / n,
+                    a: &whole.a[start * k + depth_start..],
+                    b: &whole.b[depth_start * whole.b_stride + column..],
+                    rows,
                     depth,
                     width,
+                    ..*whole
                 };
                 kernel(&block, &mut output[column..], n);
             }
         }
     };
     #[cfg(all(feature = "parallel", not(verify_lean)))]
-    {
+    if plan.grain < whole.rows {
         use rayon::prelude::*;
-        let grain = row_grain(
-            shape,
-            blocking,
-            fns.gemm_strip,
-            crate::tuning::active().gemm().gf256_gemm_row_grain(),
-        );
-        if grain < m {
-            crate::field::matrix::exclude_pool_waits(|| {
-                c.par_chunks_mut(grain * n)
-                    .enumerate()
-                    .for_each(|(i, rows)| multiply(i * grain, rows));
-            });
-        } else {
-            multiply(0, c);
-        }
+        crate::field::matrix::exclude_pool_waits(|| {
+            c.par_chunks_mut(plan.grain * n)
+                .enumerate()
+                .for_each(|(i, rows)| multiply(i * plan.grain, rows));
+        });
+        return;
     }
-    #[cfg(any(not(feature = "parallel"), verify_lean))]
     multiply(0, c);
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_GF256_GEMM_ROUTE.set(Some(
-        if fns.gemm_strip > 1 && n.min(blocking.width()) >= fns.gemm_strip {
-            Gf256GemmRoute::Vector
-        } else {
-            Gf256GemmRoute::Scalar
-        },
-    ));
 }
 
 fn aligned_bytes(storage: &mut [u8], len: usize, strip: usize) -> &mut [u8] {
@@ -557,7 +586,7 @@ pub(crate) fn gemm_transposed_bytes(
     right: Option<&mut Vec<u8>>,
 ) {
     let mut own = Vec::new();
-    let b = restore_aligned(
+    let (b, plan) = restore_aligned(
         right.unwrap_or(&mut own),
         b_t,
         shape,
@@ -565,7 +594,7 @@ pub(crate) fn gemm_transposed_bytes(
         scalar_only,
         |byte| *byte,
     );
-    gemm_packed(tables, shape, blocking, a, b, c, scalar_only);
+    gemm_packed(tables, shape, blocking, a, b, c, plan);
 }
 
 fn restore_aligned<'s, T>(
@@ -575,10 +604,9 @@ fn restore_aligned<'s, T>(
     blocking: Gf256GemmBlocking,
     scalar_only: bool,
     byte_of: impl Fn(&T) -> u8,
-) -> &'s mut [u8] {
+) -> (&'s [u8], GemmPlan) {
     let GemmShape { k, n, .. } = *shape;
-    let strip = crate::gf256_region(scalar_only).gemm_strip;
-    let layout = RightLayout::new(shape, blocking, strip);
+    let layout = GemmPlan::new(shape, blocking, scalar_only);
     let right = layout.buffer(storage, k);
     crate::matrix_like::pack_transposed_bytes_strided(
         b_t,
@@ -588,7 +616,7 @@ fn restore_aligned<'s, T>(
         blocking.tile(),
         byte_of,
     );
-    right
+    (right, layout)
 }
 
 /// Writes the product of `a` and the operand `b_t` holds transposed into
@@ -639,13 +667,13 @@ pub(crate) fn gemm_region<T>(
     let [left, right, products] = lent.unwrap_or(&mut own);
     left.clear();
     left.extend(a.iter().map(&byte_of));
-    let right = restore_aligned(right, b_t, shape, blocking, false, byte_of);
+    let (right, plan) = restore_aligned(right, b_t, shape, blocking, false, byte_of);
     // `gemm_packed` zeroes the products itself.
     if products.len() < m * n {
         products.resize(m * n, 0);
     }
     let products = &mut products[..m * n];
-    gemm_packed(tables, shape, blocking, left, right, products, false);
+    gemm_packed(tables, shape, blocking, left, right, products, plan);
     for (slot, &product) in out.iter_mut().zip(products.iter()) {
         store(slot, product);
     }
@@ -994,6 +1022,30 @@ mod tests {
         assert_eq!(stride(96, 3), 96 + 3 * l2.line);
         assert_eq!(stride(65, 3), 65);
         assert_eq!(stride(96, l2.sets + 1), 96);
+        // A right operand shorter than a set span still honors an override.
+        let short = GemmShape {
+            k: l2.sets - 1,
+            n: l2.line,
+            ..shape
+        };
+        let direct = L2Geometry { ways: 1, ..l2 };
+        assert_eq!(right_stride(&short, blocking, direct, 32, None), short.n);
+        assert_eq!(
+            right_stride(&short, blocking, direct, 32, Some(NonZeroUsize::MIN)),
+            short.n + l2.line
+        );
+        assert!(
+            right_stride(
+                &GemmShape {
+                    k: l2.sets,
+                    ..short
+                },
+                blocking,
+                direct,
+                32,
+                None
+            ) > short.n
+        );
         let one_set = L2Geometry { sets: 1, ..l2 };
         assert_eq!(right_stride(&shape, blocking, one_set, 32, None), shape.n);
         let huge = (isize::MAX as usize / shape.k) & !31;
@@ -1030,6 +1082,10 @@ mod tests {
             let rows = row_grain(&large, blocking, 32, None);
             assert_eq!(large.m.div_ceil(rows), 3);
             assert_eq!(row_grain(&tiny, blocking, 32, None), tiny.m);
+            let first = 2 * (blocking.depth() * blocking.width()).div_ceil(tiny.k * 2);
+            let rows = |m| row_grain(&GemmShape { m, ..tiny }, blocking, 32, None);
+            assert_eq!(rows(first - 1), first - 1);
+            assert_eq!(rows(first), first / 2);
             assert_eq!(
                 row_grain(&tiny, blocking, 32, Some(NonZeroUsize::MAX)),
                 tiny.m
@@ -1090,7 +1146,8 @@ mod tests {
                         ),
                         false,
                         |byte| *byte
-                    ),
+                    )
+                    .0,
                     expected,
                     "{k}x{n} at tile {tile}"
                 );

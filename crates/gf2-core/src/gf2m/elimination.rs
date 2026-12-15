@@ -1,7 +1,7 @@
 //! Byte-packed Schur products over GF(2^8) and elimination leaves over GF(2^4) and GF(2^8).
 
 use super::byte_table::{
-    classical_capability, gemm_packed, GemmShape, Gf256GemmBlocking, Gf256SplitTables, RightLayout,
+    classical_capability, gemm_packed, GemmPlan, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
 use super::newton_john::{PackedResidue, TypeWitness};
 use super::wide_config::scalar_dispatch;
@@ -23,6 +23,15 @@ pub(super) trait ByteCarrier: PackedResidue {
     #[inline]
     fn in_field(&self, _w: Self::Witness<'_>) -> bool {
         true
+    }
+
+    fn append_row(w: Self::Witness<'_>, row: &[Self], packed: &mut Vec<u8>) -> bool {
+        let mut in_field = true;
+        packed.extend(row.iter().map(|v| {
+            in_field &= v.in_field(w);
+            v.byte()
+        }));
+        in_field
     }
 
     /// Stores, or with `ADD` accumulates, the element numbered `byte`.
@@ -70,6 +79,10 @@ impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
     }
     fn element(_: TypeWitness<Self>, byte: u8) -> Self {
         Self::new(byte)
+    }
+    fn append_row(_: TypeWitness<Self>, row: &[Self], packed: &mut Vec<u8>) -> bool {
+        packed.extend_from_slice(Self::as_byte_slice(row));
+        true
     }
 }
 
@@ -145,10 +158,7 @@ fn pack<F: ByteCarrier>(
     packed.reserve(view.rows() * (view.cols() + padding));
     let mut in_field = true;
     for i in 0..view.rows() {
-        packed.extend(view.row_slice(i).iter().map(|v| {
-            in_field &= v.in_field(w);
-            v.byte()
-        }));
+        in_field &= F::append_row(w, view.row_slice(i), packed);
         if padding > 0 {
             packed.resize(packed.len() + padding, 0);
         }
@@ -178,7 +188,7 @@ pub(super) fn schur<F: ByteCarrier>(
     let mut in_field = pack(w, a, &mut left, 0);
     let shape = GemmShape { m, k, n };
     let blocking = Gf256GemmBlocking::structural();
-    let layout = RightLayout::new(&shape, blocking, crate::gf256_region(false).gemm_strip);
+    let layout = GemmPlan::new(&shape, blocking, false);
     right.clear();
     right.reserve(k * layout.stride + (layout.alignment - 1));
     let offset = right.as_ptr().align_offset(layout.alignment);
@@ -197,7 +207,7 @@ pub(super) fn schur<F: ByteCarrier>(
         &left,
         &right[offset..],
         &mut product,
-        false,
+        layout,
     );
     for i in 0..m {
         for (dst, &p) in out
