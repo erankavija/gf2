@@ -9,6 +9,8 @@
 
 #![cfg(feature = "test-support")]
 
+#[path = "support/carrier_families.rs"]
+mod carriers;
 #[path = "support/gemm_hooks.rs"]
 mod gemm_hooks;
 #[path = "gf256_gemm_conformance/skinny_route.rs"]
@@ -52,19 +54,19 @@ impl Gf2mWideConfig<4> for Gf2m256Cfg {
 }
 
 /// Independent bit-serial polynomial product and long division.
-fn schoolbook_product(c: u8, v: u8, degree: usize, modulus: u16) -> u8 {
-    let mut product: u16 = 0;
+fn schoolbook_product(c: u64, v: u64, degree: usize, modulus: u64) -> u64 {
+    let mut product = 0;
     for bit in 0..degree {
         if (v >> bit) & 1 == 1 {
-            product ^= u16::from(c) << bit;
+            product ^= c << bit;
         }
     }
     for bit in (degree..2 * degree - 1).rev() {
-        if product & (1u16 << bit) != 0 {
+        if product & (1u64 << bit) != 0 {
             product ^= modulus << (bit - degree);
         }
     }
-    product as u8
+    product
 }
 
 fn binary_schoolbook_gemm(
@@ -74,13 +76,32 @@ fn binary_schoolbook_gemm(
     degree: usize,
     modulus: u16,
 ) -> Vec<u8> {
+    schoolbook_gemm_words(
+        |i| u64::from(a[i]),
+        |i| u64::from(b[i]),
+        shape,
+        degree,
+        u64::from(modulus),
+    )
+    .into_iter()
+    .map(|x| x as u8)
+    .collect()
+}
+
+fn schoolbook_gemm_words(
+    a: impl Fn(usize) -> u64,
+    b: impl Fn(usize) -> u64,
+    shape: (usize, usize, usize),
+    degree: usize,
+    modulus: u64,
+) -> Vec<u64> {
     let (m, k, n) = shape;
-    let mut out = vec![0u8; m * n];
+    let mut out = vec![0; m * n];
     for i in 0..m {
         for j in 0..n {
-            let mut cell = 0u8;
+            let mut cell = 0;
             for p in 0..k {
-                cell ^= schoolbook_product(a[i * k + p], b[p * n + j], degree, modulus);
+                cell ^= schoolbook_product(a(i * k + p), b(p * n + j), degree, modulus);
             }
             out[i * n + j] = cell;
         }
@@ -173,17 +194,32 @@ fn wide_matrix<Cfg: Gf2mWideConfig<1>>(
 fn binary_gemm_hook_workspace_conformance() {
     use gf2_core::gf2m::Gf256;
 
-    fn check<F: FiniteField>(element: impl Fn(u8) -> F) {
-        let cases = [0, 1, 63, 64, 65, 128].into_iter().flat_map(|n| {
-            let mut left = seeded_bytes(0x9eed_0011, n * n);
+    fn check<F: FiniteField>(
+        orders: &[usize],
+        degree: usize,
+        reduction: u64,
+        element: impl Fn(u64) -> F,
+    ) {
+        let modulus = (1 << degree) | reduction;
+        let mask = (1 << degree) - 1;
+        let cases = orders.iter().flat_map(|&n| {
+            let words = |mut seed| {
+                (0..n * n)
+                    .map(|_| gf2_core::rng::splitmix64(&mut seed) & mask)
+                    .collect::<Vec<_>>()
+            };
+            let mut left = words(0x9eed_0011);
             if n > 0 {
                 left[n * (n - 1)..].fill(0);
             }
-            let right = seeded_bytes(0x9eed_0012, n * n);
-            let other = seeded_bytes(0x9eed_0013, n * n);
-            let product = |right: &[u8]| schoolbook_gemm(&left, right, (n, n, n), POLY_11D);
-            let sum: Vec<u8> = right.iter().zip(&other).map(|(x, y)| x ^ y).collect();
-            let distributed: Vec<u8> = product(&right)
+            let right = words(0x9eed_0012);
+            let other = words(0x9eed_0013);
+            let product = |right: &[u64]| {
+                schoolbook_gemm_words(|i| left[i], |i| right[i], (n, n, n), degree, modulus)
+            };
+            let expected = product(&right);
+            let sum: Vec<_> = right.iter().zip(&other).map(|(x, y)| x ^ y).collect();
+            let distributed = expected
                 .iter()
                 .zip(product(&other))
                 .map(|(x, y)| x ^ y)
@@ -192,11 +228,11 @@ fn binary_gemm_hook_workspace_conformance() {
             for i in 0..n {
                 identity[i * n + i] = 1;
             }
-            let matrix = |bytes: Vec<u8>| {
-                FieldMatrix::from_row_major(n, n, bytes.into_iter().map(&element).collect())
+            let matrix = |words: Vec<u64>| {
+                FieldMatrix::from_row_major(n, n, words.into_iter().map(&element).collect())
             };
             [
-                (left.clone(), right.clone(), product(&right)),
+                (left.clone(), right, expected),
                 (left.clone(), identity, left.clone()),
                 (left.clone(), vec![0; n * n], vec![0; n * n]),
                 (left, sum, distributed),
@@ -207,9 +243,25 @@ fn binary_gemm_hook_workspace_conformance() {
     }
 
     let field = element_field(POLY_11D);
-    check(|v| field.element(u64::from(v)));
-    check(|v| Gf2mWide::<1, Poly11d>::from_u64(u64::from(v)));
-    check(Gf256::<Poly11d>::new);
+    let byte_orders = &[0, 1, 63, 64, 65, 128];
+    let reduction = u64::from(POLY_11D);
+    check(byte_orders, 8, reduction, |v| field.element(v));
+    check(byte_orders, 8, reduction, Gf2mWide::<1, Poly11d>::from_u64);
+    check(byte_orders, 8, reduction, |v| {
+        Gf256::<Poly11d>::new(v as u8)
+    });
+    check(
+        &carriers::ORDERS,
+        carriers::Gf2m16Config::M,
+        carriers::Gf2m16Config::MODULUS[0],
+        carriers::Gf2m16::from_u64,
+    );
+    check(
+        &carriers::ORDERS,
+        carriers::Gf2m32Config::M,
+        carriers::Gf2m32Config::MODULUS[0],
+        carriers::Gf2m32::from_u64,
+    );
 
     let other = element_field(POLY_11B);
     let mut part = Default::default();
