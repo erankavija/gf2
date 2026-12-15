@@ -2325,8 +2325,20 @@ fn fold<F: PanelCarrier>(
     zero: &F::Base,
     negated: &mut Vec<F::Base>,
 ) {
-    negated.clear();
-    negated.extend((0..d).map(|i| -template.modulus_coefficient(i)));
+    // A quadratic has one high plane. Keep both factors local so fixed moduli
+    // specialize the multiply-add in the cell loop.
+    let quadratic;
+    let negated = if d == 2 {
+        quadratic = [
+            -template.modulus_coefficient(0),
+            -template.modulus_coefficient(1),
+        ];
+        quadratic.as_slice()
+    } else {
+        negated.clear();
+        negated.extend((0..d).map(|i| -template.modulus_coefficient(i)));
+        negated.as_slice()
+    };
     let mut scratch = zero.clone();
     for high in (d..coefficients.len()).rev() {
         let (low, top) = coefficients.split_at_mut(high);
