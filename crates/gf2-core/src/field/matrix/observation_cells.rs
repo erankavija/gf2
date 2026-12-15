@@ -199,6 +199,7 @@ mod tests {
         "BASE_BATCH",              // Scoped input to base product dispatch.
         "PRIME_GEMM_SCRATCH",      // Reusable base-prime GEMM and matvec buffers.
         "RETAINED_WORKSPACE",      // Retained panel buffers and packed-power cache.
+        "RETENTION_DISABLED",      // Scoped input for a zero workspace retention limit.
         "SCRATCH",                 // Reusable wide Karatsuba workspace.
         "UNLENT_PRIME_GEMM_CALLS", // Monotone tally of prime products without a lent part.
     ];
