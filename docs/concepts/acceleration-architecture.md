@@ -87,7 +87,10 @@ automatic shape and budget limits or select a route explicitly.
   squares use the widest group of coefficients that fits a byte index,
   amortizes table construction and fits the cache budget. When only one
   coefficient fits a byte, the tiled table must also move fewer bytes
-  than the two nibble lookups per result lane. The private-cache
+  than the two nibble lookups per result lane. At that width, a product
+  can use interpolation over a proper subfield or reconstruction from
+  coprime polynomial residues and the leading coefficient. Both routes
+  require all extension tables to fit the same cache limits. The private-cache
   budget defaults to the size of private L2, and the grouped table slab
   defaults to a quarter of that cache (@/issue/3eeb57f6).
 - **Degree 8, one-word carrier.** `ForceSkinny` pads eligible short right

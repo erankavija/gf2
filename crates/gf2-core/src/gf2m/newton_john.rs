@@ -12,6 +12,8 @@ use crate::field::FiniteField;
 use crate::kernels::ops::resolve_xor_table_rows_accumulate;
 use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams, SkinnyOutputRoute};
 
+mod square_product;
+
 const WORD_BYTES: usize = size_of::<u64>();
 
 fn slots_per_word(degree: usize) -> usize {
@@ -724,6 +726,9 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>>(
     let Some(plan) = GroupedPlan::new(n, &packing, options, caches) else {
         return false;
     };
+    if plan.coefficients == 1 && square_product::try_product(a, b, out, n, options, caches) {
+        return true;
+    }
     let mut local = Vec::new();
     let indices = super::byte_table::lent_bytes::<Gf2mByte<Cfg>>(scratch)
         .map_or(&mut local, |[left, _, _]| left);
@@ -888,6 +893,10 @@ pub(crate) mod observation {
         Baseline,
         /// The packed Newton–John kernel populated the result.
         NewtonJohn,
+        /// Product reconstructed from coprime polynomial residues and infinity.
+        Crt,
+        /// Product interpolated over a proper subfield.
+        Tower,
         /// A group of one or more coefficients indexes a tiled packed table.
         Grouped {
             /// Number of left coefficients per lookup.
@@ -994,6 +1003,51 @@ mod tests {
         assert_eq!(width(8), Some(1));
     }
 
+    fn check_diagonal<Cfg: Gf2mWideConfig<1>>(
+        n: usize,
+        multiply: impl FnOnce(&[Gf2mByte<Cfg>], &[Gf2mByte<Cfg>], &mut [Gf2mByte<Cfg>]),
+    ) {
+        let mut seed = 0x9eed_0046;
+        let mut random = || Gf2mByte::<Cfg>::new(crate::rng::splitmix64(&mut seed) as u8);
+        let left: Vec<_> = (0..n * n).map(|_| random()).collect();
+        let mut right = vec![Gf2mByte::new(0); n * n];
+        for j in 0..n {
+            right[j * n + j] = random();
+        }
+        let mut out = vec![Gf2mByte::new(15); n * n];
+        multiply(&left, &right, &mut out);
+        for (i, dst) in out.iter().enumerate() {
+            let j = i % n;
+            let wide = Gf2mWide::<1, Cfg>::from;
+            assert_eq!(
+                u64::from(dst.value()),
+                (wide(left[i]) * wide(right[j * n + j])).words()[0]
+            );
+        }
+    }
+
+    fn check_extension<Cfg: Gf2mWideConfig<1>>() {
+        let options = SkinnyOutputGemm {
+            route: SkinnyOutputRoute::ForceSkinny,
+            ..SkinnyOutputGemm::default()
+        };
+        for n in [1, 63, 64, 65, 257] {
+            check_diagonal::<Cfg>(n, |left, right, out| {
+                assert!(square_product::try_product(
+                    left, right, out, n, options, CACHES
+                ));
+            });
+        }
+    }
+
+    #[test]
+    fn forced_extension_products_match_wide_across_tile_tails() {
+        check_extension::<Config<3, 5>>();
+        check_extension::<Config<4, 9>>();
+        check_extension::<Config<5, 5>>();
+        check_extension::<Config<6, 3>>();
+    }
+
     fn check_forced_groups<Cfg: Gf2mWideConfig<1>>(coefficients: usize) {
         let packing = Packing::new(Cfg::M, Cfg::MODULUS[0]);
         let table_bytes = (1 << (Cfg::M * coefficients)) * CACHES.line;
@@ -1009,14 +1063,6 @@ mod tests {
                 assert!(plan.is_none());
                 continue;
             }
-            let mut seed = 0x9eed_0046;
-            let mut random = || Gf2mByte::<Cfg>::new(crate::rng::splitmix64(&mut seed) as u8);
-            let left: Vec<_> = (0..n * n).map(|_| random()).collect();
-            let mut right = vec![Gf2mByte::new(0); n * n];
-            for j in 0..n {
-                right[j * n + j] = random();
-            }
-            let mut out = vec![Gf2mByte::new(15); n * n];
             let plan = plan.unwrap();
             assert_eq!(plan.coefficients, coefficients);
             if n == 257 {
@@ -1026,22 +1072,9 @@ mod tests {
                         && !plan.groups.is_multiple_of(plan.group_depth)
                 );
             }
-            plan.product(
-                TypeWitness::new(),
-                &left,
-                &right,
-                &mut out,
-                n,
-                &mut Vec::new(),
-            );
-            for (i, dst) in out.iter().enumerate() {
-                let j = i % n;
-                let wide = Gf2mWide::<1, Cfg>::from;
-                assert_eq!(
-                    u64::from(dst.value()),
-                    (wide(left[i]) * wide(right[j * n + j])).words()[0]
-                );
-            }
+            check_diagonal::<Cfg>(n, |left, right, out| {
+                plan.product(TypeWitness::new(), left, right, out, n, &mut Vec::new());
+            });
         }
     }
 

@@ -297,12 +297,50 @@ fn large_cubic_square_groups_two_coefficients() {
 }
 
 #[test]
-fn large_byte_lane_squares_use_single_coefficient_tables() {
+fn large_prime_degree_square_uses_crt() {
+    let caches = tuning::host_caches();
+    if caches.line <= 128 && (512 << 10..2 << 20).contains(&caches.l2) {
+        assert_eq!(
+            square_product::<Config<5, 0x25>>(1024),
+            Some(SmallDegreeGemmRoute::Crt)
+        );
+        assert_eq!(
+            square_product::<Config<5, 0x29>>(1025),
+            Some(SmallDegreeGemmRoute::Crt)
+        );
+    }
+}
+
+#[test]
+fn large_composite_degree_square_uses_tower() {
+    let caches = tuning::host_caches();
+    if caches.line <= 128 && (512 << 10..2 << 20).contains(&caches.l2) {
+        assert_eq!(
+            square_product::<Config<6, 0x43>>(1024),
+            Some(SmallDegreeGemmRoute::Tower)
+        );
+        assert_eq!(
+            square_product::<Config<6, 0x61>>(1025),
+            Some(SmallDegreeGemmRoute::Tower)
+        );
+    }
+}
+
+#[test]
+fn extension_product_boundaries_match_wide() {
+    for n in [0, 1, 63, 64, 65] {
+        square_product::<Config<5, 0x25>>(n);
+        square_product::<Config<6, 0x61>>(n);
+        square_product::<ScalarDispatch<Config<5, 0x25>>>(n);
+        square_product::<ScalarDispatch<Config<6, 0x61>>>(n);
+    }
+}
+
+#[test]
+fn large_septic_squares_use_single_coefficient_tables() {
     let caches = tuning::host_caches();
     if caches.line <= 128 && (512 << 10..2 << 20).contains(&caches.l2) {
         let single = Some(SmallDegreeGemmRoute::Grouped { coefficients: 1 });
-        assert_eq!(square_product::<Config<5, 0x25>>(1024), single);
-        assert_eq!(square_product::<Config<6, 0x61>>(1024), single);
         assert_eq!(square_product::<Config<7, 0x83>>(1024), single);
         assert_eq!(square_product::<Config<7, 0x89>>(1025), single);
     }
@@ -329,9 +367,25 @@ fn scalar_square_hook_declines_without_writing() {
     check::<Config<2, 0x07>>(1024);
     check::<Config<3, 0x0b>>(1024);
     check::<Config<4, 0x13>>(1024);
+    check::<Config<5, 0x25>>(1024);
+    check::<Config<6, 0x61>>(1024);
 }
 
 support::fresh_tuning_test!(
+    extension_products_require_resident_leaf_tables,
+    {
+        let caches = tuning::host_caches();
+        if caches.line == 64 && (512 << 10..2 << 20).contains(&caches.l2) {
+            // A full byte index selects 256 entries in each extension leaf.
+            super::install_skinny_output(SkinnyOutputGemm {
+                slab_bytes: NonZeroUsize::new(256 * caches.line - 1),
+                ..SkinnyOutputGemm::default()
+            });
+            let single = Some(SmallDegreeGemmRoute::Grouped { coefficients: 1 });
+            assert_eq!(square_product::<Config<5, 0x25>>(1024), single);
+            assert_eq!(square_product::<Config<6, 0x43>>(1024), single);
+        }
+    },
     forced_baseline_bypasses_large_single_coefficient_tables,
     {
         super::install_skinny_output(SkinnyOutputGemm {
