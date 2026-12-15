@@ -11,6 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE.parent / "scaling-verdict.py"
+CURVES = HERE.parent / "scaling-curves.py"
 FIXTURE = HERE / "fixtures" / "scaling-verdict"
 SHA = {"gf2": "a" * 64, "flint": "b" * 64}
 RT = {1: 100.0, 2: 60.0, 4: 40.0}
@@ -213,6 +214,33 @@ class Contract(unittest.TestCase):
                                                           "reason": "disturbed"}]}))
             with self.assertRaises(AssertionError):
                 reduce(selection=selection)
+
+
+class ScalingArmSelection(unittest.TestCase):
+    def list_arms(self, *args):
+        with tempfile.TemporaryDirectory() as temp:
+            return subprocess.run([sys.executable, "-B", CURVES, temp, "--list", *args],
+                                  capture_output=True, text=True)
+
+    def test_exact_sliced_blm_direct_selects_each_screened_build(self):
+        workers = ("1", "2", "4", "6", "12")
+        for order, label in (("2048", "m4ri-l2-256k"), ("4096", "m4ri-nosse2")):
+            with self.subTest(order=order):
+                arm = f"m4rie/{label}/sliced-blm-direct"
+                run = self.list_arms("--arm", arm, "--order", order, "--workers", *workers)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual([line.split() for line in run.stdout.splitlines()],
+                                 [["2^8", "gemm", order, worker, arm] for worker in workers])
+
+    def test_sliced_blm_direct_leaves_existing_reference_screens_unchanged(self):
+        args = ("--field", "2^8", "--op", "gemm", "--order", "2048", "--workers", "1")
+        for selection in ((), ("--arm", "reference"), ("--arm", "fixed"),
+                          ("--arm", "fixed-reference")):
+            with self.subTest(selection=selection):
+                run = self.list_arms(*args, *selection)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn("m4rie/m4ri-l2-256k/sliced-karatsuba", run.stdout.split())
+                self.assertNotIn("sliced-blm-direct", run.stdout)
 
 
 if __name__ == "__main__":

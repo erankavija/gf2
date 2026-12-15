@@ -21,6 +21,7 @@ OPS = ("gemm", "ple", "inv")
 ORDERS = (1024, 2048, 4096)
 WORKERS = (1, 2, 4, 6, 12)
 BINARY_BUILDS = ("default", "m4ri-nosse2", "m4ri-l2-256k", "m4ri-l2-1m")
+EXACT_BINARY_GEMM_ARMS = tuple(f"m4rie/{label}/sliced-blm-direct" for label in BINARY_BUILDS)
 SEED = 0xC0FFEE
 MAX_BUDGET_SECONDS = 820
 LOOKUP = subprocess.run(["git", "-C", ROOT, "ls-files", "--", ":(glob)**/repository_files.py"],
@@ -161,7 +162,8 @@ def main():
     parser.add_argument("--order", type=int, choices=ORDERS, nargs="+", default=ORDERS)
     parser.add_argument("--op", choices=OPS, nargs="+", default=OPS)
     parser.add_argument("--arm", default="all",
-                        help="all, fixed, fixed-reference, gf2, reference or an exact arm")
+                        help="all, fixed, fixed-reference, gf2, reference or an exact arm "
+                             "(including m4rie/<build>/sliced-blm-direct for GF(256) GEMM)")
     parser.add_argument("--winners-from", type=Path,
                         help="prior complete one-worker reference screen (timings.jsonl)")
     parser.add_argument("--budget-seconds", type=int, default=MAX_BUDGET_SECONDS,
@@ -186,6 +188,8 @@ def main():
         names = ([f"m4rie/{label}/{method}" for label in BINARY_BUILDS for method in methods]
                  if field == "2^8" else
                  [arm["name"] for arm in arms if f"{op}/{field}" in arm["pairs"]])
+        if field == "2^8" and op == "gemm" and args.arm in EXACT_BINARY_GEMM_ARMS:
+            names.append(args.arm)
         expected[field, op, n, w] = ["gf2", *names]
     selected = {point: [name for name in names if args.arm in ("all", "fixed", name) or
                          (args.arm in ("reference", "fixed-reference") and name != "gf2")]
