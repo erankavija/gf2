@@ -7,8 +7,9 @@ Faults are unstable when an arm averages at least 100 per call and its
 spread exceeds 1% of its mean.
 Use --reps to cover both arms' huge-page steps under the load gate. With
 --paired-callgrind N, also measure a base/base null pair each repetition.
-If a null difference exceeds the instruction bound, use N pilot-selected
-pairs after skipping calls 0 and 1. Only one-core twins run Callgrind.
+A null difference beyond the bound requires native timing. For a split,
+d37_timed.py --resolve-splits uses N pilot-selected Callgrind pairs on
+the one-core twin after skipping calls 0 and 1.
 Both arms and every null run with argument vectors of equal byte length,
 through fixed-length views under /tmp, in one environment and working
 directory. D-61 counts both arms of every unit with every path 16 bytes
@@ -404,6 +405,7 @@ def count(args, unit, fx, out, twin):
     padded = instructions(*series(IR, PADDED.values()))
     bounds = short["bound"], padded["bound"]
     result.update(source="perf", perf=short, padded=padded)
+    noisy = False
     if args.paired_callgrind:
         spread = max(abs(row["base"][IR] - row["null"][IR]) for row in rows)
         result["null_spread"] = spread
@@ -411,11 +413,11 @@ def count(args, unit, fx, out, twin):
         if dense:
             padded_spread = max(abs(row["layout"][IR] - row["layout_null"][IR]) for row in rows)
             result["padded_null_spread"] = padded_spread
-        if spread > bounds[0] or padded_spread > bounds[1]:
-            (short, padded), execs = paired_layouts(args, unit, fx, out, bounds)
-            result.update(source="callgrind", callgrind=dict(short=short, padded=padded, exec=execs))
+        noisy = spread > bounds[0] or padded_spread > bounds[1]
     result.update(instructions=layout_count(short, padded),
                   layout=layout(short["base"]["values"], padded["base"]["values"], bounds[0]))
+    if noisy:
+        result["instructions"]["verdict"] = "noisy"
     return result
 
 

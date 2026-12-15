@@ -206,7 +206,7 @@ unit list must exist in both arms' witness.
 ```sh
 python3 dev/scripts/d37_build.py --driver DRIVER BASE TIP ARMS --asm-compare SCRIPT
 python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU --lock LOCK [--paired-callgrind PAIRS] [--fill-missing-faults]
-python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS [--locations JSON]
+python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS [--resolve-splits] [--locations JSON]
 ```
 
 - `dev/scripts/d37_build.py` builds both arms from one private checkout and
@@ -214,16 +214,23 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   assembly comparison on those binaries. Its build record holds the revisions,
   flags, digests and the comparison script's path and SHA-256 (D-58).
 - `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
-  Paired Callgrind judges instructions when the null spread exceeds the D-37
-  bound, using the pair count fixed by a pilot. Core-set units take their
-  instruction evidence from their one-core twins (D-42, D-44). Each budget
+  With `--paired-callgrind PAIRS`, a baseline null spread above the D-37
+  bound marks the instruction count `noisy` and requires native timing.
+  The pilot fixes PAIRS before counting. Core-set units inherit their
+  one-core twin’s instruction verdict (D-44, D-65). Each budget
   records its own paired page faults on both layouts under the per-repetition
   load gate. The worse layout determines the fault verdict. Either layout
   flags instability when an arm averages at least 100 faults per call and its
   spread exceeds 1%.
 - `dev/scripts/d37_timed.py` is a benchmark-window queue line for the fixed
-  sample, every instruction rise, and every rise or instability on either
-  fault layout.
+  sample, every instruction rise or noisy count, and every rise or
+  instability on either fault layout.
+  If a noisy unit passes at one alignment and fails at the other, the
+  verdict is `needs-callgrind`. After the window, repeat the timed command
+  with `--resolve-splits`. It profiles only unresolved splits on the original
+  count CPU under its lane lock. The timed journal records paired counts
+  once per one-core twin and reuses the measured rounds for both budgets.
+  A split remains open until the tool resolves it.
   It applies the single rerun and placement test of D-43, the bimodality test
   of D-60, and D-59 for a split reading with a count rise. Supply the location
   of the rise with `--locations`; outside the window it re-decides the

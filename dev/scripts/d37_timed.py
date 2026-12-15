@@ -1,7 +1,7 @@
 """D-37 timed pass.
 
 Queue python3 d37_timed.py ARMS SAMPLE OUT --counts COUNT_OUT directly.
-The schedule includes the fixed sample, every instruction rise, and every
+The schedule includes the fixed sample, every instruction rise or noisy null, and every
 rise or instability in either fault layout of a unit.
 Each sample takes the benchmark lock and held clock via the CCX1 wrapper.
 The command exits successfully for any completed measurement, including
@@ -9,7 +9,9 @@ a block, so the window cannot give a final unit another draw. run.jsonl
 retains every five-round reading. timed.json reports the final decisions.
 --locations takes a JSON object mapping the unit key to the code location
 of a count rise. Supply it on resume to complete D-59 without retiming.
-Outside the window, --locations reruns the decisions over the readings a
+For a noisy split, --resolve-splits runs paired Callgrind outside the window
+on the count CPU under its original lock. Both budgets reuse that evidence.
+Outside the window, either option reruns decisions over the readings a
 window run recorded, and is refused if any selected unit lacks one.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
@@ -32,6 +34,7 @@ timed-dry.json in place of timed.json; nothing it measures is a result.
 Self-test: python3 dev/scripts/d37_test.py, from the repository root.
 """
 
+import argparse
 from datetime import datetime, timezone
 from fractions import Fraction
 import hashlib
@@ -87,6 +90,8 @@ def decide(a6, a7, verdict, relative, location, fault_layouts=None):
         return "pass"
     if min(a6, a7) > BOUND:
         return "block"
+    if verdict == "noisy":
+        return "needs-callgrind"
     if verdict == "within":
         return "placement"
     if verdict == "fall":
@@ -255,7 +260,7 @@ def select_units(sample, counts, driver):
             d37_count.report_incomplete_faults(key, status)
             incomplete.append(key)
             continue
-        if key not in selected and (row["instructions"]["verdict"] == "rise"
+        if key not in selected and (row["instructions"]["verdict"] in ("rise", "noisy")
                                     or status["unstable"]
                                     or any(d37_count.valid_fault_reading(reading)
                                            and reading["verdict"] == "rise"
@@ -286,13 +291,17 @@ def main():
     cli = d37.parser(__doc__)
     cli.add_argument("--counts", type=Path, required=True, help="count pass output directory")
     cli.add_argument("--locations", type=Path)
+    cli.add_argument("--resolve-splits", action="store_true",
+                     help="profile noisy splits using completed window timings")
     cli.add_argument("--cpu", type=int, default=7)
     cli.add_argument("--dry", action="store_true",
                      help="rehearse the schedule outside the window; measures nothing citable")
     args = cli.parse_args()
     held = os.environ.get("GF2_BENCH_WINDOW") == "1" and os.environ.get("GF2_CLOCK_UNHELD") != "1"
     decide_only = not (held or args.dry)
-    if decide_only and not (args.locations and (args.out / "run.jsonl").exists()):
+    if args.resolve_splits and not decide_only:
+        cli.error("--resolve-splits requires completed timings outside the window")
+    if decide_only and not ((args.locations or args.resolve_splits) and (args.out / "run.jsonl").exists()):
         cli.error("requires a held-clock benchmark window or --dry")
     wrapper = None if args.dry else d37.ROOT / repository_files.live_file(d37.ROOT, "ccx1-bench-flock.sh")
     args.counts = args.counts.resolve()
@@ -334,6 +343,7 @@ def main():
                           placements=list(d37.ALIGNMENTS),
                           resume=None if args.driver == "dense" else resume,
                           **d37.DRIVERS[args.driver].timed_config)
+    profiles = {r["unit"]: r for r in rows if r.get("event") == "callgrind"}
     rows = [row for row in rows if row.get("event") is None]
     if decide_only and (missing := unread(args.units, rows)):
         cli.error(f"requires a held-clock benchmark window: {len(missing)} units lack a "
@@ -342,6 +352,11 @@ def main():
         d37.append(log, event="count-resume", **resumed_counts)
     args.view = d37.Views(arm=args.arms, out=args.out, cnt=args.counts)
     try:
+        if args.resolve_splits:
+            resolve_splits(args, header, by_key, rows, log, profiles)
+        for unit in args.units:
+            if unit.twin.key in profiles:
+                by_key[unit.key]["instructions"] = profiles[unit.twin.key]["instructions"]
         results = time_units(args, wrapper, by_key, locations, log, rows)
     finally:
         args.view.close()
@@ -355,13 +370,40 @@ def main():
     output.write_text(json.dumps(results, indent=2) + "\n")
 
 
+def resolve_splits(args, header, by_key, rows, log, profiles):
+    """Reuse the count fixture, CPU, lane lock and pilot for both budgets."""
+    for unit in args.units:
+        twin = unit.twin
+        if twin.key in profiles or by_key[unit.key]["instructions"]["verdict"] != "noisy":
+            continue
+        a6, a7 = run_unit(args, None, unit, by_key[unit.key], log, rows)
+        if not min(a6, a7) <= BOUND < max(a6, a7):
+            continue
+        count = by_key[twin.key]
+        if isinstance(twin, d37.Dense) and twin.inputs["selector"] == "invert":
+            twin = twin._replace(pin=count["inputs"]["seed_a"])
+        fx = args.counts / count["fixture"] if count["fixture"] else None
+        bounds = [count[key]["bound"] for key in ("perf", "padded")]
+        profile = argparse.Namespace(**vars(args))
+        profile.cpu = header["cpu"]
+        profile.lock = Path(header["lock"])
+        profile.paired_callgrind = header["pairs"]
+        with tempfile.TemporaryDirectory(dir=args.counts) as temp:
+            (short, padded), execs = d37_count.paired_layouts(
+                profile, twin, fx, Path(temp), bounds)
+        record = dict(event="callgrind", unit=twin.key, short=short, padded=padded,
+                      exec=execs, instructions=d37_count.layout_count(short, padded))
+        d37.append(log, **record)
+        profiles[twin.key] = record
+
+
 def time_units(args, wrapper, by_key, locations, log, rows):
     results = {}
     for unit in args.units:
         count = by_key[unit.key]
         a6, a7 = run_unit(args, wrapper, unit, count, log, rows)
         ir = count["instructions"]
-        relative = ir["relative"][ir["length"]]
+        relative = float(ir["relative"][ir["length"]])
         location = locations.get(unit.key, locations.get(unit.twin.key))
         faults = count.get("fault_layouts") or {}
         result = dict(a6=a6, a7=a7, count=ir["verdict"], relative=relative, location=location,
