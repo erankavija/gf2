@@ -1,28 +1,19 @@
 //! Diagnostic probe of the GF(2^8) square product gap at orders 1024-4096,
 //! @/issue/ddb90ffb.
 //!
-//! Run through `experiments/gfpn-compare/gf256-gap.sh`. The code is the
-//! scratch that produced the issue's indications, kept as measured, except that
-//! under `PSLICED` the binary-product time is summed over Rayon threads and
-//! printed as `binary_products_thread_sum`. Every mode also prints its
-//! non-timing output: a `route` line with the route, schedule or block sizes
-//! it ran, a `check=` line with the equality check of the last timed product
-//! against the library's reference product on the same fixtures (`gemm` over
-//! GF(2^8), `&a * &b` over GF(2)), and a `digest` line with the SHA-256 of
-//! both products' bytes, row-major.
-//!
-//! The padded-stride product (`block`, `order`) and the bit-sliced Karatsuba
-//! product (`sliced`) are measurement arms: prototypes timed against the
-//! library's routes, with no claim to be library code. Run with no arguments
-//! for the mode list.
-#![allow(clippy::chunks_exact_to_as_chunks)]
+//! Run through `experiments/gfpn-compare/gf256-gap.sh`. The sliced arm
+//! measures the library's bit-plane arithmetic with selectable binary leaves.
+//! Under `PSLICED` the leaf times are summed across Rayon workers. Both
+//! `sliced` and `auto` check against the blocked byte product independently
+//! of the default square dispatch. Each mode reports the route, an equality
+//! check and SHA-256 digests of the product and reference in row order.
+//! Run with no arguments for the mode list.
 use experiments_common::Sha256Digest;
 use gf2_core::bench_seed::splitmix64;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::gf2m::{Gf256, Poly11d};
+use gf2_core::gf2m::{gf256_karatsuba_for_test, Gf256, Gf2mField, Gf2mWideConfig, Poly11d};
 use gf2_core::matrix::BitMatrix;
 use gf2_kernels_simd::gf256_region::{detect, GemmBlock, SplitTable};
-use std::cell::RefCell;
 use std::hint::black_box;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,6 +35,12 @@ fn bytes(m: &FieldMatrix<F>) -> Vec<u8> {
     F::as_byte_slice(m.clone().into_row_major().as_slice()).to_vec()
 }
 
+fn byte_product(n: usize, a: &[u8], b: &[u8]) -> Vec<u8> {
+    let mut c = vec![0; n * n];
+    Gf2mField::gf256().gf256_gemm(n, n, n, a, b, &mut c);
+    c
+}
+
 fn mul8(mut a: u8, mut b: u8) -> u8 {
     let mut r = 0u8;
     while b != 0 {
@@ -54,7 +51,7 @@ fn mul8(mut a: u8, mut b: u8) -> u8 {
         let hi = a & 0x80;
         a <<= 1;
         if hi != 0 {
-            a ^= 0x1d;
+            a ^= Poly11d::MODULUS[0] as u8;
         }
     }
     r
@@ -114,7 +111,7 @@ fn bit_bytes(m: &BitMatrix) -> Vec<u8> {
 }
 
 /// Prints the equality check and the SHA-256 digests of the timed product
-/// and of the library's reference product `reference` (`gemm` or `bitmatrix-mul`).
+/// and of the library reference product.
 fn report(reference: &str, product: &[u8], expected: &[u8]) {
     let verdict = if product == expected {
         "equal"
@@ -231,68 +228,6 @@ fn blocked(n: usize, depth: usize, width: usize, pad: usize, column_outer: bool,
     report("gemm", &c, &want);
 }
 
-fn xor_into(dst: &mut BitMatrix, src: &BitMatrix) {
-    for r in 0..dst.rows() {
-        for (x, y) in dst.row_words_mut(r).iter_mut().zip(src.row_words(r)) {
-            *x ^= *y;
-        }
-    }
-}
-
-fn split(a: &[u8], n: usize) -> Vec<BitMatrix> {
-    let mut out: Vec<BitMatrix> = (0..8).map(|_| BitMatrix::zeros(n, n)).collect();
-    for r in 0..n {
-        let row = &a[r * n..r * n + n];
-        for (j, chunk) in row.chunks_exact(64).enumerate() {
-            let mut words = [0u64; 8];
-            for (byte, octet) in chunk.chunks_exact(8).enumerate() {
-                let v = u64::from_le_bytes(octet.try_into().unwrap());
-                for (p, w) in words.iter_mut().enumerate() {
-                    let bits =
-                        ((v >> p) & 0x0101010101010101).wrapping_mul(0x0102040810204080) >> 56;
-                    *w |= bits << (8 * byte);
-                }
-            }
-            for (plane, w) in out.iter_mut().zip(words) {
-                plane.row_words_mut(r)[j] = w;
-            }
-        }
-    }
-    out
-}
-
-const fn spreads() -> [u64; 256] {
-    let mut t = [0; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut j = 0;
-        while j < 8 {
-            t[i] |= (((i >> j) & 1) as u64) << (8 * j);
-            j += 1;
-        }
-        i += 1;
-    }
-    t
-}
-const SPREAD: [u64; 256] = spreads();
-
-fn join(p: &[BitMatrix], n: usize) -> Vec<u8> {
-    let mut out = vec![0u8; n * n];
-    for r in 0..n {
-        for (j, chunk) in out[r * n..r * n + n].chunks_exact_mut(64).enumerate() {
-            let bits: [[u8; 8]; 8] = std::array::from_fn(|q| p[q].row_words(r)[j].to_le_bytes());
-            for (k, octet) in chunk.chunks_exact_mut(8).enumerate() {
-                let mut v = 0u64;
-                for q in 0..8 {
-                    v |= SPREAD[bits[q][k] as usize] << q;
-                }
-                octet.copy_from_slice(&v.to_le_bytes());
-            }
-        }
-    }
-    out
-}
-
 fn env_or(name: &str, d: usize) -> usize {
     std::env::var(name).ok().map_or(d, |v| v.parse().unwrap())
 }
@@ -351,23 +286,26 @@ fn tiled(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     c
 }
 
-thread_local! { static PAR: RefCell<bool> = const { RefCell::new(false) }; }
 /// Binary-product time summed over every thread that runs a leaf.
 static MUL_NS: AtomicU64 = AtomicU64::new(0);
 
-fn karatsuba(a: &[&BitMatrix], b: &[&BitMatrix], leaf: usize) -> Vec<BitMatrix> {
-    let par = PAR.with(|p| *p.borrow());
-    let len = a.len();
-    if len == 1 {
+fn sliced_product<const PARALLEL: bool>(
+    a: &[u8],
+    b: &[u8],
+    n: usize,
+    leaf: usize,
+    phases: &mut [f64; 4],
+) -> Vec<u8> {
+    let binary = |a: &BitMatrix, b: &BitMatrix| {
         let s = Instant::now();
         let p = if leaf == 0 {
-            a[0] * b[0]
+            a * b
         } else if leaf == 1 {
-            tiled(a[0], b[0])
+            tiled(a, b)
         } else if leaf == 2 {
             gf2_core::alg::m4rm::multiply_with_selectors_for_test(
-                a[0],
-                b[0],
+                a,
+                b,
                 &gf2_core::tuning::M4rmSelectors::try_new(
                     Some(env_or("SCHED_WIDTH", 8)),
                     Some(env_or("SCHED_COUNT", 8)),
@@ -376,86 +314,26 @@ fn karatsuba(a: &[&BitMatrix], b: &[&BitMatrix], leaf: usize) -> Vec<BitMatrix> 
                 .unwrap(),
             )
         } else {
-            a[0].strassen_mul_for_test(b[0], leaf, 16)
+            a.strassen_mul_for_test(b, leaf, 16)
         };
         MUL_NS.fetch_add(s.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        return vec![p];
-    }
-    let h = len / 2;
-    let sum = |x: &[&BitMatrix]| -> Vec<BitMatrix> {
-        (0..h)
-            .map(|i| {
-                let mut s = x[i].clone();
-                xor_into(&mut s, x[i + h]);
-                s
-            })
-            .collect()
+        p
     };
-    let (sa, sb) = (sum(a), sum(b));
-    let (sa, sb) = (sa.iter().collect::<Vec<_>>(), sb.iter().collect::<Vec<_>>());
-    let ((p0, p2), p1) = if par {
-        rayon::join(
-            || {
-                rayon::join(
-                    || {
-                        PAR.with(|p| *p.borrow_mut() = true);
-                        karatsuba(&a[..h], &b[..h], leaf)
-                    },
-                    || {
-                        PAR.with(|p| *p.borrow_mut() = true);
-                        karatsuba(&a[h..], &b[h..], leaf)
-                    },
-                )
-            },
-            || {
-                PAR.with(|p| *p.borrow_mut() = true);
-                karatsuba(&sa, &sb, leaf)
-            },
-        )
-    } else {
-        (
-            (
-                karatsuba(&a[..h], &b[..h], leaf),
-                karatsuba(&a[h..], &b[h..], leaf),
-            ),
-            karatsuba(&sa, &sb, leaf),
-        )
-    };
-    let n = a[0].rows();
-    let mut c: Vec<BitMatrix> = (0..2 * len - 1).map(|_| BitMatrix::zeros(n, n)).collect();
-    for i in 0..2 * h - 1 {
-        xor_into(&mut c[i], &p0[i]);
-        xor_into(&mut c[i + 2 * h], &p2[i]);
-        xor_into(&mut c[i + h], &p1[i]);
-        xor_into(&mut c[i + h], &p0[i]);
-        xor_into(&mut c[i + h], &p2[i]);
-    }
-    c
-}
-
-fn sliced_product(a: &[u8], b: &[u8], n: usize, leaf: usize, phases: &mut [f64; 4]) -> Vec<u8> {
-    let s = Instant::now();
-    let (pa, pb) = (split(a, n), split(b, n));
-    phases[0] += s.elapsed().as_secs_f64() * 1e3;
-    let s = Instant::now();
-    let mut c = karatsuba(
-        &pa.iter().collect::<Vec<_>>(),
-        &pb.iter().collect::<Vec<_>>(),
-        leaf,
+    let mut start = Instant::now();
+    let mut out = vec![0; n * n];
+    let mut phases = phases.iter_mut();
+    gf256_karatsuba_for_test::<PARALLEL>(
+        a,
+        b,
+        n,
+        Poly11d::MODULUS[0] as u8,
+        &mut out,
+        binary,
+        || {
+            *phases.next().unwrap() += start.elapsed().as_secs_f64() * 1e3;
+            start = Instant::now();
+        },
     );
-    phases[1] += s.elapsed().as_secs_f64() * 1e3;
-    let s = Instant::now();
-    // x^8 = x^4 + x^3 + x^2 + 1 (0x11D).
-    for i in (8..15).rev() {
-        let top = std::mem::replace(&mut c[i], BitMatrix::zeros(0, 0));
-        for d in [4, 5, 6, 8] {
-            xor_into(&mut c[i - d], &top);
-        }
-    }
-    phases[2] += s.elapsed().as_secs_f64() * 1e3;
-    let s = Instant::now();
-    let out = join(&c[..8], n);
-    phases[3] += s.elapsed().as_secs_f64() * 1e3;
     out
 }
 
@@ -495,7 +373,11 @@ fn main() {
             let route = gf2_core::gf2m::take_last_gf256_gemm_route();
             let blocking = gf2_core::gf2m::Gf256GemmBlocking::structural();
             println!("route gemm last_route={route:?} blocking={blocking:?}");
-            report("gemm", &bytes(&c), &bytes(&gemm(&a, &b)));
+            report(
+                "byte-gemm",
+                &bytes(&c),
+                &byte_product(n, &bytes(&a), &bytes(&b)),
+            );
         }
         "block" | "order" => blocked(n, num(2), num(3), num(4), mode == "order", num(5)),
         "binary" => {
@@ -541,21 +423,25 @@ fn main() {
             report("bitmatrix-mul", &bit_bytes(&c), &bit_bytes(&(&a * &b)));
         }
         "sliced" => {
-            let am = matrix(n, 0xc0ffee);
-            let bm = matrix(n, 0xc0ffef);
+            let a = bytes(&matrix(n, 0xc0ffee));
+            let b = bytes(&matrix(n, 0xc0ffef));
             let leaf = num(2);
-            let (a, b) = (bytes(&am), bytes(&bm));
-            PAR.with(|p| *p.borrow_mut() = std::env::var("PSLICED").is_ok());
-            let mut ph = [0.0; 4];
-            assert!(sliced_product(&a, &b, n, leaf, &mut ph) == bytes(&gemm(&am, &bm)));
+            let parallel = std::env::var("PSLICED").is_ok();
+            let sliced = if parallel {
+                sliced_product::<true>
+            } else {
+                sliced_product::<false>
+            };
+            let expected = byte_product(n, &a, &b);
+            assert!(sliced(&a, &b, n, leaf, &mut [0.0; 4]) == expected);
             let reps = num(3);
             MUL_NS.store(0, Ordering::Relaxed);
             let mut ph2 = [0.0; 4];
-            let c = measured(|| sliced_product(&a, &b, n, leaf, &mut ph2), reps);
+            let c = measured(|| sliced(&a, &b, n, leaf, &mut ph2), reps);
             let k = (reps + 1) as f64;
             let mul = MUL_NS.load(Ordering::Relaxed) as f64 / 1e6 / k;
-            ph = ph2.map(|x| x / k);
-            if PAR.with(|p| *p.borrow()) {
+            let ph = ph2.map(|x| x / k);
+            if parallel {
                 // Leaves overlap in time, so their summed time is not a share of the wall time.
                 println!(
                     "phases_ms split={:.3} karatsuba={:.3} (binary_products_thread_sum={:.3}) reduce={:.3} join={:.3}",
@@ -573,15 +459,11 @@ fn main() {
                 2 => "forced-schedule",
                 _ => "strassen",
             };
-            let tasks = if PAR.with(|p| *p.borrow()) {
-                "pool"
-            } else {
-                "serial"
-            };
+            let tasks = if parallel { "pool" } else { "serial" };
             println!(
                 "route sliced planes=8 karatsuba_depth=3 leaves=27 leaf={leaf_route} tasks={tasks}"
             );
-            report("gemm", &c, &bytes(&gemm(&am, &bm)));
+            report("byte-gemm", &c, &expected);
         }
         "win" => {
             let a = matrix(n, 0xc0ffee);
