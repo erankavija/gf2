@@ -985,7 +985,37 @@ fn mersenne31_profile_without_skinny_output_uses_auto() {
 #[cfg(feature = "parallel")]
 #[test]
 fn mersenne31_gemm_fringes_in_each_pool() {
+    check_m31_rows();
+}
+
+#[cfg(feature = "parallel")]
+mod m31_rows {
+    use super::*;
+
+    support::fresh_tuning_test!(mersenne31_forced_rows_in_each_pool, {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_m31_gemm_row_grain(std::num::NonZeroUsize::new(3));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        check_m31_rows();
+    });
+}
+
+#[cfg(feature = "parallel")]
+fn check_m31_rows() {
     type F = Fp<M31>;
+    let panic = catch_unwind(|| {
+        F::with_gemm_scratch(|part| {
+            assert!(part.is_some());
+            std::panic::resume_unwind(Box::new(()));
+        });
+    });
+    assert!(panic.unwrap_err().is::<()>());
+    F::with_gemm_scratch(|part| assert!(part.is_some()));
     let cases = [(65, 65, 1), (65, 65, 8), (65, 65, 513)].map(|(m, k, n)| {
         let a = matrix(m, k, 21, &F::zero(), &coordinate::<M31>);
         let b = matrix(k, n, 23, &F::zero(), &coordinate::<M31>);

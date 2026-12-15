@@ -750,6 +750,7 @@ impl<B: FiniteField> Default for PanelWorkspace<B> {
 // One slot across workspace types, including across prime moduli.
 #[cfg(not(verify_lean))]
 thread_local! {
+    static RETENTION_DISABLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RETAINED_WORKSPACE: std::cell::RefCell<Option<Box<StoredPart>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -759,8 +760,22 @@ thread_local! {
 // the prime field's scratch type and no other.
 #[cfg(not(verify_lean))]
 thread_local! {
-    static PRIME_GEMM_SCRATCH: std::cell::RefCell<WorkspacePart> =
-        const { std::cell::RefCell::new(WorkspacePart { storage: None }) };
+    static PRIME_GEMM_SCRATCH: std::cell::Cell<Option<WorkspacePart>> =
+        const { std::cell::Cell::new(Some(WorkspacePart { storage: None })) };
+}
+
+// A Rayon wait can run a sibling on this thread. Expose the replacement
+// without keeping a borrow across the wait, and restore even on unwind.
+#[cfg(not(verify_lean))]
+fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&mut T) -> R) -> R {
+    struct Restore<'a, T: Default>(&'a std::cell::Cell<T>, T);
+    impl<T: Default> Drop for Restore<'_, T> {
+        fn drop(&mut self) {
+            self.0.set(std::mem::take(&mut self.1));
+        }
+    }
+    let mut previous = Restore(slot, slot.replace(value));
+    run(&mut previous.1)
 }
 
 /// Releases the calling thread's idle elimination, panel and field buffers, its
@@ -820,8 +835,8 @@ pub fn release_thread_scratch() {
         }
     });
     let _ = PRIME_GEMM_SCRATCH.try_with(|slot| {
-        if let Ok(mut part) = slot.try_borrow_mut() {
-            part.storage.take();
+        if slot.take().is_some() {
+            slot.set(Some(WorkspacePart::default()));
         }
     });
 }
@@ -928,6 +943,9 @@ impl WorkspacePart {
             CHECKOUTS.set(CHECKOUTS.get() + 1);
             RETAINED_WORKSPACE
                 .with(|slot| {
+                    if RETENTION_DISABLED.get() {
+                        return None;
+                    }
                     slot.try_borrow_mut().ok().and_then(|mut idle| {
                         StoredPart::take(&mut idle, std::any::TypeId::of::<W>())
                     })
@@ -1003,7 +1021,9 @@ impl ThreadWorkspace {
     /// does around its closure. A bound of zero drops them and the idle list.
     fn retain_within(self, bound: usize) {
         let _ = RETAINED_WORKSPACE.try_with(|slot| {
-            // Ordered parallel tasks hold a shared borrow and own their scratch.
+            if RETENTION_DISABLED.get() {
+                return;
+            }
             let Ok(mut idle) = slot.try_borrow_mut() else {
                 return;
             };
@@ -1069,14 +1089,13 @@ pub(crate) fn with_retained_workspace<R>(
 ) -> R {
     RETAINED_WORKSPACE.with(|slot| {
         let mut workspace = ThreadWorkspace::default();
-        if slot.try_borrow_mut().is_err() {
-            // Ordered parallel tasks hold a shared borrow and own their scratch.
+        if RETENTION_DISABLED.get() || slot.try_borrow_mut().is_err() {
             return use_workspace(&mut workspace);
         }
         if bound == 0 {
             release_thread_scratch();
-            let _disabled = slot.borrow();
-            return use_workspace(&mut workspace);
+            return RETENTION_DISABLED
+                .with(|flag| scoped(flag, true, |_| use_workspace(&mut workspace)));
         }
         let result = use_workspace(&mut workspace);
         workspace.retain(&mut slot.borrow_mut(), bound);
@@ -1122,15 +1141,17 @@ pub(crate) fn with_prime_gemm_part<W: RetainedWorkspace + Default, R>(
     UNLENT_PRIME_GEMM_CALLS.set(UNLENT_PRIME_GEMM_CALLS.get() + 1);
     let mut f = Some(f);
     let ran = PRIME_GEMM_SCRATCH.try_with(|slot| {
-        let mut part = slot.try_borrow_mut().ok()?;
-        part.storage.get_or_insert_with(|| {
-            Box::new(StoredPart {
-                workspace: W::default(),
-                bytes: 0,
-                next: None,
-            })
-        });
-        Some(f.take()?(Some(&mut part)))
+        scoped(slot, None, |part| {
+            let part = part.as_mut()?;
+            part.storage.get_or_insert_with(|| {
+                Box::new(StoredPart {
+                    workspace: W::default(),
+                    bytes: 0,
+                    next: None,
+                })
+            });
+            Some(f.take()?(Some(part)))
+        })
     });
     match ran {
         Ok(Some(result)) => result,
@@ -1161,8 +1182,10 @@ pub fn unlent_prime_gemm_calls() -> usize {
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 pub fn with_prime_gemm_scratch_borrowed<R>(check: impl FnOnce() -> R) -> R {
     PRIME_GEMM_SCRATCH.with(|slot| {
-        let _held = slot.borrow_mut();
-        check()
+        scoped(slot, None, |part| {
+            assert!(part.is_some(), "prime scratch already borrowed");
+            check()
+        })
     })
 }
 
@@ -1175,10 +1198,14 @@ pub fn with_prime_gemm_scratch_borrowed<R>(check: impl FnOnce() -> R) -> R {
 #[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
 #[must_use]
 pub fn prime_gemm_scratch_bytes() -> usize {
-    PRIME_GEMM_SCRATCH.with_borrow_mut(|part| {
-        part.storage
-            .as_deref_mut()
-            .map_or(0, |s| s.workspace.idle_buffer_bytes())
+    PRIME_GEMM_SCRATCH.with(|slot| {
+        scoped(slot, None, |part| {
+            part.as_mut()
+                .expect("prime scratch already borrowed")
+                .storage
+                .as_deref_mut()
+                .map_or(0, |s| s.workspace.idle_buffer_bytes())
+        })
     })
 }
 
@@ -2990,10 +3017,11 @@ fn fold_signed<B: FiniteField>(
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum BaseBatch {
+    #[default]
     Outside,
-    Parallel,
+    Parallel(usize),
     PrimeMultiWave,
 }
 
@@ -3021,37 +3049,52 @@ pub(crate) fn in_multi_wave_base_batch() -> bool {
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
-pub(crate) fn with_base_batch<T>(prime_multi_wave: bool, multiply: impl FnOnce() -> T) -> T {
-    struct Restore(BaseBatch);
-
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            BASE_BATCH.set(self.0);
-        }
-    }
-
+pub(crate) fn with_base_batch<T>(
+    prime_multi_wave: bool,
+    workers: usize,
+    multiply: impl FnOnce() -> T,
+) -> T {
     let batch = if prime_multi_wave {
         BaseBatch::PrimeMultiWave
     } else {
-        BaseBatch::Parallel
+        BaseBatch::Parallel(workers)
     };
-    let _restore = Restore(BASE_BATCH.replace(batch));
-    multiply()
+    BASE_BATCH.with(|slot| {
+        scoped(slot, batch, |_| {
+            RETENTION_DISABLED.with(|flag| scoped(flag, true, |_| multiply()))
+        })
+    })
+}
+
+/// Workers available to one member of the current ordered batch.
+#[cfg(all(feature = "parallel", feature = "simd", not(verify_lean)))]
+pub(crate) fn base_product_workers() -> usize {
+    match BASE_BATCH.get() {
+        BaseBatch::Outside => rayon::current_num_threads(),
+        BaseBatch::Parallel(workers) => workers,
+        BaseBatch::PrimeMultiWave => 1,
+    }
 }
 
 #[cfg(all(test, feature = "parallel", not(verify_lean)))]
 #[test]
 fn base_batch_restores_context_on_unwind() {
     assert!(!in_parallel_base_batch());
-    with_base_batch(true, || {
+    assert!(!RETENTION_DISABLED.get());
+    with_base_batch(true, 1, || {
         assert!(in_parallel_base_batch());
         #[cfg(feature = "simd")]
         assert!(in_multi_wave_base_batch());
+        #[cfg(feature = "simd")]
+        assert_eq!(base_product_workers(), 1);
+        assert!(RETENTION_DISABLED.get());
         let panic = std::panic::catch_unwind(|| {
-            with_base_batch(false, || {
+            with_base_batch(false, 2, || {
                 assert!(in_parallel_base_batch());
                 #[cfg(feature = "simd")]
                 assert!(!in_multi_wave_base_batch());
+                #[cfg(feature = "simd")]
+                assert_eq!(base_product_workers(), 2);
                 std::panic::resume_unwind(Box::new(()));
             });
         });
@@ -3059,8 +3102,12 @@ fn base_batch_restores_context_on_unwind() {
         assert!(in_parallel_base_batch());
         #[cfg(feature = "simd")]
         assert!(in_multi_wave_base_batch());
+        #[cfg(feature = "simd")]
+        assert_eq!(base_product_workers(), 1);
+        assert!(RETENTION_DISABLED.get());
     });
     assert!(!in_parallel_base_batch());
+    assert!(!RETENTION_DISABLED.get());
 }
 
 /// Runs independent base GEMMs in the caller's pool and returns their results in pair order.
@@ -3089,9 +3136,11 @@ pub(crate) fn parallel_base_products_dispatch<B: FiniteField>(
 ) -> Vec<FieldMatrix<B>> {
     use rayon::prelude::*;
 
+    let pool = rayon::current_num_threads();
+    let workers = (pool / pairs.len().max(1)).max(1);
     let prime_multi_wave = cfg!(feature = "simd")
         && B::CONCURRENT_PANEL_PRODUCTS.is_some()
-        && (2..pairs.len()).contains(&rayon::current_num_threads());
+        && (2..pairs.len()).contains(&pool);
     #[cfg(test)]
     let omit_loan = super::matrix::gemm_loan_is_omitted();
     let product = |(&(a, b), parts): (
@@ -3103,10 +3152,7 @@ pub(crate) fn parallel_base_products_dispatch<B: FiniteField>(
         let multiply = || super::matrix::with_gemm_loan_mode(omit_loan, multiply);
         // Nested extension products check out no idle part of the worker:
         // they run on the lent parts or call-local buffers.
-        RETAINED_WORKSPACE.with(|slot| {
-            let _task = slot.try_borrow();
-            with_base_batch(prime_multi_wave, multiply)
-        })
+        with_base_batch(prime_multi_wave, workers, multiply)
     };
     let batch = || match parts {
         Some(parts) => {

@@ -1137,6 +1137,24 @@ fn core_codec_rejects_compiled_choices_as_profile_keys() {
 }
 
 #[test]
+fn m31_gemm_row_grain_round_trips_and_rejects_zero() {
+    let body = |rows| {
+        serde_json::from_value(serde_json::json!({"gemm": {"m31_gemm_row_grain": rows}})).unwrap()
+    };
+    let input: CanonicalValue = body(3);
+    let section = CoreTuningCodec::decode_body(input.clone()).unwrap();
+    assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), input);
+    assert!(matches!(
+        CoreTuningCodec::decode_body(body(0)),
+        Err(SectionError::SelectorOutOfRange {
+            family: "gemm",
+            field: "m31_gemm_row_grain",
+            value: 0
+        })
+    ));
+}
+
+#[test]
 fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
     use std::num::NonZeroUsize;
 

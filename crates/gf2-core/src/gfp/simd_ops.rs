@@ -463,6 +463,67 @@ fn m31_pack_panel<const P: u64>(
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
+fn m31_row_grain(m: usize, depth: usize, cols: usize) -> usize {
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = (depth, cols);
+        m
+    }
+    #[cfg(feature = "parallel")]
+    {
+        // Amortize each fork over at least an L2's worth of word products.
+        let requested = tuning::active().gemm().m31_gemm_row_grain();
+        let words = (tuning::host_caches().l2 / size_of::<u32>()).max(1);
+        let floor = words
+            .div_ceil(depth.saturating_mul(cols))
+            .next_multiple_of(M31_GEMM_ROWS);
+        let groups = m / floor;
+        if requested.is_none() && groups < 2 {
+            return m;
+        }
+        let workers = crate::field::panel_gemm::base_product_workers();
+        if workers <= 1 {
+            return m;
+        }
+        if let Some(rows) = requested {
+            let grain = rows.get().min(m);
+            return if crate::field::panel_gemm::in_parallel_base_batch() {
+                grain.max(m.div_ceil(workers))
+            } else {
+                grain
+            };
+        }
+        m.div_ceil(groups.min(workers))
+            .next_multiple_of(M31_GEMM_ROWS)
+            .min(m)
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline]
+fn m31_rows<const P: u64>(
+    grain: usize,
+    n: usize,
+    out: &mut [Fp<P>],
+    acc: &mut [u32],
+    apply: impl Fn(usize, &mut [Fp<P>], &mut [u32]) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    if grain < out.len() / n {
+        use rayon::prelude::*;
+        return crate::field::matrix::exclude_pool_waits(|| {
+            out.par_chunks_mut(grain * n)
+                .zip_eq(acc.par_chunks_mut(grain * M31_GEMM_STRIP))
+                .enumerate()
+                .for_each(|(i, (rows, acc))| apply(i * grain, rows, acc));
+        });
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = (grain, n);
+    apply(0, out, acc);
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
 pub(super) fn fp_m31_try_gemm<const P: u64>(
     a: &[Fp<P>],
     rhs: RightOperand<'_, Fp<P>>,
@@ -509,14 +570,23 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
         let g = M31_GEMM_STRIP;
         match plan.traversal {
             M31GemmTraversal::Strips { slab_depth } => {
+                let grain = m31_row_grain(m, k, g);
                 for col in (0..n).step_by(g) {
                     let live = (n - col).min(g);
-                    acc.fill(0);
                     m31_pack_panel(right, rhs, (k, n), 0, col, live, k);
-                    for (slab, rhs) in right.chunks(slab_depth * g).enumerate() {
-                        plan.apply_slab(fns, &left[slab * slab_depth..], k, rhs, acc);
-                    }
-                    m31_scatter_strip(out, acc, n, col, live);
+                    m31_rows(grain, n, out, acc, |start, out, acc| {
+                        acc.fill(0);
+                        for (slab, rhs) in right.chunks(slab_depth * g).enumerate() {
+                            plan.apply_slab(
+                                fns,
+                                &left[start * k + slab * slab_depth..],
+                                k,
+                                rhs,
+                                acc,
+                            );
+                        }
+                        m31_scatter_strip(out, acc, n, col, live);
+                    });
                 }
             }
             M31GemmTraversal::Panels { fringe_depth } => {
@@ -550,6 +620,7 @@ fn m31_gemm_panels<const P: u64>(
 ) {
     let (left, right, acc) = scratch;
     let g = M31_GEMM_STRIP;
+    let grain = m31_row_grain(out.len() / n, plan.packed_depth, plan.panel_cols);
     for panel in (0..n).step_by(plan.panel_cols) {
         let cols = plan.panel_cols.min(n - panel);
         let packed_depth = if cols == plan.panel_cols {
@@ -562,17 +633,19 @@ fn m31_gemm_panels<const P: u64>(
             let strip_words = depth * g;
             let packed = &mut right[..cols.div_ceil(g) * strip_words];
             m31_pack_panel(packed, rhs, (k, n), inner, panel, cols, depth);
-            for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
-                let col = panel + j * g;
-                let live = (cols - j * g).min(g);
-                if inner == 0 {
-                    acc.fill(0);
-                } else {
-                    m31_pack_strip(acc, out, n, col, live);
+            m31_rows(grain, n, out, acc, |start, out, acc| {
+                for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
+                    let col = panel + j * g;
+                    let live = (cols - j * g).min(g);
+                    if inner == 0 {
+                        acc.fill(0);
+                    } else {
+                        m31_pack_strip(acc, out, n, col, live);
+                    }
+                    plan.apply_slab(fns, &left[start * k + inner..], k, strip, acc);
+                    m31_scatter_strip(out, acc, n, col, live);
                 }
-                plan.apply_slab(fns, &left[inner..], k, strip, acc);
-                m31_scatter_strip(out, acc, n, col, live);
-            }
+            });
         }
     }
 }
@@ -623,14 +696,30 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
             *dst = src.raw_storage() as u32;
         }
 
-        for i in 0..m {
-            let a_row = &a_u32[i * k..(i + 1) * k];
-            for j in 0..n {
-                let bt_row = &bt_u32[j * k..(j + 1) * k];
-                let dot = (fns.m31_batch_dot_fn)(a_row, bt_row);
-                out[i * n + j] = Fp::<P>::from_raw_storage(dot as u64);
+        let apply = |start: usize, rows: &mut [Fp<P>]| {
+            for (row, a_row) in rows
+                .chunks_exact_mut(n)
+                .zip(a_u32[start * k..].chunks_exact(k))
+            {
+                for (cell, bt_row) in row.iter_mut().zip(bt_u32.chunks_exact(k)) {
+                    let dot = (fns.m31_batch_dot_fn)(a_row, bt_row);
+                    *cell = Fp::<P>::from_raw_storage(dot as u64);
+                }
+            }
+        };
+        #[cfg(all(feature = "parallel", not(verify_lean)))]
+        {
+            use rayon::prelude::*;
+            let grain = m31_row_grain(m, k, n);
+            if grain < m {
+                return crate::field::matrix::exclude_pool_waits(|| {
+                    out.par_chunks_mut(grain * n)
+                        .enumerate()
+                        .for_each(|(i, part)| apply(i * grain, part));
+                });
             }
         }
+        apply(0, out);
     });
     #[cfg(any(test, feature = "test-support"))]
     record_executed_prime_gemm_route(PrimeGemmRoute::Mersenne31Dot);
@@ -4284,6 +4373,24 @@ mod tests {
         check::<7>(63);
         check::<251>(8);
         check::<251>(tuning::active().prime_route().f32_min_cols());
+    }
+
+    #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn mersenne31_grain_respects_product_share() {
+        use crate::field::panel_gemm::with_base_batch;
+
+        let depth = tuning::host_caches().l2;
+        let rows = 17 * M31_GEMM_ROWS;
+        with_base_batch(false, 1, || {
+            assert_eq!(m31_row_grain(rows, depth, 1), rows);
+        });
+        with_base_batch(false, 3, || {
+            let grain = m31_row_grain(rows, depth, 1);
+            assert_eq!(rows.div_ceil(grain), 3);
+            assert_eq!(grain % M31_GEMM_ROWS, 0);
+            assert_eq!(m31_row_grain(M31_GEMM_ROWS, 1, 1), M31_GEMM_ROWS);
+        });
     }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]

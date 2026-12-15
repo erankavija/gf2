@@ -1040,7 +1040,7 @@ mod tests {
                 tiny.m
             );
             for multi_wave in [false, true] {
-                with_base_batch(multi_wave, || {
+                with_base_batch(multi_wave, 1, || {
                     assert_eq!(forced(), tiny.m);
                     assert_eq!(row_grain(&large, blocking, 32, None), large.m);
                 });
