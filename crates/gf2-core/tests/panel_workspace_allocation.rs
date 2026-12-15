@@ -658,6 +658,46 @@ fn serial_products(bound: usize) {
     on_serial_worker(check_both);
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn elimination_call_allocations_are_independent_of_pool_width() {
+    type F = Gf256<Poly11d>;
+
+    fn cold<R>(call: impl FnOnce() -> R) -> (u64, u64) {
+        release_thread_scratch();
+        let requests = count(call).1;
+        (requests.allocations, requests.reallocations)
+    }
+
+    // Exercise a byte workspace larger than a divided cache share. Keep
+    // scalar-only builds small enough for the fast suite.
+    let n = if gf2_core::gf2m::gf256_gemm_strip() > 1 {
+        2048
+    } else {
+        128
+    };
+    let a = FieldMatrix::<F>::identity(n);
+    let b = gf2_core::field::FieldVec::zeros(n);
+    let requests = |workers| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                FieldMatrix::<F>::identity(32).inv().unwrap();
+                (
+                    cold(|| a.inv().unwrap()),
+                    cold(|| a.solve(&b).unwrap()),
+                    cold(|| a.solve_batch(&a).unwrap()),
+                )
+            })
+    };
+    let serial = requests(1);
+    for workers in [2, 12] {
+        assert_eq!(requests(workers), serial, "{workers} workers");
+    }
+}
+
 // At global pool width one the external default is the whole last-level
 // cache, so a product whose workspace fits keeps it between calls. The cold
 // call's requests bound the workspace from above.

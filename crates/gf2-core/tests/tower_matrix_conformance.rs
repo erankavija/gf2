@@ -91,6 +91,11 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T)
         let a = field_matrix_with_rank_from_seed(&F::zero(), 3, 3, rank, 23);
         let ta = mapped(&a);
         let x = FieldVec::from(a.row(1).to_vec());
+        let rhs = field_matrix_from_seed(&F::zero(), 3, 2, 41);
+        assert_eq!(
+            ta.solve_batch(&mapped(&rhs)),
+            a.solve_batch(&rhs).as_ref().map(&mapped)
+        );
         assert_eq!(ta.inv(), a.inv().as_ref().map(&mapped));
         assert_eq!(
             ta.solve(&x.map(|&v| embed(v))),
@@ -293,6 +298,7 @@ fn check_entries(n: usize, flat: bool) {
     expect_route!(flat, a.rref_with_transform());
     expect_route!(flat, a.inv());
     expect_route!(flat, a.solve(&b));
+    expect_route!(flat, a.solve_batch(&a));
     expect_route!(flat, a.charpoly());
     expect_route!(flat, a.minpoly());
     expect_route!(flat, csr.matvec(&b));
