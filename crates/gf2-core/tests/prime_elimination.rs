@@ -222,17 +222,22 @@ fn check_without_byte_lane(min_order: usize) {
         let identity = FieldMatrix::identity(n);
         let ((rref, x, inverse, echelon), observed) =
             observe_gemm(|| (a.rref(), a.solve(&b), a.inv(), a.echelon_form()));
-        let products = observed.prime_route().is_some() || !observed.tiles().is_empty();
+        let products = !observed.tiles().is_empty();
+        #[cfg(feature = "simd")]
+        let products = products || observed.prime_route().is_some();
         assert_eq!(products, !resident, "GF({P})");
         assert_eq!(rref, (direct_rref_oracle_fp(&a), n));
         assert_eq!(a.matvec(&x.expect("full rank")), b);
         assert_eq!(gemm(&a, &inverse.expect("full rank")), identity);
         assert_eq!(echelon.1, n);
     }
-    let resident = min_order == 0 && cfg!(feature = "simd") && {
+    #[cfg(feature = "simd")]
+    let resident = min_order == 0 && {
         let a = fp_matrix_from_seed::<1000003>(SELECTOR_ORDER, SELECTOR_ORDER, 7);
         observe_gemm(|| a.rref()).1.prime_route().is_none()
     };
+    #[cfg(not(feature = "simd"))]
+    let resident = false;
     routes::<7>(resident);
     routes::<31>(resident);
     routes::<251>(resident);
