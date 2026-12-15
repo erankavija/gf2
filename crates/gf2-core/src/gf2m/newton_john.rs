@@ -421,6 +421,7 @@ impl Plan {
 
 struct GroupedPlan {
     coefficients: usize,
+    entries: usize,
     group_depth: usize,
     groups: usize,
     entry_bytes: usize,
@@ -436,14 +437,39 @@ impl GroupedPlan {
         options: SkinnyOutputGemm,
         caches: HostCaches,
     ) -> Option<Self> {
-        // Each pair fills a byte index with two equal-width coefficients.
-        let coefficients = 2;
-        if n == 0
-            || coefficients * packing.degree != u8::BITS as usize
-            || options.route == SkinnyOutputRoute::Baseline
-        {
+        if n == 0 || options.route == SkinnyOutputRoute::Baseline {
             return None;
         }
+        let max_coefficients = u8::BITS as usize / packing.degree;
+        if max_coefficients == 1 {
+            let plan = Self::with_coefficients(n, packing, 1, options, caches)?;
+            return (options.route == SkinnyOutputRoute::ForceSkinny || plan.beats_split_lookup(n))
+                .then_some(plan);
+        }
+        (2..=max_coefficients)
+            .rev()
+            .find_map(|g| Self::with_coefficients(n, packing, g, options, caches))
+    }
+
+    fn beats_split_lookup(&self, n: usize) -> bool {
+        let tiles = n.div_ceil(self.tile_cols) as u128;
+        let slabs = self.groups.div_ceil(self.group_depth) as u128;
+        let n = n as u128;
+        // Logical bytes per tile, after cancelling one square dimension:
+        // one entry and key per selection, three entries per build, two per slab pass.
+        let entry_traffic = n + 3 * self.entries as u128 + 2 * slabs;
+        let tiled = tiles * (self.entry_bytes as u128 * entry_traffic + n);
+        // The byte product looks up a low and a high nibble for each result lane.
+        tiled < 2 * n * n
+    }
+
+    fn with_coefficients(
+        n: usize,
+        packing: &Packing,
+        coefficients: usize,
+        options: SkinnyOutputGemm,
+        caches: HostCaches,
+    ) -> Option<Self> {
         let entries = 1 << (coefficients * packing.degree);
         #[cfg(feature = "simd")]
         let vector_words = crate::simd::maybe_simd().map_or(1, |bundle| bundle.vector_words);
@@ -458,14 +484,19 @@ impl GroupedPlan {
         let table_bytes = entry_bytes.checked_mul(entries)?;
         let private_bytes = options.max_bytes.map_or(caches.l2, NonZeroUsize::get);
         let slab_bytes = options.slab_bytes.map_or(caches.l2 / 4, NonZeroUsize::get);
+        let shared = skinny_output_params(packing.degree, caches);
         let limits = SkinnyOutputParams {
             // Charge two reads and a store per entry against the saved lookups.
-            min_rows: (3 * entries) / (coefficients - 1),
+            min_rows: if coefficients == 1 {
+                shared.min_rows
+            } else {
+                (3 * entries).div_ceil(coefficients - 1)
+            },
             max_cols: usize::MAX,
             cols_per_group: tile_cols,
             bytes_per_group: table_bytes,
             max_bytes: slab_bytes,
-            ..skinny_output_params(packing.degree, caches)
+            ..shared
         };
         if options.route == SkinnyOutputRoute::Auto
             && (!limits.admits_minima((n, n, n), options)
@@ -477,7 +508,11 @@ impl GroupedPlan {
 
         // Keep the high-coefficient multiples, slab, right input strips and at
         // least one accumulator row with its slab indices in private cache.
-        let high_bytes = packing.order.checked_mul(entry_bytes)?;
+        let high_bytes = if coefficients > 1 {
+            packing.order.checked_mul(entry_bytes)?
+        } else {
+            0
+        };
         let available = private_bytes.checked_sub(high_bytes)?;
         let group_bytes = table_bytes.checked_add(coefficients.checked_mul(tile_cols)?)?;
         let groups = n.div_ceil(coefficients);
@@ -496,6 +531,7 @@ impl GroupedPlan {
         Layout::array::<u8>(n.checked_mul(groups)?).ok()?;
         Some(Self {
             coefficients,
+            entries,
             group_depth,
             groups,
             entry_bytes,
@@ -503,6 +539,35 @@ impl GroupedPlan {
             block_rows,
             table_allocation,
         })
+    }
+
+    fn pack_indices<const G: usize, Cfg: Gf2mWideConfig<1>>(
+        &self,
+        a: &[Gf2mByte<Cfg>],
+        n: usize,
+        indices: &mut [u8],
+    ) {
+        let index = |digits: &[u8; G]| digits.iter().rev().fold(0, |key, &d| (key << Cfg::M) | d);
+        for start in (0..self.groups).step_by(self.group_depth) {
+            let depth = self.group_depth.min(self.groups - start);
+            let slab = &mut indices[start * n..(start + depth) * n];
+            let first = start * G;
+            let end = n.min((start + depth) * G);
+            for (src, dst) in Gf2mByte::as_byte_slice(a)
+                .chunks_exact(n)
+                .zip(slab.chunks_exact_mut(depth))
+            {
+                let (groups, tail) = src[first..end].as_chunks::<G>();
+                for (digits, key) in groups.iter().zip(dst.iter_mut()) {
+                    *key = index(digits);
+                }
+                if !tail.is_empty() {
+                    let mut padded = [0; G];
+                    padded[..tail.len()].copy_from_slice(tail);
+                    dst[groups.len()] = index(&padded);
+                }
+            }
+        }
     }
 
     fn product<Cfg: Gf2mWideConfig<1>>(
@@ -516,32 +581,26 @@ impl GroupedPlan {
     ) {
         let words = self.entry_bytes / WORD_BYTES;
         let order = 1 << Cfg::M;
-        let entries = order * order;
-        let table_words = words * entries;
+        let table_words = words * self.entries;
         indices.resize(n * self.groups, 0);
-        for start in (0..self.groups).step_by(self.group_depth) {
-            let depth = self.group_depth.min(self.groups - start);
-            let slab = &mut indices[start * n..(start + depth) * n];
-            let first = start * self.coefficients;
-            let end = n.min((start + depth) * self.coefficients);
-            for (src, dst) in Gf2mByte::as_byte_slice(a)
-                .chunks_exact(n)
-                .zip(slab.chunks_exact_mut(depth))
-            {
-                let (pairs, tail) = src[first..end].as_chunks::<2>();
-                for (&[lo, hi], index) in pairs.iter().zip(dst.iter_mut()) {
-                    *index = lo | (hi << Cfg::M);
-                }
-                if let [lo] = tail {
-                    dst[pairs.len()] = *lo;
-                }
-            }
+        match self.coefficients {
+            1 => self.pack_indices::<1, _>(a, n, indices),
+            2 => self.pack_indices::<2, _>(a, n, indices),
+            3 => self.pack_indices::<3, _>(a, n, indices),
+            4 => self.pack_indices::<4, _>(a, n, indices),
+            _ => unreachable!("byte indices hold at most four extension-field coefficients"),
         }
-
         let mut storage = vec![0u64; self.table_allocation];
         let offset = storage.as_ptr().align_offset(self.entry_bytes);
         let tables = &mut storage[offset..];
-        let mut high = vec![0; order * words];
+        let mut high = vec![
+            0;
+            if self.coefficients > 1 {
+                order * words
+            } else {
+                0
+            }
+        ];
         let mut sums = vec![0; n * words];
         let accumulate = resolve_xor_table_rows_accumulate(words);
         for col in (0..n).step_by(self.tile_cols) {
@@ -553,11 +612,14 @@ impl GroupedPlan {
                 for (g, table) in (start..).zip(tables.chunks_exact_mut(table_words)) {
                     let p = g * self.coefficients;
                     let row = |r: usize| &b[r * n + col..][..cols];
-                    let (low, combined) = table.split_at_mut(order * words);
-                    Packing::table(w, row(p), low, words);
-                    if p + 1 < n {
-                        Packing::table(w, row(p + 1), &mut high, words);
-                        combine_pair(low, &high, combined, words);
+                    let mut prefix = order * words;
+                    Packing::table(w, row(p), &mut table[..prefix], words);
+                    // A zero-padded index only reaches the populated prefix.
+                    for r in p + 1..n.min(p + self.coefficients) {
+                        Packing::table(w, row(r), &mut high, words);
+                        let (low, combined) = table[..prefix * order].split_at_mut(prefix);
+                        extend_table(low, &high, combined, words);
+                        prefix *= order;
                     }
                 }
                 let slab = &indices[start * n..(start + depth) * n];
@@ -565,7 +627,7 @@ impl GroupedPlan {
                     .chunks_mut(self.block_rows * words)
                     .zip(slab.chunks(self.block_rows * depth))
                 {
-                    accumulate(rows, words, keys, depth, tables, entries);
+                    accumulate(rows, words, keys, depth, tables, self.entries);
                 }
             }
             for (packed, row) in sums.chunks_exact(words).zip(out.chunks_exact_mut(n)) {
@@ -575,7 +637,7 @@ impl GroupedPlan {
     }
 }
 
-fn combine_pair(low: &[u64], high: &[u64], combined: &mut [u64], words: usize) {
+fn extend_table(low: &[u64], high: &[u64], combined: &mut [u64], words: usize) {
     #[inline(always)]
     fn fill(low: &[u64], high: &[u64], combined: &mut [u64], words: usize) {
         for (block, multiple) in combined
@@ -597,7 +659,7 @@ fn combine_pair(low: &[u64], high: &[u64], combined: &mut [u64], words: usize) {
     }
 }
 
-/// Offers the shared plan first, then cache-resident rows or tiled pairs for squares.
+/// Offers the shared plan first, then cache-resident rows or tiled groups for squares.
 pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>>(
     w: TypeWitness<Gf2mByte<Cfg>>,
     a: &[Gf2mByte<Cfg>],
@@ -826,7 +888,7 @@ pub(crate) mod observation {
         Baseline,
         /// The packed Newton–John kernel populated the result.
         NewtonJohn,
-        /// Consecutive coefficients jointly index a packed table.
+        /// A group of one or more coefficients indexes a tiled packed table.
         Grouped {
             /// Number of left coefficients per lookup.
             coefficients: usize,
@@ -863,16 +925,16 @@ pub use observation::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
 mod tests {
     use super::*;
 
-    struct Quartic;
+    struct Config<const DEGREE: usize, const MODULUS: u64>;
 
-    impl Gf2mWideConfig<1> for Quartic {
-        const M: usize = 4;
-        const MODULUS: [u64; 1] = [9];
+    impl<const DEGREE: usize, const MODULUS: u64> Gf2mWideConfig<1> for Config<DEGREE, MODULUS> {
+        const M: usize = DEGREE;
+        const MODULUS: [u64; 1] = [MODULUS];
     }
 
     #[test]
     fn short_rows_widen_from_their_own_words() {
-        type Byte = Gf2mByte<Quartic>;
+        type Byte = Gf2mByte<Config<4, 9>>;
         let words = 8;
         let mut table = vec![u64::MAX; 16 * words];
         for cols in [1, 15, 16, 17, 63, 64, 65] {
@@ -887,37 +949,76 @@ mod tests {
         }
     }
 
+    const CACHES: HostCaches = HostCaches {
+        line: 64,
+        l1d: 32 << 10,
+        l2: 512 << 10,
+    };
+
     #[test]
-    fn forced_pairs_match_wide_across_tile_and_slab_tails() {
-        type Byte = Gf2mByte<Quartic>;
-        type Wide = Gf2mWide<1, Quartic>;
-        let caches = HostCaches {
-            line: 64,
-            l1d: 32 << 10,
-            l2: 512 << 10,
+    fn quadratic_group_width_follows_reuse_and_slab_capacity() {
+        let packing = Packing::new(2, 3);
+        let width = |n, slab_bytes| {
+            let options = SkinnyOutputGemm {
+                slab_bytes: NonZeroUsize::new(slab_bytes),
+                ..SkinnyOutputGemm::default()
+            };
+            GroupedPlan::new(n, &packing, options, CACHES).map(|p| p.coefficients)
         };
+        for (n, expected) in [
+            (47, None),
+            (48, Some(2)),
+            (95, Some(2)),
+            (96, Some(3)),
+            (255, Some(3)),
+            (256, Some(4)),
+        ] {
+            assert_eq!(width(n, CACHES.l2 / 4), expected);
+        }
+        for (entries, expected) in [(256, Some(4)), (255, Some(3)), (63, Some(2)), (15, None)] {
+            assert_eq!(width(1024, entries * CACHES.line), expected);
+        }
+    }
+
+    #[test]
+    fn single_table_reuse_must_cover_slab_passes() {
+        let packing = Packing::new(7, 3);
+        let width = |tables| {
+            let options = SkinnyOutputGemm {
+                slab_bytes: NonZeroUsize::new(tables * packing.order * CACHES.line),
+                ..SkinnyOutputGemm::default()
+            };
+            GroupedPlan::new(1024, &packing, options, CACHES).map(|p| p.coefficients)
+        };
+        assert_eq!(width(1), None);
+        assert_eq!(width(8), Some(1));
+    }
+
+    fn check_forced_groups<Cfg: Gf2mWideConfig<1>>(coefficients: usize) {
+        let packing = Packing::new(Cfg::M, Cfg::MODULUS[0]);
+        let table_bytes = (1 << (Cfg::M * coefficients)) * CACHES.line;
         let options = SkinnyOutputGemm {
             route: SkinnyOutputRoute::ForceSkinny,
-            // Two pair tables and a short accumulator block.
-            max_bytes: NonZeroUsize::new(35 << 10),
+            slab_bytes: NonZeroUsize::new(2 * table_bytes),
+            max_bytes: NonZeroUsize::new(2 * table_bytes + (4 << 10)),
             ..SkinnyOutputGemm::default()
         };
-        let packing = Packing::new(Quartic::M, Quartic::MODULUS[0]);
-        for n in [0, 1, 15, 16, 17, 63, 64, 65, 256, 257] {
-            let plan = GroupedPlan::new(n, &packing, options, caches);
+        for n in [0, 1, 15, 16, 17, 63, 64, 65, 256, 257, 258, 259] {
+            let plan = GroupedPlan::new(n, &packing, options, CACHES);
             if n == 0 {
                 assert!(plan.is_none());
                 continue;
             }
             let mut seed = 0x9eed_0046;
-            let mut random = || Byte::new(crate::rng::splitmix64(&mut seed) as u8);
+            let mut random = || Gf2mByte::<Cfg>::new(crate::rng::splitmix64(&mut seed) as u8);
             let left: Vec<_> = (0..n * n).map(|_| random()).collect();
-            let mut right = vec![Byte::new(0); n * n];
+            let mut right = vec![Gf2mByte::new(0); n * n];
             for j in 0..n {
                 right[j * n + j] = random();
             }
-            let mut out = vec![Byte::new(15); n * n];
+            let mut out = vec![Gf2mByte::new(15); n * n];
             let plan = plan.unwrap();
+            assert_eq!(plan.coefficients, coefficients);
             if n == 257 {
                 assert!(plan.block_rows < n);
                 assert!(
@@ -935,12 +1036,19 @@ mod tests {
             );
             for (i, dst) in out.iter().enumerate() {
                 let j = i % n;
-                let wide = |x: Byte| Wide::from_u64(u64::from(x.value()));
+                let wide = Gf2mWide::<1, Cfg>::from;
                 assert_eq!(
                     u64::from(dst.value()),
                     (wide(left[i]) * wide(right[j * n + j])).words()[0]
                 );
             }
         }
+    }
+
+    #[test]
+    fn forced_groups_match_wide_across_tile_and_slab_tails() {
+        check_forced_groups::<Config<2, 3>>(4);
+        check_forced_groups::<Config<3, 5>>(2);
+        check_forced_groups::<Config<4, 9>>(2);
     }
 }

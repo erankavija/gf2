@@ -84,8 +84,10 @@ automatic shape and budget limits or select a route explicitly.
   When the right operand fits in half of the private-cache budget, the
   single-coefficient plan derives its column limit and table budget from the
   slab limit, which defaults to half of private L1 data cache. Larger
-  degree-four squares can use tiled tables for pairs of coefficients when
-  reuse amortizes construction and the working set fits. The private-cache
+  squares use the widest group of coefficients that fits a byte index,
+  amortizes table construction and fits the cache budget. When only one
+  coefficient fits a byte, the tiled table must also move fewer bytes
+  than the two nibble lookups per result lane. The private-cache
   budget defaults to the size of private L2, and the grouped table slab
   defaults to a quarter of that cache (@/issue/3eeb57f6).
 - **Degree 8, one-word carrier.** `ForceSkinny` pads eligible short right
