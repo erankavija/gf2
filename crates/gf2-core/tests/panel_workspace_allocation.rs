@@ -685,6 +685,39 @@ fn external_thread_retains_at_global_width_one() {
 }
 
 support::fresh_tuning_test!(
+    padded_byte_products_reuse_the_lent_right_operand,
+    {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_gf256_gemm_padding_lines(std::num::NonZeroUsize::new(1));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        classical_gemm_pack_belongs_to_each_loan();
+        on_serial_worker(|| {
+            warm_byte_schur_and_triangular_leaves_reuse_lent_scratch();
+            type F = Gf256<Poly11d>;
+            let (m, k, n) = (7, 65, 64);
+            let a = vec![F::one(); m * k];
+            let b: Vec<_> = (0..k * n).map(|i| F::new((i % n + 1) as u8)).collect();
+            let mut out = vec![F::zero(); m * n];
+            let mut part = Default::default();
+            for (loan, warm) in [(true, false), (true, true), (false, false)] {
+                out.fill(F::zero());
+                let (ran, requests) = count(|| {
+                    F::try_simd_gemm_row_major(&a, &b, m, k, n, &mut out, loan.then_some(&mut part))
+                });
+                assert!(ran);
+                // Odd k leaves one copy of each repeated row in characteristic two.
+                assert!(out.chunks_exact(n).all(|row| row == &b[..n]));
+                if warm {
+                    assert!(requests.is_zero(), "warm row-major pack: {requests:?}");
+                }
+            }
+        });
+    },
     external_default_retains_child,
     {
         external_default_retains();

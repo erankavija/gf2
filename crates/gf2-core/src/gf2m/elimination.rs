@@ -1,7 +1,7 @@
 //! Byte-packed Schur products over GF(2^8) and elimination leaves over GF(2^4) and GF(2^8).
 
 use super::byte_table::{
-    classical_capability, gemm_bytes, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
+    classical_capability, gemm_packed, GemmPlan, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
 use super::newton_john::{PackedResidue, TypeWitness};
 use super::wide_config::scalar_dispatch;
@@ -23,6 +23,15 @@ pub(super) trait ByteCarrier: PackedResidue {
     #[inline]
     fn in_field(&self, _w: Self::Witness<'_>) -> bool {
         true
+    }
+
+    fn append_row(w: Self::Witness<'_>, row: &[Self], packed: &mut Vec<u8>) -> bool {
+        let mut in_field = true;
+        packed.extend(row.iter().map(|v| {
+            in_field &= v.in_field(w);
+            v.byte()
+        }));
+        in_field
     }
 
     /// Stores, or with `ADD` accumulates, the element numbered `byte`.
@@ -70,6 +79,10 @@ impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
     }
     fn element(_: TypeWitness<Self>, byte: u8) -> Self {
         Self::new(byte)
+    }
+    fn append_row(_: TypeWitness<Self>, row: &[Self], packed: &mut Vec<u8>) -> bool {
+        packed.extend_from_slice(Self::as_byte_slice(row));
+        true
     }
 }
 
@@ -136,14 +149,19 @@ pub(super) fn lent_bytes<F: FiniteField>(
 
 /// Appends the bytes of `view` in row-major order and reports whether every
 /// element belongs to the field `w` identifies.
-fn pack<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>, packed: &mut Vec<u8>) -> bool {
-    packed.reserve(view.rows() * view.cols());
+fn pack<F: ByteCarrier>(
+    w: F::Witness<'_>,
+    view: &MatView<'_, F>,
+    packed: &mut Vec<u8>,
+    padding: usize,
+) -> bool {
+    packed.reserve(view.rows() * (view.cols() + padding));
     let mut in_field = true;
     for i in 0..view.rows() {
-        packed.extend(view.row_slice(i).iter().map(|v| {
-            in_field &= v.in_field(w);
-            v.byte()
-        }));
+        in_field &= F::append_row(w, view.row_slice(i), packed);
+        if padding > 0 {
+            packed.resize(packed.len() + padding, 0);
+        }
     }
     in_field
 }
@@ -167,28 +185,29 @@ pub(super) fn schur<F: ByteCarrier>(
     // Local vectors keep their lengths in registers across the pushes.
     let [mut left, mut right, mut product] = std::mem::take(&mut scratch.bytes);
     left.clear();
-    let mut in_field = pack(w, a, &mut left);
-    // An aligned right operand spares `gemm_bytes` its aligning copy.
-    let strip = crate::gf256_region(false).gemm_strip;
+    let mut in_field = pack(w, a, &mut left, 0);
+    let shape = GemmShape { m, k, n };
+    let blocking = Gf256GemmBlocking::structural();
+    let layout = GemmPlan::new(&shape, blocking, false);
     right.clear();
-    right.reserve(k * n + strip - 1);
-    let offset = right.as_ptr().align_offset(strip);
+    right.reserve(k * layout.stride + (layout.alignment - 1));
+    let offset = right.as_ptr().align_offset(layout.alignment);
     right.resize(offset, 0);
-    in_field &= pack(w, b, &mut right);
+    in_field &= pack(w, b, &mut right, layout.stride - n);
     if !in_field {
         scratch.bytes = [left, right, product];
         return false;
     }
-    // `gemm_bytes` zeroes the product itself.
+    // `gemm_packed` zeroes the product itself.
     product.resize(m * n, 0);
-    gemm_bytes(
+    gemm_packed(
         F::tables(w),
-        &GemmShape { m, k, n },
-        Gf256GemmBlocking::structural(),
+        &shape,
+        blocking,
         &left,
         &right[offset..],
         &mut product,
-        false,
+        layout,
     );
     for i in 0..m {
         for (dst, &p) in out
@@ -452,7 +471,7 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     });
     let mut rhs = std::mem::take(&mut scratch.bytes[0]);
     rhs.clear();
-    if !(a_in_field && pack(w, &b.as_view(), &mut rhs)) {
+    if !(a_in_field && pack(w, &b.as_view(), &mut rhs, 0)) {
         scratch.bytes[0] = rhs;
         return false;
     }

@@ -188,7 +188,7 @@ mod tests {
         "WORD_SUMS_SCRATCH",       // Reusable word-prime matvec residues.
         "INV_COUNT",               // Local arithmetic tally for serial batch tests.
         "MUL_COUNT",               // Local arithmetic tally for serial batch tests.
-        "MULTI_WAVE_BASE_BATCH",   // Scoped input to base product dispatch.
+        "BASE_BATCH",              // Scoped input to base product dispatch.
         "PRIME_GEMM_SCRATCH",      // Reusable base-prime GEMM and matvec buffers.
         "RETAINED_WORKSPACE",      // Retained panel buffers and packed-power cache.
         "SCRATCH",                 // Reusable wide Karatsuba workspace.

@@ -12,8 +12,21 @@ pub(crate) fn pack_transposed_bytes<T>(
     tile: usize,
     byte_of: impl Fn(&T) -> u8,
 ) {
+    pack_transposed_bytes_strided(source, (rows, cols), dest, rows, tile, byte_of);
+}
+
+/// Writes only the logical columns of each destination row.
+pub(crate) fn pack_transposed_bytes_strided<T>(
+    source: &[T],
+    (rows, cols): (usize, usize),
+    dest: &mut [u8],
+    stride: usize,
+    tile: usize,
+    byte_of: impl Fn(&T) -> u8,
+) {
     assert_eq!(rows.checked_mul(cols), Some(source.len()));
-    assert_eq!(source.len(), dest.len());
+    assert!(stride >= rows);
+    assert_eq!(stride.checked_mul(cols), Some(dest.len()));
     if source.is_empty() {
         return;
     }
@@ -24,7 +37,7 @@ pub(crate) fn pack_transposed_bytes<T>(
             for r in r0..r1 {
                 let row = &source[r * cols + c0..r * cols + c1];
                 for (c, value) in (c0..c1).zip(row) {
-                    dest[c * rows + r] = byte_of(value);
+                    dest[c * stride + r] = byte_of(value);
                 }
             }
         }

@@ -521,3 +521,36 @@ fn right_to_left_echelon() {
         });
     }
 }
+
+#[cfg(feature = "parallel")]
+#[path = "support/core_tuning.rs"]
+mod support;
+
+#[cfg(feature = "parallel")]
+support::fresh_tuning_test!(binary_elimination_is_independent_of_row_partition, {
+    use gf2_core::compute::field::run_in_dedicated_parallel_pool;
+    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+    use std::num::NonZeroUsize;
+
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors
+        .gemm
+        .with_gf256_gemm_row_grain(NonZeroUsize::new(3));
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+    let fixture = FieldFixture(BinaryExtension::zero());
+    for order in [0, 1, 63, 64, 65, 129] {
+        for rank in [order, order / 2] {
+            let a = fixture.with_rank(order, order, rank, 881);
+            let compute = || (a.clone().ple(), a.rref(), a.inv());
+            let expected = run_in_dedicated_parallel_pool(1, compute);
+            assert_eq!(expected.0.rank(), rank);
+            assert_eq!(compute(), expected);
+            for workers in [2, 3, 6] {
+                assert_eq!(run_in_dedicated_parallel_pool(workers, compute), expected);
+            }
+        }
+    }
+});

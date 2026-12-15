@@ -2395,9 +2395,22 @@ fn fold_signed<B: FiniteField>(
     }
 }
 
-#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BaseBatch {
+    Outside,
+    Parallel,
+    PrimeMultiWave,
+}
+
+#[cfg(all(feature = "parallel", not(verify_lean)))]
 thread_local! {
-    static MULTI_WAVE_BASE_BATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BASE_BATCH: std::cell::Cell<BaseBatch> = const { std::cell::Cell::new(BaseBatch::Outside) };
+}
+
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub(crate) fn in_parallel_base_batch() -> bool {
+    BASE_BATCH.get() != BaseBatch::Outside
 }
 
 /// Whether the current prime GEMM is part of a batch with `1 < workers < pairs`.
@@ -2405,7 +2418,7 @@ thread_local! {
 pub(crate) fn in_multi_wave_base_batch() -> bool {
     #[cfg(feature = "parallel")]
     {
-        MULTI_WAVE_BASE_BATCH.get()
+        BASE_BATCH.get() == BaseBatch::PrimeMultiWave
     }
     #[cfg(not(feature = "parallel"))]
     {
@@ -2413,38 +2426,47 @@ pub(crate) fn in_multi_wave_base_batch() -> bool {
     }
 }
 
-#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
-fn with_multi_wave_base_batch<T>(multi_wave: bool, multiply: impl FnOnce() -> T) -> T {
-    struct Restore<'a>(&'a std::cell::Cell<bool>, bool);
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub(crate) fn with_base_batch<T>(prime_multi_wave: bool, multiply: impl FnOnce() -> T) -> T {
+    struct Restore(BaseBatch);
 
-    impl Drop for Restore<'_> {
+    impl Drop for Restore {
         fn drop(&mut self) {
-            self.0.set(self.1);
+            BASE_BATCH.set(self.0);
         }
     }
 
-    MULTI_WAVE_BASE_BATCH.with(|flag| {
-        let _restore = Restore(flag, flag.replace(multi_wave));
-        multiply()
-    })
+    let batch = if prime_multi_wave {
+        BaseBatch::PrimeMultiWave
+    } else {
+        BaseBatch::Parallel
+    };
+    let _restore = Restore(BASE_BATCH.replace(batch));
+    multiply()
 }
 
-#[cfg(all(test, feature = "simd", feature = "parallel", not(verify_lean)))]
+#[cfg(all(test, feature = "parallel", not(verify_lean)))]
 #[test]
-fn multi_wave_base_batch_restores_context_on_unwind() {
-    assert!(!in_multi_wave_base_batch());
-    with_multi_wave_base_batch(true, || {
+fn base_batch_restores_context_on_unwind() {
+    assert!(!in_parallel_base_batch());
+    with_base_batch(true, || {
+        assert!(in_parallel_base_batch());
+        #[cfg(feature = "simd")]
         assert!(in_multi_wave_base_batch());
         let panic = std::panic::catch_unwind(|| {
-            with_multi_wave_base_batch(false, || {
+            with_base_batch(false, || {
+                assert!(in_parallel_base_batch());
+                #[cfg(feature = "simd")]
                 assert!(!in_multi_wave_base_batch());
                 std::panic::resume_unwind(Box::new(()));
             });
         });
         assert!(panic.unwrap_err().is::<()>());
+        assert!(in_parallel_base_batch());
+        #[cfg(feature = "simd")]
         assert!(in_multi_wave_base_batch());
     });
-    assert!(!in_multi_wave_base_batch());
+    assert!(!in_parallel_base_batch());
 }
 
 /// Runs independent base GEMMs in the caller's pool and returns their results in pair order.
@@ -2463,8 +2485,9 @@ pub fn parallel_base_products<B: FiniteField>(
 ) -> Vec<FieldMatrix<B>> {
     use rayon::prelude::*;
 
-    #[cfg(feature = "simd")]
-    let multi_wave = (2..pairs.len()).contains(&rayon::current_num_threads());
+    let prime_multi_wave = cfg!(feature = "simd")
+        && B::CONCURRENT_PANEL_PRODUCTS.is_some()
+        && (2..pairs.len()).contains(&rayon::current_num_threads());
     #[cfg(test)]
     let omit_loan = super::matrix::gemm_loan_is_omitted();
     let product = |(&(a, b), parts): (
@@ -2478,11 +2501,7 @@ pub fn parallel_base_products<B: FiniteField>(
         // they run on the lent parts or call-local buffers.
         RETAINED_WORKSPACE.with(|slot| {
             let _task = slot.try_borrow();
-            #[cfg(feature = "simd")]
-            if B::CONCURRENT_PANEL_PRODUCTS.is_some() {
-                return with_multi_wave_base_batch(multi_wave, multiply);
-            }
-            multiply()
+            with_base_batch(prime_multi_wave, multiply)
         })
     };
     let batch = || match parts {

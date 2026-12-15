@@ -1115,6 +1115,38 @@ fn byte_prime_register_block_preserves_explicit_and_omitted_values() {
 }
 
 #[test]
+fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
+    for (name, rows, lines) in [
+        ("gf256_gemm_row_grain", Some(3), None),
+        ("gf256_gemm_padding_lines", None, Some(3)),
+    ] {
+        let body =
+            |value| serde_json::from_value(serde_json::json!({"gemm": { (name): value }})).unwrap();
+        let input: CanonicalValue = body(3);
+        let section = CoreTuningCodec::decode_body(input.clone()).unwrap();
+        assert_eq!(
+            section
+                .gemm()
+                .gf256_gemm_row_grain()
+                .map(std::num::NonZeroUsize::get),
+            rows
+        );
+        assert_eq!(
+            section
+                .gemm()
+                .gf256_gemm_padding_lines()
+                .map(std::num::NonZeroUsize::get),
+            lines
+        );
+        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), input);
+        assert!(matches!(
+            CoreTuningCodec::decode_body(body(0)),
+            Err(SectionError::SelectorOutOfRange { family: "gemm", field, value: 0 }) if field == name
+        ));
+    }
+}
+
+#[test]
 fn panel_gemm_selectors_round_trip_independently() {
     use std::num::NonZeroUsize;
 
@@ -1206,6 +1238,8 @@ fn panel_gemm_selectors_round_trip_independently() {
         let mut selectors = CoreTuning::CONSERVATIVE.selectors().clone();
         selectors.gemm = selectors
             .gemm
+            .with_gf256_gemm_row_grain(NonZeroUsize::new(bytes))
+            .with_gf256_gemm_padding_lines(NonZeroUsize::new(2))
             .with_panel_parallel_batch_cap(NonZeroUsize::new(4))
             .with_panel_parallel_min_vector_chunks(Some(0))
             .with_panel_evaluation_min_operand_bytes(Some(65))

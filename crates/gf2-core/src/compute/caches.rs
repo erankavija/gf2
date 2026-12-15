@@ -13,6 +13,40 @@ pub struct HostCaches {
     pub line: usize,
 }
 
+/// Mapping of consecutive cache lines to L2 sets. Each set holds `ways` lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct L2Geometry {
+    pub(crate) line: usize,
+    pub(crate) sets: usize,
+    pub(crate) ways: usize,
+}
+
+impl L2Geometry {
+    fn from_sysfs(
+        size: usize,
+        mut field: impl FnMut(&'static str) -> Option<String>,
+    ) -> Option<Self> {
+        let mut value = |key| field(key)?.parse::<usize>().ok().filter(|&v| v > 0);
+        let line = value("coherency_line_size")?;
+        let sets = value("number_of_sets")?;
+        let ways = value("ways_of_associativity")?;
+        (line.is_power_of_two() && line.checked_mul(sets)?.checked_mul(ways)? == size)
+            .then_some(Self { line, sets, ways })
+    }
+
+    fn fallback(caches: HostCaches) -> Self {
+        // Use the L1 line size and the eight-way L2 of the fallback cache model.
+        let line = if caches.line.is_power_of_two() {
+            caches.line
+        } else {
+            HostCaches::FALLBACK.line
+        };
+        let ways = 8;
+        let sets = (caches.l2 / line / ways).max(1);
+        Self { line, sets, ways }
+    }
+}
+
 impl HostCaches {
     const FALLBACK: Self = Self {
         l1d: 32 << 10,
@@ -62,12 +96,16 @@ impl HostCaches {
         Self::detected().1.per_core
     }
 
-    fn detected() -> &'static (Self, LastLevelCache) {
-        static CACHES: OnceLock<(HostCaches, LastLevelCache)> = OnceLock::new();
+    pub(crate) fn l2_geometry() -> L2Geometry {
+        Self::detected().2
+    }
+
+    fn detected() -> &'static (Self, LastLevelCache, L2Geometry) {
+        static CACHES: OnceLock<(HostCaches, LastLevelCache, L2Geometry)> = OnceLock::new();
         CACHES.get_or_init(Self::detect_uncached)
     }
 
-    fn detect_uncached() -> (Self, LastLevelCache) {
+    fn detect_uncached() -> (Self, LastLevelCache, L2Geometry) {
         let entries = std::fs::read_dir("/sys/devices/system/cpu/cpu0/cache")
             .map(|entries| {
                 entries
@@ -105,8 +143,9 @@ impl LastLevelCache {
 fn detect_from_entries(
     entries: Vec<std::path::PathBuf>,
     mut read: impl FnMut(&std::path::Path) -> Option<String>,
-) -> (HostCaches, LastLevelCache) {
+) -> (HostCaches, LastLevelCache, L2Geometry) {
     let mut caches = HostCaches::FALLBACK;
+    let mut geometry = None;
     let mut last_level: Option<(usize, bool, Option<usize>, Option<String>)> = None;
     // An entry whose level or type is unreadable could be the last level, so
     // the last level is then unknown.
@@ -138,7 +177,10 @@ fn detect_from_entries(
                     caches.line = line;
                 }
             }
-            (2, Some("Unified" | "Data"), Some(size)) => caches.l2 = size,
+            (2, Some("Unified" | "Data"), Some(size)) => {
+                caches.l2 = size;
+                geometry = L2Geometry::from_sysfs(size, &mut field);
+            }
             _ => {}
         }
         if matches!(cache_type.as_deref(), Some("Data" | "Unified")) {
@@ -154,8 +196,9 @@ fn detect_from_entries(
         }
     }
 
+    let geometry = geometry.unwrap_or_else(|| L2Geometry::fallback(caches));
     let Some((_, _, size, shared_cpus)) = last_level.filter(|_| !unclassified) else {
-        return (caches, LastLevelCache::default());
+        return (caches, LastLevelCache::default(), geometry);
     };
     let sharing_cores = shared_cpus
         .as_deref()
@@ -169,6 +212,7 @@ fn detect_from_entries(
     (
         caches,
         LastLevelCache::new(size.unwrap_or(0), sharing_cores),
+        geometry,
     )
 }
 
@@ -243,10 +287,54 @@ mod tests {
 
     #[test]
     fn missing_cache_metadata_uses_fallbacks_and_zero_for_unknown_values() {
-        let (caches, last) = detect_from_entries(vec![path("index0")], |_| None);
+        let (caches, last, _) = detect_from_entries(vec![path("index0")], |_| None);
         assert_eq!(caches.l1d, HostCaches::FALLBACK.l1d);
         assert_eq!(caches.l2, HostCaches::FALLBACK.l2);
         assert_eq!(last, LastLevelCache::default());
+    }
+
+    #[test]
+    fn l2_geometry_uses_complete_consistent_second_level_metadata() {
+        let entry = path("index2");
+        let detect = |sets: Option<&str>, ways: &str| {
+            detect_from_entries(vec![entry.clone()], |file| {
+                let value = match file.file_name()?.to_str()? {
+                    "level" => "2",
+                    "type" => "Unified",
+                    "size" => "512K",
+                    "coherency_line_size" => "128",
+                    "number_of_sets" => sets?,
+                    "ways_of_associativity" => ways,
+                    _ => return None,
+                };
+                Some(value.to_owned())
+            })
+            .2
+        };
+        assert_eq!(
+            detect(Some("1024"), "4"),
+            L2Geometry {
+                line: 128,
+                sets: 1024,
+                ways: 4
+            }
+        );
+        let fallback = L2Geometry {
+            line: 64,
+            sets: 1024,
+            ways: 8,
+        };
+        let oversized = usize::MAX.to_string();
+        for sets in [
+            None,
+            Some("0"),
+            Some("512"),
+            Some("invalid"),
+            Some(oversized.as_str()),
+        ] {
+            assert_eq!(detect(sets, "4"), fallback);
+        }
+        assert_eq!(detect(Some("1024"), "0"), fallback);
     }
 
     #[test]
@@ -254,24 +342,25 @@ mod tests {
         let l2 = path("index2");
         let unknown = path("index3");
         for missing in ["level", "type"] {
-            let (caches, last) = detect_from_entries(vec![l2.clone(), unknown.clone()], |file| {
-                if let Ok(field) = file.strip_prefix(&l2) {
-                    return match field.to_str()? {
-                        "type" => Some("Unified".into()),
-                        "level" => Some("2".into()),
-                        "size" => Some("512K".into()),
-                        "shared_cpu_list" => Some("0".into()),
+            let (caches, last, _) =
+                detect_from_entries(vec![l2.clone(), unknown.clone()], |file| {
+                    if let Ok(field) = file.strip_prefix(&l2) {
+                        return match field.to_str()? {
+                            "type" => Some("Unified".into()),
+                            "level" => Some("2".into()),
+                            "size" => Some("512K".into()),
+                            "shared_cpu_list" => Some("0".into()),
+                            _ => None,
+                        };
+                    }
+                    let field = file.strip_prefix(&unknown).ok()?.to_str()?;
+                    match field {
+                        "type" if missing != "type" => Some("Unified".into()),
+                        "level" if missing != "level" => Some("3".into()),
+                        "size" => Some("32M".into()),
                         _ => None,
-                    };
-                }
-                let field = file.strip_prefix(&unknown).ok()?.to_str()?;
-                match field {
-                    "type" if missing != "type" => Some("Unified".into()),
-                    "level" if missing != "level" => Some("3".into()),
-                    "size" => Some("32M".into()),
-                    _ => None,
-                }
-            });
+                    }
+                });
             assert_eq!(caches.l2, 512 << 10);
             assert_eq!(last, LastLevelCache::default(), "missing {missing}");
         }
@@ -280,7 +369,7 @@ mod tests {
     #[test]
     fn missing_core_topology_keeps_size_and_reports_zero_sharing() {
         let entry = path("index3");
-        let (caches, last) = detect_from_entries(vec![entry.clone()], |file| {
+        let (caches, last, _) = detect_from_entries(vec![entry.clone()], |file| {
             match file.strip_prefix(&entry).ok()?.to_str()? {
                 "type" => Some("Unified".into()),
                 "level" => Some("3".into()),
@@ -301,7 +390,7 @@ mod tests {
         let entries = ["index0", "index1", "index2", "index3", "uevent"]
             .map(path)
             .to_vec();
-        let (caches, last) = detect_from_entries(entries, |file| {
+        let (caches, last, _) = detect_from_entries(entries, |file| {
             let index = file.parent()?.file_name()?.to_str()?;
             let field = file.file_name()?.to_str()?;
             let value = match (index, field) {
@@ -331,7 +420,7 @@ mod tests {
     #[test]
     fn last_level_size_and_per_core_share_come_from_injected_sysfs_metadata() {
         let entry = path("index3");
-        let (caches, last) = detect_from_entries(vec![entry.clone(), path("uevent")], |file| {
+        let (caches, last, _) = detect_from_entries(vec![entry.clone(), path("uevent")], |file| {
             if let Ok(field) = file.strip_prefix(&entry) {
                 return match field.to_str()? {
                     "type" => Some("Unified".into()),

@@ -27,5 +27,6 @@ mod batch_tests;
 
 pub use backend::ComputeBackend;
 pub use caches::HostCaches;
+pub(crate) use caches::L2Geometry;
 pub use cpu::CpuBackend;
 pub use partition::{for_each_partition, partition_offset, PartitionDispatch};
