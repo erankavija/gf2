@@ -982,6 +982,34 @@ fn mersenne31_profile_without_skinny_output_uses_auto() {
     );
 }
 
+#[cfg(feature = "parallel")]
+#[test]
+fn mersenne31_gemm_fringes_in_each_pool() {
+    type F = Fp<M31>;
+    let cases = [(65, 65, 1), (65, 65, 8), (65, 65, 513)].map(|(m, k, n)| {
+        let a = matrix(m, k, 21, &F::zero(), &coordinate::<M31>);
+        let b = matrix(k, n, 23, &F::zero(), &coordinate::<M31>);
+        let expected = prime_schoolbook(&a, &b);
+        (a, b, expected)
+    });
+    let zero = ConstQuotient::<2, M31Sq>::zero();
+    let element = const_quotient(coordinate::<M31>);
+    let a = matrix(65, 65, 31, &zero, &element);
+    let b = matrix(65, 65, 33, &zero, &element);
+    let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    panel_products::each_pool(|| {
+        gemm_hooks::check(cases.clone(), &F::one());
+        F::with_gemm_scratch(|part| {
+            assert!(part.is_some());
+            F::with_gemm_scratch(|nested| assert!(nested.is_none()));
+            assert_eq!(
+                gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba),
+                expected
+            );
+        });
+    });
+}
+
 fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     #[cfg(all(feature = "simd", not(verify_lean)))]
     use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
