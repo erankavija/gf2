@@ -615,7 +615,10 @@ mod tests {
         let a = BitMatrix::identity(65);
         for words in [1, 3, 4, 5, 8, 9] {
             let b = BitMatrix::random_seeded(65, words * 64 - 1, 42);
-            assert_eq!(multiply(&a, &b), b);
+            assert_eq!(
+                multiply_with_selectors_for_test(&a, &b, conservative_m4rm()),
+                b
+            );
             #[cfg(feature = "parallel")]
             assert_eq!(multiply_parallel_for_test(&a, &b), b);
         }
