@@ -500,13 +500,13 @@ fn check_byte_squares<Cfg: Gf2mWideConfig<1>>(poly: u8) {
             assert_eq!(route.is_some(), reaches_the_hook((m, k, n)));
             assert_eq!(
                 route == Some(Gf256GemmRoute::Karatsuba),
-                workers == 1 && m == k && k == n && matches!(n, 64 | 128),
+                m == k && k == n && matches!(n, 64 | 128),
                 "poly {poly:#x}, {m}×{k}×{n}, {workers} workers"
             );
         }
     };
     #[cfg(feature = "parallel")]
-    for workers in [1, 2, 4, 6, 12] {
+    for workers in [1, 2, 3, 4, 5, 6, 12] {
         gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, || check(workers));
     }
     #[cfg(not(feature = "parallel"))]

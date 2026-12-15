@@ -4,29 +4,70 @@ use super::byte_table::{GemmShape, Gf256GemmBlocking};
 use crate::kernels::ops;
 use crate::BitMatrix;
 
+#[derive(Debug, PartialEq, Eq)]
+enum Schedule {
+    Serial,
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    Parallel,
+}
+
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+fn enough_parallel_work(n: usize, depth: usize, workers: usize) -> bool {
+    const LEAVES: usize = 3usize.pow(u8::BITS.ilog2());
+    // To amortize the serial split and join, budget one inner block per
+    // worker. Double it when the table stride can cause split vector loads.
+    let words = n / 64;
+    let spans = 1 + usize::from(!words.is_multiple_of(ops::resolve_vector_words(words)));
+    workers <= LEAVES && n / workers / spans >= depth
+}
+
 // One byte block spans half the L2 at the chosen depth and ends at a
 // kernel strip. Slicing amortizes conversion once a row spans several blocks.
 #[inline]
-pub(super) fn admitted(shape: &GemmShape, blocking: Gf256GemmBlocking) -> bool {
+fn schedule(shape: &GemmShape, blocking: Gf256GemmBlocking) -> Option<Schedule> {
     let GemmShape { m, k, n } = *shape;
     if m != n || k != n || n == 0 || !n.is_multiple_of(64) {
-        return false;
+        return None;
     }
     let minimum = crate::tuning::active().gemm().gf256_karatsuba_min_order();
     if minimum.map_or(n <= blocking.width(), |order| n < order.get()) {
-        return false;
+        return None;
     }
     #[cfg(all(feature = "parallel", not(verify_lean)))]
-    if crate::field::panel_gemm::in_parallel_base_batch() || rayon::current_num_threads() != 1 {
-        return false;
+    {
+        if crate::field::panel_gemm::in_parallel_base_batch() {
+            return None;
+        }
+        let workers = rayon::current_num_threads();
+        if workers > 1 {
+            return (minimum.is_some() || enough_parallel_work(n, blocking.depth(), workers))
+                .then_some(Schedule::Parallel);
+        }
     }
-    true
+    Some(Schedule::Serial)
 }
 
-pub(super) fn multiply(a: &[u8], b: &[u8], n: usize, modulus: u8, out: &mut [u8]) {
-    product::<false>(a, b, n, modulus, out, |x, y| x * y, || {});
+pub(super) fn try_multiply(
+    shape: &GemmShape,
+    blocking: Gf256GemmBlocking,
+    a: &[u8],
+    b: &[u8],
+    modulus: u8,
+    out: &mut [u8],
+) -> bool {
+    match schedule(shape, blocking) {
+        None => return false,
+        Some(Schedule::Serial) => {
+            product::<false>(a, b, shape.n, modulus, out, |x, y| x * y, || {})
+        }
+        #[cfg(all(feature = "parallel", not(verify_lean)))]
+        Some(Schedule::Parallel) => crate::field::matrix::exclude_pool_waits(|| {
+            product::<true>(a, b, shape.n, modulus, out, |x, y| x * y, || {});
+        }),
+    }
     #[cfg(any(test, feature = "test-support"))]
     super::byte_table::LAST_GF256_GEMM_ROUTE.set(Some(super::Gf256GemmRoute::Karatsuba));
+    true
 }
 
 fn split(a: &[u8], n: usize) -> [BitMatrix; 8] {
@@ -192,19 +233,68 @@ mod tests {
     fn structural_route_starts_after_one_byte_block_in_one_worker() {
         let blocking = Gf256GemmBlocking::structural();
         let boundary = blocking.width() / 64 * 64;
-        let square = |n| admitted(&GemmShape { m: n, k: n, n }, blocking);
+        let square = |n| schedule(&GemmShape { m: n, k: n, n }, blocking);
         let check = || {
-            assert!(!square(boundary));
-            assert!(!square(boundary + 1));
-            assert!(square(boundary + 64));
+            assert_eq!(square(boundary), None);
+            assert_eq!(square(boundary + 1), None);
+            assert_eq!(square(boundary + 64), Some(Schedule::Serial));
             #[cfg(all(feature = "parallel", not(verify_lean)))]
             crate::field::panel_gemm::with_base_batch(false, || {
-                assert!(!square(boundary + 64));
+                assert_eq!(square(boundary + 64), None);
             });
         };
         #[cfg(all(feature = "parallel", not(verify_lean)))]
         crate::compute::field::run_in_dedicated_parallel_pool(1, check);
         #[cfg(any(not(feature = "parallel"), verify_lean))]
         check();
+    }
+
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn parallel_route_requires_work_per_worker_and_skips_base_batches() {
+        use std::num::NonZeroUsize;
+
+        let shape = GemmShape {
+            m: 128,
+            k: 128,
+            n: 128,
+        };
+        let square = |depth, width| {
+            let blocking = Gf256GemmBlocking::new(
+                NonZeroUsize::new(depth).unwrap(),
+                NonZeroUsize::new(width).unwrap(),
+                NonZeroUsize::MIN,
+            );
+            schedule(&shape, blocking)
+        };
+        for workers in [2, 3, 5, 6] {
+            crate::compute::field::run_in_dedicated_parallel_pool(workers, || {
+                assert_eq!(square(1, shape.n), None);
+                assert_eq!(square(shape.k, 64), None);
+                assert_eq!(square(1, 64), Some(Schedule::Parallel));
+                for multi_wave in [false, true] {
+                    crate::field::panel_gemm::with_base_batch(multi_wave, || {
+                        assert_eq!(square(1, 64), None);
+                    });
+                }
+                assert_eq!(square(1, 64), Some(Schedule::Parallel));
+            });
+        }
+    }
+
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn parallel_budget_accounts_for_table_alignment_and_available_leaves() {
+        let vector = ops::resolve_vector_words(usize::MAX);
+        let aligned = 64 * vector;
+        assert!(enough_parallel_work(aligned, aligned / 2, 2));
+        assert!(!enough_parallel_work(aligned, aligned / 2 + 1, 2));
+        if vector > 1 {
+            let partial = aligned + 64;
+            assert!(enough_parallel_work(partial, partial / 4, 2));
+            assert!(!enough_parallel_work(partial, partial / 4 + 1, 2));
+        }
+        assert!(enough_parallel_work(aligned, 1, 27));
+        assert!(!enough_parallel_work(aligned, 1, 28));
     }
 }

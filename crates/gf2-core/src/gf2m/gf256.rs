@@ -377,8 +377,8 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     }
 
     /// Tries Newton–John below degree eight and bit-sliced Karatsuba on
-    /// large degree-eight squares in one worker. All routes, including
-    /// the blocked byte product, read the right operand in row order.
+    /// large degree-eight squares. All routes read the right operand
+    /// in row order, including the blocked byte product.
     fn try_simd_gemm_row_major(
         a: &[Self],
         b: &[Self],
@@ -406,8 +406,16 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         let a = Self::as_byte_slice(a);
         let b = Self::as_byte_slice(b);
         let out = Self::as_byte_slice_mut_unchecked(out);
-        if Self::DEGREE == 8 && super::gf256_karatsuba::admitted(&shape, blocking) {
-            super::gf256_karatsuba::multiply(a, b, n, Cfg::MODULUS[0] as u8, out);
+        if Self::DEGREE == 8
+            && super::gf256_karatsuba::try_multiply(
+                &shape,
+                blocking,
+                a,
+                b,
+                Cfg::MODULUS[0] as u8,
+                out,
+            )
+        {
             return true;
         }
         // An unaligned right operand is copied into the lent buffer.
