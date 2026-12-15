@@ -129,8 +129,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     fn inv_native(&self) -> Option<Self> {
+        let matrix = self.clone();
         EliminationWorkspace::<F>::with(|w, updates| {
-            let held = self.ple_for_solve::<RecordObservations>(&mut w.block, updates);
+            let held = matrix.ple_for_solve::<RecordObservations>(&mut w.block, updates);
             held.inv_in(&mut w.block, updates)
         })
     }
@@ -138,15 +139,14 @@ impl<F: FiniteField> FieldMatrix<F> {
     // Keep factorization scratch live until the solves finish, even if it
     // exceeds the thread's retention bound between calls.
     fn ple_for_solve<O: ObservationPolicy>(
-        &self,
+        self,
         block: &mut Self,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Ple<Self> {
         if self.is_empty() {
-            self.clone().ple_with_policy::<O>(SchurProduct::Fused)
+            self.ple_with_policy::<O>(SchurProduct::Fused)
         } else {
-            self.clone()
-                .ple_in::<O>(SchurProduct::Fused, block, updates)
+            self.ple_in::<O>(SchurProduct::Fused, block, updates)
         }
     }
 
@@ -208,8 +208,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     fn solve_batch_native<O: ObservationPolicy>(&self, b: &Self) -> Option<Self> {
+        let matrix = self.clone();
         EliminationWorkspace::<F>::with(|w, updates| {
-            let held = self.ple_for_solve::<O>(&mut w.block, updates);
+            let held = matrix.ple_for_solve::<O>(&mut w.block, updates);
             held.solve_batch_with_policy::<O>(b, tuning::active().triangular(), updates)
         })
     }
