@@ -4,7 +4,7 @@
 //! differ in integer lane bounds and output reduction. `batch_gemm_fn` uses a
 //! scalar `% p` per cell. `batch_gemm_route_a_fn` uses 32-bit AVX2 Barrett
 //! reduction. The Schur tile accepts packed f32 panels for byte and u16 primes
-//! and returns unreduced sums for updating a strided destination.
+//! and adds their product into a tile of destination residues.
 
 /// Whole-gemm fast path for canonical-residue `Fp<P>` operands with
 /// `P <= 251`, dispatched on AVX2 + FMA3 hosts.
@@ -35,25 +35,29 @@ pub const M_R: usize = 4;
 /// Columns of the packed right micro-panel.
 pub const N_R: usize = 24;
 
-/// Maximum exact dot length of a packed Schur tile. Byte products accumulate
-/// in f32. Wider products accumulate in f64 with one significand bit reserved
-/// for conversion to integer words. The caller adds C in an integer lane.
+/// Maximum exact dot length of a packed Schur tile: the destination residue
+/// plus this many products stays within the exact integers of the
+/// accumulator, f32 for byte primes and f64 otherwise, so
+/// `floor((2^d - (p-1)) / (p-1)²)` for significand width `d`.
 ///
 /// # Panics
 ///
 /// Panics if `p < 3`.
 pub fn max_schur_depth(p: u16) -> usize {
     assert!(p >= 3);
-    if p <= 251 {
-        return crate::fp_small::dot_chunk_len(p as u8, 1 << f32::MANTISSA_DIGITS);
-    }
-    let limit = (1u64 << (f64::MANTISSA_DIGITS - 1)) - 1;
-    usize::try_from(limit / u64::from(p - 1).pow(2)).unwrap_or(usize::MAX)
+    let digits = if p <= 251 {
+        f32::MANTISSA_DIGITS
+    } else {
+        f64::MANTISSA_DIGITS
+    };
+    let top = u64::from(p - 1);
+    usize::try_from(((1u64 << digits) - top) / (top * top)).unwrap_or(usize::MAX)
 }
 
-/// Exact unsigned products of two k-major panels. Each step supplies four
-/// Montgomery left residues and 24 canonical negated right residues.
-/// The caller adds the destination residue before reducing each sum.
+/// Fused Schur tile of two k-major panels. Each step supplies four
+/// Montgomery left residues and 24 canonical negated right residues. On
+/// entry `sums` holds the destination residues in `[0, p)`. On exit it holds
+/// each residue plus its dot product, reduced into `[0, p)`.
 ///
 /// Each packed operand lane is an integer in `[0, p)` and the panel depth
 /// is at most [`max_schur_depth(p)`](max_schur_depth).
@@ -75,7 +79,7 @@ pub struct SmallPrimeF32Fns {
     /// AVX2 32-bit-lane Barrett reduction instead of a per-cell scalar
     /// `% p`.
     pub batch_gemm_route_a_fn: SmallPrimeF32GemmFn,
-    /// Packed Schur product with unreduced output.
+    /// Packed Schur product added into reduced destination residues.
     pub schur_tile_unchecked_fn: SchurTileFn,
 }
 
@@ -193,9 +197,9 @@ mod tests {
     }
 
     #[test]
-    fn schur_panels_preserve_exact_integer_sums() {
+    fn schur_tiles_reduce_destination_plus_products() {
         let fns = crate::contract::require_detected("fp_small_f32::detect()", detect());
-        let primes = [7u16, 31, 251, 257, 65521];
+        let primes = [3u16, 7, 31, 241, 251, 257, 65521];
         let depths = |p| [0, 1, 63, 64, 65, 269, max_schur_depth(p).min(1024)];
         let within_contract = primes
             .into_iter()
@@ -204,23 +208,42 @@ mod tests {
         for (p, k) in within_contract {
             let top = usize::from(p) - 1;
             let a: Vec<[f32; M_R]> = (0..k)
-                .map(|t| std::array::from_fn(|r| (top - (t % 2) * r) as f32))
+                .map(|t| std::array::from_fn(|r| (top - (t % 2) * r.min(top)) as f32))
                 .collect();
             let b: Vec<[f32; N_R]> = (0..k)
                 .map(|t| std::array::from_fn(|j| (top - (t + j) % 3) as f32))
                 .collect();
-            let mut got = [[u64::MAX; N_R]; M_R];
+            // Maximal residues in most cells reach the exact bound.
+            let entry: [[u64; N_R]; M_R] =
+                std::array::from_fn(|r| std::array::from_fn(|j| (top - (r * j) % 2) as u64));
+            let mut got = entry;
             (fns.schur_tile_unchecked_fn)(&a, &b, p, &mut got);
             for (r, row) in got.iter().enumerate() {
-                for (j, &sum) in row.iter().enumerate() {
-                    let want: u64 = a
+                for (j, &cell) in row.iter().enumerate() {
+                    let sum: u64 = a
                         .iter()
                         .zip(&b)
                         .map(|(x, y)| x[r] as u64 * y[j] as u64)
                         .sum();
-                    assert_eq!(sum, want, "p={p} k={k} r={r} j={j}");
+                    let want = (entry[r][j] + sum) % u64::from(p);
+                    assert_eq!(cell, want, "p={p} k={k} r={r} j={j}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn schur_depth_reserves_the_destination_residue() {
+        for p in [3u16, 7, 31, 241, 251, 257, 65521] {
+            let top = u64::from(p - 1);
+            let limit = if p <= 251 {
+                1u64 << f32::MANTISSA_DIGITS
+            } else {
+                1u64 << f64::MANTISSA_DIGITS
+            };
+            let depth = max_schur_depth(p) as u64;
+            assert!(top + depth * top * top <= limit, "p={p}");
+            assert!(top + (depth + 1) * top * top > limit, "p={p}");
         }
     }
 

@@ -684,6 +684,16 @@ impl<const P: u64> FiniteField for Fp<P> {
     }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
+    fn try_triangular_leaf<const UPPER: bool>(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        _scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+        diagonal: crate::field::matrix::UnitDiag,
+    ) -> bool {
+        !UPPER && simd_ops::fp_try_lower_leaf(a, b, diagonal)
+    }
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
     fn try_simd_schur_update(
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,

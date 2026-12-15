@@ -945,6 +945,42 @@ unsafe fn reduce_row_pd(row: &mut [f64], p_f64: f64, p_inv_f64: f64) {
     }
 }
 
+/// Adds a packed product to resident rows.
+///
+/// # Safety
+/// The host supports AVX2 and FMA. Both packed slices have the same depth
+/// and the destination has at most four rows.
+#[target_feature(enable = "avx2,fma")]
+pub(crate) unsafe fn panel_add(a: &[[f64; 4]], b: &[[f64; 12]], c: &mut [[f64; 12]]) {
+    // A full tile has constant row indices, so its accumulators stay in
+    // registers between the loads and stores of C. A ragged tile indexes
+    // them by its live row count, which keeps them in a stack copy.
+    if let Ok(c) = <&mut [[f64; 12]; 4]>::try_from(&mut *c) {
+        let mut acc: [[__m256d; 3]; 4] = std::array::from_fn(|i| {
+            std::array::from_fn(|j| _mm256_loadu_pd(c[i][4 * j..].as_ptr()))
+        });
+        accumulate::<4, 4, 3>(a.as_flattened(), b.as_flattened(), 0..a.len(), &mut acc);
+        for (row, dst) in acc.iter().zip(c) {
+            for (v, chunk) in row.iter().zip(dst.as_chunks_mut::<4>().0) {
+                _mm256_storeu_pd(chunk.as_mut_ptr(), *v);
+            }
+        }
+        return;
+    }
+    let mut acc = [[_mm256_setzero_pd(); 3]; 4];
+    for (row, dst) in acc.iter_mut().zip(c.iter()) {
+        for (v, chunk) in row.iter_mut().zip(dst.as_chunks::<4>().0) {
+            *v = _mm256_loadu_pd(chunk.as_ptr());
+        }
+    }
+    accumulate::<4, 4, 3>(a.as_flattened(), b.as_flattened(), 0..a.len(), &mut acc);
+    for (row, dst) in acc.iter().zip(c) {
+        for (v, chunk) in row.iter().zip(dst.as_chunks_mut::<4>().0) {
+            _mm256_storeu_pd(chunk.as_mut_ptr(), *v);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

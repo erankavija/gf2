@@ -405,6 +405,96 @@ pub(crate) fn record_ple_panel_cols(cols: usize) {
     MAX_EFFECTIVE_PANEL_DISPATCH_COLS.set(MAX_EFFECTIVE_PANEL_DISPATCH_COLS.get().max(cols));
 }
 
+/// A full-rank leading square contains the same first-available pivots as
+/// the whole panel. Share the inverse of its upper factor across the remaining
+/// rows. A missing pivot leaves the input untouched for the full scan.
+fn try_tall_byte_panel<F: FiniteField, O: ObservationPolicy>(
+    a: &mut MatViewMut<'_, F>,
+    cols: std::ops::Range<usize>,
+    perm: &mut [usize],
+    pivots: &mut Vec<usize>,
+    work: &mut PleUpdate<'_, '_, F>,
+) -> Option<usize> {
+    use gf2_kernels_simd::{fp_small_f32::N_R, fp_small_ple::PANEL_SCRATCH_COLS};
+    let n = cols.len();
+    // Require a column tile and at least another square to amortize the solve.
+    if !(N_R..=PANEL_SCRATCH_COLS).contains(&n) || a.rows() < 2 * n {
+        return None;
+    }
+    let zero = a.get(0, cols.start).zero_like();
+    let mut order = std::array::from_fn::<_, PANEL_SCRATCH_COLS, _>(|i| i);
+    let order = &mut order[..n];
+    let start = pivots.len();
+    work.block.refill(a.rows() + n, n, zero.clone());
+    let (mut head, rest) = work.block.submat_mut(.., ..).split_rows_mut(n);
+    for i in 0..n {
+        head.row_slice_mut(i)
+            .clone_from_slice(&a.as_view().row_slice(i)[cols.clone()]);
+    }
+    let rank =
+        try_panel_base_dispatch::<F, O>(&mut head, 0, n, order, pivots, work.updates.fields)?;
+    if rank != n {
+        pivots.truncate(start);
+        return None;
+    }
+    for col in &mut pivots[start..] {
+        *col += cols.start;
+    }
+    // Follow each destination-to-source cycle before overwriting the panel.
+    for i in 0..n {
+        let mut j = i;
+        while order[j] != i {
+            let next = std::mem::replace(&mut order[j], j);
+            a.swap_rows(j, next);
+            perm.swap(j, next);
+            j = next;
+        }
+        order[j] = j;
+    }
+    for i in 0..n {
+        a.row_slice_mut(i)[cols.clone()].clone_from_slice(head.as_view().row_slice(i));
+    }
+
+    // The Schur hook subtracts, so solve U X = -I to form 0 - B X = B U⁻¹.
+    let (mut inverse, mut result) = rest.split_rows_mut(n);
+    for i in 0..n {
+        inverse.set(i, i, -zero.one_like());
+    }
+    trsm_upper_with_policy::<F, O>(head.as_view(), inverse.reborrow(), Some(work.updates));
+    let mut bottom = a.submat_mut(n.., cols);
+    gemm_sub_with_workspace::<F, O>(
+        &bottom.as_view(),
+        &inverse.as_view(),
+        result.reborrow(),
+        Some(work.updates),
+    );
+    for i in 0..bottom.rows() {
+        bottom
+            .row_slice_mut(i)
+            .clone_from_slice(result.as_view().row_slice(i));
+    }
+    Some(n)
+}
+
+/// Factors a panel leaf, trying the shared upper inverse of a tall packed
+/// byte panel before the field's panel kernel.
+fn try_panel_leaf<F: FiniteField, O: ObservationPolicy>(
+    a: &mut MatViewMut<'_, F>,
+    col_lo: usize,
+    col_hi: usize,
+    perm: &mut [usize],
+    pivot_cols: &mut Vec<usize>,
+    work: &mut PleUpdate<'_, '_, F>,
+    packed_byte: bool,
+) -> Option<usize> {
+    if packed_byte {
+        if let Some(rank) = try_tall_byte_panel::<F, O>(a, col_lo..col_hi, perm, pivot_cols, work) {
+            return Some(rank);
+        }
+    }
+    try_panel_base_dispatch::<F, O>(a, col_lo, col_hi, perm, pivot_cols, work.updates.fields)
+}
+
 /// Runs the field's `try_simd_ple_panel_base` hook on the column window
 /// `[col_lo, col_hi)` of the view's rows, lending it the elimination's field
 /// part; `None` when the kernel declines.
@@ -448,7 +538,7 @@ fn try_panel_base_dispatch<F: FiniteField, O: ObservationPolicy>(
 /// through [`ple_in_place_window`], [`ple_panel_recursive_window`] and
 /// [`ple_in_place_window_no_panel`], so no recursion node reads the profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PleWidths {
+pub(super) struct PleWidths {
     product: SchurProduct,
     /// `ple.scalar_base_max_cols()` — the widest window handed to the direct
     /// column-by-column base case.
@@ -458,32 +548,70 @@ struct PleWidths {
     /// The active width for the carrier's own panel-kernel lane class, or
     /// `None` when the carrier registers no panel kernel.
     panel_lane_max_cols: Option<usize>,
+    sub_panel_cols: usize,
+    packed_byte: bool,
 }
 
 impl PleWidths {
-    fn resolve(product: SchurProduct, lane: impl FnOnce() -> Option<PlePanelLane>) -> Self {
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    pub(super) fn resolve(
+        product: SchurProduct,
+        lane: impl FnOnce() -> Option<PlePanelLane>,
+    ) -> Self {
+        Self::for_lane(product, lane(), false)
+    }
+
+    fn for_lane(product: SchurProduct, lane: Option<PlePanelLane>, packed_byte: bool) -> Self {
         let tuning = tuning::active();
         let ple = tuning.ple();
         Self {
             product,
             scalar_base_max_cols: ple.scalar_base_max_cols(),
             panel_base_max_cols: ple.panel_base_max_cols(),
-            panel_lane_max_cols: ple_lane_max_cols(ple, lane()),
+            panel_lane_max_cols: ple_lane_max_cols(ple, lane),
+            sub_panel_cols: ple.sub_panel_cols(packed_byte),
+            packed_byte,
         }
+    }
+
+    /// Whether [`ple_in_place_window`] halves a window of `win` columns
+    /// before reaching a base case.
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    pub(super) fn splits(&self, win: usize) -> bool {
+        ple_base_route_resolved(self.scalar_base_max_cols, win) == PleBaseRoute::BlockRecursive
+            && ple_panel_route_resolved(self.panel_base_max_cols, self.panel_lane_max_cols, win)
+                == PlePanelRoute::RecursiveSplit
+    }
+
+    /// Whether [`ple_in_place_window`] hands a window of `win` columns to the
+    /// carrier's panel kernel.
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    pub(super) fn panel_base(&self, win: usize) -> bool {
+        ple_base_route_resolved(self.scalar_base_max_cols, win) == PleBaseRoute::BlockRecursive
+            && ple_panel_route_resolved(self.panel_base_max_cols, self.panel_lane_max_cols, win)
+                == PlePanelRoute::PanelBase
+    }
+
+    /// Publishes the top-level base route of a decomposition over `n` columns.
+    pub(super) fn observe<O: ObservationPolicy>(&self, n: usize) {
+        O::ple_base_route(
+            self.scalar_base_max_cols,
+            ple_base_route_resolved(self.scalar_base_max_cols, n),
+        );
     }
 }
 
 /// The active profile's panel width for `lane`: `ple.panel_byte_lane_max_cols()`
 /// for [`PlePanelLane::Byte`] and `ple.panel_u16_lane_max_cols()` for
 /// [`PlePanelLane::U16`]. A carrier with no registered panel kernel has no panel
-/// width, so `None` carries through.
+/// width, so `None` carries through, as does a byte width of zero.
 fn ple_lane_max_cols(
     ple: &crate::tuning::PleSelectors,
     lane: Option<PlePanelLane>,
 ) -> Option<usize> {
-    lane.map(|lane| match lane {
-        PlePanelLane::Byte => ple.panel_byte_lane_max_cols(),
-        PlePanelLane::U16 => ple.panel_u16_lane_max_cols(),
+    lane.and_then(|lane| match lane {
+        PlePanelLane::Byte => Some(ple.panel_byte_lane_max_cols()).filter(|&cols| cols > 0),
+        PlePanelLane::U16 => Some(ple.panel_u16_lane_max_cols()),
     })
 }
 
@@ -502,9 +630,18 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     perm.extend(0..m);
     pivots.clear();
     pivots.reserve(m.min(n));
-    let widths = PleWidths::resolve(product, || {
-        F::simd_ple_panel_lane(working.as_data_slice().first())
-    });
+    let first = working.as_data_slice().first();
+    let lane = F::simd_ple_panel_lane(first);
+    // Binary extensions share the byte lane but update with split tables.
+    let packed_byte = lane == Some(PlePanelLane::Byte)
+        && crate::simd::maybe_fp_small_f32().is_some()
+        && first.is_some_and(|x| {
+            x.presentation_coordinates().is_some_and(|codec| {
+                super::PresentationCoordinates::<F>::layout(&codec)
+                    == super::CoordinateLayout::Prime
+            })
+        });
+    let widths = PleWidths::for_lane(product, lane, packed_byte);
     let rank = ple_in_place_window::<F, O>(
         working.submat_mut(.., ..),
         0,
@@ -514,17 +651,42 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
         &mut PleUpdate { block, updates },
         widths,
     );
-    O::ple_base_route(
-        widths.scalar_base_max_cols,
-        ple_base_route_resolved(widths.scalar_base_max_cols, n),
-    );
+    widths.observe::<O>(n);
     debug_assert_eq!(pivots.len(), rank);
     rank
 }
 
+/// Factors all of `working` by [`ple_in_place_window`] under resolved
+/// `widths`, leaving the top-level observation to the caller.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(super) fn ple_window<F: FiniteField>(
+    working: &mut FieldMatrix<F>,
+    perm: &mut Vec<usize>,
+    pivots: &mut Vec<usize>,
+    widths: PleWidths,
+) -> usize {
+    let (m, n) = working.shape();
+    perm.clear();
+    perm.extend(0..m);
+    pivots.clear();
+    EliminationWorkspace::<F>::with(|w, updates| {
+        ple_in_place_window::<F, RecordObservations>(
+            working.submat_mut(.., ..),
+            0,
+            n,
+            perm,
+            pivots,
+            &mut PleUpdate {
+                block: &mut w.block,
+                updates,
+            },
+            widths,
+        )
+    })
+}
+
 /// Conservative default for `ple.panel_base_max_cols()`: the widest column
-/// window the panel base handles directly, and the sub-panel width of the walk
-/// over windows up to the lane width. It is the narrower of the two lane
+/// window the panel base handles directly. It is the narrower of the two lane
 /// kernels' L1d column blocks, [`gf2_kernels_simd::fp_small_panel::KC`] and
 /// [`gf2_kernels_simd::fp_medium_ple::KC_U16`], so one sub-panel fits either
 /// lane's block.
@@ -601,7 +763,8 @@ pub enum PlePanelRoute {
     /// kernel may still decline at run time, in which case the window falls
     /// through to the binary-halving split.
     PanelBase,
-    /// Walk the whole window in blocks of the smaller of the two selectors.
+    /// Walk in blocks of the [panel base](tuning::PleSelectors::panel_base_max_cols)
+    /// selector's walk width, bounded by the lane width.
     /// Each panel updates the right tail with a triangular solve and a GEMM.
     SubPanelRecursion,
     /// Halve the window recursively. Each level grows the inner dimension
@@ -618,7 +781,7 @@ pub enum PlePanelRoute {
 /// By default the base width is at most the lane width. Windows above the
 /// base walk up to the lane width and split beyond it. Setting the base
 /// above the lane reverses the order of those routes: windows above the lane
-/// split up to the base width and walk in lane-sized blocks beyond it.
+/// split up to the base width and walk beyond it.
 #[must_use]
 pub fn ple_panel_route(lane: Option<PlePanelLane>, win: usize) -> PlePanelRoute {
     let tuning = tuning::active();
@@ -687,13 +850,14 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
             );
         }
         PlePanelRoute::PanelBase => {
-            if let Some(rank) = try_panel_base_dispatch::<F, O>(
+            if let Some(rank) = try_panel_leaf::<F, O>(
                 &mut a,
                 col_lo,
                 col_hi,
                 perm,
                 pivot_cols,
-                work.updates.fields,
+                work,
+                widths.packed_byte,
             ) {
                 return rank;
             }
@@ -751,7 +915,7 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
     let mut col_cur = col_lo;
     let mut rank_total = 0usize;
 
-    let sub_panel_cols = widths.panel_base_max_cols.min(
+    let sub_panel_cols = widths.sub_panel_cols.min(
         widths
             .panel_lane_max_cols
             .expect("the sub-panel walk requires a panel lane"),
@@ -764,23 +928,25 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
         // The kernel's row permutation indexes from row 0 of the view it is
         // given, so it receives the rows below `rank_total`.
         let r_i_opt = if rank_total == 0 {
-            try_panel_base_dispatch::<F, O>(
+            try_panel_leaf::<F, O>(
                 &mut a.reborrow(),
                 col_cur,
                 sub_hi,
                 perm,
                 pivot_cols,
-                work.updates.fields,
+                work,
+                widths.packed_byte,
             )
         } else {
             let (_top, mut bot) = a.reborrow().split_rows_mut(rank_total);
-            try_panel_base_dispatch::<F, O>(
+            try_panel_leaf::<F, O>(
                 &mut bot,
                 col_cur,
                 sub_hi,
                 &mut perm[rank_total..],
                 pivot_cols,
-                work.updates.fields,
+                work,
+                widths.packed_byte,
             )
         };
 
@@ -1052,11 +1218,24 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Factors any rectangular matrix in its input buffer.
     ///
     /// Costs `O(m · n · min(m, n))` field operations for an `m × n` matrix.
+    /// Prime fields factor in f64 panels under the conditions of
+    /// [`rref`](Self::rref).
     pub fn ple(self) -> Ple<Self> {
         #[cfg(not(verify_lean))]
         if let Some(held) = self.flat_ple() {
             return held;
         }
+
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if let Some(factors) = super::prime_panels::factor(&self) {
+            let (matrix, perm, pivots) = factors.into_compact();
+            return Ple {
+                matrix,
+                rows: Permutation { perm },
+                pivots,
+            };
+        }
+
         self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
     }
 
@@ -1195,13 +1374,17 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// One [`ple`](Self::ple) factorization and `O(m · n)` further work;
+    /// One [`ple`](Self::ple) factorization, on its route, and `O(m · n)` further work;
     /// [`row_echelon`](Self::row_echelon) adds a triangular solve for its
     /// `m × m` transform.
     pub fn echelon_form(&self) -> (FieldMatrix<F>, usize) {
         let (m, n) = self.shape();
         if m == 0 || n == 0 {
             return (self.clone(), 0);
+        }
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if let Some(factors) = super::prime_panels::factor(self) {
+            return factors.echelon();
         }
 
         EliminationWorkspace::<F>::with(|w, updates| {
@@ -1306,6 +1489,13 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Uses the blocked PLE route of [`ple`](Self::ple). The compact copy becomes
     /// the reduced matrix. The thread can reuse pivot, permutation, upper-block
     /// and free-column storage. Empty inputs retain their shape and have rank zero.
+    /// Primes above a byte, and byte primes whose
+    /// [byte panel lane](crate::tuning::PleSelectors::panel_byte_lane_max_cols)
+    /// the selectors disable, can keep the compact factors in f64 panels through
+    /// back substitution, subject to the
+    /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols)
+    /// and the exact accumulation bound `(p-1) + r(p-1)² < 2⁵³` at order
+    /// `r = min(m, n)`.
     ///
     /// # Complexity
     ///
@@ -1325,6 +1515,11 @@ impl<F: FiniteField> FieldMatrix<F> {
         if self.is_empty() {
             return (self.clone(), 0);
         }
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if let Some(factors) = super::prime_panels::factor(self) {
+            return factors.rref();
+        }
+
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
             let rank = ple_in_place::<F, RecordObservations>(
@@ -4722,6 +4917,70 @@ mod tests {
     #[test]
     fn test_ple_lane_split_boundary_matches_oracle_fp31() {
         lane_split_boundary_sweep_fp::<31>(tuning::active().ple().panel_byte_lane_max_cols());
+    }
+
+    #[test]
+    fn ple_byte_walk_keeps_the_binary_extension_block() {
+        let tuning = tuning::active();
+        let ple = tuning.ple();
+        let a = random_gf2m8(65, ple.panel_byte_lane_max_cols() - 1, 42);
+        reset_max_effective_panel_dispatch_cols();
+        assert_eq!(oracle_tuple(a.clone().ple()), ple_scalar_oracle(&a));
+        assert_eq!(
+            max_effective_panel_dispatch_cols(),
+            Gf2m8::simd_ple_panel_lane(None).map(|_| ple.panel_base_max_cols())
+        );
+    }
+
+    #[test]
+    fn ple_tall_byte_panel_requires_all_pivots_in_the_head() {
+        use crate::field::triangular::{
+            last_effective_triangular_route, reset_last_effective_triangular_route,
+        };
+        let n = tuning::active().ple().sub_panel_cols(true);
+        let mut a = random_fp::<251>(3 * n + 1, n, 42);
+        for i in 0..n {
+            a.row_mut(i)[..i].fill(Fp::new(0));
+            a.set(i, i, Fp::new(250));
+        }
+        a.swap_rows(0, 1);
+        a.swap_rows(1, n - 1);
+        for full in [true, false] {
+            if !full {
+                a.row_mut(n - 1).fill(Fp::new(0));
+            }
+            reset_last_effective_triangular_route();
+            let factors = a.clone().ple();
+            if Fp::<251>::simd_ple_panel_lane(None).is_some()
+                && crate::simd::maybe_fp_small_f32().is_some()
+            {
+                assert_eq!(last_effective_triangular_route().is_some(), full);
+            }
+            assert_eq!(oracle_tuple(factors), ple_scalar_oracle(&a));
+        }
+    }
+
+    #[test]
+    fn ple_byte_walk_preserves_swaps_across_packed_subpanels() {
+        let n = tuning::active().ple().panel_byte_lane_max_cols() - 1;
+        let mut a = random_fp::<251>(n + 1, n, 42);
+        for i in 0..n {
+            a.row_mut(i)[..n - i - 1].fill(Fp::new(0));
+            a.set(i, n - i - 1, Fp::new(250));
+        }
+        a.swap_rows(0, 1);
+        reset_max_effective_panel_dispatch_cols();
+        assert_eq!(oracle_tuple(a.clone().ple()), ple_scalar_oracle(&a));
+        if Fp::<251>::simd_ple_panel_lane(None).is_some()
+            && crate::simd::maybe_fp_small_f32().is_some()
+        {
+            use gf2_kernels_simd::{
+                fp_small_f32::N_R,
+                fp_small_panel::{KC, NR},
+            };
+            let width = max_effective_panel_dispatch_cols().unwrap();
+            assert_eq!(width * size_of::<[f32; N_R]>(), KC * NR);
+        }
     }
 
     #[test]

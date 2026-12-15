@@ -185,6 +185,28 @@ impl ExactTile {
     }
 }
 
+/// Detects the signed update C += A·B in resident four-by-twelve storage.
+/// The caller bounds each integer sum within the binary64 significand.
+/// The returned kernel panics for unequal depths or more than four C rows.
+impl TryFrom<ExactTile> for fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]]) {
+    type Error = ();
+
+    fn try_from(tile: ExactTile) -> Result<Self, Self::Error> {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        if tile == ExactTile::FourByTwelve && detect().is_some() {
+            return Ok(|a, b, c| {
+                assert_eq!(a.len(), b.len());
+                assert!(c.len() <= 4);
+                // SAFETY: detection proves AVX2/FMA, and the typed slices and
+                // checks above cover every packed load and live output row.
+                unsafe { crate::x86::fp_medium_f64::panel_add(a, b, c) };
+            });
+        }
+        let _ = tile;
+        Err(())
+    }
+}
+
 /// Largest positive s for which a length-k dot of signed integers of
 /// magnitude at most 2^s is exact. After t FMAs, the absolute value of
 /// every lane is at most t * 2^(2s), including when signs cancel. Integer
@@ -424,6 +446,67 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn resident_tile_continues_exact_signed_sums() {
+        let Ok(add) =
+            <fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]])>::try_from(ExactTile::FourByTwelve)
+        else {
+            return;
+        };
+        let factor = 65520_i64;
+        let product = factor * factor;
+        let depth = (((1_i64 << 53) - 1) - factor) / product;
+        for rows in 0..=4 {
+            let initial = factor - (depth - 2) * product;
+            let mut c = [[initial as f64; 12]; 4];
+            for _ in 0..2 {
+                add(
+                    &[[-(factor as f64); 4]],
+                    &[[factor as f64; 12]],
+                    &mut c[..rows],
+                );
+            }
+            for (r, row) in c.iter().enumerate() {
+                let expected = if r < rows {
+                    initial - 2 * product
+                } else {
+                    initial
+                };
+                assert_eq!(*row, [expected as f64; 12]);
+            }
+        }
+    }
+
+    #[test]
+    fn resident_tile_matches_scalar_for_full_and_ragged_rows() {
+        let Ok(add) =
+            <fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]])>::try_from(ExactTile::FourByTwelve)
+        else {
+            return;
+        };
+        let value = |seed: usize| (seed * 7919 % 131_071) as f64 - 65_535.;
+        for depth in [0, 1, 3, 17] {
+            let a: Vec<[f64; 4]> = (0..depth)
+                .map(|t| std::array::from_fn(|r| value(t * 4 + r + 1)))
+                .collect();
+            let b: Vec<[f64; 12]> = (0..depth)
+                .map(|t| std::array::from_fn(|j| value(1000 + t * 12 + j)))
+                .collect();
+            for rows in 0..=4 {
+                let mut c: [[f64; 12]; 4] =
+                    std::array::from_fn(|r| std::array::from_fn(|j| value(5000 + r * 12 + j)));
+                let mut expected = c;
+                for (r, row) in expected[..rows].iter_mut().enumerate() {
+                    for (j, cell) in row.iter_mut().enumerate() {
+                        *cell += (0..depth).map(|t| a[t][r] * b[t][j]).sum::<f64>();
+                    }
+                }
+                add(&a, &b, &mut c[..rows]);
+                assert_eq!(c, expected, "depth {depth}, rows {rows}");
             }
         }
     }

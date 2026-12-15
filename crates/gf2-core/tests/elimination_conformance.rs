@@ -553,6 +553,36 @@ conformance!(
     FieldFixture(Prime::zero())
 );
 conformance!(
+    gf7_matrix,
+    FieldFixture<Fp<7>>,
+    FieldFixture(Fp::<7>::zero())
+);
+conformance!(
+    gf31_matrix,
+    FieldFixture<Fp<31>>,
+    FieldFixture(Fp::<31>::zero())
+);
+conformance!(
+    gf251_matrix,
+    FieldFixture<Fp<251>>,
+    FieldFixture(Fp::<251>::zero())
+);
+conformance!(
+    gf65521_matrix,
+    FieldFixture<Fp<65521>>,
+    FieldFixture(Fp::<65521>::zero())
+);
+conformance!(
+    gf1000003_matrix,
+    FieldFixture<Fp<1000003>>,
+    FieldFixture(Fp::<1000003>::zero())
+);
+conformance!(
+    gf4294967291_matrix,
+    FieldFixture<Fp<4294967291>>,
+    FieldFixture(Fp::<4294967291>::zero())
+);
+conformance!(
     binary_extension_field_matrix,
     FieldFixture<BinaryExtension>,
     FieldFixture(BinaryExtension::zero())

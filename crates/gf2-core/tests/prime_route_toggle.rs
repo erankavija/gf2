@@ -1,7 +1,9 @@
 //! GF(251) route reporting with structural and installed GEMM preferences.
 #![cfg(feature = "simd")]
 
+use gf2_core::field::{matrix::FieldMatrix, FiniteField};
 use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+use gf2_core::gfp::Fp;
 use gf2_core::tuning::{CoreTuning, Gf251GemmRoute};
 
 #[path = "support/core_tuning.rs"]
@@ -29,6 +31,28 @@ fn check_route(preference: Gf251GemmRoute) {
         };
         assert_eq!(prime_gemm_route::<251>(64, 64, n), expected, "{n} columns");
         assert_eq!(prime_gemm_route::<241>(64, 64, n), baseline);
+    }
+    let m = 2 * gf2_kernels_simd::fp_small_f32::M_R;
+    let k = CoreTuning::CONSERVATIVE
+        .gemm()
+        .axpy_fast_path_min_volume()
+        .div_ceil(m);
+    let a = FieldMatrix::<Fp<251>>::zeros(m, k);
+    for n in [1, 128, 256] {
+        let b = FieldMatrix::zeros(k, n);
+        let mut out = FieldMatrix::zeros(m, n);
+        let used = Fp::<251>::try_simd_schur_update(
+            &a.submat(.., ..),
+            &b.submat(.., ..),
+            &mut out.submat_mut(.., ..),
+            None,
+        );
+        assert_eq!(
+            used,
+            f32_available
+                && (preference == Gf251GemmRoute::F32Cascade
+                    || (preference == Gf251GemmRoute::Auto && n > 1))
+        );
     }
     assert_eq!(
         prime_gemm_route::<251>(64, 0, bound),

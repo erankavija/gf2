@@ -3,6 +3,10 @@
 //! the `construct` cell; without it the driver's default arms are unchanged.
 //! `GF2_DENSE_ARM_ROTATION=R` starts the arms at position `R mod 3`, so a
 //! caller alternates which arm runs first across rounds.
+//! `GF2_DENSE_SWAP_HEAVY=1` zeroes the top-left quadrant of a prime-field
+//! input, so each of the first `N/2` pivots of first-nonzero elimination
+//! swaps a row from the top half below. Its rows read `swap-heavy` in place
+//! of `uniform`.
 
 #[path = "common/d37.rs"]
 mod d37;
@@ -68,6 +72,7 @@ struct Cell<'a> {
     /// Times the drop of the consumed input and the produced result, for the
     /// comparison arms.
     timed_drops: bool,
+    swap_heavy: bool,
 }
 
 fn dump(values: impl IntoIterator<Item = u64>) {
@@ -137,8 +142,13 @@ impl Cell<'_> {
                 _ => side.powi(3),
             };
             let throughput = work * 1e9 / ns as f64;
+            let input = if self.swap_heavy {
+                "swap-heavy"
+            } else {
+                "uniform"
+            };
             println!(
-                "gf2,{token},{label},{order},{order},{order},uniform,{seed},{ns},{throughput}"
+                "gf2,{token},{label},{order},{order},{order},{input},{seed},{ns},{throughput}"
             );
         }
         ExitCode::SUCCESS
@@ -300,12 +310,14 @@ impl Cell<'_> {
                 Fp::value,
             );
         }
-        self.field(
-            label,
-            fp_matrix_from_seed::<P>(self.order, self.order, self.seed),
-            fp_vec_from_seed::<P>,
-            Fp::value,
-        )
+        let mut matrix = fp_matrix_from_seed::<P>(self.order, self.order, self.seed);
+        if self.swap_heavy {
+            let half = self.order / 2;
+            for row in 0..half {
+                matrix.row_mut(row)[..half].fill(Fp::new(0));
+            }
+        }
+        self.field(label, matrix, fp_vec_from_seed::<P>, Fp::value)
     }
 
     fn byte_extension<C: Gf2mWideConfig<1>>(&self, label: &str) -> ExitCode {
@@ -520,6 +532,7 @@ fn main() -> ExitCode {
         seed,
         smoke: mode == "--dense-smoke",
         timed_drops: false,
+        swap_heavy: std::env::var("GF2_DENSE_SWAP_HEAVY").as_deref() == Ok("1"),
         guard,
     };
     macro_rules! comparison_primes {

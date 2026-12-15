@@ -18,6 +18,17 @@ use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::{self, CoreTuning};
 
+fn check_byte_walk(body: &str, width: usize) {
+    tuning::install(support::prepared_core_json(body).unwrap()).unwrap();
+    let n = tuning::active().ple().panel_byte_lane_max_cols() - 1;
+    reset_max_effective_panel_dispatch_cols();
+    let a = random_fp::<251>(n, n, 0xB703);
+    let (p, l, e) = a.clone().ple().into_factors();
+    assert_eq!(p.apply(&gemm(&l, &e)), a);
+    let lane = Fp::<251>::simd_ple_panel_lane(None);
+    assert_eq!(max_effective_panel_dispatch_cols(), lane.map(|_| width));
+}
+
 support::fresh_tuning_test!(
     installed_byte_lane_width_bounds_the_byte_lane_panel_window,
     {
@@ -125,5 +136,26 @@ support::fresh_tuning_test!(
         assert_eq!(l.cols(), rank);
         assert_eq!(e.rows(), rank);
         assert_eq!(p.apply(&gemm(&l, &e)), a, "P · L · E != A");
+    },
+    unrelated_profile_preserves_the_byte_walk,
+    {
+        use gf2_kernels_simd::{
+            fp_small_f32::{detect, N_R},
+            fp_small_panel::{KC, NR},
+        };
+        let width = if detect().is_some() {
+            KC * NR / size_of::<[f32; N_R]>()
+        } else {
+            CoreTuning::CONSERVATIVE.ple().panel_base_max_cols()
+        };
+        check_byte_walk(r#"{"gemm":{"winograd_min_dim":32}}"#, width);
+    },
+    explicit_panel_base_overrides_the_byte_walk,
+    {
+        let width = CoreTuning::CONSERVATIVE.ple().panel_base_max_cols();
+        check_byte_walk(
+            &format!(r#"{{"ple":{{"panel_base_max_cols":{width}}}}}"#),
+            width,
+        );
     }
 );

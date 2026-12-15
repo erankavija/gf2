@@ -804,18 +804,13 @@ pub(crate) const N_THRESH_PRIME: u64 = 251;
 /// prefers the f32-FMA cascade.
 pub(crate) const F32_MIN_COLS: usize = 512;
 
-/// Per-(P, m, k, n) automatic f32 cascade selector.
-///
-/// Returns `true` when the f32 cascade is the default arm for this
-/// (prime, size) cell. The two bounds come from the tuning profile's
-/// `prime_route.f32_min_prime` and `prime_route.f32_min_cols` fields through
-/// [`N_THRESH_PRIME`] and [`F32_MIN_COLS`]; at their
-/// conservative defaults (251 and 512) only the cell `P == 251 && n >= 512`
-/// qualifies.
+/// Automatic f32 cascade window for the selected product layout. The prime
+/// bound is `prime_route.f32_min_prime` through [`N_THRESH_PRIME`]; the
+/// caller supplies the column bound, ordinarily [`F32_MIN_COLS`].
 #[cfg(feature = "simd")]
 #[inline]
-const fn select_f32_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
-    P >= N_THRESH_PRIME && P <= 251 && n >= F32_MIN_COLS
+const fn select_f32_path<const P: u64>(n: usize, min_cols: usize) -> bool {
+    P >= N_THRESH_PRIME && P <= 251 && n >= min_cols
 }
 
 #[derive(Clone, Copy)]
@@ -866,9 +861,32 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
     }
 }
 
+/// Whether the fused Schur update takes an `m × k` by `k × n` update,
+/// before kernel detection. A byte-lane Schur update can consume row-major
+/// B even when ordinary GEMM prefers its integer dot, and one full column
+/// tile qualifies once two complete row tiles reuse the packed right panel.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(crate) fn schur_route_admits<const P: u64>(m: usize, k: usize, n: usize) -> bool {
+    use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+    use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
+
+    let min_cols = if m >= 2 * M_R {
+        F32_MIN_COLS.min(N_R)
+    } else {
+        F32_MIN_COLS
+    };
+    let route = prime_gemm_select_with_f32_width::<P>(m, k, n, min_cols);
+    let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
+    (byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade)
+        && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+}
+
 /// Pack the two factors directly into the register kernel's k-major panels.
 /// Multiplying the raw right word by `−R⁻¹` makes every product a negated
-/// Montgomery residue, so the final sum can include the raw destination.
+/// Montgomery residue, so the tile adds the product to the raw destination.
+/// In automatic f32 selection, one full column tile suffices when at least
+/// two complete row tiles reuse its packed right panel. The ordinary width
+/// threshold applies to shorter updates. Explicit GF(251) routes take precedence.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(super) fn fp_try_schur_update<const P: u64>(
     a: &crate::field::matrix::MatView<'_, Fp<P>>,
@@ -876,21 +894,13 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     out: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
     scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
-    use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
     use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
 
     if !fp_small_enabled::<P>() && !fp_medium_eligible::<P>() {
         return false;
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    // A byte-lane Schur update can consume row-major B even when ordinary
-    // GEMM prefers its integer dot. GF(251) has an explicit route selector.
-    let route = prime_gemm_select::<P>(m, k, n);
-    let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
-    if !(byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade) {
-        return false;
-    }
-    if gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm {
+    if !schur_route_admits::<P>(m, k, n) {
         return false;
     }
     let Some(kernel) = crate::simd::maybe_fp_small_f32() else {
@@ -899,21 +909,33 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     assert_eq!(b.rows(), k);
     assert_eq!((out.rows(), out.cols()), (m, n));
 
-    let cap = if P <= 251 {
-        f32_k_chunk_cap()
+    // Byte panels can span several exact tiles, each reducing into the
+    // destination residues of the last.
+    let exact = max_schur_depth(P as u16);
+    let depth = if P <= 251 {
+        k.min(f32_k_chunk_cap())
     } else {
-        f64_k_chunk_cap()
+        k.min(f64_k_chunk_cap()).min(exact)
     };
-    let depth = k.min(cap).min(max_schur_depth(P as u16));
+    // A group of exact tiles makes the packed right operand wider than a
+    // single tile's working set. Reuse each strip across half an L2 of rows.
+    let row_tiles = if depth > exact {
+        (tuning::host_caches().l2 / 2 / size_of::<[f32; M_R]>() / depth).clamp(1, m.div_ceil(M_R))
+    } else {
+        1
+    };
+    let left_words = row_tiles * depth * M_R;
     let panels = n.div_ceil(N_R);
     let Some(right_words) = panels.checked_mul(depth).and_then(|v| v.checked_mul(N_R)) else {
         return false;
     };
     let neg_scale = const { (P - Fp::<P>::from_raw_storage(1).value()) as u32 };
+    let byte_table: Option<&[f32; 256]> =
+        (P <= 251).then(|| &*build_small_prime_tables::<P>().from_mont_f32);
 
     let mut tiles = |left: &mut Vec<f32>, right: &mut Vec<f32>| {
         if left
-            .try_reserve((depth * M_R).saturating_sub(left.len()))
+            .try_reserve(left_words.saturating_sub(left.len()))
             .is_err()
             || right
                 .try_reserve(right_words.saturating_sub(right.len()))
@@ -923,15 +945,15 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         }
         // Every word read is written first, so the buffers only grow and a
         // smaller update zeroes nothing.
-        if left.len() < depth * M_R {
-            left.resize(depth * M_R, 0.0);
+        if left.len() < left_words {
+            left.resize(left_words, 0.0);
         }
         if right.len() < right_words {
             right.resize(right_words, 0.0);
         }
-        let (left, _) = left[..depth * M_R].as_chunks_mut::<M_R>();
+        let (left, _) = left[..left_words].as_chunks_mut::<M_R>();
         let (right, _) = right[..right_words].as_chunks_mut::<N_R>();
-        let mut sums = [[0u64; N_R]; M_R];
+        let mut tile_cells = [[0u64; N_R]; M_R];
         for start in (0..k).step_by(depth) {
             let live_k = depth.min(k - start);
             let right = &mut right[..panels * live_k];
@@ -943,34 +965,50 @@ pub(super) fn fp_try_schur_update<const P: u64>(
                     let (live, padding) = strip.split_at_mut(live_n);
                     padding.fill(0.0);
                     for (dst, x) in live.iter_mut().zip(src) {
-                        *dst = (x.raw_storage() as u32 * neg_scale % P as u32) as f32;
+                        *dst = if let Some(table) = byte_table {
+                            table[(P as u8 - x.raw_storage() as u8) as usize]
+                        } else {
+                            (x.raw_storage() as u32 * neg_scale % P as u32) as f32
+                        };
                     }
                 }
             }
-            let left = &mut left[..live_k];
-            for i in (0..m).step_by(M_R) {
-                let live_m = M_R.min(m - i);
-                // Repeating the last row fills the unused lanes of a ragged tile.
-                let rows: [_; M_R] = std::array::from_fn(|r| {
-                    &a.row_slice(i + r.min(live_m - 1))[start..start + live_k]
-                });
-                for (t, step) in left.iter_mut().enumerate() {
-                    *step = rows.map(|row| f32::from(row[t].raw_storage() as u16));
+            for base in (0..m).step_by(row_tiles * M_R) {
+                let tiles = row_tiles.min((m - base).div_ceil(M_R));
+                let left = &mut left[..tiles * live_k];
+                for (tile, packed) in left.chunks_exact_mut(live_k).enumerate() {
+                    let i = base + tile * M_R;
+                    let live_m = M_R.min(m - i);
+                    // Repeating the last row fills the unused lanes of a ragged tile.
+                    let rows: [_; M_R] = std::array::from_fn(|r| {
+                        &a.row_slice(i + r.min(live_m - 1))[start..start + live_k]
+                    });
+                    for (t, step) in packed.iter_mut().enumerate() {
+                        *step = rows.map(|row| f32::from(row[t].raw_storage() as u16));
+                    }
                 }
 
                 for (j, panel) in right.chunks_exact(live_k).enumerate() {
                     let col = j * N_R;
                     let live_n = N_R.min(n - col);
-                    (kernel.schur_tile_unchecked_fn)(left, panel, P as u16, &mut sums);
-                    for (r, row) in sums[..live_m].iter().enumerate() {
-                        let dst = &mut out.row_slice_mut(i + r)[col..col + live_n];
-                        for (cell, &sum) in dst.iter_mut().zip(row) {
-                            let raw = if P <= 251 {
-                                u64::from((sum as u32 + cell.raw_storage() as u32) % P as u32)
-                            } else {
-                                (sum + cell.raw_storage()) % P
-                            };
-                            *cell = Fp::from_raw_storage(raw);
+                    for (tile, packed) in left.chunks_exact(live_k).enumerate() {
+                        let i = base + tile * M_R;
+                        let live_m = M_R.min(m - i);
+                        // Lanes outside a ragged tile keep earlier residues.
+                        for (r, row) in tile_cells[..live_m].iter_mut().enumerate() {
+                            let src = &out.row_slice_mut(i + r)[col..col + live_n];
+                            for (word, cell) in row.iter_mut().zip(src) {
+                                *word = cell.raw_storage();
+                            }
+                        }
+                        for (a, b) in packed.chunks(exact).zip(panel.chunks(exact)) {
+                            (kernel.schur_tile_unchecked_fn)(a, b, P as u16, &mut tile_cells);
+                        }
+                        for (r, row) in tile_cells[..live_m].iter().enumerate() {
+                            let dst = &mut out.row_slice_mut(i + r)[col..col + live_n];
+                            for (cell, &word) in dst.iter_mut().zip(row) {
+                                *cell = Fp::from_raw_storage(word);
+                            }
                         }
                     }
                 }
@@ -983,6 +1021,52 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         let [left, right] = &mut s.f32;
         tiles(left, right)
     })
+}
+
+/// Unit lower substitution for byte primes. A Montgomery product with a
+/// canonical factor is an ordinary residue product, so each row sums the
+/// negated multiples of the solved rows in `u32` and reduces once per cell.
+/// Declines a stored non-unit diagonal and wider primes.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(super) fn fp_try_lower_leaf<const P: u64>(
+    a: &crate::field::matrix::MatView<'_, Fp<P>>,
+    b: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
+    diagonal: crate::field::matrix::UnitDiag,
+) -> bool {
+    const CELLS: usize = 64;
+    let m = a.rows();
+    let top = P.saturating_sub(1);
+    if P > 251
+        || (m as u64).saturating_mul(top * top) + top > u64::from(u32::MAX)
+        || (diagonal == crate::field::matrix::UnitDiag::Stored
+            && (0..m).any(|i| !a.get(i, i).is_one()))
+    {
+        return false;
+    }
+    let n = b.cols();
+    for k in 1..m {
+        let (solved, mut rest) = b.reborrow().split_rows_mut(k);
+        let solved = solved.as_view();
+        let row = rest.row_slice_mut(0);
+        for start in (0..n).step_by(CELLS) {
+            let cells = &mut row[start..n.min(start + CELLS)];
+            let mut sums = [0u32; CELLS];
+            for (sum, cell) in sums.iter_mut().zip(&*cells) {
+                *sum = cell.raw_storage() as u32;
+            }
+            for i in 0..k {
+                let scale = ((P - a.get(k, i).value()) % P) as u32;
+                let src = &solved.row_slice(i)[start..start + cells.len()];
+                for (sum, x) in sums.iter_mut().zip(src) {
+                    *sum += scale * x.raw_storage() as u32;
+                }
+            }
+            for (cell, &sum) in cells.iter_mut().zip(&sums) {
+                *cell = Fp::from_raw_storage(u64::from(sum % P as u32));
+            }
+        }
+    }
+    true
 }
 
 /// The buffers of [`fp_try_schur_update`], of the whole-product routes and of
@@ -1956,8 +2040,9 @@ pub(crate) fn fp_medium_try_dot_packed<const P: u64>(
 
 /// Conservative default for the tuning profile's `prime_route.f64_min_cols`
 /// field: the minimum output width, in columns, at which `select_f64_path`
-/// prefers the f64-FMA cascade.
-pub(crate) const F64_MIN_COLS: usize = 512;
+/// prefers the f64-FMA cascade. Four u16 pivot-panel widths give resident
+/// elimination two levels of binary splits above the leaf.
+pub(crate) const F64_MIN_COLS: usize = 4 * gf2_kernels_simd::fp_medium_ple::KC_U16;
 
 /// Per-(P, m, k, n) f64-cascade selector for medium primes.
 ///
@@ -2077,6 +2162,16 @@ fn scalar_byte_gemm_route() -> PrimeGemmRoute {
 #[cfg(feature = "simd")]
 #[must_use]
 pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
+    prime_gemm_select_with_f32_width::<P>(m, k, n, F32_MIN_COLS)
+}
+
+#[cfg(feature = "simd")]
+fn prime_gemm_select_with_f32_width<const P: u64>(
+    m: usize,
+    k: usize,
+    n: usize,
+    min_cols: usize,
+) -> PrimeGemmRoute {
     if m == 0 || k == 0 || n == 0 {
         return PrimeGemmRoute::Deferred;
     }
@@ -2085,7 +2180,7 @@ pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> P
         if !byte_gemm_vectors_enabled() {
             return scalar_byte_gemm_route();
         }
-        let f32_selected = select_f32_path::<P>(m, k, n);
+        let f32_selected = select_f32_path::<P>(n, min_cols);
         if P == 251 {
             let active = crate::tuning::active();
             let gemm = active.gemm();
@@ -2387,7 +2482,8 @@ pub(crate) struct SmallPrimeTables {
     barrett_mu: u16,
     /// `from_mont_f32[raw]` — canonical value as `f32` for a Montgomery
     /// word `raw` in `[0, P)`; the pack table of the route-A f32 cascade.
-    from_mont_f32: Vec<f32>,
+    /// The zero at index P lets Schur pack the negation with P − raw.
+    from_mont_f32: Box<[f32; 256]>,
     /// `inv_table[v]` — modular inverse of `v` in canonical-byte form,
     /// for `v ∈ [1, P)`. `inv_table[0]` is unused (kept 0). The pivot-inverse
     /// table of the panelized PLE base-case kernel.
@@ -2412,7 +2508,7 @@ fn build_small_prime_tables<const P: u64>() -> &'static SmallPrimeTables {
         let p = P as usize;
         let mut from_mont = Box::new([0u8; 256]);
         let mut to_mont = vec![0u64; p];
-        let mut from_mont_f32 = vec![0.0f32; p];
+        let mut from_mont_f32 = Box::new([0.0f32; 256]);
         for (a, slot) in from_mont[..p].iter_mut().enumerate() {
             let canon = Fp::<P>::from_raw_storage(a as u64).value(); // from_mont(a)
             *slot = canon as u8;
@@ -3529,7 +3625,7 @@ fn medium_prime_inv_table_leak_count(prime: u64) -> usize {
 /// is leaked.
 #[cfg(feature = "simd")]
 #[allow(clippy::explicit_auto_deref)]
-fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
+pub(crate) fn build_medium_prime_inv_table(p_u64: u64) -> &'static [u16] {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::OnceLock;
@@ -3539,13 +3635,12 @@ fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
 
     {
         let guard = map.lock().expect("medium inv-table mutex poisoned");
-        if let Some(slot) = guard.get(&P) {
+        if let Some(slot) = guard.get(&p_u64) {
             return slot;
         }
     }
 
     // Computed outside the lock: `P − 1` Fermat exponentiations.
-    let p_u64 = P;
     let mut table = vec![0u16; p_u64 as usize];
     for v in 1..p_u64 {
         let mut result: u64 = 1;
@@ -3563,9 +3658,9 @@ fn build_medium_prime_inv_table<const P: u64>() -> &'static [u16] {
         table[v as usize] = result as u16;
     }
     let mut guard = map.lock().expect("medium inv-table mutex poisoned");
-    *guard.entry(P).or_insert_with(|| {
+    *guard.entry(p_u64).or_insert_with(|| {
         #[cfg(test)]
-        record_medium_prime_inv_table_leak(P);
+        record_medium_prime_inv_table_leak(p_u64);
         Box::leak(table.into_boxed_slice())
     })
 }
@@ -3616,7 +3711,7 @@ fn fp_try_ple_panel_base_medium<const P: u64>(
     }
 
     let p_u16 = P as u16;
-    let inv_table = build_medium_prime_inv_table::<P>();
+    let inv_table = build_medium_prime_inv_table(P);
 
     // A local Vec until the write-back, as in the small-prime panel base.
     let mut window = std::mem::take(&mut scratch.words);
@@ -3816,6 +3911,111 @@ mod tests {
 
     use crate::kernels::backend::contract::{assert_each, Implementation};
 
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn byte_prime_lower_leaf_matches_substitution() {
+        use crate::field::matrix::{FieldMatrix, UnitDiag};
+
+        fn check<const P: u64>() {
+            let max = Fp::<P>::new(P - 1);
+            for m in [1, 2, 7, 8, 9] {
+                for n in [0, 1, 63, 64, 65] {
+                    for diagonal in [UnitDiag::Stored, UnitDiag::Implicit] {
+                        // Maximal residues below a unit or junk diagonal.
+                        let mut a = FieldMatrix::new(m, m, max);
+                        for i in 0..m {
+                            a.set(i, (i + 1) % m, Fp::new(i as u64 % P));
+                            if diagonal == UnitDiag::Stored {
+                                a.set(i, i, Fp::new(1));
+                            }
+                        }
+                        let mut b = FieldMatrix::new(m, n, max);
+                        for i in 0..m {
+                            for j in (i % 3..n).step_by(3) {
+                                b.set(i, j, Fp::new((i * n + j) as u64 % P));
+                            }
+                        }
+                        let mut want = b.clone();
+                        for i in 0..m {
+                            for k in i + 1..m {
+                                for j in 0..n {
+                                    let v = want.get(k, j) - a.get(k, i) * want.get(i, j);
+                                    want.set(k, j, v);
+                                }
+                            }
+                        }
+                        let mut got = b.clone();
+                        assert!(fp_try_lower_leaf(
+                            &a.submat(.., ..),
+                            &mut got.submat_mut(.., ..),
+                            diagonal
+                        ));
+                        assert_eq!(got, want, "P={P} m={m} n={n} {diagonal:?}");
+                    }
+                }
+            }
+            // A stored non-unit diagonal takes the generic loop.
+            let a = FieldMatrix::new(2, 2, max);
+            let mut b = FieldMatrix::new(2, 1, max);
+            assert!(!fp_try_lower_leaf(
+                &a.submat(.., ..),
+                &mut b.submat_mut(.., ..),
+                UnitDiag::Stored
+            ));
+        }
+        check::<3>();
+        check::<7>();
+        check::<251>();
+    }
+
+    #[cfg(all(feature = "simd", not(verify_lean)))]
+    #[test]
+    fn prime_schur_max_products_across_exact_chunks_and_ragged_tiles() {
+        use crate::field::matrix::FieldMatrix;
+        use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
+
+        if crate::simd::maybe_fp_small_f32().is_none() {
+            return;
+        }
+        type F = Fp<251>;
+        let (m, n) = (65, N_R + 1);
+        let exact = max_schur_depth(251);
+        let cap = f32_k_chunk_cap();
+        let max = F::from_raw_storage(250);
+        let one = F::new(1);
+        for k in [
+            exact - 1,
+            exact,
+            exact + 1,
+            2 * exact,
+            cap - 1,
+            cap,
+            cap + 1,
+        ] {
+            let mut a = FieldMatrix::new(m, k, max);
+            for i in (0..m).step_by(M_R) {
+                a.row_mut(i).fill(F::new(i as u64));
+            }
+            // Negating the canonical right operand packs 250.
+            let mut b = FieldMatrix::new(k, n, one);
+            for i in 0..k {
+                b.set(i, 0, F::new(0));
+            }
+            let mut out = FieldMatrix::new(m, n, max);
+            assert!(fp_try_schur_update(
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                &mut out.submat_mut(.., ..),
+                None,
+            ));
+            let mut expected = FieldMatrix::new(m, n, max);
+            for i in 0..m {
+                expected.row_mut(i)[1..].fill(max - a.get(i, 0) * F::new(k as u64));
+            }
+            assert_eq!(out, expected);
+        }
+    }
+
     const WORD_BOUNDARY_LENS: &[usize] = &[0, 1, 63, 64, 65, 127, 128, 129, 255, 256, 257];
 
     #[test]
@@ -3831,7 +4031,7 @@ mod tests {
                 let start = Arc::clone(&start);
                 std::thread::spawn(move || {
                     start.wait();
-                    build_medium_prime_inv_table::<P>()
+                    build_medium_prime_inv_table(P)
                 })
             })
             .collect();

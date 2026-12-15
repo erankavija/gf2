@@ -5418,15 +5418,10 @@ pub(crate) mod tests {
         );
         #[cfg(feature = "simd")]
         {
-            use crate::gfp::simd_ops::{prime_gemm_select, PrimeGemmRoute};
-            let route = prime_gemm_select::<P>(m, k, n);
-            let cascade = route.is_f32_cascade()
-                || route == PrimeGemmRoute::F64Cascade
-                || (P < 251 && route == PrimeGemmRoute::ByteLaneBaseline);
             let available = crate::simd::maybe_fp_small_f32().is_some();
             assert_eq!(
                 used,
-                available && cascade && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+                available && crate::gfp::simd_ops::schur_route_admits::<P>(m, k, n)
             );
         }
         #[cfg(not(feature = "simd"))]
@@ -5455,6 +5450,21 @@ pub(crate) mod tests {
         sweep::<7>(ple.panel_byte_lane_max_cols());
         sweep::<31>(ple.panel_byte_lane_max_cols());
         sweep::<251>(ple.panel_byte_lane_max_cols());
+        let (mr, nr) = (
+            gf2_kernels_simd::fp_small_f32::M_R,
+            gf2_kernels_simd::fp_small_f32::N_R,
+        );
+        for (m, n) in [
+            (2 * mr - 1, nr),
+            (2 * mr, nr - 1),
+            (2 * mr, nr),
+            (2 * mr + 1, nr + 1),
+            (9, 128),
+            (9, 256),
+            (65, 1),
+        ] {
+            check_schur_views::<251>(m, 65, n);
+        }
         sweep::<65521>(ple.panel_u16_lane_max_cols());
     }
 

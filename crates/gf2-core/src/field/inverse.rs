@@ -14,9 +14,9 @@ use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
 #[cfg(test)]
 use crate::field::triangular::{trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked};
 use crate::field::triangular::{
-    trsm_lower_blocked_with_policy, trsm_lower_with_product, trsm_route_resolved,
-    trsm_upper_blocked_with_policy, trsm_upper_with_policy, trtri_lower_with_scratch,
-    trtri_upper_with_scratch, trtrm_with_workspace, TrsmRoute,
+    trsm_lower_blocked_with_policy, trsm_lower_identity, trsm_lower_with_product,
+    trsm_route_resolved, trsm_upper_blocked_with_policy, trsm_upper_with_policy,
+    trtri_lower_with_scratch, trtri_upper_with_scratch, trtrm_with_workspace, TrsmRoute,
 };
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
@@ -112,7 +112,12 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
 
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns the inverse, or `None` if singular, using one PLE and its
-    /// triangular factors in `O(n³)` field operations.
+    /// triangular factors in `O(n³)` field operations. On the blocked
+    /// [`inv_route`], the unit-lower solve skips the zero prefix of the
+    /// identity in groups of columns. Primes admitted as for
+    /// [`rref`](Self::rref) can instead keep the factors in f64 panels while
+    /// `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
+    /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
     ///
     /// # Panics
     /// Panics if the matrix is not square.
@@ -129,6 +134,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     fn inv_native(&self) -> Option<Self> {
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if self.rows() == self.cols() && inv_route(self.rows()) == InvRoute::BlockedPanelized {
+            if let Some(factors) = super::prime_panels::factor(self) {
+                return factors.inverse();
+            }
+        }
         let matrix = self.clone();
         EliminationWorkspace::<F>::with(|w, updates| {
             let held = matrix.ple_for_solve::<RecordObservations>(&mut w.block, updates);
@@ -151,6 +162,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     /// Solves `A · x = b` using one PLE. Returns `None` if singular.
+    /// Primes admitted as for [`rref`](Self::rref) keep the factors in f64
+    /// panels through both triangular solves while `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
+    /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
     ///
     /// # Panics
     /// Panics if the matrix is not square or `b.len() != self.rows()`.
@@ -173,6 +187,12 @@ impl<F: FiniteField> FieldMatrix<F> {
         b: &FieldVec<F>,
         product: SchurProduct,
     ) -> Option<FieldVec<F>> {
+        #[cfg(all(feature = "simd", not(verify_lean)))]
+        if product == SchurProduct::Fused && self.rows() == self.cols() && b.len() == self.rows() {
+            if let Some(factors) = super::prime_panels::factor(self) {
+                return factors.solve(b);
+            }
+        }
         if self.is_empty() {
             return self
                 .clone()
@@ -358,21 +378,26 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         let mut out = FieldMatrix::new(n, n, zero);
         match inv_route(n) {
             InvRoute::BlockedPanelized => {
-                for (r, &c) in self.rows.indices().iter().enumerate() {
-                    out.set(r, c, one.clone());
+                for i in 0..n {
+                    out.set(i, i, one.clone());
                 }
-                trsm_lower_with_product::<F, RecordObservations>(
-                    self.matrix.submat(.., ..),
-                    out.submat_mut(.., ..),
-                    SchurProduct::Fused,
-                    Some(updates),
-                    UnitDiag::Implicit,
-                );
+                trsm_lower_identity(self.matrix.submat(.., ..), out.submat_mut(.., ..), updates);
                 trsm_upper_with_policy::<F, RecordObservations>(
                     self.matrix.submat(.., ..),
                     out.submat_mut(.., ..),
                     Some(updates),
                 );
+                // P A = L E, so A⁻¹ = E⁻¹ L⁻¹ P.
+                let perm = self.rows.indices();
+                if perm.iter().copied().ne(0..n) {
+                    let mut scratch = out.row(0).to_vec();
+                    for row in out.as_data_mut_slice().chunks_exact_mut(n) {
+                        scratch.clone_from_slice(row);
+                        for (&col, value) in perm.iter().zip(&scratch) {
+                            row[col].clone_from(value);
+                        }
+                    }
+                }
             }
             InvRoute::ScalarPle => {
                 let (_, mut l, mut e) = self.clone().into_factors();

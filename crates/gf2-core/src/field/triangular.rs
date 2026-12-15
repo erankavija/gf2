@@ -129,7 +129,7 @@ fn trsm_base_max_dim<F: FiniteField>(a: &MatView<'_, F>, cols: usize) -> usize {
     base
 }
 
-fn triangular_route_resolved(base_case_max_dim: usize, m: usize) -> TriangularRoute {
+pub(super) fn triangular_route_resolved(base_case_max_dim: usize, m: usize) -> TriangularRoute {
     if m <= base_case_max_dim {
         TriangularRoute::BaseCase
     } else {
@@ -266,8 +266,33 @@ pub(super) fn trsm_lower_with_product<F: FiniteField, O: ObservationPolicy>(
     );
     let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    trsm_lower_inner::<F, O>(a, b, base_case_max_dim, product, updates, diagonal);
+    trsm_lower_inner::<F, O>(a, b, base_case_max_dim, product, updates, diagonal, None);
     O::triangular_route(base_case_max_dim, route);
+}
+
+/// Solves an implicit unit-lower system on an unpermuted identity.
+pub(super) fn trsm_lower_identity<F: FiniteField>(
+    a: MatView<'_, F>,
+    b: MatViewMut<'_, F>,
+    updates: &mut UpdateWorkspace<'_, F>,
+) {
+    let n = a.rows();
+    let panel = tuning::active().triangular().trsm_panel_rows();
+    let lanes = a.row_slice(0)[0]
+        .gemm_capability_for(n, n, n)
+        .lane_width
+        .clamp(1, panel);
+    let base = trsm_base_max_dim(&a, n);
+    trsm_lower_inner::<F, RecordObservations>(
+        a,
+        b,
+        base,
+        SchurProduct::Fused,
+        Some(updates),
+        UnitDiag::Implicit,
+        Some(panel / lanes * lanes),
+    );
+    RecordObservations::triangular_route(base, triangular_route_resolved(base, n));
 }
 
 /// [`trsm_upper`] as a row-panel blocked solve (`@/citation/Higham2002`
@@ -661,7 +686,6 @@ fn trsm_upper_base<F: FiniteField>(
 #[inline(never)]
 fn trsm_upper_cells<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
     let m = a.rows();
-    let n = b.cols();
     for i in (0..m).rev() {
         let pivot = a.get(i, i);
         let inv = pivot.inv().unwrap_or_else(|| {
@@ -671,11 +695,13 @@ fn trsm_upper_cells<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F
             )
         });
         scale_slice(b.row_slice_mut(i), &inv);
+        let (mut above, solved) = b.reborrow().split_rows_mut(i);
+        let src = solved.as_view();
+        let src = src.row_slice(0);
         for k in 0..i {
             let aki = a.get(k, i);
-            for j in 0..n {
-                let v = b.get(k, j) - aki.clone() * b.get(i, j);
-                b.set(k, j, v);
+            for (dst, x) in above.row_slice_mut(k).iter_mut().zip(src) {
+                *dst = dst.clone() - aki.clone() * x.clone();
             }
         }
     }
@@ -688,6 +714,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
     product: SchurProduct,
     mut updates: Option<&mut UpdateWorkspace<'_, F>>,
     diagonal: UnitDiag,
+    identity_group_cols: Option<usize>,
 ) {
     let m = a.rows();
     let n = b.cols();
@@ -699,8 +726,17 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
         trsm_lower_base(&a, &mut b_mut, updates.map(|u| &mut *u.fields), diagonal);
         return;
     }
-    let h = m / 2;
+    // On identity RHS, columns in later groups are zero throughout the top
+    // rows. The RHS view ends at the last column of the current row interval.
+    let (h, active_cols) = match identity_group_cols {
+        Some(group) if m > group => {
+            let h = (m.div_ceil(group) / 2) * group;
+            (h, n - m + h)
+        }
+        _ => (m / 2, n),
+    };
     let (mut b1_mut, mut b2_mut) = b.split_rows_mut(h);
+    let mut b1_mut = b1_mut.submat_mut(.., ..active_cols);
     trsm_lower_inner::<F, O>(
         a.submat(0..h, 0..h),
         b1_mut.reborrow(),
@@ -708,12 +744,18 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
         product,
         updates.as_deref_mut(),
         diagonal,
+        identity_group_cols,
     );
     // B2 ← B2 − A21 · X1.
     {
         let a21 = a.submat(h..m, 0..h);
         let b1 = b1_mut.as_view();
-        product.subtract::<F, O>(&a21, &b1, b2_mut.reborrow(), updates.as_deref_mut());
+        product.subtract::<F, O>(
+            &a21,
+            &b1,
+            b2_mut.submat_mut(.., ..active_cols),
+            updates.as_deref_mut(),
+        );
     }
     trsm_lower_inner::<F, O>(
         a.submat(h..m, h..m),
@@ -722,6 +764,7 @@ fn trsm_lower_inner<F: FiniteField, O: ObservationPolicy>(
         product,
         updates,
         diagonal,
+        identity_group_cols,
     );
 }
 
@@ -740,7 +783,6 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
     #[cfg(verify_lean)]
     let _ = scratch;
     let m = a.rows();
-    let n = b.cols();
     for i in 0..m {
         if diagonal == UnitDiag::Stored && !a.get(i, i).is_one() {
             let pivot = a.get(i, i);
@@ -752,11 +794,13 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
             });
             scale_slice(b.row_slice_mut(i), &inv);
         }
+        let (solved, mut below) = b.reborrow().split_rows_mut(i + 1);
+        let src = solved.as_view();
+        let src = src.row_slice(i);
         for k in (i + 1)..m {
             let aki = a.get(k, i);
-            for j in 0..n {
-                let v = b.get(k, j) - aki.clone() * b.get(i, j);
-                b.set(k, j, v);
+            for (dst, x) in below.row_slice_mut(k - i - 1).iter_mut().zip(src) {
+                *dst = dst.clone() - aki.clone() * x.clone();
             }
         }
     }
@@ -826,6 +870,7 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
             SchurProduct::Fused,
             updates,
             diagonal,
+            None,
         );
         return;
     }
@@ -842,6 +887,7 @@ fn trsm_lower_blocked_inner<F: FiniteField, O: ObservationPolicy>(
             SchurProduct::Fused,
             updates.as_deref_mut(),
             diagonal,
+            None,
         );
         // B_bot -= A[row_end..m, row_start..row_end] · X_panel.
         if row_end < m {
@@ -1386,6 +1432,7 @@ mod tests {
                                         SchurProduct::Fused,
                                         work,
                                         diagonal,
+                                        None,
                                     ),
                                     (false, true) => {
                                         trsm_lower_blocked_inner::<F, RecordObservations>(

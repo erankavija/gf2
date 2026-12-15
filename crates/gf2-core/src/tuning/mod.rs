@@ -984,7 +984,9 @@ impl TriangularSelectors {
         self.trsm_blocked_min_dim
     }
 
-    /// Returns the row extent of a blocked triangular panel.
+    /// Returns the row extent of a blocked triangular panel. Resident
+    /// binary64 elimination packs this many multiplier rows together to
+    /// reuse each solved strip across their updates.
     pub fn trsm_panel_rows(&self) -> usize {
         self.trsm_panel_rows
     }
@@ -998,7 +1000,7 @@ impl TriangularSelectors {
 /// Selector values for PLE decomposition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PleSelectors {
-    panel_base_max_cols: usize,
+    panel_base_max_cols: Option<usize>,
     blocked_back_sub_min_dim: usize,
     scalar_base_max_cols: usize,
     panel_byte_lane_max_cols: usize,
@@ -1010,9 +1012,9 @@ impl PleSelectors {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when a panel or scalar
-    /// base width is zero, or when a SIMD panel width exceeds its kernel's
-    /// asserted bound.
+    /// Returns [`ProfileError::SelectorOutOfRange`] when a panel base, scalar
+    /// base or u16-lane width is zero, or when a SIMD panel width exceeds its
+    /// kernel's asserted bound.
     pub fn try_new(
         panel_base_max_cols: usize,
         blocked_back_sub_min_dim: usize,
@@ -1020,11 +1022,27 @@ impl PleSelectors {
         panel_byte_lane_max_cols: usize,
         panel_u16_lane_max_cols: usize,
     ) -> Result<Self, ProfileError> {
-        if panel_base_max_cols == 0 {
+        Self::try_with_panel_base(
+            Some(panel_base_max_cols),
+            blocked_back_sub_min_dim,
+            scalar_base_max_cols,
+            panel_byte_lane_max_cols,
+            panel_u16_lane_max_cols,
+        )
+    }
+
+    fn try_with_panel_base(
+        panel_base_max_cols: Option<usize>,
+        blocked_back_sub_min_dim: usize,
+        scalar_base_max_cols: usize,
+        panel_byte_lane_max_cols: usize,
+        panel_u16_lane_max_cols: usize,
+    ) -> Result<Self, ProfileError> {
+        if panel_base_max_cols == Some(0) {
             return Err(out_of_range(
                 ProfileFamily::Ple,
                 ProfileField::PanelBaseMaxCols,
-                panel_base_max_cols as u64,
+                0u64,
             ));
         }
         if scalar_base_max_cols == 0 {
@@ -1034,9 +1052,7 @@ impl PleSelectors {
                 scalar_base_max_cols as u64,
             ));
         }
-        if panel_byte_lane_max_cols == 0
-            || panel_byte_lane_max_cols > gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS
-        {
+        if panel_byte_lane_max_cols > gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS {
             return Err(out_of_range(
                 ProfileFamily::Ple,
                 ProfileField::PanelByteLaneMaxCols,
@@ -1068,8 +1084,29 @@ impl PleSelectors {
     /// and either fit the lane width or the lane width is smaller than the
     /// base width; all other windows split recursively. Without a lane,
     /// windows split recursively.
+    ///
+    /// An explicit `panel_base_max_cols` also sets the walk width, bounded by
+    /// the lane width. When omitted, the direct base and ordinary walks use
+    /// the smaller lane block. A byte prime with packed f32 updates instead
+    /// walks in `KC * NR / size_of::<[f32; N_R]>()` columns. This fits one
+    /// [f32 strip](gf2_kernels_simd::fp_small_f32::N_R) in the L1 footprint
+    /// of one [byte panel](gf2_kernels_simd::fp_small_panel).
     pub fn panel_base_max_cols(&self) -> usize {
         self.panel_base_max_cols
+            .unwrap_or(crate::field::ple::PLE_PANEL_RECURSIVE_BASE)
+    }
+
+    pub(crate) fn sub_panel_cols(&self, packed_byte: bool) -> usize {
+        use gf2_kernels_simd::{
+            fp_small_f32::N_R,
+            fp_small_panel::{KC, NR},
+        };
+        if packed_byte {
+            self.panel_base_max_cols
+                .unwrap_or(KC * NR / size_of::<[f32; N_R]>())
+        } else {
+            self.panel_base_max_cols()
+        }
     }
 
     /// Returns the minimum dimension for blocked back substitution.
@@ -1087,7 +1124,10 @@ impl PleSelectors {
     /// The conservative default is the tuned L1d blocking factor
     /// [`gf2_kernels_simd::fp_small_panel::KC`]. The admissible maximum is
     /// the kernel's structural scratch bound
-    /// [`gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS`].
+    /// [`gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS`]. Zero leaves
+    /// byte primes without the byte panel lane: word elimination splits their
+    /// windows recursively, and the resident f64 route of
+    /// [`PrimeRouteSelectors::f64_min_cols`] admits them.
     pub fn panel_byte_lane_max_cols(&self) -> usize {
         self.panel_byte_lane_max_cols
     }
@@ -1186,6 +1226,8 @@ pub enum Gf251GemmRoute {
     /// Use the f32 cascade within its compile-time window, the AVX2 integer panel
     /// on admitted skinny shapes, and otherwise the byte baseline.
     /// [`SkinnyOutputRoute::ForceSkinny`] gives the panel first preference.
+    /// For a fused Schur update, one full column tile also qualifies once two
+    /// complete row tiles can reuse the packed right panel.
     #[default]
     Auto = 0,
     /// Use the tabled f32/FMA cascade at any eligible shape (route A).
@@ -1861,7 +1903,12 @@ impl PrimeRouteSelectors {
         self.f32_min_cols
     }
 
-    /// Returns the minimum F64 route column count.
+    /// Minimum f64 product width and resident prime elimination order.
+    /// PLE, echelon form, RREF, single-RHS solve and blocked inverse compare
+    /// the smaller matrix dimension with this bound. The route admits a prime
+    /// field when `(p-1) + r(p-1)²` stays below 2⁵³ at that dimension `r`; a
+    /// byte prime also needs a zero
+    /// [`PleSelectors::panel_byte_lane_max_cols`]. `usize::MAX` selects word elimination.
     pub fn f64_min_cols(&self) -> usize {
         self.f64_min_cols
     }
@@ -2156,7 +2203,7 @@ impl CoreSelectors {
             base_case_max_dim: crate::field::triangular::TRI_BASE_MAX_DIM_DEFAULT,
         },
         ple: PleSelectors {
-            panel_base_max_cols: crate::field::ple::PLE_PANEL_RECURSIVE_BASE,
+            panel_base_max_cols: None,
             blocked_back_sub_min_dim: crate::field::ple::BLOCKED_BACK_SUB_MIN_DIM,
             scalar_base_max_cols: crate::field::ple::PLE_SCALAR_BASE_MAX_COLS_DEFAULT,
             panel_byte_lane_max_cols: gf2_kernels_simd::fp_small_panel::KC,
@@ -2403,13 +2450,14 @@ impl CorePresence {
     const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
     const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
     const BYTE_ROW_PANEL_COLS: u128 = 1 << 67;
+    const PANEL_BASE_MAX_COLS: u128 = 1 << 18;
     const SIMD_MIN_WORDS: u128 = 1 << 0;
     const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: (1 << 14) - 1,
         fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1)
-            & !Self::SIMD_MIN_WORDS
+            & !(Self::SIMD_MIN_WORDS | Self::PANEL_BASE_MAX_COLS)
             & !((1 << 13) - Self::M4RM_TABLE_WIDTH),
     };
     const COMPLETE: Self = Self {
@@ -2434,6 +2482,9 @@ impl CorePresence {
         // Preserve canonical bytes for profiles without optional overrides.
         let mut presence = Self::COMPLETE;
         let gemm = &selectors.gemm;
+        if selectors.ple.panel_base_max_cols.is_some() {
+            presence.fields |= Self::PANEL_BASE_MAX_COLS;
+        }
         if selectors.bit_backend.simd_min_words.is_some() {
             presence.fields |= Self::SIMD_MIN_WORDS;
         }
@@ -2755,9 +2806,8 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
-        let ple = PleSelectors::try_new(
-            section_optional(ple.panel_base_max_cols)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.ple.panel_base_max_cols),
+        let ple = PleSelectors::try_with_panel_base(
+            section_optional(ple.panel_base_max_cols)?,
             section_optional(ple.blocked_back_sub_min_dim)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -3221,7 +3271,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         ple,
         1 << 6,
         [
-            panel_base_max_cols => 1 << 18,
+            panel_base_max_cols => CorePresence::PANEL_BASE_MAX_COLS,
             blocked_back_sub_min_dim => 1 << 19,
             scalar_base_max_cols => 1 << 20,
             panel_byte_lane_max_cols => 1 << 21,
@@ -3394,7 +3444,7 @@ fn encode_core_body(
         "ple",
         1 << 6,
         [
-            "panel_base_max_cols" => 1 << 18 => selectors.ple.panel_base_max_cols,
+            "panel_base_max_cols" => CorePresence::PANEL_BASE_MAX_COLS => selectors.ple.panel_base_max_cols(),
             "blocked_back_sub_min_dim" => 1 << 19 => selectors.ple.blocked_back_sub_min_dim,
             "scalar_base_max_cols" => 1 << 20 => selectors.ple.scalar_base_max_cols,
             "panel_byte_lane_max_cols" => 1 << 21 => selectors.ple.panel_byte_lane_max_cols,
