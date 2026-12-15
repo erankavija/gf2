@@ -175,7 +175,7 @@ mod tests {
             assert_eq!(square(boundary + 1), None);
             assert_eq!(square(boundary + 64), Some(Schedule::Serial));
             #[cfg(all(feature = "parallel", not(verify_lean)))]
-            crate::field::panel_gemm::with_base_batch(false, || {
+            crate::field::panel_gemm::with_base_batch(false, 1, || {
                 assert_eq!(square(boundary + 64), None);
             });
         };
@@ -209,7 +209,7 @@ mod tests {
                 assert_eq!(square(shape.k, 64), None);
                 assert_eq!(square(1, 64), Some(Schedule::Parallel));
                 for multi_wave in [false, true] {
-                    crate::field::panel_gemm::with_base_batch(multi_wave, || {
+                    crate::field::panel_gemm::with_base_batch(multi_wave, workers, || {
                         assert_eq!(square(1, 64), None);
                     });
                 }
