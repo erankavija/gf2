@@ -668,7 +668,7 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>>(
     b: &[Gf2mByte<Cfg>],
     shape: GemmShape,
     out: &mut [Gf2mByte<Cfg>],
-    scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    mut scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
     if Cfg::M >= u8::BITS as usize {
         return false;
@@ -726,7 +726,9 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>>(
     let Some(plan) = GroupedPlan::new(n, &packing, options, caches) else {
         return false;
     };
-    if plan.coefficients == 1 && square_product::try_product(a, b, out, n, options, caches) {
+    if plan.coefficients == 1
+        && square_product::try_product(a, b, out, n, options, caches, scratch.as_deref_mut())
+    {
         return true;
     }
     let mut local = Vec::new();
@@ -1034,7 +1036,7 @@ mod tests {
         for n in [1, 63, 64, 65, 257] {
             check_diagonal::<Cfg>(n, |left, right, out| {
                 assert!(square_product::try_product(
-                    left, right, out, n, options, CACHES
+                    left, right, out, n, options, CACHES, None
                 ));
             });
         }

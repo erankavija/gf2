@@ -2,6 +2,7 @@
 
 use super::{GroupedPlan, Packing};
 use crate::compute::HostCaches;
+use crate::field::panel_gemm::WorkspacePart;
 use crate::gf2m::{Gf2mByte, Gf2mWideConfig};
 use crate::tuning::SkinnyOutputGemm;
 
@@ -15,6 +16,7 @@ pub(super) fn try_product<Cfg: Gf2mWideConfig<1>>(
     n: usize,
     options: SkinnyOutputGemm,
     caches: HostCaches,
+    scratch: Option<&mut WorkspacePart>,
 ) -> bool {
     let a = Gf2mByte::as_byte_slice(a);
     let b = Gf2mByte::as_byte_slice(b);
@@ -23,14 +25,18 @@ pub(super) fn try_product<Cfg: Gf2mWideConfig<1>>(
         let Some(plan) = tower::TowerProduct::<Cfg>::new(subdegree, n, options, caches) else {
             return false;
         };
-        plan.product(a, b, out, n);
+        LeafBuffers::with::<Cfg>(scratch, a.len(), |buffers| {
+            plan.product(a, b, out, n, buffers)
+        });
         #[cfg(any(test, feature = "test-support"))]
         super::observation::LAST.set(Some(super::SmallDegreeGemmRoute::Tower));
     } else {
         let Some(plan) = crt::CrtProduct::<Cfg>::new(n, options, caches) else {
             return false;
         };
-        plan.product(a, b, out, n);
+        LeafBuffers::with::<Cfg>(scratch, a.len(), |buffers| {
+            plan.product(a, b, out, n, buffers)
+        });
         #[cfg(any(test, feature = "test-support"))]
         super::observation::LAST.set(Some(super::SmallDegreeGemmRoute::Crt));
     }
@@ -117,20 +123,41 @@ fn map_bytes<const ADD: bool, const BITS: usize>(src: &[u8], dst: &mut [u8], bas
     }
 }
 
-struct LeafBuffers {
-    left: Vec<u8>,
-    right: Vec<u8>,
-    product: Vec<u8>,
-    indices: Vec<u8>,
+struct LeafBuffers<'a> {
+    left: &'a mut [u8],
+    right: &'a mut [u8],
+    product: &'a mut [u8],
+    indices: &'a mut Vec<u8>,
 }
 
-impl LeafBuffers {
-    fn new(len: usize) -> Self {
-        Self {
-            left: vec![0; len],
-            right: vec![0; len],
-            product: vec![0; len],
-            indices: Vec::new(),
+impl LeafBuffers<'_> {
+    fn with<Cfg: Gf2mWideConfig<1>>(
+        scratch: Option<&mut WorkspacePart>,
+        len: usize,
+        run: impl FnOnce(&mut LeafBuffers<'_>),
+    ) {
+        let multiply = |buffers: &mut [Vec<u8>; 3], indices: &mut Vec<u8>| {
+            for buffer in &mut *buffers {
+                buffer.resize(len, 0);
+            }
+            let [left, right, product] = buffers;
+            run(&mut LeafBuffers {
+                left,
+                right,
+                product,
+                indices,
+            });
+        };
+        #[cfg(not(verify_lean))]
+        super::super::elimination::with_scratch::<Gf2mByte<Cfg>, _, _>(
+            scratch,
+            super::TypeWitness::<Gf2mByte<Cfg>>::new(),
+            |_, s| multiply(&mut s.bytes, &mut s.wide.coefficients),
+        );
+        #[cfg(verify_lean)]
+        {
+            let _ = scratch;
+            multiply(&mut Default::default(), &mut Vec::new());
         }
     }
 
@@ -144,16 +171,9 @@ impl LeafBuffers {
         projection: &[u8; 8],
         weights: &[u8; D],
     ) {
-        map_bytes::<false, 8>(inputs[0], &mut self.left, projection);
-        map_bytes::<false, 8>(inputs[1], &mut self.right, projection);
-        Leaf::<D>::product(
-            plan,
-            &self.left,
-            &self.right,
-            &mut self.product,
-            n,
-            &mut self.indices,
-        );
-        map_bytes::<true, D>(&self.product, out, weights);
+        map_bytes::<false, 8>(inputs[0], self.left, projection);
+        map_bytes::<false, 8>(inputs[1], self.right, projection);
+        Leaf::<D>::product(plan, self.left, self.right, self.product, n, self.indices);
+        map_bytes::<true, D>(self.product, out, weights);
     }
 }

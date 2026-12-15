@@ -94,7 +94,7 @@ pub(super) fn panel_lane<F: ByteCarrier>() -> Option<crate::field::PlePanelLane>
 /// Buffers the binary-extension Schur, triangular-leaf and panel-base hooks
 /// keep in a caller's elimination workspace.
 pub(super) struct Scratch<F> {
-    bytes: [Vec<u8>; 3],
+    pub(super) bytes: [Vec<u8>; 3],
     panel: Vec<u8>,
     elements: Vec<F>,
     pub(super) wide: super::newton_john::Workspace,

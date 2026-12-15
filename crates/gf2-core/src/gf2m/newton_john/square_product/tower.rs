@@ -88,7 +88,7 @@ impl<Cfg: Gf2mWideConfig<1>> TowerProduct<Cfg> {
 
     fn add_point<const P: usize>(
         &self,
-        buffers: &mut LeafBuffers,
+        buffers: &mut LeafBuffers<'_>,
         inputs: [&[u8]; 2],
         out: &mut [u8],
         n: usize,
@@ -103,8 +103,14 @@ impl<Cfg: Gf2mWideConfig<1>> TowerProduct<Cfg> {
         );
     }
 
-    pub(super) fn product(&self, a: &[u8], b: &[u8], out: &mut [u8], n: usize) {
-        let mut buffers = LeafBuffers::new(a.len());
+    pub(super) fn product(
+        &self,
+        a: &[u8],
+        b: &[u8],
+        out: &mut [u8],
+        n: usize,
+        buffers: &mut LeafBuffers<'_>,
+    ) {
         out.fill(0);
         // Specialize each linear map so zero images and constant shifts fold
         // out of the byte loops. The last selected point denotes infinity.
@@ -116,7 +122,7 @@ impl<Cfg: Gf2mWideConfig<1>> TowerProduct<Cfg> {
             Self::add_point::<4>,
         ];
         for point in &points[..Self::POINTS] {
-            point(self, &mut buffers, [a, b], out, n);
+            point(self, buffers, [a, b], out, n);
         }
     }
 }

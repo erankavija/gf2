@@ -118,7 +118,14 @@ impl<Cfg: Gf2mWideConfig<1>> CrtProduct<Cfg> {
         basis
     }
 
-    pub(super) fn product(&self, a: &[u8], b: &[u8], out: &mut [u8], n: usize) {
+    pub(super) fn product(
+        &self,
+        a: &[u8],
+        b: &[u8],
+        out: &mut [u8],
+        n: usize,
+        buffers: &mut LeafBuffers<'_>,
+    ) {
         let left = Self::split_binary(a, n);
         let right = Self::split_binary(b, n);
         let binary: [_; 3] = std::array::from_fn(|i| &left[i] * &right[i]);
@@ -134,7 +141,6 @@ impl<Cfg: Gf2mWideConfig<1>> CrtProduct<Cfg> {
                 tail.copy_from_slice(&padded[..tail.len()]);
             }
         }
-        let mut buffers = LeafBuffers::new(a.len());
         buffers.add::<2>(
             &self.quadratic,
             n,
