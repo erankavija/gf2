@@ -191,6 +191,7 @@ fn square_product<Cfg: Gf2mWideConfig<1>>(n: usize) -> Option<SmallDegreeGemmRou
 
 fn check_square_boundaries() {
     for n in [0, 1, 15, 16, 17, 63, 64, 65, 256] {
+        square_product::<Config<2, 0x07>>(n);
         square_product::<Config<3, 0x0d>>(n);
         square_product::<Config<4, 0x19>>(n);
     }
@@ -222,11 +223,12 @@ fn quadratic_squares_use_single_tables_through_the_cache_boundary() {
         .isqrt()
         .next_power_of_two()
         .max(caches.line / 8);
-    for n in [257usize, 512, 513] {
+    for n in [257usize, 512, 513]
+        .into_iter()
+        .filter(|n| n * n <= caches.l2 / 2)
+    {
         let words = n.div_ceil(slots);
-        let admitted = words * 4 * 8 <= caches.l1d / 2
-            && (words * 8 <= caches.line || (n * n <= caches.l2 / 2 && words <= word_limit));
-        let route = if admitted {
+        let route = if words * 4 * 8 <= caches.l1d / 2 && words <= word_limit {
             SmallDegreeGemmRoute::NewtonJohn
         } else {
             SmallDegreeGemmRoute::Baseline
@@ -271,6 +273,80 @@ fn large_quartic_square_uses_pairs() {
 }
 
 #[test]
+fn large_quadratic_square_groups_four_coefficients() {
+    let caches = tuning::host_caches();
+    for n in [513, 1024] {
+        if caches.l2 / 2 < n * n && caches.l2 / 4 >= 256 * caches.line && caches.line <= 128 {
+            assert_eq!(
+                square_product::<Config<2, 0x07>>(n),
+                Some(SmallDegreeGemmRoute::Grouped { coefficients: 4 })
+            );
+        }
+    }
+}
+
+#[test]
+fn large_cubic_square_groups_two_coefficients() {
+    let caches = tuning::host_caches();
+    if caches.l2 / 2 < 1024 * 1024 && caches.l2 / 4 >= 256 * caches.line && caches.line <= 128 {
+        assert_eq!(
+            square_product::<Config<3, 0x0b>>(1024),
+            Some(SmallDegreeGemmRoute::Grouped { coefficients: 2 })
+        );
+    }
+}
+
+#[test]
+fn large_prime_degree_square_uses_crt() {
+    let caches = tuning::host_caches();
+    if caches.line <= 128 && (512 << 10..2 << 20).contains(&caches.l2) {
+        assert_eq!(
+            square_product::<Config<5, 0x25>>(1024),
+            Some(SmallDegreeGemmRoute::Crt)
+        );
+        assert_eq!(
+            square_product::<Config<5, 0x29>>(1025),
+            Some(SmallDegreeGemmRoute::Crt)
+        );
+    }
+}
+
+#[test]
+fn large_composite_degree_square_uses_tower() {
+    let caches = tuning::host_caches();
+    if caches.line <= 128 && (512 << 10..2 << 20).contains(&caches.l2) {
+        assert_eq!(
+            square_product::<Config<6, 0x43>>(1024),
+            Some(SmallDegreeGemmRoute::Tower)
+        );
+        assert_eq!(
+            square_product::<Config<6, 0x61>>(1025),
+            Some(SmallDegreeGemmRoute::Tower)
+        );
+    }
+}
+
+#[test]
+fn extension_product_boundaries_match_wide() {
+    for n in [0, 1, 63, 64, 65] {
+        square_product::<Config<5, 0x25>>(n);
+        square_product::<Config<6, 0x61>>(n);
+        square_product::<ScalarDispatch<Config<5, 0x25>>>(n);
+        square_product::<ScalarDispatch<Config<6, 0x61>>>(n);
+    }
+}
+
+#[test]
+fn large_septic_squares_use_single_coefficient_tables() {
+    let caches = tuning::host_caches();
+    if caches.line <= 128 && (512 << 10..2 << 20).contains(&caches.l2) {
+        let single = Some(SmallDegreeGemmRoute::Grouped { coefficients: 1 });
+        assert_eq!(square_product::<Config<7, 0x83>>(1024), single);
+        assert_eq!(square_product::<Config<7, 0x89>>(1025), single);
+    }
+}
+
+#[test]
 fn scalar_square_hook_declines_without_writing() {
     fn check<Cfg: Gf2mWideConfig<1>>(n: usize) {
         type F<C> = Gf2mByte<ScalarDispatch<C>>;
@@ -288,11 +364,89 @@ fn scalar_square_hook_declines_without_writing() {
             );
         }
     }
-    check::<Config<3, 0x0b>>(256);
+    check::<Config<2, 0x07>>(1024);
+    check::<Config<3, 0x0b>>(1024);
     check::<Config<4, 0x13>>(1024);
+    check::<Config<5, 0x25>>(1024);
+    check::<Config<6, 0x61>>(1024);
 }
 
 support::fresh_tuning_test!(
+    extension_products_reuse_the_lent_leaf_buffers,
+    {
+        use gf2_core::field::panel_gemm::{release_thread_scratch, retained_thread_scratch_bytes};
+
+        fn check<Cfg: Gf2mWideConfig<1>>(route: SmallDegreeGemmRoute) {
+            release_thread_scratch();
+            let mut retained = 0;
+            for n in [1025usize, 1024] {
+                let ones =
+                    FieldMatrix::from_row_major(n, n, vec![Gf2mByte::<Cfg>::new(1); n * n].into());
+                let product = gemm(&ones, &ones);
+                assert_eq!(take_small_degree_gemm_route(), Some(route));
+                assert!(product
+                    .into_row_major()
+                    .as_slice()
+                    .iter()
+                    .all(|v| usize::from(v.value()) == n % 2));
+                let idle = retained_thread_scratch_bytes();
+                // Both projections and the result coexist with the packed left indices.
+                assert!(idle >= 3 * n * n + n * n.div_ceil(4));
+                if retained != 0 {
+                    assert_eq!(idle, retained);
+                }
+                retained = idle;
+            }
+            release_thread_scratch();
+            assert_eq!(retained_thread_scratch_bytes(), 0);
+        }
+
+        let mut selectors = super::CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_panel_workspace_retention_bytes(Some(usize::MAX))
+            .with_skinny_output(SkinnyOutputGemm {
+                max_bytes: NonZeroUsize::new(512 << 10),
+                slab_bytes: NonZeroUsize::new(128 << 10),
+                ..SkinnyOutputGemm::default()
+            });
+        tuning::install(support::prepared_core(super::CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        if tuning::host_caches().line <= 128 {
+            check::<Config<5, 0x25>>(SmallDegreeGemmRoute::Crt);
+            check::<Config<6, 0x43>>(SmallDegreeGemmRoute::Tower);
+        }
+    },
+    extension_products_require_resident_leaf_tables,
+    {
+        let caches = tuning::host_caches();
+        if caches.line == 64 && (512 << 10..2 << 20).contains(&caches.l2) {
+            // A full byte index selects 256 entries in each extension leaf.
+            super::install_skinny_output(SkinnyOutputGemm {
+                slab_bytes: NonZeroUsize::new(256 * caches.line - 1),
+                ..SkinnyOutputGemm::default()
+            });
+            let single = Some(SmallDegreeGemmRoute::Grouped { coefficients: 1 });
+            assert_eq!(square_product::<Config<5, 0x25>>(1024), single);
+            assert_eq!(square_product::<Config<6, 0x43>>(1024), single);
+        }
+    },
+    forced_baseline_bypasses_large_single_coefficient_tables,
+    {
+        super::install_skinny_output(SkinnyOutputGemm {
+            route: SkinnyOutputRoute::Baseline,
+            ..SkinnyOutputGemm::default()
+        });
+        type F = Gf2mByte<Config<7, 0x83>>;
+        let zeros = FieldMatrix::<F>::zeros(1024, 1024);
+        assert_eq!(gemm(&zeros, &zeros), zeros);
+        assert_eq!(
+            take_small_degree_gemm_route(),
+            Some(SmallDegreeGemmRoute::Baseline)
+        );
+    },
     forced_single_square_products_match_wide,
     {
         super::install_skinny_output(SkinnyOutputGemm {
@@ -372,5 +526,19 @@ support::fresh_tuning_test!(
             square_product::<Config<4, 0x13>>(1024),
             Some(SmallDegreeGemmRoute::Baseline)
         );
+    },
+    quadratic_slab_override_selects_three_coefficients,
+    {
+        super::install_skinny_output(SkinnyOutputGemm {
+            slab_bytes: NonZeroUsize::new(4 << 10),
+            max_bytes: NonZeroUsize::new(32 << 10),
+            ..SkinnyOutputGemm::default()
+        });
+        if tuning::host_caches().line == 64 {
+            assert_eq!(
+                square_product::<Config<2, 0x07>>(257),
+                Some(SmallDegreeGemmRoute::Grouped { coefficients: 3 })
+            );
+        }
     }
 );
