@@ -1119,7 +1119,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
     /// [`ple_with_policy`](Self::ple_with_policy) of a nonempty matrix in
     /// the caller's checked-out workspace.
-    fn ple_in<O: ObservationPolicy>(
+    pub(super) fn ple_in<O: ObservationPolicy>(
         mut self,
         product: SchurProduct,
         block: &mut FieldMatrix<F>,
@@ -4154,6 +4154,21 @@ mod tests {
         #[test]
         fn nested_tower() {
             conformance(CubicExt::<TowerCubic>::zero(), 7, &[5, 7, 9]);
+        }
+
+        #[test]
+        fn tower_solve_reuses_the_workspace_of_its_ple() {
+            use crate::field::panel_gemm::count_checkouts;
+
+            let zero = CubicExt::<TowerCubic>::zero();
+            for n in [1, 2, 8] {
+                let a = field_matrix_with_rank_from_seed(&zero, n, n, n, 0x51A7 ^ n as u64);
+                let rhs = (0..n).map(|i| a.get(i, 0)).collect();
+                let (ple, ple_parts) = count_checkouts(|| a.clone().ple());
+                let (solution, parts) = count_checkouts(|| a.solve(&rhs));
+                assert_eq!(solution, ple.solve(&rhs), "order {n}");
+                assert_eq!(parts, ple_parts, "order {n}");
+            }
         }
 
         #[test]
