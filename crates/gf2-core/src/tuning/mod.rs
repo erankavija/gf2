@@ -325,6 +325,8 @@ pub enum ProfileField {
     Gf256GemmRowGrain,
     /// Extra L2 lines per aligned GF(2^8) right operand row.
     Gf256GemmPaddingLines,
+    /// The minimum square order for bit-sliced Karatsuba over GF(2^8).
+    Gf256KaratsubaMinOrder,
     /// The cap on concurrently staged recursive Karatsuba pairs.
     PanelParallelBatchCap,
     /// The maximum dimension for triangular base cases.
@@ -417,6 +419,7 @@ impl ProfileField {
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
             Self::Gf256GemmRowGrain => "gf256_gemm_row_grain",
             Self::Gf256GemmPaddingLines => "gf256_gemm_padding_lines",
+            Self::Gf256KaratsubaMinOrder => "gf256_karatsuba_min_order",
             Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
             Self::BaseCaseMaxDim => "base_case_max_dim",
             Self::PanelBaseMaxCols => "panel_base_max_cols",
@@ -1391,6 +1394,7 @@ pub struct GemmSelectors {
     skinny_output: SkinnyOutputGemm,
     gf256_gemm_row_grain: Option<NonZeroUsize>,
     gf256_gemm_padding_lines: Option<NonZeroUsize>,
+    gf256_karatsuba_min_order: Option<NonZeroUsize>,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
     panel_parallel_min_vector_chunks: Option<usize>,
     panel_evaluation_min_operand_bytes: Option<usize>,
@@ -1537,6 +1541,19 @@ impl GemmSelectors {
     /// Extra L2 lines per aligned GF(2^8) right operand row if explicitly requested.
     pub fn gf256_gemm_padding_lines(&self) -> Option<NonZeroUsize> {
         self.gf256_gemm_padding_lines
+    }
+
+    /// Overrides the inclusive minimum order for bit-sliced Karatsuba on
+    /// eligible GF(2^8) square products. `None` uses the structural threshold.
+    #[must_use]
+    pub fn with_gf256_karatsuba_min_order(mut self, order: Option<NonZeroUsize>) -> Self {
+        self.gf256_karatsuba_min_order = order;
+        self
+    }
+
+    /// Returns the optional GF(2^8) Karatsuba order threshold.
+    pub fn gf256_karatsuba_min_order(&self) -> Option<NonZeroUsize> {
+        self.gf256_karatsuba_min_order
     }
 
     /// Caps the staged pairs per recursive Karatsuba batch. One disables
@@ -2146,6 +2163,7 @@ impl CoreSelectors {
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
             gf256_gemm_row_grain: None,
             gf256_gemm_padding_lines: None,
+            gf256_karatsuba_min_order: None,
             panel_parallel_batch_cap: None,
             panel_parallel_min_vector_chunks: None,
             panel_evaluation_min_operand_bytes: None,
@@ -2395,6 +2413,7 @@ impl CorePresence {
 
     const GF256_GEMM_ROW_GRAIN: u128 = 1 << 68;
     const GF256_GEMM_PADDING_LINES: u128 = 1 << 69;
+    const GF256_KARATSUBA_MIN_ORDER: u128 = 1 << 70;
     const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
     const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u128 = 1 << 54;
     const PANEL_SIGNED_OWNED_FINISH: u128 = 1 << 55;
@@ -2412,6 +2431,9 @@ impl CorePresence {
         }
         if gemm.gf256_gemm_padding_lines.is_some() {
             presence.fields |= Self::GF256_GEMM_PADDING_LINES;
+        }
+        if gemm.gf256_karatsuba_min_order.is_some() {
+            presence.fields |= Self::GF256_KARATSUBA_MIN_ORDER;
         }
         if gemm.panel_parallel_batch_cap.is_some() {
             presence.fields |= Self::PANEL_PARALLEL_BATCH_CAP;
@@ -2850,6 +2872,10 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             gemm.gf256_gemm_padding_lines,
             ProfileField::Gf256GemmPaddingLines,
         )?)
+        .with_gf256_karatsuba_min_order(positive(
+            gemm.gf256_karatsuba_min_order,
+            ProfileField::Gf256KaratsubaMinOrder,
+        )?)
         .with_panel_parallel_batch_cap(batch_cap)
         .with_panel_parallel_min_vector_chunks(section_optional(
             gemm.panel_parallel_min_vector_chunks,
@@ -3207,6 +3233,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             montgomery_digit_width => 1 << 50,
             gf256_gemm_row_grain => CorePresence::GF256_GEMM_ROW_GRAIN,
             gf256_gemm_padding_lines => CorePresence::GF256_GEMM_PADDING_LINES,
+            gf256_karatsuba_min_order => CorePresence::GF256_KARATSUBA_MIN_ORDER,
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
             panel_parallel_min_vector_chunks => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS,
             panel_evaluation_min_operand_bytes => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES,
@@ -3379,6 +3406,7 @@ fn encode_core_body(
             "montgomery_digit_width" => 1 << 50 => selectors.gemm.montgomery.digit_width.map_or(0, |v| v.get() as usize),
             "gf256_gemm_row_grain" => CorePresence::GF256_GEMM_ROW_GRAIN => selectors.gemm.gf256_gemm_row_grain.expect("declared rows"),
             "gf256_gemm_padding_lines" => CorePresence::GF256_GEMM_PADDING_LINES => selectors.gemm.gf256_gemm_padding_lines.expect("declared lines"),
+            "gf256_karatsuba_min_order" => CorePresence::GF256_KARATSUBA_MIN_ORDER => selectors.gemm.gf256_karatsuba_min_order.expect("declared minimum order"),
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
             "panel_parallel_min_vector_chunks" => CorePresence::PANEL_PARALLEL_MIN_VECTOR_CHUNKS => selectors.gemm.panel_parallel_min_vector_chunks.expect("declared vector grain"),
             "panel_evaluation_min_operand_bytes" => CorePresence::PANEL_EVALUATION_MIN_OPERAND_BYTES => selectors.gemm.panel_evaluation_min_operand_bytes.expect("declared operand size"),
@@ -3683,6 +3711,7 @@ struct JsonGemm {
     montgomery_digit_width: Present<u32>,
     gf256_gemm_row_grain: Present<usize>,
     gf256_gemm_padding_lines: Present<usize>,
+    gf256_karatsuba_min_order: Present<usize>,
     panel_parallel_batch_cap: Present<usize>,
     panel_parallel_min_vector_chunks: Present<usize>,
     panel_evaluation_min_operand_bytes: Present<usize>,

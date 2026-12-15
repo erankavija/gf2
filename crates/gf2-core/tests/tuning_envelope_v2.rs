@@ -1116,27 +1116,25 @@ fn byte_prime_register_block_preserves_explicit_and_omitted_values() {
 
 #[test]
 fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
-    for (name, rows, lines) in [
-        ("gf256_gemm_row_grain", Some(3), None),
-        ("gf256_gemm_padding_lines", None, Some(3)),
+    use std::num::NonZeroUsize;
+
+    for (name, value, expected) in [
+        ("gf256_gemm_row_grain", 3, [Some(3), None, None]),
+        ("gf256_gemm_padding_lines", 5, [None, Some(5), None]),
+        ("gf256_karatsuba_min_order", 64, [None, None, Some(64)]),
     ] {
         let body =
             |value| serde_json::from_value(serde_json::json!({"gemm": { (name): value }})).unwrap();
-        let input: CanonicalValue = body(3);
+        let input: CanonicalValue = body(value);
         let section = CoreTuningCodec::decode_body(input.clone()).unwrap();
+        let gemm = section.gemm();
         assert_eq!(
-            section
-                .gemm()
-                .gf256_gemm_row_grain()
-                .map(std::num::NonZeroUsize::get),
-            rows
-        );
-        assert_eq!(
-            section
-                .gemm()
-                .gf256_gemm_padding_lines()
-                .map(std::num::NonZeroUsize::get),
-            lines
+            [
+                gemm.gf256_gemm_row_grain(),
+                gemm.gf256_gemm_padding_lines(),
+                gemm.gf256_karatsuba_min_order(),
+            ],
+            expected.map(|value| value.and_then(NonZeroUsize::new))
         );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), input);
         assert!(matches!(
@@ -1144,6 +1142,16 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
             Err(SectionError::SelectorOutOfRange { family: "gemm", field, value: 0 }) if field == name
         ));
     }
+
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = selectors
+        .gemm
+        .with_gf256_gemm_row_grain(NonZeroUsize::new(3))
+        .with_gf256_gemm_padding_lines(NonZeroUsize::new(5))
+        .with_gf256_karatsuba_min_order(NonZeroUsize::new(usize::MAX));
+    let section = CoreTuning::from_selectors(selectors);
+    let encoded = CoreTuningCodec::encode_body(&section).unwrap();
+    assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), section);
 }
 
 #[test]
