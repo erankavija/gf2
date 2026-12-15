@@ -254,10 +254,13 @@ $p-1$ and $s$ the largest positive width with $k 2^{2s} \le 2^{53}$.
 | Other canonical Mersenne and Proth primes, and `GoldilocksFp` | Canonical field arithmetic |
 | Other Montgomery primes above $2^{16}$ | Exact binary64 products on AVX2/FMA, or a portable integer block |
 
-The digit route uses $D=\lceil b/s\rceil$ digits. One product per digit
+Full-length digit products use $D=\lceil b/s\rceil$ digits. One product per digit
 and one per unordered pair give $D(D+1)/2$ products, hence one, three, six
 and ten products for the first four bands. Each digit has magnitude at
-most $2^{s-1}$, so a pair sum fits the exact signed-dot bound. By default
+most $2^{s-1}$, so a pair sum fits the exact signed-dot bound. Where the
+operand magnitude and tile footprint admit it, automatic dispatch multiplies
+centered words directly in exact inner chunks. It sums the partial dots in
+signed integers and performs one Montgomery reduction per output. By default
 a full register tile must fit the output and the smaller operand must fill
 at least private L2 at eight bytes per packed coefficient. Equality requires
 that concurrent work fit in one wave. `MontgomeryGemm` exposes the route,

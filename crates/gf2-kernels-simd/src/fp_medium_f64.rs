@@ -197,6 +197,19 @@ pub fn max_exact_digit_width(k: usize) -> Option<u32> {
     (width > 0).then_some(width)
 }
 
+fn pack<T>(src: &[T], k: usize, lanes: usize, word: impl Fn(&T) -> i32) -> Vec<f64> {
+    let stride = lanes * k;
+    let mut packed = vec![0.; src.len().div_ceil(stride) * stride];
+    for (panel, dst) in src.chunks(stride).zip(packed.chunks_exact_mut(stride)) {
+        for (j, row) in panel.chunks_exact(k).enumerate() {
+            for (step, x) in dst.chunks_exact_mut(lanes).zip(row) {
+                step[j] = f64::from(word(x));
+            }
+        }
+    }
+    packed
+}
+
 /// A detected single-threaded kernel for a bounded signed matrix product.
 #[derive(Clone, Copy, Debug)]
 pub struct ExactGemm {
@@ -230,6 +243,13 @@ impl ExactGemm {
         })
     }
 
+    fn check_lengths(self, a: usize, bt: usize, out: usize) {
+        let [m, k, n] = self.shape;
+        assert_eq!(a, m * k, "exact_gemm: a shape");
+        assert_eq!(bt, n * k, "exact_gemm: bt shape");
+        assert_eq!(out, m * n, "exact_gemm: out shape");
+    }
+
     /// The exponent of the inclusive input magnitude bound.
     pub fn digit_width(self) -> u32 {
         self.width
@@ -243,30 +263,19 @@ impl ExactGemm {
     ///
     /// Panics for mismatched slice lengths or a form of magnitude above 2^s.
     pub fn product<T>(self, a: &[T], bt: &[T], form: impl Fn(&T) -> i32, out: &mut [f64]) {
-        let [m, k, n] = self.shape;
-        assert_eq!(a.len(), m * k, "exact_gemm: a shape");
-        assert_eq!(bt.len(), n * k, "exact_gemm: bt shape");
-        assert_eq!(out.len(), m * n, "exact_gemm: out shape");
+        self.check_lengths(a.len(), bt.len(), out.len());
+        let k = self.shape[1];
         let (mr, nr) = self.tile.shape();
-        let pack = |src: &[T], lanes: usize| {
-            let stride = lanes * k;
-            let mut packed = vec![0.; src.len().div_ceil(stride) * stride];
-            for (panel, dst) in src.chunks(stride).zip(packed.chunks_exact_mut(stride)) {
-                for (j, row) in panel.chunks_exact(k).enumerate() {
-                    for (x, step) in row.iter().zip(dst.chunks_exact_mut(lanes)) {
-                        let value = form(x);
-                        assert!(
-                            value.unsigned_abs() <= 1 << self.width,
-                            "exact_gemm: digit magnitude"
-                        );
-                        step[j] = f64::from(value);
-                    }
-                }
-            }
-            packed
+        let project = |x: &T| {
+            let value = form(x);
+            assert!(
+                value.unsigned_abs() <= 1 << self.width,
+                "exact_gemm: digit magnitude"
+            );
+            value
         };
-        let a = pack(a, mr);
-        let bt = pack(bt, nr);
+        let a = pack(a, k, mr, project);
+        let bt = pack(bt, k, nr, project);
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         // SAFETY: detect checked the ISA and padded extents. Each allocation
         // holds all interleaved panels including the ragged edges. The shape
@@ -287,6 +296,64 @@ impl ExactGemm {
             "exact GEMM requires AVX2 and FMA: {:?}",
             (a.len(), bt.len(), self.group)
         );
+    }
+
+    // |word| ≤ 2^31 and |digit| ≤ 2^15.
+    const SPLIT_PRODUCT_BITS: u32 = i32::BITS - 1 + i16::BITS - 1;
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub(crate) const SPLIT_DEPTH: usize = 1 << (f64::MANTISSA_DIGITS - Self::SPLIT_PRODUCT_BITS);
+
+    /// Whether each signed base-2^16 digit channel fits in i64 (`k · 2^46 < 2^63`).
+    pub fn supports_split_i32(self) -> bool {
+        self.shape[1] <= (i64::MAX >> Self::SPLIT_PRODUCT_BITS) as usize
+    }
+
+    /// Multiplies projected i32 words in row-major A and transposed B. Calls
+    /// `finish` on each exact signed dot and writes its result into row-major output.
+    /// Both B digit passes require the same projection of each word.
+    /// Packing uses O(k(m+n)) scratch and the product takes O(mkn) work.
+    ///
+    /// # Panics
+    ///
+    /// Panics for mismatched slice lengths or if [`Self::supports_split_i32`] is false.
+    pub fn split_i32_product<T, U>(
+        self,
+        a: &[T],
+        bt: &[T],
+        word: impl Fn(&T) -> i32,
+        finish: impl Fn(i128) -> U,
+        out: &mut [U],
+    ) {
+        assert!(self.supports_split_i32(), "split i32 GEMM exceeds capacity");
+        self.check_lengths(a.len(), bt.len(), out.len());
+        let k = self.shape[1];
+        let (mr, nr) = self.tile.shape();
+        let left = pack(a, k, mr, &word);
+        let low = pack(bt, k, nr, |x| i32::from(word(x) as i16));
+        // Round before shifting so the high digit complements the signed low digit.
+        let high = pack(bt, k, nr, |x| {
+            ((i64::from(word(x)) + (1 << (i16::BITS - 1))) >> i16::BITS) as i32
+        });
+        let right = [low.as_slice(), high.as_slice()];
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        // SAFETY: detection checks the ISA and padded extent of each panel.
+        // The capacity check bounds both signed sums; check_lengths bounds the stores.
+        unsafe {
+            use crate::x86::fp_medium_f64::split_product;
+            match self.tile {
+                ExactTile::FourByTwelve => {
+                    split_product::<4, 3, _>(&left, right, self.shape, self.group, finish, out)
+                }
+                ExactTile::OneByFour => {
+                    split_product::<1, 1, _>(&left, right, self.shape, self.group, finish, out)
+                }
+            }
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            let _ = (left, right, finish);
+            unreachable!("split GEMM requires AVX2 and FMA");
+        }
     }
 }
 
@@ -362,6 +429,38 @@ mod tests {
     }
 
     #[test]
+    fn split_tiles_match_integer_dots_at_chunk_and_panel_edges() {
+        let words = [i32::MIN, i32::MAX, -32769, -32768, 32767, 32768, 0];
+        for tile in [ExactTile::FourByTwelve, ExactTile::OneByFour] {
+            let (mr, nr) = tile.shape();
+            for k in [1, 63, 64, 65, 127, 128, 129, 256, 257] {
+                let [m, n] = [mr + 1, 2 * nr + 1];
+                let Some(plan) = ExactGemm::detect([m, k, n], 1, tile, 2) else {
+                    assert!(detect().is_none());
+                    continue;
+                };
+                let a: Vec<_> = (0..m * k).map(|i| words[i / k % words.len()]).collect();
+                let b: Vec<_> = (0..n * k)
+                    .map(|i| words[(i / k + i % k) % words.len()])
+                    .collect();
+                let mut out = vec![0i128; m * n];
+                assert!(plan.supports_split_i32());
+                plan.split_i32_product(&a, &b, |&x| x, |x| x, &mut out);
+                for (i, row) in out.chunks_exact(n).enumerate() {
+                    for (j, &dot) in row.iter().enumerate() {
+                        assert_eq!(
+                            dot,
+                            (0..k)
+                                .map(|t| i128::from(a[i * k + t]) * i128::from(b[j * k + t]))
+                                .sum::<i128>()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn signed_product_validates_bound_and_extents_before_stores() {
         let tile = ExactTile::FourByTwelve;
         for shape in [
@@ -380,6 +479,9 @@ mod tests {
         let Some(plan) = ExactGemm::detect([1; 3], 2, tile, 1) else {
             return;
         };
+        assert!(!ExactGemm::detect([1, 1 << 17, 1], 1, tile, 1)
+            .unwrap()
+            .supports_split_i32());
         for (a, bt) in [
             (&[1][..], &[5][..]),
             (&[][..], &[0][..]),

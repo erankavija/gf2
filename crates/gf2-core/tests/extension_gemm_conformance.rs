@@ -2609,6 +2609,7 @@ fn wide_extension_cases() {
 fn wide_base_dispatch(force_digits: bool) {
     prime_gemm_boundaries::<65_537>();
     prime_gemm_boundaries::<16_777_213>();
+    prime_gemm_boundaries::<4_294_967_279>();
     prime_gemm_boundaries::<2_147_483_629>();
     prime_gemm_boundaries::<4_294_967_291>();
     prime_gemm_boundaries::<P62>();

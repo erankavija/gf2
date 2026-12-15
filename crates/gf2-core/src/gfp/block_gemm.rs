@@ -123,6 +123,8 @@ fn forced_scalar() -> bool {
 /// The integer kernel uses one packed B panel and O(mkn) integer work.
 /// The digit kernel packs both operands for each of D(D+1)/2 exact
 /// products, using O(D²mkn) work and O(mk + kn + mn + D) scratch.
+/// Centered words use O(mkn) work and O((m+n)h + mn) scratch at depth h.
+/// Splitting only B uses O(mkn) work and O(k(m+n)) packing space.
 pub(crate) fn try_gemm<const P: u64>(
     a: &[Fp<P>],
     b_t: &[Fp<P>],
@@ -141,7 +143,7 @@ pub(crate) fn try_gemm<const P: u64>(
 
     #[cfg(feature = "simd")]
     if let Some(plan) = digit_plan::<P>(m, k, n) {
-        digit_product(plan, a, b_t, out);
+        digit_product(plan, k, a, b_t, out);
         #[cfg(any(test, feature = "test-support"))]
         simd_ops::record_executed_prime_gemm_route(plan.route());
         return true;
@@ -177,15 +179,22 @@ fn integer_product<const P: u64>(
 
 #[cfg(feature = "simd")]
 #[derive(Clone, Copy)]
-pub(super) struct DigitPlan {
-    kernel: ExactGemm,
-    count: usize,
+pub(super) enum DigitPlan {
+    Balanced {
+        kernel: ExactGemm,
+        depth: usize,
+        count: usize,
+    },
+    Split(ExactGemm),
 }
 
 #[cfg(feature = "simd")]
 impl DigitPlan {
     pub(super) fn route(self) -> simd_ops::PrimeGemmRoute {
-        simd_ops::PrimeGemmRoute::Digits(self.count)
+        simd_ops::PrimeGemmRoute::Digits(match self {
+            Self::Balanced { count, .. } => count,
+            Self::Split(_) => 2,
+        })
     }
 }
 
@@ -193,7 +202,8 @@ impl DigitPlan {
 /// positive width `s` satisfying `k · 2^(2s) ≤ 2^53` bounds every partial
 /// dot of digit pairs. A narrower tuning override uses the same bound.
 /// With `b = bit_length(P−1)`, `D = ceil(b/s)` balanced digits require
-/// D(D+1)/2 products. Auto also checks the register tile and L2 footprint.
+/// D(D+1)/2 full-length products. Auto can also admit centered words or
+/// split only B under the chunk rules in [`crate::tuning::MontgomeryGemm`].
 #[cfg(feature = "simd")]
 pub(super) fn digit_plan<const P: u64>(m: usize, k: usize, n: usize) -> Option<DigitPlan> {
     if P < (1 << 16) || !serves::<P>() || forced_scalar() || m == 0 || k == 0 || n == 0 {
@@ -242,25 +252,49 @@ fn select_digits<const P: u64>(
         return None;
     }
     let bits = (P - 1).ilog2() + 1;
-    // In f64 words: one packed A tile, plus B and output per panel.
+    let count = bits.div_ceil(s) as usize;
+    let width = (P / 2).next_power_of_two().ilog2();
+    let cap = (1u64 << f64::MANTISSA_DIGITS)
+        .checked_shr(2 * width)
+        .unwrap_or(0);
+    let auto_width = options.route == MontgomeryGemmRoute::Auto && options.digit_width.is_none();
+    // Amortize partial-dot and integer-sum reads and writes over at least
+    // as many packed input words per register tile.
+    let centered = auto_width
+        && count > 1
+        && cap >= (4 * mr * nr).div_ceil(mr + nr) as u64
+        && k as u128 <= u128::from(dot_bias::<P>()) / u128::from(P / 2).pow(2);
+    let (depth, width, count) = if centered {
+        (k.min(usize::try_from(cap).unwrap_or(usize::MAX)), width, 1)
+    } else {
+        (k, s, count)
+    };
     let group = options.panel_group.map_or_else(
         || {
-            ((l2 / word).saturating_sub(k.saturating_mul(mr))
-                / k.saturating_add(mr).saturating_mul(nr))
+            ((l2 / word).saturating_sub(depth.saturating_mul(mr))
+                / depth.saturating_add(mr).saturating_mul(nr))
             .max(1)
         },
         std::num::NonZeroUsize::get,
     );
-    Some(DigitPlan {
-        kernel: ExactGemm::detect(shape, s, options.tile, group)?,
-        count: bits.div_ceil(s) as usize,
-    })
+    let kernel = ExactGemm::detect([m, depth, n], width, options.tile, group)?;
+    if auto_width && bits == i32::BITS && kernel.supports_split_i32() {
+        Some(DigitPlan::Split(kernel))
+    } else {
+        Some(DigitPlan::Balanced {
+            kernel,
+            depth,
+            count,
+        })
+    }
 }
 
 /// Adding B/2 at each lower digit position lets packing extract any balanced
 /// digit directly. Subtract B/2 from each lower chunk of the biased word and
 /// keep the signed top quotient. Their weighted sum recovers the centered
-/// input. Its magnitude is below B^D/2, so the top digit also fits ±B/2.
+/// input. In the full-length decomposition its magnitude is below B^D/2,
+/// so the top digit also fits ±B/2. A single centered word needs no split
+/// and can use the kernel's full ±B bound.
 #[cfg(feature = "simd")]
 struct BalancedRadix {
     width: u32,
@@ -270,26 +304,15 @@ struct BalancedRadix {
 
 #[cfg(feature = "simd")]
 impl BalancedRadix {
-    fn new(plan: DigitPlan) -> Self {
-        let width = plan.kernel.digit_width();
+    fn new(width: u32, count: usize) -> Self {
         let half = 1 << (width - 1);
         // (D−1)s < bit_length(P−1) ≤ 63, so bias and centered word fit i64 together.
-        let bias = (1..plan.count).fold(0, |acc, _| (acc << width) + half);
-        Self {
-            width,
-            count: plan.count,
-            bias,
-        }
+        let bias = (1..count).fold(0, |acc, _| (acc << width) + half);
+        Self { width, count, bias }
     }
 
     fn biased<const P: u64>(&self, x: Fp<P>) -> i64 {
-        let raw = x.raw_storage() as i64;
-        let centered = if raw > (P / 2) as i64 {
-            raw - P as i64
-        } else {
-            raw
-        };
-        centered + self.bias
+        centered_word(x) + self.bias
     }
 
     fn digit(&self, index: usize) -> impl Fn(i64) -> i32 {
@@ -304,10 +327,64 @@ impl BalancedRadix {
 }
 
 #[cfg(feature = "simd")]
-fn digit_product<const P: u64>(plan: DigitPlan, a: &[Fp<P>], bt: &[Fp<P>], out: &mut [Fp<P>]) {
+fn centered_word<const P: u64>(x: Fp<P>) -> i64 {
+    let raw = x.raw_storage() as i64;
+    if raw > (P / 2) as i64 {
+        raw - P as i64
+    } else {
+        raw
+    }
+}
+
+/// A multiple of P near the middle of the storage word. For supported
+/// P < 2^63 it exceeds 2^62 - 1, so either sign of an exact dot fits.
+#[cfg(feature = "simd")]
+const fn dot_bias<const P: u64>() -> u64 {
+    (1u64 << 63) / P * P
+}
+
+#[cfg(feature = "simd")]
+fn lift_signed_dot<const P: u64>(dot: i64) -> u64 {
+    const { dot_bias::<P>() }.wrapping_add_signed(dot)
+}
+
+#[cfg(feature = "simd")]
+fn digit_product<const P: u64>(
+    plan: DigitPlan,
+    k: usize,
+    a: &[Fp<P>],
+    bt: &[Fp<P>],
+    out: &mut [Fp<P>],
+) {
     use super::montgomery::{mont_add, mont_sub};
-    let radix = BalancedRadix::new(plan);
-    let mut power = vec![1; 2 * plan.count - 1];
+    let (kernel, depth, count) = match plan {
+        DigitPlan::Split(kernel) => {
+            kernel.split_i32_product(
+                a,
+                bt,
+                |&x| centered_word(x) as i32,
+                |dot| {
+                    // k < 2^17 and |word| ≤ 2^31, hence |dot| < 2^79.
+                    // P is 32 bits: adding P·R/2 places either sign inside [0, P·R).
+                    let lifted = (u128::from(P) << 63).wrapping_add_signed(dot);
+                    Fp::from_raw_storage(redc::<P>(lifted))
+                },
+                out,
+            );
+            return;
+        }
+        DigitPlan::Balanced {
+            kernel,
+            depth,
+            count,
+        } => (kernel, depth, count),
+    };
+    if depth < k {
+        centered_product(kernel, depth, k, a, bt, out);
+        return;
+    }
+    let radix = BalancedRadix::new(kernel.digit_width(), count);
+    let mut power = vec![1; 2 * count - 1];
     for i in 1..power.len() {
         power[i] = (((power[i - 1] as u128) << radix.width) % P as u128) as u64;
     }
@@ -317,7 +394,7 @@ fn digit_product<const P: u64>(plan: DigitPlan, a: &[Fp<P>], bt: &[Fp<P>], out: 
         let first = radix.digit(i);
         if let Some(j) = j {
             let second = radix.digit(j);
-            plan.kernel.product(
+            kernel.product(
                 a,
                 bt,
                 |&x| {
@@ -327,33 +404,70 @@ fn digit_product<const P: u64>(plan: DigitPlan, a: &[Fp<P>], bt: &[Fp<P>], out: 
                 &mut dots,
             );
         } else {
-            plan.kernel
-                .product(a, bt, |&x| first(radix.biased(x)), &mut dots);
+            kernel.product(a, bt, |&x| first(radix.biased(x)), &mut dots);
         }
         for (dst, &dot) in out.iter_mut().zip(&dots) {
-            // Raw inputs carry R each. |dot| <= 2^53 and weight < P, so
-            // one REDC is defined and restores Montgomery scaling.
-            let term = redc::<P>(u128::from((dot as i64).unsigned_abs()) * u128::from(weight));
-            let raw = dst.raw_storage();
-            *dst = Fp::from_raw_storage(if dot < 0. {
-                mont_sub::<P>(raw, term)
-            } else {
-                mont_add::<P>(raw, term)
-            });
+            // The unsigned representative times weight is below R·P.
+            let term = redc::<P>(u128::from(lift_signed_dot::<P>(dot as i64)) * u128::from(weight));
+            *dst = Fp::from_raw_storage(mont_add::<P>(dst.raw_storage(), term));
         }
     };
-    for i in 0..plan.count {
+    for i in 0..count {
         // Each pair sum includes both diagonals. Remove their weights
         // from the direct diagonal products so only cross terms remain.
         let mut diagonal = power[2 * i];
-        for j in 0..plan.count {
+        for j in 0..count {
             if i != j {
                 diagonal = mont_sub::<P>(diagonal, power[i + j]);
             }
         }
         accumulate(i, None, diagonal);
-        for j in i + 1..plan.count {
+        for j in i + 1..count {
             accumulate(i, Some(j), power[i + j]);
+        }
+    }
+}
+
+/// The kernel consumes contiguous rows. Stage one inner slice of each
+/// operand at a time, padding only the last slice with zeroes.
+#[cfg(feature = "simd")]
+fn centered_product<const P: u64>(
+    kernel: ExactGemm,
+    h: usize,
+    k: usize,
+    a: &[Fp<P>],
+    bt: &[Fp<P>],
+    out: &mut [Fp<P>],
+) {
+    let mut left = vec![0i32; a.len() / k * h];
+    let mut right = vec![0i32; bt.len() / k * h];
+    let mut dots = vec![0.; out.len()];
+    let mut sums = vec![0i64; out.len()];
+    for start in (0..k).step_by(h) {
+        let live = h.min(k - start);
+        let stage = |source: &[Fp<P>], dst: &mut [i32]| {
+            for (row, chunk) in source.chunks_exact(k).zip(dst.chunks_exact_mut(h)) {
+                for (slot, &x) in chunk.iter_mut().zip(&row[start..start + live]) {
+                    *slot = centered_word(x) as i32;
+                }
+                chunk[live..].fill(0);
+            }
+        };
+        stage(a, &mut left);
+        stage(bt, &mut right);
+        kernel.product(&left, &right, |&x| x, &mut dots);
+        // Each partial is exact in binary64. The planner bounds the whole
+        // signed dot by dot_bias, so integer addition stays exact across chunks.
+        if start + live == k {
+            for ((cell, &sum), &dot) in out.iter_mut().zip(&sums).zip(&dots) {
+                *cell = Fp::from_raw_storage(redc::<P>(u128::from(lift_signed_dot::<P>(
+                    sum + dot as i64,
+                ))));
+            }
+        } else {
+            for (sum, &dot) in sums.iter_mut().zip(&dots) {
+                *sum += dot as i64;
+            }
         }
     }
 }
@@ -497,8 +611,12 @@ mod tests {
             if let Some(plan) = plan {
                 let bt = b.transpose();
                 let mut out = vec![Fp::one(); m * n];
-                digit_product(plan, a.as_data_slice(), bt.as_data_slice(), &mut out);
+                digit_product(plan, k, a.as_data_slice(), bt.as_data_slice(), &mut out);
                 assert_eq!(out, scalar.as_data_slice());
+                if let Some(auto) = select_digits::<P>([m, k, n], Default::default(), 0, false) {
+                    digit_product(auto, k, a.as_data_slice(), bt.as_data_slice(), &mut out);
+                    assert_eq!(out, scalar.as_data_slice());
+                }
                 integer_product(
                     a.as_data_slice(),
                     bt.as_data_slice(),
@@ -544,6 +662,21 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "simd")]
+    #[test]
+    fn signed_dot_lift_preserves_extreme_residues() {
+        fn check<const P: u64>() {
+            let bound = 1i64 << f64::MANTISSA_DIGITS;
+            for d in [-bound, -bound + 1, -1, 0, 1, bound - 1, bound] {
+                let lifted = lift_signed_dot::<P>(d);
+                assert_eq!(lifted % P, i128::from(d).rem_euclid(i128::from(P)) as u64);
+            }
+        }
+        check::<16_777_213>();
+        check::<4_294_967_279>();
+        check::<P63>();
+    }
+
     #[test]
     fn exact_digit_products_match_scalar_at_width_boundaries() {
         fn check<const P: u64>() {
@@ -568,6 +701,32 @@ mod tests {
     }
 
     #[test]
+    fn extreme_centered_products_match_scalar_across_chunks() {
+        fn check<const P: u64>() {
+            let words = [0, 1, P / 2, P / 2 + 1, P - 1];
+            for k in SHAPES
+                .into_iter()
+                .chain([127, 128, 129, 255, 256, 257, 1024])
+            {
+                let mut a = FieldMatrix::new(5, k, Fp::<P>::zero());
+                let mut b = FieldMatrix::new(k, 13, Fp::<P>::zero());
+                for l in 0..k {
+                    for (i, &word) in words.iter().enumerate() {
+                        a.set(i, l, Fp::from_raw_storage(word));
+                    }
+                    for j in 0..13 {
+                        let shift = if j >= words.len() { l } else { 0 };
+                        b.set(l, j, Fp::from_raw_storage(words[(j + shift) % words.len()]));
+                    }
+                }
+                assert_matches_scalar_route(&a, &b);
+            }
+        }
+        check::<16_777_213>();
+        check::<4_294_967_279>();
+    }
+
+    #[test]
     fn kernel_matches_scalar_route_at_word_boundaries() {
         check_word_boundaries::<P62>();
     }
@@ -580,6 +739,65 @@ mod tests {
     #[test]
     fn kernel_matches_scalar_route_at_word_boundaries_p48() {
         check_word_boundaries::<P48>();
+    }
+
+    #[cfg(feature = "simd")]
+    #[test]
+    fn centered_chunks_respect_the_integer_sum_bound_and_digit_override() {
+        use crate::tuning::MontgomeryGemm;
+
+        if gf2_kernels_simd::fp_medium_f64::detect().is_none() {
+            return;
+        }
+        const P: u64 = 16_777_213;
+        let limit = (dot_bias::<P>() / (P / 2).pow(2)) as usize;
+        let route = |k, options| match select_digits::<P>([4, k, 12], options, 0, false) {
+            Some(DigitPlan::Balanced { depth, count, .. }) => (depth, count),
+            _ => panic!("expected balanced product"),
+        };
+        assert_eq!(route(limit, Default::default()).1, 1);
+        assert!(route(limit + 1, Default::default()).1 > 1);
+        let explicit = MontgomeryGemm {
+            digit_width: std::num::NonZeroU32::new(16),
+            ..Default::default()
+        };
+        assert_eq!(route(256, explicit), (256, 2));
+    }
+
+    #[cfg(feature = "simd")]
+    #[test]
+    fn split_words_follow_modulus_width_channel_capacity_and_overrides() {
+        use crate::tuning::{MontgomeryGemm, MontgomeryGemmRoute};
+        fn split<const P: u64>(k: usize, options: MontgomeryGemm) -> bool {
+            matches!(
+                select_digits::<P>([4, k, 12], options, 0, false),
+                Some(DigitPlan::Split(_))
+            )
+        }
+        let auto = MontgomeryGemm::default();
+        let isa = gf2_kernels_simd::fp_medium_f64::detect().is_some();
+        let limit = (i64::MAX >> 46) as usize;
+        assert_eq!(split::<P32>(limit, auto), isa);
+        assert!(!split::<P32>(limit + 1, auto));
+        assert_eq!(split::<4_294_967_279>(129, auto), isa);
+        assert!(!split::<2_147_483_629>(129, auto));
+        assert!(!split::<P48>(129, auto));
+        for options in [
+            MontgomeryGemm {
+                digit_width: 16.try_into().ok(),
+                ..auto
+            },
+            MontgomeryGemm {
+                route: MontgomeryGemmRoute::Digits,
+                ..auto
+            },
+            MontgomeryGemm {
+                route: MontgomeryGemmRoute::Integer,
+                ..auto
+            },
+        ] {
+            assert!(!split::<P32>(129, options));
+        }
     }
 
     #[cfg(feature = "simd")]
@@ -648,8 +866,11 @@ mod tests {
                             plan.is_some(),
                             gf2_kernels_simd::fp_medium_f64::detect().is_some() && s <= 26
                         );
-                        if let Some(plan) = plan {
-                            let split = BalancedRadix::new(plan);
+                        if let Some(selected) = plan {
+                            let DigitPlan::Balanced { kernel, count, .. } = selected else {
+                                panic!("explicit digits must select the full-length decomposition");
+                            };
+                            let split = BalancedRadix::new(kernel.digit_width(), count);
                             let words = [
                                 0,
                                 1,
@@ -664,7 +885,7 @@ mod tests {
                             for word in words {
                                 let x = Fp::<P>::from_raw_storage(word);
                                 let biased = split.biased(x);
-                                let reconstructed = (0..plan.count).rev().fold(0i128, |acc, i| {
+                                let reconstructed = (0..count).rev().fold(0i128, |acc, i| {
                                     let digit = split.digit(i)(biased);
                                     assert!(u64::from(digit.unsigned_abs()) <= half);
                                     (acc << s) + i128::from(digit)
@@ -676,7 +897,7 @@ mod tests {
                                 };
                                 assert_eq!(reconstructed, centered);
                                 // Sweep tile edges for the production-size digit counts.
-                                if plan.count > 4 && (m != mr || n != nr || word != P / 2) {
+                                if count > 4 && (m != mr || n != nr || word != P / 2) {
                                     continue;
                                 }
                                 let bt: Vec<_> = words
@@ -687,7 +908,7 @@ mod tests {
                                     .map(Fp::from_raw_storage)
                                     .collect();
                                 let mut out = vec![Fp::one(); m * n];
-                                digit_product(plan, &vec![x; m], &bt, &mut out);
+                                digit_product(selected, 1, &vec![x; m], &bt, &mut out);
                                 for row in out.chunks_exact(n) {
                                     assert!(row
                                         .iter()
