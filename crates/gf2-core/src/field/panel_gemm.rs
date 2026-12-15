@@ -301,8 +301,25 @@ fn concurrent_kernel<B: FiniteField>(
                 return None;
             }
         }
-        let available = cap.min(rayon::current_num_threads());
-        (available >= minimum).then_some(ConcurrentProducts {
+        let workers = rayon::current_num_threads();
+        if cap.min(workers) < minimum {
+            return None;
+        }
+        // Below two workers per product, an uneven split leaves either
+        // a partial final wave or idle workers in every product. Give each
+        // product the whole pool only if its row chunks can fill it.
+        #[cfg(feature = "simd")]
+        if d == 2
+            && algorithm == PanelAlgorithm::Karatsuba
+            && minimum == 2
+            && gemm.m31_gemm_row_grain().is_none()
+            && workers / products < 2
+            && !workers.is_multiple_of(products)
+            && crate::gfp::simd_ops::m31_rows_fill_pool::<B>(shape, workers)
+        {
+            return None;
+        }
+        Some(ConcurrentProducts {
             multiply,
             limit: cap,
             minimum,
@@ -1389,6 +1406,11 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// batch kernel, evaluation and degree-two Karatsuba use the caller's Rayon pool
 /// when the smaller of its worker count and the independent product count reaches
 /// [`crate::tuning::GemmSelectors::panel_parallel_min_products`] (at least two).
+/// With the default minimum and row grain, degree-two Karatsuba over
+/// Mersenne-31 runs successive products across the full pool if the row
+/// chunks fill it and an uneven batch would give each product fewer than
+/// two workers. An explicit [row grain](crate::tuning::GemmSelectors::with_m31_gemm_row_grain)
+/// keeps independent products concurrent whenever the minimum is met.
 /// Point evaluation and coefficient folding also use the pool when the larger
 /// base operand panel reaches the private L2 capacity, or the override in
 /// [`crate::tuning::GemmSelectors::panel_evaluation_min_operand_bytes`].

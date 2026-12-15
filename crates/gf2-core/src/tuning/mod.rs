@@ -1434,8 +1434,8 @@ impl GemmSelectors {
     }
 
     /// Sets the minimum number of products that can run simultaneously before
-    /// panel GEMM uses the caller's pool. Values below two still require two
-    /// independent products and two workers.
+    /// panel GEMM batches them. Values below two behave like two, including
+    /// automatic row scheduling for quadratic Mersenne-31 Karatsuba.
     #[must_use]
     pub fn with_panel_parallel_min_products(mut self, minimum: usize) -> Self {
         self.panel_parallel_min_products = minimum;
@@ -1507,7 +1507,9 @@ impl GemmSelectors {
     }
 
     /// Sets rows per Mersenne-31 GEMM task. With `None`, the kernel tile,
-    /// cache work and the caller's pool set the grain. An enclosing batch
+    /// cache work and the caller's pool set the grain. Set an explicit grain
+    /// to keep quadratic Karatsuba products concurrent whenever the
+    /// [minimum](Self::with_panel_parallel_min_products) is met. An enclosing batch
     /// limits the task count to the product's share of the pool even with
     /// an explicit grain. A single worker always runs serially.
     #[must_use]

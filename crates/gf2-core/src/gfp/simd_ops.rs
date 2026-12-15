@@ -462,6 +462,20 @@ fn m31_pack_panel<const P: u64>(
     }
 }
 
+#[cfg(all(feature = "parallel", feature = "simd", not(verify_lean)))]
+pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
+    (m, k, n): (usize, usize, usize),
+    workers: usize,
+) -> bool {
+    use std::any::TypeId;
+    if TypeId::of::<B>() != TypeId::of::<Fp<M31>>() || !fp_m31_gemm_classical_available::<M31>() {
+        return false;
+    }
+    let (depth, cols) =
+        m31_gemm_plan((m, k, n)).map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
+    m.div_ceil(m31_row_grain(m, depth, cols)) == workers
+}
+
 #[cfg(all(feature = "simd", not(verify_lean)))]
 fn m31_row_grain(m: usize, depth: usize, cols: usize) -> usize {
     #[cfg(not(feature = "parallel"))]

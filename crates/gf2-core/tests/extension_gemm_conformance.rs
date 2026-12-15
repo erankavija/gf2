@@ -992,17 +992,139 @@ fn mersenne31_gemm_fringes_in_each_pool() {
 mod m31_rows {
     use super::*;
 
-    support::fresh_tuning_test!(mersenne31_forced_rows_in_each_pool, {
+    fn check_schedule(minimum: usize, automatic: bool) {
+        let zero = ConstQuotient::<2, M31Sq>::zero();
+        let other = ConstQuotient::<2, P62Sq>::zero();
+        let accelerated = cfg!(all(feature = "simd", not(verify_lean)))
+            && gf2_kernels_simd::mersenne::detect().is_some();
+        let depth = (tuning::host_caches().l2 / size_of::<u32>()).max(1);
+        let tile = gf2_kernels_simd::mersenne::M31_GEMM_ROWS;
+        for workers in [1, 2, 3, 4, 5, 6, 7] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let admitted = workers.min(3) >= minimum.max(2);
+                    let rows = workers * tile;
+                    let by_row = automatic && accelerated && matches!(workers, 2 | 4 | 5);
+                    let products = |route| {
+                        matches!(
+                            route,
+                            PanelRoute::Panels {
+                                concurrent: true,
+                                ..
+                            }
+                        )
+                    };
+                    let route = |m| panel_route(&zero, m, depth, 1, PanelThreshold::Karatsuba);
+                    // Each dot row reaches the L2 work floor. Losing a row
+                    // leaves fewer complete microtiles than workers.
+                    assert_eq!(products(route(rows - 1)), admitted);
+                    assert_eq!(
+                        products(route(rows)),
+                        admitted && !by_row,
+                        "workers={workers}"
+                    );
+                    assert_eq!(
+                        products(panel_route(
+                            &other,
+                            rows,
+                            depth,
+                            1,
+                            PanelThreshold::Karatsuba
+                        )),
+                        admitted
+                    );
+                });
+        }
+    }
+
+    #[test]
+    fn mersenne31_default_product_schedule() {
+        check_schedule(2, true);
+
+        let zero = ConstQuotient::<2, M31Sq>::zero();
+        let element = const_quotient(coordinate::<M31>);
+        let (m, k, n) = (16, 64, 513);
+        let a = matrix(m, k, 31, &zero, &element);
+        let b = matrix(k, n, 33, &zero, &element);
+        let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+        for workers in [2, 3, 4, 5] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let threshold = PanelThreshold::Karatsuba;
+                    let route = panel_route(&zero, m, k, n, threshold);
+                    reset_panel_observation();
+                    assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), expected);
+                    assert_eq!(last_panel_observation(), Some(route));
+                });
+        }
+    }
+
+    #[cfg(feature = "tuning-profile")]
+    mod committed {
+        use super::*;
+        use gf2_core::tuning::{CoreTuningCodec, ProfileRegistryBuilder};
+
+        support::fresh_tuning_test!(mersenne31_committed_product_schedule, {
+            let registry = ProfileRegistryBuilder::new()
+                .register::<CoreTuning, CoreTuningCodec>()
+                .unwrap()
+                .build()
+                .unwrap();
+            let profile = registry
+                .from_json(include_str!("../data/tuning-profiles/conservative.json"))
+                .unwrap();
+            tuning::install(profile).unwrap();
+            check_schedule(2, true);
+        });
+    }
+
+    fn with_minimum(minimum: usize) {
         let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors
-            .gemm
-            .with_m31_gemm_row_grain(std::num::NonZeroUsize::new(3));
+        selectors.gemm = selectors.gemm.with_panel_parallel_min_products(minimum);
         tuning::install(support::prepared_core(CoreTuning::from_selectors(
             selectors,
         )))
         .unwrap();
-        check_m31_rows();
-    });
+        check_schedule(minimum, minimum <= 2);
+    }
+
+    support::fresh_tuning_test!(
+        mersenne31_zero_minimum,
+        {
+            with_minimum(0);
+        },
+        mersenne31_one_minimum,
+        {
+            with_minimum(1);
+        },
+        mersenne31_three_minimum,
+        {
+            with_minimum(3);
+        },
+        mersenne31_four_minimum,
+        {
+            with_minimum(4);
+        },
+        mersenne31_forced_rows_in_each_pool,
+        {
+            let mut selectors = CoreSelectors::CONSERVATIVE;
+            selectors.gemm = selectors
+                .gemm
+                .with_m31_gemm_row_grain(std::num::NonZeroUsize::new(3));
+            tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                selectors,
+            )))
+            .unwrap();
+            check_schedule(2, false);
+            check_m31_rows();
+        }
+    );
 }
 
 #[cfg(feature = "parallel")]
