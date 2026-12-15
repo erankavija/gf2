@@ -1,7 +1,33 @@
 //! Polynomial-basis GF(2^8) square products over binary matrix planes.
 
+use super::byte_table::{GemmShape, Gf256GemmBlocking};
 use crate::kernels::ops;
 use crate::BitMatrix;
+
+// One byte block spans half the L2 at the chosen depth and ends at a
+// kernel strip. Slicing amortizes conversion once a row spans several blocks.
+#[inline]
+pub(super) fn admitted(shape: &GemmShape, blocking: Gf256GemmBlocking) -> bool {
+    let GemmShape { m, k, n } = *shape;
+    if m != n || k != n || n == 0 || !n.is_multiple_of(64) {
+        return false;
+    }
+    let minimum = crate::tuning::active().gemm().gf256_karatsuba_min_order();
+    if minimum.map_or(n <= blocking.width(), |order| n < order.get()) {
+        return false;
+    }
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    if crate::field::panel_gemm::in_parallel_base_batch() || rayon::current_num_threads() != 1 {
+        return false;
+    }
+    true
+}
+
+pub(super) fn multiply(a: &[u8], b: &[u8], n: usize, modulus: u8, out: &mut [u8]) {
+    product::<false>(a, b, n, modulus, out, |x, y| x * y, || {});
+    #[cfg(any(test, feature = "test-support"))]
+    super::byte_table::LAST_GF256_GEMM_ROUTE.set(Some(super::Gf256GemmRoute::Karatsuba));
+}
 
 fn split(a: &[u8], n: usize) -> [BitMatrix; 8] {
     let mut planes = std::array::from_fn(|_| BitMatrix::zeros(n, n));
@@ -156,4 +182,29 @@ pub fn product<const PARALLEL: bool>(
     phase_done();
     join(&c, n, out);
     phase_done();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structural_route_starts_after_one_byte_block_in_one_worker() {
+        let blocking = Gf256GemmBlocking::structural();
+        let boundary = blocking.width() / 64 * 64;
+        let square = |n| admitted(&GemmShape { m: n, k: n, n }, blocking);
+        let check = || {
+            assert!(!square(boundary));
+            assert!(!square(boundary + 1));
+            assert!(square(boundary + 64));
+            #[cfg(all(feature = "parallel", not(verify_lean)))]
+            crate::field::panel_gemm::with_base_batch(false, || {
+                assert!(!square(boundary + 64));
+            });
+        };
+        #[cfg(all(feature = "parallel", not(verify_lean)))]
+        crate::compute::field::run_in_dedicated_parallel_pool(1, check);
+        #[cfg(any(not(feature = "parallel"), verify_lean))]
+        check();
+    }
 }

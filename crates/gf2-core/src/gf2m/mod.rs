@@ -9,7 +9,6 @@ mod field;
 pub mod generation;
 mod gf256;
 mod gf256_bytes;
-#[cfg(feature = "test-support")]
 mod gf256_karatsuba;
 /// Monomorphized u64 GF(2^m) multiplication for formal verification via
 /// Charon/Aeneas (`@/citation/AeneasVerif2026`).
