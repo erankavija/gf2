@@ -423,8 +423,12 @@ fn multiply_groups<const PARALLEL: bool>(
     let xor = ops::resolve_xor_product_rows(stride);
     let width = route.table_width;
     let table_words = stride << width;
+    let alignment = ops::resolve_vector_words(stride);
     c.for_each_row_strip::<PARALLEL>(1, |first, output| {
-        let mut tables = vec![0; route.table_count * table_words];
+        // Align the table base so vector-sized rows avoid split loads.
+        // Partial vectors keep the matrix stride.
+        let mut storage = Vec::new();
+        let tables = super::aligned_words(&mut storage, route.table_count * table_words, alignment);
         let block_words = route.row_block.min(output.len() / stride) * stride;
         for (block, rows) in output.chunks_mut(block_words).enumerate() {
             let lhs = a.row_words_block(first + block * route.row_block, rows.len() / stride);
@@ -441,7 +445,7 @@ fn multiply_groups<const PARALLEL: bool>(
                         left: lhs,
                         left_stride: a.stride_words(),
                         start,
-                        tables: &tables,
+                        tables,
                         stride,
                         width,
                         count: used,
@@ -604,6 +608,17 @@ mod tests {
             assert_eq!(multiply_parallel_for_test(&a, &b), a);
             assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(true));
         });
+    }
+
+    #[test]
+    fn grouped_tables_keep_the_logical_stride_across_vector_boundaries() {
+        let a = BitMatrix::identity(65);
+        for words in [1, 3, 4, 5, 8, 9] {
+            let b = BitMatrix::random_seeded(65, words * 64 - 1, 42);
+            assert_eq!(multiply(&a, &b), b);
+            #[cfg(feature = "parallel")]
+            assert_eq!(multiply_parallel_for_test(&a, &b), b);
+        }
     }
 
     #[test]

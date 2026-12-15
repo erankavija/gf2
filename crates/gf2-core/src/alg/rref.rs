@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use super::{aligned_capacity, aligned_words, alignment_bytes};
 use crate::bitvec::packed_window;
 use crate::field::ple::Permutation;
 use crate::matrix::BitMatrix;
@@ -434,34 +435,6 @@ fn vector_words() -> usize {
         return bundle.vector_words;
     }
     1
-}
-
-fn alignment_bytes(width: usize) -> usize {
-    if width == 1 {
-        align_of::<u64>()
-    } else {
-        width * size_of::<u64>()
-    }
-}
-
-/// The spare words cover every possible offset from a word-aligned allocation.
-fn aligned_capacity(len: usize, width: usize) -> usize {
-    len.checked_add(width - 1)
-        .expect("elimination buffer too large")
-}
-
-fn reserve_aligned(storage: &mut Vec<u64>, len: usize, width: usize) -> usize {
-    let required = aligned_capacity(len, width);
-    storage.reserve_exact(required.saturating_sub(storage.len()));
-    storage.as_ptr().align_offset(alignment_bytes(width))
-}
-
-fn aligned_words(storage: &mut Vec<u64>, len: usize, width: usize) -> &mut [u64] {
-    let offset = reserve_aligned(storage, len, width);
-    if storage.len() < offset + len {
-        storage.resize(offset + len, 0);
-    }
-    &mut storage[offset..][..len]
 }
 
 /// Gathers padded single words directly into the result to avoid a shrinking
