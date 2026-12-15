@@ -852,8 +852,8 @@ mod listed_fields {
         const MODULUS: [u64; 2] = [0x87, 0];
     }
 
-    fn warm_ple_requests<F: ConstField>(entry: impl Fn(u64) -> F) -> (u64, u64) {
-        let n = 256;
+    fn warm_ple_requests<F: ConstField>(entry: impl Fn(u64) -> F) -> (u64, u64, u64) {
+        let n = PLE_ORDER;
         let mut a = FieldMatrix::new(n, n, F::zero());
         for i in 0..n {
             for j in 0..n {
@@ -865,35 +865,34 @@ mod listed_fields {
         a.clone().ple();
         let input = a.clone();
         let (_, requests) = count(|| input.ple());
-        (requests.allocations, requests.bytes)
+        (requests.allocations, requests.reallocations, requests.bytes)
     }
 
     #[test]
     fn warm_ple_requests_of_the_listed_fields() {
         install_bound(usize::MAX);
         let outputs = (2 * PLE_ORDER * size_of::<usize>()) as u64;
+        let budget = (2, 0, outputs);
         on_serial_worker(|| {
             // A multiword product declines the hook and runs per cell.
             let wide = warm_ple_requests(|x| Gf2mWide::<2, Degree128>::new([x, x.rotate_left(7)]));
-            assert_eq!(wide, (2, outputs), "multiword GF(2^128)");
+            assert_eq!(wide, budget, "multiword GF(2^128)");
             // One-word degree 16 packs a_flat, b_flat and the output words per
             // call on the vector kernel; the scalar lane declines the hook.
             let word = warm_ple_requests(|x| Gf2mWide::<1, Degree16>::new([x & 0xffff]));
             #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             if std::arch::is_x86_feature_detected!("avx2") {
-                assert!(word.1 > 100 * outputs, "one-word GF(2^16): {word:?}");
+                assert!(word.2 > 100 * outputs, "one-word GF(2^16): {word:?}");
             }
             #[cfg(not(feature = "simd"))]
-            assert_eq!(word, (2, outputs), "one-word GF(2^16), scalar lane");
-            // The packed-power coordinate and identity vectors of each Schur subtraction.
+            assert_eq!(word, budget, "one-word GF(2^16), scalar lane");
             let tower = warm_ple_requests(|x| {
                 carriers::Gf49Tower::new(Fp::new(x % 7), Fp::new((x >> 8) % 7))
             });
-            assert!(tower.1 > outputs, "tower: {tower:?}");
             let quotient = warm_ple_requests(carriers::const_quotient::<2, carriers::Gf961>(|s| {
                 Fp::new(s % 31)
             }));
-            assert!(quotient.1 > outputs, "quotient: {quotient:?}");
+            assert_eq!([tower, quotient], [budget; 2], "tower and quotient");
         });
     }
 }

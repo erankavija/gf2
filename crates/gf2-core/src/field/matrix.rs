@@ -2613,13 +2613,13 @@ fn packed_sub_product<F: FiniteField>(
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
-    logs: &mut [Vec<u32>; 2],
+    buffers: Option<&mut UpdateBuffers<F>>,
 ) -> Option<()> {
     use super::packed_powers::{coordinates, with_coordinates};
 
     let sample = &a.row_slice(0)[0];
     with_coordinates!(coordinates(sample)?, |codec| packed_sub_product_with(
-        a, b, out, logs, codec
+        a, b, out, buffers, codec
     ))
 }
 
@@ -2628,11 +2628,32 @@ fn packed_sub_product_with<F: FiniteField>(
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
-    logs: &mut [Vec<u32>; 2],
+    buffers: Option<&mut UpdateBuffers<F>>,
     codec: impl super::packed_powers::PowerCoordinates<F>,
 ) -> Option<()> {
     let sample = &a.row_slice(0)[0];
-    let tables = codec.tables()?;
+    // A type-keyed workspace identifies the presentation only for static fields.
+    let mut local_logs = Default::default();
+    let local_tables;
+    let (tables, logs) = match buffers {
+        Some(buffers) if F::zero_hint().is_some() => {
+            if buffers.powers.is_none() {
+                buffers.powers = super::packed_powers::PackedPowers::for_field(
+                    codec.presentation(),
+                    sample,
+                    crate::tuning::active().extension_field().log_table_bytes(),
+                );
+            }
+            (buffers.powers.as_deref()?, &mut buffers.logs)
+        }
+        other => {
+            local_tables = codec.tables()?;
+            (
+                &*local_tables,
+                other.map_or(&mut local_logs, |b| &mut b.logs),
+            )
+        }
+    };
     let k = a.cols();
     if matches!(
         sample.fused_panel_route(a.rows(), k, b.cols()),
@@ -2648,13 +2669,13 @@ fn packed_sub_product_with<F: FiniteField>(
         left.reserve(a.rows() * k);
         for row in 0..a.rows() {
             for x in a.row_slice(row) {
-                left.push(codec.log(&tables, x)?);
+                left.push(codec.log(tables, x)?);
             }
         }
         right.resize(b.cols() * k, 0);
         for row in 0..k {
             for (col, x) in b.row_slice(row).iter().enumerate() {
-                right[col * k + row] = codec.log(&tables, x)?;
+                right[col * k + row] = codec.log(tables, x)?;
             }
         }
         Some(())
@@ -2666,7 +2687,7 @@ fn packed_sub_product_with<F: FiniteField>(
     for (i, row) in left.chunks_exact(k).enumerate() {
         for (slot, col) in out.row_slice_mut(i).iter_mut().zip(right.chunks_exact(k)) {
             let sum = tables.dot(0, row, col);
-            *slot = slot.clone() - codec.element(&tables, sum, tables.lanes);
+            *slot = slot.clone() - codec.element(tables, sum, tables.lanes);
         }
     }
     *logs = [left, right];
@@ -2697,6 +2718,8 @@ pub(super) struct UpdateBuffers<F: FiniteField> {
     packed: [Vec<u16>; 2],
     #[cfg(not(verify_lean))]
     logs: [Vec<u32>; 2],
+    #[cfg(not(verify_lean))]
+    pub(super) powers: Option<std::sync::Arc<super::packed_powers::PackedPowers>>,
 }
 
 impl<F: FiniteField> Default for UpdateBuffers<F> {
@@ -2708,6 +2731,8 @@ impl<F: FiniteField> Default for UpdateBuffers<F> {
             packed: Default::default(),
             #[cfg(not(verify_lean))]
             logs: Default::default(),
+            #[cfg(not(verify_lean))]
+            powers: None,
         }
     }
 }
@@ -2715,6 +2740,7 @@ impl<F: FiniteField> Default for UpdateBuffers<F> {
 impl<F: FiniteField> UpdateBuffers<F> {
     #[cfg(not(verify_lean))]
     pub(super) fn idle_bytes(&mut self) -> usize {
+        use super::panel_gemm::RetainedWorkspace;
         self.left.clear();
         self.product.clear();
         self.transpose.idle_bytes()
@@ -2722,6 +2748,7 @@ impl<F: FiniteField> UpdateBuffers<F> {
             + self.product.capacity() * size_of::<F>()
             + self.packed.iter().map(Vec::capacity).sum::<usize>() * size_of::<u16>()
             + self.logs.iter().map(Vec::capacity).sum::<usize>() * size_of::<u32>()
+            + self.powers.idle_buffer_bytes()
     }
 }
 
@@ -2804,15 +2831,7 @@ pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
         return;
     }
     #[cfg(not(verify_lean))]
-    if packed_sub_product(
-        a,
-        b,
-        &mut out,
-        work.as_deref_mut()
-            .map_or(&mut Default::default(), |w| &mut w.buffers.logs),
-    )
-    .is_some()
-    {
+    if packed_sub_product(a, b, &mut out, work.as_deref_mut().map(|w| &mut *w.buffers)).is_some() {
         O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }

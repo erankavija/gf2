@@ -158,8 +158,18 @@ impl<F: FiniteField> FieldMatrix<F> {
         b: &FieldVec<F>,
         product: SchurProduct,
     ) -> Option<FieldVec<F>> {
-        let held = self.clone().ple_with_policy::<RecordObservations>(product);
-        EliminationWorkspace::<F>::with(|_, u| held.solve_in(b, u))
+        if self.is_empty() {
+            return self
+                .clone()
+                .ple_with_policy::<RecordObservations>(product)
+                .solve(b);
+        }
+        EliminationWorkspace::<F>::with(|w, updates| {
+            let held = self
+                .clone()
+                .ple_in::<RecordObservations>(product, &mut w.block, updates);
+            held.solve_in(b, updates)
+        })
     }
 
     /// Solves `A · X = B` using one PLE for all columns. Returns `None`

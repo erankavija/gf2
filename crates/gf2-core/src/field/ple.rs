@@ -302,6 +302,7 @@ fn ple_base_direct<F: FiniteField>(
     col_hi: usize,
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
+    #[cfg_attr(verify_lean, allow(unused_variables))] buffers: Option<&UpdateBuffers<F>>,
 ) -> usize {
     let m = a.rows();
     let zero = a.get(0, col_lo).zero_like();
@@ -332,7 +333,13 @@ fn ple_base_direct<F: FiniteField>(
         // `a[rank, col]` keeps the pivot (E's entry); the rows below become
         // L's multipliers.
         let pivot = a.get(rank, col);
-        let inv = pivot.inv().unwrap_or_else(|| {
+        #[cfg(not(verify_lean))]
+        let inverse = buffers
+            .and_then(|b| b.powers.as_deref())
+            .and_then(|powers| powers.pivot_inverse(&pivot));
+        #[cfg(verify_lean)]
+        let inverse = None;
+        let inv = inverse.or_else(|| pivot.inv()).unwrap_or_else(|| {
             panic!("ple_base_direct: pivot a[{rank}, {col}] failed to invert (zero pivot)")
         });
         scale_pivot_column(a, rank, col, &inv);
@@ -663,7 +670,14 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
     }
 
     if ple_base_route_resolved(widths.scalar_base_max_cols, win) == PleBaseRoute::ScalarBase {
-        return ple_base_direct(&mut a, col_lo, col_hi, perm, pivot_cols);
+        return ple_base_direct(
+            &mut a,
+            col_lo,
+            col_hi,
+            perm,
+            pivot_cols,
+            Some(work.updates.buffers),
+        );
     }
 
     match ple_panel_route_resolved(widths.panel_base_max_cols, widths.panel_lane_max_cols, win) {
@@ -833,7 +847,14 @@ fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
         return 0;
     }
     if ple_base_route_resolved(widths.scalar_base_max_cols, win) == PleBaseRoute::ScalarBase {
-        return ple_base_direct(&mut a, col_lo, col_hi, perm, pivot_cols);
+        return ple_base_direct(
+            &mut a,
+            col_lo,
+            col_hi,
+            perm,
+            pivot_cols,
+            Some(work.updates.buffers),
+        );
     }
 
     let h = win / 2;
@@ -1051,6 +1072,30 @@ impl<F: FiniteField> FieldMatrix<F> {
         self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
     }
 
+    /// Column-by-column PLE without recursive solves or Schur products.
+    /// Panics if a nonzero pivot fails to invert.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ple_scalar_for_test(mut self) -> Ple<Self> {
+        let (m, n) = self.shape();
+        let mut rows = Permutation::identity(m);
+        let mut pivots = Vec::with_capacity(m.min(n));
+        if !self.is_empty() {
+            ple_base_direct(
+                &mut self.submat_mut(.., ..),
+                0,
+                n,
+                &mut rows.perm,
+                &mut pivots,
+                None,
+            );
+        }
+        Ple {
+            matrix: self,
+            rows,
+            pivots,
+        }
+    }
+
     /// Computes [`ple`](Self::ple) without test-support matrix route observations.
     #[cfg(any(test, feature = "test-support"))]
     pub fn ple_quiet_for_test(self) -> Ple<Self> {
@@ -1074,7 +1119,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
     /// [`ple_with_policy`](Self::ple_with_policy) of a nonempty matrix in
     /// the caller's checked-out workspace.
-    fn ple_in<O: ObservationPolicy>(
+    pub(super) fn ple_in<O: ObservationPolicy>(
         mut self,
         product: SchurProduct,
         block: &mut FieldMatrix<F>,
@@ -3299,27 +3344,7 @@ mod tests {
     pub(super) fn ple_scalar_oracle<F: FiniteField>(
         a: &FieldMatrix<F>,
     ) -> (Permutation, FieldMatrix<F>, FieldMatrix<F>, usize) {
-        let (m, n) = a.shape();
-        if m == 0 || n == 0 {
-            let l = zero_matrix_like(m, 0, a);
-            let e = zero_matrix_like(0, n, a);
-            return (Permutation::identity(m), l, e, 0);
-        }
-        let mut working = a.clone();
-        let mut perm: Vec<usize> = (0..m).collect();
-        let max_rank = m.min(n);
-        let mut pivot_cols: Vec<usize> = Vec::with_capacity(max_rank);
-        let rank = ple_base_direct(
-            &mut working.submat_mut(.., ..),
-            0,
-            n,
-            &mut perm,
-            &mut pivot_cols,
-        );
-        let mut l = FieldMatrix::empty_scratch();
-        let mut e = FieldMatrix::empty_scratch();
-        split_compact(&mut working, &pivot_cols, &mut l, &mut e);
-        (Permutation::from_indices(perm).inverse(), l, e, rank)
+        oracle_tuple(a.clone().ple_scalar_for_test())
     }
 
     proptest::proptest! {
@@ -4132,6 +4157,21 @@ mod tests {
         }
 
         #[test]
+        fn tower_solve_reuses_the_workspace_of_its_ple() {
+            use crate::field::panel_gemm::count_checkouts;
+
+            let zero = CubicExt::<TowerCubic>::zero();
+            for n in [1, 2, 8] {
+                let a = field_matrix_with_rank_from_seed(&zero, n, n, n, 0x51A7 ^ n as u64);
+                let rhs = (0..n).map(|i| a.get(i, 0)).collect();
+                let (ple, ple_parts) = count_checkouts(|| a.clone().ple());
+                let (solution, parts) = count_checkouts(|| a.solve(&rhs));
+                assert_eq!(solution, ple.solve(&rhs), "order {n}");
+                assert_eq!(parts, ple_parts, "order {n}");
+            }
+        }
+
+        #[test]
         fn tower_transform_checks_out_only_the_parts_of_its_ple() {
             use crate::field::panel_gemm::count_checkouts;
 
@@ -4726,6 +4766,7 @@ mod tests {
                 col_hi,
                 &mut expected_perm,
                 &mut expected_pivots,
+                None,
             )
         };
         let mut part = WorkspacePart::default();

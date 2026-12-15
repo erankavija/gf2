@@ -12,6 +12,11 @@ use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 use gf2_core::{BitVec, PivotOrder, Rref};
 
+#[path = "support/carrier_families.rs"]
+mod carriers;
+
+type Tower = carriers::Gf49Tower;
+type Quotient = gf2_core::gfpn::ConstQuotient<2, carriers::Gf961>;
 type Prime = Fp<2_147_483_647>;
 type BinaryExtension = Gf256<Poly11d>;
 
@@ -484,6 +489,57 @@ macro_rules! conformance {
             super::super::$check::<$fixture>(&$value, $order);
         })+
     };
+}
+
+conformance!(tower, FieldFixture<Tower>, FieldFixture(Tower::zero()));
+conformance!(
+    quotient,
+    FieldFixture<Quotient>,
+    FieldFixture(Quotient::zero())
+);
+
+#[cfg(feature = "test-support")]
+#[test]
+fn extension_ple_matches_scalar() {
+    fn check<F: FieldIdentity>(fixture: &FieldFixture<F>) {
+        for order in carriers::ORDERS {
+            for_each_matrix(fixture, order, |a, _| {
+                assert_eq!(a.clone().ple(), a.clone().ple_scalar_for_test());
+            });
+        }
+    }
+    check(&FieldFixture(Tower::zero()));
+    check(&FieldFixture(Quotient::zero()));
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn runtime_ple_switches_presentations_on_one_thread() {
+    use gf2_core::gfpn::{ConstQuotient, QuotientField};
+
+    for modulus in [
+        ConstQuotient::<2, carriers::Gf49A>::modulus(),
+        ConstQuotient::<3, carriers::Gf343>::modulus(),
+    ] {
+        let field = QuotientField::new(Fp::<7>::zero(), modulus).unwrap();
+        let a = field_matrix_from_seed(&field.indeterminate(), 8, 8, 207);
+        assert_eq!(a.clone().ple(), a.ple_scalar_for_test());
+    }
+}
+
+#[cfg(feature = "test-support")]
+#[test]
+fn extension_field_laws() {
+    use gf2_core::field::axiom_tests::{fp_strategy, quadratic_strategy, test_const_field_axioms};
+    use proptest::strategy::Strategy;
+
+    test_const_field_axioms(quadratic_strategy::<carriers::Fp7Beta3>(fp_strategy()), 7);
+    test_const_field_axioms(
+        [fp_strategy(), fp_strategy()]
+            .prop_map(Quotient::new)
+            .boxed(),
+        31,
+    );
 }
 
 conformance!(bit_matrix, BitFixture, BitFixture);
