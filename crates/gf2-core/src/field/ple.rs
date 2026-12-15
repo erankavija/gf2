@@ -3958,6 +3958,19 @@ mod tests {
             }
         }
 
+        #[test]
+        fn wide_word_fields_with_each_gemm_loan() {
+            mod words {
+                use crate::gf2m::{Gf2mWide, Gf2mWideConfig};
+                include!("../../tests/support/gf2m_word_configs.rs");
+            }
+
+            for &order in BOUNDARIES {
+                conformance(words::Gf2m16::zero(), order, &[order]);
+                conformance(words::Gf2m32::zero(), order, &[order]);
+            }
+        }
+
         fn blocked_cycle<F: FieldIdentity>(zero: F) {
             // Pivot rows 1, 2, 3 move ahead of a zero row. The last two
             // rows are dependent, so the bottom product is also nonzero.

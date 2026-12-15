@@ -644,6 +644,19 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div<Gf2mWide<N, Cfg>> for &Gf2mWide
     }
 }
 
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[derive(Default)]
+struct WordGemmWorkspace {
+    buffers: [Vec<u64>; 3],
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+impl crate::field::panel_gemm::RetainedWorkspace for WordGemmWorkspace {
+    fn idle_buffer_bytes(&mut self) -> usize {
+        self.buffers.iter().map(Vec::capacity).sum::<usize>() * size_of::<u64>()
+    }
+}
+
 impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mWide<N, Cfg> {
     type Characteristic = u64;
 
@@ -702,6 +715,10 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
+        // These degrees decline the byte leaf and use the part for word GEMM.
+        if N == 1 && matches!(Cfg::M, 16 | 32) {
+            return false;
+        }
         super::elimination::with_scratch(scratch, (), |(), s| {
             super::elimination::triangular::<_, UPPER>(a, b, s, diagonal).is_some()
         })
@@ -939,8 +956,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
     }
 
-    /// The thread's bounded field part lends the byte buffers of the whole-product,
-    /// Schur and triangular hooks.
+    /// The thread's bounded field part lends the whole-product buffers and
+    /// the byte scratch for Schur and triangular hooks.
     fn with_gemm_scratch<R>(
         f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
     ) -> R {
@@ -993,27 +1010,44 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             if let Some(fns) = crate::simd::maybe_gf2m_gemm() {
                 let (mu, modulus) = Self::word_barrett_parameters();
 
-                // Extract A to flat u64 buffer: a_flat[i*k + ki] = A[i,ki].
-                let mut a_flat: Vec<u64> = Vec::with_capacity(m * k);
-                for e in a.iter() {
-                    a_flat.push(e.words[0]);
-                }
+                #[cfg(not(verify_lean))]
+                let lent = if matches!(Cfg::M, 16 | 32) {
+                    scratch.map(|part| &mut part.get::<WordGemmWorkspace>().buffers)
+                } else {
+                    None
+                };
+                #[cfg(verify_lean)]
+                let lent = None;
 
-                // b_t is n×k (B transposed, row-major): b_t[j*k + ki] = B[ki,j].
-                // We need b_flat (k×n, row-major): b_flat[ki*n + j] = B[ki,j].
-                let mut b_flat: Vec<u64> = vec![0u64; k * n];
+                let mut local;
+                let [a_flat, b_flat, out_flat] = match lent {
+                    Some(buffers) => {
+                        let [a_flat, b_flat, out_flat] = buffers;
+                        a_flat.clear();
+                        a_flat.reserve(m * k);
+                        b_flat.resize(k * n, 0);
+                        // The kernel XOR-accumulates into an initially zero output.
+                        out_flat.clear();
+                        out_flat.resize(m * n, 0);
+                        buffers
+                    }
+                    None => {
+                        local = [Vec::with_capacity(m * k), vec![0; k * n], vec![0; m * n]];
+                        &mut local
+                    }
+                };
+                a_flat.extend(a.iter().map(|e| e.words[0]));
+                // Restore B to k×n row-major order.
                 for j in 0..n {
                     for ki in 0..k {
                         b_flat[ki * n + j] = b_t[j * k + ki].words[0];
                     }
                 }
 
-                let mut out_flat: Vec<u64> = vec![0u64; m * n];
-
                 (fns.gemm_fn)(
-                    &a_flat,
-                    &b_flat,
-                    &mut out_flat,
+                    a_flat,
+                    b_flat,
+                    out_flat,
                     m,
                     k,
                     n,
@@ -1022,7 +1056,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
                     Cfg::M as u32,
                 );
 
-                for (i, val) in out_flat.into_iter().enumerate() {
+                for (i, &val) in out_flat.iter().enumerate() {
                     out[i] = Self::from_u64(val);
                 }
 

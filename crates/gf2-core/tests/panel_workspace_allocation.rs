@@ -874,18 +874,11 @@ support::fresh_tuning_test!(
     }
 );
 
-/// Warm order-256 PLE requests of fields whose classical product takes no lent
-/// part, listed under REQ-02 of @/issue/4681d2c3. The output budget is the
-/// permutation and pivot vectors.
+/// Warm PLE requests of the additional carriers listed by @/issue/4681d2c3.
 mod listed_fields {
     use super::*;
     use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
 
-    struct Degree16;
-    impl Gf2mWideConfig<1> for Degree16 {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x100b];
-    }
     struct Degree128;
     impl Gf2mWideConfig<2> for Degree128 {
         const M: usize = 128;
@@ -917,15 +910,9 @@ mod listed_fields {
             // A multiword product declines the hook and runs per cell.
             let wide = warm_ple_requests(|x| Gf2mWide::<2, Degree128>::new([x, x.rotate_left(7)]));
             assert_eq!(wide, budget, "multiword GF(2^128)");
-            // One-word degree 16 packs a_flat, b_flat and the output words per
-            // call on the vector kernel; the scalar lane declines the hook.
-            let word = warm_ple_requests(|x| Gf2mWide::<1, Degree16>::new([x & 0xffff]));
-            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
-            if std::arch::is_x86_feature_detected!("avx2") {
-                assert!(word.2 > 100 * outputs, "one-word GF(2^16): {word:?}");
-            }
-            #[cfg(not(feature = "simd"))]
-            assert_eq!(word, budget, "one-word GF(2^16), scalar lane");
+            let word16 = warm_ple_requests(carriers::Gf2m16::from_u64);
+            let word32 = warm_ple_requests(carriers::Gf2m32::from_u64);
+            assert_eq!([word16, word32], [budget; 2], "GF(2^16) and GF(2^32)");
             let tower = warm_ple_requests(|x| {
                 carriers::Gf49Tower::new(Fp::new(x % 7), Fp::new((x >> 8) % 7))
             });

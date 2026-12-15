@@ -530,9 +530,13 @@ fn runtime_ple_switches_presentations_on_one_thread() {
 #[cfg(feature = "test-support")]
 #[test]
 fn extension_field_laws() {
-    use gf2_core::field::axiom_tests::{fp_strategy, quadratic_strategy, test_const_field_axioms};
+    use gf2_core::field::axiom_tests::{
+        fp_strategy, gf2m_wide_strategy, quadratic_strategy, test_const_field_axioms,
+    };
     use proptest::strategy::Strategy;
 
+    test_const_field_axioms(gf2m_wide_strategy::<1, carriers::Gf2m16Config>(), 2);
+    test_const_field_axioms(gf2m_wide_strategy::<1, carriers::Gf2m32Config>(), 2);
     test_const_field_axioms(quadratic_strategy::<carriers::Fp7Beta3>(fp_strategy()), 7);
     test_const_field_axioms(
         [fp_strategy(), fp_strategy()]

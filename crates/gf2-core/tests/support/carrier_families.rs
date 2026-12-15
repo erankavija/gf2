@@ -6,12 +6,15 @@
 
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{ConstField, FieldPoly, FiniteField};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement, QuotientField,
 };
 
 pub(crate) const ORDERS: [usize; 5] = [0, 1, 63, 64, 65];
+
+include!("gf2m_word_configs.rs");
 
 /// $p_{62} = 2^{62} - 57$, whose `Fp` packed hook declines.
 pub(crate) const P62: u64 = 4_611_686_018_427_387_847;
