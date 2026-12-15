@@ -162,11 +162,9 @@ fn core_registry() -> Result<ProfileRegistry, gf2_core::tuning::RegistryError> {
         .build()
 }
 
-// The codec inventory needs the optional M4RM geometry keys and an explicit
-// PLE base, even when the measured threshold equals the direct base's default.
+// Keep the PLE base explicit even when the measured threshold equals the direct default.
 fn calibration_defaults() -> CoreTuning {
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.m4rm = M4rmSelectors::try_new(Some(1), Some(1), Some(1)).unwrap();
     let p = &selectors.ple;
     selectors.ple = PleSelectors::try_new(
         p.panel_base_max_cols(),
@@ -8069,8 +8067,16 @@ mod campaign_owner {
         Ok(values)
     }
 
+    // Expose the optional M4RM keys only for enumeration. Absent geometry
+    // in a measured profile selects the derived defaults.
+    fn inventory_section() -> CoreTuning {
+        let mut selectors = calibration_defaults().selectors().clone();
+        selectors.m4rm = M4rmSelectors::try_new(Some(1), Some(1), Some(1)).unwrap();
+        CoreTuning::from_selectors(selectors)
+    }
+
     fn measured_inventory() -> Result<Vec<String>, String> {
-        let all = flatten_selectors(&complete_selector_value(&calibration_defaults())?)?;
+        let all = flatten_selectors(&complete_selector_value(&inventory_section())?)?;
         let mut measured: Vec<_> = CalibratedField::ALL
             .into_iter()
             .map(|field| field.schema_field().to_string())
@@ -11417,7 +11423,7 @@ mod campaign_owner {
             assert_eq!(cells.len() + EXPECTED_GRID_ARM_CELLS + 24, CORE_CELLS);
             let measured = measured_inventory().unwrap();
             assert_eq!(measured.len(), CORE_FIELDS);
-            let all = complete_selector_value(&calibration_defaults()).unwrap();
+            let all = complete_selector_value(&inventory_section()).unwrap();
             let leaves = flatten_selectors(&all).unwrap();
             assert_eq!(
                 leaves.len(),
