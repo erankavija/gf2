@@ -1054,22 +1054,27 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Costs `O(m · n · min(m, n))` field operations for an `m × n` matrix.
     pub fn ple(self) -> Ple<Self> {
         #[cfg(not(verify_lean))]
-        if let Some(FlatPresentation(plan)) = self.flat_elimination(
+        if let Some(held) = self.flat_ple() {
+            return held;
+        }
+        self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
+    }
+
+    #[cfg(not(verify_lean))]
+    pub(super) fn flat_ple(&self) -> Option<Ple<Self>> {
+        let FlatPresentation(plan) = self.flat_elimination(
             self.rows()
                 .saturating_add(self.cols())
                 .saturating_mul(self.rows().min(self.cols())),
-        ) {
-            let flat = self
-                .map_entries(|v| plan.enter(v))
-                .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
-            return Ple {
-                matrix: plan.leave_matrix(flat.matrix),
-                rows: flat.rows,
-                pivots: flat.pivots,
-            };
-        }
-
-        self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
+        )?;
+        let flat = self
+            .map_entries(|v| plan.enter(v))
+            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
+        Some(Ple {
+            matrix: plan.leave_matrix(flat.matrix),
+            rows: flat.rows,
+            pivots: flat.pivots,
+        })
     }
 
     /// Column-by-column PLE without recursive solves or Schur products.

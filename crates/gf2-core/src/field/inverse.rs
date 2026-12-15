@@ -129,10 +129,25 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     fn inv_native(&self) -> Option<Self> {
-        let held = self
-            .clone()
-            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
-        EliminationWorkspace::<F>::with(|w, u| held.inv_in(&mut w.block, u))
+        EliminationWorkspace::<F>::with(|w, updates| {
+            let held = self.ple_for_solve::<RecordObservations>(&mut w.block, updates);
+            held.inv_in(&mut w.block, updates)
+        })
+    }
+
+    // Keep factorization scratch live until the solves finish, even if it
+    // exceeds the thread's retention bound between calls.
+    fn ple_for_solve<O: ObservationPolicy>(
+        &self,
+        block: &mut Self,
+        updates: &mut UpdateWorkspace<'_, F>,
+    ) -> Ple<Self> {
+        if self.is_empty() {
+            self.clone().ple_with_policy::<O>(SchurProduct::Fused)
+        } else {
+            self.clone()
+                .ple_in::<O>(SchurProduct::Fused, block, updates)
+        }
     }
 
     /// Solves `A · x = b` using one PLE. Returns `None` if singular.
@@ -178,19 +193,31 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Panics
     /// Panics if the matrix is not square or the row counts differ.
     pub fn solve_batch(&self, b: &Self) -> Option<Self> {
-        let held = self.clone().ple();
-        EliminationWorkspace::<F>::with(|_, u| {
-            held.solve_batch_with_policy::<RecordObservations>(b, tuning::active().triangular(), u)
+        #[cfg(not(verify_lean))]
+        if let Some(held) = self.flat_ple() {
+            // Flat PLE checks out scratch over a different field.
+            return EliminationWorkspace::<F>::with(|_, u| {
+                held.solve_batch_with_policy::<RecordObservations>(
+                    b,
+                    tuning::active().triangular(),
+                    u,
+                )
+            });
+        }
+        self.solve_batch_native::<RecordObservations>(b)
+    }
+
+    fn solve_batch_native<O: ObservationPolicy>(&self, b: &Self) -> Option<Self> {
+        EliminationWorkspace::<F>::with(|w, updates| {
+            let held = self.ple_for_solve::<O>(&mut w.block, updates);
+            held.solve_batch_with_policy::<O>(b, tuning::active().triangular(), updates)
         })
     }
 
     /// Computes [`solve_batch`](Self::solve_batch) without matrix route observations.
     #[cfg(any(test, feature = "test-support"))]
     pub fn solve_batch_quiet_for_test(&self, b: &Self) -> Option<Self> {
-        let held = self.clone().ple_quiet_for_test();
-        EliminationWorkspace::<F>::with(|_, u| {
-            held.solve_batch_with_policy::<QuietObservations>(b, tuning::active().triangular(), u)
-        })
+        self.solve_batch_native::<QuietObservations>(b)
     }
 
     /// Computes the determinant using one PLE.
@@ -1981,14 +2008,17 @@ mod tests {
     }
 
     #[test]
-    fn test_solve_batch_n_zero_returns_empty_solution_fp7() {
+    fn empty_inverse_and_batch_solve_skip_factorization() {
+        use crate::field::ple::{
+            last_effective_ple_base_route, reset_last_effective_ple_base_route,
+        };
+
         let a = FieldMatrix::<Fp<7>>::zeros(0, 0);
         let b = FieldMatrix::<Fp<7>>::zeros(0, 3);
-        let x = a
-            .solve_batch(&b)
-            .expect("0×0 system has a unique empty solution");
-        assert_eq!(x.rows(), 0);
-        assert_eq!(x.cols(), 3);
+        reset_last_effective_ple_base_route();
+        assert_eq!(a.inv(), Some(a.clone()));
+        assert_eq!(a.solve_batch(&b), Some(b));
+        assert_eq!(last_effective_ple_base_route(), None);
     }
 
     #[test]
