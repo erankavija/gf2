@@ -30,8 +30,7 @@ The workflow rules are in the JIT workflow section of
   holding more issues takes finite leases and extends each with
   `jit claim renew` before it expires; an indefinite lease needs a
   `jit claim heartbeat` within jit's claim stale threshold.
-- Skill scripts that require `.jit` under their root run against the primary
-  checkout.
+- Run skill scripts that require a local `.jit/` in the primary checkout.
 - A code-repository document existing only on a branch is linked with
   `jit doc add --commit <branch-commit>` and re-linked unpinned when it lands.
   Issue prose and tracker Markdown documents name a path removed from `main`
@@ -135,9 +134,12 @@ alone or joins a batch.
    newest issue commit, or else at the first commit in that history to
    contain it, and starts at the issue merge's first parent or, for a linear
    landing, the oldest issue commit's parent.
-7. `scripts/tracker-env scripts/sweep-verdict-pins` removes the pins of
-   terminal issues. An issue that stays open for evidence retains its pins.
-8. `scripts/tracker-snapshot` records the `landed` verdict.
+7. Once all required evidence is in and the integrated result is verified,
+   run `jit issue update <id> --state done` to release eligible dependents.
+   Leave the issue open while evidence is outstanding.
+8. `scripts/tracker-env scripts/sweep-verdict-pins` removes the pins of
+   terminal issues. Open issues retain their pins.
+9. `scripts/tracker-snapshot` records the verdict and current issue state.
 
 Both landing checkers require the checkout's HEAD and working tree to match
 the range's last commit at the Cargo configuration among the paths
@@ -166,7 +168,7 @@ integration tip in one update, so its tip always holds a gated tree; the
 merge commits below the tip are gated through it. In step 6 every issue in
 the batch uses the recorded integration tip as the range's end. The reflog
 entry for the fast-forward supplies pre-batch `main` as its start. Steps 5
-to 8 follow for each issue. A batch whose build fails lands its failing
+to 9 follow for each issue. A batch whose build fails lands its failing
 issue alone and batches the rest.
 
 A store-sourced projection, such as the invariant list in `AGENTS.md`

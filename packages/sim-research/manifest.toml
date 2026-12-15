@@ -1,7 +1,7 @@
 [profile]
 manifest-version = 2
 id = "sim-research"
-version = "1.2.10"
+version = "1.3.0"
 compatible-jit = ">=1.0.0, <2.0.0"
 
 [[dependency]]
@@ -15,12 +15,6 @@ version = ">=1.0.0, <2.0.0"
 kind = "map-entry"
 target = "type-hierarchy-types"
 identity = "planning"
-value = 3
-
-[[contribution]]
-kind = "map-entry"
-target = "type-hierarchy-types"
-identity = "breakdown"
 value = 3
 
 [[contribution]]
@@ -63,7 +57,7 @@ value = { description = "PPC-spiral kernel ID consumed by the Criterion speedup 
 kind = "map-entry"
 target = "namespaces"
 identity = "brackets"
-value = { description = "Planning-bracket container pointer: on a breakdown node, names the container it brackets", unique = true, examples = ["brackets:0123abcd"] }
+value = { description = "Identifies the container reviewed by this planning checkpoint.", unique = true, examples = ["brackets:0123abcd"] }
 
 [[contribution]]
 kind = "map-entry"
@@ -72,6 +66,7 @@ identity = "satisfies"
 value = { description = "Coverage credit: on an impl child, names a container [hard] criterion this child CONTRIBUTES to, qualified by the container's short id (satisfies:<container-short-id>/<id>). Several children may credit one criterion; the label denotes contribution, not sole delivery. Read by the label-coverage gate, which credits a criterion when any labelled child names it.", unique = false, examples = ["satisfies:0123abcd/REQ-01"] }
 
 # Advisory authoring structure plus enforced plan-time and completion coverage.
+# Exclude historical breakdowns that inherited coverage labels from their containers.
 [[contribution]]
 kind = "keyed-array"
 target = "rules"
@@ -108,11 +103,11 @@ identity = "coverage-preview"
 [contribution.value]
 name = "coverage-preview"
 origin = "sim-research"
-description = "While breakdown is reviewed, every hard requirement is credited to a drafted implementation descendant."
-when = { type = "breakdown", state = ["in_progress", "gated", "done"] }
+description = "Every hard criterion of the referenced container has a drafted implementation descendant with a matching satisfies label."
+when = { type = "planning", label = "brackets:*", state = ["in_progress", "gated", "done"] }
 severity = "error"
 enforce = true
-assert = { label-coverage = { criteria-section = "success_criteria", marker = "[hard]", id-pattern = "REQ-[0-9]+", satisfies-namespace = "satisfies", container-from-label = "brackets", child-link = "dependencies", child-type-exclude = ["breakdown", "planning"] } }
+assert = { label-coverage = { criteria-section = "success_criteria", marker = "[hard]", id-pattern = "REQ-[0-9]+", satisfies-namespace = "satisfies", container-from-label = "brackets", child-link = "dependencies", child-type-exclude = ["planning", "breakdown"] } }
 
 [[contribution]]
 kind = "keyed-array"
@@ -150,7 +145,7 @@ identity = "plan-review"
 version = 1
 key = "plan-review"
 title = "Plan Review"
-description = "Independently review the linked plan before implementation work fans out."
+description = "Independently review the design and live implementation graph against the container criteria."
 stage = "postcheck"
 mode = "auto"
 priority = 100
@@ -162,29 +157,6 @@ command = "./contrib/gates/ai-review.sh"
 timeout_seconds = 1800
 pass_context = true
 prompt_file = "./contrib/gates/plan-review-prompt.md"
-env = { REVIEWER_AGENT = "codex exec -m gpt-6.1-sol -c model_reasoning_effort=high" }
-
-[[contribution]]
-kind = "keyed-array"
-target = "gates"
-identity = "breakdown-review"
-
-[contribution.value]
-version = 1
-key = "breakdown-review"
-title = "Breakdown Review"
-description = "Independently review decomposition quality, issue content, and dependency ordering before implementation."
-stage = "postcheck"
-mode = "auto"
-priority = 100
-reserved = {}
-
-[contribution.value.checker]
-type = "exec"
-command = "./contrib/gates/ai-review.sh"
-timeout_seconds = 1800
-pass_context = true
-prompt_file = "./contrib/gates/breakdown-review-prompt.md"
 env = { REVIEWER_AGENT = "codex exec -m gpt-6.1-sol -c model_reasoning_effort=high" }
 
 [[contribution]]
@@ -219,15 +191,15 @@ identity = "coverage-preview"
 version = 1
 key = "coverage-preview"
 title = "Coverage Preview"
-description = "Validate the container named by the breakdown issue's brackets label."
+description = "Check the planning issue against the coverage-preview rule."
 stage = "postcheck"
 mode = "auto"
 priority = 100
 reserved = {}
 
 [contribution.value.checker]
-type = "label_target_validation"
-label_namespace = "brackets"
+type = "rule_validation"
+rule = "coverage-preview"
 
 [[contribution]]
 kind = "keyed-array"
@@ -342,6 +314,7 @@ roots = [
     "benches",
     "benchmarks",
     "crates",
+    "dev/index.md",
     "dev/reference_data",
     "dev/research",
     "dev/scripts",
@@ -383,7 +356,7 @@ reserved = {}
 [contribution.value.checker]
 type = "exec"
 command = "./scripts/cargo-ci.sh --all"
-timeout_seconds = 1800
+timeout_seconds = 3600
 pass_context = false
 env = {}
 
@@ -422,6 +395,7 @@ exclude = [
     "proofs/build",
     "proofs/scratch",
     "crates/gf2-core/benchmarks-cpp/build",
+    "dev/scripts/bench-window/queue.tsv",
 ]
 
 [[contribution]]
@@ -627,8 +601,6 @@ timeout_seconds = 1200
 pass_context = false
 env = {}
 
-# Configured-container plan-before-fan-out bracket. Built-in compatibility presets derive
-# their node gate definitions from this template and the gate contributions.
 [[contribution]]
 kind = "keyed-array"
 target = "templates"
@@ -636,7 +608,7 @@ identity = "plan"
 
 [contribution.value]
 name = "plan"
-description = "Plan-before-fan-out bracket with planning and breakdown review."
+description = "Review the live implementation graph and its coverage before work starts."
 applies_to = ["milestone", "epic", "story"]
 
 [[contribution.value.anchors]]
@@ -646,21 +618,20 @@ gates = ["repo-validate", "doc-review", "holistic-review"]
 [[contribution.value.nodes]]
 role = "planning"
 type = "planning"
-gates = ["plan-review"]
-doc = "{container.dir}/plan.md"
-description = "Plan {container.title} ({container.short_id}) against every hard success criterion, write the concise design at {doc} and its authoritative sibling breakdown manifest, and link both to this planning issue.\n\n## Success Criteria\n\n- [hard] REQ-01: The concise plan at {doc} and its authoritative sibling breakdown manifest exist, are linked to this issue, and pass the manifest validation, render check, and batch-create dry run.\n- [hard] REQ-02: The plan-review gate passes on this issue."
+gates = ["coverage-preview", "plan-review"]
+description = """
+Plan {container.title} ({container.short_id}) against its approved outcomes.
 
-[[contribution.value.nodes]]
-role = "breakdown"
-type = "breakdown"
-gates = ["coverage-preview", "breakdown-review"]
+## Success Criteria
+
+- [hard] REQ-01: The implementation issues cover every hard requirement and can be delivered in dependency order with verifiable results."""
 labels = ["brackets:{container.short_id}"]
-description = "After the plan-review checkpoint passes, decompose the plan for {container.title} ({container.short_id}) into well-ordered implementation issues.\n\n## Success Criteria\n\n- [hard] REQ-01: Every manifest entry exists as exactly one created issue with exact title, description, type, priority, labels, gates, and dependency edges.\n- [hard] REQ-02: The bracket spine is wired: each manifest source depends on this issue, the container depends on each manifest sink, and no direct container anchor to this issue remains.\n- [hard] REQ-03: The coverage-preview and breakdown-review gates pass on this issue."
-depends_on = ["planning"]
+slug = "plan"
+depends_on = []
 
 [[contribution.value.anchor_edges]]
 from = "container"
-to = "breakdown"
+to = "planning"
 
 [[contribution.value.transforms]]
 kind = "move-upstream-to-role"
@@ -918,10 +889,6 @@ target = ".jit/reference/rules-and-gates.md"
 source = "assets/live/contrib/gates/ai-review.sh"
 target = "contrib/gates/ai-review.sh"
 executable = true
-
-[[asset]]
-source = "assets/live/contrib/gates/breakdown-review-prompt.md"
-target = "contrib/gates/breakdown-review-prompt.md"
 
 [[asset]]
 source = "assets/live/contrib/gates/code-review-prompt.md"

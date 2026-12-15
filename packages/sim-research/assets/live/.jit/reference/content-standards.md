@@ -94,7 +94,7 @@ Position within an epic/story is encoded in dependency edges and labels, not in 
 
 ## Issue Documents
 
-An issue's documents (plan, breakdown manifest, design notes, handoffs, findings) live
+An issue's documents (plan, design notes, handoffs, findings) live
 in its document directory, `.jit/docs/<short-id>-<slug>/`, which `jit doc dir <id>`
 prints. Every file there belongs to the issue, so a filename names only the document,
 never the issue. Create every issue with a slug (`--slug`, or a batch
@@ -175,11 +175,8 @@ $$
 
 These are JIT CLI / tooling quirks worth knowing while writing or editing issues:
 
-- **`jit dep add` rejects transitively-redundant edges.** By default an edge that
-  shadows an existing direct edge (or is itself already reachable) is rejected with
-  a nonzero exit that names the offending pair; pass `--reduce` to add it and drop
-  the now-redundant edge in the same operation. `jit validate` still flags any
-  pre-existing "Transitive reduction violation" and `jit validate --fix` removes it.
+- `jit dep add` skips implied edges and removes direct edges made redundant
+  by new dependencies. Inspect the reported changes.
 - **`jit dep add` with multiple targets is all-or-nothing.** If any of the listed
   edges fails validation, none of them are added — even ones that would have
   succeeded alone — and the error names every rejected edge, not only the first.
