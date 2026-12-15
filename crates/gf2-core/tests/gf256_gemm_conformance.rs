@@ -4,7 +4,8 @@
 //! ([`Gf2mField::with_scalar_dispatch`] or [`ScalarDispatch`]) declines the
 //! dispatch, and with a schoolbook product that names no gf2-core
 //! arithmetic, under the 0x11B and 0x11D reduction polynomials. The same
-//! oracle covers one-word fields of degrees 2 through 7.
+//! oracle covers the bit-sliced byte product and one-word fields of degrees
+//! 2 through 7.
 
 #![cfg(feature = "test-support")]
 
@@ -457,7 +458,75 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
     check_cases();
 }
 
+fn check_byte_squares<Cfg: Gf2mWideConfig<1>>(poly: u8) {
+    use gf2_core::gf2m::Gf256;
+
+    fn matrix<C: Gf2mWideConfig<1>>(m: usize, n: usize, x: &[u8]) -> FieldMatrix<Gf256<C>> {
+        FieldMatrix::from_row_major(m, n, Gf256::from_byte_vec(x.to_vec()).into())
+    }
+
+    let shapes = [0, 1, 63, 64, 65, 128]
+        .map(|n| (n, n, n))
+        .into_iter()
+        .chain([(63, 64, 64), (64, 65, 64), (64, 64, 63), (65, 67, 69)]);
+    let cases: Vec<_> = shapes
+        .map(|shape @ (m, k, n)| {
+            let a = seeded_bytes(0x9eed_0017, m * k);
+            let b = seeded_bytes(0x9eed_0018, k * n);
+            let expected = schoolbook_gemm(&a, &b, shape, poly);
+            (shape, a, b, expected)
+        })
+        .collect();
+    let check = |workers| {
+        for &((m, k, n), ref a, ref b, ref expected) in &cases {
+            let _ = take_last_gf256_gemm_route();
+            let scalar = gemm(
+                &matrix::<ScalarDispatch<Cfg>>(m, k, a),
+                &matrix::<ScalarDispatch<Cfg>>(k, n, b),
+            );
+            assert_eq!(take_last_gf256_gemm_route(), None);
+            assert_eq!(
+                Gf256::as_byte_slice(scalar.into_row_major().as_slice()),
+                expected
+            );
+
+            let product = gemm(&matrix::<Cfg>(m, k, a), &matrix::<Cfg>(k, n, b));
+            let route = take_last_gf256_gemm_route();
+            assert_eq!(product.shape(), (m, n));
+            assert_eq!(
+                Gf256::as_byte_slice(product.into_row_major().as_slice()),
+                expected
+            );
+            assert_eq!(route.is_some(), reaches_the_hook((m, k, n)));
+            assert_eq!(
+                route == Some(Gf256GemmRoute::Karatsuba),
+                m == k && k == n && matches!(n, 64 | 128),
+                "poly {poly:#x}, {m}×{k}×{n}, {workers} workers"
+            );
+        }
+    };
+    #[cfg(feature = "parallel")]
+    for workers in [1, 2, 3, 4, 5, 6, 12] {
+        gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, || check(workers));
+    }
+    #[cfg(not(feature = "parallel"))]
+    check(1);
+}
+
 support::fresh_tuning_test!(
+    bit_sliced_byte_products_match_schoolbook_and_scalar,
+    {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_gf256_karatsuba_min_order(NonZeroUsize::new(64));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        check_byte_squares::<Poly11b>(POLY_11B);
+        check_byte_squares::<Poly11d>(POLY_11D);
+    },
     forced_byte_row_grain_and_padding_preserve_the_product,
     {
         let mut selectors = CoreSelectors::CONSERVATIVE;

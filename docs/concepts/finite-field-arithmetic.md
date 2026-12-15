@@ -83,10 +83,26 @@ matrices.
 `Gf256<Cfg>` is `Gf2mByte<Cfg>` at degree 8. `gf2m::Poly11d` (0x11D, the
 field of `Gf2mField::gf256()`) and `gf2m::Poly11b` (0x11B, AES) are
 provided, so `FieldMatrix<Gf256<Poly11d>>` names a matrix over that field.
-At degree 8, products, axpy and the dense product run the split-table
-byte-region kernels on the element storage itself; an elimination update
-on the shapes the whole-product route selects packs both operands into
-scratch, forms the product with the blocked byte product and adds it back.
+At degree 8, scalar products and axpy use split tables. Dense products
+normally run the blocked byte kernel. Squares of order divisible by 64
+can use
+[bit-sliced Karatsuba](../../crates/gf2-core/src/gf2m/gf256_karatsuba.rs).
+Three levels reduce the product of eight binary coefficient planes to
+27 independent `BitMatrix` products. Reduction uses the configured field
+modulus. With parallelism enabled, the current pool shares the products.
+Each binary product runs serially.
+
+The default requires an order above the byte kernel's cache block width.
+Parallel execution also requires at least one product per worker and one
+block depth of inner indices per worker to amortize serial splitting and
+joining. A binary row ending in a partial vector requires two block depths
+because a table load can cross a vector boundary.
+`GemmSelectors::with_gf256_karatsuba_min_order` replaces these defaults
+with an inclusive minimum order. Parallel base-product batches keep the
+byte kernel.
+
+An elimination update on the shapes the whole-product route selects packs
+both operands into scratch, forms the blocked byte product and adds it back.
 Below degree 8, a dense product tries the
 [packed Newton–John routes](acceleration-architecture.md#route-selection)
 before the blocked byte product. An elimination update uses packed

@@ -245,6 +245,7 @@ fn check_probe_consumers<F: FiniteField>(
             Some(Gf256GemmRoute::Vector) => "vector-byte-product",
             Some(Gf256GemmRoute::Scalar) => "scalar-byte-product",
             Some(Gf256GemmRoute::PaddedVector) => "padded-byte-product",
+            Some(Gf256GemmRoute::Karatsuba) => "bit-sliced-karatsuba",
             None => "no-byte-product",
         });
         let solve_routes = solve_panels.map(|panel| match panel {

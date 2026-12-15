@@ -759,7 +759,7 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-/// The byte blocks used in a completed nonempty GF(2^8) product.
+/// The route of a completed nonempty GF(2^8) product.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gf256GemmRoute {
@@ -769,6 +769,8 @@ pub enum Gf256GemmRoute {
     Vector,
     /// The row-major hook packed each short row into one vector strip.
     PaddedVector,
+    /// A square product over bit planes with three Karatsuba levels.
+    Karatsuba,
 }
 
 /// Reads and clears this thread's last completed nonempty GF(2^8) byte product route.

@@ -376,9 +376,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         true
     }
 
-    /// Tries shared Newton–John below degree eight, with additional square
-    /// plans in `Auto`. The blocked byte product also reads the right operand
-    /// directly in row order.
+    /// Tries Newton–John below degree eight and bit-sliced Karatsuba on
+    /// large degree-eight squares. All routes read the right operand
+    /// in row order, including the blocked byte product.
     fn try_simd_gemm_row_major(
         a: &[Self],
         b: &[Self],
@@ -401,14 +401,31 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }
+        let shape = GemmShape { m, k, n };
+        let blocking = Gf256GemmBlocking::structural();
+        let a = Self::as_byte_slice(a);
+        let b = Self::as_byte_slice(b);
+        let out = Self::as_byte_slice_mut_unchecked(out);
+        if Self::DEGREE == 8
+            && super::gf256_karatsuba::try_multiply(
+                &shape,
+                blocking,
+                a,
+                b,
+                Cfg::MODULUS[0] as u8,
+                out,
+            )
+        {
+            return true;
+        }
         // An unaligned right operand is copied into the lent buffer.
         gemm_bytes_aligning(
             Self::tables(),
-            &GemmShape { m, k, n },
-            Gf256GemmBlocking::structural(),
-            Self::as_byte_slice(a),
-            Self::as_byte_slice(b),
-            Self::as_byte_slice_mut_unchecked(out),
+            &shape,
+            blocking,
+            a,
+            b,
+            out,
             false,
             super::byte_table::lent_bytes::<Self>(scratch).map(|[_, right, _]| right),
         );

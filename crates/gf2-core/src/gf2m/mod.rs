@@ -9,6 +9,7 @@ mod field;
 pub mod generation;
 mod gf256;
 mod gf256_bytes;
+mod gf256_karatsuba;
 /// Monomorphized u64 GF(2^m) multiplication for formal verification via
 /// Charon/Aeneas (`@/citation/AeneasVerif2026`).
 pub mod mul_raw;
@@ -30,6 +31,8 @@ pub use byte_table::{
 };
 pub use field::*;
 pub use gf256::{Gf256, Gf2mByte};
+#[cfg(feature = "test-support")]
+pub use gf256_karatsuba::product as gf256_karatsuba_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub use newton_john::{take_small_degree_gemm_route, SmallDegreeGemmRoute};
 pub use presets::{Poly11b, Poly11d};
