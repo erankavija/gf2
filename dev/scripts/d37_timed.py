@@ -260,12 +260,15 @@ def select_units(sample, counts, driver):
             d37_count.report_incomplete_faults(key, status)
             incomplete.append(key)
             continue
+        # A resumed journal may already have the exact verdict for a noisy twin.
+        unit = d37.DRIVERS[driver].parse(key)
         if key not in selected and (row["instructions"]["verdict"] in ("rise", "noisy")
+                                    or d37_count.noisy_null(counts.get(unit.twin.key, {}))
                                     or status["unstable"]
                                     or any(d37_count.valid_fault_reading(reading)
                                            and reading["verdict"] == "rise"
                                            for reading in faults.values())):
-            selected[key] = d37.DRIVERS[driver].parse(key)
+            selected[key] = unit
     if incomplete:
         raise ValueError(f"{len(incomplete)} count records lack a fault layout; "
                          "complete them with d37_count.py --fill-missing-faults")
@@ -333,6 +336,8 @@ def main():
                 old = dict(old, counts_sha256=row["counts_sha256"], units=row["units"])
         if old == new:
             return True
+        if args.driver == "dense" and old["counts_sha256"] != new["counts_sha256"]:
+            return False
         if resume_counts(old, new, contents):
             resumed_counts.update(counts_sha256=new["counts_sha256"], units=new["units"])
             return True
@@ -341,7 +346,7 @@ def main():
     log, rows = d37.start(args, dry=args.dry, rounds=ROUNDS, bound=BOUND,
                           counts_sha256=hashlib.sha256(contents).hexdigest(),
                           placements=list(d37.ALIGNMENTS),
-                          resume=None if args.driver == "dense" else resume,
+                          resume=resume,
                           **d37.DRIVERS[args.driver].timed_config)
     profiles = {r["unit"]: r for r in rows if r.get("event") == "callgrind"}
     rows = [row for row in rows if row.get("event") is None]

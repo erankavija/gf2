@@ -1063,6 +1063,21 @@ class WitnessRun(unittest.TestCase):
                                                   d37.DEFAULT_DRIVER)
                     self.assertEqual([u.key for u in selected], [flagged["unit"]])
 
+    def test_resumed_noisy_null_keeps_exact_counts_and_nominates_both_budgets(self):
+        self.witnesses()
+        with self.gfpn_fault_witness(lambda *args: 10, []):
+            self.run_count()
+        _, one, many = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+        for field in ("null_spread", "padded_null_spread"):
+            with self.subTest(field=field):
+                old = dict(one, source="callgrind", null_spread=0, padded_null_spread=0)
+                old[field] = 100
+                counts = {row["unit"]: row for row in (old, many)}
+                selected = timed.select_units([], counts, d37.DEFAULT_DRIVER)
+                self.assertEqual([u.key for u in selected], list(counts))
+                self.assertEqual(old["instructions"]["verdict"], "within")
+                self.assertEqual(many["instructions"], old["instructions"])
+
     def test_resume_reuses_complete_count_without_measurement(self):
         self.witnesses()
         with self.gfpn_fault_witness(lambda *args: 10, []):

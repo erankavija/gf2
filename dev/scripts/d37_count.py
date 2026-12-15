@@ -371,6 +371,13 @@ def paired_layouts(args, unit, fx, out, bounds):
     return readings, execs
 
 
+def noisy_null(row):
+    """The one-core baseline repeated at either measured argument length."""
+    return any(row[spread] > row[layout]["bound"]
+               for spread, layout in (("null_spread", "perf"), ("padded_null_spread", "padded"))
+               if spread in row)
+
+
 def count(args, unit, fx, out, twin):
     dense = isinstance(unit, d37.Dense)
     rows = repetitions(args, unit, fx, out, args.paired_callgrind and (dense or not twin))
@@ -403,20 +410,16 @@ def count(args, unit, fx, out, twin):
 
     short = instructions(*series(IR))
     padded = instructions(*series(IR, PADDED.values()))
-    bounds = short["bound"], padded["bound"]
     result.update(source="perf", perf=short, padded=padded)
-    noisy = False
     if args.paired_callgrind:
         spread = max(abs(row["base"][IR] - row["null"][IR]) for row in rows)
         result["null_spread"] = spread
-        padded_spread = 0
         if dense:
             padded_spread = max(abs(row["layout"][IR] - row["layout_null"][IR]) for row in rows)
             result["padded_null_spread"] = padded_spread
-        noisy = spread > bounds[0] or padded_spread > bounds[1]
     result.update(instructions=layout_count(short, padded),
-                  layout=layout(short["base"]["values"], padded["base"]["values"], bounds[0]))
-    if noisy:
+                  layout=layout(short["base"]["values"], padded["base"]["values"], short["bound"]))
+    if noisy_null(result):
         result["instructions"]["verdict"] = "noisy"
     return result
 

@@ -224,7 +224,8 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   spread exceeds 1%.
 - `dev/scripts/d37_timed.py` is a benchmark-window queue line for the fixed
   sample, every instruction rise or noisy count, and every rise or
-  instability on either fault layout.
+  instability on either fault layout. Resuming includes noisy nulls from
+  prior count records and reuses their exact counts and completed timings.
   If a noisy unit passes at one alignment and fails at the other, the
   verdict is `needs-callgrind`. After the window, repeat the timed command
   with `--resolve-splits`. It profiles only unresolved splits on the original
