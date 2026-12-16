@@ -806,8 +806,8 @@ line gives its corresponding fastest reference throughput.
 
 For off-grid figures, supply the matching `--list-json --grid offgrid` output
 and a single closure log, with the corresponding minimum and window date. The
-run configuration identifies the campaign. `working.svg` shows both budgets
-and the flat and tower readings for the working tower field. `held-out.svg`
-shows one core with the designated tower presentation and the remaining fields
-on their flat presentations. Give each campaign its own output directory for
-its cell table.
+run configuration identifies the campaign. The working figure shows both
+budgets and both presentations of the working tower field. The held-out
+figure shows one core with the designated tower presentation and the remaining
+fields on their flat presentations. Give each campaign its own output
+directory for its cell table.
