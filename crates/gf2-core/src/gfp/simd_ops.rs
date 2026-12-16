@@ -623,7 +623,12 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
                 }
             }
             M31GemmTraversal::Panels { fringe_depth } => {
-                m31_gemm_panels(&plan, fringe_depth, scratch, rhs, (k, n, grain), out, fns);
+                let shape = (k, n, grain);
+                if grain < m {
+                    m31_gemm_panels::<P, true>(&plan, fringe_depth, scratch, rhs, shape, out, fns);
+                } else {
+                    m31_gemm_panels::<P, false>(&plan, fringe_depth, scratch, rhs, shape, out, fns);
+                }
             }
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -693,7 +698,7 @@ fn m31_apply_strip<const P: u64>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline(never)]
-fn m31_gemm_panels<const P: u64>(
+fn m31_gemm_panels<const P: u64, const PARALLEL: bool>(
     plan: &M31GemmPlan,
     fringe_depth: usize,
     scratch: (&[u32], &mut [u32], &mut [u32]),
@@ -716,20 +721,49 @@ fn m31_gemm_panels<const P: u64>(
             let strip_words = depth * g;
             let packed = &mut right[..cols.div_ceil(g) * strip_words];
             m31_pack_panel(packed, rhs, (k, n), inner, panel, cols, depth);
-            m31_rows(grain, n, out, acc, |start, out, acc| {
-                for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
-                    let col = panel + j * g;
-                    let live = (cols - j * g).min(g);
-                    if inner == 0 {
-                        acc.fill(0);
-                    } else {
-                        m31_pack_strip(acc, out, n, col, live);
-                    }
-                    plan.apply_slab(fns, &left[start * k + inner..], k, strip, acc);
-                    m31_scatter_strip(out, acc, n, col, live);
-                }
-            });
+            let shape = (k, n, inner);
+            let span = (panel, cols, strip_words);
+            if PARALLEL {
+                m31_rows(grain, n, out, acc, |start, out, acc| {
+                    m31_apply_panel(
+                        plan,
+                        fns,
+                        &left[start * k..],
+                        packed,
+                        shape,
+                        span,
+                        (out, acc),
+                    );
+                });
+            } else {
+                m31_apply_panel(plan, fns, left, packed, shape, span, (out, acc));
+            }
         }
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline(always)]
+fn m31_apply_panel<const P: u64>(
+    plan: &M31GemmPlan,
+    fns: &gf2_kernels_simd::mersenne::MersenneFns,
+    left: &[u32],
+    packed: &[u32],
+    (k, n, inner): (usize, usize, usize),
+    (panel, cols, strip_words): (usize, usize, usize),
+    (out, acc): (&mut [Fp<P>], &mut [u32]),
+) {
+    let g = M31_GEMM_STRIP;
+    for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
+        let col = panel + j * g;
+        let live = (cols - j * g).min(g);
+        if inner == 0 {
+            acc.fill(0);
+        } else {
+            m31_pack_strip(acc, out, n, col, live);
+        }
+        plan.apply_slab(fns, &left[inner..], k, strip, acc);
+        m31_scatter_strip(out, acc, n, col, live);
     }
 }
 
