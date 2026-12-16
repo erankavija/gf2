@@ -976,8 +976,8 @@ pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[
 ///
 /// # Complexity
 ///
-/// `O(M(n) · log k + k² log k)` field operations, where `M(n) = O(n log n)`
-/// is the NTT multiplication cost.
+/// `O(M(n) · log k + k² log k)` field operations, where `M(n)` is the
+/// multiplication cost in [Newton division](FieldPoly::div_rem_fast).
 pub fn batch_evaluate_subproduct_auto<F: TwoAdicField>(
     poly: &FieldPoly<F>,
     points: &[F],
@@ -1381,6 +1381,23 @@ pub fn mul_fast<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPol
     }
 }
 
+// Newton products can exceed the field's transform limit even when the
+// requested precision fits. Check each full product before truncation.
+fn mul_newton<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
+    if a.is_zero() || b.is_zero() {
+        return FieldPoly { coeffs: Vec::new() };
+    }
+    let out_len = a.len() + b.len() - 1;
+    if out_len
+        .checked_next_power_of_two()
+        .is_some_and(|n| n.trailing_zeros() <= F::TWO_ADICITY)
+    {
+        mul_fast(a, b)
+    } else {
+        a.mul(b)
+    }
+}
+
 /// Conservative default for `polynomial.div_rem_fast_min_len()` in the active
 /// [`crate::tuning::CoreTuning`] between schoolbook
 /// [`FieldPoly::div_rem`] and Newton-iteration [`FieldPoly::div_rem_fast`] on
@@ -1428,7 +1445,8 @@ impl<F: TwoAdicField> FieldPoly<F> {
     /// ```
     ///
     /// so after `⌈log₂ k⌉` steps the precision reaches `k`. The products are
-    /// truncated to the current precision and computed by [`mul_fast`].
+    /// truncated to the current precision. Each uses [`mul_fast`] when its
+    /// padded transform fits the field and [`FieldPoly::mul`] otherwise.
     /// `k == 0` returns the zero polynomial.
     ///
     /// # Panics
@@ -1439,8 +1457,8 @@ impl<F: TwoAdicField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// `O(M(k))` field operations, where `M(k) = O(k log k)` is the cost
-    /// of an `k`-point NTT-based multiplication via [`mul_fast`]. The
+    /// `O(M(k))` field operations, where `M(k)` is the multiplication
+    /// cost, `O(k log k)` for NTT and at most quadratic otherwise. The
     /// Newton iteration's total work is a geometric sum dominated by the
     /// final doubling step at precision `≈ k`.
     pub fn invert_series(&self, k: usize) -> FieldPoly<F> {
@@ -1477,7 +1495,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
             let f_trunc = truncate_to_len(self, next_prec);
 
             // h = self · g   mod x^{next_prec}
-            let fg = mul_fast(&f_trunc, &g);
+            let fg = mul_newton(&f_trunc, &g);
             let h = truncate_to_len(&fg, next_prec);
 
             // r = 2 − h   mod x^{next_prec}
@@ -1490,7 +1508,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
             let r = FieldPoly::new(r_coeffs);
 
             // g ← g · r   mod x^{next_prec}
-            let gr = mul_fast(&g, &r);
+            let gr = mul_newton(&g, &r);
             g = truncate_to_len(&gr, next_prec);
 
             prec = next_prec;
@@ -1527,8 +1545,9 @@ impl<F: TwoAdicField> FieldPoly<F> {
     ///
     /// # Complexity
     ///
-    /// `O(M(n))` field operations, where `M(n) = O(n log n)` is the cost of
-    /// [`mul_fast`] at NTT sizes.
+    /// `O(M(n))` field operations with the multiplication cost `M(n)` of
+    /// [`Self::invert_series`]. Products beyond the field's transform limit
+    /// use [`FieldPoly::mul`].
     pub fn div_rem_fast(&self, divisor: &FieldPoly<F>) -> (FieldPoly<F>, FieldPoly<F>) {
         assert!(
             !divisor.is_zero(),
@@ -1569,14 +1588,14 @@ impl<F: TwoAdicField> FieldPoly<F> {
         let rev_dividend = reverse_poly(self);
         let rev_dividend_trunc = truncate_to_len(&rev_dividend, k + 1);
 
-        let prod = mul_fast(&rev_dividend_trunc, &rev_inv);
+        let prod = mul_newton(&rev_dividend_trunc, &rev_inv);
         let rev_quotient = truncate_to_len(&prod, k + 1);
 
         // Pad to length k + 1 before reversing so the quotient coefficients
         // land at their ascending-degree positions.
         let quotient = reverse_poly_padded(&rev_quotient, k + 1);
 
-        let dq = mul_fast(divisor, &quotient);
+        let dq = mul_newton(divisor, &quotient);
         let remainder = self - &dq;
 
         (quotient, remainder)
@@ -1612,7 +1631,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
     /// # Complexity
     ///
     /// `O(n · k)` on the Horner path; `O(M(n) log k + k² log k)` field
-    /// operations with `M(n) = O(n log n)` on the subproduct path.
+    /// operations on the subproduct path, with `M(n)` as in [`Self::div_rem_fast`].
     pub fn batch_evaluate_auto(&self, points: &[F]) -> Vec<F> {
         match batch_evaluate_auto_route(self.coeffs.len(), points.len()) {
             BatchEvaluateRoute::Horner => self.eval_batch(points),
@@ -1662,6 +1681,9 @@ fn reverse_poly_padded<F: FiniteField>(poly: &FieldPoly<F>, pad_len: usize) -> F
     coeffs.reverse();
     FieldPoly::new(coeffs)
 }
+
+#[cfg(test)]
+mod ntt_limit;
 
 #[cfg(test)]
 mod tests {
