@@ -78,9 +78,9 @@ fn routed_bit_min() -> usize {
 /// width below its threshold, a build without the `simd` cargo feature and a
 /// host without the kernel bundle each take the portable route. The bit
 /// backend derives its threshold from the vector width. Matvec uses its
-/// compiled threshold. The default block-CSR layout takes the conservative
-/// row count. In a `simd` build the prime-field cascades receive the
-/// conservative chunk caps.
+/// compiled threshold. Each full block of the default block-CSR layout
+/// produces one output word. In a `simd` build the prime-field cascades
+/// receive the conservative chunk caps.
 ///
 /// # Panics
 ///
@@ -247,11 +247,7 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     let block_rows = crate::sparse::SpBitMatrix::identity(1)
         .to_default_block_csr()
         .block_rows();
-    assert_eq!(
-        block_rows,
-        active.sparse().block_csr_default_rows(),
-        "default block-CSR rows"
-    );
+    assert_eq!(block_rows, u64::BITS as usize, "default block-CSR rows");
     witnesses.push(witness(
         "SpBitMatrix::to_default_block_csr",
         "block-rows".to_owned(),

@@ -7,14 +7,12 @@ use std::env;
 use std::hint::black_box;
 use std::time::Instant;
 
-fn parse_arg(args: &[String], name: &str, default: usize) -> usize {
-    args.windows(2)
-        .find_map(|window| {
-            (window[0] == name)
-                .then(|| window[1].parse().ok())
-                .flatten()
-        })
-        .unwrap_or(default)
+fn parse_arg(args: &[String], name: &str) -> Option<usize> {
+    args.windows(2).find_map(|window| {
+        (window[0] == name)
+            .then(|| window[1].parse().ok())
+            .flatten()
+    })
 }
 
 fn main() {
@@ -23,15 +21,18 @@ fn main() {
         .windows(2)
         .find_map(|window| (window[0] == "--mode").then(|| window[1].as_str()))
         .unwrap_or("csr");
-    let rows = parse_arg(&args, "--rows", 8192);
-    let cols = parse_arg(&args, "--cols", 16384);
-    let row_weight = parse_arg(&args, "--row-weight", 6);
-    let block_rows = parse_arg(&args, "--block-rows", 32);
-    let prefetch_distance = parse_arg(&args, "--prefetch-distance", 16);
-    let iters = parse_arg(&args, "--iters", 100_000);
+    let rows = parse_arg(&args, "--rows").unwrap_or(8192);
+    let cols = parse_arg(&args, "--cols").unwrap_or(16384);
+    let row_weight = parse_arg(&args, "--row-weight").unwrap_or(6);
+    let prefetch_distance = parse_arg(&args, "--prefetch-distance").unwrap_or(16);
+    let iters = parse_arg(&args, "--iters").unwrap_or(100_000);
 
     let csr = deterministic_sparse_fixture(rows, cols, row_weight);
-    let block = csr.to_block_csr(block_rows);
+    let block = match parse_arg(&args, "--block-rows") {
+        Some(rows) => csr.to_block_csr(rows),
+        None => csr.to_default_block_csr(),
+    };
+    let block_rows = block.block_rows();
     let x = deterministic_sparse_bitvec_fixture(cols);
     assert_eq!(
         block.matvec_with_prefetch_distance(&x, 0),

@@ -1,53 +1,56 @@
-//! Default block-CSR layout under an installed tuning profile that states
-//! `sparse.block_csr_default_rows`.
+//! Block-CSR conversion is local to the matrix even with installed RREF tuning.
 
 #[path = "support/core_tuning.rs"]
 mod support;
 
-use gf2_core::sparse::SpBitMatrix;
+use gf2_core::sparse::{
+    deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture, SpBitMatrix,
+};
 use gf2_core::tuning::{self, CoreTuning};
-use gf2_core::BitVec;
 
 #[test]
-fn a_zero_block_row_count_is_rejected() {
-    let error = support::prepared_core_json(r#"{"sparse": {"block_csr_default_rows": 0}}"#)
-        .expect_err("a block holds at least one row");
-    assert!(error.contains("sparse.block_csr_default_rows"), "{error}");
+fn profiles_reject_a_global_block_size() {
+    let error = support::prepared_core_json(r#"{"sparse":{"block_csr_default_rows":32}}"#)
+        .expect_err("block size belongs to the conversion");
+    assert!(error.contains("block_csr_default_rows"), "{error}");
 }
 
-support::fresh_tuning_test!(installed_row_count_shapes_the_default_block_layout, {
-    let conservative = CoreTuning::CONSERVATIVE.sparse().block_csr_default_rows();
-    let installed = conservative + 5;
-    let profile = support::prepared_core_json(&format!(
-        r#"{{"sparse": {{"block_csr_default_rows": {installed}}}}}"#
-    ))
-    .expect("test profile is valid");
+#[test]
+#[should_panic(expected = "block_rows must be non-zero")]
+fn zero_rows_per_block_is_invalid_even_for_empty_input() {
+    SpBitMatrix::zeros(0, 0).to_block_csr(0);
+}
+
+support::fresh_tuning_test!(partial_rref_profile_leaves_block_partition_local, {
+    // A conversion by itself must leave process tuning open for installation.
+    let identity = SpBitMatrix::identity(65);
+    let before = identity.to_default_block_csr();
+    let profile = support::prepared_core_json(r#"{"sparse":{"rref_pivot_lookahead":3}}"#).unwrap();
     assert_eq!(tuning::install(profile), Ok(()));
+    assert_eq!(identity.to_default_block_csr(), before);
+    let active = tuning::active();
+    let sparse = active.sparse();
+    assert_eq!(sparse.rref_pivot_lookahead(), 3);
     assert_eq!(
-        tuning::active().sparse().block_csr_default_rows(),
-        installed
+        sparse.rref_direct_max_degree(),
+        CoreTuning::CONSERVATIVE.sparse().rref_direct_max_degree()
     );
 
-    // Rows on both sides of one installed block, columns across a word boundary.
-    for rows in [0, 1, installed - 1, installed, installed + 1, 3 * installed] {
-        for cols in [1, 63, 64, 65] {
-            let entries: Vec<(usize, usize)> = (0..rows)
-                .flat_map(|row| [(row, row % cols), (row, (7 * row + 3) % cols)])
-                .collect();
-            let csr = SpBitMatrix::from_coo_deduplicated(rows, cols, &entries);
-            let mut x = BitVec::with_capacity(cols);
-            for bit in 0..cols {
-                x.push_bit(bit % 3 != 1);
+    let word = u64::BITS as usize;
+    for rows in [0, 1, word - 1, word, word + 1, 3 * word + 1] {
+        for cols in [0, 1, 63, 64, 65] {
+            let csr = deterministic_sparse_fixture(rows, cols, cols.min(3));
+            let x = deterministic_sparse_bitvec_fixture(cols);
+            let expected = csr.matvec(&x);
+            let automatic = csr.to_default_block_csr();
+            assert_eq!(automatic.block_rows(), word);
+            assert_eq!(automatic, csr.to_block_csr(word));
+            assert_eq!(automatic.matvec(&x), expected);
+            for size in [1, 5, word - 1, word + 1, usize::MAX] {
+                let explicit = csr.to_block_csr(size);
+                assert_eq!(explicit.block_rows(), size);
+                assert_eq!(explicit.matvec(&x), expected);
             }
-
-            let blocked = csr.to_default_block_csr();
-            assert_eq!(blocked.block_rows(), installed);
-            assert_eq!(blocked, csr.to_block_csr(installed));
-            assert_eq!(
-                blocked.matvec(&x),
-                csr.matvec(&x),
-                "rows={rows} cols={cols}"
-            );
         }
     }
 });
