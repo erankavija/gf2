@@ -295,6 +295,22 @@ GFPN_OFFGRID_CONFIG="$TMPDIR/gfpn-held-out.json" cargo build --release -p gfpn-c
 target/release/gfpn-compare verify --grid offgrid --order 16
 ```
 
+For the held-out window (@/issue/8cbfdb8f), set `TOWER_FIELD` to the field
+name from the tower stratum of the draw. Queue the window with the same
+configuration file used for verification.
+
+```sh
+GFPN_OFFGRID_CONFIG="$TMPDIR/gfpn-held-out.json" experiments/gfpn-compare/run.sh window closure --held-out "$TOWER_FIELD"
+```
+
+`--held-out` selects every configured off-grid workload in the one-core
+budget. Only the named field uses `gf2-tower`. All other fields use the flat
+`gf2` carrier, including any other field with tower support. An unknown field
+or a field without a tower carrier is an error. Reference selection and the
+five paired rounds follow the off-grid rules below. The run configuration
+records `held_out_tower`, so resume keeps these units separate from ordinary
+off-grid runs and runs with a different tower selection.
+
 Off-grid logs and scratch space use `<root>/offgrid/snapshots/<snapshot>/`.
 The driver offers each fixture to all installed reference configurations.
 Their `pairs` lists apply to the frozen grid.
