@@ -1527,13 +1527,8 @@ impl<F: FiniteField + fmt::Display> fmt::Display for FieldMatrix<F> {
 // `crate::field::expr` and return proxy types, so `&a * &b + &c` fuses into
 // one kernel call at evaluation.
 
-/// Row-tile height for the blocked classical GEMM loops: the compile-time
-/// value of the tuning-profile field `gemm.row_tile`, which the conservative
-/// profile names as its default definition.
+/// Compile-time blocking shared by classical GEMM and fused expressions.
 pub(crate) const GEMM_ROW_TILE: usize = 32;
-
-/// Column-tile width for the blocked classical GEMM loops: the compile-time
-/// value of `gemm.col_tile`; see [`GEMM_ROW_TILE`].
 pub(crate) const GEMM_COL_TILE: usize = 64;
 
 /// Returns the compile-time GEMM tile pair used by ordinary production APIs.

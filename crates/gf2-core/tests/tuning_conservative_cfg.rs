@@ -1,5 +1,4 @@
-//! The compiled GEMM tile pair is the conservative table's and ignores a
-//! runtime profile.
+//! Installed thresholds leave compile-time choices unchanged.
 
 #![cfg(feature = "test-support")]
 
@@ -7,29 +6,28 @@
 mod support;
 
 use gf2_core::field::matrix::selected_gemm_tiles;
-use gf2_core::tuning::{self, CoreTuning};
+use gf2_core::field::vec::selected_dot_chunk_len;
+use gf2_core::matrix::matvec_route;
+use gf2_core::tuning;
 
-support::fresh_tuning_test!(conservative_gemm_tiles_are_unconditional, {
-    let conservative = (
-        CoreTuning::CONSERVATIVE.gemm().row_tile(),
-        CoreTuning::CONSERVATIVE.gemm().col_tile(),
-    );
-    assert_eq!(
-        selected_gemm_tiles(),
-        conservative,
-        "the build must select the conservative pair"
-    );
-
-    let selected_before_install = selected_gemm_tiles();
-    let profile = support::prepared_core_json(r#"{"gemm":{"row_tile":16,"col_tile":32}}"#)
-        .expect("finite runtime profile is valid");
-    tuning::install(profile).expect("fresh process has no installed profile");
-    assert_eq!(
+support::fresh_tuning_test!(compiled_choices_survive_threshold_overrides, {
+    let choices = || {
         (
-            tuning::active().gemm().row_tile(),
-            tuning::active().gemm().col_tile(),
-        ),
-        (16, 32),
+            selected_gemm_tiles(),
+            selected_dot_chunk_len(),
+            [0, 1, 7, 8, 9, 63, 64, 65].map(matvec_route),
+        )
+    };
+    let before = choices();
+    let profile = support::prepared_core_json(
+        r#"{"gemm":{"winograd_min_dim":19},"bit_matrix":{"transpose_simple_max_blocks":3}}"#,
+    )
+    .unwrap();
+    tuning::install(profile).unwrap();
+    assert_eq!(tuning::active().gemm().winograd_min_dim(), 19);
+    assert_eq!(
+        tuning::active().bit_matrix().transpose_simple_max_blocks(),
+        3
     );
-    assert_eq!(selected_gemm_tiles(), selected_before_install);
+    assert_eq!(choices(), before);
 });

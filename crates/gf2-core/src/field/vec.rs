@@ -5,19 +5,10 @@
 use crate::field::{ConstField, FiniteField};
 use std::ops::Index;
 
-/// Default for the tuning profile's `field_vec.dot_chunk_len` field: the
-/// elements per chunk of the SIMD dot-product walk.
-///
-/// The chunk sizes three stack scratch buffers (`u64`, `u64`, `u128`), 8 KiB
-/// at 256 elements, so it is a compile-time constant.
-pub(crate) const DOT_CHUNK_LEN: usize = 256;
+/// The SIMD dot-product step sizes three stack buffers (`u64`, `u64`, `u128`).
+const DOT_CHUNK_LEN: usize = 256;
 
-/// Returns the compile-time dot-product chunk, [`DOT_CHUNK_LEN`], that
-/// `simd_dot_product` uses as its stack-buffer length and walk step.
-/// Installing a runtime profile does not move this length.
-///
-/// Calibration evidence uses this test-support seam to distinguish the
-/// compiled constant from an installed tuning candidate.
+/// Returns the compiled step and stack-buffer length of [`FieldVec::simd_dot_product`].
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[must_use]
@@ -42,12 +33,8 @@ pub fn reset_max_effective_dot_chunk_len() {
 /// Returns the widest chunk the calling thread's SIMD dot-product walks have
 /// filled since the last [`reset_max_effective_dot_chunk_len`].
 ///
-/// This observation is available in tests and `test-support` builds so the
-/// calibration witness can verify that `field_vec.dot_chunk_len()` reaches the walk
-/// rather than merely producing an equal result. A walk over `n` elements
-/// fills chunks of `min(step, n - offset)` elements, so the widest chunk of a
-/// walk with `n` above the step is the step itself. It stays `0` when the
-/// host offers no SIMD carry-less multiply and the walk never runs.
+/// A walk of at least one full chunk reports its step. The observation stays
+/// zero when the host lacks SIMD carry-less multiply and the walk never runs.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn max_effective_dot_chunk_len() -> usize {

@@ -1,7 +1,4 @@
-//! Scratch-length observation for the SIMD dot-product walk in the default
-//! build: `field_vec.dot_chunk_len` reaches the walk as its step, and the walk
-//! records the widest chunk it fills. The observation is a per-thread maximum
-//! that each test resets and reads on the calling thread.
+//! The SIMD dot-product walk uses its compiled stack extent as its step.
 #![cfg(all(feature = "simd", feature = "test-support"))]
 
 use gf2_core::field::vec::{
@@ -9,11 +6,10 @@ use gf2_core::field::vec::{
 };
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{Gf2mElement, Gf2mField};
-use gf2_core::tuning::CoreTuning;
 
 #[test]
-fn the_walk_steps_by_the_conservative_chunk_length() {
-    let chunk = CoreTuning::CONSERVATIVE.field_vec().dot_chunk_len();
+fn the_walk_steps_by_the_compiled_chunk_length() {
+    let chunk = gf2_core::field::vec::selected_dot_chunk_len();
     let field = Gf2mField::gf256();
     let n = 2 * chunk as u64 + 1;
     let a: FieldVec<Gf2mElement> = (0..n).map(|i| field.element((i * 37 + 13) % 256)).collect();
@@ -26,7 +22,7 @@ fn the_walk_steps_by_the_conservative_chunk_length() {
     assert_eq!(
         max_effective_dot_chunk_len(),
         chunk,
-        "the SIMD dot-product walk did not step by field_vec.dot_chunk_len; \
+        "the SIMD dot-product walk did not step by the compiled chunk length; \
          a zero observation means the host offers no batched carry-less \
         multiply and the walk never ran"
     );

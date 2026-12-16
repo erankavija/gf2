@@ -50,7 +50,7 @@ use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{BatchExtField, ExtConfig};
 use gf2_core::kernels::Backend;
-use gf2_core::matrix::{transpose_route, MatvecRoute, TransposeRoute};
+use gf2_core::matrix::{transpose_route, TransposeRoute};
 use gf2_core::rng::Lcg;
 use gf2_core::test_scratch::scratch;
 use gf2_core::tuning;
@@ -63,7 +63,7 @@ use gf2_core::tuning::{
     RepoRelPath, Rfc3339Utc, SectionCodec, Sha256, SoaBatchSelectors, TriangularSelectors,
     TuningSection, PROFILE_FORMAT_VERSION,
 };
-use gf2_core::{BitMatrix, BitVec};
+use gf2_core::BitMatrix;
 use sha2::{Digest, Sha256 as Sha256Hasher};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,27 +224,27 @@ const DEFAULT_REPETITIONS: u64 = tuning_campaign_support::timing::WINDOWS;
 const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis() as u64;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_MEASURED_FIELDS: usize = 17;
+const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 48;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 44;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 324;
+const EXPECTED_GRID_ARM_CELLS: usize = 306;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_PROBE_CHILDREN: usize = 324;
+const EXPECTED_PROBE_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_TIMED_CHILDREN: usize = 1_620;
+const EXPECTED_TIMED_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS * DEFAULT_EXECUTIONS as usize;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_FRESH_CHILDREN: usize = 1_944;
+const EXPECTED_FRESH_CHILDREN: usize = EXPECTED_PROBE_CHILDREN + EXPECTED_TIMED_CHILDREN;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_RAW_WINDOWS: usize = 8_100;
+const EXPECTED_RAW_WINDOWS: usize = EXPECTED_TIMED_CHILDREN * DEFAULT_REPETITIONS as usize;
 /// Upper bound on the calibrated call count of one timed window.
 const MAX_CALLS: u64 = tuning_campaign_support::timing::MAX_CALLS;
 /// Fixture bank depth, matching the sibling harness.
@@ -297,10 +297,6 @@ const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
     (
         CalibratedField::GemmAxpyFastPathMinVolume,
         &[("lhs", 0x900), ("rhs", 0x901)],
-    ),
-    (
-        CalibratedField::MatvecSimdMinWords,
-        &[("matrix", 0x1000), ("vector", 0x1001)],
     ),
     (
         CalibratedField::InterpolateFastMinPoints,
@@ -380,11 +376,10 @@ enum CalibratedField {
     WinogradMinDim,
     TriangularBaseCaseMaxDim,
     PleScalarBaseMaxCols,
-    MatvecSimdMinWords,
 }
 
 impl CalibratedField {
-    const ALL: [Self; 17] = [
+    const ALL: [Self; 16] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
@@ -401,7 +396,6 @@ impl CalibratedField {
         Self::WinogradMinDim,
         Self::TriangularBaseCaseMaxDim,
         Self::PleScalarBaseMaxCols,
-        Self::MatvecSimdMinWords,
     ];
 
     /// Stable input to [`seed_for`], independent of enum declaration order, so adding
@@ -424,7 +418,6 @@ impl CalibratedField {
             Self::WinogradMinDim => 28,
             Self::TriangularBaseCaseMaxDim => 29,
             Self::PleScalarBaseMaxCols => 30,
-            Self::MatvecSimdMinWords => 31,
         }
     }
 
@@ -435,7 +428,7 @@ impl CalibratedField {
             | Self::DivRemFastMinLen
             | Self::SubproductMinLen
             | Self::InterpolateFastMinPoints => "polynomial",
-            Self::TransposeSimpleMaxBlocks | Self::MatvecSimdMinWords => "bit_matrix",
+            Self::TransposeSimpleMaxBlocks => "bit_matrix",
             Self::SoaParallelMinLen => "soa_batch",
             Self::DenseInverseM4riMinDim | Self::DenseInverseBlockedMinDim => "dense_inverse",
             Self::TrsmBlockedMinDim | Self::TriangularBaseCaseMaxDim => "triangular",
@@ -504,7 +497,6 @@ impl CalibratedField {
             Self::WinogradMinDim => profile.gemm().winograd_min_dim(),
             Self::TriangularBaseCaseMaxDim => profile.triangular().base_case_max_dim(),
             Self::PleScalarBaseMaxCols => profile.ple().scalar_base_max_cols(),
-            Self::MatvecSimdMinWords => profile.bit_matrix().matvec_simd_min_words(),
         }
     }
 
@@ -526,7 +518,6 @@ impl CalibratedField {
             Self::WinogradMinDim => "classical",
             Self::TriangularBaseCaseMaxDim => "base_case",
             Self::PleScalarBaseMaxCols => "scalar_base",
-            Self::MatvecSimdMinWords => "scalar",
         }
     }
 
@@ -548,7 +539,6 @@ impl CalibratedField {
             Self::WinogradMinDim => "winograd",
             Self::TriangularBaseCaseMaxDim => "recursive",
             Self::PleScalarBaseMaxCols => "block_recursive",
-            Self::MatvecSimdMinWords => "simd",
         }
     }
 
@@ -582,7 +572,6 @@ impl CalibratedField {
             Self::SubproductMinLen => "coefficients = points",
             Self::TransposeSimpleMaxBlocks => "64-row blocks",
             Self::SoaParallelMinLen => "batch elements",
-            Self::MatvecSimdMinWords => "stride words",
             Self::DenseInverseM4riMinDim
             | Self::DenseInverseBlockedMinDim
             | Self::TrsmBlockedMinDim
@@ -641,7 +630,6 @@ impl CalibratedField {
             Self::WinogradMinDim => vec![32, 64, 96, 127, 128, 129, 192, 256, 512],
             Self::TriangularBaseCaseMaxDim => vec![2, 4, 6, 7, 8, 9, 12, 16, 32],
             Self::PleScalarBaseMaxCols => vec![2, 3, 4, 6, 8, 12, 16, 24, 32],
-            Self::MatvecSimdMinWords => vec![4, 7, 8, 9, 32, 63, 64, 65, 128],
         }
     }
 
@@ -676,7 +664,6 @@ impl fmt::Display for CalibratedField {
             Self::WinogradMinDim => "winograd_min_dim",
             Self::TriangularBaseCaseMaxDim => "base_case_max_dim",
             Self::PleScalarBaseMaxCols => "scalar_base_max_cols",
-            Self::MatvecSimdMinWords => "matvec_simd_min_words",
         })
     }
 }
@@ -1401,37 +1388,15 @@ enum FollowOnFixture {
     TriangularBase(Vec<(FieldMatrix<M31>, FieldMatrix<M31>)>),
     /// A full-rank Mersenne-31 matrix `L * U`.
     PleScalarBase(Vec<FieldMatrix<M31>>),
-    /// A `MATVEC_ROWS`-row bit matrix and a vector of its column count.
-    Matvec(Vec<(BitMatrix, BitVec)>),
 }
 
 fn bank_seed(field: CalibratedField, size: usize, role: u64, bank: usize) -> u64 {
     seed_for(field, size, role.wrapping_add((bank as u64) << 16))
 }
 
-/// The lane a matvec arm pins; the field is selected at compile time, so no
-/// installed value steers it.
-fn matvec_lane(arm: Arm) -> MatvecRoute {
-    match arm {
-        Arm::Conservative => MatvecRoute::Scalar,
-        Arm::Asymptotic => MatvecRoute::Simd,
-    }
-}
-
 /// Partner bank for every binary fixture, predeclared as `b + 3 (mod 8)`.
 fn paired_bank(bank: usize) -> usize {
     (bank + 3) & (BIT_FIXTURES - 1)
-}
-
-/// Row count of every matvec fixture; the grid point is the row stride.
-const MATVEC_ROWS: usize = 1024;
-
-fn bit_vec_from_words(len_words: usize, seed: u64) -> BitVec {
-    let mut rng = Lcg::new(seed);
-    BitVec::from_words(
-        (0..len_words).map(|_| rng.next_u64()).collect(),
-        64 * len_words,
-    )
 }
 
 fn bit_matrix_from_words(rows: usize, cols: usize, seed: u64) -> BitMatrix {
@@ -1802,20 +1767,6 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
                 .map(|bank| m31_lu_product(size, field, (0xf00, 0xf01), bank))
                 .collect(),
         ),
-        CalibratedField::MatvecSimdMinWords => FollowOnFixture::Matvec(
-            banks
-                .map(|bank| {
-                    (
-                        bit_matrix_from_words(
-                            MATVEC_ROWS,
-                            64 * size,
-                            bank_seed(field, size, 0x1000, bank),
-                        ),
-                        bit_vec_from_words(size, bank_seed(field, size, 0x1001, bank)),
-                    )
-                })
-                .collect(),
-        ),
         _ => return Err(format!("{field} is a direct fixture, not a follow-on")),
     })
 }
@@ -1848,16 +1799,6 @@ fn digest_bit_matrix(matrix: &BitMatrix) -> String {
         for word in matrix.row_words(row) {
             digest.update(word.to_le_bytes());
         }
-    }
-    format!("{:x}", digest.finalize())
-}
-
-fn digest_bit_vec(vector: &BitVec) -> String {
-    let mut digest = Sha256Hasher::new();
-    digest.update(b"gf2-calibration-bit-vector-v1");
-    digest.update(vector.len().to_le_bytes());
-    for word in vector.words() {
-        digest.update(word.to_le_bytes());
     }
     format!("{:x}", digest.finalize())
 }
@@ -1987,12 +1928,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
             b"gf2-calibration-ple-m31-banks-v1",
             banks.iter().map(digest_m31_matrix),
         ),
-        FollowOnFixture::Matvec(banks) => digest_tuple(
-            b"gf2-calibration-matvec-banks-v1",
-            banks
-                .iter()
-                .flat_map(|(matrix, vector)| [digest_bit_matrix(matrix), digest_bit_vec(vector)]),
-        ),
     }
 }
 
@@ -2013,9 +1948,6 @@ fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String
             format!("{d}x{d} * {d}x{d}")
         }
         CalibratedField::InterpolateFastMinPoints => format!("{size} distinct points"),
-        CalibratedField::MatvecSimdMinWords => {
-            format!("{MATVEC_ROWS}x{} * {}", 64 * size, 64 * size)
-        }
         _ => return Err(format!("{field} is not a follow-on")),
     })
 }
@@ -2034,18 +1966,6 @@ fn expected_fixture_shape(field: CalibratedField, size: usize) -> Result<String,
 
 fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), String> {
     Ok(match spec.field {
-        CalibratedField::MatvecSimdMinWords => (
-            "baked_selector_direct_lane".to_owned(),
-            match spec.arm {
-                Arm::Conservative => "scalar_lane".to_owned(),
-                Arm::Asymptotic => format!(
-                    "simd_backend={}",
-                    simd_backend()
-                        .ok_or("no concrete SIMD backend is available")?
-                        .name()
-                ),
-            },
-        ),
         CalibratedField::KaratsubaMinDegree
         | CalibratedField::KaratsubaMaxOutLen
         | CalibratedField::DivRemFastMinLen
@@ -2362,37 +2282,6 @@ fn execute_follow_on(
             )
         }
 
-        (CalibratedField::MatvecSimdMinWords, FollowOnFixture::Matvec(banks)) => {
-            observation.effective_observation = "baked_selector_direct_lane".to_owned();
-            observation.capability_observation = match (spec.arm, simd_backend()) {
-                (Arm::Conservative, _) => "scalar_lane".to_owned(),
-                (Arm::Asymptotic, Some(backend)) => format!("simd_backend={}", backend.name()),
-                (Arm::Asymptotic, None) => {
-                    observation.observed_route = "unavailable_before_dispatch".to_owned();
-                    observation.effective_observation = "unavailable".to_owned();
-                    observation.capability_observation = "simd_backend=none".to_owned();
-                    observation.availability = ChildAvailability::Unavailable {
-                        omission: CapabilityOmission::SimdBackendUnavailable,
-                    };
-                    return Ok(observation);
-                }
-            };
-            let (matrix, vector) = (&banks[bank].0, &banks[paired_bank(bank)].1);
-            let result = matrix.matvec_with_route(vector, matvec_lane(spec.arm));
-            for row in 0..matrix.rows() {
-                let parity = matrix
-                    .row_words(row)
-                    .iter()
-                    .zip(vector.words())
-                    .fold(0_u32, |sum, (left, right)| {
-                        sum ^ (left & right).count_ones()
-                    });
-                if result.get(row) != (parity & 1 == 1) {
-                    return Err("matvec failed row-parity scalar semantics".to_owned());
-                }
-            }
-            digest_bit_vec(&result)
-        }
         (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
             observation.observed_route = match invert_route(spec.size) {
                 InvertRoute::Scalar => "scalar",
@@ -2830,13 +2719,6 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
             black_box(cubic_lhs[bank].batch_square_cubic::<CubicBeta3>());
         }
 
-        (CalibratedField::MatvecSimdMinWords, FollowOnFixture::Matvec(banks)) => {
-            black_box(
-                banks[bank]
-                    .0
-                    .matvec_with_route(&banks[paired_bank(bank)].1, matvec_lane(spec.arm)),
-            );
-        }
         (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
             black_box(
                 banks[bank]
@@ -3028,7 +2910,6 @@ fn classify_gemm_effective(
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case", tag = "reason", deny_unknown_fields)]
 enum CapabilityOmission {
-    SimdBackendUnavailable,
     SoaPoolWidth { observed: usize },
     PleByteLaneUnavailable,
     PlePanelKernelDeclined,
@@ -3233,29 +3114,12 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 value,
             ));
         }
-        CalibratedField::MatvecSimdMinWords => {
-            let p = &selectors.bit_matrix;
-            selectors.bit_matrix = BitMatrixSelectors::try_new(
-                spec.size,
-                p.transpose_simple_max_blocks(),
-                p.transpose_macro_tile_blocks(),
-            )
-            .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new(
-                "bit_matrix",
-                "matvec_simd_min_words",
-                spec.size,
-            ));
-        }
         CalibratedField::TransposeSimpleMaxBlocks => {
             let value = forced(spec.size, spec.size - 1);
             let p = &selectors.bit_matrix;
-            selectors.bit_matrix = BitMatrixSelectors::try_new(
-                p.matvec_simd_min_words(),
-                value,
-                p.transpose_macro_tile_blocks(),
-            )
-            .map_err(|error| error.to_string())?;
+            selectors.bit_matrix =
+                BitMatrixSelectors::try_new(value, p.transpose_macro_tile_blocks())
+                    .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new(
                 "bit_matrix",
                 "transpose_simple_max_blocks",
@@ -3342,25 +3206,17 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let value = forced(spec.size + 1, spec.size);
             let p = &selectors.gemm;
-            selectors.gemm =
-                GemmSelectors::try_new(p.row_tile(), p.col_tile(), value, p.winograd_min_dim())
-                    .map_err(|error| error.to_string())?;
+            selectors.gemm = GemmSelectors::try_new(value, p.winograd_min_dim())
+                .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new("gemm", "axpy_fast_path_min_volume", value));
         }
         CalibratedField::WinogradMinDim => {
-            // Each classical leaf calls `gemm`, whose route is capability-
-            // selected; the GEMM companions stay at their conservative values
-            // and are read back explicitly.
             let value = forced(spec.size + 1, spec.size);
-            let p = &selectors.gemm;
-            let (row_tile, col_tile, axpy) =
-                (p.row_tile(), p.col_tile(), p.axpy_fast_path_min_volume());
-            selectors.gemm = GemmSelectors::try_new(row_tile, col_tile, axpy, value)
-                .map_err(|error| error.to_string())?;
+            let axpy = selectors.gemm.axpy_fast_path_min_volume();
+            selectors.gemm =
+                GemmSelectors::try_new(axpy, value).map_err(|error| error.to_string())?;
             values.push(ForcedValue::new("gemm", "winograd_min_dim", value));
             values.push(ForcedValue::new("gemm", "axpy_fast_path_min_volume", axpy));
-            values.push(ForcedValue::new("gemm", "row_tile", row_tile));
-            values.push(ForcedValue::new("gemm", "col_tile", col_tile));
         }
         CalibratedField::TriangularBaseCaseMaxDim => {
             let value = forced(spec.size, spec.size - 1);
@@ -4008,8 +3864,7 @@ fn expected_omission_effective(omission: &CapabilityOmission) -> &'static str {
         CapabilityOmission::PlePanelKernelDeclined => "max_panel_cols=None",
         CapabilityOmission::TrsmBlockedCalleeDeclined => "panel_rows=None",
         CapabilityOmission::GemmWholeKernelDeclined => "PerCell",
-        CapabilityOmission::SimdBackendUnavailable
-        | CapabilityOmission::SoaPoolWidth { .. }
+        CapabilityOmission::SoaPoolWidth { .. }
         | CapabilityOmission::PleByteLaneUnavailable
         | CapabilityOmission::Fp251WholeGemmUnavailable
         | CapabilityOmission::M31WholeGemmUnavailable => "unavailable",
@@ -4027,8 +3882,7 @@ fn verify_unavailable_routes(
         CapabilityOmission::PlePanelKernelDeclined => "kernel_declined",
         CapabilityOmission::TrsmBlockedCalleeDeclined => "blocked_callee_declined",
         CapabilityOmission::GemmWholeKernelDeclined => "per_cell",
-        CapabilityOmission::SimdBackendUnavailable
-        | CapabilityOmission::SoaPoolWidth { .. }
+        CapabilityOmission::SoaPoolWidth { .. }
         | CapabilityOmission::PleByteLaneUnavailable
         | CapabilityOmission::Fp251WholeGemmUnavailable
         | CapabilityOmission::M31WholeGemmUnavailable => "unavailable_before_dispatch",
@@ -4074,11 +3928,6 @@ fn verify_capability_omission(
     capability: &str,
 ) -> Result<(), String> {
     let valid = match omission {
-        CapabilityOmission::SimdBackendUnavailable => {
-            spec.field == CalibratedField::MatvecSimdMinWords
-                && spec.arm == Arm::Asymptotic
-                && capability == "simd_backend=none"
-        }
         CapabilityOmission::SoaPoolWidth { observed } => {
             spec.field == CalibratedField::SoaParallelMinLen
                 && *observed != 4
@@ -4225,7 +4074,6 @@ fn run_capability_report(protocol: &Protocol) -> Result<(), String> {
     let controller = env::current_exe()
         .map_err(|error| format!("controller has no executable path: {error}"))?;
     let capability_fields = [
-        CalibratedField::MatvecSimdMinWords,
         CalibratedField::SoaParallelMinLen,
         CalibratedField::TrsmBlockedMinDim,
         CalibratedField::PlePanelBaseMaxCols,
@@ -4525,7 +4373,6 @@ struct SelectedValues {
     winograd_min_dim: usize,
     triangular_base_case_max_dim: usize,
     ple_scalar_base_max_cols: usize,
-    matvec_simd_min_words: usize,
 }
 
 impl SelectedValues {
@@ -4556,7 +4403,6 @@ impl SelectedValues {
             winograd_min_dim: value_of(CalibratedField::WinogradMinDim),
             triangular_base_case_max_dim: value_of(CalibratedField::TriangularBaseCaseMaxDim),
             ple_scalar_base_max_cols: value_of(CalibratedField::PleScalarBaseMaxCols),
-            matvec_simd_min_words: value_of(CalibratedField::MatvecSimdMinWords),
         }
     }
 }
@@ -4591,7 +4437,6 @@ fn build_profile(
     .map_err(|error| error.to_string())?;
     let conservative = &CoreTuning::CONSERVATIVE;
     let bit_matrix = BitMatrixSelectors::try_new(
-        selected.matvec_simd_min_words,
         selected.transpose_simple_max_blocks,
         conservative.bit_matrix().transpose_macro_tile_blocks(),
     )
@@ -4622,8 +4467,6 @@ fn build_profile(
     )
     .map_err(|error| error.to_string())?;
     let gemm = GemmSelectors::try_new(
-        conservative.gemm().row_tile(),
-        conservative.gemm().col_tile(),
         selected.gemm_axpy_fast_path_min_volume,
         selected.winograd_min_dim,
     )
@@ -5251,7 +5094,6 @@ mod tests {
         winograd_min_dim: 96,
         triangular_base_case_max_dim: 6,
         ple_scalar_base_max_cols: 3,
-        matvec_simd_min_words: 9,
     };
 
     #[allow(dead_code)]
@@ -5324,68 +5166,6 @@ mod tests {
             "2026-08-20T01:00:00Z"
         );
         assert_ne!(profile.assembly.assembled_at, *measured_at);
-    }
-
-    #[test]
-    fn the_matvec_threshold_is_a_swept_field_of_the_bit_matrix_family() {
-        let field = CalibratedField::MatvecSimdMinWords;
-        assert!(CalibratedField::ALL.contains(&field));
-        assert_eq!(
-            field.schema_field(),
-            SchemaField {
-                family: "bit_matrix".to_owned(),
-                name: "matvec_simd_min_words".to_owned(),
-            }
-        );
-        assert_eq!(field.grid(), [4, 7, 8, 9, 32, 63, 64, 65, 128]);
-        assert!(field.grid().contains(&field.conservative_default()));
-        assert_eq!(
-            profile_from(&DISTINCT).bit_matrix().matvec_simd_min_words(),
-            DISTINCT.matvec_simd_min_words
-        );
-    }
-
-    #[test]
-    fn both_matvec_arms_run_their_lane_and_agree_on_every_bank() {
-        let field = CalibratedField::MatvecSimdMinWords;
-        for size in field.grid() {
-            let fixture = build_follow_on_fixture(field, size).unwrap();
-            let mut digests = Vec::new();
-            for arm in Arm::BOTH {
-                let spec = ChildSpec {
-                    field,
-                    variant: SweepVariant::Standard,
-                    size,
-                    arm,
-                    task: ChildTask::Probe,
-                };
-                if arm == Arm::Asymptotic && simd_backend().is_none() {
-                    let observation = execute_follow_on(spec, &fixture, 0).unwrap();
-                    assert_eq!(
-                        observation.availability,
-                        ChildAvailability::Unavailable {
-                            omission: CapabilityOmission::SimdBackendUnavailable,
-                        }
-                    );
-                    continue;
-                }
-                for bank in 0..BIT_FIXTURES {
-                    let observation = execute_follow_on(spec, &fixture, bank).unwrap();
-                    assert_eq!(observation.observed_route, field.arm_name(arm));
-                    verify_probe_observations(
-                        spec,
-                        &observation.effective_observation,
-                        &observation.capability_observation,
-                    )
-                    .unwrap();
-                    digests.push((bank, observation.result_digest));
-                }
-            }
-            for (bank, digest) in &digests {
-                let first = digests.iter().find(|(other, _)| other == bank).unwrap();
-                assert_eq!(digest, &first.1, "the lanes disagree at stride {size}");
-            }
-        }
     }
 
     #[test]
@@ -5710,9 +5490,9 @@ mod tests {
     fn a_run_short_of_one_field_cannot_publish_the_larger_omission_set() {
         let document = profile_from(&DISTINCT).to_json();
         let mut sweeps = measured_sweeps();
-        sweeps.retain(|sweep| sweep.field != CalibratedField::MatvecSimdMinWords);
+        sweeps.retain(|sweep| sweep.field != CalibratedField::TransposeSimpleMaxBlocks);
         sweeps.push(concluded(
-            CalibratedField::MatvecSimdMinWords,
+            CalibratedField::TransposeSimpleMaxBlocks,
             Fallback::NoComparableGridPoint,
         ));
         let omitted = omitted_fields(&document, &sweeps).unwrap();
@@ -5943,11 +5723,6 @@ mod tests {
             SweepVariant::Standard,
             &[2, 3, 4, 6, 8, 12, 16, 24, 32],
         ),
-        (
-            CalibratedField::MatvecSimdMinWords,
-            SweepVariant::Standard,
-            &[4, 7, 8, 9, 32, 63, 64, 65, 128],
-        ),
     ];
 
     #[test]
@@ -5975,7 +5750,6 @@ mod tests {
             .map(|(_, _, grid)| grid.len() * Arm::BOTH.len())
             .sum();
         let grid_points: usize = SWEEP_MANIFEST.iter().map(|(_, _, grid)| grid.len()).sum();
-        assert_eq!(CalibratedField::ALL.len(), EXPECTED_MEASURED_FIELDS);
         assert_eq!(grid_points * Arm::BOTH.len(), EXPECTED_GRID_ARM_CELLS);
         assert_eq!(arm_cells, EXPECTED_GRID_ARM_CELLS);
         let protocol = Protocol {
@@ -5993,7 +5767,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 2_025_000);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_912_500);
     }
 
     #[allow(dead_code)]
@@ -6007,13 +5781,6 @@ mod tests {
             Arm::Asymptotic => spec.size - 1,
         };
         match spec.field {
-            CalibratedField::MatvecSimdMinWords => {
-                vec![ForcedValue::new(
-                    "bit_matrix",
-                    "matvec_simd_min_words",
-                    spec.size,
-                )]
-            }
             CalibratedField::KaratsubaMinDegree => vec![ForcedValue::new(
                 "polynomial",
                 "karatsuba_min_degree",
@@ -6072,8 +5839,6 @@ mod tests {
             CalibratedField::WinogradMinDim => vec![
                 ForcedValue::new("gemm", "winograd_min_dim", lower),
                 ForcedValue::new("gemm", "axpy_fast_path_min_volume", 4096),
-                ForcedValue::new("gemm", "row_tile", 32),
-                ForcedValue::new("gemm", "col_tile", 64),
             ],
             CalibratedField::TriangularBaseCaseMaxDim => vec![
                 ForcedValue::new("triangular", "base_case_max_dim", upper),
@@ -6548,7 +6313,6 @@ mod tests {
                     .conservative_default(),
                 ple_scalar_base_max_cols: CalibratedField::PleScalarBaseMaxCols
                     .conservative_default(),
-                matvec_simd_min_words: CalibratedField::MatvecSimdMinWords.conservative_default(),
             }
         );
     }
@@ -6641,7 +6405,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 28, 29, 30, 31]
+            [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 28, 29, 30]
         );
         for (field, size, role, expected) in [
             (
@@ -6728,7 +6492,6 @@ mod tests {
             CalibratedField::PleScalarBaseMaxCols => {
                 &[("unit_lower", 0xf00), ("unit_upper", 0xf01)]
             }
-            CalibratedField::MatvecSimdMinWords => &[("matrix", 0x1000), ("vector", 0x1001)],
             _ => unreachable!("direct fields have separate seed roles"),
         }
     }
@@ -7013,14 +6776,6 @@ mod tests {
                 "per_cell",
                 CapabilityOmission::GemmWholeKernelDeclined,
                 "fp251_whole_gemm_available=true",
-            ),
-            (
-                CalibratedField::MatvecSimdMinWords,
-                4,
-                Arm::Asymptotic,
-                "unavailable_before_dispatch",
-                CapabilityOmission::SimdBackendUnavailable,
-                "simd_backend=none",
             ),
             (
                 CalibratedField::SoaParallelMinLen,
@@ -7568,7 +7323,7 @@ mod tests {
             .map(|field| expected_operand_digest(field, field.grid()[0]).unwrap());
         assert_eq!(
             digest_tuple(b"retained-fixtures", digests),
-            "a0e4fe208b44ed307c7a1ad8de3abc5107fa0fda1c31f76798ce0b074b343054"
+            "b37eca2b93e71b24c5f3e0358cf4792d73b0a5c5e316c1801ab477365865f3ac"
         );
     }
 
@@ -7640,8 +7395,8 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v4";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 642;
-    const CORE_FIELDS: usize = 26;
+    const CORE_CELLS: usize = 624;
+    const CORE_FIELDS: usize = 22;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize =
@@ -7700,8 +7455,8 @@ mod campaign_owner {
                 Self::M4rmCount => &["m4rm.table_count"],
                 Self::M4rmBlock => &["m4rm.row_block"],
                 Self::Trsm => &["triangular.trsm_panel_rows"],
-                Self::GemmTiles => &["gemm.row_tile", "gemm.col_tile"],
-                Self::Dot => &["field_vec.dot_chunk_len"],
+                // Compiled candidates contribute evidence only. They have no profile path.
+                Self::GemmTiles | Self::Dot => &[],
                 Self::M4rmJoint => &["m4rm.table_width", "m4rm.table_count", "m4rm.row_block"],
             }
         }
@@ -7742,10 +7497,12 @@ mod campaign_owner {
 
         fn default_candidate(self) -> ExtentCandidate {
             if self == Self::GemmTiles {
-                let p = CoreTuning::CONSERVATIVE.gemm();
-                return ExtentCandidate::Tiles {
-                    row: p.row_tile(),
-                    col: p.col_tile(),
+                let (row, col) = gf2_core::field::matrix::selected_gemm_tiles();
+                return ExtentCandidate::Tiles { row, col };
+            }
+            if self == Self::Dot {
+                return ExtentCandidate::Scalar {
+                    value: gf2_core::field::vec::selected_dot_chunk_len(),
                 };
             }
             if self == Self::M4rmJoint {
@@ -7990,16 +7747,17 @@ mod campaign_owner {
         fn section(&self) -> Result<CoreTuning, String> {
             self.validate()?;
             let mut body = complete_selector_value(&CoreTuning::CONSERVATIVE)?;
-            let values = match &self.candidate {
-                ExtentCandidate::Derived => Vec::new(),
-                ExtentCandidate::Scalar { value } => vec![Some(*value)],
-                ExtentCandidate::Tiles { row, col } => vec![Some(*row), Some(*col)],
-                ExtentCandidate::Vector { values, .. } => values.values().to_vec(),
-            };
-            for (path, value) in self.field.paths().iter().zip(values) {
-                if let Some(value) = value {
-                    set_leaf(&mut body, path, value)?;
+            match (self.field.paths(), &self.candidate) {
+                ([], _) | (_, ExtentCandidate::Derived) => {}
+                ([path], ExtentCandidate::Scalar { value }) => set_leaf(&mut body, path, *value)?,
+                (paths, ExtentCandidate::Vector { values, .. }) => {
+                    for (path, value) in paths.iter().zip(values.values()) {
+                        if let Some(value) = value {
+                            set_leaf(&mut body, path, value)?;
+                        }
+                    }
                 }
+                _ => unreachable!("validated extent candidate"),
             }
             match self.field {
                 ExtentField::Transpose => {
@@ -8992,12 +8750,11 @@ mod campaign_owner {
                 } else {
                     "core-extents"
                 };
-                let field = if cell.field == ExtentField::GemmTiles {
-                    "gemm.tiles"
-                } else if cell.field == ExtentField::M4rmJoint {
-                    "m4rm.joint"
-                } else {
-                    cell.field.paths()[0]
+                let field = match cell.field {
+                    ExtentField::GemmTiles => "gemm.tiles",
+                    ExtentField::Dot => "dot.chunk",
+                    ExtentField::M4rmJoint => "m4rm.joint",
+                    field => field.paths()[0],
                 };
                 let stratum = match cell.site {
                     Some(site) => format!("shape-{}-{site:?}", cell.shape_index),
@@ -9938,12 +9695,9 @@ mod campaign_owner {
                 }
             })
             .collect::<Vec<_>>();
-        let conservative_gemm = CoreTuning::CONSERVATIVE.gemm();
-        let gemm = statistics::analyze_gemm(
-            &gemm_series,
-            (conservative_gemm.row_tile(), conservative_gemm.col_tile()),
-        )
-        .map_err(err)?;
+        let gemm =
+            statistics::analyze_gemm(&gemm_series, gf2_core::field::matrix::selected_gemm_tiles())
+                .map_err(err)?;
         let joint_series = input
             .extent_series(
                 ExtentField::M4rmJoint,
@@ -9986,15 +9740,16 @@ mod campaign_owner {
             )?;
         }
         for named in &extents {
-            if !named.field.is_m4rm() {
+            if named.field.is_m4rm() {
+                continue;
+            }
+            if let [path] = named.field.paths() {
                 let ExtentCandidate::Scalar { value } = named.decision.selected else {
                     unreachable!()
                 };
-                set_leaf(&mut body, named.field.paths()[0], value)?;
+                set_leaf(&mut body, path, value)?;
             }
         }
-        set_leaf(&mut body, "gemm.row_tile", gemm.selected.0)?;
-        set_leaf(&mut body, "gemm.col_tile", gemm.selected.1)?;
         for (path, value) in ExtentField::M4rmJoint
             .paths()
             .iter()
@@ -10728,10 +10483,6 @@ mod campaign_owner {
                 ProducedCoreProfile::from_json(&fs::read_to_string(artifact.path).unwrap())
                     .unwrap();
             assert_eq!(profile.polynomial().div_rem_fast_min_len(), 128);
-            assert_eq!(
-                (profile.gemm().row_tile(), profile.gemm().col_tile()),
-                (16, 32)
-            );
             assert_eq!(profile.bit_matrix().transpose_macro_tile_blocks(), 4);
 
             let decisions: serde_json::Value = serde_json::from_str(decisions.as_str()).unwrap();
@@ -10742,6 +10493,7 @@ mod campaign_owner {
                 .find(|extent| extent["field"] == "transpose")
                 .unwrap();
             let selected = serde_json::json!(statistics::DecisionReason::SelectedNonDefault);
+            assert_eq!(decisions["gemm"]["selected"], serde_json::json!([16, 32]));
             assert_eq!(decisions["gemm"]["reason"], selected);
             assert_eq!(transpose["decision"]["reason"], selected);
         }
@@ -11031,7 +10783,7 @@ mod campaign_owner {
             );
         }
         #[test]
-        fn owner_rejects_companion_mutation_independently_of_installed_candidate() {
+        fn owner_rejects_companion_mutation_independently_of_compiled_candidate() {
             let request = request();
             let ordinary = OrdinaryCompanionConstants::observe();
             let candidate = ExtentField::GemmTiles.candidates().into_iter().find(|candidate| !matches!(candidate, ExtentCandidate::Tiles { row, col } if *row == ordinary.gemm_row_tile && *col == ordinary.gemm_col_tile)).unwrap();
@@ -11408,6 +11160,22 @@ mod campaign_owner {
             extent_gemm_expression_transpose_beta_formula,
             ExprGemmTransAWithBeta
         );
+
+        #[test]
+        fn compiled_candidates_leave_the_profile_unchanged() {
+            for field in [ExtentField::GemmTiles, ExtentField::Dot] {
+                let cell = |candidate| ExtentCell {
+                    field,
+                    shape_index: 0,
+                    site: (field == ExtentField::GemmTiles).then_some(ExtentSite::MatrixGemm),
+                    candidate,
+                };
+                let expected = cell(field.default_candidate()).section().unwrap();
+                for candidate in field.candidates() {
+                    assert_eq!(cell(candidate).section().unwrap(), expected);
+                }
+            }
+        }
 
         #[test]
         fn extent_grid_adds_exactly_the_declared_cells_and_codec_leaves() {
