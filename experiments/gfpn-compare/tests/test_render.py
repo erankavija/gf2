@@ -147,115 +147,93 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(row.split(" | ")[header.index("Runtime / const")], "2.0000")
             self.assertIn("gf2-runtime gf2 gap: unsupported run-time field", table)
 
-    def result_data(self, budget: str) -> dict[str, Any]:
+    def test_three_snapshots_show_ratios_and_unpaired_statuses(self) -> None:
+        records = logs()
+        records = {"baseline": records["baseline"], "product": [run("product")], "closure": records["closure"]}
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            paths = write(root / "logs", logs())
-            grid = json.loads(GRID.read_text())
-            by_workload = {MODULE.canonical(c["workload"]): c["id"] for c in grid["cells"]}
-            rows = {}
-            for index, path in enumerate(paths):
-                _, _, groups = MODULE.load(path, by_workload, [b["budget"] for b in grid["budgets"]])
-                for cell in grid["cells"]:
-                    status, detail, selected = MODULE.select(groups.get((cell["id"], budget), []))
-                    medians = selected["medians_ns"] if selected else {}
-                    arm = selected["denominator_arm"] if selected else None
-                    rows[(index, cell["id"], budget)] = {
-                        "status": status, "detail": detail, "gf2_ns": medians.get("gf2"), "ref_ns": medians.get(arm), "ref_arm": arm,
-                        "kind": selected["denominator_kind"] if selected else None,
-                        "ratio": selected["ratio"] if status in {"measured", "fallback"} else None}
-            return MODULE.result_data(grid["cells"], budget, rows, 1)
-
-    def test_result_cells_are_ordered_by_baseline_speed_ascending(self) -> None:
-        data = self.result_data("one-core")
-        self.assertEqual([c["id"] for c in data["cells"]], ["7^2/rref/n256-r128", "7^2/rref/m256-n512-full-rank", "7^2/gemm/n256"])
-        self.assertEqual(data["omitted"], 2)
-
-    def test_result_counts_and_medians_derive_from_the_plotted_rows(self) -> None:
-        stats = self.result_data("one-core")["stats"]
-        self.assertEqual((stats["baseline"]["behind"], stats["now"]["behind"]), (2, 0))
-        self.assertAlmostEqual(stats["baseline"]["median"], 1e6 / 1.1e6, places=9)
-        self.assertAlmostEqual(stats["now"]["median"], 4e6 / 3.6e6, places=9)
-        self.assertAlmostEqual(stats["baseline"]["slowest"], 1e6 / 1.2e6, places=9)
-        self.assertAlmostEqual(stats["now"]["slowest"], 1e6 / 9.5e5, places=9)
-
-    def test_result_counts_fallback_denominators_per_window(self) -> None:
-        data = self.result_data("core-set")
-        self.assertEqual([c["id"] for c in data["cells"]], ["7^2/gemm/n64"])
-        self.assertEqual(data["fallback"], [1, 0])
-        self.assertEqual(data["stats"]["baseline"]["behind"], 1)
-
-    def test_result_figure_states_windows_host_and_provisional_current(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            paths = write(root / "logs", logs())
-            text = render(root / "out", paths, "--provisional")["result-one-core.svg"].decode()
-            for expected in (*DATES, "host not recorded", "its own window", "the closure window has not run", "2 → 0"):
+            text = render(root / "out", write(root / "logs", records), "--provisional")["result-core-set.svg"].decode()
+            for expected in (*DATES, "host not recorded", "product", "closure window has not run", "0.95", "1.0",
+                             "gf2 / reference", "missing", "no-reference", "failed", "fallback"):
                 self.assertIn(expected, text)
 
-    def test_series_orders_and_three_values_per_point(self) -> None:
+    def test_reference_minimum_uses_exact_winner_for_baseline_and_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            paths = write(root, {name: [run(name), unit(GEMM, "one-core", 95, 200)]
+                                 for name in ("baseline", "milestone", "closure")})
+            source, = write(root, {"reference": [run("reference"), unit(GEMM, "one-core", 100, 99.6, "fallback")]})
+            minima = root / "minima.tsv"
+            minima.write_text(f"7^2/gemm/n64\tone-core\t0.000100\treference-fast\t{source}\n")
+            output = root / "out"
+            MODULE.render(GRID, paths, output, DATES, minimum=minima)
+            rows = [line for line in (output / "cells.md").read_text().splitlines() if "| 7^2/gemm/n64 | one-core |" in line]
+            for i in (0, 2):
+                self.assertIn("| fallback | 95.000 | 99.600 | 0.9538 |", rows[i])
+            self.assertIn("| measured | 95.000 | 200.000 | 0.4750 |", rows[1])
+
+    def test_thresholds_use_the_time_ratio(self) -> None:
+        for ratio, expected in ((0.95, "pass"), (0.951, "above gate"), (1.0, "above gate"), (1.01, "above parity")):
+            self.assertEqual(MODULE.ratio_band(ratio), expected)
+
+    def test_series_uses_calls_per_second_for_each_snapshot_and_reference(self) -> None:
         grid = json.loads(GRID.read_text())["cells"]
-        other = [{**c, "id": c["id"].replace("7^2", "31^2"), "workload": {**c["workload"], "field": "31^2"}} for c in grid]
-        timings = {"7^2/gemm/n64": (1000.0, 500.0, 250.0, 500.0), "7^2/gemm/n256": (4000.0, 500.0, 500.0, 500.0),
-                   "7^2/gemm/n512": (3000.0, 600.0, 200.0, 800.0)}
-        rows = {}
-        for index in (0, 1):
-            for cell in grid + other:
-                gf2_base, ref_base, gf2_now, ref_now = timings.get(cell["id"].replace("31^2", "7^2"), (1.0, 1.0, 1.0, 1.0))
-                gf2, ref = (gf2_base, ref_base) if index == 0 else (gf2_now, ref_now)
-                rows[(index, cell["id"], "one-core")] = {"status": "measured", "detail": "", "gf2_ns": gf2, "ref_ns": ref, "ref_arm": "r",
-                                                         "kind": "native", "ratio": gf2 / ref}
-        rows[(1, "31^2/gemm/n512", "one-core")]["ratio"] = None
-        data = MODULE.series_data(grid + other, "gemm", "dense-random", "one-core", rows, 1)
-        self.assertEqual(list(data["fields"]), ["7^2", "31^2"])
-        self.assertEqual(data["orders"], [64, 256, 512])
-        self.assertEqual([p["order"] for p in data["fields"]["7^2"]], [64, 256, 512])
-        self.assertEqual([p["order"] for p in data["fields"]["31^2"]], [64, 256])
-        self.assertEqual(data["omitted"], 1)
-        for point, expected in zip(data["fields"]["7^2"], ((0.5, 2.0), (0.125, 1.0), (0.2, 4.0))):
-            self.assertAlmostEqual(point["baseline"], expected[0])
-            self.assertAlmostEqual(point["now"], expected[1])
-            self.assertEqual(point["reference"], 1.0)
-        for operation, regime in (("rref", "full-rank"), ("ple", "full-rank")):
-            self.assertEqual(MODULE.series_data(grid, operation, regime, "one-core", rows, 1)["orders"], [])
+        rows = {(i, cell["id"], "one-core"): {"gf2_ns": 2000 * (i + 1), "ref_ns": 1000 / (i + 1),
+                 "status": "measured", "ratio": 2 * (i + 1) ** 2}
+                for i in range(3) for cell in grid}
+        rows[1, grid[0]["id"], "one-core"].update(gf2_ns=None, ref_ns=None, status="missing")
+        for operation, regime in (("gemm", "dense-random"), ("ple", "full-rank"), ("charpoly", "dense-random")):
+            series_grid = [{**c, "workload": {**c["workload"], "operation": operation, "regime": regime}}
+                           if c["workload"]["operation"] == "gemm" else c for c in grid]
+            points = MODULE.series_data(series_grid, operation, regime, "one-core", rows, 3)["7^2"]
+            self.assertEqual([p["order"] for p in points], [64, 256, 512])
+            self.assertEqual(points[0]["gf2"], [500000, None, 1e9 / 6000])
+            self.assertEqual(points[1]["reference"], [1000000, 2000000, 3000000])
 
-    def test_series_cover_ple_and_charpoly_orders_and_values(self) -> None:
-        def cell(field: str, operation: str, order: int, regime: Any) -> dict[str, Any]:
-            return {"id": f"{field}/{operation}/n{order}/{regime}", "workload": {"field": field, "operation": operation, "rows": order,
-                                                                                  "cols": order, "regime": regime}}
-        grid = [cell(f, op, n, regime) for f in ("7^2", "3^5")
-                for op, regime, orders in (("ple", "full-rank", (64, 256)), ("ple", {"rank": 128}, (256,)), ("charpoly", "dense-random", (64, 256)))
-                for n in orders]
-        # (gf2 baseline, reference baseline, gf2 now, reference now) per order
-        timings = {64: (800.0, 400.0, 100.0, 300.0), 256: (9000.0, 3000.0, 1500.0, 2500.0)}
-        rows = {}
-        for index in (0, 1):
-            for c in grid:
-                gf2_base, ref_base, gf2_now, ref_now = timings[c["workload"]["rows"]]
-                gf2, ref = (gf2_base, ref_base) if index == 0 else (gf2_now, ref_now)
-                rows[(index, c["id"], "one-core")] = {"status": "measured", "detail": "", "gf2_ns": gf2, "ref_ns": ref, "ref_arm": "r",
-                                                      "kind": "native", "ratio": gf2 / ref}
-        expected = {64: (0.5, 3.0), 256: (1 / 3, 2500.0 / 1500.0)}
-        for operation, regime, cells in (("ple", "full-rank", 4), ("charpoly", "dense-random", 4)):
-            data = MODULE.series_data(grid, operation, regime, "one-core", rows, 1)
-            self.assertEqual(data["orders"], [64, 256], operation)
-            self.assertEqual(list(data["fields"]), ["7^2", "3^5"], operation)
-            self.assertEqual(sum(len(p) for p in data["fields"].values()), cells, operation)
-            self.assertEqual(data["omitted"], 0, operation)
-            for points in data["fields"].values():
-                self.assertEqual([p["order"] for p in points], [64, 256], operation)
-                for point in points:
-                    baseline, now = expected[point["order"]]
-                    self.assertAlmostEqual(point["baseline"], baseline, msg=operation)
-                    self.assertAlmostEqual(point["now"], now, msg=operation)
-                    self.assertEqual(point["reference"], 1.0, operation)
-
-    def test_series_figures_state_the_scope_and_the_rref_exclusion(self) -> None:
+    def test_working_and_held_out_select_carriers_even_if_no_median(self) -> None:
+        tower = {**GEMM, "field": "31^6"}
+        other = {**GEMM, "field": "7^6"}
+        grid = json.loads(GRID.read_text())
+        grid["fields"] = [{"field": c["field"], "p": int(c["field"].split("^")[0]), "degree": 6,
+                           "modulus": [28, 0, 0, 0, 0, 0, 1]} for c in (tower, other)]
+        grid["cells"] = [{"id": c["field"] + "/gemm/n64", "workload": c} for c in (tower, other)]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            text = render(root / "out", write(root / "logs", logs()))["series-gemm-one-core.svg"].decode()
-            for expected in (*DATES, "its own window", "Row echelon form is left out", "7^2", "gf2 now", "Fastest reference"):
-                self.assertIn(expected, text)
+            grid_path = root / "grid.json"
+            grid_path.write_text(json.dumps(grid))
+            for held in (False, True):
+                label = "held-out" if held else "working"
+                header = run(label)
+                header["configuration"] = {"offgrid_sha256": "a" * 64}
+                if held:
+                    header["configuration"]["held_out_tower"] = tower["field"]
+                    header["budgets"] = ["one-core"]
+                records = [header]
+                for workload in (tower, other):
+                    result = unit(workload, "one-core", 300, 100)
+                    result["unit"]["medians_ns"]["gf2-tower"] = 95
+                    if held and workload == tower:
+                        del result["unit"]["medians_ns"]["gf2"]
+                    records.append(result)
+                paths = write(root, {label: records})
+                output = root / label
+                MODULE.render(grid_path, paths, output, DATES)
+                table = (output / "cells.md").read_text()
+                self.assertIn("31^6/gemm/n64 (tower)", table)
+                self.assertIn("| 0.9500 |", table)
+                self.assertIn("7^6/gemm/n64 |", table)
+                self.assertNotIn("7^6/gemm/n64 (tower)", table)
+                self.assertEqual("31^6/gemm/n64 |" in table, not held)
+                self.assertEqual("core-set" in table, not held)
+                self.assertTrue((output / f"{label}.svg").exists())
+                if held:
+                    incomplete = unit(tower, "one-core", 300, 100)
+                    paths = write(root, {label: [header, incomplete]})
+                    MODULE.render(grid_path, paths, output, DATES)
+                    self.assertIn("31^6/gemm/n64 (tower) | one-core | missing",
+                                  (output / "cells.md").read_text())
+                else:
+                    self.assertIn("31^6/gemm/n64 (tower) | core-set | missing", table)
 
 
 if __name__ == "__main__":

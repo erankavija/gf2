@@ -772,43 +772,42 @@ sparse-times-sparse cell is outside the grid's square-product shape contract.
 
 ## Deterministic comparison figures
 
-`render.py` (matplotlib) turns snapshot logs, in snapshot order, and the matching
-`--list-json` grid into one result figure per budget (`result-<budget>.svg`), one series figure
-per operation and budget (`series-<operation>-<budget>.svg`) and the per-cell Markdown table `cells.md`.
-For off-grid snapshots, pass `--grid offgrid` to `gfpn-fixture`. Keep the grid,
-logs and outputs outside the tracked tree:
+`render.py` reads the matching `gfpn-fixture --list-json` grid and execution
+logs in snapshot order. Write the grid, logs and outputs outside the tracked
+tree. For the closure reading, run `minimum` on all eligible window logs from
+the same reference builds, including the remeasured baseline and closure.
+Keep the source logs accessible at the paths printed by that command. For
+example, with the eligible log paths in the shell's positional arguments:
 
 ```sh
 target/release/gfpn-fixture --list-json > "$TMPDIR/gfpn-grid.json"
+target/release/gfpn-compare minimum "$@" > "$TMPDIR/gfpn-minimum.tsv"
 python3 -B experiments/gfpn-compare/render.py \
   --grid "$TMPDIR/gfpn-grid.json" --out "$TMPDIR/gfpn-render" \
+  --reference-minimum "$TMPDIR/gfpn-minimum.tsv" \
   --baseline-date "$GF2_BASELINE_DATE" --now-date "$GF2_CLOSURE_DATE" \
   "$GF2_BASELINE/execution.jsonl" "$GF2_PRODUCT/execution.jsonl" \
   "$GF2_CLOSURE/execution.jsonl"
 ```
 
-Each workload and budget of a snapshot takes its status from its `unit`
-records alone: units under more than one `identity` are `identity-conflict`,
-because a changed executable invalidates evidence and a snapshot is re-run
-under one identity (@/inv/campaign-evidence). Otherwise the unit, a complete
-one first, is `measured`, `fallback`, `no-reference` or `failed` with its
-reason, and a workload without a unit is `missing`.
+Each frozen `result-<budget>.svg` shows gf2 median time divided by reference
+median time on a log scale. Parity is 1.0 and the gate is at or below 0.95.
+The first and last snapshot use the supplied cross-window minimum. Intermediate
+snapshots use their own verified references. Without `--reference-minimum`,
+every snapshot uses its own window. `--provisional` labels an interim reading.
 
-Snapshots are keyed by argument position. Each result figure plots the cells of
-one budget that have a ratio in the first (baseline) and last (now) snapshot,
-ordered by baseline speed ascending. Speed is the reference median over the gf2
-median of the same snapshot, so each line is divided by its own window's fastest
-reference and 1 or above is ahead. The figure shows the cells behind, the median
-speed and the slowest cell for both snapshots, marks where the baseline crosses
-1, and notes both window dates (`--baseline-date`, `--now-date`), the host from
-the logs' run records, and the cells whose denominator is a fallback reference.
-`--provisional` states that the last log is the current snapshot and not the
-closure window.
-Each series figure is a row of one panel per field on one shared log axis, with
-the matrix order on the x axis: gemm over `dense-random` cells, PLE over
-`full-rank` cells and characteristic polynomial over `dense-random` cells, all
-square. Its three lines are gf2 now, gf2 baseline and the fastest reference at
-1, each gf2 line divided by its own window's reference. Row echelon form is left
-out because its cells do not form an order series.
-Unknown record types or fields are errors; blank lines and torn appends are
-skipped. Repeated renders are byte-identical.
+Numbered cells follow grid order and resolve to workload IDs in `cells.md`.
+Marker shapes identify fallback references, absent measurements, failed units,
+missing references and identity conflicts. A partial snapshot keeps its place
+beside complete snapshots. For each square dense GEMM, full-rank PLE and dense
+characteristic polynomial series, `series-<operation>-<budget>.svg` shows
+complete matrix operations per second against order. Each snapshot's dashed
+line gives its corresponding fastest reference throughput.
+
+For off-grid figures, supply the matching `--list-json --grid offgrid` output
+and a single closure log, with the corresponding minimum and window date. The
+run configuration identifies the campaign. The working figure shows both
+budgets and both presentations of the working tower field. The held-out
+figure shows one core with the designated tower presentation and the remaining
+fields on their flat presentations. Give each campaign its own output
+directory for its cell table.

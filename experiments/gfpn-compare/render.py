@@ -5,10 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
-import statistics
 import sys
-import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +13,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
-import matplotlib.ticker  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 
 matplotlib.rcParams.update(
     {"svg.hashsalt": "gfpn-compare", "svg.fonttype": "none", "font.family": "DejaVu Sans", "font.size": 7}
@@ -34,7 +31,8 @@ UNIT_FIELDS = {
     "denominator_arm", "denominator_kind", "ratio", "failure", "complete",
 }
 DIGESTS = ("driver_sha256", "gf2_sha256", "fixture_sha256", "configuration_sha256")
-BASELINE, NOW = "#f47230", "#257de0"
+BANDS = {"pass": "#167352", "above gate": "#b07500", "above parity": "#a83834"}
+GATE = 0.95
 SERIES = (("gemm", "dense-random"), ("ple", "full-rank"), ("charpoly", "dense-random"))
 
 
@@ -76,7 +74,7 @@ def select(units: list[dict[str, Any]]) -> tuple[str, str, dict[str, Any] | None
     unit = min(units, key=lambda unit: (not unit["complete"], canonical(unit)))
     if unit["failure"] is not None or not unit["complete"]:
         return "failed", unit["failure"] or "incomplete", unit
-    if unit["denominator_kind"] == "none" or unit["ratio"] is None:
+    if unit["denominator_kind"] == "none":
         return "no-reference", "", unit
     return ("fallback" if unit["denominator_kind"] == "fallback" else "measured"), "", unit
 
@@ -89,8 +87,8 @@ def host_model(run: dict[str, Any]) -> str:
     return f"{model.removesuffix(' Processor')}" + (f" ({cpu['physical_cores']} cores, {cpu['logical_threads']} threads)" if "physical_cores" in cpu else "")
 
 
-def load(path: Path, cells: dict[str, str], budgets: list[str]) -> tuple[str, str, dict[tuple[str, str], list[dict[str, Any]]]]:
-    labels, hosts, groups = set(), set(), {}
+def load(path: Path, cells: dict[str, str], budgets: list[str]):
+    labels, hosts, campaigns, groups = set(), set(), set(), {}
     for record in read_log(path):
         event = record.get("event") if isinstance(record, dict) else None
         if event not in EVENT_FIELDS or set(record) != EVENT_FIELDS[event]:
@@ -98,6 +96,12 @@ def load(path: Path, cells: dict[str, str], budgets: list[str]) -> tuple[str, st
         if event == "run":
             labels.add(record["snapshot"])
             hosts.add(host_model(record))
+            config = record["configuration"]
+            tower = config.get("held_out_tower")
+            campaign = "held-out" if tower else "working" if "offgrid_sha256" in config else "frozen"
+            if tower and record["budgets"] != ["one-core"]:
+                raise RenderError(f"{path}: held-out runs require one-core")
+            campaigns.add((campaign, tower))
             continue
         unit = record["unit"] if event == "unit" else record
         if event == "unit" and (set(unit) - {"pruning"} != UNIT_FIELDS or unit["denominator_kind"] not in {"native", "fallback", "none"}):
@@ -111,7 +115,9 @@ def load(path: Path, cells: dict[str, str], budgets: list[str]) -> tuple[str, st
         raise RenderError(f"{path} must contain one run snapshot label")
     if len(hosts) != 1:
         raise RenderError(f"{path} must contain one host")
-    return labels.pop(), hosts.pop(), groups
+    if len(campaigns) != 1:
+        raise RenderError(f"{path} mixes campaigns")
+    return labels.pop(), hosts.pop(), campaigns.pop(), groups
 
 
 def save(figure: Any, path: Path) -> None:
@@ -119,224 +125,205 @@ def save(figure: Any, path: Path) -> None:
     plt.close(figure)
 
 
-def result_data(grid: list[dict[str, Any]], budget: str, rows: dict, last: int) -> dict[str, Any]:
-    """Cells of one budget with a ratio in the first and last snapshot, ordered by baseline speed ascending.
-
-    Speed is the reference median over the gf2 median of the same snapshot: 1 or above is ahead.
-    """
-    cells = []
-    for position, cell in enumerate(grid):
-        first, now = rows[(0, cell["id"], budget)], rows[(last, cell["id"], budget)]
-        if all(r["ratio"] is not None and r["gf2_ns"] and r["ref_ns"] for r in (first, now)):
-            cells.append({"id": cell["id"], "position": position, "baseline": first["ref_ns"] / first["gf2_ns"],
-                          "now": now["ref_ns"] / now["gf2_ns"], "fallback": (first["kind"] == "fallback", now["kind"] == "fallback")})
-    cells.sort(key=lambda c: (c["baseline"], c["position"]))
-    stats = {}
-    for key in ("baseline", "now"):
-        speeds = [c[key] for c in cells]
-        stats[key] = {"behind": sum(v < 1 for v in speeds), "median": statistics.median(speeds) if speeds else None,
-                      "slowest": min(speeds) if speeds else None}
-    return {"budget": budget, "cells": cells, "omitted": len(grid) - len(cells), "stats": stats,
-            "fallback": [sum(c["fallback"][i] for c in cells) for i in (0, 1)]}
+def ratio_band(ratio: float) -> str:
+    if ratio <= GATE:
+        return "pass"
+    return "above gate" if ratio <= 1 else "above parity"
 
 
-def speed_text(value: float) -> str:
-    return f"{value:.0f}×" if value >= 100 else f"{value:.1f}×" if value >= 10 else f"{value:.2f}×" if value >= 0.1 else f"{value:.3f}×"
-
-
-def result_figure(data: dict[str, Any], windows: list[tuple[str, str, str]], provisional: bool, path: Path) -> None:
-    """One line chart per budget: gf2 speed relative to the fastest reference of its own window."""
-    cells, stats, n = data["cells"], data["stats"], len(data["cells"])
-    figure, ax = plt.subplots(figsize=(11.4, 6.2))
-    figure.subplots_adjust(left=0.07, right=0.85, top=0.80, bottom=0.17)
-    if not cells:
-        figure.text(0.5, 0.5, f"No cell of budget {data['budget']} has a ratio in both snapshots.", ha="center")
-        return save(figure, path)
-    xs = range(1, n + 1)
-    speeds = [[c[key] for c in cells] for key in ("baseline", "now")]
-    low = 10 ** math.floor(math.log10(min(min(s) for s in speeds)) - 0.01)
-    high = 10 ** math.ceil(math.log10(max(max(s) for s in speeds)) + 0.01)
-    ax.set_yscale("log")
-    ax.set_ylim(low, high)
-    ax.set_xlim(1, n)
-    ax.axhspan(low, 1, color=BASELINE, alpha=0.06, linewidth=0)
-    ax.grid(axis="y", color="#dfe2e8", linewidth=0.6)
-    ax.set_axisbelow(True)
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
-    ax.axhline(1, color="#16181d", linewidth=1.5)
-    ax.plot(xs, speeds[0], color=BASELINE, linewidth=1.6, solid_joinstyle="round")
-    ax.plot(xs, speeds[1], color=NOW, linewidth=1.6, solid_joinstyle="round")
-    ax.text(n, 1.04, "faster than the reference", ha="right", va="bottom", color="#5b616e")
-    ax.text(n, 0.96, "slower than the reference", ha="right", va="top", color="#5b616e")
-    behind = stats["baseline"]["behind"]
-    if 0 < behind < n:
-        edge = behind + 0.5
-        ax.plot([edge, edge], [low, 1], color="#5b616e", linewidth=0.9, linestyle=(0, (3, 4)))
-        ax.text(edge - 0.01 * n, low * 1.15, f"{behind} cells behind at baseline", ha="right", va="bottom", color="#5b616e")
-        ax.text(edge + 0.01 * n, low * 1.15, f"{n - behind} already ahead", ha="left", va="bottom", color="#5b616e")
-    ax.set_xticks(sorted({1, n, *(t for t in range(50, n, 50) if n - t > n // 20)}))
-    ax.set_xlabel(f"{n} cells of budget {data['budget']}, ordered from the largest baseline gap to the largest baseline lead")
-    ax.set_ylabel("gf2 speed relative to the fastest reference (log)")
-    ax.set_yticks([t for t in (10.0 ** e for e in range(-6, 7)) if low <= t <= high], minor=False)
-    ax.get_yaxis().set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}×"))
-    ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
-    labels = sorted(((speeds[1][-1], "gf2 now", NOW, windows[1][1]), (speeds[0][-1], "gf2 baseline", BASELINE, windows[0][1]),
-                     (1.0, "Fastest reference", "#16181d", "= 1× on every cell")), reverse=True)
-    span, placed = math.log10(high / low), []
-    for value, name, color, detail in labels:
-        y = math.log10(value)
-        y = min(y, placed[-1] - 0.09 * span) if placed else y
-        placed.append(y)
-        x = n + 0.015 * n
-        ax.text(x, 10 ** y, name, va="center", color=color, fontweight="bold", clip_on=False)
-        ax.text(x, 10 ** (y - 0.04 * span), detail, va="center", color="#5b616e", clip_on=False)
-    head = [(f"{stats['baseline']['behind']} → {stats['now']['behind']}", f"cells behind the fastest reference, of {n}"),
-            (f"{speed_text(stats['baseline']['median'])} → {speed_text(stats['now']['median'])}", "median speed relative to the reference"),
-            (f"{speed_text(stats['baseline']['slowest'])} → {speed_text(stats['now']['slowest'])}", "slowest cell relative to the reference")]
-    for i, (big, small) in enumerate(head):
-        figure.text(0.07 + 0.30 * i, 0.93, big, fontsize=17, fontweight="bold", va="center")
-        figure.text(0.07 + 0.30 * i, 0.885, small, fontsize=8, color="#5b616e", va="center")
-    note = (window_note(windows, provisional) + f" Denominator is a fallback reference in {data['fallback'][0]} cells at baseline and {data['fallback'][1]} now"
-            f"{'; ' + str(data['omitted']) + ' grid cells without a ratio in both snapshots are omitted' if data['omitted'] else ''}.")
-    figure.text(0.07, 0.03, "\n".join(textwrap.fill(line, 175) for line in note.split("\n")), fontsize=7.5, color="#5b616e", va="bottom")
+def result_figure(cells, budgets, rows, windows, title, path):
+    figure, axes = plt.subplots(len(budgets) * len(windows), 1, squeeze=False, sharex=True, sharey=True,
+                                figsize=(12, 2.8 * len(budgets) * len(windows) + 1), layout="constrained")
+    for ax, (budget, (index, window)) in zip(axes.flat, ((b, w) for b in budgets for w in enumerate(windows))):
+        ax.set_title(f"{budget}    {window}", loc="left")
+        ax.set_yscale("log")
+        ax.set_ylabel("gf2 / reference time")
+        ax.axhline(1, color="#333333", lw=1, label="parity 1.0")
+        ax.axhline(GATE, color="#176b54", ls="--", lw=1, label="gate 0.95")
+        by_status = {}
+        for x, cell in enumerate(cells, 1):
+            row = rows[index, cell["id"], budget]
+            ratio = row["ratio"]
+            key = (ratio_band(ratio), row["status"]) if ratio is not None else (None, row["status"])
+            by_status.setdefault(key, []).append((x, ratio))
+        for (band, status), points in by_status.items():
+            xs, ratios = zip(*points)
+            if band:
+                ax.scatter(xs, ratios, s=12, c=BANDS[band], marker="D" if status == "fallback" else "o")
+            else:
+                marker = {"missing": "x", "failed": "+", "no-reference": "^", "identity-conflict": "s"}[status]
+                ax.scatter(xs, [0.03] * len(xs), transform=ax.get_xaxis_transform(), c="#30343d",
+                           marker=marker, s=14, label=status)
+        ax.set_xlim(0, len(cells) + 1)
+        ax.grid(axis="x", alpha=0.2)
+        ax.legend(loc="upper left", bbox_to_anchor=(1, 1))
+    axes[-1, 0].set_xlabel("Cell number in grid order (cells.md)")
+    legend = [Line2D([], [], linestyle="", marker="o", color=color, label=band) for band, color in BANDS.items()]
+    legend.append(Line2D([], [], linestyle="", marker="D", color="#30343d", label="fallback reference"))
+    figure.legend(handles=legend, loc="outside lower center", ncols=4)
+    figure.suptitle(title)
     save(figure, path)
 
 
-def series_data(grid: list[dict[str, Any]], operation: str, regime: str, budget: str, rows: dict, last: int) -> dict[str, Any]:
-    """Square cells of one operation and regime, per field in grid order, with their baseline and now speeds.
-
-    A point needs a ratio in the first and last snapshot; cells lacking one are counted in `omitted`.
-    """
-    fields: dict[str, list[dict[str, Any]]] = {}
-    omitted = 0
+def series_data(grid, operation, regime, budget, rows, count):
+    fields = {}
     for cell in grid:
         w = cell["workload"]
         if w["operation"] != operation or w["regime"] != regime or w["rows"] != w["cols"]:
             continue
-        first, now = rows[(0, cell["id"], budget)], rows[(last, cell["id"], budget)]
-        if not all(r["ratio"] is not None and r["gf2_ns"] and r["ref_ns"] for r in (first, now)):
-            omitted += 1
-            continue
-        fields.setdefault(w["field"], []).append({
-            "order": w["rows"], "cell": cell["id"], "baseline": first["ref_ns"] / first["gf2_ns"], "now": now["ref_ns"] / now["gf2_ns"],
-            "reference": 1.0, "fallback": (first["kind"] == "fallback", now["kind"] == "fallback")})
+        point = {"order": w["rows"], "gf2": [], "reference": []}
+        for index in range(count):
+            row = rows[index, cell["id"], budget]
+            for arm, timing in (("gf2", "gf2_ns"), ("reference", "ref_ns")):
+                ns = row[timing] if row["status"] in {"measured", "fallback", "no-reference"} else None
+                point[arm].append(1e9 / ns if ns else None)
+        fields.setdefault(w["field"], []).append(point)
     for points in fields.values():
-        points.sort(key=lambda p: p["order"])
-    points = [p for ps in fields.values() for p in ps]
-    return {"operation": operation, "budget": budget, "fields": fields, "omitted": omitted,
-            "orders": sorted({p["order"] for p in points}), "fallback": [sum(p["fallback"][i] for p in points) for i in (0, 1)]}
+        points.sort(key=lambda point: point["order"])
+    return fields
 
 
-def window_note(windows: list[tuple[str, str, str]], provisional: bool) -> str:
-    (base_label, base_date, host), (now_label, now_date, now_host) = windows
-    now_state = f"snapshot {now_label}, window of {now_date}" + ("; current snapshot, the closure window has not run" if provisional else "")
-    hosts = host if host == now_host else f"{host} (baseline), {now_host} (now)"
-    return (f"Baseline: snapshot {base_label}, window of {base_date}. Now: {now_state}. Host: {hosts}.\n"
-            "Each gf2 line is divided by its own window's fastest reference, so the reference build can differ between the lines.")
-
-
-def series_figure(data: dict[str, Any], windows: list[tuple[str, str, str]], provisional: bool, path: Path) -> None:
-    """A row of one panel per field on one shared log axis: speed relative to the fastest reference against matrix order."""
-    fields, orders = data["fields"], data["orders"]
-    if not fields:
-        figure = plt.figure(figsize=(6, 1))
-        figure.text(0.02, 0.5, f"No {data['operation']} cell of budget {data['budget']} has a ratio in both snapshots.")
-        return save(figure, path)
-    figure, axes = plt.subplots(1, len(fields), figsize=(11.4, 4.9), sharey=True, squeeze=False)
-    figure.subplots_adjust(left=0.07, right=0.99, top=0.84, bottom=0.30, wspace=0.08)
-    speeds = [p[k] for ps in fields.values() for p in ps for k in ("baseline", "now", "reference")]
-    low = 10 ** math.floor(math.log10(min(speeds)) - 0.05)
-    high = 10 ** math.ceil(math.log10(max(speeds)) + 0.05)
-    position = {order: i for i, order in enumerate(orders)}
-    for ax, (field, points) in zip(axes[0], fields.items()):
+def series_figure(fields, operation, budget, windows, path):
+    figure, axes = plt.subplots(1, max(1, len(fields)), squeeze=False, sharey=True,
+                                figsize=(max(8, 1.8 * len(fields)), 4.1), layout="constrained")
+    for ax, (field, points) in zip(axes.flat, fields.items()):
+        orders = [p["order"] for p in points]
+        ax.set_xticks(range(len(orders)), orders, rotation=45)
         ax.set_yscale("log")
-        ax.set_ylim(low, high)
-        ax.set_xlim(-0.4, len(orders) - 0.6)
-        ax.set_xticks(range(len(orders)), [str(o) for o in orders])
-        ax.set_title(field, fontsize=9, fontweight="bold", family="DejaVu Sans Mono")
-        ax.grid(axis="y", color="#dfe2e8", linewidth=0.6)
-        ax.set_axisbelow(True)
-        ax.axhspan(low, 1, color=BASELINE, alpha=0.06, linewidth=0)
-        xs = [position[p["order"]] for p in points]
-        for key, color, width, size in (("reference", "#16181d", 1.5, 3), ("baseline", BASELINE, 1.6, 4), ("now", NOW, 1.6, 4)):
-            ax.plot(xs, [p[key] for p in points], "-o", color=color, linewidth=width, markersize=size, markeredgecolor="white", markeredgewidth=0.6)
-    axes[0, 0].yaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}×"))
-    axes[0, 0].yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
-    axes[0, 0].set_ylabel("speed relative to the fastest reference (log)")
-    figure.text(0.53, 0.225, f"matrix order n ({data['operation']}, budget {data['budget']})", ha="center", fontsize=8)
-    for i, (name, color) in enumerate((("gf2 now", NOW), ("gf2 baseline", BASELINE), ("Fastest reference", "#16181d"))):
-        figure.text(0.07 + 0.16 * i, 0.93, "━ " + name, color=color, fontsize=9, fontweight="bold", va="center")
-    note = (window_note(windows, provisional) + f"\nDenominator is a fallback reference at {data['fallback'][0]} points at baseline and {data['fallback'][1]} now"
-            + (f"; {data['omitted']} cells without a ratio in both snapshots are omitted" if data["omitted"] else "")
-            + ".\nRow echelon form is left out: its cells do not form a series over the matrix order.")
-    figure.text(0.07, 0.03, "\n".join(textwrap.fill(line, 175) for line in note.split("\n")), fontsize=7.5, color="#5b616e", va="bottom")
+        ax.set_title(field)
+        for i, window in enumerate(windows):
+            line, = ax.plot([p["gf2"][i] for p in points], "-o", ms=3, label=window)
+            ax.plot([p["reference"][i] for p in points], "--+", ms=4, color=line.get_color())
+    if fields:
+        figure.legend(*axes[0, 0].get_legend_handles_labels(), loc="outside lower center", ncols=1)
+    else:
+        axes[0, 0].text(0.5, 0.5, "No square series", ha="center")
+    axes[0, 0].set_ylabel("Matrix operations per second")
+    figure.supxlabel("Matrix order")
+    figure.suptitle(f"{operation} · {budget}    gf2 (solid) and fastest reference (dashed)")
     save(figure, path)
 
 
 def table(grid: list[dict[str, Any]], budgets: list[str], rows: dict, labels: list[str]) -> str:
     lines = [
-        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Detail |",
-        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|",
+        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Detail | Cell number |",
+        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|---:|",
     ]
     fixed = lambda value, places: "—" if value is None else f"{value:.{places}f}"
+    numbers = {cell["id"]: str(i) for i, cell in enumerate(grid, 1)}
     for (index, cell, budget), row in rows.items():
         values = (str(index + 1), labels[index], cell, budget, row["status"], fixed(row["gf2_ns"], 3), fixed(row["ref_ns"], 3),
                   fixed(row["ratio"], 4), row["ref_arm"] or "—", row["kind"] or "—",
-                  fixed(row["runtime_over_const"], 4), row["detail"] or "—")
+                  fixed(row["runtime_over_const"], 4), row["detail"] or "—", numbers[cell])
         lines.append("| " + " | ".join(v.replace("|", "\\|") for v in values) + " |")
     return "\n".join(lines) + "\n"
 
 
-def render(grid_path: Path, log_paths: list[Path], output: Path, dates: tuple[str, str], provisional: bool = False) -> None:
-    if len(log_paths) < 2:
-        raise RenderError("at least two snapshot logs are required")
+def minimum_readings(path, cells, budgets):
+    # The minimum command selects the build-matched winner. Recover its exact
+    # nanoseconds and denominator kind from the source named in its TSV.
+    sources, readings = {}, {}
+    for line in path.read_text().splitlines():
+        cell, budget, _, arm, source = line.split("\t", 4)
+        if source not in sources:
+            sources[source] = load(Path(source), cells, budgets)[-1]
+        units = sources[source].get((cell, budget), [])
+        winners = [u for u in units if u["complete"] and u["failure"] is None and arm in u["medians_ns"]]
+        winner = min(winners, key=lambda u: u["medians_ns"][arm])
+        readings[cell, budget] = (arm, winner["medians_ns"][arm], winner["denominator_kind"])
+    return readings
+
+
+def presentations(grid, campaign, tower):
+    if campaign == "working":
+        config = json.loads(Path(__file__).with_name("offgrid.json").read_text())
+        working_towers = {f'{f["p"]}^{len(f["modulus"]) - 1}' for f in config if f.get("tower")}
+    cells = []
+    for cell in grid:
+        field = cell["workload"]["field"]
+        if campaign != "held-out" or field != tower:
+            cells.append({**cell, "source": cell["id"], "arm": "gf2"})
+        if (campaign == "held-out" and field == tower) or (campaign == "working" and field in working_towers):
+            cells.append({**cell, "id": cell["id"] + " (tower)", "source": cell["id"], "arm": "gf2-tower"})
+    if campaign == "held-out" and not any(c["arm"] == "gf2-tower" for c in cells):
+        raise RenderError(f"designated tower field {tower} absent from grid")
+    return cells
+
+
+def render(grid_path: Path, log_paths: list[Path], output: Path, dates: tuple[str, str],
+           provisional: bool = False, minimum: Path | None = None) -> None:
     grid_json = json.loads(grid_path.read_text(encoding="utf-8"))
     grid, budgets = grid_json["cells"], [b["budget"] for b in grid_json["budgets"]]
     by_workload = {canonical(cell["workload"]): cell["id"] for cell in grid}
-    labels, hosts, rows = [], [], {}
-    for index, path in enumerate(log_paths):
-        label, host, groups = load(path, by_workload, budgets)
+    snapshots = [load(path, by_workload, budgets) for path in log_paths]
+    campaigns = {s[2] for s in snapshots}
+    if len(campaigns) != 1:
+        raise RenderError("supply one campaign per render")
+    campaign, tower = campaigns.pop()
+    cells = presentations(grid, campaign, tower)
+    if campaign == "held-out":
+        budgets = ["one-core"]
+    minima = minimum_readings(minimum, by_workload, budgets) if minimum else None
+    labels, windows, rows = [], [], {}
+    for index, (label, host, _, groups) in enumerate(snapshots):
         labels.append(label)
-        hosts.append(host)
-        for cell in grid:
+        last = index == len(snapshots) - 1
+        date = dates[1] if last else dates[0] if index == 0 else None
+        window = f"{label} · {host}" + (f" · {date}" if date else "")
+        use_minimum = minima is not None and (index == 0 or last)
+        window += " · cross-window minimum" if use_minimum else " · same-window reference"
+        if last and provisional:
+            window += " · closure window has not run"
+        windows.append(window)
+        for cell in cells:
             for budget in budgets:
-                status, detail, unit = select(groups.get((cell["id"], budget), []))
+                key = (cell["source"], budget)
+                status, detail, unit = select(groups.get(key, []))
                 medians = unit["medians_ns"] if unit else {}
                 arm = unit["denominator_arm"] if unit else None
-                gf2_ns = medians.get("gf2")
+                kind = unit["denominator_kind"] if unit else None
+                ref_ns = medians.get(arm)
+                gf2_ns = medians.get(cell["arm"])
                 runtime_ns = medians.get("gf2-runtime")
+                if status in {"measured", "fallback", "no-reference"} and gf2_ns is None:
+                    status, detail = "missing", f'{cell["arm"]} median missing'
+                if status in {"measured", "fallback"} and use_minimum:
+                    arm, ref_ns, kind = minima[key]
+                    status = "fallback" if kind == "fallback" else "measured"
                 details = [detail] if detail else []
                 for check in unit["checks"] if unit else []:
                     outcome = check["outcome"]
-                    if check["arm"] in {"gf2", "gf2-runtime"} and outcome["status"] == "ineligible":
+                    if check["arm"] in {cell["arm"], "gf2-runtime"} and outcome["status"] == "ineligible":
                         details.append(f"{check['arm']} {outcome['reason']}")
-                rows[(index, cell["id"], budget)] = {
-                    "status": status, "detail": ", ".join(details), "gf2_ns": gf2_ns, "ref_ns": medians.get(arm),
-                    "ref_arm": arm, "kind": unit["denominator_kind"] if unit else None,
-                    "ratio": unit["ratio"] if status in {"measured", "fallback"} else None,
-                    "runtime_over_const": runtime_ns / gf2_ns if runtime_ns is not None and gf2_ns else None,
+                rows[index, cell["id"], budget] = {
+                    "status": status, "detail": ", ".join(details), "gf2_ns": gf2_ns, "ref_ns": ref_ns,
+                    "ref_arm": arm, "kind": kind, "ratio": gf2_ns / ref_ns if status in {"measured", "fallback"} else None,
+                    "runtime_over_const": runtime_ns / gf2_ns if cell["arm"] == "gf2" and runtime_ns is not None and gf2_ns else None,
                 }
     output.mkdir(parents=True, exist_ok=True)
-    windows = [(labels[0], dates[0], hosts[0]), (labels[-1], dates[1], hosts[-1])]
-    for budget in budgets:
-        for operation, regime in SERIES:
-            series_figure(series_data(grid, operation, regime, budget, rows, len(labels) - 1), windows, provisional, output / f"series-{operation}-{budget}.svg")
-        result_figure(result_data(grid, budget, rows, len(labels) - 1), windows, provisional, output / f"result-{budget}.svg")
-    (output / "cells.md").write_text(table(grid, budgets, rows, labels), encoding="utf-8")
+    if campaign == "frozen":
+        for budget in budgets:
+            for operation, regime in SERIES:
+                fields = series_data(cells, operation, regime, budget, rows, len(labels))
+                series_figure(fields, operation, budget, windows, output / f"series-{operation}-{budget}.svg")
+            result_figure(cells, [budget], rows, windows, "Frozen grid", output / f"result-{budget}.svg")
+    else:
+        result_figure(cells, budgets, rows, windows, campaign.capitalize() + " fields", output / f"{campaign}.svg")
+    (output / "cells.md").write_text(table(cells, budgets, rows, labels), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--grid", required=True, type=Path, help="frozen gfpn-fixture --list-json file")
+    parser.add_argument("--grid", required=True, type=Path, help="matching gfpn-fixture --list-json file")
+    parser.add_argument("--reference-minimum", type=Path, help="TSV from gfpn-compare minimum for the baseline and final snapshot")
     parser.add_argument("--out", required=True, type=Path, help="directory for the rendered outputs")
-    parser.add_argument("--baseline-date", required=True, help="benchmark-window date of the first log")
-    parser.add_argument("--now-date", required=True, help="benchmark-window date of the last log")
+    parser.add_argument("--baseline-date", help="benchmark-window date of the first log")
+    parser.add_argument("--now-date", help="benchmark-window date of the last log")
     parser.add_argument("--provisional", action="store_true", help="state that the last log is the current snapshot, not the closure window")
     parser.add_argument("logs", nargs="+", type=Path, help="execution.jsonl files in snapshot order")
     args = parser.parse_args(argv)
     try:
-        render(args.grid, args.logs, args.out, (args.baseline_date, args.now_date), args.provisional)
+        render(args.grid, args.logs, args.out, (args.baseline_date, args.now_date), args.provisional, args.reference_minimum)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"gfpn-compare render: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
