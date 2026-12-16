@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::grid::Grid;
 use crate::runner::{Carrier, Routes, RrefMode};
-use crate::{cells, find_cell, Budget, Cell, Operation, Result};
+use crate::{cells, find_cell, Budget, Cell, Field, Operation, Result};
 
 mod check;
 mod draw;
@@ -467,11 +467,13 @@ fn completed_rounds(unit: &Unit) -> usize {
         .count();
     unit.samples.len().checked_div(eligible).unwrap_or_default()
 }
-fn configuration(arms: &[ArmConfig], cpus: &CpuSet) -> serde_json::Value {
-    grid_configuration(arms, cpus, Grid::Frozen)
-}
 
-fn grid_configuration(arms: &[ArmConfig], cpus: &CpuSet, grid: Grid) -> serde_json::Value {
+fn configuration(
+    arms: &[ArmConfig],
+    cpus: &CpuSet,
+    grid: Grid,
+    held_out_tower: Option<Field>,
+) -> serde_json::Value {
     let mut config = serde_json::json!({
         "arms": arms,
         "grid": grid.cells(),
@@ -480,6 +482,9 @@ fn grid_configuration(arms: &[ArmConfig], cpus: &CpuSet, grid: Grid) -> serde_js
     });
     if grid == Grid::OffGrid {
         config["offgrid_sha256"] = serde_json::json!(Sha256Digest::of(crate::grid::OFF_GRID_BYTES));
+    }
+    if let Some(tower) = held_out_tower {
+        config["held_out_tower"] = serde_json::json!(tower);
     }
     config
 }
@@ -589,6 +594,15 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
     }
     Ok(arms)
 }
+
+fn selected_carriers(cell: Cell, held_out_tower: Option<Field>) -> &'static [Carrier] {
+    match held_out_tower {
+        None => Carrier::for_cell(cell),
+        Some(tower) if cell.field == tower => &[Carrier::Tower],
+        Some(_) => &[Carrier::Quotient],
+    }
+}
+
 fn variants(
     gf2: &Path,
     arms: &[ArmConfig],
@@ -596,6 +610,7 @@ fn variants(
     budget: Budget,
     cpus: &CpuSet,
     cell: Cell,
+    carriers: &[Carrier],
 ) -> Vec<Variant> {
     let frozen = Grid::for_field(cell.field) == Grid::Frozen;
     let cell_id = cell.id();
@@ -603,7 +618,7 @@ fn variants(
     let field = parts.next().expect("cell id has a field");
     let operation = parts.next().expect("cell id has an operation");
     let pair = format!("{operation}/{field}");
-    let mut result: Vec<_> = Carrier::for_cell(cell)
+    let mut result: Vec<_> = carriers
         .iter()
         .map(|&carrier| {
             let mut command = vec![gf2.to_string_lossy().into_owned()];
@@ -1599,6 +1614,7 @@ impl Engine<'_> {
 struct Request {
     mode: Mode,
     grid: Grid,
+    held_out_tower: Option<Field>,
     snapshot: Snapshot,
     selected: Vec<Cell>,
     budgets: Vec<Budget>,
@@ -1607,7 +1623,7 @@ struct Request {
 impl Request {
     fn parse(args: &[String]) -> Result<Self> {
         let [command, label, tail @ ..] = args else {
-            return Err("usage: gfpn-compare draw --seed SEED [--list] | minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid] [--deadline-s N]".into());
+            return Err("usage: gfpn-compare draw --seed SEED [--list] | minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid | --held-out TOWER_FIELD] [--deadline-s N]".into());
         };
         match command.as_str() {
             "indicate" => {
@@ -1636,6 +1652,7 @@ impl Request {
                 Ok(Self {
                     mode: Mode::Indication,
                     grid,
+                    held_out_tower: None,
                     snapshot: Snapshot::parse("indication".into())?,
                     selected: vec![cell],
                     budgets: vec![budget],
@@ -1644,28 +1661,43 @@ impl Request {
             }
             "window" => {
                 let (mut grid, mut deadline_s) = (None, None);
+                let mut held_out_tower = None;
                 for pair in tail.chunks(2) {
                     match pair {
                         [flag, value] if flag == "--grid" && grid.is_none() => {
                             grid = Some(Grid::parse(value)?);
                         }
+                        [flag, name] if flag == "--held-out" && grid.is_none() => {
+                            grid = Some(Grid::OffGrid);
+                            let tower = Field::OFF_GRID
+                                .iter()
+                                .copied()
+                                .find(|f| f.has_tower() && f.spec().name == *name)
+                                .ok_or_else(|| format!("no configured tower carrier for {name}"))?;
+                            held_out_tower = Some(tower);
+                        }
                         [flag, value] if flag == "--deadline-s" && deadline_s.is_none() => {
                             deadline_s = Some(value.parse()?);
                         }
-                        _ => return Err("expected --grid frozen|offgrid or --deadline-s N".into()),
+                        _ => return Err("expected --grid frozen|offgrid, --held-out TOWER_FIELD or --deadline-s N".into()),
                     }
                 }
                 let grid = grid.unwrap_or_default();
                 Ok(Self {
                     mode: Mode::Window,
                     grid,
+                    held_out_tower,
                     snapshot: if label == "indication" {
                         return Err("snapshot label indication is reserved for indications".into());
                     } else {
                         Snapshot::parse(label.clone())?
                     },
                     selected: grid.cells(),
-                    budgets: Budget::ALL.to_vec(),
+                    budgets: if held_out_tower.is_some() {
+                        vec![Budget::OneCore]
+                    } else {
+                        Budget::ALL.to_vec()
+                    },
                     deadline_s: deadline_s.unwrap_or(8 * 60 * 60),
                 })
             }
@@ -1682,6 +1714,8 @@ impl Request {
 /// lists capability and eligibility on the configured fields. Indications use prebuilt
 /// sibling binaries. Window mode requires
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
+/// `window SNAPSHOT --held-out TOWER_FIELD` runs the off-grid cells on one
+/// core, using the tower carrier for that field and the flat carrier elsewhere.
 ///
 /// # Errors
 /// Returns argument, IO, deadline or failed-unit errors.
@@ -1703,6 +1737,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     let Request {
         mode,
         grid,
+        held_out_tower,
         snapshot,
         selected,
         budgets,
@@ -1730,10 +1765,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         },
         Mode::Window => CpuSet::current()?,
     };
-    let configuration = match grid {
-        Grid::Frozen => configuration(&arms, &cpus),
-        Grid::OffGrid => grid_configuration(&arms, &cpus, grid),
-    };
+    let configuration = configuration(&arms, &cpus, grid, held_out_tower);
     let run = RunRecord::observe(
         &root,
         Sha256Digest::of(&serde_json::to_vec(&configuration)?),
@@ -1808,6 +1840,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     fs::create_dir_all(&workspace)?;
     let mut failures = 0;
     for cell in selected {
+        let carriers = selected_carriers(cell, held_out_tower);
         for &budget in &budgets {
             if Instant::now() >= deadline {
                 return Err("deadline exceeded; units remain; log is resumable".into());
@@ -1870,7 +1903,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                 Engine {
                     log: &mut log,
                     identity: &identity,
-                    variants: variants(&gf2, &arms, &identity, budget, &cpus, cell),
+                    variants: variants(&gf2, &arms, &identity, budget, &cpus, cell, carriers),
                     affinity: cpus.affinity(budget),
                     mode,
                     deadline: ChildDeadline::Wall(deadline),
@@ -1897,7 +1930,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                     } else {
                         " reference-checks=none-completed"
                     };
-                for &carrier in Carrier::for_cell(cell) {
+                for &carrier in carriers {
                     let arm = ArmName(carrier.arm_name().into());
                     let ratio = unit
                         .ratio_for(&arm)

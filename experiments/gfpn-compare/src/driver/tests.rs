@@ -177,6 +177,7 @@ print(json.dumps(reply))
             Budget::OneCore,
             &self.cpus,
             self.cell,
+            Carrier::for_cell(self.cell),
         );
         result[0] = gf2;
         result
@@ -298,7 +299,7 @@ fn window_configuration_encoding_is_pinned() {
     let arms_file = include_str!("../../arms.json").replace("${GF2_EXT_ROOT}", "./fixed-root");
     let arms = arm_configs(arms_file.as_bytes()).unwrap();
     let cpus = CpuSet::parse("2,4-5").unwrap();
-    let encoding = serde_json::to_vec(&configuration(&arms, &cpus)).unwrap();
+    let encoding = serde_json::to_vec(&configuration(&arms, &cpus, Grid::Frozen, None)).unwrap();
     let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
     assert_eq!(
         digest,
@@ -318,6 +319,7 @@ fn transform_arm_is_informative_on_frozen_rref_cells() {
                 budget,
                 &harness.cpus,
                 cell,
+                Carrier::for_cell(cell),
             );
             let transform = arms
                 .iter()
@@ -398,8 +400,9 @@ fn off_grid_selection_has_its_own_snapshot_and_configuration() {
     assert_eq!(indication.budgets, [Budget::CoreSet]);
 
     let cpus = CpuSet::parse("2,4-5").unwrap();
-    let frozen_config = configuration(&[], &cpus);
-    let off_grid_config = grid_configuration(&[], &cpus, Grid::OffGrid);
+    let frozen_config = configuration(&[], &cpus, frozen.grid, frozen.held_out_tower);
+    let off_grid_config = configuration(&[], &cpus, off_grid.grid, off_grid.held_out_tower);
+    assert!(off_grid_config.get("held_out_tower").is_none());
     assert_eq!(
         frozen_config["grid"],
         serde_json::to_value(frozen.selected).unwrap()
@@ -428,6 +431,117 @@ fn tower_field() -> Field {
 }
 
 #[test]
+fn held_out_window_covers_every_off_grid_cell_only_on_one_core() {
+    let tower = tower_field().spec().name;
+    let request = Request::parse(
+        &[
+            "window",
+            "closure",
+            "--held-out",
+            &tower,
+            "--deadline-s",
+            "42",
+        ]
+        .map(String::from),
+    )
+    .unwrap();
+    assert_eq!(request.grid, Grid::OffGrid);
+    assert_eq!(request.held_out_tower, Some(tower_field()));
+    assert_eq!(request.selected, Grid::OffGrid.cells());
+    assert_eq!(request.budgets, [Budget::OneCore]);
+    assert_eq!(request.deadline_s, 42);
+    for grid in ["frozen", "offgrid"] {
+        let ordinary =
+            Request::parse(&["window", "closure", "--grid", grid].map(String::from)).unwrap();
+        assert_eq!(ordinary.budgets, Budget::ALL);
+        assert!(Request::parse(
+            &["window", "closure", "--grid", grid, "--held-out", &tower].map(String::from)
+        )
+        .is_err());
+    }
+    let flat = Field::OFF_GRID.iter().find(|f| !f.has_tower()).unwrap();
+    // Simulate a different designation even with only one tower fixture.
+    let tower_cell = request
+        .selected
+        .iter()
+        .find(|c| c.field == tower_field())
+        .unwrap();
+    assert!(matches!(
+        selected_carriers(*tower_cell, Some(*flat)),
+        [Carrier::Quotient]
+    ));
+    for invalid in ["unknown", &flat.spec().name] {
+        assert!(
+            Request::parse(&["window", "closure", "--held-out", invalid].map(String::from))
+                .is_err()
+        );
+    }
+}
+
+fn held_out_trial(h: &mut Harness, gf2: &str, reference: &str) -> Unit {
+    let arm = h.stub("gf2", gf2, &[1, 5]);
+    let mut arms = variants(
+        Path::new(&arm.command[0]),
+        &[],
+        &h.identity,
+        Budget::OneCore,
+        &h.cpus,
+        h.cell,
+        selected_carriers(h.cell, Some(tower_field())),
+    );
+    arms.push(h.stub("reference", reference, &[1, 20]));
+    h.measure(arms)
+}
+
+#[test]
+fn held_out_tower_rounds_and_reuse_are_specific_to_the_selection() {
+    let tower = tower_field();
+    let mut h = Harness::for_field(Operation::Gemm, tower);
+    let digest = |selection| {
+        let config = configuration(&[], &h.cpus, Grid::OffGrid, selection);
+        assert_eq!(config["held_out_tower"], serde_json::json!(selection));
+        Sha256Digest::of(&serde_json::to_vec(&config).unwrap())
+    };
+    let ordinary = digest(None);
+    h.identity.configuration_sha256 = digest(Some(tower));
+    let unit = held_out_trial(&mut h, "good", "good");
+    assert_eq!(completed_rounds(&unit), 5);
+    assert_eq!(unit.ratio, Some(0.25));
+    let events = h.events();
+    let resumed = reusable(&events, h.cell, Budget::OneCore, &h.identity).unwrap();
+    assert_eq!(resumed.medians_ns[&ArmName("gf2-tower".into())], 5.);
+    h.identity.configuration_sha256 = ordinary;
+    assert!(reusable(&events, h.cell, Budget::OneCore, &h.identity).is_none());
+}
+
+#[test]
+fn held_out_logs_an_unavailable_reference_and_a_failed_tower() {
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
+    held_out_trial(&mut h, "good", "ineligible");
+    held_out_trial(&mut h, "ineligible", "good");
+    let units: Vec<_> = h
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Unit { unit } => Some(unit),
+            _ => None,
+        })
+        .collect();
+    let [missing, failed] = units.as_slice() else {
+        panic!("missing held-out unit")
+    };
+    assert_eq!(missing.ratio, None);
+    assert!(matches!(
+        missing.checks[1].outcome,
+        Check::Ineligible { .. }
+    ));
+    assert_eq!(completed_rounds(missing), 5);
+    assert_eq!(failed.checks[0].arm.0, "gf2-tower");
+    assert!(failed.failure.is_some());
+    assert!(!failed.complete);
+}
+
+#[test]
 fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
     let arms_file = include_str!("../../arms.json").replace("${GF2_EXT_ROOT}", "./fixed-root");
     let arms = arm_configs(arms_file.as_bytes()).unwrap();
@@ -445,8 +559,39 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
     }));
     let cpus = CpuSet::parse("2-5").unwrap();
     for cell in Grid::OffGrid.cells() {
+        let held = variants(
+            Path::new("gf2"),
+            &arms,
+            &h.identity,
+            Budget::OneCore,
+            &cpus,
+            cell,
+            selected_carriers(cell, Some(h.cell.field)),
+        );
+        assert_eq!(held.len(), 1 + arms.len());
+        assert!(held
+            .iter()
+            .all(|v| v.workers == Some(1) && v.unavailable.is_none()));
+        assert!(held[0].reference.is_none());
+        if cell.field == h.cell.field {
+            assert_eq!(held[0].command, ["gf2", "--carrier", "tower"]);
+        } else {
+            assert_eq!(held[0].command, ["gf2"]);
+        }
+        assert!(held[1..]
+            .iter()
+            .zip(&arms)
+            .all(|(v, a)| v.reference.as_ref() == Some(&a.name)));
         for &budget in Budget::ALL {
-            let variants = variants(Path::new("gf2"), &arms, &h.identity, budget, &cpus, cell);
+            let variants = variants(
+                Path::new("gf2"),
+                &arms,
+                &h.identity,
+                budget,
+                &cpus,
+                cell,
+                selected_carriers(cell, None),
+            );
             let (gf2, references) = variants.split_at(if cell.field.has_tower() { 3 } else { 2 });
             assert_eq!(gf2[0].name.0, "gf2");
             if cell.field.has_tower() {
@@ -1579,6 +1724,7 @@ fn fallback_denominator_and_budget_variants() {
         Budget::CoreSet,
         &CpuSet::parse("2-5").unwrap(),
         h.cell,
+        Carrier::for_cell(h.cell),
     );
     assert_eq!(
         arms.iter().map(|a| a.workers).collect::<Vec<_>>(),
@@ -1600,6 +1746,7 @@ fn fallback_denominator_and_budget_variants() {
         Budget::OneCore,
         &h.cpus,
         dense,
+        Carrier::for_cell(dense),
     );
     assert!(arms[1]
         .unavailable
