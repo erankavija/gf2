@@ -623,9 +623,7 @@ support::fresh_tuning_test!(binary_elimination_is_independent_of_row_partition, 
     use std::num::NonZeroUsize;
 
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors
-        .gemm
-        .with_gf256_gemm_row_grain(NonZeroUsize::new(3));
+    selectors.gemm = selectors.gemm.with_gemm_row_grain(NonZeroUsize::new(3));
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))

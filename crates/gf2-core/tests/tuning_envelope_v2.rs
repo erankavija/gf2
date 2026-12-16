@@ -1137,29 +1137,11 @@ fn core_codec_rejects_compiled_choices_as_profile_keys() {
 }
 
 #[test]
-fn m31_gemm_row_grain_round_trips_and_rejects_zero() {
-    let body = |rows| {
-        serde_json::from_value(serde_json::json!({"gemm": {"m31_gemm_row_grain": rows}})).unwrap()
-    };
-    let input: CanonicalValue = body(3);
-    let section = CoreTuningCodec::decode_body(input.clone()).unwrap();
-    assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), input);
-    assert!(matches!(
-        CoreTuningCodec::decode_body(body(0)),
-        Err(SectionError::SelectorOutOfRange {
-            family: "gemm",
-            field: "m31_gemm_row_grain",
-            value: 0
-        })
-    ));
-}
-
-#[test]
-fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
+fn gemm_overrides_preserve_partial_profiles_and_reject_zero() {
     use std::num::NonZeroUsize;
 
     for (name, value, expected) in [
-        ("gf256_gemm_row_grain", 3, [Some(3), None, None]),
+        ("gemm_row_grain", 3, [Some(3), None, None]),
         ("gf256_gemm_padding_lines", 5, [None, Some(5), None]),
         ("sliced_karatsuba_min_order", 64, [None, None, Some(64)]),
     ] {
@@ -1170,7 +1152,7 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
         let gemm = section.gemm();
         assert_eq!(
             [
-                gemm.gf256_gemm_row_grain(),
+                gemm.gemm_row_grain(),
                 gemm.gf256_gemm_padding_lines(),
                 gemm.sliced_karatsuba_min_order(),
             ],
@@ -1186,7 +1168,7 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.gemm = selectors
         .gemm
-        .with_gf256_gemm_row_grain(NonZeroUsize::new(3))
+        .with_gemm_row_grain(NonZeroUsize::new(3))
         .with_gf256_gemm_padding_lines(NonZeroUsize::new(5))
         .with_sliced_karatsuba_min_order(NonZeroUsize::new(usize::MAX));
     let section = CoreTuning::from_selectors(selectors);
@@ -1286,7 +1268,7 @@ fn panel_gemm_selectors_round_trip_independently() {
         let mut selectors = CoreTuning::CONSERVATIVE.selectors().clone();
         selectors.gemm = selectors
             .gemm
-            .with_gf256_gemm_row_grain(NonZeroUsize::new(bytes))
+            .with_gemm_row_grain(NonZeroUsize::new(bytes))
             .with_gf256_gemm_padding_lines(NonZeroUsize::new(2))
             .with_panel_parallel_batch_cap(NonZeroUsize::new(4))
             .with_panel_parallel_min_vector_chunks(Some(0))

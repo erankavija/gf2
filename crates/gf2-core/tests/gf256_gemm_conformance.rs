@@ -585,7 +585,7 @@ support::fresh_tuning_test!(
         let mut selectors = CoreSelectors::CONSERVATIVE;
         selectors.gemm = selectors
             .gemm
-            .with_gf256_gemm_row_grain(NonZeroUsize::new(7))
+            .with_gemm_row_grain(NonZeroUsize::new(7))
             .with_gf256_gemm_padding_lines(NonZeroUsize::new(3));
         tuning::install(support::prepared_core(CoreTuning::from_selectors(
             selectors,

@@ -295,7 +295,7 @@ impl GemmPlan {
             selectors.gf256_gemm_padding_lines(),
         );
         #[cfg(all(feature = "parallel", not(verify_lean)))]
-        let grain = row_grain(shape, blocking, strip, selectors.gf256_gemm_row_grain());
+        let grain = row_grain(shape, blocking, strip, selectors.gemm_row_grain());
         #[cfg(any(not(feature = "parallel"), verify_lean))]
         let grain = shape.m;
         Self {
@@ -749,6 +749,44 @@ mod tests {
 
     fn split_tables(key: u8) -> &'static Gf256SplitTables {
         permit(true).unwrap().byte_products(8, key)
+    }
+
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    mod installed_rows {
+        use super::*;
+        use crate::compute::field::run_in_dedicated_parallel_pool;
+        use crate::tuning::{self, CoreSelectors, CoreTuning};
+
+        mod support {
+            use crate as gf2_core;
+            include!("../../tests/support/core_tuning.rs");
+        }
+
+        support::fresh_tuning_test!(shared_gemm_grain_partitions_both_kernels, {
+            let mut selectors = CoreSelectors::CONSERVATIVE;
+            selectors.gemm = selectors.gemm.with_gemm_row_grain(NonZeroUsize::new(7));
+            tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                selectors,
+            )))
+            .unwrap();
+            let shape = GemmShape { m: 19, k: 3, n: 5 };
+            let plan = || GemmPlan::new(&shape, Gf256GemmBlocking::structural(), false);
+            run_in_dedicated_parallel_pool(1, || assert_eq!(plan().grain, shape.m));
+            run_in_dedicated_parallel_pool(3, || {
+                assert_eq!(plan().grain, 7);
+                #[cfg(feature = "simd")]
+                if gf2_kernels_simd::mersenne::detect().is_some() {
+                    use crate::gfp::{simd_ops::m31_rows_fill_pool, Fp};
+                    // Seven rows give a third task only after the fourteenth row.
+                    let fills = |m| m31_rows_fill_pool::<Fp<2147483647>>((m, shape.k, shape.n), 3);
+                    assert!(!fills(14));
+                    assert!(fills(15));
+                }
+                crate::field::panel_gemm::with_base_batch(false, 2, || {
+                    assert_eq!(plan().grain, shape.m);
+                });
+            });
+        });
     }
 
     /// Independent schoolbook oracle: the carry-less product of two bytes,

@@ -1116,7 +1116,7 @@ mod m31_rows {
             let mut selectors = CoreSelectors::CONSERVATIVE;
             selectors.gemm = selectors
                 .gemm
-                .with_m31_gemm_row_grain(std::num::NonZeroUsize::new(3));
+                .with_gemm_row_grain(std::num::NonZeroUsize::new(3));
             tuning::install(support::prepared_core(CoreTuning::from_selectors(
                 selectors,
             )))

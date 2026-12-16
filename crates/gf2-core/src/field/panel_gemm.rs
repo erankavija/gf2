@@ -312,7 +312,7 @@ fn concurrent_kernel<B: FiniteField>(
         if d == 2
             && algorithm == PanelAlgorithm::Karatsuba
             && minimum == 2
-            && gemm.m31_gemm_row_grain().is_none()
+            && gemm.gemm_row_grain().is_none()
             && workers / products < 2
             && !workers.is_multiple_of(products)
             && crate::gfp::simd_ops::m31_rows_fill_pool::<B>(shape, workers)
@@ -1409,7 +1409,7 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// With the default minimum and row grain, degree-two Karatsuba over
 /// Mersenne-31 runs successive products across the full pool if the row
 /// chunks fill it and an uneven batch would give each product fewer than
-/// two workers. An explicit [row grain](crate::tuning::GemmSelectors::with_m31_gemm_row_grain)
+/// two workers. An explicit [row grain](crate::tuning::GemmSelectors::with_gemm_row_grain)
 /// keeps independent products concurrent whenever the minimum is met.
 /// Point evaluation and coefficient folding also use the pool when the larger
 /// base operand panel reaches the private L2 capacity, or the override in

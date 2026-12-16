@@ -316,10 +316,8 @@ pub enum ProfileField {
     WinogradMinDim,
     /// The minimum number of simultaneously runnable panel products.
     PanelParallelMinProducts,
-    /// Output rows per Mersenne-31 GEMM task.
-    M31GemmRowGrain,
-    /// Output rows per GF(2^8) GEMM task.
-    Gf256GemmRowGrain,
+    /// Requested output rows per GF(2^8) or Mersenne-31 GEMM task.
+    GemmRowGrain,
     /// Extra L2 lines per aligned GF(2^8) right operand row.
     Gf256GemmPaddingLines,
     /// The minimum dimension for bit-sliced binary extension products.
@@ -405,8 +403,7 @@ impl ProfileField {
             Self::TrsmPanelRows => "trsm_panel_rows",
             Self::WinogradMinDim => "winograd_min_dim",
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
-            Self::M31GemmRowGrain => "m31_gemm_row_grain",
-            Self::Gf256GemmRowGrain => "gf256_gemm_row_grain",
+            Self::GemmRowGrain => "gemm_row_grain",
             Self::Gf256GemmPaddingLines => "gf256_gemm_padding_lines",
             Self::SlicedKaratsubaMinOrder => "sliced_karatsuba_min_order",
             Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
@@ -1406,8 +1403,7 @@ pub struct GemmSelectors {
     gf251_route: Gf251GemmRoute,
     byte_prime_register_block: bool,
     skinny_output: SkinnyOutputGemm,
-    m31_gemm_row_grain: Option<NonZeroUsize>,
-    gf256_gemm_row_grain: Option<NonZeroUsize>,
+    gemm_row_grain: Option<NonZeroUsize>,
     gf256_gemm_padding_lines: Option<NonZeroUsize>,
     sliced_karatsuba_min_order: Option<NonZeroUsize>,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
@@ -1506,35 +1502,23 @@ impl GemmSelectors {
         self.skinny_output
     }
 
-    /// Sets rows per Mersenne-31 GEMM task. With `None`, the kernel tile,
-    /// cache work and the caller's pool set the grain. Set an explicit grain
-    /// to keep quadratic Karatsuba products concurrent whenever the
-    /// [minimum](Self::with_panel_parallel_min_products) is met. An enclosing batch
-    /// limits the task count to the product's share of the pool even with
-    /// an explicit grain. A single worker always runs serially.
+    /// Requests output rows per task for GF(2^8) byte and Mersenne-31 products.
+    /// With `None`, byte products use the blocking, shape and pool width,
+    /// while Mersenne-31 uses the kernel tile, cache work and pool width.
+    /// A single worker always runs serially. Inside a parallel product batch,
+    /// byte products stay serial and Mersenne-31 uses at most its worker share.
+    /// An explicit grain keeps quadratic Mersenne-31 Karatsuba products
+    /// concurrent when the [minimum](Self::with_panel_parallel_min_products)
+    /// is met.
     #[must_use]
-    pub fn with_m31_gemm_row_grain(mut self, rows: Option<NonZeroUsize>) -> Self {
-        self.m31_gemm_row_grain = rows;
+    pub fn with_gemm_row_grain(mut self, rows: Option<NonZeroUsize>) -> Self {
+        self.gemm_row_grain = rows;
         self
     }
 
-    /// Output rows per Mersenne-31 GEMM task if explicitly requested.
-    pub fn m31_gemm_row_grain(&self) -> Option<NonZeroUsize> {
-        self.m31_gemm_row_grain
-    }
-
-    /// Sets the output rows per task for GF(2^8) byte products. With
-    /// `None`, the blocking, shape and pool width determine the grain.
-    /// A single worker or an enclosing base-product batch stays serial.
-    #[must_use]
-    pub fn with_gf256_gemm_row_grain(mut self, rows: Option<NonZeroUsize>) -> Self {
-        self.gf256_gemm_row_grain = rows;
-        self
-    }
-
-    /// Output rows per GF(2^8) GEMM task if explicitly requested.
-    pub fn gf256_gemm_row_grain(&self) -> Option<NonZeroUsize> {
-        self.gf256_gemm_row_grain
+    /// Requested output rows per task for byte and Mersenne-31 GEMM.
+    pub fn gemm_row_grain(&self) -> Option<NonZeroUsize> {
+        self.gemm_row_grain
     }
 
     /// Requests extra L2 lines per aligned GF(2^8) right operand row.
@@ -2106,8 +2090,7 @@ impl CoreSelectors {
             gf251_route: Gf251GemmRoute::Auto,
             byte_prime_register_block: false,
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
-            m31_gemm_row_grain: None,
-            gf256_gemm_row_grain: None,
+            gemm_row_grain: None,
             gf256_gemm_padding_lines: None,
             sliced_karatsuba_min_order: None,
             panel_parallel_batch_cap: None,
@@ -2361,8 +2344,7 @@ impl CorePresence {
         ..Self::CONSERVATIVE
     };
 
-    const M31_GEMM_ROW_GRAIN: u128 = 1 << 71;
-    const GF256_GEMM_ROW_GRAIN: u128 = 1 << 68;
+    const GEMM_ROW_GRAIN: u128 = 1 << 68;
     const GF256_GEMM_PADDING_LINES: u128 = 1 << 69;
     const SLICED_KARATSUBA_MIN_ORDER: u128 = 1 << 70;
     const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
@@ -2380,11 +2362,8 @@ impl CorePresence {
         if selectors.bit_backend.simd_min_words.is_some() {
             presence.fields |= Self::SIMD_MIN_WORDS;
         }
-        if gemm.m31_gemm_row_grain.is_some() {
-            presence.fields |= Self::M31_GEMM_ROW_GRAIN;
-        }
-        if gemm.gf256_gemm_row_grain.is_some() {
-            presence.fields |= Self::GF256_GEMM_ROW_GRAIN;
+        if gemm.gemm_row_grain.is_some() {
+            presence.fields |= Self::GEMM_ROW_GRAIN;
         }
         if gemm.gf256_gemm_padding_lines.is_some() {
             presence.fields |= Self::GF256_GEMM_PADDING_LINES;
@@ -2803,14 +2782,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             slab_bytes: section_optional(gemm.skinny_output_slab_bytes)?
                 .and_then(NonZeroUsize::new),
         })
-        .with_m31_gemm_row_grain(positive(
-            gemm.m31_gemm_row_grain,
-            ProfileField::M31GemmRowGrain,
-        )?)
-        .with_gf256_gemm_row_grain(positive(
-            gemm.gf256_gemm_row_grain,
-            ProfileField::Gf256GemmRowGrain,
-        )?)
+        .with_gemm_row_grain(positive(gemm.gemm_row_grain, ProfileField::GemmRowGrain)?)
         .with_gf256_gemm_padding_lines(positive(
             gemm.gf256_gemm_padding_lines,
             ProfileField::Gf256GemmPaddingLines,
@@ -3147,8 +3119,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             montgomery_min_operand_bytes => 1 << 48,
             montgomery_panel_group => 1 << 49,
             montgomery_digit_width => 1 << 50,
-            m31_gemm_row_grain => CorePresence::M31_GEMM_ROW_GRAIN,
-            gf256_gemm_row_grain => CorePresence::GF256_GEMM_ROW_GRAIN,
+            gemm_row_grain => CorePresence::GEMM_ROW_GRAIN,
             gf256_gemm_padding_lines => CorePresence::GF256_GEMM_PADDING_LINES,
             sliced_karatsuba_min_order => CorePresence::SLICED_KARATSUBA_MIN_ORDER,
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
@@ -3316,8 +3287,7 @@ fn encode_core_body(
             "montgomery_min_operand_bytes" => 1 << 48 => selectors.gemm.montgomery.min_operand_bytes.map_or(0, std::num::NonZeroUsize::get),
             "montgomery_panel_group" => 1 << 49 => selectors.gemm.montgomery.panel_group.map_or(0, std::num::NonZeroUsize::get),
             "montgomery_digit_width" => 1 << 50 => selectors.gemm.montgomery.digit_width.map_or(0, |v| v.get() as usize),
-            "m31_gemm_row_grain" => CorePresence::M31_GEMM_ROW_GRAIN => selectors.gemm.m31_gemm_row_grain.expect("declared rows"),
-            "gf256_gemm_row_grain" => CorePresence::GF256_GEMM_ROW_GRAIN => selectors.gemm.gf256_gemm_row_grain.expect("declared rows"),
+            "gemm_row_grain" => CorePresence::GEMM_ROW_GRAIN => selectors.gemm.gemm_row_grain.expect("declared rows"),
             "gf256_gemm_padding_lines" => CorePresence::GF256_GEMM_PADDING_LINES => selectors.gemm.gf256_gemm_padding_lines.expect("declared lines"),
             "sliced_karatsuba_min_order" => CorePresence::SLICED_KARATSUBA_MIN_ORDER => selectors.gemm.sliced_karatsuba_min_order.expect("declared minimum order"),
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
@@ -3612,8 +3582,7 @@ struct JsonGemm {
     montgomery_min_operand_bytes: Present<usize>,
     montgomery_panel_group: Present<usize>,
     montgomery_digit_width: Present<u32>,
-    m31_gemm_row_grain: Present<usize>,
-    gf256_gemm_row_grain: Present<usize>,
+    gemm_row_grain: Present<usize>,
     gf256_gemm_padding_lines: Present<usize>,
     sliced_karatsuba_min_order: Present<usize>,
     panel_parallel_batch_cap: Present<usize>,
