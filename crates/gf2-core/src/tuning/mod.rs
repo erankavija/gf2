@@ -235,8 +235,6 @@ pub enum ProfileFamily {
     Ple,
     /// The GEMM selector family.
     Gemm,
-    /// The field-vector selector family.
-    FieldVec,
     /// The characteristic-polynomial selector family.
     Charpoly,
     /// The polynomial selector family.
@@ -266,7 +264,6 @@ impl ProfileFamily {
             Self::Triangular => "triangular",
             Self::Ple => "ple",
             Self::Gemm => "gemm",
-            Self::FieldVec => "field_vec",
             Self::Charpoly => "charpoly",
             Self::Polynomial => "polynomial",
             Self::PrimeRoute => "prime_route",
@@ -291,8 +288,6 @@ pub enum ProfileField {
     SubproductMinLen,
     /// The fast interpolation point-count threshold.
     InterpolateFastMinPoints,
-    /// The matrix-vector SIMD word-count threshold.
-    MatvecSimdMinWords,
     /// The simple-transpose block-count ceiling.
     TransposeSimpleMaxBlocks,
     /// The transpose macro-tile block extent.
@@ -345,16 +340,10 @@ pub enum ProfileField {
     PanelU16LaneMaxCols,
     /// The blocked PLE back-substitution dimension threshold.
     BlockedBackSubMinDim,
-    /// The GEMM row-tile extent.
-    RowTile,
-    /// The GEMM column-tile extent.
-    ColTile,
     /// The small-prime GEMM row-panel width.
     ByteRowPanelCols,
     /// The GEMM AXPY fast-path volume threshold.
     AxpyFastPathMinVolume,
-    /// The field-vector dot-product chunk extent.
-    DotChunkLen,
     /// The Keller-Gehrig dimension threshold.
     KellerGehrigMinDim,
     /// The minimal-polynomial early-stop confidence margin.
@@ -402,7 +391,6 @@ impl ProfileField {
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
             Self::InterpolateFastMinPoints => "interpolate_fast_min_points",
-            Self::MatvecSimdMinWords => "matvec_simd_min_words",
             Self::TransposeSimpleMaxBlocks => "transpose_simple_max_blocks",
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
             Self::ParallelMinLen => "parallel_min_len",
@@ -427,11 +415,8 @@ impl ProfileField {
             Self::PanelByteLaneMaxCols => "panel_byte_lane_max_cols",
             Self::PanelU16LaneMaxCols => "panel_u16_lane_max_cols",
             Self::BlockedBackSubMinDim => "blocked_back_sub_min_dim",
-            Self::RowTile => "row_tile",
-            Self::ColTile => "col_tile",
             Self::ByteRowPanelCols => "byte_row_panel_cols",
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
-            Self::DotChunkLen => "dot_chunk_len",
             Self::KellerGehrigMinDim => "keller_gehrig_min_dim",
             Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
             Self::F32MinPrime => "f32_min_prime",
@@ -731,7 +716,6 @@ impl PolynomialSelectors {
 /// Selector values for bit-matrix algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BitMatrixSelectors {
-    matvec_simd_min_words: usize,
     transpose_simple_max_blocks: usize,
     transpose_macro_tile_blocks: usize,
 }
@@ -745,7 +729,6 @@ impl BitMatrixSelectors {
     /// `transpose_macro_tile_blocks` is zero because the macro-tile walk must
     /// advance by at least one block.
     pub fn try_new(
-        matvec_simd_min_words: usize,
         transpose_simple_max_blocks: usize,
         transpose_macro_tile_blocks: usize,
     ) -> Result<Self, ProfileError> {
@@ -757,15 +740,9 @@ impl BitMatrixSelectors {
             ));
         }
         Ok(Self {
-            matvec_simd_min_words,
             transpose_simple_max_blocks,
             transpose_macro_tile_blocks,
         })
-    }
-
-    /// Returns the minimum word count for matrix-vector SIMD.
-    pub fn matvec_simd_min_words(&self) -> usize {
-        self.matvec_simd_min_words
     }
 
     /// Returns the maximum block count for simple transpose.
@@ -1422,8 +1399,6 @@ fn skinny_output_admission_checks_shape_budget_and_overflow() {
 /// Selector values for finite-field GEMM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GemmSelectors {
-    row_tile: usize,
-    col_tile: usize,
     axpy_fast_path_min_volume: usize,
     winograd_min_dim: usize,
     panel_parallel_min_products: usize,
@@ -1444,36 +1419,13 @@ pub struct GemmSelectors {
 }
 
 impl GemmSelectors {
-    /// Builds a validated GEMM selector family.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when `row_tile` or
-    /// `col_tile` is zero because blocked loop steps must be positive.
+    /// Sets the AXPY and Winograd thresholds. Both admit every `usize` value.
     pub fn try_new(
-        row_tile: usize,
-        col_tile: usize,
         axpy_fast_path_min_volume: usize,
         winograd_min_dim: usize,
     ) -> Result<Self, ProfileError> {
-        if row_tile == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Gemm,
-                ProfileField::RowTile,
-                row_tile as u64,
-            ));
-        }
-        if col_tile == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Gemm,
-                ProfileField::ColTile,
-                col_tile as u64,
-            ));
-        }
         Ok(Self {
             montgomery: MontgomeryGemm::STRUCTURAL,
-            row_tile,
-            col_tile,
             axpy_fast_path_min_volume,
             winograd_min_dim,
             ..CoreSelectors::CONSERVATIVE.gemm
@@ -1717,16 +1669,6 @@ impl GemmSelectors {
         self.panel_signed_owned_finish
     }
 
-    /// Returns the GEMM row-tile extent.
-    pub fn row_tile(&self) -> usize {
-        self.row_tile
-    }
-
-    /// Returns the GEMM column-tile extent.
-    pub fn col_tile(&self) -> usize {
-        self.col_tile
-    }
-
     /// Returns the minimum volume for the GEMM AXPY fast path.
     pub fn axpy_fast_path_min_volume(&self) -> usize {
         self.axpy_fast_path_min_volume
@@ -1735,36 +1677,6 @@ impl GemmSelectors {
     /// Returns the minimum dimension for the Winograd GEMM path.
     pub fn winograd_min_dim(&self) -> usize {
         self.winograd_min_dim
-    }
-}
-
-/// Selector values for field-vector operations.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FieldVecSelectors {
-    dot_chunk_len: usize,
-}
-
-impl FieldVecSelectors {
-    /// Builds a validated field-vector selector family.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when `dot_chunk_len` is
-    /// zero because the vector walk must advance.
-    pub fn try_new(dot_chunk_len: usize) -> Result<Self, ProfileError> {
-        if dot_chunk_len == 0 {
-            return Err(out_of_range(
-                ProfileFamily::FieldVec,
-                ProfileField::DotChunkLen,
-                dot_chunk_len as u64,
-            ));
-        }
-        Ok(Self { dot_chunk_len })
-    }
-
-    /// Returns the field-vector dot-product chunk length.
-    pub fn dot_chunk_len(&self) -> usize {
-        self.dot_chunk_len
     }
 }
 
@@ -2143,8 +2055,6 @@ pub struct CoreSelectors {
     pub ple: PleSelectors,
     /// GEMM algorithm selectors.
     pub gemm: GemmSelectors,
-    /// Field-vector selectors.
-    pub field_vec: FieldVecSelectors,
     /// Characteristic-polynomial selectors.
     pub charpoly: CharpolySelectors,
     /// Polynomial algorithm selectors.
@@ -2164,7 +2074,6 @@ impl CoreSelectors {
             simd_min_words: None,
         },
         bit_matrix: BitMatrixSelectors {
-            matvec_simd_min_words: crate::matrix::MATVEC_SIMD_MIN_WORDS,
             transpose_simple_max_blocks:
                 crate::matrix::BitMatrix::TRANSPOSE_CACHE_TILE_THRESHOLD_BLOCKS,
             transpose_macro_tile_blocks: crate::matrix::MACRO_TILE_BLOCKS,
@@ -2196,8 +2105,6 @@ impl CoreSelectors {
             panel_u16_lane_max_cols: gf2_kernels_simd::fp_medium_ple::KC_U16,
         },
         gemm: GemmSelectors {
-            row_tile: crate::field::matrix::GEMM_ROW_TILE,
-            col_tile: crate::field::matrix::GEMM_COL_TILE,
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
             winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,
@@ -2215,9 +2122,6 @@ impl CoreSelectors {
             transpose_tile_bytes: None,
             byte_row_panel_cols: None,
             panel_signed_owned_finish: true,
-        },
-        field_vec: FieldVecSelectors {
-            dot_chunk_len: crate::field::vec::DOT_CHUNK_LEN,
         },
         charpoly: CharpolySelectors {
             keller_gehrig_min_dim: crate::field::charpoly::KG_DISPATCH_MIN_N,
@@ -2343,11 +2247,6 @@ impl CoreTuning {
         &self.selectors.gemm
     }
 
-    /// Returns the field-vector selector family.
-    pub fn field_vec(&self) -> &FieldVecSelectors {
-        &self.selectors.field_vec
-    }
-
     /// Returns the characteristic-polynomial selector family.
     pub fn charpoly(&self) -> &CharpolySelectors {
         &self.selectors.charpoly
@@ -2452,10 +2351,11 @@ impl CorePresence {
     const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
-        families: (1 << 14) - 1,
+        families: ((1 << 14) - 1) & !(1 << 8),
         fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1)
             & !(Self::SIMD_MIN_WORDS | Self::PANEL_BASE_MAX_COLS)
-            & !((1 << 13) - Self::M4RM_TABLE_WIDTH),
+            & !((1 << 13) - Self::M4RM_TABLE_WIDTH)
+            & !((1 << 1) | (1 << 23) | (1 << 24) | (1 << 27)),
     };
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields
@@ -2666,13 +2566,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 return Err(SectionError::InvalidBody("null gemm family".into()))
             }
         };
-        let field_vec = match selectors.field_vec {
-            Present::Missing => JsonFieldVec::default(),
-            Present::Value(Some(field_vec)) => field_vec,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody("null field_vec family".into()))
-            }
-        };
         let charpoly = match selectors.charpoly {
             Present::Missing => JsonCharpoly::default(),
             Present::Value(Some(charpoly)) => charpoly,
@@ -2714,12 +2607,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             BitBackendSelectors::try_new(section_optional(bit_backend.simd_min_words)?)
                 .map_err(core_section_error)?;
         let bit_matrix = BitMatrixSelectors::try_new(
-            section_optional(bit_matrix.matvec_simd_min_words)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .bit_matrix
-                    .matvec_simd_min_words,
-            ),
             section_optional(bit_matrix.transpose_simple_max_blocks)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2843,10 +2730,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         let byte_row_panel_cols =
             positive(gemm.byte_row_panel_cols, ProfileField::ByteRowPanelCols)?;
         let gemm = GemmSelectors::try_new(
-            section_optional(gemm.row_tile)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.gemm.row_tile),
-            section_optional(gemm.col_tile)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.gemm.col_tile),
             section_optional(gemm.axpy_fast_path_min_volume)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2950,11 +2833,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             section_optional(gemm.panel_signed_owned_finish)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.panel_signed_owned_finish),
         );
-        let field_vec = FieldVecSelectors::try_new(
-            section_optional(field_vec.dot_chunk_len)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.field_vec.dot_chunk_len),
-        )
-        .map_err(core_section_error)?;
         let charpoly = CharpolySelectors::try_new(
             section_optional(charpoly.keller_gehrig_min_dim)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -3153,7 +3031,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             triangular,
             ple,
             gemm,
-            field_vec,
             charpoly,
             polynomial,
             prime_route,
@@ -3230,7 +3107,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         bit_matrix,
         1 << 1,
         [
-            matvec_simd_min_words => 1 << 1,
             transpose_simple_max_blocks => 1 << 2,
             transpose_macro_tile_blocks => 1 << 3,
         ]
@@ -3279,8 +3155,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         gemm,
         1 << 7,
         [
-            row_tile => 1 << 23,
-            col_tile => 1 << 24,
             axpy_fast_path_min_volume => 1 << 25,
             winograd_min_dim => 1 << 26,
             panel_parallel_min_products => 1 << 44,
@@ -3310,7 +3184,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             skinny_output_slab_bytes => CorePresence::SKINNY_OUTPUT,
         ]
     );
-    family!(field_vec, 1 << 8, [dot_chunk_len => 1 << 27]);
     family!(
         charpoly,
         1 << 9,
@@ -3397,7 +3270,6 @@ fn encode_core_body(
         "bit_matrix",
         1 << 1,
         [
-            "matvec_simd_min_words" => 1 << 1 => selectors.bit_matrix.matvec_simd_min_words,
             "transpose_simple_max_blocks" => 1 << 2 => selectors.bit_matrix.transpose_simple_max_blocks,
             "transpose_macro_tile_blocks" => 1 << 3 => selectors.bit_matrix.transpose_macro_tile_blocks,
         ]
@@ -3452,8 +3324,6 @@ fn encode_core_body(
         "gemm",
         1 << 7,
         [
-            "row_tile" => 1 << 23 => selectors.gemm.row_tile,
-            "col_tile" => 1 << 24 => selectors.gemm.col_tile,
             "axpy_fast_path_min_volume" => 1 << 25 => selectors.gemm.axpy_fast_path_min_volume,
             "winograd_min_dim" => 1 << 26 => selectors.gemm.winograd_min_dim,
             "panel_parallel_min_products" => 1 << 44 => selectors.gemm.panel_parallel_min_products,
@@ -3482,11 +3352,6 @@ fn encode_core_body(
             "skinny_output_max_bytes" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.max_bytes.map_or(0, NonZeroUsize::get),
             "skinny_output_slab_bytes" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.slab_bytes.map_or(0, NonZeroUsize::get),
         ]
-    );
-    family!(
-        "field_vec",
-        1 << 8,
-        ["dot_chunk_len" => 1 << 27 => selectors.field_vec.dot_chunk_len]
     );
     family!(
         "charpoly",
@@ -3682,7 +3547,6 @@ struct JsonSelectors {
     triangular: Present<JsonTriangular>,
     ple: Present<JsonPle>,
     gemm: Present<JsonGemm>,
-    field_vec: Present<JsonFieldVec>,
     charpoly: Present<JsonCharpoly>,
     polynomial: Present<JsonPolynomial>,
     prime_route: Present<JsonPrimeRoute>,
@@ -3701,7 +3565,6 @@ struct JsonBitBackend {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonBitMatrix {
-    matvec_simd_min_words: Present<usize>,
     transpose_simple_max_blocks: Present<usize>,
     transpose_macro_tile_blocks: Present<usize>,
 }
@@ -3756,8 +3619,6 @@ struct JsonPle {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonGemm {
-    row_tile: Present<usize>,
-    col_tile: Present<usize>,
     axpy_fast_path_min_volume: Present<usize>,
     winograd_min_dim: Present<usize>,
     panel_parallel_min_products: Present<usize>,
@@ -3786,13 +3647,6 @@ struct JsonGemm {
     skinny_output_max_cols: Present<usize>,
     skinny_output_max_bytes: Present<usize>,
     skinny_output_slab_bytes: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonFieldVec {
-    dot_chunk_len: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

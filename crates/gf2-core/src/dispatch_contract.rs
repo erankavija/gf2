@@ -76,10 +76,11 @@ fn routed_bit_min() -> usize {
 ///
 /// A process without an installed profile resolves the conservative table. A
 /// width below its threshold, a build without the `simd` cargo feature and a
-/// host without the kernel bundle each take the portable route; the bit
-/// backend's threshold derives from the vector width, and the others are the
-/// conservative ones. The default block-CSR layout takes the conservative row count, and in a `simd`
-/// build the prime-field cascades receive the conservative chunk caps.
+/// host without the kernel bundle each take the portable route. The bit
+/// backend derives its threshold from the vector width. Matvec uses its
+/// compiled threshold. The default block-CSR layout takes the conservative
+/// row count. In a `simd` build the prime-field cascades receive the
+/// conservative chunk caps.
 ///
 /// # Panics
 ///
@@ -96,10 +97,8 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     );
     assert_eq!(active.section, &CoreTuning::CONSERVATIVE);
 
-    let (bit_min, matvec_min) = (
-        routed_bit_min(),
-        active.bit_matrix().matvec_simd_min_words(),
-    );
+    let bit_min = routed_bit_min();
+    let matvec_min = crate::matrix::MATVEC_SIMD_MIN_WORDS;
 
     let build = build();
     let simd = build.simd_feature;

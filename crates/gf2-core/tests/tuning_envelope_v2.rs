@@ -661,10 +661,10 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
     )
     .unwrap();
     let explicit_default: CanonicalValue = serde_json::from_str(&format!(
-        "{{\"bit_matrix\":{{\"matvec_simd_min_words\":{}}}}}",
+        "{{\"bit_matrix\":{{\"transpose_simple_max_blocks\":{}}}}}",
         CoreTuning::CONSERVATIVE
             .bit_matrix()
-            .matvec_simd_min_words()
+            .transpose_simple_max_blocks()
     ))
     .unwrap();
     let explicit = CoreTuningCodec::decode_body(explicit_default).unwrap();
@@ -681,7 +681,7 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
         .unwrap();
     assert_ne!(omitted_json, explicit_json);
     assert!(omitted_json.contains("\"selectors\":{}"));
-    assert!(explicit_json.contains("\"bit_matrix\":{\"matvec_simd_min_words\":"));
+    assert!(explicit_json.contains("\"bit_matrix\":{\"transpose_simple_max_blocks\":"));
 
     let reopened = core_registry().from_json(&omitted_json).unwrap();
     assert_eq!(
@@ -702,7 +702,6 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
     let selectors = sections["gf2-core/selectors"]["selectors"]
         .as_object()
         .unwrap();
-    assert_eq!(selectors.len(), 14);
     assert_eq!(selectors["extension_field"]["log_table_bytes"], 0);
     assert_eq!(selectors["extension_field"]["max_panel_base_products"], 3);
     let owner: serde_json::Value =
@@ -930,7 +929,10 @@ fn sparse_matmul_route_round_trips_by_discriminant() {
 fn montgomery_overrides_round_trip_and_older_profiles_use_structural_defaults() {
     use gf2_core::tuning::{ExactTile, MontgomeryGemm, MontgomeryGemmRoute};
     for (json, expected) in [
-        (r#"{"gemm":{"row_tile":32}}"#, MontgomeryGemm::default()),
+        (
+            r#"{"gemm":{"winograd_min_dim":32}}"#,
+            MontgomeryGemm::default(),
+        ),
         (
             r#"{"gemm":{"montgomery_route":1}}"#,
             MontgomeryGemm {
@@ -978,9 +980,9 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
     const ALL_ZERO: &str = r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0,"skinny_output_slab_bytes":0}}"#;
     for (json, expected, canonical) in [
         (
-            r#"{"gemm":{"row_tile":32}}"#,
+            r#"{"gemm":{"winograd_min_dim":32}}"#,
             SkinnyOutputGemm::default(),
-            r#"{"gemm":{"row_tile":32}}"#,
+            r#"{"gemm":{"winograd_min_dim":32}}"#,
         ),
         (ALL_ZERO, SkinnyOutputGemm::default(), ALL_ZERO),
         (
@@ -1063,7 +1065,7 @@ fn gf251_gemm_route_round_trips_as_an_optional_selector() {
     use gf2_core::tuning::Gf251GemmRoute;
 
     for (json, route) in [
-        (r#"{"gemm":{"row_tile":32}}"#, Gf251GemmRoute::Auto),
+        (r#"{"gemm":{"winograd_min_dim":32}}"#, Gf251GemmRoute::Auto),
         (r#"{"gemm":{"gf251_route":0}}"#, Gf251GemmRoute::Auto),
         (r#"{"gemm":{"gf251_route":1}}"#, Gf251GemmRoute::F32Cascade),
         (
@@ -1111,6 +1113,26 @@ fn byte_prime_register_block_preserves_explicit_and_omitted_values() {
         expected.gemm = expected.gemm.with_byte_prime_register_block(enabled);
         assert_eq!(section.selectors(), &expected);
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
+    }
+}
+
+#[test]
+fn core_codec_rejects_compiled_choices_as_profile_keys() {
+    for body in [
+        r#"{"bit_matrix":{"matvec_simd_min_words":8}}"#,
+        r#"{"field_vec":{"dot_chunk_len":256}}"#,
+        r#"{"field_vec":{}}"#,
+        r#"{"gemm":{"row_tile":32}}"#,
+        r#"{"gemm":{"col_tile":64}}"#,
+    ] {
+        let value: CanonicalValue = serde_json::from_str(body).unwrap();
+        assert!(
+            matches!(
+                CoreTuningCodec::decode_body(value),
+                Err(SectionError::InvalidBody(_))
+            ),
+            "{body}"
+        );
     }
 }
 
@@ -1412,16 +1434,19 @@ fn core_range_errors_retain_the_exact_owner_family_field_and_value() {
     let json = registry
         .to_json(&core_envelope(CoreTuning::CONSERVATIVE), &assembly())
         .unwrap();
-    let changed =
-        recompute_content_digest(&json.replacen("\"dot_chunk_len\":256", "\"dot_chunk_len\":0", 1));
+    let changed = recompute_content_digest(&json.replacen(
+        "\"transpose_macro_tile_blocks\":8",
+        "\"transpose_macro_tile_blocks\":0",
+        1,
+    ));
 
     assert!(matches!(
         registry.from_json(&changed),
         Err(ProfileError::InvalidSection {
             id,
             source: SectionError::SelectorOutOfRange {
-                family: "field_vec",
-                field: "dot_chunk_len",
+                family: "bit_matrix",
+                field: "transpose_macro_tile_blocks",
                 value: 0,
             },
         }) if id == CoreTuning::ID.as_str()

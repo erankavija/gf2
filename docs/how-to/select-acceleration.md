@@ -67,10 +67,10 @@ section lists the other reporters.
 
 ### Install a tuning profile
 
-Some selectors, including the matrix-vector word threshold, are compile-time
-constants at their conservative values. These boundaries do not read a profile
-file.
-The other selectors read a process-wide tuning envelope.
+The matrix-vector word threshold, classical GEMM tiles and SIMD field-vector
+dot-product scratch length are compiled into the library. Use
+`BitMatrix::matvec_with_route` to select the scalar or SIMD lane per call.
+The tuning envelope applies process-wide to runtime selectors.
 `gf2_core::tuning::install` accepts one envelope, once, before the first
 tuning read; after a read it returns `AlreadyResolved`, and the process keeps
 the conservative defaults. The first `resolve_*` call of
