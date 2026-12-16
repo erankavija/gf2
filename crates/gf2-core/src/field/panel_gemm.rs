@@ -312,10 +312,9 @@ fn concurrent_kernel<B: FiniteField>(
         if d == 2
             && algorithm == PanelAlgorithm::Karatsuba
             && minimum == 2
-            && gemm.gemm_row_grain().is_none()
             && workers / products < 2
             && !workers.is_multiple_of(products)
-            && crate::gfp::simd_ops::m31_rows_fill_pool::<B>(shape, workers)
+            && crate::gfp::simd_ops::m31_rows_fill_pool::<B>(gemm, shape, workers)
         {
             return None;
         }
@@ -1406,11 +1405,11 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// batch kernel, evaluation and degree-two Karatsuba use the caller's Rayon pool
 /// when the smaller of its worker count and the independent product count reaches
 /// [`crate::tuning::GemmSelectors::panel_parallel_min_products`] (at least two).
-/// With the default minimum and row grain, degree-two Karatsuba over
+/// With the default minimum, degree-two Karatsuba over
 /// Mersenne-31 runs successive products across the full pool if the row
 /// chunks fill it and an uneven batch would give each product fewer than
-/// two workers. An explicit [row grain](crate::tuning::GemmSelectors::with_gemm_row_grain)
-/// keeps independent products concurrent whenever the minimum is met.
+/// two workers. The [row grain](crate::tuning::GemmSelectors::with_gemm_row_grain)
+/// determines how many chunks can occupy the pool.
 /// Point evaluation and coefficient folding also use the pool when the larger
 /// base operand panel reaches the private L2 capacity, or the override in
 /// [`crate::tuning::GemmSelectors::panel_evaluation_min_operand_bytes`].
@@ -4119,6 +4118,52 @@ mod tests {
     use crate::field::FieldPoly;
     use crate::gfp::Fp;
     use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
+
+    #[cfg(all(feature = "parallel", feature = "simd"))]
+    #[test]
+    fn quadratic_m31_schedule_uses_effective_row_grain() {
+        use crate::gfp::simd_ops::fp_m31_gemm_classical_available;
+        use crate::tuning::{CoreSelectors, GemmSelectors};
+        use gf2_kernels_simd::mersenne::M31_GEMM_ROWS;
+        use std::num::NonZeroUsize;
+
+        const M31: u64 = (1 << 31) - 1;
+        if !fp_m31_gemm_classical_available::<M31>() {
+            return;
+        }
+        let depth = (crate::tuning::host_caches().l2 / size_of::<u32>()).max(1);
+        let selectors = CoreSelectors::CONSERVATIVE.gemm;
+        for workers in [2, 4, 5] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let rows = workers * M31_GEMM_ROWS;
+                    let concurrent = |gemm: &GemmSelectors| {
+                        concurrent_kernel::<Fp<M31>>(
+                            Routes::AUTOMATIC,
+                            gemm,
+                            2,
+                            PanelAlgorithm::Karatsuba,
+                            (rows, depth, 1),
+                        )
+                        .is_some()
+                    };
+                    assert!(!concurrent(&selectors));
+                    assert!(!concurrent(
+                        &selectors
+                            .clone()
+                            .with_gemm_row_grain(NonZeroUsize::new(M31_GEMM_ROWS))
+                    ));
+                    assert!(concurrent(
+                        &selectors
+                            .clone()
+                            .with_gemm_row_grain(NonZeroUsize::new(rows))
+                    ));
+                });
+        }
+    }
 
     #[cfg(feature = "parallel")]
     #[test]

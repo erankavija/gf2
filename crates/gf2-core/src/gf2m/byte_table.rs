@@ -778,7 +778,14 @@ mod tests {
                 if gf2_kernels_simd::mersenne::detect().is_some() {
                     use crate::gfp::{simd_ops::m31_rows_fill_pool, Fp};
                     // Seven rows give a third task only after the fourteenth row.
-                    let fills = |m| m31_rows_fill_pool::<Fp<2147483647>>((m, shape.k, shape.n), 3);
+                    let active = tuning::active();
+                    let fills = |m| {
+                        m31_rows_fill_pool::<Fp<2147483647>>(
+                            active.gemm(),
+                            (m, shape.k, shape.n),
+                            3,
+                        )
+                    };
                     assert!(!fills(14));
                     assert!(fills(15));
                 }

@@ -992,7 +992,7 @@ fn mersenne31_gemm_fringes_in_each_pool() {
 mod m31_rows {
     use super::*;
 
-    fn check_schedule(minimum: usize, automatic: bool) {
+    fn check_schedule(minimum: usize, requested_grain: Option<usize>) {
         let zero = ConstQuotient::<2, M31Sq>::zero();
         let other = ConstQuotient::<2, P62Sq>::zero();
         let accelerated = cfg!(all(feature = "simd", not(verify_lean)))
@@ -1007,7 +1007,7 @@ mod m31_rows {
                 .install(|| {
                     let admitted = workers.min(3) >= minimum.max(2);
                     let rows = workers * tile;
-                    let by_row = automatic && accelerated && matches!(workers, 2 | 4 | 5);
+                    let uneven = minimum <= 2 && accelerated && matches!(workers, 2 | 4 | 5);
                     let products = |route| {
                         matches!(
                             route,
@@ -1018,14 +1018,17 @@ mod m31_rows {
                         )
                     };
                     let route = |m| panel_route(&zero, m, depth, 1, PanelThreshold::Karatsuba);
-                    // Each dot row reaches the L2 work floor. Losing a row
-                    // leaves fewer complete microtiles than workers.
-                    assert_eq!(products(route(rows - 1)), admitted);
-                    assert_eq!(
-                        products(route(rows)),
-                        admitted && !by_row,
-                        "workers={workers}"
-                    );
+                    for m in [rows - 1, rows] {
+                        // Each dot row reaches the L2 work floor. The automatic
+                        // grain budgets only complete microtiles.
+                        let fills_pool =
+                            requested_grain.map_or(m == rows, |grain| m.div_ceil(grain) == workers);
+                        assert_eq!(
+                            products(route(m)),
+                            admitted && !(uneven && fills_pool),
+                            "workers={workers}, rows={m}, requested grain={requested_grain:?}"
+                        );
+                    }
                     assert_eq!(
                         products(panel_route(
                             &other,
@@ -1042,7 +1045,7 @@ mod m31_rows {
 
     #[test]
     fn mersenne31_default_product_schedule() {
-        check_schedule(2, true);
+        check_schedule(2, None);
 
         let zero = ConstQuotient::<2, M31Sq>::zero();
         let element = const_quotient(coordinate::<M31>);
@@ -1080,7 +1083,7 @@ mod m31_rows {
                 .from_json(include_str!("../data/tuning-profiles/conservative.json"))
                 .unwrap();
             tuning::install(profile).unwrap();
-            check_schedule(2, true);
+            check_schedule(2, None);
         });
     }
 
@@ -1091,7 +1094,7 @@ mod m31_rows {
             selectors,
         )))
         .unwrap();
-        check_schedule(minimum, minimum <= 2);
+        check_schedule(minimum, None);
     }
 
     support::fresh_tuning_test!(
@@ -1121,7 +1124,7 @@ mod m31_rows {
                 selectors,
             )))
             .unwrap();
-            check_schedule(2, false);
+            check_schedule(2, Some(3));
             check_m31_rows();
         }
     );

@@ -1507,9 +1507,9 @@ impl GemmSelectors {
     /// while Mersenne-31 uses the kernel tile, cache work and pool width.
     /// A single worker always runs serially. Inside a parallel product batch,
     /// byte products stay serial and Mersenne-31 uses at most its worker share.
-    /// An explicit grain keeps quadratic Mersenne-31 Karatsuba products
-    /// concurrent when the [minimum](Self::with_panel_parallel_min_products)
-    /// is met.
+    /// With the default [minimum](Self::with_panel_parallel_min_products),
+    /// quadratic Mersenne-31 Karatsuba uses the effective grain to decide
+    /// whether successive base products fill an uneven pool.
     #[must_use]
     pub fn with_gemm_row_grain(mut self, rows: Option<NonZeroUsize>) -> Self {
         self.gemm_row_grain = rows;

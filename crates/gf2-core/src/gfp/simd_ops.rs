@@ -464,6 +464,7 @@ fn m31_pack_panel<const P: u64>(
 
 #[cfg(all(feature = "parallel", feature = "simd", not(verify_lean)))]
 pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
+    gemm: &tuning::GemmSelectors,
     (m, k, n): (usize, usize, usize),
     workers: usize,
 ) -> bool {
@@ -472,8 +473,6 @@ pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
         return false;
     }
     let caches = tuning::host_caches();
-    let active = tuning::active();
-    let gemm = active.gemm();
     let (depth, cols) = M31GemmPlan::new((m, k, n), gemm.skinny_output(), caches)
         .map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
     let grain = m31_row_grain((m, depth, cols), gemm.gemm_row_grain(), caches.l2);
