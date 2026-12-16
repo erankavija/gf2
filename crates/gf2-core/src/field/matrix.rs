@@ -1579,8 +1579,8 @@ pub fn fused_gemm_axpy_route<F: PanelCarrier>(
 /// Reports the classical whole-GEMM volume arm of the fused dispatcher
 /// for an `m × k` by `k × n` product.
 ///
-/// The comparison uses the active tuning-profile field
-/// `gemm.axpy_fast_path_min_volume`. Field capability remains a separate
+/// The work volume `m · k · n` is compared without overflow against the active
+/// `gemm.axpy_fast_path_min_volume` threshold. Field capability remains a separate
 /// dispatcher condition: a field without a whole-GEMM kernel follows the
 /// per-cell implementation even when this reporter returns
 /// [`GemmAxpyRoute::WholeGemm`]. This type-independent query does not predict
@@ -1602,7 +1602,10 @@ fn gemm_axpy_route_resolved(
     k: usize,
     n: usize,
 ) -> GemmAxpyRoute {
-    if m * k * n >= axpy_fast_path_min_volume {
+    // Saturation preserves the comparison against a usize threshold, and a
+    // later zero factor still makes the volume zero.
+    let volume = m.saturating_mul(k).saturating_mul(n);
+    if volume >= axpy_fast_path_min_volume {
         GemmAxpyRoute::WholeGemm
     } else {
         GemmAxpyRoute::PerCell
