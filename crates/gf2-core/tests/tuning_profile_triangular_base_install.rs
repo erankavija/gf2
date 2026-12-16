@@ -8,6 +8,8 @@ use gf2_core::field::triangular::{
     last_effective_triangular_route, reset_last_effective_triangular_route, triangular_route,
     trmm_upper, trsm_upper, trtri_upper, TriangularRoute,
 };
+use gf2_core::field::{FiniteField, PlePanelLane};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::{self, CoreTuning};
 
@@ -45,7 +47,38 @@ fn assert_trtri_observes(m: usize, threshold: usize, expected: TriangularRoute) 
     );
 }
 
+struct Quartic;
+impl Gf2mWideConfig<1> for Quartic {
+    const M: usize = 4;
+    const MODULUS: [u64; 1] = [3];
+}
+
+fn quartic_leaf() -> (usize, TriangularRoute) {
+    let a = FieldMatrix::<Gf2mWide<1, Quartic>>::identity(9);
+    let mut b = a.clone();
+    reset_last_effective_triangular_route();
+    trsm_upper(a.submat(.., ..), b.submat_mut(.., ..));
+    assert_eq!(a, b);
+    last_effective_triangular_route().unwrap()
+}
+
 support::fresh_tuning_test!(
+    omitted_triangular_base_retains_quartic_leaf,
+    {
+        let profile = support::prepared_core_json(r#"{"ple":{"scalar_base_max_cols":3}}"#).unwrap();
+        tuning::install(profile).unwrap();
+        let (threshold, route) = quartic_leaf();
+        if Gf2mWide::<1, Quartic>::simd_ple_panel_lane(None) == Some(PlePanelLane::Byte) {
+            assert!(threshold >= 9);
+            assert_eq!(route, TriangularRoute::BaseCase);
+        } else {
+            assert_eq!(
+                threshold,
+                CoreTuning::CONSERVATIVE.triangular().base_case_max_dim()
+            );
+            assert_eq!(route, TriangularRoute::Recursive);
+        }
+    },
     installed_triangular_profile_lowers_base_case_boundary_in_production_entries,
     {
         let profile = support::prepared_core_json(
@@ -57,6 +90,7 @@ support::fresh_tuning_test!(
 
         let threshold = tuning::active().triangular().base_case_max_dim();
         assert_eq!(threshold, 2);
+        assert_eq!(quartic_leaf(), (threshold, TriangularRoute::Recursive));
         assert_eq!(triangular_route(threshold), TriangularRoute::BaseCase);
         assert_eq!(triangular_route(threshold + 1), TriangularRoute::Recursive);
         assert_eq!(

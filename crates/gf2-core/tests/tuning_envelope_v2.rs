@@ -1427,3 +1427,27 @@ fn core_range_errors_retain_the_exact_owner_family_field_and_value() {
         }) if id == CoreTuning::ID.as_str()
     ));
 }
+
+#[test]
+fn typed_ple_sibling_override_preserves_automatic_panel_width() {
+    use gf2_core::tuning::PleSelectors;
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    let p = &selectors.ple;
+    let make = |width| {
+        PleSelectors::try_new(
+            width,
+            p.blocked_back_sub_min_dim(),
+            3,
+            p.panel_byte_lane_max_cols(),
+            p.panel_u16_lane_max_cols(),
+        )
+    };
+    assert!(make(Some(0)).is_err());
+    selectors.ple = make(None).unwrap();
+    let section = CoreTuning::from_selectors(selectors);
+    let encoded = CoreTuningCodec::encode_body(&section).unwrap();
+    let body = serde_json::to_value(&encoded).unwrap();
+    assert!(body["ple"].get("panel_base_max_cols").is_none());
+    assert_eq!(body["ple"]["scalar_base_max_cols"], 3);
+    assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), section);
+}

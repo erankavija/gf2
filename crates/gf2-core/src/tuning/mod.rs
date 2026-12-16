@@ -1008,7 +1008,9 @@ pub struct PleSelectors {
 }
 
 impl PleSelectors {
-    /// Builds a validated PLE selector family.
+    /// Builds a validated PLE selector family. Pass `None` to derive panel
+    /// widths separately for the ordinary and packed-byte walks. A positive
+    /// explicit width sets both. `Some(0)` is invalid.
     ///
     /// # Errors
     ///
@@ -1016,22 +1018,6 @@ impl PleSelectors {
     /// base or u16-lane width is zero, or when a SIMD panel width exceeds its
     /// kernel's asserted bound.
     pub fn try_new(
-        panel_base_max_cols: usize,
-        blocked_back_sub_min_dim: usize,
-        scalar_base_max_cols: usize,
-        panel_byte_lane_max_cols: usize,
-        panel_u16_lane_max_cols: usize,
-    ) -> Result<Self, ProfileError> {
-        Self::try_with_panel_base(
-            Some(panel_base_max_cols),
-            blocked_back_sub_min_dim,
-            scalar_base_max_cols,
-            panel_byte_lane_max_cols,
-            panel_u16_lane_max_cols,
-        )
-    }
-
-    fn try_with_panel_base(
         panel_base_max_cols: Option<usize>,
         blocked_back_sub_min_dim: usize,
         scalar_base_max_cols: usize,
@@ -2401,6 +2387,16 @@ impl TuningSection for CoreTuning {
     }
 }
 
+impl ActiveSection<'_, CoreTuning> {
+    pub(crate) fn has_triangular_base_override(&self) -> bool {
+        #[cfg(feature = "tuning-profile")]
+        if !self.presence.field(CorePresence::TRI_BASE_MAX_DIM) {
+            return false;
+        }
+        matches!(self.resolution, SectionResolution::Installed { .. })
+    }
+}
+
 /// Returns the process-wide core tuning section and its resolution provenance.
 ///
 /// This wrapper performs the generic accessor's one `O(log s)` installed
@@ -2450,6 +2446,7 @@ impl CorePresence {
     const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
     const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
     const BYTE_ROW_PANEL_COLS: u128 = 1 << 67;
+    const TRI_BASE_MAX_DIM: u128 = 1 << 17;
     const PANEL_BASE_MAX_COLS: u128 = 1 << 18;
     const SIMD_MIN_WORDS: u128 = 1 << 0;
     const SPARSE_CONVOLUTION: u128 = 1 << 65;
@@ -2806,7 +2803,7 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             ),
         )
         .map_err(core_section_error)?;
-        let ple = PleSelectors::try_with_panel_base(
+        let ple = PleSelectors::try_new(
             section_optional(ple.panel_base_max_cols)?,
             section_optional(ple.blocked_back_sub_min_dim)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -3264,7 +3261,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         [
             trsm_blocked_min_dim => 1 << 15,
             trsm_panel_rows => 1 << 16,
-            base_case_max_dim => 1 << 17,
+            base_case_max_dim => CorePresence::TRI_BASE_MAX_DIM,
         ]
     );
     family!(
@@ -3437,7 +3434,7 @@ fn encode_core_body(
         [
             "trsm_blocked_min_dim" => 1 << 15 => selectors.triangular.trsm_blocked_min_dim,
             "trsm_panel_rows" => 1 << 16 => selectors.triangular.trsm_panel_rows,
-            "base_case_max_dim" => 1 << 17 => selectors.triangular.base_case_max_dim,
+            "base_case_max_dim" => CorePresence::TRI_BASE_MAX_DIM => selectors.triangular.base_case_max_dim,
         ]
     );
     family!(
