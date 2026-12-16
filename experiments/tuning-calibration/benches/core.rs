@@ -167,7 +167,7 @@ fn calibration_defaults() -> CoreTuning {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     let p = &selectors.ple;
     selectors.ple = PleSelectors::try_new(
-        p.panel_base_max_cols(),
+        Some(p.panel_base_max_cols()),
         p.blocked_back_sub_min_dim(),
         p.scalar_base_max_cols(),
         p.panel_byte_lane_max_cols(),
@@ -3323,7 +3323,7 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 p.panel_byte_lane_max_cols()
             };
             selectors.ple = PleSelectors::try_new(
-                panel_base,
+                Some(panel_base),
                 back_sub,
                 p.scalar_base_max_cols(),
                 byte_lane,
@@ -3379,7 +3379,7 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
             let value = forced(spec.size, spec.size - 1);
             let p = &selectors.ple;
             selectors.ple = PleSelectors::try_new(
-                p.panel_base_max_cols(),
+                Some(p.panel_base_max_cols()),
                 p.blocked_back_sub_min_dim(),
                 value,
                 p.panel_byte_lane_max_cols(),
@@ -4614,7 +4614,7 @@ fn build_profile(
     )
     .map_err(|error| error.to_string())?;
     let ple = PleSelectors::try_new(
-        selected.ple_panel_base_max_cols,
+        Some(selected.ple_panel_base_max_cols),
         selected.ple_blocked_back_sub_min_dim,
         selected.ple_scalar_base_max_cols,
         conservative.ple().panel_byte_lane_max_cols(),

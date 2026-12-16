@@ -337,7 +337,7 @@ fn main() {
     selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
     let panel_width = CLASSICAL_CHECK_ORDER / 2;
     selectors.ple = PleSelectors::try_new(
-        panel_width,
+        Some(panel_width),
         selectors.ple.blocked_back_sub_min_dim(),
         selectors.ple.scalar_base_max_cols(),
         panel_width,

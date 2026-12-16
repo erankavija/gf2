@@ -113,10 +113,7 @@ fn trsm_base_max_dim<F: FiniteField>(a: &MatView<'_, F>, cols: usize) -> usize {
         && F::cardinality_log2_hint() == Some(4)
         && a.rows() != 0
         && a.row_slice(0)[0].extension_degree() == 4
-        && !matches!(
-            section.resolution,
-            tuning::SectionResolution::Installed { .. }
-        )
+        && !section.has_triangular_base_override()
     {
         // Keep the triangle's wide coefficients in L1 and the packed RHS in L2.
         let caches = tuning::host_caches();

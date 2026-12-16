@@ -122,7 +122,7 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
     let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
     let ple = &selectors.ple;
     selectors.ple = PleSelectors::try_new(
-        panel_base_max_cols,
+        Some(panel_base_max_cols),
         ple.blocked_back_sub_min_dim(),
         scalar_base_max_cols,
         ple.panel_byte_lane_max_cols(),
@@ -202,7 +202,7 @@ fn check_without_byte_lane(min_order: usize) {
     let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
     let ple = &selectors.ple;
     selectors.ple = PleSelectors::try_new(
-        ple.panel_base_max_cols(),
+        None,
         ple.blocked_back_sub_min_dim(),
         ple.scalar_base_max_cols(),
         0,
