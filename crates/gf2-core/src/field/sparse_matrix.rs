@@ -335,6 +335,18 @@ impl<'a, F: FiniteField> PairProducts<F> for NativePairs<'a, F> {
     }
 }
 
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+static FORCE_GENERAL_SPARSE_DECODE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Forces the general decoder for forward sparse table products in this process.
+///
+/// Tests that set this hook run in a fresh process.
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+pub fn force_general_sparse_decode(force: bool) {
+    FORCE_GENERAL_SPARSE_DECODE.store(force, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) mod log_products {
     use super::*;
     #[cfg(not(verify_lean))]
@@ -1096,6 +1108,11 @@ pub(crate) mod log_products {
                 assert_matmat_route(ConstGf125::one(), Some(FixedMatmat));
                 assert_matmat_route(ConstGf81::one(), Some(GeneralMatmat));
 
+                let runtime = ConstGf125::runtime_field().unwrap();
+                let one = runtime.element(vec![Fp::one()]).unwrap();
+                assert_route(one.clone(), Some(General));
+                assert_matmat_route(one, Some(GeneralMatmat));
+
                 struct Linear;
                 impl ConstQuotientConfig<1> for Linear {
                     type BaseField = Fp<3>;
@@ -1126,6 +1143,21 @@ pub(crate) mod log_products {
                 install_selectors(usize::MAX, false, false);
                 assert_route(ConstGf125::one(), Some(General));
                 assert_matmat_route(ConstGf125::one(), Some(GeneralMatmat));
+            },
+            forward_table_decoders_can_be_forced_general,
+            {
+                install_selectors(usize::MAX, true, true);
+                force_general_sparse_decode(true);
+                let matrix = SparseFieldMatrix::<ConstGf125>::identity(2);
+                let one = ConstGf125::one();
+                let x = FieldVec::from(vec![one; 2]);
+                let b = FieldMatrix::new(2, 3, one);
+                assert_eq!(matrix.matvec(&x), x);
+                assert_eq!(matrix.matmat(&b), b);
+                assert_eq!(
+                    (MATVEC_COORDINATES.take(), MATMAT_DECODER.take()),
+                    (Some(General), Some(GeneralMatmat))
+                );
             },
             forward_matvec_without_tables,
             {

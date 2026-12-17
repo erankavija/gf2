@@ -748,6 +748,29 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
 }
 
 #[test]
+fn retired_sparse_decode_keys_are_rejected() {
+    let accepted: Vec<_> = [
+        "fixed_sparse_matvec_coordinates",
+        "fixed_sparse_matmat_decode",
+        "fixed_sparse_decode",
+    ]
+    .into_iter()
+    .filter(|&key| {
+        let body =
+            serde_json::from_value(serde_json::json!({"extension_field": {key: 1}})).unwrap();
+        !matches!(
+            CoreTuningCodec::decode_body(body),
+            Err(SectionError::InvalidBody(_))
+        )
+    })
+    .collect();
+    assert!(
+        accepted.is_empty(),
+        "expected unknown-field errors for {accepted:?}"
+    );
+}
+
+#[test]
 fn extension_field_selectors_round_trip_independently() {
     for (json, budget, limit, fixed_matvec, fixed_matmat) in [
         (

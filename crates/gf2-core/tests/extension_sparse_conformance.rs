@@ -2,7 +2,9 @@
 
 use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::FieldMatrix;
-use gf2_core::field::sparse_matrix::{SparseFieldMatrix, SparseProductPacking};
+use gf2_core::field::sparse_matrix::{
+    force_general_sparse_decode, SparseFieldMatrix, SparseProductPacking,
+};
 use gf2_core::field::vec::FieldVec;
 use gf2_core::field::{
     ConstField, CoordinateLayout, FieldPoly, FiniteField, FiniteFieldExt, PresentationCoordinates,
@@ -477,7 +479,8 @@ support::fresh_tuning_test!(
     },
     sparse_products_with_general_coordinates,
     {
-        sparse_product_routes(usize::MAX, false, false, false, SparseProduct::Carrier);
+        force_general_sparse_decode(true);
+        sparse_product_routes(usize::MAX, true, true, false, SparseProduct::Carrier);
         centred_matmul_general_fold_capacity(
             Routes::AUTOMATIC.with_sparse_product(SparseProduct::Carrier),
         );
