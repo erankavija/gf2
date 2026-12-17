@@ -1831,7 +1831,8 @@ pub struct GemmTileObservation {
 /// Execution observations of one [`observe_gemm`] call: the tile pair each
 /// production blocked-loop site consumed, the last prime-field GEMM arm that
 /// ran and the largest executed and packed depths of the prime cascades,
-/// including base products that ran on pool workers.
+/// including base products that ran on pool workers, and the row tasks of the
+/// last small-prime base-product row split.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GemmObservation {
@@ -1846,6 +1847,8 @@ pub struct GemmObservation {
     pub(crate) prime_depth: Option<usize>,
     #[cfg(feature = "simd")]
     pub(crate) prime_packed_depth: Option<usize>,
+    #[cfg(feature = "simd")]
+    pub(crate) base_row_tasks: Option<usize>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1898,6 +1901,14 @@ impl GemmObservation {
         self.prime_packed_depth
     }
 
+    /// The row tasks of the last small-prime base-product batch that split
+    /// its concatenated output rows across the pool, or `None` when none did.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn base_row_tasks(&self) -> Option<usize> {
+        self.base_row_tasks
+    }
+
     /// Folds `later`, observed after `self`, into `self`.
     #[cfg(feature = "parallel")]
     fn merge(&mut self, later: Self) {
@@ -1919,6 +1930,10 @@ impl GemmObservation {
         {
             self.prime_depth = self.prime_depth.max(later.prime_depth);
             self.prime_packed_depth = self.prime_packed_depth.max(later.prime_packed_depth);
+        }
+        #[cfg(feature = "simd")]
+        if later.base_row_tasks.is_some() {
+            self.base_row_tasks = later.base_row_tasks;
         }
     }
 }

@@ -12,6 +12,8 @@ use super::montgomery::MontConsts;
 #[cfg(feature = "simd")]
 use super::use_specialized_storage;
 use super::Fp;
+#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+use crate::field::matrix::FieldMatrix;
 #[cfg(feature = "simd")]
 use crate::field::matrix::PackedMatvecRoute;
 #[cfg(feature = "simd")]
@@ -1603,6 +1605,32 @@ fn byte_row_panel_width(cols: usize, group: usize, n: usize) -> usize {
 // Matches the shared left loads in the AVX2 row-panel kernel.
 #[cfg(any(feature = "simd", feature = "test-support"))]
 const FP_SMALL_AVX2_COLUMN_GROUP: usize = 4;
+
+/// Rows per task of a staged batch of `products` small-prime products with
+/// `rows` concatenated output rows, each `k` deep and `n` wide.
+#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+fn staged_row_grain(
+    products: usize,
+    rows: usize,
+    (k, n): (usize, usize),
+    requested: Option<std::num::NonZeroUsize>,
+) -> Option<usize> {
+    let _ = (products, rows, k, n, requested);
+    None
+}
+
+/// Encodes the operands of every pair concurrently, then sweeps the
+/// concatenated output rows in tasks of `grain` rows.
+#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+fn fp_small_staged_sweep<const P: u64>(
+    pairs: &[(&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>)],
+    parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
+    residues: &crate::field::panel_gemm::CompactResidues<Fp<P>>,
+    grain: usize,
+) -> (Vec<FieldMatrix<Fp<P>>>, usize) {
+    let _ = (pairs, parts, residues, grain);
+    todo!("staged small-prime row split")
+}
 
 #[inline]
 fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool, const COLUMN_GROUP: usize>(
@@ -4402,6 +4430,146 @@ mod tests {
                         }
                     }
                 });
+        }
+    }
+
+    #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+    mod staged_rows {
+        use super::*;
+        use crate::field::panel_gemm::{
+            in_parallel_base_batch, with_base_batch, CompactResidues, ProductParts,
+        };
+        use crate::field::ConstField;
+        use crate::reference::{BytePrimeKernel, Routes};
+        use std::num::NonZeroUsize;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        fn in_pool<R: Send>(workers: usize, f: impl FnOnce() -> R + Send) -> R {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(f)
+        }
+
+        #[test]
+        fn staged_grain_fills_the_caller_budget() {
+            let requested = NonZeroUsize::new(7);
+            let grain = |rows, k, n, requested| staged_row_grain(3, rows, (k, n), requested);
+            in_pool(1, || assert_eq!(grain(195, 63, 65, requested), None));
+            in_pool(3, || {
+                assert_eq!(grain(195, 63, 65, requested), Some(7));
+                assert_eq!(grain(7, 63, 65, requested), None);
+                // A batch member's tasks stay within its share of the pool.
+                assert_eq!(
+                    with_base_batch(false, 2, || grain(195, 63, 65, requested)),
+                    Some(98)
+                );
+                assert_eq!(
+                    with_base_batch(true, 1, || grain(195, 63, 65, requested)),
+                    None
+                );
+                // Each default task carries at least an L2 of byte products.
+                let (k, n) = (64, 64);
+                let floor = crate::tuning::host_caches().l2.div_ceil(k * n);
+                assert_eq!(grain(2 * floor - 1, k, n, None), None);
+                assert_eq!(staged_row_grain(2, 2 * floor, (k, n), None), Some(floor));
+                // Two tasks would run three products on two of three workers.
+                assert_eq!(grain(2 * floor, k, n, None), None);
+                assert_eq!(grain(3 * floor, k, n, None), Some(floor));
+                assert_eq!(grain(12 * floor, k, n, None), Some(4 * floor));
+            });
+        }
+
+        type F = Fp<7>;
+
+        fn operands(shapes: &[(usize, usize, usize)]) -> Vec<(FieldMatrix<F>, FieldMatrix<F>)> {
+            shapes
+                .iter()
+                .enumerate()
+                .map(|(s, &(m, k, n))| {
+                    let entry = |i: usize| F::new(((i * 5 + s * 3) % 7) as u64);
+                    let mut a = FieldMatrix::new(m, k, F::zero());
+                    let mut b = FieldMatrix::new(k, n, F::zero());
+                    (0..m * k).for_each(|i| a.set(i / k, i % k, entry(i)));
+                    (0..k * n).for_each(|i| b.set(i / n, i % n, entry(i + 1)));
+                    (a, b)
+                })
+                .collect()
+        }
+
+        #[test]
+        fn staged_sweep_recovers_lent_parts_after_a_task_unwinds() {
+            let operands = operands(&[(5, 3, 2), (1, 3, 2), (9, 3, 2)]);
+            let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
+            let expected: Vec<_> = operands
+                .iter()
+                .map(|(a, b)| crate::field::matrix::gemm(a, b))
+                .collect();
+            let residues = || fp_compact_residues::<7>(Routes::AUTOMATIC, 1, 3, 2).unwrap();
+            let panicking = CompactResidues {
+                multiply: |_, _, _, _| std::panic::resume_unwind(Box::new(())),
+                ..residues()
+            };
+            // No worker's prime GEMM store is held while row tasks run.
+            let observing = CompactResidues {
+                multiply: |left, bt, shape, dest| {
+                    with_prime_gemm_store(|part| assert!(part.is_some()));
+                    let residues = fp_compact_residues::<7>(Routes::AUTOMATIC, 1, 3, 2);
+                    (residues.unwrap().multiply)(left, bt, shape, dest);
+                },
+                ..residues()
+            };
+            in_pool(2, || {
+                let mut parts: Vec<ProductParts> =
+                    (0..3).map(|_| ProductParts::default()).collect();
+                for lent in [true, false] {
+                    let panic = catch_unwind(AssertUnwindSafe(|| {
+                        let parts = lent.then_some(&mut parts[..]);
+                        fp_small_staged_sweep::<7>(&pairs, parts, &panicking, 4)
+                    }));
+                    assert!(panic.unwrap_err().is::<()>());
+                    assert!(!in_parallel_base_batch());
+                    for grain in [1, 4, 14] {
+                        let parts = lent.then_some(&mut parts[..]);
+                        let (products, tasks) =
+                            fp_small_staged_sweep::<7>(&pairs, parts, &observing, grain);
+                        assert_eq!(products, expected, "grain {grain}, lent {lent}");
+                        assert_eq!(tasks, 15usize.div_ceil(grain));
+                    }
+                }
+            });
+        }
+
+        /// The packed scalar byte route splits rows like the vector route,
+        /// and a batch forced to the portable register block does not.
+        #[test]
+        fn staged_batch_follows_the_scalar_byte_route() {
+            let (k, n) = (64, 65);
+            let m = crate::tuning::host_caches().l2.div_ceil(k * n);
+            let operands = operands(&[(m, k, n); 3]);
+            let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
+            let expected: Vec<_> = operands
+                .iter()
+                .map(|(a, b)| crate::field::matrix::gemm(a, b))
+                .collect();
+            let batch = F::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
+            in_pool(2, || {
+                // The pool's threads end with the test, and their flags too.
+                FORCE_SCALAR_BYTE_GEMM.set(true);
+                let run = |routes| {
+                    crate::field::matrix::observe_gemm(|| batch(routes, &pairs, true, None))
+                };
+                let (products, observed) = run(Routes::AUTOMATIC);
+                assert_eq!(products, expected);
+                assert_eq!(observed.base_row_tasks(), Some(2));
+                assert_eq!(observed.prime_route(), Some(PrimeGemmRoute::ScalarByte));
+                assert_eq!(observed.byte_register_block, Some(false));
+                let (products, observed) = run(Routes::AUTOMATIC
+                    .with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock));
+                assert_eq!(products, expected);
+                assert_eq!(observed.base_row_tasks(), None);
+            });
         }
     }
 
