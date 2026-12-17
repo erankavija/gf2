@@ -5,18 +5,7 @@
 use crate::field::batch_ops::batch_inverse;
 use crate::field::poly::build_subproduct_tree;
 use crate::field::{FieldPoly, FiniteField, TwoAdicField};
-use crate::tuning;
 use std::fmt;
-
-/// Conservative default for `polynomial.interpolate_fast_min_points()`
-/// in the active [`crate::tuning::CoreTuning`].
-///
-/// Number-of-points threshold at which [`interpolate_auto`] prefers
-/// [`interpolate_fast`] over [`interpolate`]; [`interpolate_route`]
-/// reads the live value.
-///
-/// [`crate::tuning::CoreTuning::CONSERVATIVE`] consumes this constant.
-pub const INTERPOLATE_THRESHOLD: usize = 16;
 
 /// The selected arm of the [`interpolate_auto`] / [`interpolate_auto_two_adic`]
 /// point-count dispatcher.
@@ -31,37 +20,37 @@ pub enum InterpolateRoute {
 }
 
 /// Reports the [`interpolate_auto`] / [`interpolate_auto_two_adic`] arm
-/// for a point count.
+/// for a point count: the subproduct tree from two points, barycentric below.
 ///
-/// The comparison uses the active `polynomial.interpolate_fast_min_points()`
-/// profile value (conservative default [`INTERPOLATE_THRESHOLD`]). Both
-/// dispatchers share this reporter and this boundary.
+/// The crossover is the smallest count at which the arms differ: both return
+/// a constant without arithmetic for `n ≤ 1`. Beyond the shared
+/// [`FieldPoly::from_roots`] and duplicate scan, leading-order counts are as
+/// follows.
+///
+/// - Barycentric: `4n²` multiplications, `4n²` additions and `n²` field
+///   divisions. These come from the denominators `Π(x_i − x_j)`, the `n`
+///   exact divisions of `M` by `x − x_i`, and scaling and accumulating each
+///   quotient.
+/// - Tree with schoolbook products: `2.5n²` multiplications and `2.5n²`
+///   additions. These come from Horner on `M′` at the `n` points, the
+///   [`build_subproduct_tree`] products and the upward merges.
+///
+/// The barycentric arm exceeds the tree arm in every operation kind, so the
+/// order holds for any field's relative costs. Karatsuba and NTT products
+/// beneath the tree arm only lower its count. On `Fp<65537>` the
+/// recorded calibration of @/issue/eaae1b56 found the tree faster at every
+/// count from 2 for both dispatchers.
 #[must_use]
 pub fn interpolate_route(points_len: usize) -> InterpolateRoute {
-    interpolate_route_resolved(
-        tuning::active().polynomial().interpolate_fast_min_points(),
-        points_len,
-    )
-}
-
-/// Reports the [`interpolate_route`] arm for `points_len` against an
-/// already-resolved `interpolate_fast_min_points`.
-fn interpolate_route_resolved(
-    interpolate_fast_min_points: usize,
-    points_len: usize,
-) -> InterpolateRoute {
-    if points_len < interpolate_fast_min_points {
+    if points_len < 2 {
         InterpolateRoute::Barycentric
     } else {
         InterpolateRoute::SubproductTree
     }
 }
 
-/// Interpolates through `points` using the threshold-tuned dispatcher.
-///
-/// Routes to [`interpolate`] when `points.len()` is below the active
-/// `polynomial.interpolate_fast_min_points()` value and to
-/// [`interpolate_fast`] at or above it.
+/// Interpolates through `points`, routed by [`interpolate_route`]:
+/// [`interpolate`] below two points and [`interpolate_fast`] from two.
 ///
 /// # Errors
 ///
@@ -730,8 +719,8 @@ mod tests {
     #[test]
     fn test_interpolate_auto_two_adic_routes_through_fast_auto_above_threshold() {
         type FP = Fp<65537>;
-        // Above INTERPOLATE_THRESHOLD and well below SUBPRODUCT_THRESHOLD.
-        let n = INTERPOLATE_THRESHOLD + 4;
+        // Well below SUBPRODUCT_THRESHOLD.
+        let n = 20;
         let points: Vec<(FP, FP)> = (0..n as u64)
             .map(|i| (FP::new(i + 1), FP::new(((i * 7) % 65537) + 1)))
             .collect();

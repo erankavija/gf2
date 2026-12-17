@@ -473,10 +473,6 @@ mod installed {
                 polynomial.subproduct_min_len(),
                 conservative.subproduct_min_len()
             );
-            assert_eq!(
-                polynomial.interpolate_fast_min_points(),
-                conservative.interpolate_fast_min_points()
-            );
             check_mul_fast_arms(0);
             // Every fitting Newton product in GF(17) now takes the transform.
             check_newton::<17>(G_LIMIT);
@@ -487,8 +483,7 @@ mod installed {
         {
             install(
                 r#"{"polynomial":{"karatsuba_min_degree":1,"karatsuba_max_out_len":0,
-                "div_rem_fast_min_len":1,"subproduct_min_len":1,
-                "interpolate_fast_min_points":1}}"#,
+                "div_rem_fast_min_len":1,"subproduct_min_len":1}}"#,
             );
             assert_eq!(mul_route(0, 1), MulRoute::Schoolbook);
             assert_eq!(mul_route(1, 1), MulRoute::Karatsuba);
@@ -499,8 +494,8 @@ mod installed {
                 BatchEvaluateRoute::SubproductTree
             );
             assert_eq!(batch_evaluate_auto_route(1, 0), BatchEvaluateRoute::Horner);
-            assert_eq!(interpolate_route(0), InterpolateRoute::Barycentric);
-            assert_eq!(interpolate_route(1), InterpolateRoute::SubproductTree);
+            assert_eq!(interpolate_route(1), InterpolateRoute::Barycentric);
+            assert_eq!(interpolate_route(2), InterpolateRoute::SubproductTree);
             check_mul_fast_arms(0);
             check_newton::<17>(G_LIMIT);
             assert!(take_used::<17>());
@@ -527,8 +522,7 @@ mod installed {
             install(
                 r#"{"polynomial":{"karatsuba_min_degree":32,
                 "karatsuba_max_out_len":18446744073709551615,
-                "div_rem_fast_min_len":1,"subproduct_min_len":1,
-                "interpolate_fast_min_points":1}}"#,
+                "div_rem_fast_min_len":1,"subproduct_min_len":1}}"#,
             );
             assert_eq!(mul_route(31, 32), MulRoute::Schoolbook);
             assert_eq!(mul_fast_route(usize::MAX), MulFastRoute::Karatsuba);

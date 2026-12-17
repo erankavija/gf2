@@ -32,9 +32,6 @@ use gf2_core::field::poly::{
     batch_evaluate_auto_route, div_rem_auto_route, mul_fast, mul_fast_route, mul_route,
     BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulFastRoute, MulRoute,
 };
-use gf2_core::field::poly_interpolate::{
-    interpolate_auto, interpolate_auto_two_adic, interpolate_route, InterpolateRoute,
-};
 use gf2_core::field::triangular::{
     last_effective_triangular_route, triangular_route, TriangularRoute,
 };
@@ -196,9 +193,6 @@ const FRESH_RESULT_PREFIX: &str = tuning_campaign_support::transport::FRESH_RESU
 const CHILD_OBSERVATION_PREFIX: &str = "GF2_TUNING_CHILD_OBSERVATION=";
 #[cfg(test)]
 #[allow(dead_code)]
-const INTERPOLATION_RECONCILIATION_PREFIX: &str = "GF2_TUNING_INTERPOLATION=";
-#[cfg(test)]
-#[allow(dead_code)]
 const SAMPLE_PREFIX: &str = "GF2_TUNING_SAMPLES=";
 #[cfg(test)]
 #[allow(dead_code)]
@@ -214,13 +208,13 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 34;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 33;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 252;
+const EXPECTED_GRID_ARM_CELLS: usize = 216;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_PROBE_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS;
@@ -272,10 +266,6 @@ const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
     (
         CalibratedField::GemmAxpyFastPathMinVolume,
         &[("lhs", 0x900), ("rhs", 0x901)],
-    ),
-    (
-        CalibratedField::InterpolateFastMinPoints,
-        &[("coefficients", 0xa00), ("point_offset", 0xa01)],
     ),
     (
         CalibratedField::TriangularBaseCaseMaxDim,
@@ -336,13 +326,12 @@ enum CalibratedField {
     PlePanelBaseMaxCols,
     PleBlockedBackSubMinDim,
     GemmAxpyFastPathMinVolume,
-    InterpolateFastMinPoints,
     TriangularBaseCaseMaxDim,
     PleScalarBaseMaxCols,
 }
 
 impl CalibratedField {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 12] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
@@ -353,7 +342,6 @@ impl CalibratedField {
         Self::PlePanelBaseMaxCols,
         Self::PleBlockedBackSubMinDim,
         Self::GemmAxpyFastPathMinVolume,
-        Self::InterpolateFastMinPoints,
         Self::TriangularBaseCaseMaxDim,
         Self::PleScalarBaseMaxCols,
     ];
@@ -372,7 +360,6 @@ impl CalibratedField {
             Self::PlePanelBaseMaxCols => 12,
             Self::PleBlockedBackSubMinDim => 13,
             Self::GemmAxpyFastPathMinVolume => 14,
-            Self::InterpolateFastMinPoints => 15,
             Self::TriangularBaseCaseMaxDim => 29,
             Self::PleScalarBaseMaxCols => 30,
         }
@@ -383,8 +370,7 @@ impl CalibratedField {
             Self::KaratsubaMinDegree
             | Self::KaratsubaMaxOutLen
             | Self::DivRemFastMinLen
-            | Self::SubproductMinLen
-            | Self::InterpolateFastMinPoints => "polynomial",
+            | Self::SubproductMinLen => "polynomial",
             Self::DenseInverseM4riMinDim | Self::DenseInverseBlockedMinDim => "dense_inverse",
             Self::TrsmBlockedMinDim | Self::TriangularBaseCaseMaxDim => "triangular",
             Self::PlePanelBaseMaxCols
@@ -445,7 +431,6 @@ impl CalibratedField {
             Self::PlePanelBaseMaxCols => profile.ple().panel_base_max_cols(),
             Self::PleBlockedBackSubMinDim => profile.ple().blocked_back_sub_min_dim(),
             Self::GemmAxpyFastPathMinVolume => profile.gemm().axpy_fast_path_min_volume(),
-            Self::InterpolateFastMinPoints => profile.polynomial().interpolate_fast_min_points(),
             Self::TriangularBaseCaseMaxDim => profile.triangular().base_case_max_dim(),
             Self::PleScalarBaseMaxCols => profile.ple().scalar_base_max_cols(),
         }
@@ -463,7 +448,6 @@ impl CalibratedField {
             Self::PlePanelBaseMaxCols => "panel_base",
             Self::PleBlockedBackSubMinDim => "scalar",
             Self::GemmAxpyFastPathMinVolume => "per_cell",
-            Self::InterpolateFastMinPoints => "barycentric",
             Self::TriangularBaseCaseMaxDim => "base_case",
             Self::PleScalarBaseMaxCols => "scalar_base",
         }
@@ -481,7 +465,6 @@ impl CalibratedField {
             Self::PlePanelBaseMaxCols => "sub_panel_recursion",
             Self::PleBlockedBackSubMinDim => "blocked",
             Self::GemmAxpyFastPathMinVolume => "whole_gemm",
-            Self::InterpolateFastMinPoints => "subproduct_tree",
             Self::TriangularBaseCaseMaxDim => "recursive",
             Self::PleScalarBaseMaxCols => "block_recursive",
         }
@@ -523,7 +506,6 @@ impl CalibratedField {
             | Self::TriangularBaseCaseMaxDim => "matrix dimension",
             Self::PleScalarBaseMaxCols => "matrix columns",
             Self::GemmAxpyFastPathMinVolume => "matrix volume",
-            Self::InterpolateFastMinPoints => "points",
         }
     }
 
@@ -555,9 +537,7 @@ impl CalibratedField {
             Self::SubproductMinLen => {
                 vec![128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192]
             }
-            Self::DenseInverseBlockedMinDim | Self::InterpolateFastMinPoints => {
-                vec![2, 4, 8, 15, 16, 17, 32, 64, 128]
-            }
+            Self::DenseInverseBlockedMinDim => vec![2, 4, 8, 15, 16, 17, 32, 64, 128],
             Self::TrsmBlockedMinDim => vec![8, 16, 32, 63, 64, 65, 96, 128, 256],
             Self::PlePanelBaseMaxCols => vec![16, 32, 64, 96, 127, 128, 129, 160, 256],
             Self::PleBlockedBackSubMinDim => {
@@ -572,14 +552,7 @@ impl CalibratedField {
     }
 
     fn variants(self) -> &'static [SweepVariant] {
-        if self == Self::InterpolateFastMinPoints {
-            &[
-                SweepVariant::GenericInterpolation,
-                SweepVariant::TwoAdicInterpolation,
-            ]
-        } else {
-            &[SweepVariant::Standard]
-        }
+        &[SweepVariant::Standard]
     }
 }
 
@@ -596,29 +569,24 @@ impl fmt::Display for CalibratedField {
             Self::PlePanelBaseMaxCols => "panel_base_max_cols",
             Self::PleBlockedBackSubMinDim => "blocked_back_sub_min_dim",
             Self::GemmAxpyFastPathMinVolume => "axpy_fast_path_min_volume",
-            Self::InterpolateFastMinPoints => "interpolate_fast_min_points",
             Self::TriangularBaseCaseMaxDim => "base_case_max_dim",
             Self::PleScalarBaseMaxCols => "scalar_base_max_cols",
         })
     }
 }
 
-/// A selector may have more than one production dispatcher implementation.
+/// The production dispatcher a sweep measures; every swept selector has one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SweepVariant {
     #[default]
     Standard,
-    GenericInterpolation,
-    TwoAdicInterpolation,
 }
 
 impl fmt::Display for SweepVariant {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Standard => "standard",
-            Self::GenericInterpolation => "generic",
-            Self::TwoAdicInterpolation => "two_adic",
         })
     }
 }
@@ -1240,7 +1208,6 @@ enum FollowOnFixture {
     PlePanel(Vec<FieldMatrix<Fp251>>),
     PleBackSub(Vec<FieldMatrix<Fp251>>),
     Gemm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
-    Interpolation(Vec<Vec<(F, F)>>),
     /// An invertible Mersenne-31 coefficient matrix `L * U` and a dense
     /// right-hand side.
     TriangularBase(Vec<(FieldMatrix<M31>, FieldMatrix<M31>)>),
@@ -1466,24 +1433,6 @@ fn cube_dim(volume: usize) -> Result<usize, String> {
         .ok_or_else(|| format!("{volume} is not a predeclared GEMM cube volume"))
 }
 
-fn interpolation_fixture(size: usize, field: CalibratedField, bank: usize) -> Vec<(F, F)> {
-    let mut coeff_rng = Lcg::new(bank_seed(field, size, 0xa00, bank));
-    let coefficients: Vec<F> = (0..size)
-        .map(|_| F::new(1 + coeff_rng.next_u64() % 65_536))
-        .collect();
-    let offset = Lcg::new(bank_seed(field, size, 0xa01, bank)).next_u64() % 65_536;
-    (0..size)
-        .map(|index| {
-            let x = F::new((offset + (index as u64).wrapping_mul(1_000_003)) % 65_536 + 1);
-            let y = coefficients
-                .iter()
-                .rev()
-                .fold(F::new(0), |value, coefficient| value * x + *coefficient);
-            (x, y)
-        })
-        .collect()
-}
-
 fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<FollowOnFixture, String> {
     let banks = 0..BIT_FIXTURES;
     Ok(match field {
@@ -1557,11 +1506,6 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
                     .collect(),
             )
         }
-        CalibratedField::InterpolateFastMinPoints => FollowOnFixture::Interpolation(
-            banks
-                .map(|bank| interpolation_fixture(size, field, bank))
-                .collect(),
-        ),
         CalibratedField::TriangularBaseCaseMaxDim => FollowOnFixture::TriangularBase(
             banks
                 .map(|bank| {
@@ -1676,17 +1620,6 @@ fn digest_batch<const N: usize>(batch: &BatchExtField<F, N>) -> String {
     format!("{:x}", digest.finalize())
 }
 
-fn digest_points(points: &[(F, F)]) -> String {
-    let mut digest = Sha256Hasher::new();
-    digest.update(b"gf2-calibration-interpolation-points-v1");
-    digest.update(points.len().to_le_bytes());
-    for (x, y) in points {
-        digest.update(x.value().to_le_bytes());
-        digest.update(y.value().to_le_bytes());
-    }
-    format!("{:x}", digest.finalize())
-}
-
 fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
     match fixture {
         FollowOnFixture::BitInverse(banks) => digest_tuple(
@@ -1704,10 +1637,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
             banks
                 .iter()
                 .flat_map(|(lhs, rhs)| [digest_field_matrix(lhs), digest_field_matrix(rhs)]),
-        ),
-        FollowOnFixture::Interpolation(banks) => digest_tuple(
-            b"gf2-calibration-interpolation-banks-v1",
-            banks.iter().map(|points| digest_points(points)),
         ),
         FollowOnFixture::TriangularBase(banks) => digest_tuple(
             b"gf2-calibration-solve-m31-banks-v1",
@@ -1736,7 +1665,6 @@ fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String
             let d = cube_dim(size)?;
             format!("{d}x{d} * {d}x{d}")
         }
-        CalibratedField::InterpolateFastMinPoints => format!("{size} distinct points"),
         _ => return Err(format!("{field} is not a follow-on")),
     })
 }
@@ -1796,9 +1724,6 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
             },
             "fp251_whole_gemm_available=true".to_owned(),
         ),
-        CalibratedField::InterpolateFastMinPoints => {
-            (spec.variant.to_string(), "not_required".to_owned())
-        }
         CalibratedField::TriangularBaseCaseMaxDim => (
             format!(
                 "triangular_route=({}, {:?}) trsm_panel_rows=None",
@@ -2171,26 +2096,6 @@ fn execute_follow_on(
             observation.effective_observation = format!("{expected:?}");
             digest_field_matrix(&result)
         }
-        (CalibratedField::InterpolateFastMinPoints, FollowOnFixture::Interpolation(banks)) => {
-            observation.observed_route = match interpolate_route(spec.size) {
-                InterpolateRoute::Barycentric => "barycentric",
-                InterpolateRoute::SubproductTree => "subproduct_tree",
-            }
-            .to_owned();
-            let result = match spec.variant {
-                SweepVariant::GenericInterpolation => interpolate_auto(&banks[bank]),
-                SweepVariant::TwoAdicInterpolation => interpolate_auto_two_adic(&banks[bank]),
-                SweepVariant::Standard => {
-                    return Err("interpolation child lacks a dispatcher variant".to_owned())
-                }
-            }
-            .map_err(|error| format!("interpolation failed: {error}"))?;
-            if banks[bank].iter().any(|(x, y)| result.eval(x) != *y) {
-                return Err("interpolation failed reconstruction".to_owned());
-            }
-            observation.effective_observation = spec.variant.to_string();
-            digest_poly(&result)
-        }
         (CalibratedField::TriangularBaseCaseMaxDim, FollowOnFixture::TriangularBase(banks)) => {
             observation.observed_route = match triangular_route(spec.size) {
                 TriangularRoute::BaseCase => "base_case",
@@ -2353,15 +2258,6 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
         }
         (CalibratedField::PleBlockedBackSubMinDim, FollowOnFixture::PleBackSub(banks)) => {
             black_box(banks[bank].rref_with_transform());
-        }
-        (CalibratedField::InterpolateFastMinPoints, FollowOnFixture::Interpolation(banks)) => {
-            let result = match spec.variant {
-                SweepVariant::GenericInterpolation => interpolate_auto(&banks[bank]),
-                SweepVariant::TwoAdicInterpolation => interpolate_auto_two_adic(&banks[bank]),
-                SweepVariant::Standard => panic!("timed interpolation lacks a dispatcher variant"),
-            }
-            .expect("preflight proved interpolation fixture valid");
-            black_box(result);
         }
         (CalibratedField::TriangularBaseCaseMaxDim, FollowOnFixture::TriangularBase(banks)) => {
             black_box(
@@ -2651,7 +2547,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 p.karatsuba_max_out_len(),
                 p.div_rem_fast_min_len(),
                 p.subproduct_min_len(),
-                p.interpolate_fast_min_points(),
             )
             .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new(
@@ -2668,7 +2563,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 value,
                 p.div_rem_fast_min_len(),
                 p.subproduct_min_len(),
-                p.interpolate_fast_min_points(),
             )
             .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new(
@@ -2685,7 +2579,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 p.karatsuba_max_out_len(),
                 value,
                 p.subproduct_min_len(),
-                p.interpolate_fast_min_points(),
             )
             .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new(
@@ -2694,27 +2587,17 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 value,
             ));
         }
-        CalibratedField::SubproductMinLen | CalibratedField::InterpolateFastMinPoints => {
+        CalibratedField::SubproductMinLen => {
             let value = forced(spec.size + 1, spec.size);
             let p = &selectors.polynomial;
-            let (subproduct, interpolation) = if spec.field == CalibratedField::SubproductMinLen {
-                (value, p.interpolate_fast_min_points())
-            } else {
-                (p.subproduct_min_len(), value)
-            };
             selectors.polynomial = PolynomialSelectors::try_new(
                 p.karatsuba_min_degree(),
                 p.karatsuba_max_out_len(),
                 p.div_rem_fast_min_len(),
-                subproduct,
-                interpolation,
+                value,
             )
             .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new(
-                "polynomial",
-                &spec.field.to_string(),
-                value,
-            ));
+            values.push(ForcedValue::new("polynomial", "subproduct_min_len", value));
         }
         CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
             let value = forced(spec.size + 1, spec.size);
@@ -3001,11 +2884,7 @@ fn run_child_with_context(
         tuning_campaign_support::campaign::Sha256Digest,
     )>,
 ) -> Result<ChildReport, String> {
-    if spec.field == CalibratedField::InterpolateFastMinPoints {
-        if spec.variant == SweepVariant::Standard {
-            return Err("interpolation requires generic or two_adic variant".to_owned());
-        }
-    } else if spec.variant != SweepVariant::Standard {
+    if spec.variant != SweepVariant::Standard {
         return Err(format!(
             "{} does not admit variant {}",
             spec.field, spec.variant
@@ -3845,67 +3724,6 @@ fn select(field: CalibratedField, points: &[GridPoint]) -> Selection {
     }
 }
 
-fn reconcile_interpolation(generic: &Selection, two_adic: &Selection) -> Selection {
-    let default = CalibratedField::InterpolateFastMinPoints.conservative_default();
-    match (generic, two_adic) {
-        (
-            Selection::KeptDefault {
-                reason: Fallback::NoComparableGridPoint,
-                ..
-            },
-            _,
-        )
-        | (
-            _,
-            Selection::KeptDefault {
-                reason: Fallback::NoComparableGridPoint,
-                ..
-            },
-        ) => Selection::KeptDefault {
-            value: default,
-            reason: Fallback::NoComparableGridPoint,
-        },
-        (Selection::Crossover { .. }, Selection::Crossover { .. }) => {
-            if generic.value() >= two_adic.value() {
-                generic.clone()
-            } else {
-                two_adic.clone()
-            }
-        }
-        (Selection::KeptDefault { reason, .. }, _) | (_, Selection::KeptDefault { reason, .. }) => {
-            Selection::KeptDefault {
-                value: default,
-                reason: reason.clone(),
-            }
-        }
-    }
-}
-
-#[derive(serde::Serialize)]
-#[cfg(test)]
-#[allow(dead_code)]
-struct InterpolationReconciliation<'a> {
-    generic: &'a Selection,
-    two_adic: &'a Selection,
-    shared: &'a Selection,
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn interpolation_reconciliation_line(
-    generic: &Selection,
-    two_adic: &Selection,
-    shared: &Selection,
-) -> Result<String, String> {
-    serde_json::to_string(&InterpolationReconciliation {
-        generic,
-        two_adic,
-        shared,
-    })
-    .map(|json| format!("{INTERPOLATION_RECONCILIATION_PREFIX}{json}"))
-    .map_err(|error| format!("cannot encode interpolation reconciliation: {error}"))
-}
-
 /// The swept retained threshold values, named one per field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SelectedValues {
@@ -3919,7 +3737,6 @@ struct SelectedValues {
     ple_panel_base_max_cols: usize,
     ple_blocked_back_sub_min_dim: usize,
     gemm_axpy_fast_path_min_volume: usize,
-    interpolate_fast_min_points: usize,
     triangular_base_case_max_dim: usize,
     ple_scalar_base_max_cols: usize,
 }
@@ -3946,7 +3763,6 @@ impl SelectedValues {
             ple_panel_base_max_cols: value_of(CalibratedField::PlePanelBaseMaxCols),
             ple_blocked_back_sub_min_dim: value_of(CalibratedField::PleBlockedBackSubMinDim),
             gemm_axpy_fast_path_min_volume: value_of(CalibratedField::GemmAxpyFastPathMinVolume),
-            interpolate_fast_min_points: value_of(CalibratedField::InterpolateFastMinPoints),
             triangular_base_case_max_dim: value_of(CalibratedField::TriangularBaseCaseMaxDim),
             ple_scalar_base_max_cols: value_of(CalibratedField::PleScalarBaseMaxCols),
         }
@@ -3955,7 +3771,7 @@ impl SelectedValues {
 
 /// Builds the profile from the swept values.
 ///
-/// `PolynomialSelectors::try_new` takes five consecutive `usize` parameters, so
+/// `PolynomialSelectors::try_new` takes four consecutive `usize` parameters, so
 /// a transposition among the polynomial thresholds would compile. Each value is
 /// bound to a local named for its own field immediately before the call, which
 /// puts the argument order and the field names on one screen.
@@ -3970,7 +3786,6 @@ fn build_profile(
     let karatsuba_max_out_len: usize = selected.karatsuba_max_out_len;
     let div_rem_fast_min_len: usize = selected.div_rem_fast_min_len;
     let subproduct_min_len: usize = selected.subproduct_min_len;
-    let interpolate_fast_min_points: usize = selected.interpolate_fast_min_points;
 
     let bit_backend = BitBackendSelectors::try_new(None).map_err(|error| error.to_string())?;
     let polynomial = PolynomialSelectors::try_new(
@@ -3978,7 +3793,6 @@ fn build_profile(
         karatsuba_max_out_len,
         div_rem_fast_min_len,
         subproduct_min_len,
-        interpolate_fast_min_points,
     )
     .map_err(|error| error.to_string())?;
     let conservative = &CoreTuning::CONSERVATIVE;
@@ -4622,7 +4436,6 @@ mod tests {
         ple_panel_base_max_cols: 128,
         ple_blocked_back_sub_min_dim: 128,
         gemm_axpy_fast_path_min_volume: 4096,
-        interpolate_fast_min_points: 16,
         triangular_base_case_max_dim: 6,
         ple_scalar_base_max_cols: 3,
     };
@@ -5218,16 +5031,6 @@ mod tests {
             &[64, 512, 1728, 3375, 4096, 4913, 8000, 13_824, 32_768],
         ),
         (
-            CalibratedField::InterpolateFastMinPoints,
-            SweepVariant::GenericInterpolation,
-            &[2, 4, 8, 15, 16, 17, 32, 64, 128],
-        ),
-        (
-            CalibratedField::InterpolateFastMinPoints,
-            SweepVariant::TwoAdicInterpolation,
-            &[2, 4, 8, 15, 16, 17, 32, 64, 128],
-        ),
-        (
             CalibratedField::TriangularBaseCaseMaxDim,
             SweepVariant::Standard,
             &[2, 4, 6, 7, 8, 9, 12, 16, 32],
@@ -5281,7 +5084,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_575_000);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_350_000);
     }
 
     #[allow(dead_code)]
@@ -5316,11 +5119,6 @@ mod tests {
             CalibratedField::SubproductMinLen => {
                 vec![ForcedValue::new("polynomial", "subproduct_min_len", lower)]
             }
-            CalibratedField::InterpolateFastMinPoints => vec![ForcedValue::new(
-                "polynomial",
-                "interpolate_fast_min_points",
-                lower,
-            )],
             CalibratedField::DenseInverseM4riMinDim => {
                 vec![ForcedValue::new("dense_inverse", "m4ri_min_dim", lower)]
             }
@@ -5428,11 +5226,8 @@ mod tests {
     }
 
     #[test]
-    fn gemm_and_interpolation_forcing_and_codec_are_exact_at_every_grid_arm() {
-        assert_forcing_and_codec(&[
-            CalibratedField::GemmAxpyFastPathMinVolume,
-            CalibratedField::InterpolateFastMinPoints,
-        ]);
+    fn gemm_forcing_and_codec_are_exact_at_every_grid_arm() {
+        assert_forcing_and_codec(&[CalibratedField::GemmAxpyFastPathMinVolume]);
     }
 
     #[test]
@@ -5646,59 +5441,6 @@ mod tests {
     }
 
     #[test]
-    fn interpolation_reconciliation_uses_max_default_and_uncalibrated_precedence() {
-        let crossover = |value| Selection::Crossover {
-            value,
-            crossover: value,
-            band: 0.01,
-            margin: 0.10,
-        };
-        let default = CalibratedField::InterpolateFastMinPoints.conservative_default();
-        let measured_default = Selection::KeptDefault {
-            value: default,
-            reason: Fallback::NoGridPointWins,
-        };
-        let uncalibrated = Selection::KeptDefault {
-            value: default,
-            reason: Fallback::NoComparableGridPoint,
-        };
-
-        assert_eq!(
-            reconcile_interpolation(&crossover(16), &crossover(32)),
-            crossover(32)
-        );
-        assert_eq!(
-            reconcile_interpolation(&crossover(32), &measured_default),
-            measured_default
-        );
-        assert_eq!(
-            reconcile_interpolation(&measured_default, &uncalibrated),
-            uncalibrated
-        );
-    }
-
-    #[test]
-    fn interpolation_reconciliation_line_records_both_variants_and_shared_result() {
-        let generic = Selection::KeptDefault {
-            value: 16,
-            reason: Fallback::NoGridPointWins,
-        };
-        let two_adic = Selection::Crossover {
-            value: 32,
-            crossover: 32,
-            band: 0.01,
-            margin: 0.10,
-        };
-        let shared = reconcile_interpolation(&generic, &two_adic);
-        let line = interpolation_reconciliation_line(&generic, &two_adic, &shared).unwrap();
-        assert!(line.starts_with(INTERPOLATION_RECONCILIATION_PREFIX));
-        assert!(line.contains("\"generic\""));
-        assert!(line.contains("\"two_adic\""));
-        assert!(line.contains("\"shared\""));
-        assert!(line.contains("\"no_grid_point_wins\""));
-    }
-
-    #[test]
     fn selected_values_fall_back_to_the_defaults_of_unswept_fields() {
         let selected = SelectedValues::from_sweeps(&[]);
         assert_eq!(
@@ -5719,8 +5461,6 @@ mod tests {
                 ple_blocked_back_sub_min_dim: CalibratedField::PleBlockedBackSubMinDim
                     .conservative_default(),
                 gemm_axpy_fast_path_min_volume: CalibratedField::GemmAxpyFastPathMinVolume
-                    .conservative_default(),
-                interpolate_fast_min_points: CalibratedField::InterpolateFastMinPoints
                     .conservative_default(),
                 triangular_base_case_max_dim: CalibratedField::TriangularBaseCaseMaxDim
                     .conservative_default(),
@@ -5818,7 +5558,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 15, 29, 30]
+            [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 29, 30]
         );
         for (field, size, role, expected) in [
             (
@@ -5888,9 +5628,6 @@ mod tests {
                 ("row_mix", 0x802),
             ],
             CalibratedField::GemmAxpyFastPathMinVolume => &[("lhs", 0x900), ("rhs", 0x901)],
-            CalibratedField::InterpolateFastMinPoints => {
-                &[("coefficients", 0xa00), ("point_offset", 0xa01)]
-            }
             CalibratedField::TriangularBaseCaseMaxDim => {
                 &[("unit_lower", 0xe00), ("unit_upper", 0xe01), ("rhs", 0xe02)]
             }
@@ -6500,7 +6237,6 @@ mod tests {
                         conservative.karatsuba_max_out_len(),
                         conservative.div_rem_fast_min_len(),
                         conservative.subproduct_min_len(),
-                        conservative.interpolate_fast_min_points(),
                     )
                     .is_ok(),
                     "{arm} at {size} forces an inadmissible threshold"
@@ -6631,7 +6367,6 @@ mod tests {
         fresh_pair_ple_panel: PlePanelBaseMaxCols,
         fresh_pair_back_sub: PleBlockedBackSubMinDim,
         fresh_pair_gemm: GemmAxpyFastPathMinVolume,
-        fresh_pair_interpolation_variants: InterpolateFastMinPoints,
         fresh_pair_triangular_base: TriangularBaseCaseMaxDim,
         fresh_pair_ple_scalar_base: PleScalarBaseMaxCols,
     }
@@ -6710,7 +6445,7 @@ mod tests {
             .map(|field| expected_operand_digest(field, field.grid()[0]).unwrap());
         assert_eq!(
             digest_tuple(b"retained-fixtures", digests),
-            "e8adb3a34a90910e0bdb6c1b599cc74c78c4a269370b14d009bef1efd0a488f1"
+            "451c89f3ee464f54e3ee3fd595440482f73ab3d0550d78462196832c121d604e"
         );
     }
 
@@ -6775,8 +6510,8 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 381;
-    const CORE_FIELDS: usize = 19;
+    const CORE_CELLS: usize = 345;
+    const CORE_FIELDS: usize = 18;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize =
@@ -8673,20 +8408,7 @@ mod campaign_owner {
                         points,
                     });
                 }
-                if field == CalibratedField::InterpolateFastMinPoints {
-                    let selection =
-                        reconcile_interpolation(&variants[0].selection, &variants[1].selection);
-                    // Retain both independently measured input curves beside reconciliation.
-                    sweeps.extend(variants);
-                    sweeps.push(FieldSweep {
-                        field,
-                        variant: SweepVariant::Standard,
-                        points: Vec::new(),
-                        selection,
-                    });
-                } else {
-                    sweeps.extend(variants);
-                }
+                sweeps.extend(variants);
             }
             Ok(sweeps)
         }

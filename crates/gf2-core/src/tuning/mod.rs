@@ -286,8 +286,6 @@ pub enum ProfileField {
     DivRemFastMinLen,
     /// The subproduct-tree length threshold.
     SubproductMinLen,
-    /// The fast interpolation point-count threshold.
-    InterpolateFastMinPoints,
     /// The transpose macro-tile block extent.
     TransposeMacroTileBlocks,
     /// The structure-of-arrays parallel chunk length.
@@ -370,7 +368,6 @@ impl ProfileField {
             Self::KaratsubaMaxOutLen => "karatsuba_max_out_len",
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
-            Self::InterpolateFastMinPoints => "interpolate_fast_min_points",
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
             Self::ParallelChunkLen => "parallel_chunk_len",
             Self::TableWidth => "table_width",
@@ -602,7 +599,6 @@ pub struct PolynomialSelectors {
     karatsuba_max_out_len: usize,
     div_rem_fast_min_len: usize,
     subproduct_min_len: usize,
-    interpolate_fast_min_points: usize,
 }
 
 impl PolynomialSelectors {
@@ -618,7 +614,6 @@ impl PolynomialSelectors {
         karatsuba_max_out_len: usize,
         div_rem_fast_min_len: usize,
         subproduct_min_len: usize,
-        interpolate_fast_min_points: usize,
     ) -> Result<Self, ProfileError> {
         if karatsuba_min_degree == 0 {
             return Err(out_of_range(
@@ -641,19 +636,11 @@ impl PolynomialSelectors {
                 subproduct_min_len as u64,
             ));
         }
-        if interpolate_fast_min_points == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Polynomial,
-                ProfileField::InterpolateFastMinPoints,
-                interpolate_fast_min_points as u64,
-            ));
-        }
         Ok(Self {
             karatsuba_min_degree,
             karatsuba_max_out_len,
             div_rem_fast_min_len,
             subproduct_min_len,
-            interpolate_fast_min_points,
         })
     }
 
@@ -675,11 +662,6 @@ impl PolynomialSelectors {
     /// Returns the minimum length for subproduct-tree evaluation.
     pub fn subproduct_min_len(&self) -> usize {
         self.subproduct_min_len
-    }
-
-    /// Returns the minimum point count for fast interpolation.
-    pub fn interpolate_fast_min_points(&self) -> usize {
-        self.interpolate_fast_min_points
     }
 }
 
@@ -1937,7 +1919,6 @@ impl CoreSelectors {
             karatsuba_max_out_len: crate::field::poly::NTT_THRESHOLD,
             div_rem_fast_min_len: crate::field::poly::DIV_REM_THRESHOLD,
             subproduct_min_len: crate::field::poly::SUBPRODUCT_THRESHOLD,
-            interpolate_fast_min_points: crate::field::poly_interpolate::INTERPOLATE_THRESHOLD,
         },
         prime_route: PrimeRouteSelectors {
             resident_min_order: 4 * gf2_kernels_simd::fp_medium_ple::KC_U16,
@@ -2160,6 +2141,7 @@ impl CorePresence {
                 | (1 << 24)
                 | (1 << 26)
                 | (1 << 27)
+                | (1 << 33)
                 | (1 << 34)
                 | (1 << 35)
                 | (1 << 37)
@@ -2642,12 +2624,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .polynomial
                     .subproduct_min_len,
             ),
-            section_optional(polynomial.interpolate_fast_min_points)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .polynomial
-                    .interpolate_fast_min_points,
-            ),
         )
         .map_err(core_section_error)?;
         let prime_route = PrimeRouteSelectors::try_new(
@@ -2900,7 +2876,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             karatsuba_max_out_len => 1 << 30,
             div_rem_fast_min_len => 1 << 31,
             subproduct_min_len => 1 << 32,
-            interpolate_fast_min_points => 1 << 33,
         ]
     );
     family!(
@@ -3058,7 +3033,6 @@ fn encode_core_body(
             "karatsuba_max_out_len" => 1 << 30 => selectors.polynomial.karatsuba_max_out_len,
             "div_rem_fast_min_len" => 1 << 31 => selectors.polynomial.div_rem_fast_min_len,
             "subproduct_min_len" => 1 << 32 => selectors.polynomial.subproduct_min_len,
-            "interpolate_fast_min_points" => 1 << 33 => selectors.polynomial.interpolate_fast_min_points,
         ]
     );
     family!(
@@ -3341,7 +3315,6 @@ struct JsonPolynomial {
     karatsuba_max_out_len: Present<usize>,
     div_rem_fast_min_len: Present<usize>,
     subproduct_min_len: Present<usize>,
-    interpolate_fast_min_points: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

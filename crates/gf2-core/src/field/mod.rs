@@ -67,7 +67,6 @@ pub use poly::FieldPoly;
 pub use poly_factor::{factor, factor_with_seed, PolynomialFactor, PolynomialFactorization};
 pub use poly_interpolate::{
     formal_derivative, interpolate, interpolate_auto, interpolate_fast, InterpolationError,
-    INTERPOLATE_THRESHOLD,
 };
 pub use traits::{ConstField, FiniteField, FiniteFieldExt, PlePanelLane};
 pub use two_adic::TwoAdicField;
