@@ -7,8 +7,8 @@ use std::cell::Cell;
 use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use crate::field::matrix::{
-    gemm_tiles, try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations,
-    Transposed,
+    gemm_column_tiles, gemm_tiles, try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy,
+    RecordObservations, Transposed,
 };
 use crate::field::vec::{dot_product_slices, scale_slice};
 use crate::field::{ConstField, FieldVec, FiniteField};
@@ -430,8 +430,7 @@ fn gemm_trans_a_concrete<F: FiniteField>(
     let (row_tile, col_tile) = gemm_tiles::<F>(m, k1, n);
     for i_blk in (0..m).step_by(row_tile) {
         let i_end = (i_blk + row_tile).min(m);
-        for j_blk in (0..n).step_by(col_tile) {
-            let j_end = (j_blk + col_tile).min(n);
+        for (j_blk, j_end) in gemm_column_tiles(n, col_tile) {
             for i in i_blk..i_end {
                 let a_row = &a_t.as_data_slice()[i * k1..(i + 1) * k1];
                 let out_row = &mut out.as_data_mut_slice()[i * out_cols..(i + 1) * out_cols];

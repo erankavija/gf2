@@ -1542,6 +1542,19 @@ pub fn structural_gemm_tiles<F>(m: usize, k: usize, n: usize) -> (usize, usize) 
     gemm_tiles::<F>(m, k, n)
 }
 
+// Carry the clipped end across tiles. A separate step count can spill into the dot loop.
+pub(super) fn gemm_column_tiles(len: usize, tile: usize) -> impl Iterator<Item = (usize, usize)> {
+    let mut end = 0usize;
+    std::iter::from_fn(move || {
+        if end >= len {
+            return None;
+        }
+        let start = end;
+        end = start.saturating_add(tile).min(len);
+        Some((start, end))
+    })
+}
+
 // Out of line: inlined, its arithmetic on `k` changes the register
 // allocation of the bodies' dot loops.
 #[inline(never)]
@@ -2519,7 +2532,7 @@ fn gemm_transposed_into<F: FiniteField, A: MatrixLike<F> + ?Sized, T: MatrixLike
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b_t.rows());
     for i_blk in (0..m).step_by(row_tile) {
-        let i_end = (i_blk + row_tile).min(m);
+        let i_end = i_blk + row_tile.min(m - i_blk);
         for j_blk in (0..n).step_by(col_tile) {
             let j_end = (j_blk + col_tile).min(n);
             for i in i_blk..i_end {
@@ -3041,10 +3054,11 @@ fn gemm_axpy_cells<F: FiniteField>(
     (row_tile, col_tile): (usize, usize),
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b_t.rows());
-    for i_blk in (0..m).step_by(row_tile) {
-        let i_end = (i_blk + row_tile).min(m);
-        for j_blk in (0..n).step_by(col_tile) {
-            let j_end = (j_blk + col_tile).min(n);
+    let mut i_end = 0;
+    while i_end < m {
+        let i_blk = i_end;
+        i_end = i_blk + row_tile.min(m - i_blk);
+        for (j_blk, j_end) in gemm_column_tiles(n, col_tile) {
             for i in i_blk..i_end {
                 let a_row = a.row_slice(i);
                 debug_assert_eq!(a_row.len(), k);
@@ -3327,8 +3341,7 @@ fn gemm_axpy_into_view_diag_threshold_tiled<F, A, B, O: ObservationPolicy>(
     let (row_tile, col_tile) = gemm_tiles::<F>(m, k, n);
     for i_blk in (0..m).step_by(row_tile) {
         let i_end = (i_blk + row_tile).min(m);
-        for j_blk in (0..n).step_by(col_tile) {
-            let j_end = (j_blk + col_tile).min(n);
+        for (j_blk, j_end) in gemm_column_tiles(n, col_tile) {
             for i in i_blk..i_end {
                 for j in j_blk..j_end {
                     let mut acc = zero.clone();
