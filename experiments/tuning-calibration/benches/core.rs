@@ -46,7 +46,6 @@ use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{BatchExtField, ExtConfig};
 use gf2_core::kernels::Backend;
-use gf2_core::matrix::{transpose_route, TransposeRoute};
 use gf2_core::rng::Lcg;
 use gf2_core::test_scratch::scratch;
 use gf2_core::tuning;
@@ -215,13 +214,13 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 37;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 35;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 288;
+const EXPECTED_GRID_ARM_CELLS: usize = 270;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_PROBE_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS;
@@ -246,10 +245,6 @@ const SEED_ROLE_DIVISOR: u64 = 0xE;
 const SEED_ROLE_EVAL_POLY: u64 = 0xC;
 const SEED_ROLE_EVAL_POINTS: u64 = 0xF;
 const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
-    (
-        CalibratedField::TransposeSimpleMaxBlocks,
-        &[("matrix", 0x100)],
-    ),
     (
         CalibratedField::SoaParallelMinLen,
         &[
@@ -344,7 +339,6 @@ enum CalibratedField {
     KaratsubaMaxOutLen,
     DivRemFastMinLen,
     SubproductMinLen,
-    TransposeSimpleMaxBlocks,
     SoaParallelMinLen,
     DenseInverseM4riMinDim,
     DenseInverseBlockedMinDim,
@@ -358,12 +352,11 @@ enum CalibratedField {
 }
 
 impl CalibratedField {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 14] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
         Self::SubproductMinLen,
-        Self::TransposeSimpleMaxBlocks,
         Self::SoaParallelMinLen,
         Self::DenseInverseM4riMinDim,
         Self::DenseInverseBlockedMinDim,
@@ -384,7 +377,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => 2,
             Self::DivRemFastMinLen => 3,
             Self::SubproductMinLen => 4,
-            Self::TransposeSimpleMaxBlocks => 5,
             Self::SoaParallelMinLen => 6,
             Self::DenseInverseM4riMinDim => 9,
             Self::DenseInverseBlockedMinDim => 10,
@@ -405,7 +397,6 @@ impl CalibratedField {
             | Self::DivRemFastMinLen
             | Self::SubproductMinLen
             | Self::InterpolateFastMinPoints => "polynomial",
-            Self::TransposeSimpleMaxBlocks => "bit_matrix",
             Self::SoaParallelMinLen => "soa_batch",
             Self::DenseInverseM4riMinDim | Self::DenseInverseBlockedMinDim => "dense_inverse",
             Self::TrsmBlockedMinDim | Self::TriangularBaseCaseMaxDim => "triangular",
@@ -434,7 +425,6 @@ impl CalibratedField {
         matches!(
             self,
             Self::KaratsubaMaxOutLen
-                | Self::TransposeSimpleMaxBlocks
                 | Self::PlePanelBaseMaxCols
                 | Self::TriangularBaseCaseMaxDim
                 | Self::PleScalarBaseMaxCols
@@ -462,7 +452,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => profile.polynomial().karatsuba_max_out_len(),
             Self::DivRemFastMinLen => profile.polynomial().div_rem_fast_min_len(),
             Self::SubproductMinLen => profile.polynomial().subproduct_min_len(),
-            Self::TransposeSimpleMaxBlocks => profile.bit_matrix().transpose_simple_max_blocks(),
             Self::SoaParallelMinLen => profile.soa_batch().parallel_min_len(),
             Self::DenseInverseM4riMinDim => profile.dense_inverse().m4ri_min_dim(),
             Self::DenseInverseBlockedMinDim => profile.dense_inverse().blocked_min_dim(),
@@ -482,7 +471,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "karatsuba",
             Self::DivRemFastMinLen => "div_rem",
             Self::SubproductMinLen => "eval_batch",
-            Self::TransposeSimpleMaxBlocks => "simple",
             Self::SoaParallelMinLen => "sequential",
             Self::DenseInverseM4riMinDim => "scalar",
             Self::DenseInverseBlockedMinDim => "scalar_ple",
@@ -502,7 +490,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "mul_ntt",
             Self::DivRemFastMinLen => "div_rem_fast",
             Self::SubproductMinLen => "subproduct_auto",
-            Self::TransposeSimpleMaxBlocks => "macro_tiled",
             Self::SoaParallelMinLen => "parallel",
             Self::DenseInverseM4riMinDim => "m4ri",
             Self::DenseInverseBlockedMinDim => "blocked_panelized",
@@ -544,7 +531,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "product length",
             Self::DivRemFastMinLen => "divisor length",
             Self::SubproductMinLen => "coefficients = points",
-            Self::TransposeSimpleMaxBlocks => "64-row blocks",
             Self::SoaParallelMinLen => "batch elements",
             Self::DenseInverseM4riMinDim
             | Self::DenseInverseBlockedMinDim
@@ -586,9 +572,9 @@ impl CalibratedField {
             Self::SubproductMinLen => {
                 vec![128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192]
             }
-            Self::TransposeSimpleMaxBlocks
-            | Self::DenseInverseBlockedMinDim
-            | Self::InterpolateFastMinPoints => vec![2, 4, 8, 15, 16, 17, 32, 64, 128],
+            Self::DenseInverseBlockedMinDim | Self::InterpolateFastMinPoints => {
+                vec![2, 4, 8, 15, 16, 17, 32, 64, 128]
+            }
             Self::SoaParallelMinLen => vec![
                 4096, 8192, 16_384, 32_767, 32_768, 32_769, 65_536, 131_072, 262_144,
             ],
@@ -624,7 +610,6 @@ impl fmt::Display for CalibratedField {
             Self::KaratsubaMaxOutLen => "karatsuba_max_out_len",
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
-            Self::TransposeSimpleMaxBlocks => "transpose_simple_max_blocks",
             Self::SoaParallelMinLen => "parallel_min_len",
             Self::DenseInverseM4riMinDim => "m4ri_min_dim",
             Self::DenseInverseBlockedMinDim => "blocked_min_dim",
@@ -1270,7 +1255,6 @@ impl ExtConfig for CubicBeta3 {
 
 /// Exact eight-bank fixture for one fresh child.
 enum FollowOnFixture {
-    Transpose(Vec<BitMatrix>),
     Soa {
         quadratic_lhs: Vec<BatchExtField<F, 2>>,
         quadratic_rhs: Vec<BatchExtField<F, 2>>,
@@ -1530,13 +1514,6 @@ fn interpolation_fixture(size: usize, field: CalibratedField, bank: usize) -> Ve
 fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<FollowOnFixture, String> {
     let banks = 0..BIT_FIXTURES;
     Ok(match field {
-        CalibratedField::TransposeSimpleMaxBlocks => FollowOnFixture::Transpose(
-            banks
-                .map(|bank| {
-                    bit_matrix_from_words(64 * size, 64 * size, bank_seed(field, size, 0x100, bank))
-                })
-                .collect(),
-        ),
         CalibratedField::SoaParallelMinLen => {
             let mut quadratic_lhs = Vec::with_capacity(BIT_FIXTURES);
             let mut quadratic_rhs = Vec::with_capacity(BIT_FIXTURES);
@@ -1758,7 +1735,7 @@ fn digest_points(points: &[(F, F)]) -> String {
 
 fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
     match fixture {
-        FollowOnFixture::Transpose(banks) | FollowOnFixture::BitInverse(banks) => digest_tuple(
+        FollowOnFixture::BitInverse(banks) => digest_tuple(
             b"gf2-calibration-unary-bit-banks-v1",
             banks.iter().map(digest_bit_matrix),
         ),
@@ -1810,7 +1787,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
 
 fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String> {
     Ok(match field {
-        CalibratedField::TransposeSimpleMaxBlocks => format!("{}x{}", 64 * size, 64 * size),
         CalibratedField::SoaParallelMinLen => format!("quadratic+cubic length={size}"),
         CalibratedField::DenseInverseM4riMinDim
         | CalibratedField::DenseInverseBlockedMinDim
@@ -1849,9 +1825,7 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
         | CalibratedField::SubproductMinLen => {
             ("production_dispatch".to_owned(), "not_required".to_owned())
         }
-        CalibratedField::TransposeSimpleMaxBlocks
-        | CalibratedField::DenseInverseM4riMinDim
-        | CalibratedField::DenseInverseBlockedMinDim => {
+        CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
             ("not_required".to_owned(), "not_required".to_owned())
         }
         CalibratedField::SoaParallelMinLen => (
@@ -2037,26 +2011,6 @@ fn execute_follow_on(
         ..OperationObservation::default()
     };
     let result_digest = match (spec.field, fixture) {
-        (CalibratedField::TransposeSimpleMaxBlocks, FollowOnFixture::Transpose(banks)) => {
-            let route = transpose_route(spec.size, spec.size);
-            observation.observed_route = match route {
-                TransposeRoute::Simple => "simple",
-                TransposeRoute::MacroTiled { .. } => "macro_tiled",
-            }
-            .to_owned();
-            let result = banks[bank].transpose();
-            if result.transpose() != banks[bank] {
-                return Err("transpose did not round-trip".to_owned());
-            }
-            for row in 0..banks[bank].rows() {
-                for col in 0..banks[bank].cols() {
-                    if result.get(col, row) != banks[bank].get(row, col) {
-                        return Err("transpose failed entrywise scalar semantics".to_owned());
-                    }
-                }
-            }
-            digest_bit_matrix(&result)
-        }
         (
             CalibratedField::SoaParallelMinLen,
             FollowOnFixture::Soa {
@@ -2538,9 +2492,6 @@ fn execute_direct_timed(spec: ChildSpec, fixture: &mut Fixture, logical_index: u
 fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_index: usize) {
     let bank = logical_index & (BIT_FIXTURES - 1);
     match (spec.field, fixture) {
-        (CalibratedField::TransposeSimpleMaxBlocks, FollowOnFixture::Transpose(banks)) => {
-            black_box(banks[bank].transpose());
-        }
         (
             CalibratedField::SoaParallelMinLen,
             FollowOnFixture::Soa {
@@ -2947,18 +2898,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
             values.push(ForcedValue::new(
                 "polynomial",
                 &spec.field.to_string(),
-                value,
-            ));
-        }
-        CalibratedField::TransposeSimpleMaxBlocks => {
-            let value = forced(spec.size, spec.size - 1);
-            let p = &selectors.bit_matrix;
-            selectors.bit_matrix =
-                BitMatrixSelectors::try_new(value, p.transpose_macro_tile_blocks())
-                    .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new(
-                "bit_matrix",
-                "transpose_simple_max_blocks",
                 value,
             ));
         }
@@ -4181,7 +4120,6 @@ struct SelectedValues {
     karatsuba_max_out_len: usize,
     div_rem_fast_min_len: usize,
     subproduct_min_len: usize,
-    transpose_simple_max_blocks: usize,
     soa_parallel_min_len: usize,
     dense_inverse_m4ri_min_dim: usize,
     dense_inverse_blocked_min_dim: usize,
@@ -4210,7 +4148,6 @@ impl SelectedValues {
             karatsuba_max_out_len: value_of(CalibratedField::KaratsubaMaxOutLen),
             div_rem_fast_min_len: value_of(CalibratedField::DivRemFastMinLen),
             subproduct_min_len: value_of(CalibratedField::SubproductMinLen),
-            transpose_simple_max_blocks: value_of(CalibratedField::TransposeSimpleMaxBlocks),
             soa_parallel_min_len: value_of(CalibratedField::SoaParallelMinLen),
             dense_inverse_m4ri_min_dim: value_of(CalibratedField::DenseInverseM4riMinDim),
             dense_inverse_blocked_min_dim: value_of(CalibratedField::DenseInverseBlockedMinDim),
@@ -4254,11 +4191,9 @@ fn build_profile(
     )
     .map_err(|error| error.to_string())?;
     let conservative = &CoreTuning::CONSERVATIVE;
-    let bit_matrix = BitMatrixSelectors::try_new(
-        selected.transpose_simple_max_blocks,
-        conservative.bit_matrix().transpose_macro_tile_blocks(),
-    )
-    .map_err(|error| error.to_string())?;
+    let bit_matrix =
+        BitMatrixSelectors::try_new(conservative.bit_matrix().transpose_macro_tile_blocks())
+            .map_err(|error| error.to_string())?;
     let soa_batch = SoaBatchSelectors::try_new(
         selected.soa_parallel_min_len,
         conservative.soa_batch().parallel_chunk_len(),
@@ -4893,7 +4828,6 @@ mod tests {
         karatsuba_max_out_len: 33,
         div_rem_fast_min_len: 44,
         subproduct_min_len: 55,
-        transpose_simple_max_blocks: 16,
         soa_parallel_min_len: 32_768,
         dense_inverse_m4ri_min_dim: 8,
         dense_inverse_blocked_min_dim: 16,
@@ -5300,9 +5234,9 @@ mod tests {
     fn a_run_short_of_one_field_cannot_publish_the_larger_omission_set() {
         let document = profile_from(&DISTINCT).to_json();
         let mut sweeps = measured_sweeps();
-        sweeps.retain(|sweep| sweep.field != CalibratedField::TransposeSimpleMaxBlocks);
+        sweeps.retain(|sweep| sweep.field != CalibratedField::KaratsubaMinDegree);
         sweeps.push(concluded(
-            CalibratedField::TransposeSimpleMaxBlocks,
+            CalibratedField::KaratsubaMinDegree,
             Fallback::NoComparableGridPoint,
         ));
         let omitted = omitted_fields(&document, &sweeps).unwrap();
@@ -5467,11 +5401,6 @@ mod tests {
             &[128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192],
         ),
         (
-            CalibratedField::TransposeSimpleMaxBlocks,
-            SweepVariant::Standard,
-            &[2, 4, 8, 15, 16, 17, 32, 64, 128],
-        ),
-        (
             CalibratedField::SoaParallelMinLen,
             SweepVariant::Standard,
             &[
@@ -5572,7 +5501,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_800_000);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_687_500);
     }
 
     #[allow(dead_code)]
@@ -5611,11 +5540,6 @@ mod tests {
                 "polynomial",
                 "interpolate_fast_min_points",
                 lower,
-            )],
-            CalibratedField::TransposeSimpleMaxBlocks => vec![ForcedValue::new(
-                "bit_matrix",
-                "transpose_simple_max_blocks",
-                upper,
             )],
             CalibratedField::SoaParallelMinLen => vec![
                 ForcedValue::new("soa_batch", "parallel_min_len", lower),
@@ -5715,7 +5639,6 @@ mod tests {
     #[test]
     fn bit_and_parallel_forcing_and_codec_are_exact_at_every_grid_arm() {
         assert_forcing_and_codec(&[
-            CalibratedField::TransposeSimpleMaxBlocks,
             CalibratedField::SoaParallelMinLen,
             CalibratedField::DenseInverseM4riMinDim,
         ]);
@@ -5912,23 +5835,6 @@ mod tests {
     }
 
     #[test]
-    fn transpose_uses_reversed_upper_bound_publication() {
-        let points = vec![
-            point(2, 100.0, 120.0, 0.01),
-            point(4, 100.0, 50.0, 0.01),
-            point(8, 100.0, 40.0, 0.01),
-        ];
-        assert!(matches!(
-            select(CalibratedField::TransposeSimpleMaxBlocks, &points),
-            Selection::Crossover {
-                value: 2,
-                crossover: 4,
-                ..
-            }
-        ));
-    }
-
-    #[test]
     fn ple_first_grid_win_uses_its_codec_admissible_floor() {
         let points = vec![point(16, 100.0, 50.0, 0.01), point(32, 100.0, 40.0, 0.01)];
         assert!(matches!(
@@ -6091,8 +5997,6 @@ mod tests {
                 karatsuba_max_out_len: CalibratedField::KaratsubaMaxOutLen.conservative_default(),
                 div_rem_fast_min_len: CalibratedField::DivRemFastMinLen.conservative_default(),
                 subproduct_min_len: CalibratedField::SubproductMinLen.conservative_default(),
-                transpose_simple_max_blocks: CalibratedField::TransposeSimpleMaxBlocks
-                    .conservative_default(),
                 soa_parallel_min_len: CalibratedField::SoaParallelMinLen.conservative_default(),
 
                 dense_inverse_m4ri_min_dim: CalibratedField::DenseInverseM4riMinDim
@@ -6204,7 +6108,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 29, 30]
+            [1, 2, 3, 4, 6, 9, 10, 11, 12, 13, 14, 15, 29, 30]
         );
         for (field, size, role, expected) in [
             (
@@ -6258,7 +6162,6 @@ mod tests {
     #[allow(dead_code)]
     fn follow_on_roles_oracle(field: CalibratedField) -> &'static [(&'static str, u64)] {
         match field {
-            CalibratedField::TransposeSimpleMaxBlocks => &[("matrix", 0x100)],
             CalibratedField::SoaParallelMinLen => &[
                 ("quadratic_lhs", 0x200),
                 ("quadratic_rhs", 0x201),
@@ -7026,7 +6929,6 @@ mod tests {
         fresh_pair_karatsuba_output: KaratsubaMaxOutLen,
         fresh_pair_division: DivRemFastMinLen,
         fresh_pair_evaluation: SubproductMinLen,
-        fresh_pair_transpose: TransposeSimpleMaxBlocks,
         fresh_pair_soa: SoaParallelMinLen,
         fresh_pair_bit_inverse: DenseInverseM4riMinDim,
         fresh_pair_field_inverse: DenseInverseBlockedMinDim,
@@ -7046,7 +6948,7 @@ mod tests {
             repetitions: 1,
             target_ms: 1,
         };
-        let field = CalibratedField::TransposeSimpleMaxBlocks;
+        let field = CalibratedField::KaratsubaMinDegree;
         let spec = ChildSpec {
             field,
             variant: SweepVariant::Standard,
@@ -7113,7 +7015,7 @@ mod tests {
             .map(|field| expected_operand_digest(field, field.grid()[0]).unwrap());
         assert_eq!(
             digest_tuple(b"retained-fixtures", digests),
-            "e73610ed72f0f15d39055b637062f46c751d218be6b6090d453710614b026701"
+            "fd6bdbd4b2d150daae9d226375d9710151731f3fd8cecb1dd59b4e43523053cb"
         );
     }
 
@@ -7178,13 +7080,21 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 417;
-    const CORE_FIELDS: usize = 21;
+    const CORE_CELLS: usize = 399;
+    const CORE_FIELDS: usize = 20;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize =
-        EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len() - CORE_FIELDS;
+        EXPECTED_CORE_SCHEMA_FIELDS + OPTIONAL_EXTENT_FIELDS.len() - CORE_FIELDS;
     const M4RM_FIELDS: [ExtentField; 3] = [
+        ExtentField::M4rmWidth,
+        ExtentField::M4rmCount,
+        ExtentField::M4rmBlock,
+    ];
+    /// Extents whose codec leaf the conservative profile omits for a
+    /// structural default.
+    const OPTIONAL_EXTENT_FIELDS: [ExtentField; 4] = [
+        ExtentField::Transpose,
         ExtentField::M4rmWidth,
         ExtentField::M4rmCount,
         ExtentField::M4rmBlock,
@@ -7280,6 +7190,11 @@ mod campaign_owner {
             }
             if self.is_m4rm() {
                 return ExtentCandidate::Derived;
+            }
+            if self == Self::Transpose {
+                return ExtentCandidate::Scalar {
+                    value: derived_transpose_tile(),
+                };
             }
             let body =
                 complete_selector_value(&CoreTuning::CONSERVATIVE).expect("conservative codec");
@@ -7454,6 +7369,16 @@ mod campaign_owner {
                 _ => unreachable!("validated scalar extent"),
             }
         }
+        /// A block grid within one tile takes the simple traversal.
+        fn transpose_schedule(&self) -> EffectiveSchedule {
+            let (n, _, _) = self.dimensions();
+            let blocks = self.scalar();
+            if n.div_ceil(64) <= blocks {
+                EffectiveSchedule::TransposeSimple
+            } else {
+                EffectiveSchedule::MacroTiled { blocks }
+            }
+        }
         fn section(&self) -> Result<CoreTuning, String> {
             self.validate()?;
             let mut body = complete_selector_value(&CoreTuning::CONSERVATIVE)?;
@@ -7470,9 +7395,6 @@ mod campaign_owner {
                 _ => unreachable!("validated extent candidate"),
             }
             match self.field {
-                ExtentField::Transpose => {
-                    set_leaf(&mut body, "bit_matrix.transpose_simple_max_blocks", 0)?
-                }
                 ExtentField::Soa => set_leaf(&mut body, "soa_batch.parallel_min_len", 0)?,
                 ExtentField::Trsm => set_leaf(&mut body, "triangular.trsm_blocked_min_dim", 0)?,
                 _ => {}
@@ -7496,9 +7418,23 @@ mod campaign_owner {
         streams: Vec<SeedStream>,
     }
 
+    /// The tile edge the conservative selectors derive on this host.
+    fn derived_transpose_tile() -> usize {
+        gf2_core::matrix::transpose_route_for_selectors(
+            CoreTuning::CONSERVATIVE.bit_matrix(),
+            usize::MAX,
+            1,
+        )
+        .macro_tile_blocks()
+        .expect("the derived tile is finite")
+    }
+
     fn set_leaf(body: &mut serde_json::Value, path: &str, value: usize) -> Result<(), String> {
-        if let Some(field) = path.strip_prefix("m4rm.") {
-            body["m4rm"][field] = serde_json::json!(value);
+        let optional = OPTIONAL_EXTENT_FIELDS
+            .iter()
+            .any(|field| field.paths().contains(&path));
+        if let (true, Some((family, field))) = (optional, path.split_once('.')) {
+            body[family][field] = serde_json::json!(value);
             return Ok(());
         }
         let pointer = format!("/{}", path.replace('.', "/"));
@@ -7532,11 +7468,12 @@ mod campaign_owner {
         Ok(values)
     }
 
-    // Expose the optional M4RM keys only for enumeration. Absent geometry
+    // Expose the optional extent keys only for enumeration. Absent geometry
     // in a measured profile selects the derived defaults.
     fn inventory_section() -> CoreTuning {
         let mut selectors = calibration_defaults().selectors().clone();
         selectors.m4rm = M4rmSelectors::try_new(Some(1), Some(1), Some(1)).unwrap();
+        selectors.bit_matrix = BitMatrixSelectors::try_new(Some(1)).unwrap();
         CoreTuning::from_selectors(selectors)
     }
 
@@ -7554,7 +7491,7 @@ mod campaign_owner {
         measured.sort();
         measured.dedup();
         if measured.len() != CORE_FIELDS
-            || all.len() != EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len()
+            || all.len() != EXPECTED_CORE_SCHEMA_FIELDS + OPTIONAL_EXTENT_FIELDS.len()
             || measured.iter().any(|path| {
                 !all.iter()
                     .any(|leaf| format!("{}.{}", leaf.family, leaf.field) == *path)
@@ -7785,6 +7722,7 @@ mod campaign_owner {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(tag = "route", rename_all = "snake_case", deny_unknown_fields)]
     enum EffectiveSchedule {
+        TransposeSimple,
         MacroTiled {
             blocks: usize,
         },
@@ -7909,22 +7847,22 @@ mod campaign_owner {
                 ExtentFixture::Transpose(banks) => {
                     reset_transpose_effective_observation();
                     let result = banks[bank].transpose();
-                    if transpose_effective_observation()
-                        != (TransposeEffectiveObservation::MacroTiled {
-                            macro_tile_blocks: cell.scalar(),
-                        })
-                    {
-                        return Err("transpose failed consumed macro-tile observation".to_owned());
+                    let schedule = cell.transpose_schedule();
+                    let visited = match schedule {
+                        EffectiveSchedule::MacroTiled { blocks } => {
+                            TransposeEffectiveObservation::MacroTiled {
+                                macro_tile_blocks: blocks,
+                            }
+                        }
+                        _ => TransposeEffectiveObservation::Simple,
+                    };
+                    if transpose_effective_observation() != visited {
+                        return Err("transpose failed consumed tile observation".to_owned());
                     }
                     if result.transpose() != banks[bank] {
                         return Err("transpose failed involution".to_owned());
                     }
-                    (
-                        digest_bit_matrix(&result),
-                        EffectiveSchedule::MacroTiled {
-                            blocks: cell.scalar(),
-                        },
-                    )
+                    (digest_bit_matrix(&result), schedule)
                 }
                 ExtentFixture::Soa {
                     quadratic_lhs,
@@ -8075,9 +8013,7 @@ mod campaign_owner {
         observation: &ExtentObservation,
     ) -> Result<(), String> {
         let expected = match cell.field {
-            ExtentField::Transpose => EffectiveSchedule::MacroTiled {
-                blocks: cell.scalar(),
-            },
+            ExtentField::Transpose => cell.transpose_schedule(),
             ExtentField::Soa => EffectiveSchedule::SoaParallel {
                 chunk: cell.scalar(),
             },
@@ -9189,7 +9125,12 @@ mod campaign_owner {
                 let ExtentCandidate::Scalar { value } = named.decision.selected else {
                     unreachable!()
                 };
-                set_leaf(&mut body, path, value)?;
+                // A derived default stays absent so the loader re-derives it.
+                let derived = OPTIONAL_EXTENT_FIELDS.contains(&named.field)
+                    && named.decision.selected == named.field.default_candidate();
+                if !derived {
+                    set_leaf(&mut body, path, value)?;
+                }
             }
         }
         for (path, value) in ExtentField::M4rmJoint
@@ -9641,9 +9582,7 @@ mod campaign_owner {
         #[allow(dead_code)]
         fn synthetic_observation(cell: &ExtentCell) -> ExtentObservation {
             let schedule = match cell.field {
-                ExtentField::Transpose => EffectiveSchedule::MacroTiled {
-                    blocks: cell.scalar(),
-                },
+                ExtentField::Transpose => cell.transpose_schedule(),
                 ExtentField::Soa => EffectiveSchedule::SoaParallel {
                     chunk: cell.scalar(),
                 },
@@ -9911,7 +9850,7 @@ mod campaign_owner {
                 ProducedCoreProfile::from_json(&fs::read_to_string(artifact.path).unwrap())
                     .unwrap();
             assert_eq!(profile.polynomial().div_rem_fast_min_len(), 128);
-            assert_eq!(profile.bit_matrix().transpose_macro_tile_blocks(), 4);
+            assert_eq!(profile.bit_matrix().transpose_macro_tile_blocks(), Some(4));
 
             let decisions: serde_json::Value = serde_json::from_str(decisions.as_str()).unwrap();
             let transpose = decisions["extents"]
@@ -10302,7 +10241,7 @@ mod campaign_owner {
             assert!(decisions
                 .extents
                 .iter()
-                .filter(|d| d.field.is_m4rm())
+                .filter(|d| d.field.is_m4rm() || OPTIONAL_EXTENT_FIELDS.contains(&d.field))
                 .all(|d| d.decision.selected == d.field.default_candidate()));
             profile.section = section;
             let document = profile.to_json();
@@ -10312,7 +10251,7 @@ mod campaign_owner {
                 serde_json::to_value(CoreTuningCodec::encode_body(&reopened.section).unwrap())
                     .unwrap();
             let present = flatten_selectors(&encoded).unwrap();
-            assert_eq!(present.len(), CORE_FIELDS - M4RM_FIELDS.len());
+            assert_eq!(present.len(), CORE_FIELDS - OPTIONAL_EXTENT_FIELDS.len());
             assert!(present.iter().all(|leaf| decisions
                 .measured
                 .contains(&format!("{}.{}", leaf.family, leaf.field))));
@@ -10599,7 +10538,7 @@ mod campaign_owner {
             let leaves = flatten_selectors(&all).unwrap();
             assert_eq!(
                 leaves.len(),
-                EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len()
+                EXPECTED_CORE_SCHEMA_FIELDS + OPTIONAL_EXTENT_FIELDS.len()
             );
             assert_eq!(
                 leaves

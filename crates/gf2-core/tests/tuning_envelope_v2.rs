@@ -661,10 +661,10 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
     )
     .unwrap();
     let explicit_default: CanonicalValue = serde_json::from_str(&format!(
-        "{{\"bit_matrix\":{{\"transpose_simple_max_blocks\":{}}}}}",
+        "{{\"gemm\":{{\"panel_parallel_min_products\":{}}}}}",
         CoreTuning::CONSERVATIVE
-            .bit_matrix()
-            .transpose_simple_max_blocks()
+            .gemm()
+            .panel_parallel_min_products()
     ))
     .unwrap();
     let explicit = CoreTuningCodec::decode_body(explicit_default).unwrap();
@@ -681,7 +681,7 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
         .unwrap();
     assert_ne!(omitted_json, explicit_json);
     assert!(omitted_json.contains("\"selectors\":{}"));
-    assert!(explicit_json.contains("\"bit_matrix\":{\"transpose_simple_max_blocks\":"));
+    assert!(explicit_json.contains("\"gemm\":{\"panel_parallel_min_products\":"));
 
     let reopened = core_registry().from_json(&omitted_json).unwrap();
     assert_eq!(
@@ -1387,8 +1387,8 @@ fn core_range_errors_retain_the_exact_owner_family_field_and_value() {
         .to_json(&core_envelope(CoreTuning::CONSERVATIVE), &assembly())
         .unwrap();
     let changed = recompute_content_digest(&json.replacen(
-        "\"transpose_macro_tile_blocks\":8",
-        "\"transpose_macro_tile_blocks\":0",
+        "\"bit_matrix\":{}",
+        "\"bit_matrix\":{\"transpose_macro_tile_blocks\":0}",
         1,
     ));
 

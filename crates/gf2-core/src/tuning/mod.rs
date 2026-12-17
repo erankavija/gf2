@@ -288,8 +288,6 @@ pub enum ProfileField {
     SubproductMinLen,
     /// The fast interpolation point-count threshold.
     InterpolateFastMinPoints,
-    /// The simple-transpose block-count ceiling.
-    TransposeSimpleMaxBlocks,
     /// The transpose macro-tile block extent.
     TransposeMacroTileBlocks,
     /// The structure-of-arrays parallelization length threshold.
@@ -375,7 +373,6 @@ impl ProfileField {
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
             Self::InterpolateFastMinPoints => "interpolate_fast_min_points",
-            Self::TransposeSimpleMaxBlocks => "transpose_simple_max_blocks",
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
             Self::ParallelMinLen => "parallel_min_len",
             Self::ParallelChunkLen => "parallel_chunk_len",
@@ -692,42 +689,37 @@ impl PolynomialSelectors {
 /// Selector values for bit-matrix algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BitMatrixSelectors {
-    transpose_simple_max_blocks: usize,
-    transpose_macro_tile_blocks: usize,
+    transpose_macro_tile_blocks: Option<usize>,
 }
 
 impl BitMatrixSelectors {
     /// Builds a validated bit-matrix selector family.
+    ///
+    /// `transpose_macro_tile_blocks` is the transpose tile edge in 64×64
+    /// blocks; `None` derives it from the first-level data cache, as
+    /// [`crate::matrix::transpose_route`] states.
     ///
     /// # Errors
     ///
     /// Returns [`ProfileError::SelectorOutOfRange`] when
     /// `transpose_macro_tile_blocks` is zero because the macro-tile walk must
     /// advance by at least one block.
-    pub fn try_new(
-        transpose_simple_max_blocks: usize,
-        transpose_macro_tile_blocks: usize,
-    ) -> Result<Self, ProfileError> {
-        if transpose_macro_tile_blocks == 0 {
+    pub fn try_new(transpose_macro_tile_blocks: Option<usize>) -> Result<Self, ProfileError> {
+        if transpose_macro_tile_blocks == Some(0) {
             return Err(out_of_range(
                 ProfileFamily::BitMatrix,
                 ProfileField::TransposeMacroTileBlocks,
-                transpose_macro_tile_blocks as u64,
+                0_u64,
             ));
         }
         Ok(Self {
-            transpose_simple_max_blocks,
             transpose_macro_tile_blocks,
         })
     }
 
-    /// Returns the maximum block count for simple transpose.
-    pub fn transpose_simple_max_blocks(&self) -> usize {
-        self.transpose_simple_max_blocks
-    }
-
-    /// Returns the macro-tile block extent for transpose.
-    pub fn transpose_macro_tile_blocks(&self) -> usize {
+    /// Returns the caller's transpose tile edge in 64×64 blocks, or `None`
+    /// for the cache-derived edge.
+    pub fn transpose_macro_tile_blocks(&self) -> Option<usize> {
         self.transpose_macro_tile_blocks
     }
 }
@@ -1907,9 +1899,7 @@ impl CoreSelectors {
             simd_min_words: None,
         },
         bit_matrix: BitMatrixSelectors {
-            transpose_simple_max_blocks:
-                crate::matrix::BitMatrix::TRANSPOSE_CACHE_TILE_THRESHOLD_BLOCKS,
-            transpose_macro_tile_blocks: crate::matrix::MACRO_TILE_BLOCKS,
+            transpose_macro_tile_blocks: None,
         },
         soa_batch: SoaBatchSelectors {
             parallel_min_len: crate::compute::SOA_PARALLEL_MIN_LEN,
@@ -2169,14 +2159,18 @@ impl CorePresence {
     const TRI_BASE_MAX_DIM: u128 = 1 << 17;
     const PANEL_BASE_MAX_COLS: u128 = 1 << 18;
     const SIMD_MIN_WORDS: u128 = 1 << 0;
+    const TRANSPOSE_MACRO_TILE_BLOCKS: u128 = 1 << 3;
     const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: ((1 << 14) - 1) & !(1 << 8),
         fields: ((1 << 51) - 1)
-            & !(Self::SIMD_MIN_WORDS | Self::PANEL_BASE_MAX_COLS)
+            & !(Self::SIMD_MIN_WORDS
+                | Self::PANEL_BASE_MAX_COLS
+                | Self::TRANSPOSE_MACRO_TILE_BLOCKS)
             & !((1 << 13) - Self::M4RM_TABLE_WIDTH)
             & !((1 << 1)
+                | (1 << 2)
                 | (1 << 23)
                 | (1 << 24)
                 | (1 << 26)
@@ -2210,6 +2204,9 @@ impl CorePresence {
         }
         if selectors.bit_backend.simd_min_words.is_some() {
             presence.fields |= Self::SIMD_MIN_WORDS;
+        }
+        if selectors.bit_matrix.transpose_macro_tile_blocks.is_some() {
+            presence.fields |= Self::TRANSPOSE_MACRO_TILE_BLOCKS;
         }
         if gemm.gf256_gemm_padding_lines.is_some() {
             presence.fields |= Self::GF256_GEMM_PADDING_LINES;
@@ -2426,21 +2423,9 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         let bit_backend =
             BitBackendSelectors::try_new(section_optional(bit_backend.simd_min_words)?)
                 .map_err(core_section_error)?;
-        let bit_matrix = BitMatrixSelectors::try_new(
-            section_optional(bit_matrix.transpose_simple_max_blocks)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .bit_matrix
-                    .transpose_simple_max_blocks,
-            ),
-            section_optional(bit_matrix.transpose_macro_tile_blocks)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .bit_matrix
-                    .transpose_macro_tile_blocks,
-            ),
-        )
-        .map_err(core_section_error)?;
+        let bit_matrix =
+            BitMatrixSelectors::try_new(section_optional(bit_matrix.transpose_macro_tile_blocks)?)
+                .map_err(core_section_error)?;
         let soa_batch = SoaBatchSelectors::try_new(
             section_optional(soa_batch.parallel_min_len)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2847,10 +2832,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     family!(
         bit_matrix,
         1 << 1,
-        [
-            transpose_simple_max_blocks => 1 << 2,
-            transpose_macro_tile_blocks => 1 << 3,
-        ]
+        [transpose_macro_tile_blocks => CorePresence::TRANSPOSE_MACRO_TILE_BLOCKS]
     );
     family!(
         soa_batch,
@@ -3002,8 +2984,7 @@ fn encode_core_body(
         "bit_matrix",
         1 << 1,
         [
-            "transpose_simple_max_blocks" => 1 << 2 => selectors.bit_matrix.transpose_simple_max_blocks,
-            "transpose_macro_tile_blocks" => 1 << 3 => selectors.bit_matrix.transpose_macro_tile_blocks,
+            "transpose_macro_tile_blocks" => CorePresence::TRANSPOSE_MACRO_TILE_BLOCKS => selectors.bit_matrix.transpose_macro_tile_blocks.expect("declared transpose tile"),
         ]
     );
     family!(
@@ -3286,7 +3267,6 @@ struct JsonBitBackend {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonBitMatrix {
-    transpose_simple_max_blocks: Present<usize>,
     transpose_macro_tile_blocks: Present<usize>,
 }
 
