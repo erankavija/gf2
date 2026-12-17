@@ -28,6 +28,17 @@ const SKINNY_SHAPES: [(usize, usize, usize); 7] = [
     (256, 4, 256),
     (1024, 4, 1024),
 ];
+const SMALL_SKINNY_SHAPES: [(usize, usize, usize); 9] = [
+    (16, 16, 1),
+    (32, 32, 1),
+    (16, 16, 2),
+    (32, 32, 2),
+    (16, 4, 16),
+    (16, 1, 16),
+    (32, 1, 32),
+    (1, 16, 16),
+    (1, 32, 32),
+];
 
 fn install_axpy_arm() -> Option<GemmAxpyRoute> {
     let value = match std::env::var("GF2_AXPY_ARM") {
@@ -65,7 +76,8 @@ fn bench_axpy_field<const P: u64>(
     let mut group = c.benchmark_group(format!("axpy_forced/{field}"));
     let shapes = SKINNY_SHAPES
         .into_iter()
-        .chain(squares.iter().map(|&d| (d, d, d)));
+        .chain(squares.iter().map(|&d| (d, d, d)))
+        .chain(SMALL_SKINNY_SHAPES);
     let one = Fp::<P>::new(1);
     for (index, (m, k, n)) in shapes.enumerate() {
         let shape = format!("{m}x{k}x{n}");
