@@ -775,8 +775,8 @@ impl<const P: u64> FiniteField for Fp<P> {
         if let Some(plan) = block_gemm::digit_plan::<P>(choice, m, k, n) {
             return crate::field::panel_gemm::GemmCapability {
                 classical: true,
-                panels: false,
                 lane_width: plan.route().lane_width(),
+                ..crate::field::panel_gemm::GemmCapability::PER_CELL
             };
         }
         crate::field::panel_gemm::GemmCapability {
@@ -788,6 +788,7 @@ impl<const P: u64> FiniteField for Fp<P> {
             } else {
                 simd_ops::fp_gemm_lane_width::<P>(choice, m, k, n)
             },
+            ..crate::field::panel_gemm::GemmCapability::PER_CELL
         }
     }
 

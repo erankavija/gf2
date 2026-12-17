@@ -55,6 +55,8 @@ pub struct GemmCapability {
     /// report 1: their base coefficients supply the lane width for the panel
     /// threshold.
     pub lane_width: usize,
+    /// The field's own whole product takes a subcubic route at this shape.
+    pub subcubic: bool,
 }
 
 impl GemmCapability {
@@ -62,6 +64,7 @@ impl GemmCapability {
         classical: false,
         panels: false,
         lane_width: 1,
+        subcubic: false,
     };
 }
 
@@ -1832,9 +1835,8 @@ macro_rules! panel_gemm_hook {
             _n: usize,
         ) -> $crate::field::panel_gemm::GemmCapability {
             $crate::field::panel_gemm::GemmCapability {
-                classical: false,
                 panels: true,
-                lane_width: 1,
+                ..$crate::field::panel_gemm::GemmCapability::PER_CELL
             }
         }
         #[cfg(not(verify_lean))]

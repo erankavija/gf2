@@ -382,6 +382,25 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         true
     }
 
+    /// Reports the bit-sliced Karatsuba product of [`Self::try_simd_gemm_row_major`]
+    /// as subcubic.
+    fn gemm_capability(
+        _: crate::reference::Routes,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> crate::field::panel_gemm::GemmCapability {
+        crate::field::panel_gemm::GemmCapability {
+            subcubic: Self::DEGREE == 8
+                && !scalar_dispatch::<1, Cfg>()
+                && super::gf256_karatsuba::takes_bit_sliced_route(
+                    &GemmShape { m, k, n },
+                    Gf256GemmBlocking::structural(),
+                ),
+            ..crate::field::panel_gemm::GemmCapability::PER_CELL
+        }
+    }
+
     /// Tries Newton–John below degree eight and bit-sliced Karatsuba on
     /// large degree-eight squares. All routes read the right operand
     /// in row order, including the blocked byte product.
