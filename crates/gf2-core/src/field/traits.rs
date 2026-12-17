@@ -721,13 +721,13 @@ pub trait FiniteField:
     /// Dot-product implementations use this to chunk their work.
     fn max_unreduced_additions() -> usize;
 
-    /// Per-cell operand magnitude bound for the Strassen–Winograd recursion
-    /// gate in [`crate::field::winograd`]: the largest integer value of a
-    /// canonical element viewed in `Self::Wide`.
+    /// Per-cell operand magnitude bound: the largest integer value of a
+    /// canonical element viewed in `Self::Wide`. Its square bounds each
+    /// [`mul_product_sum_wide`](Self::mul_product_sum_wide) product.
     ///
     /// A prime-field implementation must override this to return `p - 1`.
     /// The default `u128::MAX` is for binary extension fields, where addition
-    /// is XOR and the gate is skipped.
+    /// is XOR and no bound applies.
     fn theorem_4_operand_bound() -> u128 {
         u128::MAX
     }

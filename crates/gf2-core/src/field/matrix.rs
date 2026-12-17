@@ -2867,13 +2867,10 @@ impl SchurProduct {
         mut out: MatViewMut<'_, F>,
         work: Option<&mut UpdateWorkspace<'_, F>>,
     ) {
-        use super::winograd::{
-            gemm_winograd_with_workspace, winograd_takes_base_case, within_winograd_headroom,
-        };
+        use super::winograd::{gemm_winograd_with_workspace, winograd_takes_base_case};
         let min_dim = match self {
             Self::Winograd { min_dim }
-                if !winograd_takes_base_case(min_dim, a.rows(), a.cols(), b.cols())
-                    && within_winograd_headroom::<F>(0, a.cols()) =>
+                if !winograd_takes_base_case(min_dim, a.rows(), a.cols(), b.cols()) =>
             {
                 min_dim
             }

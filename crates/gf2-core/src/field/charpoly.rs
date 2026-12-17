@@ -2018,8 +2018,8 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// Each attempt doubles the Krylov basis, factors it with pivoted PLE and
     /// solves for a single right-hand side. Wide trailing updates use the
-    /// active Winograd threshold and field headroom. The exact annihilation
-    /// check applies [`FieldPoly::eval_at_matrix`] with `n` dense products.
+    /// active Winograd threshold. The exact annihilation check applies
+    /// [`FieldPoly::eval_at_matrix`] with `n` dense products.
     pub fn charpoly_keller_gehrig(&self, seed: u64) -> Option<FieldPoly<F>> {
         self.charpoly_keller_gehrig_dispatch(Routes::AUTOMATIC, seed)
     }
