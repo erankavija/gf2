@@ -715,6 +715,19 @@ mod tests {
     }
 
     #[test]
+    fn route_takes_the_tree_from_two_points() {
+        assert_eq!(interpolate_route(0), InterpolateRoute::Barycentric);
+        assert_eq!(interpolate_route(1), InterpolateRoute::Barycentric);
+        for n in [2, 3, 15, 16, 17, 1 << 20] {
+            assert_eq!(
+                interpolate_route(n),
+                InterpolateRoute::SubproductTree,
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
     fn test_interpolate_auto_two_adic_routes_through_fast_auto_above_threshold() {
         type FP = Fp<65537>;
         // Above INTERPOLATE_THRESHOLD and well below SUBPRODUCT_THRESHOLD.
