@@ -5417,6 +5417,7 @@ pub(crate) mod tests {
         let ple = tuning.ple();
         sweep::<7>(ple.panel_byte_lane_max_cols());
         sweep::<31>(ple.panel_byte_lane_max_cols());
+        sweep::<241>(ple.panel_byte_lane_max_cols());
         sweep::<251>(ple.panel_byte_lane_max_cols());
         let (mr, nr) = (
             gf2_kernels_simd::fp_small_f32::M_R,

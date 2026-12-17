@@ -293,5 +293,43 @@ support::fresh_tuning_test!(
     resident_without_byte_lane,
     {
         check_without_byte_lane(0);
+    },
+    gf251_forced_integer_panel,
+    {
+        #[cfg(feature = "simd")]
+        gf2_core::gfp::simd_ops::force_gf251_gemm_route(Some(
+            gf2_core::gfp::simd_ops::PrimeGemmRoute::U8Panel,
+        ));
+        byte_neighbour_cases();
+    },
+    gf251_forced_byte_lanes,
+    {
+        #[cfg(feature = "simd")]
+        gf2_core::gfp::simd_ops::force_gf251_gemm_route(Some(
+            gf2_core::gfp::simd_ops::PrimeGemmRoute::ByteLaneBaseline,
+        ));
+        byte_neighbour_cases();
+    },
+    forced_f32_depth,
+    {
+        #[cfg(feature = "simd")]
+        {
+            let a = fp_matrix_from_seed::<251>(259, 259, 0xc0ffee);
+            let fixed = observe_gemm(|| a.clone().ple()).1.prime_depth();
+            let available = gf2_kernels_simd::fp_small_f32::detect().is_some();
+            assert_eq!(fixed.is_some_and(|depth| depth > 7), available);
+            gf2_core::gfp::simd_ops::force_f32_depth(std::num::NonZeroUsize::new(7));
+            let (_, observed) = observe_gemm(|| a.ple());
+            assert_eq!(observed.prime_depth(), available.then_some(7));
+        }
+        byte_neighbour_cases();
     }
 );
+
+/// Word elimination over GF(251), its byte neighbour GF(241) and the first
+/// medium prime, whose Schur updates take the routes in force.
+fn byte_neighbour_cases() {
+    cases::<241>();
+    cases::<251>();
+    cases::<257>();
+}
