@@ -251,6 +251,11 @@ harness = false
 required-features = ["rand"]
 
 [[bench]]
+name = "gemm_structural_choices"
+harness = false
+required-features = ["rand", "test-support"]
+
+[[bench]]
 name = "triangular"
 harness = false
 required-features = ["rand"]
