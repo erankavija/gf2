@@ -83,14 +83,8 @@ fn cases<const P: u64>() {
 
 fn with_min_order(mut selectors: CoreSelectors, min_order: usize) -> CoreSelectors {
     let p = &selectors.prime_route;
-    selectors.prime_route = PrimeRouteSelectors::try_new(
-        p.f32_min_prime(),
-        p.f32_min_cols(),
-        min_order,
-        p.f32_k_chunk_cap(),
-        p.f64_k_chunk_cap(),
-    )
-    .unwrap();
+    selectors.prime_route =
+        PrimeRouteSelectors::try_new(min_order, p.f32_k_chunk_cap(), p.f64_k_chunk_cap()).unwrap();
     selectors
 }
 

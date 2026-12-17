@@ -62,9 +62,8 @@ fn gf251_rectangles_execute_the_integer_panel_when_it_fits() {
 }
 
 #[test]
-fn gf251_below_the_column_bound_executes_the_reported_baseline() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
-    let (m, k, n) = (4, 64, cols - 1);
+fn gf251_reports_the_lane_width_of_the_executed_baseline() {
+    let (m, k, n) = (4, 64, 511);
 
     let reported = prime_gemm_route::<251>(m, k, n);
     assert_eq!(executed_route::<251>(m, k, n), reported);
@@ -76,9 +75,8 @@ fn gf251_below_the_column_bound_executes_the_reported_baseline() {
 }
 
 #[test]
-fn a_small_prime_below_the_prime_bound_executes_the_reported_baseline() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
-    let (m, k, n) = (4, 64, cols);
+fn a_neighbouring_small_prime_executes_the_reported_baseline() {
+    let (m, k, n) = (4, 64, 512);
 
     let reported = prime_gemm_route::<241>(m, k, n);
     assert_eq!(executed_route::<241>(m, k, n), reported);

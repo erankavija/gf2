@@ -258,31 +258,18 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
     #[cfg(feature = "simd")]
     {
         use crate::gfp::simd_ops::{prime_gemm_k_chunk_cap, PrimeGemmRoute};
-        let prime_route = active.prime_route();
-        for (route, input, expected) in [
-            (
-                PrimeGemmRoute::F32CascadeDirect,
-                "f32-cascade-direct",
-                prime_route.f32_k_chunk_cap(),
-            ),
-            (
-                PrimeGemmRoute::F64Cascade,
-                "f64-cascade",
-                prime_route.f64_k_chunk_cap(),
-            ),
-        ] {
-            assert_eq!(
-                prime_gemm_k_chunk_cap(route),
-                Some(expected),
-                "k-chunk cap of {input}"
-            );
-            witnesses.push(witness(
-                "gfp::simd_ops::prime_gemm_k_chunk_cap",
-                input.to_owned(),
-                &expected.to_string(),
-                false,
-            ));
-        }
+        let expected = active.prime_route().f64_k_chunk_cap();
+        assert_eq!(
+            prime_gemm_k_chunk_cap(PrimeGemmRoute::F64Cascade),
+            Some(expected),
+            "k-chunk cap of f64-cascade"
+        );
+        witnesses.push(witness(
+            "gfp::simd_ops::prime_gemm_k_chunk_cap",
+            "f64-cascade".to_owned(),
+            &expected.to_string(),
+            false,
+        ));
     }
 
     if !simd {

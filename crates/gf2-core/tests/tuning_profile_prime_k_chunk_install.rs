@@ -53,29 +53,24 @@ support::fresh_tuning_test!(installed_chunk_caps_keep_the_product_and_the_route,
     let prime_route = active.prime_route();
     assert_eq!(prime_route.f32_k_chunk_cap(), f32_cap);
     assert_eq!(prime_route.f64_k_chunk_cap(), f64_cap);
-    assert_eq!(prime_route.f32_min_cols(), conservative.f32_min_cols());
     assert_eq!(prime_route.f64_min_cols(), conservative.f64_min_cols());
 
     // Inner dimensions on both sides of each installed cap and off its
     // multiples, at the narrowest output width each cascade takes.
     for k in [1, f64_cap, f32_cap, f32_cap + 1, 4 * f32_cap * f64_cap + 3] {
-        assert_schoolbook_product::<251>(5, k, conservative.f32_min_cols());
+        assert_schoolbook_product::<251>(5, k, 512);
         assert_schoolbook_product::<65521>(5, k, conservative.f64_min_cols());
     }
 
     #[cfg(feature = "simd")]
     {
         use gf2_core::gfp::simd_ops::{prime_gemm_k_chunk_cap, prime_gemm_route, PrimeGemmRoute};
-        let small = prime_gemm_route::<251>(5, 64, conservative.f32_min_cols());
+        let small = prime_gemm_route::<251>(5, 64, 512);
         let medium = prime_gemm_route::<65521>(5, 64, conservative.f64_min_cols());
         if gf2_kernels_simd::fp_small_f32::detect().is_some() {
             assert_eq!(small, PrimeGemmRoute::ByteLaneBaseline);
             assert_eq!(medium, PrimeGemmRoute::F64Cascade);
         }
-        assert_eq!(
-            prime_gemm_k_chunk_cap(PrimeGemmRoute::F32CascadeDirect),
-            Some(f32_cap)
-        );
         assert_eq!(
             prime_gemm_k_chunk_cap(PrimeGemmRoute::F64Cascade),
             Some(f64_cap)

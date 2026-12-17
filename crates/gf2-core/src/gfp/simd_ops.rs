@@ -1010,32 +1010,12 @@ fn fp_small_try_dot_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Fp<P
     None
 }
 
-/// Conservative default for the tuning profile's `prime_route.f32_min_prime`
-/// field: the minimum prime for which Candidate F (f32-FMA cascade) is
-/// preferred over Candidate C (AVX2 16-bit Barrett). With the default
-/// column threshold [`F32_MIN_COLS`], it admits only the cell
-/// `P == 251 && n >= 512`.
-///
-/// [`select_f32_path`] compares `P` with this compile-time value rather than
-/// one resolved through `crate::tuning::active()`, because the predicate is a
-/// `const fn` over a const-generic prime and the whole comparison folds at
-/// monomorphisation. Installing a runtime profile does not move this boundary,
-/// nor [`F32_MIN_COLS`] or [`F64_MIN_COLS`].
-pub(crate) const N_THRESH_PRIME: u64 = 251;
-
-/// Conservative default for the tuning profile's `prime_route.f32_min_cols`
-/// field: the minimum output width, in columns, at which `select_f32_path`
-/// prefers the f32-FMA cascade.
-pub(crate) const F32_MIN_COLS: usize = 512;
-
-/// Automatic f32 cascade window for the selected product layout. The prime
-/// bound is `prime_route.f32_min_prime` through [`N_THRESH_PRIME`]; the
-/// caller supplies the column bound, ordinarily [`F32_MIN_COLS`].
-#[cfg(feature = "simd")]
-#[inline]
-const fn select_f32_path<const P: u64>(n: usize, min_cols: usize) -> bool {
-    P >= N_THRESH_PRIME && P <= 251 && n >= min_cols
-}
+/// Output columns from which a short-row GF(251) Schur update takes the
+/// f32 tile kernel. A fixed value under the owner's exception to the
+/// structural and caller-override clauses of
+/// `@/inv/structural-performance-defaults`.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(crate) const SCHUR_F32_MIN_COLS: usize = 512;
 
 #[derive(Clone, Copy)]
 pub(super) enum RightOperand<'a, T> {
@@ -1088,7 +1068,7 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
 /// Whether the fused Schur update takes an `m × k` by `k × n` update,
 /// before kernel detection. A byte-lane Schur update can consume row-major
 /// B even when ordinary GEMM prefers its integer dot. GF(251) takes the
-/// update from [`F32_MIN_COLS`] columns, or from one full column tile once
+/// update from [`SCHUR_F32_MIN_COLS`] columns, or from one full column tile once
 /// two complete row tiles reuse the packed right panel, wherever ordinary
 /// GEMM runs a vector byte kernel and skinny outputs are not forced.
 #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -1105,9 +1085,9 @@ pub(crate) fn schur_route_admits<const P: u64>(
     let route = prime_gemm_select::<P>(choice, m, k, n);
     let admitted = if P == 251 {
         let min_cols = if m >= 2 * M_R {
-            F32_MIN_COLS.min(N_R)
+            SCHUR_F32_MIN_COLS.min(N_R)
         } else {
-            F32_MIN_COLS
+            SCHUR_F32_MIN_COLS
         };
         forced_gf251_gemm_route().is_none()
             && matches!(
@@ -1500,8 +1480,6 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
         return false;
     }
     #[cfg(feature = "simd")]
-    let p_u8 = P as u8;
-    #[cfg(feature = "simd")]
     match prime_gemm_select::<P>(choice, m, k, n) {
         PrimeGemmRoute::U8Panel => {
             #[cfg(any(test, feature = "test-support"))]
@@ -1510,26 +1488,6 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
                 return false;
             };
             skinny_panel::gemm(a, right, (m, k, n), out, fns_panel.packed_tile_fn);
-            return true;
-        }
-
-        PrimeGemmRoute::F32CascadeDirect => {
-            let RightOperand::Transposed(b_t) = right else {
-                return false;
-            };
-            #[cfg(any(test, feature = "test-support"))]
-            record_executed_prime_gemm_route(PrimeGemmRoute::F32CascadeDirect);
-            let Some(fns_f32) = crate::simd::maybe_fp_small_f32() else {
-                return false;
-            };
-            let mut out_u8 = vec![0u8; m * n];
-            let a_f32: Vec<f32> = a.iter().map(|x| x.value() as f32).collect();
-            let bt_f32: Vec<f32> = b_t.iter().map(|x| x.value() as f32).collect();
-            let k_chunk_cap = f32_k_chunk_cap();
-            (fns_f32.batch_gemm_fn)(&a_f32, &bt_f32, m, k, n, p_u8, k_chunk_cap, &mut out_u8);
-            for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-                *slot = Fp::<P>::new(byte as u64);
-            }
             return true;
         }
 
@@ -2392,11 +2350,6 @@ const fn select_f64_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
 #[cfg(feature = "simd")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrimeGemmRoute {
-    /// The f32-FMA cascade through Candidate F's `batch_gemm_fn`, which
-    /// converts each element directly and allocates its own scratch.
-    /// Reachable when the window predicate admits a prime other than 251,
-    /// which a `prime_route.f32_min_prime` below 251 does.
-    F32CascadeDirect,
     /// The f64-FMA cascade in `fp_medium_f64_try_gemm`.
     F64Cascade,
     /// GF(251) integer panel for admitted skinny outputs.
@@ -2421,26 +2374,19 @@ pub enum PrimeGemmRoute {
 
 #[cfg(feature = "simd")]
 impl PrimeGemmRoute {
-    /// Elements per 32-byte AVX2 vector in the arm's inner kernel: `f32`
-    /// for the f32 cascades, `f64` for the f64 cascade, bytes for the
+    /// Elements per 32-byte AVX2 vector in the arm's inner kernel: `f64`
+    /// for the f64 cascade, bytes for the
     /// vector byte-lane arms, `u16` for the u16 panel, `u32` for Mersenne31,
     /// and one lane for scalar work.
     #[must_use]
     pub const fn lane_width(self) -> usize {
         match self {
-            Self::F32CascadeDirect => 32 / 4,
             Self::F64Cascade | Self::Digits(_) => 32 / 8,
             Self::U8Panel | Self::ByteLaneBaseline => 32,
             Self::U16Panel => 32 / 2,
             Self::Mersenne31RowMajor | Self::Mersenne31Dot => M31_GEMM_STRIP,
             Self::Deferred | Self::ScalarByte => 1,
         }
-    }
-
-    /// Returns `true` for either f32-FMA cascade arm.
-    #[must_use]
-    pub fn is_f32_cascade(self) -> bool {
-        matches!(self, PrimeGemmRoute::F32CascadeDirect)
     }
 }
 
@@ -2538,17 +2484,6 @@ pub(crate) fn prime_gemm_select<const P: u64>(
     k: usize,
     n: usize,
 ) -> PrimeGemmRoute {
-    prime_gemm_select_with_f32_width::<P>(choice, m, k, n, F32_MIN_COLS)
-}
-
-#[cfg(feature = "simd")]
-fn prime_gemm_select_with_f32_width<const P: u64>(
-    choice: crate::reference::Routes,
-    m: usize,
-    k: usize,
-    n: usize,
-    min_cols: usize,
-) -> PrimeGemmRoute {
     if m == 0 || k == 0 || n == 0 {
         return PrimeGemmRoute::Deferred;
     }
@@ -2557,7 +2492,6 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
         if !byte_gemm_vectors_enabled() {
             return scalar_byte_gemm_route(choice);
         }
-        let f32_selected = select_f32_path::<P>(n, min_cols);
         if P == 251 {
             let panel = match forced_gf251_gemm_route() {
                 Some(route) => route == PrimeGemmRoute::U8Panel,
@@ -2569,8 +2503,6 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
             if panel && skinny_panel::fits(k, n) && crate::simd::maybe_fp_small_panel().is_some() {
                 return PrimeGemmRoute::U8Panel;
             }
-        } else if f32_selected && crate::simd::maybe_fp_small_f32().is_some() {
-            return PrimeGemmRoute::F32CascadeDirect;
         }
         return if crate::simd::maybe_fp_small().is_some() {
             PrimeGemmRoute::ByteLaneBaseline
@@ -2656,17 +2588,16 @@ fn f64_k_chunk_cap() -> usize {
 }
 
 /// Reports the k-axis chunk cap the dispatchers pass to the kernel of
-/// `route`: `prime_route.f32_k_chunk_cap` or `prime_route.f64_k_chunk_cap` of
-/// the active [`crate::tuning::CoreTuning`] for a cascade arm, `None` for an
-/// arm whose kernel takes no cap.
+/// `route`: `prime_route.f64_k_chunk_cap` of the active
+/// [`crate::tuning::CoreTuning`] for the f64 cascade, `None` for an arm whose
+/// kernel takes no cap.
 ///
-/// The dispatchers read the same two accessors, so the reported cap is the
-/// one the kernel receives.
+/// The dispatcher reads the same accessor, so the reported cap is the one the
+/// kernel receives.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
     match route {
-        PrimeGemmRoute::F32CascadeDirect => Some(f32_k_chunk_cap()),
         PrimeGemmRoute::F64Cascade => Some(f64_k_chunk_cap()),
         PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
@@ -2755,8 +2686,7 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
             })
         }
 
-        PrimeGemmRoute::F32CascadeDirect
-        | PrimeGemmRoute::U8Panel
+        PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::ScalarByte
         | PrimeGemmRoute::Digits(_)
@@ -4482,7 +4412,7 @@ mod tests {
 
         check::<7>(63);
         check::<251>(8);
-        check::<251>(tuning::active().prime_route().f32_min_cols());
+        check::<251>(512);
     }
 
     #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]

@@ -344,10 +344,6 @@ pub enum ProfileField {
     KellerGehrigMinDim,
     /// The minimal-polynomial early-stop confidence margin.
     MinpolyEarlyStopBits,
-    /// The F32 prime-route threshold.
-    F32MinPrime,
-    /// The F32 column-count threshold.
-    F32MinCols,
     /// The F64 column-count threshold.
     F64MinCols,
     /// The k-axis chunk cap of the F32 route.
@@ -411,8 +407,6 @@ impl ProfileField {
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::KellerGehrigMinDim => "keller_gehrig_min_dim",
             Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
-            Self::F32MinPrime => "f32_min_prime",
-            Self::F32MinCols => "f32_min_cols",
             Self::F64MinCols => "f64_min_cols",
             Self::F32KChunkCap => "f32_k_chunk_cap",
             Self::F64KChunkCap => "f64_k_chunk_cap",
@@ -1671,8 +1665,6 @@ impl CharpolySelectors {
 /// Selector values for prime-field routes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrimeRouteSelectors {
-    f32_min_prime: usize,
-    f32_min_cols: usize,
     f64_min_cols: usize,
     f32_k_chunk_cap: usize,
     f64_k_chunk_cap: usize,
@@ -1681,9 +1673,8 @@ pub struct PrimeRouteSelectors {
 impl PrimeRouteSelectors {
     /// Builds a validated prime-route selector family.
     ///
-    /// Every `usize` route bound is admissible: zero opens the floating-point
-    /// route to every prime or output width, and a bound above the largest
-    /// supported prime or width closes it.
+    /// Every `usize` order bound is admissible: zero admits every order the
+    /// exactness bound allows, and `usize::MAX` admits none.
     ///
     /// # Errors
     ///
@@ -1692,8 +1683,6 @@ impl PrimeRouteSelectors {
     /// [`gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX`], above which a
     /// chunk's sum leaves the f64 exact-integer range.
     pub fn try_new(
-        f32_min_prime: usize,
-        f32_min_cols: usize,
         f64_min_cols: usize,
         f32_k_chunk_cap: usize,
         f64_k_chunk_cap: usize,
@@ -1715,22 +1704,10 @@ impl PrimeRouteSelectors {
             ));
         }
         Ok(Self {
-            f32_min_prime,
-            f32_min_cols,
             f64_min_cols,
             f32_k_chunk_cap,
             f64_k_chunk_cap,
         })
-    }
-
-    /// Returns the minimum prime for the F32 route.
-    pub fn f32_min_prime(&self) -> usize {
-        self.f32_min_prime
-    }
-
-    /// Returns the minimum F32 route column count.
-    pub fn f32_min_cols(&self) -> usize {
-        self.f32_min_cols
     }
 
     /// Minimum f64 product width and resident prime elimination order.
@@ -2039,8 +2016,6 @@ impl CoreSelectors {
             interpolate_fast_min_points: crate::field::poly_interpolate::INTERPOLATE_THRESHOLD,
         },
         prime_route: PrimeRouteSelectors {
-            f32_min_prime: crate::gfp::simd_ops::N_THRESH_PRIME as usize,
-            f32_min_cols: crate::gfp::simd_ops::F32_MIN_COLS,
             f64_min_cols: crate::gfp::simd_ops::F64_MIN_COLS,
             f32_k_chunk_cap: gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP,
             f64_k_chunk_cap: gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP,
@@ -2256,7 +2231,14 @@ impl CorePresence {
         fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1)
             & !(Self::SIMD_MIN_WORDS | Self::PANEL_BASE_MAX_COLS)
             & !((1 << 13) - Self::M4RM_TABLE_WIDTH)
-            & !((1 << 1) | (1 << 23) | (1 << 24) | (1 << 26) | (1 << 27) | (1 << 39)),
+            & !((1 << 1)
+                | (1 << 23)
+                | (1 << 24)
+                | (1 << 26)
+                | (1 << 27)
+                | (1 << 34)
+                | (1 << 35)
+                | (1 << 39)),
     };
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields
@@ -2761,10 +2743,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         )
         .map_err(core_section_error)?;
         let prime_route = PrimeRouteSelectors::try_new(
-            section_optional(prime_route.f32_min_prime)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.prime_route.f32_min_prime),
-            section_optional(prime_route.f32_min_cols)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.prime_route.f32_min_cols),
             section_optional(prime_route.f64_min_cols)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.prime_route.f64_min_cols),
             section_optional(prime_route.f32_k_chunk_cap)?.unwrap_or(
@@ -3062,8 +3040,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         prime_route,
         1 << 11,
         [
-            f32_min_prime => 1 << 34,
-            f32_min_cols => 1 << 35,
             f64_min_cols => 1 << 36,
             f32_k_chunk_cap => 1 << 37,
             f64_k_chunk_cap => 1 << 38,
@@ -3227,8 +3203,6 @@ fn encode_core_body(
         "prime_route",
         1 << 11,
         [
-            "f32_min_prime" => 1 << 34 => selectors.prime_route.f32_min_prime,
-            "f32_min_cols" => 1 << 35 => selectors.prime_route.f32_min_cols,
             "f64_min_cols" => 1 << 36 => selectors.prime_route.f64_min_cols,
             "f32_k_chunk_cap" => 1 << 37 => selectors.prime_route.f32_k_chunk_cap,
             "f64_k_chunk_cap" => 1 << 38 => selectors.prime_route.f64_k_chunk_cap,
@@ -3519,8 +3493,6 @@ struct JsonPolynomial {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonPrimeRoute {
-    f32_min_prime: Present<usize>,
-    f32_min_cols: Present<usize>,
     f64_min_cols: Present<usize>,
     f32_k_chunk_cap: Present<usize>,
     f64_k_chunk_cap: Present<usize>,

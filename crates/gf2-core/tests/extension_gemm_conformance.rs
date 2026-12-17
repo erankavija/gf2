@@ -335,9 +335,8 @@ fn byte_lane_montgomery_product_matches_canonical_and_schoolbook() {
 fn gf251_rectangular_products() {
     use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
 
-    let bound = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
     let zero = Fp::<251>::zero();
-    for (m, k, n) in [(1024, 1024, 8), (4, 64, bound - 1), (4, 64, bound)] {
+    for (m, k, n) in [(1024, 1024, 8), (4, 64, 511), (4, 64, 512), (9, 65, 1025)] {
         let a = matrix(m, k, 0x251a, &zero, &coordinate::<251>);
         let b = matrix(k, n, 0x251b, &zero, &coordinate::<251>);
         let expected = prime_schoolbook(&a, &b);
@@ -2926,10 +2925,9 @@ fn wide_base_dispatch(force_digits: bool) {
 #[cfg(all(feature = "simd", feature = "parallel"))]
 fn observation_excludes_a_sibling_run_while_waiting() {
     // One worker: the waiting call's yield runs the joined sibling on its thread.
-    let bound = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
     let zero = Fp::<251>::zero();
     let a = matrix(4, 64, 0x251a, &zero, &coordinate::<251>);
-    let b = matrix(64, bound, 0x251b, &zero, &coordinate::<251>);
+    let b = matrix(64, 512, 0x251b, &zero, &coordinate::<251>);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()

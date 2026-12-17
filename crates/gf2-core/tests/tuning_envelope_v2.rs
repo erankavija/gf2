@@ -1062,7 +1062,11 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
 
 #[test]
 fn core_codec_rejects_removed_prime_gemm_keys() {
-    for (family, name) in [("gemm", "gf251_route")] {
+    for (family, name) in [
+        ("gemm", "gf251_route"),
+        ("prime_route", "f32_min_prime"),
+        ("prime_route", "f32_min_cols"),
+    ] {
         for value in [0, 1] {
             let body: CanonicalValue =
                 serde_json::from_value(serde_json::json!({ (family): { (name): value } })).unwrap();

@@ -1,7 +1,6 @@
 //! Route observation for the prime-field GEMM dispatchers in the default
-//! build, where the compile-time `prime_route` family holds the conservative
-//! boundaries. Whether a cascade kernel is registered is a host property, so
-//! each boundary test reads the arm at a reference cell above the bound and
+//! build. Whether a cascade kernel is registered is a host property, so each
+//! boundary test reads the arm at a reference cell above the bound and
 //! asserts against that arm.
 #![cfg(feature = "simd")]
 
@@ -14,35 +13,22 @@ const M: usize = 64;
 const K: usize = 64;
 
 #[test]
-fn gf251_ordinary_products_take_no_f32_cascade() {
-    for n in [1, 8, 32, 511, 512, 513, 2048] {
-        assert!(
-            !prime_gemm_route::<251>(M, K, n).is_f32_cascade(),
-            "{n} columns"
-        );
-    }
-}
-
-#[test]
-fn small_primes_below_the_conservative_prime_bound_never_take_the_cascade() {
-    let conservative = CoreTuning::CONSERVATIVE;
-    let prime_route = conservative.prime_route();
-    assert!(
-        (242..=251).contains(&prime_route.f32_min_prime()),
-        "the conservative prime_route.f32_min_prime is {}, outside the \
-         (241, 251] window this test brackets; re-pin it against the \
-         in-scope primes adjacent to the new bound",
-        prime_route.f32_min_prime()
-    );
-    let wide = prime_route.f32_min_cols() + 512;
-
-    for route in [
-        prime_gemm_route::<7>(M, K, wide),
-        prime_gemm_route::<31>(M, K, wide),
-        prime_gemm_route::<127>(M, K, wide),
-        prime_gemm_route::<241>(M, K, wide),
-    ] {
-        assert!(!route.is_f32_cascade());
+fn byte_primes_report_byte_lanes_at_wide_outputs() {
+    let baseline = if gf2_kernels_simd::fp_small::detect().is_some() {
+        PrimeGemmRoute::ByteLaneBaseline
+    } else {
+        PrimeGemmRoute::ScalarByte
+    };
+    for n in [511, 512, 513, 2048] {
+        for route in [
+            prime_gemm_route::<7>(M, K, n),
+            prime_gemm_route::<31>(M, K, n),
+            prime_gemm_route::<127>(M, K, n),
+            prime_gemm_route::<241>(M, K, n),
+            prime_gemm_route::<251>(M, K, n),
+        ] {
+            assert_eq!(route, baseline, "{n} columns");
+        }
     }
 }
 
@@ -87,7 +73,7 @@ fn a_single_row_outside_the_packed_prime_windows_defers() {
 
 #[test]
 fn a_degenerate_shape_reaches_no_dispatcher_arm() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
+    let cols = 512;
 
     // Both dispatchers reject `m == 0 || k == 0 || n == 0` before selecting.
     assert_eq!(
