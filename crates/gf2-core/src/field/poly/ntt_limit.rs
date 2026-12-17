@@ -37,11 +37,28 @@ impl TwoAdicField for G {
     }
 }
 
+// 7681 - 1 = 15 · 2^9, so the limit 512 holds the default ceiling and the
+// first output lengths above it.
+type H = Fp<7681>;
+const H_LIMIT: usize = 1 << H::TWO_ADICITY;
+static USED_NTT_7681: AtomicBool = AtomicBool::new(false);
+
+// 7146 = 17^15 and 7146^256 = -1 mod 7681.
+impl TwoAdicField for H {
+    const TWO_ADICITY: u32 = 9;
+
+    fn two_adic_generator() -> Self {
+        USED_NTT_7681.store(true, Ordering::Relaxed);
+        Self::new(7146)
+    }
+}
+
 /// Reports and clears whether a transform over `Fp<P>` ran since the last call.
 fn take_used<const P: u64>() -> bool {
     match P {
         769 => USED_NTT.swap(false, Ordering::Relaxed),
         17 => USED_NTT_17.swap(false, Ordering::Relaxed),
+        7681 => USED_NTT_7681.swap(false, Ordering::Relaxed),
         _ => unreachable!("no observed transform for Fp<{P}>"),
     }
 }
@@ -268,6 +285,23 @@ where
 }
 
 #[test]
+fn default_ceiling_takes_karatsuba_through_383() {
+    assert_eq!(mul_fast_route(383), MulFastRoute::Karatsuba);
+    assert_eq!(mul_fast_route(384), MulFastRoute::Ntt);
+    const { assert!(H_LIMIT >= 384) };
+    for out_len in [383, 384, 385] {
+        for lhs_len in [1, out_len / 2] {
+            let a = coeffs::<7681>(lhs_len, out_len as u64);
+            let b = coeffs::<7681>(out_len + 1 - lhs_len, lhs_len as u64);
+            take_used::<7681>();
+            let product = mul_fast(&poly::<7681>(&a), &poly::<7681>(&b));
+            assert_eq!(raw(&product), oracle::mul(&a, &b, 7681));
+            assert_eq!(take_used::<7681>(), out_len > 383, "{out_len}");
+        }
+    }
+}
+
+#[test]
 fn fast_products_past_limit_fall_back_to_mul() {
     check_fast_fallback::<769>(super::NTT_THRESHOLD.max(LIMIT) + 1);
     check_fast_fallback::<17>(super::NTT_THRESHOLD + 1);
@@ -382,18 +416,19 @@ mod installed {
         (ones(n), (0..n as u64).map(F::new).collect())
     }
 
-    /// Checks the observed `mul_fast` arm on each side of `ceiling` in GF(769),
+    /// Checks the observed `mul_fast` arm on each side of `ceiling` in GF(7681),
     /// and the fallback to `mul` in GF(17) when the NTT arm exceeds its limit.
     fn check_mul_fast_arms(ceiling: usize) {
+        assert!(ceiling + 2 <= H_LIMIT);
         for out_len in [ceiling.max(1), ceiling + 1, ceiling + 2] {
-            let (a, b) = (ones(1), ones(out_len));
-            let expected = oracle::mul(&[1], &vec![1; out_len], 769);
-            take_used::<769>();
+            let (a, b) = (poly::<7681>(&[1]), poly::<7681>(&vec![1; out_len]));
+            let expected = oracle::mul(&[1], &vec![1; out_len], 7681);
+            take_used::<7681>();
             assert_eq!(raw(&mul_fast(&a, &b)), expected);
             let ntt = mul_fast_route(out_len) == MulFastRoute::Ntt;
             assert_eq!(ntt, out_len > ceiling);
             // A length-one transform is the identity and needs no root.
-            assert_eq!(take_used::<769>(), ntt && out_len > 1, "{out_len}");
+            assert_eq!(take_used::<7681>(), ntt && out_len > 1, "{out_len}");
         }
         let over = G_LIMIT.max(ceiling) + 1;
         let (a, b) = (poly::<17>(&[1]), poly::<17>(&vec![1; over]));
@@ -448,8 +483,9 @@ mod installed {
             check_newton::<17>(G_LIMIT);
             assert!(!take_used::<17>());
             let k = NTT_THRESHOLD + 2;
-            assert_series_inverse(&[1, 1], &ones(2).invert_series(k), k);
-            assert!(take_used::<769>());
+            let inverse = poly::<7681>(&[1, 1]).invert_series(k);
+            assert_series_inverse(&[1, 1], &inverse, k);
+            assert!(take_used::<7681>());
             assert_eq!(
                 div_rem_auto_route(DIV_REM_THRESHOLD - 1, DIV_REM_THRESHOLD),
                 DivRemAutoRoute::Schoolbook
