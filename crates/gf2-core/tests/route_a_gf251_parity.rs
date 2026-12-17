@@ -2,7 +2,7 @@
 
 #![cfg(feature = "simd")]
 
-use gf2_core::tuning::Gf251GemmRoute;
+use gf2_core::gfp::simd_ops::{force_gf251_gemm_route, PrimeGemmRoute};
 
 #[path = "support/gf251_gemm.rs"]
 mod gf251_gemm;
@@ -13,7 +13,7 @@ use gf251_gemm::check_parity;
 support::fresh_tuning_test!(
     route_a_matches_baseline_at_criterion_n_values,
     {
-        support::install_gf251_route(Gf251GemmRoute::F32Cascade);
+        force_gf251_gemm_route(Some(PrimeGemmRoute::F32CascadeTabled));
         let ns = [1usize, 15, 16, 17, 63, 64, 65, 255, 256, 257, 1023, 1024];
         for &n in &ns {
             check_parity(n, n, n, 1, 2);
@@ -21,7 +21,7 @@ support::fresh_tuning_test!(
     },
     route_a_matches_baseline_at_k_chunk_boundary,
     {
-        support::install_gf251_route(Gf251GemmRoute::F32Cascade);
+        force_gf251_gemm_route(Some(PrimeGemmRoute::F32CascadeTabled));
         // k brackets k_max(p=251) = 268 and K_CHUNK_CAP = 1024, the single-chunk
         // to multi-chunk transitions.
         let m = 4;
@@ -33,7 +33,7 @@ support::fresh_tuning_test!(
     },
     route_a_matches_baseline_at_m_partial,
     {
-        support::install_gf251_route(Gf251GemmRoute::F32Cascade);
+        force_gf251_gemm_route(Some(PrimeGemmRoute::F32CascadeTabled));
         // m not a multiple of M_R = 4 → trailing partial row tile.
         let k = 256;
         let n = 256;
@@ -43,7 +43,7 @@ support::fresh_tuning_test!(
     },
     route_a_matches_baseline_at_n_partial,
     {
-        support::install_gf251_route(Gf251GemmRoute::F32Cascade);
+        force_gf251_gemm_route(Some(PrimeGemmRoute::F32CascadeTabled));
         // n not a multiple of N_R = 24 → trailing partial column panel.
         let m = 4;
         let k = 64;

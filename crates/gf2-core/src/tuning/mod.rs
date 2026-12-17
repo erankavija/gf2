@@ -1169,29 +1169,6 @@ impl Default for MontgomeryGemm {
     }
 }
 
-/// Route preference for GF(251) GEMM. Format-2 profiles encode the
-/// discriminant as `gemm.gf251_route`. Omission defaults to [`Self::Auto`].
-///
-/// Explicit routes apply to nonempty products when their SIMD kernel is
-/// available. If a requested kernel is unavailable, dispatch tries the
-/// byte-lane baseline and then defers to the portable product.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Gf251GemmRoute {
-    /// Use the AVX2 integer panel on admitted skinny shapes and otherwise the
-    /// byte baseline. A fused Schur update takes the f32 cascade from 512
-    /// columns, or from one full column tile once two complete row tiles can
-    /// reuse the packed right panel, unless
-    /// [`SkinnyOutputRoute::ForceSkinny`] is set.
-    #[default]
-    Auto = 0,
-    /// Use the tabled f32/FMA cascade at any eligible shape (route A).
-    F32Cascade = 1,
-    /// Use the pure-integer panel kernel at any eligible shape (route C).
-    IntegerPanel = 2,
-    /// Use the byte-lane row-panel baseline at any eligible shape.
-    ByteLaneBaseline = 3,
-}
-
 /// Route preference for an owned product with a skinny output.
 /// Profiles encode it by its discriminant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1393,7 +1370,6 @@ pub struct GemmSelectors {
     axpy_fast_path_min_volume: usize,
     panel_parallel_min_products: usize,
     montgomery: MontgomeryGemm,
-    gf251_route: Gf251GemmRoute,
     byte_prime_register_block: bool,
     skinny_output: SkinnyOutputGemm,
     gf256_gemm_padding_lines: Option<NonZeroUsize>,
@@ -1441,18 +1417,6 @@ impl GemmSelectors {
     /// Returns the wide Montgomery product's backend and packing parameters.
     pub fn montgomery(&self) -> MontgomeryGemm {
         self.montgomery
-    }
-
-    /// Sets the GF(251) product route.
-    #[must_use]
-    pub fn with_gf251_route(mut self, route: Gf251GemmRoute) -> Self {
-        self.gf251_route = route;
-        self
-    }
-
-    /// Returns the configured GF(251) product route.
-    pub fn gf251_route(&self) -> Gf251GemmRoute {
-        self.gf251_route
     }
 
     /// Selects the Montgomery register block for byte primes when no vector
@@ -2050,7 +2014,6 @@ impl CoreSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
             panel_parallel_min_products: 2,
             montgomery: MontgomeryGemm::STRUCTURAL,
-            gf251_route: Gf251GemmRoute::Auto,
             byte_prime_register_block: false,
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
             gf256_gemm_padding_lines: None,
@@ -2278,7 +2241,6 @@ impl CorePresence {
     const M4RM_ROW_BLOCK: u128 = 1 << 8;
     const M4RM_PARALLEL_MIN_WORKER_BYTES: u128 = 1 << 58;
     const SKINNY_OUTPUT: u128 = 1 << 59;
-    const GF251_ROUTE: u128 = 1 << 60;
     const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
     const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
     const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
@@ -2352,9 +2314,6 @@ impl CorePresence {
         }
         if !gemm.skinny_output.is_structural() {
             presence.fields |= Self::SKINNY_OUTPUT;
-        }
-        if !matches!(gemm.gf251_route, Gf251GemmRoute::Auto) {
-            presence.fields |= Self::GF251_ROUTE;
         }
         if gemm.byte_prime_register_block {
             presence.fields |= Self::BYTE_PRIME_REGISTER_BLOCK;
@@ -2699,19 +2658,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 .and_then(std::num::NonZeroUsize::new),
             digit_width: section_optional(gemm.montgomery_digit_width)?
                 .and_then(std::num::NonZeroU32::new),
-        })
-        .with_gf251_route(match section_optional(gemm.gf251_route)?.unwrap_or(0) {
-            0 => Gf251GemmRoute::Auto,
-            1 => Gf251GemmRoute::F32Cascade,
-            2 => Gf251GemmRoute::IntegerPanel,
-            3 => Gf251GemmRoute::ByteLaneBaseline,
-            value => {
-                return Err(SectionError::SelectorOutOfRange {
-                    family: "gemm",
-                    field: "gf251_route",
-                    value,
-                });
-            }
         })
         .with_byte_prime_register_block(
             section_optional(gemm.byte_prime_register_block)?
@@ -3082,7 +3028,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             transpose_tile_bytes => CorePresence::TRANSPOSE_TILE_BYTES,
             byte_row_panel_cols => CorePresence::BYTE_ROW_PANEL_COLS,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
-            gf251_route => CorePresence::GF251_ROUTE,
             byte_prime_register_block => CorePresence::BYTE_PRIME_REGISTER_BLOCK,
             skinny_output_route => CorePresence::SKINNY_OUTPUT,
             skinny_output_min_rows => CorePresence::SKINNY_OUTPUT,
@@ -3248,7 +3193,6 @@ fn encode_core_body(
             "transpose_tile_bytes" => CorePresence::TRANSPOSE_TILE_BYTES => selectors.gemm.transpose_tile_bytes.expect("declared transpose tile width"),
             "byte_row_panel_cols" => CorePresence::BYTE_ROW_PANEL_COLS => selectors.gemm.byte_row_panel_cols.expect("declared byte row-panel width").get(),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
-            "gf251_route" => CorePresence::GF251_ROUTE => selectors.gemm.gf251_route as usize,
             "byte_prime_register_block" => CorePresence::BYTE_PRIME_REGISTER_BLOCK => selectors.gemm.byte_prime_register_block,
             "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
             "skinny_output_min_rows" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_rows.map_or(0, NonZeroUsize::get),
@@ -3541,7 +3485,6 @@ struct JsonGemm {
     transpose_tile_bytes: Present<usize>,
     byte_row_panel_cols: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
-    gf251_route: Present<u64>,
     byte_prime_register_block: Present<bool>,
     skinny_output_route: Present<u64>,
     skinny_output_min_rows: Present<usize>,

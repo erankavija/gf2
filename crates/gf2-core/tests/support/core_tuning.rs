@@ -31,12 +31,3 @@ pub fn install_serial_panel_batches() {
     ).unwrap();
     gf2_core::tuning::install(profile).unwrap();
 }
-
-#[allow(dead_code)]
-pub fn install_gf251_route(route: gf2_core::tuning::Gf251GemmRoute) {
-    use gf2_core::tuning::{self, CoreSelectors};
-
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_gf251_route(route);
-    tuning::install(prepared_core(CoreTuning::from_selectors(selectors))).unwrap();
-}

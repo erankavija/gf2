@@ -17,8 +17,6 @@ use crate::field::matrix::PackedMatvecRoute;
 #[cfg(feature = "simd")]
 use crate::field::FiniteField;
 use crate::field::PlePanelLane;
-#[cfg(feature = "simd")]
-use crate::tuning::Gf251GemmRoute;
 #[cfg(all(feature = "simd", not(verify_lean)))]
 use crate::tuning::{self, SkinnyOutputParams};
 #[cfg(feature = "simd")]
@@ -1101,7 +1099,7 @@ pub(crate) fn schur_route_admits<const P: u64>(
     n: usize,
 ) -> bool {
     use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
-    use crate::tuning::{Gf251GemmRoute, SkinnyOutputRoute};
+    use crate::tuning::SkinnyOutputRoute;
     use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
 
     let route = prime_gemm_select::<P>(choice, m, k, n);
@@ -1111,18 +1109,16 @@ pub(crate) fn schur_route_admits<const P: u64>(
         } else {
             F32_MIN_COLS
         };
-        let active = crate::tuning::active();
-        let gemm = active.gemm();
-        match gemm.gf251_route() {
-            Gf251GemmRoute::Auto => {
+        match forced_gf251_gemm_route() {
+            None => {
                 matches!(
                     route,
                     PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::U8Panel
                 ) && n >= min_cols
-                    && gemm.skinny_output().route != SkinnyOutputRoute::ForceSkinny
+                    && crate::tuning::active().gemm().skinny_output().route
+                        != SkinnyOutputRoute::ForceSkinny
             }
-            Gf251GemmRoute::F32Cascade => route.is_f32_cascade(),
-            Gf251GemmRoute::IntegerPanel | Gf251GemmRoute::ByteLaneBaseline => false,
+            Some(_) => route.is_f32_cascade(),
         }
     } else {
         (P < 251 && route == PrimeGemmRoute::ByteLaneBaseline)
@@ -2460,8 +2456,7 @@ pub enum PrimeGemmRoute {
     F32CascadeDirect,
     /// The f64-FMA cascade in `fp_medium_f64_try_gemm`.
     F64Cascade,
-    /// GF(251) integer panel for admitted skinny outputs or an explicit
-    /// [`Gf251GemmRoute::IntegerPanel`] preference.
+    /// GF(251) integer panel for admitted skinny outputs.
     U8Panel,
     /// Candidate C's byte-lane row-panel kernel, the small-prime baseline.
     ByteLaneBaseline,
@@ -2533,6 +2528,52 @@ fn byte_gemm_vectors_enabled() -> bool {
     }
 }
 
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+static FORCED_GF251_GEMM_ROUTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Forces the ordinary GF(251) GEMM route for the whole process; `None`
+/// restores automatic selection.
+///
+/// Route tests use it. Runtime tuning profiles carry no GF(251) route. A
+/// forced route applies to nonempty products whose kernel is available and
+/// otherwise falls back to the byte-lane baseline. It also declines the fused
+/// GF(251) f32 Schur update unless the forced route is the f32 cascade.
+///
+/// # Panics
+///
+/// Panics unless `route` is `None`, [`PrimeGemmRoute::F32CascadeTabled`],
+/// [`PrimeGemmRoute::U8Panel`] or [`PrimeGemmRoute::ByteLaneBaseline`].
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+pub fn force_gf251_gemm_route(route: Option<PrimeGemmRoute>) {
+    let code = match route {
+        None => 0,
+        Some(PrimeGemmRoute::F32CascadeTabled) => 1,
+        Some(PrimeGemmRoute::U8Panel) => 2,
+        Some(PrimeGemmRoute::ByteLaneBaseline) => 3,
+        Some(route) => panic!("GF(251) GEMM cannot force {route:?}"),
+    };
+    FORCED_GF251_GEMM_ROUTE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The route `force_gf251_gemm_route` set, or `None` without `test-support`.
+#[cfg(feature = "simd")]
+#[inline]
+fn forced_gf251_gemm_route() -> Option<PrimeGemmRoute> {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        match FORCED_GF251_GEMM_ROUTE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Some(PrimeGemmRoute::F32CascadeTabled),
+            2 => Some(PrimeGemmRoute::U8Panel),
+            3 => Some(PrimeGemmRoute::ByteLaneBaseline),
+            _ => None,
+        }
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        None
+    }
+}
+
 #[cfg(feature = "simd")]
 #[inline]
 fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
@@ -2546,9 +2587,8 @@ fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
 /// Selects the prime-field GEMM arm for `Fp<P>` at output shape `m × n` with
 /// inner dimension `k`.
 ///
-/// For GF(251), resolve the installed [`Gf251GemmRoute`] preference after the
-/// nonempty shape check. Automatic GF(251) products take byte lanes, or the
-/// integer panel on admitted skinny outputs. The f64 cascade window uses a
+/// Automatic GF(251) products take byte lanes, or the integer panel on
+/// admitted skinny outputs. The f64 cascade window uses a
 /// compile-time bound. An unavailable kernel falls through to the
 /// corresponding integer baseline. Byte primes without a vector byte kernel
 /// follow [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
@@ -2581,15 +2621,19 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
         }
         let f32_selected = select_f32_path::<P>(n, min_cols);
         if P == 251 {
-            let active = crate::tuning::active();
-            let gemm = active.gemm();
-            let route = gemm.gf251_route();
-            let skinny = gemm.skinny_output();
-            if route == Gf251GemmRoute::F32Cascade && crate::simd::maybe_fp_small_f32().is_some() {
+            let forced = forced_gf251_gemm_route();
+            if forced == Some(PrimeGemmRoute::F32CascadeTabled)
+                && crate::simd::maybe_fp_small_f32().is_some()
+            {
                 return PrimeGemmRoute::F32CascadeTabled;
             }
-            let panel = route == Gf251GemmRoute::IntegerPanel
-                || (route == Gf251GemmRoute::Auto && skinny_panel::admitted((m, k, n), skinny));
+            let panel = match forced {
+                Some(route) => route == PrimeGemmRoute::U8Panel,
+                None => skinny_panel::admitted(
+                    (m, k, n),
+                    crate::tuning::active().gemm().skinny_output(),
+                ),
+            };
             if panel && skinny_panel::fits(k, n) && crate::simd::maybe_fp_small_panel().is_some() {
                 return PrimeGemmRoute::U8Panel;
             }

@@ -2,18 +2,18 @@
 
 #![cfg(feature = "simd")]
 
-use gf2_core::tuning::Gf251GemmRoute;
+use gf2_core::gfp::simd_ops::{force_gf251_gemm_route, PrimeGemmRoute};
 
 #[path = "support/gf251_gemm.rs"]
 mod gf251_gemm;
-#[path = "support/core_tuning.rs"]
+#[path = "support/fresh_case.rs"]
 mod support;
 use gf251_gemm::check_parity;
 
 support::fresh_tuning_test!(
     route_c_matches_baseline_at_criterion_n_values,
     {
-        support::install_gf251_route(Gf251GemmRoute::IntegerPanel);
+        force_gf251_gemm_route(Some(PrimeGemmRoute::U8Panel));
         let ns = [
             1usize, 15, 16, 17, 23, 24, 25, 47, 48, 49, 63, 64, 65, 95, 96, 97, 121, 255, 256, 257,
             1023, 1024,
@@ -24,7 +24,7 @@ support::fresh_tuning_test!(
     },
     route_c_matches_baseline_at_k_chunk_boundary,
     {
-        support::install_gf251_route(Gf251GemmRoute::IntegerPanel);
+        force_gf251_gemm_route(Some(PrimeGemmRoute::U8Panel));
         // k brackets KC = 256 and includes odd values for the pair tail.
         let m = 4;
         let n = 256;
@@ -37,7 +37,7 @@ support::fresh_tuning_test!(
     },
     route_c_matches_baseline_at_m_partial,
     {
-        support::install_gf251_route(Gf251GemmRoute::IntegerPanel);
+        force_gf251_gemm_route(Some(PrimeGemmRoute::U8Panel));
         // m not a multiple of MR = 4 → trailing partial row tile.
         let k = 256;
         let n = 256;
@@ -47,7 +47,7 @@ support::fresh_tuning_test!(
     },
     route_c_matches_baseline_at_n_partial,
     {
-        support::install_gf251_route(Gf251GemmRoute::IntegerPanel);
+        force_gf251_gemm_route(Some(PrimeGemmRoute::U8Panel));
         // n not a multiple of NR = 24 → trailing partial column panel.
         let m = 4;
         let k = 64;

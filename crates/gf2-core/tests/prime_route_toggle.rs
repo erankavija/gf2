@@ -1,31 +1,32 @@
-//! GF(251) route reporting with structural and installed GEMM preferences.
+//! GF(251) route reporting with automatic and forced GEMM routes.
 #![cfg(feature = "simd")]
 
 use gf2_core::field::{matrix::FieldMatrix, FiniteField};
-use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+use gf2_core::gfp::simd_ops::{force_gf251_gemm_route, prime_gemm_route, PrimeGemmRoute};
 use gf2_core::gfp::Fp;
-use gf2_core::tuning::{CoreTuning, Gf251GemmRoute};
+use gf2_core::tuning::CoreTuning;
 
-#[path = "support/core_tuning.rs"]
+#[path = "support/fresh_case.rs"]
 mod support;
 
-fn check_route(preference: Gf251GemmRoute) {
-    support::install_gf251_route(preference);
+fn check_route(forced: Option<PrimeGemmRoute>) {
+    force_gf251_gemm_route(forced);
 
     let baseline = if gf2_kernels_simd::fp_small::detect().is_some() {
         PrimeGemmRoute::ByteLaneBaseline
     } else {
-        // The GF(251) preference leaves the default packed fallback in place.
+        // A forced route leaves the default packed fallback in place.
         PrimeGemmRoute::ScalarByte
     };
     let f32_available = gf2_kernels_simd::fp_small_f32::detect().is_some();
     let panel_available = gf2_kernels_simd::fp_small_panel::detect().is_some();
-    let bound = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
 
-    for n in [bound - 1, bound, bound + 1] {
-        let expected = match preference {
-            Gf251GemmRoute::F32Cascade if f32_available => PrimeGemmRoute::F32CascadeTabled,
-            Gf251GemmRoute::IntegerPanel if panel_available => PrimeGemmRoute::U8Panel,
+    for n in [64, 511, 512, 513] {
+        let expected = match forced {
+            Some(PrimeGemmRoute::F32CascadeTabled) if f32_available => {
+                PrimeGemmRoute::F32CascadeTabled
+            }
+            Some(PrimeGemmRoute::U8Panel) if panel_available => PrimeGemmRoute::U8Panel,
             _ => baseline,
         };
         assert_eq!(prime_gemm_route::<251>(64, 64, n), expected, "{n} columns");
@@ -50,12 +51,15 @@ fn check_route(preference: Gf251GemmRoute) {
         assert_eq!(
             used,
             f32_available
-                && (preference == Gf251GemmRoute::F32Cascade
-                    || (preference == Gf251GemmRoute::Auto && n > 1))
+                && match forced {
+                    None => n > 1,
+                    Some(route) => route == PrimeGemmRoute::F32CascadeTabled,
+                },
+            "{n} columns"
         );
     }
     assert_eq!(
-        prime_gemm_route::<251>(64, 0, bound),
+        prime_gemm_route::<251>(64, 0, 512),
         PrimeGemmRoute::Deferred
     );
 }
@@ -63,18 +67,18 @@ fn check_route(preference: Gf251GemmRoute) {
 support::fresh_tuning_test!(
     gf251_auto,
     {
-        check_route(Gf251GemmRoute::Auto);
+        check_route(None);
     },
     gf251_f32_cascade,
     {
-        check_route(Gf251GemmRoute::F32Cascade);
+        check_route(Some(PrimeGemmRoute::F32CascadeTabled));
     },
     gf251_integer_panel,
     {
-        check_route(Gf251GemmRoute::IntegerPanel);
+        check_route(Some(PrimeGemmRoute::U8Panel));
     },
     gf251_byte_lane_baseline,
     {
-        check_route(Gf251GemmRoute::ByteLaneBaseline);
+        check_route(Some(PrimeGemmRoute::ByteLaneBaseline));
     }
 );
