@@ -706,23 +706,7 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
     assert_eq!(selectors["extension_field"]["max_panel_base_products"], 3);
     let owner: serde_json::Value =
         serde_json::from_str(include_str!("../data/tuning-profiles/conservative.json")).unwrap();
-    assert_eq!(
-        selectors["extension_field"]["fixed_sparse_matvec_coordinates"],
-        1
-    );
     let mut canonical = selectors.clone();
-    canonical["extension_field"]
-        .as_object_mut()
-        .unwrap()
-        .remove("fixed_sparse_matvec_coordinates");
-    assert_eq!(
-        selectors["extension_field"]["fixed_sparse_matmat_decode"],
-        1
-    );
-    canonical["extension_field"]
-        .as_object_mut()
-        .unwrap()
-        .remove("fixed_sparse_matmat_decode");
     assert_eq!(selectors["extension_field"]["sparse_convolution"], 1);
     canonical["extension_field"]
         .as_object_mut()
@@ -772,85 +756,20 @@ fn retired_sparse_decode_keys_are_rejected() {
 
 #[test]
 fn extension_field_selectors_round_trip_independently() {
-    for (json, budget, limit, fixed_matvec, fixed_matmat) in [
-        (
-            r#"{"extension_field":{"log_table_bytes":4358}}"#,
-            4358,
-            3,
-            true,
-            true,
-        ),
+    for (json, budget, limit) in [
+        (r#"{"extension_field":{"log_table_bytes":4358}}"#, 4358, 3),
         (
             r#"{"extension_field":{"max_panel_base_products":0}}"#,
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             0,
-            true,
-            true,
-        ),
-        (
-            r#"{"extension_field":{"fixed_sparse_matvec_coordinates":0}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            3,
-            false,
-            true,
-        ),
-        (
-            r#"{"extension_field":{"fixed_sparse_matvec_coordinates":1}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            3,
-            true,
-            true,
-        ),
-        (
-            r#"{"extension_field":{"fixed_sparse_matmat_decode":0}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            3,
-            true,
-            false,
-        ),
-        (
-            r#"{"extension_field":{"fixed_sparse_matmat_decode":1}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            3,
-            true,
-            true,
         ),
     ] {
         let body: CanonicalValue = serde_json::from_str(json).unwrap();
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
         assert_eq!(section.extension_field().log_table_bytes(), budget);
         assert_eq!(section.extension_field().max_panel_base_products(), limit);
-        assert_eq!(
-            section.extension_field().fixed_sparse_matvec_coordinates(),
-            fixed_matvec
-        );
-        assert_eq!(
-            section.extension_field().fixed_sparse_matmat_decode(),
-            fixed_matmat
-        );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
-    let invalid =
-        serde_json::from_str(r#"{"extension_field":{"fixed_sparse_matvec_coordinates":2}}"#)
-            .unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(invalid),
-        Err(SectionError::SelectorOutOfRange {
-            family: "extension_field",
-            field: "fixed_sparse_matvec_coordinates",
-            value: 2,
-        })
-    ));
-    let invalid =
-        serde_json::from_str(r#"{"extension_field":{"fixed_sparse_matmat_decode":2}}"#).unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(invalid),
-        Err(SectionError::SelectorOutOfRange {
-            family: "extension_field",
-            field: "fixed_sparse_matmat_decode",
-            value: 2,
-        })
-    ));
 }
 
 #[test]
@@ -933,7 +852,6 @@ fn sparse_matmul_route_round_trips_by_discriminant() {
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
         assert_eq!(section.extension_field().sparse_matmul_route(), route);
         assert_eq!(section.extension_field().log_table_bytes(), budget);
-        assert!(section.extension_field().fixed_sparse_matmat_decode());
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
     let invalid: CanonicalValue =
@@ -1432,8 +1350,6 @@ fn tuning_block_krylov_width_round_trips_independently() {
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"charpoly":{"block_krylov_width":null}}"#,
-        r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,
-        r#"{"extension_field":{"fixed_sparse_matmat_decode":null}}"#,
         r#"{"extension_field":{"sparse_matmul_route":null}}"#,
         r#"{"m4rm":{"parallel_min_worker_bytes":null}}"#,
         r#"{"bit_backend":null}"#,

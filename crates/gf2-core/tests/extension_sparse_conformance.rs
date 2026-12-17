@@ -352,36 +352,20 @@ fn exact_weights<F: FieldIdentity>(zero: &F) {
     }
 }
 
-fn install_selectors(
-    table_budget: usize,
-    enable_fixed_matvec: bool,
-    enable_fixed_matmat_decode: bool,
-) {
+fn install_selectors(table_budget: usize) {
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.extension_field = selectors
         .extension_field
         .with_log_table_bytes(table_budget)
-        .with_sparse_convolution(table_budget != 1)
-        .with_fixed_sparse_matvec_coordinates(enable_fixed_matvec)
-        .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode);
+        .with_sparse_convolution(table_budget != 1);
     let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
     tuning::install(profile).unwrap();
 }
 
-fn sparse_product_routes(
-    table_budget: usize,
-    enable_fixed_matvec: bool,
-    enable_fixed_matmat_decode: bool,
-    runtime_first: bool,
-    matmul: SparseProduct,
-) {
-    install_selectors(
-        table_budget,
-        enable_fixed_matvec,
-        enable_fixed_matmat_decode,
-    );
+fn sparse_product_routes(table_budget: usize, runtime_first: bool, matmul: SparseProduct) {
+    install_selectors(table_budget);
     let routes = Routes::AUTOMATIC.with_sparse_product(matmul);
 
     conformance_with(routes, test_fields::Gf9::zero(), false);
@@ -461,7 +445,7 @@ support::fresh_tuning_test!(
     },
     sparse_products_with_native_convolution_override,
     {
-        install_selectors(1, true, true);
+        install_selectors(1);
         let one = Octic::one();
         let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, one)]);
         assert_eq!(a.matvec(&vec![one].into()).as_slice(), &[one]);
@@ -470,28 +454,28 @@ support::fresh_tuning_test!(
     },
     sparse_products_with_fixed_coordinates,
     {
-        sparse_product_routes(usize::MAX, true, true, false, SparseProduct::Table);
+        sparse_product_routes(usize::MAX, false, SparseProduct::Table);
     },
     sparse_products_with_fixed_coordinates_runtime_first,
     {
-        sparse_product_routes(usize::MAX, true, true, true, SparseProduct::Automatic);
+        sparse_product_routes(usize::MAX, true, SparseProduct::Automatic);
         centred_matmul_general_fold_capacity(Routes::AUTOMATIC);
     },
     sparse_products_with_general_coordinates,
     {
         force_general_sparse_decode(true);
-        sparse_product_routes(usize::MAX, true, true, false, SparseProduct::Carrier);
+        sparse_product_routes(usize::MAX, false, SparseProduct::Carrier);
         centred_matmul_general_fold_capacity(
             Routes::AUTOMATIC.with_sparse_product(SparseProduct::Carrier),
         );
     },
     sparse_products_with_generic_arithmetic,
     {
-        sparse_product_routes(1, true, true, false, SparseProduct::Table);
+        sparse_product_routes(1, false, SparseProduct::Table);
     },
     sparse_products_at_the_table_order_limit,
     {
-        install_selectors(usize::MAX, true, true);
+        install_selectors(usize::MAX);
         binary_order_limit();
     }
 );
