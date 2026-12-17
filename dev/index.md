@@ -223,8 +223,10 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   flags instability when an arm averages at least 100 faults per call and its
   spread exceeds 1%.
 - `dev/scripts/d37_timed.py` is a benchmark-window queue line for the fixed
-  sample, every instruction rise or noisy count, and every rise or
-  instability on either fault layout. Resuming includes noisy nulls from
+  sample, every instruction rise whose larger relative delta at the two D-61
+  argument lengths is at least 0.1 % (D-68), every noisy count, and every
+  rise or instability on either fault layout. A smaller rise keeps its
+  recorded verdict and deltas and is not timed. Resuming includes noisy nulls from
   prior count records and reuses their exact counts and completed timings.
   If a noisy unit passes at one alignment and fails at the other, the
   verdict is `needs-callgrind`. After the window, repeat the timed command

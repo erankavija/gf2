@@ -1,8 +1,9 @@
 """D-37 timed pass.
 
 Queue python3 d37_timed.py ARMS SAMPLE OUT --counts COUNT_OUT directly.
-The schedule includes the fixed sample, every instruction rise or noisy null, and every
-rise or instability in either fault layout of a unit.
+The schedule includes the fixed sample, every instruction rise whose larger relative delta
+reaches 0.1 % (D-68), every noisy null, and every rise or instability in either fault
+layout of a unit.
 Each sample takes the benchmark lock and held clock via the CCX1 wrapper.
 The command exits successfully for any completed measurement, including
 a block, so the window cannot give a final unit another draw. run.jsonl
@@ -55,6 +56,8 @@ import repository_files
 
 ROUNDS = 5
 BOUND = 1.01
+# D-68: a count rise times a unit only when its larger relative delta reaches 0.1 %.
+RISE_FLOOR = Fraction(1, 1000)
 BUILD = {"cargo", "rustc", "cc1", "cc1plus", "make", "ld", "lto1", "perf"}
 
 
@@ -250,6 +253,12 @@ def unread(units, rows):
     return missing
 
 
+def rises(instructions):
+    """A count rise whose larger relative delta, at either D-61 length, reaches RISE_FLOOR."""
+    return instructions["verdict"] == "rise" and max(
+        Fraction(str(delta)) for delta in instructions["relative"].values()) >= RISE_FLOOR
+
+
 def select_units(sample, counts, driver):
     selected = {unit.key: unit for unit in sample}
     incomplete = []
@@ -262,7 +271,8 @@ def select_units(sample, counts, driver):
             continue
         # A resumed journal may already have the exact verdict for a noisy twin.
         unit = d37.DRIVERS[driver].parse(key)
-        if key not in selected and (row["instructions"]["verdict"] in ("rise", "noisy")
+        if key not in selected and (rises(row["instructions"])
+                                    or row["instructions"]["verdict"] == "noisy"
                                     or d37_count.noisy_null(counts.get(unit.twin.key, {}))
                                     or status["unstable"]
                                     or any(d37_count.valid_fault_reading(reading)
