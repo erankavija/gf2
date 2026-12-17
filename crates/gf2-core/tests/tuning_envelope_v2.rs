@@ -1078,6 +1078,23 @@ fn core_codec_rejects_row_grain_keys() {
 }
 
 #[test]
+fn core_codec_rejects_the_removed_transpose_entry_key() {
+    for value in [0, 16, usize::MAX] {
+        let body: CanonicalValue = serde_json::from_value(
+            serde_json::json!({"bit_matrix": {"transpose_simple_max_blocks": value}}),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                CoreTuningCodec::decode_body(body),
+                Err(SectionError::InvalidBody(_))
+            ),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
     use std::num::NonZeroUsize;
 
