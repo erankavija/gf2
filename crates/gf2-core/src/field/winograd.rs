@@ -1080,6 +1080,78 @@ mod tests {
         }
     }
 
+    /// `2^61 − 1`: `max_unreduced_additions` is 64, so the base-case dot
+    /// chunks the inner dimension of every product with `k > 64`.
+    const MERSENNE_61: u64 = (1 << 61) - 1;
+
+    /// Splits of a full recursion from a power-of-two `n` down to the
+    /// first dimension below `threshold`: `Σ 7^i` over the peeled levels.
+    fn predicted_splits(n: usize, threshold: usize) -> usize {
+        let (mut dim, mut level_calls, mut total) = (n, 1, 0);
+        while dim >= threshold {
+            total += level_calls;
+            level_calls *= 7;
+            dim /= 2;
+        }
+        total
+    }
+
+    #[test]
+    fn test_winograd_recurses_near_2_61_beyond_32_inner() {
+        let (n, threshold) = (64, 16);
+        let a = random_fp::<MERSENNE_61>(n, n, 0x61A);
+        let b = random_fp::<MERSENNE_61>(n, n, 0x61B);
+        WINOGRAD_SPLITS.set(0);
+        let (got, route) = gemm_winograd_inner(Routes::AUTOMATIC, &a, &b, threshold, 0, None);
+        assert_eq!(route, WinogradRoute::Winograd);
+        assert_eq!(WINOGRAD_SPLITS.get(), predicted_splits(n, threshold));
+        assert_eq!(got, crate::field::matrix::tests::naive_gemm(&a, &b));
+    }
+
+    #[test]
+    fn test_winograd_exact_near_2_61_odd_shapes() {
+        // 67 → 34 → 17 → 9 peels three levels at threshold 16; every
+        // level pads at least one odd dimension.
+        let threshold = 16;
+        for (m, k, n, seed) in [(67, 69, 71, 0x61C), (65, 129, 67, 0x61D)] {
+            let a = random_fp::<MERSENNE_61>(m, k, seed);
+            let b = random_fp::<MERSENNE_61>(k, n, seed ^ 0xFF);
+            WINOGRAD_SPLITS.set(0);
+            let got = gemm_winograd_with_threshold(&a, &b, threshold);
+            assert!(
+                WINOGRAD_SPLITS.get() >= 8,
+                "({m}, {k}, {n}) peeled < 2 levels"
+            );
+            assert_eq!(
+                got,
+                crate::field::matrix::tests::naive_gemm(&a, &b),
+                "({m}, {k}, {n})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_winograd_exact_near_2_61_all_p_minus_1() {
+        // (p − 1)² ≡ 1, so every cell of the product is k mod p.
+        let threshold = 16;
+        let top = Fp::<MERSENNE_61>::new(MERSENNE_61 - 1);
+        for (m, k, n) in [(64, 64, 64), (67, 133, 65)] {
+            let a = FieldMatrix::new(m, k, top);
+            let b = FieldMatrix::new(k, n, top);
+            WINOGRAD_SPLITS.set(0);
+            let got = gemm_winograd_with_threshold(&a, &b, threshold);
+            assert!(
+                WINOGRAD_SPLITS.get() >= 8,
+                "({m}, {k}, {n}) peeled < 2 levels"
+            );
+            assert_eq!(
+                got,
+                FieldMatrix::new(m, n, Fp::<MERSENNE_61>::new(k as u64)),
+                "({m}, {k}, {n})"
+            );
+        }
+    }
+
     #[test]
     fn test_explicit_threshold_bit_exact_fp7() {
         // Thresholds below 2 are floored at 2; `usize::MAX` forces the

@@ -4861,7 +4861,10 @@ pub(crate) mod tests {
 
     /// Naive triple-loop gemm reference: every multiply is reduced
     /// immediately, bypassing the `Wide` accumulator.
-    fn naive_gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+    pub(crate) fn naive_gemm<F: FiniteField>(
+        a: &FieldMatrix<F>,
+        b: &FieldMatrix<F>,
+    ) -> FieldMatrix<F> {
         assert_eq!(a.cols, b.rows);
         let m = a.rows;
         let n = b.cols;

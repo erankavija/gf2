@@ -3241,6 +3241,19 @@ mod tests {
     }
 
     #[test]
+    fn test_kg_winograd_schur_matches_cubic_near_2_61() {
+        // The Krylov solve at n = 80 has Schur updates with inner
+        // dimension above 32, the field's `max_unreduced_additions() / 2`.
+        const MERSENNE_61: u64 = (1 << 61) - 1;
+        let a = random_fp::<MERSENNE_61>(80, 80, 0x4b61);
+        let cubic = a.charpoly_cubic();
+        let kg = keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x161, || SchurProduct::Winograd {
+            min_dim: 4,
+        });
+        assert_eq!(kg, Some(cubic));
+    }
+
+    #[test]
     fn test_kg_retries_a_singular_krylov_basis() {
         let mut a = FieldMatrix::new(2, 2, Fp::<MERSENNE_31>::new(0));
         a.set(0, 0, Fp::new(2));
