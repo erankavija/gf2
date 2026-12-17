@@ -1751,6 +1751,41 @@ pub(crate) struct QuietObservations;
 
 impl ObservationPolicy for QuietObservations {}
 
+#[cfg(any(test, feature = "test-support"))]
+static FORCED_GEMM_TASK_ROWS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Forces the output rows per task of GF(2^8) byte and Mersenne-31 GEMM for
+/// the whole process; `None` restores the grain derived from the shape,
+/// caches and pool width.
+///
+/// Row-partition tests use it. Runtime tuning profiles carry no row grain.
+/// A single worker still runs serially. Inside a parallel product batch, byte
+/// products stay serial and Mersenne-31 uses at most its worker share.
+#[cfg(any(test, feature = "test-support"))]
+pub fn force_gemm_task_rows(rows: Option<std::num::NonZeroUsize>) {
+    FORCED_GEMM_TASK_ROWS.store(
+        rows.map_or(0, std::num::NonZeroUsize::get),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// The rows per task `force_gemm_task_rows` set, or `None` without `test-support`.
+#[cfg(all(any(feature = "parallel", feature = "simd"), not(verify_lean)))]
+#[inline]
+pub(crate) fn forced_gemm_task_rows() -> Option<std::num::NonZeroUsize> {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        std::num::NonZeroUsize::new(
+            FORCED_GEMM_TASK_ROWS.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        None
+    }
+}
+
 /// One admissible compile-time GEMM tile pair for calibration.
 ///
 /// Each value resolves to a monomorphized production body; installing a

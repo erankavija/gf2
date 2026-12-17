@@ -1116,14 +1116,7 @@ mod m31_rows {
         },
         mersenne31_forced_rows_in_each_pool,
         {
-            let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.gemm = selectors
-                .gemm
-                .with_gemm_row_grain(std::num::NonZeroUsize::new(3));
-            tuning::install(support::prepared_core(CoreTuning::from_selectors(
-                selectors,
-            )))
-            .unwrap();
+            gf2_core::field::matrix::force_gemm_task_rows(std::num::NonZeroUsize::new(3));
             check_schedule(2, Some(3));
             check_m31_rows();
         }

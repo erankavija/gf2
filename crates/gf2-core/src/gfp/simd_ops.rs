@@ -475,7 +475,11 @@ pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
     let caches = tuning::host_caches();
     let (depth, cols) = M31GemmPlan::new((m, k, n), gemm.skinny_output(), caches)
         .map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
-    let grain = m31_row_grain((m, depth, cols), gemm.gemm_row_grain(), caches.l2);
+    let grain = m31_row_grain(
+        (m, depth, cols),
+        crate::field::matrix::forced_gemm_task_rows(),
+        caches.l2,
+    );
     m.div_ceil(grain) == workers
 }
 
@@ -569,7 +573,7 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
     let Some(plan) = M31GemmPlan::new(shape, gemm.skinny_output(), caches) else {
         return false;
     };
-    let requested = gemm.gemm_row_grain();
+    let requested = crate::field::matrix::forced_gemm_task_rows();
 
     with_gemm_buffers::<P, _>(scratch, |scratch| {
         let [left, right, acc] = &mut scratch.m31;
@@ -828,7 +832,7 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
             use rayon::prelude::*;
             let grain = m31_row_grain(
                 (m, k, n),
-                tuning::active().gemm().gemm_row_grain(),
+                crate::field::matrix::forced_gemm_task_rows(),
                 tuning::host_caches().l2,
             );
             if grain < m {
@@ -4501,7 +4505,7 @@ mod tests {
         use crate::field::panel_gemm::with_base_batch;
 
         let l2 = tuning::host_caches().l2;
-        let requested = tuning::active().gemm().gemm_row_grain();
+        let requested = None;
         let rows = 17 * M31_GEMM_ROWS;
         with_base_batch(false, 1, || {
             assert_eq!(m31_row_grain((rows, l2, 1), requested, l2), rows);

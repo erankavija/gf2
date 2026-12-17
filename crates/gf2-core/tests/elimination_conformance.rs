@@ -613,21 +613,16 @@ fn right_to_left_echelon() {
 }
 
 #[cfg(feature = "parallel")]
-#[path = "support/core_tuning.rs"]
+#[path = "support/fresh_case.rs"]
 mod support;
 
 #[cfg(feature = "parallel")]
 support::fresh_tuning_test!(binary_elimination_is_independent_of_row_partition, {
     use gf2_core::compute::field::run_in_dedicated_parallel_pool;
-    use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+    use gf2_core::field::matrix::force_gemm_task_rows;
     use std::num::NonZeroUsize;
 
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_gemm_row_grain(NonZeroUsize::new(3));
-    tuning::install(support::prepared_core(CoreTuning::from_selectors(
-        selectors,
-    )))
-    .unwrap();
+    force_gemm_task_rows(NonZeroUsize::new(3));
     let fixture = FieldFixture(BinaryExtension::zero());
     for order in [0, 1, 63, 64, 65, 129] {
         for rank in [order, order / 2] {
