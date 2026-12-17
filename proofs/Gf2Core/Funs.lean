@@ -1301,14 +1301,6 @@ def Shared0Fp.Insts.CoreOpsArithNegFp (P : Std.U64) : core.ops.arith.Neg
   neg := Shared0Fp.Insts.CoreOpsArithNegFp.neg
 }
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Visibility: public -/
-def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
-  (P : Std.U64) : Result Std.U128 := do
-  let i ← lift (UScalar.cast .U128 P)
-  ok (core.num.U128.saturating_sub i 1#u128)
-
 /-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::max_unreduced_additions]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
@@ -1530,9 +1522,6 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
     P
   max_unreduced_additions :=
     gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
-    P
-  theorem_4_operand_bound :=
-    gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
     P
 }
 
@@ -2323,15 +2312,6 @@ def
     gfp.specialized.GoldilocksFp.Insts.CoreOpsArithDivShared0GoldilocksFpGoldilocksFp.div
 }
 
-/-- [gf2_core::gfp::specialized::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::specialized::GoldilocksFp}::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/gfp/specialized.rs'
-    Visibility: public -/
-def
-  gfp.specialized.GoldilocksFp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
-  : Result Std.U128 := do
-  let i ← lift (UScalar.cast .U128 gfp.specialized.GOLDILOCKS_PRIME)
-  i - 1#u128
-
 /-- [gf2_core::gfp::specialized::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::specialized::GoldilocksFp}::max_unreduced_additions]:
     Source: 'crates/gf2-core/src/gfp/specialized.rs'
     Visibility: public -/
@@ -2546,8 +2526,6 @@ def gfp.specialized.GoldilocksFp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 :
     gfp.specialized.GoldilocksFp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
   max_unreduced_additions :=
     gfp.specialized.GoldilocksFp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
-  theorem_4_operand_bound :=
-    gfp.specialized.GoldilocksFp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.theorem_4_operand_bound
 }
 
 /-- [gf2_core::gfp::specialized::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::specialized::GoldilocksFp}::order]:
@@ -4881,7 +4859,7 @@ def
 /-- Trait implementation: [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
     Source: 'crates/gf2-core/src/gfpn/cubic.rs' -/
 @[reducible]
-impl_def
+def
   gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide
   {C : Type _} {Clause0_BaseField : Type _}
   {Clause0_Clause0_Clause0_Characteristic : Type _}
@@ -5000,10 +4978,6 @@ impl_def
   max_unreduced_additions :=
     gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide.max_unreduced_additions
     ext_configExtConfigInst
-  theorem_4_operand_bound :=
-    field.traits.FiniteField.theorem_4_operand_bound.default
-    (gfpn.cubic.CubicExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicCubicExtWide
-    ext_configExtConfigInst)
 }
 
 /-- [gf2_core::gfpn::cubic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::cubic::CubicExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::cubic::CubicExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::order]:
@@ -6771,7 +6745,7 @@ def
 /-- Trait implementation: [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::FiniteField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}]
     Source: 'crates/gf2-core/src/gfpn/quadratic.rs' -/
 @[reducible]
-impl_def
+def
   gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide
   {C : Type _} {Clause0_BaseField : Type _}
   {Clause0_Clause0_Clause0_Characteristic : Type _}
@@ -6893,10 +6867,6 @@ impl_def
   max_unreduced_additions :=
     gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide.max_unreduced_additions
     ext_configExtConfigInst
-  theorem_4_operand_bound :=
-    field.traits.FiniteField.theorem_4_operand_bound.default
-    (gfpn.quadratic.QuadraticExt.Insts.Gf2_coreFieldTraitsFiniteFieldClause0_Clause0_Clause0_CharacteristicQuadraticExtWide
-    ext_configExtConfigInst)
 }
 
 /-- [gf2_core::gfpn::quadratic::{impl gf2_core::field::traits::ConstField<Clause0_Clause0_Clause0_Characteristic, gf2_core::gfpn::quadratic::QuadraticExtWide<Clause0_Clause0_Clause0_Wide>> for gf2_core::gfpn::quadratic::QuadraticExt<C, Clause0_BaseField, Clause0_Clause0_Clause0_Characteristic, Clause0_Clause0_Clause0_Wide>}::order]:

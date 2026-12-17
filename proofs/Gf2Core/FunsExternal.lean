@@ -153,16 +153,6 @@ axiom field.traits.FiniteField.reduce_product_sum_wide.default
   Clause0_Wide) :
   Clause0_Wide → Result Self
 
-/-- [gf2_core::field::traits::FiniteField::theorem_4_operand_bound]:
-    Source: 'crates/gf2-core/src/field/traits.rs'
-    Visibility: public -/
-@[trait_default]
-def field.traits.FiniteField.theorem_4_operand_bound.default
-  {Self : Type _} {Clause0_Characteristic : Type _} {Clause0_Wide : Type _}
-  (FiniteFieldInst : field.traits.FiniteField Self Clause0_Characteristic
-  Clause0_Wide) :
-  Result Std.U128 := ok 340282366920938463463374607431768211455#u128
-
 /-- [gf2_core::gfp::specialized::batch_mul_mersenne31]:
     Source: 'crates/gf2-core/src/gfp/specialized.rs'
     Visibility: public -/

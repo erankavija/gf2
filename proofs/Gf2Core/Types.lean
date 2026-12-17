@@ -135,7 +135,6 @@ structure field.traits.FiniteField (Self : Type _) (Self_Characteristic :
   reduce_wide : Self_Wide → Result Self
   reduce_product_sum_wide : Self_Wide → Result Self
   max_unreduced_additions : Result Std.Usize
-  theorem_4_operand_bound : Result Std.U128
 
 /-- Trait declaration: [gf2_core::field::traits::ConstField]
     Source: 'crates/gf2-core/src/field/traits.rs'

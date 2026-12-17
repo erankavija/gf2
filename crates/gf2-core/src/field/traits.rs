@@ -172,8 +172,7 @@ pub trait FiniteField:
     ///
     /// # Correctness contract
     ///
-    /// The magnitude of each returned product must be bounded by
-    /// `theorem_4_operand_bound()²`, so summing at most
+    /// For prime fields, each product is at most `(p - 1)^2`, so summing at most
     /// [`max_unreduced_additions`](Self::max_unreduced_additions) such products
     /// cannot overflow `Self::Wide`.
     #[inline]
@@ -720,17 +719,6 @@ pub trait FiniteField:
     /// Returns `usize::MAX` if overflow is impossible (e.g., binary fields where addition is XOR).
     /// Dot-product implementations use this to chunk their work.
     fn max_unreduced_additions() -> usize;
-
-    /// Per-cell operand magnitude bound: the largest integer value of a
-    /// canonical element viewed in `Self::Wide`. Its square bounds each
-    /// [`mul_product_sum_wide`](Self::mul_product_sum_wide) product.
-    ///
-    /// A prime-field implementation must override this to return `p - 1`.
-    /// The default `u128::MAX` is for binary extension fields, where addition
-    /// is XOR and no bound applies.
-    fn theorem_4_operand_bound() -> u128 {
-        u128::MAX
-    }
 
     /// Hook for a panelized PLE base case on the column window
     /// `[col_lo, col_hi)` of the `m`-row, `parent_cols`-column row-major
