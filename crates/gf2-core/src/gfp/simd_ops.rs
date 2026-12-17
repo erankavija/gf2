@@ -521,6 +521,70 @@ fn m31_row_grain(
     }
 }
 
+/// The output rows of one product and its matching raw rows, each slice
+/// holding `rows` whole rows.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+struct RowSegment<'a, T, U> {
+    rows: usize,
+    out: &'a mut [T],
+    raw: &'a mut [U],
+}
+
+/// Runs `apply(segment, first_row, out, raw)` over row tasks of `grain`
+/// rows each, counted through the concatenated rows of `segments`, and
+/// returns the number of tasks. A task spanning a segment boundary runs one
+/// piece per segment in order. A single task runs on the caller.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn gemm_row_tasks<T: Send, U: Send>(
+    grain: usize,
+    segments: &mut [RowSegment<'_, T, U>],
+    apply: impl Fn(usize, usize, &mut [T], &mut [U]) + Sync,
+) -> usize {
+    let total: usize = segments.iter().map(|segment| segment.rows).sum();
+    debug_assert!(grain > 0 || total == 0);
+    #[cfg(feature = "parallel")]
+    if grain < total {
+        use rayon::prelude::*;
+        let mut pieces = Vec::with_capacity(total.div_ceil(grain) + segments.len());
+        let mut offset = 0;
+        for (index, segment) in segments.iter_mut().enumerate() {
+            let (out_width, raw_width) = (
+                segment.out.len() / segment.rows.max(1),
+                segment.raw.len() / segment.rows.max(1),
+            );
+            let mut start = 0;
+            while start < segment.rows {
+                let task = (offset + start) / grain;
+                let end = ((task + 1) * grain - offset).min(segment.rows);
+                let rows = end - start;
+                let out;
+                (out, segment.out) =
+                    std::mem::take(&mut segment.out).split_at_mut(rows * out_width);
+                let raw;
+                (raw, segment.raw) =
+                    std::mem::take(&mut segment.raw).split_at_mut(rows * raw_width);
+                pieces.push((task, index, start, out, raw));
+                start = end;
+            }
+            offset += segment.rows;
+        }
+        crate::field::matrix::exclude_pool_waits(|| {
+            pieces
+                .par_chunk_by_mut(|left, right| left.0 == right.0)
+                .for_each(|task| {
+                    for (_, segment, start, out, raw) in task {
+                        apply(*segment, *start, out, raw);
+                    }
+                });
+        });
+        return total.div_ceil(grain);
+    }
+    for (index, segment) in segments.iter_mut().enumerate() {
+        apply(index, 0, segment.out, segment.raw);
+    }
+    1
+}
+
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline]
 fn m31_rows<const P: u64>(
@@ -530,19 +594,16 @@ fn m31_rows<const P: u64>(
     acc: &mut [u32],
     apply: impl Fn(usize, &mut [Fp<P>], &mut [u32]) + Sync,
 ) {
-    #[cfg(feature = "parallel")]
-    if grain < out.len() / n {
-        use rayon::prelude::*;
-        return crate::field::matrix::exclude_pool_waits(|| {
-            out.par_chunks_mut(grain * n)
-                .zip_eq(acc.par_chunks_mut(grain * M31_GEMM_STRIP))
-                .enumerate()
-                .for_each(|(i, (rows, acc))| apply(i * grain, rows, acc));
-        });
-    }
-    #[cfg(not(feature = "parallel"))]
-    let _ = (grain, n);
-    apply(0, out, acc);
+    let rows = out.len() / n;
+    gemm_row_tasks(
+        grain,
+        &mut [RowSegment {
+            rows,
+            out,
+            raw: acc,
+        }],
+        |_, start, out, acc| apply(start, out, acc),
+    );
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -4266,6 +4327,81 @@ mod tests {
                 width,
                 "{cols} {group} {n}"
             );
+        }
+    }
+
+    /// Every row runs once, with its own raw row, in a piece that stays in
+    /// one segment and one grain window of the concatenated rows.
+    #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn row_tasks_cover_each_row_once_within_its_window() {
+        use std::sync::Mutex;
+
+        let check = |rows: &[usize], grain: usize| {
+            let offsets: Vec<usize> = rows
+                .iter()
+                .scan(0, |offset, &r| {
+                    let start = *offset;
+                    *offset += r;
+                    Some(start)
+                })
+                .collect();
+            let total: usize = rows.iter().sum();
+            let mut outs: Vec<Vec<usize>> = rows.iter().map(|&r| vec![0; 3 * r]).collect();
+            let mut raws: Vec<Vec<u8>> = rows.iter().map(|&r| vec![0; r]).collect();
+            let windows = Mutex::new(Vec::new());
+            let mut segments: Vec<_> = rows
+                .iter()
+                .zip(outs.iter_mut().zip(&mut raws))
+                .map(|(&rows, (out, raw))| RowSegment { rows, out, raw })
+                .collect();
+            let tasks = gemm_row_tasks(grain, &mut segments, |segment, start, out, raw| {
+                let len = raw.len();
+                assert_eq!(out.len(), 3 * len);
+                assert!(len > 0 || total == 0 || rows[segment] == 0);
+                let first = offsets[segment] + start;
+                if len > 0 {
+                    assert_eq!(first / grain, (first + len - 1) / grain, "{rows:?}/{grain}");
+                    windows.lock().unwrap().push(first / grain);
+                }
+                for (i, cell) in out.iter_mut().enumerate() {
+                    *cell += start + i / 3 + 1;
+                }
+                raw.iter_mut().for_each(|byte| *byte += 1);
+            });
+            assert_eq!(tasks, total.div_ceil(grain).max(1), "{rows:?}/{grain}");
+            for (out, raw) in outs.iter().zip(&raws) {
+                assert!(raw.iter().all(|&byte| byte == 1), "{rows:?}/{grain}");
+                for (i, &cell) in out.iter().enumerate() {
+                    assert_eq!(cell, i / 3 + 1, "{rows:?}/{grain}");
+                }
+            }
+            let mut windows = windows.into_inner().unwrap();
+            windows.sort_unstable();
+            windows.dedup();
+            if grain < total {
+                assert_eq!(windows, (0..tasks).collect::<Vec<_>>());
+            }
+        };
+        for workers in [1, 2, 3, 5] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    for rows in [
+                        &[0][..],
+                        &[1],
+                        &[65],
+                        &[5, 0, 7, 3],
+                        &[63, 64, 65],
+                        &[1, 1, 1],
+                    ] {
+                        for grain in [1, 2, 3, 4, 7, 64, 65, 200] {
+                            check(rows, grain);
+                        }
+                    }
+                });
         }
     }
 
