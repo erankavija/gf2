@@ -634,6 +634,138 @@ mod tests {
         }
     }
 
+    /// The smallest square order whose half `h` meets `h²·s ≥ L2/2` on this
+    /// host for `s`-byte elements: 364 for `s = 8` and 1024 for `s = 1` on a
+    /// 512 KiB L2.
+    fn half_l2_order(element_bytes: usize) -> usize {
+        let l2 = crate::tuning::host_caches().l2;
+        let mut h = 1;
+        while 2 * h * h * element_bytes < l2 {
+            h += 1;
+        }
+        2 * h
+    }
+
+    const MERSENNE_31: u64 = (1 << 31) - 1;
+    type M31 = Fp<MERSENNE_31>;
+    type Byte = crate::gf2m::Gf256<crate::gf2m::Poly11d>;
+
+    fn random_byte(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Byte> {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+        let mut m = FieldMatrix::<Byte>::zeros(rows, cols);
+        for r in 0..rows {
+            for c in 0..cols {
+                m.set(r, c, Byte::new(rng.gen::<u8>()));
+            }
+        }
+        m
+    }
+
+    #[cfg(feature = "simd")]
+    fn top_route<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> WinogradRoute {
+        gemm_winograd_observed(a, b).1
+    }
+
+    fn in_pool<R: Send>(workers: usize, run: impl FnOnce() -> R + Send) -> R {
+        #[cfg(feature = "parallel")]
+        return crate::compute::field::run_in_dedicated_parallel_pool(workers, run);
+        #[cfg(not(feature = "parallel"))]
+        {
+            let _ = workers;
+            run()
+        }
+    }
+
+    #[cfg(feature = "simd")]
+    fn one_worker<R: Send>(run: impl FnOnce() -> R + Send) -> R {
+        in_pool(1, run)
+    }
+
+    #[test]
+    fn eight_byte_elements_peel_from_the_half_l2_order() {
+        let order = half_l2_order(size_of::<M31>());
+        for (n, expected) in [
+            (order - 2, WinogradRoute::Classical),
+            (order - 1, WinogradRoute::Classical),
+            (order, WinogradRoute::Winograd),
+        ] {
+            let a = random_fp::<MERSENNE_31>(n, n, 0x364 ^ n as u64);
+            let b = random_fp::<MERSENNE_31>(n, n, 0x463 ^ n as u64);
+            WINOGRAD_SPLITS.set(0);
+            let (got, route) = gemm_winograd_observed(&a, &b);
+            assert_eq!(route, expected, "n = {n}");
+            // A half below the order is a classical leaf.
+            let splits = usize::from(expected == WinogradRoute::Winograd);
+            assert_eq!(WINOGRAD_SPLITS.get(), splits, "n = {n}");
+            assert_eq!(got, gemm(&a, &b), "n = {n}");
+        }
+    }
+
+    /// The bit-sliced Karatsuba schedule declines squares up to the byte
+    /// blocking width (1024 on a 512 KiB L2) and takes their double.
+    #[cfg(feature = "simd")]
+    #[test]
+    fn byte_elements_peel_below_the_bit_sliced_order_and_not_at_it() {
+        let width = crate::gf2m::Gf256GemmBlocking::structural().width();
+        assert_eq!(width % 64, 0);
+        one_worker(|| {
+            let half_l2 = half_l2_order(1);
+            let a = random_byte(width, width, 0x1024);
+            let b = random_byte(width, width, 0x4201);
+            let expected = if width >= half_l2 {
+                WinogradRoute::Winograd
+            } else {
+                WinogradRoute::Classical
+            };
+            assert_eq!(top_route(&a, &b), expected, "n = {width}");
+            let n = 2 * width;
+            let a = random_byte(n, n, 0x2048);
+            let b = random_byte(n, n, 0x8402);
+            assert_eq!(top_route(&a, &b), WinogradRoute::Classical, "n = {n}");
+        });
+    }
+
+    #[cfg(feature = "simd")]
+    #[test]
+    fn byte_shapes_off_the_bit_sliced_route_follow_the_half_l2_rule() {
+        let width = crate::gf2m::Gf256GemmBlocking::structural().width();
+        let n = 2 * width;
+        let half_l2 = half_l2_order(1);
+        one_worker(|| {
+            for (m, k, cols) in [(n, n, n - 8), (n - 1, n - 1, n - 1), (n, n - 64, n)] {
+                let a = random_byte(m, k, 0x5EED ^ (m * k) as u64);
+                let b = random_byte(k, cols, 0xDEE5 ^ (k * cols) as u64);
+                let expected = if m.min(k).min(cols) >= half_l2 {
+                    WinogradRoute::Winograd
+                } else {
+                    WinogradRoute::Classical
+                };
+                let (got, route) = gemm_winograd_observed(&a, &b);
+                assert_eq!(route, expected, "{m}x{k}x{cols}");
+                assert_eq!(got, gemm(&a, &b), "{m}x{k}x{cols}");
+            }
+        });
+    }
+
+    #[test]
+    fn byte_winograd_matches_classical_at_one_and_several_workers() {
+        let width = crate::gf2m::Gf256GemmBlocking::structural().width();
+        for workers in [1, 4] {
+            in_pool(workers, || {
+                for n in [width, 2 * width, 2 * width - 1] {
+                    let a = random_byte(n, n, 0xB17E ^ n as u64);
+                    let b = random_byte(n, n, 0xE71B ^ n as u64);
+                    let classical = gemm_winograd_with_threshold(&a, &b, usize::MAX);
+                    assert_eq!(
+                        gemm_winograd(&a, &b),
+                        classical,
+                        "n = {n}, {workers} workers"
+                    );
+                }
+            });
+        }
+    }
+
     #[test]
     fn test_explicit_threshold_bit_exact_fp7() {
         // Thresholds below 2 are floored at 2; `usize::MAX` forces the
