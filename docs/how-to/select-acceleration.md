@@ -303,8 +303,11 @@ With `parallel`, batch entry points distribute independent items over rayon,
 for example `CpuBackend::batch_matvec` and `BatchExtField` multiplication in
 `gf2-core` and BCH batch encoding in `gf2-coding`; without it they process the
 same items on the calling thread.
-`BatchExtField` batches fan out only from `soa_batch.parallel_min_len`
-elements, which `gf2_core::compute::field::soa_parallel_route` reports.
+`BatchExtField` batches are eligible to fan out when they contain at least two
+full `soa_batch.parallel_chunk_len` chunks, which
+`gf2_core::compute::field::soa_parallel_route` reports. The dispatcher also
+requires more than one rayon worker; a one-worker pool runs the batch on the
+calling thread.
 Results do not depend on the thread count
 ([parallelism](../concepts/acceleration-architecture.md#parallelism)).
 

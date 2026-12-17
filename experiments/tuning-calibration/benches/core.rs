@@ -214,13 +214,13 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 35;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 34;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 270;
+const EXPECTED_GRID_ARM_CELLS: usize = 252;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_PROBE_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS;
@@ -245,15 +245,6 @@ const SEED_ROLE_DIVISOR: u64 = 0xE;
 const SEED_ROLE_EVAL_POLY: u64 = 0xC;
 const SEED_ROLE_EVAL_POINTS: u64 = 0xF;
 const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
-    (
-        CalibratedField::SoaParallelMinLen,
-        &[
-            ("quadratic_lhs", 0x200),
-            ("quadratic_rhs", 0x201),
-            ("cubic_lhs", 0x202),
-            ("cubic_rhs", 0x203),
-        ],
-    ),
     (
         CalibratedField::DenseInverseM4riMinDim,
         &[("unit_lower", 0x400), ("unit_upper", 0x401)],
@@ -339,7 +330,6 @@ enum CalibratedField {
     KaratsubaMaxOutLen,
     DivRemFastMinLen,
     SubproductMinLen,
-    SoaParallelMinLen,
     DenseInverseM4riMinDim,
     DenseInverseBlockedMinDim,
     TrsmBlockedMinDim,
@@ -352,12 +342,11 @@ enum CalibratedField {
 }
 
 impl CalibratedField {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 13] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
         Self::SubproductMinLen,
-        Self::SoaParallelMinLen,
         Self::DenseInverseM4riMinDim,
         Self::DenseInverseBlockedMinDim,
         Self::TrsmBlockedMinDim,
@@ -377,7 +366,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => 2,
             Self::DivRemFastMinLen => 3,
             Self::SubproductMinLen => 4,
-            Self::SoaParallelMinLen => 6,
             Self::DenseInverseM4riMinDim => 9,
             Self::DenseInverseBlockedMinDim => 10,
             Self::TrsmBlockedMinDim => 11,
@@ -397,7 +385,6 @@ impl CalibratedField {
             | Self::DivRemFastMinLen
             | Self::SubproductMinLen
             | Self::InterpolateFastMinPoints => "polynomial",
-            Self::SoaParallelMinLen => "soa_batch",
             Self::DenseInverseM4riMinDim | Self::DenseInverseBlockedMinDim => "dense_inverse",
             Self::TrsmBlockedMinDim | Self::TriangularBaseCaseMaxDim => "triangular",
             Self::PlePanelBaseMaxCols
@@ -452,7 +439,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => profile.polynomial().karatsuba_max_out_len(),
             Self::DivRemFastMinLen => profile.polynomial().div_rem_fast_min_len(),
             Self::SubproductMinLen => profile.polynomial().subproduct_min_len(),
-            Self::SoaParallelMinLen => profile.soa_batch().parallel_min_len(),
             Self::DenseInverseM4riMinDim => profile.dense_inverse().m4ri_min_dim(),
             Self::DenseInverseBlockedMinDim => profile.dense_inverse().blocked_min_dim(),
             Self::TrsmBlockedMinDim => profile.triangular().trsm_blocked_min_dim(),
@@ -471,7 +457,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "karatsuba",
             Self::DivRemFastMinLen => "div_rem",
             Self::SubproductMinLen => "eval_batch",
-            Self::SoaParallelMinLen => "sequential",
             Self::DenseInverseM4riMinDim => "scalar",
             Self::DenseInverseBlockedMinDim => "scalar_ple",
             Self::TrsmBlockedMinDim => "recursive",
@@ -490,7 +475,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "mul_ntt",
             Self::DivRemFastMinLen => "div_rem_fast",
             Self::SubproductMinLen => "subproduct_auto",
-            Self::SoaParallelMinLen => "parallel",
             Self::DenseInverseM4riMinDim => "m4ri",
             Self::DenseInverseBlockedMinDim => "blocked_panelized",
             Self::TrsmBlockedMinDim => "blocked",
@@ -531,7 +515,6 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "product length",
             Self::DivRemFastMinLen => "divisor length",
             Self::SubproductMinLen => "coefficients = points",
-            Self::SoaParallelMinLen => "batch elements",
             Self::DenseInverseM4riMinDim
             | Self::DenseInverseBlockedMinDim
             | Self::TrsmBlockedMinDim
@@ -575,9 +558,6 @@ impl CalibratedField {
             Self::DenseInverseBlockedMinDim | Self::InterpolateFastMinPoints => {
                 vec![2, 4, 8, 15, 16, 17, 32, 64, 128]
             }
-            Self::SoaParallelMinLen => vec![
-                4096, 8192, 16_384, 32_767, 32_768, 32_769, 65_536, 131_072, 262_144,
-            ],
             Self::TrsmBlockedMinDim => vec![8, 16, 32, 63, 64, 65, 96, 128, 256],
             Self::PlePanelBaseMaxCols => vec![16, 32, 64, 96, 127, 128, 129, 160, 256],
             Self::PleBlockedBackSubMinDim => {
@@ -610,7 +590,6 @@ impl fmt::Display for CalibratedField {
             Self::KaratsubaMaxOutLen => "karatsuba_max_out_len",
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
-            Self::SoaParallelMinLen => "parallel_min_len",
             Self::DenseInverseM4riMinDim => "m4ri_min_dim",
             Self::DenseInverseBlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
@@ -1255,12 +1234,6 @@ impl ExtConfig for CubicBeta3 {
 
 /// Exact eight-bank fixture for one fresh child.
 enum FollowOnFixture {
-    Soa {
-        quadratic_lhs: Vec<BatchExtField<F, 2>>,
-        quadratic_rhs: Vec<BatchExtField<F, 2>>,
-        cubic_lhs: Vec<BatchExtField<F, 3>>,
-        cubic_rhs: Vec<BatchExtField<F, 3>>,
-    },
     BitInverse(Vec<BitMatrix>),
     FieldInverse(Vec<FieldMatrix<Fp251>>),
     Trsm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
@@ -1514,25 +1487,6 @@ fn interpolation_fixture(size: usize, field: CalibratedField, bank: usize) -> Ve
 fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<FollowOnFixture, String> {
     let banks = 0..BIT_FIXTURES;
     Ok(match field {
-        CalibratedField::SoaParallelMinLen => {
-            let mut quadratic_lhs = Vec::with_capacity(BIT_FIXTURES);
-            let mut quadratic_rhs = Vec::with_capacity(BIT_FIXTURES);
-            let mut cubic_lhs = Vec::with_capacity(BIT_FIXTURES);
-            let mut cubic_rhs = Vec::with_capacity(BIT_FIXTURES);
-            for bank in banks {
-                quadratic_lhs.push(soa_batch(size, bank_seed(field, size, 0x200, bank)));
-                quadratic_rhs.push(soa_batch(size, bank_seed(field, size, 0x201, bank)));
-                cubic_lhs.push(soa_batch(size, bank_seed(field, size, 0x202, bank)));
-                cubic_rhs.push(soa_batch(size, bank_seed(field, size, 0x203, bank)));
-            }
-            FollowOnFixture::Soa {
-                quadratic_lhs,
-                quadratic_rhs,
-                cubic_lhs,
-                cubic_rhs,
-            }
-        }
-
         CalibratedField::DenseInverseM4riMinDim => FollowOnFixture::BitInverse(
             banks
                 .map(|bank| bit_lu_fixture(size, field, bank))
@@ -1739,23 +1693,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
             b"gf2-calibration-unary-bit-banks-v1",
             banks.iter().map(digest_bit_matrix),
         ),
-        FollowOnFixture::Soa {
-            quadratic_lhs,
-            quadratic_rhs,
-            cubic_lhs,
-            cubic_rhs,
-        } => digest_tuple(
-            b"gf2-calibration-soa-banks-v1",
-            (0..quadratic_lhs.len()).flat_map(|bank| {
-                [
-                    digest_batch(&quadratic_lhs[bank]),
-                    digest_batch(&quadratic_rhs[bank]),
-                    digest_batch(&cubic_lhs[bank]),
-                    digest_batch(&cubic_rhs[bank]),
-                ]
-            }),
-        ),
-
         FollowOnFixture::FieldInverse(banks)
         | FollowOnFixture::PlePanel(banks)
         | FollowOnFixture::PleBackSub(banks) => digest_tuple(
@@ -1787,7 +1724,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
 
 fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String> {
     Ok(match field {
-        CalibratedField::SoaParallelMinLen => format!("quadratic+cubic length={size}"),
         CalibratedField::DenseInverseM4riMinDim
         | CalibratedField::DenseInverseBlockedMinDim
         | CalibratedField::PlePanelBaseMaxCols
@@ -1828,15 +1764,6 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
         CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
             ("not_required".to_owned(), "not_required".to_owned())
         }
-        CalibratedField::SoaParallelMinLen => (
-            match spec.arm {
-                Arm::Conservative => "sequential_no_chunk".to_owned(),
-                Arm::Asymptotic => {
-                    format!("parallel_chunk={REQUIRED_SOA_PARALLEL_CHUNK_LEN}")
-                }
-            },
-            "dedicated_pool_width=4".to_owned(),
-        ),
         CalibratedField::TrsmBlockedMinDim => (
             match spec.arm {
                 Arm::Conservative => "panel_rows=None".to_owned(),
@@ -2011,98 +1938,6 @@ fn execute_follow_on(
         ..OperationObservation::default()
     };
     let result_digest = match (spec.field, fixture) {
-        (
-            CalibratedField::SoaParallelMinLen,
-            FollowOnFixture::Soa {
-                quadratic_lhs,
-                quadratic_rhs,
-                cubic_lhs,
-                cubic_rhs,
-            },
-        ) => {
-            observation.observed_route = match soa_parallel_route(spec.size) {
-                SoaParallelRoute::Sequential => "sequential",
-                SoaParallelRoute::Parallel => "parallel",
-            }
-            .to_owned();
-            let pool_width = rayon::current_num_threads();
-            if pool_width != 4 {
-                observation.observed_route = "unavailable_before_dispatch".to_owned();
-                observation.effective_observation = "unavailable".to_owned();
-                observation.capability_observation = format!("dedicated_pool_width={pool_width}");
-                observation.availability = ChildAvailability::Unavailable {
-                    omission: CapabilityOmission::SoaPoolWidth {
-                        observed: pool_width,
-                    },
-                };
-                return Ok(observation);
-            }
-            let mut effective = Vec::new();
-            reset_last_effective_soa_chunk();
-            let q_mul = quadratic_lhs[bank]
-                .batch_mul_quadratic::<QuadraticBeta3>(&quadratic_rhs[paired_bank(bank)]);
-            effective.push(last_effective_soa_chunk());
-            reset_last_effective_soa_chunk();
-            let q_square = quadratic_lhs[bank].batch_square_quadratic::<QuadraticBeta3>();
-            effective.push(last_effective_soa_chunk());
-            reset_last_effective_soa_chunk();
-            let c_mul =
-                cubic_lhs[bank].batch_mul_cubic::<CubicBeta3>(&cubic_rhs[paired_bank(bank)]);
-            effective.push(last_effective_soa_chunk());
-            reset_last_effective_soa_chunk();
-            let c_square = cubic_lhs[bank].batch_square_cubic::<CubicBeta3>();
-            effective.push(last_effective_soa_chunk());
-            let expected_q_mul = campaign_owner::scalar_soa_product(
-                &quadratic_lhs[bank],
-                &quadratic_rhs[paired_bank(bank)],
-            );
-            let expected_q_square =
-                campaign_owner::scalar_soa_product(&quadratic_lhs[bank], &quadratic_lhs[bank]);
-            let expected_c_mul =
-                campaign_owner::scalar_soa_product(&cubic_lhs[bank], &cubic_rhs[paired_bank(bank)]);
-            let expected_c_square =
-                campaign_owner::scalar_soa_product(&cubic_lhs[bank], &cubic_lhs[bank]);
-            if (0..2).any(|lane| {
-                q_mul.coeff(lane) != expected_q_mul.coeff(lane)
-                    || q_square.coeff(lane) != expected_q_square.coeff(lane)
-            }) || (0..3).any(|lane| {
-                c_mul.coeff(lane) != expected_c_mul.coeff(lane)
-                    || c_square.coeff(lane) != expected_c_square.coeff(lane)
-            }) {
-                return Err(
-                    "retained SoA composite differs from scalar field arithmetic".to_owned(),
-                );
-            }
-            {
-                let expected = if spec.arm == Arm::Asymptotic {
-                    vec![Some(REQUIRED_SOA_PARALLEL_CHUNK_LEN); 4]
-                } else {
-                    vec![None; 4]
-                };
-                if effective != expected {
-                    return Err(format!(
-                        "SoA effective chunks {effective:?}, expected {expected:?}"
-                    ));
-                }
-                observation.effective_observation = if spec.arm == Arm::Asymptotic {
-                    format!("parallel_chunk={}", expected[0].unwrap())
-                } else {
-                    "sequential_no_chunk".to_owned()
-                };
-            }
-
-            observation.capability_observation = format!("dedicated_pool_width={pool_width}");
-            digest_tuple(
-                b"gf2-calibration-soa-result-v1",
-                [
-                    digest_batch(&q_mul),
-                    digest_batch(&q_square),
-                    digest_batch(&c_mul),
-                    digest_batch(&c_square),
-                ],
-            )
-        }
-
         (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
             observation.observed_route = match invert_route(spec.size) {
                 InvertRoute::Scalar => "scalar",
@@ -2488,28 +2323,9 @@ fn execute_direct_timed(spec: ChildSpec, fixture: &mut Fixture, logical_index: u
 
 /// Executes only the declared production operation for one timed
 /// `FollowOnFixture` call. PLE copies its bank entry to supply an owned matrix.
-/// The SoA case assumes the child already entered its dedicated four-thread pool.
 fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_index: usize) {
     let bank = logical_index & (BIT_FIXTURES - 1);
     match (spec.field, fixture) {
-        (
-            CalibratedField::SoaParallelMinLen,
-            FollowOnFixture::Soa {
-                quadratic_lhs,
-                quadratic_rhs,
-                cubic_lhs,
-                cubic_rhs,
-            },
-        ) => {
-            black_box(
-                quadratic_lhs[bank]
-                    .batch_mul_quadratic::<QuadraticBeta3>(&quadratic_rhs[paired_bank(bank)]),
-            );
-            black_box(quadratic_lhs[bank].batch_square_quadratic::<QuadraticBeta3>());
-            black_box(cubic_lhs[bank].batch_mul_cubic::<CubicBeta3>(&cubic_rhs[paired_bank(bank)]));
-            black_box(cubic_lhs[bank].batch_square_cubic::<CubicBeta3>());
-        }
-
         (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
             black_box(
                 banks[bank]
@@ -2698,7 +2514,6 @@ fn classify_gemm_effective(
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case", tag = "reason", deny_unknown_fields)]
 enum CapabilityOmission {
-    SoaPoolWidth { observed: usize },
     PleByteLaneUnavailable,
     PlePanelKernelDeclined,
     Fp251WholeGemmUnavailable,
@@ -2901,15 +2716,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 value,
             ));
         }
-        CalibratedField::SoaParallelMinLen => {
-            let value = forced(spec.size + 1, spec.size);
-            let chunk = REQUIRED_SOA_PARALLEL_CHUNK_LEN;
-            selectors.soa_batch =
-                SoaBatchSelectors::try_new(value, chunk).map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new("soa_batch", "parallel_min_len", value));
-            values.push(ForcedValue::new("soa_batch", "parallel_chunk_len", chunk));
-        }
-
         CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
             let value = forced(spec.size + 1, spec.size);
             let p = &selectors.dense_inverse;
@@ -3331,11 +3137,7 @@ fn run_child_with_context(
             },
         })
     };
-    if spec.field == CalibratedField::SoaParallelMinLen {
-        run_in_dedicated_parallel_pool(4, || finish(&mut fixture))
-    } else {
-        finish(&mut fixture)
-    }
+    finish(&mut fixture)
 }
 
 /// Chooses the entry protocol for a fresh tuning child.
@@ -3629,8 +3431,7 @@ fn expected_omission_effective(omission: &CapabilityOmission) -> &'static str {
         CapabilityOmission::PlePanelKernelDeclined => "max_panel_cols=None",
         CapabilityOmission::TrsmBlockedCalleeDeclined => "panel_rows=None",
         CapabilityOmission::GemmWholeKernelDeclined => "PerCell",
-        CapabilityOmission::SoaPoolWidth { .. }
-        | CapabilityOmission::PleByteLaneUnavailable
+        CapabilityOmission::PleByteLaneUnavailable
         | CapabilityOmission::Fp251WholeGemmUnavailable => "unavailable",
     }
 }
@@ -3646,8 +3447,7 @@ fn verify_unavailable_routes(
         CapabilityOmission::PlePanelKernelDeclined => "kernel_declined",
         CapabilityOmission::TrsmBlockedCalleeDeclined => "blocked_callee_declined",
         CapabilityOmission::GemmWholeKernelDeclined => "per_cell",
-        CapabilityOmission::SoaPoolWidth { .. }
-        | CapabilityOmission::PleByteLaneUnavailable
+        CapabilityOmission::PleByteLaneUnavailable
         | CapabilityOmission::Fp251WholeGemmUnavailable => "unavailable_before_dispatch",
     };
     if requested != expected || observed != expected_observed {
@@ -3691,12 +3491,6 @@ fn verify_capability_omission(
     capability: &str,
 ) -> Result<(), String> {
     let valid = match omission {
-        CapabilityOmission::SoaPoolWidth { observed } => {
-            spec.field == CalibratedField::SoaParallelMinLen
-                && *observed != 4
-                && capability == format!("dedicated_pool_width={observed}")
-        }
-
         CapabilityOmission::PleByteLaneUnavailable => {
             spec.field == CalibratedField::PlePanelBaseMaxCols
                 && capability.starts_with("carrier_lane=")
@@ -3833,7 +3627,6 @@ fn run_capability_report(protocol: &Protocol) -> Result<(), String> {
     let controller = env::current_exe()
         .map_err(|error| format!("controller has no executable path: {error}"))?;
     let capability_fields = [
-        CalibratedField::SoaParallelMinLen,
         CalibratedField::TrsmBlockedMinDim,
         CalibratedField::PlePanelBaseMaxCols,
         CalibratedField::GemmAxpyFastPathMinVolume,
@@ -4120,7 +3913,6 @@ struct SelectedValues {
     karatsuba_max_out_len: usize,
     div_rem_fast_min_len: usize,
     subproduct_min_len: usize,
-    soa_parallel_min_len: usize,
     dense_inverse_m4ri_min_dim: usize,
     dense_inverse_blocked_min_dim: usize,
     trsm_blocked_min_dim: usize,
@@ -4148,7 +3940,6 @@ impl SelectedValues {
             karatsuba_max_out_len: value_of(CalibratedField::KaratsubaMaxOutLen),
             div_rem_fast_min_len: value_of(CalibratedField::DivRemFastMinLen),
             subproduct_min_len: value_of(CalibratedField::SubproductMinLen),
-            soa_parallel_min_len: value_of(CalibratedField::SoaParallelMinLen),
             dense_inverse_m4ri_min_dim: value_of(CalibratedField::DenseInverseM4riMinDim),
             dense_inverse_blocked_min_dim: value_of(CalibratedField::DenseInverseBlockedMinDim),
             trsm_blocked_min_dim: value_of(CalibratedField::TrsmBlockedMinDim),
@@ -4194,11 +3985,8 @@ fn build_profile(
     let bit_matrix =
         BitMatrixSelectors::try_new(conservative.bit_matrix().transpose_macro_tile_blocks())
             .map_err(|error| error.to_string())?;
-    let soa_batch = SoaBatchSelectors::try_new(
-        selected.soa_parallel_min_len,
-        conservative.soa_batch().parallel_chunk_len(),
-    )
-    .map_err(|error| error.to_string())?;
+    let soa_batch = SoaBatchSelectors::try_new(conservative.soa_batch().parallel_chunk_len())
+        .map_err(|error| error.to_string())?;
 
     let dense_inverse = DenseInverseSelectors::try_new(
         selected.dense_inverse_m4ri_min_dim,
@@ -4828,7 +4616,6 @@ mod tests {
         karatsuba_max_out_len: 33,
         div_rem_fast_min_len: 44,
         subproduct_min_len: 55,
-        soa_parallel_min_len: 32_768,
         dense_inverse_m4ri_min_dim: 8,
         dense_inverse_blocked_min_dim: 16,
         trsm_blocked_min_dim: 64,
@@ -5401,13 +5188,6 @@ mod tests {
             &[128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192],
         ),
         (
-            CalibratedField::SoaParallelMinLen,
-            SweepVariant::Standard,
-            &[
-                4096, 8192, 16_384, 32_767, 32_768, 32_769, 65_536, 131_072, 262_144,
-            ],
-        ),
-        (
             CalibratedField::DenseInverseM4riMinDim,
             SweepVariant::Standard,
             &[1, 2, 4, 7, 8, 9, 16, 32, 64],
@@ -5501,7 +5281,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_687_500);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_575_000);
     }
 
     #[allow(dead_code)]
@@ -5541,10 +5321,6 @@ mod tests {
                 "interpolate_fast_min_points",
                 lower,
             )],
-            CalibratedField::SoaParallelMinLen => vec![
-                ForcedValue::new("soa_batch", "parallel_min_len", lower),
-                ForcedValue::new("soa_batch", "parallel_chunk_len", 16_384),
-            ],
             CalibratedField::DenseInverseM4riMinDim => {
                 vec![ForcedValue::new("dense_inverse", "m4ri_min_dim", lower)]
             }
@@ -5638,10 +5414,7 @@ mod tests {
 
     #[test]
     fn bit_and_parallel_forcing_and_codec_are_exact_at_every_grid_arm() {
-        assert_forcing_and_codec(&[
-            CalibratedField::SoaParallelMinLen,
-            CalibratedField::DenseInverseM4riMinDim,
-        ]);
+        assert_forcing_and_codec(&[CalibratedField::DenseInverseM4riMinDim]);
     }
 
     #[test]
@@ -5734,68 +5507,6 @@ mod tests {
             scalar_m4rm_oracle(&lhs, &rhs),
             scalar_bit_matmul(&lhs, &rhs)
         );
-    }
-
-    #[test]
-    fn soa_operand_digest_is_bank_major_then_role_major() {
-        let quadratic = |base: u64| {
-            (0..BIT_FIXTURES)
-                .map(|bank| {
-                    BatchExtField::new([
-                        vec![F::new(base + bank as u64)],
-                        vec![F::new(base + 100 + bank as u64)],
-                    ])
-                })
-                .collect::<Vec<_>>()
-        };
-        let cubic = |base: u64| {
-            (0..BIT_FIXTURES)
-                .map(|bank| {
-                    BatchExtField::new([
-                        vec![F::new(base + bank as u64)],
-                        vec![F::new(base + 100 + bank as u64)],
-                        vec![F::new(base + 200 + bank as u64)],
-                    ])
-                })
-                .collect::<Vec<_>>()
-        };
-        let fixture = FollowOnFixture::Soa {
-            quadratic_lhs: quadratic(1),
-            quadratic_rhs: quadratic(20),
-            cubic_lhs: cubic(40),
-            cubic_rhs: cubic(80),
-        };
-        let FollowOnFixture::Soa {
-            quadratic_lhs,
-            quadratic_rhs,
-            cubic_lhs,
-            cubic_rhs,
-        } = &fixture
-        else {
-            unreachable!()
-        };
-        let bank_major = digest_tuple(
-            b"gf2-calibration-soa-banks-v1",
-            (0..BIT_FIXTURES).flat_map(|bank| {
-                [
-                    digest_batch(&quadratic_lhs[bank]),
-                    digest_batch(&quadratic_rhs[bank]),
-                    digest_batch(&cubic_lhs[bank]),
-                    digest_batch(&cubic_rhs[bank]),
-                ]
-            }),
-        );
-        let role_major = digest_tuple(
-            b"gf2-calibration-soa-banks-v1",
-            quadratic_lhs
-                .iter()
-                .map(digest_batch)
-                .chain(quadratic_rhs.iter().map(digest_batch))
-                .chain(cubic_lhs.iter().map(digest_batch))
-                .chain(cubic_rhs.iter().map(digest_batch)),
-        );
-        assert_eq!(follow_on_operand_digest(&fixture), bank_major);
-        assert_ne!(bank_major, role_major);
     }
 
     #[test]
@@ -5997,7 +5708,6 @@ mod tests {
                 karatsuba_max_out_len: CalibratedField::KaratsubaMaxOutLen.conservative_default(),
                 div_rem_fast_min_len: CalibratedField::DivRemFastMinLen.conservative_default(),
                 subproduct_min_len: CalibratedField::SubproductMinLen.conservative_default(),
-                soa_parallel_min_len: CalibratedField::SoaParallelMinLen.conservative_default(),
 
                 dense_inverse_m4ri_min_dim: CalibratedField::DenseInverseM4riMinDim
                     .conservative_default(),
@@ -6108,7 +5818,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 6, 9, 10, 11, 12, 13, 14, 15, 29, 30]
+            [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 15, 29, 30]
         );
         for (field, size, role, expected) in [
             (
@@ -6162,12 +5872,6 @@ mod tests {
     #[allow(dead_code)]
     fn follow_on_roles_oracle(field: CalibratedField) -> &'static [(&'static str, u64)] {
         match field {
-            CalibratedField::SoaParallelMinLen => &[
-                ("quadratic_lhs", 0x200),
-                ("quadratic_rhs", 0x201),
-                ("cubic_lhs", 0x202),
-                ("cubic_rhs", 0x203),
-            ],
             CalibratedField::DenseInverseM4riMinDim => {
                 &[("unit_lower", 0x400), ("unit_upper", 0x401)]
             }
@@ -6470,14 +6174,6 @@ mod tests {
                 "per_cell",
                 CapabilityOmission::GemmWholeKernelDeclined,
                 "fp251_whole_gemm_available=true",
-            ),
-            (
-                CalibratedField::SoaParallelMinLen,
-                4096,
-                Arm::Asymptotic,
-                "unavailable_before_dispatch",
-                CapabilityOmission::SoaPoolWidth { observed: 3 },
-                "dedicated_pool_width=3",
             ),
             (
                 CalibratedField::PlePanelBaseMaxCols,
@@ -6929,7 +6625,6 @@ mod tests {
         fresh_pair_karatsuba_output: KaratsubaMaxOutLen,
         fresh_pair_division: DivRemFastMinLen,
         fresh_pair_evaluation: SubproductMinLen,
-        fresh_pair_soa: SoaParallelMinLen,
         fresh_pair_bit_inverse: DenseInverseM4riMinDim,
         fresh_pair_field_inverse: DenseInverseBlockedMinDim,
         fresh_pair_trsm: TrsmBlockedMinDim,
@@ -7015,7 +6710,7 @@ mod tests {
             .map(|field| expected_operand_digest(field, field.grid()[0]).unwrap());
         assert_eq!(
             digest_tuple(b"retained-fixtures", digests),
-            "fd6bdbd4b2d150daae9d226375d9710151731f3fd8cecb1dd59b4e43523053cb"
+            "e8adb3a34a90910e0bdb6c1b599cc74c78c4a269370b14d009bef1efd0a488f1"
         );
     }
 
@@ -7080,8 +6775,8 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 399;
-    const CORE_FIELDS: usize = 20;
+    const CORE_CELLS: usize = 381;
+    const CORE_FIELDS: usize = 19;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize =
@@ -7394,10 +7089,8 @@ mod campaign_owner {
                 }
                 _ => unreachable!("validated extent candidate"),
             }
-            match self.field {
-                ExtentField::Soa => set_leaf(&mut body, "soa_batch.parallel_min_len", 0)?,
-                ExtentField::Trsm => set_leaf(&mut body, "triangular.trsm_blocked_min_dim", 0)?,
-                _ => {}
+            if self.field == ExtentField::Trsm {
+                set_leaf(&mut body, "triangular.trsm_blocked_min_dim", 0)?;
             }
 
             CoreTuningCodec::decode_body(
@@ -7497,7 +7190,12 @@ mod campaign_owner {
                     .any(|leaf| format!("{}.{}", leaf.family, leaf.field) == *path)
             })
         {
-            return Err("extent/retained coverage differs from owner codec".to_owned());
+            return Err(format!(
+                "extent/retained coverage differs from owner codec: measured={}/{CORE_FIELDS}, schema={}/{}",
+                measured.len(),
+                all.len(),
+                EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len(),
+            ));
         }
         Ok(measured)
     }
@@ -7726,6 +7424,9 @@ mod campaign_owner {
         MacroTiled {
             blocks: usize,
         },
+        SoaSequential {
+            chunk: usize,
+        },
         SoaParallel {
             chunk: usize,
         },
@@ -7871,12 +7572,11 @@ mod campaign_owner {
                     cubic_rhs,
                 } => {
                     let width = rayon::current_num_threads();
-                    if width != 4
-                        || soa_parallel_route(cell.dimensions().0) != SoaParallelRoute::Parallel
-                    {
-                        return Err("SoA required dedicated parallel route unavailable".to_owned());
+                    if width != 4 {
+                        return Err("SoA required dedicated pool unavailable".to_owned());
                     }
                     pool = Some(width);
+                    let route = soa_parallel_route(cell.dimensions().0);
                     reset_last_effective_soa_chunk();
                     let a = quadratic_lhs[bank]
                         .batch_mul_quadratic::<QuadraticBeta3>(&quadratic_rhs[rhs]);
@@ -7890,9 +7590,13 @@ mod campaign_owner {
                     reset_last_effective_soa_chunk();
                     let d = cubic_lhs[bank].batch_square_cubic::<CubicBeta3>();
                     let fourth = last_effective_soa_chunk();
-                    if [first, second, third, fourth] != [Some(cell.scalar()); 4] {
+                    let expected_chunks = match route {
+                        SoaParallelRoute::Sequential => [None; 4],
+                        SoaParallelRoute::Parallel => [Some(cell.scalar()); 4],
+                    };
+                    if [first, second, third, fourth] != expected_chunks {
                         return Err(
-                            "SoA did not consume the candidate at all four operations".to_owned()
+                            "SoA operations did not follow structural chunk admission".to_owned()
                         );
                     }
                     (
@@ -7905,8 +7609,13 @@ mod campaign_owner {
                                 digest_batch(&d),
                             ],
                         ),
-                        EffectiveSchedule::SoaParallel {
-                            chunk: cell.scalar(),
+                        match route {
+                            SoaParallelRoute::Sequential => EffectiveSchedule::SoaSequential {
+                                chunk: cell.scalar(),
+                            },
+                            SoaParallelRoute::Parallel => EffectiveSchedule::SoaParallel {
+                                chunk: cell.scalar(),
+                            },
                         },
                     )
                 }
@@ -8014,6 +7723,11 @@ mod campaign_owner {
     ) -> Result<(), String> {
         let expected = match cell.field {
             ExtentField::Transpose => cell.transpose_schedule(),
+            ExtentField::Soa if cell.dimensions().0 / cell.scalar() < 2 => {
+                EffectiveSchedule::SoaSequential {
+                    chunk: cell.scalar(),
+                }
+            }
             ExtentField::Soa => EffectiveSchedule::SoaParallel {
                 chunk: cell.scalar(),
             },
@@ -8358,7 +8072,11 @@ mod campaign_owner {
             }
         }
         if cases.len() != CORE_CELLS * 6 {
-            return Err("core ordered work count mismatch".to_owned());
+            return Err(format!(
+                "core ordered work count is {}, expected {}",
+                cases.len(),
+                CORE_CELLS * 6
+            ));
         }
         Ok(cases)
     }
@@ -9583,6 +9301,11 @@ mod campaign_owner {
         fn synthetic_observation(cell: &ExtentCell) -> ExtentObservation {
             let schedule = match cell.field {
                 ExtentField::Transpose => cell.transpose_schedule(),
+                ExtentField::Soa if cell.dimensions().0 / cell.scalar() < 2 => {
+                    EffectiveSchedule::SoaSequential {
+                        chunk: cell.scalar(),
+                    }
+                }
                 ExtentField::Soa => EffectiveSchedule::SoaParallel {
                     chunk: cell.scalar(),
                 },
@@ -9926,7 +9649,8 @@ mod campaign_owner {
             uppercase.campaign_id = token("gf2-dbd8787d-20261001T000000Z-1").unwrap();
             let error = manifest(&uppercase).unwrap_err();
             assert!(error.contains("tuning profile ID"), "{error}");
-            assert!(manifest(&request()).is_ok());
+            let valid = manifest(&request());
+            assert!(valid.is_ok(), "valid campaign manifest failed: {valid:?}");
         }
         #[test]
         fn seam_campaign_ids_minted_by_the_launcher_are_profile_ids() {

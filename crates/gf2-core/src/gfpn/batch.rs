@@ -215,14 +215,10 @@ impl<F: ConstField + SimdKaratsubaHook + Send + Sync> BatchExtField<F, 2> {
         {
             let tuning = crate::tuning::active();
             let soa_batch = tuning.soa_batch();
-            if crate::compute::field::should_parallelize_soa_batch_resolved(
-                soa_batch.parallel_min_len(),
-                self.len(),
-            ) {
+            let chunk_len = soa_batch.parallel_chunk_len();
+            if crate::compute::field::should_parallelize_soa_batch_resolved(chunk_len, self.len()) {
                 return crate::compute::field::batch_mul_quadratic_parallel::<F, C>(
-                    self,
-                    other,
-                    soa_batch.parallel_chunk_len(),
+                    self, other, chunk_len,
                 );
             }
         }
@@ -248,13 +244,10 @@ impl<F: ConstField + SimdKaratsubaHook + Send + Sync> BatchExtField<F, 2> {
         {
             let tuning = crate::tuning::active();
             let soa_batch = tuning.soa_batch();
-            if crate::compute::field::should_parallelize_soa_batch_resolved(
-                soa_batch.parallel_min_len(),
-                self.len(),
-            ) {
+            let chunk_len = soa_batch.parallel_chunk_len();
+            if crate::compute::field::should_parallelize_soa_batch_resolved(chunk_len, self.len()) {
                 return crate::compute::field::batch_square_quadratic_parallel::<F, C>(
-                    self,
-                    soa_batch.parallel_chunk_len(),
+                    self, chunk_len,
                 );
             }
         }
@@ -342,14 +335,10 @@ impl<F: ConstField + SimdKaratsubaHook + Send + Sync> BatchExtField<F, 3> {
         {
             let tuning = crate::tuning::active();
             let soa_batch = tuning.soa_batch();
-            if crate::compute::field::should_parallelize_soa_batch_resolved(
-                soa_batch.parallel_min_len(),
-                self.len(),
-            ) {
+            let chunk_len = soa_batch.parallel_chunk_len();
+            if crate::compute::field::should_parallelize_soa_batch_resolved(chunk_len, self.len()) {
                 return crate::compute::field::batch_mul_cubic_parallel::<F, C>(
-                    self,
-                    other,
-                    soa_batch.parallel_chunk_len(),
+                    self, other, chunk_len,
                 );
             }
         }
@@ -375,14 +364,9 @@ impl<F: ConstField + SimdKaratsubaHook + Send + Sync> BatchExtField<F, 3> {
         {
             let tuning = crate::tuning::active();
             let soa_batch = tuning.soa_batch();
-            if crate::compute::field::should_parallelize_soa_batch_resolved(
-                soa_batch.parallel_min_len(),
-                self.len(),
-            ) {
-                return crate::compute::field::batch_square_cubic_parallel::<F, C>(
-                    self,
-                    soa_batch.parallel_chunk_len(),
-                );
+            let chunk_len = soa_batch.parallel_chunk_len();
+            if crate::compute::field::should_parallelize_soa_batch_resolved(chunk_len, self.len()) {
+                return crate::compute::field::batch_square_cubic_parallel::<F, C>(self, chunk_len);
             }
         }
 
@@ -1347,7 +1331,7 @@ mod tests {
             crate::compute::field::SOA_PARALLEL_CHUNK_LEN - 1,
             crate::compute::field::SOA_PARALLEL_CHUNK_LEN,
             crate::compute::field::SOA_PARALLEL_CHUNK_LEN + 17,
-            crate::compute::field::SOA_PARALLEL_MIN_LEN + 19,
+            2 * crate::compute::field::SOA_PARALLEL_CHUNK_LEN + 19,
         ] {
             let a: Vec<Fq2Big> = (0..len)
                 .map(|i| {
@@ -1401,7 +1385,7 @@ mod tests {
             crate::compute::field::SOA_PARALLEL_CHUNK_LEN - 1,
             crate::compute::field::SOA_PARALLEL_CHUNK_LEN,
             crate::compute::field::SOA_PARALLEL_CHUNK_LEN + 17,
-            crate::compute::field::SOA_PARALLEL_MIN_LEN + 19,
+            2 * crate::compute::field::SOA_PARALLEL_CHUNK_LEN + 19,
         ] {
             let a: Vec<Fq3Big> = (0..len)
                 .map(|i| {

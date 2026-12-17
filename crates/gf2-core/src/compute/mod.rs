@@ -17,11 +17,6 @@ pub mod partition;
 /// conservative table names it in every configuration.
 pub const SOA_PARALLEL_CHUNK_LEN: usize = 16 * 1024;
 
-/// Value of `soa_batch.parallel_min_len()` in
-/// [`crate::tuning::CoreTuning::CONSERVATIVE`]: minimum batch length that
-/// fans out across rayon tasks.
-pub const SOA_PARALLEL_MIN_LEN: usize = 2 * SOA_PARALLEL_CHUNK_LEN;
-
 #[cfg(test)]
 mod batch_tests;
 

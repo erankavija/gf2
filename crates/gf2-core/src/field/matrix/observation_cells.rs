@@ -138,6 +138,7 @@ observation_cells! {
         #[cfg(all(test, feature = "parallel"))]
         last(None) crate::alg::m4rm::USED_PARALLEL_ROW_STRIPS;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
+        last(None) crate::compute::field::LAST_EFFECTIVE_SOA_PARTITIONS;
         last(0) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;
         #[cfg(test)]
         sum crate::field::packed_powers::TABLE_REQUESTS;

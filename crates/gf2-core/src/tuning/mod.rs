@@ -290,8 +290,6 @@ pub enum ProfileField {
     InterpolateFastMinPoints,
     /// The transpose macro-tile block extent.
     TransposeMacroTileBlocks,
-    /// The structure-of-arrays parallelization length threshold.
-    ParallelMinLen,
     /// The structure-of-arrays parallel chunk length.
     ParallelChunkLen,
     /// Inner columns per M4RM table.
@@ -374,7 +372,6 @@ impl ProfileField {
             Self::SubproductMinLen => "subproduct_min_len",
             Self::InterpolateFastMinPoints => "interpolate_fast_min_points",
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
-            Self::ParallelMinLen => "parallel_min_len",
             Self::ParallelChunkLen => "parallel_chunk_len",
             Self::TableWidth => "table_width",
             Self::TableCount => "table_count",
@@ -727,7 +724,6 @@ impl BitMatrixSelectors {
 /// Selector values for structure-of-arrays batch algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoaBatchSelectors {
-    parallel_min_len: usize,
     parallel_chunk_len: usize,
 }
 
@@ -736,12 +732,9 @@ impl SoaBatchSelectors {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when
-    /// `parallel_chunk_len` is zero because parallel chunks must advance.
-    pub fn try_new(
-        parallel_min_len: usize,
-        parallel_chunk_len: usize,
-    ) -> Result<Self, ProfileError> {
+    /// Returns [`ProfileError::SelectorOutOfRange`] when `parallel_chunk_len`
+    /// is zero because parallel chunks must advance.
+    pub fn try_new(parallel_chunk_len: usize) -> Result<Self, ProfileError> {
         if parallel_chunk_len == 0 {
             return Err(out_of_range(
                 ProfileFamily::SoaBatch,
@@ -749,15 +742,7 @@ impl SoaBatchSelectors {
                 parallel_chunk_len as u64,
             ));
         }
-        Ok(Self {
-            parallel_min_len,
-            parallel_chunk_len,
-        })
-    }
-
-    /// Returns the minimum batch length for parallel execution.
-    pub fn parallel_min_len(&self) -> usize {
-        self.parallel_min_len
+        Ok(Self { parallel_chunk_len })
     }
 
     /// Returns the parallel batch chunk length.
@@ -1902,7 +1887,6 @@ impl CoreSelectors {
             transpose_macro_tile_blocks: None,
         },
         soa_batch: SoaBatchSelectors {
-            parallel_min_len: crate::compute::SOA_PARALLEL_MIN_LEN,
             parallel_chunk_len: crate::compute::SOA_PARALLEL_CHUNK_LEN,
         },
         m4rm: M4rmSelectors {
@@ -2171,6 +2155,7 @@ impl CorePresence {
             & !((1 << 13) - Self::M4RM_TABLE_WIDTH)
             & !((1 << 1)
                 | (1 << 2)
+                | (1 << 4)
                 | (1 << 23)
                 | (1 << 24)
                 | (1 << 26)
@@ -2427,12 +2412,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             BitMatrixSelectors::try_new(section_optional(bit_matrix.transpose_macro_tile_blocks)?)
                 .map_err(core_section_error)?;
         let soa_batch = SoaBatchSelectors::try_new(
-            section_optional(soa_batch.parallel_min_len)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .soa_batch
-                    .parallel_min_len,
-            ),
             section_optional(soa_batch.parallel_chunk_len)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2837,7 +2816,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     family!(
         soa_batch,
         1 << 2,
-        [parallel_min_len => 1 << 4, parallel_chunk_len => 1 << 5]
+        [parallel_chunk_len => 1 << 5]
     );
     family!(
         m4rm,
@@ -2991,7 +2970,6 @@ fn encode_core_body(
         "soa_batch",
         1 << 2,
         [
-            "parallel_min_len" => 1 << 4 => selectors.soa_batch.parallel_min_len,
             "parallel_chunk_len" => 1 << 5 => selectors.soa_batch.parallel_chunk_len,
         ]
     );
@@ -3274,7 +3252,6 @@ struct JsonBitMatrix {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonSoaBatch {
-    parallel_min_len: Present<usize>,
     parallel_chunk_len: Present<usize>,
 }
 
