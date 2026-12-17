@@ -6,11 +6,9 @@
 use std::cell::Cell;
 use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
-#[cfg(any(test, feature = "test-support"))]
-use crate::field::matrix::GemmTilePair;
 use crate::field::matrix::{
-    try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations, Transposed,
-    GEMM_COL_TILE, GEMM_ROW_TILE,
+    gemm_tiles, try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy, RecordObservations,
+    Transposed,
 };
 use crate::field::vec::{dot_product_slices, scale_slice};
 use crate::field::{ConstField, FieldVec, FiniteField};
@@ -317,25 +315,6 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
     c: &LC,
     out: &mut FieldMatrix<F>,
 ) {
-    gemm_with_beta_concrete_with_tiles::<F, LC, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        a, b, beta, c, out, true,
-    );
-}
-
-fn gemm_with_beta_concrete_with_tiles<
-    F: FiniteField,
-    LC: MatrixLike<F>,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    beta: F,
-    c: &LC,
-    out: &mut FieldMatrix<F>,
-    try_whole_product: bool,
-) {
     bump(&KC_GEMM_BETA);
     let (m, k) = (
         <FieldMatrix<F> as MatrixLike<F>>::rows(a),
@@ -376,27 +355,24 @@ fn gemm_with_beta_concrete_with_tiles<
         }
         return;
     }
-    let b_t = if try_whole_product {
-        match try_whole_gemm(a, b, out) {
-            Ok(()) => {
-                for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {
-                    for (j, cell) in row.iter_mut().enumerate() {
-                        *cell += beta.clone() * c.get(i, j);
-                    }
+    let b_t = match try_whole_gemm(a, b, out) {
+        Ok(()) => {
+            for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {
+                for (j, cell) in row.iter_mut().enumerate() {
+                    *cell += beta.clone() * c.get(i, j);
                 }
-                return;
             }
-            Err(b_t) => b_t,
+            return;
         }
-    } else {
-        b.transpose()
+        Err(b_t) => b_t,
     };
     let zero: F = <FieldMatrix<F> as MatrixLike<F>>::get(a, 0, 0).zero_like();
     let out_cols = n;
-    for i_blk in (0..m).step_by(ROW_TILE) {
-        let i_end = (i_blk + ROW_TILE).min(m);
-        for j_blk in (0..n).step_by(COL_TILE) {
-            let j_end = (j_blk + COL_TILE).min(n);
+    let (row_tile, col_tile) = gemm_tiles::<F>(m, k, n);
+    for i_blk in (0..m).step_by(row_tile) {
+        let i_end = (i_blk + row_tile).min(m);
+        for j_blk in (0..n).step_by(col_tile) {
+            let j_end = (j_blk + col_tile).min(n);
             for i in i_blk..i_end {
                 let a_row = &a.as_data_slice()[i * k..(i + 1) * k];
                 let out_row = &mut out.as_data_mut_slice()[i * out_cols..(i + 1) * out_cols];
@@ -409,7 +385,7 @@ fn gemm_with_beta_concrete_with_tiles<
             }
         }
     }
-    O::gemm_tiles(GemmTileSite::ExprGemmWithBeta, ROW_TILE, COL_TILE);
+    RecordObservations::gemm_tiles(GemmTileSite::ExprGemmWithBeta, row_tile, col_tile);
 }
 
 /// Kernel `out <- Aᵀ · B`. Overwrites.
@@ -417,19 +393,6 @@ fn gemm_with_beta_concrete_with_tiles<
 /// Transposes `A` (k×m → m×k) and `B` (k×n → n×k) once; each cell is one
 /// `dot_product_slices` call over contiguous rows of `A_t` and `B_t`.
 fn gemm_trans_a_concrete<F: FiniteField>(
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    out: &mut FieldMatrix<F>,
-) {
-    gemm_trans_a_concrete_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(a, b, out);
-}
-
-fn gemm_trans_a_concrete_tiled<
-    F: FiniteField,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
@@ -464,10 +427,11 @@ fn gemm_trans_a_concrete_tiled<
     let a_t = a.transpose();
     let b_t = b.transpose();
     let out_cols = n;
-    for i_blk in (0..m).step_by(ROW_TILE) {
-        let i_end = (i_blk + ROW_TILE).min(m);
-        for j_blk in (0..n).step_by(COL_TILE) {
-            let j_end = (j_blk + COL_TILE).min(n);
+    let (row_tile, col_tile) = gemm_tiles::<F>(m, k1, n);
+    for i_blk in (0..m).step_by(row_tile) {
+        let i_end = (i_blk + row_tile).min(m);
+        for j_blk in (0..n).step_by(col_tile) {
+            let j_end = (j_blk + col_tile).min(n);
             for i in i_blk..i_end {
                 let a_row = &a_t.as_data_slice()[i * k1..(i + 1) * k1];
                 let out_row = &mut out.as_data_mut_slice()[i * out_cols..(i + 1) * out_cols];
@@ -479,30 +443,11 @@ fn gemm_trans_a_concrete_tiled<
             }
         }
     }
-    O::gemm_tiles(GemmTileSite::ExprGemmTransA, ROW_TILE, COL_TILE);
+    RecordObservations::gemm_tiles(GemmTileSite::ExprGemmTransA, row_tile, col_tile);
 }
 
 /// Kernel `out <- α · Aᵀ · B + β · C`. Overwrites.
 fn gemm_trans_a_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
-    alpha: F,
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    beta: F,
-    c: &LC,
-    out: &mut FieldMatrix<F>,
-) {
-    gemm_trans_a_with_beta_concrete_tiled::<F, LC, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        alpha, a, b, beta, c, out,
-    );
-}
-
-fn gemm_trans_a_with_beta_concrete_tiled<
-    F: FiniteField,
-    LC: MatrixLike<F>,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
     alpha: F,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
@@ -549,10 +494,11 @@ fn gemm_trans_a_with_beta_concrete_tiled<
     let a_t = a.transpose();
     let b_t = b.transpose();
     let out_cols = n;
-    for i_blk in (0..m).step_by(ROW_TILE) {
-        let i_end = (i_blk + ROW_TILE).min(m);
-        for j_blk in (0..n).step_by(COL_TILE) {
-            let j_end = (j_blk + COL_TILE).min(n);
+    let (row_tile, col_tile) = gemm_tiles::<F>(m, k1, n);
+    for i_blk in (0..m).step_by(row_tile) {
+        let i_end = (i_blk + row_tile).min(m);
+        for j_blk in (0..n).step_by(col_tile) {
+            let j_end = (j_blk + col_tile).min(n);
             for i in i_blk..i_end {
                 let a_row = &a_t.as_data_slice()[i * k1..(i + 1) * k1];
                 let out_row = &mut out.as_data_mut_slice()[i * out_cols..(i + 1) * out_cols];
@@ -565,106 +511,7 @@ fn gemm_trans_a_with_beta_concrete_tiled<
             }
         }
     }
-    O::gemm_tiles(GemmTileSite::ExprGemmTransAWithBeta, ROW_TILE, COL_TILE);
-}
-
-/// Function-pointer type for a fused expression GEMM tile candidate.
-#[cfg(any(test, feature = "test-support"))]
-pub type ExprGemmBetaCandidateFn<F> =
-    fn(&FieldMatrix<F>, &FieldMatrix<F>, F, &FieldMatrix<F>, &mut FieldMatrix<F>);
-
-/// Function-pointer type for a transposed-left expression GEMM candidate.
-#[cfg(any(test, feature = "test-support"))]
-pub type ExprGemmTransCandidateFn<F> = fn(&FieldMatrix<F>, &FieldMatrix<F>, &mut FieldMatrix<F>);
-
-/// Function-pointer type for a fused transposed-left GEMM candidate.
-#[cfg(any(test, feature = "test-support"))]
-pub type ExprGemmTransBetaCandidateFn<F> =
-    fn(F, &FieldMatrix<F>, &FieldMatrix<F>, F, &FieldMatrix<F>, &mut FieldMatrix<F>);
-
-#[cfg(any(test, feature = "test-support"))]
-fn expr_gemm_beta_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: usize>(
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    beta: F,
-    c: &FieldMatrix<F>,
-    out: &mut FieldMatrix<F>,
-) {
-    // Measure the tiled body even on shapes with a whole-product kernel.
-    gemm_with_beta_concrete_with_tiles::<F, _, ROW_TILE, COL_TILE, RecordObservations>(
-        a, b, beta, c, out, false,
-    );
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn expr_gemm_trans_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: usize>(
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    out: &mut FieldMatrix<F>,
-) {
-    gemm_trans_a_concrete_tiled::<F, ROW_TILE, COL_TILE, RecordObservations>(a, b, out);
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn expr_gemm_trans_beta_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: usize>(
-    alpha: F,
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    beta: F,
-    c: &FieldMatrix<F>,
-    out: &mut FieldMatrix<F>,
-) {
-    gemm_trans_a_with_beta_concrete_tiled::<F, _, ROW_TILE, COL_TILE, RecordObservations>(
-        alpha, a, b, beta, c, out,
-    );
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl GemmTilePair {
-    /// Resolves this pair to the shared fused expression GEMM body.
-    pub fn expr_gemm_beta_fn<F: FiniteField>(self) -> ExprGemmBetaCandidateFn<F> {
-        match self {
-            Self::R16C32 => expr_gemm_beta_candidate::<F, 16, 32>,
-            Self::R16C64 => expr_gemm_beta_candidate::<F, 16, 64>,
-            Self::R16C128 => expr_gemm_beta_candidate::<F, 16, 128>,
-            Self::R32C32 => expr_gemm_beta_candidate::<F, 32, 32>,
-            Self::R32C64 => expr_gemm_beta_candidate::<F, 32, 64>,
-            Self::R32C128 => expr_gemm_beta_candidate::<F, 32, 128>,
-            Self::R64C32 => expr_gemm_beta_candidate::<F, 64, 32>,
-            Self::R64C64 => expr_gemm_beta_candidate::<F, 64, 64>,
-            Self::R64C128 => expr_gemm_beta_candidate::<F, 64, 128>,
-        }
-    }
-
-    /// Resolves this pair to the shared transposed-left GEMM body.
-    pub fn expr_gemm_trans_fn<F: FiniteField>(self) -> ExprGemmTransCandidateFn<F> {
-        match self {
-            Self::R16C32 => expr_gemm_trans_candidate::<F, 16, 32>,
-            Self::R16C64 => expr_gemm_trans_candidate::<F, 16, 64>,
-            Self::R16C128 => expr_gemm_trans_candidate::<F, 16, 128>,
-            Self::R32C32 => expr_gemm_trans_candidate::<F, 32, 32>,
-            Self::R32C64 => expr_gemm_trans_candidate::<F, 32, 64>,
-            Self::R32C128 => expr_gemm_trans_candidate::<F, 32, 128>,
-            Self::R64C32 => expr_gemm_trans_candidate::<F, 64, 32>,
-            Self::R64C64 => expr_gemm_trans_candidate::<F, 64, 64>,
-            Self::R64C128 => expr_gemm_trans_candidate::<F, 64, 128>,
-        }
-    }
-
-    /// Resolves this pair to the shared fused transposed-left GEMM body.
-    pub fn expr_gemm_trans_beta_fn<F: FiniteField>(self) -> ExprGemmTransBetaCandidateFn<F> {
-        match self {
-            Self::R16C32 => expr_gemm_trans_beta_candidate::<F, 16, 32>,
-            Self::R16C64 => expr_gemm_trans_beta_candidate::<F, 16, 64>,
-            Self::R16C128 => expr_gemm_trans_beta_candidate::<F, 16, 128>,
-            Self::R32C32 => expr_gemm_trans_beta_candidate::<F, 32, 32>,
-            Self::R32C64 => expr_gemm_trans_beta_candidate::<F, 32, 64>,
-            Self::R32C128 => expr_gemm_trans_beta_candidate::<F, 32, 128>,
-            Self::R64C32 => expr_gemm_trans_beta_candidate::<F, 64, 32>,
-            Self::R64C64 => expr_gemm_trans_beta_candidate::<F, 64, 64>,
-            Self::R64C128 => expr_gemm_trans_beta_candidate::<F, 64, 128>,
-        }
-    }
+    RecordObservations::gemm_tiles(GemmTileSite::ExprGemmTransAWithBeta, row_tile, col_tile);
 }
 
 /// Deferred matrix multiplication `A · B`.

@@ -29,7 +29,6 @@ use crate::field::expr::{add_slices, sub_slices};
 #[cfg(not(verify_lean))]
 use crate::field::matrix::{
     gemm_nonempty_into, FieldMatrix, MatViewMut, QuietObservations, RecordObservations,
-    GEMM_COL_TILE, GEMM_ROW_TILE,
 };
 #[cfg(not(verify_lean))]
 use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
@@ -3224,7 +3223,7 @@ fn multiply_base<B: FiniteField>(
         (Some(&mut parts.panels), Some(&mut parts.fields))
     });
     if record_observations {
-        gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+        gemm_nonempty_into::<B, RecordObservations>(
             choice,
             (x, y),
             &zero,
@@ -3234,7 +3233,7 @@ fn multiply_base<B: FiniteField>(
             parts,
         );
     } else {
-        gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, QuietObservations>(
+        gemm_nonempty_into::<B, QuietObservations>(
             choice,
             (x, y),
             &zero,

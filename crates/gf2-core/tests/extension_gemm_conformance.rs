@@ -28,7 +28,8 @@ mod panel_products;
 use gf2_core::field::expr::Evaluate;
 use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::{
-    gemm, gemm_with_panel_threshold, observe_gemm, FieldMatrix, GemmTilePair,
+    gemm, gemm_axpy_into_view_with_panel_threshold, gemm_with_panel_threshold, observe_gemm,
+    FieldMatrix,
 };
 use gf2_core::field::panel_gemm::{
     base_product_count, last_panel_observation, panel_gemm, panel_route, reset_panel_observation,
@@ -2333,7 +2334,18 @@ fn mismatched_scalars_panic_as_on_the_generic_route() {
     let foreign_zero = other.element(vec![]).unwrap();
     let foreign_one = foreign_zero.one_like();
     let element = runtime_element(&field, 3);
-    let generic = GemmTilePair::R32C64.gemm_axpy_fn::<QuotientElement<Fp<5>>>();
+    type E = QuotientElement<Fp<5>>;
+    let generic =
+        |alpha: E, a: &FieldMatrix<E>, b: &FieldMatrix<E>, beta: E, out: &mut FieldMatrix<E>| {
+            gemm_axpy_into_view_with_panel_threshold(
+                alpha,
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                beta,
+                out.submat_mut(.., ..),
+                PanelThreshold::Structural,
+            );
+        };
     let cases = [
         (foreign_one.clone(), zero.clone(), false),
         (foreign_zero.clone(), one.clone(), false),

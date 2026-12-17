@@ -329,11 +329,6 @@ const FORCED_ARM_PROFILE_ID: &str = "calibration-forced-arm";
 /// arithmetic.
 type F = Fp<65537>;
 
-const MERSENNE_61: u64 = (1u64 << 61) - 1;
-
-/// Keep the GEMM extent probe on the production per-cell tiled bodies.
-type GemmF = Fp<MERSENNE_61>;
-
 /// The Mersenne-31 prime of the seam threshold fields' recorded provenance.
 const MERSENNE_31: u64 = 2_147_483_647;
 
@@ -7312,16 +7307,15 @@ mod tests {
 /// Crate-owned extent cases and artifact decisions for the neutral campaign driver.
 mod campaign_owner {
     use super::*;
-    use gf2_core::field::matrix::{GemmTilePair, GemmTileSite};
     use gf2_core::field::vec::{DotChunkCandidate, FieldVec};
     use gf2_core::gf2m::{Gf2mElement, Gf2mField};
     use serde::{Deserialize, Serialize};
     use tuning_campaign_support::{seed, statistics, transport};
 
-    const OWNER_PROTOCOL: &str = "core-tuning-campaign-v4";
+    const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 624;
+    const CORE_CELLS: usize = 435;
     const CORE_FIELDS: usize = 22;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
@@ -7342,20 +7336,18 @@ mod campaign_owner {
         M4rmCount,
         M4rmBlock,
         Trsm,
-        GemmTiles,
         Dot,
         M4rmJoint,
     }
 
     impl ExtentField {
-        const ALL: [Self; 8] = [
+        const ALL: [Self; 7] = [
             Self::Transpose,
             Self::Soa,
             Self::M4rmWidth,
             Self::M4rmCount,
             Self::M4rmBlock,
             Self::Trsm,
-            Self::GemmTiles,
             Self::Dot,
         ];
 
@@ -7367,7 +7359,6 @@ mod campaign_owner {
                 Self::M4rmCount => 19,
                 Self::M4rmBlock => 20,
                 Self::Trsm => 23,
-                Self::GemmTiles => 24,
                 Self::Dot => 26,
                 Self::M4rmJoint => 18,
             }
@@ -7382,7 +7373,7 @@ mod campaign_owner {
                 Self::M4rmBlock => &["m4rm.row_block"],
                 Self::Trsm => &["triangular.trsm_panel_rows"],
                 // Compiled candidates contribute evidence only. They have no profile path.
-                Self::GemmTiles | Self::Dot => &[],
+                Self::Dot => &[],
                 Self::M4rmJoint => &["m4rm.table_width", "m4rm.table_count", "m4rm.row_block"],
             }
         }
@@ -7398,15 +7389,6 @@ mod campaign_owner {
                 Self::M4rmBlock => &[4, 8, 16, 32, 64],
                 Self::Trsm => &[8, 16, 32, 64, 128],
                 Self::Dot => &[128, 256, 512],
-                Self::GemmTiles => {
-                    return GemmTilePair::ALL
-                        .into_iter()
-                        .map(|pair| {
-                            let (row, col) = pair.extents();
-                            ExtentCandidate::Tiles { row, col }
-                        })
-                        .collect()
-                }
                 Self::M4rmJoint => return vec![self.default_candidate()],
             };
             let mut candidates: Vec<_> = scalars
@@ -7422,10 +7404,6 @@ mod campaign_owner {
         }
 
         fn default_candidate(self) -> ExtentCandidate {
-            if self == Self::GemmTiles {
-                let (row, col) = gf2_core::field::matrix::selected_gemm_tiles();
-                return ExtentCandidate::Tiles { row, col };
-            }
             if self == Self::Dot {
                 return ExtentCandidate::Scalar {
                     value: gf2_core::field::vec::selected_dot_chunk_len(),
@@ -7468,7 +7446,6 @@ mod campaign_owner {
     enum ExtentCandidate {
         Scalar { value: usize },
         Derived,
-        Tiles { row: usize, col: usize },
         Vector { proposed: bool, values: M4rmVector },
     }
 
@@ -7504,60 +7481,17 @@ mod campaign_owner {
         }
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    enum ExtentSite {
-        MatrixGemm,
-        MatrixGemmIntoView,
-        MatrixGemmAxpyIntoView,
-        MatrixGemmAxpyIntoViewDiag,
-        ExprGemmWithBeta,
-        ExprGemmTransA,
-        ExprGemmTransAWithBeta,
-    }
-    impl ExtentSite {
-        fn production(self) -> GemmTileSite {
-            match self {
-                Self::MatrixGemm => GemmTileSite::MatrixGemm,
-                Self::MatrixGemmIntoView => GemmTileSite::MatrixGemmIntoView,
-                Self::MatrixGemmAxpyIntoView => GemmTileSite::MatrixGemmAxpyIntoView,
-                Self::MatrixGemmAxpyIntoViewDiag => GemmTileSite::MatrixGemmAxpyIntoViewDiag,
-                Self::ExprGemmWithBeta => GemmTileSite::ExprGemmWithBeta,
-                Self::ExprGemmTransA => GemmTileSite::ExprGemmTransA,
-                Self::ExprGemmTransAWithBeta => GemmTileSite::ExprGemmTransAWithBeta,
-            }
-        }
-        fn all() -> Vec<Self> {
-            GemmTileSite::ALL
-                .into_iter()
-                .map(|site| match site {
-                    GemmTileSite::MatrixGemm => Self::MatrixGemm,
-                    GemmTileSite::MatrixGemmIntoView => Self::MatrixGemmIntoView,
-                    GemmTileSite::MatrixGemmAxpyIntoView => Self::MatrixGemmAxpyIntoView,
-                    GemmTileSite::MatrixGemmAxpyIntoViewDiag => Self::MatrixGemmAxpyIntoViewDiag,
-                    GemmTileSite::ExprGemmWithBeta => Self::ExprGemmWithBeta,
-                    GemmTileSite::ExprGemmTransA => Self::ExprGemmTransA,
-                    GemmTileSite::ExprGemmTransAWithBeta => Self::ExprGemmTransAWithBeta,
-                })
-                .collect()
-        }
-    }
-
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct ExtentCell {
         field: ExtentField,
         shape_index: usize,
-        site: Option<ExtentSite>,
         candidate: ExtentCandidate,
     }
     impl ExtentCell {
         fn validate(&self) -> Result<(), String> {
             if self.shape_index >= self.field.shape_count() {
                 return Err("unknown extent shape".to_owned());
-            }
-            if (self.field == ExtentField::GemmTiles) != self.site.is_some() {
-                return Err("extent site does not match field".to_owned());
             }
             if self.field == ExtentField::M4rmJoint {
                 match &self.candidate {
@@ -7593,9 +7527,6 @@ mod campaign_owner {
                 ExtentField::Soa => [65536, 131072, 262144][self.shape_index],
                 ExtentField::Trsm => [129, 193, 257][self.shape_index],
                 ExtentField::Dot => [4097, 16385, 65537][self.shape_index],
-                ExtentField::GemmTiles => {
-                    return [(65, 64, 129), (129, 128, 257), (193, 192, 385)][self.shape_index]
-                }
                 _ => unreachable!(),
             };
             (n, n, n)
@@ -7627,7 +7558,6 @@ mod campaign_owner {
                 ExtentField::Trsm => {
                     &[("unit_lower", 0x600), ("unit_upper", 0x601), ("rhs", 0x602)]
                 }
-                ExtentField::GemmTiles => &[("lhs", 0x900), ("rhs", 0x901), ("addend", 0x902)],
                 ExtentField::Dot => &[("lhs", 0xb00), ("rhs", 0xb01)],
                 _ => &[("lhs", 0x300), ("rhs", 0x301)],
             }
@@ -7661,15 +7591,6 @@ mod campaign_owner {
                 _ => unreachable!("validated scalar extent"),
             }
         }
-        fn pair(&self) -> GemmTilePair {
-            let ExtentCandidate::Tiles { row, col } = self.candidate else {
-                unreachable!("validated GEMM pair")
-            };
-            GemmTilePair::ALL
-                .into_iter()
-                .find(|pair| pair.extents() == (row, col))
-                .expect("validated pair")
-        }
         fn section(&self) -> Result<CoreTuning, String> {
             self.validate()?;
             let mut body = complete_selector_value(&CoreTuning::CONSERVATIVE)?;
@@ -7691,9 +7612,6 @@ mod campaign_owner {
                 }
                 ExtentField::Soa => set_leaf(&mut body, "soa_batch.parallel_min_len", 0)?,
                 ExtentField::Trsm => set_leaf(&mut body, "triangular.trsm_blocked_min_dim", 0)?,
-                ExtentField::GemmTiles => {
-                    set_leaf(&mut body, "gemm.axpy_fast_path_min_volume", usize::MAX)?
-                }
                 _ => {}
             }
 
@@ -7788,20 +7706,12 @@ mod campaign_owner {
         let mut cells = Vec::new();
         for field in ExtentField::ALL {
             for shape_index in 0..field.shape_count() {
-                let sites = if field == ExtentField::GemmTiles {
-                    ExtentSite::all().into_iter().map(Some).collect()
-                } else {
-                    vec![None]
-                };
-                for site in sites {
-                    for candidate in field.candidates() {
-                        cells.push(ExtentCell {
-                            field,
-                            shape_index,
-                            site,
-                            candidate,
-                        });
-                    }
+                for candidate in field.candidates() {
+                    cells.push(ExtentCell {
+                        field,
+                        shape_index,
+                        candidate,
+                    });
                 }
             }
         }
@@ -7814,12 +7724,6 @@ mod campaign_owner {
         upper: FieldMatrix<Fp251>,
         rhs: FieldMatrix<Fp251>,
     }
-    struct GemmBank {
-        lhs: FieldMatrix<GemmF>,
-        rhs: FieldMatrix<GemmF>,
-        addend: FieldMatrix<GemmF>,
-        transposed_lhs: FieldMatrix<GemmF>,
-    }
     enum ExtentFixture {
         Transpose(Vec<BitMatrix>),
         Soa {
@@ -7830,29 +7734,9 @@ mod campaign_owner {
         },
         M4rm(Vec<(BitMatrix, BitMatrix)>),
         Trsm(Vec<TrsmBank>),
-        Gemm(Vec<GemmBank>),
         Dot(Vec<(FieldVec<Gf2mElement>, FieldVec<Gf2mElement>)>),
     }
 
-    fn fp_matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-        let mut rng = Lcg::new(seed);
-        let mut out = FieldMatrix::zeros(rows, cols);
-        for row in 0..rows {
-            for col in 0..cols {
-                out.set(row, col, Fp::new(rng.next_u64() % P));
-            }
-        }
-        out
-    }
-    fn scalar_fp_transpose<const P: u64>(a: &FieldMatrix<Fp<P>>) -> FieldMatrix<Fp<P>> {
-        let mut out = FieldMatrix::zeros(a.cols(), a.rows());
-        for row in 0..a.rows() {
-            for col in 0..a.cols() {
-                out.set(col, row, a.get(row, col));
-            }
-        }
-        out
-    }
     fn digest_fp<const P: u64>(matrix: &FieldMatrix<Fp<P>>) -> String {
         let mut h = Sha256Hasher::new();
         h.update(b"gf2-extent-prime-matrix-v1");
@@ -7923,19 +7807,6 @@ mod campaign_owner {
                     })
                     .collect(),
             ),
-            ExtentField::GemmTiles => ExtentFixture::Gemm(
-                banks
-                    .map(|bank| {
-                        let lhs = fp_matrix::<MERSENNE_61>(m, k, cell.seed(0x900, bank));
-                        GemmBank {
-                            transposed_lhs: scalar_fp_transpose(&lhs),
-                            lhs,
-                            rhs: fp_matrix::<MERSENNE_61>(k, n, cell.seed(0x901, bank)),
-                            addend: fp_matrix::<MERSENNE_61>(m, n, cell.seed(0x902, bank)),
-                        }
-                    })
-                    .collect(),
-            ),
             ExtentField::Dot => {
                 let field = Gf2mField::gf256();
                 ExtentFixture::Dot(
@@ -7991,11 +7862,6 @@ mod campaign_owner {
                 ExtentFixture::Trsm(banks) => {
                     vec![digest_fp(&banks[bank].a), digest_fp(&banks[bank].rhs)]
                 }
-                ExtentFixture::Gemm(banks) => vec![
-                    digest_fp(&banks[bank].lhs),
-                    digest_fp(&banks[bank].rhs),
-                    digest_fp(&banks[bank].addend),
-                ],
                 ExtentFixture::Dot(banks) => {
                     vec![digest_dot(&banks[bank].0), digest_dot(&banks[bank].1)]
                 }
@@ -8053,121 +7919,6 @@ mod campaign_owner {
         out
     }
 
-    fn gemm_oracle(site: ExtentSite, left: &GemmBank, right: &GemmBank) -> FieldMatrix<GemmF> {
-        let mut a = left.lhs.clone();
-        let mut b = right.rhs.clone();
-        if site == ExtentSite::MatrixGemmAxpyIntoViewDiag {
-            for i in 0..a.rows().min(a.cols()) {
-                a.set(i, i, GemmF::new(1));
-            }
-            for i in 0..b.rows().min(b.cols()) {
-                b.set(i, i, GemmF::new(1));
-            }
-        }
-        let product = scalar_field_matmul(&a, &b);
-        let (alpha, beta) = match site {
-            ExtentSite::MatrixGemmAxpyIntoView
-            | ExtentSite::MatrixGemmAxpyIntoViewDiag
-            | ExtentSite::ExprGemmTransAWithBeta => (3, 5),
-            ExtentSite::ExprGemmWithBeta => (1, 5),
-            _ => return product,
-        };
-        let mut output = product.clone();
-        for row in 0..output.rows() {
-            for col in 0..output.cols() {
-                output.set(
-                    row,
-                    col,
-                    GemmF::new(alpha) * product.get(row, col)
-                        + GemmF::new(beta) * left.addend.get(row, col),
-                );
-            }
-        }
-        output
-    }
-
-    /// A const specialization is resolved once before any timing, including site selection.
-    enum BoundGemm {
-        Ordinary(gf2_core::field::matrix::GemmCandidateFn<GemmF>),
-        Into(gf2_core::field::matrix::GemmIntoViewCandidateFn<GemmF>),
-        Axpy(gf2_core::field::matrix::GemmAxpyCandidateFn<GemmF>),
-        Diag(gf2_core::field::matrix::GemmDiagCandidateFn<GemmF>),
-        Beta(gf2_core::field::expr::ExprGemmBetaCandidateFn<GemmF>),
-        Trans(gf2_core::field::expr::ExprGemmTransCandidateFn<GemmF>),
-        TransBeta(gf2_core::field::expr::ExprGemmTransBetaCandidateFn<GemmF>),
-    }
-    impl BoundGemm {
-        fn new(cell: &ExtentCell) -> Self {
-            let pair = cell.pair();
-            match cell.site.expect("validated GEMM site") {
-                ExtentSite::MatrixGemm => Self::Ordinary(pair.gemm_fn()),
-                ExtentSite::MatrixGemmIntoView => Self::Into(pair.gemm_into_view_fn()),
-                ExtentSite::MatrixGemmAxpyIntoView => Self::Axpy(pair.gemm_axpy_fn()),
-                ExtentSite::MatrixGemmAxpyIntoViewDiag => Self::Diag(pair.gemm_diag_fn()),
-                ExtentSite::ExprGemmWithBeta => Self::Beta(pair.expr_gemm_beta_fn()),
-                ExtentSite::ExprGemmTransA => Self::Trans(pair.expr_gemm_trans_fn()),
-                ExtentSite::ExprGemmTransAWithBeta => {
-                    Self::TransBeta(pair.expr_gemm_trans_beta_fn())
-                }
-            }
-        }
-        fn call(&self, left: &GemmBank, right: &GemmBank) -> FieldMatrix<GemmF> {
-            let (m, n) = (left.lhs.rows(), right.rhs.cols());
-            match self {
-                Self::Ordinary(f) => f(&left.lhs, &right.rhs),
-                Self::Into(f) => {
-                    let mut out = FieldMatrix::zeros(m, n);
-                    f(&left.lhs, &right.rhs, &mut out);
-                    out
-                }
-                Self::Axpy(f) => {
-                    let mut out = left.addend.clone();
-                    f(
-                        GemmF::new(3),
-                        &left.lhs,
-                        &right.rhs,
-                        GemmF::new(5),
-                        &mut out,
-                    );
-                    out
-                }
-                Self::Diag(f) => {
-                    let mut out = left.addend.clone();
-                    f(
-                        GemmF::new(3),
-                        &left.lhs,
-                        &right.rhs,
-                        GemmF::new(5),
-                        &mut out,
-                    );
-                    out
-                }
-                Self::Beta(f) => {
-                    let mut out = FieldMatrix::zeros(m, n);
-                    f(&left.lhs, &right.rhs, GemmF::new(5), &left.addend, &mut out);
-                    out
-                }
-                Self::Trans(f) => {
-                    let mut out = FieldMatrix::zeros(m, n);
-                    f(&left.transposed_lhs, &right.rhs, &mut out);
-                    out
-                }
-                Self::TransBeta(f) => {
-                    let mut out = FieldMatrix::zeros(m, n);
-                    f(
-                        GemmF::new(3),
-                        &left.transposed_lhs,
-                        &right.rhs,
-                        GemmF::new(5),
-                        &left.addend,
-                        &mut out,
-                    );
-                    out
-                }
-            }
-        }
-    }
-
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(tag = "route", rename_all = "snake_case", deny_unknown_fields)]
     enum EffectiveSchedule {
@@ -8184,11 +7935,6 @@ mod campaign_owner {
         },
         TrsmBlocked {
             panel_rows: usize,
-        },
-        GemmTiles {
-            row: usize,
-            col: usize,
-            site: ExtentSite,
         },
         DotClmulBarrett {
             chunk: usize,
@@ -8229,7 +7975,7 @@ mod campaign_owner {
             && max_effective_panel_dispatch_cols().is_none()
             && last_effective_ple_base_route().is_none()
     }
-    fn extent_oracle_digest(cell: &ExtentCell, fixture: &ExtentFixture) -> String {
+    fn extent_oracle_digest(fixture: &ExtentFixture) -> String {
         let mut outputs = Vec::new();
         for bank in 0..BIT_FIXTURES {
             let rhs = paired_bank(bank);
@@ -8270,9 +8016,6 @@ mod campaign_owner {
                 ExtentFixture::Trsm(banks) => {
                     digest_fp(&scalar_trsm(&banks[bank], &banks[rhs].rhs))
                 }
-                ExtentFixture::Gemm(banks) => {
-                    digest_fp(&gemm_oracle(cell.site.unwrap(), &banks[bank], &banks[rhs]))
-                }
                 ExtentFixture::Dot(banks) => {
                     digest_dot_result(banks[bank].0.dot_product(&banks[rhs].1))
                 }
@@ -8285,7 +8028,6 @@ mod campaign_owner {
     fn probe_extent(
         cell: &ExtentCell,
         fixture: &ExtentFixture,
-        bound_gemm: Option<&BoundGemm>,
         bound_dot: Option<gf2_core::field::vec::DotChunkCandidateFn>,
     ) -> Result<(String, Vec<ExtentObservation>), String> {
         use gf2_core::alg::m4rm::M4rmEffectiveScheduleObservation;
@@ -8424,30 +8166,6 @@ mod campaign_owner {
                         },
                     )
                 }
-                ExtentFixture::Gemm(banks) => {
-                    let (result, gemm) = gf2_core::field::matrix::observe_gemm(|| {
-                        bound_gemm
-                            .expect("bound GEMM")
-                            .call(&banks[bank], &banks[rhs])
-                    });
-                    let observations = gemm.tiles();
-                    let (row, col) = cell.pair().extents();
-                    let site = cell.site.unwrap();
-                    let expected = gf2_core::field::matrix::GemmTileObservation {
-                        site: site.production(),
-                        row_tile: row,
-                        col_tile: col,
-                    };
-                    if observations != [expected] {
-                        return Err(format!(
-                            "GEMM missing exact candidate/site evidence: {observations:?}"
-                        ));
-                    }
-                    (
-                        digest_fp(&result),
-                        EffectiveSchedule::GemmTiles { row, col, site },
-                    )
-                }
                 ExtentFixture::Dot(banks) => {
                     gf2_core::field::vec::reset_max_effective_dot_chunk_len();
                     let result = bound_dot.expect("bound dot")(&banks[bank].0, &banks[rhs].1);
@@ -8503,14 +8221,6 @@ mod campaign_owner {
             ExtentField::Trsm => EffectiveSchedule::TrsmBlocked {
                 panel_rows: cell.scalar(),
             },
-            ExtentField::GemmTiles => {
-                let (row, col) = cell.pair().extents();
-                EffectiveSchedule::GemmTiles {
-                    row,
-                    col,
-                    site: cell.site.unwrap(),
-                }
-            }
             ExtentField::Dot => EffectiveSchedule::DotClmulBarrett {
                 chunk: cell.scalar(),
             },
@@ -8538,7 +8248,6 @@ mod campaign_owner {
 
     fn time_extent(
         fixture: &ExtentFixture,
-        bound_gemm: Option<&BoundGemm>,
         bound_dot: Option<gf2_core::field::vec::DotChunkCandidateFn>,
         bank: usize,
     ) {
@@ -8570,13 +8279,6 @@ mod campaign_owner {
                         .a
                         .solve_batch_quiet_for_test(&banks[rhs].rhs)
                         .expect("verified invertible fixture"),
-                );
-            }
-            ExtentFixture::Gemm(banks) => {
-                black_box(
-                    bound_gemm
-                        .expect("bound GEMM")
-                        .call(&banks[bank], &banks[rhs]),
                 );
             }
             ExtentFixture::Dot(banks) => {
@@ -8683,19 +8385,14 @@ mod campaign_owner {
                     "core-extents"
                 };
                 let field = match cell.field {
-                    ExtentField::GemmTiles => "gemm.tiles",
                     ExtentField::Dot => "dot.chunk",
                     ExtentField::M4rmJoint => "m4rm.joint",
                     field => field.paths()[0],
                 };
-                let stratum = match cell.site {
-                    Some(site) => format!("shape-{}-{site:?}", cell.shape_index),
-                    None => format!("shape-{}", cell.shape_index),
-                };
+                let stratum = format!("shape-{}", cell.shape_index);
                 let candidate = match &cell.candidate {
                     ExtentCandidate::Derived => "derived".to_owned(),
                     ExtentCandidate::Scalar { value } => format!("candidate-{value}"),
-                    ExtentCandidate::Tiles { row, col } => format!("row-{row}-col-{col}"),
                     ExtentCandidate::Vector { proposed, .. } => {
                         if *proposed {
                             "proposed".to_owned()
@@ -8807,36 +8504,28 @@ mod campaign_owner {
         }
         for field in ExtentField::ALL {
             for shape_index in 0..field.shape_count() {
-                let sites = if field == ExtentField::GemmTiles {
-                    ExtentSite::all().into_iter().map(Some).collect()
-                } else {
-                    vec![None]
-                };
-                for site in sites {
-                    for task in std::iter::once(Task::Probe)
-                        .chain((0..DEFAULT_EXECUTIONS).map(|execution| Task::Measure { execution }))
-                    {
-                        let mut candidates = field.candidates();
-                        if let Task::Measure { execution } = task {
-                            let count = candidates.len();
-                            candidates.rotate_left(execution as usize % count);
-                            if execution % 2 == 1 {
-                                candidates.reverse();
-                            }
+                for task in std::iter::once(Task::Probe)
+                    .chain((0..DEFAULT_EXECUTIONS).map(|execution| Task::Measure { execution }))
+                {
+                    let mut candidates = field.candidates();
+                    if let Task::Measure { execution } = task {
+                        let count = candidates.len();
+                        candidates.rotate_left(execution as usize % count);
+                        if execution % 2 == 1 {
+                            candidates.reverse();
                         }
-                        for candidate in candidates {
-                            let cell = ExtentCell {
-                                field,
-                                shape_index,
-                                site,
-                                candidate,
-                            };
-                            cases.push(OwnerCase::new(
-                                request,
-                                OwnerCaseKind::Extent { cell },
-                                task,
-                            )?);
-                        }
+                    }
+                    for candidate in candidates {
+                        let cell = ExtentCell {
+                            field,
+                            shape_index,
+                            candidate,
+                        };
+                        cases.push(OwnerCase::new(
+                            request,
+                            OwnerCaseKind::Extent { cell },
+                            task,
+                        )?);
                     }
                 }
             }
@@ -8856,7 +8545,6 @@ mod campaign_owner {
                     let cell = ExtentCell {
                         field: ExtentField::M4rmJoint,
                         shape_index,
-                        site: None,
                         candidate: ExtentCandidate::Vector {
                             proposed,
                             values: M4rmVector::conservative(),
@@ -8953,16 +8641,11 @@ mod campaign_owner {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct OrdinaryCompanionConstants {
-        gemm_row_tile: usize,
-        gemm_col_tile: usize,
         dot_chunk_len: usize,
     }
     impl OrdinaryCompanionConstants {
         fn observe() -> Self {
-            let (gemm_row_tile, gemm_col_tile) = gf2_core::field::matrix::selected_gemm_tiles();
             Self {
-                gemm_row_tile,
-                gemm_col_tile,
                 dot_chunk_len: gf2_core::field::vec::selected_dot_chunk_len(),
             }
         }
@@ -9045,8 +8728,7 @@ mod campaign_owner {
                 let operands_sha256 =
                     Sha256Digest::new(extent_operand_digest(&fixture)).map_err(err)?;
                 let oracle_sha256 =
-                    Sha256Digest::new(extent_oracle_digest(cell, &fixture)).map_err(err)?;
-                let gemm = (cell.field == ExtentField::GemmTiles).then(|| BoundGemm::new(cell));
+                    Sha256Digest::new(extent_oracle_digest(&fixture)).map_err(err)?;
                 let dot = (cell.field == ExtentField::Dot).then(|| {
                     DotChunkCandidate::ALL
                         .into_iter()
@@ -9055,7 +8737,7 @@ mod campaign_owner {
                         .function()
                 });
                 let finish = || -> Result<_, String> {
-                    let (result, observations) = probe_extent(cell, &fixture, gemm.as_ref(), dot)?;
+                    let (result, observations) = probe_extent(cell, &fixture, dot)?;
                     let result_sha256 = Sha256Digest::new(result).map_err(err)?;
                     if result_sha256 != oracle_sha256 {
                         return Err(
@@ -9067,7 +8749,7 @@ mod campaign_owner {
                         neutral::execution_with_progress(
                             &case.identity,
                             &case_sha256,
-                            &mut |bank| time_extent(&fixture, gemm.as_ref(), dot, bank),
+                            &mut |bank| time_extent(&fixture, dot, bank),
                             &mut io::stderr().lock(),
                         )
                         .map_err(err)?
@@ -9216,7 +8898,7 @@ mod campaign_owner {
                 if reconstruct {
                     let fixture = build_extent_fixture(cell)?;
                     if operands_sha256.as_str() != extent_operand_digest(&fixture)
-                        || oracle_sha256.as_str() != extent_oracle_digest(cell, &fixture)
+                        || oracle_sha256.as_str() != extent_oracle_digest(&fixture)
                     {
                         return Err("extent fixture or scalar oracle digest failed independent reconstruction".to_owned());
                     }
@@ -9330,38 +9012,30 @@ mod campaign_owner {
                 let mut schedules = Vec::new();
                 let mut strata = Vec::new();
                 for shape_index in 0..field.shape_count() {
-                    let sites = if field == ExtentField::GemmTiles {
-                        ExtentSite::all().into_iter().map(Some).collect()
-                    } else {
-                        vec![None]
+                    let cell = ExtentCell {
+                        field,
+                        shape_index,
+                        candidate: candidate.clone(),
                     };
-                    for site in sites {
-                        let cell = ExtentCell {
-                            field,
-                            shape_index,
-                            site,
-                            candidate: candidate.clone(),
-                        };
-                        let kind = OwnerCaseKind::Extent { cell };
-                        let probe = self.get(kind.clone(), Task::Probe)?;
-                        let evidence: OwnerEvidence = probe.result.payload.decode().map_err(err)?;
-                        let OwnerEvidence::Extent { observations, .. } = evidence else {
-                            return Err("extent has threshold evidence".to_owned());
-                        };
-                        schedules.push(observations[0].schedule.clone());
-                        let mut medians = Vec::new();
-                        for execution in 0..5 {
-                            let timed = self.get(kind.clone(), Task::Measure { execution })?;
-                            if timed.result.payload != probe.result.payload {
-                                return Err("extent timed/probe evidence diverges".to_owned());
-                            }
-                            medians.push(
-                                statistics::execution_median(&timed.result.samples, execution)
-                                    .map_err(err)?,
-                            );
+                    let kind = OwnerCaseKind::Extent { cell };
+                    let probe = self.get(kind.clone(), Task::Probe)?;
+                    let evidence: OwnerEvidence = probe.result.payload.decode().map_err(err)?;
+                    let OwnerEvidence::Extent { observations, .. } = evidence else {
+                        return Err("extent has threshold evidence".to_owned());
+                    };
+                    schedules.push(observations[0].schedule.clone());
+                    let mut medians = Vec::new();
+                    for execution in 0..5 {
+                        let timed = self.get(kind.clone(), Task::Measure { execution })?;
+                        if timed.result.payload != probe.result.payload {
+                            return Err("extent timed/probe evidence diverges".to_owned());
                         }
-                        strata.push(medians);
+                        medians.push(
+                            statistics::execution_median(&timed.result.samples, execution)
+                                .map_err(err)?,
+                        );
                     }
+                    strata.push(medians);
                 }
                 series.push(statistics::CandidateSeries {
                     candidate: candidate.clone(),
@@ -9372,52 +9046,44 @@ mod campaign_owner {
             // Pairing binds common deterministic operands and mathematical answers,
             // even where the candidate changes the effective schedule.
             for shape_index in 0..field.shape_count() {
-                let sites = if field == ExtentField::GemmTiles {
-                    ExtentSite::all().into_iter().map(Some).collect()
-                } else {
-                    vec![None]
-                };
-                for site in sites {
-                    let mut paired = None;
-                    for candidate in candidates {
-                        let entry = self.get(
-                            OwnerCaseKind::Extent {
-                                cell: ExtentCell {
-                                    field,
-                                    shape_index,
-                                    site,
-                                    candidate: candidate.clone(),
-                                },
+                let mut paired = None;
+                for candidate in candidates {
+                    let entry = self.get(
+                        OwnerCaseKind::Extent {
+                            cell: ExtentCell {
+                                field,
+                                shape_index,
+                                candidate: candidate.clone(),
                             },
-                            Task::Probe,
-                        )?;
-                        let OwnerEvidence::Extent {
-                            seeds,
-                            dimensions,
-                            operands_sha256,
-                            oracle_sha256,
-                            result_sha256,
-                            ..
-                        } = entry.result.payload.decode().map_err(err)?
-                        else {
-                            return Err("wrong pairing evidence".to_owned());
-                        };
-                        let this = (
-                            seeds,
-                            dimensions,
-                            operands_sha256,
-                            oracle_sha256,
-                            result_sha256,
-                        );
-                        if let Some(previous) = &paired {
-                            if previous != &this {
-                                return Err(
-                                    "candidate-paired operands/oracle/results differ".to_owned()
-                                );
-                            }
-                        } else {
-                            paired = Some(this);
+                        },
+                        Task::Probe,
+                    )?;
+                    let OwnerEvidence::Extent {
+                        seeds,
+                        dimensions,
+                        operands_sha256,
+                        oracle_sha256,
+                        result_sha256,
+                        ..
+                    } = entry.result.payload.decode().map_err(err)?
+                    else {
+                        return Err("wrong pairing evidence".to_owned());
+                    };
+                    let this = (
+                        seeds,
+                        dimensions,
+                        operands_sha256,
+                        oracle_sha256,
+                        result_sha256,
+                    );
+                    if let Some(previous) = &paired {
+                        if previous != &this {
+                            return Err(
+                                "candidate-paired operands/oracle/results differ".to_owned()
+                            );
                         }
+                    } else {
+                        paired = Some(this);
                     }
                 }
             }
@@ -9517,7 +9183,6 @@ mod campaign_owner {
     fn one_factor_decisions(input: &AnalysisInput<'_>) -> Result<Vec<NamedExtentDecision>, String> {
         ExtentField::ALL
             .into_iter()
-            .filter(|field| *field != ExtentField::GemmTiles)
             .map(|field| {
                 let series = input.extent_series(field, &field.candidates())?;
                 Ok(NamedExtentDecision {
@@ -9602,7 +9267,6 @@ mod campaign_owner {
         schema: String,
         retained_thresholds: Vec<FieldSweep>,
         extents: Vec<NamedExtentDecision>,
-        gemm: statistics::GemmDecision,
         proposed_m4rm: M4rmVector,
         joint_m4rm: statistics::JointVectorDecision<M4rmVector>,
         measured: Vec<String>,
@@ -9613,23 +9277,6 @@ mod campaign_owner {
         let thresholds = input.thresholds()?;
         let extents = one_factor_decisions(input)?;
         let proposed = suggested_m4rm(&extents)?;
-        let gemm_series = input
-            .extent_series(ExtentField::GemmTiles, &ExtentField::GemmTiles.candidates())?
-            .into_iter()
-            .map(|series| {
-                let ExtentCandidate::Tiles { row, col } = series.candidate else {
-                    unreachable!()
-                };
-                statistics::CandidateSeries {
-                    candidate: (row, col),
-                    schedules: series.schedules,
-                    strata: series.strata,
-                }
-            })
-            .collect::<Vec<_>>();
-        let gemm =
-            statistics::analyze_gemm(&gemm_series, gf2_core::field::matrix::selected_gemm_tiles())
-                .map_err(err)?;
         let joint_series = input
             .extent_series(
                 ExtentField::M4rmJoint,
@@ -9714,7 +9361,6 @@ mod campaign_owner {
                 schema: OWNER_PROTOCOL.to_owned(),
                 retained_thresholds: thresholds,
                 extents,
-                gemm,
                 proposed_m4rm: proposed,
                 joint_m4rm: joint,
                 measured,
@@ -9884,7 +9530,6 @@ mod campaign_owner {
             let cell = ExtentCell {
                 field,
                 shape_index: 0,
-                site: (field == ExtentField::GemmTiles).then_some(ExtentSite::MatrixGemm),
                 candidate: candidate.clone(),
             };
             cell.validate()?;
@@ -10154,14 +9799,6 @@ mod campaign_owner {
                 ExtentField::Trsm => EffectiveSchedule::TrsmBlocked {
                     panel_rows: cell.scalar(),
                 },
-                ExtentField::GemmTiles => {
-                    let (row, col) = cell.pair().extents();
-                    EffectiveSchedule::GemmTiles {
-                        row,
-                        col,
-                        site: cell.site.unwrap(),
-                    }
-                }
                 ExtentField::Dot => EffectiveSchedule::DotClmulBarrett {
                     chunk: cell.scalar(),
                 },
@@ -10384,7 +10021,7 @@ mod campaign_owner {
             });
             assert_eq!(
                 digest_tuple(b"extent-fixtures", digests),
-                "d771e5042abe02a29f6b2671915a9aecb0083832c25dd91ccd295df10030cd9c"
+                "b05eb535c0e87b924f424416bf95816c42804694f23f6a3188b697378d594da6"
             );
         }
         #[test]
@@ -10406,10 +10043,6 @@ mod campaign_owner {
                     }
                 }
                 OwnerCaseKind::Extent { cell } => match cell.field {
-                    ExtentField::GemmTiles => {
-                        let (row, col) = cell.pair().extents();
-                        (row + col) as u64 * 100
-                    }
                     ExtentField::Transpose => 100 * (cell.scalar().ilog2().abs_diff(2) as u64 + 1),
                     _ => 1000,
                 },
@@ -10437,8 +10070,7 @@ mod campaign_owner {
                 .find(|extent| extent["field"] == "transpose")
                 .unwrap();
             let selected = serde_json::json!(statistics::DecisionReason::SelectedNonDefault);
-            assert_eq!(decisions["gemm"]["selected"], serde_json::json!([16, 32]));
-            assert_eq!(decisions["gemm"]["reason"], selected);
+            assert!(decisions.get("gemm").is_none());
             assert_eq!(transpose["decision"]["reason"], selected);
         }
         #[test]
@@ -10730,11 +10362,19 @@ mod campaign_owner {
         fn owner_rejects_companion_mutation_independently_of_compiled_candidate() {
             let request = request();
             let ordinary = OrdinaryCompanionConstants::observe();
-            let candidate = ExtentField::GemmTiles.candidates().into_iter().find(|candidate| !matches!(candidate, ExtentCandidate::Tiles { row, col } if *row == ordinary.gemm_row_tile && *col == ordinary.gemm_col_tile)).unwrap();
+            let candidate = ExtentField::Dot
+                .candidates()
+                .into_iter()
+                .find(|candidate| {
+                    *candidate
+                        != ExtentCandidate::Scalar {
+                            value: ordinary.dot_chunk_len,
+                        }
+                })
+                .unwrap();
             let cell = ExtentCell {
-                field: ExtentField::GemmTiles,
+                field: ExtentField::Dot,
                 shape_index: 0,
-                site: Some(ExtentSite::MatrixGemm),
                 candidate,
             };
             let case =
@@ -10756,7 +10396,7 @@ mod campaign_owner {
             else {
                 unreachable!()
             };
-            ordinary_companions.gemm_row_tile += 1;
+            ordinary_companions.dot_chunk_len += 1;
             result.payload = CanonicalJson::from_serializable(&evidence).unwrap();
             assert!(validate_result(&unit, &result, false)
                 .unwrap_err()
@@ -11044,7 +10684,6 @@ mod campaign_owner {
             ExtentCell {
                 field,
                 shape_index: 0,
-                site: None,
                 candidate: ExtentCandidate::Scalar { value },
             }
         }
@@ -11085,60 +10724,24 @@ mod campaign_owner {
                 fresh_probe(scalar_cell(ExtentField::Dot, 128));
             }
         }
-        macro_rules! gemm_probe_test {
-            ($name:ident, $site:ident) => {
-                #[test]
-                fn $name() {
-                    fresh_probe(ExtentCell {
-                        field: ExtentField::GemmTiles,
-                        shape_index: 0,
-                        site: Some(ExtentSite::$site),
-                        candidate: ExtentCandidate::Tiles { row: 16, col: 32 },
-                    });
-                }
-            };
-        }
-        gemm_probe_test!(extent_gemm_ordinary_formula, MatrixGemm);
-        gemm_probe_test!(extent_gemm_into_formula, MatrixGemmIntoView);
-        gemm_probe_test!(extent_gemm_axpy_formula, MatrixGemmAxpyIntoView);
-        gemm_probe_test!(
-            extent_gemm_implicit_diagonal_formula,
-            MatrixGemmAxpyIntoViewDiag
-        );
-        gemm_probe_test!(extent_gemm_expression_beta_formula, ExprGemmWithBeta);
-        gemm_probe_test!(extent_gemm_expression_transpose_formula, ExprGemmTransA);
-        gemm_probe_test!(
-            extent_gemm_expression_transpose_beta_formula,
-            ExprGemmTransAWithBeta
-        );
-
         #[test]
         fn compiled_candidates_leave_the_profile_unchanged() {
-            for field in [ExtentField::GemmTiles, ExtentField::Dot] {
-                let cell = |candidate| ExtentCell {
-                    field,
-                    shape_index: 0,
-                    site: (field == ExtentField::GemmTiles).then_some(ExtentSite::MatrixGemm),
-                    candidate,
-                };
-                let expected = cell(field.default_candidate()).section().unwrap();
-                for candidate in field.candidates() {
-                    assert_eq!(cell(candidate).section().unwrap(), expected);
-                }
+            let field = ExtentField::Dot;
+            let cell = |candidate| ExtentCell {
+                field,
+                shape_index: 0,
+                candidate,
+            };
+            let expected = cell(field.default_candidate()).section().unwrap();
+            for candidate in field.candidates() {
+                assert_eq!(cell(candidate).section().unwrap(), expected);
             }
         }
 
         #[test]
         fn extent_grid_adds_exactly_the_declared_cells_and_codec_leaves() {
             let cells = extent_cells();
-            assert_eq!(cells.len(), 294);
-            assert_eq!(
-                cells
-                    .iter()
-                    .filter(|c| c.field == ExtentField::GemmTiles)
-                    .count(),
-                189
-            );
+            assert_eq!(cells.len(), 105);
             assert_eq!(cells.len() + EXPECTED_GRID_ARM_CELLS + 24, CORE_CELLS);
             let measured = measured_inventory().unwrap();
             assert_eq!(measured.len(), CORE_FIELDS);
@@ -11161,7 +10764,7 @@ mod campaign_owner {
         }
 
         #[test]
-        fn extent_seeds_pair_candidates_and_gemm_sites_and_m4rm_shapes() {
+        fn extent_seeds_pair_candidates_and_m4rm_shapes() {
             let cells = extent_cells();
             for field in ExtentField::ALL {
                 let same_shape: Vec<_> = cells
@@ -11244,13 +10847,13 @@ mod campaign_owner {
         }
 
         #[test]
-        fn extent_candidate_validation_rejects_wrong_grid_site_and_controls() {
+        fn extent_candidate_validation_rejects_wrong_grid_and_shape() {
             let mut cell = extent_cells().remove(0);
             assert!(cell.validate().is_ok());
             cell.candidate = ExtentCandidate::Scalar { value: 3 };
             assert!(cell.validate().is_err());
             cell.candidate = ExtentCandidate::Scalar { value: 2 };
-            cell.site = Some(ExtentSite::MatrixGemm);
+            cell.shape_index = cell.field.shape_count();
             assert!(cell.validate().is_err());
         }
     }

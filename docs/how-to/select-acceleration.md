@@ -67,8 +67,9 @@ section lists the other reporters.
 
 ### Install a tuning profile
 
-The matrix-vector word threshold, classical GEMM tiles and SIMD field-vector
-dot-product scratch length are compiled into the library. Use
+The matrix-vector word threshold and SIMD field-vector dot-product scratch
+length are compiled into the library. Classical GEMM tiles derive from the
+shape, the element size and the per-core L2, with no setting. Use
 `BitMatrix::matvec_with_route` to select the scalar or SIMD lane per call.
 The tuning envelope applies process-wide to runtime selectors.
 `gf2_core::tuning::install` accepts one envelope, once, before the first

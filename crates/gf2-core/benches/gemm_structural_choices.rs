@@ -1,10 +1,10 @@
 #[path = "common/seed.rs"]
 mod seed;
 
-use criterion::{black_box, BenchmarkId, Criterion, SamplingMode};
+use criterion::{black_box, BenchmarkId, Criterion};
 use gf2_core::field::matrix::{
     gemm_axpy_into_view_with_panel_threshold, last_gemm_axpy_dispatch_route,
-    reset_last_gemm_axpy_dispatch_route, FieldMatrix, GemmAxpyRoute, GemmTilePair,
+    reset_last_gemm_axpy_dispatch_route, FieldMatrix, GemmAxpyRoute,
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::gfp::Fp;
@@ -124,59 +124,6 @@ fn bench_axpy_field<const P: u64>(
     group.finish();
 }
 
-fn bench_tiles(c: &mut Criterion, installed_arm: Option<GemmAxpyRoute>) {
-    use GemmTilePair::{R16C32, R32C64, R64C128};
-
-    let mut group = c.benchmark_group("tile_forced/Fp_M31");
-    group.sampling_mode(SamplingMode::Flat);
-    let one = Fp::<M31>::new(1);
-    let shapes = [
-        ((128, 1024, 512), [R16C32, R32C64, R64C128].as_slice()),
-        ((1024, 64, 1024), [R32C64, R64C128].as_slice()),
-    ];
-    for (index, ((m, k, n), pairs)) in shapes.into_iter().enumerate() {
-        let shape = format!("{m}x{k}x{n}");
-        for &pair in pairs {
-            let (rows, cols) = pair.extents();
-            let name = format!("R{rows}C{cols}");
-            let gemm_axpy = pair.gemm_axpy_fn::<Fp<M31>>();
-            let mut matrices = None;
-            group.bench_function(BenchmarkId::new(&name, &shape), |bench| {
-                let (a, b, out) = matrices.get_or_insert_with(|| {
-                    assert_eq!(
-                        installed_arm,
-                        Some(GemmAxpyRoute::PerCell),
-                        "set GF2_AXPY_ARM=per_cell"
-                    );
-                    let seed =
-                        |operand| derive_seed(MASTER_SEED, "tile_forced", operand, index as u64, 0);
-                    let a = fp_matrix_from_seed::<M31>(m, k, seed(0));
-                    let b = fp_matrix_from_seed::<M31>(k, n, seed(1));
-                    let mut out = FieldMatrix::zeros(m, n);
-                    reset_last_gemm_axpy_dispatch_route();
-                    gemm_axpy(-one, &a, &b, one, &mut out);
-                    assert_eq!(
-                        last_gemm_axpy_dispatch_route(),
-                        Some(GemmAxpyRoute::PerCell),
-                        "tile_forced/Fp_M31/{name}/{shape} dispatched to the wrong route"
-                    );
-                    (a, b, out)
-                });
-                bench.iter(|| {
-                    gemm_axpy(
-                        -one,
-                        black_box(&*a),
-                        black_box(&*b),
-                        one,
-                        black_box(&mut *out),
-                    )
-                });
-            });
-        }
-    }
-    group.finish();
-}
-
 fn main() {
     let installed_arm = install_axpy_arm();
     let mut criterion = Criterion::default().configure_from_args();
@@ -187,6 +134,5 @@ fn main() {
         &[4, 5, 6, 8, 12, 16],
         installed_arm,
     );
-    bench_tiles(&mut criterion, installed_arm);
     criterion.final_summary();
 }
