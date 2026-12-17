@@ -174,7 +174,7 @@ class Verdicts(unittest.TestCase):
         sample = d37.GfpnCompare.parse("sample/op/n1 one-core")
         units = [d37.GfpnCompare.parse(f"{name}/op/n1 one-core")
                  for name in ("ir-rise", "fault-rise", "fall", "within")]
-        records = {unit.key: dict(instructions=dict(verdict=ir),
+        records = {unit.key: dict(instructions=dict(verdict=ir, relative=dict(short=0.01, padded=0)),
                                   fault_layouts={length: dict(verdict=fault, unstable=False)
                                                  for length in ("short", "padded")})
                    for unit, ir, fault in zip(units, ("rise", "within", "fall", "within"),
@@ -189,6 +189,48 @@ class Verdicts(unittest.TestCase):
               self.assertRaisesRegex(ValueError, "fill-missing-faults")):
             timed.select_units([sample, units[0]], records, d37.DEFAULT_DRIVER)
         self.assertIn('"missing_fault_layouts": ["short", "padded"]', stderr.getvalue())
+
+    def floor_record(self, short, padded, verdict="rise", fault=None, **extra):
+        fault = fault or dict(verdict="within", unstable=False)
+        return dict(instructions=dict(verdict=verdict, relative=dict(short=short, padded=padded)),
+                    fault_layouts=dict(short=fault, padded=fault), **extra)
+
+    def test_count_rise_selects_from_the_larger_relative_delta_at_one_tenth_percent(self):
+        unit = d37.GfpnCompare.parse("field/op/n1 one-core")
+        for short, padded, selected in [(0.000999, 0.0005, False), (0.001, 0, True),
+                                        (0.0005, 0.001, True), (0.0005, 0.002, True),
+                                        (0.0001, 0.0009, False)]:
+            with self.subTest(short=short, padded=padded):
+                records = {unit.key: self.floor_record(short, padded)}
+                self.assertEqual(timed.select_units([], records, d37.DEFAULT_DRIVER),
+                                 [unit] if selected else [])
+
+    def test_sub_threshold_rise_selects_through_the_other_paths(self):
+        unit = d37.GfpnCompare.parse("field/op/n1 one-core")
+        for name, record in {
+                "fault rise": self.floor_record(0.0001, 0.0001,
+                                                fault=dict(verdict="rise", unstable=False)),
+                "fault unstable": self.floor_record(0.0001, 0.0001,
+                                                    fault=dict(verdict="within", unstable=True)),
+                "noisy count": self.floor_record(0.0001, 0.0001, verdict="noisy"),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(timed.select_units([], {unit.key: record}, d37.DEFAULT_DRIVER),
+                                 [unit])
+        with self.subTest("fixed sample"):
+            records = {unit.key: self.floor_record(0.0001, 0.0001)}
+            self.assertEqual(timed.select_units([unit], records, d37.DEFAULT_DRIVER), [unit])
+
+    def test_sub_threshold_rise_selects_through_a_noisy_twin(self):
+        one = d37.GfpnCompare.parse("field/op/n1 one-core")
+        many = d37.GfpnCompare.parse("field/op/n1 core-set")
+        self.assertEqual(many.twin, one)
+        records = {one.key: self.floor_record(0.0001, 0.0001, null_spread=100,
+                                              perf=dict(bound=64)),
+                   many.key: self.floor_record(0.0001, 0.0001)}
+        records[one.key]["instructions"]["verdict"] = "within"
+        selected = timed.select_units([], records, d37.DEFAULT_DRIVER)
+        self.assertEqual([u.key for u in selected], [one.key, many.key])
 
     def test_fault_instability_thresholds_in_either_arm(self):
         for values, expected in [([50, 149], False), ([99.5, 100.5], False),
