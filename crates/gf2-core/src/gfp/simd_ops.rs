@@ -1089,8 +1089,10 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
 
 /// Whether the fused Schur update takes an `m × k` by `k × n` update,
 /// before kernel detection. A byte-lane Schur update can consume row-major
-/// B even when ordinary GEMM prefers its integer dot, and one full column
-/// tile qualifies once two complete row tiles reuse the packed right panel.
+/// B even when ordinary GEMM prefers its integer dot. GF(251) takes the
+/// update from [`F32_MIN_COLS`] columns, or from one full column tile once
+/// two complete row tiles reuse the packed right panel, wherever ordinary
+/// GEMM runs a vector byte kernel and skinny outputs are not forced.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(crate) fn schur_route_admits<const P: u64>(
     choice: crate::reference::Routes,
@@ -1099,17 +1101,34 @@ pub(crate) fn schur_route_admits<const P: u64>(
     n: usize,
 ) -> bool {
     use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+    use crate::tuning::{Gf251GemmRoute, SkinnyOutputRoute};
     use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
 
-    let min_cols = if m >= 2 * M_R {
-        F32_MIN_COLS.min(N_R)
+    let route = prime_gemm_select::<P>(choice, m, k, n);
+    let admitted = if P == 251 {
+        let min_cols = if m >= 2 * M_R {
+            F32_MIN_COLS.min(N_R)
+        } else {
+            F32_MIN_COLS
+        };
+        let active = crate::tuning::active();
+        let gemm = active.gemm();
+        match gemm.gf251_route() {
+            Gf251GemmRoute::Auto => {
+                matches!(
+                    route,
+                    PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::U8Panel
+                ) && n >= min_cols
+                    && gemm.skinny_output().route != SkinnyOutputRoute::ForceSkinny
+            }
+            Gf251GemmRoute::F32Cascade => route.is_f32_cascade(),
+            Gf251GemmRoute::IntegerPanel | Gf251GemmRoute::ByteLaneBaseline => false,
+        }
     } else {
-        F32_MIN_COLS
+        (P < 251 && route == PrimeGemmRoute::ByteLaneBaseline)
+            || route == PrimeGemmRoute::F64Cascade
     };
-    let route = prime_gemm_select_with_f32_width::<P>(choice, m, k, n, min_cols);
-    let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
-    (byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade)
-        && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+    admitted && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
 }
 
 /// Pack the two factors directly into the register kernel's k-major panels.
@@ -2528,8 +2547,9 @@ fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
 /// inner dimension `k`.
 ///
 /// For GF(251), resolve the installed [`Gf251GemmRoute`] preference after the
-/// nonempty shape check. The automatic f32 and f64 cascade windows use the
-/// compile-time `prime_route` bounds. An unavailable kernel falls through to the
+/// nonempty shape check. Automatic GF(251) products take byte lanes, or the
+/// integer panel on admitted skinny outputs. The f64 cascade window uses a
+/// compile-time bound. An unavailable kernel falls through to the
 /// corresponding integer baseline. Byte primes without a vector byte kernel
 /// follow [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
 #[cfg(feature = "simd")]
@@ -2565,14 +2585,7 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
             let gemm = active.gemm();
             let route = gemm.gf251_route();
             let skinny = gemm.skinny_output();
-            let use_f32 = match route {
-                Gf251GemmRoute::Auto => {
-                    f32_selected && skinny.route != crate::tuning::SkinnyOutputRoute::ForceSkinny
-                }
-                Gf251GemmRoute::F32Cascade => true,
-                Gf251GemmRoute::IntegerPanel | Gf251GemmRoute::ByteLaneBaseline => false,
-            };
-            if use_f32 && crate::simd::maybe_fp_small_f32().is_some() {
+            if route == Gf251GemmRoute::F32Cascade && crate::simd::maybe_fp_small_f32().is_some() {
                 return PrimeGemmRoute::F32CascadeTabled;
             }
             let panel = route == Gf251GemmRoute::IntegerPanel
@@ -2610,7 +2623,7 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
 /// | Prime band | Default route on a supported host |
 /// |---|---|
 /// | 2 | Bitwise field arithmetic (deferred) |
-/// | 3 through 251 | Byte lanes, integer panels on skinny outputs and f32 on wide outputs at 251, packed byte dots without vector kernels |
+/// | 3 through 251 | Byte lanes, integer panels on skinny outputs at 251, packed byte dots without vector kernels |
 /// | 252 through 65535 | u16 panel, f64 cascade on wide outputs |
 /// | Mersenne31 | Row-major strips or transposed dots |
 /// | Other canonical Mersenne and Proth primes | Canonical field arithmetic (deferred) |

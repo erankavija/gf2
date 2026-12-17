@@ -5409,7 +5409,6 @@ pub(crate) mod tests {
             check_whole_gemm_axpy_strided::<7>(m, k, n, 0x5B00 + (m * k + n) as u64);
             check_whole_gemm_axpy_strided::<65521>(m, k, n, 0x5B01 + (m * k + n) as u64);
         }
-        // `Fp<251>` reaches its f32 cascade from 512 output columns.
         for &(m, k, n) in &[(1usize, 65, 513), (65, 64, 512), (63, 1, 575)] {
             check_whole_gemm_axpy_strided::<251>(m, k, n, 0x5B02 + (m * k + n) as u64);
         }

@@ -413,6 +413,31 @@ fn prime_gemm_long_boundaries<const P: u64>() {
     }
 }
 
+/// Non-skinny products whose dots straddle the GF(251) u32 accumulation
+/// bound, 68719 · 250² < 2³² ≤ 68720 · 250², with every residue maximal.
+fn prime_gemm_long_rectangles<const P: u64>() {
+    #[cfg(feature = "simd")]
+    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+
+    let minus_one = Fp::<P>::new(P - 1);
+    let (m, n) = (5, 65);
+    for k in [68_719, 68_720] {
+        let a = FieldMatrix::new(m, k, minus_one);
+        let b = FieldMatrix::new(k, n, minus_one);
+        let expected = FieldMatrix::new(m, n, Fp::new(k as u64 % P));
+        let (product, _observed) = observe_gemm(|| gemm(&a, &b));
+        assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
+        #[cfg(feature = "simd")]
+        {
+            let route = prime_gemm_route::<P>(m, k, n);
+            assert_eq!(
+                _observed.prime_route(),
+                (route != PrimeGemmRoute::Deferred).then_some(route)
+            );
+        }
+    }
+}
+
 fn prime_gemm_reduced_chunk_boundaries<const P: u64>() {
     let chunk = REDUCED_BYTE_LANE_CHUNK;
     let minus_one = Fp::<P>::new(P - 1);
@@ -455,6 +480,7 @@ fn byte_lane_prime_gemm_reduced_chunk_boundaries() {
 #[test]
 fn byte_lane_prime_gemm_long_inner_dimensions() {
     prime_gemm_long_boundaries::<241>();
+    prime_gemm_long_rectangles::<241>();
 }
 
 #[test]
@@ -725,6 +751,7 @@ fn gf251_product_conformance() {
     prime_product_plus_boundaries::<251>();
     prime_gemm_reduced_chunk_boundaries::<251>();
     prime_gemm_long_boundaries::<251>();
+    prime_gemm_long_rectangles::<251>();
     gf251_gemm_ones_by_minus_ones();
     #[cfg(feature = "simd")]
     gf251_rectangular_products();

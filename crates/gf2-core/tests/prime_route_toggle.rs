@@ -24,7 +24,6 @@ fn check_route(preference: Gf251GemmRoute) {
 
     for n in [bound - 1, bound, bound + 1] {
         let expected = match preference {
-            Gf251GemmRoute::Auto if n >= bound && f32_available => PrimeGemmRoute::F32CascadeTabled,
             Gf251GemmRoute::F32Cascade if f32_available => PrimeGemmRoute::F32CascadeTabled,
             Gf251GemmRoute::IntegerPanel if panel_available => PrimeGemmRoute::U8Panel,
             _ => baseline,

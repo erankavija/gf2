@@ -29,16 +29,18 @@ fn executed_route<const Q: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute 
 }
 
 #[test]
-fn gf251_above_the_column_bound_executes_the_reported_cascade() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
-    let (m, k, n) = (4, 64, cols);
-
-    let reported = prime_gemm_route::<251>(m, k, n);
-    assert_eq!(executed_route::<251>(m, k, n), reported);
-    if gf2_kernels_simd::fp_small_f32::detect().is_some() {
-        assert!(reported.is_f32_cascade());
-    } else {
-        assert_eq!(reported, byte_baseline());
+fn gf251_ordinary_products_execute_byte_lanes_at_every_width() {
+    for (m, k, n) in [(4, 64, 511), (4, 64, 512), (4, 64, 1024), (64, 256, 2048)] {
+        assert_eq!(
+            prime_gemm_route::<251>(m, k, n),
+            byte_baseline(),
+            "{m}×{k}×{n}"
+        );
+        assert_eq!(
+            executed_route::<251>(m, k, n),
+            byte_baseline(),
+            "{m}×{k}×{n}"
+        );
     }
 }
 

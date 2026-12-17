@@ -1177,11 +1177,11 @@ impl Default for MontgomeryGemm {
 /// byte-lane baseline and then defers to the portable product.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Gf251GemmRoute {
-    /// Use the f32 cascade within its compile-time window, the AVX2 integer panel
-    /// on admitted skinny shapes, and otherwise the byte baseline.
-    /// [`SkinnyOutputRoute::ForceSkinny`] gives the panel first preference.
-    /// For a fused Schur update, one full column tile also qualifies once two
-    /// complete row tiles can reuse the packed right panel.
+    /// Use the AVX2 integer panel on admitted skinny shapes and otherwise the
+    /// byte baseline. A fused Schur update takes the f32 cascade from 512
+    /// columns, or from one full column tile once two complete row tiles can
+    /// reuse the packed right panel, unless
+    /// [`SkinnyOutputRoute::ForceSkinny`] is set.
     #[default]
     Auto = 0,
     /// Use the tabled f32/FMA cascade at any eligible shape (route A).

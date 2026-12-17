@@ -14,25 +14,11 @@ const M: usize = 64;
 const K: usize = 64;
 
 #[test]
-fn gf251_takes_the_f32_cascade_from_the_conservative_column_bound() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
-    let below = cols
-        .checked_sub(1)
-        .expect("the bound admits a cell below it");
-
-    let at_bound = prime_gemm_route::<251>(M, K, cols);
-    if at_bound.is_f32_cascade() {
-        assert!(prime_gemm_route::<251>(M, K, cols + 1).is_f32_cascade());
+fn gf251_ordinary_products_take_no_f32_cascade() {
+    for n in [1, 8, 32, 511, 512, 513, 2048] {
         assert!(
-            !prime_gemm_route::<251>(M, K, below).is_f32_cascade(),
-            "the column bound must exclude the cell below it"
-        );
-    } else {
-        assert_eq!(
-            prime_gemm_route::<251>(M, K, below),
-            at_bound,
-            "this host registers no f32 cascade kernel, so the dispatcher \
-             takes the same arm on both sides of the column bound"
+            !prime_gemm_route::<251>(M, K, n).is_f32_cascade(),
+            "{n} columns"
         );
     }
 }

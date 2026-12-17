@@ -69,7 +69,7 @@ support::fresh_tuning_test!(installed_chunk_caps_keep_the_product_and_the_route,
         let small = prime_gemm_route::<251>(5, 64, conservative.f32_min_cols());
         let medium = prime_gemm_route::<65521>(5, 64, conservative.f64_min_cols());
         if gf2_kernels_simd::fp_small_f32::detect().is_some() {
-            assert_eq!(small, PrimeGemmRoute::F32CascadeTabled);
+            assert_eq!(small, PrimeGemmRoute::ByteLaneBaseline);
             assert_eq!(medium, PrimeGemmRoute::F64Cascade);
         }
         assert_eq!(
