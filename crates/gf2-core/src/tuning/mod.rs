@@ -344,8 +344,8 @@ pub enum ProfileField {
     KellerGehrigMinDim,
     /// The minimal-polynomial early-stop confidence margin.
     MinpolyEarlyStopBits,
-    /// The F64 column-count threshold.
-    F64MinCols,
+    /// The minimum order of resident prime factorization.
+    ResidentMinOrder,
     /// The k-axis chunk cap of the F64 route.
     F64KChunkCap,
     /// The fixed-coordinate sparse matvec switch.
@@ -405,7 +405,7 @@ impl ProfileField {
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::KellerGehrigMinDim => "keller_gehrig_min_dim",
             Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
-            Self::F64MinCols => "f64_min_cols",
+            Self::ResidentMinOrder => "resident_min_order",
             Self::F64KChunkCap => "f64_k_chunk_cap",
             Self::FixedSparseMatvecCoordinates => "fixed_sparse_matvec_coordinates",
             Self::FixedSparseMatmatDecode => "fixed_sparse_matmat_decode",
@@ -1072,7 +1072,7 @@ impl PleSelectors {
     /// [`gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS`]. Zero leaves
     /// byte primes without the byte panel lane: word elimination splits their
     /// windows recursively, and the resident f64 route of
-    /// [`PrimeRouteSelectors::f64_min_cols`] admits them.
+    /// [`PrimeRouteSelectors::resident_min_order`] admits them.
     pub fn panel_byte_lane_max_cols(&self) -> usize {
         self.panel_byte_lane_max_cols
     }
@@ -1662,7 +1662,7 @@ impl CharpolySelectors {
 /// Selector values for prime-field routes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrimeRouteSelectors {
-    f64_min_cols: usize,
+    resident_min_order: usize,
     f64_k_chunk_cap: usize,
 }
 
@@ -1678,7 +1678,10 @@ impl PrimeRouteSelectors {
     /// zero, because the k-axis walk must advance, or when it exceeds
     /// [`gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX`], above which a
     /// chunk's sum leaves the f64 exact-integer range.
-    pub fn try_new(f64_min_cols: usize, f64_k_chunk_cap: usize) -> Result<Self, ProfileError> {
+    pub fn try_new(
+        resident_min_order: usize,
+        f64_k_chunk_cap: usize,
+    ) -> Result<Self, ProfileError> {
         if f64_k_chunk_cap == 0
             || f64_k_chunk_cap > gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX
         {
@@ -1689,19 +1692,23 @@ impl PrimeRouteSelectors {
             ));
         }
         Ok(Self {
-            f64_min_cols,
+            resident_min_order,
             f64_k_chunk_cap,
         })
     }
 
-    /// Minimum f64 product width and resident prime elimination order.
-    /// PLE, echelon form, RREF, single-RHS solve and blocked inverse compare
-    /// the smaller matrix dimension with this bound. The route admits a prime
-    /// field when `(p-1) + r(p-1)²` stays below 2⁵³ at that dimension `r`; a
-    /// byte prime also needs a zero
-    /// [`PleSelectors::panel_byte_lane_max_cols`]. `usize::MAX` selects word elimination.
-    pub fn f64_min_cols(&self) -> usize {
-        self.f64_min_cols
+    /// Minimum order of resident prime factorization, which keeps the
+    /// factors in f64 panels. PLE, echelon form, RREF, single-RHS solve and
+    /// blocked inverse compare the smaller matrix dimension with this bound.
+    /// The route admits a prime field when `(p-1) + r(p-1)²` stays below 2⁵³
+    /// at that dimension `r`; a byte prime also needs a zero
+    /// [`PleSelectors::panel_byte_lane_max_cols`]. `usize::MAX` selects word
+    /// elimination. The default of four u16 pivot-panel widths
+    /// ([`gf2_kernels_simd::fp_medium_ple::KC_U16`]) gives resident
+    /// elimination two levels of binary splits above the leaf; the selector
+    /// stays under its own exception recorded in `@/issue/767f5dda`.
+    pub fn resident_min_order(&self) -> usize {
+        self.resident_min_order
     }
 
     /// Returns the k-axis chunk cap of the f64 cascade.
@@ -1997,7 +2004,7 @@ impl CoreSelectors {
             interpolate_fast_min_points: crate::field::poly_interpolate::INTERPOLATE_THRESHOLD,
         },
         prime_route: PrimeRouteSelectors {
-            f64_min_cols: crate::gfp::simd_ops::F64_MIN_COLS,
+            resident_min_order: 4 * gf2_kernels_simd::fp_medium_ple::KC_U16,
             f64_k_chunk_cap: gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP,
         },
         extension_field: ExtensionFieldSelectors {
@@ -2724,8 +2731,12 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         )
         .map_err(core_section_error)?;
         let prime_route = PrimeRouteSelectors::try_new(
-            section_optional(prime_route.f64_min_cols)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.prime_route.f64_min_cols),
+            section_optional(prime_route.resident_min_order)?.unwrap_or(
+                CoreTuning::CONSERVATIVE
+                    .selectors
+                    .prime_route
+                    .resident_min_order,
+            ),
             section_optional(prime_route.f64_k_chunk_cap)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -3015,7 +3026,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         prime_route,
         1 << 11,
         [
-            f64_min_cols => 1 << 36,
+            resident_min_order => 1 << 36,
             f64_k_chunk_cap => 1 << 38,
         ]
     );
@@ -3177,7 +3188,7 @@ fn encode_core_body(
         "prime_route",
         1 << 11,
         [
-            "f64_min_cols" => 1 << 36 => selectors.prime_route.f64_min_cols,
+            "resident_min_order" => 1 << 36 => selectors.prime_route.resident_min_order,
             "f64_k_chunk_cap" => 1 << 38 => selectors.prime_route.f64_k_chunk_cap,
         ]
     );
@@ -3466,7 +3477,7 @@ struct JsonPolynomial {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonPrimeRoute {
-    f64_min_cols: Present<usize>,
+    resident_min_order: Present<usize>,
     f64_k_chunk_cap: Present<usize>,
 }
 

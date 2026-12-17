@@ -2331,17 +2331,17 @@ pub(crate) fn fp_medium_try_dot_packed<const P: u64>(
     None
 }
 
-/// Conservative default for the tuning profile's `prime_route.f64_min_cols`
-/// field: the minimum output width, in columns, at which `select_f64_path`
-/// prefers the f64-FMA cascade. Four u16 pivot-panel widths give resident
-/// elimination two levels of binary splits above the leaf.
+/// Minimum output width, in columns, at which `select_f64_path` prefers the
+/// f64-FMA cascade for medium-prime products and Schur updates. A fixed
+/// value under the owner's exception to the structural and caller-override
+/// clauses of `@/inv/structural-performance-defaults` (`@/issue/767f5dda`).
+#[cfg(feature = "simd")]
 pub(crate) const F64_MIN_COLS: usize = 4 * gf2_kernels_simd::fp_medium_ple::KC_U16;
 
 /// Per-(P, m, k, n) f64-cascade selector for medium primes.
 ///
 /// Returns `true` when the f64-FMA cascade is the default arm for this
-/// size: `n` reaches the tuning profile's `prime_route.f64_min_cols` field,
-/// [`F64_MIN_COLS`].
+/// size: `n` reaches [`F64_MIN_COLS`].
 #[cfg(feature = "simd")]
 #[inline]
 const fn select_f64_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {

@@ -212,7 +212,7 @@ support::fresh_tuning_test!(
         install(&format!(
             r#"{{"prime_route": {{"f64_k_chunk_cap": {f64_cap}}}}}"#
         ));
-        let order = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols();
+        let order = CoreTuning::CONSERVATIVE.prime_route().resident_min_order();
         let a = fp_matrix_from_seed::<1_000_003>(order, order, 7);
         check_resident_depth(&a, Some(f64_cap));
     },
@@ -225,13 +225,37 @@ support::fresh_tuning_test!(
         let chunk = (tuning::host_caches().l1d / (size_of::<f64>() * (mr + nr))).max(1);
         let cap = 2 * chunk;
         install(&format!(
-            r#"{{"prime_route": {{"f64_k_chunk_cap": {cap}, "f64_min_cols": 1}}}}"#
+            r#"{{"prime_route": {{"f64_k_chunk_cap": {cap}, "resident_min_order": 1}}}}"#
         ));
         for strips in [8, 2 * (chunk / nr + 1)] {
             let order = strips * nr;
             let a = fp_matrix_from_seed::<1_000_003>(order, order, 7);
             check_resident_depth(&a, Some(chunk.min(order / 2)));
         }
+    },
+    resident_order_admits_from_its_installed_bound,
+    {
+        let order = 96;
+        install(&format!(
+            r#"{{"prime_route": {{"f64_k_chunk_cap": 5, "resident_min_order": {order}}}}}"#
+        ));
+        assert_eq!(tuning::active().prime_route().resident_min_order(), order);
+        for (rows, cols, expected) in [
+            (order, order, Some(5)),
+            (order - 1, order + 7, None),
+            (order + 7, order - 1, None),
+            (order, order + 7, Some(5)),
+        ] {
+            let a = fp_matrix_from_seed::<1_000_003>(rows, cols, 9);
+            check_resident_depth(&a, expected);
+        }
+    },
+    resident_order_maximum_selects_word_elimination,
+    {
+        install(r#"{"prime_route": {"resident_min_order": 18446744073709551615}}"#);
+        let order = CoreTuning::CONSERVATIVE.prime_route().resident_min_order();
+        let a = fp_matrix_from_seed::<1_000_003>(order, order, 7);
+        check_resident_depth(&a, None);
     }
 );
 

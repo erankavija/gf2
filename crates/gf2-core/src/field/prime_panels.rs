@@ -261,7 +261,7 @@ pub(super) fn factor<F: FiniteField>(
     let (m, n) = input.shape();
     let order = m.min(n);
     let profile = tuning::active();
-    if order == 0 || order < profile.prime_route().f64_min_cols() {
+    if order == 0 || order < profile.prime_route().resident_min_order() {
         return None;
     }
     let witness = &input.row(0)[0];
@@ -644,7 +644,7 @@ mod tests {
     fn admission_follows_the_exactness_bound() {
         let n = tuning::CoreTuning::CONSERVATIVE
             .prime_route()
-            .f64_min_cols();
+            .resident_min_order();
         let a = fp_matrix_from_seed::<1000003>(n, n, 5);
         let Some(f) = factor(&a) else {
             assert!(Update::try_from(ExactTile::FourByTwelve).is_err());
@@ -661,7 +661,7 @@ mod tests {
     fn compact_factors_match_word_ple<const P: u64>(zero: impl Fn(usize, usize) -> bool) {
         let n = tuning::CoreTuning::CONSERVATIVE
             .prime_route()
-            .f64_min_cols();
+            .resident_min_order();
         assert!(factor(&FieldMatrix::<Fp<P>>::identity(n - 1)).is_none());
         let mut a = fp_matrix_from_seed::<P>(n, n + 3, 42);
         for i in 0..n {

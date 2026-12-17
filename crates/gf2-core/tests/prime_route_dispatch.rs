@@ -10,6 +10,9 @@ use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::CoreTuning;
 
+/// The fixed medium output width from which ordinary GEMM takes the f64 cascade.
+const MEDIUM_F64_WIDTH: usize = 512;
+
 fn byte_baseline() -> PrimeGemmRoute {
     if gf2_kernels_simd::fp_small::detect().is_some() {
         PrimeGemmRoute::ByteLaneBaseline
@@ -85,7 +88,7 @@ fn a_neighbouring_small_prime_executes_the_reported_baseline() {
 
 #[test]
 fn a_medium_prime_above_the_column_bound_executes_the_reported_cascade() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols();
+    let cols = MEDIUM_F64_WIDTH;
     let (m, k, n) = (4, 64, cols);
 
     let reported = prime_gemm_route::<65521>(m, k, n);
@@ -95,7 +98,7 @@ fn a_medium_prime_above_the_column_bound_executes_the_reported_cascade() {
 
 #[test]
 fn a_medium_prime_below_the_column_bound_executes_the_reported_baseline() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols();
+    let cols = MEDIUM_F64_WIDTH;
     let (m, k, n) = (4, 64, cols - 1);
 
     let reported = prime_gemm_route::<65521>(m, k, n);

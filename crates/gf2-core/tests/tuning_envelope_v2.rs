@@ -1067,6 +1067,7 @@ fn core_codec_rejects_removed_prime_gemm_keys() {
         ("prime_route", "f32_min_prime"),
         ("prime_route", "f32_min_cols"),
         ("prime_route", "f32_k_chunk_cap"),
+        ("prime_route", "f64_min_cols"),
     ] {
         for value in [0, 1] {
             let body: CanonicalValue =

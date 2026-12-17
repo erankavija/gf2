@@ -5,7 +5,9 @@
 #![cfg(feature = "simd")]
 
 use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
-use gf2_core::tuning::CoreTuning;
+
+/// The fixed medium output width from which ordinary GEMM takes the f64 cascade.
+const MEDIUM_F64_WIDTH: usize = 512;
 
 /// Operand shape held fixed across the boundary walks: the window predicates
 /// take `m` and `k` but select on `P` and `n` alone.
@@ -34,7 +36,7 @@ fn byte_primes_report_byte_lanes_at_wide_outputs() {
 
 #[test]
 fn medium_primes_take_the_f64_cascade_from_the_conservative_column_bound() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols();
+    let cols = MEDIUM_F64_WIDTH;
     let below = cols
         .checked_sub(1)
         .expect("the bound admits a cell below it");
@@ -62,7 +64,7 @@ fn medium_primes_take_the_f64_cascade_from_the_conservative_column_bound() {
 
 #[test]
 fn a_single_row_outside_the_packed_prime_windows_defers() {
-    let wide = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols() + 512;
+    let wide = MEDIUM_F64_WIDTH + 512;
 
     assert_eq!(
         prime_gemm_route::<65537>(1, K, wide),
