@@ -226,7 +226,7 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 44;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 43;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;

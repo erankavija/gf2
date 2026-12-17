@@ -368,8 +368,6 @@ pub enum ProfileField {
     TowerFlatRoute,
     /// The product route of sparse-times-sparse matmul.
     SparseMatmulRoute,
-    /// The row count per block of the default block-CSR layout.
-    BlockCsrDefaultRows,
     /// The sparse RREF pivot-column lookahead.
     RrefPivotLookahead,
     /// The maximum extension degree for direct sparse RREF products.
@@ -429,7 +427,6 @@ impl ProfileField {
             Self::SparseConvolution => "sparse_convolution",
             Self::TowerFlatRoute => "tower_flat_route",
             Self::SparseMatmulRoute => "sparse_matmul_route",
-            Self::BlockCsrDefaultRows => "block_csr_default_rows",
             Self::RrefDirectMaxDegree => "rref_direct_max_degree",
             Self::RrefPivotLookahead => "rref_pivot_lookahead",
         }
@@ -1974,33 +1971,11 @@ impl ExtensionFieldSelectors {
 /// Selector values for sparse matrices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseSelectors {
-    block_csr_default_rows: usize,
     rref_pivot_lookahead: usize,
     rref_direct_max_degree: usize,
 }
 
 impl SparseSelectors {
-    /// Builds a validated sparse-matrix selector family.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when
-    /// `block_csr_default_rows` is zero because a block holds at least one
-    /// row.
-    pub fn try_new(block_csr_default_rows: usize) -> Result<Self, ProfileError> {
-        if block_csr_default_rows == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Sparse,
-                ProfileField::BlockCsrDefaultRows,
-                block_csr_default_rows as u64,
-            ));
-        }
-        Ok(Self {
-            block_csr_default_rows,
-            ..CoreTuning::CONSERVATIVE.selectors.sparse
-        })
-    }
-
     /// Sets how far beyond the leftmost leading column sparse RREF searches.
     pub fn with_rref_pivot_lookahead(mut self, columns: usize) -> Self {
         self.rref_pivot_lookahead = columns;
@@ -2027,12 +2002,6 @@ impl SparseSelectors {
     /// staging matches or exceeds that work. Prime fields use their native hook.
     pub fn rref_direct_max_degree(&self) -> usize {
         self.rref_direct_max_degree
-    }
-
-    /// Returns the rows per block of
-    /// [`crate::sparse::SpBitMatrix::to_default_block_csr`].
-    pub fn block_csr_default_rows(&self) -> usize {
-        self.block_csr_default_rows
     }
 }
 
@@ -2152,7 +2121,6 @@ impl CoreSelectors {
             sparse_matmul_route: SparseMatmulRoute::Auto,
         },
         sparse: SparseSelectors {
-            block_csr_default_rows: crate::sparse::DEFAULT_BLOCK_ROWS,
             rref_pivot_lookahead: usize::MAX,
             rref_direct_max_degree: 2,
         },
@@ -2355,7 +2323,7 @@ impl CorePresence {
         fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1)
             & !(Self::SIMD_MIN_WORDS | Self::PANEL_BASE_MAX_COLS)
             & !((1 << 13) - Self::M4RM_TABLE_WIDTH)
-            & !((1 << 1) | (1 << 23) | (1 << 24) | (1 << 27)),
+            & !((1 << 1) | (1 << 23) | (1 << 24) | (1 << 27) | (1 << 39)),
     };
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields
@@ -2997,31 +2965,13 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 }
             },
         };
-        let sparse = SparseSelectors::try_new(
-            section_optional(sparse.block_csr_default_rows)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .sparse
-                    .block_csr_default_rows,
-            ),
-        )
-        .map_err(core_section_error)?
-        .with_rref_direct_max_degree(
-            section_optional(sparse.rref_direct_max_degree)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .sparse
-                    .rref_direct_max_degree,
-            ),
-        )
-        .with_rref_pivot_lookahead(
-            section_optional(sparse.rref_pivot_lookahead)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .sparse
-                    .rref_pivot_lookahead,
-            ),
-        );
+        let defaults = CoreSelectors::CONSERVATIVE.sparse;
+        let sparse = SparseSelectors {
+            rref_direct_max_degree: section_optional(sparse.rref_direct_max_degree)?
+                .unwrap_or(defaults.rref_direct_max_degree),
+            rref_pivot_lookahead: section_optional(sparse.rref_pivot_lookahead)?
+                .unwrap_or(defaults.rref_pivot_lookahead),
+        };
         let selectors = CoreSelectors {
             bit_backend,
             bit_matrix,
@@ -3230,7 +3180,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     );
     family!(
         sparse, 1 << 12, [
-            block_csr_default_rows => 1 << 39,
             rref_pivot_lookahead => 1 << 41,
             rref_direct_max_degree => 1 << 42,
         ]
@@ -3404,7 +3353,6 @@ fn encode_core_body(
         "sparse",
         1 << 12,
         [
-            "block_csr_default_rows" => 1 << 39 => selectors.sparse.block_csr_default_rows,
             "rref_direct_max_degree" => 1 << 42 => selectors.sparse.rref_direct_max_degree,
             "rref_pivot_lookahead" => 1 << 41 => selectors.sparse.rref_pivot_lookahead,
         ]
@@ -3697,7 +3645,6 @@ struct JsonExtensionField {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonSparse {
-    block_csr_default_rows: Present<usize>,
     rref_pivot_lookahead: Present<usize>,
     rref_direct_max_degree: Present<usize>,
 }
