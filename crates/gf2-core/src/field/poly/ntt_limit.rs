@@ -249,11 +249,28 @@ fn small_field_direct_ntt_over_limit() {
     let _ = poly::<17>(&[1; G_LIMIT]).mul_ntt(&poly::<17>(&[1, 1]));
 }
 
+/// Checks `mul_fast` against `mul` and the oracle at `out_len`, whose NTT arm
+/// exceeds the field's transform limit.
+fn check_fast_fallback<const P: u64>(out_len: usize)
+where
+    Fp<P>: TwoAdicField,
+{
+    assert_eq!(mul_fast_route(out_len), MulFastRoute::Ntt);
+    assert!(out_len.next_power_of_two().trailing_zeros() > Fp::<P>::TWO_ADICITY);
+    for lhs_len in [1, 2, out_len / 2] {
+        let a = coeffs::<P>(lhs_len, out_len as u64);
+        let b = coeffs::<P>(out_len + 1 - lhs_len, lhs_len as u64);
+        let (pa, pb) = (poly::<P>(&a), poly::<P>(&b));
+        let product = mul_fast(&pa, &pb);
+        assert_eq!(raw(&product), oracle::mul(&a, &b, P));
+        assert_eq!(product, pa.mul(&pb));
+    }
+}
+
 #[test]
-#[should_panic(expected = "exceeds field two-adicity")]
-fn direct_fast_over_limit() {
-    assert_eq!(mul_fast_route(LIMIT + 1), MulFastRoute::Ntt);
-    let _ = mul_fast(&ones(LIMIT), &ones(2));
+fn fast_products_past_limit_fall_back_to_mul() {
+    check_fast_fallback::<769>(super::NTT_THRESHOLD.max(LIMIT) + 1);
+    check_fast_fallback::<17>(super::NTT_THRESHOLD + 1);
 }
 
 #[test]
@@ -365,26 +382,8 @@ mod installed {
         (ones(n), (0..n as u64).map(F::new).collect())
     }
 
-    /// Runs `mul_fast` and reports whether it panicked at the transform limit.
-    fn mul_fast_panics<const P: u64>(a: &FieldPoly<Fp<P>>, b: &FieldPoly<Fp<P>>) -> bool
-    where
-        Fp<P>: TwoAdicField,
-    {
-        match std::panic::catch_unwind(|| mul_fast(a, b)) {
-            Ok(_) => false,
-            Err(payload) => {
-                let message = payload
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .unwrap_or_default();
-                assert!(message.contains("exceeds field two-adicity"), "{message}");
-                true
-            }
-        }
-    }
-
     /// Checks the observed `mul_fast` arm on each side of `ceiling` in GF(769),
-    /// and the direct over-limit panic in GF(17) when the NTT arm is selected.
+    /// and the fallback to `mul` in GF(17) when the NTT arm exceeds its limit.
     fn check_mul_fast_arms(ceiling: usize) {
         for out_len in [ceiling.max(1), ceiling + 1, ceiling + 2] {
             let (a, b) = (ones(1), ones(out_len));
@@ -398,8 +397,13 @@ mod installed {
         }
         let over = G_LIMIT.max(ceiling) + 1;
         let (a, b) = (poly::<17>(&[1]), poly::<17>(&vec![1; over]));
-        assert!(mul_fast_panics(&a, &b));
         take_used::<17>();
+        assert_eq!(mul_fast_route(over), MulFastRoute::Ntt);
+        assert_eq!(
+            raw(&mul_fast(&a, &b)),
+            oracle::mul(&[1], &vec![1; over], 17)
+        );
+        assert!(!take_used::<17>());
     }
 
     support::fresh_tuning_test!(
