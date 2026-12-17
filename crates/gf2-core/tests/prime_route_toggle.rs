@@ -23,9 +23,6 @@ fn check_route(forced: Option<PrimeGemmRoute>) {
 
     for n in [64, 511, 512, 513] {
         let expected = match forced {
-            Some(PrimeGemmRoute::F32CascadeTabled) if f32_available => {
-                PrimeGemmRoute::F32CascadeTabled
-            }
             Some(PrimeGemmRoute::U8Panel) if panel_available => PrimeGemmRoute::U8Panel,
             _ => baseline,
         };
@@ -50,11 +47,7 @@ fn check_route(forced: Option<PrimeGemmRoute>) {
         );
         assert_eq!(
             used,
-            f32_available
-                && match forced {
-                    None => n > 1,
-                    Some(route) => route == PrimeGemmRoute::F32CascadeTabled,
-                },
+            f32_available && forced.is_none() && n > 1,
             "{n} columns"
         );
     }
@@ -68,10 +61,6 @@ support::fresh_tuning_test!(
     gf251_auto,
     {
         check_route(None);
-    },
-    gf251_f32_cascade,
-    {
-        check_route(Some(PrimeGemmRoute::F32CascadeTabled));
     },
     gf251_integer_panel,
     {

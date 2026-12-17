@@ -200,8 +200,8 @@ fn prime_routes_agree_with_and_without_a_loan() {
         }
     }
 
-    // Byte lanes, the f32 cascade, the u16 panel, the f64 cascade and the
-    // Mersenne31 dot, strip and panel routes.
+    // Byte lanes, the u16 panel, the f64 cascade and the Mersenne31 dot, strip
+    // and panel routes.
     check::<7>(&[(2, 65, 512)]);
     check::<251>(&[(2, 65, 512), (3, 64, 1024)]);
     check::<257>(&[(2, 65, 512)]);

@@ -261,11 +261,6 @@ pub fn assert_fallback_contract() -> Vec<RouteWitness> {
         let prime_route = active.prime_route();
         for (route, input, expected) in [
             (
-                PrimeGemmRoute::F32CascadeTabled,
-                "f32-cascade-tabled",
-                prime_route.f32_k_chunk_cap(),
-            ),
-            (
                 PrimeGemmRoute::F32CascadeDirect,
                 "f32-cascade-direct",
                 prime_route.f32_k_chunk_cap(),

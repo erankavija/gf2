@@ -13,12 +13,6 @@ fn force_gf251(route: gf2_core::gfp::simd_ops::PrimeGemmRoute) {
 }
 
 support::fresh_tuning_test!(
-    gf251_f32_cascade_product_conformance,
-    {
-        #[cfg(feature = "simd")]
-        force_gf251(gf2_core::gfp::simd_ops::PrimeGemmRoute::F32CascadeTabled);
-        gf251_product_conformance();
-    },
     gf251_integer_panel_product_conformance,
     {
         #[cfg(feature = "simd")]

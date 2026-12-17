@@ -73,7 +73,7 @@ support::fresh_tuning_test!(installed_chunk_caps_keep_the_product_and_the_route,
             assert_eq!(medium, PrimeGemmRoute::F64Cascade);
         }
         assert_eq!(
-            prime_gemm_k_chunk_cap(PrimeGemmRoute::F32CascadeTabled),
+            prime_gemm_k_chunk_cap(PrimeGemmRoute::F32CascadeDirect),
             Some(f32_cap)
         );
         assert_eq!(

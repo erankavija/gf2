@@ -1109,17 +1109,14 @@ pub(crate) fn schur_route_admits<const P: u64>(
         } else {
             F32_MIN_COLS
         };
-        match forced_gf251_gemm_route() {
-            None => {
-                matches!(
-                    route,
-                    PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::U8Panel
-                ) && n >= min_cols
-                    && crate::tuning::active().gemm().skinny_output().route
-                        != SkinnyOutputRoute::ForceSkinny
-            }
-            Some(_) => route.is_f32_cascade(),
-        }
+        forced_gf251_gemm_route().is_none()
+            && matches!(
+                route,
+                PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::U8Panel
+            )
+            && n >= min_cols
+            && crate::tuning::active().gemm().skinny_output().route
+                != SkinnyOutputRoute::ForceSkinny
     } else {
         (P < 251 && route == PrimeGemmRoute::ByteLaneBaseline)
             || route == PrimeGemmRoute::F64Cascade
@@ -1506,57 +1503,6 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
     let p_u8 = P as u8;
     #[cfg(feature = "simd")]
     match prime_gemm_select::<P>(choice, m, k, n) {
-        PrimeGemmRoute::F32CascadeTabled => {
-            let RightOperand::Transposed(b_t) = right else {
-                return false;
-            };
-            #[cfg(any(test, feature = "test-support"))]
-            record_executed_prime_gemm_route(PrimeGemmRoute::F32CascadeTabled);
-            let Some(fns_f32) = crate::simd::maybe_fp_small_f32() else {
-                return false;
-            };
-            let tables = build_small_prime_tables::<P>();
-            let from_mont_f32 = tables.from_mont_f32.as_slice();
-            let to_mont = tables.to_mont.as_slice();
-            let k_chunk_cap = f32_k_chunk_cap();
-            return with_gemm_buffers::<P, _>(scratch, |s| {
-                let [a_f32_scratch, bt_f32_scratch] = &mut s.f32;
-                let [_, _, out_u8_scratch] = &mut s.bytes;
-                a_f32_scratch.resize(m * k, 0.0);
-                bt_f32_scratch.resize(n * k, 0.0);
-                out_u8_scratch.resize(m * n, 0u8);
-
-                for (dst, src) in a_f32_scratch.iter_mut().zip(a.iter()) {
-                    let raw = src.raw_storage() as usize;
-                    debug_assert!(raw < from_mont_f32.len());
-                    *dst = from_mont_f32[raw];
-                }
-                for (dst, src) in bt_f32_scratch.iter_mut().zip(b_t.iter()) {
-                    let raw = src.raw_storage() as usize;
-                    debug_assert!(raw < from_mont_f32.len());
-                    *dst = from_mont_f32[raw];
-                }
-
-                (fns_f32.batch_gemm_route_a_fn)(
-                    a_f32_scratch,
-                    bt_f32_scratch,
-                    m,
-                    k,
-                    n,
-                    p_u8,
-                    k_chunk_cap,
-                    out_u8_scratch,
-                );
-
-                for (slot, &byte) in out.iter_mut().zip(out_u8_scratch.iter()) {
-                    let canon = byte as usize;
-                    debug_assert!(canon < to_mont.len());
-                    *slot = Fp::<P>::from_raw_storage(to_mont[canon]);
-                }
-                true
-            });
-        }
-
         PrimeGemmRoute::U8Panel => {
             #[cfg(any(test, feature = "test-support"))]
             record_executed_prime_gemm_route(PrimeGemmRoute::U8Panel);
@@ -2446,9 +2392,6 @@ const fn select_f64_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
 #[cfg(feature = "simd")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrimeGemmRoute {
-    /// The f32-FMA cascade through route A's `batch_gemm_route_a_fn`: lookup-
-    /// table pack and unpack around a vectorized Barrett output reduction.
-    F32CascadeTabled,
     /// The f32-FMA cascade through Candidate F's `batch_gemm_fn`, which
     /// converts each element directly and allocates its own scratch.
     /// Reachable when the window predicate admits a prime other than 251,
@@ -2485,7 +2428,7 @@ impl PrimeGemmRoute {
     #[must_use]
     pub const fn lane_width(self) -> usize {
         match self {
-            Self::F32CascadeTabled | Self::F32CascadeDirect => 32 / 4,
+            Self::F32CascadeDirect => 32 / 4,
             Self::F64Cascade | Self::Digits(_) => 32 / 8,
             Self::U8Panel | Self::ByteLaneBaseline => 32,
             Self::U16Panel => 32 / 2,
@@ -2497,10 +2440,7 @@ impl PrimeGemmRoute {
     /// Returns `true` for either f32-FMA cascade arm.
     #[must_use]
     pub fn is_f32_cascade(self) -> bool {
-        matches!(
-            self,
-            PrimeGemmRoute::F32CascadeTabled | PrimeGemmRoute::F32CascadeDirect
-        )
+        matches!(self, PrimeGemmRoute::F32CascadeDirect)
     }
 }
 
@@ -2537,19 +2477,18 @@ static FORCED_GF251_GEMM_ROUTE: std::sync::atomic::AtomicU8 = std::sync::atomic:
 /// Route tests use it. Runtime tuning profiles carry no GF(251) route. A
 /// forced route applies to nonempty products whose kernel is available and
 /// otherwise falls back to the byte-lane baseline. It also declines the fused
-/// GF(251) f32 Schur update unless the forced route is the f32 cascade.
+/// GF(251) f32 Schur update, which then subtracts an ordinary product.
 ///
 /// # Panics
 ///
-/// Panics unless `route` is `None`, [`PrimeGemmRoute::F32CascadeTabled`],
-/// [`PrimeGemmRoute::U8Panel`] or [`PrimeGemmRoute::ByteLaneBaseline`].
+/// Panics unless `route` is `None`, [`PrimeGemmRoute::U8Panel`] or
+/// [`PrimeGemmRoute::ByteLaneBaseline`].
 #[cfg(all(feature = "simd", any(test, feature = "test-support")))]
 pub fn force_gf251_gemm_route(route: Option<PrimeGemmRoute>) {
     let code = match route {
         None => 0,
-        Some(PrimeGemmRoute::F32CascadeTabled) => 1,
-        Some(PrimeGemmRoute::U8Panel) => 2,
-        Some(PrimeGemmRoute::ByteLaneBaseline) => 3,
+        Some(PrimeGemmRoute::U8Panel) => 1,
+        Some(PrimeGemmRoute::ByteLaneBaseline) => 2,
         Some(route) => panic!("GF(251) GEMM cannot force {route:?}"),
     };
     FORCED_GF251_GEMM_ROUTE.store(code, std::sync::atomic::Ordering::Relaxed);
@@ -2562,9 +2501,8 @@ fn forced_gf251_gemm_route() -> Option<PrimeGemmRoute> {
     #[cfg(any(test, feature = "test-support"))]
     {
         match FORCED_GF251_GEMM_ROUTE.load(std::sync::atomic::Ordering::Relaxed) {
-            1 => Some(PrimeGemmRoute::F32CascadeTabled),
-            2 => Some(PrimeGemmRoute::U8Panel),
-            3 => Some(PrimeGemmRoute::ByteLaneBaseline),
+            1 => Some(PrimeGemmRoute::U8Panel),
+            2 => Some(PrimeGemmRoute::ByteLaneBaseline),
             _ => None,
         }
     }
@@ -2621,13 +2559,7 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
         }
         let f32_selected = select_f32_path::<P>(n, min_cols);
         if P == 251 {
-            let forced = forced_gf251_gemm_route();
-            if forced == Some(PrimeGemmRoute::F32CascadeTabled)
-                && crate::simd::maybe_fp_small_f32().is_some()
-            {
-                return PrimeGemmRoute::F32CascadeTabled;
-            }
-            let panel = match forced {
+            let panel = match forced_gf251_gemm_route() {
                 Some(route) => route == PrimeGemmRoute::U8Panel,
                 None => skinny_panel::admitted(
                     (m, k, n),
@@ -2734,9 +2666,7 @@ fn f64_k_chunk_cap() -> usize {
 #[must_use]
 pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
     match route {
-        PrimeGemmRoute::F32CascadeTabled | PrimeGemmRoute::F32CascadeDirect => {
-            Some(f32_k_chunk_cap())
-        }
+        PrimeGemmRoute::F32CascadeDirect => Some(f32_k_chunk_cap()),
         PrimeGemmRoute::F64Cascade => Some(f64_k_chunk_cap()),
         PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
@@ -2825,8 +2755,7 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
             })
         }
 
-        PrimeGemmRoute::F32CascadeTabled
-        | PrimeGemmRoute::F32CascadeDirect
+        PrimeGemmRoute::F32CascadeDirect
         | PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::ScalarByte
