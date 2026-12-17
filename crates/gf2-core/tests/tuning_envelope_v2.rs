@@ -1050,6 +1050,7 @@ fn core_codec_rejects_compiled_choices_as_profile_keys() {
         r#"{"gemm":{"col_tile":64}}"#,
         r#"{"gemm":{"winograd_min_dim":128}}"#,
         r#"{"gemm":{"axpy_fast_path_min_volume":4096,"winograd_min_dim":128}}"#,
+        r#"{"soa_batch":{"parallel_min_len":32768}}"#,
     ] {
         let value: CanonicalValue = serde_json::from_str(body).unwrap();
         assert!(
