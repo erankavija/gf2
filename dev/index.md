@@ -275,11 +275,11 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
 
 For `--driver dense`, build from the checkout containing the committed guard
 harness. Both library revisions use those benchmark sources and the parallel
-feature. Leave `GF2_DENSE_COMPARE_GF256`, `GF2_GF251_ROUTE_A` and
-`GF2_GF251_ROUTE_C` unset. Supply units and the fixed sample as TSV with the
-columns printed by `d37_count.py --help`. The arguments column holds one
-`--dense-cell OP FIELD N --seed S` or one literal anchored Criterion selector
-such as `--test ^gemm/Fp_251/Fp_251/256$`. Use `-` for an absent second seed.
+feature. Leave `GF2_DENSE_COMPARE_GF256` unset. Supply units and the fixed
+sample as TSV with the columns printed by `d37_count.py --help`. The arguments
+column holds one `--dense-cell OP FIELD N --seed S` or one literal anchored
+Criterion selector such as `--test ^gemm/Fp_251/Fp_251/256$`. Use `-` for an
+absent second seed.
 The GEMM witness lists its field registrations and seeds with
 `--d37 describe --list`.
 

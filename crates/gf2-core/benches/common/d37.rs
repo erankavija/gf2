@@ -12,14 +12,7 @@ pub(super) enum Request {
 
 impl Request {
     pub(super) fn parse(token: &str) -> Option<Self> {
-        if [
-            "GF2_DENSE_COMPARE_GF256",
-            "GF2_GF251_ROUTE_A",
-            "GF2_GF251_ROUTE_C",
-        ]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some())
-        {
+        if std::env::var_os("GF2_DENSE_COMPARE_GF256").is_some() {
             return None;
         }
         match token {
