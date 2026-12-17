@@ -1540,6 +1540,32 @@ pub const fn selected_gemm_tiles() -> (usize, usize) {
     (GEMM_ROW_TILE, GEMM_COL_TILE)
 }
 
+/// The `(row, column)` tile pair of the per-cell GEMM loops for an
+/// `m × k` by `k × n` product over `F`.
+///
+/// One tile reads `row` rows of `A` and `column` rows of `Bᵀ`, each `k`
+/// elements long. The side `T = max(1, ⌊L2 / (4·k·s)⌋)`, with `s` the size of
+/// `F`, lets an `A` block and a `Bᵀ` block of `T` rows share half of the
+/// per-core L2; each extent is clamped to its dimension and kept positive.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn structural_gemm_tiles<F>(m: usize, k: usize, n: usize) -> (usize, usize) {
+    gemm_tiles::<F>(m, k, n)
+}
+
+#[inline]
+pub(crate) fn gemm_tiles<F>(m: usize, k: usize, n: usize) -> (usize, usize) {
+    gemm_tile_pair(crate::tuning::host_caches().l2, size_of::<F>(), m, k, n)
+}
+
+fn gemm_tile_pair(l2: usize, element_bytes: usize, m: usize, k: usize, n: usize) -> (usize, usize) {
+    let block_row_bytes = 4usize
+        .saturating_mul(k.max(1))
+        .saturating_mul(element_bytes.max(1));
+    let side = (l2 / block_row_bytes).max(1);
+    (side.min(m).max(1), side.min(n).max(1))
+}
+
 /// Conservative default for the tuning-profile field
 /// `gemm.axpy_fast_path_min_volume`: the smallest work volume `m · k · n` at
 /// which [`gemm_axpy_with_workspace`] takes the classical whole-GEMM fast path.
@@ -3676,6 +3702,37 @@ pub(crate) mod tests {
                 sibling,
             );
         });
+    }
+
+    #[test]
+    fn gemm_tile_pair_shares_half_of_l2_between_the_blocks() {
+        const L2: usize = 512 << 10;
+        let wide = usize::MAX;
+        // Eight-byte elements: k = 64, 128 and 192 give 256, 128 and 85.
+        assert_eq!(gemm_tile_pair(L2, 8, wide, 64, wide), (256, 256));
+        assert_eq!(gemm_tile_pair(L2, 8, wide, 128, wide), (128, 128));
+        assert_eq!(gemm_tile_pair(L2, 8, wide, 192, wide), (85, 85));
+        assert_eq!(gemm_tile_pair(L2, 8, wide, 4096, wide), (4, 4));
+        assert_eq!(gemm_tile_pair(L2, 1, wide, 4096, wide), (32, 32));
+        // A k at which one row of each block exceeds half of L2 keeps T = 1.
+        for k in [L2 / 32, L2 / 32 + 1, L2, usize::MAX] {
+            assert_eq!(gemm_tile_pair(L2, 8, wide, k, wide), (1, 1), "k = {k}");
+        }
+        assert_eq!(gemm_tile_pair(L2, 8, wide, L2 / 64, wide), (2, 2));
+        // Dimensions below T bound their own extent, and a step stays positive.
+        assert_eq!(gemm_tile_pair(L2, 8, 3, 64, 5), (3, 5));
+        assert_eq!(gemm_tile_pair(L2, 8, 0, 64, 0), (1, 1));
+        assert_eq!(gemm_tile_pair(L2, 8, 1000, 0, 1000), (1000, 1000));
+        assert_eq!(gemm_tile_pair(L2, 0, wide, 64, wide), (2048, 2048));
+        // T − 1, T and T + 1 in either dimension.
+        for (m, n, expected) in [
+            (127, 129, (127, 128)),
+            (128, 128, (128, 128)),
+            (129, 127, (128, 127)),
+        ] {
+            assert_eq!(gemm_tile_pair(L2, 8, m, 128, n), expected, "{m}x128x{n}");
+        }
+        assert_eq!(gemm_tile_pair(0, 8, 9, 64, 9), (1, 1));
     }
 
     /// One worker: the waiting side's `yield_now` runs the joined sibling,
