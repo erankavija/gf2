@@ -346,8 +346,6 @@ pub enum ProfileField {
     MinpolyEarlyStopBits,
     /// The F64 column-count threshold.
     F64MinCols,
-    /// The k-axis chunk cap of the F32 route.
-    F32KChunkCap,
     /// The k-axis chunk cap of the F64 route.
     F64KChunkCap,
     /// The fixed-coordinate sparse matvec switch.
@@ -408,7 +406,6 @@ impl ProfileField {
             Self::KellerGehrigMinDim => "keller_gehrig_min_dim",
             Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
             Self::F64MinCols => "f64_min_cols",
-            Self::F32KChunkCap => "f32_k_chunk_cap",
             Self::F64KChunkCap => "f64_k_chunk_cap",
             Self::FixedSparseMatvecCoordinates => "fixed_sparse_matvec_coordinates",
             Self::FixedSparseMatmatDecode => "fixed_sparse_matmat_decode",
@@ -1666,7 +1663,6 @@ impl CharpolySelectors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrimeRouteSelectors {
     f64_min_cols: usize,
-    f32_k_chunk_cap: usize,
     f64_k_chunk_cap: usize,
 }
 
@@ -1678,22 +1674,11 @@ impl PrimeRouteSelectors {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when a chunk cap is zero,
-    /// because the k-axis walk must advance, or when `f64_k_chunk_cap` exceeds
+    /// Returns [`ProfileError::SelectorOutOfRange`] when `f64_k_chunk_cap` is
+    /// zero, because the k-axis walk must advance, or when it exceeds
     /// [`gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX`], above which a
     /// chunk's sum leaves the f64 exact-integer range.
-    pub fn try_new(
-        f64_min_cols: usize,
-        f32_k_chunk_cap: usize,
-        f64_k_chunk_cap: usize,
-    ) -> Result<Self, ProfileError> {
-        if f32_k_chunk_cap == 0 {
-            return Err(out_of_range(
-                ProfileFamily::PrimeRoute,
-                ProfileField::F32KChunkCap,
-                f32_k_chunk_cap as u64,
-            ));
-        }
+    pub fn try_new(f64_min_cols: usize, f64_k_chunk_cap: usize) -> Result<Self, ProfileError> {
         if f64_k_chunk_cap == 0
             || f64_k_chunk_cap > gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX
         {
@@ -1705,7 +1690,6 @@ impl PrimeRouteSelectors {
         }
         Ok(Self {
             f64_min_cols,
-            f32_k_chunk_cap,
             f64_k_chunk_cap,
         })
     }
@@ -1720,19 +1704,16 @@ impl PrimeRouteSelectors {
         self.f64_min_cols
     }
 
-    /// Returns the k-axis chunk cap of the F32 route.
+    /// Returns the k-axis chunk cap of the f64 cascade.
     ///
-    /// The kernel reduces its accumulators after every
-    /// `min(floor(2^24 / (p-1)²), cap)` steps, so the cap bounds the packed
-    /// B-panel slice one chunk reads.
-    pub fn f32_k_chunk_cap(&self) -> usize {
-        self.f32_k_chunk_cap
-    }
-
-    /// Returns the k-axis chunk cap of the F64 route.
-    ///
-    /// The kernel reduces its accumulators after every `min(k, cap)` steps,
-    /// so the cap bounds the packed B-panel slice one chunk reads.
+    /// The medium-prime ordinary product, fused Schur update and block
+    /// Krylov product pass it to their kernels, and resident prime
+    /// elimination bounds its update chunk by it. A kernel reduces its
+    /// accumulators after every `min(k, cap)` steps, so the cap bounds the
+    /// packed B-panel slice one chunk reads. The default
+    /// [`gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP`] is excepted from the
+    /// structural clause of `@/inv/structural-performance-defaults` under
+    /// `@/issue/767f5dda`; this selector is its override.
     pub fn f64_k_chunk_cap(&self) -> usize {
         self.f64_k_chunk_cap
     }
@@ -2017,7 +1998,6 @@ impl CoreSelectors {
         },
         prime_route: PrimeRouteSelectors {
             f64_min_cols: crate::gfp::simd_ops::F64_MIN_COLS,
-            f32_k_chunk_cap: gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP,
             f64_k_chunk_cap: gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP,
         },
         extension_field: ExtensionFieldSelectors {
@@ -2238,6 +2218,7 @@ impl CorePresence {
                 | (1 << 27)
                 | (1 << 34)
                 | (1 << 35)
+                | (1 << 37)
                 | (1 << 39)),
     };
     const COMPLETE: Self = Self {
@@ -2745,12 +2726,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         let prime_route = PrimeRouteSelectors::try_new(
             section_optional(prime_route.f64_min_cols)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.prime_route.f64_min_cols),
-            section_optional(prime_route.f32_k_chunk_cap)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .prime_route
-                    .f32_k_chunk_cap,
-            ),
             section_optional(prime_route.f64_k_chunk_cap)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -3041,7 +3016,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         1 << 11,
         [
             f64_min_cols => 1 << 36,
-            f32_k_chunk_cap => 1 << 37,
             f64_k_chunk_cap => 1 << 38,
         ]
     );
@@ -3204,7 +3178,6 @@ fn encode_core_body(
         1 << 11,
         [
             "f64_min_cols" => 1 << 36 => selectors.prime_route.f64_min_cols,
-            "f32_k_chunk_cap" => 1 << 37 => selectors.prime_route.f32_k_chunk_cap,
             "f64_k_chunk_cap" => 1 << 38 => selectors.prime_route.f64_k_chunk_cap,
         ]
     );
@@ -3494,7 +3467,6 @@ struct JsonPolynomial {
 #[serde(default, deny_unknown_fields)]
 struct JsonPrimeRoute {
     f64_min_cols: Present<usize>,
-    f32_k_chunk_cap: Present<usize>,
     f64_k_chunk_cap: Present<usize>,
 }
 

@@ -73,8 +73,10 @@ fn subtract(
     }
     let kc = (tuning::host_caches().l1d / (size_of::<f64>() * (MR + NR)))
         .max(1)
-        .min(tuning::active().prime_route().f64_k_chunk_cap())
+        .min(crate::gfp::simd_ops::f64_k_chunk_cap())
         .min(src.len());
+    #[cfg(any(test, feature = "test-support"))]
+    crate::gfp::simd_ops::record_prime_depth(kc, Some(kc));
     // Hold a triangular panel of multipliers while each solved strip
     // feeds every register tile in that panel.
     let panel_rows = tuning::active()

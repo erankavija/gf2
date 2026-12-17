@@ -24,10 +24,10 @@
 /// `c.len() == m * n` and the cap is positive.
 pub type SmallPrimeF32GemmFn = fn(&[f32], &[f32], usize, usize, usize, u8, usize, &mut [u8]);
 
-/// Conservative default of the tuning profile's `prime_route.f32_k_chunk_cap`
-/// in `gf2-core`: it keeps the B-panel slice one chunk reads at
-/// `1024 · 24 · 4` bytes = 96 KiB. For `p = 251` the exactness bound
-/// `floor(2^24 / (p-1)²) = 268` binds first.
+/// k-axis chunk cap of the f32 cascade, the fixed f32 depth of `gf2-core`:
+/// it keeps the B-panel slice one chunk reads at `1024 · 24 · 4` bytes =
+/// 96 KiB. For `p = 251` the exactness bound `floor(2^24 / (p-1)²) = 268`
+/// binds first.
 pub const K_CHUNK_CAP: usize = 1024;
 
 /// Rows of the packed left micro-panel.

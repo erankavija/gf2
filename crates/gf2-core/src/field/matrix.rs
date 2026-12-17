@@ -1829,8 +1829,9 @@ pub struct GemmTileObservation {
 }
 
 /// Execution observations of one [`observe_gemm`] call: the tile pair each
-/// production blocked-loop site consumed and the last prime-field GEMM arm
-/// that ran, including base products that ran on pool workers.
+/// production blocked-loop site consumed, the last prime-field GEMM arm that
+/// ran and the largest executed and packed depths of the prime cascades,
+/// including base products that ran on pool workers.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GemmObservation {
@@ -1841,6 +1842,10 @@ pub struct GemmObservation {
     tiles: [Option<(usize, usize)>; GemmTileSite::ALL.len()],
     #[cfg(feature = "simd")]
     pub(crate) prime_route: Option<crate::gfp::simd_ops::PrimeGemmRoute>,
+    #[cfg(feature = "simd")]
+    pub(crate) prime_depth: Option<usize>,
+    #[cfg(feature = "simd")]
+    pub(crate) prime_packed_depth: Option<usize>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1870,6 +1875,29 @@ impl GemmObservation {
         self.prime_route
     }
 
+    /// The most k-axis steps a prime-field cascade kernel accumulated in one
+    /// pass: the requested depth after its limits by the inner dimension, the
+    /// exactness bound and the cache chunk of the consumer. The consumers are
+    /// the byte-prime and medium Schur updates, the medium f64 product, the
+    /// block Krylov product and resident prime elimination. `None` when none
+    /// ran.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn prime_depth(&self) -> Option<usize> {
+        self.prime_depth
+    }
+
+    /// The most k-axis steps a Schur update or resident prime elimination
+    /// packed at a time. A packed byte-prime panel can span several passes of
+    /// [`Self::prime_depth`] steps. `None` when neither ran; the medium f64
+    /// and block Krylov products pack their whole inner dimension and leave
+    /// it unset.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn prime_packed_depth(&self) -> Option<usize> {
+        self.prime_packed_depth
+    }
+
     /// Folds `later`, observed after `self`, into `self`.
     #[cfg(feature = "parallel")]
     fn merge(&mut self, later: Self) {
@@ -1886,6 +1914,11 @@ impl GemmObservation {
         #[cfg(feature = "simd")]
         if later.prime_route.is_some() {
             self.prime_route = later.prime_route;
+        }
+        #[cfg(feature = "simd")]
+        {
+            self.prime_depth = self.prime_depth.max(later.prime_depth);
+            self.prime_packed_depth = self.prime_packed_depth.max(later.prime_packed_depth);
         }
     }
 }

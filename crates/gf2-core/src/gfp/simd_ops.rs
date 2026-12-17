@@ -1180,6 +1180,8 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         let mut tile_cells = [[0u64; N_R]; M_R];
         for start in (0..k).step_by(depth) {
             let live_k = depth.min(k - start);
+            #[cfg(any(test, feature = "test-support"))]
+            record_prime_depth(live_k.min(exact), Some(live_k));
             let right = &mut right[..panels * live_k];
             for (j, panel) in right.chunks_exact_mut(live_k).enumerate() {
                 let col = j * N_R;
@@ -2577,14 +2579,61 @@ pub(crate) fn prime_gemm_route_dispatch<const P: u64>(
     route
 }
 
-#[cfg(feature = "simd")]
+/// The f32 depth: the k-axis chunk of one packed f32 Schur pass for byte
+/// primes. It is fixed at [`gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP`]
+/// under the owner's exception to the structural and caller-override clauses
+/// of `@/inv/structural-performance-defaults` (`@/issue/767f5dda`).
+#[cfg(all(feature = "simd", not(verify_lean)))]
+const F32_DEPTH: usize = gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP;
+
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+static FORCED_F32_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Forces the f32 depth of byte-prime Schur updates for the whole process;
+/// `None` restores the fixed depth. Each pass still stops at the f32
+/// exactness bound.
+///
+/// Depth tests use it. Runtime tuning profiles carry no f32 depth.
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+pub fn force_f32_depth(depth: Option<std::num::NonZeroUsize>) {
+    FORCED_F32_DEPTH.store(
+        depth.map_or(0, std::num::NonZeroUsize::get),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
 fn f32_k_chunk_cap() -> usize {
-    crate::tuning::active().prime_route().f32_k_chunk_cap()
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        match FORCED_F32_DEPTH.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => F32_DEPTH,
+            forced => forced,
+        }
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        F32_DEPTH
+    }
 }
 
 #[cfg(feature = "simd")]
-fn f64_k_chunk_cap() -> usize {
+pub(crate) fn f64_k_chunk_cap() -> usize {
     crate::tuning::active().prime_route().f64_k_chunk_cap()
+}
+
+/// Records the k-axis steps one kernel pass of a prime-field cascade
+/// accumulates and, for a consumer that packs per depth, the steps it packed
+/// together. [`crate::field::matrix::GemmObservation::prime_depth`] and
+/// [`crate::field::matrix::GemmObservation::prime_packed_depth`] report the
+/// maxima.
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+#[inline]
+pub(crate) fn record_prime_depth(executed: usize, packed: Option<usize>) {
+    crate::field::matrix::record_gemm_observation(|observation| {
+        observation.prime_depth = observation.prime_depth.max(Some(executed));
+        observation.prime_packed_depth = observation.prime_packed_depth.max(packed);
+    });
 }
 
 /// Reports the k-axis chunk cap the dispatchers pass to the kernel of
@@ -2592,13 +2641,13 @@ fn f64_k_chunk_cap() -> usize {
 /// [`crate::tuning::CoreTuning`] for the f64 cascade, `None` for an arm whose
 /// kernel takes no cap.
 ///
-/// The dispatcher reads the same accessor, so the reported cap is the one the
+/// The dispatcher reads the same selector, so the reported cap is the one the
 /// kernel receives.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
     match route {
-        PrimeGemmRoute::F64Cascade => Some(f64_k_chunk_cap()),
+        PrimeGemmRoute::F64Cascade => Some(crate::tuning::active().prime_route().f64_k_chunk_cap()),
         PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::ScalarByte
@@ -2732,6 +2781,9 @@ fn fp_medium_f64_try_gemm<const P: u64>(
         }
 
         (fns_f64.batch_gemm_fn)(a_f64, bt_f64, m, k, n, P as u16, k_chunk_cap, out_u16);
+        // The kernel reduces after every min(k, cap) steps.
+        #[cfg(any(test, feature = "test-support"))]
+        record_prime_depth(k_chunk_cap.min(k), None);
 
         for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
             *slot = Fp::<P>::new(word as u64);
@@ -2939,6 +2991,9 @@ impl MediumBlockProduct {
             f64_k_chunk_cap(),
             out,
         );
+        // The kernel reduces after every min(k, cap) steps.
+        #[cfg(any(test, feature = "test-support"))]
+        record_prime_depth(f64_k_chunk_cap().min(self.inner), None);
     }
 }
 
