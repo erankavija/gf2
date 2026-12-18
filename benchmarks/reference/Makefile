@@ -130,7 +130,7 @@ ntl_gf2pow32_smoke: ntl_gf2pow32_smoke.cpp gf2pow32_constants.h
 linbox_bench: linbox_bench.cpp comparison_givaro.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) -fopenmp $(LINBOX_CFLAGS) $(FFLAS_CFLAGS) $< $(LINBOX_LIBS) $(FFLAS_LIBS) $(BLAS_LIBS) -o $@
 
-m4rie_bench: m4rie_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
+m4rie_bench: m4rie_bench.c m4rie_map.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(M4RIE_CFLAGS) $< $(M4RIE_LIBS) -o $@
 
 # Single-cell driver used to capture perf-stat for the m4rie promotion

@@ -90,6 +90,9 @@ enum ArmRule {
     MaxCharacteristic {
         max: u64,
     },
+    MaxDegree {
+        max: usize,
+    },
     // ext/givaro_dense_arm.cpp:120-124, ext/sparse_givaro.h:93-98, ext/protocol.h:166-175.
     FieldTables {
         max_order: u64,
@@ -117,6 +120,9 @@ impl ArmRule {
             }
             Self::MaxCharacteristic { max } if p > *max => {
                 Some("characteristic exceeds the configured reference bound")
+            }
+            Self::MaxDegree { max } if degree > *max => {
+                Some("degree exceeds the configured reference bound")
             }
             Self::FieldTables {
                 max_order,

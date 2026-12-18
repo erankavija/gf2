@@ -12,7 +12,7 @@
 #include <time.h>
 
 #include <m4ri/m4ri.h>
-#include <m4rie/m4rie.h>
+#include "m4rie_map.h"
 
 #include "dense_cell_args.h"
 #include "rect_gemm.h"
@@ -297,15 +297,7 @@ static int bench_product(const gf2e* ff, int m_field, GemmCell cell, const char*
         emit_csv("matmul", m_field, m, k, n, regime, cell.seed_a, mean_ns, tput);
     }
 
-    if (map && map->f) {
-        blm_free(map);
-    } else if (map) {
-        /* The pinned destructor dereferences absent DJB maps. */
-        mzd_free(map->F);
-        mzd_free(map->G);
-        mzd_free(map->H);
-        m4ri_mm_free(map);
-    }
+    free_m4rie_map(map);
     if (As) mzd_slice_free(As);
     if (Bs) mzd_slice_free(Bs);
     mzed_free(A);

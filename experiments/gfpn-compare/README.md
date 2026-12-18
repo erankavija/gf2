@@ -326,10 +326,11 @@ Their `pairs` lists apply to the frozen grid.
 | Reference family | Operations offered off-grid, subject to the client checks |
 |---|---|
 | FLINT dense | Automatic selection serves every dense operation. Forced KS and classical serve `gemm`. |
-| NTL | `gemm`, `rref`, `inv`, `solve`. |
+| NTL | `gemm`, `rref`, `inv`, `solve`, including GF2E over binary fields. |
+| M4RIE | Binary `gemm` for degrees 2 through 16, using sliced Karatsuba and direct bilinear maps. |
 | Givaro dense with FFLAS or LinBox | `gemm`. The GFqDom MatrixDomain configurations also serve `solve`. |
 | LinBox Toom-Cook | `gemm`, subject to the modular base, presentation and evaluation-point limits. |
-| LinBox sparse | `sparse-matvec`, `sparse-matmat`, `sparse-matmul` over GFqDom or Extension. |
+| LinBox sparse | `sparse-matvec`, `sparse-matmat`, `sparse-matmul` over GFqDom, Extension or NTL GF2E. |
 | FFLAS sparse | `sparse-matvec`, `sparse-matmat` over GFqDom. |
 | FLINT sparse fallback | `sparse-rref` through dense FLINT. |
 
@@ -552,7 +553,7 @@ differ between or within logs, so a minimum never mixes reference builds.
 The reference arms implement @/issue/e81e637f. Configuration names in
 [`arms.json`](arms.json) combine a representation, product selector and build:
 `flint-{fq_nmod,fq_zech,fq}-{auto,ks,classical}-{system,native,native-lto}` and
-`ntl-{zz_pE,ZZ_pE}-{system,native}`. These are separate denominator candidates.
+`ntl-{GF2E,zz_pE,ZZ_pE}-{system,native}`. These are separate denominator candidates.
 FLINT automatic selection serves every dense operation; forced KS and classical
 selection serve GEMM only. NTL serves GEMM, inverse, solve and reduced row
 form. Its reduced form includes `gauss`, pivot normalisation and backward
@@ -567,6 +568,11 @@ NTL word arithmetic requires the characteristic to be below `NTL_SP_BOUND`.
 The table-based reference arms admit up to 1 GiB of field tables during setup,
 including FLINT's reverse Zech table and Givaro's prime-subfield tables. An arm
 above that budget reports `ineligible` with the table size it would need.
+
+M4RIE uses the fixture polynomial and a single worker. Slicing inputs and
+packing the result are representation conversions outside the timed product.
+The system build requires the `m4rie` pkg-config module. The LinBox GF2E
+client sets NTL’s modulus from the fixture before importing coefficients.
 
 Build optimized clients against an installation prefix:
 
