@@ -13,6 +13,7 @@ use super::newton_john::TypeWitness;
 use super::wide_config::{scalar_dispatch, Gf2mWideConfig};
 
 mod split;
+mod two_word;
 pub use split::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, ClmulSplit,
 };
@@ -49,7 +50,8 @@ fn gf256_skinny_output_params(
 /// blocked product. Degrees 2 through 7 try Newton–John first. Dense products
 /// at degrees 16 and 32 use the panelized SIMD kernel when available, with a
 /// scalar fallback. At eligible fused-update sizes, the same word kernel
-/// handles Schur products in blocked elimination.
+/// handles Schur products in blocked elimination. Two-word products
+/// accumulate unreduced dots and reduce once per output element.
 ///
 /// # Invariants
 ///
@@ -943,6 +945,10 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         use crate::field::panel_gemm::GemmCapability;
 
         match (N, Cfg::M) {
+            (2, _) if !scalar_dispatch::<N, Cfg>() => GemmCapability {
+                classical: true,
+                ..GemmCapability::PER_CELL
+            },
             (1, 8) => super::byte_table::classical_capability(!scalar_dispatch::<N, Cfg>()),
             (1, 16 | 32)
                 if !scalar_dispatch::<N, Cfg>() && crate::simd::maybe_gf2m_gemm().is_some() =>
@@ -966,7 +972,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
     }
 
-    /// Computes a single-word product at degrees 2 through 8 through the
+    /// Two-word elements use delayed reduction. Single-word elements
+    /// at degrees 2 through 8 use the
     /// blocked byte kernel, packing the wide elements into byte buffers.
     ///
     /// Otherwise single-word GF(2^m) for `m` in {8, 16, 32} takes the
@@ -984,6 +991,10 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
     ) -> bool {
         let reduction_low = Cfg::MODULUS.first().copied().unwrap_or(0) as u8;
         let scalar_only = scalar_dispatch::<N, Cfg>();
+        if N == 2 && !scalar_only {
+            Self::two_word_gemm(a, b_t, k, n, out);
+            return true;
+        }
         let tables = super::byte_table::gf256_table_dispatch(
             Cfg::M,
             N == 1,
@@ -2048,6 +2059,59 @@ mod tests {
         const M: usize = 127;
         const MODULUS: [u64; 2] = [3, 0];
         const NAME: &'static str = "Gf2m127TestConfig";
+    }
+
+    #[test]
+    fn two_word_gemm_matches_individually_reduced_products() {
+        use crate::field::FiniteField;
+        fn check<C: Gf2mWideConfig<2>>() {
+            type F<T> = Gf2mWide<2, T>;
+            let mut state = 0x8723_4456_0778_efacu64;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut empty = [F::<C>::one(); 2];
+            assert!(F::<C>::try_simd_gemm_classical(
+                &[],
+                &[],
+                1,
+                0,
+                2,
+                &mut empty,
+                None
+            ));
+            assert_eq!(empty, [F::<C>::zero(); 2]);
+            for k in [1, 2, 3, 63, 64, 65] {
+                let (m, n) = (17, 13);
+                let mut values = || F::<C>::new([next(), next()]);
+                let a: Vec<_> = (0..m * k).map(|_| values()).collect();
+                let bt: Vec<_> = (0..n * k).map(|_| values()).collect();
+                let mut result = vec![F::<C>::one(); m * n];
+                assert!(F::<C>::try_simd_gemm_classical(
+                    &a,
+                    &bt,
+                    m,
+                    k,
+                    n,
+                    &mut result,
+                    None
+                ));
+                for (i, x) in a.chunks_exact(k).enumerate() {
+                    for (j, y) in bt.chunks_exact(k).enumerate() {
+                        let expected = x
+                            .iter()
+                            .zip(y)
+                            .fold(F::<C>::zero(), |acc, (l, r)| acc + l.mul_ref(r));
+                        assert_eq!(result[i * n + j], expected);
+                    }
+                }
+            }
+        }
+        check::<Gf2m128TestConfig>();
+        check::<Gf2m127TestConfig>();
     }
 
     #[test]

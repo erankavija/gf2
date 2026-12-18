@@ -1,0 +1,63 @@
+//! Two-limb classical GEMM. Reduction modulo the field polynomial is linear
+//! over GF(2), so each output needs just one reduction after the complete dot.
+
+use super::{clmul_wide_dispatch, Gf2mWide, Gf2mWideConfig, ProductWrite};
+
+type Pair = [u64; 2];
+type Dot = fn(&[Pair], &[Pair]) -> [u64; 4];
+
+fn portable(a: &[Pair], b: &[Pair]) -> [u64; 4] {
+    let mut product = [0; 4];
+    for (x, y) in a.iter().zip(b) {
+        clmul_wide_dispatch(x, y, &mut product, ProductWrite::Accumulate, true);
+    }
+    product
+}
+
+fn kernel() -> Dot {
+    #[cfg(feature = "simd")]
+    if let Some(fns) = crate::simd::maybe_gf2m_wide() {
+        return fns.dot128;
+    }
+    portable
+}
+
+impl<const N: usize, C: Gf2mWideConfig<N>> Gf2mWide<N, C> {
+    pub(super) fn two_word_gemm(a: &[Self], bt: &[Self], k: usize, n: usize, out: &mut [Self]) {
+        debug_assert_eq!(N, 2);
+        if out.is_empty() || k == 0 {
+            out.fill(Self::zero());
+            return;
+        }
+        let dot = kernel();
+        let pack = |x: &Self| [x.words[0], x.words[1]];
+        let left: Vec<_> = a.iter().map(pack).collect();
+        let right: Vec<_> = bt.iter().map(pack).collect();
+        let reducer = &Self::REDUCER;
+        let row = |(i, dst): (usize, &mut [Self])| {
+            let x = &left[i * k..(i + 1) * k];
+            for (cell, y) in dst.iter_mut().zip(right.chunks_exact(k)) {
+                *cell = Self::from_words(reducer.reduce_slice_routed(&dot(x, y), false));
+            }
+        };
+        #[cfg(all(feature = "parallel", not(verify_lean)))]
+        {
+            use rayon::prelude::*;
+            // Give each worker at least one L1-sized sweep of products.
+            let rows = (crate::compute::HostCaches::detect().l1d / size_of::<Pair>())
+                .div_ceil(right.len())
+                .max(1);
+            if out.len() / n / 2 >= rows
+                && !crate::field::panel_gemm::in_parallel_base_batch()
+                && rayon::current_num_threads() > 1
+            {
+                out.par_chunks_mut(n)
+                    .with_min_len(rows)
+                    .enumerate()
+                    .for_each(row);
+                return;
+            }
+        }
+        out.chunks_mut(n).enumerate().for_each(row);
+    }
+}
