@@ -946,8 +946,6 @@ struct ReferencePruning {
 }
 
 /// D-12 of @/issue/47c1538f, applied to each off-grid unit at its single shape.
-/// Until a reference check completes, reference checks run under a provisional bound,
-/// max(3 s, 5 × gf2's check), doubled per pass.
 const D12: ReferencePruning = ReferencePruning {
     check_floor: Duration::from_secs(3),
     dominance_factor: 5,
@@ -1095,6 +1093,7 @@ impl ReferencePruning {
 }
 
 struct Engine<'a> {
+    previous_checks: &'a [CheckedArm],
     log: &'a mut ExecutionLog,
     identity: &'a Identity,
     variants: Vec<Variant>,
@@ -1209,6 +1208,7 @@ impl Engine<'_> {
         let mut deferred = VecDeque::new();
         let mut provisional_bound = Duration::MAX;
         let mut pass_count = 1;
+        let mut growth = 1_u32;
         loop {
             let Some(index) = pending.pop_front() else {
                 if deferred.is_empty() || self.deadline.unit_deadline_reached(now()) {
@@ -1216,7 +1216,11 @@ impl Engine<'_> {
                 }
                 std::mem::swap(&mut pending, &mut deferred);
                 if completed_references.is_empty() {
-                    provisional_bound = provisional_bound.saturating_mul(D12.provisional_growth);
+                    // A lone survivor cannot delay a faster candidate.
+                    if pending.len() == 1 {
+                        provisional_bound = Duration::MAX;
+                    }
+                    growth = growth.saturating_mul(D12.provisional_growth);
                     pass_count += 1;
                 }
                 continue;
@@ -1247,10 +1251,21 @@ impl Engine<'_> {
             } else {
                 let start = now();
                 let (deadline, limit) = if off_grid_reference {
-                    let limit = completed_references.first().map_or(
-                        ReferenceLimit::Provisional {
-                            bound: provisional_bound,
-                            pass_count,
+                    let limit = completed_references.first().map_or_else(
+                        || {
+                            // The identical variant can recur under both CPU budgets.
+                            let prior = self
+                                .previous_checks
+                                .iter()
+                                .find(|c| c.arm == variant.name && c.outcome == Check::Eligible)
+                                .and_then(|c| c.check_elapsed)
+                                .unwrap_or_default();
+                            ReferenceLimit::Provisional {
+                                bound: provisional_bound
+                                    .max(D12.provisional_bound(prior))
+                                    .saturating_mul(growth),
+                                pass_count,
+                            }
                         },
                         |&(elapsed, _)| D12.dominance_limit(elapsed),
                     );
@@ -1840,6 +1855,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     fs::create_dir_all(&workspace)?;
     let mut failures = 0;
     for cell in selected {
+        let mut previous_checks = Vec::new();
         let carriers = selected_carriers(cell, held_out_tower);
         for &budget in &budgets {
             if Instant::now() >= deadline {
@@ -1901,6 +1917,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                     }
                 }
                 Engine {
+                    previous_checks: &previous_checks,
                     log: &mut log,
                     identity: &identity,
                     variants: variants(&gf2, &arms, &identity, budget, &cpus, cell, carriers),
@@ -1996,6 +2013,9 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                         reduced_ns / transform_ns,
                     )?;
                 }
+            }
+            if unit.complete && grid == Grid::OffGrid {
+                previous_checks = unit.checks;
             }
             if unit.failure.is_some() {
                 failures += 1;

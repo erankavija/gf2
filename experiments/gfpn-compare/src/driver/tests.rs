@@ -194,6 +194,7 @@ print(json.dumps(reply))
             Budget::OneCore
         };
         Engine {
+            previous_checks: &[],
             log: &mut self.log,
             identity: &self.identity,
             variants,
@@ -673,6 +674,7 @@ fn off_grid_defers_slow_first_reference_then_rechecks_it_under_d12() {
     let clock = std::cell::Cell::new(Instant::now());
     let mut check_order = Vec::new();
     let unit = Engine {
+        previous_checks: &[],
         log: &mut h.log,
         identity: &h.identity,
         variants,
@@ -759,6 +761,54 @@ fn off_grid_defers_slow_first_reference_then_rechecks_it_under_d12() {
             }),
         }
     );
+}
+
+#[test]
+fn off_grid_only_deferred_reference_finishes_on_first_retry() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("slow", "good", &[2]),
+        h.stub("unsupported", "ineligible", &[1]),
+    ];
+    let unit = off_grid_unit_within(&mut h, arms, Duration::from_secs(20), |arm, _| {
+        if arm == "slow" {
+            14_000_000
+        } else {
+            10_000
+        }
+    });
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(unit.ratio, Some(0.5));
+    assert_eq!(
+        h.events()
+            .iter()
+            .filter(|e| matches!(
+                e,
+                Event::Check {
+                    check: CheckedArm {
+                        outcome: Check::Deferred { .. },
+                        ..
+                    },
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn off_grid_previous_budget_guides_check_without_reusing_its_result() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
+    let arms = vec![h.stub("gf2", "good", &[1]), h.stub("slow", "good", &[2])];
+    let times = |arm: &str, _: usize| if arm == "slow" { 14_000_000 } else { 10_000 };
+    let first = off_grid_unit_with_checks(&mut h, arms.clone(), times);
+    let next = off_grid_with_prior(&mut h, arms, Duration::from_secs(16), &first.checks, times);
+    assert!(next.complete);
+    assert_eq!(next.checks[1].outcome, Check::Eligible);
+    assert_eq!(next.checks[1].check_elapsed, Some(Duration::from_secs(14)));
+    assert_eq!(completed_rounds(&next), 5);
 }
 
 #[test]
@@ -1061,9 +1111,20 @@ fn off_grid_unit_within(
     unit: Duration,
     script: impl Fn(&str, usize) -> u64,
 ) -> Unit {
+    off_grid_with_prior(h, variants, unit, &[], script)
+}
+
+fn off_grid_with_prior(
+    h: &mut Harness,
+    variants: Vec<Variant>,
+    unit: Duration,
+    previous_checks: &[CheckedArm],
+    script: impl Fn(&str, usize) -> u64,
+) -> Unit {
     let clock = std::cell::Cell::new(Instant::now());
     let mut calls: BTreeMap<String, usize> = BTreeMap::new();
     Engine {
+        previous_checks,
         log: &mut h.log,
         identity: &h.identity,
         variants,
@@ -1562,6 +1623,7 @@ fn indication_deadline_keeps_one_complete_round() {
         h.stub("reference", "one-round", &[1]),
     ];
     let unit = Engine {
+        previous_checks: &[],
         log: &mut h.log,
         identity: &h.identity,
         variants: arms,
@@ -1592,6 +1654,7 @@ fn indication_deadline_before_first_round_has_no_ratio() {
         h.stub("reference", "no-round", &[1]),
     ];
     let unit = Engine {
+        previous_checks: &[],
         log: &mut h.log,
         identity: &h.identity,
         variants: arms,
@@ -1620,6 +1683,7 @@ fn window_deadline_after_one_round_remains_incomplete() {
         h.stub("reference", "one-round", &[1]),
     ];
     let unit = Engine {
+        previous_checks: &[],
         log: &mut h.log,
         identity: &h.identity,
         variants: arms,
@@ -1778,6 +1842,7 @@ fn child_deadline_and_sample_floor_are_enforced() {
     let mut h = Harness::new(Operation::Gemm);
     let gf2 = h.stub("gf2", "deadline", &[1]);
     let unit = Engine {
+        previous_checks: &[],
         log: &mut h.log,
         identity: &h.identity,
         variants: vec![gf2],

@@ -339,9 +339,14 @@ largest shape. Each off-grid unit ranks configurations at its own shape.
 
 Before a reference passes its check, each reference has a provisional wall-time
 bound of the larger of 3 s and five times the faster of the completed const
-and tower checks, where a tower is configured. A provisional stop is logged as
+and tower checks, where a tower is configured. For the same variant at the
+same cell, five times its verified check duration in the previous completed
+CPU budget also sets a floor on the initial bound. Each budget runs its own
+checks and timing rounds. A provisional stop is logged as
 `deferred` with its pass count and elapsed time. If no reference passes in a
-pass, the driver doubles the bound and retries the deferred arms. Once a
+pass, the driver doubles the bounds and retries the deferred arms. When only
+one deferred arm remains and none has passed, its retry runs up to the unit
+deadline because no other candidate is waiting. Once a
 reference passes, remaining and deferred arms run under the D-12 bound of the
 larger of 3 s and five times the fastest verified reference check so far.
 The provisional bound is a scheduling device that leaves the selection rule
