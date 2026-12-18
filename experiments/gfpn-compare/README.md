@@ -270,6 +270,14 @@ target/release/gfpn-compare draw --grid offgrid --list
 target/release/gfpn-compare verify --grid offgrid --order 16
 ```
 
+`window SNAPSHOT --grid offgrid --units FILE` runs only the units the file
+lists, one `CELL BUDGET` per line, in file order. Every listed cell must belong
+to the selected grid; an empty file, an unknown cell or budget, or a repeated
+unit is refused before any measurement. The run record carries the file's
+SHA-256, and a later run of the same snapshot with a different selection is
+refused, so a resumed snapshot keeps one selection. Unit records, identities and
+reuse are those of a run without `--units`.
+
 For the D-34 held-out set, pass the closure pin's commit ID to `draw`.
 The draw uses one odd prime of each specified bit width and one degree from
 each degree range per width. It also draws one field from each binary range
