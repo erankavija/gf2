@@ -719,8 +719,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
-        // These degrees decline the byte leaf and use the part for word GEMM.
-        if N == 1 && matches!(Cfg::M, 16 | 32) {
+        // Decline before claiming byte scratch on word GEMM routes.
+        if N != 1 || matches!(Cfg::M, 16 | 32) {
             return false;
         }
         super::elimination::with_scratch(scratch, (), |(), s| {
