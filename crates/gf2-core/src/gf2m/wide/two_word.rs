@@ -23,16 +23,33 @@ fn kernel() -> Dot {
 }
 
 impl<const N: usize, C: Gf2mWideConfig<N>> Gf2mWide<N, C> {
-    pub(super) fn two_word_gemm(a: &[Self], bt: &[Self], k: usize, n: usize, out: &mut [Self]) {
+    pub(super) fn two_word_gemm(
+        a: &[Self],
+        bt: &[Self],
+        k: usize,
+        n: usize,
+        out: &mut [Self],
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) {
         debug_assert_eq!(N, 2);
         if out.is_empty() || k == 0 {
             out.fill(Self::zero());
             return;
         }
         let dot = kernel();
-        let pack = |x: &Self| [x.words[0], x.words[1]];
-        let left: Vec<_> = a.iter().map(pack).collect();
-        let right: Vec<_> = bt.iter().map(pack).collect();
+        let mut local = <[Vec<u64>; 3]>::default();
+        #[cfg(not(verify_lean))]
+        let buffers = scratch.map(|part| &mut part.get::<super::WordGemmWorkspace>().buffers);
+        #[cfg(verify_lean)]
+        let buffers = scratch.and_then(|_| None);
+        let [left, right, _] = buffers.unwrap_or(&mut local);
+        for (buf, input) in [(&mut *left, a), (&mut *right, bt)] {
+            buf.clear();
+            buf.reserve(2 * input.len());
+            buf.extend(input.iter().flat_map(|x| [x.words[0], x.words[1]]));
+        }
+        let left = left.as_chunks::<2>().0;
+        let right = right.as_chunks::<2>().0;
         let reducer = &Self::REDUCER;
         let row = |(i, dst): (usize, &mut [Self])| {
             let x = &left[i * k..(i + 1) * k];

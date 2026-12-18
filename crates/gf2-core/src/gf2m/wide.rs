@@ -648,13 +648,13 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div<Gf2mWide<N, Cfg>> for &Gf2mWide
     }
 }
 
-#[cfg(all(feature = "simd", not(verify_lean)))]
+#[cfg(not(verify_lean))]
 #[derive(Default)]
 struct WordGemmWorkspace {
     buffers: [Vec<u64>; 3],
 }
 
-#[cfg(all(feature = "simd", not(verify_lean)))]
+#[cfg(not(verify_lean))]
 impl crate::field::panel_gemm::RetainedWorkspace for WordGemmWorkspace {
     fn idle_buffer_bytes(&mut self) -> usize {
         self.buffers.iter().map(Vec::capacity).sum::<usize>() * size_of::<u64>()
@@ -992,7 +992,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         let reduction_low = Cfg::MODULUS.first().copied().unwrap_or(0) as u8;
         let scalar_only = scalar_dispatch::<N, Cfg>();
         if N == 2 && !scalar_only {
-            Self::two_word_gemm(a, b_t, k, n, out);
+            Self::two_word_gemm(a, b_t, k, n, out, scratch);
             return true;
         }
         let tables = super::byte_table::gf256_table_dispatch(
