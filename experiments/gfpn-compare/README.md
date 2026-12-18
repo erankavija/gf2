@@ -751,7 +751,9 @@ The sparse clients serve @/issue/47c1538f. System configurations are
 `fflas-sparse-{gfq32,gfq64}-system`, and
 `flint-sparse-rref-fallback-system`. The build command above also builds
 `linbox_sparse_arm`, `fflas_sparse_arm`, and `flint_sparse_fallback`.
-The C++ clients take `--repr gfq32|gfq64|extension`; GFqDom uses signed
+LinBox also offers `linbox-sparse-ntl-gf2e-{system,native}` for binary fields
+through `--repr ntl-gf2e`. The Givaro representations use
+`--repr gfq32|gfq64|extension`. GFqDom uses signed
 32-bit or 64-bit table elements, while Extension uses
 `Modular<int64_t,__int128_t>` polynomial coefficients. All receive the
 fixture's exact modulus. GFqDom imports polynomial coordinates through its

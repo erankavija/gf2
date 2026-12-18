@@ -102,6 +102,30 @@
     "pairs": []
   },
   {
+    "name": "linbox-sparse-ntl-gf2e-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/linbox_sparse_arm",
+      "--repr",
+      "ntl-gf2e"
+    ],
+    "denominator": "native",
+    "rules": [
+      {
+        "rule": "operations",
+        "allowed": [
+          "sparse-matvec",
+          "sparse-matmat",
+          "sparse-matmul"
+        ]
+      },
+      {
+        "rule": "max-characteristic",
+        "max": 2
+      }
+    ],
+    "pairs": []
+  },
+  {
     "name": "linbox-sparse-ntl-gf2e-system",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
