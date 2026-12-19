@@ -547,7 +547,7 @@ fn pinned_cells() -> Vec<Cell> {
     for len in [16, 32, 33, 64, 256] {
         cells.push(Cell::PolyMul { len });
     }
-    for len in [32, 64, 65, 128, 512] {
+    for len in [32, 64, 192, 193, 512] {
         cells.push(Cell::PolyMulFast { len });
     }
     for (dividend, divisor) in [(4096, 1024), (4096, 2047), (4096, 2048), (8192, 4096)] {
@@ -2121,9 +2121,10 @@ mod tests {
             })
             .collect();
         // `out_len` is always odd for equal-length operands, so the tightest
-        // bracket around an even threshold is `T - 1` and `T + 1`.
-        assert!(out_lens.contains(&(NTT_THRESHOLD - 1)));
-        assert!(out_lens.contains(&(NTT_THRESHOLD + 1)));
+        // bracket is the largest odd length at or below `T` and the next.
+        let below = NTT_THRESHOLD - (1 - NTT_THRESHOLD % 2);
+        assert!(out_lens.contains(&below));
+        assert!(out_lens.contains(&(below + 2)));
 
         let divisors: Vec<usize> = pinned_cells()
             .into_iter()

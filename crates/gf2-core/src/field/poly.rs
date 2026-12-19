@@ -1262,7 +1262,7 @@ impl<'b, F: FiniteField> Mul<&'b FieldPoly<F>> for &FieldPoly<F> {
 /// active profile value, [`mul_fast`] routes through [`FieldPoly::mul_ntt`];
 /// at or below it, through the schoolbook / Karatsuba dispatch.
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`] consumes this constant.
-pub const NTT_THRESHOLD: usize = 128;
+pub const NTT_THRESHOLD: usize = 383;
 
 /// The selected arm of the [`mul_fast`] Karatsuba/NTT dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

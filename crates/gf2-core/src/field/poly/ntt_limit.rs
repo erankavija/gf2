@@ -325,8 +325,9 @@ fn fast_division_by_zero() {
     let _ = ones(LIMIT + 1).div_rem_fast(&ones(0));
 }
 
-#[test]
-fn inverse_series_across_limit() {
+/// Newton products just past the GF(769) limit, which take the transform
+/// arm when the `mul_fast` ceiling lies below 257.
+fn check_newton_products_over_limit() {
     // At precision 128 the correction for 1+x+x² gives a 257-term
     // product. For 1+x the first oversized product is f·g at precision 256.
     for (f, k) in [(ones(2), LIMIT), (ones(3), LIMIT), (ones(2), LIMIT + 1)] {
@@ -334,14 +335,15 @@ fn inverse_series_across_limit() {
         assert_eq!(product.coeff(0), F::new(1));
         assert!((1..k).all(|i| product.coeff(i) == F::new(0)));
     }
-}
-
-#[test]
-fn newton_quotient_product_over_limit() {
     // The reversed operands have length 129, though the dividend fits.
     let a = ones(LIMIT / 2 + 2);
     let b = ones(2);
     assert_eq!(a.div_rem_fast(&b), a.div_rem(&b));
+}
+
+#[test]
+fn newton_products_over_limit() {
+    check_newton_products_over_limit();
 }
 
 #[test]
@@ -444,7 +446,15 @@ mod installed {
     support::fresh_tuning_test!(
         automatic_division_partial_profile,
         {
-            check_remainder_product(r#"{"polynomial":{"div_rem_fast_min_len":1}}"#, true);
+            // The default ceiling exceeds the 256-term remainder product.
+            check_remainder_product(r#"{"polynomial":{"div_rem_fast_min_len":1}}"#, false);
+        },
+        automatic_division_ntt_enabled,
+        {
+            check_remainder_product(
+                r#"{"polynomial":{"div_rem_fast_min_len":1,"karatsuba_max_out_len":128}}"#,
+                true,
+            );
         },
         automatic_division_ntt_disabled,
         {
@@ -470,6 +480,13 @@ mod installed {
             let points: Vec<_> = xs.into_iter().map(|x| (x, p.eval(&x))).collect();
             assert_eq!(interpolate_auto_two_adic(&points).unwrap(), p);
             assert_eq!(interpolate_fast_auto(&points).unwrap(), p);
+        },
+        newton_products_over_limit_below_ceiling,
+        {
+            install(r#"{"polynomial":{"karatsuba_max_out_len":128}}"#);
+            check_newton_products_over_limit();
+            check_newton::<769>(LIMIT);
+            assert!(take_used::<769>());
         },
         omitted_profile_routes,
         {
