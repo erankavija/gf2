@@ -58,7 +58,6 @@ struct DecisionProvenance {
     kind: String,
     decision: String,
     artifact: String,
-    published_identity_artifact: String,
     rationale: String,
 }
 
@@ -126,10 +125,6 @@ fn ebch_128_64_matches_canonical_fixture() {
     assert_eq!(
         fixture.decision_provenance.artifact,
         "crates/gf2-coding/tests/ebch_128_64_reference.rs"
-    );
-    assert_eq!(
-        fixture.decision_provenance.published_identity_artifact,
-        "dev/reference_data/osd_ebch_128_64_fossorier1994.md"
     );
     assert!(fixture
         .decision_provenance
