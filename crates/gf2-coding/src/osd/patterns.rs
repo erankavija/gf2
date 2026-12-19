@@ -980,7 +980,7 @@ mod tests {
     }
 
     #[test]
-    fn cap_equal_to_the_exhaustive_bound_still_reports_cap_termination() {
+    fn cap_equal_to_the_exhaustive_bound_reports_cap_termination() {
         let config = OsdConfig::new(2).with_candidate_cap(Some(11));
         let report = enumerate_patterns(4, config, |_| PatternControl::Continue).unwrap();
 

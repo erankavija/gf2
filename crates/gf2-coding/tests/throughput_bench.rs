@@ -13,11 +13,11 @@ use gf2_kernels_hip::{extract_h_cols, GpuBcjrBatch};
 use std::time::Instant;
 
 #[test]
-#[ignore = "bench: asserts a 5x GPU speedup over 100 batches of 64 BCJR decodes; set GF2_BENCH=1 on a quiesced gfx1030 host"]
+#[ignore = "slow: asserts a GPU speedup over serial CPU BCJR batches; set GF2_BENCH=1 on a quiesced gfx1030 host"]
 fn test_gpu_cpu_batch64_throughput() {
     skip_unless_bench!(
         "test_gpu_cpu_batch64_throughput",
-        "asserts a 5x GPU speedup over CPU serial BCJR"
+        "asserts a GPU speedup over CPU serial BCJR"
     );
 
     let code = DrmCode::drm_32_21();

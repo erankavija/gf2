@@ -1414,7 +1414,7 @@ where
                 self.zero.clone()
             }
             fn transpose(&self) -> FieldMatrix<F> {
-                unimplemented!("ZeroC is a kernel-internal witness adapter")
+                FieldMatrix::new(self.n, self.m, self.zero.clone())
             }
         }
         let c_witness = ZeroC { m, n, zero: &zero };

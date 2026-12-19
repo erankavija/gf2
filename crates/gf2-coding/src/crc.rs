@@ -130,7 +130,7 @@ impl CrcCode {
                     weight += 1;
                 }
             }
-            if weight % 2 != 0 {
+            if weight & 1 != 0 {
                 return false;
             }
         }

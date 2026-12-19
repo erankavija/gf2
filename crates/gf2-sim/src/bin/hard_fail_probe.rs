@@ -119,7 +119,7 @@ fn main() {
 
     match result {
         Ok(_) => {
-            eprintln!("hard_fail_probe: BUG — fatal error did not propagate");
+            eprintln!("hard_fail_probe: fatal error did not propagate");
             std::process::exit(0);
         }
         Err(e) => {

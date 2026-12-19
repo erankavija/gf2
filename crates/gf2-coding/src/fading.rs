@@ -921,7 +921,7 @@ mod modem_framework_calibration_tests {
     }
 
     #[test]
-    fn test_interleaver_still_composes() {
+    fn test_interleaver_composes() {
         use crate::grand::{OrbGrand, OrbGrandConfig};
         use crate::simulation::{SimulationConfig, SimulationRunner};
 

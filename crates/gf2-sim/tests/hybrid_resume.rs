@@ -148,7 +148,7 @@ fn record_ber(p: &SnrPointResult, label: &str) {
     };
     eprintln!(
         "{label}: Es/N0 {:.1} dB frames {} errors {} mean_iters {:.4} \
-         BER {ber:e} (BER recorded, NOT asserted)",
+         BER {ber:e}",
         p.es_n0_db, p.frames, p.errors, p.mean_iters
     );
 }

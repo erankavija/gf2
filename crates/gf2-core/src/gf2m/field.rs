@@ -2407,10 +2407,7 @@ mod tests {
         // x^14 + x^5 + x^3 + x + 1.
         let field = Gf2mField::new(14, 0b100000000100001);
 
-        assert!(
-            !field.verify_primitive(),
-            "x^14 + x^5 + 1 is NOT primitive (caused the BCH bug)"
-        );
+        assert!(!field.verify_primitive(), "x^14 + x^5 + 1 is not primitive");
 
         use crate::primitive_polys::{PrimitivePolynomialDatabase, VerificationResult};
         assert_eq!(

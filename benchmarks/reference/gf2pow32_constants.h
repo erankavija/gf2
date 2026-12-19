@@ -2,9 +2,8 @@
  * benchmarks/reference/gf2pow32_constants.h
  *
  * Single C++ source of truth for the GF(2^32) Conway polynomial used by
- * every C++ harness that touches GF(2^32) (currently `ntl_bench.cpp`
- * and `ntl_gf2pow32_smoke.cpp`; future m4rie/flint/linbox m=32 lanes
- * when those land).
+ * the current C++ harnesses that touch GF(2^32): `ntl_bench.cpp` and
+ * `ntl_gf2pow32_smoke.cpp`.
  *
  * The Rust source of truth is `crates/gf2-core/src/primitive_polys.rs`
  * `PrimitivePolynomialDatabase::standard(32)`. The Rust integration test

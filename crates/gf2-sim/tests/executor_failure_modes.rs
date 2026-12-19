@@ -48,7 +48,7 @@ fn test_oom_fallback_output_matches_cpu_only_path() {
 
     assert_eq!(
         fallback_out, cpu_out,
-        "fallback output must be byte-identical to CPU-only output (§11 3-column contract)"
+        "fallback output must be byte-identical to CPU-only output"
     );
     assert!(
         !dir.exists(),

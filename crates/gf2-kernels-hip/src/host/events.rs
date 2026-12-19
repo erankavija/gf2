@@ -210,7 +210,7 @@ mod tests {
     /// creation must therefore explicitly target the stream's device before
     /// recording the event on that stream.
     #[test]
-    #[ignore = "external: requires two HIP devices"]
+    #[ignore = "slow: requires two HIP devices; skips with fewer"]
     fn scoped_events_record_on_stream_after_restoring_another_device() {
         let device_count = crate::host::test_device_count();
         if device_count < 2 {

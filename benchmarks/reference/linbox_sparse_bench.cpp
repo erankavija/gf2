@@ -386,9 +386,8 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    // sparse-elim wall is dominated by the build (n×n cell scan) at
-    // n=4096, so the elim sweep stops at n=1024 in --quick. The
-    // sweep at --full extends to n=4096; n=16384 is deferred.
+    // sparse-elim's build scans n×n cells; quick mode ends at n=1024 and
+    // full mode at n=4096.
     //
     // sparse_dense uses {1024, 4096} unconditionally to satisfy
     // jit:0f708b36 success criterion 1; 4096 fits within the 30s

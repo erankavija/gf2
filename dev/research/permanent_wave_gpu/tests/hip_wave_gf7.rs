@@ -8,7 +8,7 @@ use permanent_wave_gpu::MeasurementPath;
 /// driver. This ignored smoke route must never make ordinary HIP-feature test
 /// compilation select a device.
 #[test]
-#[ignore = "device: requires a ROCm gfx1030 device"]
+#[ignore = "slow: requires a ROCm gfx1030 device"]
 fn device_f7_wave_paths_match_their_structural_references() {
     for path in [
         MeasurementPath::F7LookupTableControl,

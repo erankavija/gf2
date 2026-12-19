@@ -124,7 +124,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(2))]
 
     #[test]
-    fn proptest_0749dbad_medium_f64_cascade_boundary(
+    fn proptest_medium_f64_cascade_boundary(
         m in prop_oneof![Just(1usize), Just(4), Just(17)],
         k in prop_oneof![Just(1usize), Just(17), Just(65)],
         n in prop_oneof![

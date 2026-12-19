@@ -47,21 +47,6 @@ impl TestVectorSet {
         })
     }
 
-    /// One test point of `reference`; an absent or unparsable file is a [`LoadError`].
-    #[allow(dead_code)]
-    pub fn load_test_point(
-        base_path: &Path,
-        reference: &str,
-        tp: &str,
-    ) -> Result<TestVectorFile, LoadError> {
-        let config_dir = base_path.join(format!("{}_CSP", reference));
-        let test_point_dir =
-            config_dir.join(format!("TestPoint{:0>2}", tp.trim_start_matches('0')));
-        let file_path = test_point_dir.join(format!("{}_TP{}_CSP.txt", reference, tp));
-
-        Ok(TestVectorFile::from_file(&file_path)?)
-    }
-
     fn load_test_point_optional(
         config_dir: &Path,
         reference: &str,

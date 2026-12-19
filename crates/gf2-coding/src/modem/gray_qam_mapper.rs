@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn test_map_bits_qpsk_matches_legacy_delta() {
+    fn test_map_bits_qpsk_matches_unit_delta() {
         let mapper = GrayQamMapper::from_preset_order(4);
         let delta = (0.5_f64).sqrt() as f32;
         // (bits_MSB_first, expected_I, expected_Q)

@@ -1540,7 +1540,7 @@ fn minimum_reading_refuses_logs_with_different_reference_builds() {
 }
 
 #[test]
-fn unit_records_without_pruning_still_parse_and_reuse_requires_equal_identity() {
+fn unit_records_without_pruning_parse_and_reuse_requires_equal_identity() {
     let h = Harness::new(Operation::Gemm);
     let path = write_minimum_log(
         &h,

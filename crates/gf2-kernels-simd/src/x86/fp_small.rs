@@ -1079,7 +1079,7 @@ mod tests {
     /// 256}` across every supported small prime. The oracle is the scalar
     /// computation of the non-AVX2 fallback.
     #[allow(clippy::wildcard_imports)]
-    mod proptest_sub_scaled_jit_52cce970 {
+    mod proptest_sub_scaled {
         use super::*;
         use proptest::prelude::*;
 
@@ -1087,7 +1087,7 @@ mod tests {
             #![proptest_config(ProptestConfig::with_cases(256))]
 
             #[test]
-            fn proptest_sub_scaled_matches_scalar_boundary_lengths_jit_52cce970(
+            fn proptest_sub_scaled_matches_scalar_boundary_lengths(
                 len in prop_oneof![
                     Just(0usize), Just(1), Just(15), Just(16), Just(17),
                     Just(63), Just(64), Just(65), Just(255), Just(256)
@@ -1125,7 +1125,7 @@ mod tests {
     }
 
     #[test]
-    fn sub_scaled_matches_scalar_boundary_lengths_jit_52cce970() {
+    fn sub_scaled_matches_scalar_boundary_lengths() {
         run_for_primes(|p| {
             let mu = barrett_mu_u16(p);
             for &len in &[0usize, 1, 15, 16, 17, 63, 64, 65, 255, 256] {
@@ -1230,7 +1230,7 @@ mod tests {
 
     /// `barrett_mu_u16` matches `⌊2¹⁶ / p⌋` for every supported prime.
     #[test]
-    fn sub_scaled_jit_52cce970_r1_mu_param_matches_barrett_constant() {
+    fn sub_scaled_r1_mu_param_matches_barrett_constant() {
         for &p in &[3u8, 5, 7, 11, 13, 17, 31, 127, 251] {
             assert_eq!(
                 barrett_mu_u16(p),

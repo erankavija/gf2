@@ -8,7 +8,7 @@ use permanent_wave_gpu::MeasurementPath;
 /// Release evidence invokes it directly; the normal fast tier never opts into
 /// this device-gated test.
 #[test]
-#[ignore = "device: requires a ROCm gfx1030 device"]
+#[ignore = "slow: requires a ROCm gfx1030 device"]
 fn device_f5_wave_paths_match_independent_structural_references() {
     MeasurementPath::F5ByteControl
         .device_batch_kernel()

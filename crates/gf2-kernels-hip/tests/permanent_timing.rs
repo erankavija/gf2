@@ -8,8 +8,12 @@ use gf2_kernels_hip::host::HipStream;
 use gf2_kernels_hip::permanent::{dispatch_permanent_batch_instrumented, PermanentField};
 
 #[test]
-#[ignore = "external: gfx1030 HIP device required for permanent event timing"]
+#[ignore = "slow: gfx1030 HIP device required for permanent event timing"]
 fn permanent_event_timing_reports_phase_spans() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping permanent_event_timing_reports_phase_spans: no usable GPU (device_mem_info failed)");
+        return;
+    }
     // n=16 has a substantial, known 2^16-step Gray walk per matrix without
     // making this device-only timing test impractically long.
     let n = 16usize;

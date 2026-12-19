@@ -366,7 +366,7 @@ mod tests {
         };
         ($name:ident, $n:expr, slow) => {
             #[test]
-            #[ignore = "sim: parallel vs serial cross-check (large n, 100 matrices) — slow, multi-minute runtime"]
+            #[ignore = "sim: parallel vs serial cross-check (large n, 100 matrices) — slow"]
             #[cfg(feature = "test-support")]
             fn $name() {
                 let n = $n;
@@ -404,7 +404,7 @@ mod tests {
     macro_rules! large_n_parallel_cross_check {
         ($name:ident, $n:expr, $trials:expr, $seed_salt:expr) => {
             #[test]
-            #[ignore = "sim: parallel vs serial cross-check (large n, 10 matrices) — slow, multi-minute runtime"]
+            #[ignore = "sim: parallel vs serial cross-check (large n, 10 matrices) — slow"]
             #[cfg(feature = "test-support")]
             fn $name() {
                 let n = $n;
@@ -446,7 +446,7 @@ mod tests {
     macro_rules! determinism_test {
         ($name:ident, $num_threads:expr) => {
             #[test]
-            #[ignore = "sim: determinism test across thread counts at n=24 — slow, multi-minute runtime"]
+            #[ignore = "sim: determinism test across thread counts at n=24 — slow"]
             #[cfg(feature = "test-support")]
             fn $name() {
                 const N: usize = 24;

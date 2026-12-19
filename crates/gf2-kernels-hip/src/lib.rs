@@ -972,8 +972,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "external: gfx1030 device required"]
+    #[ignore = "slow: gfx1030 device required"]
     fn test_gpu_bcjr_hamming74_noiseless() {
+        if crate::host::device_mem_info().is_err() {
+            eprintln!("skipping test_gpu_bcjr_hamming74_noiseless: no usable GPU (device_mem_info failed)");
+            return;
+        }
         let h_cols = hamming74_h_cols();
         let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8).unwrap();
 
@@ -1002,8 +1006,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "external: gfx1030 device required"]
+    #[ignore = "slow: gfx1030 device required"]
     fn test_gpu_bcjr_batch_multiple() {
+        if crate::host::device_mem_info().is_err() {
+            eprintln!(
+                "skipping test_gpu_bcjr_batch_multiple: no usable GPU (device_mem_info failed)"
+            );
+            return;
+        }
         let h_cols = hamming74_h_cols();
         let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8).unwrap();
 
@@ -1022,8 +1032,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "external: gfx1030 device required"]
+    #[ignore = "slow: gfx1030 device required"]
     fn test_gpu_bcjr_empty_batch() {
+        if crate::host::device_mem_info().is_err() {
+            eprintln!("skipping test_gpu_bcjr_empty_batch: no usable GPU (device_mem_info failed)");
+            return;
+        }
         let h_cols = hamming74_h_cols();
         let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8).unwrap();
 
@@ -1034,8 +1048,12 @@ mod tests {
 
     #[cfg(feature = "hip")]
     #[test]
-    #[ignore = "external: gfx1030 device required"]
+    #[ignore = "slow: gfx1030 device required"]
     fn test_demap_on_stream_matches_default_stream() {
+        if crate::host::device_mem_info().is_err() {
+            eprintln!("skipping test_demap_on_stream_matches_default_stream: no usable GPU (device_mem_info failed)");
+            return;
+        }
         use crate::host::HipStream;
 
         let pam_levels: Vec<f32> = vec![-3.0, -1.0, 1.0, 3.0]

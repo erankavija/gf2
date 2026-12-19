@@ -240,10 +240,7 @@ fn test_distinct_frames_differ() {
         .iter()
         .zip(b1.i[0].iter())
         .any(|(a, b)| a.to_bits() != b.to_bits());
-    assert!(
-        any_differ,
-        "frames 0 and 1 produced identical I outputs — seek bug"
-    );
+    assert!(any_differ, "frames 0 and 1 produced identical I outputs");
 }
 
 #[test]

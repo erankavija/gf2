@@ -1580,7 +1580,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: BER simulation BG1(4096,3249) at 8dB; large code exceeds 5s"]
+    #[ignore = "slow: BER simulation BG1(4096,3249) at 8dB on a large code"]
     fn test_ber_bg1_4096_3249_8db() {
         ber_acceptance(1, 4096, 3249, 8.0, 1e-2, 5, "BG1 (4096,3249) @ 8dB");
     }

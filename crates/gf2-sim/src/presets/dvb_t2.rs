@@ -400,12 +400,12 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_accepts_six_in_scope_modcods() {
+    fn test_validate_accepts_six_supported_modcods() {
         for rate in [CodeRate::Rate1_2, CodeRate::Rate2_3, CodeRate::Rate3_4] {
             for modulation in [DvbT2Modulation::Qam16, DvbT2Modulation::Qam64] {
                 assert!(
                     Modcod::Normal { rate, modulation }.validate().is_ok(),
-                    "{rate:?}/{modulation:?} must be in scope"
+                    "{rate:?}/{modulation:?} must be supported"
                 );
             }
         }

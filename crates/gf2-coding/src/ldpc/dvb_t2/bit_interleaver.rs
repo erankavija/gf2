@@ -110,10 +110,10 @@ impl InterleaverConfig {
             (CodeRate::Rate1_2 | CodeRate::Rate2_3 | CodeRate::Rate3_4, _) => {}
             (CodeRate::Rate3_5, FrameSize::Normal) => {}
             (CodeRate::Rate3_5, FrameSize::Short) => {
-                panic!("DvbT2BitInterleaver: Rate3_5 Short frame is not in scope")
+                panic!("DvbT2BitInterleaver: Rate3_5 Short frame is unsupported")
             }
             (other, _) => panic!(
-                "DvbT2BitInterleaver: code rate {:?} is not in scope \
+                "DvbT2BitInterleaver: code rate {:?} is unsupported \
                  (supported: Rate1_2, Rate2_3, Rate3_4, Rate3_5 Normal)",
                 other
             ),
@@ -683,7 +683,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "not in scope")]
+    #[should_panic(expected = "unsupported")]
     fn test_out_of_scope_rate_panics() {
         let modcod = DvbT2Modcod::new(FrameSize::Normal, CodeRate::Rate4_5, DvbT2Modulation::Qam16);
         DvbT2BitInterleaver::new(modcod);
