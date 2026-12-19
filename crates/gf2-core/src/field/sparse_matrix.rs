@@ -15,6 +15,8 @@ use crate::matrix_like::MatrixLike;
 
 #[cfg(not(verify_lean))]
 mod convolution;
+#[cfg(not(verify_lean))]
+mod packed_matmul;
 
 use super::panel_gemm::WorkspacePart;
 
@@ -259,6 +261,43 @@ trait PairProducts<F> {
     fn product(&self, left: &Self::Left, b: usize) -> F;
 }
 
+trait RowSums<F> {
+    type Left;
+    fn left(&self, a: usize) -> Self::Left;
+    fn add(&mut self, left: &Self::Left, b: usize, column: usize);
+    fn take(&mut self, column: usize) -> F;
+}
+
+struct FieldSums<P, F> {
+    pairs: P,
+    sums: Vec<Option<F>>,
+}
+
+impl<F: FiniteField, P: PairProducts<F>> RowSums<F> for FieldSums<P, F> {
+    type Left = P::Left;
+
+    #[inline]
+    fn left(&self, a: usize) -> Self::Left {
+        self.pairs.left(a)
+    }
+
+    #[inline]
+    fn add(&mut self, left: &Self::Left, b: usize, column: usize) {
+        let product = self.pairs.product(left, b);
+        let slot = &mut self.sums[column];
+        if let Some(sum) = slot {
+            *sum += &product;
+        } else {
+            *slot = Some(product);
+        }
+    }
+
+    #[inline]
+    fn take(&mut self, column: usize) -> F {
+        self.sums[column].take().expect("touched column")
+    }
+}
+
 /// Field multiplication of the stored values.
 struct NativePairs<'a, F> {
     a: &'a [F],
@@ -341,6 +380,39 @@ pub(crate) mod log_products {
     pub(super) struct MatrixLogs {
         tables: Arc<PackedPowers>,
         values: Vec<u16>,
+    }
+
+    #[cfg(not(verify_lean))]
+    struct PowerSums<'a, C> {
+        left: &'a MatrixLogs,
+        right: &'a MatrixLogs,
+        sums: Vec<u64>,
+        lanes: PackedLanes,
+        codec: C,
+    }
+
+    #[cfg(not(verify_lean))]
+    impl<F: FiniteField, C: PowerCoordinates<F>> RowSums<F> for PowerSums<'_, C> {
+        type Left = u32;
+
+        #[inline]
+        fn left(&self, a: usize) -> u32 {
+            u32::from(self.left.values[a])
+        }
+
+        #[inline]
+        fn add(&mut self, &left: &u32, b: usize, column: usize) {
+            self.sums[column] += self
+                .left
+                .tables
+                .product(left, u32::from(self.right.values[b]));
+        }
+
+        #[inline]
+        fn take(&mut self, column: usize) -> F {
+            self.codec
+                .fixed_element(std::mem::take(&mut self.sums[column]), self.lanes)
+        }
     }
 
     /// Products of nonzero values through one decoded period of generator powers.
@@ -576,6 +648,64 @@ pub(crate) mod log_products {
             false
         }
 
+        fn pair_logs<'a>(
+            &'a self,
+            other: &'a Self,
+            codec: &impl PowerCoordinates<F>,
+        ) -> Option<(&'a MatrixLogs, &'a MatrixLogs)> {
+            let left = self.matrix_logs(codec)?;
+            let right = match other.cached_logs() {
+                Some(cached) => cached.as_ref()?,
+                None => {
+                    with_coordinates!(coordinates(other.values.first()?)?, |right_codec| other
+                        .matrix_logs(&right_codec))?
+                }
+            };
+            if !Arc::ptr_eq(&left.tables, &right.tables) {
+                return None;
+            }
+            Some((left, right))
+        }
+
+        // A fitting power table supplies the polynomial products already
+        // folded, leaving a single packed addition per pair.
+        pub(super) fn packed_power_matmul(&self, other: &Self) -> Option<Self> {
+            let witness = self.log_witness()?;
+            with_coordinates!(coordinates(witness)?, |codec| self
+                .packed_power_matmul_with(other, codec))
+        }
+
+        fn packed_power_matmul_with(
+            &self,
+            other: &Self,
+            codec: impl PowerCoordinates<F>,
+        ) -> Option<Self> {
+            let q = codec.presentation().small_order()? as usize;
+            if !self.matmul_pairs_amortise(other, q - 1) {
+                return None;
+            }
+            let (left, right) = self.pair_logs(other, &codec)?;
+            if self
+                .row_ptr
+                .windows(2)
+                .any(|r| r[1] - r[0] > left.tables.chunk)
+            {
+                return None;
+            }
+            let lanes = PackedLanes::new(self.values[0].extension_degree());
+            Some(self.matmul_rows(
+                other,
+                0..self.rows,
+                PowerSums {
+                    left,
+                    right,
+                    sums: vec![0; other.cols],
+                    lanes,
+                    codec,
+                },
+            ))
+        }
+
         pub(super) fn table_matmul(&self, other: &Self) -> Option<Self> {
             use crate::tuning::SparseMatmulRoute;
             let selectors = crate::tuning::active();
@@ -611,17 +741,7 @@ pub(crate) mod log_products {
             {
                 return None;
             }
-            let left = self.matrix_logs(&codec)?;
-            let right = match other.cached_logs() {
-                Some(cached) => cached.as_ref()?,
-                None => {
-                    with_coordinates!(coordinates(other.values.first()?)?, |right_codec| other
-                        .matrix_logs(&right_codec))?
-                }
-            };
-            if !Arc::ptr_eq(&left.tables, &right.tables) {
-                return None;
-            }
+            let (left, right) = self.pair_logs(other, &codec)?;
             let tables = &left.tables;
             let powers: Vec<F> =
                 if codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient {
@@ -1011,9 +1131,25 @@ pub(crate) mod log_products {
                 assert!(a.cached_logs().is_some_and(Option::is_some));
                 assert!(!table_taken(&a, &b));
             },
-            matmul_auto_amortisation,
+            matmul_auto_prefers_bounded_odd_digits,
             {
                 install_matmul(tuning::SparseMatmulRoute::Auto, usize::MAX);
+                let [a, b] = column_times_row(&ConstQuotient::<5, Gf243>::one(), 257);
+                assert!(!table_taken(&a, &b));
+                assert!(a.cached_logs().is_some_and(Option::is_some));
+                assert!(b.cached_logs().is_some_and(Option::is_some));
+            },
+            matmul_auto_amortisation,
+            {
+                let mut selectors = CoreSelectors::CONSERVATIVE;
+                selectors.extension_field = selectors
+                    .extension_field
+                    .with_log_table_bytes(usize::MAX)
+                    .with_sparse_convolution(false);
+                tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                    selectors,
+                )))
+                .unwrap();
                 // Periods 242 and 255 first amortise at 244 and 257 rows.
                 assert_eq!(quotient_routes(243), [false, false]);
                 assert_eq!(quotient_routes(244), [true, false]);
@@ -1707,9 +1843,23 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// # Complexity
     ///
-    /// `O(Σ_i Σ_{k ∈ row_i(A)} nnz(row_k(B)))` field operations, plus a
-    /// sort of each output row's column indices and one `O(B.cols)` scatter
-    /// buffer. Eligible small extensions of order q with drop-free elements
+    /// `O(Σ_i Σ_{k ∈ row_i(A)} nnz(row_k(B)))` field operations and
+    /// `O(B.cols)` scatter slots per worker. A row scans its column bitmap
+    /// when it visits at least one pair per word. Lighter rows sort the
+    /// touched columns.
+    ///
+    /// By default odd prime-base quotients pack centered coefficients into
+    /// one signed word per nonzero. Each convolution digit must fit its
+    /// share of the word and each column's sums through polynomial reduction
+    /// must fit signed 32-bit slots. Otherwise the carrier multiplies each
+    /// pair. Convolution can partition rows across the active Rayon pool.
+    /// When a packed power table fits the budget, the pair count covers
+    /// its setup and each left row fits the packed lanes, the product
+    /// accumulates the table's packed digits directly.
+    ///
+    /// For other presentations or with
+    /// [convolution disabled](crate::tuning::ExtensionFieldSelectors::with_sparse_convolution),
+    /// eligible small extensions of order q with drop-free elements
     /// can replace each multiplication by one lookup in q − 1 decoded
     /// generator powers, using the CSR logs and field tables described by
     /// [`Self::matvec`]. Their footprint, about q·(18 + `size_of::<F>()`) bytes,
@@ -1750,9 +1900,16 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return Self::zeros(self.rows, other.cols);
         }
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.table_matmul(other) {
+        if let Some(product) = self
+            .packed_matmul(other)
+            .or_else(|| self.table_matmul(other))
+        {
             return product;
         }
+        self.matmul_generic(other)
+    }
+
+    fn matmul_generic(&self, other: &Self) -> Self {
         self.matmul_with(
             other,
             NativePairs {
@@ -1765,62 +1922,73 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// The CSR scatter of [`Self::matmul`] for nonempty output shapes.
     #[inline]
     fn matmul_with(&self, other: &Self, pairs: impl PairProducts<F>) -> Self {
-        let out_rows = self.rows;
-        let out_cols = other.cols;
-        let mut row_ptr = Vec::with_capacity(out_rows + 1);
-        let mut col_idx: Vec<usize> = Vec::new();
-        let mut values: Vec<F> = Vec::new();
-        row_ptr.push(0);
+        self.matmul_rows(
+            other,
+            0..self.rows,
+            FieldSums {
+                pairs,
+                sums: vec![None; other.cols],
+            },
+        )
+    }
 
-        let mut accum: Vec<Option<F>> = vec![None; out_cols];
-
-        for r in 0..out_rows {
-            let a_start = self.row_ptr[r];
-            let a_end = self.row_ptr[r + 1];
-            let row_start = col_idx.len();
-
-            for (ka, &k) in (a_start..a_end).zip(&self.col_idx[a_start..a_end]) {
-                let a_rk = pairs.left(ka);
-
-                let b_start = other.row_ptr[k];
-                let b_end = other.row_ptr[k + 1];
-                for (kb, &c) in (b_start..b_end).zip(&other.col_idx[b_start..b_end]) {
-                    let prod = pairs.product(&a_rk, kb);
-                    let slot = &mut accum[c];
-                    if let Some(value) = slot {
-                        *value += &prod;
-                    } else {
-                        *slot = Some(prod);
-                        col_idx.push(c);
+    #[inline]
+    fn matmul_rows(
+        &self,
+        other: &Self,
+        rows: std::ops::Range<usize>,
+        mut sums: impl RowSums<F>,
+    ) -> Self {
+        let mut output = Self::zeros(rows.len(), other.cols);
+        let mut touched = vec![0u64; other.cols.div_ceil(u64::BITS as usize)];
+        let mut list = Vec::new();
+        for (r, row) in rows.enumerate() {
+            let start = self.row_ptr[row];
+            let keys = &self.col_idx[start..self.row_ptr[row + 1]];
+            // Scan the bitmap if it costs at most one word per visited pair.
+            let pairs = keys.iter().fold(0usize, |n, &k| {
+                n.saturating_add(other.row_ptr[k + 1] - other.row_ptr[k])
+            });
+            let scan = pairs >= touched.len();
+            for (a, &k) in (start..).zip(keys) {
+                let left = sums.left(a);
+                let range = other.row_ptr[k]..other.row_ptr[k + 1];
+                for (b, &c) in range.clone().zip(&other.col_idx[range]) {
+                    sums.add(&left, b, c);
+                    let word = &mut touched[c >> 6];
+                    let bit = 1u64 << (c & 63);
+                    if !scan && *word & bit == 0 {
+                        list.push(c);
                     }
+                    *word |= bit;
                 }
             }
 
-            col_idx[row_start..].sort_unstable();
-            col_idx
-                .extract_if(row_start.., |c| {
-                    let v = accum[*c]
-                        .take()
-                        .expect("scattered column has a partial sum");
-                    if v.is_zero() {
-                        true
-                    } else {
-                        values.push(v);
-                        false
+            let mut emit = |c| {
+                let value = sums.take(c);
+                if !value.is_zero() {
+                    output.col_idx.push(c);
+                    output.values.push(value);
+                }
+            };
+            if scan {
+                for (i, word) in touched.iter_mut().enumerate() {
+                    let mut bits = std::mem::take(word);
+                    while bits != 0 {
+                        emit((i << 6) + bits.trailing_zeros() as usize);
+                        bits &= bits - 1;
                     }
-                })
-                .for_each(drop);
-            row_ptr.push(values.len());
+                }
+            } else {
+                list.sort_unstable();
+                for c in list.drain(..) {
+                    touched[c >> 6] = 0;
+                    emit(c);
+                }
+            }
+            output.row_ptr[r + 1] = output.values.len();
         }
-
-        Self {
-            products: Default::default(),
-            rows: out_rows,
-            cols: out_cols,
-            row_ptr,
-            col_idx,
-            values,
-        }
+        output
     }
 
     /// Computes the reduced row-echelon form via sparse Gauss–Jordan

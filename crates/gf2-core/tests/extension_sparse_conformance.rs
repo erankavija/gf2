@@ -151,7 +151,7 @@ fn matmul_conformance<F: FieldIdentity>(zero: &F) {
             for cols in ORDERS {
                 let b = right(inner, cols);
                 assert_matmul(&a, &b);
-                // The repeated call reuses both operands' cached logs.
+                // Repeat with any operand caches warm.
                 assert_matmul(&a, &b);
             }
             if rows == inner {
@@ -655,6 +655,71 @@ impl ConstQuotientConfig<8> for Gf7D8 {
 }
 type Octic = ConstQuotient<8, Gf7D8>;
 
+// For x² + 1 and p ≡ 3 mod 4, both the largest convolution digit
+// and the folded bound are 2 floor(p/2)².
+struct Gaussian<const P: u64>;
+impl<const P: u64> ConstQuotientConfig<2> for Gaussian<P> {
+    type BaseField = Fp<P>;
+    const MODULUS: [Fp<P>; 2] = [Fp::new(1), Fp::new(0)];
+}
+
+fn centred_products<F: FieldIdentity>(zero: F, overlap: usize) {
+    let mid = zero.characteristic() / 2;
+    let x = zero
+        .from_prime_coords(&vec![mid; zero.extension_degree()])
+        .unwrap();
+    let y = -x.clone();
+    let singleton = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x.clone())]);
+    assert_matmul(&singleton, &singleton);
+    let a = SparseFieldMatrix::from_triplets(
+        7,
+        overlap,
+        (0..overlap)
+            .flat_map(|k| [(0, k, x.clone()), (5, k, x.clone()), (6, k, y.clone())])
+            .chain([
+                (1, 0, y.clone()),
+                (3, 0, x.clone()),
+                (3, 1, y.clone()),
+                (4, 1, x.clone()),
+            ]),
+    );
+    let b = SparseFieldMatrix::from_triplets(
+        overlap,
+        1025,
+        (0..overlap)
+            .flat_map(|k| [(k, 0, x.clone()), (k, 1024, y.clone())])
+            .chain((1..=64).map(|c| (0, c, if c % 2 == 0 { x.clone() } else { y.clone() }))),
+    );
+    assert_matmul(&a, &b);
+}
+
+#[test]
+fn centred_matmul_bounds_and_cancellation() {
+    fn both<const D: usize, C: ConstQuotientConfig<D>>(overlap: usize) {
+        centred_products(ConstQuotient::<D, C>::zero(), overlap);
+        centred_products(
+            ConstQuotient::<D, C>::runtime_field()
+                .unwrap()
+                .element(vec![])
+                .unwrap(),
+            overlap,
+        );
+    }
+    // Each 12-bit power lane reserves one reduced partial sum.
+    both::<5, Gf243>(2046);
+    both::<5, Gf243>(2047);
+    both::<2, Gf49A>(11);
+    both::<3, Gf343>(11);
+    both::<8, Gf7D8>(11);
+    both::<2, Gf961>(11);
+    // Four maximal products fit in i32, the fifth exceeds it.
+    both::<2, Gaussian<32719>>(4);
+    both::<2, Gaussian<32719>>(5);
+    // The signed digit needs 32 and 33 bits respectively.
+    both::<2, Gaussian<65519>>(2);
+    both::<2, Gaussian<65539>>(2);
+}
+
 #[test]
 fn packed_convolution_sparse_products() {
     conformance(Octic::zero(), false);
@@ -680,6 +745,8 @@ fn packed_convolution_sparse_products() {
     let a = SparseFieldMatrix::from_triplets(1, 2, [(0, 0, x.clone())]);
     let unused = other.element(vec![Fp::new(1)]).unwrap();
     let product = x.clone() * &x;
+    let b = SparseFieldMatrix::from_triplets(2, 1, [(0, 0, x.clone()), (1, 0, unused.clone())]);
+    assert_matmul(&a, &b);
     let rhs: FieldVec<_> = vec![x.clone(), unused.clone()].into();
     assert_eq!(a.matvec(&rhs).as_slice(), std::slice::from_ref(&product));
     let mut rhs = FieldMatrix::from_rows(vec![

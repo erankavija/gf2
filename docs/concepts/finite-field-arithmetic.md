@@ -313,11 +313,26 @@ across all basis columns.
 Sparse matrix-vector and sparse-times-dense products use admitted log tables
 with packed prime-coordinate sums. Sparse-times-dense column blocks are
 sized from the remaining table budget and private L1 data cache.
-Sparse-times-sparse products can look up decoded generator powers for
-drop-free elements when the enlarged table fits the budget. The default
-uses that route once the number of visited pairs covers the uncached input
-logs and the $q-1$ decoded powers for field order $q$. Otherwise the products
-use the carrier's arithmetic. Sparse RREF uses direct field products up to a
+
+Sparse-times-sparse products over odd prime-base quotients pack centered
+coefficients into signed words. For degree $n$ and prime $p$, the convolution
+bound $n\lfloor p/2\rfloor^2$ must fit the positive half of a digit of
+$\lfloor 64/n\rfloor$ bits. Each column accumulates the convolution before
+folding the high powers by the defining polynomial. The absolute bounds
+through this fold, multiplied by the row overlap, must fit signed 32-bit
+slots. If either bound fails the product uses the carrier's arithmetic.
+When the packed power table fits the budget, the pair count covers
+encoding and a full period, and each left row fits the power lanes,
+the accumulator adds packed powers with the polynomial already reduced.
+Both packed routes reduce the coefficient sums once per touched column.
+The output traversal scans a bitmap when the row visits at least one pair
+per bitmap word and sorts a list of touched columns for lighter rows.
+
+Other presentations and calls with convolution disabled can look up decoded
+generator powers for drop-free elements when the enlarged table fits the
+budget. Automatic selection requires enough pairs to cover the uncached
+input logs and the $q-1$ decoded powers for field order $q$.
+Sparse RREF uses direct field products up to a
 configured absolute extension degree and offers the batch scaling hook
 above it.
 [`field::sparse_matrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)

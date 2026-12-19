@@ -1832,7 +1832,8 @@ impl PrimeRouteSelectors {
 /// Profiles encode it by its discriminant.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SparseMatmulRoute {
-    /// Use the decoded power table when the pair count is at least the
+    /// Use bounded packed convolution for odd prime-base quotients when enabled.
+    /// For other cases use the decoded power table when the pair count is at least the
     /// number of operand logs to encode plus the multiplicative period.
     #[default]
     Auto = 0,
@@ -1906,7 +1907,8 @@ impl ExtensionFieldSelectors {
     }
 
     /// Enables packed polynomial convolution for eligible CSR rows in forward
-    /// matvec and matmat. Small-field power tables take precedence.
+    /// matvec, matmat and automatic sparse matmul. Small-field power tables
+    /// take precedence for matvec and matmat.
     #[must_use]
     pub fn with_sparse_convolution(mut self, enabled: bool) -> Self {
         self.sparse_convolution = enabled;
@@ -1920,7 +1922,7 @@ impl ExtensionFieldSelectors {
 
     /// Sets the sparse-times-sparse product route. Every table route also
     /// requires an eligible field and a decoded power table within
-    /// [`Self::log_table_bytes`]; otherwise the generic route runs.
+    /// [`Self::log_table_bytes`]. A forced table falls back to generic arithmetic.
     #[must_use]
     pub fn with_sparse_matmul_route(mut self, route: SparseMatmulRoute) -> Self {
         self.sparse_matmul_route = route;

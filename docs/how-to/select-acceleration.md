@@ -130,7 +130,7 @@ field names.
 | Tile width in destination bytes for matrix transposes and prime-field byte packing | `GemmSelectors::with_transpose_tile_bytes` | `gemm.transpose_tile_bytes` |
 | Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
 | Packed log-table capacity and the panel product limit for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes`, `with_max_panel_base_products` | `extension_field.log_table_bytes`, `extension_field.max_panel_base_products` |
-| Packed polynomial convolution for forward sparse matvec and matmat | `ExtensionFieldSelectors::with_sparse_convolution` | `extension_field.sparse_convolution` |
+| Packed polynomial convolution for forward sparse matvec, matmat and automatic matmul | `ExtensionFieldSelectors::with_sparse_convolution` | `extension_field.sparse_convolution` |
 | Fixed-coordinate encoding for sparse matvec and fixed decoding for sparse matmat | `ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates`, `with_fixed_sparse_matmat_decode` | `extension_field.fixed_sparse_matvec_coordinates`, `extension_field.fixed_sparse_matmat_decode` |
 | Tower matrix presentation | `ExtensionFieldSelectors::with_tower_flat_route` | `extension_field.tower_flat_route` |
 | Sparse-times-sparse product route | `ExtensionFieldSelectors::with_sparse_matmul_route` | `extension_field.sparse_matmul_route` |
@@ -144,6 +144,9 @@ prime kernel’s lane width or sparse products at the available table budget.
 Set `log_table_bytes` to one byte to disable log-table admission, or to
 zero to use private L2. Set `max_panel_base_products` to zero to prefer a
 table dot whenever one is admitted. For sparse-times-sparse products,
+`SparseMatmulRoute::Auto` (profile value `0`) selects bounded packed
+convolution for odd prime-base quotients. Set `sparse_convolution` to
+false to use the automatic table and carrier arithmetic selection instead.
 `SparseMatmulRoute::Generic` (profile value `1`) forces arithmetic on
 carrier elements. `SparseMatmulRoute::Table` (profile value `2`) bypasses
 the pair-count threshold for eligible fields within the table budget.
