@@ -106,6 +106,15 @@ SplitMix64 outputs modulo the characteristic. The GF(2) fills differ.
 and `StdRng`. The M4RI harness takes one low bit per SplitMix64 output.
 Consequently a shared cell seed produces different GF(2) matrix entries.
 
+## Reference driver coverage
+
+The default and opt-in executable inventory is defined by the targets in
+[`reference/Makefile`](reference/Makefile). It covers dense prime-field
+drivers for FFLAS, FLINT, LinBox and NTL; dense binary-field drivers for
+M4RI, M4RIE and NTL GF(2^32); and sparse FFLAS and LinBox drivers. The
+remaining targets provide the dense seed probe, bit-polynomial and
+single-cell drivers, and smoke or cross-library checks.
+
 ## Coverage of `fflas_bench` and `m4ri_bench`
 
 | Operation              | Sizes (square)       | Fields                                       | Rank regimes        |

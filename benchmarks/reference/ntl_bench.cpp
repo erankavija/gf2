@@ -125,9 +125,9 @@ static void dump_matrix(const mat_zz_p& A) {
 // ----- GF(2^32) extension lane (jit:b13799ac) -----------------------------
 //
 // The Conway polynomial bits are pulled from the shared SSOT header
-// `gf2pow32_constants.h` so that this harness, `ntl_gf2pow32_smoke.cpp`,
-// and any future m=32 lane (m4rie/flint extension) all consume the same
-// constant. The header is drift-checked against
+// `gf2pow32_constants.h` so that this harness and
+// `ntl_gf2pow32_smoke.cpp` consume the same constant. The header is
+// drift-checked against
 // `crates/gf2-core/src/primitive_polys.rs::standard(32)` by
 // `crates/gf2-core/tests/gf2pow32_constant_drift.rs`.
 //
@@ -623,11 +623,9 @@ int main(int argc, char** argv) {
                           warmup, iters, dense_sizes, charpoly_sizes);
     }
 
-    // GF(2^32) extension lane (jit:b13799ac) — matmul only. Salt the
-    // master seed so the GF(2^32) stream is disjoint from every GF(p)
-    // stream above. The salt mirrors the `^0x33`/`^0x22`/`^0x11`
-    // pattern with a fresh nibble outside the existing run_field
-    // alphabet so future GF(p) cells can claim 0x44.../0x55... etc.
+    // GF(2^32) extension lane (jit:b13799ac) — matmul only. Its seed
+    // salt is distinct from the prime-field salts in
+    // `comparison-primes.inc`.
     run_gf2pow32(master_seed ^ 0x77ULL, warmup, iters, dense_sizes);
 
     return 0;

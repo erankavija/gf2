@@ -721,9 +721,7 @@ int main(int argc, char** argv) {
         return 0;
     }
 
-    /* Sizes 64..1024 for the dense sweep + 4096 for matmul only.
-     * Echelonize / pluq / invert / solve at 4096 are deferred to T2 to
-     * keep the wall-clock budget of T1 reasonable. */
+    /* Matmul includes 4096; the other dense operations end at 1024. */
     static const rci_t MATMUL_SIZES[]   = {64, 256, 1024, 4096};
     static const rci_t ECHELON_SIZES[]  = {64, 256, 1024};
     /* PLUQ / Invert / Solve sizes (issue 5dea7457). */
