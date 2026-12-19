@@ -295,7 +295,7 @@ impl<V: UintExt> Gf2mField_<V> {
             && (primitive_poly >> m as u32) == V::ONE)
             .then(|| {
                 gf2_kernels_simd::gf2m::WordModulus::new(
-                    primitive_poly.as_u64_truncated(),
+                    primitive_poly.as_u64_truncated() ^ (1 << m),
                     m as u32,
                 )
             });
@@ -1836,7 +1836,9 @@ impl<V: UintExt> Gf2mElement_<V> {
 
     /// Writes the CSR product into `out` in the field of its first entry,
     /// keeping each destination's handle as the per-entry path does with its
-    /// zero-filled buffer.
+    /// zero-filled buffer. Declines when the stored coefficients carry
+    /// different descriptor handles, whose rows the per-entry path gives
+    /// their own coefficients' descriptors.
     fn word_csr(
         row_ptr: &[usize],
         cols: &[usize],
@@ -1848,6 +1850,11 @@ impl<V: UintExt> Gf2mElement_<V> {
         let Some(context) = out.first().cloned() else {
             return false;
         };
+        if let Some(first) = values.first() {
+            if !values.iter().all(|v| Arc::ptr_eq(&v.params, &first.params)) {
+                return false;
+            }
+        }
         let Some(dot) = context.word_dot() else {
             return false;
         };

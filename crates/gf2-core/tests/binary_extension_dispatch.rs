@@ -1,7 +1,10 @@
 use gf2_core::bench_seed::{
     field_matrix_from_seed, field_matrix_with_rank_from_seed, gf2m_wide_1_matrix_from_seed,
 };
-use gf2_core::field::axiom_tests::test_const_field_axioms;
+use gf2_core::field::axiom_tests::{
+    gf2m_wide_strategy, test_const_field_axioms, test_const_field_axioms_with_cases,
+    test_field_axioms_with_cases,
+};
 use gf2_core::field::matrix::{
     gemm, gemm_axpy_into_view_with_panel_threshold, gemm_axpy_route, last_gemm_axpy_dispatch_route,
     FieldMatrix, GemmAxpyRoute, UnitDiag,
@@ -10,6 +13,7 @@ use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::ple::{
     max_effective_panel_dispatch_cols, reset_max_effective_panel_dispatch_cols,
 };
+use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
 use gf2_core::field::{FieldVec, FiniteField, PlePanelLane};
 use gf2_core::gf2m::{
@@ -17,6 +21,7 @@ use gf2_core::gf2m::{
     Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
     ScalarDispatch,
 };
+use gf2_core::gf2m::{take_last_word_dot_lane, WordDotLane};
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 use proptest::prelude::*;
 
@@ -1273,4 +1278,146 @@ fn quartic_unchecked_views_reuse_storage() {
     let elements = F::from_byte_vec_unchecked(bytes);
     assert_eq!(F::as_byte_slice(&elements).as_ptr(), ptr);
     assert_eq!(F::into_byte_vec(elements), [0, 9, 15]);
+}
+
+type Degree31 = BinaryModulus<31, 0b1001>;
+type Degree63 = BinaryModulus<63, 0b11>;
+type Degree64 = BinaryModulus<64, 0x1b>;
+
+/// A binary modulus `x^DEGREE + LOW` on two words.
+struct TwoWordModulus<const DEGREE: usize, const LOW: u64>;
+
+impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<2> for TwoWordModulus<DEGREE, LOW> {
+    const M: usize = DEGREE;
+    const MODULUS: [u64; 2] = [LOW, 0];
+}
+
+/// Uniform elements of a run-time field of degree at most 64.
+fn runtime_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
+    let field = field.clone();
+    let mask = u64::MAX >> (64 - field.degree());
+    any::<u64>()
+        .prop_map(move |v| field.element(v & mask))
+        .boxed()
+}
+
+/// Primitive trinomials and pentanomials at degrees 2, 16 (the fixture
+/// modulus of the binary comparison), 31, 63 and 64, and degrees 127 and 128
+/// on two words.
+#[test]
+fn field_laws_and_product_sums_at_word_degrees() {
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, BinaryModulus<2, 0b11>>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree16>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, ScalarDispatch<Degree16>>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree31>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree63>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree64>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, ScalarDispatch<Degree64>>(), 2, 200);
+    test_const_field_axioms_with_cases(
+        gf2m_wide_strategy::<2, TwoWordModulus<127, 0b11>>(),
+        2,
+        100,
+    );
+    test_const_field_axioms_with_cases(
+        gf2m_wide_strategy::<2, TwoWordModulus<128, 0x87>>(),
+        2,
+        100,
+    );
+}
+
+/// The run-time carrier at degrees 31, 33 and 63, and at degree 16 without
+/// tables under scalar dispatch.
+#[test]
+fn runtime_field_laws_and_product_sums_at_word_degrees() {
+    for (m, low) in [(31, 0b1001u64), (33, 1 << 13 | 1), (63, 0b11)] {
+        let field = Gf2mField::new(m, 1 << m | low);
+        test_field_axioms_with_cases(runtime_strategy(&field), 2, 200);
+    }
+    let field = Gf2mField::new(16, 1 << 16 | 0x2d).with_scalar_dispatch(true);
+    test_field_axioms_with_cases(runtime_strategy(&field), 2, 200);
+}
+
+/// Sparse matrix-vector and sparse-times-dense products and dense
+/// matrix-vector products over `F` of degree `m` take the one-word
+/// delayed-reduction route on `lane`, or on either lane when `lane` is `None`.
+fn check_word_route<F: FiniteField>(
+    m: usize,
+    element: impl Fn(u64) -> F,
+    lane: Option<WordDotLane>,
+) {
+    let (rows, cols) = (3, 5);
+    let entry = |i: usize| element(i as u64 * 0x9e37 + 1);
+    let triplets = (0..rows * cols)
+        .filter(|k| k % 3 != 1)
+        .map(|k| (k / cols, k % cols, entry(k)));
+    let sparse = SparseFieldMatrix::from_triplets(rows, cols, triplets);
+    let dense = FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect());
+    let x: FieldVec<F> = (0..cols).map(|i| entry(i + 7)).collect();
+    let b = FieldMatrix::from_row_major(cols, 2, (0..2 * cols).map(|i| entry(i + 3)).collect());
+    let check = |what: &str| {
+        let taken = take_last_word_dot_lane();
+        assert!(
+            taken.is_some(),
+            "degree {m}, {what}: the one-word route was not taken"
+        );
+        if lane.is_some() {
+            assert_eq!(taken, lane, "degree {m}, {what}");
+        }
+    };
+    take_last_word_dot_lane();
+    let _ = sparse.matvec(&x);
+    check("sparse matvec");
+    let _ = sparse.matmat(&b);
+    check("sparse matmat");
+    let _ = dense.matvec(&x);
+    check("dense matvec");
+}
+
+/// Degrees above 16, where packed log tables leave sparse products to the
+/// native routes.
+#[test]
+fn public_products_take_the_word_route() {
+    fn check<C: Gf2mWideConfig<1>>() {
+        check_word_route(C::M, Gf2mWide::<1, C>::from_u64, None);
+        check_word_route(
+            C::M,
+            Gf2mWide::<1, ScalarDispatch<C>>::from_u64,
+            Some(WordDotLane::Portable),
+        );
+    }
+    check::<Degree31>();
+    check::<Degree63>();
+    check::<Degree64>();
+    for (m, low) in [(31, 0b1001u64), (33, 1 << 13 | 1), (63, 0b11)] {
+        let field = Gf2mField::new(m, 1 << m | low);
+        let mask = u64::MAX >> (64 - m);
+        check_word_route(m, |v| field.element(v & mask), None);
+        let scalar = field.with_scalar_dispatch(true);
+        check_word_route(m, |v| scalar.element(v & mask), Some(WordDotLane::Portable));
+    }
+}
+
+mod mixed_descriptors {
+    use super::*;
+
+    support::fresh_tuning_test!(sparse_products_keep_each_row_descriptor, {
+        // Without packed log tables the products reach the native routes.
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        let plain = Gf2mField::new(8, 0x11d);
+        let tabled = plain.clone().with_tables();
+        let a = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, plain.one()), (1, 1, tabled.one())]);
+        let ones: FieldVec<Gf2mElement> = vec![plain.one(), plain.one()].into();
+        let tables =
+            |v: &[Gf2mElement]| v.iter().map(|e| e.field().has_tables()).collect::<Vec<_>>();
+        assert_eq!(tables(a.matvec(&ones).as_slice()), [false, true], "matvec");
+        let b = FieldMatrix::from_row_major(2, 1, ones);
+        let product = a.matmat(&b);
+        let column: Vec<_> = (0..2).map(|r| product.get(r, 0).clone()).collect();
+        assert_eq!(tables(&column), [false, true], "matmat");
+    });
 }

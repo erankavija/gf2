@@ -2,6 +2,8 @@
 //! `clmul_u64` and the batch lanes return the unreduced product;
 //! `clmul_barrett_reduce` multiplies and reduces modulo a field polynomial.
 
+use crate::gf2m::WordModulus;
+
 /// Raw carry-less multiplication of two 64-bit GF(2) polynomials.
 ///
 /// Returns the full 128-bit product `a(x) * b(x)` with no modular reduction.
@@ -192,11 +194,17 @@ pub unsafe fn clmul_barrett_reduce(a: u64, b: u64, mu: u64, modulus: u64, degree
         return 0;
     }
     // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-    unsafe { barrett_reduce(clmul_u64(a, b), mu, modulus, degree) }
+    unsafe {
+        reduce_word(
+            clmul_u64(a, b),
+            WordModulus::from_leading(modulus, mu, degree),
+        )
+    }
 }
 
 /// Barrett reduction of a carry-less product, or a sum of products, of
-/// degree at most `2m - 2`, with the constants of [`clmul_barrett_reduce`].
+/// degree below `2m`, shared with the portable lane through
+/// [`WordModulus::reduce_with`].
 ///
 /// # Safety
 ///
@@ -204,27 +212,12 @@ pub unsafe fn clmul_barrett_reduce(a: u64, b: u64, mu: u64, modulus: u64, degree
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 #[inline]
-unsafe fn barrett_reduce(product: u128, mu: u64, modulus: u64, degree: u32) -> u64 {
-    if product >> degree == 0 {
-        return product as u64;
-    }
+unsafe fn reduce_word(sum: u128, modulus: WordModulus) -> u64 {
     // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-    let qp = unsafe {
-        let q = (clmul_u64((product >> degree) as u64, mu) >> degree) as u64;
-        clmul_u64(q, modulus)
-    };
-    let mut r = product ^ qp;
-    // Truncating the quotient leaves at most two multiples of the modulus.
-    if r >> degree != 0 {
-        r ^= modulus as u128;
-    }
-    if r >> degree != 0 {
-        r ^= modulus as u128;
-    }
-    (r as u64) & ((1u64 << degree) - 1)
+    modulus.reduce_with(sum, |a, b| unsafe { clmul_u64(a, b) })
 }
 
-/// [`barrett_reduce`] of a product held in an XMM register.
+/// [`reduce_word`] of a product held in an XMM register.
 ///
 /// # Safety
 ///
@@ -232,34 +225,29 @@ unsafe fn barrett_reduce(product: u128, mu: u64, modulus: u64, degree: u32) -> u
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 #[inline]
-unsafe fn reduce_lane(
-    product: core::arch::x86_64::__m128i,
-    mu: u64,
-    modulus: u64,
-    degree: u32,
-) -> u64 {
+unsafe fn reduce_lane(product: core::arch::x86_64::__m128i, modulus: WordModulus) -> u64 {
     use core::arch::x86_64::*;
     let lo = _mm_extract_epi64::<0>(product) as u64;
     let hi = _mm_extract_epi64::<1>(product) as u64;
     // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-    unsafe { barrett_reduce((hi as u128) << 64 | lo as u128, mu, modulus, degree) }
+    unsafe { reduce_word(((hi as u128) << 64) | lo as u128, modulus) }
 }
 
 /// Barrett-reduced `Σ word(a[i]) · word(b[i])` over one-word GF(2^m), with
-/// the carry-less products XORed unreduced and the constants of
-/// [`clmul_barrett_reduce`].
+/// the carry-less products XORed unreduced.
+///
+/// `a` and `b` have equal length; unequal lengths give an unspecified sum.
 ///
 /// # Safety
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features. Slice accesses are
-/// bounds-checked; the shorter slice bounds the sum.
+/// bounds-checked.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 pub unsafe fn dot_barrett<T>(
     a: &[T],
     b: &[T],
-    [mu, modulus]: [u64; 2],
-    degree: u32,
+    modulus: WordModulus,
     word: impl Fn(&T) -> u64,
 ) -> u64 {
     use core::arch::x86_64::*;
@@ -276,20 +264,19 @@ pub unsafe fn dot_barrett<T>(
         acc[0] = _mm_xor_si128(acc[0], _mm_clmulepi64_si128::<0>(lane(x), lane(y)));
     }
     // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-    unsafe { reduce_lane(_mm_xor_si128(acc[0], acc[1]), mu, modulus, degree) }
+    unsafe { reduce_lane(_mm_xor_si128(acc[0], acc[1]), modulus) }
 }
 
-/// Barrett-reduces a product sum with the constants of
-/// [`clmul_barrett_reduce`].
+/// Barrett-reduces a product sum of degree below `2m`.
 ///
 /// # Safety
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
-pub unsafe fn reduce_sum(sum: u128, [mu, modulus]: [u64; 2], degree: u32) -> u64 {
+pub unsafe fn reduce_sum(sum: u128, modulus: WordModulus) -> u64 {
     // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-    unsafe { barrett_reduce(sum, mu, modulus, degree) }
+    unsafe { reduce_word(sum, modulus) }
 }
 
 /// XORs the unreduced carry-less product `factor · word(x[i])` into
@@ -317,12 +304,14 @@ pub unsafe fn axpy_unreduced<T>(sums: &mut [u128], factor: u64, x: &[T], word: i
 
 /// Writes the `width` Barrett-reduced product sums of each CSR row of `A`
 /// times the row-major `rhs`, with the carry-less products of a row XORed
-/// unreduced and the constants of [`clmul_barrett_reduce`].
+/// unreduced, under the CSR shape contract of
+/// [`WordDot::csr`](crate::gf2m::WordDot::csr).
 ///
 /// # Safety
 ///
-/// Requires the PCLMULQDQ and SSE4.1 CPU features. `width` is nonzero and
-/// `out` holds `width` entries per row of `row_ptr`. Slice accesses are
+/// Requires the PCLMULQDQ and SSE4.1 CPU features. `width` is nonzero,
+/// `out` holds `width` entries per row of `row_ptr` and every column is
+/// below `rhs.len() / width`, so no row offset wraps. Slice accesses are
 /// bounds-checked.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
@@ -334,8 +323,7 @@ pub unsafe fn csr_barrett<T, O>(
     rhs: &[T],
     width: usize,
     out: &mut [O],
-    [mu, modulus]: [u64; 2],
-    degree: u32,
+    modulus: WordModulus,
     word: impl Fn(&T) -> u64,
     mut write: impl FnMut(&mut O, u64),
 ) {
@@ -349,7 +337,7 @@ pub unsafe fn csr_barrett<T, O>(
             let sums = unsafe { row_block::<8, T>(values, cols, rhs, width, j, &word) };
             for (cell, sum) in dst[j..j + 8].iter_mut().zip(sums) {
                 // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-                write(cell, unsafe { reduce_lane(sum, mu, modulus, degree) });
+                write(cell, unsafe { reduce_lane(sum, modulus) });
             }
             j += 8;
         }
@@ -357,9 +345,7 @@ pub unsafe fn csr_barrett<T, O>(
             // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
             let [sum] = unsafe { row_block::<1, T>(values, cols, rhs, width, j, &word) };
             // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-            write(&mut dst[j], unsafe {
-                reduce_lane(sum, mu, modulus, degree)
-            });
+            write(&mut dst[j], unsafe { reduce_lane(sum, modulus) });
             j += 1;
         }
     }

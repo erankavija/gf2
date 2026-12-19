@@ -571,7 +571,9 @@ fn check_mul_wide_consistency<F: FiniteField + Debug>(
 
 /// Dot products, dense and sparse matrix-vector products and a sparse
 /// matrix product equal the per-product sum for lengths 0, 1, 63, 64 and 65,
-/// with empty sparse rows. Hooks that reduce once per sum must agree with it.
+/// with empty sparse rows and a sparse row of exactly that many nonzeros.
+/// Hooks that reduce once per sum must agree with it. A field with a zero
+/// hint also multiplies a matrix of zero columns.
 fn check_product_sums<F: FiniteField + Debug>(
     runner: &mut TestRunner,
     strategy: &BoxedStrategy<F>,
@@ -588,6 +590,11 @@ fn check_product_sums<F: FiniteField + Debug>(
     runner
         .run(&(vectors.clone(), vectors), |(a, b)| {
             let zero = a[0].zero_like();
+            // Nonzero coefficients keep every sampled entry in the sparse row.
+            let a: Vec<F> = a
+                .into_iter()
+                .map(|v| if v.is_zero() { v.one_like() } else { v })
+                .collect();
             let sum = |n: usize, column: &dyn Fn(usize) -> F| {
                 (0..n).fold(zero.clone(), |acc, i| acc + a[i].clone() * column(i))
             };
@@ -598,7 +605,18 @@ fn check_product_sums<F: FiniteField + Debug>(
             let wide = FieldMatrix::from_row_major(LEN, WIDTH, FieldVec::from(wide));
             for n in [0, 1, 63, 64, 65] {
                 let expected = sum(n, &|i| b[i].clone());
-                if n > 0 {
+                if n == 0 {
+                    if let Some(zero) = F::zero_hint() {
+                        let empty =
+                            FieldMatrix::<F>::from_row_major(2, 0, FieldVec::from(Vec::new()));
+                        let product = empty.matvec(&FieldVec::from(Vec::new()));
+                        prop_assert_eq!(
+                            product.as_slice(),
+                            &[zero.clone(), zero][..],
+                            "dense matvec, inner dimension 0"
+                        );
+                    }
+                } else {
                     let (x, y) = (FieldVec::from(a[..n].to_vec()), b[..n].to_vec());
                     prop_assert_eq!(&x.dot_product(&FieldVec::from(y.clone())), &expected);
                     let dense = FieldMatrix::from_row_major(1, n, x).matvec(&FieldVec::from(y));
@@ -615,6 +633,7 @@ fn check_product_sums<F: FiniteField + Debug>(
                     LEN,
                     a[..n].iter().cloned().enumerate().map(|(i, v)| (1, i, v)),
                 );
+                prop_assert_eq!(sparse.nnz(), n, "sparse row weight");
                 let column = sparse.matvec(&FieldVec::from(b.clone()));
                 prop_assert_eq!(
                     column.as_slice(),
@@ -1052,82 +1071,6 @@ fn test_axioms_gf2m_wide_gf256_poly_11b() {
 #[test]
 fn test_axioms_gf2m_wide_gf256_poly_11d() {
     test_const_field_axioms(gf2m_wide_strategy::<1, Poly11d>(), 2);
-}
-
-/// A binary modulus `x^M + LOW` stored in `N` words, for the one- and
-/// two-word product-sum kernels at varied degrees.
-#[cfg(test)]
-struct BinaryModulus<const N: usize, const M: usize, const LOW: u64>;
-
-#[cfg(test)]
-impl<const N: usize, const M: usize, const LOW: u64> Gf2mWideConfig<N>
-    for BinaryModulus<N, M, LOW>
-{
-    const M: usize = M;
-    const MODULUS: [u64; N] = {
-        let mut words = [0; N];
-        words[0] = LOW;
-        words
-    };
-}
-
-/// Primitive trinomials and pentanomials at degrees 2, 16 (the fixture
-/// modulus of the binary comparison), 31, 63 and 64, where 64 is past the
-/// one-word kernel, and degrees 127 and 128 on two words.
-#[test]
-fn test_axioms_gf2m_wide_word_degrees() {
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<1, BinaryModulus<1, 2, 0b11>>(),
-        2,
-        200,
-    );
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<1, BinaryModulus<1, 16, 0x2d>>(),
-        2,
-        200,
-    );
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<1, crate::gf2m::ScalarDispatch<BinaryModulus<1, 16, 0x2d>>>(),
-        2,
-        200,
-    );
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<1, BinaryModulus<1, 31, 0b1001>>(),
-        2,
-        200,
-    );
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<1, BinaryModulus<1, 63, 0b11>>(),
-        2,
-        200,
-    );
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<1, BinaryModulus<1, 64, 0x1b>>(),
-        2,
-        200,
-    );
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<2, BinaryModulus<2, 127, 0b11>>(),
-        2,
-        100,
-    );
-    test_const_field_axioms_with_cases(
-        gf2m_wide_strategy::<2, BinaryModulus<2, 128, 0x87>>(),
-        2,
-        100,
-    );
-}
-
-/// The run-time carrier at degrees 31, 33 and 63, and at degree 16 without
-/// tables under scalar dispatch.
-#[test]
-fn test_gf2m_word_degrees_field_axioms() {
-    for (m, low) in [(31, 0b1001u64), (33, 1 << 13 | 1), (63, 0b11)] {
-        let field = Gf2mField::new(m, 1 << m | low);
-        test_field_axioms_with_cases(gf2m_strategy(&field), 2, 200);
-    }
-    let field = Gf2mField::new(16, 1 << 16 | 0x2d).with_scalar_dispatch(true);
-    test_field_axioms_with_cases(gf2m_strategy(&field), 2, 200);
 }
 
 /// Strategy that generates uniformly random [`QuadraticExt<C>`] values from a

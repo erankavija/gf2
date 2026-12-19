@@ -260,69 +260,84 @@ unsafe fn reduce_generic(lo: u64, hi: u64, m: usize, primitive_poly: u64) -> u64
     }
 }
 
-/// Barrett constants of a one-word modulus `P(x)` of degree `1 <= m <= 63`.
+/// Barrett constants of a one-word modulus `P(x) = x^m + low(x)` of degree
+/// `1 <= m <= 64`, with the leading term `x^m` implicit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WordModulus {
-    modulus: u64,
-    mu: u64,
+    low: u64,
+    /// `x^(2m) / P(x)` without its leading term `x^m`.
+    mu_low: u64,
     degree: u32,
 }
 
 impl WordModulus {
-    /// Derives `mu = x^(2m) / P(x)` for `modulus`, which includes its
-    /// leading term `x^m`.
+    /// Derives `mu = x^(2m) / P(x)` for `P(x) = x^degree + low(x)`.
     ///
     /// # Panics
     ///
-    /// Panics unless `1 <= degree <= 63` and the leading bit of `modulus` is
-    /// bit `degree`.
+    /// Panics unless `1 <= degree <= 64` and `low < 2^degree`.
     ///
     /// # Complexity
     ///
     /// O(m) for the polynomial long division.
-    pub const fn new(modulus: u64, degree: u32) -> Self {
+    pub const fn new(low: u64, degree: u32) -> Self {
         assert!(
-            degree >= 1 && degree <= 63 && modulus >> degree == 1,
-            "WordModulus: degree must be in 1..=63 with the leading bit of the modulus at it"
+            degree >= 1 && degree <= 64 && (degree == 64 || low >> degree == 0),
+            "WordModulus: degree must be in 1..=64 with the low terms below it"
         );
-        let mut remainder = 1u128 << (2 * degree);
-        let mut mu = 0u64;
-        let mut i = degree + 1;
+        // x^(2m) minus x^m · P(x), the quotient's leading term.
+        let mut remainder = (low as u128) << degree;
+        let mut mu_low = 0u64;
+        let mut i = degree;
         while i > 0 {
             i -= 1;
             if (remainder >> (degree + i)) & 1 == 1 {
-                mu |= 1 << i;
-                remainder ^= (modulus as u128) << i;
+                mu_low |= 1 << i;
+                remainder ^= (1 << (degree + i)) | ((low as u128) << i);
             }
         }
         Self {
-            modulus,
-            mu,
+            low,
+            mu_low,
             degree,
         }
     }
 
-    fn reduce_portable(self, product: u128) -> u64 {
+    /// The constants of [`crate::x86::clmul::clmul_barrett_reduce`]'s
+    /// `modulus` and `mu`, which carry their leading terms, for `degree <= 63`.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    pub(crate) const fn from_leading(modulus: u64, mu: u64, degree: u32) -> Self {
+        Self {
+            low: modulus ^ (1 << degree),
+            mu_low: mu ^ (1 << degree),
+            degree,
+        }
+    }
+
+    /// Reduces `sum`, of degree below `2m`, with the carry-less product
+    /// `clmul`. Below that degree the Barrett quotient is exact, so no
+    /// correction step follows; other sums give unspecified results.
+    #[inline(always)]
+    pub(crate) fn reduce_with(self, sum: u128, clmul: impl Fn(u64, u64) -> u128) -> u64 {
         let m = self.degree;
-        if product >> m == 0 {
-            return product as u64;
+        let high = (sum >> m) as u64;
+        if high == 0 {
+            return sum as u64;
         }
-        let q = (crate::clmul_u64_scalar((product >> m) as u64, self.mu) >> m) as u64;
-        let mut r = product ^ crate::clmul_u64_scalar(q, self.modulus);
-        // Truncating the quotient leaves at most two multiples of the modulus.
-        if r >> m != 0 {
-            r ^= u128::from(self.modulus);
-        }
-        if r >> m != 0 {
-            r ^= u128::from(self.modulus);
-        }
-        (r as u64) & ((1 << m) - 1)
+        // `high · mu / x^m`, with the leading term of `mu` contributing `high`.
+        let q = high ^ (clmul(high, self.mu_low) >> m) as u64;
+        // `sum + q · P` has degree below m, where `q · x^m` contributes nothing.
+        (sum as u64 ^ clmul(q, self.low) as u64) & (u64::MAX >> (64 - m))
+    }
+
+    fn reduce_portable(self, sum: u128) -> u64 {
+        self.reduce_with(sum, crate::clmul_u64_scalar)
     }
 }
 
-/// Product sums over one-word GF(2^m) that XOR unreduced carry-less products
-/// and Barrett-reduce each sum once. Reduction is linear over GF(2), so the
-/// result equals the sum of the reduced products.
+/// Product sums over one-word GF(2^m), `m <= 64`, that XOR unreduced
+/// carry-less products and Barrett-reduce each sum once. Reduction is linear
+/// over GF(2), so the result equals the sum of the reduced products.
 ///
 /// Words are field elements below `2^m`; other words give unspecified
 /// results. [`Self::new`] selects the PCLMULQDQ lane on an x86-64 host with
@@ -357,13 +372,8 @@ impl WordDot {
     pub fn reduce(self, sum: u128) -> u64 {
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
-            let WordModulus {
-                modulus,
-                mu,
-                degree,
-            } = self.modulus;
             // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
-            return unsafe { crate::x86::clmul::reduce_sum(sum, [mu, modulus], degree) };
+            return unsafe { crate::x86::clmul::reduce_sum(sum, self.modulus) };
         }
         self.modulus.reduce_portable(sum)
     }
@@ -401,13 +411,8 @@ impl WordDot {
         assert_eq!(a.len(), b.len(), "WordDot::dot: length mismatch");
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
-            let WordModulus {
-                modulus,
-                mu,
-                degree,
-            } = self.modulus;
             // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
-            return unsafe { crate::x86::clmul::dot_barrett(a, b, [mu, modulus], degree, word) };
+            return unsafe { crate::x86::clmul::dot_barrett(a, b, self.modulus, word) };
         }
         let sum = a.iter().zip(b).fold(0u128, |sum, (x, y)| {
             sum ^ crate::clmul_u64_scalar(word(x), word(y))
@@ -419,11 +424,17 @@ impl WordDot {
     /// `values`) and the row-major `rhs` of `width` columns through `write`,
     /// one reduction per output entry. An empty row writes zeros.
     ///
+    /// `A` has `row_ptr.len() - 1` rows; row `r` holds the entries
+    /// `row_ptr[r]..row_ptr[r + 1]` of `cols` and `values`, which have equal
+    /// length. `rhs` has `rhs.len() / width` rows, every column of `cols` is
+    /// below that count, and `out` has `width` entries per row of `A`. With
+    /// `width == 0` nothing is read.
+    ///
     /// # Panics
     ///
-    /// Panics if `out.len()` differs from `width` times the row count, if
-    /// `row_ptr` is not nondecreasing within `cols` and `values`, or if a
-    /// column indexes past `rhs`.
+    /// Panics if `out` has another length, if `cols` and `values` differ in
+    /// length, if a column of `cols` is not below the row count of `rhs`, or
+    /// if `row_ptr` is not nondecreasing within `cols`.
     ///
     /// # Complexity
     ///
@@ -442,19 +453,27 @@ impl WordDot {
         mut write: impl FnMut(&mut O, u64),
     ) {
         let rows = row_ptr.len().saturating_sub(1);
-        assert_eq!(out.len(), rows * width, "WordDot::csr: output shape");
+        assert_eq!(
+            Some(out.len()),
+            rows.checked_mul(width),
+            "WordDot::csr: output shape"
+        );
+        assert_eq!(cols.len(), values.len(), "WordDot::csr: entry count");
         if width == 0 {
             return;
         }
+        // With every column below the row count, `col * width + j` neither
+        // wraps nor passes `rhs` on either lane.
+        let rhs_rows = rhs.len() / width;
+        assert!(
+            cols.iter().all(|&col| col < rhs_rows),
+            "WordDot::csr: column past the right-hand side"
+        );
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
-            let WordModulus {
-                modulus,
-                mu,
-                degree,
-            } = self.modulus;
             // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1;
-            // `width` is nonzero and `out` has `width` entries per row.
+            // `width` is nonzero, `out` has `width` entries per row and every
+            // column is below `rhs.len() / width`.
             return unsafe {
                 crate::x86::clmul::csr_barrett(
                     row_ptr,
@@ -463,8 +482,7 @@ impl WordDot {
                     rhs,
                     width,
                     out,
-                    [mu, modulus],
-                    degree,
+                    self.modulus,
                     word,
                     write,
                 )
@@ -491,12 +509,18 @@ impl WordDot {
 mod tests {
     use super::*;
 
-    fn naive_mod(mut product: u128, modulus: u64, degree: u32) -> u64 {
+    /// `product` modulo `x^degree + low` by long division.
+    fn naive_mod(mut product: u128, low: u64, degree: u32) -> u64 {
+        let modulus = (1u128 << degree) | u128::from(low);
         while product >> degree != 0 {
             let top = 127 - product.leading_zeros();
-            product ^= u128::from(modulus) << (top - degree);
+            product ^= modulus << (top - degree);
         }
         product as u64
+    }
+
+    fn mask(degree: u32) -> u64 {
+        u64::MAX >> (64 - degree)
     }
 
     fn word_lanes(modulus: WordModulus) -> Vec<WordDot> {
@@ -508,17 +532,17 @@ mod tests {
         lanes
     }
 
-    /// Moduli with the leading bit at each degree; reduction holds for any of
+    /// The low terms of a modulus at each degree; reduction holds for any of
     /// them, irreducible or not.
     fn word_moduli() -> impl Iterator<Item = (u64, u32)> {
         let mut state = 0x2545_f491_4f6c_dd1du64;
-        [1u32, 2, 7, 8, 16, 31, 32, 33, 62, 63]
+        [1u32, 2, 7, 8, 16, 31, 32, 33, 62, 63, 64]
             .into_iter()
             .map(move |degree| {
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
-                (1u64 << degree | (state & ((1 << degree) - 1)) | 1, degree)
+                ((state & mask(degree)) | 1, degree)
             })
     }
 
@@ -529,7 +553,7 @@ mod tests {
                 state ^= state << 13;
                 state ^= state >> 7;
                 state ^= state << 17;
-                state & ((1 << degree) - 1)
+                state & mask(degree)
             })
             .collect()
     }
@@ -537,9 +561,12 @@ mod tests {
     #[test]
     fn word_modulus_matches_long_division() {
         // x^4 + x + 1: x^8 = (x^4 + x + 1)(x^4 + x + 1) + x^2 + 1.
-        assert_eq!(WordModulus::new(0b1_0011, 4).mu, 0b1_0011);
-        assert!(std::panic::catch_unwind(|| WordModulus::new(u64::MAX, 64)).is_err());
-        assert!(std::panic::catch_unwind(|| WordModulus::new(0b111, 3)).is_err());
+        assert_eq!(WordModulus::new(0b11, 4).mu_low, 0b11);
+        // x^64 + x^4 + x^3 + x + 1: x^128 = (x^64 + x^4 + x^3 + x + 1)^2 + ...
+        assert_eq!(WordModulus::new(0x1b, 64).mu_low, 0x1b);
+        assert!(std::panic::catch_unwind(|| WordModulus::new(1, 65)).is_err());
+        assert!(std::panic::catch_unwind(|| WordModulus::new(1, 0)).is_err());
+        assert!(std::panic::catch_unwind(|| WordModulus::new(0b1011, 3)).is_err());
     }
 
     #[test]
@@ -629,6 +656,40 @@ mod tests {
                     );
                     assert_eq!(out, expected, "degree {degree}, width {width}");
                 }
+            }
+        }
+    }
+
+    /// A column past the right-hand side panics on every lane, including one
+    /// whose row offset wraps to a valid index.
+    #[test]
+    fn word_csr_rejects_out_of_range_columns() {
+        for dot in word_lanes(WordModulus::new(0b11, 4)) {
+            for col in [1usize, 1 << (usize::BITS - 1)] {
+                let panic = std::panic::catch_unwind(|| {
+                    let mut out = [0u64; 2];
+                    dot.csr(
+                        &[0, 1],
+                        &[col],
+                        &[1u64],
+                        &[1, 0],
+                        2,
+                        &mut out,
+                        |&x| x,
+                        |o, v| *o = v,
+                    );
+                })
+                .expect_err("an out-of-range column panics");
+                let message = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or_default();
+                assert!(
+                    message.contains("WordDot::csr: column"),
+                    "column {col}, clmul {}: {message}",
+                    dot.is_clmul()
+                );
             }
         }
     }

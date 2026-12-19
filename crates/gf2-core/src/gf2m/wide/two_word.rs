@@ -80,7 +80,8 @@ impl<const N: usize, C: Gf2mWideConfig<N>> Gf2mWide<N, C> {
     }
 
     /// Writes `out = A · rhs` for the CSR matrix `A` and the row-major `rhs` of
-    /// `width` columns, gathering each output's operand pairs for one dot.
+    /// `width` columns, gathering each output's operand pairs for one dot. An
+    /// empty row writes zeros without arithmetic.
     pub(super) fn two_word_csr(
         row_ptr: &[usize],
         cols: &[usize],
@@ -96,6 +97,10 @@ impl<const N: usize, C: Gf2mWideConfig<N>> Gf2mWide<N, C> {
         let (mut left, mut right) = (Vec::new(), Vec::new());
         for (bounds, dst) in row_ptr.windows(2).zip(out.chunks_exact_mut(width)) {
             let range = bounds[0]..bounds[1];
+            if range.is_empty() {
+                dst.fill(Self::zero());
+                continue;
+            }
             left.clear();
             left.extend(values[range.clone()].iter().map(pair));
             for (j, cell) in dst.iter_mut().enumerate() {

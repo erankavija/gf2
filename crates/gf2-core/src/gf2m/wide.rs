@@ -53,8 +53,9 @@ fn gf256_skinny_output_params(
 /// when available, with a scalar fallback. At eligible fused-update sizes, the word kernel
 /// handles Schur products in blocked elimination. Two-word products
 /// accumulate unreduced dots and reduce once per output element. So do dot
-/// products and dense and sparse matrix-vector products at one-word degrees
-/// below 64, and sparse products at those degrees and on two words.
+/// products, dense and sparse matrix-vector products and sparse-times-dense
+/// products on one word, and sparse matrix-vector and sparse-times-dense
+/// products on two words.
 ///
 /// # Invariants
 ///
@@ -421,17 +422,17 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Neg for Gf2mWide<N, Cfg> {
 }
 
 impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
-    /// Barrett constants of a one-word modulus of degree below 64.
-    const WORD_MODULUS: Option<gf2_kernels_simd::gf2m::WordModulus> = if N == 1 && Cfg::M < 64 {
+    /// Barrett constants of a one-word modulus.
+    const WORD_MODULUS: Option<gf2_kernels_simd::gf2m::WordModulus> = if N == 1 {
         Some(gf2_kernels_simd::gf2m::WordModulus::new(
-            (1 << Cfg::M) | Cfg::MODULUS[0],
+            Cfg::MODULUS[0],
             Cfg::M as u32,
         ))
     } else {
         None
     };
 
-    /// Delayed-reduction sums over a one-word field of degree below 64.
+    /// Delayed-reduction sums over a one-word field.
     fn word_dot() -> Option<gf2_kernels_simd::gf2m::WordDot> {
         Some(super::word_dot(
             Self::WORD_MODULUS?,

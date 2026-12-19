@@ -51,5 +51,39 @@ pub(crate) fn word_dot(
     modulus: gf2_kernels_simd::gf2m::WordModulus,
     scalar_only: bool,
 ) -> gf2_kernels_simd::gf2m::WordDot {
-    gf2_kernels_simd::gf2m::WordDot::new(modulus, scalar_only || cfg!(not(feature = "simd")))
+    let dot =
+        gf2_kernels_simd::gf2m::WordDot::new(modulus, scalar_only || cfg!(not(feature = "simd")));
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_WORD_DOT_LANE.set(Some(if dot.is_clmul() {
+        WordDotLane::Clmul
+    } else {
+        WordDotLane::Portable
+    }));
+    dot
+}
+
+/// The lane of a one-word delayed-reduction product sum.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordDotLane {
+    /// Portable carry-less products.
+    Portable,
+    /// PCLMULQDQ carry-less products.
+    Clmul,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    /// Lane of the most recent one-word delayed-reduction product sum on this
+    /// thread.
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_WORD_DOT_LANE: std::cell::Cell<Option<WordDotLane>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Reads and clears the lane of this thread's last one-word delayed-reduction
+/// product sum; `None` means the call reduced each product on another route.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_last_word_dot_lane() -> Option<WordDotLane> {
+    LAST_WORD_DOT_LANE.replace(None)
 }
