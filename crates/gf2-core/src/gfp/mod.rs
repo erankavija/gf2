@@ -776,6 +776,16 @@ impl<const P: u64> FiniteField for Fp<P> {
         }
     }
 
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn compact_residues(
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Option<crate::field::panel_gemm::CompactResidues<Self>> {
+        simd_ops::fp_compact_residues::<P>(m, k, n)
+    }
+
     /// Constructs a packed basis reducer for the cyclic-decomposition
     /// reduce loop. Returns `None` when no SIMD fast path is available.
     #[cfg(not(verify_lean))]

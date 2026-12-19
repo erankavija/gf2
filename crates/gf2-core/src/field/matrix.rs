@@ -2001,7 +2001,11 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// ([`crate::field::panel_gemm::PanelCarrier`]) whose product reaches
 /// [`crate::field::panel_gemm::structural_min_volume`] runs it as
 /// base-field `gemm` calls on coefficient panels, with the algorithm and count
-/// reported by [`crate::field::panel_gemm::panel_route`]. Both algorithms write
+/// reported by [`crate::field::panel_gemm::panel_route`]. Over a prime base
+/// whose product is a byte-lane kernel, evaluation keeps the panels as byte
+/// residues and is also selected wherever the base products it saves over
+/// Karatsuba outweigh its transforms; [`crate::field::panel_gemm::panel_gemm`]
+/// states the rule. Both algorithms write
 /// reconstructed elements directly. Owned Karatsuba products reduce signed moduli with
 /// base-field sums and differences when
 /// [`crate::tuning::GemmSelectors::panel_signed_owned_finish`] is enabled.
@@ -2068,7 +2072,8 @@ pub(super) fn gemm_native_with_workspace<F: FiniteField>(
 /// [`PanelThreshold::MinVolume`] replaces the structural threshold. Fields
 /// that are not extension carriers ignore `threshold`. [`PanelThreshold::Karatsuba`]
 /// and [`PanelThreshold::EvaluationInterpolation`] force the named algorithm
-/// at every non-empty shape; evaluation requires `p >= 2d - 2`.
+/// at every non-empty shape; evaluation requires `p >= 2d - 2` and keeps its
+/// panels compact wherever the base field admits byte residues.
 ///
 /// # Panics
 ///

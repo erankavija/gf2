@@ -457,6 +457,22 @@ pub trait FiniteField:
         crate::field::panel_gemm::PanelEvaluationBatch<Self>,
     > = None;
 
+    /// The byte residues and row-panel product of this field's whole product
+    /// at shape `m × k` by `k × n`, when it is a byte-lane product of a prime
+    /// field. Compact evaluation in [`crate::field::panel_gemm::panel_gemm`]
+    /// runs on them. The default declines.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn compact_residues(
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Option<crate::field::panel_gemm::CompactResidues<Self>> {
+        let _ = (m, k, n);
+        None
+    }
+
     /// Non-allocating whole-product capability and lane width at shape
     /// `m × k` by `k × n`. Classical eligibility preserves the opt-in for
     /// contiguous scratch and blocked solves; panel eligibility offers the

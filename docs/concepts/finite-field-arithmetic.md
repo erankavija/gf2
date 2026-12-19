@@ -240,9 +240,24 @@ panel route in $B$ under the default policy.
 The panels use evaluation and interpolation when $d \ge 3$, the prime
 subfield supplies the $2d-2$ finite evaluation points ($p \ge 2d-2$),
 and $L$ is at most four. The leading coefficient supplies the point at
-infinity. Other shapes and fields admitted to the panel route use
-Karatsuba. Both algorithms reconstruct the result modulo the carrier's
-monic polynomial. Every base-field product dispatches again, so towers
+infinity.
+
+Evaluation is compact when $B$ is a prime field whose product at that
+shape is a byte-lane row-panel kernel, $p \ge 2d-2$, and
+$(2d-1)(p-1)^2 \le 2^{16}-1$. Each operand's panels are encoded once as
+byte residues. Each point is evaluated in 16-bit lanes and reduced once,
+and the base kernel multiplies the pair. The products accumulate in
+16-bit sums, weighted by interpolation composed with reduction modulo the
+carrier's polynomial, and each output coefficient is reduced once.
+Compact evaluation is also selected when the $K(d)$ Karatsuba products
+exceed the $2d-1$ evaluation products and the saved kernel vectors cover
+the transform vectors:
+$(K(d)-(2d-1))\,mn\lceil k/L\rceil \ge \lceil (w_e(mk+kn) + w_r\,mn)/\lceil L/2\rceil\rceil$.
+Here $w_e$ counts the nonzero weights of the points other than zero and
+infinity plus one reduction for each, and $w_r$ the nonzero weights of
+the composed interpolation and reduction, which depend on the modulus.
+Other shapes and fields admitted to the panel route use Karatsuba. Both
+algorithms reconstruct the result modulo the carrier's monic polynomial. Every base-field product dispatches again, so towers
 recurse one level at a time. The owning Karatsuba product can fold moduli
 with coefficients in $\{0, 1, -1\}$ using sums and differences and write
 the reconstructed elements directly.
@@ -274,9 +289,11 @@ that concurrent work fit in one wave. `MontgomeryGemm` exposes the route,
 footprint cutoff, tile, panel group and digit width.
 [`gfp::simd_ops::prime_gemm_route`](../../crates/gf2-core/src/gfp/simd_ops.rs)
 
-With `parallel` and a
-base kernel that supports concurrent panel products, independent products
-can use the calling Rayon pool. Recursive Karatsuba batches also require
+With `parallel` and a base kernel that supports concurrent panel
+products, independent products can use the calling Rayon pool. Compact
+evaluation in the pool encodes panels and evaluates the right operand per
+point as separate tasks, then gives each worker an equal block of output
+rows across every point. Recursive Karatsuba batches also require
 at least one vector chunk of work per base element that fits in private L2,
 counting $m n \lceil k/L\rceil$ chunks per base product.
 [`gfp::block_gemm`](../../crates/gf2-core/src/gfp/block_gemm.rs),
