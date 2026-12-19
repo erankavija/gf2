@@ -15,7 +15,7 @@ fn validate_table(table: &[&[usize]], params: &DvbParams) {
     // Checked first for the more specific message.
     assert!(
         table.len() > 1 || table[0].len() > 1,
-        "DVB-T2 table not yet implemented (placeholder detected)"
+        "DVB-T2 table has a single entry"
     );
 
     assert_eq!(
@@ -159,8 +159,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "placeholder")]
-    fn test_validate_placeholder() {
+    #[should_panic(expected = "single entry")]
+    fn test_validate_single_entry_table() {
         let params = DvbParams::for_code(FrameSize::Short, CodeRate::Rate1_2);
         let table: &[&[usize]] = &[&[0]];
         validate_table(table, &params);

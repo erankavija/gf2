@@ -54,7 +54,7 @@ fn diag_bler_simulation_mother_code() {
         if eb_n0_db >= 4.0 {
             assert!(
                 bler < 1.0,
-                "BUG CONFIRMED: BLER=1.0 at {}dB - all frames have errors",
+                "BLER=1.0 at {}dB: all frames have errors",
                 eb_n0_db
             );
         }

@@ -208,8 +208,7 @@ impl Scheduler {
                 return Err(execution_validation(format!(
                     "drain_for_checkpoint: stream {stream_id} still reports {in_flight} \
                      in-flight batch(es) after the worker join; a worker abandoned a \
-                     batch mid-flight, so the checkpoint is not written (design doc §4 \
-                     drain commit contract)"
+                     batch mid-flight, so the checkpoint is not written"
                 )));
             }
         }

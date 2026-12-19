@@ -93,7 +93,7 @@ fn main() {
     );
 
     println!(
-        "\nmean_iters (LOGGED, NOT asserted — §11 exclusion): CPU {:.6}, CPU+GPU {:.6}, diff {:+.6}",
+        "\nmean_iters (logged, not asserted): CPU {:.6}, CPU+GPU {:.6}, diff {:+.6}",
         cpu.mean_iters,
         hybrid.mean_iters,
         hybrid.mean_iters - cpu.mean_iters,

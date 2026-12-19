@@ -322,9 +322,7 @@ fn run_config(cfg: &Config) -> (Counters, Counters) {
         if cpu_v.errored != gpu_v.errored {
             panic!(
                 "BYTE-IDENTITY VIOLATION [{}] frame={frame_idx}: FRAME verdict diverged \
-                 (CPU errored={}, GPU errored={}; CPU bit_errors={}, GPU bit_errors={}). \
-                 ESCALATE per the §11 HARD trigger — do NOT relax the criterion, do NOT \
-                 move the operating point.",
+                 (CPU errored={}, GPU errored={}; CPU bit_errors={}, GPU bit_errors={})",
                 cfg.label, cpu_v.errored, gpu_v.errored, cpu_v.bit_errors, gpu_v.bit_errors,
             );
         }

@@ -3752,7 +3752,7 @@ mod tests {
     }
 
     #[test]
-    fn test_run_uncoded_ber_with_channel_matches_legacy_bpsk() {
+    fn test_run_uncoded_ber_with_channel_matches_uncoded_ber_entry() {
         let mut config = SimulationConfig::quick_test();
         config.eb_n0_points_db = vec![EbN0Db(5.0)];
         config.min_errors = 4096;
@@ -4481,7 +4481,7 @@ mod tests {
         }
 
         #[test]
-        fn legacy_unseeded_identity_refuses_resume_before_writing() {
+        fn unseeded_identity_refuses_resume_before_writing() {
             let dir = tempfile::tempdir().unwrap();
             let mut cfg = SimulationConfig::quick_test();
             cfg.checkpoint_dir = Some(dir.path().join("ckpts"));

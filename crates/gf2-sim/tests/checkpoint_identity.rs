@@ -261,7 +261,7 @@ fn resumed_sweep_equals_uninterrupted_sweep() {
 }
 
 #[test]
-fn fallback_schedule_and_legacy_v2_are_checked_before_resume() {
+fn fallback_schedule_and_schema_v2_are_checked_before_resume() {
     let dir = gf2_core::test_scratch::scratch("gf2sim-fallback-identity");
     let mut pipeline = Link::base().pipeline(Some(dir.path().to_path_buf()));
     let off = pipeline_config_hash(&pipeline);

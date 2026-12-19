@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transient_under_strict_gpu_still_falls_back() {
+    fn test_transient_under_strict_gpu_falls_back() {
         let (_scratch, dir) = dump_dir();
         let result: Result<u32, StageError> = Err(StageError::Recoverable(
             RecoverableError::Transient("unsupported arch gfx9999".into()),

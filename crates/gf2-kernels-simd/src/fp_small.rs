@@ -403,7 +403,7 @@ mod tests {
     /// Wrapper-layer parity for the `sub_scaled` fused kernel at boundary
     /// lengths.
     #[allow(clippy::wildcard_imports)]
-    mod proptest_safe_wrapper_sub_scaled_jit_52cce970 {
+    mod proptest_safe_wrapper_sub_scaled {
         use super::*;
         use proptest::prelude::*;
 

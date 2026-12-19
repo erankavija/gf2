@@ -842,7 +842,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "degree must be in 1..=63")]
-    fn test_new_rejects_degree_64_today() {
+    fn test_new_rejects_degree_64() {
         let poly: u128 = (1u128 << 64) | 0b11011;
         let _ = BarrettReducer::new(poly, 64);
     }

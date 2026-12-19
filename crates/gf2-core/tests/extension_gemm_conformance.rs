@@ -960,7 +960,7 @@ fn f64_cascade_crosses_maximum_chunk_cap() {
 
 #[cfg(feature = "tuning-profile")]
 #[test]
-fn mersenne31_legacy_profile_uses_auto() {
+fn mersenne31_profile_without_skinny_output_uses_auto() {
     let profile = support::prepared_core_json(r#"{"gemm":{"winograd_min_dim":128}}"#).unwrap();
     assert_eq!(
         profile

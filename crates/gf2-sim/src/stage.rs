@@ -290,7 +290,7 @@ where
                         reason: format!(
                             "stage `{}` has a CPU fallback with stateful scratch `{}`: a \
                          default-initialised scratch is not reproducible across the \
-                         erased fallback boundary (design §11 byte-identity), so the \
+                         erased fallback boundary, so the \
                          fallback is refused rather than silently default-seeded",
                             std::any::type_name::<S>(),
                             std::any::type_name::<<S::CpuFallback as Stage<I, O>>::Scratch>(),
@@ -557,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn test_unit_scratch_fallback_still_runs() {
+    fn test_unit_scratch_fallback_runs() {
         struct UnitFallback;
         impl Stage<InBatch, OutBatch> for UnitFallback {
             type Scratch = ();

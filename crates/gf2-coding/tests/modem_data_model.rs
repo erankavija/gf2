@@ -80,7 +80,7 @@ fn test_public_bpsk_point_layout() {
 }
 
 #[test]
-fn test_public_qpsk_matches_legacy_layout_under_scaling() {
+fn test_public_qpsk_matches_label_layout_under_scaling() {
     // Unit symbol energy places the four symbols at delta = 1/sqrt(2).
     let spec = ModemSpec::gray_square_qam(4);
     let delta = (0.5_f64).sqrt();

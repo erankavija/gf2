@@ -568,7 +568,7 @@ mod tests {
     }
 
     #[test]
-    fn test_preset_qpsk_matches_legacy_layout() {
+    fn test_preset_qpsk_matches_label_layout() {
         let spec = ModemSpec::gray_square_qam(4);
         let delta = (0.5_f64).sqrt();
         // Label layout (MSB = I-bit, LSB = Q-bit):

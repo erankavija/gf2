@@ -273,7 +273,7 @@ fn fused_panel_structural_route_requires_a_kernel_backed_base() {
 }
 
 #[test]
-fn fused_panel_min_volume_still_forces_a_scalar_base() {
+fn fused_panel_min_volume_forces_a_scalar_base() {
     let zero = ConstQuotient::<2, ScalarBaseModulus>::zero();
     let n = structural_output_cols(&zero);
     let one = zero.one_like();

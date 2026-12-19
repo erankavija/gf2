@@ -1224,7 +1224,7 @@ mod tests {
         assert!(
             (250_000..=270_000).contains(&qpsk),
             "QPSK Normal per-frame draw {qpsk} outside the expected ~260 208-word \
-             band; design-doc §3 arithmetic needs revisiting"
+             band"
         );
 
         let budget = FRAME_STRIDE - DEBUG_ASSERT_WORD_MARGIN;

@@ -83,26 +83,26 @@ pub fn assert_three_columns_byte_identical_log_mean_iters(
     assert_eq!(
         baseline.frames, actual.frames,
         "[{label}] BYTE-IDENTITY VIOLATION: column `frames` diverged \
-         (CPU={} GPU={}). ESCALATE per §11 HARD trigger.",
+         (CPU={} GPU={}).",
         baseline.frames, actual.frames
     );
     assert_eq!(
         baseline.errors, actual.errors,
         "[{label}] BYTE-IDENTITY VIOLATION: column `errors` (frame errors) diverged \
-         (CPU={} GPU={}). ESCALATE per §11 HARD trigger.",
+         (CPU={} GPU={}).",
         baseline.errors, actual.errors
     );
     assert_eq!(
         baseline.fer().to_bits(),
         actual.fer().to_bits(),
         "[{label}] BYTE-IDENTITY VIOLATION: column `fer` bit pattern diverged \
-         (CPU={} GPU={}). ESCALATE per §11 HARD trigger.",
+         (CPU={} GPU={}).",
         baseline.fer(),
         actual.fer()
     );
 
     eprintln!(
-        "[{label}] mean_iters (LOGGED, NOT asserted — §11 CPU-vs-GPU exclusion): \
+        "[{label}] mean_iters (logged, not asserted): \
          CPU {:.4}, GPU {:.4}, diff {:+.4}",
         baseline.mean_iters(),
         actual.mean_iters(),

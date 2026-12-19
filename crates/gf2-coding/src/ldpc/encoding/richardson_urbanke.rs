@@ -225,11 +225,6 @@ impl RuEncodingMatrices {
     /// Returns the full generator matrix G = [I_k | P], constructed and
     /// allocated on each call.
     pub fn generator(&self) -> SpBitMatrixDual {
-        if !self.is_systematic {
-            // Both constructors produce systematic codes.
-            panic!("Non-systematic codes not yet implemented");
-        }
-
         let mut edges = Vec::new();
 
         edges.extend(self.systematic_cols[..self.k].iter().copied().enumerate());
