@@ -1,13 +1,17 @@
 //! Signed Kronecker products with one polynomial fold per touched column.
 
-use super::{FiniteField, RowSums, SparseFieldMatrix};
+use super::{convolution::Fold, FiniteField, RowSums, SparseFieldMatrix};
 use crate::field::{packed_powers::with_coordinates, CoordinateLayout, PresentationCoordinates};
 use crate::tuning::SparseMatmulRoute;
 
 struct Plan {
     prime: u64,
+    bits: usize,
+    half: u32,
+    mask: u32,
+    stride: usize,
     bias: i128,
-    modulus: Vec<i32>,
+    fold: Fold<i32>,
     capacity: usize,
 }
 
@@ -26,20 +30,23 @@ impl Plan {
             return None;
         }
         let bits = u64::BITS as usize / n;
-        let half = 1u64 << (bits - 1);
+        let half = 1u32 << (bits - 1);
         let square = (p / 2).checked_pow(2)?;
-        if square.checked_mul(n as u64)? >= half {
+        if square.checked_mul(n as u64)? >= u64::from(half) {
             return None;
         }
+        let mask = u32::MAX >> (u32::BITS as usize - bits);
+        let stride = 2 * n - 1;
         // Every signed convolution digit plus half a radix is independent.
-        let bias = (0..2 * n - 1).fold(0i128, |v, _| (v << bits) + i128::from(half));
-        let mut modulus: Vec<_> = coefficients.iter().map(|&c| centre(c, p)).collect();
-        if modulus[2..].iter().all(|&m| m == 0) {
-            modulus.truncate(2);
-        }
+        let bias = (0..stride).fold(0i128, |v, _| (v << bits) + i128::from(half));
+        let fold = Fold::from_modulus(coefficients, |c| centre(c, p));
+        let modulus: &[i32] = match &fold {
+            Fold::Linear(linear) => linear,
+            Fold::General(general) => general,
+        };
         // Propagate absolute bounds through the same descending substitutions
         // as take(). Include the high digits and every intermediate product.
-        let mut bounds: Vec<_> = (0..2 * n - 1)
+        let mut bounds: Vec<_> = (0..stride)
             .map(|i| (n - i.abs_diff(n - 1)) as u64 * square)
             .collect();
         for i in (0..n - 1).rev() {
@@ -53,22 +60,24 @@ impl Plan {
         let capacity = (i32::MAX as u64 / bounds.into_iter().max()?) as usize;
         Some(Self {
             prime: p,
+            bits,
+            half,
+            mask,
+            stride,
             bias,
-            modulus,
+            fold,
             capacity,
         })
     }
 
     fn pack<F>(&self, codec: &impl PresentationCoordinates<F>, values: &[F]) -> Option<Vec<i64>> {
-        let n = codec.degree();
-        let bits = u64::BITS as usize / n;
-        let mut digits = vec![0; n];
+        let mut digits = vec![0; codec.degree()];
         values
             .iter()
             .map(|v| {
                 codec.encode(v, &mut digits)?;
                 Some(digits.iter().rev().fold(0i64, |word, &x| {
-                    (word << bits) + i64::from(centre(x, self.prime))
+                    (word << self.bits) + i64::from(centre(x, self.prime))
                 }))
             })
             .collect()
@@ -94,35 +103,34 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> RowSums<F> for PackedSums<'_
 
     #[inline]
     fn add(&mut self, &left: &i64, b: usize, column: usize) {
-        let n = self.codec.degree();
-        let bits = u64::BITS as usize / n;
-        let half = 1u32 << (bits - 1);
-        let mask = u32::MAX >> (32 - bits);
-        let mut product = i128::from(left) * i128::from(self.b[b]) + self.plan.bias;
-        let stride = 2 * n - 1;
+        let plan = self.plan;
+        let mut product = i128::from(left) * i128::from(self.b[b]) + plan.bias;
+        let stride = plan.stride;
         for digit in &mut self.sums[column * stride..(column + 1) * stride] {
-            *digit += (product as u32 & mask).wrapping_sub(half) as i32;
-            product >>= bits;
+            *digit += (product as u32 & plan.mask).wrapping_sub(plan.half) as i32;
+            product >>= plan.bits;
         }
     }
 
     #[inline]
     fn take(&mut self, column: usize) -> F {
         let n = self.codec.degree();
-        let stride = 2 * n - 1;
+        let stride = self.plan.stride;
         let sums = &mut self.sums[column * stride..(column + 1) * stride];
-        let modulus = &self.plan.modulus;
-        if let [constant, linear] = modulus.as_slice() {
-            for i in 0..n - 1 {
-                sums[i] -= constant * sums[i + n];
-                sums[i + 1] -= linear * sums[i + n];
+        match &self.plan.fold {
+            Fold::Linear([constant, linear]) => {
+                for i in 0..n - 1 {
+                    sums[i] -= constant * sums[i + n];
+                    sums[i + 1] -= linear * sums[i + n];
+                }
             }
-        } else {
-            let modulus = &modulus[..n];
-            for i in (0..n - 1).rev() {
-                let high = sums[i + n];
-                for j in 0..n {
-                    sums[i + j] -= modulus[j] * high;
+            Fold::General(modulus) => {
+                let modulus = &modulus[..n];
+                for i in (0..n - 1).rev() {
+                    let high = sums[i + n];
+                    for j in 0..n {
+                        sums[i + j] -= modulus[j] * high;
+                    }
                 }
             }
         }
@@ -178,6 +186,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let witness = self.values.first()?;
         other.values.first()?;
         let codec = witness.presentation_coordinates()?;
+        // Return None so these presentations reach the table route before generic arithmetic.
         if codec.characteristic() == 2
             || codec.degree() < 2
             || !matches!(
@@ -194,13 +203,12 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let plan = Plan::new(
             codec.characteristic(),
             &id.modulus()?.coefficients()[..codec.degree()],
-        );
-        let Some(plan) = plan.filter(|p| self.overlap_fits(other, p.capacity)) else {
-            return Some(self.matmul_generic(other));
-        };
+        )
+        .filter(|p| self.overlap_fits(other, p.capacity));
         if let Some(result) = self.packed_power_matmul(other) {
             return Some(result);
         }
+        let plan = plan?;
         let (a, b) = with_coordinates!(codec.resolve(), |codec| (
             plan.pack(&codec, &self.values)?,
             plan.pack(&codec, &other.values)?
@@ -209,7 +217,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             let codec = witness
                 .presentation_coordinates()
                 .expect("same presentation");
-            let sums = vec![0; (2 * codec.degree() - 1) * other.cols];
+            let sums = vec![0; plan.stride * other.cols];
             with_coordinates!(codec.resolve(), |codec| self.matmul_rows(
                 other,
                 rows,
@@ -222,6 +230,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     sums,
                 }
             ))
+        };
+        let finish = |out| {
+            #[cfg(test)]
+            super::MATMUL_PACKED.set(Some(super::PackedMatmulRoute::Convolution));
+            Some(out)
         };
         #[cfg(feature = "parallel")]
         {
@@ -250,10 +263,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     out.col_idx.append(&mut part.col_idx);
                     out.values.append(&mut part.values);
                 }
-                return Some(out);
+                return finish(out);
             }
         }
-        Some(product(0..self.rows))
+        finish(product(0..self.rows))
     }
 }
 
@@ -269,7 +282,8 @@ mod tests {
         assert_eq!(Plan::new(65519, &gaussian).unwrap().capacity, 1);
         assert!(Plan::new(65521, &[17, 0]).is_none());
         assert_eq!(Plan::new(32719, &gaussian).unwrap().capacity, 4);
-        assert!(Plan::new(31, &[28, 0, 0, 0, 0, 0]).is_none());
+        assert!(Plan::new(571, &[1, 0, 0]).is_some());
+        assert!(Plan::new(571, &[285, 0, 285]).is_none());
         assert!(Plan::new(2, &gaussian).is_none());
         assert!(Plan::new(u64::MAX, &gaussian).is_none());
     }

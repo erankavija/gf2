@@ -144,9 +144,10 @@ prime kernel’s lane width or sparse products at the available table budget.
 Set `log_table_bytes` to one byte to disable log-table admission, or to
 zero to use private L2. Set `max_panel_base_products` to zero to prefer a
 table dot whenever one is admitted. For sparse-times-sparse products,
-`SparseMatmulRoute::Auto` (profile value `0`) selects bounded packed
-convolution for odd prime-base quotients. Set `sparse_convolution` to
-false to use the automatic table and carrier arithmetic selection instead.
+`SparseMatmulRoute::Auto` (profile value `0`) tries packed powers and then
+bounded convolution for odd prime-base quotients. Set `sparse_convolution`
+to false to start selection at the decoded power table. Carrier arithmetic
+is the final fallback.
 `SparseMatmulRoute::Generic` (profile value `1`) forces arithmetic on
 carrier elements. `SparseMatmulRoute::Table` (profile value `2`) bypasses
 the pair-count threshold for eligible fields within the table budget.

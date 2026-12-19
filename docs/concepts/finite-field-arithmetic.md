@@ -266,7 +266,7 @@ and one per unordered pair give $D(D+1)/2$ products, hence one, three, six
 and ten products for the first four bands. Each digit has magnitude at
 most $2^{s-1}$, so a pair sum fits the exact signed-dot bound. Where the
 operand magnitude and tile footprint admit it, automatic dispatch multiplies
-centered words directly in exact inner chunks. It sums the partial dots in
+centred words directly in exact inner chunks. It sums the partial dots in
 signed integers and performs one Montgomery reduction per output. By default
 a full register tile must fit the output and the smaller operand must fill
 at least private L2 at eight bytes per packed coefficient. Equality requires
@@ -314,24 +314,27 @@ Sparse matrix-vector and sparse-times-dense products use admitted log tables
 with packed prime-coordinate sums. Sparse-times-dense column blocks are
 sized from the remaining table budget and private L1 data cache.
 
-Sparse-times-sparse products over odd prime-base quotients pack centered
+With automatic selection and convolution enabled, sparse-times-sparse
+products over odd prime-base quotients first try packed powers. This route
+applies when the packed power table fits the budget, the pair count covers
+encoding and a full period, and each left row fits the power lanes. The
+accumulator adds packed powers with the polynomial already reduced.
+When packed powers are unavailable, bounded convolution packs centred
 coefficients into signed words. For degree $n$ and prime $p$, the convolution
 bound $n\lfloor p/2\rfloor^2$ must fit the positive half of a digit of
 $\lfloor 64/n\rfloor$ bits. Each column accumulates the convolution before
 folding the high powers by the defining polynomial. The absolute bounds
 through this fold, multiplied by the row overlap, must fit signed 32-bit
-slots. If either bound fails the product uses the carrier's arithmetic.
-When the packed power table fits the budget, the pair count covers
-encoding and a full period, and each left row fits the power lanes,
-the accumulator adds packed powers with the polynomial already reduced.
+slots.
 Both packed routes reduce the coefficient sums once per touched column.
 The output traversal scans a bitmap when the row visits at least one pair
 per bitmap word and sorts a list of touched columns for lighter rows.
 
-Other presentations and calls with convolution disabled can look up decoded
-generator powers for drop-free elements when the enlarged table fits the
-budget. Automatic selection requires enough pairs to cover the uncached
-input logs and the $q-1$ decoded powers for field order $q$.
+When neither packed route applies, the product can look up decoded generator
+powers for drop-free elements when the enlarged table fits the budget.
+Automatic selection requires enough pairs to cover the uncached input logs
+and the $q-1$ decoded powers for field order $q$. The carrier's arithmetic
+is the fallback when the table route is unavailable.
 Sparse RREF uses direct field products up to a
 configured absolute extension degree and offers the batch scaling hook
 above it.

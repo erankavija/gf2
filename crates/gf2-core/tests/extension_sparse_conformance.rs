@@ -466,10 +466,12 @@ support::fresh_tuning_test!(
     sparse_products_with_fixed_coordinates_runtime_first,
     {
         sparse_product_routes(usize::MAX, true, true, true, SparseMatmulRoute::Auto);
+        centred_matmul_general_fold_capacity();
     },
     sparse_products_with_general_coordinates,
     {
         sparse_product_routes(usize::MAX, false, false, false, SparseMatmulRoute::Generic);
+        centred_matmul_general_fold_capacity();
     },
     sparse_products_with_generic_arithmetic,
     {
@@ -718,6 +720,29 @@ fn centred_matmul_bounds_and_cancellation() {
     // The signed digit needs 32 and 33 bits respectively.
     both::<2, Gaussian<65519>>(2);
     both::<2, Gaussian<65539>>(2);
+}
+
+fn centred_matmul_general_fold_capacity() {
+    struct Cubic127;
+    impl ConstQuotientConfig<3> for Cubic127 {
+        type BaseField = Fp<127>;
+        const MODULUS: [Fp<127>; 3] = [Fp::new(65), Fp::new(0), Fp::new(64)];
+    }
+
+    // For x³ − 63x² − 62, the largest bound is on the x² coefficient:
+    // the x⁴ term adds to x³, then the resulting x³ term adds to x².
+    let fold_bound = (3 + 63 * (2 + 63)) * 63 * 63;
+    let capacity = i32::MAX as usize / fold_bound;
+    for overlap in [capacity, capacity + 1] {
+        centred_products(ConstQuotient::<3, Cubic127>::zero(), overlap);
+        centred_products(
+            ConstQuotient::<3, Cubic127>::runtime_field()
+                .unwrap()
+                .element(vec![])
+                .unwrap(),
+            overlap,
+        );
+    }
 }
 
 #[test]

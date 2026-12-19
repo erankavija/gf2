@@ -153,6 +153,8 @@ observation_cells! {
         last(None) crate::field::sparse_matrix::log_products::MATMAT_DECODER;
         #[cfg(test)]
         or crate::field::sparse_matrix::log_products::MATMUL_TABLE;
+        #[cfg(all(test, not(verify_lean)))]
+        last(None) crate::field::sparse_matrix::MATMUL_PACKED;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRSM_PANEL_ROWS;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRIANGULAR_ROUTE;
         max crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;

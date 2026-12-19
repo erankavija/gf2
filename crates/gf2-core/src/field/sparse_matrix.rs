@@ -18,6 +18,19 @@ mod convolution;
 #[cfg(not(verify_lean))]
 mod packed_matmul;
 
+#[cfg(all(test, not(verify_lean)))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PackedMatmulRoute {
+    Convolution,
+    Powers,
+}
+
+#[cfg(all(test, not(verify_lean)))]
+thread_local! {
+    static MATMUL_PACKED: std::cell::Cell<Option<PackedMatmulRoute>> =
+        const { std::cell::Cell::new(None) };
+}
+
 use super::panel_gemm::WorkspacePart;
 
 struct RrefWorkspace<F> {
@@ -693,6 +706,8 @@ pub(crate) mod log_products {
                 return None;
             }
             let lanes = PackedLanes::new(self.values[0].extension_degree());
+            #[cfg(test)]
+            MATMUL_PACKED.set(Some(PackedMatmulRoute::Powers));
             Some(self.matmul_rows(
                 other,
                 0..self.rows,
@@ -931,18 +946,43 @@ pub(crate) mod log_products {
         /// checks it against the native traversal of the same operands.
         fn table_taken<F: FiniteField>(a: &SparseFieldMatrix<F>, b: &SparseFieldMatrix<F>) -> bool {
             MATMUL_TABLE.take();
+            assert_matmul_generic(a, b);
+            MATMUL_TABLE.take()
+        }
+
+        fn assert_matmul_generic<F: FiniteField>(
+            a: &SparseFieldMatrix<F>,
+            b: &SparseFieldMatrix<F>,
+        ) {
             let product = a.matmul(b);
-            let taken = MATMUL_TABLE.take();
-            let native = a.matmul_with(
-                b,
-                NativePairs {
-                    a: &a.values,
-                    b: &b.values,
-                },
-            );
+            let native = a.matmul_generic(b);
             assert_eq!(product.shape(), native.shape());
             assert_eq!(product.as_raw_parts(), native.as_raw_parts());
-            taken
+        }
+
+        fn packed_taken<F: FiniteField>(
+            a: &SparseFieldMatrix<F>,
+            b: &SparseFieldMatrix<F>,
+        ) -> Option<PackedMatmulRoute> {
+            MATMUL_PACKED.take();
+            assert_matmul_generic(a, b);
+            MATMUL_PACKED.take()
+        }
+
+        fn assert_convolution<const D: usize, C: ConstQuotientConfig<D>>(
+            overlap: usize,
+            expected: bool,
+        ) {
+            let x = ConstQuotient::<D, C>::one();
+            let a = SparseFieldMatrix::from_triplets(1, overlap, (0..overlap).map(|k| (0, k, x)));
+            let b = SparseFieldMatrix::from_triplets(overlap, 1, (0..overlap).map(|k| (k, 0, x)));
+            assert_eq!(
+                packed_taken(&a, &b),
+                expected.then_some(PackedMatmulRoute::Convolution),
+                "characteristic {:?}, modulus {:?}, overlap {overlap}",
+                x.characteristic(),
+                C::MODULUS,
+            );
         }
 
         /// `rows × 1` ones times a `1 × 2` row: `2·rows` pairs against
@@ -1135,9 +1175,68 @@ pub(crate) mod log_products {
             {
                 install_matmul(tuning::SparseMatmulRoute::Auto, usize::MAX);
                 let [a, b] = column_times_row(&ConstQuotient::<5, Gf243>::one(), 257);
-                assert!(!table_taken(&a, &b));
+                assert_eq!(packed_taken(&a, &b), Some(PackedMatmulRoute::Powers));
                 assert!(a.cached_logs().is_some_and(Option::is_some));
                 assert!(b.cached_logs().is_some_and(Option::is_some));
+            },
+            matmul_auto_convolution_bounds,
+            {
+                install_matmul(tuning::SparseMatmulRoute::Auto, usize::MAX);
+                struct Gaussian<const P: u64>;
+                impl<const P: u64> ConstQuotientConfig<2> for Gaussian<P> {
+                    type BaseField = Fp<P>;
+                    const MODULUS: [Fp<P>; 2] = [Fp::new(1), Fp::new(0)];
+                }
+                struct Octic;
+                impl ConstQuotientConfig<8> for Octic {
+                    type BaseField = Fp<7>;
+                    const MODULUS: [Fp<7>; 8] = {
+                        let mut coefficients = [Fp::new(0); 8];
+                        coefficients[0] = Fp::new(3);
+                        coefficients[1] = Fp::new(1);
+                        coefficients
+                    };
+                }
+                struct Gf343;
+                impl ConstQuotientConfig<3> for Gf343 {
+                    type BaseField = Fp<7>;
+                    const MODULUS: [Fp<7>; 3] = [Fp::new(4), Fp::new(0), Fp::new(6)];
+                }
+                assert_convolution::<2, Gaussian<32719>>(4, true);
+                assert_convolution::<8, Octic>(11, true);
+                assert_convolution::<3, Gf343>(11, true);
+                assert_convolution::<2, Gaussian<32719>>(5, false);
+                assert_convolution::<2, Gaussian<65539>>(2, false);
+            },
+            matmul_auto_tries_powers_after_convolution_capacity,
+            {
+                install_matmul(tuning::SparseMatmulRoute::Auto, usize::MAX);
+                struct Gf251Squared;
+                impl ConstQuotientConfig<2> for Gf251Squared {
+                    type BaseField = Fp<251>;
+                    const MODULUS: [Fp<251>; 2] = [Fp::new(126); 2];
+                }
+                // x² − 125x − 125 has nonsquare discriminant 61 in Fp<251>.
+                let x = ConstQuotient::<2, Gf251Squared>::new([Fp::new(125); 2]);
+                let fold_bound = (2 + 125) * 125 * 125;
+                let overlap = i32::MAX as usize / fold_bound + 1;
+                let a = SparseFieldMatrix::from_triplets(
+                    301,
+                    overlap,
+                    (0..overlap)
+                        .map(|k| (0, k, x))
+                        .chain((1..=300).map(|r| (r, 0, x))),
+                );
+                // Row zero exceeds the convolution capacity at column zero.
+                // The other rows visit 300 × 251 pairs, covering cold logs and the period.
+                let b = SparseFieldMatrix::from_triplets(
+                    overlap,
+                    251,
+                    (0..overlap)
+                        .map(|k| (k, 0, x))
+                        .chain((1..251).map(|c| (0, c, x))),
+                );
+                assert_eq!(packed_taken(&a, &b), Some(PackedMatmulRoute::Powers));
             },
             matmul_auto_amortisation,
             {
@@ -1846,28 +1945,26 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// `O(Σ_i Σ_{k ∈ row_i(A)} nnz(row_k(B)))` field operations and
     /// `O(B.cols)` scatter slots per worker. A row scans its column bitmap
     /// when it visits at least one pair per word. Lighter rows sort the
-    /// touched columns.
+    /// touched columns. The convolution guard makes an extra pass over
+    /// visited pairs to count column overlaps in rows whose weight exceeds
+    /// the accumulator capacity.
     ///
-    /// By default odd prime-base quotients pack centered coefficients into
-    /// one signed word per nonzero. Each convolution digit must fit its
-    /// share of the word and each column's sums through polynomial reduction
-    /// must fit signed 32-bit slots. Otherwise the carrier multiplies each
-    /// pair. Convolution can partition rows across the active Rayon pool.
-    /// When a packed power table fits the budget, the pair count covers
-    /// its setup and each left row fits the packed lanes, the product
-    /// accumulates the table's packed digits directly.
+    /// By default odd prime-base quotients try packed powers first. This
+    /// route requires a table within the budget, enough pairs to cover its
+    /// setup, and left rows that fit the packed lanes. Bounded convolution
+    /// packs centred coefficients into one signed word per nonzero. Each
+    /// digit must fit its share of the word and each column's sums through
+    /// polynomial reduction must fit signed 32-bit slots. Convolution can
+    /// partition rows across the active Rayon pool.
     ///
-    /// For other presentations or with
-    /// [convolution disabled](crate::tuning::ExtensionFieldSelectors::with_sparse_convolution),
-    /// eligible small extensions of order q with drop-free elements
-    /// can replace each multiplication by one lookup in q − 1 decoded
-    /// generator powers, using the CSR logs and field tables described by
-    /// [`Self::matvec`]. Their footprint, about q·(18 + `size_of::<F>()`) bytes,
+    /// When neither packed route applies, small extensions of order q with
+    /// drop-free elements can use one lookup in q − 1 decoded generator
+    /// powers per multiplication. The CSR logs and field tables described
+    /// by [`Self::matvec`] have a footprint of about q·(18 + `size_of::<F>()`) bytes, which
     /// must fit [the log-table budget](crate::tuning::ExtensionFieldSelectors::log_table_bytes).
     /// [`SparseMatmulRoute::Auto`](crate::tuning::SparseMatmulRoute::Auto)
     /// also requires at least as many visited pairs as uncached operand
-    /// logs plus q − 1, set through
-    /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_sparse_matmul_route).
+    /// logs plus q − 1. Carrier arithmetic is the final fallback.
     pub fn matmul(&self, other: &Self) -> Self {
         #[cfg(not(verify_lean))]
         {
