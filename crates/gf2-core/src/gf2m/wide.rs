@@ -13,6 +13,7 @@ use super::newton_john::TypeWitness;
 use super::wide_config::{scalar_dispatch, Gf2mWideConfig};
 
 mod split;
+mod two_word;
 pub use split::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, ClmulSplit,
 };
@@ -46,10 +47,15 @@ fn gf256_skinny_output_params(
 /// constants; see [`Gf2mWideConfig`] for its contract.
 ///
 /// Single-word dense products at degrees 2 through 8 share the byte carrier's
-/// blocked product. Degrees 2 through 7 try Newton–John first. Dense products
-/// at degrees 16 and 32 use the panelized SIMD kernel when available, with a
-/// scalar fallback. At eligible fused-update sizes, the same word kernel
-/// handles Schur products in blocked elimination.
+/// blocked product. Degrees 2 through 7 try Newton–John first. Degrees 9
+/// through 64 use [sliced Karatsuba](crate::field::matrix::gemm) on eligible
+/// shapes. The direct route at degrees 16 and 32 uses the panelized SIMD kernel
+/// when available, with a scalar fallback. At eligible fused-update sizes, the word kernel
+/// handles Schur products in blocked elimination. Two-word products
+/// accumulate unreduced dots and reduce once per output element. So do dot
+/// products, dense and sparse matrix-vector products and sparse-times-dense
+/// products on one word, and sparse matrix-vector and sparse-times-dense
+/// products on two words.
 ///
 /// # Invariants
 ///
@@ -416,6 +422,52 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Neg for Gf2mWide<N, Cfg> {
 }
 
 impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
+    /// Barrett constants of a one-word modulus.
+    const WORD_MODULUS: Option<gf2_kernels_simd::gf2m::WordModulus> = if N == 1 {
+        Some(gf2_kernels_simd::gf2m::WordModulus::new(
+            Cfg::MODULUS[0],
+            Cfg::M as u32,
+        ))
+    } else {
+        None
+    };
+
+    /// Delayed-reduction sums over a one-word field.
+    fn word_dot() -> Option<gf2_kernels_simd::gf2m::WordDot> {
+        Some(super::word_dot(
+            Self::WORD_MODULUS?,
+            scalar_dispatch::<N, Cfg>(),
+        ))
+    }
+
+    fn word_csr(
+        row_ptr: &[usize],
+        cols: &[usize],
+        values: &[Self],
+        rhs: &[Self],
+        width: usize,
+        out: &mut [Self],
+    ) -> bool {
+        let Some(dot) = Self::word_dot() else {
+            if N == 2 && !scalar_dispatch::<N, Cfg>() && width > 0 {
+                Self::two_word_csr(row_ptr, cols, values, rhs, width, out);
+                return true;
+            }
+            return false;
+        };
+        dot.csr(
+            row_ptr,
+            cols,
+            values,
+            rhs,
+            width,
+            out,
+            |x| x.words[0],
+            |cell, value| *cell = Self::from_u64(value),
+        );
+        true
+    }
+
     /// The Barrett reducer of `Cfg`, evaluated at compile time for each
     /// monomorphization; a `Cfg` that violates the degree or modulus contract
     /// of [`BarrettReducerWide::new`] fails to compile at its first product.
@@ -646,13 +698,13 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div<Gf2mWide<N, Cfg>> for &Gf2mWide
     }
 }
 
-#[cfg(all(feature = "simd", not(verify_lean)))]
+#[cfg(not(verify_lean))]
 #[derive(Default)]
 struct WordGemmWorkspace {
     buffers: [Vec<u64>; 3],
 }
 
-#[cfg(all(feature = "simd", not(verify_lean)))]
+#[cfg(not(verify_lean))]
 impl crate::field::panel_gemm::RetainedWorkspace for WordGemmWorkspace {
     fn idle_buffer_bytes(&mut self) -> usize {
         self.buffers.iter().map(Vec::capacity).sum::<usize>() * size_of::<u64>()
@@ -717,8 +769,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
-        // These degrees decline the byte leaf and use the part for word GEMM.
-        if N == 1 && matches!(Cfg::M, 16 | 32) {
+        // Decline before claiming byte scratch on word GEMM routes.
+        if N != 1 || matches!(Cfg::M, 16 | 32) {
             return false;
         }
         super::elimination::with_scratch(scratch, (), |(), s| {
@@ -826,50 +878,54 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         true
     }
 
-    fn try_gf2m_u64_batch_dot_product(
-        a: &[Self],
-        b: &[Self],
-        _zero: &Self,
-        scratch_a: &mut Vec<u64>,
-        scratch_b: &mut Vec<u64>,
-        scratch_products: &mut Vec<u64>,
-    ) -> Option<Self> {
-        debug_assert_eq!(a.len(), b.len());
-        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) || scalar_dispatch::<N, Cfg>() {
-            return None;
-        }
+    /// Reduces against the cyclic-decomposition basis with one reduction per
+    /// residual entry and per pivot read.
+    fn try_make_basis_reducer<'a>(
+        _n: usize,
+    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
+    where
+        Self: 'a,
+    {
+        Self::word_dot()?;
+        Some(Box::new(super::word_basis::WordBasis::new(
+            super::word_basis::WordCarrier {
+                dot: |_: &Self| Self::word_dot(),
+                word: |x: &Self| x.words[0],
+                element: |_, value| Self::from_u64(value),
+            },
+        )))
+    }
 
-        scratch_a.clear();
-        scratch_b.clear();
-        scratch_products.clear();
-        scratch_a.reserve(a.len());
-        scratch_b.reserve(b.len());
-        scratch_products.resize(a.len(), 0);
-
-        for (x, y) in a.iter().zip(b.iter()) {
-            scratch_a.push(x.words[0]);
-            scratch_b.push(y.words[0]);
-        }
-
-        let modulus = (1u64 << Cfg::M) | Cfg::MODULUS[0];
-        crate::gf2m::batch::batch_mul_raw(
-            Cfg::M,
-            modulus,
-            scratch_a,
-            scratch_b,
-            scratch_products,
-            false,
-        );
-        let value = scratch_products.iter().fold(0u64, |acc, &x| acc ^ x);
+    fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], _zero: &Self) -> Option<Self> {
+        let value = Self::word_dot()?.dot(a, b, |x| x.words[0]);
         Some(Self::from_u64(value))
     }
 
-    /// Offers packed Newton–John tables for one-word degrees 2 through 7 and
-    /// the padded byte product for degree 8. The owned product calls this
-    /// after panels and before transposing the right operand. Each eligible
-    /// arm resolves skinny admission once before packing either operand.
-    /// Newton–John builds one entry per field element and packed output word
-    /// for each right row. A decline leaves the destination untouched.
+    fn try_simd_spmv(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        x: &[Self],
+        out: &mut [Self],
+    ) -> bool {
+        Self::word_csr(a_row_ptr, a_col_idx, a_values, x, 1, out)
+    }
+
+    fn try_simd_spmm(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        b: &[Self],
+        _b_rows: usize,
+        n: usize,
+        out: &mut [Self],
+    ) -> bool {
+        Self::word_csr(a_row_ptr, a_col_idx, a_values, b, n, out)
+    }
+
+    /// Before transposing the right operand, tries Newton–John for degrees
+    /// 2 through 7, the padded byte product for degree 8 and sliced Karatsuba
+    /// for larger one-word degrees. A decline leaves the destination untouched.
     fn try_simd_gemm_row_major(
         a: &[Self],
         b: &[Self],
@@ -901,7 +957,14 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
                 return accepted;
             }
             8 => {}
-            _ => return false,
+            _ => {
+                let shape = GemmShape { m, k, n };
+                if scalar_dispatch::<N, Cfg>() || !super::sliced::admitted(Cfg::M, &shape) {
+                    return false;
+                }
+                super::sliced::multiply(TypeWitness::new(), shape, a, b, out);
+                return true;
+            }
         }
         let strip = crate::gf256_region(false).gemm_strip;
         if m == 0 || k == 0 || n == 0 || n >= strip {
@@ -943,6 +1006,10 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         use crate::field::panel_gemm::GemmCapability;
 
         match (N, Cfg::M) {
+            (2, _) if !scalar_dispatch::<N, Cfg>() => GemmCapability {
+                classical: true,
+                ..GemmCapability::PER_CELL
+            },
             (1, 8) => super::byte_table::classical_capability(!scalar_dispatch::<N, Cfg>()),
             (1, 16 | 32)
                 if !scalar_dispatch::<N, Cfg>() && crate::simd::maybe_gf2m_gemm().is_some() =>
@@ -966,7 +1033,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
     }
 
-    /// Computes a single-word product at degrees 2 through 8 through the
+    /// Two-word elements use delayed reduction. Single-word elements
+    /// at degrees 2 through 8 use the
     /// blocked byte kernel, packing the wide elements into byte buffers.
     ///
     /// Otherwise single-word GF(2^m) for `m` in {8, 16, 32} takes the
@@ -984,6 +1052,10 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
     ) -> bool {
         let reduction_low = Cfg::MODULUS.first().copied().unwrap_or(0) as u8;
         let scalar_only = scalar_dispatch::<N, Cfg>();
+        if N == 2 && !scalar_only {
+            Self::two_word_gemm(a, b_t, k, n, out, scratch);
+            return true;
+        }
         let tables = super::byte_table::gf256_table_dispatch(
             Cfg::M,
             N == 1,
@@ -2048,6 +2120,59 @@ mod tests {
         const M: usize = 127;
         const MODULUS: [u64; 2] = [3, 0];
         const NAME: &'static str = "Gf2m127TestConfig";
+    }
+
+    #[test]
+    fn two_word_gemm_matches_individually_reduced_products() {
+        use crate::field::FiniteField;
+        fn check<C: Gf2mWideConfig<2>>() {
+            type F<T> = Gf2mWide<2, T>;
+            let mut state = 0x8723_4456_0778_efacu64;
+            let mut next = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            let mut empty = [F::<C>::one(); 2];
+            assert!(F::<C>::try_simd_gemm_classical(
+                &[],
+                &[],
+                1,
+                0,
+                2,
+                &mut empty,
+                None
+            ));
+            assert_eq!(empty, [F::<C>::zero(); 2]);
+            for k in [1, 2, 3, 63, 64, 65] {
+                let (m, n) = (17, 13);
+                let mut values = || F::<C>::new([next(), next()]);
+                let a: Vec<_> = (0..m * k).map(|_| values()).collect();
+                let bt: Vec<_> = (0..n * k).map(|_| values()).collect();
+                let mut result = vec![F::<C>::one(); m * n];
+                assert!(F::<C>::try_simd_gemm_classical(
+                    &a,
+                    &bt,
+                    m,
+                    k,
+                    n,
+                    &mut result,
+                    None
+                ));
+                for (i, x) in a.chunks_exact(k).enumerate() {
+                    for (j, y) in bt.chunks_exact(k).enumerate() {
+                        let expected = x
+                            .iter()
+                            .zip(y)
+                            .fold(F::<C>::zero(), |acc, (l, r)| acc + l.mul_ref(r));
+                        assert_eq!(result[i * n + j], expected);
+                    }
+                }
+            }
+        }
+        check::<Gf2m128TestConfig>();
+        check::<Gf2m127TestConfig>();
     }
 
     #[test]

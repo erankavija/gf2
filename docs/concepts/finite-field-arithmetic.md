@@ -97,9 +97,16 @@ Parallel execution also requires at least one product per worker and one
 block depth of inner indices per worker to amortize serial splitting and
 joining. A binary row ending in a partial vector requires two block depths
 because a table load can cross a vector boundary.
-`GemmSelectors::with_gf256_karatsuba_min_order` replaces these defaults
+`GemmSelectors::with_sliced_karatsuba_min_order` replaces these defaults
 with an inclusive minimum order. Parallel base-product batches keep the
 byte kernel.
+
+Products over one-word binary fields of degree 9 through 64 use the same
+plane construction on rectangular shapes: one binary plane per coefficient,
+Karatsuba over the planes and one fold by the defining polynomial. The
+default admits a product whose shortest dimension spans a 64-element
+transpose tile, one backend vector of words per coefficient and the side of
+a word square filling L1d. The same selector replaces that minimum.
 
 An elimination update on the shapes the whole-product route selects packs
 both operands into scratch, forms the blocked byte product and adds it back.
@@ -233,9 +240,24 @@ panel route in $B$ under the default policy.
 The panels use evaluation and interpolation when $d \ge 3$, the prime
 subfield supplies the $2d-2$ finite evaluation points ($p \ge 2d-2$),
 and $L$ is at most four. The leading coefficient supplies the point at
-infinity. Other shapes and fields admitted to the panel route use
-Karatsuba. Both algorithms reconstruct the result modulo the carrier's
-monic polynomial. Every base-field product dispatches again, so towers
+infinity.
+
+Evaluation is compact when $B$ is a prime field whose product at that
+shape is a byte-lane row-panel kernel, $p \ge 2d-2$, and
+$(2d-1)(p-1)^2 \le 2^{16}-1$. Each operand's panels are encoded once as
+byte residues. Each point is evaluated in 16-bit lanes and reduced once,
+and the base kernel multiplies the pair. The products accumulate in
+16-bit sums, weighted by interpolation composed with reduction modulo the
+carrier's polynomial, and each output coefficient is reduced once.
+Compact evaluation is also selected when the $K(d)$ Karatsuba products
+exceed the $2d-1$ evaluation products and the saved kernel vectors cover
+the transform vectors:
+$(K(d)-(2d-1))\,mn\lceil k/L\rceil \ge \lceil (w_e(mk+kn) + w_r\,mn)/\lceil L/2\rceil\rceil$.
+Here $w_e$ counts the nonzero weights of the points other than zero and
+infinity plus one reduction for each, and $w_r$ the nonzero weights of
+the composed interpolation and reduction, which depend on the modulus.
+Other shapes and fields admitted to the panel route use Karatsuba. Both
+algorithms reconstruct the result modulo the carrier's monic polynomial. Every base-field product dispatches again, so towers
 recurse one level at a time. The owning Karatsuba product can fold moduli
 with coefficients in $\{0, 1, -1\}$ using sums and differences and write
 the reconstructed elements directly.
@@ -259,7 +281,7 @@ and one per unordered pair give $D(D+1)/2$ products, hence one, three, six
 and ten products for the first four bands. Each digit has magnitude at
 most $2^{s-1}$, so a pair sum fits the exact signed-dot bound. Where the
 operand magnitude and tile footprint admit it, automatic dispatch multiplies
-centered words directly in exact inner chunks. It sums the partial dots in
+centred words directly in exact inner chunks. It sums the partial dots in
 signed integers and performs one Montgomery reduction per output. By default
 a full register tile must fit the output and the smaller operand must fill
 at least private L2 at eight bytes per packed coefficient. Equality requires
@@ -267,10 +289,14 @@ that concurrent work fit in one wave. `MontgomeryGemm` exposes the route,
 footprint cutoff, tile, panel group and digit width.
 [`gfp::simd_ops::prime_gemm_route`](../../crates/gf2-core/src/gfp/simd_ops.rs)
 
-With `parallel` and a
-base kernel that supports concurrent panel products, independent products
-can use the calling Rayon pool. Recursive Karatsuba batches also require
-at least one vector chunk of work per base element that fits in private L2,
+With `parallel` and a base kernel that supports concurrent panel
+products, independent products can use the calling Rayon pool. Compact
+evaluation uses it when the larger operand panel reaches the evaluation
+operand threshold, private L2 by default: it encodes panels and evaluates the
+right operand per point as separate tasks, then gives each worker a block of
+output rows across every point.
+Recursive Karatsuba batches also require at least one vector chunk of work
+per base element that fits in private L2,
 counting $m n \lceil k/L\rceil$ chunks per base product.
 [`gfp::block_gemm`](../../crates/gf2-core/src/gfp/block_gemm.rs),
 [`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
@@ -297,18 +323,39 @@ encoding and the tables to fit the byte budget, which defaults to private L2.
 Krylov products for matrix polynomials reuse a stack of base-field
 coefficient panels across matrix-vector calls. Cyclic decomposition uses
 packed-power tables for basis reduction and chain-polynomial arithmetic
-when admitted, and base-field coefficients otherwise.
+when admitted, and base-field coefficients otherwise. One-word binary
+fields keep the residual of basis reduction unreduced across all basis
+columns.
 [`field::charpoly`](../../crates/gf2-core/src/field/charpoly.rs),
 [`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
 
 Sparse matrix-vector and sparse-times-dense products use admitted log tables
 with packed prime-coordinate sums. Sparse-times-dense column blocks are
 sized from the remaining table budget and private L1 data cache.
-Sparse-times-sparse products can look up decoded generator powers for
-drop-free elements when the enlarged table fits the budget. The default
-uses that route once the number of visited pairs covers the uncached input
-logs and the $q-1$ decoded powers for field order $q$. Otherwise the products
-use the carrier's arithmetic. Sparse RREF uses direct field products up to a
+
+With automatic selection and convolution enabled, sparse-times-sparse
+products over odd prime-base quotients within the convolution digit and fold
+bounds first try packed powers. This route
+applies when the packed power table fits the budget, the pair count covers
+encoding and a full period, and each left row fits the power lanes. The
+accumulator adds packed powers with the polynomial already reduced.
+When packed powers are unavailable, bounded convolution packs centred
+coefficients into signed words. For degree $n$ and prime $p$, the convolution
+bound $n\lfloor p/2\rfloor^2$ must fit the positive half of a digit of
+$\lfloor 64/n\rfloor$ bits. Each column accumulates the convolution before
+folding the high powers by the defining polynomial. The absolute bounds
+through this fold, multiplied by the row overlap, must fit signed 32-bit
+slots.
+Both packed routes reduce the coefficient sums once per touched column.
+The output traversal scans a bitmap when the row visits at least one pair
+per bitmap word and sorts a list of touched columns for lighter rows.
+
+When neither packed route applies, the product can look up decoded generator
+powers for drop-free elements when the enlarged table fits the budget.
+Automatic selection requires enough pairs to cover the uncached input logs
+and the $q-1$ decoded powers for field order $q$. The carrier's arithmetic
+is the fallback when the table route is unavailable.
+Sparse RREF uses direct field products up to a
 configured absolute extension degree and offers the batch scaling hook
 above it.
 [`field::sparse_matrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
@@ -379,7 +426,14 @@ builds a validated `QuotientField` or `BinaryPrimeExt` from the selection.
 before `reduce_wide`. `Fp<P>` accumulates in `u128`; binary fields
 accumulate in `Self`, because XOR never overflows. Extension towers inherit
 their base field's bound. Dot products and matrix kernels defer reduction up
-to that bound.
+to that bound. Binary fields of one word replace the `Self` accumulator in
+dot products, dense matrix-vector products, and sparse matrix-vector and
+sparse-times-dense products that no packed route takes: they XOR unreduced
+carry-less products and Barrett-reduce once per output, with PCLMULQDQ where
+the host has it. Two-word sparse matrix-vector and sparse-times-dense
+products accumulate in the same way. The native routes of sparse transposed
+and sparse-times-sparse products reduce each product.
+[`gf2m::wide`](../../crates/gf2-core/src/gf2m/wide.rs)
 
 Each field family runs the shared law suite in
 `gf2_core::field::axiom_tests` (feature `test-support`) under

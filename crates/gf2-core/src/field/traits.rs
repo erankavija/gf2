@@ -181,22 +181,16 @@ pub trait FiniteField:
         Self::reduce_wide(wide)
     }
 
-    /// Hook for a batched dot product of `a` and `b` over single-word GF(2^m).
+    /// Hook for a dot product of `a` and `b` over one-word GF(2^m) that
+    /// XORs the unreduced carry-less products and reduces once.
     ///
     /// `None` (the default) sends the caller to the generic
-    /// [`mul_product_sum_wide`](Self::mul_product_sum_wide) path. The scratch
-    /// buffers are caller-owned so that they are reused across output cells.
+    /// [`mul_product_sum_wide`](Self::mul_product_sum_wide) path. `zero`
+    /// supplies the field of an empty sum.
     #[doc(hidden)]
     #[inline]
-    fn try_gf2m_u64_batch_dot_product(
-        a: &[Self],
-        b: &[Self],
-        zero: &Self,
-        scratch_a: &mut Vec<u64>,
-        scratch_b: &mut Vec<u64>,
-        scratch_products: &mut Vec<u64>,
-    ) -> Option<Self> {
-        let _ = (a, b, zero, scratch_a, scratch_b, scratch_products);
+    fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], zero: &Self) -> Option<Self> {
+        let _ = (a, b, zero);
         None
     }
 
@@ -463,6 +457,22 @@ pub trait FiniteField:
         crate::field::panel_gemm::PanelEvaluationBatch<Self>,
     > = None;
 
+    /// The byte residues and row-panel product of this field's whole product
+    /// at shape `m × k` by `k × n`, when it is a byte-lane product of a prime
+    /// field. Compact evaluation in [`crate::field::panel_gemm::panel_gemm`]
+    /// runs on them. The default declines.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn compact_residues(
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Option<crate::field::panel_gemm::CompactResidues<Self>> {
+        let _ = (m, k, n);
+        None
+    }
+
     /// Non-allocating whole-product capability and lane width at shape
     /// `m × k` by `k × n`. Classical eligibility preserves the opt-in for
     /// contiguous scratch and blocked solves; panel eligibility offers the
@@ -603,6 +613,23 @@ pub trait FiniteField:
     #[inline]
     fn try_simd_matvec(a: &[Self], x: &[Self], m: usize, k: usize, out: &mut [Self]) -> bool {
         let _ = (a, x, m, k, out);
+        false
+    }
+
+    /// Hook for a whole sparse matrix-vector product `out = A · x`, with `A`
+    /// in CSR form as in [`try_simd_spmm`](Self::try_simd_spmm). Returns
+    /// `true` when `out` is populated and `false` (the default) when the
+    /// caller should take the per-row path.
+    #[doc(hidden)]
+    #[inline]
+    fn try_simd_spmv(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        x: &[Self],
+        out: &mut [Self],
+    ) -> bool {
+        let _ = (a_row_ptr, a_col_idx, a_values, x, out);
         false
     }
 

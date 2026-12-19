@@ -153,6 +153,8 @@ observation_cells! {
         last(None) crate::field::sparse_matrix::log_products::MATMAT_DECODER;
         #[cfg(test)]
         or crate::field::sparse_matrix::log_products::MATMUL_TABLE;
+        #[cfg(all(test, not(verify_lean)))]
+        last(None) crate::field::sparse_matrix::MATMUL_PACKED;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRSM_PANEL_ROWS;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRIANGULAR_ROUTE;
         max crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;
@@ -161,6 +163,7 @@ observation_cells! {
         last(None) crate::gf2m::byte_table::LAST_GF256_TABLE_LANE;
         last(None) crate::gf2m::byte_table::LAST_GF256_GEMM_ROUTE;
         last(None) crate::gf2m::newton_john::observation::LAST;
+        last(None) crate::gf2m::LAST_WORD_DOT_LANE;
         last(None) crate::gf2m::wide::LAST_CLMUL_WIDE_LANE;
         last(crate::matrix::TransposeEffectiveObservation::None)
             crate::matrix::TRANSPOSE_EFFECTIVE_OBSERVATION;

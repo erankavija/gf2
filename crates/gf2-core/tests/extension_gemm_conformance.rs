@@ -1248,15 +1248,7 @@ fn matrix<F: FiniteField>(
     out
 }
 
-fn enough_points<F: PanelCarrier>(sample: &F) -> bool {
-    let mut point = sample.coefficient(0).zero_like();
-    let one = point.one_like();
-    (0..2 * sample.relative_degree().saturating_sub(1)).all(|i| {
-        let distinct = i == 0 || !point.is_zero();
-        point += &one;
-        distinct
-    })
-}
+use panel_products::enough_points;
 
 fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
     let mut thresholds = vec![PanelThreshold::MinVolume(0)];
@@ -1267,17 +1259,6 @@ fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
     thresholds
 }
 
-fn default_algorithm<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> PanelAlgorithm {
-    if sample.relative_degree() >= 3
-        && enough_points(sample)
-        && F::Base::gemm_capability(m, k, n).lane_width <= 4
-    {
-        PanelAlgorithm::EvaluationInterpolation
-    } else {
-        PanelAlgorithm::Karatsuba
-    }
-}
-
 fn panels_under<F: PanelCarrier>(
     sample: &F,
     threshold: PanelThreshold,
@@ -1285,22 +1266,7 @@ fn panels_under<F: PanelCarrier>(
     k: usize,
     n: usize,
 ) -> Option<PanelRoute> {
-    let d = sample.relative_degree();
-    let algorithm = match threshold {
-        PanelThreshold::Karatsuba => PanelAlgorithm::Karatsuba,
-        PanelThreshold::EvaluationInterpolation => PanelAlgorithm::EvaluationInterpolation,
-        _ => default_algorithm(sample, m, k, n),
-    };
-    Some(PanelRoute::Panels {
-        relative_degree: d,
-        concurrent: panel_products::concurrent::<F::Base>(d, algorithm, (m, k, n)),
-        base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
-            2 * d - 1
-        } else {
-            base_product_count(d)
-        },
-        algorithm,
-    })
+    Some(panel_products::expected_route(sample, threshold, (m, k, n)))
 }
 
 fn panels_of<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> Option<PanelRoute> {
@@ -1829,24 +1795,9 @@ fn target_fields_take_the_route_by_default() {
 #[test]
 fn evaluation_default_uses_the_immediate_base_lane_width() {
     let byte_lane_zero = ConstQuotient::<3, Gf343>::zero();
-    let byte_lanes = <Fp<7> as FiniteField>::gemm_capability(64, 64, 64).lane_width;
-    let expected = if byte_lanes <= 4 {
-        PanelAlgorithm::EvaluationInterpolation
-    } else {
-        PanelAlgorithm::Karatsuba
-    };
     assert_eq!(
         panel_route(&byte_lane_zero, 64, 64, 64, PanelThreshold::Structural),
-        PanelRoute::Panels {
-            relative_degree: 3,
-            concurrent: panel_products::concurrent::<Fp<7>>(3, expected, (64, 64, 64)),
-            base_products: if expected == PanelAlgorithm::EvaluationInterpolation {
-                5
-            } else {
-                6
-            },
-            algorithm: expected,
-        }
+        panel_products::expected_route(&byte_lane_zero, PanelThreshold::Structural, (64, 64, 64))
     );
 
     let a = matrix(3, 7, 91, &byte_lane_zero, &const_quotient(coordinate::<7>));
@@ -1856,19 +1807,20 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
         gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation),
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
     );
-    assert_eq!(
-        last_panel_observation(),
-        Some(PanelRoute::Panels {
-            relative_degree: 3,
-            concurrent: panel_products::concurrent::<Fp<7>>(
-                3,
-                PanelAlgorithm::EvaluationInterpolation,
-                (3, 7, 5),
-            ),
+    let forced = panel_products::expected_route(
+        &byte_lane_zero,
+        PanelThreshold::EvaluationInterpolation,
+        (3, 7, 5),
+    );
+    assert_eq!(last_panel_observation(), Some(forced));
+    assert!(matches!(
+        forced,
+        PanelRoute::Panels {
             base_products: 5,
             algorithm: PanelAlgorithm::EvaluationInterpolation,
-        })
-    );
+            ..
+        }
+    ));
 
     let p62_zero = ConstQuotient::<4, P62Fourth>::zero();
     assert_eq!(
@@ -1886,6 +1838,7 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
             ),
             base_products: 7,
             algorithm: PanelAlgorithm::EvaluationInterpolation,
+            compact: false,
         }
     );
 }
@@ -2220,12 +2173,12 @@ fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
     ] {
         reset_panel_observation();
         assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), generic);
-        let expected = PanelRoute::Panels {
-            relative_degree: d,
-            concurrent: panel_products::concurrent::<F::Base>(d, algorithm, (3, 7, 5)),
-            base_products: count,
-            algorithm,
-        };
+        let expected = panel_products::expected_route(&zero, threshold, (3, 7, 5));
+        assert!(matches!(
+            expected,
+            PanelRoute::Panels { base_products, algorithm: actual, .. }
+                if base_products == count && actual == algorithm
+        ));
         assert_eq!(last_panel_observation(), Some(expected));
         assert_eq!(panel_route(&zero, 3, 7, 5, threshold), expected);
     }
@@ -2276,7 +2229,8 @@ fn insufficient_prime_points_keep_karatsuba_and_reject_forced_evaluation() {
             relative_degree: 5,
             concurrent: false,
             base_products: 15,
-            algorithm: PanelAlgorithm::Karatsuba
+            algorithm: PanelAlgorithm::Karatsuba,
+            compact: false,
         }
     );
     assert!(
@@ -2990,3 +2944,253 @@ support::fresh_tuning_test!(
         wide_extension_cases();
     }
 );
+
+/// $x^3 + x + 1$ over $\mathbb{F}_5$: `p = 2d − 1` supplies the `2d − 2` points.
+struct Gf125;
+impl ConstQuotientConfig<3> for Gf125 {
+    type BaseField = Fp<5>;
+    const MODULUS: [Fp<5>; 3] = [Fp::new(1), Fp::new(1), Fp::new(0)];
+}
+
+/// $x^3 + 2x + 1$ over $\mathbb{F}_3$: `p = 2d − 3` falls one point short.
+struct Gf27;
+impl ConstQuotientConfig<3> for Gf27 {
+    type BaseField = Fp<3>;
+    const MODULUS: [Fp<3>; 3] = [Fp::new(1), Fp::new(2), Fp::new(0)];
+}
+
+/// $x^4 + x + 1$ over $\mathbb{F}_7$: `p = 2d − 1`.
+struct Gf2401;
+impl ConstQuotientConfig<4> for Gf2401 {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 4] = [Fp::new(1), Fp::new(1), Fp::new(0), Fp::new(0)];
+}
+
+/// $x^4 + 2$ over $\mathbb{F}_5$: `p = 2d − 3`.
+struct Gf625;
+impl ConstQuotientConfig<4> for Gf625 {
+    type BaseField = Fp<5>;
+    const MODULUS: [Fp<5>; 4] = [Fp::new(2), Fp::new(0), Fp::new(0), Fp::new(0)];
+}
+
+/// $x^3 + x + 1$ over $\mathbb{F}_{113}$: `5 · 112² = 62720` fits a `u16` lane.
+struct Gf113Cubed;
+impl ConstQuotientConfig<3> for Gf113Cubed {
+    type BaseField = Fp<113>;
+    const MODULUS: [Fp<113>; 3] = [Fp::new(1), Fp::new(1), Fp::new(0)];
+}
+
+/// $x^3 + 2x + 1$ over $\mathbb{F}_{127}$: `5 · 126² = 79380` exceeds it.
+struct Gf127Cubed;
+impl ConstQuotientConfig<3> for Gf127Cubed {
+    type BaseField = Fp<127>;
+    const MODULUS: [Fp<127>; 3] = [Fp::new(1), Fp::new(2), Fp::new(0)];
+}
+
+/// $x^3 + x + 4$ over $\mathbb{F}_{251}$, the comparison grid's presentation.
+struct Gf251Cubed;
+impl ConstQuotientConfig<3> for Gf251Cubed {
+    type BaseField = Fp<251>;
+    const MODULUS: [Fp<251>; 3] = [Fp::new(4), Fp::new(1), Fp::new(0)];
+}
+
+/// $x^6 - 3$ over $\mathbb{F}_{31}$, the comparison grid's flat presentation.
+struct Gf31Sixth;
+impl ConstQuotientConfig<6> for Gf31Sixth {
+    type BaseField = Fp<31>;
+    const MODULUS: [Fp<31>; 6] = [
+        Fp::new(28),
+        Fp::new(0),
+        Fp::new(0),
+        Fp::new(0),
+        Fp::new(0),
+        Fp::new(0),
+    ];
+}
+
+/// $y^3 = 3$ over $\mathbb{F}_{31}$.
+struct Cubic31;
+impl ExtConfig for Cubic31 {
+    type BaseField = Fp<31>;
+    const NON_RESIDUE: Fp<31> = Fp::new(3);
+}
+
+/// $x^2 = y$ over the cubic, flattened to [`Gf31Sixth`] by the tower hook.
+struct Tower31;
+impl ExtConfig for Tower31 {
+    fn quadratic_flat(
+        shape: gf2_core::field::FlatShape,
+    ) -> Option<gf2_core::field::FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+        ConstQuotient::<6, Gf31Sixth>::for_tower(
+            shape,
+            QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),
+        )
+    }
+    type BaseField = CubicExt<Cubic31>;
+    const NON_RESIDUE: CubicExt<Cubic31> = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+}
+
+#[test]
+fn compact_evaluation_moduli_are_irreducible() {
+    ConstQuotient::<3, Gf125>::extension().unwrap();
+    ConstQuotient::<3, Gf27>::extension().unwrap();
+    ConstQuotient::<4, Gf2401>::extension().unwrap();
+    ConstQuotient::<4, Gf625>::extension().unwrap();
+    ConstQuotient::<3, Gf113Cubed>::extension().unwrap();
+    ConstQuotient::<3, Gf127Cubed>::extension().unwrap();
+    ConstQuotient::<3, Gf251Cubed>::extension().unwrap();
+    ConstQuotient::<6, Gf31Sixth>::extension().unwrap();
+}
+
+/// Whether forced evaluation runs compact on `zero`'s field at `64 × 64 × 64`.
+fn forced_compact<F: PanelCarrier>(zero: &F) -> bool {
+    matches!(
+        panel_route(zero, 64, 64, 64, PanelThreshold::EvaluationInterpolation),
+        PanelRoute::Panels { compact: true, .. }
+    )
+}
+
+/// Compact evaluation runs the shared contract on both sides of its point
+/// count `p ≥ 2d − 2` and of its `u16` bound `(2d − 1)(p − 1)² ≤ 2¹⁶ − 1`.
+/// The contract observes the route at every boundary shape; the forced route
+/// pins the side of each bound.
+#[test]
+fn compact_evaluation_crosses_its_point_and_accumulator_bounds() {
+    conformance(
+        ConstQuotient::<3, Gf125>::zero(),
+        const_quotient(coordinate::<5>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<3, Gf27>::zero(),
+        const_quotient(coordinate::<3>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<4, Gf2401>::zero(),
+        const_quotient(coordinate::<7>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<4, Gf625>::zero(),
+        const_quotient(coordinate::<5>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<3, Gf113Cubed>::zero(),
+        const_quotient(coordinate::<113>),
+        true,
+    );
+    conformance(
+        ConstQuotient::<3, Gf127Cubed>::zero(),
+        const_quotient(coordinate::<127>),
+        true,
+    );
+    assert!(forced_compact(&ConstQuotient::<3, Gf125>::zero()));
+    assert!(forced_compact(&ConstQuotient::<4, Gf2401>::zero()));
+    assert!(forced_compact(&ConstQuotient::<3, Gf113Cubed>::zero()));
+    assert!(!forced_compact(&ConstQuotient::<3, Gf127Cubed>::zero()));
+    assert!(!forced_compact(&ConstQuotient::<3, Gf251Cubed>::zero()));
+    let short = [
+        panel_route(
+            &ConstQuotient::<3, Gf27>::zero(),
+            64,
+            64,
+            64,
+            PanelThreshold::MinVolume(0),
+        ),
+        panel_route(
+            &ConstQuotient::<4, Gf625>::zero(),
+            64,
+            64,
+            64,
+            PanelThreshold::MinVolume(0),
+        ),
+    ];
+    for route in short {
+        assert!(matches!(
+            route,
+            PanelRoute::Panels {
+                algorithm: PanelAlgorithm::Karatsuba,
+                compact: false,
+                ..
+            }
+        ));
+    }
+}
+
+fn sextic(seed: u64) -> ConstQuotient<6, Gf31Sixth> {
+    const_quotient::<6, Gf31Sixth>(coordinate::<31>)(seed)
+}
+
+fn tower31(seed: u64) -> QuadraticExt<Tower31> {
+    let cubic = |s: u64| CubicExt::new(coordinate(s), coordinate(s + 1), coordinate(s + 2));
+    QuadraticExt::new(cubic(seed), cubic(seed + 3))
+}
+
+/// The flat degree-six presentation takes compact evaluation by default at
+/// order 64 and runs the shared contract at every boundary shape.
+#[test]
+fn sextic_flat_takes_compact_evaluation_by_default() {
+    let zero = ConstQuotient::<6, Gf31Sixth>::zero();
+    conformance(zero, sextic, true);
+    assert!(matches!(
+        panel_route(&zero, 64, 64, 64, PanelThreshold::Structural),
+        PanelRoute::Panels {
+            base_products: 11,
+            algorithm: PanelAlgorithm::EvaluationInterpolation,
+            compact: true,
+            ..
+        }
+    ));
+    // Transforms outweigh the saved products of a single output cell.
+    let single = panel_route(&zero, 1, 64, 1, PanelThreshold::MinVolume(0));
+    assert_eq!(
+        single,
+        panel_products::expected_route(&zero, PanelThreshold::MinVolume(0), (1, 64, 1))
+    );
+    if <Fp<31> as FiniteField>::gemm_capability(1, 64, 1).lane_width > 4 {
+        assert!(matches!(
+            single,
+            PanelRoute::Panels {
+                algorithm: PanelAlgorithm::Karatsuba,
+                compact: false,
+                ..
+            }
+        ));
+    }
+}
+
+/// The quadratic-over-cubic tower reaches the flat compact product through
+/// its flat presentation, and both presentations return the same bytes at
+/// one and several workers.
+#[test]
+fn sextic_tower_reaches_compact_evaluation_on_every_pool() {
+    let check = || {
+        let flat = ConstQuotient::<6, Gf31Sixth>::zero();
+        for (m, k, n) in [(64, 64, 64), (65, 63, 64), (63, 65, 65)] {
+            let a = matrix(m, k, 31, &QuadraticExt::<Tower31>::zero(), &tower31);
+            let b = matrix(k, n, 32, &QuadraticExt::<Tower31>::zero(), &tower31);
+            let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+            reset_panel_observation();
+            assert_eq!(gemm(&a, &b), expected, "{m}×{k}×{n}");
+            let route = panel_route(&flat, m, k, n, PanelThreshold::Structural);
+            assert!(matches!(route, PanelRoute::Panels { compact: true, .. }));
+            assert_eq!(last_panel_observation(), Some(route), "{m}×{k}×{n}");
+
+            let a = matrix(m, k, 33, &flat, &sextic);
+            let b = matrix(k, n, 34, &flat, &sextic);
+            reset_panel_observation();
+            assert_eq!(
+                gemm(&a, &b),
+                gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
+                "{m}×{k}×{n}"
+            );
+            assert_eq!(last_panel_observation(), Some(route), "{m}×{k}×{n}");
+        }
+    };
+    #[cfg(feature = "parallel")]
+    panel_products::each_pool(check);
+    #[cfg(not(feature = "parallel"))]
+    check();
+}

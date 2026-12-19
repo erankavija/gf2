@@ -90,6 +90,9 @@ enum ArmRule {
     MaxCharacteristic {
         max: u64,
     },
+    MaxDegree {
+        max: usize,
+    },
     // ext/givaro_dense_arm.cpp:120-124, ext/sparse_givaro.h:93-98, ext/protocol.h:166-175.
     FieldTables {
         max_order: u64,
@@ -117,6 +120,9 @@ impl ArmRule {
             }
             Self::MaxCharacteristic { max } if p > *max => {
                 Some("characteristic exceeds the configured reference bound")
+            }
+            Self::MaxDegree { max } if degree > *max => {
+                Some("degree exceeds the configured reference bound")
             }
             Self::FieldTables {
                 max_order,
@@ -359,6 +365,9 @@ enum Event {
         run: Box<RunRecord>,
         identity: Identity,
         configuration: serde_json::Value,
+        /// SHA-256 of the `--units` file; absent when the run selects the whole grid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        units_sha256: Option<Sha256Digest>,
     },
     Check {
         cell: Cell,
@@ -1633,12 +1642,80 @@ struct Request {
     snapshot: Snapshot,
     selected: Vec<Cell>,
     budgets: Vec<Budget>,
+    /// The `--units` selection in run order; without it, each selected cell in every budget.
+    units: Option<Vec<(Cell, Budget)>>,
+    units_sha256: Option<Sha256Digest>,
     deadline_s: u64,
 }
+
+/// Reads a `--units` file: one `CELL BUDGET` per line, blank lines ignored, kept in
+/// file order. Refuses an empty file, a cell outside `grid`, an unknown budget and a
+/// repeated unit.
+fn read_units(path: &Path, grid: Grid) -> Result<(Vec<(Cell, Budget)>, Sha256Digest)> {
+    let bytes = fs::read(path)?;
+    let cells = grid.cells();
+    let mut units = Vec::new();
+    for (number, line) in std::str::from_utf8(&bytes)?.lines().enumerate() {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        let unit = match fields[..] {
+            [] => continue,
+            [id, budget] => {
+                let cell = find_cell(id)
+                    .filter(|cell| cells.contains(cell))
+                    .ok_or_else(|| format!("units line {}: unknown cell {id}", number + 1))?;
+                let budget = match budget {
+                    "one-core" => Budget::OneCore,
+                    "core-set" => Budget::CoreSet,
+                    _ => {
+                        return Err(
+                            format!("units line {}: unknown budget {budget}", number + 1).into(),
+                        )
+                    }
+                };
+                (cell, budget)
+            }
+            _ => return Err(format!("units line {}: expected CELL BUDGET", number + 1).into()),
+        };
+        if units.contains(&unit) {
+            return Err(format!("units line {}: duplicate unit", number + 1).into());
+        }
+        units.push(unit);
+    }
+    if units.is_empty() {
+        return Err("units file selects no unit".into());
+    }
+    Ok((units, Sha256Digest::of(&bytes)))
+}
+
+/// Refuses a run whose `--units` file differs from an earlier run of the same snapshot.
+fn check_units(events: &[Event], units_sha256: Option<&Sha256Digest>) -> Result<()> {
+    for event in events {
+        if let Event::Run {
+            units_sha256: previous,
+            ..
+        } = event
+        {
+            if previous.as_ref() != units_sha256 {
+                return Err(
+                    "the units selection differs from an earlier run of this snapshot".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn every_budget(cells: &[Cell], budgets: &[Budget]) -> Vec<(Cell, Budget)> {
+    cells
+        .iter()
+        .flat_map(|&cell| budgets.iter().map(move |&budget| (cell, budget)))
+        .collect()
+}
+
 impl Request {
     fn parse(args: &[String]) -> Result<Self> {
         let [command, label, tail @ ..] = args else {
-            return Err("usage: gfpn-compare draw --seed SEED [--list] | minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid | --held-out TOWER_FIELD] [--deadline-s N]".into());
+            return Err("usage: gfpn-compare draw --seed SEED [--list] | minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid [--units FILE] | --held-out TOWER_FIELD] [--deadline-s N]".into());
         };
         match command.as_str() {
             "indicate" => {
@@ -1671,12 +1748,14 @@ impl Request {
                     snapshot: Snapshot::parse("indication".into())?,
                     selected: vec![cell],
                     budgets: vec![budget],
+                    units: None,
+                    units_sha256: None,
                     deadline_s,
                 })
             }
             "window" => {
                 let (mut grid, mut deadline_s) = (None, None);
-                let mut held_out_tower = None;
+                let (mut held_out_tower, mut units_path) = (None, None);
                 for pair in tail.chunks(2) {
                     match pair {
                         [flag, value] if flag == "--grid" && grid.is_none() => {
@@ -1694,10 +1773,28 @@ impl Request {
                         [flag, value] if flag == "--deadline-s" && deadline_s.is_none() => {
                             deadline_s = Some(value.parse()?);
                         }
-                        _ => return Err("expected --grid frozen|offgrid, --held-out TOWER_FIELD or --deadline-s N".into()),
+                        [flag, path] if flag == "--units" && units_path.is_none() => {
+                            units_path = Some(PathBuf::from(path));
+                        }
+                        _ => return Err("expected --grid frozen|offgrid, --held-out TOWER_FIELD, --units FILE or --deadline-s N".into()),
                     }
                 }
                 let grid = grid.unwrap_or_default();
+                let budgets = if held_out_tower.is_some() {
+                    vec![Budget::OneCore]
+                } else {
+                    Budget::ALL.to_vec()
+                };
+                let (units, units_sha256) = match units_path {
+                    None => (None, None),
+                    Some(_) if held_out_tower.is_some() => {
+                        return Err("--units selects from --grid, not the held-out set".into())
+                    }
+                    Some(path) => {
+                        let (units, digest) = read_units(&path, grid)?;
+                        (Some(units), Some(digest))
+                    }
+                };
                 Ok(Self {
                     mode: Mode::Window,
                     grid,
@@ -1708,11 +1805,9 @@ impl Request {
                         Snapshot::parse(label.clone())?
                     },
                     selected: grid.cells(),
-                    budgets: if held_out_tower.is_some() {
-                        vec![Budget::OneCore]
-                    } else {
-                        Budget::ALL.to_vec()
-                    },
+                    budgets,
+                    units,
+                    units_sha256,
                     deadline_s: deadline_s.unwrap_or(8 * 60 * 60),
                 })
             }
@@ -1731,6 +1826,7 @@ impl Request {
 /// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
 /// `window SNAPSHOT --held-out TOWER_FIELD` runs the off-grid cells on one
 /// core, using the tower carrier for that field and the flat carrier elsewhere.
+/// `window SNAPSHOT --units FILE` runs the listed `CELL BUDGET` units in file order.
 ///
 /// # Errors
 /// Returns argument, IO, deadline or failed-unit errors.
@@ -1756,6 +1852,8 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         snapshot,
         selected,
         budgets,
+        units,
+        units_sha256,
         deadline_s,
     } = Request::parse(&args)?;
     if matches!(mode, Mode::Window) && std::env::var("GF2_BENCH_WINDOW").as_deref() != Ok("1") {
@@ -1842,6 +1940,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     let log_path = campaign.join("execution.jsonl");
     let mut log = ExecutionLog::open(&log_path)?;
     let events = ExecutionLog::read::<Event>(&log_path)?;
+    check_units(&events, units_sha256.as_ref())?;
     log.append(&Event::Run {
         snapshot,
         mode,
@@ -1850,132 +1949,139 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         run: Box::new(run),
         identity: identity.clone(),
         configuration,
+        units_sha256,
     })?;
     let workspace = campaign.join("work");
     fs::create_dir_all(&workspace)?;
     let mut failures = 0;
-    for cell in selected {
-        let mut previous_checks = Vec::new();
+    let units = units.unwrap_or_else(|| every_budget(&selected, &budgets));
+    let mut previous = None;
+    let mut previous_checks = Vec::new();
+    for (cell, budget) in units {
+        if previous != Some(cell) {
+            previous_checks.clear();
+        }
+        previous = Some(cell);
         let carriers = selected_carriers(cell, held_out_tower);
-        for &budget in &budgets {
-            if Instant::now() >= deadline {
-                return Err("deadline exceeded; units remain; log is resumable".into());
+        if Instant::now() >= deadline {
+            return Err("deadline exceeded; units remain; log is resumable".into());
+        }
+        let reused = if matches!(mode, Mode::Window) {
+            reuse_unit(&mut log, &events, cell, budget, &identity)?
+        } else {
+            None
+        };
+        let unit = if let Some(unit) = reused {
+            unit
+        } else {
+            let fixture = workspace.join("fixture");
+            if fixture.exists() {
+                fs::remove_dir_all(&fixture)?;
             }
-            let reused = if matches!(mode, Mode::Window) {
-                reuse_unit(&mut log, &events, cell, budget, &identity)?
-            } else {
-                None
-            };
-            let unit = if let Some(unit) = reused {
-                unit
-            } else {
-                let fixture = workspace.join("fixture");
-                if fixture.exists() {
-                    fs::remove_dir_all(&fixture)?;
-                }
-                let command = vec![
-                    sibling.join("gfpn-fixture").to_string_lossy().into_owned(),
-                    "--cell".into(),
-                    cell.id(),
-                    "--out".into(),
-                    fixture.to_string_lossy().into_owned(),
-                ];
-                let output = bounded(
-                    &command,
-                    &cpus.affinity(budget),
-                    ChildDeadline::Wall(deadline),
-                );
-                match output {
-                    Ok(output) if output.status.success() => {}
-                    other => {
-                        let reason = match other {
-                            Ok(output) => String::from_utf8_lossy(&output.stderr).into_owned(),
-                            Err(error) => error.to_string(),
-                        };
-                        let unit = Unit {
-                            cell,
-                            budget,
-                            identity: identity.clone(),
-                            checks: vec![],
-                            samples: vec![],
-                            medians_ns: BTreeMap::new(),
-                            denominator_arm: None,
-                            denominator_kind: DenominatorKind::None,
-                            ratio: None,
-                            failure: Some(format!("fixture: {reason}")),
-                            complete: false,
-                            pruning: None,
-                        };
-                        log.append(&Event::Unit {
-                            unit: Box::new(unit),
-                        })?;
-                        if Instant::now() >= deadline {
-                            return Err("deadline exceeded; units remain; log is resumable".into());
-                        }
-                        failures += 1;
-                        continue;
-                    }
-                }
-                Engine {
-                    previous_checks: &previous_checks,
-                    log: &mut log,
-                    identity: &identity,
-                    variants: variants(&gf2, &arms, &identity, budget, &cpus, cell, carriers),
-                    affinity: cpus.affinity(budget),
-                    mode,
-                    deadline: ChildDeadline::Wall(deadline),
-                    minimum_ms: 100,
-                }
-                .measure(cell, budget, &fixture, &workspace)?
-            };
-            let label = match mode {
-                Mode::Indication => "indication",
-                Mode::Window => "window",
-            };
-            let failure = unit
-                .failure
-                .as_ref()
-                .map(|f| format!(" failed: {f}"))
-                .unwrap_or_default();
-            if grid == Grid::OffGrid {
-                let denominator = unit.denominator_arm.as_ref().map_or("none", |arm| &arm.0);
-                let reference_status =
-                    if unit.checks.iter().any(|check| {
-                        check.check_elapsed.is_some() && check.outcome == Check::Eligible
-                    }) {
-                        ""
-                    } else {
-                        " reference-checks=none-completed"
+            let command = vec![
+                sibling.join("gfpn-fixture").to_string_lossy().into_owned(),
+                "--cell".into(),
+                cell.id(),
+                "--out".into(),
+                fixture.to_string_lossy().into_owned(),
+            ];
+            let output = bounded(
+                &command,
+                &cpus.affinity(budget),
+                ChildDeadline::Wall(deadline),
+            );
+            match output {
+                Ok(output) if output.status.success() => {}
+                other => {
+                    let reason = match other {
+                        Ok(output) => String::from_utf8_lossy(&output.stderr).into_owned(),
+                        Err(error) => error.to_string(),
                     };
-                for &carrier in carriers {
-                    let arm = ArmName(carrier.arm_name().into());
+                    let unit = Unit {
+                        cell,
+                        budget,
+                        identity: identity.clone(),
+                        checks: vec![],
+                        samples: vec![],
+                        medians_ns: BTreeMap::new(),
+                        denominator_arm: None,
+                        denominator_kind: DenominatorKind::None,
+                        ratio: None,
+                        failure: Some(format!("fixture: {reason}")),
+                        complete: false,
+                        pruning: None,
+                    };
+                    log.append(&Event::Unit {
+                        unit: Box::new(unit),
+                    })?;
+                    if Instant::now() >= deadline {
+                        return Err("deadline exceeded; units remain; log is resumable".into());
+                    }
+                    failures += 1;
+                    continue;
+                }
+            }
+            Engine {
+                previous_checks: &previous_checks,
+                log: &mut log,
+                identity: &identity,
+                variants: variants(&gf2, &arms, &identity, budget, &cpus, cell, carriers),
+                affinity: cpus.affinity(budget),
+                mode,
+                deadline: ChildDeadline::Wall(deadline),
+                minimum_ms: 100,
+            }
+            .measure(cell, budget, &fixture, &workspace)?
+        };
+        let label = match mode {
+            Mode::Indication => "indication",
+            Mode::Window => "window",
+        };
+        let failure = unit
+            .failure
+            .as_ref()
+            .map(|f| format!(" failed: {f}"))
+            .unwrap_or_default();
+        if grid == Grid::OffGrid {
+            let denominator = unit.denominator_arm.as_ref().map_or("none", |arm| &arm.0);
+            let reference_status = if unit
+                .checks
+                .iter()
+                .any(|check| check.check_elapsed.is_some() && check.outcome == Check::Eligible)
+            {
+                ""
+            } else {
+                " reference-checks=none-completed"
+            };
+            for &carrier in carriers {
+                let arm = ArmName(carrier.arm_name().into());
+                let ratio = unit
+                    .ratio_for(&arm)
+                    .map(|ratio| format!("{ratio:.6}"))
+                    .unwrap_or_else(|| "none".into());
+                let routes = unit
+                    .checks
+                    .iter()
+                    .find(|check| check.arm == arm)
+                    .and_then(|check| check.routes.as_ref())
+                    .map(serde_json::to_string)
+                    .transpose()?
+                    .map(|json| format!(" routes={json}"))
+                    .unwrap_or_default();
+                let carrier_comparison = if carrier == Carrier::Runtime {
+                    let const_arm = ArmName(Carrier::Quotient.arm_name().into());
                     let ratio = unit
-                        .ratio_for(&arm)
+                        .ratio_between(&arm, &const_arm)
                         .map(|ratio| format!("{ratio:.6}"))
                         .unwrap_or_else(|| "none".into());
-                    let routes = unit
-                        .checks
-                        .iter()
-                        .find(|check| check.arm == arm)
-                        .and_then(|check| check.routes.as_ref())
-                        .map(serde_json::to_string)
-                        .transpose()?
-                        .map(|json| format!(" routes={json}"))
-                        .unwrap_or_default();
-                    let carrier_comparison = if carrier == Carrier::Runtime {
-                        let const_arm = ArmName(Carrier::Quotient.arm_name().into());
-                        let ratio = unit
-                            .ratio_between(&arm, &const_arm)
-                            .map(|ratio| format!("{ratio:.6}"))
-                            .unwrap_or_else(|| "none".into());
-                        format!(" runtime_over_const={ratio}")
-                    } else {
-                        String::new()
-                    };
-                    let gap = carrier
-                        .gap(cell)
-                        .map_or(String::new(), |reason| format!(" {reason}"));
-                    writeln!(
+                    format!(" runtime_over_const={ratio}")
+                } else {
+                    String::new()
+                };
+                let gap = carrier
+                    .gap(cell)
+                    .map_or(String::new(), |reason| format!(" {reason}"));
+                writeln!(
                         out,
                         "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{gap}{reference_status}{failure}",
                         cell.id(),
@@ -1984,27 +2090,27 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                         completed_rounds(&unit),
                         routes,
                     )?;
-                }
+            }
+        } else {
+            let round_label = if matches!(mode, Mode::Indication) {
+                format!(" rounds={}", completed_rounds(&unit))
             } else {
-                let round_label = if matches!(mode, Mode::Indication) {
-                    format!(" rounds={}", completed_rounds(&unit))
-                } else {
-                    String::new()
-                };
+                String::new()
+            };
+            writeln!(
+                out,
+                "{label} {} {} ratio={} denominator={:?}{failure}{round_label}",
+                cell.id(),
+                serde_json::to_string(&budget)?,
+                unit.ratio
+                    .map(|r| format!("{r:.6}"))
+                    .unwrap_or_else(|| "none".into()),
+                unit.denominator_kind,
+            )?;
+            let transform_arm = ArmName(RrefMode::TRANSFORM_ARM.into());
+            if let Some(transform_ns) = unit.medians_ns.get(&transform_arm) {
+                let reduced_ns = unit.medians_ns[&ArmName(Carrier::Quotient.arm_name().into())];
                 writeln!(
-                    out,
-                    "{label} {} {} ratio={} denominator={:?}{failure}{round_label}",
-                    cell.id(),
-                    serde_json::to_string(&budget)?,
-                    unit.ratio
-                        .map(|r| format!("{r:.6}"))
-                        .unwrap_or_else(|| "none".into()),
-                    unit.denominator_kind,
-                )?;
-                let transform_arm = ArmName(RrefMode::TRANSFORM_ARM.into());
-                if let Some(transform_ns) = unit.medians_ns.get(&transform_arm) {
-                    let reduced_ns = unit.medians_ns[&ArmName(Carrier::Quotient.arm_name().into())];
-                    writeln!(
                         out,
                         "{label} {} {} arm={} median_ns={transform_ns:.6} reduced_over_transform={:.6}{round_label}",
                         cell.id(),
@@ -2012,19 +2118,17 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                         transform_arm.0,
                         reduced_ns / transform_ns,
                     )?;
-                }
             }
-            if unit.complete && grid == Grid::OffGrid {
-                previous_checks = unit.checks;
-            }
-            if unit.failure.is_some() {
-                failures += 1;
-            }
-            if Instant::now() >= deadline
-                && !(matches!(mode, Mode::Indication) && unit.ratio.is_some())
-            {
-                return Err("deadline exceeded; units remain; log is resumable".into());
-            }
+        }
+        if unit.complete && grid == Grid::OffGrid {
+            previous_checks = unit.checks;
+        }
+        if unit.failure.is_some() {
+            failures += 1;
+        }
+        if Instant::now() >= deadline && !(matches!(mode, Mode::Indication) && unit.ratio.is_some())
+        {
+            return Err("deadline exceeded; units remain; log is resumable".into());
         }
     }
     if failures > 0 {

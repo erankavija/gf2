@@ -1,4 +1,6 @@
 //! Installed worker/product threshold at the owned panel dispatch boundary.
+//! Profiles that force evaluation zero the operand threshold, which compact
+//! evaluation also requires to share the pool.
 #![cfg(all(feature = "parallel", feature = "tuning-profile"))]
 
 #[path = "support/carrier_families.rs"]
@@ -51,8 +53,10 @@ fn concurrent_at<F: ConstField + PanelCarrier>(
 support::fresh_tuning_test!(
     installed_threshold_counts_independent_products_and_workers,
     {
-        let profile =
-            support::prepared_core_json(r#"{"gemm":{"panel_parallel_min_products":4}}"#).unwrap();
+        let profile = support::prepared_core_json(
+            r#"{"gemm":{"panel_parallel_min_products":4,"panel_evaluation_min_operand_bytes":0}}"#,
+        )
+        .unwrap();
         tuning::install(profile).unwrap();
         // Three independent products even with six workers.
         assert!(!concurrent::<Fq2Large>(6, PanelThreshold::Karatsuba));
@@ -76,7 +80,7 @@ support::fresh_tuning_test!(
     installed_serial_cap_and_generic_finish,
     {
         let profile = support::prepared_core_json(
-            r#"{"gemm":{"panel_parallel_batch_cap":1,"panel_parallel_min_vector_chunks":0,"panel_signed_owned_finish":false}}"#,
+            r#"{"gemm":{"panel_parallel_batch_cap":1,"panel_parallel_min_vector_chunks":0,"panel_signed_owned_finish":false,"panel_evaluation_min_operand_bytes":0}}"#,
         )
         .unwrap();
         tuning::install(profile).unwrap();

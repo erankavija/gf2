@@ -12,8 +12,8 @@ use gf2_core::field::matrix::{
     FieldMatrix, GemmAxpyRoute, GemmTilePair,
 };
 use gf2_core::field::panel_gemm::{
-    base_product_count, fused_panel_route, last_panel_observation, reset_panel_observation,
-    structural_min_volume, PanelAlgorithm, PanelCarrier, PanelRoute,
+    fused_panel_route, last_panel_observation, reset_panel_observation, structural_min_volume,
+    PanelCarrier, PanelRoute,
 };
 use gf2_core::field::{ConstField, FieldPoly};
 use gf2_core::gfp::Fp;
@@ -71,15 +71,7 @@ impl ConstQuotientConfig<2> for Mersenne31Modulus {
     const MODULUS: [Fp<M31>; 2] = [Fp::new(1), Fp::new(0)];
 }
 
-fn enough_points<F: PanelCarrier>(sample: &F) -> bool {
-    let mut point = sample.coefficient(0).zero_like();
-    let one = point.one_like();
-    (0..2 * sample.relative_degree().saturating_sub(1)).all(|i| {
-        let distinct = i == 0 || !point.is_zero();
-        point += &one;
-        distinct
-    })
-}
+use panel_products::enough_points;
 
 fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
     let mut thresholds = vec![PanelThreshold::MinVolume(0)];
@@ -90,17 +82,6 @@ fn panel_thresholds<F: PanelCarrier>(sample: &F) -> Vec<PanelThreshold> {
     thresholds
 }
 
-fn default_algorithm<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> PanelAlgorithm {
-    if sample.relative_degree() >= 3
-        && enough_points(sample)
-        && F::Base::gemm_capability(m, k, n).lane_width <= 4
-    {
-        PanelAlgorithm::EvaluationInterpolation
-    } else {
-        PanelAlgorithm::Karatsuba
-    }
-}
-
 fn expected_panels<F: PanelCarrier>(
     sample: &F,
     threshold: PanelThreshold,
@@ -108,22 +89,7 @@ fn expected_panels<F: PanelCarrier>(
     k: usize,
     n: usize,
 ) -> PanelRoute {
-    let d = sample.relative_degree();
-    let algorithm = match threshold {
-        PanelThreshold::Karatsuba => PanelAlgorithm::Karatsuba,
-        PanelThreshold::EvaluationInterpolation => PanelAlgorithm::EvaluationInterpolation,
-        _ => default_algorithm(sample, m, k, n),
-    };
-    PanelRoute::Panels {
-        relative_degree: d,
-        concurrent: panel_products::concurrent::<F::Base>(d, algorithm, (m, k, n)),
-        base_products: if algorithm == PanelAlgorithm::EvaluationInterpolation {
-            2 * d - 1
-        } else {
-            base_product_count(d)
-        },
-        algorithm,
-    }
+    panel_products::expected_route(sample, threshold, (m, k, n))
 }
 
 fn expected_structural_route<F: PanelCarrier>(

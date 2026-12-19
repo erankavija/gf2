@@ -304,7 +304,7 @@ fn window_configuration_encoding_is_pinned() {
     let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
     assert_eq!(
         digest,
-        "\"31f213779e0aace9b039fb0910d9fd93e46ceb29ec0a9e68a5d9ae9caea0e1f5\""
+        "\"dd8f20c68fc87cd89c5c4941d1ced976bd1bf6db544d56d1711bf1dc7fbf43ec\""
     );
 }
 
@@ -1451,6 +1451,7 @@ fn write_minimum_log(
         ),
         identity: identity.clone(),
         configuration: serde_json::Value::Null,
+        units_sha256: None,
     })
     .unwrap();
     for &(budget, medians) in units {
@@ -2096,4 +2097,93 @@ fn indication_deadline_defaults_to_sixty_seconds_and_takes_a_flag() {
         (600, vec![Budget::OneCore])
     );
     assert!(Request::parse(&args(&["--deadline-s", "soon"])).is_err());
+}
+
+fn units_request(text: &str, extra: &[&str]) -> Result<Request> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("units");
+    fs::write(&path, text).unwrap();
+    let mut args: Vec<String> = ["window", "subset", "--grid", "offgrid", "--units"]
+        .map(String::from)
+        .into();
+    args.push(path.to_string_lossy().into_owned());
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    Request::parse(&args)
+}
+
+#[test]
+fn units_file_selects_its_units_in_file_order() {
+    let cells = Grid::OffGrid.cells();
+    let (last, first) = (cells[cells.len() - 1], cells[0]);
+    let text = format!(
+        "{} core-set\n{} one-core\n{} one-core\n",
+        last.id(),
+        first.id(),
+        last.id()
+    );
+    let request = units_request(&text, &["--deadline-s", "7"]).unwrap();
+    assert_eq!(
+        request.units.unwrap(),
+        [
+            (last, Budget::CoreSet),
+            (first, Budget::OneCore),
+            (last, Budget::OneCore)
+        ]
+    );
+    assert_eq!(
+        request.units_sha256,
+        Some(Sha256Digest::of(text.as_bytes()))
+    );
+    assert_eq!(request.deadline_s, 7);
+}
+
+#[test]
+fn units_file_refuses_unknown_duplicate_empty_and_malformed_selections() {
+    let off_grid = Grid::OffGrid.cells()[0].id();
+    let frozen = cells()[0].id();
+    for text in [
+        String::new(),
+        "\n".into(),
+        "no-such/cell/n1 one-core\n".into(),
+        format!("{frozen} one-core\n"),
+        format!("{off_grid} all-cores\n"),
+        format!("{off_grid}\n"),
+        format!("{off_grid} one-core extra\n"),
+        format!("{off_grid} one-core\n{off_grid} one-core\n"),
+    ] {
+        assert!(units_request(&text, &[]).is_err(), "accepted {text:?}");
+    }
+    let tower = tower_field().spec().name;
+    assert!(units_request(&format!("{off_grid} one-core\n"), &["--held-out", &tower]).is_err());
+}
+
+#[test]
+fn without_units_the_window_runs_every_cell_in_both_budgets_in_grid_order() {
+    let request =
+        Request::parse(&["window", "baseline", "--grid", "offgrid"].map(String::from)).unwrap();
+    let expected: Vec<_> = Grid::OffGrid
+        .cells()
+        .into_iter()
+        .flat_map(|cell| Budget::ALL.iter().map(move |&budget| (cell, budget)))
+        .collect();
+    assert_eq!(request.units, None);
+    assert_eq!(request.units_sha256, None);
+    assert_eq!(every_budget(&request.selected, &request.budgets), expected);
+}
+
+#[test]
+fn a_snapshot_refuses_a_run_with_a_different_units_file() {
+    let h = Harness::new(Operation::Gemm);
+    let path = write_minimum_log(&h, "units.jsonl", b"build", &[]);
+    let mut events: Vec<Event> = ExecutionLog::read(&path).unwrap();
+    let first = Sha256Digest::of(b"first");
+    assert!(check_units(&events, None).is_ok());
+    assert!(check_units(&events, Some(&first)).is_err());
+    let Event::Run { units_sha256, .. } = &mut events[0] else {
+        panic!("run record expected")
+    };
+    *units_sha256 = Some(first.clone());
+    assert!(check_units(&events, Some(&first)).is_ok());
+    assert!(check_units(&events, Some(&Sha256Digest::of(b"second"))).is_err());
+    assert!(check_units(&events, None).is_err());
 }

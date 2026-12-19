@@ -2001,13 +2001,27 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// ([`crate::field::panel_gemm::PanelCarrier`]) whose product reaches
 /// [`crate::field::panel_gemm::structural_min_volume`] runs it as
 /// base-field `gemm` calls on coefficient panels, with the algorithm and count
-/// reported by [`crate::field::panel_gemm::panel_route`]. Both algorithms write
+/// reported by [`crate::field::panel_gemm::panel_route`]. Over a prime base
+/// whose product is a byte-lane kernel, evaluation keeps the panels as byte
+/// residues and is also selected wherever the base products it saves over
+/// Karatsuba outweigh its transforms; [`crate::field::panel_gemm::panel_gemm`]
+/// states the rule. Both algorithms write
 /// reconstructed elements directly. Owned Karatsuba products reduce signed moduli with
 /// base-field sums and differences when
 /// [`crate::tuning::GemmSelectors::panel_signed_owned_finish`] is enabled.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
 /// per-cell route. Automatic panel products obtain their scratch through
 /// [`FiniteField::with_panel_workspace`], which bounds idle storage per thread.
+///
+/// For one-word binary extensions of degree `d` from 9 through 64,
+/// [`Gf2mWide`](crate::gf2m::Gf2mWide) and the [`u64` runtime carrier](crate::gf2m::Gf2mElement)
+/// multiply binary coefficient planes by Karatsuba, then reduce by the
+/// defining polynomial. By default the shortest of the three dimensions
+/// must span a 64-element transpose tile and `d` backend vectors of words,
+/// and a square of that side in `u64` elements must fill at least L1d.
+/// [`GemmSelectors::with_sliced_karatsuba_min_order`](crate::tuning::GemmSelectors::with_sliced_karatsuba_min_order)
+/// replaces this minimum. Smaller products use the direct field kernels.
+/// With `parallel`, independent subproducts use the current Rayon pool.
 ///
 /// # Panics
 ///
@@ -2020,6 +2034,7 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 ///
 /// The classical fallback takes `O(m · k · n)` field operations and stores one
 /// transpose of `B`. Byte-lane base products pack `B` directly into transposed bytes.
+/// Sliced Karatsuba uses at most `3^ceil(log2(d))` binary matrix products.
 pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
     #[cfg(not(verify_lean))]
     if let Some(FlatPresentation(plan)) =
@@ -2057,7 +2072,8 @@ pub(super) fn gemm_native_with_workspace<F: FiniteField>(
 /// [`PanelThreshold::MinVolume`] replaces the structural threshold. Fields
 /// that are not extension carriers ignore `threshold`. [`PanelThreshold::Karatsuba`]
 /// and [`PanelThreshold::EvaluationInterpolation`] force the named algorithm
-/// at every non-empty shape; evaluation requires `p >= 2d - 2`.
+/// at every non-empty shape; evaluation requires `p >= 2d - 2` and keeps its
+/// panels compact wherever the base field admits byte residues.
 ///
 /// # Panics
 ///
@@ -2213,10 +2229,6 @@ pub(super) fn gemm_nonempty_into<
     }
     let b_t = transpose.as_ref().expect("declining kernel transposed b");
 
-    let mut scratch_a = Vec::<u64>::new();
-    let mut scratch_b = Vec::<u64>::new();
-    let mut scratch_products = Vec::<u64>::new();
-
     // Both operands are packed to `u16` once per call.
     // `try_pack_fp_medium_u16` returns `None` for every field without the
     // packed kernel, which leaves the buffers unallocated.
@@ -2236,14 +2248,7 @@ pub(super) fn gemm_nonempty_into<
                 for (j, out_cell) in out_row.iter_mut().enumerate().take(j_end).skip(j_blk) {
                     let b_col = &b_t.data.as_slice()[j * b_t.cols..(j + 1) * b_t.cols];
                     debug_assert_eq!(a_row.len(), b_col.len());
-                    if let Some(value) = F::try_gf2m_u64_batch_dot_product(
-                        a_row,
-                        b_col,
-                        zero,
-                        &mut scratch_a,
-                        &mut scratch_b,
-                        &mut scratch_products,
-                    ) {
+                    if let Some(value) = F::try_gf2m_word_dot_product(a_row, b_col, zero) {
                         *out_cell = value;
                     } else if medium_pack_ok {
                         let a_packed = &a_pack_buf[i * inner..(i + 1) * inner];

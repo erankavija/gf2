@@ -3,6 +3,21 @@
 #include <linbox/matrix/sparse-matrix.h>
 #include <linbox/matrix/matrix-domain.h>
 #include <linbox/vector/blas-vector.h>
+#include <linbox/ring/ntl.h>
+
+template<> struct SparseCoordinates<LinBox::NTL_GF2E> {
+    static NTL::GF2E import(const LinBox::NTL_GF2E &, const uint64_t *v, const arm_args &a) {
+        NTL::GF2X polynomial;
+        for (size_t k = 0; k < a.degree; ++k)
+            NTL::SetCoeff(polynomial, k, v[k]);
+        return NTL::to_GF2E(polynomial);
+    }
+
+    static void write(FILE *f, const LinBox::NTL_GF2E &, const NTL::GF2E &e, const arm_args &a) {
+        for (size_t k = 0; k < a.degree; ++k)
+            write_word(f, NTL::rep(NTL::coeff(NTL::rep(e), k)));
+    }
+};
 
 template<class F, class M> static void import_sparse(M &matrix, const F &field,
                                                     const arm_csr &raw, const arm_args &a) {
@@ -101,5 +116,17 @@ int main(int argc, char **argv) {
         !operation_is(&a, ARM_SPARSE_MATMUL))
         return ineligible(&a, "LinBox sparse arm provides apply, applyLeft and axpyin only");
     int workers = sparse_workers(a);
+    if (a.repr && !strcmp(a.repr, "ntl-gf2e")) {
+        if (a.p != 2)
+            return ineligible(&a, "GF2E requires characteristic two");
+        // LinBox chooses a sparse modulus by degree. Install the fixture's
+        // basis before importing any values, including for non-default moduli.
+        LinBox::NTL_GF2E field(2, a.degree);
+        NTL::GF2X modulus;
+        for (size_t k = 0; k <= a.degree; ++k)
+            NTL::SetCoeff(modulus, k, a.modulus[k]);
+        NTL::GF2E::init(modulus);
+        return run(a, field, workers);
+    }
     return sparse_field(a, [&](const auto &field) { return run(a, field, workers); }, true);
 }

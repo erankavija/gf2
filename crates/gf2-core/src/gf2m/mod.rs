@@ -16,10 +16,12 @@ pub mod mul_raw;
 pub(crate) mod newton_john;
 pub mod poly_helpers;
 mod presets;
+mod sliced;
 mod thread_safety_tests;
 pub mod uint_ext;
 pub mod wide;
 pub mod wide_config;
+mod word_basis;
 
 #[cfg(feature = "test-support")]
 pub use byte_table::with_gf256_classical_for_test;
@@ -42,3 +44,47 @@ pub use wide::Gf2mWide;
 pub use wide_config::Gf2mWideConfig;
 #[cfg(any(test, feature = "test-support"))]
 pub use wide_config::ScalarDispatch;
+
+/// Delayed-reduction product sums over a one-word modulus. Scalar dispatch
+/// and builds without `simd` keep to the portable lane.
+pub(crate) fn word_dot(
+    modulus: gf2_kernels_simd::gf2m::WordModulus,
+    scalar_only: bool,
+) -> gf2_kernels_simd::gf2m::WordDot {
+    let dot =
+        gf2_kernels_simd::gf2m::WordDot::new(modulus, scalar_only || cfg!(not(feature = "simd")));
+    #[cfg(any(test, feature = "test-support"))]
+    LAST_WORD_DOT_LANE.set(Some(if dot.is_clmul() {
+        WordDotLane::Clmul
+    } else {
+        WordDotLane::Portable
+    }));
+    dot
+}
+
+/// The lane of a one-word delayed-reduction product sum.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordDotLane {
+    /// Portable carry-less products.
+    Portable,
+    /// PCLMULQDQ carry-less products.
+    Clmul,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+std::thread_local! {
+    /// Lane of the most recent one-word delayed-reduction product sum on this
+    /// thread.
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static LAST_WORD_DOT_LANE: std::cell::Cell<Option<WordDotLane>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Reads and clears the lane of this thread's last one-word delayed-reduction
+/// product sum; `None` means no one-word lane ran on this thread since the last
+/// read.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_last_word_dot_lane() -> Option<WordDotLane> {
+    LAST_WORD_DOT_LANE.replace(None)
+}

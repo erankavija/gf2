@@ -1093,6 +1093,9 @@ pub(crate) struct PrimeGemmScratch {
     f32: [Vec<f32>; 2],
     /// Left, right transpose and output bytes.
     bytes: [Vec<u8>; 3],
+    /// Operand, evaluation and product residues of a compact evaluation
+    /// product, and its coefficient sums.
+    compact: (Vec<u8>, Vec<u16>),
     /// Left, right transpose, output and the kernel's packed panels. The
     /// matvec packs its vector in the first and sums its rows in the third.
     #[cfg(feature = "simd")]
@@ -1126,6 +1129,8 @@ impl crate::field::panel_gemm::RetainedWorkspace for PrimeGemmScratch {
         let bytes = left.capacity()
             + right.capacity()
             + out.capacity()
+            + self.compact.0.capacity()
+            + self.compact.1.capacity() * size_of::<u16>()
             + self.block.capacity() * size_of::<u64>();
         #[cfg(not(feature = "simd"))]
         return bytes;
@@ -1387,38 +1392,163 @@ fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool, const COLUMN_GRO
     scratch: Loan<'_>,
 ) {
     let kernel = |left: &[u8], bt: &[u8], dest: &mut [u8]| {
-        if m == 0 || n == 0 {
-            return;
-        }
-        let cols = crate::tuning::active()
-            .gemm()
-            .byte_row_panel_cols()
-            .map_or_else(
-                || {
-                    (crate::tuning::host_caches().l2 / 2)
-                        .checked_div(k)
-                        .unwrap_or(n)
-                },
-                std::num::NonZeroUsize::get,
-            );
-        let block_cols = byte_row_panel_width(cols, COLUMN_GROUP, n);
-        for j0 in (0..n).step_by(block_cols) {
-            let jb = block_cols.min(n - j0);
-            let j1 = j0 + jb;
-            let bt_block = &bt[j0 * k..j1 * k];
-            for i in 0..m {
-                row_panel(
-                    &left[i * k..(i + 1) * k],
-                    bt_block,
-                    k,
-                    jb,
-                    P as u8,
-                    &mut dest[i * n + j0..i * n + j1],
-                );
-            }
-        }
+        byte_row_panels::<COLUMN_GROUP>(left, bt, (m, k, n), P as u8, &row_panel, dest);
     };
     fp_small_gemm_bytes::<P, CANONICAL>(a, right, (m, k, n), out, lanes, kernel, scratch);
+}
+
+/// `dest ← left · btᵀ` for row-major `m × k` and `n × k` byte residues below
+/// `p`, one row panel per output row and column block. A column block holds
+/// half the private L2 in right bytes, whole column groups of the kernel.
+fn byte_row_panels<const COLUMN_GROUP: usize>(
+    left: &[u8],
+    bt: &[u8],
+    (m, k, n): (usize, usize, usize),
+    p: u8,
+    row_panel: impl Fn(&[u8], &[u8], usize, usize, u8, &mut [u8]),
+    dest: &mut [u8],
+) {
+    if m == 0 || n == 0 {
+        return;
+    }
+    let cols = crate::tuning::active()
+        .gemm()
+        .byte_row_panel_cols()
+        .map_or_else(
+            || {
+                (crate::tuning::host_caches().l2 / 2)
+                    .checked_div(k)
+                    .unwrap_or(n)
+            },
+            std::num::NonZeroUsize::get,
+        );
+    let block_cols = byte_row_panel_width(cols, COLUMN_GROUP, n);
+    for j0 in (0..n).step_by(block_cols) {
+        let jb = block_cols.min(n - j0);
+        let j1 = j0 + jb;
+        let bt_block = &bt[j0 * k..j1 * k];
+        for i in 0..m {
+            row_panel(
+                &left[i * k..(i + 1) * k],
+                bt_block,
+                k,
+                jb,
+                p,
+                &mut dest[i * n + j0..i * n + j1],
+            );
+        }
+    }
+}
+
+/// The byte residues of the row-panel product [`fp_small_try_gemm`] selects
+/// for an `m × k` by `k × n` product, or `None` when it selects another arm
+/// or declines. Left operands keep their storage residues and right operands
+/// take canonical residues, so products and their sums carry the storage
+/// scale of the field.
+#[cfg(not(verify_lean))]
+pub(crate) fn fp_compact_residues<const P: u64>(
+    m: usize,
+    k: usize,
+    n: usize,
+) -> Option<crate::field::panel_gemm::CompactResidues<Fp<P>>> {
+    if !fp_small_enabled::<P>() || m == 0 || k == 0 || n == 0 {
+        return None;
+    }
+    use crate::field::panel_gemm::CompactMultiply as Multiply;
+    type EncodeRight<const P: u64> = fn(&[Fp<P>], usize, usize, &mut [u8]);
+    let scalar: (Multiply, EncodeRight<P>, usize) =
+        (compact_scalar_product::<P>, compact_encode_right::<P, 1>, 1);
+    #[cfg(feature = "simd")]
+    let (multiply, encode_right, lane_width) = match prime_gemm_select::<P>(m, k, n) {
+        PrimeGemmRoute::ByteLaneBaseline => {
+            const LANES: usize = PrimeGemmRoute::ByteLaneBaseline.lane_width();
+            (
+                compact_vector_product::<P> as Multiply,
+                compact_encode_right::<P, LANES> as EncodeRight<P>,
+                LANES,
+            )
+        }
+        PrimeGemmRoute::ScalarByte => scalar,
+        _ => return None,
+    };
+    #[cfg(not(feature = "simd"))]
+    let (multiply, encode_right, lane_width) = if packed_scalar_byte_gemm() {
+        scalar
+    } else {
+        return None;
+    };
+    Some(crate::field::panel_gemm::CompactResidues {
+        modulus: P as u8,
+        lane_width,
+        residue: |x| x.value() as u8,
+        encode_left: |values, bytes| pack_small_prime_storage(bytes, values),
+        encode_right,
+        multiply,
+        buffers: compact_buffers::<P>,
+        decode: |sums, values| {
+            for (dst, &sum) in values.iter_mut().zip(sums) {
+                *dst = Fp::<P>::from_raw_storage(u64::from(sum) % P);
+            }
+        },
+    })
+}
+
+/// Runs `f` on the compact buffers of the lent part's GEMM scratch, or of
+/// the thread's prime GEMM store when the caller lends none.
+#[cfg(not(verify_lean))]
+fn compact_buffers<const P: u64>(part: Loan<'_>, f: &mut dyn FnMut(&mut Vec<u8>, &mut Vec<u16>)) {
+    crate::field::panel_gemm::with_lent_fields::<Fp<P>, _>(part, |part| {
+        with_gemm_buffers::<P, _>(part, |scratch| {
+            let (bytes, sums) = &mut scratch.compact;
+            f(bytes, sums);
+        });
+    });
+}
+
+#[cfg(not(verify_lean))]
+fn compact_encode_right<const P: u64, const LANES: usize>(
+    values: &[Fp<P>],
+    k: usize,
+    n: usize,
+    bytes: &mut [u8],
+) {
+    let from_mont = small_prime_byte_conversion::<P>().map(|t| &*t.from_mont);
+    RightOperand::RowMajor(values).pack(bytes, k, n, from_mont, LANES);
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn compact_vector_product<const P: u64>(
+    left: &[u8],
+    bt: &[u8],
+    shape: (usize, usize, usize),
+    dest: &mut [u8],
+) {
+    let fns = crate::simd::maybe_fp_small().expect("selected byte-lane kernel");
+    byte_row_panels::<FP_SMALL_AVX2_COLUMN_GROUP>(
+        left,
+        bt,
+        shape,
+        P as u8,
+        fns.gemm_row_panel_fn,
+        dest,
+    );
+}
+
+#[cfg(not(verify_lean))]
+fn compact_scalar_product<const P: u64>(
+    left: &[u8],
+    bt: &[u8],
+    shape: (usize, usize, usize),
+    dest: &mut [u8],
+) {
+    byte_row_panels::<1>(
+        left,
+        bt,
+        shape,
+        P as u8,
+        gf2_kernels_simd::fp_small::gemm_row_panel_scalar,
+        dest,
+    );
 }
 
 #[inline]
@@ -2097,7 +2227,7 @@ impl PrimeGemmRoute {
     /// vector byte-lane arms, `u16` for the u16 panel, `u32` for Mersenne31,
     /// and one lane for scalar work.
     #[must_use]
-    pub fn lane_width(self) -> usize {
+    pub const fn lane_width(self) -> usize {
         match self {
             Self::F32CascadeTabled | Self::F32CascadeDirect => 32 / 4,
             Self::F64Cascade | Self::Digits(_) => 32 / 8,

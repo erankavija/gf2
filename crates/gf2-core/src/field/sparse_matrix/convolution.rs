@@ -58,15 +58,25 @@ impl Geometry {
     }
 }
 
-enum Fold {
-    Linear { constant: u64, linear: u64 },
-    General(Vec<u64>),
+pub(super) enum Fold<T> {
+    Linear([T; 2]),
+    General(Vec<T>),
+}
+
+impl<T> Fold<T> {
+    pub(super) fn from_modulus(coefficients: &[u64], mut convert: impl FnMut(u64) -> T) -> Self {
+        if coefficients[2..].iter().all(|&c| c == 0) {
+            Self::Linear([convert(coefficients[0]), convert(coefficients[1])])
+        } else {
+            Self::General(coefficients.iter().copied().map(convert).collect())
+        }
+    }
 }
 
 pub(super) struct Packing {
     values: Vec<Halves>,
     // Coefficients of x^degree mod f.
-    fold: Fold,
+    fold: Fold<u64>,
     mixed: bool,
 }
 
@@ -88,14 +98,7 @@ impl Packing {
             return None;
         }
         let negative = |c| if c == 0 { 0 } else { geometry.prime - c };
-        let fold = if coefficients[2..].iter().all(|&c| c == 0) {
-            Fold::Linear {
-                constant: negative(coefficients[0]),
-                linear: negative(coefficients[1]),
-            }
-        } else {
-            Fold::General(coefficients.iter().copied().map(negative).collect())
-        };
+        let fold = Fold::from_modulus(coefficients, negative);
         Some(Self {
             values: pack(&matrix.values)?,
             fold,
@@ -316,7 +319,7 @@ impl Geometry {
         values: &[Halves],
         rhs: &[Halves],
         width: usize,
-        fold: &Fold,
+        fold: &Fold<u64>,
         out: &mut [u64],
     ) {
         let mut lo = 0u128;
@@ -350,7 +353,7 @@ impl Geometry {
         match fold {
             // With a linear remainder all high coefficients fold directly into
             // the low half. Digits have at most 32 bits and p−1 fits half a digit.
-            Fold::Linear { constant, linear } => {
+            Fold::Linear([constant, linear]) => {
                 let (low, high) = poly.split_at(self.degree);
                 let mut previous = 0;
                 for ((digit, &lo), &hi) in out.iter_mut().zip(low).zip(high) {

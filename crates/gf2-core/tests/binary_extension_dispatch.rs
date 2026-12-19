@@ -1,7 +1,10 @@
 use gf2_core::bench_seed::{
     field_matrix_from_seed, field_matrix_with_rank_from_seed, gf2m_wide_1_matrix_from_seed,
 };
-use gf2_core::field::axiom_tests::test_const_field_axioms;
+use gf2_core::field::axiom_tests::{
+    gf2m_wide_strategy, test_const_field_axioms, test_const_field_axioms_with_cases,
+    test_field_axioms_with_cases,
+};
 use gf2_core::field::matrix::{
     gemm, gemm_axpy_into_view_with_panel_threshold, gemm_axpy_route, last_gemm_axpy_dispatch_route,
     FieldMatrix, GemmAxpyRoute, UnitDiag,
@@ -10,6 +13,7 @@ use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::ple::{
     max_effective_panel_dispatch_cols, reset_max_effective_panel_dispatch_cols,
 };
+use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
 use gf2_core::field::{FieldVec, FiniteField, PlePanelLane};
 use gf2_core::gf2m::{
@@ -17,6 +21,7 @@ use gf2_core::gf2m::{
     Gf2mElement, Gf2mElement_, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
     ScalarDispatch,
 };
+use gf2_core::gf2m::{take_last_word_dot_lane, WordDotLane};
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 use proptest::prelude::*;
 
@@ -32,6 +37,7 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for BinaryModulus<DE
 
 type Degree4 = BinaryModulus<4, 0x3>;
 type Poly12b = BinaryModulus<8, 0x2b>;
+type DenseDegree9 = BinaryModulus<9, 0x17f>;
 type Degree16 = BinaryModulus<16, 0x2d>;
 type Degree32 = BinaryModulus<32, 0x8299>;
 type Scalar = Gf2mElement_<u128>;
@@ -190,6 +196,134 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
     }
 }
 
+fn check_sliced_rectangles<C: Gf2mWideConfig<1>>() -> Vec<Vec<u8>> {
+    let field = scalar_field::<C>();
+    let to_scalar = |a: &FieldMatrix<Gf2mWide<1, C>>| {
+        map_matrix(a, field.element(0), |x| field.element(x.words()[0].into()))
+    };
+    let mut products = Vec::new();
+    for (m, k, n) in [
+        (0, 0, 0),
+        (1, 1, 1),
+        (63, 63, 63),
+        (64, 64, 64),
+        (65, 65, 65),
+        (65, 63, 1),
+        (1, 64, 65),
+    ] {
+        let a = gf2m_wide_1_matrix_from_seed::<C>(m, k, 0x4005_f675);
+        let b = gf2m_wide_1_matrix_from_seed::<C>(k, n, 0x4005_f676);
+        let expected = gemm(&to_scalar(&a), &to_scalar(&b));
+        let actual = gemm(&a, &b);
+        assert_eq!(
+            to_scalar(&actual),
+            expected,
+            "degree {}, shape ({m}, {k}, {n})",
+            C::M
+        );
+        let mut bytes = Vec::new();
+        for row in 0..actual.rows() {
+            for value in actual.row(row) {
+                bytes.extend(value.words()[0].to_le_bytes());
+            }
+        }
+        products.push(bytes);
+    }
+    products
+}
+
+fn check_runtime_element_products() -> Vec<Vec<u8>> {
+    let degree = 9;
+    let low = 0x17f;
+    let field = Gf2mField::new(degree, (1 << degree) | low);
+    assert!(field.is_irreducible_rabin());
+    let scalar = Gf2mField_::<u128>::new(degree, (1 << degree) | u128::from(low));
+    let to_scalar = |a: &FieldMatrix<Gf2mElement>| {
+        map_matrix(a, scalar.element(0), |x| {
+            scalar.element(u128::from(x.value()))
+        })
+    };
+    let mut products = Vec::new();
+    for (m, k, n) in [
+        (0, 0, 0),
+        (1, 1, 1),
+        (63, 63, 63),
+        (64, 64, 64),
+        (65, 65, 65),
+        (65, 63, 1),
+        (1, 64, 65),
+    ] {
+        let a = field_matrix_from_seed(&field.element(0), m, k, 0x4005_f675);
+        let b = field_matrix_from_seed(&field.element(0), k, n, 0x4005_f676);
+        let expected = gemm(&to_scalar(&a), &to_scalar(&b));
+        let actual = gemm(&a, &b);
+        assert_eq!(
+            to_scalar(&actual),
+            expected,
+            "runtime degree {degree}, shape ({m}, {k}, {n})"
+        );
+        let mut bytes = Vec::new();
+        for row in 0..actual.rows() {
+            for value in actual.row(row) {
+                bytes.extend(value.value().to_le_bytes());
+            }
+        }
+        products.push(bytes);
+    }
+    products
+}
+
+mod sliced_karatsuba {
+    use super::*;
+
+    support::fresh_tuning_test!(sliced_karatsuba_matches_scalar_across_worker_counts, {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_sliced_karatsuba_min_order(std::num::NonZeroUsize::new(1));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+
+        let check = || {
+            for field in [
+                Gf2mField::new(9, (1 << 9) | 0x17f),
+                Gf2mField::new(16, (1 << 16) | 0x2d),
+                Gf2mField::new(32, (1 << 32) | 0x8299),
+            ] {
+                assert!(field.is_irreducible_rabin());
+            }
+            check_matrices::<Degree16>();
+            check_matrices::<Degree32>();
+            check_matrices::<DenseDegree9>();
+            check_matrices::<Degree64>();
+            [
+                check_sliced_rectangles::<Degree16>(),
+                check_sliced_rectangles::<Degree32>(),
+                check_sliced_rectangles::<DenseDegree9>(),
+                check_sliced_rectangles::<Degree64>(),
+                check_runtime_element_products(),
+            ]
+            .concat()
+        };
+
+        #[cfg(feature = "parallel")]
+        {
+            let run = |workers| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .unwrap()
+                    .install(check)
+            };
+            assert_eq!(run(1), run(2));
+        }
+        #[cfg(not(feature = "parallel"))]
+        let _ = check();
+    });
+}
+
 macro_rules! for_each_small_degree {
     ($check:ident) => {
         $check::<BinaryModulus<2, 0x3>>();
@@ -295,10 +429,10 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
     check::<Degree32>();
 }
 
-/// The batch dot-product hook of every carrier declines under scalar
-/// dispatch, while the dispatched carrier accepts and gives the same sum.
+/// The word dot-product hook of every one-word carrier, dispatched or under
+/// scalar dispatch, gives the per-element scalar sum.
 #[test]
-fn scalar_dispatch_declines_the_batch_dot_product() {
+fn word_dot_product_matches_scalar_sum_on_every_lane() {
     fn check<C: Gf2mWideConfig<1>>() {
         let len = 65;
         let word = |i: usize, step: u64| (i as u64 * step + 3) & ((1 << C::M) - 1);
@@ -308,66 +442,34 @@ fn scalar_dispatch_declines_the_batch_dot_product() {
         let b: Vec<Gf2mWide<1, C>> = (0..len)
             .map(|i| Gf2mWide::from_u64(word(i, 0x7f4b)))
             .collect();
-        let (mut sa, mut sb, mut sp) = (Vec::new(), Vec::new(), Vec::new());
-        let sum = Gf2mWide::try_gf2m_u64_batch_dot_product(
-            &a,
-            &b,
-            &Gf2mWide::zero(),
-            &mut sa,
-            &mut sb,
-            &mut sp,
-        )
-        .expect("the dispatched carrier accepts");
+        let sum = Gf2mWide::try_gf2m_word_dot_product(&a, &b, &Gf2mWide::zero())
+            .expect("the dispatched carrier accepts");
         let forced = |v: &[Gf2mWide<1, C>]| -> Vec<Gf2mWide<1, ScalarDispatch<C>>> {
             v.iter().map(|x| Gf2mWide::from_u64(x.words()[0])).collect()
         };
         let (fa, fb) = (forced(&a), forced(&b));
-        assert!(
-            Gf2mWide::try_gf2m_u64_batch_dot_product(
-                &fa,
-                &fb,
-                &Gf2mWide::zero(),
-                &mut sa,
-                &mut sb,
-                &mut sp,
-            )
-            .is_none(),
-            "forced wide batch dot product, degree {}",
-            C::M
-        );
+        let forced_sum = Gf2mWide::try_gf2m_word_dot_product(&fa, &fb, &Gf2mWide::zero())
+            .expect("the portable lane accepts");
         let scalar = fa
             .iter()
             .zip(&fb)
             .fold(Gf2mWide::zero(), |acc, (x, y)| acc + x.mul_ref(y));
         assert_eq!(scalar.words(), sum.words(), "degree {}", C::M);
+        assert_eq!(scalar.words(), forced_sum.words(), "degree {}", C::M);
 
         let field = Gf2mField::new(C::M, (1 << C::M) | C::MODULUS[0]);
         let scalar_field = field.clone().with_scalar_dispatch(true);
         let runtime = |f: &Gf2mField, v: &[Gf2mWide<1, C>]| -> Vec<Gf2mElement> {
             v.iter().map(|x| f.element(x.words()[0])).collect()
         };
-        assert!(Gf2mElement::try_gf2m_u64_batch_dot_product(
-            &runtime(&field, &a),
-            &runtime(&field, &b),
-            &field.zero(),
-            &mut sa,
-            &mut sb,
-            &mut sp,
-        )
-        .is_some_and(|v| v.value() == sum.words()[0]));
-        assert!(
-            Gf2mElement::try_gf2m_u64_batch_dot_product(
-                &runtime(&scalar_field, &a),
-                &runtime(&scalar_field, &b),
-                &scalar_field.zero(),
-                &mut sa,
-                &mut sb,
-                &mut sp,
+        for f in [&field, &scalar_field] {
+            assert!(Gf2mElement::try_gf2m_word_dot_product(
+                &runtime(f, &a),
+                &runtime(f, &b),
+                &f.zero(),
             )
-            .is_none(),
-            "forced runtime batch dot product, degree {}",
-            C::M
-        );
+            .is_some_and(|v| v.value() == sum.words()[0]));
+        }
     }
     check::<Poly11d>();
     check::<Degree16>();
@@ -1305,4 +1407,121 @@ fn quartic_unchecked_views_reuse_storage() {
     let elements = F::from_byte_vec_unchecked(bytes);
     assert_eq!(F::as_byte_slice(&elements).as_ptr(), ptr);
     assert_eq!(F::into_byte_vec(elements), [0, 9, 15]);
+}
+
+type Degree31 = BinaryModulus<31, 0b1001>;
+type Degree63 = BinaryModulus<63, 0b11>;
+type Degree64 = BinaryModulus<64, 0x1b>;
+
+/// A binary modulus `x^DEGREE + LOW` on two words.
+struct TwoWordModulus<const DEGREE: usize, const LOW: u64>;
+
+impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<2> for TwoWordModulus<DEGREE, LOW> {
+    const M: usize = DEGREE;
+    const MODULUS: [u64; 2] = [LOW, 0];
+}
+
+/// Uniform elements of a run-time field of degree at most 64.
+fn runtime_strategy(field: &Gf2mField) -> BoxedStrategy<Gf2mElement> {
+    let field = field.clone();
+    let mask = u64::MAX >> (64 - field.degree());
+    any::<u64>()
+        .prop_map(move |v| field.element(v & mask))
+        .boxed()
+}
+
+/// Primitive trinomials and pentanomials at degrees 2, 16 (the fixture
+/// modulus of the binary comparison), 31, 63 and 64, and degrees 127 and 128
+/// on two words.
+#[test]
+fn field_laws_and_product_sums_at_word_degrees() {
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, BinaryModulus<2, 0b11>>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree16>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, ScalarDispatch<Degree16>>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree31>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree63>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, Degree64>(), 2, 200);
+    test_const_field_axioms_with_cases(gf2m_wide_strategy::<1, ScalarDispatch<Degree64>>(), 2, 200);
+    test_const_field_axioms_with_cases(
+        gf2m_wide_strategy::<2, TwoWordModulus<127, 0b11>>(),
+        2,
+        100,
+    );
+    test_const_field_axioms_with_cases(
+        gf2m_wide_strategy::<2, TwoWordModulus<128, 0x87>>(),
+        2,
+        100,
+    );
+}
+
+/// The run-time carrier at degrees 31, 33 and 63, and at degree 16 without
+/// tables under scalar dispatch.
+#[test]
+fn runtime_field_laws_and_product_sums_at_word_degrees() {
+    for (m, low) in [(31, 0b1001u64), (33, 1 << 13 | 1), (63, 0b11)] {
+        let field = Gf2mField::new(m, 1 << m | low);
+        test_field_axioms_with_cases(runtime_strategy(&field), 2, 200);
+    }
+    let field = Gf2mField::new(16, 1 << 16 | 0x2d).with_scalar_dispatch(true);
+    test_field_axioms_with_cases(runtime_strategy(&field), 2, 200);
+}
+
+/// Sparse matrix-vector and sparse-times-dense products and dense
+/// matrix-vector products over `F` of degree `m` take the one-word
+/// delayed-reduction route on `lane`, or on either lane when `lane` is `None`.
+fn check_word_route<F: FiniteField>(
+    m: usize,
+    element: impl Fn(u64) -> F,
+    lane: Option<WordDotLane>,
+) {
+    let (rows, cols) = (3, 5);
+    let entry = |i: usize| element(i as u64 * 0x9e37 + 1);
+    let triplets = (0..rows * cols)
+        .filter(|k| k % 3 != 1)
+        .map(|k| (k / cols, k % cols, entry(k)));
+    let sparse = SparseFieldMatrix::from_triplets(rows, cols, triplets);
+    let dense = FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect());
+    let x: FieldVec<F> = (0..cols).map(|i| entry(i + 7)).collect();
+    let b = FieldMatrix::from_row_major(cols, 2, (0..2 * cols).map(|i| entry(i + 3)).collect());
+    let check = |what: &str| {
+        let taken = take_last_word_dot_lane();
+        assert!(
+            taken.is_some(),
+            "degree {m}, {what}: the one-word route was not taken"
+        );
+        if lane.is_some() {
+            assert_eq!(taken, lane, "degree {m}, {what}");
+        }
+    };
+    take_last_word_dot_lane();
+    let _ = sparse.matvec(&x);
+    check("sparse matvec");
+    let _ = sparse.matmat(&b);
+    check("sparse matmat");
+    let _ = dense.matvec(&x);
+    check("dense matvec");
+}
+
+/// Degrees above 16, where packed log tables leave sparse products to the
+/// native routes.
+#[test]
+fn public_products_take_the_word_route() {
+    fn check<C: Gf2mWideConfig<1>>() {
+        check_word_route(C::M, Gf2mWide::<1, C>::from_u64, None);
+        check_word_route(
+            C::M,
+            Gf2mWide::<1, ScalarDispatch<C>>::from_u64,
+            Some(WordDotLane::Portable),
+        );
+    }
+    check::<Degree31>();
+    check::<Degree63>();
+    check::<Degree64>();
+    for (m, low) in [(31, 0b1001u64), (33, 1 << 13 | 1), (63, 0b11)] {
+        let field = Gf2mField::new(m, 1 << m | low);
+        let mask = u64::MAX >> (64 - m);
+        check_word_route(m, |v| field.element(v & mask), None);
+        let scalar = field.with_scalar_dispatch(true);
+        check_word_route(m, |v| scalar.element(v & mask), Some(WordDotLane::Portable));
+    }
 }

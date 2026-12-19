@@ -1,5 +1,5 @@
 //! SIMD kernels for fixed-size multi-word carry-less multiplication: dispatch
-//! for the 4×4 schoolbook multiply of GF(2^256) operands, the 8×8 multiply of
+//! for two-word dot products, the 4×4 schoolbook multiply of GF(2^256) operands, the 8×8 multiply of
 //! the long product's basecase and the 9×9 multiply of GF(2^571) operands. The kernels produce the unreduced carry-less product;
 //! the caller reduces. [`detect_wide`] prefers the AVX2 + VPCLMULQDQ YMM lane
 //! (two products per instruction), then PCLMULQDQ + SSE4.1 (one product per
@@ -52,9 +52,16 @@ pub struct ClmulWide571Fns {
     pub name: &'static str,
 }
 
+/// XOR of unreduced 128-bit carry-less products in little-endian limb order.
+///
+/// Runs in linear time. Panics if the operand lengths differ.
+pub type Dot128Fn = fn(&[[u64; 2]], &[[u64; 2]]) -> [u64; 4];
+
 /// Bundle of all dispatched fixed-size wide GF(2^m) kernels.
 #[derive(Copy, Clone)]
 pub struct Gf2mWideFns {
+    /// Accumulates a two-word dot product before reduction.
+    pub dot128: Dot128Fn,
     /// GF(2^256) / 4-limb clmul kernel.
     pub wide256: ClmulWide256Fns,
     /// 8-limb clmul kernel.
@@ -100,6 +107,7 @@ fn detect_x86_wide() -> Option<Gf2mWideFns> {
         && is_x86_feature_detected!("sse4.1")
     {
         return Some(Gf2mWideFns {
+            dot128: dot2_ymm_safe,
             wide256: ClmulWide256Fns {
                 clmul: clmul_wide4_ymm_safe,
                 name: "avx2+vpclmulqdq-ymm",
@@ -118,6 +126,7 @@ fn detect_x86_wide() -> Option<Gf2mWideFns> {
 
     if crate::cpu_features::has_pclmulqdq() && is_x86_feature_detected!("sse4.1") {
         return Some(Gf2mWideFns {
+            dot128: dot2_xmm_safe,
             wide256: ClmulWide256Fns {
                 clmul: clmul_wide4_xmm_safe,
                 name: "pclmulqdq-scalar-xmm",
@@ -179,6 +188,20 @@ fn clmul_wide9_ymm_safe(a: &[u64; 9], b: &[u64; 9], out: &mut [u64; 18]) {
     unsafe { crate::x86::gf2m_wide::clmul_wide9_ymm(a, b, out) }
 }
 
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn dot2_ymm_safe(a: &[[u64; 2]], b: &[[u64; 2]]) -> [u64; 4] {
+    assert_eq!(a.len(), b.len());
+    // SAFETY: detect_x86_wide checks AVX2 and VPCLMULQDQ before exposing this function.
+    unsafe { crate::x86::gf2m_wide::dot2_ymm(a, b) }
+}
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn dot2_xmm_safe(a: &[[u64; 2]], b: &[[u64; 2]]) -> [u64; 4] {
+    assert_eq!(a.len(), b.len());
+    // SAFETY: detect_x86_wide checks PCLMULQDQ and SSE4.1 (including SSE2) before exposing this function.
+    unsafe { crate::x86::gf2m_wide::dot2_xmm(a, b) }
+}
+
 /// Helpers shared between this module's tests and the x86 kernel tests.
 #[cfg(test)]
 pub(crate) mod test_helpers {
@@ -200,6 +223,36 @@ pub(crate) mod test_helpers {
 mod tests {
     use super::test_helpers::scalar_ref;
     use super::*;
+
+    #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn unreduced_dot_matches_schoolbook() {
+        let Some(fns) = detect_wide() else { return };
+        let mut lanes = vec![fns.dot128];
+        if crate::cpu_features::has_pclmulqdq() && std::arch::is_x86_feature_detected!("sse4.1") {
+            lanes.push(dot2_xmm_safe);
+        }
+        let mut state = 0x9e3779b97f4a7c15u64;
+        let mut word = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let values: Vec<_> = (0..130).map(|_| [word(), word()]).collect();
+        let (a, b) = values.split_at(65);
+        for n in [0, 1, 2, 3, 63, 64, 65] {
+            let mut expected = [0; 4];
+            for (x, y) in a[..n].iter().zip(b) {
+                for (dst, src) in expected.iter_mut().zip(scalar_ref(x, y)) {
+                    *dst ^= src;
+                }
+            }
+            for dot in &lanes {
+                assert_eq!(dot(&a[..n], &b[..n]), expected);
+            }
+        }
+    }
 
     #[test]
     fn detect_returns_some_when_pclmulqdq_available() {

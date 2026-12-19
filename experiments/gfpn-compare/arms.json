@@ -1,5 +1,155 @@
 [
   {
+    "name": "m4rie-sliced-karatsuba-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/m4rie_arm",
+      "--mul",
+      "karatsuba"
+    ],
+    "denominator": "native",
+    "rules": [
+      {
+        "rule": "operations",
+        "allowed": [
+          "gemm"
+        ]
+      },
+      {
+        "rule": "max-characteristic",
+        "max": 2
+      },
+      {
+        "rule": "max-degree",
+        "max": 16
+      }
+    ],
+    "pairs": []
+  },
+  {
+    "name": "m4rie-sliced-blm-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/m4rie_arm",
+      "--mul",
+      "blm"
+    ],
+    "denominator": "native",
+    "rules": [
+      {
+        "rule": "operations",
+        "allowed": [
+          "gemm"
+        ]
+      },
+      {
+        "rule": "max-characteristic",
+        "max": 2
+      },
+      {
+        "rule": "max-degree",
+        "max": 16
+      }
+    ],
+    "pairs": []
+  },
+  {
+    "name": "ntl-GF2E-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/ntl_arm",
+      "--type",
+      "GF2E"
+    ],
+    "denominator": "native",
+    "rules": [
+      {
+        "rule": "operations",
+        "allowed": [
+          "gemm",
+          "rref",
+          "inv",
+          "solve"
+        ]
+      },
+      {
+        "rule": "max-characteristic",
+        "max": 2
+      }
+    ],
+    "pairs": []
+  },
+  {
+    "name": "ntl-GF2E-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/ntl_arm",
+      "--type",
+      "GF2E"
+    ],
+    "denominator": "native",
+    "rules": [
+      {
+        "rule": "operations",
+        "allowed": [
+          "gemm",
+          "rref",
+          "inv",
+          "solve"
+        ]
+      },
+      {
+        "rule": "max-characteristic",
+        "max": 2
+      }
+    ],
+    "pairs": []
+  },
+  {
+    "name": "linbox-sparse-ntl-gf2e-native",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/native/bin/linbox_sparse_arm",
+      "--repr",
+      "ntl-gf2e"
+    ],
+    "denominator": "native",
+    "rules": [
+      {
+        "rule": "operations",
+        "allowed": [
+          "sparse-matvec",
+          "sparse-matmat",
+          "sparse-matmul"
+        ]
+      },
+      {
+        "rule": "max-characteristic",
+        "max": 2
+      }
+    ],
+    "pairs": []
+  },
+  {
+    "name": "linbox-sparse-ntl-gf2e-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm",
+      "--repr",
+      "ntl-gf2e"
+    ],
+    "denominator": "native",
+    "rules": [
+      {
+        "rule": "operations",
+        "allowed": [
+          "sparse-matvec",
+          "sparse-matmat",
+          "sparse-matmul"
+        ]
+      },
+      {
+        "rule": "max-characteristic",
+        "max": 2
+      }
+    ],
+    "pairs": []
+  },
+  {
     "name": "flint-fq_nmod-auto-system",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_arm",

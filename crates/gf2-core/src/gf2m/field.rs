@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "simd")]
 use gf2_kernels_simd::gf2m as simd_gf2m;
+use gf2_kernels_simd::gf2m as simd_word;
 
 use super::barrett::{BarrettReducer, BarrettReducerWide};
 use super::uint_ext::UintExt;
@@ -117,6 +118,8 @@ struct FieldParams_<V: UintExt = u64> {
     clmul_barrett_fn: Option<simd_gf2m::ClmulBarrettFn>,
     barrett_reducer: Option<BarrettReducer>,
     wide_reducer: Option<BarrettReducerWide<2>>,
+    /// Barrett constants of a one-word modulus with its degree-`m` term.
+    word_modulus: Option<gf2_kernels_simd::gf2m::WordModulus>,
     /// The field's [`FieldId`], built when the descriptor is constructed so
     /// no identity lookup allocates. It stays empty only for a defining
     /// polynomial without its degree-`m` term, whose lookup then panics.
@@ -287,6 +290,16 @@ impl<V: UintExt> Gf2mField_<V> {
             None
         };
 
+        let word_modulus = (V::IS_U64
+            && (1..u64::BITS as usize).contains(&m)
+            && (primitive_poly >> m as u32) == V::ONE)
+            .then(|| {
+                gf2_kernels_simd::gf2m::WordModulus::new(
+                    primitive_poly.as_u64_truncated() ^ (1 << m),
+                    m as u32,
+                )
+            });
+
         Gf2mField_ {
             params: Arc::new(FieldParams_ {
                 m,
@@ -301,6 +314,7 @@ impl<V: UintExt> Gf2mField_<V> {
                 clmul_barrett_fn,
                 barrett_reducer,
                 wide_reducer,
+                word_modulus,
                 field_id: OnceLock::new(),
                 #[cfg(any(test, feature = "test-support"))]
                 scalar_dispatch: false,
@@ -443,6 +457,7 @@ impl<V: UintExt> Gf2mField_<V> {
                 clmul_barrett_fn,
                 barrett_reducer,
                 wide_reducer: None,
+                word_modulus: self.params.word_modulus,
                 field_id: self.params.field_id.clone(),
                 #[cfg(any(test, feature = "test-support"))]
                 scalar_dispatch: self.params.scalar_dispatch,
@@ -1658,6 +1673,37 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
     }
 
+    #[cfg(not(verify_lean))]
+    fn try_simd_gemm_row_major(
+        a: &[Self],
+        b: &[Self],
+        m: usize,
+        k: usize,
+        n: usize,
+        out: &mut [Self],
+        _scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        let Some(context) = a.first() else {
+            return false;
+        };
+        let shape = super::byte_table::GemmShape { m, k, n };
+        // Reassembly keeps the destination handles. Decline mixed fields
+        // so the direct product retains its field checks.
+        if !V::IS_U64
+            || context.params.scalar_dispatch()
+            || !super::sliced::admitted(context.params.m, &shape)
+            || !a
+                .iter()
+                .chain(b)
+                .chain(out.iter())
+                .all(|x| context.same_field(x))
+        {
+            return false;
+        }
+        super::sliced::multiply(context, shape, a, b, out);
+        true
+    }
+
     /// Routes a dense GF(2^8) product through the blocked byte product;
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
     /// that selects this lane.
@@ -1710,50 +1756,110 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         true
     }
 
-    fn try_gf2m_u64_batch_dot_product(
-        a: &[Self],
+    /// Reduces against the cyclic-decomposition basis with one reduction per
+    /// residual entry and per pivot read.
+    fn try_make_basis_reducer<'a>(
+        _n: usize,
+    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
+    where
+        Self: 'a,
+    {
+        if !V::IS_U64 {
+            return None;
+        }
+        Some(Box::new(super::word_basis::WordBasis::new(
+            super::word_basis::WordCarrier {
+                dot: Self::word_dot,
+                word: |x| x.value.as_u64_truncated(),
+                element: Self::with_word,
+            },
+        )))
+    }
+
+    /// Takes the field of the first operand, or of `zero` for empty input.
+    fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], zero: &Self) -> Option<Self> {
+        let context = a.first().unwrap_or(zero);
+        let value = context.word_dot()?.dot(a, b, |x| context.word_operand(x));
+        Some(context.with_word(value))
+    }
+
+    fn try_simd_spmv(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        x: &[Self],
+        out: &mut [Self],
+    ) -> bool {
+        Self::word_csr(a_row_ptr, a_col_idx, a_values, x, 1, out)
+    }
+
+    fn try_simd_spmm(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
         b: &[Self],
-        zero: &Self,
-        scratch_a: &mut Vec<u64>,
-        scratch_b: &mut Vec<u64>,
-        scratch_products: &mut Vec<u64>,
-    ) -> Option<Self> {
-        debug_assert_eq!(a.len(), b.len());
-        if !V::IS_U64 || !matches!(zero.params.m, 8 | 16 | 32) || zero.params.scalar_dispatch() {
-            return None;
-        }
-        if !a.iter().all(|x| Arc::ptr_eq(&x.params, &zero.params))
-            || !b.iter().all(|y| Arc::ptr_eq(&y.params, &zero.params))
-        {
-            // Preserve the scalar path's field-context assertion semantics.
-            return None;
-        }
+        _b_rows: usize,
+        n: usize,
+        out: &mut [Self],
+    ) -> bool {
+        Self::word_csr(a_row_ptr, a_col_idx, a_values, b, n, out)
+    }
+}
 
-        scratch_a.clear();
-        scratch_b.clear();
-        scratch_products.clear();
-        scratch_a.reserve(a.len());
-        scratch_b.reserve(b.len());
-        scratch_products.resize(a.len(), 0);
+impl<V: UintExt> Gf2mElement_<V> {
+    /// Delayed-reduction sums over this element's one-word field.
+    fn word_dot(&self) -> Option<simd_word::WordDot> {
+        let modulus = self.params.word_modulus?;
+        Some(super::word_dot(modulus, self.params.scalar_dispatch()))
+    }
 
-        for (x, y) in a.iter().zip(b.iter()) {
-            scratch_a.push(x.value.as_u64_truncated());
-            scratch_b.push(y.value.as_u64_truncated());
-        }
-
-        crate::gf2m::batch::batch_mul_raw(
-            zero.params.m,
-            zero.params.primitive_poly.as_u64_truncated(),
-            scratch_a,
-            scratch_b,
-            scratch_products,
-            false,
+    /// The word of an operand of a product with `self`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `x` belongs to another field, as a product would.
+    #[inline(always)]
+    fn word_operand(&self, x: &Self) -> u64 {
+        assert!(
+            self.same_field(x),
+            "Cannot multiply elements from different fields"
         );
-        let value = scratch_products.iter().fold(0u64, |acc, &x| acc ^ x);
-        Some(Gf2mElement_ {
+        x.value.as_u64_truncated()
+    }
+
+    fn with_word(&self, value: u64) -> Self {
+        Gf2mElement_ {
             value: V::from_u64(value),
-            params: Arc::clone(&zero.params),
-        })
+            params: Arc::clone(&self.params),
+        }
+    }
+
+    /// Writes the CSR product into `out` in the field of its first entry.
+    fn word_csr(
+        row_ptr: &[usize],
+        cols: &[usize],
+        values: &[Self],
+        rhs: &[Self],
+        width: usize,
+        out: &mut [Self],
+    ) -> bool {
+        let Some(context) = out.first().cloned() else {
+            return false;
+        };
+        let Some(dot) = context.word_dot() else {
+            return false;
+        };
+        dot.csr(
+            row_ptr,
+            cols,
+            values,
+            rhs,
+            width,
+            out,
+            |x| context.word_operand(x),
+            |cell, value| cell.value = V::from_u64(value),
+        );
+        true
     }
 }
 

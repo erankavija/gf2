@@ -1,6 +1,8 @@
 //! Polynomial-basis GF(2^8) square products over binary matrix planes.
 
 use super::byte_table::{GemmShape, Gf256GemmBlocking};
+use super::sliced::{karatsuba, reduce};
+#[cfg(all(feature = "parallel", not(verify_lean)))]
 use crate::kernels::ops;
 use crate::BitMatrix;
 
@@ -29,7 +31,7 @@ fn schedule(shape: &GemmShape, blocking: Gf256GemmBlocking) -> Option<Schedule> 
     if m != n || k != n || n == 0 || !n.is_multiple_of(64) {
         return None;
     }
-    let minimum = crate::tuning::active().gemm().gf256_karatsuba_min_order();
+    let minimum = crate::tuning::active().gemm().sliced_karatsuba_min_order();
     if minimum.map_or(n <= blocking.width(), |order| n < order.get()) {
         return None;
     }
@@ -70,6 +72,7 @@ pub(super) fn try_multiply(
     true
 }
 
+// Byte-lane gathers and spreads avoid the generic slicer's transposes for 8-bit planes.
 fn split(a: &[u8], n: usize) -> [BitMatrix; 8] {
     let mut planes = std::array::from_fn(|_| BitMatrix::zeros(n, n));
     for (r, row) in a.chunks_exact(n).enumerate() {
@@ -124,64 +127,6 @@ fn join(planes: &[BitMatrix], n: usize, out: &mut [u8]) {
     }
 }
 
-fn xor_into(dst: &mut BitMatrix, src: &BitMatrix) {
-    let xor = ops::resolve_xor_inplace(dst.stride_words());
-    for r in 0..dst.rows() {
-        xor(dst.row_words_mut(r), src.row_words(r));
-    }
-}
-
-fn karatsuba<const PARALLEL: bool>(
-    a: &[BitMatrix],
-    b: &[BitMatrix],
-    leaf: &(impl Fn(&BitMatrix, &BitMatrix) -> BitMatrix + Sync),
-) -> Vec<BitMatrix> {
-    if a.len() == 1 {
-        return vec![leaf(&a[0], &b[0])];
-    }
-    let h = a.len() / 2;
-    let sum = |x: &[BitMatrix]| {
-        let mut s = x[..h].to_vec();
-        for (dst, src) in s.iter_mut().zip(&x[h..]) {
-            xor_into(dst, src);
-        }
-        s
-    };
-    let lo = || karatsuba::<PARALLEL>(&a[..h], &b[..h], leaf);
-    let hi = || karatsuba::<PARALLEL>(&a[h..], &b[h..], leaf);
-    let mid = || karatsuba::<PARALLEL>(&sum(a), &sum(b), leaf);
-    #[cfg(feature = "parallel")]
-    let products = if PARALLEL {
-        rayon::join(|| rayon::join(lo, hi), mid)
-    } else {
-        ((lo(), hi()), mid())
-    };
-    #[cfg(not(feature = "parallel"))]
-    let products = ((lo(), hi()), mid());
-    let ((mut low, mut high), mut cross) = products;
-
-    // Recover A0 B1 + A1 B0 before updating either source. Shifted by h,
-    // the middle coefficient fills the gap between low and x^(2h) high.
-    let xor = ops::resolve_xor_sources(a[0].stride_words());
-    for (i, dst) in cross.iter_mut().enumerate() {
-        for r in 0..dst.rows() {
-            xor(
-                dst.row_words_mut(r),
-                &[low[i].row_words(r), high[i].row_words(r)],
-            );
-        }
-    }
-    for (dst, src) in low[h..].iter_mut().zip(&cross) {
-        xor_into(dst, src);
-    }
-    for (dst, src) in high.iter_mut().zip(&cross[h..]) {
-        xor_into(dst, src);
-    }
-    low.push(cross.swap_remove(h - 1));
-    low.extend(high);
-    low
-}
-
 /// Multiplies two row-major GF(2^8) squares through 27 binary products.
 /// `modulus` omits the leading bit. `phase_done` runs after splitting,
 /// multiplication, reduction and joining. With `parallel` enabled, setting
@@ -210,16 +155,7 @@ pub fn product<const PARALLEL: bool>(
         karatsuba::<PARALLEL>(&a, &b, &leaf)
     };
     phase_done();
-    // Descend so each folded high coefficient contributes to later folds.
-    while c.len() > 8 {
-        let top = c.pop().unwrap();
-        let shift = c.len() - 8;
-        for (i, dst) in c[shift..].iter_mut().enumerate() {
-            if modulus & (1 << i) != 0 {
-                xor_into(dst, &top);
-            }
-        }
-    }
+    reduce(&mut c, 8, u64::from(modulus));
     phase_done();
     join(&c, n, out);
     phase_done();

@@ -116,6 +116,8 @@ pub fn test_field_axioms_with_cases<F: FiniteField + Debug>(
 
     check_wide_roundtrip(&mut runner(cases), &strategy);
     check_mul_wide_consistency(&mut runner(cases), &strategy);
+    // Each case sums several hundred products.
+    check_product_sums(&mut runner((cases / 64).max(4)), &strategy);
 
     check_square_consistency(&mut runner(cases), &strategy);
     check_pow_consistency(&mut runner(cases), &strategy);
@@ -565,6 +567,95 @@ fn check_mul_wide_consistency<F: FiniteField + Debug>(
             Ok(())
         })
         .expect("mul_to_wide consistency");
+}
+
+/// Dot products, dense and sparse matrix-vector products and a sparse
+/// matrix product equal the per-product sum for lengths 0, 1, 63, 64 and 65,
+/// with empty sparse rows and a sparse row of exactly that many nonzeros.
+/// Hooks that reduce once per sum must agree with it. A field with a zero
+/// hint also multiplies a matrix of zero columns.
+fn check_product_sums<F: FiniteField + Debug>(
+    runner: &mut TestRunner,
+    strategy: &BoxedStrategy<F>,
+) {
+    use crate::field::matrix::FieldMatrix;
+    use crate::field::sparse_matrix::SparseFieldMatrix;
+    use crate::field::FieldVec;
+
+    const LEN: usize = 65;
+    // Eight columns fill one accumulator block of the one-word binary kernel
+    // and the ninth takes its remainder path.
+    const WIDTH: usize = 9;
+    let vectors = proptest::collection::vec(strategy.clone(), LEN);
+    runner
+        .run(&(vectors.clone(), vectors), |(a, b)| {
+            let zero = a[0].zero_like();
+            // Nonzero coefficients keep every sampled entry in the sparse row.
+            let a: Vec<F> = a
+                .into_iter()
+                .map(|v| if v.is_zero() { v.one_like() } else { v })
+                .collect();
+            let sum = |n: usize, column: &dyn Fn(usize) -> F| {
+                (0..n).fold(zero.clone(), |acc, i| acc + a[i].clone() * column(i))
+            };
+            let rhs = |i: usize, j: usize| b[(i + j) % LEN].clone();
+            let wide: Vec<F> = (0..LEN * WIDTH)
+                .map(|k| rhs(k / WIDTH, k % WIDTH))
+                .collect();
+            let wide = FieldMatrix::from_row_major(LEN, WIDTH, FieldVec::from(wide));
+            for n in [0, 1, 63, 64, 65] {
+                let expected = sum(n, &|i| b[i].clone());
+                if n == 0 {
+                    if let Some(zero) = F::zero_hint() {
+                        let empty =
+                            FieldMatrix::<F>::from_row_major(2, 0, FieldVec::from(Vec::new()));
+                        let product = empty.matvec(&FieldVec::from(Vec::new()));
+                        prop_assert_eq!(
+                            product.as_slice(),
+                            &[zero.clone(), zero][..],
+                            "dense matvec, inner dimension 0"
+                        );
+                    }
+                } else {
+                    let (x, y) = (FieldVec::from(a[..n].to_vec()), b[..n].to_vec());
+                    prop_assert_eq!(&x.dot_product(&FieldVec::from(y.clone())), &expected);
+                    let dense = FieldMatrix::from_row_major(1, n, x).matvec(&FieldVec::from(y));
+                    prop_assert_eq!(
+                        dense.as_slice(),
+                        std::slice::from_ref(&expected),
+                        "dense matvec, length {}",
+                        n
+                    );
+                }
+                // Rows 0 and 2 are empty; row 1 holds a[..n].
+                let sparse = SparseFieldMatrix::from_triplets(
+                    3,
+                    LEN,
+                    a[..n].iter().cloned().enumerate().map(|(i, v)| (1, i, v)),
+                );
+                prop_assert_eq!(sparse.nnz(), n, "sparse row weight");
+                let column = sparse.matvec(&FieldVec::from(b.clone()));
+                prop_assert_eq!(
+                    column.as_slice(),
+                    &[zero.clone(), expected, zero.clone()][..],
+                    "sparse matvec, length {}",
+                    n
+                );
+                let mut product = vec![zero.clone(); 3 * WIDTH];
+                for (j, cell) in product[WIDTH..2 * WIDTH].iter_mut().enumerate() {
+                    *cell = sum(n, &|i| rhs(i, j));
+                }
+                let block = sparse.matmat(&wide);
+                prop_assert_eq!(
+                    block.as_data_slice(),
+                    &product[..],
+                    "sparse matmat, length {}",
+                    n
+                );
+            }
+            Ok(())
+        })
+        .expect("product sums");
 }
 
 fn check_square_consistency<F: FiniteField + Debug>(

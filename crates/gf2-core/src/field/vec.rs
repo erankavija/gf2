@@ -252,6 +252,9 @@ pub(crate) fn dot_product_slices<F: FiniteField>(a: &[F], b: &[F], zero: &F) -> 
     if a.is_empty() {
         return zero.zero_like();
     }
+    if let Some(value) = F::try_gf2m_word_dot_product(a, b, zero) {
+        return value;
+    }
 
     let mut scratch_a: Vec<u16> = Vec::new();
     let mut scratch_b: Vec<u16> = Vec::new();

@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include <NTL/mat_GF2E.h>
 #include <NTL/mat_lzz_pE.h>
 #include <NTL/mat_ZZ_pE.h>
 #include <NTL/BasicThreadPool.h>
@@ -113,15 +114,19 @@ template <class E, class X> int run(const arm_args &a) {
 }
 int main(int argc, char **argv) {
     arm_args a = parse_args(argc, argv);
-    if (!a.type || (strcmp(a.type, "zz_pE") && strcmp(a.type, "ZZ_pE")))
-        die("expected --type zz_pE|ZZ_pE");
+    if (!a.type || (strcmp(a.type, "zz_pE") && strcmp(a.type, "ZZ_pE") && strcmp(a.type, "GF2E")))
+        die("expected --type zz_pE|ZZ_pE|GF2E");
     if (!operation_is(&a, ARM_GEMM) && !operation_is(&a, ARM_RREF) && !operation_is(&a, ARM_INV) &&
         !operation_is(&a, ARM_SOLVE))
         return ineligible(&a, "not provided natively");
     SetNumThreads(a.workers);
     try {
         int result;
-        if (!strcmp(a.type, "zz_pE")) {
+        if (!strcmp(a.type, "GF2E")) {
+            if (a.p != 2)
+                return ineligible(&a, "GF2E requires characteristic two");
+            result = run<GF2E, GF2X>(a);
+        } else if (!strcmp(a.type, "zz_pE")) {
             if (a.p >= NTL_SP_BOUND)
                 return ineligible(&a, "characteristic reaches NTL_SP_BOUND");
             try {

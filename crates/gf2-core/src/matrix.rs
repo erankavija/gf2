@@ -905,7 +905,7 @@ impl BitMatrix {
 
     /// The 64×64 block kernel [`Self::transpose`] resolves, which is the
     /// kernel of the lane [`transpose_block_lane`] reports.
-    fn resolved_block_kernel() -> gf2_kernels_simd::transpose::Transpose64x64Fn {
+    pub(crate) fn resolved_block_kernel() -> gf2_kernels_simd::transpose::Transpose64x64Fn {
         resolved_transpose_block().0
     }
 

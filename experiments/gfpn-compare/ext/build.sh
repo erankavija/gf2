@@ -26,6 +26,8 @@ if [[ $flint_only == true ]]; then exit 0; fi
 
 # Dense LinBox/Givaro/FFLAS arms (system packages only).
 if [[ "$prefix" == "$system_prefix" ]]; then
+    read -r -a m4rie_flags <<< "$(pkg-config --cflags --libs m4rie)"
+    "${CC:-cc}" -std=c11 "${flags[@]}" "$source_dir/m4rie_arm.c" "${m4rie_flags[@]}" -o "$out/m4rie_arm"
     read -r -a dense_cflags <<< "$(pkg-config --cflags linbox fflas-ffpack givaro)"
     read -r -a dense_libs <<< "$(pkg-config --libs linbox fflas-ffpack givaro)"
     for configuration in sequential openmp; do
@@ -42,7 +44,7 @@ fi
 # Sparse reference arms (independent of the dense Givaro/LinBox clients).
 sparse_flags=(-fopenmp -DDISABLE_COMMENTATOR)
 sparse_libs=(-llinbox -lfflas -lffpack -lgivaro -lopenblas -lgmpxx -lgmp -lpthread)
-"${CXX:-c++}" -std=c++17 "${flags[@]}" "${sparse_flags[@]}" "$source_dir/linbox_sparse_arm.cpp" "${sparse_libs[@]}" -o "$out/linbox_sparse_arm"
+"${CXX:-c++}" -std=c++17 "${flags[@]}" "${sparse_flags[@]}" "$source_dir/linbox_sparse_arm.cpp" "${sparse_libs[@]}" -lntl -o "$out/linbox_sparse_arm"
 "${CXX:-c++}" -std=c++17 "${flags[@]}" "${sparse_flags[@]}" "$source_dir/fflas_sparse_arm.cpp" "${sparse_libs[@]}" -o "$out/fflas_sparse_arm"
 "${CC:-cc}" -std=c11 "${flags[@]}" "$source_dir/flint_sparse_fallback.c" -lflint -lmpfr -lgmp -lpthread -o "$out/flint_sparse_fallback"
 # End sparse reference arms.

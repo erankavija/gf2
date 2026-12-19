@@ -907,7 +907,6 @@ mod listed_fields {
         let outputs = (2 * PLE_ORDER * size_of::<usize>()) as u64;
         let budget = (2, 0, outputs);
         on_serial_worker(|| {
-            // A multiword product declines the hook and runs per cell.
             let wide = warm_ple_requests(|x| Gf2mWide::<2, Degree128>::new([x, x.rotate_left(7)]));
             assert_eq!(wide, budget, "multiword GF(2^128)");
             let word16 = warm_ple_requests(carriers::Gf2m16::from_u64);

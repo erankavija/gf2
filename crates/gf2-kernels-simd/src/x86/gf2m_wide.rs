@@ -11,6 +11,108 @@ use core::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
+/// XORs unreduced two-limb products, with the mixed terms shifted by one limb.
+///
+/// # Safety
+/// Requires PCLMULQDQ and SSE2. Both slices must have the same length.
+#[target_feature(enable = "pclmulqdq,sse2")]
+pub unsafe fn dot2_xmm(a: &[[u64; 2]], b: &[[u64; 2]]) -> [u64; 4] {
+    let mut lo = _mm_setzero_si128();
+    let mut mid = lo;
+    let mut hi = lo;
+    for (x, y) in a.iter().zip(b) {
+        // SAFETY: Each element contains exactly 16 readable bytes.
+        let (x, y) = unsafe {
+            (
+                _mm_loadu_si128(x.as_ptr().cast()),
+                _mm_loadu_si128(y.as_ptr().cast()),
+            )
+        };
+        lo = _mm_xor_si128(lo, _mm_clmulepi64_si128::<0>(x, y));
+        hi = _mm_xor_si128(hi, _mm_clmulepi64_si128::<0x11>(x, y));
+        mid = _mm_xor_si128(
+            mid,
+            _mm_xor_si128(
+                _mm_clmulepi64_si128::<1>(x, y),
+                _mm_clmulepi64_si128::<0x10>(x, y),
+            ),
+        );
+    }
+    // SAFETY: The caller guarantees SSE2.
+    unsafe { merge_dot(lo, mid, hi) }
+}
+
+/// # Safety
+/// Requires SSE2.
+#[target_feature(enable = "sse2")]
+unsafe fn merge_dot(lo: __m128i, mid: __m128i, hi: __m128i) -> [u64; 4] {
+    let mut out = [0u64; 4];
+    // SAFETY: Two disjoint 16-byte stores cover the output.
+    unsafe {
+        _mm_storeu_si128(
+            out.as_mut_ptr().cast(),
+            _mm_xor_si128(lo, _mm_slli_si128::<8>(mid)),
+        );
+        _mm_storeu_si128(
+            out.as_mut_ptr().add(2).cast(),
+            _mm_xor_si128(hi, _mm_srli_si128::<8>(mid)),
+        );
+    }
+    out
+}
+
+/// Accumulates even and odd products in independent lanes.
+///
+/// # Safety
+/// Requires AVX2 and VPCLMULQDQ. Both slices must have the same length.
+#[target_feature(enable = "avx2,vpclmulqdq")]
+pub unsafe fn dot2_ymm(a: &[[u64; 2]], b: &[[u64; 2]]) -> [u64; 4] {
+    let mut lo = _mm256_setzero_si256();
+    let mut mid = lo;
+    let mut hi = lo;
+    let (a, a_tail) = a.as_chunks::<2>();
+    let (b, b_tail) = b.as_chunks::<2>();
+    for (x, y) in a.iter().zip(b) {
+        // SAFETY: Each pair contains exactly 32 readable bytes.
+        let (x, y) = unsafe {
+            (
+                _mm256_loadu_si256(x.as_ptr().cast()),
+                _mm256_loadu_si256(y.as_ptr().cast()),
+            )
+        };
+        lo = _mm256_xor_si256(lo, _mm256_clmulepi64_epi128::<0>(x, y));
+        hi = _mm256_xor_si256(hi, _mm256_clmulepi64_epi128::<0x11>(x, y));
+        mid = _mm256_xor_si256(
+            mid,
+            _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<1>(x, y),
+                _mm256_clmulepi64_epi128::<0x10>(x, y),
+            ),
+        );
+    }
+    if let ([x], [y]) = (a_tail, b_tail) {
+        // SAFETY: The last elements each contain 16 readable bytes.
+        let (x, y) = unsafe {
+            (
+                _mm256_zextsi128_si256(_mm_loadu_si128(x.as_ptr().cast())),
+                _mm256_zextsi128_si256(_mm_loadu_si128(y.as_ptr().cast())),
+            )
+        };
+        lo = _mm256_xor_si256(lo, _mm256_clmulepi64_epi128::<0>(x, y));
+        hi = _mm256_xor_si256(hi, _mm256_clmulepi64_epi128::<0x11>(x, y));
+        mid = _mm256_xor_si256(
+            mid,
+            _mm256_xor_si256(
+                _mm256_clmulepi64_epi128::<1>(x, y),
+                _mm256_clmulepi64_epi128::<0x10>(x, y),
+            ),
+        );
+    }
+    let fold = |v| _mm_xor_si128(_mm256_castsi256_si128(v), _mm256_extracti128_si256::<1>(v));
+    // SAFETY: AVX2 includes SSE2.
+    unsafe { merge_dot(fold(lo), fold(mid), fold(hi)) }
+}
+
 /// 4×4 schoolbook carry-less multiply using 16 scalar PCLMULQDQ instructions.
 ///
 /// Computes the 8-limb carry-less product of two 4-limb operands. Each
