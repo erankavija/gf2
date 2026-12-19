@@ -368,8 +368,7 @@ fn assert_config_byte_identical(cfg: &Config) {
 
     // Logged only: on an errored frame the two paths may differ in which bits fail.
     println!(
-        "[{}] bit-error sum (LOGGED, NOT asserted — `ber` excluded): CPU {}, GPU {}, \
-         diff {}",
+        "[{}] bit-error sum: CPU {}, GPU {}, diff {}",
         cfg.label,
         cpu.bit_error_sum,
         gpu.bit_error_sum,

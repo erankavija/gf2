@@ -147,7 +147,7 @@ fn record_ber(c: &WorkerCounters, label: &str, workers: usize) {
     } else {
         c.total_bit_errors as f64 / c.total_bits as f64
     };
-    eprintln!("{label} @ {workers} workers: BER = {ber:e} (recorded, NOT asserted)");
+    eprintln!("{label} @ {workers} workers: BER = {ber:e}");
 }
 
 fn assert_workers_byte_identical(cfg: DetConfig, workers: &[usize]) {
