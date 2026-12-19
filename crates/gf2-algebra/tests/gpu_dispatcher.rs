@@ -39,6 +39,10 @@ const SEED_SMOKE: u64 = 0xC0DE_CAFE_BEEF_5555_u64;
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal3_matches_cpu_n24() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_batch_bipedal3_matches_cpu_n24: no usable GPU (device_mem_info failed)");
+        return;
+    }
     let mut gpu_inputs: Vec<Bipedal3Matrix> = Vec::with_capacity(M);
     let mut cpu_results: Vec<Fp<3>> = Vec::with_capacity(M);
 
@@ -74,6 +78,10 @@ fn test_permanent_batch_bipedal3_matches_cpu_n24() {
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal5_matches_cpu_n24() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_batch_bipedal5_matches_cpu_n24: no usable GPU (device_mem_info failed)");
+        return;
+    }
     let mut gpu_inputs: Vec<Packed5Matrix> = Vec::with_capacity(M);
     let mut cpu_results: Vec<Fp<5>> = Vec::with_capacity(M_CPU_REF);
 
@@ -113,6 +121,10 @@ fn test_permanent_batch_bipedal5_matches_cpu_n24() {
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal7_matches_cpu_n24() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_batch_bipedal7_matches_cpu_n24: no usable GPU (device_mem_info failed)");
+        return;
+    }
     let mut gpu_inputs: Vec<Packed7Matrix> = Vec::with_capacity(M);
     let mut cpu_results: Vec<Fp<7>> = Vec::with_capacity(M_CPU_REF);
 
@@ -149,6 +161,10 @@ fn test_permanent_batch_bipedal7_matches_cpu_n24() {
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal3_smoke_n16() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_batch_bipedal3_smoke_n16: no usable GPU (device_mem_info failed)");
+        return;
+    }
     let mut gpu_inputs: Vec<Bipedal3Matrix> = Vec::with_capacity(M_SMOKE);
     let mut cpu_results: Vec<Fp<3>> = Vec::with_capacity(M_SMOKE);
 
@@ -178,6 +194,10 @@ fn test_permanent_batch_bipedal3_smoke_n16() {
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal5_smoke_n16() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_batch_bipedal5_smoke_n16: no usable GPU (device_mem_info failed)");
+        return;
+    }
     let mut gpu_inputs: Vec<Packed5Matrix> = Vec::with_capacity(M_SMOKE);
     let mut cpu_results: Vec<Fp<5>> = Vec::with_capacity(M_SMOKE);
 
@@ -209,6 +229,10 @@ fn test_permanent_batch_bipedal5_smoke_n16() {
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal7_smoke_n16() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_batch_bipedal7_smoke_n16: no usable GPU (device_mem_info failed)");
+        return;
+    }
     use gf2_algebra::permanent::permanent_bipedal7;
 
     let mut gpu_inputs: Vec<Packed7Matrix> = Vec::with_capacity(M_SMOKE);
@@ -246,6 +270,10 @@ fn test_permanent_batch_bipedal7_smoke_n16() {
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_has_usable_device_reports_true_on_a_device_host() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_has_usable_device_reports_true_on_a_device_host: no usable GPU (device_mem_info failed)");
+        return;
+    }
     assert!(
         gf2_algebra::gpu::has_usable_device(),
         "probe reported no usable device on a host where the gated batch \

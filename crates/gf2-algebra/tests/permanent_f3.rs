@@ -100,18 +100,30 @@ fn run_block_diagonal_identity_check(m_count: usize, seed: u64) {
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_bipedal3_gpu_bit_identity_n16() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_bipedal3_gpu_bit_identity_n16: no usable GPU (device_mem_info failed)");
+        return;
+    }
     run_bit_identity_check(16, 100, 0xDEAD_BEEF_CAFE_1600u64);
 }
 
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_bipedal3_gpu_bit_identity_n24() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_bipedal3_gpu_bit_identity_n24: no usable GPU (device_mem_info failed)");
+        return;
+    }
     run_bit_identity_check(24, 100, 0xDEAD_BEEF_CAFE_2400u64);
 }
 
 #[test]
 #[ignore = "slow: gfx1030 device required"]
 fn test_permanent_bipedal3_gpu_bit_identity_n28() {
+    if gf2_kernels_hip::host::device_mem_info().is_err() {
+        eprintln!("skipping test_permanent_bipedal3_gpu_bit_identity_n28: no usable GPU (device_mem_info failed)");
+        return;
+    }
     // The permanent is multiplicative over a block-diagonal matrix,
     // perm(diag(A, B)) = perm(A) perm(B), so the expected value is the
     // product of the two seeded 14×14 CPU permanents.

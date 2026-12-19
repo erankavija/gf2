@@ -269,6 +269,10 @@ proptest! {
     fn prop_gpu_cpu_hamming74_equivalence(
         llrs in proptest::collection::vec(-10.0f32..10.0f32, 7..=7)
     ) {
+        if gf2_kernels_hip::host::device_mem_info().is_err() {
+            eprintln!("skipping prop_gpu_cpu_hamming74_equivalence: no usable GPU (device_mem_info failed)");
+            return Ok(());
+        }
         let h = gf2_core::bitmatrix![
             1, 1, 0, 1, 1, 0, 0;
             1, 0, 1, 1, 0, 1, 0;
@@ -305,6 +309,10 @@ proptest! {
         batch_size in 1usize..=16,
         seed in 0u64..1000,
     ) {
+        if gf2_kernels_hip::host::device_mem_info().is_err() {
+            eprintln!("skipping prop_gpu_batch_matches_serial_cpu: no usable GPU (device_mem_info failed)");
+            return Ok(());
+        }
         let code = DrmCode::drm_32_21();
         let h = code.parity_check_matrix().unwrap();
         let h_cols = extract_h_cols(&h);

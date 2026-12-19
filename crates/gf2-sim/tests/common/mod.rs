@@ -102,7 +102,7 @@ pub fn assert_three_columns_byte_identical_log_mean_iters(
     );
 
     eprintln!(
-        "[{label}] mean_iters (logged, not asserted): \
+        "[{label}] mean_iters: \
          CPU {:.4}, GPU {:.4}, diff {:+.4}",
         baseline.mean_iters(),
         actual.mean_iters(),
