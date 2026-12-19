@@ -181,22 +181,16 @@ pub trait FiniteField:
         Self::reduce_wide(wide)
     }
 
-    /// Hook for a batched dot product of `a` and `b` over single-word GF(2^m).
+    /// Hook for a dot product of `a` and `b` over one-word GF(2^m) that
+    /// XORs the unreduced carry-less products and reduces once.
     ///
     /// `None` (the default) sends the caller to the generic
-    /// [`mul_product_sum_wide`](Self::mul_product_sum_wide) path. The scratch
-    /// buffers are caller-owned so that they are reused across output cells.
+    /// [`mul_product_sum_wide`](Self::mul_product_sum_wide) path. `zero`
+    /// supplies the field of an empty sum.
     #[doc(hidden)]
     #[inline]
-    fn try_gf2m_u64_batch_dot_product(
-        a: &[Self],
-        b: &[Self],
-        zero: &Self,
-        scratch_a: &mut Vec<u64>,
-        scratch_b: &mut Vec<u64>,
-        scratch_products: &mut Vec<u64>,
-    ) -> Option<Self> {
-        let _ = (a, b, zero, scratch_a, scratch_b, scratch_products);
+    fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], zero: &Self) -> Option<Self> {
+        let _ = (a, b, zero);
         None
     }
 
@@ -603,6 +597,23 @@ pub trait FiniteField:
     #[inline]
     fn try_simd_matvec(a: &[Self], x: &[Self], m: usize, k: usize, out: &mut [Self]) -> bool {
         let _ = (a, x, m, k, out);
+        false
+    }
+
+    /// Hook for a whole sparse matrix-vector product `out = A · x`, with `A`
+    /// in CSR form as in [`try_simd_spmm`](Self::try_simd_spmm). Returns
+    /// `true` when `out` is populated and `false` (the default) when the
+    /// caller should take the per-row path.
+    #[doc(hidden)]
+    #[inline]
+    fn try_simd_spmv(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        x: &[Self],
+        out: &mut [Self],
+    ) -> bool {
+        let _ = (a_row_ptr, a_col_idx, a_values, x, out);
         false
     }
 

@@ -295,10 +295,10 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
     check::<Degree32>();
 }
 
-/// The batch dot-product hook of every carrier declines under scalar
-/// dispatch, while the dispatched carrier accepts and gives the same sum.
+/// The word dot-product hook of every one-word carrier, dispatched or under
+/// scalar dispatch, gives the per-element scalar sum.
 #[test]
-fn scalar_dispatch_declines_the_batch_dot_product() {
+fn word_dot_product_matches_scalar_sum_on_every_lane() {
     fn check<C: Gf2mWideConfig<1>>() {
         let len = 65;
         let word = |i: usize, step: u64| (i as u64 * step + 3) & ((1 << C::M) - 1);
@@ -308,66 +308,34 @@ fn scalar_dispatch_declines_the_batch_dot_product() {
         let b: Vec<Gf2mWide<1, C>> = (0..len)
             .map(|i| Gf2mWide::from_u64(word(i, 0x7f4b)))
             .collect();
-        let (mut sa, mut sb, mut sp) = (Vec::new(), Vec::new(), Vec::new());
-        let sum = Gf2mWide::try_gf2m_u64_batch_dot_product(
-            &a,
-            &b,
-            &Gf2mWide::zero(),
-            &mut sa,
-            &mut sb,
-            &mut sp,
-        )
-        .expect("the dispatched carrier accepts");
+        let sum = Gf2mWide::try_gf2m_word_dot_product(&a, &b, &Gf2mWide::zero())
+            .expect("the dispatched carrier accepts");
         let forced = |v: &[Gf2mWide<1, C>]| -> Vec<Gf2mWide<1, ScalarDispatch<C>>> {
             v.iter().map(|x| Gf2mWide::from_u64(x.words()[0])).collect()
         };
         let (fa, fb) = (forced(&a), forced(&b));
-        assert!(
-            Gf2mWide::try_gf2m_u64_batch_dot_product(
-                &fa,
-                &fb,
-                &Gf2mWide::zero(),
-                &mut sa,
-                &mut sb,
-                &mut sp,
-            )
-            .is_none(),
-            "forced wide batch dot product, degree {}",
-            C::M
-        );
+        let forced_sum = Gf2mWide::try_gf2m_word_dot_product(&fa, &fb, &Gf2mWide::zero())
+            .expect("the portable lane accepts");
         let scalar = fa
             .iter()
             .zip(&fb)
             .fold(Gf2mWide::zero(), |acc, (x, y)| acc + x.mul_ref(y));
         assert_eq!(scalar.words(), sum.words(), "degree {}", C::M);
+        assert_eq!(scalar.words(), forced_sum.words(), "degree {}", C::M);
 
         let field = Gf2mField::new(C::M, (1 << C::M) | C::MODULUS[0]);
         let scalar_field = field.clone().with_scalar_dispatch(true);
         let runtime = |f: &Gf2mField, v: &[Gf2mWide<1, C>]| -> Vec<Gf2mElement> {
             v.iter().map(|x| f.element(x.words()[0])).collect()
         };
-        assert!(Gf2mElement::try_gf2m_u64_batch_dot_product(
-            &runtime(&field, &a),
-            &runtime(&field, &b),
-            &field.zero(),
-            &mut sa,
-            &mut sb,
-            &mut sp,
-        )
-        .is_some_and(|v| v.value() == sum.words()[0]));
-        assert!(
-            Gf2mElement::try_gf2m_u64_batch_dot_product(
-                &runtime(&scalar_field, &a),
-                &runtime(&scalar_field, &b),
-                &scalar_field.zero(),
-                &mut sa,
-                &mut sb,
-                &mut sp,
+        for f in [&field, &scalar_field] {
+            assert!(Gf2mElement::try_gf2m_word_dot_product(
+                &runtime(f, &a),
+                &runtime(f, &b),
+                &f.zero(),
             )
-            .is_none(),
-            "forced runtime batch dot product, degree {}",
-            C::M
-        );
+            .is_some_and(|v| v.value() == sum.words()[0]));
+        }
     }
     check::<Poly11d>();
     check::<Degree16>();

@@ -188,59 +188,210 @@ pub(crate) unsafe fn clmul_batch_vpclmul(a: &[u64], b: &[u64], out: &mut [u128])
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 pub unsafe fn clmul_barrett_reduce(a: u64, b: u64, mu: u64, modulus: u64, degree: u32) -> u64 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
-    use std::arch::x86_64::*;
-
     if a == 0 || b == 0 {
         return 0;
     }
+    // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+    unsafe { barrett_reduce(clmul_u64(a, b), mu, modulus, degree) }
+}
 
-    let field_mask = (1u64 << degree) - 1;
-
-    let a_reg = _mm_set_epi64x(0, a as i64);
-    let b_reg = _mm_set_epi64x(0, b as i64);
-    let product_reg = _mm_clmulepi64_si128::<0x00>(a_reg, b_reg);
-
-    let prod_lo = _mm_extract_epi64::<0>(product_reg) as u64;
-    let prod_hi = _mm_extract_epi64::<1>(product_reg) as u64;
-    let product = (prod_hi as u128) << 64 | prod_lo as u128;
-
+/// Barrett reduction of a carry-less product, or a sum of products, of
+/// degree at most `2m - 2`, with the constants of [`clmul_barrett_reduce`].
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+#[inline]
+unsafe fn barrett_reduce(product: u128, mu: u64, modulus: u64, degree: u32) -> u64 {
     if product >> degree == 0 {
         return product as u64;
     }
-
-    // Step 2: q = (product >> m) clmul mu >> m
-    let c_high = (product >> degree) as u64;
-    let c_high_reg = _mm_set_epi64x(0, c_high as i64);
-    let mu_reg = _mm_set_epi64x(0, mu as i64);
-    let q_full_reg = _mm_clmulepi64_si128::<0x00>(c_high_reg, mu_reg);
-
-    let q_lo = _mm_extract_epi64::<0>(q_full_reg) as u64;
-    let q_hi = _mm_extract_epi64::<1>(q_full_reg) as u64;
-    let q_full = (q_hi as u128) << 64 | q_lo as u128;
-    let q = (q_full >> degree) as u64;
-
-    // Step 3: r = product XOR (q clmul modulus)
-    let q_reg = _mm_set_epi64x(0, q as i64);
-    let mod_reg = _mm_set_epi64x(0, modulus as i64);
-    let qp_reg = _mm_clmulepi64_si128::<0x00>(q_reg, mod_reg);
-
-    let qp_lo = _mm_extract_epi64::<0>(qp_reg) as u64;
-    let qp_hi = _mm_extract_epi64::<1>(qp_reg) as u64;
-    let qp = (qp_hi as u128) << 64 | qp_lo as u128;
-
+    // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+    let qp = unsafe {
+        let q = (clmul_u64((product >> degree) as u64, mu) >> degree) as u64;
+        clmul_u64(q, modulus)
+    };
     let mut r = product ^ qp;
-
+    // Truncating the quotient leaves at most two multiples of the modulus.
     if r >> degree != 0 {
         r ^= modulus as u128;
     }
     if r >> degree != 0 {
         r ^= modulus as u128;
     }
+    (r as u64) & ((1u64 << degree) - 1)
+}
 
-    (r as u64) & field_mask
+/// [`barrett_reduce`] of a product held in an XMM register.
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+#[inline]
+unsafe fn reduce_lane(
+    product: core::arch::x86_64::__m128i,
+    mu: u64,
+    modulus: u64,
+    degree: u32,
+) -> u64 {
+    use core::arch::x86_64::*;
+    let lo = _mm_extract_epi64::<0>(product) as u64;
+    let hi = _mm_extract_epi64::<1>(product) as u64;
+    // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+    unsafe { barrett_reduce((hi as u128) << 64 | lo as u128, mu, modulus, degree) }
+}
+
+/// Barrett-reduced `Σ word(a[i]) · word(b[i])` over one-word GF(2^m), with
+/// the carry-less products XORed unreduced and the constants of
+/// [`clmul_barrett_reduce`].
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features. Slice accesses are
+/// bounds-checked; the shorter slice bounds the sum.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+pub unsafe fn dot_barrett<T>(
+    a: &[T],
+    b: &[T],
+    [mu, modulus]: [u64; 2],
+    degree: u32,
+    word: impl Fn(&T) -> u64,
+) -> u64 {
+    use core::arch::x86_64::*;
+    let lane = |x: &T| _mm_set_epi64x(0, word(x) as i64);
+    let mut acc = [_mm_setzero_si128(); 2];
+    let (a_pairs, a_tail) = a.as_chunks::<2>();
+    let (b_pairs, b_tail) = b.as_chunks::<2>();
+    for (x, y) in a_pairs.iter().zip(b_pairs) {
+        for (sum, (x, y)) in acc.iter_mut().zip(x.iter().zip(y)) {
+            *sum = _mm_xor_si128(*sum, _mm_clmulepi64_si128::<0>(lane(x), lane(y)));
+        }
+    }
+    if let ([x], [y]) = (a_tail, b_tail) {
+        acc[0] = _mm_xor_si128(acc[0], _mm_clmulepi64_si128::<0>(lane(x), lane(y)));
+    }
+    // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+    unsafe { reduce_lane(_mm_xor_si128(acc[0], acc[1]), mu, modulus, degree) }
+}
+
+/// Barrett-reduces a product sum with the constants of
+/// [`clmul_barrett_reduce`].
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+pub unsafe fn reduce_sum(sum: u128, [mu, modulus]: [u64; 2], degree: u32) -> u64 {
+    // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+    unsafe { barrett_reduce(sum, mu, modulus, degree) }
+}
+
+/// XORs the unreduced carry-less product `factor · word(x[i])` into
+/// `sums[i]` for each index of the shorter slice.
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+pub unsafe fn axpy_unreduced<T>(sums: &mut [u128], factor: u64, x: &[T], word: impl Fn(&T) -> u64) {
+    use core::arch::x86_64::*;
+    let factor = _mm_set_epi64x(0, factor as i64);
+    for (sum, x) in sums.iter_mut().zip(x) {
+        let product = _mm_clmulepi64_si128::<0>(factor, _mm_set_epi64x(0, word(x) as i64));
+        let slot: *mut u128 = sum;
+        // SAFETY: `slot` is a valid, exclusive 16-byte location; unaligned
+        // accesses are permitted.
+        unsafe {
+            let total = _mm_xor_si128(_mm_loadu_si128(slot.cast()), product);
+            _mm_storeu_si128(slot.cast(), total);
+        }
+    }
+}
+
+/// Writes the `width` Barrett-reduced product sums of each CSR row of `A`
+/// times the row-major `rhs`, with the carry-less products of a row XORed
+/// unreduced and the constants of [`clmul_barrett_reduce`].
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features. `width` is nonzero and
+/// `out` holds `width` entries per row of `row_ptr`. Slice accesses are
+/// bounds-checked.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn csr_barrett<T, O>(
+    row_ptr: &[usize],
+    cols: &[usize],
+    values: &[T],
+    rhs: &[T],
+    width: usize,
+    out: &mut [O],
+    [mu, modulus]: [u64; 2],
+    degree: u32,
+    word: impl Fn(&T) -> u64,
+    mut write: impl FnMut(&mut O, u64),
+) {
+    for (bounds, dst) in row_ptr.windows(2).zip(out.chunks_exact_mut(width)) {
+        let range = bounds[0]..bounds[1];
+        let (values, cols) = (&values[range.clone()], &cols[range]);
+        let mut j = 0;
+        // Eight accumulators leave registers for the broadcast entry and a product.
+        while width - j >= 8 {
+            // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+            let sums = unsafe { row_block::<8, T>(values, cols, rhs, width, j, &word) };
+            for (cell, sum) in dst[j..j + 8].iter_mut().zip(sums) {
+                // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+                write(cell, unsafe { reduce_lane(sum, mu, modulus, degree) });
+            }
+            j += 8;
+        }
+        while j < width {
+            // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+            let [sum] = unsafe { row_block::<1, T>(values, cols, rhs, width, j, &word) };
+            // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+            write(&mut dst[j], unsafe {
+                reduce_lane(sum, mu, modulus, degree)
+            });
+            j += 1;
+        }
+    }
+}
+
+/// Unreduced sums of `B` adjacent output columns starting at `j`.
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+#[inline]
+unsafe fn row_block<const B: usize, T>(
+    values: &[T],
+    cols: &[usize],
+    rhs: &[T],
+    width: usize,
+    j: usize,
+    word: &impl Fn(&T) -> u64,
+) -> [core::arch::x86_64::__m128i; B] {
+    use core::arch::x86_64::*;
+    let mut acc = [_mm_setzero_si128(); B];
+    for (value, &col) in values.iter().zip(cols) {
+        let entry = _mm_set_epi64x(0, word(value) as i64);
+        let row = &rhs[col * width + j..][..B];
+        for (sum, x) in acc.iter_mut().zip(row) {
+            let product = _mm_clmulepi64_si128::<0>(entry, _mm_set_epi64x(0, word(x) as i64));
+            *sum = _mm_xor_si128(*sum, product);
+        }
+    }
+    acc
 }
 
 #[cfg(test)]

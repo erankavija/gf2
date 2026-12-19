@@ -1,5 +1,6 @@
-//! Two-limb classical GEMM. Reduction modulo the field polynomial is linear
-//! over GF(2), so each output needs just one reduction after the complete dot.
+//! Two-limb classical GEMM and CSR products. Reduction modulo the field
+//! polynomial is linear over GF(2), so each output needs just one reduction
+//! after the complete dot.
 
 use super::{clmul_wide_dispatch, Gf2mWide, Gf2mWideConfig, ProductWrite};
 
@@ -76,5 +77,36 @@ impl<const N: usize, C: Gf2mWideConfig<N>> Gf2mWide<N, C> {
             }
         }
         out.chunks_mut(n).enumerate().for_each(row);
+    }
+
+    /// Writes `out = A · rhs` for the CSR matrix `A` and the row-major `rhs` of
+    /// `width` columns, gathering each output's operand pairs for one dot.
+    pub(super) fn two_word_csr(
+        row_ptr: &[usize],
+        cols: &[usize],
+        values: &[Self],
+        rhs: &[Self],
+        width: usize,
+        out: &mut [Self],
+    ) {
+        debug_assert_eq!(N, 2);
+        let dot = kernel();
+        let reducer = &Self::REDUCER;
+        let pair = |x: &Self| [x.words[0], x.words[1]];
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for (bounds, dst) in row_ptr.windows(2).zip(out.chunks_exact_mut(width)) {
+            let range = bounds[0]..bounds[1];
+            left.clear();
+            left.extend(values[range.clone()].iter().map(pair));
+            for (j, cell) in dst.iter_mut().enumerate() {
+                right.clear();
+                right.extend(
+                    cols[range.clone()]
+                        .iter()
+                        .map(|&c| pair(&rhs[c * width + j])),
+                );
+                *cell = Self::from_words(reducer.reduce_slice_routed(&dot(&left, &right), false));
+            }
+        }
     }
 }

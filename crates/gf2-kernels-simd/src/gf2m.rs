@@ -260,9 +260,378 @@ unsafe fn reduce_generic(lo: u64, hi: u64, m: usize, primitive_poly: u64) -> u64
     }
 }
 
+/// Barrett constants of a one-word modulus `P(x)` of degree `1 <= m <= 63`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordModulus {
+    modulus: u64,
+    mu: u64,
+    degree: u32,
+}
+
+impl WordModulus {
+    /// Derives `mu = x^(2m) / P(x)` for `modulus`, which includes its
+    /// leading term `x^m`.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless `1 <= degree <= 63` and the leading bit of `modulus` is
+    /// bit `degree`.
+    ///
+    /// # Complexity
+    ///
+    /// O(m) for the polynomial long division.
+    pub const fn new(modulus: u64, degree: u32) -> Self {
+        assert!(
+            degree >= 1 && degree <= 63 && modulus >> degree == 1,
+            "WordModulus: degree must be in 1..=63 with the leading bit of the modulus at it"
+        );
+        let mut remainder = 1u128 << (2 * degree);
+        let mut mu = 0u64;
+        let mut i = degree + 1;
+        while i > 0 {
+            i -= 1;
+            if (remainder >> (degree + i)) & 1 == 1 {
+                mu |= 1 << i;
+                remainder ^= (modulus as u128) << i;
+            }
+        }
+        Self {
+            modulus,
+            mu,
+            degree,
+        }
+    }
+
+    fn reduce_portable(self, product: u128) -> u64 {
+        let m = self.degree;
+        if product >> m == 0 {
+            return product as u64;
+        }
+        let q = (crate::clmul_u64_scalar((product >> m) as u64, self.mu) >> m) as u64;
+        let mut r = product ^ crate::clmul_u64_scalar(q, self.modulus);
+        // Truncating the quotient leaves at most two multiples of the modulus.
+        if r >> m != 0 {
+            r ^= u128::from(self.modulus);
+        }
+        if r >> m != 0 {
+            r ^= u128::from(self.modulus);
+        }
+        (r as u64) & ((1 << m) - 1)
+    }
+}
+
+/// Product sums over one-word GF(2^m) that XOR unreduced carry-less products
+/// and Barrett-reduce each sum once. Reduction is linear over GF(2), so the
+/// result equals the sum of the reduced products.
+///
+/// Words are field elements below `2^m`; other words give unspecified
+/// results. [`Self::new`] selects the PCLMULQDQ lane on an x86-64 host with
+/// PCLMULQDQ and SSE4.1, and the portable lane otherwise.
+#[derive(Clone, Copy, Debug)]
+pub struct WordDot {
+    modulus: WordModulus,
+    clmul: bool,
+}
+
+impl WordDot {
+    /// Selects the lane for `modulus`; `portable` keeps to the portable lane.
+    pub fn new(modulus: WordModulus, portable: bool) -> Self {
+        #[cfg(target_arch = "x86_64")]
+        let clmul = !portable
+            && crate::cpu_features::has_pclmulqdq()
+            && std::arch::is_x86_feature_detected!("sse4.1");
+        #[cfg(not(target_arch = "x86_64"))]
+        let clmul = {
+            let _ = portable;
+            false
+        };
+        Self { modulus, clmul }
+    }
+
+    /// Whether this sum runs on the PCLMULQDQ lane.
+    pub fn is_clmul(self) -> bool {
+        self.clmul
+    }
+
+    /// Reduces an unreduced product sum of degree at most `2m - 2`.
+    pub fn reduce(self, sum: u128) -> u64 {
+        #[cfg(target_arch = "x86_64")]
+        if self.clmul {
+            let WordModulus {
+                modulus,
+                mu,
+                degree,
+            } = self.modulus;
+            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            return unsafe { crate::x86::clmul::reduce_sum(sum, [mu, modulus], degree) };
+        }
+        self.modulus.reduce_portable(sum)
+    }
+
+    /// The field product of two words below `2^m`.
+    pub fn mul(self, a: u64, b: u64) -> u64 {
+        self.dot(&[a], &[b], |&x| x)
+    }
+
+    /// XORs the unreduced products `factor · word(x[i])` into `sums[i]`, so
+    /// that a sequence of updates is reduced once per entry by
+    /// [`Self::reduce`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sums.len() != x.len()`.
+    pub fn axpy<T>(self, sums: &mut [u128], factor: u64, x: &[T], word: impl Fn(&T) -> u64) {
+        assert_eq!(sums.len(), x.len(), "WordDot::axpy: length mismatch");
+        #[cfg(target_arch = "x86_64")]
+        if self.clmul {
+            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            return unsafe { crate::x86::clmul::axpy_unreduced(sums, factor, x, word) };
+        }
+        for (sum, x) in sums.iter_mut().zip(x) {
+            *sum ^= crate::clmul_u64_scalar(factor, word(x));
+        }
+    }
+
+    /// Returns `Σ word(a[i]) · word(b[i])` reduced modulo the field polynomial.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `a.len() != b.len()`.
+    pub fn dot<T>(self, a: &[T], b: &[T], word: impl Fn(&T) -> u64) -> u64 {
+        assert_eq!(a.len(), b.len(), "WordDot::dot: length mismatch");
+        #[cfg(target_arch = "x86_64")]
+        if self.clmul {
+            let WordModulus {
+                modulus,
+                mu,
+                degree,
+            } = self.modulus;
+            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            return unsafe { crate::x86::clmul::dot_barrett(a, b, [mu, modulus], degree, word) };
+        }
+        let sum = a.iter().zip(b).fold(0u128, |sum, (x, y)| {
+            sum ^ crate::clmul_u64_scalar(word(x), word(y))
+        });
+        self.modulus.reduce_portable(sum)
+    }
+
+    /// Writes `out = A · rhs` for the CSR matrix `A` (`row_ptr`, `cols`,
+    /// `values`) and the row-major `rhs` of `width` columns through `write`,
+    /// one reduction per output entry. An empty row writes zeros.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `out.len()` differs from `width` times the row count, if
+    /// `row_ptr` is not nondecreasing within `cols` and `values`, or if a
+    /// column indexes past `rhs`.
+    ///
+    /// # Complexity
+    ///
+    /// One carry-less product per stored entry and output column, and one
+    /// reduction per output entry.
+    #[allow(clippy::too_many_arguments)]
+    pub fn csr<T, O>(
+        self,
+        row_ptr: &[usize],
+        cols: &[usize],
+        values: &[T],
+        rhs: &[T],
+        width: usize,
+        out: &mut [O],
+        word: impl Fn(&T) -> u64,
+        mut write: impl FnMut(&mut O, u64),
+    ) {
+        let rows = row_ptr.len().saturating_sub(1);
+        assert_eq!(out.len(), rows * width, "WordDot::csr: output shape");
+        if width == 0 {
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if self.clmul {
+            let WordModulus {
+                modulus,
+                mu,
+                degree,
+            } = self.modulus;
+            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1;
+            // `width` is nonzero and `out` has `width` entries per row.
+            return unsafe {
+                crate::x86::clmul::csr_barrett(
+                    row_ptr,
+                    cols,
+                    values,
+                    rhs,
+                    width,
+                    out,
+                    [mu, modulus],
+                    degree,
+                    word,
+                    write,
+                )
+            };
+        }
+        let mut sums = vec![0u128; width];
+        for (bounds, dst) in row_ptr.windows(2).zip(out.chunks_exact_mut(width)) {
+            let range = bounds[0]..bounds[1];
+            sums.fill(0);
+            for (value, &col) in values[range.clone()].iter().zip(&cols[range]) {
+                let entry = word(value);
+                for (sum, x) in sums.iter_mut().zip(&rhs[col * width..][..width]) {
+                    *sum ^= crate::clmul_u64_scalar(entry, word(x));
+                }
+            }
+            for (cell, &sum) in dst.iter_mut().zip(&sums) {
+                write(cell, self.modulus.reduce_portable(sum));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn naive_mod(mut product: u128, modulus: u64, degree: u32) -> u64 {
+        while product >> degree != 0 {
+            let top = 127 - product.leading_zeros();
+            product ^= u128::from(modulus) << (top - degree);
+        }
+        product as u64
+    }
+
+    fn word_lanes(modulus: WordModulus) -> Vec<WordDot> {
+        let mut lanes = vec![WordDot::new(modulus, true)];
+        let accelerated = WordDot::new(modulus, false);
+        if accelerated.is_clmul() {
+            lanes.push(accelerated);
+        }
+        lanes
+    }
+
+    /// Moduli with the leading bit at each degree; reduction holds for any of
+    /// them, irreducible or not.
+    fn word_moduli() -> impl Iterator<Item = (u64, u32)> {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        [1u32, 2, 7, 8, 16, 31, 32, 33, 62, 63]
+            .into_iter()
+            .map(move |degree| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (1u64 << degree | (state & ((1 << degree) - 1)) | 1, degree)
+            })
+    }
+
+    fn words(count: usize, degree: u32, seed: u64) -> Vec<u64> {
+        let mut state = seed | 1;
+        (0..count)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state & ((1 << degree) - 1)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn word_modulus_matches_long_division() {
+        // x^4 + x + 1: x^8 = (x^4 + x + 1)(x^4 + x + 1) + x^2 + 1.
+        assert_eq!(WordModulus::new(0b1_0011, 4).mu, 0b1_0011);
+        assert!(std::panic::catch_unwind(|| WordModulus::new(u64::MAX, 64)).is_err());
+        assert!(std::panic::catch_unwind(|| WordModulus::new(0b111, 3)).is_err());
+    }
+
+    #[test]
+    fn word_dot_sums_reduced_products() {
+        for (modulus, degree) in word_moduli() {
+            let a = words(65, degree, modulus);
+            let b = words(65, degree, modulus.rotate_left(7));
+            for dot in word_lanes(WordModulus::new(modulus, degree)) {
+                for n in [0, 1, 2, 63, 64, 65] {
+                    let expected = a[..n].iter().zip(&b[..n]).fold(0, |sum, (&x, &y)| {
+                        sum ^ naive_mod(crate::clmul_u64_scalar(x, y), modulus, degree)
+                    });
+                    assert_eq!(
+                        dot.dot(&a[..n], &b[..n], |&x| x),
+                        expected,
+                        "degree {degree}, length {n}, clmul {}",
+                        dot.is_clmul()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn word_axpy_sequence_reduces_once_per_entry() {
+        for (modulus, degree) in word_moduli() {
+            let x = words(65, degree, modulus ^ 3);
+            let factors = words(3, degree, modulus ^ 17);
+            for dot in word_lanes(WordModulus::new(modulus, degree)) {
+                for n in [0, 1, 63, 64, 65] {
+                    let mut sums = vec![0u128; n];
+                    for &factor in &factors {
+                        dot.axpy(&mut sums, factor, &x[..n], |&w| w);
+                    }
+                    for (i, &sum) in sums.iter().enumerate() {
+                        let expected = factors.iter().fold(0, |acc, &f| {
+                            acc ^ naive_mod(crate::clmul_u64_scalar(f, x[i]), modulus, degree)
+                        });
+                        assert_eq!(dot.reduce(sum), expected, "degree {degree}, length {n}");
+                    }
+                }
+                let (a, b) = (factors[0], factors[1]);
+                let product = naive_mod(crate::clmul_u64_scalar(a, b), modulus, degree);
+                assert_eq!(dot.mul(a, b), product, "degree {degree}");
+            }
+        }
+    }
+
+    #[test]
+    fn word_csr_matches_reduced_products_with_empty_rows() {
+        let row_lengths = [0usize, 1, 0, 63, 64, 65, 2, 0];
+        let mut row_ptr = vec![0];
+        for len in row_lengths {
+            row_ptr.push(row_ptr.last().unwrap() + len);
+        }
+        let nnz = *row_ptr.last().unwrap();
+        let rhs_rows = 70;
+        let cols: Vec<usize> = words(nnz, 32, 99)
+            .into_iter()
+            .map(|w| w as usize % rhs_rows)
+            .collect();
+        for (modulus, degree) in word_moduli() {
+            let values = words(nnz, degree, modulus ^ 5);
+            for width in [0, 1, 3, 8, 9, 16, 17] {
+                let rhs = words(rhs_rows * width, degree, modulus ^ 11);
+                let mut expected = vec![0u64; row_lengths.len() * width];
+                for (r, dst) in expected.chunks_exact_mut(width.max(1)).enumerate() {
+                    for k in row_ptr[r]..row_ptr[r + 1] {
+                        for (j, cell) in dst.iter_mut().enumerate().take(width) {
+                            let product =
+                                crate::clmul_u64_scalar(values[k], rhs[cols[k] * width + j]);
+                            *cell ^= naive_mod(product, modulus, degree);
+                        }
+                    }
+                }
+                for dot in word_lanes(WordModulus::new(modulus, degree)) {
+                    let mut out = vec![u64::MAX; row_lengths.len() * width];
+                    dot.csr(
+                        &row_ptr,
+                        &cols,
+                        &values,
+                        &rhs,
+                        width,
+                        &mut out,
+                        |&x| x,
+                        |o, v| *o = v,
+                    );
+                    assert_eq!(out, expected, "degree {degree}, width {width}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn clmul_batch_default_retains_sequential_lane() {

@@ -2224,10 +2224,6 @@ pub(super) fn gemm_nonempty_into<
     }
     let b_t = transpose.as_ref().expect("declining kernel transposed b");
 
-    let mut scratch_a = Vec::<u64>::new();
-    let mut scratch_b = Vec::<u64>::new();
-    let mut scratch_products = Vec::<u64>::new();
-
     // Both operands are packed to `u16` once per call.
     // `try_pack_fp_medium_u16` returns `None` for every field without the
     // packed kernel, which leaves the buffers unallocated.
@@ -2247,14 +2243,7 @@ pub(super) fn gemm_nonempty_into<
                 for (j, out_cell) in out_row.iter_mut().enumerate().take(j_end).skip(j_blk) {
                     let b_col = &b_t.data.as_slice()[j * b_t.cols..(j + 1) * b_t.cols];
                     debug_assert_eq!(a_row.len(), b_col.len());
-                    if let Some(value) = F::try_gf2m_u64_batch_dot_product(
-                        a_row,
-                        b_col,
-                        zero,
-                        &mut scratch_a,
-                        &mut scratch_b,
-                        &mut scratch_products,
-                    ) {
+                    if let Some(value) = F::try_gf2m_word_dot_product(a_row, b_col, zero) {
                         *out_cell = value;
                     } else if medium_pack_ok {
                         let a_packed = &a_pack_buf[i * inner..(i + 1) * inner];

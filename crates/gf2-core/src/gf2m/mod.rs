@@ -21,6 +21,7 @@ mod thread_safety_tests;
 pub mod uint_ext;
 pub mod wide;
 pub mod wide_config;
+mod word_basis;
 
 #[cfg(feature = "test-support")]
 pub use byte_table::with_gf256_classical_for_test;
@@ -43,3 +44,12 @@ pub use wide::Gf2mWide;
 pub use wide_config::Gf2mWideConfig;
 #[cfg(any(test, feature = "test-support"))]
 pub use wide_config::ScalarDispatch;
+
+/// Delayed-reduction product sums over a one-word modulus. Scalar dispatch
+/// and builds without `simd` keep to the portable lane.
+pub(crate) fn word_dot(
+    modulus: gf2_kernels_simd::gf2m::WordModulus,
+    scalar_only: bool,
+) -> gf2_kernels_simd::gf2m::WordDot {
+    gf2_kernels_simd::gf2m::WordDot::new(modulus, scalar_only || cfg!(not(feature = "simd")))
+}

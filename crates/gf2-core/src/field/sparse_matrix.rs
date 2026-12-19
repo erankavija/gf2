@@ -137,18 +137,32 @@ pub(super) fn csr_matvec<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
     zero: &F,
     value: impl Fn(&'a V) -> B,
 ) -> FieldVec<F> {
-    let mut y: FieldVec<F> = FieldVec::zeros_from(row_ptr.len() - 1, zero);
+    let mut y = vec![zero.clone(); row_ptr.len() - 1];
+    csr_matvec_into(row_ptr, col_idx, values, xs, zero, value, &mut y);
+    FieldVec::from(y)
+}
+
+/// [`csr_matvec`] into a zero-filled `y`, which keeps the zero of each empty row.
+fn csr_matvec_into<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
+    row_ptr: &[usize],
+    col_idx: &[usize],
+    values: &'a [V],
+    xs: &[F],
+    zero: &F,
+    value: impl Fn(&'a V) -> B,
+    y: &mut [F],
+) {
     // Per-row delayed-reduction dot product over the CSR slices, with
     // no gather buffer: products accumulate in `F::Wide` and are reduced
     // once per chunk of at most `max_unreduced_additions()` terms.
     let kmax = F::max_unreduced_additions();
-    for r in 0..row_ptr.len() - 1 {
+    for (r, cell) in y.iter_mut().enumerate() {
         let start = row_ptr[r];
         let end = row_ptr[r + 1];
         if start == end {
             continue;
         }
-        let dot = native_row_dot(
+        *cell = native_row_dot(
             &values[start..end],
             &col_idx[start..end],
             zero,
@@ -156,9 +170,7 @@ pub(super) fn csr_matvec<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
             &value,
             |c| &xs[c],
         );
-        y.set(r, dot);
     }
-    y
 }
 
 /// Returns a field zero from the first element of `from_values`, else from
@@ -1474,14 +1486,25 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
-        csr_matvec(
+        let mut y = vec![zero.clone(); self.rows];
+        if !F::try_simd_spmv(
             &self.row_ptr,
             &self.col_idx,
             &self.values,
             x.as_slice(),
-            &zero,
-            |v| v,
-        )
+            &mut y,
+        ) {
+            csr_matvec_into(
+                &self.row_ptr,
+                &self.col_idx,
+                &self.values,
+                x.as_slice(),
+                &zero,
+                |v| v,
+                &mut y,
+            );
+        }
+        FieldVec::from(y)
     }
 
     /// Computes `y = Aᵀ · x`, with `x.len() == self.rows()` and

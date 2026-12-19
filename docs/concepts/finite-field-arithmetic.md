@@ -304,7 +304,9 @@ encoding and the tables to fit the byte budget, which defaults to private L2.
 Krylov products for matrix polynomials reuse a stack of base-field
 coefficient panels across matrix-vector calls. Cyclic decomposition uses
 packed-power tables for basis reduction and chain-polynomial arithmetic
-when admitted, and base-field coefficients otherwise.
+when admitted, and base-field coefficients otherwise. One-word binary
+fields below degree 64 keep the residual of basis reduction unreduced
+across all basis columns.
 [`field::charpoly`](../../crates/gf2-core/src/field/charpoly.rs),
 [`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)
 
@@ -386,7 +388,12 @@ builds a validated `QuotientField` or `BinaryPrimeExt` from the selection.
 before `reduce_wide`. `Fp<P>` accumulates in `u128`; binary fields
 accumulate in `Self`, because XOR never overflows. Extension towers inherit
 their base field's bound. Dot products and matrix kernels defer reduction up
-to that bound.
+to that bound. Binary fields of one word below degree 64 replace the `Self`
+accumulator in dot products, dense matrix-vector products and sparse
+products: they XOR unreduced carry-less products and Barrett-reduce once per
+output, with PCLMULQDQ where the host has it. Two-word sparse products
+accumulate in the same way.
+[`gf2m::wide`](../../crates/gf2-core/src/gf2m/wide.rs)
 
 Each field family runs the shared law suite in
 `gf2_core::field::axiom_tests` (feature `test-support`) under

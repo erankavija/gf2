@@ -52,7 +52,9 @@ fn gf256_skinny_output_params(
 /// shapes. The direct route at degrees 16 and 32 uses the panelized SIMD kernel
 /// when available, with a scalar fallback. At eligible fused-update sizes, the word kernel
 /// handles Schur products in blocked elimination. Two-word products
-/// accumulate unreduced dots and reduce once per output element.
+/// accumulate unreduced dots and reduce once per output element. So do dot
+/// products and dense and sparse matrix-vector products at one-word degrees
+/// below 64, and sparse products at those degrees and on two words.
 ///
 /// # Invariants
 ///
@@ -419,6 +421,52 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Neg for Gf2mWide<N, Cfg> {
 }
 
 impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
+    /// Barrett constants of a one-word modulus of degree below 64.
+    const WORD_MODULUS: Option<gf2_kernels_simd::gf2m::WordModulus> = if N == 1 && Cfg::M < 64 {
+        Some(gf2_kernels_simd::gf2m::WordModulus::new(
+            (1 << Cfg::M) | Cfg::MODULUS[0],
+            Cfg::M as u32,
+        ))
+    } else {
+        None
+    };
+
+    /// Delayed-reduction sums over a one-word field of degree below 64.
+    fn word_dot() -> Option<gf2_kernels_simd::gf2m::WordDot> {
+        Some(super::word_dot(
+            Self::WORD_MODULUS?,
+            scalar_dispatch::<N, Cfg>(),
+        ))
+    }
+
+    fn word_csr(
+        row_ptr: &[usize],
+        cols: &[usize],
+        values: &[Self],
+        rhs: &[Self],
+        width: usize,
+        out: &mut [Self],
+    ) -> bool {
+        let Some(dot) = Self::word_dot() else {
+            if N == 2 && !scalar_dispatch::<N, Cfg>() && width > 0 {
+                Self::two_word_csr(row_ptr, cols, values, rhs, width, out);
+                return true;
+            }
+            return false;
+        };
+        dot.csr(
+            row_ptr,
+            cols,
+            values,
+            rhs,
+            width,
+            out,
+            |x| x.words[0],
+            |cell, value| *cell = Self::from_u64(value),
+        );
+        true
+    }
+
     /// The Barrett reducer of `Cfg`, evaluated at compile time for each
     /// monomorphization; a `Cfg` that violates the degree or modulus contract
     /// of [`BarrettReducerWide::new`] fails to compile at its first product.
@@ -829,42 +877,49 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         true
     }
 
-    fn try_gf2m_u64_batch_dot_product(
-        a: &[Self],
-        b: &[Self],
-        _zero: &Self,
-        scratch_a: &mut Vec<u64>,
-        scratch_b: &mut Vec<u64>,
-        scratch_products: &mut Vec<u64>,
-    ) -> Option<Self> {
-        debug_assert_eq!(a.len(), b.len());
-        if N != 1 || !matches!(Cfg::M, 8 | 16 | 32) || scalar_dispatch::<N, Cfg>() {
-            return None;
-        }
+    /// Reduces against the cyclic-decomposition basis with one reduction per
+    /// residual entry and per pivot read.
+    fn try_make_basis_reducer<'a>(
+        _n: usize,
+    ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
+    where
+        Self: 'a,
+    {
+        Self::word_dot()?;
+        Some(Box::new(super::word_basis::WordBasis::new(
+            super::word_basis::WordCarrier {
+                dot: |_: &Self| Self::word_dot(),
+                word: |x: &Self| x.words[0],
+                element: |_, value| Self::from_u64(value),
+            },
+        )))
+    }
 
-        scratch_a.clear();
-        scratch_b.clear();
-        scratch_products.clear();
-        scratch_a.reserve(a.len());
-        scratch_b.reserve(b.len());
-        scratch_products.resize(a.len(), 0);
-
-        for (x, y) in a.iter().zip(b.iter()) {
-            scratch_a.push(x.words[0]);
-            scratch_b.push(y.words[0]);
-        }
-
-        let modulus = (1u64 << Cfg::M) | Cfg::MODULUS[0];
-        crate::gf2m::batch::batch_mul_raw(
-            Cfg::M,
-            modulus,
-            scratch_a,
-            scratch_b,
-            scratch_products,
-            false,
-        );
-        let value = scratch_products.iter().fold(0u64, |acc, &x| acc ^ x);
+    fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], _zero: &Self) -> Option<Self> {
+        let value = Self::word_dot()?.dot(a, b, |x| x.words[0]);
         Some(Self::from_u64(value))
+    }
+
+    fn try_simd_spmv(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        x: &[Self],
+        out: &mut [Self],
+    ) -> bool {
+        Self::word_csr(a_row_ptr, a_col_idx, a_values, x, 1, out)
+    }
+
+    fn try_simd_spmm(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        b: &[Self],
+        _b_rows: usize,
+        n: usize,
+        out: &mut [Self],
+    ) -> bool {
+        Self::word_csr(a_row_ptr, a_col_idx, a_values, b, n, out)
     }
 
     /// Before transposing the right operand, tries Newton–John for degrees
