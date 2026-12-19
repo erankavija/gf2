@@ -221,6 +221,8 @@ land() {
   expect "$1: merge second parent" "$(git -C "$CODE" rev-parse HEAD^2)" "$rebased"
   ! is_available "$dependent" || fail "$1: dependent available before the landed pass"
   one gate evaluate "$issue" landed -q || fail "$1: landed failed after the merge"
+  expect "$1: state after the landed pass" "$(state "$issue")" gated
+  one issue update "$issue" --state done -q >/dev/null
   expect "$1: state after landing" "$(state "$issue")" done
   (cd "$ONE" && scripts/tracker-env scripts/sweep-verdict-pins)
   expect "$1: terminal pins swept" "$(git -C "$CODE" for-each-ref "refs/jit/pinned/$short")" ''
