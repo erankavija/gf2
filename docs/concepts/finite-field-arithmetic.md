@@ -101,6 +101,13 @@ because a table load can cross a vector boundary.
 with an inclusive minimum order. Parallel base-product batches keep the
 byte kernel.
 
+Products over one-word binary fields of degree 9 through 64 use the same
+plane construction on rectangular shapes: one binary plane per coefficient,
+Karatsuba over the planes and one fold by the defining polynomial. The
+default admits a product whose shortest dimension spans a 64-element
+transpose tile, one backend vector of words per coefficient and the side of
+a word square filling L1d. The same selector replaces that minimum.
+
 An elimination update on the shapes the whole-product route selects packs
 both operands into scratch, forms the blocked byte product and adds it back.
 Below degree 8, a dense product tries the
