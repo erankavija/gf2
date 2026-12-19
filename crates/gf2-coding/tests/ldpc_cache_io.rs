@@ -186,7 +186,7 @@ fn test_reload_encoding_dvb_t2_code() {
 }
 
 #[test]
-#[ignore = "bench: wall-clock assertions on cache load/lookup; run on a quiesced host"]
+#[ignore = "slow: wall-clock assertions on cache load and lookup; set GF2_BENCH=1 on a quiesced host"]
 fn test_cache_load_is_fast() {
     skip_unless_bench!(
         "test_cache_load_is_fast",
@@ -219,7 +219,7 @@ fn test_cache_load_is_fast() {
 }
 
 #[test]
-#[ignore = "bench: RREF preprocessing of every DVB-T2 code; run on a quiesced host"]
+#[ignore = "slow: RREF preprocessing of every DVB-T2 code; set GF2_BENCH=1 on a quiesced host"]
 fn test_precompute_and_save_dvb_t2() {
     skip_unless_bench!(
         "test_precompute_and_save_dvb_t2",
@@ -238,7 +238,7 @@ fn test_precompute_and_save_dvb_t2() {
 }
 
 #[test]
-#[ignore = "bench: RREF preprocessing of every DVB-T2 code; run on a quiesced host"]
+#[ignore = "slow: RREF preprocessing of every DVB-T2 code; set GF2_BENCH=1 on a quiesced host"]
 fn test_load_dvb_t2_cache() {
     skip_unless_bench!(
         "test_load_dvb_t2_cache",

@@ -52,13 +52,13 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
 }
 
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_bipedal5_gpu_bit_identity_n8() {
     run_bit_identity_check(8, 100, 0xF5CA_FEDE_ADBE_EF08u64);
 }
 
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_bipedal5_gpu_bit_identity_n12() {
     run_bit_identity_check(12, 100, 0xF5CA_FEDE_ADBE_EF12u64);
 }

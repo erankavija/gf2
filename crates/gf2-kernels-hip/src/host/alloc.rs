@@ -725,7 +725,7 @@ mod tests {
     /// Whether a free on a thread bound to another device synchronizes the
     /// stream; meaningful only when the stream was still busy at the free.
     #[test]
-    #[ignore = "external: requires two HIP devices"]
+    #[ignore = "slow: requires two HIP devices; skips with fewer"]
     fn test_free_on_thread_bound_to_other_device_synchronizes_stream() {
         let device_count = crate::host::test_device_count();
         if device_count < 2 {

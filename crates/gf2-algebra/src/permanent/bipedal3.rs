@@ -978,8 +978,7 @@ mod tests {
             #[test]
             fn $name() {
                 let n = $n;
-                let seed_base: u64 =
-                    0xb085_7ae9_0000_0000_u64.wrapping_add(n as u64);
+                let seed_base: u64 = 0xb085_7ae9_0000_0000_u64.wrapping_add(n as u64);
                 for trial in 0u64..1000 {
                     let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
                     let row_major = random_matrix::<3>(n, seed);
@@ -995,11 +994,10 @@ mod tests {
         };
         ($name:ident, $n:expr, slow) => {
             #[test]
-            #[ignore = "sim: per-n cross-check (n>12, 1000 matrices) — slow oracle, multi-second runtime"]
+            #[ignore = "sim: per-n cross-check (n>12, 1000 matrices) — slow oracle"]
             fn $name() {
                 let n = $n;
-                let seed_base: u64 =
-                    0xb085_7ae9_0000_0000_u64.wrapping_add(n as u64);
+                let seed_base: u64 = 0xb085_7ae9_0000_0000_u64.wrapping_add(n as u64);
                 for trial in 0u64..1000 {
                     let seed = seed_base.wrapping_add(trial.wrapping_mul(1_000_003));
                     let row_major = random_matrix::<3>(n, seed);
@@ -1035,7 +1033,7 @@ mod tests {
     macro_rules! large_n_cross_check {
         ($name:ident, $n:expr, $trials:expr, $seed_salt:expr) => {
             #[test]
-            #[ignore = "sim: large-n cross-check (n in {20, 24}) — slow oracle, multi-minute runtime"]
+            #[ignore = "sim: large-n cross-check (n in {20, 24}) — slow oracle"]
             fn $name() {
                 let n = $n;
                 let seed_base: u64 = 0xb085_7ae9_2000_0000_u64

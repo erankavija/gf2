@@ -265,7 +265,7 @@ use proptest::prelude::*;
 
 proptest! {
     #[test]
-    #[ignore = "external: gfx1030 device required"]
+    #[ignore = "slow: gfx1030 device required"]
     fn prop_gpu_cpu_hamming74_equivalence(
         llrs in proptest::collection::vec(-10.0f32..10.0f32, 7..=7)
     ) {
@@ -300,7 +300,7 @@ proptest! {
     }
 
     #[test]
-    #[ignore = "external: gfx1030 device required"]
+    #[ignore = "slow: gfx1030 device required"]
     fn prop_gpu_batch_matches_serial_cpu(
         batch_size in 1usize..=16,
         seed in 0u64..1000,

@@ -168,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "external: requires two HIP devices"]
+    #[ignore = "slow: requires two HIP devices; skips with fewer"]
     fn cleanup_uses_the_launch_device_and_restores_the_callers_device() {
         let device_count = crate::host::test_device_count();
         if device_count < 2 {

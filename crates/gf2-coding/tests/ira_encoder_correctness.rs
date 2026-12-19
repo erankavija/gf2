@@ -273,13 +273,13 @@ fn test_ira_vs_rref_short_rate_5_6() {
 }
 
 #[test]
-#[ignore = "bench: RREF preprocessing for Normal DVB-T2 Rate 1/2 takes several minutes; run on a quiesced host"]
+#[ignore = "slow: RREF preprocessing for Normal DVB-T2 Rate 1/2; set GF2_BENCH=1 on a quiesced host"]
 fn test_ira_vs_rref_normal_rate_1_2() {
     use gf2_coding::ldpc::encoding::RuEncodingMatrices;
 
     skip_unless_bench!(
         "test_ira_vs_rref_normal_rate_1_2",
-        "RREF preprocessing of the Normal DVB-T2 Rate 1/2 parity matrix takes several minutes"
+        "RREF preprocessing of the Normal DVB-T2 Rate 1/2 parity matrix"
     );
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate1_2);
@@ -297,13 +297,13 @@ fn test_ira_vs_rref_normal_rate_1_2() {
 }
 
 #[test]
-#[ignore = "bench: RREF preprocessing for Normal DVB-T2 Rate 3/5 takes several minutes; run on a quiesced host"]
+#[ignore = "slow: RREF preprocessing for Normal DVB-T2 Rate 3/5; set GF2_BENCH=1 on a quiesced host"]
 fn test_ira_vs_rref_normal_rate_3_5() {
     use gf2_coding::ldpc::encoding::RuEncodingMatrices;
 
     skip_unless_bench!(
         "test_ira_vs_rref_normal_rate_3_5",
-        "RREF preprocessing of the Normal DVB-T2 Rate 3/5 parity matrix takes several minutes"
+        "RREF preprocessing of the Normal DVB-T2 Rate 3/5 parity matrix"
     );
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_5);
@@ -321,13 +321,13 @@ fn test_ira_vs_rref_normal_rate_3_5() {
 }
 
 #[test]
-#[ignore = "bench: RREF preprocessing for Normal DVB-T2 Rate 2/3 takes several minutes; run on a quiesced host"]
+#[ignore = "slow: RREF preprocessing for Normal DVB-T2 Rate 2/3; set GF2_BENCH=1 on a quiesced host"]
 fn test_ira_vs_rref_normal_rate_2_3() {
     use gf2_coding::ldpc::encoding::RuEncodingMatrices;
 
     skip_unless_bench!(
         "test_ira_vs_rref_normal_rate_2_3",
-        "RREF preprocessing of the Normal DVB-T2 Rate 2/3 parity matrix takes several minutes"
+        "RREF preprocessing of the Normal DVB-T2 Rate 2/3 parity matrix"
     );
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate2_3);
@@ -345,13 +345,13 @@ fn test_ira_vs_rref_normal_rate_2_3() {
 }
 
 #[test]
-#[ignore = "bench: RREF preprocessing for Normal DVB-T2 Rate 3/4 takes several minutes; run on a quiesced host"]
+#[ignore = "slow: RREF preprocessing for Normal DVB-T2 Rate 3/4; set GF2_BENCH=1 on a quiesced host"]
 fn test_ira_vs_rref_normal_rate_3_4() {
     use gf2_coding::ldpc::encoding::RuEncodingMatrices;
 
     skip_unless_bench!(
         "test_ira_vs_rref_normal_rate_3_4",
-        "RREF preprocessing of the Normal DVB-T2 Rate 3/4 parity matrix takes several minutes"
+        "RREF preprocessing of the Normal DVB-T2 Rate 3/4 parity matrix"
     );
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate3_4);
@@ -369,13 +369,13 @@ fn test_ira_vs_rref_normal_rate_3_4() {
 }
 
 #[test]
-#[ignore = "bench: RREF preprocessing for Normal DVB-T2 Rate 4/5 takes several minutes; run on a quiesced host"]
+#[ignore = "slow: RREF preprocessing for Normal DVB-T2 Rate 4/5; set GF2_BENCH=1 on a quiesced host"]
 fn test_ira_vs_rref_normal_rate_4_5() {
     use gf2_coding::ldpc::encoding::RuEncodingMatrices;
 
     skip_unless_bench!(
         "test_ira_vs_rref_normal_rate_4_5",
-        "RREF preprocessing of the Normal DVB-T2 Rate 4/5 parity matrix takes several minutes"
+        "RREF preprocessing of the Normal DVB-T2 Rate 4/5 parity matrix"
     );
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate4_5);
@@ -393,13 +393,13 @@ fn test_ira_vs_rref_normal_rate_4_5() {
 }
 
 #[test]
-#[ignore = "bench: RREF preprocessing for Normal DVB-T2 Rate 5/6 takes several minutes; run on a quiesced host"]
+#[ignore = "slow: RREF preprocessing for Normal DVB-T2 Rate 5/6; set GF2_BENCH=1 on a quiesced host"]
 fn test_ira_vs_rref_normal_rate_5_6() {
     use gf2_coding::ldpc::encoding::RuEncodingMatrices;
 
     skip_unless_bench!(
         "test_ira_vs_rref_normal_rate_5_6",
-        "RREF preprocessing of the Normal DVB-T2 Rate 5/6 parity matrix takes several minutes"
+        "RREF preprocessing of the Normal DVB-T2 Rate 5/6 parity matrix"
     );
 
     let code = LdpcCode::dvb_t2_normal(CodeRate::Rate5_6);

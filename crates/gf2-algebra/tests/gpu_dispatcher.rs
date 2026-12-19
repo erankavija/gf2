@@ -37,7 +37,7 @@ const M_SMOKE: usize = 100;
 const SEED_SMOKE: u64 = 0xC0DE_CAFE_BEEF_5555_u64;
 
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal3_matches_cpu_n24() {
     let mut gpu_inputs: Vec<Bipedal3Matrix> = Vec::with_capacity(M);
     let mut cpu_results: Vec<Fp<3>> = Vec::with_capacity(M);
@@ -72,7 +72,7 @@ fn test_permanent_batch_bipedal3_matches_cpu_n24() {
 
 #[cfg(feature = "f5")]
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal5_matches_cpu_n24() {
     let mut gpu_inputs: Vec<Packed5Matrix> = Vec::with_capacity(M);
     let mut cpu_results: Vec<Fp<5>> = Vec::with_capacity(M_CPU_REF);
@@ -111,7 +111,7 @@ fn test_permanent_batch_bipedal5_matches_cpu_n24() {
 /// `permanent_bipedal7` is limited to n <= 16 = Packed7::LANES.
 #[cfg(feature = "f7")]
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal7_matches_cpu_n24() {
     let mut gpu_inputs: Vec<Packed7Matrix> = Vec::with_capacity(M);
     let mut cpu_results: Vec<Fp<7>> = Vec::with_capacity(M_CPU_REF);
@@ -147,7 +147,7 @@ fn test_permanent_batch_bipedal7_matches_cpu_n24() {
 }
 
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal3_smoke_n16() {
     let mut gpu_inputs: Vec<Bipedal3Matrix> = Vec::with_capacity(M_SMOKE);
     let mut cpu_results: Vec<Fp<3>> = Vec::with_capacity(M_SMOKE);
@@ -176,7 +176,7 @@ fn test_permanent_batch_bipedal3_smoke_n16() {
 
 #[cfg(feature = "f5")]
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal5_smoke_n16() {
     let mut gpu_inputs: Vec<Packed5Matrix> = Vec::with_capacity(M_SMOKE);
     let mut cpu_results: Vec<Fp<5>> = Vec::with_capacity(M_SMOKE);
@@ -207,7 +207,7 @@ fn test_permanent_batch_bipedal5_smoke_n16() {
 /// reference because n=16 = Packed7::LANES is exactly the CPU fast-path limit.
 #[cfg(feature = "f7")]
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_batch_bipedal7_smoke_n16() {
     use gf2_algebra::permanent::permanent_bipedal7;
 
@@ -244,7 +244,7 @@ fn test_permanent_batch_bipedal7_smoke_n16() {
 /// that they can. Its `false` branch is only reachable on a host without a
 /// usable device, which by this file's gating is never the host running it.
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_has_usable_device_reports_true_on_a_device_host() {
     assert!(
         gf2_algebra::gpu::has_usable_device(),
