@@ -291,10 +291,11 @@ footprint cutoff, tile, panel group and digit width.
 
 With `parallel` and a base kernel that supports concurrent panel
 products, independent products can use the calling Rayon pool. Compact
-evaluation in the pool encodes panels and evaluates the right operand per
-point as separate tasks, then gives each worker an equal block of output
-rows across every point. Recursive Karatsuba batches also require
-at least one vector chunk of work per base element that fits in private L2,
+evaluation uses it when the larger operand panel fills private L2: it encodes
+panels and evaluates the right operand per point as separate tasks, then
+gives each worker an equal block of output rows across every point.
+Recursive Karatsuba batches also require at least one vector chunk of work
+per base element that fits in private L2,
 counting $m n \lceil k/L\rceil$ chunks per base product.
 [`gfp::block_gemm`](../../crates/gf2-core/src/gfp/block_gemm.rs),
 [`field::panel_gemm`](../../crates/gf2-core/src/field/panel_gemm.rs)

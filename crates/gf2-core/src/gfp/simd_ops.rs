@@ -1454,7 +1454,7 @@ pub(crate) fn fp_compact_residues<const P: u64>(
     if !fp_small_enabled::<P>() || m == 0 || k == 0 || n == 0 {
         return None;
     }
-    type Multiply = fn(&[u8], &[u8], (usize, usize, usize), &mut [u8]);
+    use crate::field::panel_gemm::CompactMultiply as Multiply;
     type EncodeRight<const P: u64> = fn(&[Fp<P>], usize, usize, &mut [u8]);
     let scalar: (Multiply, EncodeRight<P>, usize) =
         (compact_scalar_product::<P>, compact_encode_right::<P, 1>, 1);
@@ -1497,16 +1497,12 @@ pub(crate) fn fp_compact_residues<const P: u64>(
 /// the thread's prime GEMM store when the caller lends none.
 #[cfg(not(verify_lean))]
 fn compact_buffers<const P: u64>(part: Loan<'_>, f: &mut dyn FnMut(&mut Vec<u8>, &mut Vec<u16>)) {
-    let mut run = |part: Loan<'_>| {
+    crate::field::panel_gemm::with_lent_fields::<Fp<P>, _>(part, |part| {
         with_gemm_buffers::<P, _>(part, |scratch| {
             let (bytes, sums) = &mut scratch.compact;
             f(bytes, sums);
         });
-    };
-    match part {
-        Some(part) => run(Some(part)),
-        None => with_prime_gemm_store(run),
-    }
+    });
 }
 
 #[cfg(not(verify_lean))]

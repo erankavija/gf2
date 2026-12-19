@@ -191,15 +191,23 @@ pub fn expected_route<F: PanelCarrier>(
         _ => default_algorithm(sample, (m, k, n)),
     };
     let evaluation = algorithm == PanelAlgorithm::EvaluationInterpolation;
+    let compact = evaluation && compact_lanes(sample, (m, k, n)).is_some();
+    // Compact products share the pool only with their point evaluation.
+    let operand = m.max(n) * k * std::mem::size_of::<F::Base>();
+    let pooled = operand
+        >= gf2_core::tuning::active()
+            .gemm()
+            .panel_evaluation_min_operand_bytes()
+            .unwrap_or(gf2_core::tuning::host_caches().l2);
     PanelRoute::Panels {
         relative_degree: d,
-        concurrent: concurrent::<F::Base>(d, algorithm, (m, k, n)),
+        concurrent: concurrent::<F::Base>(d, algorithm, (m, k, n)) && (!compact || pooled),
         base_products: if evaluation {
             2 * d - 1
         } else {
             base_product_count(d)
         },
         algorithm,
-        compact: evaluation && compact_lanes(sample, (m, k, n)).is_some(),
+        compact,
     }
 }

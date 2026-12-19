@@ -96,25 +96,13 @@ pub struct CompactResidues<B> {
 }
 
 /// The row-panel product of [`CompactResidues::multiply`].
-#[doc(hidden)]
 #[cfg(not(verify_lean))]
-pub type CompactMultiply = fn(&[u8], &[u8], (usize, usize, usize), &mut [u8]);
+pub(crate) type CompactMultiply = fn(&[u8], &[u8], (usize, usize, usize), &mut [u8]);
 
 /// The buffer loan of [`CompactResidues::buffers`].
-#[doc(hidden)]
 #[cfg(not(verify_lean))]
-pub type CompactBuffers =
+pub(crate) type CompactBuffers =
     fn(Option<&mut WorkspacePart>, &mut dyn FnMut(&mut Vec<u8>, &mut Vec<u16>));
-
-#[cfg(not(verify_lean))]
-impl<B> Clone for CompactResidues<B> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-#[cfg(not(verify_lean))]
-impl<B> Copy for CompactResidues<B> {}
 
 /// An extension carrier whose elements are $d$ coefficients over an
 /// immediate base field modulo a monic modulus, the shape [`panel_gemm`]
@@ -248,6 +236,28 @@ fn terminal_group_width(d: usize) -> usize {
         0..=3 => base_product_count(d),
         _ => terminal_group_width(d.div_ceil(2)).max(terminal_group_width(d / 2)),
     }
+}
+
+#[cfg(not(verify_lean))]
+fn l2() -> usize {
+    crate::tuning::host_caches().l2
+}
+
+/// Whether point evaluation and folding use the pool: the larger base
+/// operand panel reaches
+/// [`crate::tuning::GemmSelectors::panel_evaluation_min_operand_bytes`],
+/// by default `private_l2`.
+#[cfg(not(verify_lean))]
+fn pooled_evaluation<B>(
+    selectors: &crate::tuning::GemmSelectors,
+    (m, k, n): (usize, usize, usize),
+    private_l2: impl FnOnce() -> usize,
+) -> bool {
+    let bytes = m.max(n).saturating_mul(k).saturating_mul(size_of::<B>());
+    bytes
+        >= selectors
+            .panel_evaluation_min_operand_bytes()
+            .unwrap_or_else(private_l2)
 }
 
 #[cfg(not(verify_lean))]
@@ -408,16 +418,17 @@ fn panel_route_with_policy<F: PanelCarrier>(
     threshold: PanelThreshold,
     fused: bool,
 ) -> PanelRoute {
-    let Some(Selection { algorithm, compact }) =
-        panel_algorithm_with_policy(sample, m, k, n, threshold, fused)
-    else {
+    let Some(forced) = panel_admission(sample, m, k, n, threshold, fused) else {
         return PanelRoute::Generic;
     };
+    let Selection { algorithm, compact } = select_algorithm(sample, (m, k, n), forced, &mut None);
     let d = sample.relative_degree();
     let tuning = crate::tuning::active();
+    let gemm = tuning.gemm();
     PanelRoute::Panels {
         relative_degree: d,
-        concurrent: concurrent_kernel::<F::Base>(tuning.gemm(), d, algorithm, (m, k, n)).is_some(),
+        concurrent: concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n)).is_some()
+            && (compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2)),
         base_products: match algorithm {
             PanelAlgorithm::Karatsuba => base_product_count(d),
             PanelAlgorithm::EvaluationInterpolation => 2 * d - 1,
@@ -435,15 +446,17 @@ struct Selection<B> {
     compact: Option<CompactResidues<B>>,
 }
 
+/// Whether `threshold` admits the panel route at this shape and, if so, the
+/// algorithm it forces.
 #[cfg(not(verify_lean))]
-fn panel_algorithm_with_policy<F: PanelCarrier>(
+fn panel_admission<F: PanelCarrier>(
     sample: &F,
     m: usize,
     k: usize,
     n: usize,
     threshold: PanelThreshold,
     fused: bool,
-) -> Option<Selection<F::Base>> {
+) -> Option<Option<PanelAlgorithm>> {
     if m == 0 || k == 0 || n == 0 {
         return None;
     }
@@ -471,18 +484,10 @@ fn panel_algorithm_with_policy<F: PanelCarrier>(
         PanelThreshold::Generic => return None,
     };
     let volume = m.saturating_mul(k).saturating_mul(n);
-    (volume >= min_volume).then(|| {
-        select_algorithm(
-            sample,
-            (m, k, n),
-            match threshold {
-                PanelThreshold::Karatsuba => Some(PanelAlgorithm::Karatsuba),
-                PanelThreshold::EvaluationInterpolation => {
-                    Some(PanelAlgorithm::EvaluationInterpolation)
-                }
-                _ => None,
-            },
-        )
+    (volume >= min_volume).then_some(match threshold {
+        PanelThreshold::Karatsuba => Some(PanelAlgorithm::Karatsuba),
+        PanelThreshold::EvaluationInterpolation => Some(PanelAlgorithm::EvaluationInterpolation),
+        _ => None,
     })
 }
 
@@ -506,6 +511,7 @@ fn select_algorithm<F: PanelCarrier>(
     sample: &F,
     shape: (usize, usize, usize),
     forced: Option<PanelAlgorithm>,
+    plan: &mut Option<CompactPlan>,
 ) -> Selection<F::Base> {
     let evaluation = |compact| Selection {
         algorithm: PanelAlgorithm::EvaluationInterpolation,
@@ -529,8 +535,13 @@ fn select_algorithm<F: PanelCarrier>(
         {
             evaluation(compact_residues(sample, shape))
         }
+        // Degree two has K(2) = 2d − 1 products, so evaluation saves none.
+        None if sample.relative_degree() == 2 => Selection {
+            algorithm: PanelAlgorithm::Karatsuba,
+            compact: None,
+        },
         None => match compact_residues(sample, shape)
-            .filter(|residues| compact_pays(sample, residues, shape))
+            .filter(|residues| compact_pays(sample, residues, shape, plan))
         {
             Some(residues) => evaluation(Some(residues)),
             None => Selection {
@@ -573,27 +584,25 @@ fn compact_pays<F: PanelCarrier>(
     sample: &F,
     residues: &CompactResidues<F::Base>,
     (m, k, n): (usize, usize, usize),
+    plan: &mut Option<CompactPlan>,
 ) -> bool {
     let d = sample.relative_degree();
-    let Some(saved) = base_product_count(d).checked_sub(2 * d - 1) else {
-        return false;
-    };
-    if saved == 0 {
-        return false;
-    }
-    let plan = compact_plan(sample, residues);
     let lanes = residues.lane_width.max(1);
-    let saved = saved
+    let saved = base_product_count(d)
+        .saturating_sub(2 * d - 1)
         .saturating_mul(m)
         .saturating_mul(n)
         .saturating_mul(k.div_ceil(lanes));
-    let operands = m.saturating_mul(k).saturating_add(k.saturating_mul(n));
-    let transforms = plan
-        .evaluation_terms
-        .saturating_mul(operands)
-        .saturating_add(plan.recombination_terms.saturating_mul(m.saturating_mul(n)))
-        .div_ceil(lanes.div_ceil(2));
-    saved >= transforms
+    // Each of the 2d − 3 points other than zero and infinity weighs all d
+    // panels, each nonzero for p ≥ 2d − 2, then reduces once.
+    let evaluation = ((2 * d - 3) * (d + 1))
+        .saturating_mul(m.saturating_mul(k).saturating_add(k.saturating_mul(n)));
+    let vector = |terms: usize| terms.div_ceil(lanes.div_ceil(2));
+    if saved < vector(evaluation) {
+        return false;
+    }
+    let recombination = compact_plan(sample, residues, plan).recombination_terms;
+    saved >= vector(evaluation.saturating_add(recombination.saturating_mul(m.saturating_mul(n))))
 }
 
 /// Reusable sums, products and the serial base kernel's right transpose.
@@ -662,7 +671,8 @@ impl<B: FiniteField> PanelBuffers<B> {
 /// Reusable panel storage for [`panel_gemm`]: the `d` coefficient panels of
 /// each operand, the Karatsuba sums and product planes, transposed right operands,
 /// evaluated operands, reduced result panels, and one output cell. The
-/// evaluation/interpolation map is cached for the workspace's modulus.
+/// evaluation/interpolation map and its byte residues are cached for the
+/// workspace's modulus.
 #[cfg(not(verify_lean))]
 pub struct PanelWorkspace<B: FiniteField> {
     a_panels: Vec<FieldMatrix<B>>,
@@ -670,6 +680,7 @@ pub struct PanelWorkspace<B: FiniteField> {
     cell: Vec<B>,
     algorithm: Option<PanelAlgorithm>,
     evaluation: Option<EvaluationPlan<B>>,
+    compact: Option<CompactPlan>,
     evaluated_a: Vec<FieldMatrix<B>>,
     evaluated_b: Vec<FieldMatrix<B>>,
     buffers: PanelBuffers<B>,
@@ -687,6 +698,7 @@ impl<B: FiniteField> PanelWorkspace<B> {
             cell: Vec::new(),
             algorithm: None,
             evaluation: None,
+            compact: None,
             evaluated_a: Vec::new(),
             evaluated_b: Vec::new(),
             buffers: PanelBuffers::default(),
@@ -1249,6 +1261,12 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
                 + plan.evaluation.iter().map(bytes).sum::<usize>()
                 + plan.recombination.allocated_bytes();
         }
+        if let Some(plan) = &self.compact {
+            total += bytes(&plan.modulus)
+                + bytes(&plan.evaluation)
+                + plan.evaluation.iter().map(bytes).sum::<usize>()
+                + bytes(&plan.recombination);
+        }
         total
     }
 }
@@ -1299,8 +1317,8 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// the Karatsuba operand sums and recombination at every recursion level,
 /// the fold and the scatter. Evaluation uses $O(d^2(mk + kn + mn))$
 /// base operations. Its $d \times (2d - 1)$ interpolation/fold matrix is
-/// cached in the workspace for its modulus, and its byte residues per thread
-/// for each base field and degree; constructing it takes $O(d^3)$ base
+/// cached in the workspace for its modulus, with its byte residues;
+/// constructing it takes $O(d^3)$ base
 /// operations. Compact evaluation holds $d(mk + kn)$ operand residues,
 /// $(2d-3)kn$ right evaluations and $mk + mn$ work bytes, plus $d\,mn$ `u16`
 /// sums, in the base field's retained GEMM scratch. For a base field with a concurrent batch kernel, evaluation
@@ -1310,9 +1328,10 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// Point evaluation and coefficient folding also use the pool when the larger
 /// base operand panel reaches the private L2 capacity, or the override in
 /// [`crate::tuning::GemmSelectors::panel_evaluation_min_operand_bytes`].
-/// Compact evaluation in the pool encodes each panel and evaluates the
-/// right operand at each point as separate tasks, then splits the output
-/// rows evenly across the workers, each running every point on its rows.
+/// Compact evaluation uses the pool under that operand condition only: it
+/// encodes each panel and evaluates the right operand at each point as
+/// separate tasks, then splits the output rows evenly across the workers,
+/// each running every point on its rows.
 /// Other Karatsuba products batch each terminal group of three or six
 /// independently. A base product needs one vector chunk per base element
 /// in private L2 by default. The recursive grain and batch cap are
@@ -1448,11 +1467,17 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     gather_a(&mut workspace.a_panels);
     prepare(&mut workspace.b_panels, (k, n));
     gather_b(&mut workspace.b_panels);
-    let Selection { algorithm, compact } =
-        select_algorithm(template, (m, k, n), workspace.algorithm);
+    let Selection { algorithm, compact } = select_algorithm(
+        template,
+        (m, k, n),
+        workspace.algorithm,
+        &mut workspace.compact,
+    );
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();
-    let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n));
+    // Compact evaluation fuses its products with the transforms of their rows.
+    let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n))
+        .filter(|_| compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2));
     let use_signed_fold =
         owned && algorithm == PanelAlgorithm::Karatsuba && gemm.panel_signed_owned_finish();
     let signed = if use_signed_fold {
@@ -1462,7 +1487,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     };
     let mut base_products = 0;
     let mut batch_coefficients = Vec::new();
-    let coefficients = match (algorithm, compact) {
+    let coefficients = match (algorithm, &compact) {
         (PanelAlgorithm::Karatsuba, _) => {
             // Batch results and intermediate sums die after recombination.
             let mut local = PanelBuffers::default();
@@ -1492,7 +1517,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
         (PanelAlgorithm::EvaluationInterpolation, Some(residues)) => {
             compact_product(
                 template,
-                &residues,
+                residues,
                 (workspace, loan),
                 &mut base_products,
                 record_observations,
@@ -1508,7 +1533,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
                 record_observations,
                 batch.as_ref().map(|batch| batch.multiply),
                 gemm,
-                || crate::tuning::host_caches().l2,
+                l2,
             );
             &mut workspace.coefficients
         }
@@ -1617,9 +1642,7 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
     }
     let sample = a.get(0, 0);
     let fused = threshold == PanelThreshold::FusedStructural;
-    let Some(Selection { algorithm, .. }) =
-        panel_algorithm_with_policy(&sample, m, k, n, threshold, fused)
-    else {
+    let Some(forced) = panel_admission(&sample, m, k, n, threshold, fused) else {
         return false;
     };
     let (owned, lent) = match destination {
@@ -1627,7 +1650,7 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
         PanelDestination::Fused(lent) => (false, lent),
     };
     let mut product = |workspace: &mut PanelWorkspace<F::Base>, loan: Option<&mut BaseLoan>| {
-        workspace.set_algorithm(Some(algorithm));
+        workspace.set_algorithm(forced);
         panel_gemm_with_observations(
             scalars,
             a,
@@ -2180,17 +2203,9 @@ fn evaluation_product<F: PanelCarrier>(
     size_panels(&mut workspace.evaluated_a, slots, m, k, &zero);
     size_panels(&mut workspace.evaluated_b, slots, k, n, &zero);
     size_panels(&mut workspace.coefficients, d, m, n, &zero);
-    if let Some((batch, evaluate_in_pool)) =
-        batch.zip(F::Base::CONCURRENT_PANEL_EVALUATION).filter(|_| {
-            let bytes = m
-                .max(n)
-                .saturating_mul(k)
-                .saturating_mul(std::mem::size_of::<F::Base>());
-            bytes
-                >= selectors
-                    .panel_evaluation_min_operand_bytes()
-                    .unwrap_or_else(private_l2)
-        })
+    if let Some((batch, evaluate_in_pool)) = batch
+        .zip(F::Base::CONCURRENT_PANEL_EVALUATION)
+        .filter(|_| pooled_evaluation::<F::Base>(selectors, (m, k, n), private_l2))
     {
         let parts = loan.map(|loan| loan.batch(r));
         *products += evaluate_in_pool(workspace, &zero, batch, record_observations, parts);
@@ -2319,60 +2334,19 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField>(
     values.len()
 }
 
-/// Canonical residues of an [`EvaluationPlan`].
+/// Canonical residues of an [`EvaluationPlan`] for the modulus residues
+/// it is keyed by. Point zero selects coefficient panel zero and infinity,
+/// the last point, panel `d − 1`.
 #[cfg(not(verify_lean))]
 struct CompactPlan {
+    modulus: Vec<u8>,
     /// The `d` weights of each point, infinity last.
     evaluation: Vec<Vec<u16>>,
-    /// The coefficient panel a point selects alone: zero and infinity.
-    unit: Vec<Option<usize>>,
     /// Interpolation composed with the fold, `d × (2d − 1)` row-major.
     recombination: Vec<u16>,
-    /// The nonzero weights of the points without a unit panel, plus one
-    /// reduction for each.
-    evaluation_terms: usize,
     /// The nonzero entries of `recombination`.
     recombination_terms: usize,
 }
-
-#[cfg(not(verify_lean))]
-impl CompactPlan {
-    fn new<F: PanelCarrier>(sample: &F, residue: fn(&F::Base) -> u8) -> Self {
-        let plan = EvaluationPlan::new(sample);
-        let canonical =
-            |row: &[F::Base]| -> Vec<u16> { row.iter().map(|x| u16::from(residue(x))).collect() };
-        let evaluation: Vec<_> = plan.evaluation.iter().map(|w| canonical(w)).collect();
-        let unit: Vec<_> = evaluation
-            .iter()
-            .map(|weights| {
-                let mut nonzero = weights.iter().enumerate().filter(|(_, &w)| w != 0);
-                match (nonzero.next(), nonzero.next()) {
-                    (Some((i, 1)), None) => Some(i),
-                    _ => None,
-                }
-            })
-            .collect();
-        let evaluation_terms = evaluation
-            .iter()
-            .zip(&unit)
-            .filter(|(_, unit)| unit.is_none())
-            .map(|(weights, _)| weights.iter().filter(|&&w| w != 0).count() + 1)
-            .sum();
-        let recombination = canonical(plan.recombination.as_data_slice());
-        let recombination_terms = recombination.iter().filter(|&&w| w != 0).count();
-        Self {
-            evaluation,
-            unit,
-            recombination,
-            evaluation_terms,
-            recombination_terms,
-        }
-    }
-}
-
-/// A compact plan with its base field and modulus residues.
-#[cfg(not(verify_lean))]
-type CachedCompactPlan = (std::any::TypeId, Vec<u8>, Arc<CompactPlan>);
 
 /// One worker's output rows in [`compact_product`]: its block index and
 /// evaluated left rows, its products, its coefficient sums and outputs.
@@ -2382,37 +2356,34 @@ type CompactRows<'a, B> = (
     (&'a mut [u16], Vec<&'a mut [B]>),
 );
 
-// The plan of the last modulus of each base field and degree on this thread.
+/// The plan in `slot`, rebuilt unless it matches `sample`'s modulus.
 #[cfg(not(verify_lean))]
-thread_local! {
-    static COMPACT_PLANS: std::cell::RefCell<Vec<CachedCompactPlan>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(not(verify_lean))]
-fn compact_plan<F: PanelCarrier>(
+fn compact_plan<'a, F: PanelCarrier>(
     sample: &F,
     residues: &CompactResidues<F::Base>,
-) -> Arc<CompactPlan> {
-    let modulus: Vec<u8> = (0..sample.relative_degree())
-        .map(|i| (residues.residue)(&sample.modulus_coefficient(i)))
-        .collect();
-    let id = std::any::TypeId::of::<F::Base>();
-    COMPACT_PLANS.with_borrow_mut(|plans| {
-        let slot = plans
-            .iter_mut()
-            .find(|(base, key, _)| *base == id && key.len() == modulus.len());
-        if let Some((_, key, plan)) = slot {
-            if *key != modulus {
-                *plan = Arc::new(CompactPlan::new(sample, residues.residue));
-                *key = modulus;
-            }
-            return Arc::clone(plan);
-        }
-        let plan = Arc::new(CompactPlan::new(sample, residues.residue));
-        plans.push((id, modulus, Arc::clone(&plan)));
-        plan
-    })
+    slot: &'a mut Option<CompactPlan>,
+) -> &'a CompactPlan {
+    let d = sample.relative_degree();
+    let residue = |i| (residues.residue)(&sample.modulus_coefficient(i));
+    let current = slot.as_ref().is_some_and(|plan| {
+        plan.modulus.len() == d && (0..d).all(|i| plan.modulus[i] == residue(i))
+    });
+    if !current {
+        let plan = EvaluationPlan::new(sample);
+        let canonical = |row: &[F::Base]| -> Vec<u16> {
+            row.iter()
+                .map(|x| u16::from((residues.residue)(x)))
+                .collect()
+        };
+        let recombination = canonical(plan.recombination.as_data_slice());
+        *slot = Some(CompactPlan {
+            modulus: (0..d).map(residue).collect(),
+            evaluation: plan.evaluation.iter().map(|w| canonical(w)).collect(),
+            recombination_terms: recombination.iter().filter(|&&w| w != 0).count(),
+            recombination,
+        });
+    }
+    slot.as_ref().expect("compact plan")
 }
 
 /// Barrett reduction of a `u16` by an odd byte prime: the quotient estimate
@@ -2494,13 +2465,15 @@ fn compact_product<F: PanelCarrier>(
     let d = template.relative_degree();
     let r = 2 * d - 1;
     *products += r;
-    let plan = compact_plan(template, residues);
+    let plan = compact_plan(template, residues, &mut workspace.compact);
     let (m, k) = workspace.a_panels[0].shape();
     let n = workspace.b_panels[0].cols();
-    let zero = template.coefficient(0).zero_like();
-    size_panels(&mut workspace.coefficients, d, m, n, &zero);
+    // Decoding overwrites every cell.
+    let planes = &mut workspace.coefficients;
+    if planes.len() != d || planes.iter().any(|c| c.shape() != (m, n)) {
+        size_panels(planes, d, m, n, &template.coefficient(0).zero_like());
+    }
     let reduction = ByteReduction::new(residues.modulus);
-    let points: Vec<usize> = (0..r).filter(|&j| plan.unit[j].is_none()).collect();
     let (mk, kn, mn) = (m * k, k * n, m * n);
     #[cfg(feature = "parallel")]
     let workers = if parallel {
@@ -2520,12 +2493,12 @@ fn compact_product<F: PanelCarrier>(
 
     let part = loan.map(|loan| &mut loan.serial.fields);
     (residues.buffers)(part, &mut |bytes: &mut Vec<u8>, sums: &mut Vec<u16>| {
-        bytes.resize(d * mk + d * kn + points.len() * kn + mk + mn, 0);
+        bytes.resize(d * mk + d * kn + (r - 2) * kn + mk + mn, 0);
         sums.clear();
         sums.resize(d * mn, 0);
         let (left, rest) = bytes.split_at_mut(d * mk);
         let (right, rest) = rest.split_at_mut(d * kn);
-        let (evaluated, rest) = rest.split_at_mut(points.len() * kn);
+        let (evaluated, rest) = rest.split_at_mut((r - 2) * kn);
         let (left_rows, products) = rest.split_at_mut(mk);
 
         let encode_left = |(out, panel): (&mut [u8], &FieldMatrix<F::Base>)| {
@@ -2534,7 +2507,7 @@ fn compact_product<F: PanelCarrier>(
         let encode_right = |(out, panel): (&mut [u8], &FieldMatrix<F::Base>)| {
             (residues.encode_right)(panel.as_data_slice(), k, n, out);
         };
-        let evaluate_right = |right: &[u8], (out, &j): (&mut [u8], &usize)| {
+        let evaluate_right = |right: &[u8], (out, j): (&mut [u8], usize)| {
             let mut sums = vec![0; chunk.min(kn)];
             evaluate_residues(
                 (right, kn, 0),
@@ -2567,28 +2540,21 @@ fn compact_product<F: PanelCarrier>(
                 let count = products.len() / n;
                 let mut chunk_sums = vec![0; chunk.min(count * k)];
                 for j in 0..r {
-                    let left_point: &[u8] = match plan.unit[j] {
-                        Some(i) => &left[i * mk + first * k..][..count * k],
-                        None => {
-                            evaluate_residues(
-                                (left, mk, first * k),
-                                &plan.evaluation[j],
-                                reduction,
-                                &mut chunk_sums,
-                                left_rows,
-                            );
-                            left_rows
-                        }
-                    };
-                    let right_point = match plan.unit[j] {
-                        Some(i) => &right[i * kn..][..kn],
-                        None => {
-                            let slot = points
-                                .iter()
-                                .position(|&p| p == j)
-                                .expect("evaluated point");
-                            &evaluated[slot * kn..][..kn]
-                        }
+                    let (left_point, right_point): (&[u8], _) = if j == 0 || j == r - 1 {
+                        let i = if j == 0 { 0 } else { d - 1 };
+                        (
+                            &left[i * mk + first * k..][..count * k],
+                            &right[i * kn..][..kn],
+                        )
+                    } else {
+                        evaluate_residues(
+                            (left, mk, first * k),
+                            &plan.evaluation[j],
+                            reduction,
+                            &mut chunk_sums,
+                            left_rows,
+                        );
+                        (&*left_rows, &evaluated[(j - 1) * kn..][..kn])
                     };
                     (residues.multiply)(left_point, right_point, (count, k, n), products);
                     for (i, sums) in sums.chunks_exact_mut(count * n).enumerate() {
@@ -2623,7 +2589,7 @@ fn compact_product<F: PanelCarrier>(
                 let (left, right) = (&*left, &*right);
                 evaluated
                     .par_chunks_mut(kn)
-                    .zip(&points)
+                    .zip(1..r - 1)
                     .for_each(|task| evaluate_right(right, task));
                 let evaluated = &*evaluated;
                 let left_rows = left_rows.par_chunks_mut(rows * k).enumerate();
@@ -2639,7 +2605,7 @@ fn compact_product<F: PanelCarrier>(
         let (left, right) = (&*left, &*right);
         evaluated
             .chunks_mut(kn)
-            .zip(&points)
+            .zip(1..r - 1)
             .for_each(|task| evaluate_right(right, task));
         let evaluated = &*evaluated;
         let left_rows = left_rows.chunks_mut(rows * k).enumerate();
@@ -4084,16 +4050,7 @@ mod tests {
         let bound = retained_thread_scratch_bytes();
         with_retained_panels::<PanelWorkspace<Fp<11>>, _>(bound, |w| {
             assert_eq!(w.idle_buffer_bytes(), bytes);
-            // Compact evaluation keeps its residues in the thread's plan cache.
-            let forced = Some(PanelAlgorithm::EvaluationInterpolation);
-            if select_algorithm(&value, (4, 4, 4), forced)
-                .compact
-                .is_some()
-            {
-                COMPACT_PLANS.with_borrow(|plans| assert!(!plans.is_empty()));
-            } else {
-                assert!(w.evaluation.is_some());
-            }
+            assert!(w.evaluation.is_some() || w.compact.is_some());
             crate::field::matrix::reset_fieldmatrix_new_count();
             assert_eq!(product(w, 4), local);
             // The test constructs its input and destination for every call.
@@ -4403,6 +4360,11 @@ mod tests {
                         .with_panel_evaluation_min_operand_bytes(minimum);
                     let batch = concurrent_kernel::<Base>(&selectors, 4, algorithm, shape);
                     assert_eq!(batch.is_some(), workers > 1);
+                    // The gate compact evaluation shares.
+                    assert_eq!(
+                        pooled_evaluation::<Base>(&selectors, shape, || l2),
+                        enough_bytes
+                    );
                     let mut workspace = PanelWorkspace::new();
                     workspace.a_panels = (0..4).map(|i| random_matrix(m, k, i)).collect();
                     workspace.b_panels = (4..8).map(|i| random_matrix(k, n, i)).collect();
