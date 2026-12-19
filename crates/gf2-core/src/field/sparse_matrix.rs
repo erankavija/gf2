@@ -20,14 +20,14 @@ mod packed_matmul;
 
 #[cfg(all(test, not(verify_lean)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PackedMatmulRoute {
+pub(crate) enum PackedMatmulRoute {
     Convolution,
     Powers,
 }
 
 #[cfg(all(test, not(verify_lean)))]
 thread_local! {
-    static MATMUL_PACKED: std::cell::Cell<Option<PackedMatmulRoute>> =
+    pub(crate) static MATMUL_PACKED: std::cell::Cell<Option<PackedMatmulRoute>> =
         const { std::cell::Cell::new(None) };
 }
 
