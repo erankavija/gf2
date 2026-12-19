@@ -19,7 +19,7 @@ fn try_load_cache() -> Option<EncodingCache> {
     if cache_dir.exists() {
         EncodingCache::from_directory(&cache_dir).ok()
     } else {
-        eprintln!("Note: No pre-computed cache found at {:?}", cache_dir);
+        eprintln!("No pre-computed cache found at {:?}", cache_dir);
         eprintln!("      DVB-T2 codes use the IRA staircase encoder (instant)");
         eprintln!("      so the cache is only needed for non-IRA fallback codes.");
         None

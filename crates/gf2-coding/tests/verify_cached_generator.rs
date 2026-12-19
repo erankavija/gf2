@@ -178,7 +178,6 @@ fn test_full_generator_orthogonality() {
 
     println!("\n=== Full Generator Matrix Orthogonality Test ===");
     println!("Testing H × G^T = 0 for ALL {} standard basis vectors", k);
-    println!("This will take a while...");
     println!();
 
     let mut fail_count = 0;
