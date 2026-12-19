@@ -302,7 +302,7 @@ mod tests {
     }
 
     #[test]
-    fn no_call_is_timed_while_a_worker_still_warms_up() {
+    fn no_call_is_timed_while_a_worker_warms_up() {
         use super::WARM_CALLS;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         let mut cell = FastCell::parse(&args("unpinned")).unwrap();

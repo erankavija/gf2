@@ -2615,7 +2615,7 @@ mod tests {
     }
 
     #[test]
-    fn test_rref_canonical_known_buggy_cells_jit_bd9c6e13() {
+    fn test_rref_canonical_known_buggy_cells() {
         // (pre-XOR seed, rows, cols, density, expected canonical pivots)
         let cells: &[(u64, usize, usize, f64, &[usize])] = &[
             (0x8, 3, 5, 0.5, &[1, 2, 4]),
@@ -2673,7 +2673,7 @@ mod tests {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(128))]
 
         #[test]
-        fn proptest_field_matrix_rref_canonical_rank_deficient_jit_bd9c6e13(
+        fn proptest_field_matrix_rref_canonical_rank_deficient(
             rows in 4usize..=16,
             cols in 4usize..=16,
             seed in proptest::prelude::any::<u64>(),
@@ -3340,7 +3340,7 @@ mod tests {
     /// Paired `rref_with_transform` timing, scalar against blocked back-substitution, as CSV
     /// on stderr. Runs only under `GF2_BENCH=1`.
     #[test]
-    #[ignore = "bench: rref_with_transform SC#5 non-regression paired 10-trial sweep; run on a quiesced host"]
+    #[ignore = "slow: paired scalar and blocked rref_with_transform wall-clock sweep; set GF2_BENCH=1 on a quiesced host"]
     fn test_rref_with_transform_non_regression_wall_time() {
         if !matches!(std::env::var("GF2_BENCH"), Ok(ref v) if v != "0") {
             eprintln!(

@@ -3279,7 +3279,7 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(500))]
 
         #[test]
-        #[ignore = "slow: 500-case proptest with 4096/8192 cells exceeds 5 s on CI hardware"]
+        #[ignore = "slow: 500-case proptest with 4096/8192 cells"]
         fn prop_batch_evaluate_dispatcher_matches_horner_straddling_threshold_fp65537(
             // Weighted size sampler: the below-threshold sizes 16 and 1024
             // carry most cases.

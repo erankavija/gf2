@@ -729,7 +729,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cell_keys_and_modes_preserve_legacy_json_strings() {
+    fn cell_keys_and_modes_keep_their_json_strings() {
         for cell in harness::all_cells() {
             let legacy = serde_json::json!({
                 "cell": cell.id(), "candidate": "itpp", "round": 1
@@ -760,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn configuration_labels_preserve_legacy_json_strings() {
+    fn configuration_labels_keep_their_json_strings() {
         let legacy = serde_json::json!({
             "configuration": "BCH::encode systematic native batch (equal shape)",
             "calls": 1, "seconds": 0.2, "output_digest": 7, "skip": null
@@ -770,7 +770,7 @@ mod tests {
     }
 
     #[test]
-    fn configuration_hash_input_preserves_legacy_bytes() {
+    fn configuration_hash_input_keeps_its_bytes() {
         let legacy = r#"{
   "cells": [
     {

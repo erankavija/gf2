@@ -992,7 +992,7 @@ mod tests {
 
         /// `n = 4 · threshold` gives at least two recursion levels.
         #[test]
-        #[ignore = "slow: proptest Winograd bound propagation; n=4*TEST_THRESHOLD recursion exceeds 5s"]
+        #[ignore = "slow: proptest Winograd bound propagation; n=4*TEST_THRESHOLD recursion"]
         fn prop_winograd_bound_propagates_across_levels_fp31(
             seed in 0u64..256,
         ) {

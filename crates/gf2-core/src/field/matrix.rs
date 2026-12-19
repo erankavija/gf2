@@ -4952,7 +4952,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_gf2m_batch_gemm_covers_64c88ae4_rectangular_shapes() {
+    fn test_gf2m_batch_gemm_covers_rectangular_shapes() {
         struct RectGf2m16Cfg;
         impl crate::gf2m::Gf2mWideConfig<1> for RectGf2m16Cfg {
             const M: usize = 16;
@@ -5760,19 +5760,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=7; scalar reference at n=1024 exceeds 5s"]
+    #[ignore = "slow: f32 GEMM correctness check over small prime p=7; scalar reference at n=1024"]
     fn check_small_prime_f32_p7() {
         check_small_prime_f32::<7>();
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=31; scalar reference at n=1024 exceeds 5s"]
+    #[ignore = "slow: f32 GEMM correctness check over small prime p=31; scalar reference at n=1024"]
     fn check_small_prime_f32_p31() {
         check_small_prime_f32::<31>();
     }
 
     #[test]
-    #[ignore = "slow: f32 GEMM correctness check over small prime p=251; scalar reference at n=1024 exceeds 5s"]
+    #[ignore = "slow: f32 GEMM correctness check over small prime p=251; scalar reference at n=1024"]
     fn check_small_prime_f32_p251() {
         check_small_prime_f32::<251>();
     }

@@ -166,7 +166,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_chain_that_already_exists_is_still_synced_to_the_root() {
+    fn an_existing_chain_is_synced_to_the_root() {
         let directory = tempfile::tempdir().unwrap();
         let nested = directory.path().join("a/b");
         fs::create_dir_all(&nested).unwrap();
