@@ -20,7 +20,11 @@ use gf2_core::field::poly::{
     mul_fast, FieldPoly, DIV_REM_THRESHOLD, KARATSUBA_THRESHOLD, NTT_THRESHOLD,
     SUBPRODUCT_THRESHOLD,
 };
+use gf2_core::field::poly_interpolate::{
+    interpolate_auto, interpolate_auto_two_adic, interpolate_route, InterpolateRoute,
+};
 use gf2_core::gfp::Fp;
+use gf2_core::gfpn::{QuotientElement, QuotientField};
 use gf2_core::rng::Lcg;
 use gf2_core::test_scratch::scratch;
 
@@ -46,6 +50,7 @@ const ATTRIBUTION_MARGIN: f64 = 3.0;
 const ENSEMBLE_SIZES: [usize; 2] = [128, 256];
 
 type F = Fp<65537>;
+type Ext = QuotientElement<Fp<7>>;
 
 const CSV_HEADER: &str = "schema_version,execution,repetition,family,cell,arm,size_a,size_b,fixtures,fixture_start,calls,elapsed_ns,ns_per_call,target_ms,timestamp_unix_s,git_revision,source_dirty,rustc,hostname,cpu_model,kernel,governor";
 
@@ -70,13 +75,27 @@ enum Cell {
     PolyMulFast {
         len: usize,
     },
+    PolyInvertSeries {
+        precision: usize,
+    },
     PolyDivRem {
+        dividend: usize,
+        divisor: usize,
+    },
+    PolyDivRemFast {
         dividend: usize,
         divisor: usize,
     },
     PolyBatchEval {
         auto: bool,
         coeffs: usize,
+        points: usize,
+    },
+    PolyInterpolate {
+        two_adic: bool,
+        points: usize,
+    },
+    PolyInterpolateExt {
         points: usize,
     },
 }
@@ -121,9 +140,18 @@ enum Fixture {
         dividend: FieldPoly<F>,
         divisor: FieldPoly<F>,
     },
+    Series {
+        poly: FieldPoly<F>,
+    },
     BatchEval {
         poly: FieldPoly<F>,
         points: Vec<F>,
+    },
+    Interpolate {
+        points: Vec<(F, F)>,
+    },
+    InterpolateExt {
+        points: Vec<(Ext, Ext)>,
     },
 }
 
@@ -533,7 +561,7 @@ fn resolve_repository_path(path: &Path) -> PathBuf {
 }
 
 fn pinned_cells() -> Vec<Cell> {
-    let mut cells = Vec::with_capacity(35);
+    let mut cells = Vec::with_capacity(51);
     for words in [1, 3, 4, 7, 8, 16, 64] {
         cells.push(Cell::BitLogical {
             op: BitOp::Xor,
@@ -550,9 +578,15 @@ fn pinned_cells() -> Vec<Cell> {
     for len in [32, 64, 192, 193, 512] {
         cells.push(Cell::PolyMulFast { len });
     }
+    cells.push(Cell::PolyInvertSeries { precision: 256 });
     for (dividend, divisor) in [(4096, 1024), (4096, 2047), (4096, 2048), (8192, 4096)] {
         cells.push(Cell::PolyDivRem { dividend, divisor });
     }
+    // At 4096/2048, both operands meet DIV_REM_THRESHOLD and div_rem_auto selects Newton.
+    cells.push(Cell::PolyDivRemFast {
+        dividend: 4096,
+        divisor: 2048,
+    });
     for auto in [false, true] {
         for (coeffs, points) in [(2048, 2048), (4095, 4095), (4096, 4096)] {
             cells.push(Cell::PolyBatchEval {
@@ -561,6 +595,14 @@ fn pinned_cells() -> Vec<Cell> {
                 points,
             });
         }
+    }
+    for two_adic in [false, true] {
+        for points in [2, 4, 8, 15, 256] {
+            cells.push(Cell::PolyInterpolate { two_adic, points });
+        }
+    }
+    for points in [2, 4, 8, 15] {
+        cells.push(Cell::PolyInterpolateExt { points });
     }
     cells
 }
@@ -582,8 +624,14 @@ fn cell_id(cell: Cell) -> String {
         }
         Cell::PolyMul { len } => format!("polynomial/mul/len={len}"),
         Cell::PolyMulFast { len } => format!("polynomial/mul_fast/len={len}"),
+        Cell::PolyInvertSeries { precision } => {
+            format!("polynomial/invert_series/precision={precision}")
+        }
         Cell::PolyDivRem { dividend, divisor } => {
             format!("polynomial/div_rem_auto/dividend={dividend}/divisor={divisor}")
+        }
+        Cell::PolyDivRemFast { dividend, divisor } => {
+            format!("polynomial/div_rem_fast/dividend={dividend}/divisor={divisor}")
         }
         Cell::PolyBatchEval {
             auto,
@@ -596,6 +644,17 @@ fn cell_id(cell: Cell) -> String {
                 "batch_evaluate"
             };
             format!("polynomial/{name}/coeffs={coeffs}/points={points}")
+        }
+        Cell::PolyInterpolate { two_adic, points } => {
+            let name = if two_adic {
+                "interpolate_auto_two_adic"
+            } else {
+                "interpolate_auto"
+            };
+            format!("polynomial/{name}/field=fp65537/points={points}")
+        }
+        Cell::PolyInterpolateExt { points } => {
+            format!("polynomial/interpolate_auto/field=gf49/points={points}")
         }
     }
 }
@@ -612,8 +671,12 @@ fn family(cell: Cell) -> &'static str {
         Cell::BitLogical { .. } => "bit_backend",
         Cell::PolyMul { .. }
         | Cell::PolyMulFast { .. }
+        | Cell::PolyInvertSeries { .. }
         | Cell::PolyDivRem { .. }
-        | Cell::PolyBatchEval { .. } => "polynomial",
+        | Cell::PolyDivRemFast { .. }
+        | Cell::PolyBatchEval { .. }
+        | Cell::PolyInterpolate { .. }
+        | Cell::PolyInterpolateExt { .. } => "polynomial",
     }
 }
 
@@ -634,6 +697,7 @@ fn expected_arm(cell: Cell) -> &'static str {
                 "ntt"
             }
         }
+        Cell::PolyInvertSeries { .. } | Cell::PolyDivRemFast { .. } => "newton",
         Cell::PolyDivRem { dividend, divisor } => {
             if dividend < DIV_REM_THRESHOLD || divisor < DIV_REM_THRESHOLD {
                 "schoolbook"
@@ -646,6 +710,12 @@ fn expected_arm(cell: Cell) -> &'static str {
                 "horner"
             } else {
                 "subproduct"
+            }
+        }
+        Cell::PolyInterpolate { points, .. } | Cell::PolyInterpolateExt { points } => {
+            match interpolate_route(points) {
+                InterpolateRoute::Barycentric => "barycentric",
+                InterpolateRoute::SubproductTree => "subproduct",
             }
         }
     }
@@ -663,8 +733,11 @@ fn cell_sizes(cell: Cell) -> (usize, usize) {
         Cell::BitLogical { words, .. }
         | Cell::PolyMul { len: words }
         | Cell::PolyMulFast { len: words } => (words, 0),
+        Cell::PolyInvertSeries { precision } => (precision, 0),
         Cell::PolyDivRem { dividend, divisor } => (dividend, divisor),
+        Cell::PolyDivRemFast { dividend, divisor } => (dividend, divisor),
         Cell::PolyBatchEval { coeffs, points, .. } => (coeffs, points),
+        Cell::PolyInterpolate { points, .. } | Cell::PolyInterpolateExt { points } => (points, 0),
     }
 }
 
@@ -683,6 +756,10 @@ fn seed_for(cell: Cell, role: u64) -> u64 {
         Cell::PolyMulFast { .. } => 12,
         Cell::PolyDivRem { .. } => 13,
         Cell::PolyBatchEval { auto, .. } => 14 + usize::from(auto),
+        Cell::PolyDivRemFast { .. } => 16,
+        Cell::PolyInvertSeries { .. } => 17,
+        Cell::PolyInterpolate { two_adic, .. } => 18 + usize::from(two_adic),
+        Cell::PolyInterpolateExt { .. } => 20,
     };
     let mut value = SEED_ROOT ^ role.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     for word in [shape, a, b] {
@@ -721,6 +798,33 @@ fn make_points(len: usize, seed: u64) -> Vec<F> {
         .collect()
 }
 
+fn make_extension_field() -> QuotientField<Fp<7>> {
+    QuotientField::new(
+        Fp::<7>::new(0),
+        FieldPoly::new(vec![Fp::new(1), Fp::new(0), Fp::new(1)]),
+    )
+    .expect("x^2 + 1 defines GF(7^2)")
+}
+
+fn extension_element(field: &QuotientField<Fp<7>>, value: u64) -> Ext {
+    field
+        .element(vec![Fp::new(value % 7), Fp::new(value / 7)])
+        .expect("coordinates are in GF(7^2)")
+}
+
+fn make_extension_points(len: usize, seed: u64) -> Vec<(Ext, Ext)> {
+    let field = make_extension_field();
+    let mut rng = Lcg::new(seed);
+    let offset = rng.next_u64() % 49;
+    (0..len)
+        .map(|index| {
+            let x = extension_element(&field, (offset + index as u64) % 49);
+            let y = extension_element(&field, rng.next_u64() % 49);
+            (x, y)
+        })
+        .collect()
+}
+
 fn build_fixture(cell: Cell) -> Fixture {
     match cell {
         Cell::BitLogical { words, .. } => {
@@ -739,13 +843,30 @@ fn build_fixture(cell: Cell) -> Fixture {
             a: make_poly(len, seed_for(cell, 0xA)),
             b: make_poly(len, seed_for(cell, 0xB)),
         },
+        Cell::PolyInvertSeries { precision } => Fixture::Series {
+            poly: make_poly(precision, seed_for(cell, 0xA)),
+        },
         Cell::PolyDivRem { dividend, divisor } => Fixture::DivRem {
+            dividend: make_poly(dividend, seed_for(cell, 0xD)),
+            divisor: make_poly(divisor, seed_for(cell, 0xE)),
+        },
+        Cell::PolyDivRemFast { dividend, divisor } => Fixture::DivRem {
             dividend: make_poly(dividend, seed_for(cell, 0xD)),
             divisor: make_poly(divisor, seed_for(cell, 0xE)),
         },
         Cell::PolyBatchEval { coeffs, points, .. } => Fixture::BatchEval {
             poly: make_poly(coeffs, seed_for(cell, 0xC)),
             points: make_points(points, seed_for(cell, 0xF)),
+        },
+        Cell::PolyInterpolate { points, .. } => {
+            let xs = make_points(points, seed_for(cell, 0xA));
+            let ys = make_points(points, seed_for(cell, 0xB));
+            Fixture::Interpolate {
+                points: xs.into_iter().zip(ys).collect(),
+            }
+        }
+        Cell::PolyInterpolateExt { points } => Fixture::InterpolateExt {
+            points: make_extension_points(points, seed_for(cell, 0xA)),
         },
     }
 }
@@ -777,6 +898,10 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
                 cell_id(cell)
             );
         }
+        (Cell::PolyInvertSeries { precision }, Fixture::Series { poly }) => {
+            assert_eq!(poly.len(), precision);
+            assert!(!poly.invert_series(precision).is_zero());
+        }
         (
             Cell::PolyDivRem { dividend, divisor },
             Fixture::DivRem {
@@ -787,6 +912,24 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
             assert_eq!(a.len(), dividend);
             assert_eq!(b.len(), divisor);
             let (q, r) = a.div_rem_auto(b);
+            assert_eq!(mul_fast(&q, b) + &r, *a, "div/rem identity mismatch");
+            if let Some(remainder_degree) = r.degree() {
+                assert!(
+                    remainder_degree < b.degree().expect("nonzero divisor"),
+                    "remainder degree is not below divisor degree"
+                );
+            }
+        }
+        (
+            Cell::PolyDivRemFast { dividend, divisor },
+            Fixture::DivRem {
+                dividend: a,
+                divisor: b,
+            },
+        ) => {
+            assert_eq!(a.len(), dividend);
+            assert_eq!(b.len(), divisor);
+            let (q, r) = a.div_rem_fast(b);
             assert_eq!(mul_fast(&q, b) + &r, *a, "div/rem identity mismatch");
             if let Some(remainder_degree) = r.degree() {
                 assert!(
@@ -818,6 +961,27 @@ fn correctness_probe(cell: Cell, fixture: &Fixture) {
                 "batch evaluation mismatch for {}",
                 cell_id(cell)
             );
+        }
+        (
+            Cell::PolyInterpolate {
+                two_adic,
+                points: size,
+            },
+            Fixture::Interpolate { points },
+        ) => {
+            assert_eq!(points.len(), size);
+            let poly = if two_adic {
+                interpolate_auto_two_adic(points)
+            } else {
+                interpolate_auto(points)
+            }
+            .expect("fixture has distinct interpolation points");
+            assert!(points.iter().all(|(x, y)| poly.eval(x) == *y));
+        }
+        (Cell::PolyInterpolateExt { points: size }, Fixture::InterpolateExt { points }) => {
+            assert_eq!(points.len(), size);
+            let poly = interpolate_auto(points).expect("fixture has distinct interpolation points");
+            assert!(points.iter().all(|(x, y)| poly.eval(x) == *y));
         }
         _ => panic!("fixture shape does not match {}", cell_id(cell)),
     }
@@ -892,9 +1056,19 @@ fn sweep_cell(
                 black_box(mul_fast(black_box(&*a), black_box(&*b)));
             })
         }
+        (Cell::PolyInvertSeries { precision }, Fixture::Series { poly }) => {
+            sweep(target, execution, repetitions, |_| {
+                black_box(black_box(&*poly).invert_series(precision));
+            })
+        }
         (Cell::PolyDivRem { .. }, Fixture::DivRem { dividend, divisor }) => {
             sweep(target, execution, repetitions, |_| {
                 black_box(black_box(&*dividend).div_rem_auto(black_box(&*divisor)));
+            })
+        }
+        (Cell::PolyDivRemFast { .. }, Fixture::DivRem { dividend, divisor }) => {
+            sweep(target, execution, repetitions, |_| {
+                black_box(black_box(&*dividend).div_rem_fast(black_box(&*divisor)));
             })
         }
         (Cell::PolyBatchEval { auto: false, .. }, Fixture::BatchEval { poly, points }) => {
@@ -905,6 +1079,26 @@ fn sweep_cell(
         (Cell::PolyBatchEval { auto: true, .. }, Fixture::BatchEval { poly, points }) => {
             sweep(target, execution, repetitions, |_| {
                 black_box(black_box(&*poly).batch_evaluate_auto(black_box(&points[..])));
+            })
+        }
+        (
+            Cell::PolyInterpolate {
+                two_adic: false, ..
+            },
+            Fixture::Interpolate { points },
+        ) => sweep(target, execution, repetitions, |_| {
+            black_box(interpolate_auto(black_box(&points[..])).expect("valid fixture"));
+        }),
+        (Cell::PolyInterpolate { two_adic: true, .. }, Fixture::Interpolate { points }) => {
+            sweep(target, execution, repetitions, |_| {
+                black_box(
+                    interpolate_auto_two_adic(black_box(&points[..])).expect("valid fixture"),
+                );
+            })
+        }
+        (Cell::PolyInterpolateExt { .. }, Fixture::InterpolateExt { points }) => {
+            sweep(target, execution, repetitions, |_| {
+                black_box(interpolate_auto(black_box(&points[..])).expect("valid fixture"));
             })
         }
         _ => panic!("fixture shape does not match {}", cell_id(cell)),
@@ -1933,7 +2127,7 @@ fn self_check() -> Result<(), Box<dyn std::error::Error>> {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), cells.len(), "pinned cell ids are not unique");
-    assert_eq!(cells.len(), 35);
+    assert_eq!(cells.len(), 51);
     let simd_min = observed_simd_min_words();
     assert_ne!(simd_min, usize::MAX, "SIMD arm is not observable");
     assert!(cells
@@ -2027,8 +2221,160 @@ mod tests {
         let count = ids.len();
         ids.sort();
         ids.dedup();
-        assert_eq!(count, 35);
+        assert_eq!(count, 51);
         assert_eq!(ids.len(), count);
+    }
+
+    #[allow(dead_code)]
+    fn product_output_len(lhs: usize, rhs: usize) -> usize {
+        lhs + rhs - 1
+    }
+
+    #[allow(dead_code)]
+    fn inverse_series_product_lengths(poly_len: usize, precision: usize) -> Vec<usize> {
+        let mut lengths = Vec::new();
+        let mut current = 1;
+        while current < precision {
+            let next = (current * 2).min(precision);
+            lengths.push(product_output_len(poly_len.min(next), current));
+            lengths.push(product_output_len(current, next));
+            current = next;
+        }
+        lengths
+    }
+
+    #[allow(dead_code)]
+    fn fast_division_product_lengths(dividend: usize, divisor: usize) -> Vec<usize> {
+        let quotient_precision = dividend - divisor + 1;
+        let mut lengths = inverse_series_product_lengths(divisor, quotient_precision);
+        lengths.push(product_output_len(quotient_precision, quotient_precision));
+        lengths.push(product_output_len(divisor, quotient_precision));
+        lengths
+    }
+
+    #[allow(dead_code)]
+    fn subproduct_tree_product_lengths(points: usize) -> Vec<usize> {
+        let mut lengths = Vec::new();
+        let mut level = vec![2; points];
+        while level.len() > 1 {
+            let mut next = Vec::with_capacity(level.len().div_ceil(2));
+            for pair in level.chunks(2) {
+                if pair.len() == 2 {
+                    let output_len = product_output_len(pair[0], pair[1]);
+                    lengths.push(output_len);
+                    next.push(output_len);
+                } else {
+                    next.push(pair[0]);
+                }
+            }
+            level = next;
+        }
+        lengths
+    }
+
+    #[allow(dead_code)]
+    fn has_middle_product(lengths: &[usize]) -> bool {
+        lengths.iter().any(|length| (129..=383).contains(length))
+    }
+
+    #[test]
+    fn nested_polynomial_cells_reach_the_karatsuba_window() {
+        let cells = pinned_cells();
+        let inverse = cells
+            .iter()
+            .find_map(|cell| match cell {
+                Cell::PolyInvertSeries { precision } => Some(*precision),
+                _ => None,
+            })
+            .expect("inverse-series cell is pinned");
+        assert!(has_middle_product(&inverse_series_product_lengths(
+            inverse, inverse
+        )));
+
+        let fast_divisions: Vec<_> = cells
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::PolyDivRemFast { dividend, divisor } => Some((*dividend, *divisor)),
+                _ => None,
+            })
+            .collect();
+        assert!(!fast_divisions.is_empty());
+        assert!(fast_divisions.iter().any(|&(dividend, divisor)| {
+            has_middle_product(&fast_division_product_lengths(dividend, divisor))
+        }));
+
+        let auto_fast_divisions: Vec<_> = cells
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::PolyDivRem { dividend, divisor }
+                    if *dividend >= DIV_REM_THRESHOLD && *divisor >= DIV_REM_THRESHOLD =>
+                {
+                    Some((*dividend, *divisor))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!auto_fast_divisions.is_empty());
+        assert!(auto_fast_divisions.iter().all(|&(dividend, divisor)| {
+            has_middle_product(&fast_division_product_lengths(dividend, divisor))
+        }));
+
+        let auto_eval_sizes: Vec<_> = cells
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::PolyBatchEval {
+                    auto: true,
+                    coeffs,
+                    points,
+                } if *coeffs >= SUBPRODUCT_THRESHOLD && *points >= SUBPRODUCT_THRESHOLD => {
+                    Some(*points)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!auto_eval_sizes.is_empty());
+        assert!(auto_eval_sizes
+            .iter()
+            .any(|&points| has_middle_product(&subproduct_tree_product_lengths(points))));
+
+        for two_adic in [false, true] {
+            let sizes: Vec<_> = cells
+                .iter()
+                .filter_map(|cell| match cell {
+                    Cell::PolyInterpolate {
+                        two_adic: route,
+                        points,
+                    } if *route == two_adic && *points >= 129 => Some(*points),
+                    _ => None,
+                })
+                .collect();
+            assert!(!sizes.is_empty());
+            assert!(sizes
+                .iter()
+                .any(|&points| has_middle_product(&subproduct_tree_product_lengths(points))));
+        }
+    }
+
+    #[test]
+    fn automatic_interpolation_cells_cover_requested_small_sizes() {
+        let cells = pinned_cells();
+        for two_adic in [false, true] {
+            for points in [2, 4, 8, 15] {
+                assert!(cells.iter().any(|cell| matches!(
+                    cell,
+                    Cell::PolyInterpolate {
+                        two_adic: route,
+                        points: size,
+                    } if *route == two_adic && *size == points
+                )));
+            }
+        }
+        for points in [2, 4, 8, 15] {
+            assert!(cells.iter().any(|cell| matches!(
+                cell,
+                Cell::PolyInterpolateExt { points: size } if *size == points
+            )));
+        }
     }
 
     /// One row per pinned cell, as a receipt this harness could have written.
@@ -2239,11 +2585,22 @@ mod tests {
             "polynomial/mul_fast/len=64"
         );
         assert_eq!(
+            cell_id(Cell::PolyInvertSeries { precision: 256 }),
+            "polynomial/invert_series/precision=256"
+        );
+        assert_eq!(
             cell_id(Cell::PolyDivRem {
                 dividend: 4096,
                 divisor: 2048
             }),
             "polynomial/div_rem_auto/dividend=4096/divisor=2048"
+        );
+        assert_eq!(
+            cell_id(Cell::PolyDivRemFast {
+                dividend: 4096,
+                divisor: 2048,
+            }),
+            "polynomial/div_rem_fast/dividend=4096/divisor=2048"
         );
         assert_eq!(
             cell_id(Cell::PolyBatchEval {
@@ -2260,6 +2617,24 @@ mod tests {
                 points: 4096
             }),
             "polynomial/batch_evaluate_auto/coeffs=4096/points=4096"
+        );
+        assert_eq!(
+            cell_id(Cell::PolyInterpolate {
+                two_adic: false,
+                points: 2,
+            }),
+            "polynomial/interpolate_auto/field=fp65537/points=2"
+        );
+        assert_eq!(
+            cell_id(Cell::PolyInterpolate {
+                two_adic: true,
+                points: 256,
+            }),
+            "polynomial/interpolate_auto_two_adic/field=fp65537/points=256"
+        );
+        assert_eq!(
+            cell_id(Cell::PolyInterpolateExt { points: 15 }),
+            "polynomial/interpolate_auto/field=gf49/points=15"
         );
     }
 
@@ -2295,11 +2670,17 @@ mod tests {
                         dividend < DIV_REM_THRESHOLD || divisor < DIV_REM_THRESHOLD
                     );
                 }
+                Cell::PolyInvertSeries { .. } | Cell::PolyDivRemFast { .. } => {
+                    assert_eq!(arm, "newton");
+                }
                 Cell::PolyBatchEval { coeffs, points, .. } => {
                     assert_eq!(
                         arm == "horner",
                         points < SUBPRODUCT_THRESHOLD || coeffs < SUBPRODUCT_THRESHOLD
                     );
+                }
+                Cell::PolyInterpolate { .. } | Cell::PolyInterpolateExt { .. } => {
+                    assert_eq!(arm, "subproduct");
                 }
                 Cell::BitLogical { .. } => {}
             }
@@ -2366,7 +2747,14 @@ mod tests {
                     assert_eq!(a.len(), len);
                     assert_eq!(b.len(), len);
                 }
-                Cell::PolyDivRem { dividend, divisor } => {
+                Cell::PolyInvertSeries { precision } => {
+                    let Fixture::Series { poly } = build_fixture(cell) else {
+                        unreachable!()
+                    };
+                    assert_eq!(poly.len(), precision);
+                }
+                Cell::PolyDivRem { dividend, divisor }
+                | Cell::PolyDivRemFast { dividend, divisor } => {
                     let Fixture::DivRem {
                         dividend: a,
                         divisor: b,
@@ -2383,6 +2771,18 @@ mod tests {
                     };
                     assert_eq!(poly.len(), coeffs);
                     assert_eq!(xs.len(), points);
+                }
+                Cell::PolyInterpolate { points, .. } => {
+                    let Fixture::Interpolate { points: fixture } = build_fixture(cell) else {
+                        unreachable!()
+                    };
+                    assert_eq!(fixture.len(), points);
+                }
+                Cell::PolyInterpolateExt { points } => {
+                    let Fixture::InterpolateExt { points: fixture } = build_fixture(cell) else {
+                        unreachable!()
+                    };
+                    assert_eq!(fixture.len(), points);
                 }
                 Cell::BitLogical { .. } => {}
             }
