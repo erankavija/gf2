@@ -127,38 +127,31 @@ fn identity_separates_modulations() {
 }
 
 #[test]
-fn identity_separates_decoders() {
+fn identity_separates_every_decoder_config_field() {
     let base = Link::base();
-    assert_ne!(base.identity(), variant("decoder").identity());
-
-    let with_decoder = |decoder| Link { decoder, ..base }.identity();
-    assert_ne!(
-        with_decoder(DecoderConfig::new(
-            DecoderAlgorithm::NormalizedMinSum(0.75),
-            true
-        )),
-        with_decoder(DecoderConfig::new(
-            DecoderAlgorithm::NormalizedMinSum(0.8),
-            true
-        )),
-        "the normalization factor is part of the identity"
-    );
-    assert_ne!(
-        with_decoder(DecoderConfig::new(
-            DecoderAlgorithm::OffsetMinSum(0.5),
-            true
-        )),
-        with_decoder(DecoderConfig::new(
-            DecoderAlgorithm::NormalizedMinSum(0.5),
-            true
-        )),
-        "the algorithm is part of the identity at equal parameter"
-    );
-    assert_ne!(
-        with_decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, true)),
-        with_decoder(DecoderConfig::new(DecoderAlgorithm::SumProduct, false)),
-        "early termination is part of the identity"
-    );
+    let decoder_variants = [
+        DecoderConfig::new(DecoderAlgorithm::MinSum, true),
+        DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true),
+        DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.8), true),
+        DecoderConfig::new(DecoderAlgorithm::OffsetMinSum(0.5), true),
+        DecoderConfig::new(DecoderAlgorithm::OffsetMinSum(0.7), true),
+        DecoderConfig::new(DecoderAlgorithm::SumProduct, false),
+    ];
+    let identities: Vec<_> = std::iter::once(base.identity())
+        .chain(
+            decoder_variants
+                .into_iter()
+                .map(|decoder| Link { decoder, ..base }.identity()),
+        )
+        .collect();
+    for (i, a) in identities.iter().enumerate() {
+        for b in &identities[i + 1..] {
+            assert_ne!(
+                a, b,
+                "decoder configurations differing in one field must have distinct identities"
+            );
+        }
+    }
 }
 
 #[test]

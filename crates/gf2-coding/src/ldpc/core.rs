@@ -862,6 +862,35 @@ impl DecoderConfig {
     pub fn early_termination(&self) -> bool {
         self.early_termination
     }
+
+    /// Returns the stable byte encoding used to identify this decoder configuration.
+    ///
+    /// Byte 0 is the algorithm tag (`0` min-sum, `1` normalized min-sum, `2`
+    /// offset min-sum, `3` sum-product); bytes 1–4 are the algorithm parameter
+    /// as little-endian `f32::to_bits()` (`0` for unparameterized algorithms);
+    /// byte 5 is `early_termination` (`0` or `1`).
+    #[must_use]
+    pub fn identity_encoding(&self) -> [u8; 6] {
+        let Self {
+            algorithm,
+            early_termination,
+        } = *self;
+        let (tag, parameter) = match algorithm {
+            DecoderAlgorithm::MinSum => (0, 0),
+            DecoderAlgorithm::NormalizedMinSum(alpha) => (1, alpha.to_bits()),
+            DecoderAlgorithm::OffsetMinSum(beta) => (2, beta.to_bits()),
+            DecoderAlgorithm::SumProduct => (3, 0),
+        };
+        let parameter = parameter.to_le_bytes();
+        [
+            tag,
+            parameter[0],
+            parameter[1],
+            parameter[2],
+            parameter[3],
+            u8::from(early_termination),
+        ]
+    }
 }
 
 impl Default for DecoderConfig {

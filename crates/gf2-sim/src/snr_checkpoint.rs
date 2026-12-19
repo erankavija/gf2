@@ -290,7 +290,7 @@ fn hash_run_config(
 /// The destructuring and every `match` are exhaustive: a field added to
 /// [`RunPlan`] or a variant added to one of its enums does not compile until
 /// it is hashed here. Each tag is the encoded identity of its variant and
-/// stays fixed. The decoder configuration is read through its accessors.
+/// stays fixed. The decoder configuration supplies its canonical encoding.
 fn hash_run_plan(hasher: &mut blake3::Hasher, plan: &RunPlan) {
     let demap = match plan {
         RunPlan::Dvbt2 {
@@ -314,8 +314,7 @@ fn hash_run_plan(hasher: &mut blake3::Hasher, plan: &RunPlan) {
                 DvbT2Modulation::Qam64 => 2,
                 DvbT2Modulation::Qam256 => 3,
             }]);
-            hash_decoder_algorithm(hasher, decoder.algorithm());
-            hasher.update(&[u8::from(decoder.early_termination())]);
+            hasher.update(&decoder.identity_encoding());
             demap
         }
         RunPlan::Nr5g(crate::presets::nr_5g::Nr5gRunPlan {
