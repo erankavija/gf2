@@ -571,7 +571,7 @@ support::fresh_tuning_test!(
         let mut selectors = CoreSelectors::CONSERVATIVE;
         selectors.gemm = selectors
             .gemm
-            .with_gf256_karatsuba_min_order(NonZeroUsize::new(64));
+            .with_sliced_karatsuba_min_order(NonZeroUsize::new(64));
         tuning::install(support::prepared_core(CoreTuning::from_selectors(
             selectors,
         )))

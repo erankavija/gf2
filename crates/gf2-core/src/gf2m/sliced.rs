@@ -10,7 +10,7 @@ pub(super) fn admitted(degree: usize, shape: &GemmShape) -> bool {
         return false;
     }
     let side = shape.m.min(shape.k).min(shape.n);
-    let minimum = crate::tuning::active().gemm().gf256_karatsuba_min_order();
+    let minimum = crate::tuning::active().gemm().sliced_karatsuba_min_order();
     side >= minimum.map_or_else(|| structural_minimum(degree), std::num::NonZeroUsize::get)
 }
 
@@ -233,7 +233,7 @@ mod tests {
         let side = 3;
         selectors.gemm = selectors
             .gemm
-            .with_gf256_karatsuba_min_order(std::num::NonZeroUsize::new(side));
+            .with_sliced_karatsuba_min_order(std::num::NonZeroUsize::new(side));
         tuning::install(support::prepared_core(CoreTuning::from_selectors(
             selectors,
         )))

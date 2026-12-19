@@ -1143,7 +1143,7 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
     for (name, value, expected) in [
         ("gf256_gemm_row_grain", 3, [Some(3), None, None]),
         ("gf256_gemm_padding_lines", 5, [None, Some(5), None]),
-        ("gf256_karatsuba_min_order", 64, [None, None, Some(64)]),
+        ("sliced_karatsuba_min_order", 64, [None, None, Some(64)]),
     ] {
         let body =
             |value| serde_json::from_value(serde_json::json!({"gemm": { (name): value }})).unwrap();
@@ -1154,7 +1154,7 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
             [
                 gemm.gf256_gemm_row_grain(),
                 gemm.gf256_gemm_padding_lines(),
-                gemm.gf256_karatsuba_min_order(),
+                gemm.sliced_karatsuba_min_order(),
             ],
             expected.map(|value| value.and_then(NonZeroUsize::new))
         );
@@ -1170,7 +1170,7 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
         .gemm
         .with_gf256_gemm_row_grain(NonZeroUsize::new(3))
         .with_gf256_gemm_padding_lines(NonZeroUsize::new(5))
-        .with_gf256_karatsuba_min_order(NonZeroUsize::new(usize::MAX));
+        .with_sliced_karatsuba_min_order(NonZeroUsize::new(usize::MAX));
     let section = CoreTuning::from_selectors(selectors);
     let encoded = CoreTuningCodec::encode_body(&section).unwrap();
     assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), section);

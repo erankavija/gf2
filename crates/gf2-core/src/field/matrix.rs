@@ -2015,7 +2015,7 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// defining polynomial. By default the shortest of the three dimensions
 /// must span a 64-element transpose tile and `d` backend vectors of words,
 /// and a square of that side in `u64` elements must fill at least L1d.
-/// [`GemmSelectors::with_gf256_karatsuba_min_order`](crate::tuning::GemmSelectors::with_gf256_karatsuba_min_order)
+/// [`GemmSelectors::with_sliced_karatsuba_min_order`](crate::tuning::GemmSelectors::with_sliced_karatsuba_min_order)
 /// replaces this minimum. Smaller products use the direct field kernels.
 /// With `parallel`, independent subproducts use the current Rayon pool.
 ///

@@ -97,7 +97,7 @@ Parallel execution also requires at least one product per worker and one
 block depth of inner indices per worker to amortize serial splitting and
 joining. A binary row ending in a partial vector requires two block depths
 because a table load can cross a vector boundary.
-`GemmSelectors::with_gf256_karatsuba_min_order` replaces these defaults
+`GemmSelectors::with_sliced_karatsuba_min_order` replaces these defaults
 with an inclusive minimum order. Parallel base-product batches keep the
 byte kernel.
 

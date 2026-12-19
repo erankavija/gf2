@@ -123,7 +123,7 @@ field names.
 
 | Setting | Selector | Profile field |
 |---|---|---|
-| Minimum order for bit-sliced Karatsuba over $\mathbb{F}_{2^8}$ and minimum shortest dimension over one-word binary fields of degree 9 through 64 | `GemmSelectors::with_gf256_karatsuba_min_order` | `gemm.gf256_karatsuba_min_order` |
+| Minimum order for bit-sliced Karatsuba over $\mathbb{F}_{2^8}$ and minimum shortest dimension over one-word binary fields of degree 9 through 64 | `GemmSelectors::with_sliced_karatsuba_min_order` | `gemm.sliced_karatsuba_min_order` |
 | Minimum independent products for a parallel panel batch | `GemmSelectors::with_panel_parallel_min_products` | `gemm.panel_parallel_min_products` |
 | Product cap and minimum vector chunks for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap`, `with_panel_parallel_min_vector_chunks` | `gemm.panel_parallel_batch_cap`, `gemm.panel_parallel_min_vector_chunks` |
 | Signed modulus fold for owned Karatsuba products | `GemmSelectors::with_panel_signed_owned_finish` | `gemm.panel_signed_owned_finish` |

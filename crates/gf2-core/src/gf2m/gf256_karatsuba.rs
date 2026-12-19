@@ -31,7 +31,7 @@ fn schedule(shape: &GemmShape, blocking: Gf256GemmBlocking) -> Option<Schedule> 
     if m != n || k != n || n == 0 || !n.is_multiple_of(64) {
         return None;
     }
-    let minimum = crate::tuning::active().gemm().gf256_karatsuba_min_order();
+    let minimum = crate::tuning::active().gemm().sliced_karatsuba_min_order();
     if minimum.map_or(n <= blocking.width(), |order| n < order.get()) {
         return None;
     }
