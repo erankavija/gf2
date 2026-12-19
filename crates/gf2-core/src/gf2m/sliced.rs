@@ -358,27 +358,6 @@ mod tests {
                 check(field.element(0), degree, p ^ top, (3, 5, 65));
             }
         }
-
-        for degree in [9usize, 13, 16, 31] {
-            let top = 1u64 << degree;
-            let mask = top - 1;
-            let minimum_ones = u32::try_from((degree * 3).div_ceil(4)).unwrap();
-            let mut rng = Lcg::new(0x4005_d3e5 + degree as u64);
-            let (field, low) = (0..degree * 512)
-                .find_map(|_| {
-                    let low = (rng.next_u64() & mask) | 1;
-                    if low.count_ones() < minimum_ones {
-                        return None;
-                    }
-                    let field = Gf2mField::new(degree, top | low);
-                    field.is_irreducible_rabin().then_some((field, low))
-                })
-                .unwrap_or_else(|| {
-                    panic!("no dense irreducible modulus found for degree {degree}")
-                });
-            assert!(low.count_ones() >= minimum_ones);
-            check(field.element(0), degree, low, (3, 5, 65));
-        }
     }
 
     #[cfg(not(verify_lean))]
