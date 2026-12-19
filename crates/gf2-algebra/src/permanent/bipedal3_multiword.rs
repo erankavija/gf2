@@ -376,8 +376,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: multi-word vs ryser at n=20 (50 trials; \
-                exceeds the 5 s fast-tier hard kill under parallel --workspace load)"]
+    #[ignore = "slow: multi-word vs ryser at n=20 (50 trials)"]
     fn test_multiword_vs_ryser_n20_slow() {
         run_multiword_vs_ryser_at_n(20, 50, 0x0014);
     }

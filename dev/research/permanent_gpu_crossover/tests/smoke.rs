@@ -1,7 +1,7 @@
 //! Smoke test for the S5 GPU-vs-CPU-SIMD crossover harness (jit:a9e461de).
 //!
 //! These tests are gated behind `#[cfg(feature = "hip")]` and require a
-//! gfx1030 device at runtime; they are marked `#[ignore = "external: ..."]`
+//! gfx1030 device at runtime; they are marked `#[ignore = "slow: ..."]`
 //! so they are skipped in CI and normal `cargo nextest run`.
 //!
 //! Run manually on the gfx1030 host:
@@ -22,7 +22,7 @@ use std::time::Instant;
 /// CPU + GPU + CSV-write plumbing works end-to-end. Not a measurement test —
 /// just confirms the two paths agree on results and that neither panics.
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_crossover_sim_runs_one_cell() {
     let n = 8;
     let m = 4;

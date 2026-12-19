@@ -1,7 +1,7 @@
 //! Smoke test for the S1g GPU speedup harness (jit:9480f8a6).
 //!
 //! These tests are gated behind `#[cfg(feature = "hip")]` and require a
-//! gfx1030 device at runtime; they are marked `#[ignore = "external: ..."]`
+//! gfx1030 device at runtime; they are marked `#[ignore = "slow: ..."]`
 //! so they are skipped in CI and normal `cargo nextest run`.
 //!
 //! Run manually on the gfx1030 host:
@@ -23,7 +23,7 @@ use gf2_core::rng::Lcg;
 /// This test is ignored because it requires the gfx1030 device and a long GPU run.
 /// It is the canonical determinism check run manually on that host.
 #[test]
-#[ignore = "external: gfx1030 device required; long-running GPU check"]
+#[ignore = "slow: gfx1030 device required; long-running GPU check"]
 fn test_gpu_matches_simd_at_n36() {
     let n = 36;
     let seed = 0x9480_F8A6_0000_0024_u64; // S1g seed XOR n
@@ -50,7 +50,7 @@ fn test_gpu_matches_simd_at_n36() {
 /// Quick correctness smoke test at small n=8, M=4: both paths agree and
 /// neither panics.  Runs in seconds.
 #[test]
-#[ignore = "external: gfx1030 device required"]
+#[ignore = "slow: gfx1030 device required"]
 fn test_gpu_matches_simd_n8() {
     let n = 8;
     let m = 4;
@@ -80,7 +80,7 @@ fn test_gpu_matches_simd_n8() {
 /// Verify the GPU path does not panic for n=36 with a realistic batch size.
 /// Does NOT check correctness (too slow) — only checks liveness.
 #[test]
-#[ignore = "external: gfx1030 device required; long-running GPU check"]
+#[ignore = "slow: gfx1030 device required; long-running GPU check"]
 fn test_gpu_liveness_n36_small_batch() {
     let n = 36;
     let m = 4; // use a small batch for a liveness check

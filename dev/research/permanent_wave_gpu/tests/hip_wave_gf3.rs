@@ -10,7 +10,7 @@ use permanent_wave_gpu::MeasurementPath;
 /// registered F_3 fold choices rather than opting the fast test tier into
 /// ignored tests.
 #[test]
-#[ignore = "device: requires a ROCm gfx1030 device"]
+#[ignore = "slow: requires a ROCm gfx1030 device"]
 fn device_f3_folds_match_independent_structural_references() {
     for path in [MeasurementPath::WaveGf3, MeasurementPath::FoldGf3] {
         path.device_batch_kernel()
