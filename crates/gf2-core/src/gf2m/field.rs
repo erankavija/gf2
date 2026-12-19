@@ -1834,9 +1834,7 @@ impl<V: UintExt> Gf2mElement_<V> {
         }
     }
 
-    /// Writes the CSR product into `out` in the field of its first entry,
-    /// keeping each destination's handle as the per-entry path does with its
-    /// zero-filled buffer.
+    /// Writes the CSR product into `out` in the field of its first entry.
     fn word_csr(
         row_ptr: &[usize],
         cols: &[usize],

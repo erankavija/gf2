@@ -82,7 +82,8 @@ std::thread_local! {
 }
 
 /// Reads and clears the lane of this thread's last one-word delayed-reduction
-/// product sum; `None` means the call reduced each product on another route.
+/// product sum; `None` means no one-word lane ran on this thread since the last
+/// read.
 #[cfg(any(test, feature = "test-support"))]
 pub fn take_last_word_dot_lane() -> Option<WordDotLane> {
     LAST_WORD_DOT_LANE.replace(None)
