@@ -1949,7 +1949,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// visited pairs to count column overlaps in rows whose weight exceeds
     /// the accumulator capacity.
     ///
-    /// By default odd prime-base quotients try packed powers first. This
+    /// By default odd prime-base quotients within the digit and fold bounds
+    /// try packed powers first. This
     /// route requires a table within the budget, enough pairs to cover its
     /// setup, and left rows that fit the packed lanes. Bounded convolution
     /// packs centred coefficients into one signed word per nonzero. Each

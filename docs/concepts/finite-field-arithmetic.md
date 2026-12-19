@@ -334,7 +334,8 @@ with packed prime-coordinate sums. Sparse-times-dense column blocks are
 sized from the remaining table budget and private L1 data cache.
 
 With automatic selection and convolution enabled, sparse-times-sparse
-products over odd prime-base quotients first try packed powers. This route
+products over odd prime-base quotients within the convolution digit and fold
+bounds first try packed powers. This route
 applies when the packed power table fits the budget, the pair count covers
 encoding and a full period, and each left row fits the power lanes. The
 accumulator adds packed powers with the polynomial already reduced.

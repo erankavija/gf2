@@ -198,7 +198,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if id.base()?.degree() != 1 {
             return None;
         }
-        // A characteristic past the digit bound has no power or decoded table.
+        // Past the digit or fold bound the carrier multiplies each pair.
         let Some(plan) = Plan::new(
             codec.characteristic(),
             &id.modulus()?.coefficients()[..codec.degree()],

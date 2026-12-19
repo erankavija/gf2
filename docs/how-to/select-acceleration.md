@@ -145,7 +145,8 @@ Set `log_table_bytes` to one byte to disable log-table admission, or to
 zero to use private L2. Set `max_panel_base_products` to zero to prefer a
 table dot whenever one is admitted. For sparse-times-sparse products,
 `SparseMatmulRoute::Auto` (profile value `0`) tries packed powers and then
-bounded convolution for odd prime-base quotients. Set `sparse_convolution`
+bounded convolution for odd prime-base quotients within the digit and fold
+bounds. Set `sparse_convolution`
 to false to start selection at the decoded power table. Carrier arithmetic
 is the final fallback.
 `SparseMatmulRoute::Generic` (profile value `1`) forces arithmetic on
