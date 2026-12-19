@@ -72,6 +72,7 @@ pub(super) fn try_multiply(
     true
 }
 
+// Byte-lane gathers and spreads avoid the generic slicer's transposes for 8-bit planes.
 fn split(a: &[u8], n: usize) -> [BitMatrix; 8] {
     let mut planes = std::array::from_fn(|_| BitMatrix::zeros(n, n));
     for (r, row) in a.chunks_exact(n).enumerate() {

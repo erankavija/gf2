@@ -37,6 +37,7 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for BinaryModulus<DE
 
 type Degree4 = BinaryModulus<4, 0x3>;
 type Poly12b = BinaryModulus<8, 0x2b>;
+type DenseDegree9 = BinaryModulus<9, 0x17f>;
 type Degree16 = BinaryModulus<16, 0x2d>;
 type Degree32 = BinaryModulus<32, 0x8299>;
 type Scalar = Gf2mElement_<u128>;
@@ -193,6 +194,134 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
             assert_eq!(wide.inv().as_ref().map(to_scalar), scalar.inv());
         }
     }
+}
+
+fn check_sliced_rectangles<C: Gf2mWideConfig<1>>() -> Vec<Vec<u8>> {
+    let field = scalar_field::<C>();
+    let to_scalar = |a: &FieldMatrix<Gf2mWide<1, C>>| {
+        map_matrix(a, field.element(0), |x| field.element(x.words()[0].into()))
+    };
+    let mut products = Vec::new();
+    for (m, k, n) in [
+        (0, 0, 0),
+        (1, 1, 1),
+        (63, 63, 63),
+        (64, 64, 64),
+        (65, 65, 65),
+        (65, 63, 1),
+        (1, 64, 65),
+    ] {
+        let a = gf2m_wide_1_matrix_from_seed::<C>(m, k, 0x4005_f675);
+        let b = gf2m_wide_1_matrix_from_seed::<C>(k, n, 0x4005_f676);
+        let expected = gemm(&to_scalar(&a), &to_scalar(&b));
+        let actual = gemm(&a, &b);
+        assert_eq!(
+            to_scalar(&actual),
+            expected,
+            "degree {}, shape ({m}, {k}, {n})",
+            C::M
+        );
+        let mut bytes = Vec::new();
+        for row in 0..actual.rows() {
+            for value in actual.row(row) {
+                bytes.extend(value.words()[0].to_le_bytes());
+            }
+        }
+        products.push(bytes);
+    }
+    products
+}
+
+fn check_runtime_element_products() -> Vec<Vec<u8>> {
+    let degree = 9;
+    let low = 0x17f;
+    let field = Gf2mField::new(degree, (1 << degree) | low);
+    assert!(field.is_irreducible_rabin());
+    let scalar = Gf2mField_::<u128>::new(degree, (1 << degree) | u128::from(low));
+    let to_scalar = |a: &FieldMatrix<Gf2mElement>| {
+        map_matrix(a, scalar.element(0), |x| {
+            scalar.element(u128::from(x.value()))
+        })
+    };
+    let mut products = Vec::new();
+    for (m, k, n) in [
+        (0, 0, 0),
+        (1, 1, 1),
+        (63, 63, 63),
+        (64, 64, 64),
+        (65, 65, 65),
+        (65, 63, 1),
+        (1, 64, 65),
+    ] {
+        let a = field_matrix_from_seed(&field.element(0), m, k, 0x4005_f675);
+        let b = field_matrix_from_seed(&field.element(0), k, n, 0x4005_f676);
+        let expected = gemm(&to_scalar(&a), &to_scalar(&b));
+        let actual = gemm(&a, &b);
+        assert_eq!(
+            to_scalar(&actual),
+            expected,
+            "runtime degree {degree}, shape ({m}, {k}, {n})"
+        );
+        let mut bytes = Vec::new();
+        for row in 0..actual.rows() {
+            for value in actual.row(row) {
+                bytes.extend(value.value().to_le_bytes());
+            }
+        }
+        products.push(bytes);
+    }
+    products
+}
+
+mod sliced_karatsuba {
+    use super::*;
+
+    support::fresh_tuning_test!(sliced_karatsuba_matches_scalar_across_worker_counts, {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_sliced_karatsuba_min_order(std::num::NonZeroUsize::new(1));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+
+        let check = || {
+            for field in [
+                Gf2mField::new(9, (1 << 9) | 0x17f),
+                Gf2mField::new(16, (1 << 16) | 0x2d),
+                Gf2mField::new(32, (1 << 32) | 0x8299),
+            ] {
+                assert!(field.is_irreducible_rabin());
+            }
+            check_matrices::<Degree16>();
+            check_matrices::<Degree32>();
+            check_matrices::<DenseDegree9>();
+            check_matrices::<Degree64>();
+            [
+                check_sliced_rectangles::<Degree16>(),
+                check_sliced_rectangles::<Degree32>(),
+                check_sliced_rectangles::<DenseDegree9>(),
+                check_sliced_rectangles::<Degree64>(),
+                check_runtime_element_products(),
+            ]
+            .concat()
+        };
+
+        #[cfg(feature = "parallel")]
+        {
+            let run = |workers| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .unwrap()
+                    .install(check)
+            };
+            assert_eq!(run(1), run(2));
+        }
+        #[cfg(not(feature = "parallel"))]
+        let _ = check();
+    });
 }
 
 macro_rules! for_each_small_degree {

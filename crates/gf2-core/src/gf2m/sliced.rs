@@ -105,6 +105,12 @@ fn split<F: PackedResidue>(a: &[F], rows: usize, cols: usize, degree: usize) -> 
     planes
 }
 
+/// Reduces polynomial coefficient planes in place.
+///
+/// # Preconditions
+///
+/// `modulus` omits the leading `x^degree` term, and `c` contains at most
+/// `2 * degree - 1` coefficients.
 pub(super) fn reduce(c: &mut Vec<BitMatrix>, degree: usize, modulus: u64) {
     // Descend so each folded high coefficient contributes to later folds.
     while c.len() > degree {
@@ -124,6 +130,11 @@ fn xor_into(dst: &mut BitMatrix, src: &BitMatrix) {
     ops::resolve_xor_inplace(src.len())(dst.row_words_block_mut(0, rows), src);
 }
 
+/// Multiplies equal-length coefficient-plane sequences with Karatsuba.
+///
+/// # Preconditions
+///
+/// `a` and `b` have the same positive length.
 pub(super) fn karatsuba<const PARALLEL: bool>(
     a: &[BitMatrix],
     b: &[BitMatrix],
@@ -294,7 +305,11 @@ mod tests {
             "degree {degree}, modulus tail {modulus:#x}"
         );
         if !n.is_multiple_of(64) {
-            for plane in split(forced.as_data_slice(), m, n, degree) {
+            let a_planes = split(a.as_data_slice(), m, k, degree);
+            let b_planes = split(b.as_data_slice(), k, n, degree);
+            let mut product_planes = karatsuba::<false>(&a_planes, &b_planes, &|x, y| x * y);
+            reduce(&mut product_planes, degree, modulus);
+            for plane in product_planes {
                 for i in 0..m {
                     assert_eq!(plane.row_words(i)[n / 64] >> (n % 64), 0);
                 }
@@ -343,6 +358,27 @@ mod tests {
                 check(field.element(0), degree, p ^ top, (3, 5, 65));
             }
         }
+
+        for degree in [9usize, 13, 16, 31] {
+            let top = 1u64 << degree;
+            let mask = top - 1;
+            let minimum_ones = u32::try_from((degree * 3).div_ceil(4)).unwrap();
+            let mut rng = Lcg::new(0x4005_d3e5 + degree as u64);
+            let (field, low) = (0..degree * 512)
+                .find_map(|_| {
+                    let low = (rng.next_u64() & mask) | 1;
+                    if low.count_ones() < minimum_ones {
+                        return None;
+                    }
+                    let field = Gf2mField::new(degree, top | low);
+                    field.is_irreducible_rabin().then_some((field, low))
+                })
+                .unwrap_or_else(|| {
+                    panic!("no dense irreducible modulus found for degree {degree}")
+                });
+            assert!(low.count_ones() >= minimum_ones);
+            check(field.element(0), degree, low, (3, 5, 65));
+        }
     }
 
     #[cfg(not(verify_lean))]
@@ -382,6 +418,30 @@ mod tests {
         };
         let a = matrix(n + 1, n);
         let b = matrix(n, n + 3);
+        let run = |threads| run_in_dedicated_parallel_pool(threads, || gemm(&a, &b));
+        assert_eq!(run(1), run(4));
+
+        struct Odd;
+        impl Gf2mWideConfig<1> for Odd {
+            const M: usize = 9;
+            const MODULUS: [u64; 1] = [0x17f];
+        }
+        type OddField = Gf2mWide<1, Odd>;
+        let n = structural_minimum(Odd::M);
+        let a = FieldMatrix::from_row_major(
+            n + 1,
+            n,
+            vec![OddField::from_u64(0x1a5); (n + 1) * n]
+                .into_iter()
+                .collect(),
+        );
+        let b = FieldMatrix::from_row_major(
+            n,
+            n + 3,
+            vec![OddField::from_u64(0x17f); n * (n + 3)]
+                .into_iter()
+                .collect(),
+        );
         let run = |threads| run_in_dedicated_parallel_pool(threads, || gemm(&a, &b));
         assert_eq!(run(1), run(4));
     }
