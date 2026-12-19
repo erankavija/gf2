@@ -291,9 +291,10 @@ footprint cutoff, tile, panel group and digit width.
 
 With `parallel` and a base kernel that supports concurrent panel
 products, independent products can use the calling Rayon pool. Compact
-evaluation uses it when the larger operand panel fills private L2: it encodes
-panels and evaluates the right operand per point as separate tasks, then
-gives each worker an equal block of output rows across every point.
+evaluation uses it when the larger operand panel reaches the evaluation
+operand threshold, private L2 by default: it encodes panels and evaluates the
+right operand per point as separate tasks, then gives each worker a block of
+output rows across every point.
 Recursive Karatsuba batches also require at least one vector chunk of work
 per base element that fits in private L2,
 counting $m n \lceil k/L\rceil$ chunks per base product.

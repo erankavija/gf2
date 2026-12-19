@@ -1330,7 +1330,7 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// [`crate::tuning::GemmSelectors::panel_evaluation_min_operand_bytes`].
 /// Compact evaluation uses the pool under that operand condition only: it
 /// encodes each panel and evaluates the right operand at each point as
-/// separate tasks, then splits the output rows evenly across the workers,
+/// separate tasks, then splits the output rows into blocks across the workers,
 /// each running every point on its rows.
 /// Other Karatsuba products batch each terminal group of three or six
 /// independently. A base product needs one vector chunk per base element
