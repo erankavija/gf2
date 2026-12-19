@@ -320,7 +320,7 @@ pub enum ProfileField {
     Gf256GemmRowGrain,
     /// Extra L2 lines per aligned GF(2^8) right operand row.
     Gf256GemmPaddingLines,
-    /// The minimum square order for bit-sliced Karatsuba over GF(2^8).
+    /// The minimum dimension for bit-sliced binary extension products.
     Gf256KaratsubaMinOrder,
     /// The cap on concurrently staged recursive Karatsuba pairs.
     PanelParallelBatchCap,
@@ -1531,15 +1531,17 @@ impl GemmSelectors {
         self.gf256_gemm_padding_lines
     }
 
-    /// Overrides the inclusive minimum order for bit-sliced Karatsuba on
-    /// eligible GF(2^8) square products. `None` uses the structural threshold.
+    /// Overrides the inclusive minimum dimension for bit-sliced Karatsuba.
+    /// It applies to the order of eligible GF(2^8) byte squares and the
+    /// shortest dimension of [one-word products](crate::field::matrix::gemm)
+    /// at degrees 9 through 64. `None` uses each route's structural threshold.
     #[must_use]
     pub fn with_gf256_karatsuba_min_order(mut self, order: Option<NonZeroUsize>) -> Self {
         self.gf256_karatsuba_min_order = order;
         self
     }
 
-    /// Returns the optional GF(2^8) Karatsuba order threshold.
+    /// Returns the optional minimum dimension for bit-sliced Karatsuba.
     pub fn gf256_karatsuba_min_order(&self) -> Option<NonZeroUsize> {
         self.gf256_karatsuba_min_order
     }

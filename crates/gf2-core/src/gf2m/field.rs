@@ -1658,6 +1658,37 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
     }
 
+    #[cfg(not(verify_lean))]
+    fn try_simd_gemm_row_major(
+        a: &[Self],
+        b: &[Self],
+        m: usize,
+        k: usize,
+        n: usize,
+        out: &mut [Self],
+        _scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+    ) -> bool {
+        let Some(context) = a.first() else {
+            return false;
+        };
+        let shape = super::byte_table::GemmShape { m, k, n };
+        // Reassembly keeps the destination handles. Decline mixed fields
+        // so the direct product retains its field checks.
+        if !V::IS_U64
+            || context.params.scalar_dispatch()
+            || !super::sliced::admitted(context.params.m, &shape)
+            || !a
+                .iter()
+                .chain(b)
+                .chain(out.iter())
+                .all(|x| context.same_field(x))
+        {
+            return false;
+        }
+        super::sliced::multiply(context, shape, a, b, out);
+        true
+    }
+
     /// Routes a dense GF(2^8) product through the blocked byte product;
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
     /// that selects this lane.

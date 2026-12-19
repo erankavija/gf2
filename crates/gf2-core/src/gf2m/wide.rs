@@ -47,9 +47,10 @@ fn gf256_skinny_output_params(
 /// constants; see [`Gf2mWideConfig`] for its contract.
 ///
 /// Single-word dense products at degrees 2 through 8 share the byte carrier's
-/// blocked product. Degrees 2 through 7 try Newton–John first. Dense products
-/// at degrees 16 and 32 use the panelized SIMD kernel when available, with a
-/// scalar fallback. At eligible fused-update sizes, the same word kernel
+/// blocked product. Degrees 2 through 7 try Newton–John first. Degrees 9
+/// through 64 use [sliced Karatsuba](crate::field::matrix::gemm) on eligible
+/// shapes. The direct route at degrees 16 and 32 uses the panelized SIMD kernel
+/// when available, with a scalar fallback. At eligible fused-update sizes, the word kernel
 /// handles Schur products in blocked elimination. Two-word products
 /// accumulate unreduced dots and reduce once per output element.
 ///
@@ -866,12 +867,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         Some(Self::from_u64(value))
     }
 
-    /// Offers packed Newton–John tables for one-word degrees 2 through 7 and
-    /// the padded byte product for degree 8. The owned product calls this
-    /// after panels and before transposing the right operand. Each eligible
-    /// arm resolves skinny admission once before packing either operand.
-    /// Newton–John builds one entry per field element and packed output word
-    /// for each right row. A decline leaves the destination untouched.
+    /// Before transposing the right operand, tries Newton–John for degrees
+    /// 2 through 7, the padded byte product for degree 8 and sliced Karatsuba
+    /// for larger one-word degrees. A decline leaves the destination untouched.
     fn try_simd_gemm_row_major(
         a: &[Self],
         b: &[Self],
@@ -903,7 +901,14 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
                 return accepted;
             }
             8 => {}
-            _ => return false,
+            _ => {
+                let shape = GemmShape { m, k, n };
+                if scalar_dispatch::<N, Cfg>() || !super::sliced::admitted(Cfg::M, &shape) {
+                    return false;
+                }
+                super::sliced::multiply(TypeWitness::new(), shape, a, b, out);
+                return true;
+            }
         }
         let strip = crate::gf256_region(false).gemm_strip;
         if m == 0 || k == 0 || n == 0 || n >= strip {

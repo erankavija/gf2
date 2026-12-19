@@ -16,6 +16,7 @@ pub mod mul_raw;
 pub(crate) mod newton_john;
 pub mod poly_helpers;
 mod presets;
+mod sliced;
 mod thread_safety_tests;
 pub mod uint_ext;
 pub mod wide;

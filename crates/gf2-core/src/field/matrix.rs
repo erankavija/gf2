@@ -2009,6 +2009,16 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// per-cell route. Automatic panel products obtain their scratch through
 /// [`FiniteField::with_panel_workspace`], which bounds idle storage per thread.
 ///
+/// For one-word binary extensions of degree `d` from 9 through 64,
+/// [`Gf2mWide`](crate::gf2m::Gf2mWide) and the [`u64` runtime carrier](crate::gf2m::Gf2mElement)
+/// multiply binary coefficient planes by Karatsuba, then reduce by the
+/// defining polynomial. By default the shortest of the three dimensions
+/// must span a 64-element transpose tile and `d` backend vectors of words,
+/// and a square of that side in `u64` elements must fill at least L1d.
+/// [`GemmSelectors::with_gf256_karatsuba_min_order`](crate::tuning::GemmSelectors::with_gf256_karatsuba_min_order)
+/// replaces this minimum. Smaller products use the direct field kernels.
+/// With `parallel`, independent subproducts use the current Rayon pool.
+///
 /// # Panics
 ///
 /// Panics if `a.cols() != b.rows()`. Also panics when the output is
@@ -2020,6 +2030,7 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 ///
 /// The classical fallback takes `O(m · k · n)` field operations and stores one
 /// transpose of `B`. Byte-lane base products pack `B` directly into transposed bytes.
+/// Sliced Karatsuba uses at most `3^ceil(log2(d))` binary matrix products.
 pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
     #[cfg(not(verify_lean))]
     if let Some(FlatPresentation(plan)) =
