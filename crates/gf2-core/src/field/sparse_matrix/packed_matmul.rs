@@ -6,10 +6,6 @@ use crate::tuning::SparseMatmulRoute;
 
 struct Plan {
     prime: u64,
-    bits: usize,
-    half: u32,
-    mask: u32,
-    stride: usize,
     bias: i128,
     fold: Fold<i32>,
     capacity: usize,
@@ -35,7 +31,6 @@ impl Plan {
         if square.checked_mul(n as u64)? >= u64::from(half) {
             return None;
         }
-        let mask = u32::MAX >> (u32::BITS as usize - bits);
         let stride = 2 * n - 1;
         // Every signed convolution digit plus half a radix is independent.
         let bias = (0..stride).fold(0i128, |v, _| (v << bits) + i128::from(half));
@@ -60,10 +55,6 @@ impl Plan {
         let capacity = (i32::MAX as u64 / bounds.into_iter().max()?) as usize;
         Some(Self {
             prime: p,
-            bits,
-            half,
-            mask,
-            stride,
             bias,
             fold,
             capacity,
@@ -71,13 +62,15 @@ impl Plan {
     }
 
     fn pack<F>(&self, codec: &impl PresentationCoordinates<F>, values: &[F]) -> Option<Vec<i64>> {
-        let mut digits = vec![0; codec.degree()];
+        let n = codec.degree();
+        let bits = u64::BITS as usize / n;
+        let mut digits = vec![0; n];
         values
             .iter()
             .map(|v| {
                 codec.encode(v, &mut digits)?;
                 Some(digits.iter().rev().fold(0i64, |word, &x| {
-                    (word << self.bits) + i64::from(centre(x, self.prime))
+                    (word << bits) + i64::from(centre(x, self.prime))
                 }))
             })
             .collect()
@@ -105,17 +98,22 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> RowSums<F> for PackedSums<'_
     fn add(&mut self, &left: &i64, b: usize, column: usize) {
         let plan = self.plan;
         let mut product = i128::from(left) * i128::from(self.b[b]) + plan.bias;
-        let stride = plan.stride;
+        // Constants of the degree, which a compiled quotient folds.
+        let n = self.codec.degree();
+        let bits = u64::BITS as usize / n;
+        let half = 1u32 << (bits - 1);
+        let mask = u32::MAX >> (32 - bits);
+        let stride = 2 * n - 1;
         for digit in &mut self.sums[column * stride..(column + 1) * stride] {
-            *digit += (product as u32 & plan.mask).wrapping_sub(plan.half) as i32;
-            product >>= plan.bits;
+            *digit += (product as u32 & mask).wrapping_sub(half) as i32;
+            product >>= bits;
         }
     }
 
     #[inline]
     fn take(&mut self, column: usize) -> F {
         let n = self.codec.degree();
-        let stride = self.plan.stride;
+        let stride = 2 * n - 1;
         let sums = &mut self.sums[column * stride..(column + 1) * stride];
         match &self.plan.fold {
             Fold::Linear([constant, linear]) => {
@@ -200,15 +198,20 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if id.base()?.degree() != 1 {
             return None;
         }
-        let plan = Plan::new(
+        // A characteristic past the digit bound has no power or decoded table.
+        let Some(plan) = Plan::new(
             codec.characteristic(),
             &id.modulus()?.coefficients()[..codec.degree()],
-        )
-        .filter(|p| self.overlap_fits(other, p.capacity));
+        ) else {
+            return Some(self.matmul_generic(other));
+        };
+        let fits = self.overlap_fits(other, plan.capacity);
         if let Some(result) = self.packed_power_matmul(other) {
             return Some(result);
         }
-        let plan = plan?;
+        if !fits {
+            return None;
+        }
         let (a, b) = with_coordinates!(codec.resolve(), |codec| (
             plan.pack(&codec, &self.values)?,
             plan.pack(&codec, &other.values)?
@@ -217,7 +220,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             let codec = witness
                 .presentation_coordinates()
                 .expect("same presentation");
-            let sums = vec![0; plan.stride * other.cols];
+            let sums = vec![0; (2 * codec.degree() - 1) * other.cols];
             with_coordinates!(codec.resolve(), |codec| self.matmul_rows(
                 other,
                 rows,
