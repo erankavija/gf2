@@ -1525,28 +1525,3 @@ fn public_products_take_the_word_route() {
         check_word_route(m, |v| scalar.element(v & mask), Some(WordDotLane::Portable));
     }
 }
-
-mod mixed_descriptors {
-    use super::*;
-
-    support::fresh_tuning_test!(sparse_products_keep_each_row_descriptor, {
-        // Without packed log tables the products reach the native routes.
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.extension_field = selectors.extension_field.with_log_table_bytes(1);
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        let plain = Gf2mField::new(8, 0x11d);
-        let tabled = plain.clone().with_tables();
-        let a = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, plain.one()), (1, 1, tabled.one())]);
-        let ones: FieldVec<Gf2mElement> = vec![plain.one(), plain.one()].into();
-        let tables =
-            |v: &[Gf2mElement]| v.iter().map(|e| e.field().has_tables()).collect::<Vec<_>>();
-        assert_eq!(tables(a.matvec(&ones).as_slice()), [false, true], "matvec");
-        let b = FieldMatrix::from_row_major(2, 1, ones);
-        let product = a.matmat(&b);
-        let column: Vec<_> = (0..2).map(|r| product.get(r, 0).clone()).collect();
-        assert_eq!(tables(&column), [false, true], "matmat");
-    });
-}

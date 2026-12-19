@@ -309,9 +309,7 @@ pub unsafe fn axpy_unreduced<T>(sums: &mut [u128], factor: u64, x: &[T], word: i
 ///
 /// # Safety
 ///
-/// Requires the PCLMULQDQ and SSE4.1 CPU features. `width` is nonzero,
-/// `out` holds `width` entries per row of `row_ptr` and every column is
-/// below `rhs.len() / width`, so no row offset wraps. Slice accesses are
+/// Requires the PCLMULQDQ and SSE4.1 CPU features. Slice accesses are
 /// bounds-checked.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]

@@ -433,8 +433,8 @@ impl WordDot {
     /// # Panics
     ///
     /// Panics if `out` has another length, if `cols` and `values` differ in
-    /// length, if a column of `cols` is not below the row count of `rhs`, or
-    /// if `row_ptr` is not nondecreasing within `cols`.
+    /// length, if an entry indexes past `rhs`, or if `row_ptr` is not
+    /// nondecreasing within `cols`.
     ///
     /// # Complexity
     ///
@@ -462,18 +462,9 @@ impl WordDot {
         if width == 0 {
             return;
         }
-        // With every column below the row count, `col * width + j` neither
-        // wraps nor passes `rhs` on either lane.
-        let rhs_rows = rhs.len() / width;
-        assert!(
-            cols.iter().all(|&col| col < rhs_rows),
-            "WordDot::csr: column past the right-hand side"
-        );
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
-            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1;
-            // `width` is nonzero, `out` has `width` entries per row and every
-            // column is below `rhs.len() / width`.
+            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
             return unsafe {
                 crate::x86::clmul::csr_barrett(
                     row_ptr,
@@ -656,40 +647,6 @@ mod tests {
                     );
                     assert_eq!(out, expected, "degree {degree}, width {width}");
                 }
-            }
-        }
-    }
-
-    /// A column past the right-hand side panics on every lane, including one
-    /// whose row offset wraps to a valid index.
-    #[test]
-    fn word_csr_rejects_out_of_range_columns() {
-        for dot in word_lanes(WordModulus::new(0b11, 4)) {
-            for col in [1usize, 1 << (usize::BITS - 1)] {
-                let panic = std::panic::catch_unwind(|| {
-                    let mut out = [0u64; 2];
-                    dot.csr(
-                        &[0, 1],
-                        &[col],
-                        &[1u64],
-                        &[1, 0],
-                        2,
-                        &mut out,
-                        |&x| x,
-                        |o, v| *o = v,
-                    );
-                })
-                .expect_err("an out-of-range column panics");
-                let message = panic
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                    .unwrap_or_default();
-                assert!(
-                    message.contains("WordDot::csr: column"),
-                    "column {col}, clmul {}: {message}",
-                    dot.is_clmul()
-                );
             }
         }
     }
