@@ -10,8 +10,9 @@ pub use coordinate_map::CoordinateMap;
 
 use crate::error::CodeError;
 use crate::traits::block::{
-    batch_outputs, validate_batch, validate_symbol_field, BatchEncoder, BlockCode, BlockEncoder,
-    GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
+    batch_outputs, validate_batch, validate_check_columns, validate_symbol_field, BatchEncoder,
+    BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix,
+    SymbolSequence,
 };
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{FieldIdentity, FieldVec, FiniteField};
@@ -457,32 +458,42 @@ where
         self.mother.parity_check_rows() + 1
     }
 
-    fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
-        if out.rows() != self.parity_check_rows() || out.cols() != self.n() {
-            return Err(CodeError::ShapeMismatch {
-                expected_rows: self.parity_check_rows(),
-                expected_cols: self.n(),
-                actual_rows: out.rows(),
-                actual_cols: out.cols(),
-            });
-        }
-
-        let mother_parity = self.mother.parity_check_matrix()?;
-        let zero = self.symbol_zero();
-        for row in 0..self.mother.parity_check_rows() {
-            for column in 0..self.mother.n() {
-                let value = mother_parity
-                    .get(row, column)
-                    .expect("mother parity-check shape matches its contract");
-                out.set(row, column, value)?;
+    /// Projects only inherited columns through the immediate mother. Scratch
+    /// storage is bounded by the selected matrix and its column map.
+    fn parity_check_columns_into(
+        &self,
+        columns: &CoordinateMap,
+        out: &mut Self::ParityCheckMatrix,
+    ) -> Result<(), CodeError> {
+        validate_check_columns(self, columns, out)?;
+        let mut inherited = Vec::with_capacity(out.cols());
+        let mut extension = None;
+        for col in 0..out.cols() {
+            let source = columns.mother_position(col)?;
+            if source == self.extension_position() {
+                extension = Some(col);
+            } else {
+                inherited.push(source);
             }
-            out.set(row, self.extension_position(), zero.zero_like())?;
         }
-
+        let selected = CoordinateMap::from_permutation(self.mother.n(), &inherited)?;
+        let zero = self.symbol_zero();
+        let rows = self.mother.parity_check_rows();
+        let mut projected = Self::ParityCheckMatrix::zeroed(rows, inherited.len(), &zero);
+        self.mother
+            .parity_check_columns_into(&selected, &mut projected)?;
+        for row in 0..rows {
+            if let Some(col) = extension {
+                out.copy_row_range(row, 0, &projected, row, 0, col)?;
+                out.set(row, col, zero.clone())?;
+                out.copy_row_range(row, col + 1, &projected, row, col, inherited.len() - col)?;
+            } else {
+                out.copy_row_range(row, 0, &projected, row, 0, inherited.len())?;
+            }
+        }
         let one = zero.one_like();
-        let extension_row = self.mother.parity_check_rows();
-        for column in 0..self.n() {
-            out.set(extension_row, column, one.clone())?;
+        for col in 0..out.cols() {
+            out.set(rows, col, one.clone())?;
         }
         Ok(())
     }
@@ -1486,57 +1497,39 @@ where
         }
     }
 
-    /// Writes the `parity_check_rows() × n()` check matrix.
-    ///
-    /// The systematic restriction materializes the mother's check matrix
-    /// into one temporary buffer of the mother's size, `(n - k) × n`, and
-    /// copies its kept columns out of it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodeError::ShapeMismatch`] when `out` is not
-    /// `parity_check_rows() × n()`, and propagates the mother's
-    /// matrix-access errors, including
-    /// [`CodeError::CapabilityUnavailable`] for a mother that holds no
-    /// check matrix.
-    ///
-    /// # Complexity
-    ///
-    /// O((`n - k`) `· n`) symbol moves, plus the mother's own
-    /// materialization for the systematic restriction.
+    /// A systematic restriction forwards the stored map directly to the
+    /// mother. The caller's buffer holds the entire result.
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
-        let rows = self.parity_check_rows();
-        if out.rows() != rows || out.cols() != self.n() {
-            return Err(CodeError::ShapeMismatch {
-                expected_rows: rows,
-                expected_cols: self.n(),
-                actual_rows: out.rows(),
-                actual_cols: out.cols(),
-            });
-        }
-
         match &self.data {
-            ShortenedData::RankDerived { generator } => {
-                write_rref_dual(generator, &self.information_set, &self.symbol_zero(), out)?;
-            }
             ShortenedData::SystematicRestriction { .. } => {
-                let mut mother_check = Self::ParityCheckMatrix::zeroed(
-                    self.mother.parity_check_rows(),
-                    self.mother.n(),
-                    &self.symbol_zero(),
-                );
-                self.mother.parity_check_matrix_into(&mut mother_check)?;
-                for row in 0..rows {
-                    for column in 0..self.n() {
-                        let value = mother_check
-                            .get(row, self.mother_position(column))
-                            .expect("the mother check matrix has the mother's shape");
-                        out.set(row, column, value)?;
-                    }
-                }
+                self.mother.parity_check_columns_into(&self.local_map, out)
+            }
+            ShortenedData::RankDerived { .. } => {
+                self.parity_check_columns_into(&CoordinateMap::identity(self.n()), out)
             }
         }
-        Ok(())
+    }
+
+    /// Nested systematic restrictions compose only the requested columns.
+    fn parity_check_columns_into(
+        &self,
+        columns: &CoordinateMap,
+        out: &mut Self::ParityCheckMatrix,
+    ) -> Result<(), CodeError> {
+        validate_check_columns(self, columns, out)?;
+        match &self.data {
+            ShortenedData::SystematicRestriction { .. } => {
+                let inherited = self.local_map.compose(columns)?;
+                self.mother.parity_check_columns_into(&inherited, out)
+            }
+            ShortenedData::RankDerived { generator } => write_rref_dual(
+                generator,
+                &self.information_set,
+                &self.symbol_zero(),
+                columns,
+                out,
+            ),
+        }
     }
 }
 
@@ -1916,31 +1909,17 @@ where
         self.redundancy()
     }
 
-    /// Writes the `parity_check_rows() × n()` check matrix.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CodeError::ShapeMismatch`] when `out` has the wrong shape,
-    /// and propagates errors from writing matrix cells.
-    ///
-    /// # Complexity
-    ///
-    /// O((`n - k`) `· n`) matrix writes.
-    fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
-        let rows = self.parity_check_rows();
-        if out.rows() != rows || out.cols() != self.n() {
-            return Err(CodeError::ShapeMismatch {
-                expected_rows: rows,
-                expected_cols: self.n(),
-                actual_rows: out.rows(),
-                actual_cols: out.cols(),
-            });
-        }
-
+    fn parity_check_columns_into(
+        &self,
+        columns: &CoordinateMap,
+        out: &mut Self::ParityCheckMatrix,
+    ) -> Result<(), CodeError> {
+        validate_check_columns(self, columns, out)?;
         write_rref_dual(
             &self.generator,
             &self.information_set,
             &self.symbol_zero(),
+            columns,
             out,
         )
     }
@@ -2233,42 +2212,44 @@ where
     reduce_to_rref_basis::<_, M>(candidate, zero)
 }
 
-/// Writes the dual basis of an RREF generator into a caller-shaped matrix.
+/// Keep the original free-column order, including rows whose defining
+/// coordinate is absent from the selection.
 fn write_rref_dual<F, M>(
     generator: &DerivedLinearData<F>,
     information_set: &[usize],
     zero: &F,
+    columns: &CoordinateMap,
     out: &mut M,
 ) -> Result<(), CodeError>
 where
     F: FieldIdentity + FiniteField,
     M: SymbolMatrix<F>,
 {
+    if out.rows() == 0 || out.cols() == 0 {
+        return Ok(());
+    }
     let one = zero.one_like();
-    let zero = zero.zero_like();
-    let mut row = 0;
-    let mut pivot_cursor = 0;
-
-    for free_column in 0..out.cols() {
-        if information_set.get(pivot_cursor) == Some(&free_column) {
-            pivot_cursor += 1;
+    let mut selected = Vec::with_capacity(out.cols());
+    for col in 0..out.cols() {
+        let source = columns.mother_position(col)?;
+        selected.push((source, information_set.binary_search(&source).ok()));
+    }
+    let mut pivot = 0;
+    for free in 0..columns.mother_len() {
+        if information_set.get(pivot) == Some(&free) {
+            pivot += 1;
             continue;
         }
-
-        let mut row_pivot_cursor = 0;
-        for column in 0..out.cols() {
-            let value = if column == free_column {
+        for (col, &(source, generator_row)) in selected.iter().enumerate() {
+            let value = if let Some(index) = generator_row {
+                -generator.get(index, free, zero)
+            } else if source == free {
                 one.clone()
-            } else if information_set.get(row_pivot_cursor) == Some(&column) {
-                let value = -generator.get(row_pivot_cursor, free_column, &zero);
-                row_pivot_cursor += 1;
-                value
             } else {
-                zero.zero_like()
+                zero.clone()
             };
-            out.set(row, column, value)?;
+            out.set(free - pivot, col, value)?;
         }
-        row += 1;
     }
     Ok(())
 }
@@ -3022,6 +3003,30 @@ mod tests {
             same.generator_matrix().unwrap(),
             mother.generator_matrix().unwrap()
         );
+    }
+
+    #[test]
+    fn nested_restrictions_keep_the_extension_in_the_selected_position() {
+        let extended = Extended::new(binary_systematic_mother()).unwrap();
+        let full = extended.parity_check_matrix().unwrap();
+        let shortened = extended.shorten([0]).unwrap().shorten([0]).unwrap();
+        assert_eq!(shortened.coordinate_map().mother_position_opt(2), Ok(None));
+        let positions = [1, 2, 0];
+        let selection = CoordinateMap::from_permutation(shortened.n(), positions).unwrap();
+        let mut projected = BitMatrix::ones(full.rows(), positions.len());
+        shortened
+            .parity_check_columns_into(&selection, &mut projected)
+            .unwrap();
+        for row in 0..full.rows() {
+            for (col, source) in positions.into_iter().enumerate() {
+                assert_eq!(projected.get(row, col), full.get(row, source + 2));
+            }
+        }
+
+        let missing =
+            LinearBlockCode::new_systematic(binary_systematic_mother().generator().clone(), None);
+        let unavailable = Extended::new(missing).unwrap().shorten([0]).unwrap();
+        crate::traits::block::conformance::parity_check_matrix_contract(&unavailable);
     }
 
     #[test]

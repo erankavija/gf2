@@ -53,6 +53,7 @@ pub mod block {
     //! ```
 
     use crate::error::CodeError;
+    use crate::transform::CoordinateMap;
     use gf2_core::field::extension::{FieldId, FieldIdentity};
     use gf2_core::field::matrix::FieldMatrix;
     use gf2_core::field::{FieldVec, FiniteField};
@@ -879,6 +880,30 @@ pub mod block {
             self.redundancy()
         }
 
+        /// Writes column `i` of `out` from check column `columns.mother_position(i)`.
+        ///
+        /// The row basis and order match [`Self::parity_check_matrix`], even
+        /// when the selected columns have lower rank. Implementations must
+        /// support arbitrary subsets and permutations, including an empty
+        /// selection, without materializing the full matrix as an intermediate.
+        ///
+        /// # Errors
+        ///
+        /// Returns [`CodeError::CoordinateCountMismatch`] for a map whose mother
+        /// length differs from [`BlockCode::n`], [`CodeError::ShapeMismatch`] for
+        /// an output other than `parity_check_rows() × columns.derived_len()`,
+        /// and [`CodeError::CoordinateOutOfRange`] for fresh coordinates.
+        /// Valid selections propagate the code's matrix-access errors.
+        ///
+        /// # Panics
+        ///
+        /// Panics as [`Self::parity_check_rows`] does.
+        fn parity_check_columns_into(
+            &self,
+            columns: &CoordinateMap,
+            out: &mut Self::ParityCheckMatrix,
+        ) -> Result<(), CodeError>;
+
         /// Writes the parity-check matrix into `out`.
         ///
         /// # Errors
@@ -888,7 +913,9 @@ pub mod block {
         fn parity_check_matrix_into(
             &self,
             out: &mut Self::ParityCheckMatrix,
-        ) -> Result<(), CodeError>;
+        ) -> Result<(), CodeError> {
+            self.parity_check_columns_into(&CoordinateMap::identity(self.n()), out)
+        }
 
         /// Materializes the parity-check matrix.
         ///
@@ -911,6 +938,42 @@ pub mod block {
             self.parity_check_matrix_into(&mut out)?;
             Ok(out)
         }
+    }
+
+    pub(crate) fn validate_check_columns<C: ParityCheckMatrixAccess + ?Sized>(
+        code: &C,
+        columns: &CoordinateMap,
+        out: &C::ParityCheckMatrix,
+    ) -> Result<(), CodeError> {
+        if columns.mother_len() != code.n() {
+            return Err(CodeError::CoordinateCountMismatch {
+                expected: code.n(),
+                actual: columns.mother_len(),
+            });
+        }
+        validate_matrix_shape(out, code.parity_check_rows(), columns.derived_len())?;
+        for i in 0..columns.derived_len() {
+            columns.mother_position(i)?;
+        }
+        Ok(())
+    }
+
+    /// Projects a stored matrix after [`validate_check_columns`].
+    pub(crate) fn copy_check_columns<F: FieldIdentity, M: SymbolMatrix<F>>(
+        source: &M,
+        columns: &CoordinateMap,
+        out: &mut M,
+    ) -> Result<(), CodeError> {
+        for col in 0..columns.derived_len() {
+            let from = columns.mother_position(col)?;
+            for row in 0..out.rows() {
+                let value = source
+                    .get(row, from)
+                    .expect("stored check has the declared shape");
+                out.set(row, col, value)?;
+            }
+        }
+        Ok(())
     }
 
     /// Identifies a code whose canonical symbol representation is packed binary.
@@ -1351,13 +1414,12 @@ pub mod block {
             }
         }
 
-        /// Asserts that the allocating and caller-buffer parity-check
-        /// accessors agree, including on reporting the same missing
-        /// capability.
+        /// Checks whole and selected parity-check writes, row order,
+        /// invalid selections and unavailable checks.
         ///
         /// # Panics
         ///
-        /// Panics when the two accessors disagree.
+        /// Panics on any violation of the parity-check access contract.
         pub fn parity_check_matrix_contract<C>(code: &C)
         where
             C: ParityCheckMatrixAccess,
@@ -1369,15 +1431,60 @@ pub mod block {
                 &code.symbol_zero(),
             );
             let written = code.parity_check_matrix_into(&mut caller);
-            match (allocated, written) {
+            let rows = code.parity_check_rows();
+            let zero = code.symbol_zero();
+            let positions = (0..code.n()).rev().step_by(2).take(4).collect::<Vec<_>>();
+            let columns = CoordinateMap::from_permutation(code.n(), &positions).unwrap();
+            let mut selected = C::ParityCheckMatrix::zeroed(rows, positions.len(), &zero);
+            for row in 0..rows {
+                for col in 0..positions.len() {
+                    selected.set(row, col, zero.one_like()).unwrap();
+                }
+            }
+            let projected = code.parity_check_columns_into(&columns, &mut selected);
+            match (allocated, written, projected) {
                 (
                     Err(CodeError::CapabilityUnavailable { capability: left }),
                     Err(CodeError::CapabilityUnavailable { capability: right }),
-                ) => assert_eq!(left, right),
-                (Ok(expected), Ok(())) => {
-                    assert_eq!(expected.rows(), code.parity_check_rows());
+                    Err(CodeError::CapabilityUnavailable { capability: subset }),
+                ) => {
+                    assert_eq!(left, right);
+                    assert_eq!(left, subset);
+                }
+                (Ok(expected), Ok(()), Ok(())) => {
+                    assert_eq!(expected.rows(), rows);
                     assert_eq!(expected.cols(), code.n());
                     assert_eq!(caller, expected);
+                    for row in 0..rows {
+                        for (col, &source) in positions.iter().enumerate() {
+                            assert_eq!(selected.get(row, col), expected.get(row, source));
+                        }
+                    }
+                    code.parity_check_columns_into(
+                        &CoordinateMap::range(code.n(), 0, 0).unwrap(),
+                        &mut C::ParityCheckMatrix::zeroed(rows, 0, &zero),
+                    )
+                    .unwrap();
+                    for (height, width) in
+                        [(rows + 1, positions.len()), (rows, positions.len() + 1)]
+                    {
+                        let mut wrong = C::ParityCheckMatrix::zeroed(height, width, &zero);
+                        assert!(matches!(
+                            code.parity_check_columns_into(&columns, &mut wrong),
+                            Err(CodeError::ShapeMismatch { .. })
+                        ));
+                    }
+                    let mut single = C::ParityCheckMatrix::zeroed(rows, 1, &zero);
+                    let wrong = CoordinateMap::range(code.n() + 1, 0, 1).unwrap();
+                    assert!(matches!(
+                        code.parity_check_columns_into(&wrong, &mut single),
+                        Err(CodeError::CoordinateCountMismatch { .. })
+                    ));
+                    let fresh = CoordinateMap::from_optional_positions(code.n(), [None]).unwrap();
+                    assert!(matches!(
+                        code.parity_check_columns_into(&fresh, &mut single),
+                        Err(CodeError::CoordinateOutOfRange { .. })
+                    ));
                 }
                 _ => panic!("parity-check access disagrees"),
             }
@@ -1516,23 +1623,25 @@ pub mod block {
         impl<F: FieldIdentity> ParityCheckMatrixAccess for RepetitionCode<F> {
             type ParityCheckMatrix = FieldMatrix<F>;
 
-            fn parity_check_matrix_into(
+            fn parity_check_columns_into(
                 &self,
+                columns: &CoordinateMap,
                 out: &mut Self::ParityCheckMatrix,
             ) -> Result<(), CodeError> {
-                if out.rows() != self.parity_check_rows() || out.cols() != self.n() {
-                    return Err(CodeError::ShapeMismatch {
-                        expected_rows: self.parity_check_rows(),
-                        expected_cols: self.n(),
-                        actual_rows: out.rows(),
-                        actual_cols: out.cols(),
-                    });
-                }
+                validate_check_columns(self, columns, out)?;
                 let one = self.zero.one_like();
-                let minus_one = -one.clone();
-                for row in 0..self.parity_check_rows() {
-                    <FieldMatrix<F> as SymbolMatrix<F>>::set(out, row, 0, one.clone())?;
-                    <FieldMatrix<F> as SymbolMatrix<F>>::set(out, row, row + 1, minus_one.clone())?;
+                for col in 0..out.cols() {
+                    let source = columns.mother_position(col)?;
+                    for row in 0..out.rows() {
+                        let value = if source == 0 {
+                            one.clone()
+                        } else if source == row + 1 {
+                            -one.clone()
+                        } else {
+                            self.zero.clone()
+                        };
+                        out.set(row, col, value);
+                    }
                 }
                 Ok(())
             }

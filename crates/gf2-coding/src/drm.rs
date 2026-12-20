@@ -484,6 +484,14 @@ impl GeneratorMatrixAccess for DrmCode {
 impl ParityCheckMatrixAccess for DrmCode {
     type ParityCheckMatrix = BitMatrix;
 
+    fn parity_check_columns_into(
+        &self,
+        columns: &crate::transform::CoordinateMap,
+        out: &mut Self::ParityCheckMatrix,
+    ) -> Result<(), CodeError> {
+        self.inner.parity_check_columns_into(columns, out)
+    }
+
     fn parity_check_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
         self.inner.parity_check_matrix_into(out)
     }

@@ -13,6 +13,7 @@ use crate::traits::block::{
 };
 pub use crate::traits::DecodeOutcome;
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use crate::transform::CoordinateMap;
 use crate::CodeFingerprint;
 use gf2_core::gfp::Fp;
 use gf2_core::sparse::SpBitMatrixDual;
@@ -371,8 +372,121 @@ impl GeneratorMatrixAccess for LdpcCode {
     }
 }
 
+/// The rows of RREF give each column's coordinates in the leftmost
+/// independent columns. Stream those columns into an echelon basis, keeping
+/// their coordinates alongside them. The last row is reusable scratch.
+pub(crate) struct CheckBasis {
+    vectors: BitMatrix,
+    checks: usize,
+    rank: usize,
+}
+
+impl CheckBasis {
+    pub(crate) fn new(checks: usize) -> Self {
+        Self {
+            vectors: BitMatrix::zeros(checks + 1, 2 * checks),
+            checks,
+            rank: 0,
+        }
+    }
+
+    fn reduce(&mut self, ones: impl Iterator<Item = usize>) -> Option<usize> {
+        let scratch = self.checks;
+        self.vectors.row_words_mut(scratch).fill(0);
+        for row in ones {
+            self.vectors.set(scratch, row, true);
+        }
+        for row in 0..self.checks {
+            if self.vectors.get(scratch, row) {
+                if !self.vectors.get(row, row) {
+                    return Some(row);
+                }
+                self.vectors.row_xor(scratch, row);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn insert(&mut self, ones: impl Iterator<Item = usize>) {
+        if let Some(pivot) = self.reduce(ones) {
+            self.vectors.set(self.checks, self.checks + self.rank, true);
+            self.vectors.swap_rows(pivot, self.checks);
+            self.rank += 1;
+        }
+    }
+
+    pub(crate) fn write_column(
+        &mut self,
+        ones: impl Iterator<Item = usize>,
+        out: &mut BitMatrix,
+        col: usize,
+    ) {
+        let remaining = self.reduce(ones);
+        debug_assert!(remaining.is_none());
+        debug_assert_eq!(self.rank, out.rows());
+        for row in 0..self.rank {
+            out.set(row, col, self.vectors.get(self.checks, self.checks + row));
+        }
+    }
+}
+
 impl ParityCheckMatrixAccess for LdpcCode {
     type ParityCheckMatrix = BitMatrix;
+
+    /// Projects staircase checks directly. General checks use quadratic
+    /// space in the redundancy to preserve pivots in deleted columns.
+    fn parity_check_columns_into(
+        &self,
+        columns: &CoordinateMap,
+        out: &mut BitMatrix,
+    ) -> Result<(), CodeError> {
+        crate::traits::block::validate_check_columns(self, columns, out)?;
+        if crate::ldpc::encoding::ira::has_dual_diagonal_parity(&self.h, self.k()) {
+            for row in 0..out.rows() {
+                out.row_words_mut(row).fill(0);
+            }
+            for col in 0..out.cols() {
+                for row in self.h.col_iter(columns.mother_position(col)?) {
+                    out.set(row, col, true);
+                }
+            }
+            return Ok(());
+        }
+
+        let mut basis = CheckBasis::new(out.rows());
+        if self.m > self.n {
+            // In the full-column-rank case the independent RREF rows form I.
+            for row in 0..self.m {
+                basis.insert(self.h.row_iter(row));
+                if basis.rank == self.n {
+                    break;
+                }
+            }
+        } else {
+            for col in 0..self.n {
+                basis.insert(self.h.col_iter(col));
+                if basis.rank == self.m {
+                    break;
+                }
+            }
+        }
+        if basis.rank != out.rows() {
+            return Err(CodeError::CapabilityUnavailable {
+                capability: CodeCapability::ParityCheckMatrix,
+            });
+        }
+        for col in 0..out.cols() {
+            let source = columns.mother_position(col)?;
+            if self.m > self.n {
+                for row in 0..out.rows() {
+                    out.set(row, col, row == source);
+                }
+            } else {
+                basis.write_column(self.h.col_iter(source), out, col);
+            }
+        }
+        Ok(())
+    }
 
     /// Writes a full-rank check matrix in codeword coordinates.
     ///
@@ -2097,6 +2211,58 @@ mod decoder_tests {
 mod tests {
     use super::*;
     use crate::traits::block::GeneratorMatrixAccess;
+
+    #[test]
+    fn projected_checks_keep_original_pivots_and_ira_order() {
+        for code in [
+            LdpcCode::from_edges(2, 4, &[(0, 0), (0, 2), (1, 0), (1, 1), (1, 3)]),
+            LdpcCode::from_edges(2, 4, &[(0, 1), (0, 2), (1, 0), (1, 2), (1, 3)]),
+            LdpcCode::from_edges(3, 2, &[(0, 1), (1, 0), (2, 1)]),
+        ] {
+            let full = code.parity_check_matrix().unwrap();
+            let kept = [code.n() - 1, code.n() - 2];
+            let map = CoordinateMap::from_permutation(code.n(), &kept).unwrap();
+            let mut out = BitMatrix::identity(2);
+            code.parity_check_columns_into(&map, &mut out).unwrap();
+            for row in 0..2 {
+                for (col, &source) in kept.iter().enumerate() {
+                    assert_eq!(out.get(row, col), full.get(row, source));
+                }
+            }
+        }
+        let deficient = LdpcCode::from_edges(2, 4, &[(0, 1), (1, 1)]);
+        assert_eq!(
+            deficient.parity_check_columns_into(
+                &CoordinateMap::identity(4),
+                &mut BitMatrix::zeros(2, 4)
+            ),
+            deficient.parity_check_matrix().map(|_| ())
+        );
+    }
+
+    #[test]
+    fn discarded_pivots_cross_packed_word_boundaries() {
+        for rows in [0, 1, 63, 64, 65] {
+            let mut edges = Vec::new();
+            for row in 0..rows {
+                edges.push((row, rows - 1 - row));
+                edges.push((row, rows + row));
+                if row > 0 {
+                    edges.push((row, rows - row));
+                }
+            }
+            let code = LdpcCode::from_edges(rows, 2 * rows + 1, &edges);
+            let columns = CoordinateMap::range(code.n(), rows, rows + 1).unwrap();
+            let full = code.parity_check_matrix().unwrap();
+            let mut out = BitMatrix::zeros(rows, rows + 1);
+            code.parity_check_columns_into(&columns, &mut out).unwrap();
+            for row in 0..rows {
+                for col in 0..=rows {
+                    assert_eq!(out.get(row, col), full.get(row, rows + col));
+                }
+            }
+        }
+    }
 
     fn first_k_columns_are_identity(code: &LdpcCode) -> bool {
         let g = GeneratorMatrixAccess::generator_matrix(code).unwrap();
