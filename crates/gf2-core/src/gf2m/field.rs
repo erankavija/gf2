@@ -724,7 +724,8 @@ impl Gf2mField_ {
     /// tables: two `vpshufb` nibble lookups per 32 bytes with the `simd`
     /// feature on AVX2 hosts, table lookups otherwise; both write the same
     /// bytes. Takes O(`x.len()`) time and allocates nothing after the field's
-    /// first byte-region call builds its 8 KiB of tables.
+    /// first byte-region call initializes the modulus's 8 KiB of product
+    /// tables and 256-byte inverse table if needed.
     ///
     /// # Panics
     ///
