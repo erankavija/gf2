@@ -521,6 +521,27 @@ def lean_cases(lean):
                   SUCCESS, "lean extraction: inputs unchanged")
     h.git("restore", "--", core)
 
+    # REQ-01: a passing verify-lean run at the revision stands in for the check.
+    no_tools = {"LEAN_TOOLS_DIR": h.store}
+    h.git("checkout", "-q", "--detach", fresh)
+
+    def lean_gate(run):
+        return fixture({"att": attested(3), "verify-lean": run})
+
+    expect_status("verify-lean verdict reused",
+                  lean.check(lean_gate(executed("verify-lean", fresh, 5)), short, fresh,
+                             env=no_tools), 0, SUCCESS,
+                  f"lean extraction: reused: verify-lean passed at {fresh}", core)
+    expect_status("issue without verify-lean gets the full check",
+                  lean.check(calls, short, fresh, env=no_tools), 1, "lean extraction: failed",
+                  "no verify-lean gate", "scripts/install-lean-tools.sh", absent=(SUCCESS,))
+    for label, run in (("failed", executed("verify-lean", fresh, 5, RunStatus.FAILED)),
+                       ("missing", not_run("verify-lean", run_id(5)))):
+        expect_status(f"{label} verify-lean run refuses the landing",
+                      lean.check(lean_gate(run), short, fresh, env=no_tools), 1,
+                      "verify-lean: refused", "lean extraction: not judged",
+                      absent=(SUCCESS, "lean extraction: reused"))
+
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -22,9 +22,12 @@ merge.
 Once every verdict counts, the committed Lean extraction is judged over the
 range from the merge base with main to the revision. The checkout's HEAD and
 working tree must match the revision at the Cargo configuration among the
-paths `scripts/verify-lean.sh --inputs` lists, since it decides the list, and
-at every listed path when the range changes one. The freshness test then runs
-and refuses stale extraction or a missing Lean tool.
+paths `scripts/verify-lean.sh --inputs` lists, since it decides the list. When
+the range changes a listed path, a passing run of the issue's `verify-lean`
+gate at a commit identical to the revision at every listed path stands for
+the check. Otherwise the checkout must match the revision at every listed
+path, and the freshness test runs and refuses stale extraction or a missing
+Lean tool.
 
 Exit statuses:
     0   every required verdict counts for the revision
@@ -173,7 +176,8 @@ def check(issue_ref, revision):
     status, out, err = git("merge-base", MAIN, commit)
     if status not in (0, 1):
         raise GitError(f"cannot find the merge base of {MAIN} and {commit}: {err.strip()}")
-    fresh, label, detail = judge_extraction(out.strip() or EMPTY_TREE, commit)
+    fresh, label, detail = judge_extraction(out.strip() or EMPTY_TREE, commit, issue_id,
+                                           issue.get("gates"))
     print(f"  lean extraction: {label.value}: {detail}")
     if not fresh:
         print(f"check-landing: {GateLabel.REFUSED.value}: the lean extraction {label.value}")

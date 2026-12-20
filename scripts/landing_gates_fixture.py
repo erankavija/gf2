@@ -61,6 +61,13 @@ DEFINITIONS = {
         "reserved": {"counts_by": "issue-commits"}, "stage": "postcheck",
         "title": "rev", "version": 1,
     },
+    "verify-lean": {
+        "checker": {"command": "./scripts/verify-lean.sh", "env": {}, "pass_context": False,
+                    "timeout_seconds": 30, "type": CheckerType.EXEC.value},
+        "description": "verify-lean", "key": "verify-lean",
+        "mode": GateMode.AUTO.value, "priority": 100, "reserved": {}, "stage": "postcheck",
+        "title": "verify-lean", "version": 1,
+    },
     "att": {
         "description": "att", "key": "att",
         "mode": GateMode.MANUAL.value, "priority": 100, "reserved": {}, "stage": "postcheck",

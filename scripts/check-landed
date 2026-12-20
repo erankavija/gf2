@@ -23,11 +23,14 @@ that reflog entry, the range ends at the newest recorded gate commit on
 main's first-parent history that contains the newest issue commit, or else
 at the first commit in that history to contain it, and starts at the issue
 merge's first parent or, for a linear landing, the oldest issue commit's
-parent. The checkout's HEAD and working tree must match the range's
-last commit at the Cargo configuration among the paths
-`scripts/verify-lean.sh --inputs` lists, since it decides the list, and at
-every listed path when the range changes one. The freshness test then runs
-and fails for stale extraction or a missing Lean tool.
+parent. The checkout's HEAD and working tree must match the range's last
+commit at the Cargo configuration among the paths
+`scripts/verify-lean.sh --inputs` lists, since it decides the list. When the
+range changes a listed path, a passing run of the issue's `verify-lean` gate
+at a commit identical to the range's last commit at every listed path stands
+for the check. Otherwise the checkout must match the range's last commit at
+every listed path, and the freshness test runs and fails for stale extraction
+or a missing Lean tool.
 
 Run records are machine-local, since the tracker ignores `.jit/gate-runs`:
 on a machine that did not write an executed-command gate's run, jit lists
@@ -132,7 +135,7 @@ def check(issue_id):
         print(f"  lean extraction: {ExtractionLabel.NOT_JUDGED.value}:"
               f" main holds no commit of jit:{issue_id[:8]}")
     else:
-        fresh, label, detail = judge_extraction(base, landing)
+        fresh, label, detail = judge_extraction(base, landing, issue_id, issue.get("gates"))
         print(f"  lean extraction: {label.value}: {detail}")
         if not fresh:
             print(f"check-landed: {GateLabel.NOT_LANDED.value}: lean extraction")

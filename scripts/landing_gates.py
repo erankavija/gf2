@@ -93,6 +93,7 @@ class ExtractionLabel(Enum):
     """The landing checkers' verdict on the committed Lean extraction."""
 
     UNCHANGED = "inputs unchanged"
+    REUSED = "reused"
     FRESH = "fresh"
     FAILED = "failed"
     NOT_JUDGED = "not judged"
@@ -621,6 +622,7 @@ def counting_commit(definition, short_id, recorded, ref):
 
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 LEAN_CHECK = "scripts/verify-lean.sh"
+LEAN_GATE = GateKey("verify-lean", GateKeyKind.REQUIRED)
 LEAN_TAIL = 20
 
 
@@ -675,15 +677,37 @@ def _drives_discovery(path):
             or path.startswith(".cargo/"))
 
 
-def judge_extraction(base, commit):
+def _lean_gate_verdict(issue_id, gates, commit, specs):
+    """Returns (verified, reason): the commit at which the issue's `verify-lean`
+    gate passed, when `specs` select no path that differs between it and
+    `commit`, else None. The run is read as `executing_run` follows it."""
+    if LEAN_GATE.value not in {gate.get("key") for gate in gates or []}:
+        return None, f"no {LEAN_GATE.value} gate"
+    gate = parse_gate_run(jit("gate", "status", issue_id, LEAN_GATE.value))
+    run = executing_run(LEAN_GATE, gate.fields) if gate.recorded else None
+    if (run is None
+            or parse_run_status(gate.fields.get("status")) is not RunStatus.PASSED
+            or parse_run_status(run.get("status")) is not RunStatus.PASSED
+            or not run.get("commit") or not commit_exists(run["commit"])):
+        return None, f"{LEAN_GATE.value} has no passing run here"
+    verified = run["commit"]
+    paths = differing_paths(verified, [commit], specs)[commit]
+    if paths:
+        return None, f"{LEAN_GATE.value} passed at {verified}; differing inputs: {_shown(paths)}"
+    return verified, f"{LEAN_GATE.value} passed at {verified}; inputs identical at {commit}"
+
+
+def judge_extraction(base, commit, issue_id, gates):
     """Returns (passes, label, detail) for the committed Lean extraction over
-    the landing range base..commit.
+    the landing range base..commit of the issue whose gate list is `gates`.
 
     The checkout must match the revision's script before running it to list
     inputs, and its Cargo configuration among the listed paths, which decides
-    the list, before the list is trusted. If the range changes an input, the
-    checkout must match `commit` at every listed path, and the freshness test
-    fails for stale committed extraction or a missing Lean tool.
+    the list, before the list is trusted. If the range changes an input, a
+    passing run of the issue's `verify-lean` gate at a commit identical to
+    `commit` at every listed path passes the judgement. Otherwise the checkout
+    must match `commit` at every listed path, and the freshness test fails for
+    stale committed extraction or a missing Lean tool.
     """
     if not _git_paths("ls-tree", "--full-tree", "--name-only", commit, "--", LEAN_CHECK):
         return True, ExtractionLabel.ABSENT, f"{commit} holds no {LEAN_CHECK}"
@@ -708,18 +732,21 @@ def judge_extraction(base, commit):
     changed = _git_paths("diff", "--name-only", "--no-renames", base, commit, "--", *specs)
     if not changed:
         return True, ExtractionLabel.UNCHANGED, f"{base}..{commit} changes no extraction input"
+    verified, reuse = _lean_gate_verdict(issue_id, gates, commit, specs)
+    if verified:
+        return True, ExtractionLabel.REUSED, f"{reuse}; changed inputs: {_shown(changed)}"
     if differing:
         return False, ExtractionLabel.FAILED, (
             f"changed inputs: {_shown(changed)}; {checkout_differs} {_shown(differing)};"
-            f" {checkout_hint}"
+            f" {checkout_hint}; {reuse}"
         )
     proc = subprocess.run(["bash", script], stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True)
     if proc.returncode == 0:
         return True, ExtractionLabel.FRESH, (
-            f"{LEAN_CHECK} passed at {commit}; changed inputs: {_shown(changed)}")
+            f"{LEAN_CHECK} passed at {commit}; changed inputs: {_shown(changed)}; {reuse}")
     tail = "".join(f"\n    {line}" for line in proc.stdout.splitlines()[-LEAN_TAIL:])
     return False, ExtractionLabel.FAILED, (
         f"{LEAN_CHECK} exited {proc.returncode} at {commit}; changed inputs:"
-        f" {_shown(changed)}{tail}"
+        f" {_shown(changed)}; {reuse}{tail}"
     )

@@ -313,6 +313,35 @@ def lean_cases(lean):
     expect_status("linear stale extraction", landed(), 1, "lean extraction: failed",
                   "Committed Lean extraction differs", absent=(NONE_JUDGED,))
 
+    # REQ-01, REQ-02: the issue's verify-lean verdict stands in for the check
+    # only when it passed at a commit with the landing's inputs.
+    no_tools = {"LEAN_TOOLS_DIR": h.store}
+    tip = lean.change(core, f"fix{tag}: change proven", True, parent=lean.base)
+    merged = h.merge(lean.base, tip, f"chore{tag}: merge proven")
+    h.git("branch", "-f", "main", merged)
+
+    def proven(run):
+        return lean.check(fixture({"att": attested(3), "verify-lean": run}, ref=ISSUE),
+                          env={**ISSUE_ENV, **no_tools})
+
+    expect_status("verify-lean verdict reused", proven(executed("verify-lean", tip, 5)), 0,
+                  LANDED, f"lean extraction: reused: verify-lean passed at {tip}",
+                  f"inputs identical at {merged}")
+    expect_status("verify-lean inputs differ", proven(executed("verify-lean", lean.base, 5)), 1,
+                  "lean extraction: failed", f"verify-lean passed at {lean.base}",
+                  f"differing inputs: {core}", "scripts/install-lean-tools.sh",
+                  absent=(LANDED, "lean extraction: reused"))
+    expect_status("failed verify-lean run",
+                  proven(executed("verify-lean", tip, 5, RunStatus.FAILED)), 1,
+                  "lean extraction: failed", "verify-lean has no passing run here",
+                  absent=(LANDED, "lean extraction: reused"))
+    expect_status("missing verify-lean run", proven(not_run("verify-lean", run_id(5))), 1,
+                  "verify-lean: not landed", "lean extraction: not judged",
+                  absent=(LANDED, "lean extraction: reused"))
+    expect_status("issue without verify-lean", landed(env=no_tools), 1,
+                  "lean extraction: failed", "no verify-lean gate",
+                  absent=(NONE_JUDGED, "lean extraction: reused"))
+
 
 def lean_batch_cases(lean, regenerate):
     h = lean.h
