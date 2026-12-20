@@ -343,6 +343,7 @@ impl std::fmt::Debug for DeOptimum {
 
 #[derive(Clone)]
 struct Route {
+    node: usize,
     cumulative: f64,
     sockets: Vec<EdgeType>,
     channel: ChannelMix,
@@ -355,7 +356,7 @@ impl Routes {
     fn new(nodes: impl Iterator<Item = (f64, Vec<EdgeType>, ChannelMix)>, edge: EdgeType) -> Self {
         let mut total = 0.0;
         let mut routes = Vec::new();
-        for (weight, mut sockets, channel) in nodes {
+        for (node, (weight, mut sockets, channel)) in nodes.enumerate() {
             let count = sockets.iter().filter(|&&e| e == edge).count();
             if weight == 0.0 || count == 0 {
                 continue;
@@ -363,6 +364,7 @@ impl Routes {
             total += weight * count as f64;
             sockets.remove(sockets.iter().position(|&e| e == edge).unwrap());
             routes.push(Route {
+                node,
                 cumulative: total,
                 sockets,
                 channel,
@@ -381,6 +383,80 @@ impl Routes {
         }
         let u = rng.gen::<f64>();
         &self.0[self.0.partition_point(|route| route.cumulative <= u)]
+    }
+
+    fn check_messages(
+        &self,
+        block: &mut [f64],
+        inputs: &[Vec<f64>],
+        rng: &mut StdRng,
+        factor: f64,
+    ) {
+        self.messages(
+            block,
+            inputs,
+            rng,
+            |route, _| {
+                if route.sockets.is_empty() {
+                    0.0
+                } else {
+                    f64::INFINITY
+                }
+            },
+            check_update,
+        );
+        for llr in block {
+            *llr *= factor;
+        }
+    }
+
+    fn messages(
+        &self,
+        block: &mut [f64],
+        inputs: &[Vec<f64>],
+        rng: &mut StdRng,
+        init: impl Fn(&Route, &mut StdRng) -> f64,
+        reduce: impl Fn(f64, f64) -> f64,
+    ) {
+        let width = inputs[0].len();
+        // Unroll eight independent reductions. Bound the scratch to one block
+        // of indices regardless of the node degree.
+        const LANES: usize = 8;
+        const MAX_SOCKETS: usize = DE_SAMPLE_BLOCK_SIZE / LANES;
+        if let [route] = self.0.as_slice() {
+            if width > 1 && width.is_power_of_two() && route.sockets.len() <= MAX_SOCKETS {
+                // Uniform<usize> in rand 0.8 takes the high bits without rejection
+                // for this width. Stage the indices in sample order; then gather
+                // from one population at a time, keeping each sum in socket order.
+                let shift = usize::BITS - width.ilog2();
+                let mut scratch = [[0usize; LANES]; MAX_SOCKETS];
+                let draws = &mut scratch[..route.sockets.len()];
+                for group in block.chunks_mut(LANES) {
+                    for (i, start) in group.iter_mut().enumerate() {
+                        *start = init(route, rng);
+                        for draw in &mut *draws {
+                            draw[i] = rng.gen::<usize>() >> shift;
+                        }
+                    }
+                    for (edge, indices) in route.sockets.iter().zip(&*draws) {
+                        let input = &inputs[edge.0];
+                        for (out, &index) in group.iter_mut().zip(indices) {
+                            *out = reduce(*out, input[index]);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        let index = Uniform::new(0, width);
+        for out in block {
+            let route = self.sample(rng);
+            let mut llr = init(route, rng);
+            for edge in &route.sockets {
+                llr = reduce(llr, inputs[edge.0][index.sample(rng)]);
+            }
+            *out = llr;
+        }
     }
 }
 
@@ -554,7 +630,8 @@ impl Ensemble {
     /// For population size N, E edge types, V variable types, maximum degree D,
     /// and T node types, each iteration costs O(N (E (D + log T) + V (D + 1)));
     /// message storage is O(N E), with two populations of 8-byte `f64` messages
-    /// per edge type, plus an N-element APP scratch buffer and compiled routes.
+    /// per edge type, plus an N-element APP scratch buffer, an edge ordering,
+    /// compiled routes and at most one sample block of indices per active worker.
     pub fn evolve(
         &self,
         config: &DeConfig,
@@ -578,18 +655,19 @@ impl Ensemble {
             snr_bits: eb_n0_db.0.to_bits(),
         };
         let index = Uniform::new(0, config.sample_count);
-        let mut variable_to_check: Vec<Vec<f64>> = self
-            .variable_routes
-            .iter()
-            .enumerate()
-            .map(|(edge, routes)| {
-                let mut population = vec![0.0; config.sample_count];
-                streams.fill(&mut population, 0, edge, Phase::Channel, |rng| {
-                    routes.sample(rng).channel.sample(rng, mean, sigma)
-                });
-                population
-            })
-            .collect();
+        let mut variable_to_check =
+            vec![vec![0.0; config.sample_count]; self.variable_routes.len()];
+        streams.fill_edges(
+            &mut variable_to_check,
+            &self.variable_routes,
+            0,
+            Phase::Channel,
+            |routes, rng, block| {
+                for out in block {
+                    *out = routes.sample(rng).channel.sample(rng, mean, sigma);
+                }
+            },
+        );
         let mut check_to_variable = vec![vec![0.0; config.sample_count]; self.check_routes.len()];
         let mut app_errors = vec![0.0; config.sample_count];
         let mut result = DeEvolution {
@@ -601,38 +679,30 @@ impl Ensemble {
             check_to_variable: Vec::new(),
         };
         for iteration in 0..config.iteration_cap {
-            for (edge, (routes, population)) in self
-                .check_routes
-                .iter()
-                .zip(&mut check_to_variable)
-                .enumerate()
-            {
-                streams.fill(population, iteration, edge, Phase::Check, |rng| {
-                    let route = routes.sample(rng);
-                    nms_message(
-                        factor,
-                        route
-                            .sockets
-                            .iter()
-                            .map(|edge| variable_to_check[edge.0][index.sample(rng)]),
-                    )
-                });
-            }
-            for (edge, (routes, population)) in self
-                .variable_routes
-                .iter()
-                .zip(&mut variable_to_check)
-                .enumerate()
-            {
-                streams.fill(population, iteration, edge, Phase::Variable, |rng| {
-                    let route = routes.sample(rng);
-                    let mut llr = route.channel.sample(rng, mean, sigma);
-                    for edge in &route.sockets {
-                        llr += check_to_variable[edge.0][index.sample(rng)];
-                    }
-                    llr
-                });
-            }
+            streams.fill_edges(
+                &mut check_to_variable,
+                &self.check_routes,
+                iteration,
+                Phase::Check,
+                |routes, rng, block| {
+                    routes.check_messages(block, &variable_to_check, rng, factor);
+                },
+            );
+            streams.fill_edges(
+                &mut variable_to_check,
+                &self.variable_routes,
+                iteration,
+                Phase::Variable,
+                |routes, rng, block| {
+                    routes.messages(
+                        block,
+                        &check_to_variable,
+                        rng,
+                        |route, rng| route.channel.sample(rng, mean, sigma),
+                        |llr, input| llr + input,
+                    );
+                },
+            );
             let mut probability = 0.0;
             for (variable_type, (variable, error)) in self
                 .variables
@@ -655,17 +725,19 @@ impl Ensemble {
                     iteration,
                     variable_type,
                     Phase::App,
-                    |rng| {
-                        let mut llr = conditional.sample(rng, mean, sigma);
-                        for edge in &variable.sockets {
-                            llr += check_to_variable[edge.0][index.sample(rng)];
-                        }
-                        if llr < 0.0 {
-                            1.0
-                        } else if llr == 0.0 {
-                            0.5
-                        } else {
-                            0.0
+                    |rng, block| {
+                        for output in block {
+                            let mut llr = conditional.sample(rng, mean, sigma);
+                            for edge in &variable.sockets {
+                                llr += check_to_variable[edge.0][index.sample(rng)];
+                            }
+                            *output = if llr < 0.0 {
+                                1.0
+                            } else if llr == 0.0 {
+                                0.5
+                            } else {
+                                0.0
+                            };
                         }
                     },
                 );
@@ -793,13 +865,40 @@ struct SampleStreams {
 }
 
 impl SampleStreams {
+    fn fill_edges(
+        &self,
+        populations: &mut [Vec<f64>],
+        routes: &[Routes],
+        iteration: usize,
+        phase: Phase,
+        sample: impl Fn(&Routes, &mut StdRng, &mut [f64]) + Sync,
+    ) {
+        // A node's outgoing populations draw from the same incoming populations.
+        // Work on these together without renumbering any streams.
+        let mut edges = populations.iter_mut().enumerate().collect::<Vec<_>>();
+        edges.sort_unstable_by_key(|(edge, _)| routes[*edge].0[0].node);
+        for group in
+            edges.chunk_by_mut(|(i, _), (j, _)| routes[*i].0[0].node == routes[*j].0[0].node)
+        {
+            #[cfg(feature = "parallel")]
+            let edges = group.par_iter_mut();
+            #[cfg(not(feature = "parallel"))]
+            let edges = group.iter_mut();
+            edges.for_each(|(edge, population)| {
+                self.fill(population, iteration, *edge, phase, |rng, block| {
+                    sample(&routes[*edge], rng, block)
+                });
+            });
+        }
+    }
+
     fn fill(
         &self,
         population: &mut [f64],
         iteration: usize,
         type_index: usize,
         phase: Phase,
-        sample: impl Fn(&mut StdRng) -> f64 + Sync,
+        sample: impl Fn(&mut StdRng, &mut [f64]) + Sync,
     ) {
         let fill_block = |(block_index, block): (usize, &mut [f64])| {
             // A specified mix keeps block streams stable across toolchains and targets.
@@ -814,9 +913,7 @@ impl SampleStreams {
                 key = splitmix64(&mut key) ^ word;
             }
             let mut rng = StdRng::seed_from_u64(splitmix64(&mut key));
-            for output in block {
-                *output = sample(&mut rng);
-            }
+            sample(&mut rng, block);
         };
         #[cfg(feature = "parallel")]
         population
@@ -899,19 +996,12 @@ fn degree_weights(distribution: &[(usize, f64)]) -> Result<Vec<f64>, DeError> {
         .collect()
 }
 
-fn nms_message(factor: f64, inputs: impl ExactSizeIterator<Item = f64>) -> f64 {
-    if inputs.len() == 0 {
-        return 0.0;
-    }
-    let mut sign = 1.0;
-    let mut minimum = f64::INFINITY;
-    for input in inputs {
-        if input < 0.0 {
-            sign = -sign;
-        }
-        minimum = minimum.min(input.abs());
-    }
-    factor * sign * minimum
+fn check_update(llr: f64, input: f64) -> f64 {
+    // The accumulator retains the sign even at zero. A negative zero input
+    // does not change it, matching the decoder's strict comparison.
+    let magnitude = llr.abs().min(input.abs());
+    let sign = llr.to_bits() ^ (u64::from(input < 0.0) << 63);
+    magnitude.copysign(f64::from_bits(sign))
 }
 
 #[cfg(test)]
@@ -919,6 +1009,67 @@ mod tests {
     use super::*;
     use crate::ldpc::{min_sum_check_row, MinSumRule};
     use crate::llr::Llr;
+
+    #[test]
+    fn block_messages_match_sample_order_bit_for_bit() {
+        let routes = Routes::new(
+            std::iter::once((
+                1.0,
+                vec![EdgeType(0), EdgeType(1), EdgeType(0), EdgeType(1)],
+                ChannelMix {
+                    gaussian: 0.5,
+                    erased: 0.25,
+                    known: 0.25,
+                },
+            )),
+            EdgeType(0),
+        );
+        for width in [1, 2, 4, 1024, 1025, 65_536] {
+            let inputs = vec![
+                (0..width).map(|i| (i as f64) - 0.5).collect(),
+                (0..width).map(|i| [-0.0, 0.0, -3.0, 3.0][i % 4]).collect(),
+            ];
+            let index = Uniform::new(0, width);
+            let mut rng = StdRng::seed_from_u64(3461);
+            let mut reference = rng.clone();
+            let mut block = [0.0; 31];
+            routes.messages(
+                &mut block,
+                &inputs,
+                &mut rng,
+                |route, rng| route.channel.sample(rng, 1.0, 2.0),
+                |a, b| a + b,
+            );
+            let route = &routes.0[0];
+            for sample in block {
+                let mut expected = route.channel.sample(&mut reference, 1.0, 2.0);
+                for edge in &route.sockets {
+                    expected += inputs[edge.0][index.sample(&mut reference)];
+                }
+                assert_eq!(sample.to_bits(), expected.to_bits());
+            }
+            routes.messages(
+                &mut block,
+                &inputs,
+                &mut rng,
+                |_, _| f64::INFINITY,
+                check_update,
+            );
+            for sample in block {
+                let mut sign = 1.0;
+                let mut minimum = f64::INFINITY;
+                for edge in &route.sockets {
+                    let input = inputs[edge.0][index.sample(&mut reference)];
+                    if input < 0.0 {
+                        sign = -sign;
+                    }
+                    minimum = minimum.min(input.abs());
+                }
+                assert_eq!(sample.to_bits(), (sign * minimum).to_bits());
+            }
+            assert_eq!(rng.gen::<u64>(), reference.gen::<u64>());
+        }
+    }
 
     #[test]
     fn population_check_update_matches_flooding_decoder() {
@@ -931,15 +1082,19 @@ mod tests {
                 let factor = rng.gen_range(1..=8) as f32 / 8.0;
                 let mut expected = vec![Llr::zero(); degree];
                 min_sum_check_row(MinSumRule::Normalized(factor), &inputs, &mut expected);
+                let populations = inputs
+                    .iter()
+                    .map(|input| vec![f64::from(input.value())])
+                    .collect::<Vec<_>>();
                 for (excluded, expected) in expected.iter().enumerate() {
-                    let others = inputs
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| *i != excluded)
-                        .map(|(_, input)| f64::from(input.value()))
-                        .collect::<Vec<_>>();
-                    let actual = nms_message(f64::from(factor), others.into_iter()) as f32;
-                    assert_eq!(actual.to_bits(), expected.value().to_bits());
+                    let sockets = (0..degree).map(EdgeType).collect();
+                    let routes = Routes::new(
+                        std::iter::once((1.0, sockets, ChannelMix::ERASED)),
+                        EdgeType(excluded),
+                    );
+                    let mut actual = [0.0];
+                    routes.check_messages(&mut actual, &populations, &mut rng, f64::from(factor));
+                    assert_eq!((actual[0] as f32).to_bits(), expected.value().to_bits());
                 }
             }
         }

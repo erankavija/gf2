@@ -152,19 +152,48 @@ fn optimal_factor_expands_brackets_for_extreme_grid_factors() {
 
 #[cfg(feature = "parallel")]
 #[test]
-fn evolution_is_identical_with_one_and_four_workers() {
+fn populations_and_grid_search_are_identical_across_worker_counts() {
+    // Six distinct edge types exercise both the edge and sample partitions.
+    let sockets: Vec<_> = (0..6).map(EdgeType).collect();
+    let variables = sockets
+        .chunks(3)
+        .map(|sockets| VariableType {
+            weight: 1.0,
+            sockets: sockets.to_vec(),
+            channel: ChannelMix::GAUSSIAN,
+        })
+        .collect();
+    let typed = Ensemble::new(
+        0.5,
+        6,
+        variables,
+        vec![CheckType {
+            weight: 1.0,
+            sockets,
+        }],
+    )
+    .unwrap();
     let mut config = config();
-    config.sample_count = 4097;
     config.stopping_rule = DeStoppingRule::IterationCap;
-    let ensemble = regular();
-    let evolve = |threads| {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .unwrap()
-            .install(|| ensemble.evolve(&config, 0.75, EbN0Db(1.5)).unwrap())
-    };
-    assert_eq!(evolve(1), evolve(4));
+    for (ensemble, count) in [(regular(), 4097), (typed, 2048)] {
+        config.sample_count = count;
+        let run = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    (
+                        ensemble.evolve(&config, 0.75, EbN0Db(1.5)).unwrap(),
+                        ensemble.optimal_factor(&config).unwrap(),
+                    )
+                })
+        };
+        let single = run(1);
+        for count in [2, 4] {
+            assert_eq!(single, run(count));
+        }
+    }
 }
 
 #[test]
