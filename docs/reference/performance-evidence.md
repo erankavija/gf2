@@ -12,6 +12,10 @@ A result is a run inside the benchmark window, which exports
 `GF2_BENCH_WINDOW=1`. Each entry's **Output** line states what its harness
 prints, where it writes, and its behavior outside a window.
 Each harness's README states its timing method and statistic.
+The LDPC, encoder, cutover and permanent wrappers select up to four cores
+of one shared L3 group for unlocked indications. `GF2_INDICATION_CPUS`
+overrides that list within the current affinity. `CUTOVER_CORES` takes
+precedence for the cutover harness.
 Each command is a queue line's command, run from the root of a worktree at the
 revision under test. Comparator trees and input bundles are staged outside the
 repository and named by the environment variables shown; `GF2_EXT_ROOT` is the
@@ -297,8 +301,8 @@ of the CPU set. The client and native library options are defined by the
   host name, CPU model, kernel, governor, source revision, a dirty-source flag
   and the compiler version. The harness prints no executable digest and
   computes no ratio, dispersion or interval. The wrapper prints the labelled
-  host line to stderr and `<output>.report`. It pins to the selected shared L3 group in a window. Outside a window it runs an
-  unlocked indication.
+  host line to stderr and `<output>.report`. It pins to the selected shared L3
+  group in a window. Outside a window it runs an unlocked indication.
 - **Procedure:** a fresh process per execution, five executions
   (`--execution 1` to `--execution 5`) appended to one CSV, each recording a
   different fixture start. A backend's pooled rate at a size is its matrices
