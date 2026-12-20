@@ -933,7 +933,7 @@ mod tests {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let full = code.parity_check_matrix().unwrap();
         let kept = [48, 2, 15, 0];
-        let map = CoordinateMap::from_permutation(49, &kept).unwrap();
+        let map = CoordinateMap::from_permutation(49, kept).unwrap();
         let mut out = BitMatrix::zeros(full.rows(), kept.len());
         code.parity_check_columns_into(&map, &mut out).unwrap();
         for row in 0..full.rows() {

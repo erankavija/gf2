@@ -2221,7 +2221,7 @@ mod tests {
         ] {
             let full = code.parity_check_matrix().unwrap();
             let kept = [code.n() - 1, code.n() - 2];
-            let map = CoordinateMap::from_permutation(code.n(), &kept).unwrap();
+            let map = CoordinateMap::from_permutation(code.n(), kept).unwrap();
             let mut out = BitMatrix::identity(2);
             code.parity_check_columns_into(&map, &mut out).unwrap();
             for row in 0..2 {
