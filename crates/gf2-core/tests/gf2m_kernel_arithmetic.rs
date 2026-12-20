@@ -218,6 +218,7 @@ impl MulAssign<&KernelElement> for KernelElement {
 }
 
 impl FiniteField for KernelElement {
+    type Cells = gf2_core::field::FieldVec<Self>;
     type Characteristic = u64;
     type Wide = Self;
 

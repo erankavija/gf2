@@ -408,6 +408,7 @@ impl<C: ExtConfig> Neg for &QuadraticExt<C> {
 }
 
 impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = <C::BaseField as FiniteField>::Characteristic;
     type Wide = QuadraticExtWide<<C::BaseField as FiniteField>::Wide>;
 

@@ -321,6 +321,7 @@ impl<F: FiniteField> Neg for Observed<F> {
     }
 }
 impl<F: FiniteField> FiniteField for Observed<F> {
+    type Cells = gf2_core::field::FieldVec<Self>;
     type Characteristic = F::Characteristic;
     type Wide = F::Wide;
     fn characteristic(&self) -> Self::Characteristic {

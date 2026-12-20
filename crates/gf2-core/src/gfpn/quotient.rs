@@ -1013,6 +1013,7 @@ impl<F: FieldIdentity> Div<&Self> for QuotientElement<F> {
 }
 
 impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = u64;
     type Wide = Self;
 
@@ -1915,6 +1916,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> Neg for &ConstQuotient<R, C> {
 }
 
 impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R, C> {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = u64;
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
 

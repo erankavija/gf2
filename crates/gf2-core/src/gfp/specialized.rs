@@ -562,6 +562,7 @@ impl Div<&GoldilocksFp> for GoldilocksFp {
 }
 
 impl FiniteField for GoldilocksFp {
+    type Cells = crate::field::FieldVec<Self>;
     type Characteristic = u64;
     type Wide = u128;
 

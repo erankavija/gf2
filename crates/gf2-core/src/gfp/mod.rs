@@ -456,6 +456,7 @@ impl<const P: u64, M: ResourceMarker> crate::field::PresentationCoordinates<Fp<P
 }
 
 impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
+    type Cells = crate::field::FieldVec<Self>;
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
         Some(simd_ops::fp_base_products::<P, M>);
