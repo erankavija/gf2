@@ -319,6 +319,7 @@ run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nex
 # These fixtures exercise benchmark wrappers and the window runner without
 # touching the host clock, host lock, or benchmark state.
 run_step bench-topology-self-test python3 -B experiments/common/test_bench_topology.py
+run_step comparison-mode-self-test bash experiments/common/tests/comparison.sh
 run_step bench-ccx1-flock-self-test bash dev/scripts/ccx1-bench-flock.test.sh
 run_step bench-window-runner-self-test bash dev/scripts/bench-window/run-window.test.sh
 run_step bench-criterion-wrapper-self-test bash dev/scripts/criterion-1.5x.test.sh

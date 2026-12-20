@@ -23,7 +23,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo=$(git -C "$here" rev-parse --show-toplevel)
-flock="$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
+source "$repo/experiments/common/comparison.sh" auto
 cd "$repo"
 : "${GF2_SRSRAN_ROOT:?GF2_SRSRAN_ROOT must name the staged srsRAN tree}"
 : "${GF2_AFF3CT_ROOT:?GF2_AFF3CT_ROOT must name the staged AFF3CT tree}"
@@ -35,8 +35,6 @@ pre=$(git rev-parse --verify "${CUTOVER_PRE_REVISION:-da47ec768}^{commit}")
 current=$(git rev-parse --verify "HEAD^{commit}")
 work="$repo/target/encode-compare/cutover"
 external="$here/external/target/release/encode-compare"
-mode=indication
-[[ "${GF2_BENCH_WINDOW:-}" == 1 ]] && mode=window
 
 arm_binary() {
     echo "$work/trees/$1/target/release/examples/bch_cutover"
@@ -73,7 +71,7 @@ if [[ "${1:-}" != --measure ]]; then
         exit 0
     fi
     if [[ $mode == window ]]; then
-        exec "$flock" bash "$here/cutover.sh" --measure
+        comparison_exec "$repo" self bash "$here/cutover.sh" --measure
     fi
 fi
 
@@ -97,7 +95,7 @@ for ((round = 1; round <= rounds; round++)); do
 done
 
 {
-    echo "# host: $(hostname) ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'))"
+    echo "# host: $(hostname) $mode ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'))"
     if [[ $mode == window ]]; then
         echo "# benchmark window, cores ${GF2_CCX1_CPUS:-6-11}"
     else

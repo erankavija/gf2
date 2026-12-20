@@ -15,6 +15,10 @@ generic routes, their ratio, and the fastest reference configuration. Above
 the table the script prints the host and the SHA-256 of gf2's arm, of the
 references' arm and of the ISA-L and M4RIE libraries it loads.
 
+Run `bash experiments/gf256-baselines/run.sh` outside a window for an
+indication. Both modes save the labelled table in
+`target/gf256-baselines/table.txt`.
+
 The libraries are built outside the tree and named by
 `GF256_BASELINE_PREFIX`, which holds their `include/` and `lib/`.
 [`src/main.rs`](src/main.rs) is gf2's arm and [`ext/arm.c`](ext/arm.c) the

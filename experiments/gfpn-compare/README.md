@@ -487,6 +487,10 @@ location for local work, for example:
 export GF2_GFPN_COMPARE_OUT="$TMPDIR/gfpn-compare"
 ```
 
+For each append, `run.sh` prints the host, mode, journal path, half-open byte
+range, command and status on stderr and in the adjacent `execution.jsonl.report`.
+This human-readable diagnostic is separate from campaign evidence.
+
 A snapshot uses `<root>/<snapshot>/execution.jsonl`; indications use snapshot
 `indication`, a label `window` refuses. Snapshot labels contain letters,
 digits, `-`, `_` or `.`, excluding `.` and `..`. All fixtures and arm outputs live under that snapshot's `work/`

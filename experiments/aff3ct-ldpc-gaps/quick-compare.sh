@@ -8,8 +8,7 @@
 # in arms.json. QUICK_COMPARE_CALLS sets the timed calls per run (default 30).
 #
 # The script builds both fast-bench executables with target-cpu=native, then
-# re-runs itself under `ccx1-bench-flock.sh --full-host`, which
-# refuses outside a benchmark window. Below the host line it prints the
+# measures on a few CPUs or under the full-host window lock. Below the host line it prints the
 # SHA-256 of both executables, AFF3CT's static library included in its arm's.
 # Each run prints one JSON line; a run
 # whose batch is not whole native waves of its decoder is skipped. Each code's
@@ -23,7 +22,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo=$(git -C "$here" rev-parse --show-toplevel)
 cd "$repo"
-flock="$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
+source "$repo/experiments/common/comparison.sh" auto
 : "${GF2_AFF3CT_ROOT:?GF2_AFF3CT_ROOT must name the staged AFF3CT tree}"
 : "${GF2_LDPC_BUNDLES:?GF2_LDPC_BUNDLES must name the directory of bundle directories}"
 export GF2_AFF3CT_ROOT GF2_LDPC_BUNDLES
@@ -43,7 +42,7 @@ if [[ "${1:-}" != --measure ]]; then
     # sccache hit does not write.
     SCCACHE_RECACHE=1 cargo build --locked --release \
         --manifest-path "$aff3ct_manifest" --bin aff3ct-fast-bench
-    exec "$flock" --full-host \
+    comparison_exec "$repo" full \
         bash "$here/quick-compare.sh" --measure
 fi
 
@@ -125,7 +124,7 @@ EOF
 }
 
 {
-    echo "host $(hostname); FER = frames with an information-bit error over the decoded frames;"
+    echo "host $(hostname) $mode; FER = frames with an information-bit error over the decoded frames;"
     echo "CPU affinity in pinned worker order $cpus"
     echo "ratio = best gf2 frames/s / best AFF3CT frames/s;"
     echo "flooding ratio = the same over flooding decoders only"
