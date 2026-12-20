@@ -1577,14 +1577,11 @@ impl SystematicKernel<Fp<2>> for BitVec {
                     &mut registers.tables,
                 );
                 let EncodeRegisters {
-                    register,
-                    low,
-                    tables,
-                    ..
+                    register, tables, ..
                 } = registers;
                 match plan.layout() {
                     SystematicLayout::MessageParityAscending => {
-                        packed_table_reduce(plan, message, register, low, tables);
+                        packed_table_reduce(redundancy, message, register, tables);
                     }
                     SystematicLayout::MessageParityDescending => {
                         packed_reflected_table_reduce(plan, message, register, tables);
@@ -1779,7 +1776,7 @@ impl SystematicKernel<Fp<2>> for BitVec {
                         packed_reflected_table_reduce(plan, message, register, tables);
                     }
                     (None, Some(tables)) => {
-                        packed_table_reduce(plan, message, register, low, tables)
+                        packed_table_reduce(redundancy, message, register, tables)
                     }
                     (None, None) if redundancy > 0 => {
                         packed_serial_reduce(plan, message, register, low)
@@ -1906,13 +1903,6 @@ fn packed_message_window(
     }
 }
 
-/// Reads the message coefficients of degrees `degree` to
-/// `degree + TABLE_REMAINDER_BLOCK_BITS`, bit $j$ carrying the coefficient
-/// of $x^{degree + j}$.
-fn packed_message_block(plan: &SystematicPlan<'_, Fp<2>>, message: &[u64], degree: usize) -> u32 {
-    packed_message_window(plan, message, degree, TABLE_REMAINDER_BLOCK_BITS) as u32
-}
-
 /// Reduces $x^r m(x)$ modulo the generator one message degree at a time,
 /// highest first, leaving the remainder in `register`.
 fn packed_serial_reduce(
@@ -1940,41 +1930,82 @@ fn packed_serial_reduce(
 /// and folds the sum back through the tables: for a remainder
 /// $s = s_L + s_H x^{r-w}$ and a message block $c$,
 /// $s x^{w} + c x^{r} \equiv s_L x^{w} + (s_H + c) x^{r}$, and the tables
-/// carry $v x^{r} \bmod g$ for every byte $v$ of that sum. Degrees above the
-/// last whole block run through [`packed_serial_reduce`]'s step, so a
-/// dimension that is not a multiple of the block width needs no padding.
-fn packed_table_reduce(
-    plan: &SystematicPlan<'_, Fp<2>>,
-    message: &BitVec,
-    register: &mut [u64],
-    low: &[u64],
-    tables: &[u64],
-) {
-    let redundancy = plan.redundancy();
-    let dimension = plan.dimension();
-    let words = register.len();
-    let top = redundancy - 1;
-    let tail = packed_tail_mask(redundancy);
-    let blocks = dimension / TABLE_REMAINDER_BLOCK_BITS;
-
-    register.fill(0);
-    for degree in (blocks * TABLE_REMAINDER_BLOCK_BITS..dimension).rev() {
-        let symbol = message.get(plan.message_at(degree));
-        packed_step(register, low, top, tail, symbol);
-    }
-
+/// carry $v x^{r} \bmod g$ for every byte $v$ of that sum.
+/// The highest nonzero block reads any missing high coefficients from
+/// the message's zero tail padding.
+fn packed_table_reduce(redundancy: usize, message: &BitVec, register: &mut [u64], tables: &[u64]) {
+    let Some(last) = message.find_last_set() else {
+        register.fill(0);
+        return;
+    };
+    let blocks = last / TABLE_REMAINDER_BLOCK_BITS + 1;
     let coefficients = message.words();
-    // A zero register stays zero through a zero block, as in the fold.
-    let mut started = register.iter().any(|&word| word != 0);
-    for block in (0..blocks).rev() {
+    let incoming = (0..blocks).rev().map(|block| {
+        // Each aligned block lies entirely within its message word.
         let degree = block * TABLE_REMAINDER_BLOCK_BITS;
-        let incoming = packed_message_block(plan, coefficients, degree);
-        started |= incoming != 0;
-        if !started {
-            continue;
+        (coefficients[degree / 64] >> (degree % 64)) as u32
+    });
+    match register.len() {
+        1 => ascending_table_words::<1>(redundancy, register, tables, incoming),
+        2 => ascending_table_words::<2>(redundancy, register, tables, incoming),
+        3 => ascending_table_words::<3>(redundancy, register, tables, incoming),
+        4 => ascending_table_words::<4>(redundancy, register, tables, incoming),
+        _ => ascending_table_slices(redundancy, register, tables, incoming),
+    }
+}
+
+/// Keep both possible sources of the outgoing block at fixed indices so
+/// the whole remainder can stay in registers, even when the block straddles words.
+fn ascending_table_words<const W: usize>(
+    redundancy: usize,
+    register: &mut [u64],
+    tables: &[u64],
+    incoming: impl Iterator<Item = u32>,
+) {
+    let (entries, _) = tables.as_chunks::<W>();
+    let entries = &entries[..TABLE_REMAINDER_TABLES * TABLE_REMAINDER_ENTRIES];
+    let tail = packed_tail_mask(redundancy);
+    let used = redundancy - 64 * (W - 1);
+    let mut state = [0u64; W];
+    for block in incoming {
+        let leaving = if W > 1 && used < TABLE_REMAINDER_BLOCK_BITS {
+            let shift = TABLE_REMAINDER_BLOCK_BITS - used;
+            (state[W - 1] << shift) | (state[W - 2] >> (64 - shift))
+        } else {
+            state[W - 1] >> (used - TABLE_REMAINDER_BLOCK_BITS)
+        };
+        packed_shift_block(&mut state, tail);
+        add_table_entries(&mut state, entries, leaving as u32 ^ block);
+    }
+    register.copy_from_slice(&state);
+}
+
+// An out-of-line call spills the four-word state on each block.
+#[inline(always)]
+fn add_table_entries<const W: usize>(state: &mut [u64; W], entries: &[[u64; W]], folded: u32) {
+    for table in 0..TABLE_REMAINDER_TABLES {
+        let slice =
+            (folded >> (TABLE_REMAINDER_TABLE_BITS * table)) as usize % TABLE_REMAINDER_ENTRIES;
+        let entry = &entries[table * TABLE_REMAINDER_ENTRIES + slice];
+        for (accumulator, coefficients) in state.iter_mut().zip(entry) {
+            *accumulator ^= *coefficients;
         }
+    }
+}
+
+/// [`ascending_table_words`] over a remainder of any width in memory.
+fn ascending_table_slices(
+    redundancy: usize,
+    register: &mut [u64],
+    tables: &[u64],
+    incoming: impl Iterator<Item = u32>,
+) {
+    let words = register.len();
+    let tail = packed_tail_mask(redundancy);
+    register.fill(0);
+    for block in incoming {
         let leaving = packed_read_block(register, redundancy - TABLE_REMAINDER_BLOCK_BITS);
-        let folded = leaving ^ incoming;
+        let folded = leaving ^ block;
         packed_shift_block(register, tail);
         for table in 0..TABLE_REMAINDER_TABLES {
             let slice =
@@ -2049,14 +2080,7 @@ fn reflected_table_words<const W: usize>(
             };
             (state[word] >> block_bits) | high
         });
-        for table in 0..TABLE_REMAINDER_TABLES {
-            let slice =
-                (folded >> (TABLE_REMAINDER_TABLE_BITS * table)) as usize % TABLE_REMAINDER_ENTRIES;
-            let entry = &entries[table * TABLE_REMAINDER_ENTRIES + slice];
-            for (accumulator, coefficients) in next.iter_mut().zip(entry) {
-                *accumulator ^= *coefficients;
-            }
-        }
+        add_table_entries(&mut next, entries, folded);
         state = next;
     }
     register.copy_from_slice(&state);
@@ -6939,7 +6963,8 @@ mod tests {
             let coefficients = message.words();
             for block in 0..plan.dimension() / TABLE_REMAINDER_BLOCK_BITS {
                 let degree = block * TABLE_REMAINDER_BLOCK_BITS;
-                let packed = packed_message_block(&plan, coefficients, degree);
+                let packed =
+                    packed_message_window(&plan, coefficients, degree, TABLE_REMAINDER_BLOCK_BITS);
                 for offset in 0..TABLE_REMAINDER_BLOCK_BITS {
                     assert_eq!(
                         (packed >> offset) & 1 == 1,
