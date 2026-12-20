@@ -37,6 +37,10 @@ pub enum Carrier {
     U128,
     U128Tables,
     Wide,
+    U16,
+    U16Tables,
+    U32,
+    U32Tables,
 }
 
 // Wide carriers require a const modulus. Check the presentation against the
@@ -83,8 +87,10 @@ impl Cell {
         use Carrier::*;
         match self.m {
             1 => vec![Fp],
-            8 => vec![U64, U128, U64Tables, U128Tables, Wide, Byte],
-            16 => vec![U64, U128, U64Tables, U128Tables, Wide],
+            8 => vec![
+                U64, U128, U64Tables, U128Tables, Wide, Byte, U16, U16Tables, U32, U32Tables,
+            ],
+            16 => vec![U64, U128, U64Tables, U128Tables, Wide, U32, U32Tables],
             32 => vec![U64, U128, Wide],
             _ => unreachable!(),
         }
@@ -143,6 +149,24 @@ impl Cell {
                 _ => Err("expected prime field".into()),
             },
             Carrier::Byte => run!(Gf256::<Poly11d>::new(0)),
+            Carrier::U16 | Carrier::U16Tables => {
+                let field = Gf2mField_::<u16>::new(self.m, self.modulus.try_into()?);
+                let field = if matches!(carrier, Carrier::U16Tables) {
+                    field.with_tables()
+                } else {
+                    field
+                };
+                run!(field.zero())
+            }
+            Carrier::U32 | Carrier::U32Tables => {
+                let field = Gf2mField_::<u32>::new(self.m, self.modulus.try_into()?);
+                let field = if matches!(carrier, Carrier::U32Tables) {
+                    field.with_tables()
+                } else {
+                    field
+                };
+                run!(field.zero())
+            }
             Carrier::U64 => run!(runtime().zero()),
             Carrier::U64Tables => run!(runtime().with_tables().zero()),
             Carrier::U128 => run!(wide_word().zero()),
@@ -279,4 +303,33 @@ pub fn generate<F: FieldIdentity>(cell: Cell, witness: F, mut seed: u64) -> Fiel
         }
     }
     product
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_runtime_carriers_follow_supported_degrees() {
+        for field in ["2^8", "2^16", "2^32"] {
+            let cell = Cell::parse(field, "16", "dense").unwrap();
+            let names: Vec<_> = cell
+                .carriers()
+                .into_iter()
+                .map(|carrier| format!("{carrier:?}"))
+                .collect();
+            for (name, max_degree) in [
+                ("U16", Gf2mField_::<u16>::MAX_DEGREE),
+                ("U32", Gf2mField_::<u32>::MAX_DEGREE),
+            ] {
+                let eligible = cell.m <= max_degree;
+                assert_eq!(names.iter().any(|arm| arm == name), eligible, "{field}");
+                assert_eq!(
+                    names.contains(&format!("{name}Tables")),
+                    eligible && cell.m <= 16,
+                    "{field} {name}Tables"
+                );
+            }
+        }
+    }
 }
