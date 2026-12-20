@@ -19,7 +19,9 @@ pub(crate) mod packed_powers;
 pub mod panel_gemm;
 pub mod ple;
 pub mod poly;
+pub mod poly_factor;
 pub mod poly_interpolate;
+mod poly_mod;
 #[cfg(all(feature = "simd", not(verify_lean)))]
 mod prime_panels;
 pub mod resources;
@@ -62,6 +64,7 @@ pub use modulus_select::{
 pub use ntt::ntt_inplace;
 pub use ple::{Permutation, Ple};
 pub use poly::FieldPoly;
+pub use poly_factor::{factor, factor_with_seed, PolynomialFactor, PolynomialFactorization};
 pub use poly_interpolate::{
     formal_derivative, interpolate, interpolate_auto, interpolate_fast, InterpolationError,
     INTERPOLATE_THRESHOLD,

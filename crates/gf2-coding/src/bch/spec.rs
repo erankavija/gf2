@@ -459,6 +459,40 @@ pub type DenseBchCode<X> =
 /// assert_eq!(received, codeword);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
+///
+/// # Factoring the generator
+///
+/// The binary cyclotomic cosets represented by 1, 3 and 5 modulo 63
+/// cover the six consecutive defining exponents. Each coset gives a
+/// degree-six minimal polynomial over GF(2). Factoring over the extension
+/// GF(2^6) would split these into linear factors.
+///
+/// ```
+/// use gf2_coding::bch::{BinaryBchCode, DesignedDistance};
+/// use gf2_core::field::{extension::minimal_polynomial, factor, FieldPoly, FiniteFieldExt};
+/// use gf2_core::gfp::Fp;
+///
+/// let code = BinaryBchCode::<u64>::primitive_narrow_sense_auto(6, DesignedDistance::try_from(7)?)?;
+/// let result = factor(code.generator())?;
+/// let mut expected = Vec::new();
+/// for i in [1, 3, 5] {
+///     let polynomial = minimal_polynomial(code.extension(), &code.root().pow(i))?;
+///     assert_eq!(polynomial.degree(), Some(6));
+///     expected.push(polynomial);
+/// }
+/// expected.sort_by_key(|f| f.iter().map(|x| x.value()).collect::<Vec<_>>());
+///
+/// assert_eq!(result.unit, Fp::<2>::new(1));
+/// assert_eq!(result.factors.len(), expected.len());
+/// let mut product = FieldPoly::constant(result.unit);
+/// for (term, minimal) in result.factors.iter().zip(expected) {
+///     assert_eq!(term.multiplicity.get(), 1);
+///     assert_eq!(term.polynomial, minimal);
+///     product = &product * &term.polynomial;
+/// }
+/// assert_eq!(&product, code.generator());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 pub type BinaryBchCode<V = u64> = BchCode<BinaryPrimeExt<V>, BitVec, BitMatrix>;
 
 impl<X, S, M> BchCode<X, S, M>
