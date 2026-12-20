@@ -1,8 +1,7 @@
 # Engineering contract for gf2
 
-This is the canonical guidance for human and automated contributors. Its rules
-apply recursively under `@/inv/document-placement`, and `CLAUDE.md` is a symlink to
-this file.
+This guidance applies recursively to all contributors under
+`@/inv/document-placement`. `CLAUDE.md` is a symlink to this file.
 
 ## Mission
 
@@ -158,6 +157,7 @@ mechanical documentation check resolves.
 - **shared-test-contracts** — Tests assert observable semantics; literal inventories live in one canonical suite per stable external contract. Every implementation of a shared field, codec, modem, pipeline, or kernel interface runs the same behavioral conformance suite.
 - **accelerator-safe-fallback** — Unsupported SIMD or GPU capabilities and recoverable accelerator resource failures select a tested safe fallback; fatal kernel or driver failures remain explicit.
 - **semantic-types** — Every identity, constrained token, closed vocabulary, and protocol sentinel has one canonical semantic type; raw strings exist only at parsing and serialization boundaries.
+- **pre-1-0-api-evolution** — Before 1.0, public APIs may change incompatibly without individual owner approval. Prefer the best current design over source compatibility. Migrate all repository consumers, tests and documentation in the same change. Preserve mathematical correctness, standards conformance and explicitly promised behavior.
 - **canonical-cutover** — Superseded aliases, fields, and representations are removed after cutover; compatibility code is allowed only in a named, versioned migration boundary with a tracked removal condition.
 - **unsafe-kernel-isolation** — Production unsafe code is isolated to gf2-kernels-simd and gf2-kernels-hip, with explicit safety contracts at every unsafe boundary. The exceptions are `crates/gf2-core/src/gf2m/gf256_bytes.rs`, the byte views of `Gf256` slices, and `crates/gf2-coding/src/llr/f32_view.rs`, the `f32` views of `Llr` slices.
 - **crate-dependency-direction** — Crate dependencies point from domain orchestration toward mathematical primitives and isolated kernels; mathematical, coding-domain, simulation, and kernel layers do not acquire reverse production dependencies.
