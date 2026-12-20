@@ -78,6 +78,22 @@ impl BitPoly {
         poly
     }
 
+    /// Sums the monomials `x^e` for the supplied exponents. Repeated exponents
+    /// cancel in pairs, and the empty slice denotes zero.
+    ///
+    /// Costs O(exponents.len() + n), where n is the word count through the
+    /// largest supplied exponent.
+    pub fn from_exponents(exponents: &[usize]) -> Self {
+        let Some(&highest) = exponents.iter().max() else {
+            return Self::zero();
+        };
+        let mut words = vec![0; highest / 64 + 1];
+        for &exponent in exponents {
+            words[exponent / 64] ^= 1 << (exponent % 64);
+        }
+        Self::from_words(words)
+    }
+
     /// Borrows the canonical coefficient words in O(1).
     pub fn words(&self) -> &[u64] {
         &self.words
@@ -116,6 +132,51 @@ impl BitPoly {
     /// operations. Unequal widths use blocks of the shorter operand's width.
     pub fn mul(&self, rhs: &Self) -> Self {
         self.mul_split(rhs, ClmulSplit::structural())
+    }
+
+    /// Returns the product reduced modulo `modulus` using one multiplication
+    /// and one division.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the modulus is zero.
+    pub fn mul_mod(&self, rhs: &Self, modulus: &Self) -> Self {
+        self.mul(rhs).div_rem(modulus).1
+    }
+
+    /// Returns the square reduced modulo `modulus`, at the cost of one
+    /// [`Self::mul_mod`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the modulus is zero.
+    pub fn square_mod(&self, modulus: &Self) -> Self {
+        self.mul_mod(self, modulus)
+    }
+
+    /// Raises this polynomial to `exponent` modulo `modulus`. Exponent zero
+    /// returns `1 mod modulus`. Binary exponentiation takes one initial
+    /// reduction and O(log(exponent + 1)) modular products.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the modulus is zero.
+    pub fn pow_mod(&self, mut exponent: u128, modulus: &Self) -> Self {
+        let mut result = Self::one();
+        if exponent == 0 {
+            return result.div_rem(modulus).1;
+        }
+        let mut power = self.div_rem(modulus).1;
+        while exponent != 0 {
+            if exponent & 1 == 1 {
+                result = result.mul_mod(&power, modulus);
+            }
+            exponent >>= 1;
+            if exponent != 0 {
+                power = power.square_mod(modulus);
+            }
+        }
+        result
     }
 
     /// [`BitPoly::mul`] with its products held on the portable lane when

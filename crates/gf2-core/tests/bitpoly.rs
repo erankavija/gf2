@@ -87,6 +87,62 @@ fn packed_conversions_preserve_padding_and_value() {
 }
 
 #[test]
+fn exponents_pack_and_cancel() {
+    let poly = BitPoly::from_exponents(&[193, 65, 1, 129, 64, 0, 193, 63, 129]);
+    assert_eq!(poly.words(), &[(1 << 63) | 3, 3]);
+    assert_eq!(poly.degree(), Some(65));
+    assert_eq!(BitVec::from(&poly).len(), 66);
+    assert_eq!(BitPoly::from_exponents(&[]), BitPoly::zero());
+    assert_eq!(BitPoly::from_exponents(&[64, 64]), BitPoly::zero());
+}
+
+#[test]
+fn modular_arithmetic_matches_product_and_division() {
+    let mut seed = 0xda30ba0f;
+    for len in [0, 1, 2, 64, 65, 66, 131, 259] {
+        let a = sample(len, &mut seed);
+        let b = sample(259 - len, &mut seed);
+        for size in [1, 2, 64, 65, 66, 131, 259] {
+            let modulus = sample(size, &mut seed);
+            assert_eq!(a.mul_mod(&b, &modulus), a.mul(&b).div_rem(&modulus).1);
+            assert_eq!(a.square_mod(&modulus), a.mul(&a).div_rem(&modulus).1);
+
+            let mut expected = BitPoly::one().div_rem(&modulus).1;
+            for exponent in 0..=9 {
+                assert_eq!(a.pow_mod(exponent, &modulus), expected);
+                expected = expected.mul(&a).div_rem(&modulus).1;
+            }
+        }
+    }
+}
+
+#[test]
+fn modular_power_uses_full_u128_exponent() {
+    let x = BitPoly::from_exponents(&[1]);
+    let modulus = BitPoly::from_exponents(&[3, 0]);
+    assert_eq!(x.pow_mod(1 << 127, &modulus), BitPoly::from_exponents(&[2]));
+    assert_eq!(x.pow_mod(u128::MAX, &modulus), BitPoly::one());
+}
+
+#[test]
+#[should_panic(expected = "division by zero polynomial")]
+fn modular_product_by_zero_panics() {
+    BitPoly::zero().mul_mod(&BitPoly::one(), &BitPoly::zero());
+}
+
+#[test]
+#[should_panic(expected = "division by zero polynomial")]
+fn modular_square_by_zero_panics() {
+    BitPoly::zero().square_mod(&BitPoly::zero());
+}
+
+#[test]
+#[should_panic(expected = "division by zero polynomial")]
+fn modular_power_by_zero_panics_even_at_exponent_zero() {
+    BitPoly::zero().pow_mod(0, &BitPoly::zero());
+}
+
+#[test]
 fn product_matches_field_and_dispatched_lane() {
     let mut seed = 321;
     let a = sample(572, &mut seed);
