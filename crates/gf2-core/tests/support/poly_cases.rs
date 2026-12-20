@@ -169,8 +169,10 @@ fn split(out: usize) -> (usize, usize) {
     (a, out + 1 - a)
 }
 
-/// Dense products: zero, constant, rectangular, near-square, and both sides
-/// of each transform padding boundary `2^k` for `k ≤ 11`.
+/// Products: zero, constant, rectangular and near-square dense cases, and
+/// both sides of each transform padding boundary `2^k` below the transform
+/// limit: dense for `k ≤ 11`, sparse-by-dense above, up to
+/// `2^STRUCTURED_MAX_LOG2`. [`structured_products`] covers the limit itself.
 pub fn products(spec: FieldSpec) -> Vec<ProductCase> {
     let p = spec.p;
     let mut rng = spec.rng(1);
@@ -201,14 +203,29 @@ pub fn products(spec: FieldSpec) -> Vec<ProductCase> {
             shapes.push((format!("padding out={out}"), a, b));
         }
     }
-    shapes
+    let mut cases: Vec<ProductCase> = shapes
         .into_iter()
         .map(|(name, a, b)| ProductCase {
             name,
             a: rng.poly(p, a),
             b: rng.poly(p, b),
         })
-        .collect()
+        .collect();
+    let mut rng = spec.rng(12);
+    let top = spec
+        .transform_log2
+        .map_or(0, |t| t.min(STRUCTURED_MAX_LOG2 + 1));
+    for k in 12..top {
+        for out in [1usize << k, (1 << k) + 1] {
+            let (a, b) = structured_factors(&mut rng, p, out);
+            cases.push(ProductCase {
+                name: format!("structured padding out={out}"),
+                a,
+                b,
+            });
+        }
+    }
+    cases
 }
 
 /// Sparse-by-dense products whose output fills the structured transform
