@@ -10,8 +10,8 @@
 # releases the policy before unlocking.
 #
 # GF2_CCX1_CPUS is a `taskset -c` CPU list and the only pinning configuration
-# point. Its default, 6-11, is the CCX1 cores of the reference host; a host
-# without those CPUs sets it to one core complex of its own.
+# point. The default takes one thread per core in one shared L3 group
+# within the inherited affinity.
 #
 # --full-host holds the same canonical mutex but deliberately omits taskset.
 # Use it for a benchmark whose named configuration requires the full processor;
@@ -52,8 +52,7 @@ fi
 LOCK_FILE="${GF2_CCX1_LOCK:-/tmp/gf2-ccx1.lock}"
 test -f "$LOCK_FILE" || touch "$LOCK_FILE"
 
-cpus=${GF2_CCX1_CPUS:-6-11}
-PIN=(taskset -c "$cpus")
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if [[ "${1:-}" == "--full-host" ]]; then
   shift
   test "$#" -gt 0 || {
@@ -62,9 +61,16 @@ if [[ "${1:-}" == "--full-host" ]]; then
   }
   PIN=()
   cpus=''
+else
+  cpus=${GF2_CCX1_CPUS:-}
+  if [[ -z $cpus ]]; then
+    root=$(git -C "$here" rev-parse --show-toplevel)
+    cpus=$(python3 "$root/experiments/common/bench_topology.py" group)
+  fi
+  export GF2_CCX1_CPUS="$cpus"
+  PIN=(taskset -c "$cpus")
 fi
 
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=dev/scripts/with-held-clock.sh
 source "$here/with-held-clock.sh"
 

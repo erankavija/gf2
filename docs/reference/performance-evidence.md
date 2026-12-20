@@ -81,10 +81,10 @@ of the CPU set. The client and native library options are defined by the
   `LayeredConfig` with cap $25$ (SIMD none and AVX2).
 - **Harness:** [`experiments/aff3ct-ldpc-gaps`](../../experiments/aff3ct-ldpc-gaps/README.md),
   with `aff3ct-fast-bench` and `gf2-fast-bench` as the two arms, both built with
-  `-C target-cpu=native`. Cells are workers, batch and pinning
-  $\in \{(1,1), (1,8), (1,16), (12,8), (12,16), (24,16)\}$ pinned and
-  $(12,16), (24,16)$ unpinned; a run whose batch is not whole native waves of its
-  decoder is skipped.
+  `-C target-cpu=native`. For $P$ available physical cores and $T$ logical CPUs,
+  pinned (workers, batch) cells are $(1,1)$, $(1,8)$, $(1,16)$, $(P,8)$,
+  $(P,16)$ and $(T,16)$. The last two also run unpinned. The harness merges
+  duplicate cells and skips batches that cannot fill whole native waves.
 - **Output:** the host line, the SHA-256 of both executables and of AFF3CT's
   static library, then per code a table of frames per second, information
   throughput, frame errors and iteration cap per decoder, and the ratio of best
@@ -175,7 +175,9 @@ of the CPU set. The client and native library options are defined by the
 - **gf2 path:** rate-matched encoding per `@/citation/ThreeGpp2017` from $k$
   information bits to $n$ transmitted bits in `BitVec` form, redundancy version
   $0$, one bit per symbol, built `-C target-cpu=native`, at the worker counts
-  `ENCODE_COMPARE_WORKERS` lists (default one and twelve). Every configuration
+  `ENCODE_COMPARE_WORKERS` lists. The default uses one worker and one per
+  available physical core. Counts above the available logical CPU count
+  are skipped. Every configuration
   passes a bit-exact equivalence gate, and a cell where AFF3CT derives another
   base graph or lifting size is reported and skipped; whole consumer, warm.
 - **Harness:** [`experiments/encode-compare`](../../experiments/encode-compare/README.md).
@@ -242,7 +244,7 @@ of the CPU set. The client and native library options are defined by the
 - **Command:**
 
   ```sh
-  GF256_BASELINE_PREFIX="$GF2_EXT_ROOT/6c6b09b1/prefix" GF256_BASELINE_CORE=8 \
+  GF256_BASELINE_PREFIX="$GF2_EXT_ROOT/6c6b09b1/prefix" \
       bash experiments/gf256-baselines/run.sh
   ```
 
@@ -294,7 +296,7 @@ of the CPU set. The client and native library options are defined by the
   host name, CPU model, kernel, governor, source revision, a dirty-source flag
   and the compiler version. The harness prints no executable digest and
   computes no ratio, dispersion or interval; the wrapper pins the command to
-  the CPUs in `GF2_CCX1_CPUS` (default `6-11`) and refuses outside a window.
+  the CPUs in `GF2_CCX1_CPUS` (default one shared L3 group) and refuses outside a window.
 - **Procedure:** a fresh process per execution, five executions
   (`--execution 1` to `--execution 5`) appended to one CSV, each recording a
   different fixture start. A backend's pooled rate at a size is its matrices

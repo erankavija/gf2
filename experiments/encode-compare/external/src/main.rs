@@ -1,7 +1,8 @@
 //! `encode-compare nr` times gf2's NR rate-matched encoder against srsRAN's
 //! and AFF3CT's on the cells of [`encode_compare::nr::NR_CELLS`] and prints one
-//! table row per cell, worker count and arm; `ENCODE_COMPARE_WORKERS` (default
-//! `1,12`) lists the worker counts. `encode-compare bch` times gf2's DVB-T2
+//! table row per cell, worker count and arm. `ENCODE_COMPARE_WORKERS` overrides
+//! the default of one worker and one per available physical core.
+//! `encode-compare bch` times gf2's DVB-T2
 //! BCH encoder against bchlib's on [`encode_compare::bch::BCH_CELLS`] at one
 //! worker. Before timing, every arm must reproduce gf2's codewords for all
 //! the cell's messages; an arm that does not, or whose library derives
@@ -263,15 +264,22 @@ impl<B: Copy + Default + 'static> Drop for Aff3ctArm<B> {
 }
 
 fn workers() -> Vec<usize> {
-    std::env::var("ENCODE_COMPARE_WORKERS")
-        .unwrap_or_else(|_| "1,12".to_owned())
-        .split(',')
-        .map(|w| {
-            w.trim()
-                .parse()
-                .expect("ENCODE_COMPARE_WORKERS lists worker counts")
-        })
-        .collect()
+    let root = experiments_common::RepositoryRoot::containing(std::path::Path::new("."))
+        .expect("run encode-compare nr inside the repository");
+    let script = "experiments/common/bench_topology.py".parse().unwrap();
+    let plan = std::process::Command::new("python3")
+        .arg(root.resolve(&script))
+        .arg("nr")
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .expect("run the CPU selector");
+    if !plan.status.success() {
+        std::process::exit(2);
+    }
+    let text = String::from_utf8(plan.stdout).expect("ASCII CPU and worker lists");
+    let (cpus, counts) = text.trim().split_once(' ').expect("CPU and worker lists");
+    println!("# CPU affinity {cpus}, workers {counts}");
+    counts.split(',').map(|w| w.parse().unwrap()).collect()
 }
 
 /// Checks `make`'s arm against the cell's expected codewords.
@@ -305,6 +313,7 @@ fn nr() {
         "generic"
     };
     println!("# host: {}", host_description());
+    let workers = workers();
     println!(
         "# srsRAN encoder backend: {srsran_backend}; AFF3CT Encoder_LDPC_QC_fast + Puncturer_5G"
     );
@@ -411,7 +420,7 @@ fn nr() {
             );
         }
 
-        for &w in &workers() {
+        for &w in &workers {
             let gf2 = frames_per_second(w, MESSAGES, || {
                 Box::new(Gf2NrArm::new(code.clone(), messages.clone()))
             });

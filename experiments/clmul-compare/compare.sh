@@ -4,7 +4,7 @@
 # Environment: GF2_GF2X_ROOT names a directory of gf2x install prefixes, each
 # a `prefix-<configuration>` subdirectory (for example prefix-tuned and
 # prefix-native); the table reports gf2x's fastest configuration per size.
-# CLMUL_COMPARE_CPU names the one core the measurements run on (default 8).
+# CLMUL_COMPARE_CPU names the one core the measurements run on.
 #
 # The script builds the comparison binary once per gf2x prefix with
 # target-cpu=native, then re-runs itself under `ccx1-bench-flock.sh`,
@@ -19,7 +19,6 @@ cd "$repo"
 flock="$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
 : "${GF2_GF2X_ROOT:?GF2_GF2X_ROOT must name the directory of gf2x prefixes}"
 export GF2_GF2X_ROOT
-cpu="${CLMUL_COMPARE_CPU:-8}"
 manifest="$here/external/Cargo.toml"
 build="$repo/target/clmul-compare/build"
 
@@ -36,6 +35,7 @@ if [[ "${1:-}" != --measure ]]; then
     exec "$flock" bash "$here/compare.sh" --measure
 fi
 
+cpu=${CLMUL_COMPARE_CPU:-$(python3 "$repo/experiments/common/bench_topology.py" core)}
 out="$repo/target/clmul-compare"
 mkdir -p "$out"
 raw="$out/$(date -u +%Y%m%dT%H%M%SZ).tsv"

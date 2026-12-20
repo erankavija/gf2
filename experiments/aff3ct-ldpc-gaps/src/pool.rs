@@ -68,15 +68,20 @@ pub fn pin_current_thread(cpu: u32) -> Result<Vec<u32>, String> {
         .collect())
 }
 
-/// The host's logical CPUs one per physical core first: every core's lowest
-/// CPU, cores by ascending CPU, then every core's second SMT thread, and so on.
+/// The inherited affinity ordered by physical core, taking each core's lowest
+/// allowed CPU before any second SMT thread.
 ///
 /// # Errors
 ///
-/// Returns an error when sysfs does not describe the CPU topology.
+/// Returns an error when the topology or process affinity is unavailable.
 pub fn physical_first_cpus() -> Result<Vec<u32>, String> {
-    let topology = tuning_campaign_support::host::CpuTopology::observe()
+    let mut topology = tuning_campaign_support::host::CpuTopology::observe()
         .map_err(|error| format!("cannot read the CPU topology: {error}"))?;
+    let affinity = tuning_campaign_support::host::CpuAffinity::observe()
+        .map_err(|error| format!("cannot read the CPU affinity: {error}"))?;
+    topology
+        .cpus
+        .retain(|cpu| affinity.cpus().contains(&cpu.cpu));
     Ok(physical_first(topology.physical_cores()))
 }
 
@@ -238,12 +243,10 @@ mod tests {
     }
 
     #[test]
-    fn the_host_order_is_a_permutation_of_its_cpus() {
+    fn the_worker_order_is_a_permutation_of_the_inherited_affinity() {
         let mut order = physical_first_cpus().expect("topology");
-        let observed = tuning_campaign_support::host::CpuTopology::observe().expect("topology");
         order.sort_unstable();
-        let cpus: Vec<u32> = observed.cpus.iter().map(|cpu| cpu.cpu).collect();
-        assert_eq!(order, cpus);
+        assert_eq!(order, own_cpus());
     }
 
     fn own_cpus() -> Vec<u32> {
@@ -283,20 +286,23 @@ mod tests {
     #[test]
     fn a_failing_worker_stops_the_pool_before_main() {
         let cpus: Vec<u32> = own_cpus().into_iter().take(2).collect();
+        let refusing = cpus.len() - 1;
+        let mut entered = false;
         let outcome = run(
             &cpus,
             |worker| {
-                if worker == 1 {
+                if worker == refusing {
                     Err("refused".to_owned())
                 } else {
                     Ok(())
                 }
             },
             |_, _: &mut ()| {},
-            |_| panic!("main must not run"),
+            |_| entered = true,
         );
+        assert!(!entered);
         let error = outcome.err().expect("the pool reports the failure");
-        assert!(error.contains("worker 1") && error.contains("refused"));
+        assert!(error.contains(&format!("worker {refusing}")) && error.contains("refused"));
     }
 
     #[test]

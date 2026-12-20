@@ -64,8 +64,10 @@ dev/scripts/ccx1-bench-flock.sh \
 ```
 
 The wrapper pins the command to the `taskset -c` CPU list in `GF2_CCX1_CPUS`,
-which defaults to `6-11`, the CCX1 cores of the reference host. On another
-host, set it in the queue command to one core complex of that host, for example
+which defaults to one thread per physical core in the largest available L3
+group within the inherited affinity. Equal groups favor the highest starting
+CPU. With no L3 information the wrapper selects one core. To choose another
+group, set the list in the queue command, for example
 `GF2_CCX1_CPUS=0-5 dev/scripts/ccx1-bench-flock.sh ...`.
 The output records the execution identity, fixture seeds, backends, matrix
 counts, and elapsed times. The source revision is a pointer for rebuilding.

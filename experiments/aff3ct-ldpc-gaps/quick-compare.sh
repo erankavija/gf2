@@ -72,10 +72,10 @@ aff3ct_configs=(
 )
 # "workers batch pinning"; pinned workers take one CPU of every physical core
 # before any SMT sibling, and the unpinned cells show what pinning costs or gains.
-cells=(
-    "1 1 pinned" "1 8 pinned" "1 16 pinned" "12 8 pinned" "12 16 pinned" "24 16 pinned"
-    "12 16 unpinned" "24 16 unpinned"
-)
+plan=$(python3 "$repo/experiments/common/bench_topology.py" ldpc)
+mapfile -t cells <<< "$plan"
+cpus=${cells[0]}
+cells=("${cells[@]:1}")
 
 run() {
     local side=$1 executable=$2
@@ -126,6 +126,7 @@ EOF
 
 {
     echo "host $(hostname); FER = frames with an information-bit error over the decoded frames;"
+    echo "CPU affinity in pinned worker order $cpus"
     echo "ratio = best gf2 frames/s / best AFF3CT frames/s;"
     echo "flooding ratio = the same over flooding decoders only"
     "$gf2_bin" --digests "$aff3ct_bin"
