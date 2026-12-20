@@ -54,7 +54,7 @@ fn window_cpu(cell: Cell) -> Result<u32> {
     Ok(cpu)
 }
 
-fn resume(entries: Vec<Entry>, run: &RunRecord) -> Samples {
+fn resume(entries: &[Entry], run: &RunRecord) -> Samples {
     let mut samples = Samples::new();
     let mut matching = false;
     for entry in entries {
@@ -65,7 +65,7 @@ fn resume(entries: Vec<Entry>, run: &RunRecord) -> Samples {
                 round,
                 result: Ok(sample),
             } if matching => {
-                samples.entry(arm).or_default()[round] = Some(sample);
+                samples.entry(arm.clone()).or_default()[*round] = Some(*sample);
             }
             _ => {}
         }
@@ -100,7 +100,7 @@ fn start(cell: Cell, data: &[u8], arms: &Arms, path: &Path) -> Result<(Execution
         return Err("measurement requires a release build".into());
     }
     let mut log = ExecutionLog::open(path)?;
-    let samples = resume(ExecutionLog::read(path)?, &run);
+    let samples = resume(&ExecutionLog::read(path)?, &run);
     log.append(&Entry::Start {
         run: Box::new(run),
         configuration,
@@ -180,6 +180,23 @@ fn report(arms: &Arms, samples: &Samples, valid: &BTreeSet<String>) -> Result<()
     Ok(())
 }
 
+fn pending(valid: &BTreeSet<String>, samples: &Samples) -> Vec<(String, usize)> {
+    let mut order: Vec<_> = valid.iter().collect();
+    let mut batches = Vec::new();
+    for round in 0..ROUNDS {
+        for &name in &order {
+            if samples
+                .get(name)
+                .is_none_or(|series| series[round].is_none())
+            {
+                batches.push((name.clone(), round));
+            }
+        }
+        order.rotate_left(1);
+    }
+    batches
+}
+
 fn compare(cell: Cell, dir: &Path, args: &[String]) -> Result<()> {
     let arms = flint::configurations(cell, dir);
     let data = cell.inputs();
@@ -201,38 +218,33 @@ fn compare(cell: Cell, dir: &Path, args: &[String]) -> Result<()> {
     }
     let (mut log, mut samples) = start(cell, &data, &arms, Path::new(path))?;
     let mut valid = validate(cell, &data, &arms, Some(&mut log))?;
-    let mut order: Vec<_> = valid.iter().cloned().collect();
-    if order.is_empty() {
+    if valid.is_empty() {
         return Err("no valid configurations".into());
     }
-    for round in 0..ROUNDS {
-        for name in &order {
-            let series = samples.entry(name.clone()).or_default();
-            if !valid.contains(name) || series[round].is_some() {
-                continue;
-            }
-            if budget == 0 {
-                println!("batch limit reached, resume with the same command");
-                return Ok(());
-            }
-            budget -= 1;
-            let result = measure::invoke(cell, &arms[name], &data, true)
-                .and_then(|bytes| Sample::parse(&bytes))
-                .map_err(|e| e.to_string());
-            match &result {
-                Ok(sample) => series[round] = Some(*sample),
-                Err(message) => {
-                    eprintln!("{name} round={round} {message}");
-                    valid.remove(name);
-                }
-            }
-            log.append(&Entry::Batch {
-                arm: name.clone(),
-                round,
-                result,
-            })?;
+    for (name, round) in pending(&valid, &samples) {
+        if !valid.contains(&name) {
+            continue;
         }
-        order.rotate_left(1);
+        if budget == 0 {
+            println!("batch limit reached, resume with the same command");
+            return Ok(());
+        }
+        budget -= 1;
+        let result = measure::invoke(cell, &arms[&name], &data, true)
+            .and_then(|bytes| Sample::parse(&bytes))
+            .map_err(|e| e.to_string());
+        match &result {
+            Ok(sample) => samples.entry(name.clone()).or_default()[round] = Some(*sample),
+            Err(message) => {
+                eprintln!("{name} round={round} {message}");
+                valid.remove(&name);
+            }
+        }
+        log.append(&Entry::Batch {
+            arm: name,
+            round,
+            result,
+        })?;
     }
     report(&arms, &samples, &valid)?;
     if valid.len() != arms.len() {
@@ -270,6 +282,87 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     use gf2_core::gfp::Fp;
+
+    fn run_record() -> RunRecord {
+        RunRecord::observe(
+            &RepositoryRoot::containing(Path::new(".")).unwrap(),
+            Sha256Digest::of(b"test"),
+            1,
+            RngIdentity {
+                algorithm: RngAlgorithm::SplitMix64,
+                version: "test".into(),
+            },
+        )
+        .unwrap()
+    }
+
+    fn start_entry(run: &RunRecord) -> Entry {
+        Entry::Start {
+            run: Box::new(run.clone()),
+            configuration: Value::Null,
+        }
+    }
+
+    #[test]
+    fn resume_one_batch_rotates_through_unseen_slots_then_retries() {
+        let run = run_record();
+        let valid = BTreeSet::from(["a".into(), "b".into()]);
+        let mut entries = Vec::new();
+        for _ in 0..3 {
+            for round in 0..ROUNDS {
+                let expected = if round % 2 == 0 {
+                    ["a", "b"]
+                } else {
+                    ["b", "a"]
+                };
+                for name in expected {
+                    entries.push(start_entry(&run));
+                    let samples = resume(&entries, &run);
+                    let first = pending(&valid, &samples).into_iter().next().unwrap();
+                    assert_eq!((first.0.as_str(), first.1), (name, round));
+                    entries.push(Entry::Batch {
+                        arm: first.0,
+                        round,
+                        result: Err("timeout".into()),
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resume_keeps_first_success_and_scopes_failures_to_run_identity() {
+        let run = run_record();
+        let mut other = run.clone();
+        other.identity.seed += 1;
+        let sample = |calls: u64| {
+            let elapsed = TARGET.as_nanos() as u64;
+            Sample::parse(&[elapsed.to_le_bytes(), calls.to_le_bytes()].concat()).unwrap()
+        };
+        let batch = |arm: &str, result| Entry::Batch {
+            arm: arm.into(),
+            round: 0,
+            result,
+        };
+        let entries = [
+            start_entry(&run),
+            batch("a", Err("timeout".into())),
+            batch("b", Ok(sample(4))),
+            start_entry(&other),
+            batch("a", Ok(sample(4))),
+            batch("c", Err("timeout".into())),
+            start_entry(&run),
+            batch("b", Ok(sample(8))),
+            batch("b", Err("timeout".into())),
+        ];
+        let samples = resume(&entries, &run);
+        assert_eq!(samples["b"][0].unwrap().ns(), sample(4).ns());
+        let valid = BTreeSet::from(["a".into(), "b".into(), "c".into()]);
+        let work = pending(&valid, &samples);
+        assert_eq!(work.len(), ROUNDS * valid.len() - 1);
+        assert_eq!(work[0], ("c".into(), 0));
+        assert_eq!(work.last().unwrap(), &("a".into(), 0));
+    }
 
     #[test]
     fn seven_repeated_uses_every_multiplicity_and_a_nontrivial_unit() {
