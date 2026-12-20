@@ -14,7 +14,11 @@ fn run(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     let cell = FastCell::parse(args)?;
     let workload = cell.load()?;
     let (n, k) = (workload.manifest.n, workload.manifest.k);
-    let simd = if cell.simd == "none" { "" } else { cell.simd.as_str() };
+    let simd = if cell.simd == "none" {
+        ""
+    } else {
+        cell.simd.as_str()
+    };
     let selection = Selection::fast(&cell.kind, simd, &cell.precision);
     let prototype = Handle::build(
         &workload.alist(),
