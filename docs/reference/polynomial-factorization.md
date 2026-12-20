@@ -123,7 +123,11 @@ arguments in the single-CPU window wrapper. Use one external append-only
 log across cells. Each invocation verifies the inputs again and attempts
 at most the given positive number of new batches. The shared process runner
 bounds each check and batch separately. Resume by repeating the invocation.
-Completed batches with the same run identity are reused. The log retains
+Reuse the first successful sample per configuration and round with the same
+run identity. Attempt untried batches before retrying failed batches in order
+of their last failure, oldest first. A failed configuration waits until the
+next invocation. Only complete, verified series enter the summary.
+The log retains
 timeouts and failures, executable and linked library digests, compiler
 details, configuration, seeds and observed host facts under
 `@/inv/campaign-evidence`. A partial comparison identifies only the fastest
