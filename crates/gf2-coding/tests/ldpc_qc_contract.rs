@@ -4,7 +4,9 @@ use gf2_coding::ldpc::{
     QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::{ldpc_dvb_t2_codes, ldpc_lane_backends, DVB_T2_RATES};
+use gf2_coding::test_support::{
+    ldpc_dvb_t2_codes, ldpc_lane_backends, ldpc_zero_syndrome, DVB_T2_RATES,
+};
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, Rng, SeedableRng};
@@ -163,6 +165,10 @@ fn assert_contract(code: &LdpcCode) {
                         assert_eq!(
                             got, want,
                             "{algorithm:?}, stopping {stopping}, {backend:?}, cap {cap}"
+                        );
+                        assert_eq!(
+                            got.syndrome_check_passed,
+                            ldpc_zero_syndrome(code, &got_word)
                         );
                         assert_eq!(got_word, want_word);
                         assert_eq!(candidate.last_iterations(), got.iterations);
@@ -329,7 +335,7 @@ fn zero_cap_copies_the_current_frame_after_a_nonzero_decode() {
                 "zero cap must replace stale posteriors"
             );
             assert_eq!(got.iterations, 0);
-            assert_eq!(got.syndrome_check_passed, code.is_valid_codeword(&word));
+            assert_eq!(got.syndrome_check_passed, ldpc_zero_syndrome(&code, &word));
             for (i, llr) in frame.iter().enumerate() {
                 assert_eq!(word.get(i), llr.hard_decision());
             }
@@ -395,6 +401,37 @@ fn masked_weighted_and_permuted_blocks_follow_canonical() {
         let code = LdpcCode::from_quasi_cyclic(&qc);
         assert!(code.clone().attach_quasi_cyclic(&qc));
         assert_contract(&code);
+    }
+}
+
+#[test]
+fn a_masked_rotated_edge_contributes_no_parity() {
+    let qc = QuasiCyclicLdpc::from_circulants(
+        1,
+        3,
+        4,
+        vec![
+            QcCirculant::new(0, 0, 0),
+            QcCirculant::new(0, 1, 0),
+            QcCirculant::new(0, 2, 1).with_masked_rows(vec![3]),
+        ],
+    );
+    let code = LdpcCode::from_quasi_cyclic(&qc);
+    let mut decoder = QcDecoder::new(&code, DecoderConfig::default()).unwrap();
+    // Row 3 would wrap to variable 8. Only variable 3 decides its parity here.
+    let mut frame = vec![Llr::new(1.0); code.n()];
+    frame[8] = Llr::new(-1.0);
+    let mut word = BitVec::new();
+    for flipped in [false, true] {
+        frame[3] = Llr::new(if flipped { -1.0 } else { 1.0 });
+        let outcome = decoder.decode_codeword_into(&frame, 0, &mut word);
+        assert!(word.get(8));
+        assert_eq!(word.get(3), flipped);
+        assert_eq!(
+            outcome.syndrome_check_passed,
+            ldpc_zero_syndrome(&code, &word)
+        );
+        assert_eq!(outcome.syndrome_check_passed, !flipped);
     }
 }
 

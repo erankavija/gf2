@@ -6,7 +6,7 @@ use gf2_coding::ldpc::{
     QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::ldpc_dvb_t2_codes;
+use gf2_coding::test_support::{ldpc_dvb_t2_codes, ldpc_zero_syndrome};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
@@ -183,9 +183,14 @@ fn backends(case: &Case, config: LayeredConfig) -> Vec<LayeredDecoder> {
 
 type Observation = (Vec<i8>, BitVec, usize, bool, bool, usize);
 
-fn observe(decoder: &mut LayeredDecoder, llrs: &[Llr], cap: usize) -> Observation {
+fn observe(code: &LdpcCode, decoder: &mut LayeredDecoder, llrs: &[Llr], cap: usize) -> Observation {
     let mut word = BitVec::new();
     let outcome = decoder.decode_codeword_into(llrs, cap, &mut word);
+    assert_eq!(
+        outcome.syndrome_check_passed,
+        ldpc_zero_syndrome(code, &word)
+    );
+    assert_eq!(outcome.converged, outcome.syndrome_check_passed);
     (
         decoder.posterior().to_vec(),
         word,
@@ -208,7 +213,7 @@ fn backends_agree_on_posteriors_words_and_outcomes() {
                 for llrs in &frames {
                     let seen: Vec<Observation> = decoders
                         .iter_mut()
-                        .map(|decoder| observe(decoder, llrs, cap))
+                        .map(|decoder| observe(&case.code, decoder, llrs, cap))
                         .collect();
                     for other in &seen[1..] {
                         assert_eq!(&seen[0], other, "{} {config:?} cap {cap}", case.name);
@@ -231,8 +236,8 @@ fn a_reused_decoder_equals_a_fresh_one() {
                     fresh = fresh.with_portable_kernel();
                 }
                 assert_eq!(
-                    observe(&mut reused, llrs, 25),
-                    observe(&mut fresh, llrs, 25)
+                    observe(&case.code, &mut reused, llrs, 25),
+                    observe(&case.code, &mut fresh, llrs, 25)
                 );
             }
         }
@@ -251,7 +256,7 @@ fn cap_zero_reports_the_quantized_channel_and_its_syndrome() {
         for llrs in frames(code.n(), case.sigma, 7).iter().chain([&zero_word]) {
             for mut decoder in backends(&case, standard()) {
                 let (posterior, word, iterations, converged, passed, last) =
-                    observe(&mut decoder, llrs, 0);
+                    observe(&case.code, &mut decoder, llrs, 0);
                 let config = decoder.config();
                 let scale = config.frame_scale(llrs);
                 let expected: Vec<i8> = llrs.iter().map(|&l| config.quantize(l, scale)).collect();
@@ -260,7 +265,6 @@ fn cap_zero_reports_the_quantized_channel_and_its_syndrome() {
                     assert_eq!(word.get(i), value < 0);
                 }
                 assert_eq!((iterations, last), (0, 0));
-                assert_eq!(passed, code.is_valid_codeword(&word));
                 assert_eq!(converged, passed);
             }
         }
@@ -463,7 +467,7 @@ fn the_cap_guard_decodes_high_rate_dvb_t2_frames_the_fixed_scale_loses() {
                 (LayeredConfig::dvb_t2().with_fixed_scale(), false),
             ] {
                 for mut decoder in backends(&case, config) {
-                    let (_, word, ..) = observe(&mut decoder, &llrs, 25);
+                    let (_, word, ..) = observe(&case.code, &mut decoder, &llrs, 25);
                     assert_eq!(
                         word == codeword,
                         decodes,
@@ -473,6 +477,34 @@ fn the_cap_guard_decodes_high_rate_dvb_t2_frames_the_fixed_scale_loses() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn settling_requires_unchanged_decisions_and_satisfied_singletons() {
+    let case = Case {
+        name: "pair and singleton".into(),
+        code: LdpcCode::from_edges(2, 3, &[(0, 0), (0, 1), (1, 2)]),
+        layers: Some(vec![vec![0, 1]]),
+        sigma: 0.0,
+    };
+    let config = LayeredConfig::new(LayeredRule::Normalized { eighths: 8 }, 1.0, 31, 31, true);
+    for mut decoder in backends(&case, config) {
+        // The first sweep corrects the pair. Only the next one is settled.
+        let corrected = [-1.0, 3.0, 3.0].map(Llr::new);
+        for cap in [1, 4] {
+            let (_, word, iterations, _, passed, _) =
+                observe(&case.code, &mut decoder, &corrected, cap);
+            assert!(passed);
+            assert_eq!(word, BitVec::zeros(3));
+            assert_eq!(iterations, cap.min(2));
+        }
+        // The same pair stays satisfied while the singleton prevents a stop.
+        let invalid = [1.0, 3.0, -3.0].map(Llr::new);
+        let (_, word, iterations, _, passed, _) = observe(&case.code, &mut decoder, &invalid, 4);
+        assert!(!passed);
+        assert_eq!(word, BitVec::from_bools(&[false, false, true]));
+        assert_eq!(iterations, 4);
     }
 }
 
@@ -499,15 +531,15 @@ fn termination_case(case: &Case) {
     for early in [true, false] {
         let config = LayeredConfig::new(LayeredRule::Normalized { eighths: 6 }, 4.0, 31, 31, early);
         for mut decoder in backends(case, config) {
-            let (_, word, iterations, converged, passed, _) = observe(&mut decoder, &clean, 10);
+            let (_, word, iterations, converged, passed, _) =
+                observe(&case.code, &mut decoder, &clean, 10);
             assert_eq!(word, codeword, "{}", case.name);
             assert!(converged && passed);
             assert_eq!(iterations, if early { 1 } else { 10 });
 
-            let (_, word, iterations, converged, passed, _) =
-                observe(&mut decoder, undecodable, 10);
+            let (_, _, iterations, converged, passed, _) =
+                observe(&case.code, &mut decoder, undecodable, 10);
             assert_eq!(iterations, 10);
-            assert_eq!(passed, case.code.is_valid_codeword(&word));
             assert!(!converged && !passed);
         }
     }
@@ -542,13 +574,14 @@ fn rate_matched_nr_frames_decode_to_their_messages() {
             let prepared = code.prepare_llrs(&received);
             let observed: Vec<Observation> = backends(&case, standard())
                 .iter_mut()
-                .map(|decoder| observe(decoder, &prepared, 25))
+                .map(|decoder| observe(&case.code, decoder, &prepared, 25))
                 .collect();
             for other in &observed[1..] {
                 assert_eq!(&observed[0], other, "{}", case.name);
             }
             let (_, word, _, converged, _, _) = &observed[0];
             assert!(converged, "{}", case.name);
+            assert!((params.target_k..params.full_k).all(|column| !word.get(column)));
             assert_eq!(code.extract_message(word), message, "{}", case.name);
         }
     }
@@ -642,7 +675,7 @@ fn decodes_random_codewords(name: &str, code: &LdpcCode, config: LayeredConfig, 
     {
         let seen: Vec<Observation> = backends(&case, config)
             .iter_mut()
-            .map(|decoder| observe(decoder, llrs, 25))
+            .map(|decoder| observe(&case.code, decoder, llrs, 25))
             .collect();
         for other in &seen[1..] {
             assert_eq!(&seen[0], other, "{name} {config:?}");

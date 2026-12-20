@@ -172,6 +172,16 @@ pub fn selected_encode_kernel() -> &'static str {
     crate::bch::encode::selected_encode_kernels()
 }
 
+/// Zero-syndrome oracle for LDPC decoders, using the full Tanner product
+/// on the hard decisions in mother-code order.
+///
+/// # Panics
+///
+/// Panics if `word` does not have the mother code's length.
+pub fn ldpc_zero_syndrome(code: &LdpcCode, word: &BitVec) -> bool {
+    code.tanner_matrix().matvec(word).count_ones() == 0
+}
+
 /// The lane backends an LDPC batch suite pins: [`LaneBackend::Portable`]
 /// and, in a build with the `simd` cargo feature, [`LaneBackend::Avx2`].
 ///

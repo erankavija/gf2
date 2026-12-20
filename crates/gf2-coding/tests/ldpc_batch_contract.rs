@@ -16,7 +16,7 @@ use gf2_coding::ldpc::{
     LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::ldpc_lane_backends;
+use gf2_coding::test_support::{ldpc_lane_backends, ldpc_zero_syndrome};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
@@ -256,6 +256,11 @@ fn assert_route_equals_single_frame(route: Route, case: &Case) {
                     );
                 }
                 for (f, (got, expected)) in got.iter().zip(&expected).enumerate() {
+                    assert_eq!(
+                        got.outcome.syndrome_check_passed,
+                        ldpc_zero_syndrome(code, &got.codeword),
+                        "frame {f} of {size}, {label}"
+                    );
                     assert_frame_eq(got, expected, format_args!("frame {f} of {size}, {label}"));
                 }
             }
@@ -477,9 +482,12 @@ fn nr_rate_matched(base_graph: u8, n: usize, k: usize, sigma: f64) -> Case {
         .map(|frame| code.prepare_llrs(frame))
         .collect();
     for frame in &frames {
-        let count = |value: f32| frame.iter().filter(|llr| llr.value() == value).count();
-        assert!(count(0.0) >= params.num_punctured_systematic);
-        assert!(count(FILLER_LLR) >= params.num_shortened);
+        assert!(frame[..params.num_punctured_systematic]
+            .iter()
+            .all(|llr| llr.value() == 0.0));
+        assert!(frame[params.target_k..params.full_k]
+            .iter()
+            .all(|llr| llr.value() == FILLER_LLR));
     }
     Case {
         code: code.mother_code().clone(),
@@ -684,6 +692,33 @@ macro_rules! qc_route_suite {
 qc_route_suite!(avx2_qc_route, Route::Qc(LaneBackend::Avx2));
 // The forced fallback of a host without the kernel.
 qc_route_suite!(portable_qc_route, Route::Qc(LaneBackend::Portable));
+
+#[test]
+fn each_active_mask_keeps_the_passing_lanes_frozen() {
+    let code = LdpcCode::from_edges(2, 65, &[(0, 0), (0, 63), (1, 64)]);
+    let mut valid = vec![Llr::new(1.0); code.n()];
+    valid[0] = Llr::new(-1.0);
+    valid[63] = Llr::new(-1.0);
+    let mut invalid = valid.clone();
+    invalid[64] = Llr::new(-1.0); // A singleton with no incoming check message.
+    let inputs = [valid.as_slice(), invalid.as_slice()];
+    for backend in ldpc_lane_backends() {
+        let config = DecoderConfig::new(DecoderAlgorithm::MinSum, true);
+        let mut decoder = Route::Lane(backend).decoder(&code, config, 4);
+        let lanes = decoder.batch_granularity();
+        assert_eq!(decoder.batch_route(lanes), BatchRoute::Lane(backend));
+        for active in 0..1usize << lanes {
+            let frames: Vec<_> = (0..lanes).map(|lane| inputs[active >> lane & 1]).collect();
+            for (frame, result) in frames.iter().zip(batch_results(&mut decoder, &frames)) {
+                let expected = BitVec::from_bools(&Llr::hard_decision_batch(frame));
+                let passed = ldpc_zero_syndrome(&code, &expected);
+                assert_eq!(result.codeword, expected);
+                assert_eq!(result.outcome.syndrome_check_passed, passed);
+                assert_eq!(result.outcome.iterations, if passed { 1 } else { 4 });
+            }
+        }
+    }
+}
 
 /// A decoder of the (96, 48) code of [`regular_edges`] under selectors that
 /// open the lane route for every wave, on the backend of the build and host.
