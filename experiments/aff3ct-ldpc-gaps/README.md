@@ -171,3 +171,27 @@ through the exported AList. Each step
 writes a log with host, CPU list, load and executable digests under `target/`;
 [dvb-t2-r12-tables.py](dvb-t2-r12-tables.py) projects those logs into tables
 whose rows name their log lines, with 95% Wilson score intervals.
+
+### Fixed-wave diagnostics
+
+`fixed-wave-cost.sh` runs the diagnostics for @/issue/f768c925 under
+`dev/scripts/ccx1-bench-flock.sh`. It reads recorded bundles from
+`GF2_LDPC_INPUT_ROOT` and writes `execution.jsonl` under
+`target/aff3ct-ldpc-gaps/fixed-wave-cost/`. `fixed-wave-cost --indication OUT_DIR`
+selects the shorter indication settings and a separate output directory.
+
+One pinned worker times three arms in rotating order on the same recorded
+frames. The arms use recorded order, a retrospective grouping by observed
+iteration count, and recorded order at a zero iteration cap. The first two
+arms retain fixed waves and must agree on per-frame decisions and outcomes.
+The report gives exact wave counts, raw paired timings and bootstrap intervals
+for both timing ratios. The estimated time attributed to terminated lanes uses
+a constant-cost model calibrated against the zero-cap arm. Its share interval
+reflects timing uncertainty under that model. Syndrome scanning may vary with
+the active lanes and with the terminal decisions, and the retrospective arm
+excludes the cost of constructing its grouping. Isolating the policy cost
+and measuring a replacement's net savings require a matched intervention.
+
+The log records the executable identity, configuration, input manifests, host,
+selected CPU and lane backend. A rerun resumes after completed bundles and
+refuses a different run identity or configuration.

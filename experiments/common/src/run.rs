@@ -15,6 +15,8 @@ use crate::repository::RepositoryRoot;
 pub enum RngAlgorithm {
     ChaCha20,
     SplitMix64,
+    /// xoshiro256** seeded through SplitMix64.
+    Xoshiro256StarStar,
 }
 
 /// Random-number generator implementation of a run.
@@ -281,6 +283,19 @@ fn invalid_cpu_data(message: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rng_identity_preserves_existing_algorithm_spellings() {
+        for (spelling, algorithm) in [
+            ("cha_cha20", RngAlgorithm::ChaCha20),
+            ("split_mix64", RngAlgorithm::SplitMix64),
+        ] {
+            let json = serde_json::json!({"algorithm": spelling, "version": "test"});
+            let record: RngIdentity = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(record.algorithm, algorithm);
+            assert_eq!(serde_json::to_value(record).unwrap(), json);
+        }
+    }
 
     fn processor(index: u32, core: u32) -> String {
         format!(

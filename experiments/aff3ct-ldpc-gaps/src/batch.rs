@@ -143,6 +143,12 @@ impl BatchWorker {
         &self.decoder
     }
 
+    /// Outcomes of the last batch, in frame order.
+    #[must_use]
+    pub fn outcomes(&self) -> &[DecodeOutcome] {
+        &self.outcomes
+    }
+
     /// Bytes of the decoder's lane workspace.
     #[must_use]
     pub fn workspace_bytes(&self) -> usize {
