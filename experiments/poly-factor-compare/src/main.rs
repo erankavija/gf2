@@ -22,7 +22,15 @@ use flint::{Arm, Arms};
 use measure::{Sample, ROUNDS};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
-type Samples = BTreeMap<String, [Option<Sample>; ROUNDS]>;
+type Samples = BTreeMap<String, [Slot; ROUNDS]>;
+
+#[derive(Clone, Copy, Default)]
+enum Slot {
+    #[default]
+    Unseen,
+    Failed(usize),
+    Complete(Sample),
+}
 
 #[derive(Serialize, Deserialize)]
 enum Entry {
@@ -57,15 +65,17 @@ fn window_cpu(cell: Cell) -> Result<u32> {
 fn resume(entries: &[Entry], run: &RunRecord) -> Samples {
     let mut samples = Samples::new();
     let mut matching = false;
-    for entry in entries {
+    for (position, entry) in entries.iter().enumerate() {
         match entry {
             Entry::Start { run: old, .. } => matching = run.identity == old.identity,
-            Entry::Batch {
-                arm,
-                round,
-                result: Ok(sample),
-            } if matching => {
-                samples.entry(arm.clone()).or_default()[*round] = Some(*sample);
+            Entry::Batch { arm, round, result } if matching => {
+                let slot = &mut samples.entry(arm.clone()).or_default()[*round];
+                if !matches!(slot, Slot::Complete(_)) {
+                    *slot = match result {
+                        Ok(sample) => Slot::Complete(*sample),
+                        Err(_) => Slot::Failed(position),
+                    };
+                }
             }
             _ => {}
         }
@@ -159,11 +169,26 @@ fn validate(
     Ok(valid)
 }
 
-fn report(arms: &Arms, samples: &Samples, valid: &BTreeSet<String>) -> Result<()> {
+fn complete_series(series: &[Slot; ROUNDS]) -> Option<[f64; ROUNDS]> {
+    let mut times = [0.; ROUNDS];
+    for (time, slot) in times.iter_mut().zip(series) {
+        let Slot::Complete(sample) = slot else {
+            return None;
+        };
+        *time = sample.ns();
+    }
+    Some(times)
+}
+
+fn report(arms: &Arms, samples: &Samples, valid: &BTreeSet<String>) -> Result<bool> {
     let mut fastest = [None, None];
+    let mut complete = 0;
     for name in valid {
-        let series = samples.get(name).ok_or("missing batches")?;
-        let [q1, median, q3] = measure::quartiles(series.map(|s| s.unwrap().ns()))?;
+        let Some(times) = samples.get(name).and_then(complete_series) else {
+            continue;
+        };
+        complete += 1;
+        let [q1, median, q3] = measure::quartiles(times)?;
         println!(
             "{name} median_ns={median} q1_ns={q1} q3_ns={q3} iqr_ns={}",
             q3 - q1
@@ -173,27 +198,41 @@ fn report(arms: &Arms, samples: &Samples, valid: &BTreeSet<String>) -> Result<()
             fastest[side] = Some((name, median));
         }
     }
+    if complete < arms.len() {
+        println!(
+            "partial comparison, {complete}/{} configurations complete",
+            arms.len()
+        );
+    }
     let [Some((gf2, g)), Some((flint, f))] = fastest else {
-        return Err("no matched comparison".into());
+        println!("no matched comparison");
+        return Ok(false);
     };
     println!("fastest verified {gf2} {flint} FLINT/gf2={}", f / g);
-    Ok(())
+    Ok(complete == arms.len())
 }
 
 fn pending(valid: &BTreeSet<String>, samples: &Samples) -> Vec<(String, usize)> {
     let mut order: Vec<_> = valid.iter().collect();
     let mut batches = Vec::new();
+    let mut retries = BTreeMap::new();
     for round in 0..ROUNDS {
         for &name in &order {
-            if samples
+            match samples
                 .get(name)
-                .is_none_or(|series| series[round].is_none())
+                .map_or(Slot::Unseen, |series| series[round])
             {
-                batches.push((name.clone(), round));
+                Slot::Unseen => batches.push((name.clone(), round)),
+                Slot::Failed(position) => {
+                    retries.insert(position, (name.clone(), round));
+                }
+                Slot::Complete(_) => {}
             }
         }
         order.rotate_left(1);
     }
+    // A retry that fails moves behind every other retry, even with a one-batch limit.
+    batches.extend(retries.into_values());
     batches
 }
 
@@ -226,6 +265,7 @@ fn compare(cell: Cell, dir: &Path, args: &[String]) -> Result<()> {
             continue;
         }
         if budget == 0 {
+            report(&arms, &samples, &valid)?;
             println!("batch limit reached, resume with the same command");
             return Ok(());
         }
@@ -234,7 +274,7 @@ fn compare(cell: Cell, dir: &Path, args: &[String]) -> Result<()> {
             .and_then(|bytes| Sample::parse(&bytes))
             .map_err(|e| e.to_string());
         match &result {
-            Ok(sample) => samples.entry(name.clone()).or_default()[round] = Some(*sample),
+            Ok(sample) => samples.entry(name.clone()).or_default()[round] = Slot::Complete(*sample),
             Err(message) => {
                 eprintln!("{name} round={round} {message}");
                 valid.remove(&name);
@@ -246,8 +286,7 @@ fn compare(cell: Cell, dir: &Path, args: &[String]) -> Result<()> {
             result,
         })?;
     }
-    report(&arms, &samples, &valid)?;
-    if valid.len() != arms.len() {
+    if !report(&arms, &samples, &valid)? {
         return Err("incomplete comparison, see execution log".into());
     }
     Ok(())
@@ -303,6 +342,11 @@ mod tests {
         }
     }
 
+    fn sample_bytes(calls: u64) -> Vec<u8> {
+        let elapsed = TARGET.as_nanos() as u64;
+        [elapsed.to_le_bytes(), calls.to_le_bytes()].concat()
+    }
+
     #[test]
     fn resume_one_batch_rotates_through_unseen_slots_then_retries() {
         let run = run_record();
@@ -310,7 +354,7 @@ mod tests {
         let mut entries = Vec::new();
         for _ in 0..3 {
             for round in 0..ROUNDS {
-                let expected = if round % 2 == 0 {
+                let expected = if round.is_multiple_of(2) {
                     ["a", "b"]
                 } else {
                     ["b", "a"]
@@ -318,11 +362,11 @@ mod tests {
                 for name in expected {
                     entries.push(start_entry(&run));
                     let samples = resume(&entries, &run);
-                    let first = pending(&valid, &samples).into_iter().next().unwrap();
-                    assert_eq!((first.0.as_str(), first.1), (name, round));
+                    let (arm, selected) = pending(&valid, &samples).into_iter().next().unwrap();
+                    assert_eq!((arm.as_str(), selected), (name, round));
                     entries.push(Entry::Batch {
-                        arm: first.0,
-                        round,
+                        arm,
+                        round: selected,
                         result: Err("timeout".into()),
                     });
                 }
@@ -335,10 +379,7 @@ mod tests {
         let run = run_record();
         let mut other = run.clone();
         other.identity.seed += 1;
-        let sample = |calls: u64| {
-            let elapsed = TARGET.as_nanos() as u64;
-            Sample::parse(&[elapsed.to_le_bytes(), calls.to_le_bytes()].concat()).unwrap()
-        };
+        let sample = |calls| Sample::parse(&sample_bytes(calls)).unwrap();
         let batch = |arm: &str, result| Entry::Batch {
             arm: arm.into(),
             round: 0,
@@ -356,12 +397,54 @@ mod tests {
             batch("b", Err("timeout".into())),
         ];
         let samples = resume(&entries, &run);
-        assert_eq!(samples["b"][0].unwrap().ns(), sample(4).ns());
+        let Slot::Complete(first) = samples["b"][0] else {
+            panic!("success was lost");
+        };
+        assert_eq!(first.ns(), sample(4).ns());
         let valid = BTreeSet::from(["a".into(), "b".into(), "c".into()]);
         let work = pending(&valid, &samples);
         assert_eq!(work.len(), ROUNDS * valid.len() - 1);
         assert_eq!(work[0], ("c".into(), 0));
         assert_eq!(work.last().unwrap(), &("a".into(), 0));
+    }
+
+    #[test]
+    fn resume_requires_complete_verified_series_to_finish() {
+        let cell = Cell::parse("7", "16", "dense").unwrap();
+        let arms = flint::configurations(cell, Path::new("."));
+        let mut valid: BTreeSet<_> = arms.keys().cloned().collect();
+        let run = run_record();
+        let mut entries = vec![start_entry(&run)];
+        let sample = Sample::parse(&sample_bytes(4)).unwrap();
+        let mut work = pending(&valid, &Samples::new());
+        let (name, round) = work.pop().unwrap();
+        for (arm, round) in work {
+            entries.push(Entry::Batch {
+                arm,
+                round,
+                result: Ok(sample),
+            });
+        }
+        entries.push(Entry::Batch {
+            arm: name.clone(),
+            round,
+            result: Err("timeout".into()),
+        });
+        let partial = resume(&entries, &run);
+        assert!(complete_series(&partial[&name]).is_none());
+        assert!(!report(&arms, &partial, &valid).unwrap());
+        assert_eq!(pending(&valid, &partial), [(name.clone(), round)]);
+        entries.push(start_entry(&run));
+        entries.push(Entry::Batch {
+            arm: name.clone(),
+            round,
+            result: Ok(sample),
+        });
+        let complete = resume(&entries, &run);
+        assert!(pending(&valid, &complete).is_empty());
+        assert!(report(&arms, &complete, &valid).unwrap());
+        valid.remove(&name);
+        assert!(!report(&arms, &complete, &valid).unwrap());
     }
 
     #[test]
@@ -426,15 +509,11 @@ mod tests {
 
     #[test]
     fn batch_requires_whole_seed_cycles() {
-        let fixture = |calls: u64| {
-            let elapsed = TARGET.as_nanos() as u64;
-            [elapsed.to_le_bytes(), calls.to_le_bytes()].concat()
-        };
-        assert!(Sample::parse(&fixture(0)).is_err());
-        assert!(Sample::parse(&fixture(3)).is_err());
-        assert!(Sample::parse(&fixture(4)).is_ok());
-        assert!(Sample::parse(&fixture(7)).is_err());
-        assert!(Sample::parse(&fixture(8)).is_ok());
+        assert!(Sample::parse(&sample_bytes(0)).is_err());
+        assert!(Sample::parse(&sample_bytes(3)).is_err());
+        assert!(Sample::parse(&sample_bytes(4)).is_ok());
+        assert!(Sample::parse(&sample_bytes(7)).is_err());
+        assert!(Sample::parse(&sample_bytes(8)).is_ok());
     }
 
     #[test]
