@@ -59,9 +59,11 @@ shipped) or `layered` (`LayeredDecoder` in i8 under the corpus code's
 iteration cap. It attaches the corpus block description after
 an exact parity-check comparison. Both executables share the argument parsing,
 call loop and JSON line of `src/fast.rs`.
+For an indication, run `QUICK_COMPARE_CALLS=1 bash experiments/aff3ct-ldpc-gaps/quick-compare.sh`
+outside a window with the staged bundle and library paths set.
 [quick-compare.sh](quick-compare.sh) builds both, runs every gf2 route and
 AFF3CT configuration whose wave divides the batch over both bundles and a fixed
-worker, batch and pinning grid inside a benchmark window, and writes a table per code of
+worker, batch and pinning grid, and writes a table per code of
 frames per second, information throughput, frame errors and the best-gf2 to
 best-AFF3CT ratio, overall and over flooding decoders only, under `target/`; its
 header names the environment it reads.

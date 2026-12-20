@@ -21,23 +21,20 @@ set -euo pipefail
 export GF256_BASELINE_PREFIX
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
-flock="$root/$(python3 "$root/$(git -C "$root" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
+source "$root/experiments/common/comparison.sh" auto
 out="$root/target/gf256-baselines"
-mode=indication
-[[ "${GF2_BENCH_WINDOW:-}" == 1 ]] && mode=window
 
 if [[ "${1:-}" != --measure ]]; then
   mkdir -p "$out"
   (cd "$root" && cargo build --locked --release -p gf256-baselines --quiet)
   cc -O2 -Wall -I"$GF256_BASELINE_PREFIX/include" -o "$out/arm" "$here/ext/arm.c" \
     -L"$GF256_BASELINE_PREFIX/lib" -lisal -lm4rie -lm4ri -Wl,-rpath,"$GF256_BASELINE_PREFIX/lib"
-  if [[ $mode == window ]]; then
-    cd "$root"
-    exec "$flock" bash "$here/run.sh" --measure
-  fi
+  cd "$root"
+  comparison_exec "$root" self bash "$here/run.sh" --measure
 fi
 
 core=${GF256_BASELINE_CORE:-$(python3 "$root/experiments/common/bench_topology.py" core)}
+{
 echo "host $(hostname), $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'), core $core, $mode"
 lib="$GF256_BASELINE_PREFIX/lib"
 "$root/target/release/gf256-baselines" --digests "$out/arm" "$lib/libisal.so" "$lib/libm4rie.so" "$lib/libm4ri.so"
@@ -74,3 +71,4 @@ for (op, size), arms in sorted(rows.items()):
           f"{rate(byte[1]) / rate(ref[1]):.2f}{status}")
 sys.exit(1 if failed else 0)
 PY
+} | tee "$out/table.txt"

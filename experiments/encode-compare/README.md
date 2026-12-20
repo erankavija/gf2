@@ -20,6 +20,11 @@ those differ from gf2's is reported and skipped. A row is the median of the
 repetitions [`src/lib.rs`](src/lib.rs) states, every worker running its own
 encoder over the shared messages.
 
+For an indication with the staged trees, run `bash experiments/encode-compare/compare.sh nr`
+or `bash experiments/encode-compare/compare.sh bch` outside a window.
+For the cutover comparison, use
+`CUTOVER_CELLS=W1/B1/B=16 bash experiments/encode-compare/cutover.sh`.
+
 The comparison binary is the [`external/`](external/) crate, outside the
 workspace. Follow the
 [AFF3CT build instructions](../../docs/how-to/reproduce-performance-evidence.md#build-aff3ct)

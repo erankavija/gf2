@@ -57,9 +57,7 @@ estimated minutes, and command, separated by tabs.
 Use the following command as a queue entry's command, from the repository root:
 
 ```sh
-dev/scripts/ccx1-bench-flock.sh \
-    cargo bench -p permanent-benchmarks \
-    --bench batched_f3_permanent --features simd,test-support -- --execution 1 --repetitions 5 \
+bash experiments/permanent-benchmarks/run.sh --execution 1 --repetitions 5 \
     --target-ms 250 --output target/benchmarks/f3-repro.csv
 ```
 
@@ -68,21 +66,15 @@ which defaults to one thread per physical core in the largest available L3
 group within the inherited affinity. Equal groups favor the highest starting
 CPU. With no L3 information the wrapper selects one core. To choose another
 group, set the list in the queue command, for example
-`GF2_CCX1_CPUS=0-5 dev/scripts/ccx1-bench-flock.sh ...`.
+`GF2_CCX1_CPUS=0-5 bash experiments/permanent-benchmarks/run.sh ...`.
 The output records the execution identity, fixture seeds, backends, matrix
 counts, and elapsed times. The source revision is a pointer for rebuilding.
 Compare pooled rates for each size by dividing each backend's total matrix
 count by its total elapsed time. Ratios depend on the measured host and build.
 
-For a short indication outside a window, set `cpus` to the chosen CPU list and
-`harness` to the release executable. Append any harness arguments to the command.
-
-```sh
-dev/scripts/with-held-clock.sh --cpus "$cpus" taskset -c "$cpus" "$harness"
-```
-
-Keep standard output with the run so it includes the same policy lines as the
-window record, and label the measurement an indication.
+For a short unlocked indication outside a window, use the
+[permanent harness](../../experiments/permanent-benchmarks/README.md).
+Keep the labelled report beside the CSV.
 
 ## Build AFF3CT
 
