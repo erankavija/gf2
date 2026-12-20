@@ -169,10 +169,9 @@ fn split(out: usize) -> (usize, usize) {
     (a, out + 1 - a)
 }
 
-/// Products: zero, constant, rectangular and near-square dense cases, and
-/// both sides of each transform padding boundary `2^k` below the transform
-/// limit: dense for `k ≤ 11`, sparse-by-dense above, up to
-/// `2^STRUCTURED_MAX_LOG2`. [`structured_products`] covers the limit itself.
+/// Dense products: zero, constant, rectangular, near-square, and both sides
+/// of each transform padding boundary `2^k` for `k < PADDING_MIN_LOG2`.
+/// [`padding_product`] covers the boundaries from `PADDING_MIN_LOG2` on.
 pub fn products(spec: FieldSpec) -> Vec<ProductCase> {
     let p = spec.p;
     let mut rng = spec.rng(1);
@@ -203,29 +202,43 @@ pub fn products(spec: FieldSpec) -> Vec<ProductCase> {
             shapes.push((format!("padding out={out}"), a, b));
         }
     }
-    let mut cases: Vec<ProductCase> = shapes
+    shapes
         .into_iter()
         .map(|(name, a, b)| ProductCase {
             name,
             a: rng.poly(p, a),
             b: rng.poly(p, b),
         })
-        .collect();
-    let mut rng = spec.rng(12);
-    let top = spec
-        .transform_log2
-        .map_or(0, |t| t.min(STRUCTURED_MAX_LOG2 + 1));
-    for k in 12..top {
-        for out in [1usize << k, (1 << k) + 1] {
-            let (a, b) = structured_factors(&mut rng, p, out);
-            cases.push(ProductCase {
-                name: format!("structured padding out={out}"),
-                a,
-                b,
-            });
-        }
+        .collect()
+}
+
+/// Smallest padding exponent served by [`padding_product`].
+pub const PADDING_MIN_LOG2: u32 = 12;
+
+/// Largest padding exponent the fast test tier runs; larger exponents up to
+/// the field's transform limit run in the slow tier.
+pub const PADDING_FAST_MAX_LOG2: u32 = 19;
+
+/// A dense polynomial of length `out − 1` times a linear one: the product
+/// has length `out`, and the oracle and every generic route cost time linear
+/// in it. Only the transform routes pad to `out.next_power_of_two()`.
+pub fn padding_product(spec: FieldSpec, out: usize) -> ProductCase {
+    let mut rng = spec.rng(12 ^ out as u64);
+    ProductCase {
+        name: format!("padding out={out}"),
+        a: rng.poly(spec.p, out - 1),
+        b: rng.poly(spec.p, 2),
     }
-    cases
+}
+
+/// Exponents `k` in `range` within the field's transform limit, whose
+/// boundaries `2^k` and `2^k + 1` [`padding_product`] covers.
+pub fn padding_exponents(
+    spec: FieldSpec,
+    range: std::ops::RangeInclusive<u32>,
+) -> impl Iterator<Item = u32> {
+    let limit = spec.transform_log2.unwrap_or(0);
+    (*range.start()).max(PADDING_MIN_LOG2)..=(*range.end()).min(limit)
 }
 
 /// Sparse-by-dense products whose output fills the structured transform

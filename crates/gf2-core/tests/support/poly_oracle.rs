@@ -3,7 +3,7 @@
 //!
 //! A polynomial is a `&[u64]` of canonical residues, constant term first, with
 //! no trailing zero. The oracle uses only integer arithmetic: products are
-//! integer convolutions reduced modulo `p` once per coefficient, division is
+//! integer convolutions with each term reduced modulo `p`, division is
 //! long division with an extended-Euclid inverse of the leading coefficient,
 //! and evaluation is Horner's rule on integers. It shares no code with
 //! `gf2_core::field::poly`, and `poly-oracle-compare` under `experiments/`
@@ -34,21 +34,17 @@ pub fn mul(p: u64, a: &[u64], b: &[u64]) -> Vec<u64> {
     } else {
         (b, a)
     };
-    // Each term is below 2^64 and at most 2^20 terms meet in a slot.
-    let mut acc = vec![0u128; a.len() + b.len() - 1];
+    // With p < 2^32 each term fits in a u64 before its reduction.
+    let mut acc = vec![0u64; a.len() + b.len() - 1];
     for (i, &s) in sparse.iter().enumerate() {
         if s == 0 {
             continue;
         }
         for (j, &d) in dense.iter().enumerate() {
-            acc[i + j] += u128::from(s) * u128::from(d);
+            acc[i + j] = (acc[i + j] + s * d % p) % p;
         }
     }
-    trim(
-        acc.into_iter()
-            .map(|c| (c % u128::from(p)) as u64)
-            .collect(),
-    )
+    trim(acc)
 }
 
 /// `(a + b) mod p`, coefficient-wise.

@@ -27,6 +27,7 @@ use gf2_core::field::poly_interpolate::{
 use gf2_core::field::two_adic::{BABYBEAR_P, KOALABEAR_P};
 use gf2_core::field::{ntt_inplace, FieldPoly, FiniteField, TwoAdicField};
 use gf2_core::gfp::Fp;
+use std::ops::RangeInclusive;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// A prime field the oracle models.
@@ -436,6 +437,18 @@ fn series<F: OracleField + TwoAdicField>(cases: &[SeriesCase]) {
     }
 }
 
+/// Both sides of each transform padding boundary `2^k`, `k` in `range`,
+/// through every product entry point, one case at a time.
+fn padding_boundaries<F: OracleField + TwoAdicField>(range: RangeInclusive<u32>) {
+    for k in cases::padding_exponents(F::SPEC, range) {
+        for out in [1usize << k, (1 << k) + 1] {
+            let case = cases::padding_product(F::SPEC, out);
+            products_generic::<F>(std::slice::from_ref(&case));
+            products_two_adic::<F>(std::slice::from_ref(&case));
+        }
+    }
+}
+
 macro_rules! generic_suite {
     ($module:ident, $field:ty) => {
         mod $module {
@@ -483,6 +496,13 @@ macro_rules! two_adic_suite {
             #[test]
             fn products() {
                 products_two_adic::<F>(&cases::products(F::SPEC));
+            }
+
+            #[test]
+            fn padding_boundaries() {
+                super::padding_boundaries::<F>(
+                    cases::PADDING_MIN_LOG2..=cases::PADDING_FAST_MAX_LOG2,
+                );
             }
 
             #[test]
@@ -571,4 +591,15 @@ mod fp65537_structured {
             let _ = F::two_adic_root_of_unity(F::TWO_ADICITY + 1);
         }));
     }
+}
+
+/// The padding boundaries above the fast tier, up to each field's transform
+/// limit, one field at a time.
+#[test]
+#[ignore = "slow: transform padding boundaries up to the field limit"]
+fn padding_boundaries_up_to_field_limits() {
+    let range = cases::PADDING_FAST_MAX_LOG2 + 1..=u32::MAX;
+    padding_boundaries::<Fp<65537>>(range.clone());
+    padding_boundaries::<Fp<{ BABYBEAR_P }>>(range.clone());
+    padding_boundaries::<Fp<{ KOALABEAR_P }>>(range);
 }

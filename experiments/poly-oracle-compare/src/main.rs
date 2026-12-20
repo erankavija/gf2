@@ -81,9 +81,14 @@ fn inventory() -> Vec<Case> {
                 expect,
             })
         };
+        // Padding boundaries up to 2^16 keep the fixture small.
+        let padding = cases::padding_exponents(spec, 0..=cases::STRUCTURED_MAX_LOG2)
+            .flat_map(|k| [1usize << k, (1 << k) + 1])
+            .map(|out| cases::padding_product(spec, out));
         for c in cases::products(spec)
             .into_iter()
             .chain(cases::structured_products(spec))
+            .chain(padding)
         {
             let want = oracle::mul(p, &c.a, &c.b);
             push("mul", c.name, vec![c.a, c.b], Expect::Exact(vec![want]));
