@@ -175,9 +175,33 @@ fn build_rows<const ROWS: usize>(order: usize, reduction_low: u8) -> [SplitTable
     tables
 }
 
+struct ByteTables {
+    products: Gf256SplitTables,
+    inverses: [u8; 256],
+}
+
+impl ByteTables {
+    fn new(order: usize, reduction_low: u8) -> Self {
+        let products: Gf256SplitTables = build_rows(order, reduction_low);
+        let mut inverses = [0; 256];
+        // Nonzero elements pair with their inverses except for one. Their
+        // product is one, so each inverse is the product of all other entries.
+        let mut prefix = 1;
+        for i in 1..order {
+            inverses[i] = prefix;
+            prefix = products[i].apply(prefix);
+        }
+        let mut suffix = 1;
+        for i in (1..order).rev() {
+            inverses[i] = products[usize::from(suffix)].apply(inverses[i]);
+            suffix = products[i].apply(suffix);
+        }
+        Self { products, inverses }
+    }
+}
+
 /// One lazily initialized table set per monic polynomial.
-static TABLES: [OnceLock<Gf256SplitTables>; REGISTRY_SLOTS] =
-    [const { OnceLock::new() }; REGISTRY_SLOTS];
+static TABLES: [OnceLock<ByteTables>; REGISTRY_SLOTS] = [const { OnceLock::new() }; REGISTRY_SLOTS];
 
 /// Returns the process-wide table set for the reduction polynomial whose low
 /// eight bits are `reduction_low`, building it on the first touch of that key.
@@ -191,9 +215,19 @@ pub(crate) fn split_tables(reduction_low: u8) -> &'static Gf256SplitTables {
 
 /// Includes the leading bit so degrees sharing a modulus tail use distinct tables.
 #[inline]
-pub(super) fn byte_split_tables(degree: usize, reduction_low: u8) -> &'static Gf256SplitTables {
+fn byte_tables(degree: usize, reduction_low: u8) -> &'static ByteTables {
     let order = 1 << degree;
-    TABLES[order | usize::from(reduction_low)].get_or_init(|| build_rows(order, reduction_low))
+    TABLES[order | usize::from(reduction_low)].get_or_init(|| ByteTables::new(order, reduction_low))
+}
+
+#[inline]
+pub(super) fn byte_split_tables(degree: usize, reduction_low: u8) -> &'static Gf256SplitTables {
+    &byte_tables(degree, reduction_low).products
+}
+
+#[inline]
+pub(super) fn byte_inverses(degree: usize, reduction_low: u8) -> &'static [u8; 256] {
+    &byte_tables(degree, reduction_low).inverses
 }
 
 /// XORs `table`'s products of the sources of `x` into the destinations of
