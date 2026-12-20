@@ -17,16 +17,8 @@ class FreshExtractionTests(unittest.TestCase):
             root = Path(directory)
             verify, commit = self.stub_repository(root)
             binaries = root / "tools/bin"
-            charon = binaries / "charon"
-            charon.write_text(
-                "#!/usr/bin/env python3\n"
-                "import sys\nfrom pathlib import Path\n"
-                + ("Path(sys.argv[sys.argv.index('--dest-file') + 1]).write_text('fresh')\n"
-                   if charon_writes else "")
-            )
-            charon.chmod(0o755)
-            shutil.copyfile(charon, binaries / "charon-driver")
-            (binaries / "charon-driver").chmod(0o755)
+            if not charon_writes:
+                (binaries / "charon").write_text("#!/bin/sh\nexit 0\n")
             aeneas = binaries / "aeneas"
             aeneas.write_text("#!/bin/sh\nexit 1\n")
             aeneas.chmod(0o755)
@@ -57,16 +49,29 @@ class FreshExtractionTests(unittest.TestCase):
         for name in ("fix-aeneas-dupes.py", "fix-aeneas-gf2algebra.py"):
             (scripts / name).write_text("")
         lake = scripts / "lake-build-strict.sh"
-        lake.write_text("#!/bin/sh\necho 'Lake ran'\nexit \"${LAKE_EXIT:-0}\"\n")
+        lake.write_text(
+            "#!/bin/sh\necho 'Lake ran'\n"
+            "if [ -n \"${EDIT_PROOF:-}\" ]; then\n"
+            "  echo changed > \"$EDIT_PROOF\"\n"
+            "fi\n"
+            "exit \"${LAKE_EXIT:-0}\"\n"
+        )
         lake.chmod(0o755)
         tools = root / "tools/bin"
         tools.mkdir(parents=True)
         charon = tools / "charon"
         charon.write_text(
             "#!/usr/bin/env python3\n"
-            "import os, sys\nfrom pathlib import Path\n"
+            "import json, os, sys\nfrom pathlib import Path\n"
             "llbc = os.environ.get('LLBC_TEXT', os.environ.get('GENERATED_TEXT', 'fresh'))\n"
-            "Path(sys.argv[sys.argv.index('--dest-file') + 1]).write_text(llbc)\n"
+            "out = Path(sys.argv[sys.argv.index('--dest-file') + 1])\n"
+            "out.write_text(llbc)\n"
+            "artifact = out.with_name('lib' + out.stem + '.rlib')\n"
+            "crate = Path(sys.argv[sys.argv.index('--manifest-path') + 1]).parent\n"
+            "source = (crate / 'src/lib.rs').as_posix().replace(' ', r'\\ ')\n"
+            "extra = os.environ.get('EXTRA_DEP_INFO', '')\n"
+            "artifact.with_suffix('.d').write_text(f'{artifact}: {source} {extra}\\n')\n"
+            "print(json.dumps({'reason': 'compiler-artifact', 'filenames': [str(artifact)]}))\n"
         )
         charon.chmod(0o755)
         shutil.copy2(charon, tools / "charon-driver")
@@ -85,12 +90,20 @@ class FreshExtractionTests(unittest.TestCase):
         for crate in ("Gf2Core", "Gf2Algebra"):
             (root / "proofs" / crate).mkdir(parents=True)
         (root / "proofs/Gf2Core/FunsExternal.lean").write_text("handwritten")
+        (root / "proofs/Gf2Core/Proofs").mkdir()
+        (root / "proofs/Gf2Core/Proofs/Defs.lean").write_text("theorem example_ : True := trivial\n")
+        (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n')
+        for name in ("gf2-core", "gf2-algebra", "gf2-coding"):
+            crate = root / "crates" / name
+            (crate / "src").mkdir(parents=True)
+            (crate / "src/lib.rs").touch()
+            (crate / "Cargo.toml").write_text(f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
 
         def git(*args):
             subprocess.run(["git", "-C", root, *args], check=True, capture_output=True)
 
         def commit():
-            git("add", "proofs")
+            git("add", "proofs", "crates", "Cargo.toml")
             git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "extraction")
 
         def verify(*args, **env):
@@ -114,6 +127,7 @@ class FreshExtractionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Aeneas translation", result.stdout)
         self.assertIn("Lake ran", result.stdout)
+        self.assertTrue(stamp.is_file())
         return verify, commit, stamp
 
     def test_identical_inputs_skip_aeneas_and_lake(self):
@@ -138,8 +152,7 @@ class FreshExtractionTests(unittest.TestCase):
             with (self.subTest(restore_worktree=restore_worktree),
                   tempfile.TemporaryDirectory() as directory):
                 root = Path(directory)
-                verify, commit, stamp = self.verified_repository(root)
-                self.assertTrue(stamp.is_file())
+                verify, commit, _ = self.verified_repository(root)
                 extraction = root / "proofs/Gf2Coding/Funs.lean"
                 verified = extraction.read_bytes()
                 extraction.write_text("stale")
@@ -155,23 +168,65 @@ class FreshExtractionTests(unittest.TestCase):
     def test_changed_llbc_runs_full_check(self):
         with tempfile.TemporaryDirectory() as directory:
             verify, _, stamp = self.verified_repository(Path(directory))
-            before = stamp.read_text() if stamp.exists() else None
+            before = stamp.read_text()
             result = verify(LLBC_TEXT="changed")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Aeneas translation", result.stdout)
             self.assertIn("Lake ran", result.stdout)
-            after = stamp.read_text() if stamp.exists() else None
-            self.assertNotEqual(before, after)
+            self.assertNotEqual(before, stamp.read_text())
+
+    def test_uncommitted_handwritten_proof_edit_runs_lake(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            verify, _, _ = self.verified_repository(root)
+            proof = root / "proofs/Gf2Core/Proofs/Defs.lean"
+            proof.write_text(proof.read_text() + "-- edited\n")
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("Skipping Aeneas and lake", result.stdout)
+            self.assertIn("Lake ran", result.stdout)
+
+    def test_tool_binary_edit_runs_lake(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            verify, _, _ = self.verified_repository(root)
+            binary = root / "tools/bin/aeneas"
+            binary.write_bytes(binary.read_bytes() + b"# edited\n")
+            result = verify()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("Skipping Aeneas and lake", result.stdout)
+            self.assertIn("Lake ran", result.stdout)
 
     def test_failed_check_clears_previous_stamp(self):
         with tempfile.TemporaryDirectory() as directory:
             verify, _, stamp = self.verified_repository(Path(directory))
-            if not stamp.exists():
-                stamp.write_text("0" * 64 + "\n")
             result = verify(LLBC_TEXT="changed", LAKE_EXIT="1")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Lake ran", result.stdout)
             self.assertFalse(stamp.exists())
+
+    def test_input_changed_by_lake_leaves_no_stamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            verify, _, stamp = self.verified_repository(root)
+            proof = root / "proofs/Gf2Core/Proofs/Defs.lean"
+            result = verify(LLBC_TEXT="changed", EDIT_PROOF=str(proof))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Lake ran", result.stdout)
+            self.assertEqual(result.stdout.count("Inputs changed during the check."), 1)
+            self.assertFalse(stamp.exists())
+
+    def test_dep_info_rejects_repo_path_outside_inputs(self):
+        for args in ((), ("--regenerate",)):
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                verify, _, _ = self.verified_repository(root)
+                path = root / "outside inputs.rs"
+                path.touch()
+                result = verify(*args, EXTRA_DEP_INFO=str(path).replace(" ", r"\ "))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(path.name, result.stderr)
+                self.assertNotIn("Lake ran", result.stdout)
 
     def test_cargo_check_builds_extracted_crates_under_the_extraction_cfg(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -289,12 +344,37 @@ class FreshExtractionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse((checkout / "proofs/.lake/packages").is_symlink())
 
+            local = checkout / "target/lean-tools"
+            shutil.copytree(primary / "tools", local)
+            (local / "bin/charon").write_text("#!/bin/sh\necho 'local selected' >&2\nexit 42\n")
+            result = subprocess.run(command, cwd=checkout, text=True, capture_output=True, env=env)
+            self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
+            self.assertIn("local selected", result.stderr)
+
             charon = primary / "tools/bin/charon"
             charon.write_text("#!/bin/sh\necho 'override selected' >&2\nexit 41\n")
             result = subprocess.run(command, cwd=checkout, text=True, capture_output=True,
                                     env=dict(env, LEAN_TOOLS_DIR=str(primary / "tools")))
             self.assertEqual(result.returncode, 41, result.stdout + result.stderr)
             self.assertIn("override selected", result.stderr)
+
+    def test_bare_repository_without_local_tools_falls_back_to_checkout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bare = root / "bare.git"
+            checkout = root / "linked"
+            subprocess.run(["git", "init", "--bare", bare], check=True, capture_output=True)
+            subprocess.run(["git", "-C", bare, "worktree", "add", "--orphan", "-b", "test", checkout],
+                           check=True, capture_output=True)
+            scripts = checkout / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(SCRIPT, scripts / SCRIPT.name)
+            env = os.environ.copy()
+            env.pop("LEAN_TOOLS_DIR", None)
+            result = subprocess.run(["bash", scripts / SCRIPT.name], cwd=checkout, env=env,
+                                    text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"missing {checkout}/target/lean-tools/bin/charon", result.stdout)
 
     def test_check_compares_all_generated_files_with_committed_extraction(self):
         with tempfile.TemporaryDirectory() as directory:

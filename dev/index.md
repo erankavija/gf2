@@ -150,10 +150,12 @@ non-development path dependencies, Cargo's manifests and configuration, the
 check scripts, and `proofs/`. It omits crate `tests/`, `benches/`, and
 `examples/` trees. When the range changes a listed path, the
 checkers run `./scripts/verify-lean.sh` in that checkout. The check fails for
-stale extraction or a missing Lean tool. The script finds the primary
-checkout through Git and uses its `target/lean-tools` unless `LEAN_TOOLS_DIR`
-is set. A linked worktree without local Lake packages links the primary
-checkout's packages for the build when the manifest and Lean toolchain match.
+stale extraction, a missing Lean tool, or a repository file in Cargo's dep-info
+outside the listed paths. The script uses `LEAN_TOOLS_DIR` when set, then checks
+the current checkout's `target/lean-tools` for the tools before falling back to
+that directory in the primary checkout. A linked worktree without local Lake
+packages links the primary checkout's packages when the manifest and Lean
+toolchain match. Lake writes any package build outputs through the link.
 A range that changes no input runs no Lean tool. After Charon regenerates the
 LLBC, the check skips Aeneas and Lake when the LLBC, proof files, check
 scripts, and tool inputs match the last passing check in that checkout.

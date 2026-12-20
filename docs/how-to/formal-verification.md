@@ -44,10 +44,11 @@ Generated Lean contains no `sorry`.
   The installer reads Aeneas's commit from `proofs/lakefile.lean`, reads
   Charon's revision from that checkout's `charon-pin`, and installs Charon's
   required Rust nightly. Both tools build from unmodified upstream sources.
-  Their binaries live in `target/lean-tools/bin`, which the verification script
-  selects automatically. Set `LEAN_TOOLS_DIR` for both scripts to use another
-  installation directory. The installer uses the selected opam switch and its
-  upstream package constraints.
+  The verification script selects binaries from `LEAN_TOOLS_DIR/bin` when set,
+  then from the current checkout's `target/lean-tools/bin` if it holds the tools,
+  then from the same directory in the primary checkout. Set `LEAN_TOOLS_DIR` for
+  both scripts to use another installation directory. The installer uses the
+  selected opam switch and its upstream package constraints.
 - The Aeneas Lean library is a pinned Git dependency in `proofs/lakefile.lean`.
   Lake fetches it automatically; regeneration does not rewrite dependency paths.
 
