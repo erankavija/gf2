@@ -651,6 +651,14 @@ impl Gf2mField_ {
                 .all(|q| self.compute_x_power_value(order / q) != 1u64)
     }
 
+    // Candidates can be reducible, outside the contract of Gf2mField::new.
+    #[cfg(test)]
+    pub(crate) fn irreducible_candidate(polynomial: u64) -> bool {
+        assert!(polynomial > 1);
+        let degree = 63 - polynomial.leading_zeros();
+        Self::from_modulus_repr(degree as usize, polynomial).is_irreducible_rabin()
+    }
+
     /// Tests irreducibility using the test of `@/citation/Rabin1980`.
     ///
     /// A polynomial p(x) of degree m is irreducible if and only if:

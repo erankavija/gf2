@@ -20,6 +20,15 @@ use crate::{packed_window, BitVec};
 /// Conversion from a [`BitVec`] remembers its length, including high zero
 /// coefficients, for conversion back. Width has no effect on arithmetic or
 /// equality. Arithmetic results use their minimal bit length. Conversion to and from [`FieldPoly`] costs O(degree + 1).
+///
+/// Test the trinomial `x^7 + x + 1` for irreducibility over GF(2).
+///
+/// ```
+/// use gf2_core::BitPoly;
+///
+/// let trinomial = BitPoly::from_exponents(&[7, 1, 0]);
+/// assert!(trinomial.is_irreducible());
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct BitPoly {
     words: Vec<u64>,
@@ -94,6 +103,18 @@ impl BitPoly {
         Self::from_words(words)
     }
 
+    /// Packs `len` canonical binary coefficients in ascending order.
+    pub(crate) fn from_binary_coefficients(
+        len: usize,
+        coefficients: impl Iterator<Item = u64>,
+    ) -> Self {
+        let mut words = vec![0; len.div_ceil(64)];
+        for (i, coefficient) in coefficients.enumerate() {
+            words[i / 64] |= coefficient << (i % 64);
+        }
+        Self::from_words(words)
+    }
+
     /// Borrows the canonical coefficient words in O(1).
     pub fn words(&self) -> &[u64] {
         &self.words
@@ -126,6 +147,15 @@ impl BitPoly {
     /// Tests for the zero polynomial in O(1).
     pub fn is_zero(&self) -> bool {
         self.words.is_empty()
+    }
+
+    /// Tests irreducibility over GF(2) by Rabin's criterion (`@/citation/Rabin1980`).
+    /// Zero and one return `false`. Both linear polynomials return `true`.
+    ///
+    /// For degree `n > 1`, uses at most `n` modular squares, a root check
+    /// and at most one gcd per distinct prime divisor of `n`.
+    pub fn is_irreducible(&self) -> bool {
+        crate::field::irreducibility::is_irreducible_binary(self)
     }
 
     /// Multiplies with the dispatched carry-less product in O(M(n)) word
@@ -377,11 +407,7 @@ impl From<&BitPoly> for BitVec {
 impl From<&FieldPoly<Fp<2>>> for BitPoly {
     /// Packs ascending coefficients in O(number of coefficients).
     fn from(poly: &FieldPoly<Fp<2>>) -> Self {
-        let mut words = vec![0; poly.len().div_ceil(64)];
-        for (i, c) in poly.iter().enumerate() {
-            words[i / 64] |= c.value() << (i % 64);
-        }
-        Self::from_words(words)
+        Self::from_binary_coefficients(poly.len(), poly.iter().map(|c| c.value()))
     }
 }
 
