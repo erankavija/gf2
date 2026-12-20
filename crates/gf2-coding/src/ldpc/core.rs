@@ -137,10 +137,14 @@ impl LdpcCode {
         self.h.matvec(codeword)
     }
 
-    /// Checks if a codeword is valid (syndrome is zero).
+    /// Tests for zero syndrome without allocating, stopping at the first failed check.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the codeword length differs from [`Self::n`].
     pub fn is_valid_codeword(&self, codeword: &BitVec) -> bool {
-        let syndrome = self.syndrome(codeword);
-        syndrome.count_ones() == 0
+        assert_eq!(codeword.len(), self.n, "Codeword length must equal n");
+        self.h.matvec_is_zero(codeword)
     }
 
     /// Borrows the sparse Tanner-graph checks, including any dependent rows.

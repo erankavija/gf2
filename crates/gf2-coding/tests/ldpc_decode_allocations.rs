@@ -11,7 +11,7 @@ use gf2_coding::ldpc::{
     LdpcCode, LdpcDecoder, QuasiCyclicLdpc,
 };
 use gf2_coding::llr::Llr;
-use gf2_coding::test_support::{ldpc_batch_route_of, ldpc_batch_routes};
+use gf2_coding::test_support::{ldpc_batch_route_of, ldpc_batch_routes, ldpc_zero_syndrome};
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
@@ -62,6 +62,20 @@ fn codes() -> Vec<(&'static str, LdpcCode)> {
         ),
         ("nr-bg1-z8", LdpcCode::nr_5g(1, 8)),
     ]
+}
+
+#[test]
+fn packed_codeword_validation_allocates_nothing() {
+    for (name, code) in codes() {
+        let mut word = BitVec::zeros(code.n());
+        for bit in [false, true] {
+            word.set(code.n() - 1, bit);
+            let expected = ldpc_zero_syndrome(&code, &word);
+            let (valid, counts) = count(|| code.is_valid_codeword(&word));
+            assert_eq!(valid, expected, "{name}");
+            assert!(counts.is_zero(), "{name}: {counts:?}");
+        }
+    }
 }
 
 #[test]
