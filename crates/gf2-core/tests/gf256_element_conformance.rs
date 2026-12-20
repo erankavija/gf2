@@ -63,10 +63,22 @@ fn the_element_is_one_byte_and_passes_the_field_laws() {
     test_const_field_axioms(any::<u8>().prop_map(Gf256::<Poly11d>::new).boxed(), 2);
 }
 
-fn every_product_matches<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField) {
+fn every_product_inverse_and_quotient_matches<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField) {
     for a in 0..=255u8 {
         let (narrow, runtime) = (Gf256::<Cfg>::new(a), field.element(a.into()));
+        let inverse = runtime.inverse();
+        assert_eq!(
+            narrow.inverse().map(|value| u64::from(value.value())),
+            inverse.as_ref().map(|value| value.value()),
+        );
         for b in 0..=255u8 {
+            if let Some(reciprocal) = &inverse {
+                assert_eq!(
+                    u64::from((Gf256::new(b) / narrow).value()),
+                    (&field.element(b.into()) * reciprocal).value(),
+                    "{b:#04x} / {a:#04x}"
+                );
+            }
             assert_eq!(
                 u64::from((narrow * Gf256::new(b)).value()),
                 (&runtime * &field.element(b.into())).value(),
@@ -77,9 +89,9 @@ fn every_product_matches<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField) {
 }
 
 #[test]
-fn the_provided_configs_multiply_as_the_runtime_field_of_their_modulus() {
-    every_product_matches::<Poly11d>(&Gf2mField::gf256());
-    every_product_matches::<Poly11b>(&Gf2mField::new(8, 0x11b));
+fn byte_arithmetic_matches_the_runtime_field_of_each_modulus() {
+    every_product_inverse_and_quotient_matches::<Poly11d>(&Gf2mField::gf256());
+    every_product_inverse_and_quotient_matches::<Poly11b>(&Gf2mField::new(8, 0x11b));
 }
 
 fn vector_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64) {
