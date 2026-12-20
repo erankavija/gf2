@@ -88,8 +88,8 @@ pub struct CompactResidues<B> {
     /// `dest ← left · rightᵀ mod p` for row-major `m × k` left and `n × k`
     /// right residues, given as `(left, right, (m, k, n), dest)`.
     pub multiply: CompactMultiply,
-    /// Runs the closure on the field's retained byte and sum buffers, those
-    /// of the lent part when one is given.
+    /// Runs the closure with the field's retained byte and `u16` scratch
+    /// buffers, using those of the lent part when one is given.
     pub buffers: CompactBuffers,
     /// The elements whose scaled residues are the given sums modulo `p`.
     pub decode: fn(&[u16], &mut [B]),
@@ -605,7 +605,7 @@ fn compact_pays<F: PanelCarrier>(
     saved >= vector(evaluation.saturating_add(recombination.saturating_mul(m.saturating_mul(n))))
 }
 
-/// Reusable sums, products and the serial base kernel's right transpose.
+/// Reusable products and the serial base kernel's right transpose.
 #[cfg(not(verify_lean))]
 struct PanelBuffers<B: FiniteField> {
     free: Vec<FieldMatrix<B>>,
@@ -672,7 +672,8 @@ impl<B: FiniteField> PanelBuffers<B> {
 /// each operand, the Karatsuba sums and product planes, transposed right operands,
 /// evaluated operands, reduced result panels, and one output cell. The
 /// evaluation/interpolation map and its byte residues are cached for the
-/// workspace's modulus.
+/// workspace's modulus. Compact byte residues and `u16` sums use the base
+/// field's retained GEMM scratch.
 #[cfg(not(verify_lean))]
 pub struct PanelWorkspace<B: FiniteField> {
     a_panels: Vec<FieldMatrix<B>>,
@@ -1321,9 +1322,10 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// constructing it takes $O(d^3)$ base
 /// operations. Compact evaluation holds $d(mk + kn)$ operand residues,
 /// $(2d-3)kn$ right evaluations and $mk + mn$ work bytes, plus $d\,mn$ `u16`
-/// sums, in the base field's retained GEMM scratch. For a base field with a concurrent batch kernel, evaluation
-/// and degree-two Karatsuba use the caller's Rayon pool when the smaller of its
-/// worker count and the independent product count reaches
+/// output sums and one `u16` evaluation chunk per interior point and row block
+/// in the base field's retained GEMM scratch. For a base field with a concurrent
+/// batch kernel, evaluation and degree-two Karatsuba use the caller's Rayon pool
+/// when the smaller of its worker count and the independent product count reaches
 /// [`crate::tuning::GemmSelectors::panel_parallel_min_products`] (at least two).
 /// Point evaluation and coefficient folding also use the pool when the larger
 /// base operand panel reaches the private L2 capacity, or the override in
@@ -2349,11 +2351,11 @@ struct CompactPlan {
 }
 
 /// One worker's output rows in [`compact_product`]: its block index and
-/// evaluated left rows, its products, its coefficient sums and outputs.
+/// evaluated left rows, products, coefficient and evaluation sums and outputs.
 #[cfg(not(verify_lean))]
 type CompactRows<'a, B> = (
     ((usize, &'a mut [u8]), &'a mut [u8]),
-    (&'a mut [u16], Vec<&'a mut [B]>),
+    ((&'a mut [u16], &'a mut [u16]), Vec<&'a mut [B]>),
 );
 
 /// The plan in `slot`, rebuilt unless it matches `sample`'s modulus.
@@ -2444,10 +2446,12 @@ fn evaluate_residues(
 
 /// Evaluation and interpolation on byte residues. Both operands' panels are
 /// encoded once, the right panels transposed, and each point evaluates in
-/// `u16` lanes before one reduction. The base field's row-panel product
-/// multiplies each pair of evaluations, and the products accumulate, weighted
-/// by interpolation composed with the fold, in `u16` sums reduced once per
-/// output coefficient. [`compact_residues`] bounds every sum by `u16::MAX`.
+/// `u16` lanes before one reduction. The retained `u16` buffer holds output
+/// sums plus one evaluation chunk per interior point and row block. The base
+/// field's row-panel product multiplies each pair of evaluations, and the
+/// products accumulate, weighted by interpolation composed with the fold, in
+/// `u16` sums reduced once per output coefficient. [`compact_residues`] bounds
+/// every sum by `u16::MAX`.
 ///
 /// With `parallel`, encoding and the right evaluations run as one task per
 /// panel and point, then each worker takes a block of output rows through
@@ -2490,12 +2494,23 @@ fn compact_product<F: PanelCarrier>(
     // An evaluation chunk keeps its d input bytes, u16 sum and output byte
     // per lane in half the L1d.
     let chunk = (crate::tuning::host_caches().l1d / 2 / (d + 3)).max(1);
+    let evaluation_chunk = chunk.min(kn);
+    let block_count = m.div_ceil(rows);
+    let block_chunk = chunk.min(rows * k);
+    let last_rows = m - (block_count - 1) * rows;
+    let block_sums_len = (block_count - 1) * block_chunk + chunk.min(last_rows * k);
+    let output_sums_len = d * mn;
 
     let part = loan.map(|loan| &mut loan.serial.fields);
     (residues.buffers)(part, &mut |bytes: &mut Vec<u8>, sums: &mut Vec<u16>| {
         bytes.resize(d * mk + d * kn + (r - 2) * kn + mk + mn, 0);
         sums.clear();
-        sums.resize(d * mn, 0);
+        sums.resize(
+            output_sums_len + (r - 2) * evaluation_chunk + block_sums_len,
+            0,
+        );
+        let (output_sums, scratch) = sums.split_at_mut(output_sums_len);
+        let (evaluation_sums, block_sums) = scratch.split_at_mut((r - 2) * evaluation_chunk);
         let (left, rest) = bytes.split_at_mut(d * mk);
         let (right, rest) = rest.split_at_mut(d * kn);
         let (evaluated, rest) = rest.split_at_mut((r - 2) * kn);
@@ -2507,15 +2522,8 @@ fn compact_product<F: PanelCarrier>(
         let encode_right = |(out, panel): (&mut [u8], &FieldMatrix<F::Base>)| {
             (residues.encode_right)(panel.as_data_slice(), k, n, out);
         };
-        let evaluate_right = |right: &[u8], (out, j): (&mut [u8], usize)| {
-            let mut sums = vec![0; chunk.min(kn)];
-            evaluate_residues(
-                (right, kn, 0),
-                &plan.evaluation[j],
-                reduction,
-                &mut sums,
-                out,
-            );
+        let evaluate_right = |right: &[u8], (out, j, sums): (&mut [u8], usize, &mut [u16])| {
+            evaluate_residues((right, kn, 0), &plan.evaluation[j], reduction, sums, out);
         };
         let mut blocks: Vec<Vec<&mut [F::Base]>> = Vec::with_capacity(workers);
         {
@@ -2533,43 +2541,44 @@ fn compact_product<F: PanelCarrier>(
                 );
             }
         }
-        let block =
-            |(left, right, evaluated): (&[u8], &[u8], &[u8]),
-             (((b, left_rows), products), (sums, mut out)): CompactRows<'_, F::Base>| {
-                let first = b * rows;
-                let count = products.len() / n;
-                let mut chunk_sums = vec![0; chunk.min(count * k)];
-                for j in 0..r {
-                    let (left_point, right_point): (&[u8], _) = if j == 0 || j == r - 1 {
-                        let i = if j == 0 { 0 } else { d - 1 };
-                        (
-                            &left[i * mk + first * k..][..count * k],
-                            &right[i * kn..][..kn],
-                        )
-                    } else {
-                        evaluate_residues(
-                            (left, mk, first * k),
-                            &plan.evaluation[j],
-                            reduction,
-                            &mut chunk_sums,
-                            left_rows,
-                        );
-                        (&*left_rows, &evaluated[(j - 1) * kn..][..kn])
-                    };
-                    (residues.multiply)(left_point, right_point, (count, k, n), products);
-                    for (i, sums) in sums.chunks_exact_mut(count * n).enumerate() {
-                        let weight = plan.recombination[i * r + j];
-                        if weight != 0 {
-                            for (sum, &x) in sums.iter_mut().zip(products.iter()) {
-                                *sum += weight * u16::from(x);
-                            }
+        let block = |(left, right, evaluated): (&[u8], &[u8], &[u8]),
+                     (((b, left_rows), products), ((sums, chunk_sums), mut out)): CompactRows<
+            '_,
+            F::Base,
+        >| {
+            let first = b * rows;
+            let count = products.len() / n;
+            for j in 0..r {
+                let (left_point, right_point): (&[u8], _) = if j == 0 || j == r - 1 {
+                    let i = if j == 0 { 0 } else { d - 1 };
+                    (
+                        &left[i * mk + first * k..][..count * k],
+                        &right[i * kn..][..kn],
+                    )
+                } else {
+                    evaluate_residues(
+                        (left, mk, first * k),
+                        &plan.evaluation[j],
+                        reduction,
+                        chunk_sums,
+                        left_rows,
+                    );
+                    (&*left_rows, &evaluated[(j - 1) * kn..][..kn])
+                };
+                (residues.multiply)(left_point, right_point, (count, k, n), products);
+                for (i, sums) in sums.chunks_exact_mut(count * n).enumerate() {
+                    let weight = plan.recombination[i * r + j];
+                    if weight != 0 {
+                        for (sum, &x) in sums.iter_mut().zip(products.iter()) {
+                            *sum += weight * u16::from(x);
                         }
                     }
                 }
-                for (sums, out) in sums.chunks_exact(count * n).zip(out.iter_mut()) {
-                    (residues.decode)(sums, out);
-                }
-            };
+            }
+            for (sums, out) in sums.chunks_exact(count * n).zip(out.iter_mut()) {
+                (residues.decode)(sums, out);
+            }
+        };
 
         let a_panels = &workspace.a_panels;
         let b_panels = &workspace.b_panels;
@@ -2590,12 +2599,18 @@ fn compact_product<F: PanelCarrier>(
                 evaluated
                     .par_chunks_mut(kn)
                     .zip(1..r - 1)
-                    .for_each(|task| evaluate_right(right, task));
+                    .zip(evaluation_sums.par_chunks_mut(evaluation_chunk))
+                    .for_each(|((out, j), sums)| evaluate_right(right, (out, j, sums)));
                 let evaluated = &*evaluated;
                 let left_rows = left_rows.par_chunks_mut(rows * k).enumerate();
                 left_rows
                     .zip(products.par_chunks_mut(rows * n))
-                    .zip(sums.par_chunks_mut(rows * d * n).zip(blocks))
+                    .zip(
+                        output_sums
+                            .par_chunks_mut(rows * d * n)
+                            .zip(block_sums.par_chunks_mut(block_chunk))
+                            .zip(blocks),
+                    )
                     .for_each(|task| block((left, right, evaluated), task));
             });
             return;
@@ -2606,12 +2621,18 @@ fn compact_product<F: PanelCarrier>(
         evaluated
             .chunks_mut(kn)
             .zip(1..r - 1)
-            .for_each(|task| evaluate_right(right, task));
+            .zip(evaluation_sums.chunks_mut(evaluation_chunk))
+            .for_each(|((out, j), sums)| evaluate_right(right, (out, j, sums)));
         let evaluated = &*evaluated;
         let left_rows = left_rows.chunks_mut(rows * k).enumerate();
         left_rows
             .zip(products.chunks_mut(rows * n))
-            .zip(sums.chunks_mut(rows * d * n).zip(blocks))
+            .zip(
+                output_sums
+                    .chunks_mut(rows * d * n)
+                    .zip(block_sums.chunks_mut(block_chunk))
+                    .zip(blocks),
+            )
             .for_each(|task| block((left, right, evaluated), task));
     });
     record_executed_panel_evaluation(record_observations, parallel);
