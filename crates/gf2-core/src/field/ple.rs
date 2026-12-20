@@ -4263,22 +4263,59 @@ mod tests {
             }
         }
 
-        fn check_carriers(limit: usize, expected: GemmAxpyRoute) {
+        fn check_at_limit<F: FieldIdentity + PanelCarrier>(
+            zero: impl FnOnce() -> F,
+            limit: usize,
+            expected: GemmAxpyRoute,
+        ) {
             install_selectors(usize::MAX, limit);
-            check_panel_limit(QuadraticExt::<Beta3>::zero(), expected);
-            check_panel_limit(CubicExt::<Beta3>::zero(), expected);
-            check_panel_limit(ConstQuotient::<2, Modulus>::zero(), expected);
-            check_panel_limit(runtime_zero(), expected);
+            check_panel_limit(zero(), expected);
         }
 
         support::fresh_tuning_test!(
-            table_at_zero_panel_limit,
+            quadratic_table_at_zero_panel_limit,
             {
-                check_carriers(0, GemmAxpyRoute::PerCell);
+                check_at_limit(QuadraticExt::<Beta3>::zero, 0, GemmAxpyRoute::PerCell);
             },
-            panels_at_unbounded_panel_limit,
+            cubic_table_at_zero_panel_limit,
             {
-                check_carriers(usize::MAX, GemmAxpyRoute::WholeGemm);
+                check_at_limit(CubicExt::<Beta3>::zero, 0, GemmAxpyRoute::PerCell);
+            },
+            const_quotient_table_at_zero_panel_limit,
+            {
+                check_at_limit(ConstQuotient::<2, Modulus>::zero, 0, GemmAxpyRoute::PerCell);
+            },
+            runtime_table_at_zero_panel_limit,
+            {
+                check_at_limit(runtime_zero, 0, GemmAxpyRoute::PerCell);
+            },
+            quadratic_panels_at_unbounded_panel_limit,
+            {
+                check_at_limit(
+                    QuadraticExt::<Beta3>::zero,
+                    usize::MAX,
+                    GemmAxpyRoute::WholeGemm,
+                );
+            },
+            cubic_panels_at_unbounded_panel_limit,
+            {
+                check_at_limit(
+                    CubicExt::<Beta3>::zero,
+                    usize::MAX,
+                    GemmAxpyRoute::WholeGemm,
+                );
+            },
+            const_quotient_panels_at_unbounded_panel_limit,
+            {
+                check_at_limit(
+                    ConstQuotient::<2, Modulus>::zero,
+                    usize::MAX,
+                    GemmAxpyRoute::WholeGemm,
+                );
+            },
+            runtime_panels_at_unbounded_panel_limit,
+            {
+                check_at_limit(runtime_zero, usize::MAX, GemmAxpyRoute::WholeGemm);
             },
             default_panel_limit_separates_quadratic_and_cubic_updates,
             {
