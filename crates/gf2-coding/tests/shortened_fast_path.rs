@@ -4,16 +4,17 @@
 //! `gf2_coding::test_support::RankDerivedMother` reports no systematic layout,
 //! so one mother yields both derivations and the suite compares them.
 
+use gf2_coding::bch::dvb_t2::{dvb_t2_bch_code, FrameSize};
 use gf2_coding::bch::spec::{
     BchLength, BchSpec, BinaryBchCode, DenseBchCode, DesignedDistance, RootExponent,
 };
 use gf2_coding::test_support::{bch_corpus_element, RankDerivedMother, BCH_CORPUS_SEED};
 use gf2_coding::traits::block::{
     BatchEncoder, BlockCode, BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess,
-    SymbolSequence,
+    SymbolMatrix, SymbolSequence,
 };
 use gf2_coding::transform::{Shortened, ShortenedDerivation};
-use gf2_coding::LinearBlockCode;
+use gf2_coding::{CodeRate, LinearBlockCode};
 use gf2_core::field::extension::{BinaryPrimeExt, FieldExtension, FieldIdentity};
 use gf2_core::field::modulus_select::select_modulus;
 use gf2_core::field::ConstField;
@@ -107,6 +108,8 @@ where
         fast.generator_matrix().unwrap(),
         rank.generator_matrix().unwrap()
     );
+    gf2_coding::traits::block::conformance::parity_check_matrix_contract(&fast);
+    gf2_coding::traits::block::conformance::parity_check_matrix_contract(&rank);
     assert_eq!(fast.parity_check_rows(), rank.parity_check_rows());
     assert_eq!(
         fast.parity_check_matrix().unwrap(),
@@ -465,6 +468,64 @@ fn owning_shortened_batches_match_workspace_batches_at_packed_boundaries() {
         assert_owning_batch_matches_workspace_batch(
             &nested,
             &format!("n = {}, nested", mother.n()),
+        );
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: thread_allocations::CountingAllocator = thread_allocations::CountingAllocator;
+
+#[test]
+fn restriction_preserves_a_permuted_check_basis_without_a_mother_buffer() {
+    let k = 1024;
+    let mut generator = BitMatrix::zeros(k, k + 2);
+    let mut check = BitMatrix::zeros(2, k + 2);
+    for row in 0..k {
+        generator.set(row, row, true);
+        generator.set(row, k + row % 2, true);
+        check.set(1 - row % 2, row, true);
+    }
+    check.set(1, k, true);
+    check.set(0, k + 1, true);
+    let mother = LinearBlockCode::new_systematic(generator, Some(check.clone()));
+    for retained in PACKED_WORD_BOUNDARIES {
+        let removed = k - retained;
+        let shortened = Shortened::shorten_first(mother.clone(), removed).unwrap();
+        let mut out = BitMatrix::ones(check.rows(), shortened.n());
+        let ((), requests) = thread_allocations::count(|| {
+            shortened.parity_check_matrix_into(&mut out).unwrap();
+        });
+        assert!(
+            requests.is_zero(),
+            "stored check projection allocated {requests:?}"
+        );
+        for row in 0..out.rows() {
+            for col in 0..out.cols() {
+                assert_eq!(out.get(row, col), check.get(row, removed + col));
+            }
+        }
+    }
+}
+
+#[test]
+fn dvb_t2_check_writes_the_mother_suffix_without_allocating() {
+    for frame in [FrameSize::Short, FrameSize::Normal] {
+        let code = dvb_t2_bch_code(frame, CodeRate::Rate1_2).unwrap();
+        let full = code.mother().parity_check_matrix().unwrap();
+        let mut expected = BitMatrix::zeros(code.parity_check_rows(), code.n());
+        for row in 0..full.rows() {
+            expected
+                .copy_row_range(row, 0, &full, row, full.cols() - code.n(), code.n())
+                .unwrap();
+        }
+        let mut actual = BitMatrix::ones(expected.rows(), expected.cols());
+        let ((), requests) = thread_allocations::count(|| {
+            code.parity_check_matrix_into(&mut actual).unwrap();
+        });
+        assert!(requests.is_zero(), "{frame:?} requested {requests:?}");
+        assert!(
+            actual == expected,
+            "{frame:?} shortened check differs from the mother suffix"
         );
     }
 }

@@ -372,6 +372,14 @@ impl<C: ParityCheckMatrixAccess> ParityCheckMatrixAccess for RankDerivedMother<C
         self.0.parity_check_rows()
     }
 
+    fn parity_check_columns_into(
+        &self,
+        columns: &crate::transform::CoordinateMap,
+        out: &mut Self::ParityCheckMatrix,
+    ) -> Result<(), CodeError> {
+        self.0.parity_check_columns_into(columns, out)
+    }
+
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
         self.0.parity_check_matrix_into(out)
     }

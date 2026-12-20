@@ -232,6 +232,15 @@ impl SisoEngine {
 impl ParityCheckMatrixAccess for ExtendedBchComponent {
     type ParityCheckMatrix = BitMatrix;
 
+    fn parity_check_columns_into(
+        &self,
+        columns: &crate::transform::CoordinateMap,
+        out: &mut BitMatrix,
+    ) -> Result<(), crate::CodeError> {
+        crate::traits::block::validate_check_columns(self, columns, out)?;
+        self.code.parity_check_columns_into(columns, out)
+    }
+
     fn parity_check_matrix_into(&self, out: &mut BitMatrix) -> Result<(), crate::CodeError> {
         self.code.parity_check_matrix_into(out)
     }
@@ -998,6 +1007,23 @@ mod tests {
     }
 
     #[test]
+    fn extended_bch_check_columns_preserve_the_extension_coordinate() {
+        let code = ExtendedBchComponent::ebch_64_57();
+        let positions = [code.n() - 1, 0, code.k(), code.k() - 1];
+        let columns =
+            crate::transform::CoordinateMap::from_permutation(code.n(), positions).unwrap();
+        let expected = code.parity_check_matrix().unwrap();
+        let mut selected = BitMatrix::ones(expected.rows(), positions.len());
+        code.parity_check_columns_into(&columns, &mut selected)
+            .unwrap();
+        for (target, source) in positions.into_iter().enumerate() {
+            for row in 0..expected.rows() {
+                assert_eq!(selected.get(row, target), expected.get(row, source));
+            }
+        }
+    }
+
+    #[test]
     fn every_extended_bch_component_has_its_designed_distance_plus_one() {
         for (name, component, distance) in [
             ("eBCH(16,11)", ExtendedBchComponent::ebch_16_11(), 4),
@@ -1389,6 +1415,14 @@ mod tests {
         }
         impl ParityCheckMatrixAccess for Parity {
             type ParityCheckMatrix = BitMatrix;
+            fn parity_check_columns_into(
+                &self,
+                columns: &crate::transform::CoordinateMap,
+                out: &mut BitMatrix,
+            ) -> Result<(), crate::CodeError> {
+                crate::traits::block::validate_check_columns(self, columns, out)?;
+                crate::traits::block::copy_check_columns(&self.h, columns, out)
+            }
             fn parity_check_matrix_into(
                 &self,
                 out: &mut BitMatrix,

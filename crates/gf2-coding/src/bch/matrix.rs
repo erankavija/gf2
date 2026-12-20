@@ -20,6 +20,12 @@
 //! the default one, and entry $(j, c)$ of its parity check is entry
 //! $(\sigma(k + j) - k, \sigma(c))$, so the view keeps both block forms:
 //! $\sigma$ maps the message coordinates onto themselves.
+//!
+//! Selected checks preserve this row order. For $d$ selected columns, the
+//! general path sorts at most $d$ message indices and uses the output as
+//! recurrence storage. It advances through the largest selected message
+//! degree, including gaps. A descending suffix retaining all parity columns
+//! uses the same fill as a full check of the reduced dimension.
 
 use std::any::Any;
 use std::sync::Mutex;
@@ -38,8 +44,10 @@ use crate::error::CodeError;
 #[cfg(any(test, feature = "test-support"))]
 use crate::traits::block::BlockEncoder;
 use crate::traits::block::{
-    BlockCode, GeneratorMatrixAccess, ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
+    copy_check_columns, validate_check_columns, BlockCode, GeneratorMatrixAccess,
+    ParityCheckMatrixAccess, SymbolMatrix, SymbolSequence,
 };
+use crate::transform::CoordinateMap;
 
 fn check_shape<F, M>(out: &M, expected_rows: usize, expected_cols: usize) -> Result<(), CodeError>
 where
@@ -297,21 +305,90 @@ where
             return;
         }
 
-        for degree in 0..redundancy {
-            let value = -generator.coeff(degree);
-            self.set(degree, 0, value).expect(IN_RANGE);
-        }
-        for column in 1..dimension {
-            let reduce = self.get(redundancy - 1, column - 1).expect(IN_RANGE);
-            for degree in (1..redundancy).rev() {
-                let carried = self.get(degree - 1, column - 1).expect(IN_RANGE);
-                let value = carried - reduce.clone() * generator.coeff(degree);
-                self.set(degree, column, value).expect(IN_RANGE);
+        fill_check_basis(
+            self,
+            generator,
+            (0..dimension).map(|i| (i, i)),
+            std::convert::identity,
+        )
+        .expect(IN_RANGE);
+    }
+}
+
+/// Each requested pair gives a message degree and its output column, in
+/// increasing degree order. Across gaps the destination itself holds the
+/// running remainder. Updating from high to low degree preserves the carry.
+fn fill_check_basis<F: FieldIdentity, M: SymbolMatrix<F>>(
+    out: &mut M,
+    generator: &FieldPoly<F>,
+    requested: impl IntoIterator<Item = (usize, usize)>,
+    row: impl Fn(usize) -> usize,
+) -> Result<(), CodeError> {
+    let r = out.rows();
+    let mut next = 0;
+    let mut previous = 0;
+    for (basis, target) in requested {
+        while next <= basis {
+            if next == 0 {
+                for degree in 0..r {
+                    out.set(row(degree), target, -generator.coeff(degree))?;
+                }
+            } else {
+                let reduce = out.get(row(r - 1), previous).expect(IN_RANGE);
+                for degree in (1..r).rev() {
+                    let carried = out.get(row(degree - 1), previous).expect(IN_RANGE);
+                    let value = carried - reduce.clone() * generator.coeff(degree);
+                    out.set(row(degree), target, value)?;
+                }
+                out.set(row(0), target, -(reduce * generator.coeff(0)))?;
             }
-            let value = -(reduce * generator.coeff(0));
-            self.set(0, column, value).expect(IN_RANGE);
+            previous = target;
+            next += 1;
         }
     }
+    Ok(())
+}
+
+/// In both layouts the parity block is the identity in user coordinates.
+/// Only the selected message columns need a degree ordering.
+fn write_check_columns<X, S, M>(
+    code: &BchCode<X, S, M>,
+    columns: &CoordinateMap,
+    out: &mut M,
+    basis: impl Fn(usize) -> usize,
+    row: impl Fn(usize) -> usize,
+) -> Result<(), CodeError>
+where
+    X: FieldExtension,
+    S: SymbolSequence<X::Base>,
+    M: MatrixFill<X::Base>,
+{
+    if out.rows() == 0 || out.cols() == 0 {
+        return Ok(());
+    }
+    let zero = code.symbol_zero_ref();
+    let one = zero.one_like();
+    let mut requested = Vec::new();
+    for target in 0..columns.derived_len() {
+        let source = columns.mother_position(target)?;
+        if source < code.k() {
+            requested.push((basis(source), target));
+        } else {
+            for j in 0..out.rows() {
+                out.set(
+                    j,
+                    target,
+                    if source - code.k() == j {
+                        one.clone()
+                    } else {
+                        zero.clone()
+                    },
+                )?;
+            }
+        }
+    }
+    requested.sort_unstable();
+    fill_check_basis(out, code.generator(), requested, row)
 }
 
 impl MatrixFill<Fp<2>> for BitMatrix {
@@ -718,6 +795,21 @@ where
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
         write_parity_check(self, out)
     }
+
+    fn parity_check_columns_into(
+        &self,
+        columns: &CoordinateMap,
+        out: &mut M,
+    ) -> Result<(), CodeError> {
+        validate_check_columns(self, columns, out)?;
+        write_check_columns(
+            self,
+            columns,
+            out,
+            std::convert::identity,
+            std::convert::identity,
+        )
+    }
 }
 
 impl<X, S, M> GeneratorMatrixAccess for LayoutView<X, S, M>
@@ -795,6 +887,33 @@ where
         out.fill_in_layout(&self.plan(), true);
         Ok(())
     }
+
+    fn parity_check_columns_into(
+        &self,
+        columns: &CoordinateMap,
+        out: &mut M,
+    ) -> Result<(), CodeError> {
+        validate_check_columns(self, columns, out)?;
+        let plan = self.plan();
+        let removed = self.n() - columns.derived_len();
+        // A descending suffix retains the lowest message degrees and all
+        // parity columns, so the existing packed fill writes the final layout.
+        if self.layout() == SystematicLayout::MessageParityDescending
+            && removed <= self.k()
+            && (0..columns.derived_len())
+                .all(|i| columns.mother_position(i).ok() == Some(removed + i))
+        {
+            out.fill_in_layout(&plan, true);
+            return Ok(());
+        }
+        write_check_columns(
+            self.code(),
+            columns,
+            out,
+            |source| plan.internal_at(source) - plan.redundancy(),
+            |degree| plan.user_at(degree) - plan.dimension(),
+        )
+    }
 }
 
 /// Rewrites `matrix` in place so that entry $(i, c)$ becomes the former entry
@@ -867,10 +986,12 @@ fn leads_its_cycle(start: usize, source: &impl Fn(usize) -> usize) -> bool {
 /// Explicit opt-in caching for a code's generator and parity-check matrices.
 ///
 /// The wrapped code is never modified and does not gain a cache. Each
-/// successful matrix materialization is retained independently, and all
+/// successful full matrix materialization is retained independently, and all
 /// allocating accessors return a fresh clone. `clear` drops both retained
 /// values so that the next access rebuilds them.
 ///
+/// Selected check columns use an existing full check when available. On a
+/// cold cache the wrapped code writes the selection without populating it.
 /// The cache is synchronized so that the wrapper can be shared across
 /// threads.
 pub struct CachedMatrices<C> {
@@ -977,6 +1098,26 @@ where
 
     fn parity_check_rows(&self) -> usize {
         self.code.parity_check_rows()
+    }
+
+    fn parity_check_columns_into(
+        &self,
+        columns: &CoordinateMap,
+        out: &mut Self::ParityCheckMatrix,
+    ) -> Result<(), CodeError> {
+        validate_check_columns(self, columns, out)?;
+        let cache = self
+            .parity_check
+            .lock()
+            .expect("parity-check cache lock poisoned");
+        if let Some(value) = cache.as_ref() {
+            let matrix = value
+                .downcast_ref::<C::ParityCheckMatrix>()
+                .expect("parity-check cache contains the wrapped matrix representation");
+            return copy_check_columns::<Self::Symbol, _>(matrix, columns, out);
+        }
+        drop(cache);
+        self.code.parity_check_columns_into(columns, out)
     }
 
     fn parity_check_matrix_into(&self, out: &mut Self::ParityCheckMatrix) -> Result<(), CodeError> {
@@ -1407,6 +1548,39 @@ mod tests {
         assert_eq!(parity, &oracle_parity, "parity check against the oracle");
     }
 
+    fn assert_check_columns<C: ParityCheckMatrixAccess>(code: &C, full: &C::ParityCheckMatrix) {
+        let n = code.n();
+        let r = code.parity_check_rows();
+        let one = code.symbol_zero().one_like();
+        for width in [0, 1, 63, 64, 65, n].into_iter().filter(|&w| w <= n) {
+            let zigzag: Vec<_> = (0..width)
+                .map(|i| if i % 2 == 0 { n - 1 - i / 2 } else { i / 2 })
+                .collect();
+            for columns in [
+                CoordinateMap::from_permutation(n, zigzag).unwrap(),
+                CoordinateMap::range(n, n - width, width).unwrap(),
+            ] {
+                let mut out = C::ParityCheckMatrix::zeroed(r, width, &code.symbol_zero());
+                for row in 0..r {
+                    for col in 0..width {
+                        out.set(row, col, one.clone()).unwrap();
+                    }
+                }
+                code.parity_check_columns_into(&columns, &mut out).unwrap();
+                for col in 0..width {
+                    let source = columns.mother_position(col).unwrap();
+                    for row in 0..r {
+                        assert_eq!(
+                            out.get(row, col),
+                            full.get(row, source),
+                            "row {row}, column {source}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn assert_matrix_contract<X, S, M>(code: &BchCode<X, S, M>)
     where
         X: FieldExtension,
@@ -1442,6 +1616,7 @@ mod tests {
         code.parity_check_matrix_into(&mut parity_buffer)
             .expect("caller parity buffer");
         assert_eq!(parity_buffer, parity);
+        assert_check_columns(code, &parity);
 
         let descending = LayoutView::new(code.clone(), SystematicLayout::MessageParityDescending);
         let plan = descending.plan();
@@ -1456,6 +1631,7 @@ mod tests {
             .parity_check_matrix_into(&mut parity_buffer)
             .unwrap();
         assert_eq!(parity_buffer, expected);
+        assert_check_columns(&descending, &expected);
         let mut expected = generator.clone();
         permute_matrix(&mut expected, &sigma, &sigma);
         descending
@@ -1885,6 +2061,14 @@ mod tests {
     {
         type ParityCheckMatrix = C::ParityCheckMatrix;
 
+        fn parity_check_columns_into(
+            &self,
+            columns: &CoordinateMap,
+            out: &mut Self::ParityCheckMatrix,
+        ) -> Result<(), CodeError> {
+            self.code.parity_check_columns_into(columns, out)
+        }
+
         fn parity_check_matrix_into(
             &self,
             out: &mut Self::ParityCheckMatrix,
@@ -1892,6 +2076,23 @@ mod tests {
             self.parity_calls.fetch_add(1, Ordering::SeqCst);
             self.code.parity_check_matrix_into(out)
         }
+    }
+
+    #[test]
+    fn selected_columns_leave_a_cold_full_check_unmaterialized() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let code = gf5_code(5);
+        let full = code.parity_check_matrix().unwrap();
+        let cached = CachedMatrices::new(CountingCode {
+            code,
+            generator_calls: Arc::new(AtomicUsize::new(0)),
+            parity_calls: calls.clone(),
+        });
+        assert_check_columns(&cached, &full);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(cached.parity_check_matrix().unwrap(), full);
+        assert_check_columns(&cached, &full);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]

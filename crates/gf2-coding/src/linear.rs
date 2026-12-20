@@ -318,6 +318,18 @@ impl block::GeneratorMatrixAccess for LinearBlockCode {
 impl block::ParityCheckMatrixAccess for LinearBlockCode {
     type ParityCheckMatrix = BitMatrix;
 
+    fn parity_check_columns_into(
+        &self,
+        columns: &crate::transform::CoordinateMap,
+        out: &mut Self::ParityCheckMatrix,
+    ) -> Result<(), CodeError> {
+        block::validate_check_columns(self, columns, out)?;
+        let h = self.h.as_ref().ok_or(CodeError::CapabilityUnavailable {
+            capability: CodeCapability::ParityCheckMatrix,
+        })?;
+        block::copy_check_columns(h, columns, out)
+    }
+
     /// Copies the stored parity-check matrix into `out`.
     ///
     /// # Errors

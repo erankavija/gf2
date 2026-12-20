@@ -10,6 +10,7 @@ use crate::traits::block::{
     BlockEncoder, GeneratorMatrixAccess, ParityCheckMatrixAccess,
 };
 use crate::traits::{DecoderResult, IterativeSoftDecoder, SoftDecoder};
+use crate::transform::CoordinateMap;
 use crate::CodeError;
 use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
@@ -568,6 +569,40 @@ impl GeneratorMatrixAccess for QcGldpcCode {
 impl ParityCheckMatrixAccess for QcGldpcCode {
     type ParityCheckMatrix = BitMatrix;
 
+    /// Each half contains disjoint full-rank component checks, so the
+    /// expanded check count is at most twice the rank. Only pivot columns
+    /// and the requested output columns need expansion.
+    fn parity_check_columns_into(
+        &self,
+        columns: &CoordinateMap,
+        out: &mut BitMatrix,
+    ) -> Result<(), CodeError> {
+        crate::traits::block::validate_check_columns(self, columns, out)?;
+        let checks = self.component.num_checks();
+        let ones = |col: usize| {
+            self.var_check_map[col].iter().flat_map(|&(node, pos)| {
+                self.component
+                    .h_rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(row, support)| {
+                        support.contains(&pos).then_some(node * checks + row)
+                    })
+            })
+        };
+        let mut basis = crate::ldpc::CheckBasis::new(self.num_check_nodes * checks);
+        let mut info = self.systematic_positions.iter().copied().peekable();
+        for col in 0..self.n {
+            if info.next_if_eq(&col).is_none() {
+                basis.insert(ones(col));
+            }
+        }
+        for col in 0..out.cols() {
+            basis.write_column(ones(columns.mother_position(col)?), out, col);
+        }
+        Ok(())
+    }
+
     /// Writes the independent rows of the reduced component constraints.
     /// Elimination costs O(m² · n) bit operations for m expanded checks.
     fn parity_check_matrix_into(&self, out: &mut BitMatrix) -> Result<(), CodeError> {
@@ -892,6 +927,21 @@ impl IterativeSoftDecoder for GldpcDecoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projected_component_checks_preserve_the_reduced_basis() {
+        let code = QcGldpcCode::lentmaier(7, 4, 1);
+        let full = code.parity_check_matrix().unwrap();
+        let kept = [48, 2, 15, 0];
+        let map = CoordinateMap::from_permutation(49, kept).unwrap();
+        let mut out = BitMatrix::zeros(full.rows(), kept.len());
+        code.parity_check_columns_into(&map, &mut out).unwrap();
+        for row in 0..full.rows() {
+            for (col, &source) in kept.iter().enumerate() {
+                assert_eq!(out.get(row, col), full.get(row, source));
+            }
+        }
+    }
 
     #[test]
     fn test_component_code_parameters() {
