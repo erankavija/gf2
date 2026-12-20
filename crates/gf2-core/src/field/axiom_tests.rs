@@ -811,6 +811,19 @@ fn test_gf2_16_field_axioms() {
     test_field_axioms(gf2m_strategy(&field), 2);
 }
 
+#[test]
+fn prepared_runtime_field_axioms() {
+    for plain in [
+        Gf2mField::new(8, 0x11b),
+        Gf2mField::gf256(),
+        Gf2mField::gf65536(),
+    ] {
+        let prepared = plain.clone().with_tables();
+        test_field_axioms(gf2m_strategy(&prepared), 2);
+        test_field_axioms(gf2m_two_descriptor_strategy(&plain, &prepared), 2);
+    }
+}
+
 #[cfg(test)]
 fn gf2m_u128_field_from_standard(m: usize) -> Gf2mField_<u128> {
     let poly = crate::primitive_polys::PrimitivePolynomialDatabase::standard_u128(m)

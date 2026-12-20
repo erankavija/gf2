@@ -420,9 +420,14 @@ impl<V: UintExt> Gf2mField_<V> {
         }
     }
 
-    /// Returns this field with precomputed log/antilog tables.
+    /// Eagerly prepares log and antilog tables for multiplication and inversion.
     ///
-    /// Tables are generated only for m ≤ 16; a larger field is returned unchanged.
+    /// For a field of order `q = 2^m` with `m ≤ 16`, the tables hold
+    /// `4q - 2` bytes of entries. Setup takes at most `(q - 1)^2` field multiplications.
+    /// A larger field is returned unchanged.
+    ///
+    /// # Panics
+    /// Panics if generator search fails for an invalid defining polynomial.
     pub fn with_tables(self) -> Self {
         if self.params.m > 16 {
             return self;
@@ -862,7 +867,6 @@ impl<V: UintExt> Gf2mElement_<V> {
     /// Creates an element with the given raw value in the same field as `self` (crate-internal).
     ///
     /// The caller must ensure `value` is already reduced (fits in m bits).
-    #[cfg(feature = "simd")]
     pub(crate) fn with_raw_value(&self, value: V) -> Self {
         Gf2mElement_ {
             value,
@@ -880,19 +884,23 @@ impl<V: UintExt> Gf2mElement_<V> {
         self.value == V::ONE
     }
 
-    /// Computes the multiplicative inverse of this element as `a^(2^m - 2)`.
+    /// Returns the multiplicative inverse, or `None` for zero.
     ///
-    /// Returns `None` if this element is zero (which has no multiplicative inverse).
+    /// A [table-backed field](Gf2mField_::with_tables) uses at most two
+    /// lookups. Without tables, inversion uses O(m) field multiplications.
     pub fn inverse(&self) -> Option<Gf2mElement_<V>> {
         if self.is_zero() {
             return None;
         }
 
         if self.is_one() {
-            return Some(Gf2mElement_ {
-                value: V::ONE,
-                params: Arc::clone(&self.params),
-            });
+            return Some(self.clone());
+        }
+
+        if let (Some(log), Some(exp)) = (&self.params.log_table, &self.params.exp_table) {
+            // The log is nonzero for every remaining input.
+            let k = usize::from(log[self.value.to_usize()]);
+            return Some(self.with_raw_value(V::from_u16(exp[exp.len() - k])));
         }
 
         // a^(2^m - 1) = 1 for all non-zero a, so a^(-1) = a^(2^m - 2).
@@ -1818,6 +1826,137 @@ mod tests {
                 (field.element(x) * field.element(y)).value()
             );
         }
+    }
+
+    #[test]
+    fn prepared_inversion_preserves_the_field_context_without_allocating() {
+        let field = Gf2mField::gf256().with_tables();
+        for value in [0, 1, 0x53] {
+            let input = field.element(value);
+            let (inverse, counts) = thread_allocations::count(|| input.inverse());
+            assert_eq!(counts.allocations + counts.reallocations, 0);
+            let exact = crate::gf2m::mul_raw::gf2m_inverse_raw(value, 8, crate::gf2m::POLY_11D);
+            assert_eq!(
+                inverse.as_ref().map(Gf2mElement::value),
+                (value != 0).then_some(exact)
+            );
+            if let Some(inverse) = inverse {
+                assert!(Arc::ptr_eq(&input.params, &inverse.params));
+            }
+        }
+    }
+
+    fn assert_inverses<V: UintExt>(degree: usize, modulus: u64) {
+        use crate::gf2m::mul_raw::gf2m_mul_raw;
+
+        let plain = Gf2mField_::<V>::new(degree, V::from_u64(modulus)).with_scalar_dispatch(true);
+        assert!(crate::primitive_polys::is_irreducible_u128(
+            modulus.into(),
+            degree as u32
+        ));
+        let prepared = plain.clone().with_tables();
+        assert_eq!(prepared.has_tables(), degree <= 16);
+        assert!(plain.zero().inverse().is_none());
+        assert!(prepared.zero().inverse().is_none());
+        for value in 1..(1 << degree) {
+            let a = V::from_u64(value);
+            let plain_inv = plain.element(a).inverse().unwrap();
+            let prepared_inv = prepared.element(a).inverse().unwrap();
+            assert!(Arc::ptr_eq(&plain.params, &plain_inv.params));
+            assert!(Arc::ptr_eq(&prepared.params, &prepared_inv.params));
+            let inverse = prepared_inv.value().as_u64_truncated();
+            assert_eq!(inverse, plain_inv.value().as_u64_truncated());
+            assert_eq!(gf2m_mul_raw(value, inverse, degree, modulus), 1);
+        }
+    }
+
+    #[test]
+    fn prepared_inversion_agrees_with_scalar_for_each_table_degree() {
+        use crate::primitive_polys::PrimitivePolynomialDatabase;
+
+        assert_inverses::<u64>(1, 0b11);
+        for degree in 2..=16 {
+            assert_inverses::<u64>(
+                degree,
+                PrimitivePolynomialDatabase::standard(degree).unwrap(),
+            );
+        }
+        assert_inverses::<u64>(8, 0x11b);
+        assert_inverses::<u64>(17, 0x2_0009);
+    }
+
+    #[test]
+    fn prepared_inversion_agrees_across_integer_carriers() {
+        assert_inverses::<u8>(7, 0b10000011);
+        assert_inverses::<u16>(15, 0x8003);
+        assert_inverses::<u32>(8, crate::gf2m::POLY_11D);
+        assert_inverses::<u128>(8, crate::gf2m::POLY_11D);
+    }
+
+    #[test]
+    fn prepared_division_agrees_across_field_contexts() {
+        use crate::gf2m::mul_raw::gf2m_mul_raw;
+
+        for (degree, modulus) in [
+            (8, 0x11b),
+            (8, crate::gf2m::POLY_11D),
+            (16, crate::gf2m::POLY_DVB_T2_16),
+        ] {
+            let plain = Gf2mField::new(degree, modulus);
+            let prepared = Gf2mField::new(degree, modulus).with_tables();
+            let alias = prepared.clone();
+
+            for (dividend, divisor) in [
+                (&plain, &prepared),
+                (&prepared, &plain),
+                (&prepared, &alias),
+            ] {
+                let check = |x, y| {
+                    let lhs = dividend.element(x);
+                    let rhs = divisor.element(y);
+                    let quotient = &lhs / &rhs;
+                    assert!(Arc::ptr_eq(&dividend.params, &quotient.params));
+                    assert_eq!(gf2m_mul_raw(quotient.value(), y, degree, modulus), x);
+                };
+                if degree == 8 {
+                    for x in 0..256 {
+                        for y in 1..256 {
+                            check(x, y);
+                        }
+                    }
+                } else {
+                    for x in [0, 1, 2, 0x7fff, 0x8000, 0xffff] {
+                        for y in [1, 2, 3, 0x7fff, 0x8000, 0xffff] {
+                            check(x, y);
+                        }
+                    }
+                }
+
+                let lhs = dividend.element(3);
+                let rhs = divisor.element(2);
+                let expected = &lhs / &rhs;
+                for quotient in [lhs.clone() / &rhs, lhs / rhs] {
+                    assert_eq!(quotient, expected);
+                    assert!(Arc::ptr_eq(&dividend.params, &quotient.params));
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "division by zero")]
+    fn dividing_by_prepared_zero_panics() {
+        let dividend = Gf2mField::gf256().one();
+        let zero = Gf2mField::gf256().with_tables().zero();
+        let _ = &dividend / &zero;
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn dividing_by_foreign_prepared_zero_reports_context_mismatch_first() {
+        let dividend = Gf2mField::gf256().one();
+        let zero = Gf2mField::new(8, 0x11b).with_tables().zero();
+        let _ = &dividend / &zero;
     }
 
     #[test]
