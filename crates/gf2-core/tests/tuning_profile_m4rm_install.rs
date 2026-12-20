@@ -39,14 +39,15 @@ support::fresh_tuning_test!(
 
         install_geometry();
         let n = 128;
-        let mut cycle = BitMatrix::zeros(n, n);
-        for i in 0..n {
-            cycle.set(i, (i + 1) % n, true);
-        }
-        let expected = BitPoly::from_exponents(&[0, n]);
-        for polynomial in [BitMatrix::charpoly, BitMatrix::minpoly] {
+        // Identity closes every chain immediately. Only the terminal
+        // product runs between reset and observation.
+        let identity = BitMatrix::identity(n);
+        for (polynomial, degree) in [
+            (BitMatrix::charpoly as fn(&BitMatrix) -> BitPoly, n),
+            (BitMatrix::minpoly, 1),
+        ] {
             reset_m4rm_effective_schedule_observation();
-            assert_eq!(polynomial(&cycle), expected);
+            assert_eq!(polynomial(&identity), BitPoly::from_exponents(&[0, degree]));
             assert_eq!(
                 m4rm_effective_schedule_observation(),
                 M4rmEffectiveScheduleObservation::Completed(m4rm_schedule_route(n, n))

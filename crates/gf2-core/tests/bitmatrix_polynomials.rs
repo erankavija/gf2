@@ -1,7 +1,6 @@
 #![deny(unsafe_code)]
 
 use gf2_core::field::matrix::FieldMatrix;
-use gf2_core::field::FieldPoly;
 use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitPoly};
 
@@ -17,15 +16,6 @@ fn pack(matrix: &FieldMatrix<Fp<2>>) -> BitMatrix {
         }
     }
     packed
-}
-
-fn pack_polynomial(poly: FieldPoly<Fp<2>>) -> BitPoly {
-    let exponents: Vec<_> = poly
-        .iter()
-        .enumerate()
-        .filter_map(|(i, coefficient)| (coefficient.value() == 1).then_some(i))
-        .collect();
-    BitPoly::from_exponents(&exponents)
 }
 
 #[test]
@@ -50,12 +40,12 @@ fn packed_polynomials_match_field_matrix() {
             let packed = pack(&reference);
             assert_eq!(
                 packed.charpoly(),
-                pack_polynomial(reference.charpoly()),
+                BitPoly::from(&reference.charpoly()),
                 "characteristic polynomial, order {n}, {family}"
             );
             assert_eq!(
                 packed.minpoly(),
-                pack_polynomial(reference.minpoly()),
+                BitPoly::from(&reference.minpoly()),
                 "minimal polynomial, order {n}, {family}"
             );
         }
