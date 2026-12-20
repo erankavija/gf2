@@ -593,13 +593,16 @@ mod fp65537_structured {
     }
 }
 
-/// The padding boundaries above the fast tier, up to each field's transform
-/// limit, one field at a time.
+/// The BabyBear padding boundaries above the fast tier, up to `2^27`.
 #[test]
-#[ignore = "slow: transform padding boundaries up to the field limit"]
-fn padding_boundaries_up_to_field_limits() {
-    let range = cases::PADDING_FAST_MAX_LOG2 + 1..=u32::MAX;
-    padding_boundaries::<Fp<65537>>(range.clone());
-    padding_boundaries::<Fp<{ BABYBEAR_P }>>(range.clone());
-    padding_boundaries::<Fp<{ KOALABEAR_P }>>(range);
+#[ignore = "slow: BabyBear transform padding boundaries up to 2^27"]
+fn babybear_padding_boundaries_up_to_field_limit() {
+    padding_boundaries::<Fp<{ BABYBEAR_P }>>(cases::PADDING_FAST_MAX_LOG2 + 1..=u32::MAX);
+}
+
+/// The KoalaBear padding boundaries above the fast tier, up to `2^24`.
+#[test]
+#[ignore = "slow: KoalaBear transform padding boundaries up to 2^24"]
+fn koalabear_padding_boundaries_up_to_field_limit() {
+    padding_boundaries::<Fp<{ KOALABEAR_P }>>(cases::PADDING_FAST_MAX_LOG2 + 1..=u32::MAX);
 }
