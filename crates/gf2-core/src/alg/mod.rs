@@ -1,5 +1,6 @@
 //! Matrix algorithms over GF(2).
 
+mod charpoly;
 pub mod gauss;
 pub mod m4rm;
 pub(crate) mod matmul;
