@@ -89,3 +89,14 @@ fn characteristic_polynomial_rejects_rectangular_matrix() {
 fn minimal_polynomial_rejects_rectangular_matrix() {
     let _ = BitMatrix::zeros(1, 0).minpoly();
 }
+
+#[test]
+fn coupled_chains_cancel_in_the_second_power() {
+    let mut matrix = BitMatrix::zeros(4, 4);
+    for (row, column) in [(1, 0), (2, 0), (3, 1), (3, 2)] {
+        matrix.set(row, column, true);
+    }
+    // Both paths from row 3 to column 0 contribute to the same entry.
+    assert_eq!(matrix.charpoly(), BitPoly::from_exponents(&[4]));
+    assert_eq!(matrix.minpoly(), BitPoly::from_exponents(&[2]));
+}
