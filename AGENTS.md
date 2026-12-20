@@ -41,8 +41,10 @@ results. Optimization never relaxes mathematical or standards conformance.
   `doc` selects the one host-independent set both CI entry points document.
 - Check Lean extraction with `./scripts/verify-lean.sh` and regenerate with
   `./scripts/verify-lean.sh --regenerate`. Build proofs with `(cd proofs && lake build)`.
-  Linked worktrees use the primary checkout's Lean tools when they have none of
-  their own, and its Lake packages when the manifest and toolchain match.
+  `--inputs` lists the extracted crates' sources and manifests, without their
+  `tests/`, `benches/` and `examples/` (detail in `dev/index.md`). Linked
+  worktrees use the primary checkout's Lean tools when they have none of their
+  own, and its Lake packages when the manifest and toolchain match.
 - Build the ROCm-only crate explicitly with
   `cargo build --manifest-path crates/gf2-kernels-hip/Cargo.toml` on a suitable
   host. It is intentionally outside the default Cargo workspace.
