@@ -48,11 +48,11 @@ and all applicable binary representations, including `Gf2mField_` over `u64`
 and `u128` with and without tables where available, `Gf2mWide` and `Gf256`.
 Keep the same defining polynomial for every representation.
 
-Check the library and build the native release artifact from the repository root.
+Build the native release driver from the repository root.
 
 ```sh
 cargo nextest run -p gf2-core --cargo-profile ci-test --profile ci --test poly_factor --features parallel
-RUSTFLAGS="-C target-cpu=native" cargo build --release -p gf2-core
+RUSTFLAGS="-C target-cpu=native" cargo build --release -p poly-factor-compare
 ```
 
 For FLINT use the [dense reference build recipes](../../experiments/gfpn-compare/README.md#dense-reference-builds-and-verification)
@@ -60,7 +60,24 @@ for the source checksum and system, native and native-LTO configurations.
 Reuse matching installed libraries or stage builds in a separate external
 root. Compile C callers with `cc -O3 -march=native -DNDEBUG`, the selected
 prefix's include and library directories, and `-lflint -lmpfr -lgmp -lm -lpthread`.
-Record resolved shared libraries, compiler flags and versions.
+The [client build](../../experiments/poly-factor-compare/build-flint.sh)
+takes the staged reference root containing the two native prefixes and a
+separate output directory. It finds system FLINT with `pkg-config`. Use a
+little-endian Linux host with FLINT 3.6.0. The driver checks the resolved
+FLINT library against the selected prefix on each invocation.
+
+```sh
+experiments/poly-factor-compare/build-flint.sh "$GF2_EXT_ROOT/47c1538f" "$CLIENT_DIR"
+target/release/poly-factor-compare '2^8' 16 repeated "$CLIENT_DIR"
+```
+
+The example verifies one cell without taking timings. Use a field argument
+of the form `2^m` for binary extensions or a decimal prime for prime fields,
+then a degree and the family `dense`, `equal` or `repeated`. Degrees 63 and 65
+accept only untimed dense checks. Each gf2 worker verifies reconstruction,
+irreducibility and ordering. The driver compares full canonical output bytes
+from every worker, including FLINT, with a verified gf2 result.
+The printed digest identifies that output.
 
 | Coefficients | FLINT prefix | Context |
 |---|---|---|
@@ -70,9 +87,10 @@ Record resolved shared libraries, compiler flags and versions.
 
 For each prefix run the complete `_factor`, `_factor_with_cantor_zassenhaus`,
 `_factor_with_kaltofen_shoup` and `_factor_with_berlekamp` entry points,
-including unit recovery. Record the library's random-state policy where
-the entry point takes no seed. Include any other applicable faster
-configuration in the comparison. Report unsupported and failed cases.
+including unit recovery. FLINT 3.6.0 initializes random state internally
+with `flint_rand_init`. The full entry points take no caller seed. Include
+any other applicable faster configuration in the comparison. Report
+unsupported and failed cases.
 
 ## Validation and timing
 
@@ -90,15 +108,23 @@ lexicographic prime coordinates in ascending coefficient order, consumption
 through an optimization barrier, and result destruction. Exclude input
 import, context creation, checks and output serialization.
 
-Warm each configuration for at least two full cycles and 250 ms. Measure
-nine batches per configuration, each consisting of complete cycles lasting
-at least 250 ms in total. Order configurations by their recorded name, rotating
+Each batch uses a fresh process. Warm it for at least two full cycles and
+250 ms before starting the timer. Measure nine batches per configuration,
+each consisting of complete cycles lasting at least 250 ms in total.
+Order configurations by their recorded name, rotating
 the first position forward one per round. Divide elapsed time by completed
 factorizations within each batch. Report the median and interquartile range
 (third and seventh sorted samples) per configuration. For each cell report
 the fastest conforming configuration on each side and the ratio
 `FLINT median / gf2 median`. A value above one favors gf2.
 
-Keep the bounded runs and their timeouts in one external append-only execution
-log with executable digests, configuration, seeds and observed host facts
-under `@/inv/campaign-evidence`. Retain all comparisons including losses.
+For a window run, append `--window "$LOG" "$MAX_BATCHES"` to the driver
+arguments in the single-CPU window wrapper. Use one external append-only
+log across cells. Each invocation verifies the inputs again and attempts
+at most the given positive number of new batches. The shared process runner
+bounds each check and batch separately. Resume by repeating the invocation.
+Completed batches with the same run identity are reused. The log retains
+timeouts and failures, executable and linked library digests, compiler
+details, configuration, seeds and observed host facts under
+`@/inv/campaign-evidence`. A partial comparison identifies only the fastest
+verified configurations. Retain all comparisons including losses.

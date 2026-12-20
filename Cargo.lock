@@ -1079,6 +1079,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "poly-factor-compare"
+version = "0.1.0"
+dependencies = [
+ "experiments-common",
+ "gf2-core",
+ "serde",
+ "serde_json",
+ "tuning-campaign-support",
+]
+
+[[package]]
 name = "poly-oracle-compare"
 version = "0.0.0"
 dependencies = [
