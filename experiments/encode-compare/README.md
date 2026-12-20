@@ -21,10 +21,12 @@ repetitions [`src/lib.rs`](src/lib.rs) states, every worker running its own
 encoder over the shared messages.
 
 The comparison binary is the [`external/`](external/) crate, outside the
-workspace: its build compiles srsRAN's LDPC translation units and links
-AFF3CT's static library and compiles bchlib from the trees `GF2_SRSRAN_ROOT`,
-`GF2_AFF3CT_ROOT` and `GF2_BCHLIB_ROOT` name, all `-O3 -march=native`; gf2
-builds with `-C target-cpu=native`.
+workspace. Follow the
+[AFF3CT build instructions](../../docs/how-to/reproduce-performance-evidence.md#build-aff3ct)
+to set `GF2_AFF3CT_ROOT` and build its static libraries. The comparison
+build compiles srsRAN's LDPC translation units and bchlib from
+`GF2_SRSRAN_ROOT` and `GF2_BCHLIB_ROOT` with `-O3 -march=native`.
+gf2 builds with `-C target-cpu=native`.
 
 [`cutover.sh`](cutover.sh) times the BCH cutover (@/issue/fd9d5416): gf2 at a
 pre-cutover revision and at HEAD, and the external baselines, on W1 batch

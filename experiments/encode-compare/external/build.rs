@@ -10,28 +10,8 @@
 use std::env;
 use std::path::PathBuf;
 
-const AFF3CT_DEFINITIONS: [&str; 6] = [
-    "AFF3CT_EXT_STRINGS",
-    "AFF3CT_MULTI_PREC",
-    "AFF3CT_POLAR_BIT_PACKING",
-    "MIPP_ENABLE_BACKTRACE",
-    "SPU_COLORS",
-    "SPU_STACKTRACE",
-];
-
-/// AFF3CT's include directories, below its tree.
-const AFF3CT_INCLUDES: [&str; 10] = [
-    "include",
-    "src",
-    "lib/streampu/src",
-    "lib/MIPP/include",
-    "lib/streampu/include",
-    "lib/streampu/lib/cli/src",
-    "lib/streampu/lib/json/single_include",
-    "lib/streampu/lib/rang/include",
-    "lib/streampu/lib/cpptrace/include",
-    "build/lib/streampu/include",
-];
+#[path = "../../common/aff3ct.rs"]
+mod aff3ct;
 
 const SRSRAN_SOURCES: [&str; 7] = [
     "lib/phy/upper/channel_coding/ldpc/ldpc_encoder_impl.cpp",
@@ -107,50 +87,13 @@ fn main() {
     }
 
     let aff3ct = root("GF2_AFF3CT_ROOT");
-    let mut build = cc::Build::new();
-    build
-        .cpp(true)
-        .file("cpp/aff3ct_nr.cpp")
-        .flag("-std=gnu++17")
-        .flag("-O3")
-        .flag("-march=native")
-        .flag("-w")
-        .define("NDEBUG", None);
-    for definition in AFF3CT_DEFINITIONS {
-        build.define(definition, None);
+    for name in ["aff3ct_nr", "aff3ct_bch"] {
+        aff3ct::shim(&aff3ct)
+            .file(format!("cpp/{name}.cpp"))
+            .flag("-w")
+            .compile(name);
     }
-    for include in AFF3CT_INCLUDES {
-        build.include(aff3ct.join(include));
-    }
-    build.compile("aff3ct_nr");
-
-    let mut build = cc::Build::new();
-    build
-        .cpp(true)
-        .file("cpp/aff3ct_bch.cpp")
-        .flag("-std=gnu++17")
-        .flag("-O3")
-        .flag("-march=native")
-        .flag("-w")
-        .define("NDEBUG", None);
-    for definition in AFF3CT_DEFINITIONS {
-        build.define(definition, None);
-    }
-    for include in AFF3CT_INCLUDES {
-        build.include(aff3ct.join(include));
-    }
-    build.compile("aff3ct_bch");
-    println!(
-        "cargo:rustc-link-search=native={}",
-        aff3ct.join("build/lib").display()
-    );
-    println!(
-        "cargo:rustc-link-search=native={}",
-        aff3ct.join("build/lib/streampu/lib/cpptrace/lib").display()
-    );
-    for library in ["aff3ct-4.7.0", "cpptrace", "dwarf", "z", "zstd", "dl"] {
-        println!("cargo:rustc-link-lib={library}");
-    }
+    aff3ct::link(&aff3ct);
 
     println!("cargo::rustc-check-cfg=cfg(gf2_m4ri)");
     println!("cargo:rerun-if-env-changed=GF2_M4RI_ROOT");
