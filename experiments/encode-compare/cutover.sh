@@ -13,7 +13,7 @@
 # with their own adapter: cutover/pre.rs over the legacy encoder API and
 # src/cutover/current.rs over the current one. All builds use
 # target-cpu=native. Benchmark windows use the host lock; other runs pin
-# CUTOVER_CORES (default 2-5) and report an indication. `--build` builds
+# CUTOVER_CORES (default indication group) and report an indication. `--build` builds
 # every arm, prints the binary digests and exits; `--measure` runs a prior
 # build without building, so a window line starts no compiler. Rounds rotate the
 # pre, current and external arms. Tables, raw rounds and binary digests go
@@ -76,7 +76,12 @@ if [[ "${1:-}" != --measure ]]; then
 fi
 
 pin=()
-[[ $mode == indication ]] && pin=(taskset -c "${CUTOVER_CORES:-2-5}")
+if [[ $mode == indication ]]; then
+    cores=${CUTOVER_CORES:-$(python3 "$repo/experiments/common/bench_topology.py" indication)}
+    pin=(taskset -c "$cores")
+else
+    cores=$GF2_CCX1_CPUS
+fi
 run="$work/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$run"
 raw="$run/rounds.tsv"
@@ -96,11 +101,7 @@ done
 
 {
     echo "# host: $(hostname) $mode ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'))"
-    if [[ $mode == window ]]; then
-        echo "# benchmark window, cores ${GF2_CCX1_CPUS:-6-11}"
-    else
-        echo "# indication, cores ${CUTOVER_CORES:-2-5}"
-    fi
+    echo "# $mode, cores $cores"
     echo "# pre-cutover ${pre:0:9}, current ${current:0:9}; $rounds interleaved rounds;" \
         "call budget ${CUTOVER_CALL_BUDGET_S:-10} s; harness experiments/encode-compare/cutover.sh"
     "$external" --digests "$(arm_binary "$pre")" "$(arm_binary "$current")" \
