@@ -361,6 +361,15 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         Some(Self::new(sum))
     }
 
+    fn try_simd_scale(y: &mut [Self], a: &Self) -> bool {
+        if scalar_dispatch::<1, Cfg>() {
+            return false;
+        }
+        let table = &Self::tables()[usize::from(a.value)];
+        (crate::gf256_region(false).scale)(table, Self::as_byte_slice_mut_unchecked(y));
+        true
+    }
+
     /// Runs the byte-region kernel on the element storage itself; a call
     /// allocates nothing.
     fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {

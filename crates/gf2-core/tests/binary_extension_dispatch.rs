@@ -500,6 +500,16 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
     );
     assert_eq!(fy, fb[..n], "a declined axpy leaves its destination");
 
+    y.copy_from_slice(&b[..n]);
+    assert!(Dispatched::try_simd_scale(&mut y, &a[1]));
+    assert!(!Forced::try_simd_scale(&mut fy, &fa[1]));
+    assert_eq!(fy, fb[..n], "a declined scale leaves its destination");
+    let mut row = FieldMatrix::from_rows(vec![fy.into()]);
+    row.scale_row(0, fa[1]);
+    for (actual, expected) in row.row(0).iter().zip(y) {
+        assert_eq!(actual.value(), expected.value());
+    }
+
     let mut out = vec![Dispatched::zero(); n * n];
     // A lent part serves one field type.
     let mut part = Default::default();
