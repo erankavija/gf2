@@ -154,13 +154,19 @@ pub fn xor_inplace(dst: &mut [u64], src: &[u64]) {
         "xor_inplace: dst and src must have same length"
     );
 
+    structural_xor(dst.len())(dst, src);
+}
+
+/// The single-call path does not resolve or freeze process tuning.
+#[inline]
+pub(crate) fn structural_xor(_word_len: usize) -> XorInplaceFn {
     #[cfg(feature = "simd")]
-    if dst.len() >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
+    if _word_len >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
         if let Some(fns) = crate::simd::maybe_simd() {
-            return (fns.xor_fn)(dst, src);
+            return fns.xor_fn;
         }
     }
-    scalar_xor_inplace(dst, src);
+    scalar_xor_inplace
 }
 
 /// XORs each byte of `src` into the corresponding byte of `dst` in linear
@@ -171,7 +177,14 @@ pub fn xor_inplace(dst: &mut [u64], src: &[u64]) {
 /// Panics if the slice lengths differ.
 #[inline]
 pub fn xor_bytes_inplace(dst: &mut [u8], src: &[u8]) {
-    (crate::gf256_region(false).xor)(dst, src);
+    xor_bytes_kernel()(dst, src);
+}
+
+/// Binds [`xor_bytes_inplace`] once for byte regions of any length and alignment.
+/// The returned function runs in linear time and panics if the lengths differ.
+#[inline]
+pub fn xor_bytes_kernel() -> gf2_kernels_simd::gf256_region::XorFn {
+    crate::gf256_region(false).xor
 }
 
 /// Performs bitwise AND: dst\[i\] &= src\[i\] for all i.
@@ -499,7 +512,7 @@ mod tests {
         use crate::kernels::backend::contract::{assert_each, backends};
         use crate::kernels::scalar::SCALAR_BACKEND;
         use crate::kernels::Backend;
-        use crate::BitVec;
+        use crate::{BitMatrix, BitVec};
 
         type BackendBinary = fn(&dyn Backend, &mut [u64], &[u64]);
         type BitVecBinary = fn(&mut BitVec, &BitVec);
@@ -519,13 +532,14 @@ mod tests {
             (4, 8)
         }
 
-        /// Word counts one below, at and one above each threshold.
+        /// Boundary word counts and the neighbors of each threshold.
         fn word_counts() -> Vec<usize> {
             let (threshold, not_threshold) = thresholds();
             let mut counts: Vec<usize> = [threshold, not_threshold]
                 .into_iter()
                 .flat_map(|t| [t.saturating_sub(1), t, t + 1])
                 .collect();
+            counts.extend([0, 1, 63, 64, 65]);
             counts.sort_unstable();
             counts.dedup();
             counts
@@ -604,6 +618,28 @@ mod tests {
                     and_ones,
                     "resolve_and_popcount, {count} words"
                 );
+            }
+        }
+
+        #[test]
+        fn resolved_and_checked_row_xor_match_bitwise_updates() {
+            for cols in bit_lengths() {
+                let mut expected = BitMatrix::zeros(3, cols);
+                for col in 0..cols {
+                    expected.set(col % 3, col, true);
+                }
+                let mut checked = expected.clone();
+                let mut reused = expected.clone();
+                let xor = resolve_xor_inplace(reused.stride_words());
+                for (dst, src) in [(0, 2), (2, 1), (2, 2), (1, 0)] {
+                    for col in 0..cols {
+                        expected.set(dst, col, expected.get(dst, col) ^ expected.get(src, col));
+                    }
+                    checked.row_xor(dst, src);
+                    reused.row_xor_unchecked(dst, src, xor);
+                    assert_eq!(checked, expected);
+                    assert_eq!(reused, expected);
+                }
             }
         }
 

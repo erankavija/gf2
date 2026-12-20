@@ -731,9 +731,24 @@ impl Gf2mField_ {
     ///
     /// Panics unless the field has degree 8 and `x.len() == y.len()`.
     pub fn gf256_axpy(&self, c: u8, x: &[u8], y: &mut [u8]) {
-        let tables = self.gf256_split_tables();
+        let axpy = self.resolve_gf256_axpy();
         assert_eq!(x.len(), y.len(), "gf256_axpy: region lengths differ");
-        (crate::gf256_region(self.params.scalar_dispatch()).mul_add)(&tables[usize::from(c)], x, y);
+        axpy(c, x, y);
+    }
+
+    /// Binds the kernel and split tables of [`Self::gf256_axpy`] once.
+    /// Each call `axpy(c, x, y)` takes linear time and may use a different
+    /// coefficient and region length.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless the field has degree 8. The returned function panics
+    /// if the lengths of `x` and `y` differ.
+    #[inline]
+    pub fn resolve_gf256_axpy(&self) -> impl Fn(u8, &[u8], &mut [u8]) + Copy {
+        let tables = self.gf256_split_tables();
+        let mul_add = crate::gf256_region(self.params.scalar_dispatch()).mul_add;
+        move |c, x, y| mul_add(&tables[usize::from(c)], x, y)
     }
 
     /// Multiplies every byte-coded element of `y` by `c` in place.

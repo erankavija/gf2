@@ -4,9 +4,10 @@ mod support;
 use gf2_core::{
     kernels::ops::{
         and_inplace, and_popcount, not_inplace, or_inplace, popcount, resolve_xor_inplace,
-        xor_inplace,
+        xor_bytes_kernel, xor_inplace,
     },
     tuning::{self, CoreTuning, ResolutionCause, SectionResolution, TuningSection},
+    BitMatrix,
 };
 
 support::fresh_tuning_test!(
@@ -29,7 +30,9 @@ support::fresh_tuning_test!(
     },
     the_direct_bit_ops_leave_process_tuning_unresolved,
     {
+        xor_bytes_kernel()(&mut [0; 32], &[1; 32]);
         for words in [1, 4, 8, 16] {
+            BitMatrix::ones(2, words * 64).row_xor(0, 1);
             let mut dst = vec![u64::MAX; words];
             let src = vec![u64::MAX; words];
             xor_inplace(&mut dst, &src);
