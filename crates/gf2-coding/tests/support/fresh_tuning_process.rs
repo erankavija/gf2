@@ -877,6 +877,7 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
         (8, 0b100011101, 9),
         (8, 0b100011101, 17),
         (13, 0b10000000011011, 11),
+        (10, 0b10000001001, 45),
         (10, 0b10000001001, 57),
         (6, 0b1000011, 17),
         (6, 0b1000011, 11),
@@ -909,6 +910,27 @@ fn execute_family_contract_child(family: EncodeFamily, scalar: bool) -> serde_js
                 EncodeFamily::REFERENCE
             };
             assert_eq!(view.selected_encode_family(65), selected);
+            if selected == EncodeFamily::TableRemainder
+                && layout == SystematicLayout::MessageParityAscending
+            {
+                // In ascending order, zero extension preserves the message polynomial.
+                let messages: Vec<_> = [0, 1, 63, 64, 65, 127, 128, 129]
+                    .into_iter()
+                    .filter(|&bits| bits <= code.k())
+                    .map(|bits| {
+                        let mut message = BitVec::random_seeded(bits, bits as u64 + 1);
+                        if bits > 0 {
+                            message.set(bits - 1, true);
+                        }
+                        message.resize(code.k(), false);
+                        message
+                    })
+                    .collect();
+                assert_eq!(
+                    view.encode_batch(&messages).unwrap(),
+                    reference_codewords(&code, layout, &messages)
+                );
+            }
             let wide = code.n() > 8191;
             let mut lengths = if wide {
                 vec![0, 1, 16, 63, 64, 65]

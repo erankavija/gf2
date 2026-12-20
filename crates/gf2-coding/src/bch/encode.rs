@@ -5834,7 +5834,9 @@ mod tests {
         // workspace registers, singly and batched, on both bundles.
         for (kernels, redundancy) in [detected_encode_plan_kernels(), portable_plan_kernels()]
             .into_iter()
-            .flat_map(|kernels| [1, 32, 63, 64, 65, 192, 257].map(|r| (kernels, r)))
+            .flat_map(|kernels| {
+                [1, 32, 63, 64, 65, 95, 96, 128, 129, 192, 193, 224, 256, 257].map(|r| (kernels, r))
+            })
         {
             let generator = FieldPoly::new(
                 (0..=redundancy)
@@ -5842,7 +5844,7 @@ mod tests {
                     .collect(),
             );
             let preparation = BchEncodePreparation::new(&generator, redundancy);
-            for (dimension, &layout) in [0, 1, 63, 64, 65]
+            for (dimension, &layout) in [0, 1, 63, 64, 65, 127, 128, 129]
                 .into_iter()
                 .flat_map(|k| LAYOUTS.iter().map(move |l| (k, l)))
             {
