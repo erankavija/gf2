@@ -4060,6 +4060,9 @@ fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize
 }
 
 #[cfg(test)]
+mod cell_store_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
@@ -4710,13 +4713,13 @@ pub(crate) mod tests {
     }
 
     // GF(7²) and GF(7³) with simple non-residues.
-    struct MatScalarQ7Cfg;
+    pub(super) struct MatScalarQ7Cfg;
     impl crate::gfpn::ExtConfig for MatScalarQ7Cfg {
         type BaseField = Fp<7>;
         const NON_RESIDUE: Fp<7> = Fp::<7>::new(3);
     }
 
-    struct MatScalarC7Cfg;
+    pub(super) struct MatScalarC7Cfg;
     impl crate::gfpn::ExtConfig for MatScalarC7Cfg {
         type BaseField = Fp<7>;
         const NON_RESIDUE: Fp<7> = Fp::<7>::new(3);
