@@ -3,7 +3,7 @@
 use core::cmp::Ordering;
 use core::num::NonZeroUsize;
 
-use super::poly_mod::{degree_step, is_one, mul_mod, pow_mod};
+use super::poly_mod::{frobenius_gcd, is_one, mul_mod, pow_mod, q_frobenius};
 use super::{
     convert_element, formal_derivative, FieldError, FieldId, FieldIdentity, FieldPoly, FiniteField,
     FiniteFieldExt,
@@ -203,14 +203,8 @@ fn distinct_degree<F: FieldIdentity>(
     let mut residue = x.clone();
     let mut d = 1;
     while d <= (b.len() - 1) / 2 {
-        let g = degree_step(
-            &mut residue,
-            &b,
-            &x,
-            witness,
-            id.degree(),
-            id.characteristic(),
-        );
+        residue = q_frobenius(&residue, &b, witness, id.degree(), id.characteristic());
+        let g = frobenius_gcd(&b, &residue, &x);
         if !is_one(&g) {
             b = exact_quotient(&b, &g);
             blocks.push((g, d));

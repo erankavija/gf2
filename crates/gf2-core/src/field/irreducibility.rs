@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::poly_mod::{is_one, q_frobenius};
+use super::poly_mod::{frobenius_gcd, is_one, q_frobenius};
 use crate::field::extension::{
     Basis, CertificateBasis, ExtensionCertificate, FactorWitness, FieldError, FieldId,
     FieldIdentity, ModulusId,
@@ -187,7 +187,7 @@ fn prove_with_field_arithmetic<F: FieldIdentity>(
             )
         },
         gcd_degree: |value: &FieldPoly<F>, x: &FieldPoly<F>| {
-            let gcd = FieldPoly::gcd(f, &(value - x));
+            let gcd = frobenius_gcd(f, value, x);
             (!is_one(&gcd)).then(|| {
                 gcd.degree()
                     .expect("a gcd with a nonzero modulus is nonzero")

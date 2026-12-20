@@ -52,15 +52,11 @@ pub(super) fn mul_mod<F: FieldIdentity>(
     remainder
 }
 
-/// Advance x^(q^d) once and intersect x^(q^(d+1)) - x with the modulus.
-pub(super) fn degree_step<F: FieldIdentity>(
-    residue: &mut FieldPoly<F>,
+/// Intersect the modulus with x^(q^d) − x at a caller-selected Frobenius step.
+pub(super) fn frobenius_gcd<F: FiniteField>(
     modulus: &FieldPoly<F>,
+    residue: &FieldPoly<F>,
     x: &FieldPoly<F>,
-    witness: &F,
-    base_degree: usize,
-    characteristic: u64,
 ) -> FieldPoly<F> {
-    *residue = q_frobenius(residue, modulus, witness, base_degree, characteristic);
-    FieldPoly::gcd(modulus, &(&*residue - x))
+    FieldPoly::gcd(modulus, &(residue - x))
 }
