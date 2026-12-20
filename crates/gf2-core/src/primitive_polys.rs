@@ -8,6 +8,7 @@
 
 mod primitivity;
 
+pub(crate) use primitivity::is_irreducible_u128;
 pub use primitivity::is_primitive_u128;
 
 use crate::field::extension::FieldId;
@@ -245,7 +246,6 @@ impl PrimitivePolynomialDatabase {
 
 #[cfg(test)]
 mod tests {
-    use super::primitivity::is_irreducible_u128;
     use super::*;
     use crate::gf2m::Gf2mField;
 

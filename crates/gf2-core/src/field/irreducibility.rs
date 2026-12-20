@@ -10,6 +10,7 @@ use crate::field::extension::{
 };
 use crate::field::runtime_prime::RuntimePrime;
 use crate::field::{FieldPoly, FiniteField};
+use crate::BitPoly;
 
 /// Evidence that a polynomial is irreducible over a named finite field.
 ///
@@ -86,7 +87,8 @@ pub enum IrreducibilityMethod {
 /// `gcd(f, x^(q^(n/r)) - x) = 1` for every distinct prime `r` dividing `n`.
 /// The required powers are computed by iterating the absolute Frobenius
 /// `d = [B : GF(p)]` times per `q`-Frobenius step, so neither `q` nor any
-/// `q^k` exponent has to fit in a machine integer.
+/// `q^k` exponent has to fit in a machine integer. Over GF(2) each step
+/// is a packed modular square on [`BitPoly`].
 ///
 /// The coefficient identities are checked before arithmetic, and the
 /// resulting modulus is stored in canonical prime coordinates.  A failed
@@ -153,83 +155,135 @@ pub fn prove_irreducible<F: FieldIdentity>(
         .ok_or_else(|| unsupported_size(degree, base_id.characteristic()))?;
     let modulus = modulus_id(f, &base_id, coordinate_count);
 
-    // Every monic linear polynomial is irreducible.  Handling it directly
-    // also avoids reducing the degree-one indeterminate modulo itself.
-    if degree == 1 {
-        return Ok(certificate(base_id, modulus, IrreducibilityMethod::Rabin));
+    if base_id.characteristic() == 2 && base_id.degree() == 1 {
+        let coefficients = modulus.coefficients();
+        let packed =
+            BitPoly::from_binary_coefficients(coefficients.len(), coefficients.iter().copied());
+        packed_rabin(&packed, degree).prove()
+    } else {
+        prove_with_field_arithmetic(f, witness, degree, &base_id)
     }
-
-    let characteristic = base_id.characteristic();
-    let base_degree = base_id.degree();
-    let x = FieldPoly::monomial(witness.one_like(), 1);
-
-    // Check the degree-one class first.  This gives the most useful witness
-    // even when a later Rabin gcd would also contain higher-degree factors.
-    let mut frobenius = q_frobenius(&x, f, witness, base_degree, characteristic);
-    let root_gcd = FieldPoly::gcd(f, &(&frobenius - &x));
-    if !is_one(&root_gcd) {
-        return Err(FieldError::ReducibleModulus {
-            witness: FactorWitness::BaseFieldRoot,
-        });
-    }
-
-    let mut current_step = 1usize;
-    let mut targets: Vec<usize> = prime_divisors(degree)
-        .into_iter()
-        .map(|prime| degree / prime)
-        .filter(|&target| target > 1)
-        .collect();
-    targets.sort_unstable();
-
-    for target in targets {
-        advance_q_frobenius(
-            &mut frobenius,
-            target - current_step,
-            f,
-            witness,
-            base_degree,
-            characteristic,
-        );
-        current_step = target;
-
-        let gcd = FieldPoly::gcd(f, &(&frobenius - &x));
-        if !is_one(&gcd) {
-            let gcd_degree = gcd
-                .degree()
-                .expect("the gcd of a non-zero modulus is non-zero");
-            let factor_witness = if gcd_degree == degree {
-                FactorWitness::DistinctDegreeSplit { degree: target }
-            } else {
-                FactorWitness::ProperFactor { degree: gcd_degree }
-            };
-            return Err(FieldError::ReducibleModulus {
-                witness: factor_witness,
-            });
-        }
-    }
-
-    advance_q_frobenius(
-        &mut frobenius,
-        degree - current_step,
-        f,
-        witness,
-        base_degree,
-        characteristic,
-    );
-    if frobenius != x {
-        // A reducible degree-n polynomial has an irreducible factor of
-        // degree at most n / 2, so this scan must find a witness over a
-        // genuine finite field.  Keep a typed defensive result for a
-        // malformed FiniteField implementation rather than panicking.
-        let factor_witness =
-            distinct_degree_witness(f, &x, witness, base_degree, characteristic, degree / 2)
-                .unwrap_or(FactorWitness::ProperFactor { degree: degree - 1 });
-        return Err(FieldError::ReducibleModulus {
-            witness: factor_witness,
-        });
-    }
-
+    .map_err(|witness| FieldError::ReducibleModulus { witness })?;
     Ok(certificate(base_id, modulus, IrreducibilityMethod::Rabin))
+}
+
+fn prove_with_field_arithmetic<F: FieldIdentity>(
+    f: &FieldPoly<F>,
+    witness: &F,
+    degree: usize,
+    base_id: &FieldId,
+) -> Result<(), FactorWitness> {
+    Rabin {
+        degree,
+        x: FieldPoly::monomial(witness.one_like(), 1),
+        next: |value: &FieldPoly<F>| {
+            q_frobenius(
+                value,
+                f,
+                witness,
+                base_id.degree(),
+                base_id.characteristic(),
+            )
+        },
+        gcd_degree: |value: &FieldPoly<F>, x: &FieldPoly<F>| {
+            let gcd = FieldPoly::gcd(f, &(value - x));
+            (!is_one(&gcd)).then(|| {
+                gcd.degree()
+                    .expect("a gcd with a nonzero modulus is nonzero")
+            })
+        },
+    }
+    .prove()
+}
+
+pub(crate) fn is_irreducible_binary(f: &BitPoly) -> bool {
+    let Some(degree @ 1..) = f.degree() else {
+        return false;
+    };
+    matches!(packed_rabin(f, degree).check(), Ok(true))
+}
+
+fn packed_rabin(
+    f: &BitPoly,
+    degree: usize,
+) -> Rabin<
+    BitPoly,
+    impl Fn(&BitPoly) -> BitPoly + '_,
+    impl Fn(&BitPoly, &BitPoly) -> Option<usize> + '_,
+> {
+    Rabin {
+        degree,
+        x: BitPoly::from_exponents(&[1]),
+        next: |value: &BitPoly| value.square_mod(f),
+        gcd_degree: |value: &BitPoly, x: &BitPoly| f.gcd(&(value + x)).degree().filter(|&d| d > 0),
+    }
+}
+
+// Both representations visit the same gcd targets in witness-priority order.
+struct Rabin<P, Next, Gcd> {
+    degree: usize,
+    x: P,
+    next: Next,
+    gcd_degree: Gcd,
+}
+
+impl<P: PartialEq, Next: Fn(&P) -> P, Gcd: Fn(&P, &P) -> Option<usize>> Rabin<P, Next, Gcd> {
+    fn check_factor(&self, value: &P, step: usize) -> Result<(), FactorWitness> {
+        let Some(degree) = (self.gcd_degree)(value, &self.x) else {
+            return Ok(());
+        };
+        Err(if step == 1 {
+            FactorWitness::BaseFieldRoot
+        } else if degree == self.degree {
+            FactorWitness::DistinctDegreeSplit { degree: step }
+        } else {
+            FactorWitness::ProperFactor { degree }
+        })
+    }
+
+    // A failed final equality decides reducibility without identifying a factor.
+    fn check(&self) -> Result<bool, FactorWitness> {
+        if self.degree == 1 {
+            return Ok(true);
+        }
+        let mut value = (self.next)(&self.x);
+        self.check_factor(&value, 1)?;
+
+        let mut targets: Vec<_> = prime_divisors(self.degree)
+            .into_iter()
+            .map(|prime| self.degree / prime)
+            .filter(|&target| target > 1)
+            .collect();
+        targets.sort_unstable();
+        let mut step = 1;
+        for target in targets {
+            for _ in step..target {
+                value = (self.next)(&value);
+            }
+            step = target;
+            self.check_factor(&value, step)?;
+        }
+        for _ in step..self.degree {
+            value = (self.next)(&value);
+        }
+        Ok(value == self.x)
+    }
+
+    fn prove(self) -> Result<(), FactorWitness> {
+        if self.check()? {
+            return Ok(());
+        }
+        // Every reducible polynomial has an irreducible factor of degree ≤ n/2.
+        let mut value = (self.next)(&self.x);
+        for step in 1..=self.degree / 2 {
+            self.check_factor(&value, step)?;
+            value = (self.next)(&value);
+        }
+        // Defensive result for a malformed field implementation.
+        Err(FactorWitness::ProperFactor {
+            degree: self.degree - 1,
+        })
+    }
 }
 
 /// Certifies a monic polynomial over the runtime-selected prime field GF(`p`).
@@ -325,19 +379,6 @@ fn prime_divisors(mut value: usize) -> Vec<usize> {
     divisors
 }
 
-fn advance_q_frobenius<F: FieldIdentity>(
-    value: &mut FieldPoly<F>,
-    steps: usize,
-    modulus: &FieldPoly<F>,
-    witness: &F,
-    base_degree: usize,
-    characteristic: u64,
-) {
-    for _ in 0..steps {
-        *value = q_frobenius(value, modulus, witness, base_degree, characteristic);
-    }
-}
-
 fn q_frobenius<F: FieldIdentity>(
     value: &FieldPoly<F>,
     modulus: &FieldPoly<F>,
@@ -384,36 +425,6 @@ fn mul_mod<F: FieldIdentity>(
     remainder
 }
 
-fn distinct_degree_witness<F: FieldIdentity>(
-    modulus: &FieldPoly<F>,
-    x: &FieldPoly<F>,
-    witness: &F,
-    base_degree: usize,
-    characteristic: u64,
-    max_degree: usize,
-) -> Option<FactorWitness> {
-    let mut frobenius = x.clone();
-    for factor_degree in 1..=max_degree {
-        frobenius = q_frobenius(&frobenius, modulus, witness, base_degree, characteristic);
-        let gcd = FieldPoly::gcd(modulus, &(&frobenius - x));
-        if !is_one(&gcd) {
-            let gcd_degree = gcd
-                .degree()
-                .expect("the gcd of a non-zero modulus is non-zero");
-            return Some(if factor_degree == 1 {
-                FactorWitness::BaseFieldRoot
-            } else if gcd_degree == modulus.degree().unwrap() {
-                FactorWitness::DistinctDegreeSplit {
-                    degree: factor_degree,
-                }
-            } else {
-                FactorWitness::ProperFactor { degree: gcd_degree }
-            });
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,6 +432,105 @@ mod tests {
     use crate::field::{ConstField, FieldPoly, FiniteField};
     use crate::gfp::Fp;
     use crate::gfpn::{ExtConfig, QuadraticExt};
+
+    fn check_binary(f: &BitPoly) {
+        let field_poly = FieldPoly::from(f);
+        let proof = prove_irreducible(&field_poly, &Fp::<2>::zero());
+        let packed = f.is_irreducible();
+        assert_eq!(packed, proof.is_ok(), "{f:?}");
+        let Some(degree @ 1..) = f.degree() else {
+            assert_eq!(proof, Err(FieldError::ModulusDegreeTooSmall { degree: 0 }));
+            return;
+        };
+
+        let witness = Fp::<2>::zero();
+        let base_id = witness.field_id();
+        let expected = prove_with_field_arithmetic(&field_poly, &witness, degree, &base_id)
+            .map(|()| {
+                let coordinates = field_poly.iter().map(|c| c.value()).collect();
+                let modulus = ModulusId::new(&base_id, coordinates).unwrap();
+                certificate(base_id, modulus, IrreducibilityMethod::Rabin)
+            })
+            .map_err(|witness| FieldError::ReducibleModulus { witness });
+        assert_eq!(proof, expected, "{f:?}");
+
+        if degree < 128 {
+            let word = u128::from(f.words()[0])
+                | (u128::from(f.words().get(1).copied().unwrap_or(0)) << 64);
+            assert_eq!(
+                packed,
+                crate::primitive_polys::is_irreducible_u128(word, degree as u32),
+                "{f:?}"
+            );
+            if let Ok(word) = u64::try_from(word) {
+                assert_eq!(
+                    packed,
+                    crate::gf2m::Gf2mField::candidate(word).is_irreducible_rabin(),
+                    "{f:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn binary_irreducibility_exhaustive_through_degree_16() {
+        for word in 0..1 << 17 {
+            check_binary(&BitPoly::from_words(vec![word]));
+        }
+    }
+
+    #[test]
+    fn binary_irreducibility_seeded_and_multiword() {
+        let mut seed = 0xda30_ba0f;
+        for degree in (17usize..=129).chain([191, 192, 193, 256]) {
+            for _ in 0..4 {
+                let mut words: Vec<_> = (0..=degree / 64)
+                    .map(|_| crate::rng::splitmix64(&mut seed))
+                    .collect();
+                let top = 1 << (degree % 64);
+                words[degree / 64] = top | (words[degree / 64] & (top - 1));
+                check_binary(&BitPoly::from_words(words));
+            }
+        }
+        // Φ_(3^5) is irreducible because 2 has order 162 modulo 243.
+        let cyclotomic = BitPoly::from_exponents(&[162, 81, 0]);
+        assert!(cyclotomic.is_irreducible());
+        check_binary(&cyclotomic);
+        check_binary(&(&cyclotomic * &cyclotomic));
+    }
+
+    #[test]
+    fn binary_irreducibility_preserves_witness_priority() {
+        let quadratic = BitPoly::from_exponents(&[2, 1, 0]);
+        let cubic = BitPoly::from_exponents(&[3, 1, 0]);
+        let other_cubic = BitPoly::from_exponents(&[3, 2, 0]);
+        let quartic = BitPoly::from_exponents(&[4, 1, 0]);
+        let sextic = &quadratic * &quartic;
+        for (f, expected) in [
+            (
+                &sextic * &BitPoly::from_exponents(&[1]),
+                FactorWitness::BaseFieldRoot,
+            ),
+            (
+                &cubic * &other_cubic,
+                FactorWitness::DistinctDegreeSplit { degree: 3 },
+            ),
+            // At degree 12 the degree-4 check sees both factors, degree 6 only one.
+            (&sextic * &sextic, FactorWitness::ProperFactor { degree: 6 }),
+            // Prime degree, so only the scan after the failed equality finds a factor.
+            (
+                &quadratic * &cubic,
+                FactorWitness::ProperFactor { degree: 2 },
+            ),
+        ] {
+            let poly = FieldPoly::from(&f);
+            let coefficients: Vec<_> = poly.iter().map(|c| c.value()).collect();
+            let error = Err(FieldError::ReducibleModulus { witness: expected });
+            assert_eq!(prove_irreducible(&poly, &Fp::<2>::zero()), error);
+            assert_eq!(prove_irreducible_over_prime(2, &coefficients), error);
+            assert!(!f.is_irreducible());
+        }
+    }
 
     fn fp2_modulus() -> FieldPoly<Fp<2>> {
         FieldPoly::new(vec![

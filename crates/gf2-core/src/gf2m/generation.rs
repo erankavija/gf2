@@ -1,6 +1,6 @@
 //! Primitive polynomial generation for GF(2^m).
 
-use super::Gf2mField;
+use crate::primitive_polys::is_primitive_u128;
 
 /// Strategy for generating primitive polynomials.
 #[derive(Debug, Clone, Copy)]
@@ -24,8 +24,6 @@ pub enum GenerationStrategy {
 pub struct PrimitiveGenerator {
     degree: usize,
     strategy: GenerationStrategy,
-    /// Prime factors of 2^degree - 1, shared by every candidate check.
-    order_prime_factors: Vec<u64>,
 }
 
 impl PrimitiveGenerator {
@@ -49,7 +47,6 @@ impl PrimitiveGenerator {
         Self {
             degree,
             strategy: GenerationStrategy::Exhaustive,
-            order_prime_factors: Gf2mField::order_prime_factors(degree),
         }
     }
 
@@ -69,7 +66,7 @@ impl PrimitiveGenerator {
     pub fn find_first(&self) -> Option<u64> {
         match self.strategy {
             GenerationStrategy::Exhaustive | GenerationStrategy::ParallelExhaustive { .. } => {
-                self.exhaustive_first(|candidate| self.is_primitive_poly(candidate))
+                self.exhaustive_first(Self::is_primitive_poly)
             }
             GenerationStrategy::Trinomial => self.trinomial_search(),
             GenerationStrategy::Pentanomial => self.pentanomial_search(),
@@ -87,7 +84,7 @@ impl PrimitiveGenerator {
     pub fn find_all(&self) -> Vec<u64> {
         match self.strategy {
             GenerationStrategy::Exhaustive | GenerationStrategy::ParallelExhaustive { .. } => {
-                self.exhaustive_all(|candidate| self.is_primitive_poly(candidate))
+                self.exhaustive_all(Self::is_primitive_poly)
             }
             _ => panic!("find_all() only supported with exhaustive strategies"),
         }
@@ -163,7 +160,7 @@ impl PrimitiveGenerator {
 
             let candidate = high_bit | (1u64 << k) | constant;
 
-            if self.is_primitive_poly(candidate) {
+            if Self::is_primitive_poly(candidate) {
                 return Some(candidate);
             }
         }
@@ -181,7 +178,7 @@ impl PrimitiveGenerator {
                 for c in 1..b {
                     let candidate = high_bit | (1u64 << a) | (1u64 << b) | (1u64 << c) | constant;
 
-                    if self.is_primitive_poly(candidate) {
+                    if Self::is_primitive_poly(candidate) {
                         return Some(candidate);
                     }
                 }
@@ -191,8 +188,8 @@ impl PrimitiveGenerator {
         None
     }
 
-    fn is_primitive_poly(&self, poly: u64) -> bool {
-        Gf2mField::new(self.degree, poly).verify_primitive_with_factors(&self.order_prime_factors)
+    fn is_primitive_poly(poly: u64) -> bool {
+        is_primitive_u128(poly.into())
     }
 }
 
@@ -208,6 +205,7 @@ fn gcd(mut a: usize, mut b: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gf2m::Gf2mField;
 
     // Primitive-polynomial counts per degree: `@/citation/Oeis2026` (A011260).
 

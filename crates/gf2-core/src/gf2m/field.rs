@@ -475,43 +475,6 @@ impl<V: UintExt> Gf2mField_<V> {
         self.exp_value(1)
     }
 
-    /// Converts a binary representation to a Gf2mPoly over this field.
-    fn poly_from_binary(&self, binary: V, max_degree: usize) -> Gf2mPoly_<V> {
-        let mut coeffs = Vec::new();
-        for i in 0..=max_degree {
-            if binary.bit(i as u32) {
-                coeffs.push(self.one());
-            } else {
-                coeffs.push(self.zero());
-            }
-        }
-        Gf2mPoly_::new(coeffs)
-    }
-
-    /// Computes x^k mod p(x) and returns the result as a field element value.
-    ///
-    /// Takes `u64` rather than `usize` so that exponents like 2^m for m ≥ 32
-    /// work correctly on 32-bit targets.
-    fn compute_x_power_value(&self, k: u64) -> V {
-        let m = self.params.m;
-        let p = self.params.primitive_poly;
-
-        let mut result = V::ONE; // x^0 = 1
-                                 // x mod p(x): for m = 1 the residue of x is the constant term of p.
-        let mut base = if m == 1 { p & V::ONE } else { V::ONE << 1 };
-        let mut exp = k;
-
-        while exp > 0 {
-            if exp & 1 == 1 {
-                result = Self::mul_raw(result, base, m, p);
-            }
-            base = Self::mul_raw(base, base, m, p);
-            exp >>= 1;
-        }
-
-        result
-    }
-
     /// Returns the discrete logarithm of an element (if tables exist).
     ///
     /// Returns the value i such that α^i = element, where α is the primitive element.
@@ -620,83 +583,29 @@ impl Gf2mField_ {
     /// Verifies that the defining polynomial is primitive: irreducible, with
     /// `x` of multiplicative order 2^m - 1.
     ///
-    /// Uses the irreducibility test of `@/citation/Rabin1980`, then checks
-    /// x^((2^m-1)/q) ≠ 1 for each prime factor q of 2^m - 1.
-    /// [`crate::primitive_polys::is_primitive_u128`] covers degrees up to 127.
-    ///
-    /// # Complexity
-    ///
-    /// O(m) polynomial gcds of degree m for the irreducibility test, O(m)
-    /// field multiplications per prime factor of 2^m - 1, and one bounded
-    /// Pollard-rho factorization of 2^m - 1.
+    /// Uses [`crate::primitive_polys::is_primitive_u128`] and its tabulated
+    /// order factors, with O((k + 1)m²) word operations for k distinct
+    /// prime factors of 2^m - 1 and O(1) auxiliary space.
     pub fn verify_primitive(&self) -> bool {
-        self.is_irreducible_rabin()
-            && self.x_has_full_order(&Self::order_prime_factors(self.params.m))
+        crate::primitive_polys::is_primitive_u128(self.params.primitive_poly.into())
     }
 
-    /// [`Self::verify_primitive`] with `order_prime_factors` supplied by the
-    /// caller, which must be [`Self::order_prime_factors`] of this field's
-    /// degree; a search over many candidates of one degree factors once.
-    pub(crate) fn verify_primitive_with_factors(&self, order_prime_factors: &[u64]) -> bool {
-        self.is_irreducible_rabin() && self.x_has_full_order(order_prime_factors)
+    // Candidates can be reducible, outside the contract of Gf2mField::new.
+    #[cfg(test)]
+    pub(crate) fn candidate(polynomial: u64) -> Self {
+        assert!(polynomial > 1);
+        let degree = 63 - polynomial.leading_zeros();
+        Self::from_modulus_repr(degree as usize, polynomial)
     }
 
-    /// Whether `x` has multiplicative order 2^m - 1, given every prime factor
-    /// of 2^m - 1.
-    fn x_has_full_order(&self, order_prime_factors: &[u64]) -> bool {
-        let order = (1u64 << self.params.m) - 1;
-        self.compute_x_power_value(order) == 1u64
-            && order_prime_factors
-                .iter()
-                .all(|q| self.compute_x_power_value(order / q) != 1u64)
-    }
-
-    /// Tests irreducibility using the test of `@/citation/Rabin1980`.
+    /// Tests irreducibility over GF(2) by Rabin's criterion (`@/citation/Rabin1980`).
     ///
-    /// A polynomial p(x) of degree m is irreducible if and only if:
-    /// - gcd(p(x), x^(2^i) - x) = 1 for all i = 1, 2, ..., ⌊m/2⌋
-    /// - x^(2^m) ≡ x (mod p(x))
+    /// Uses O(m²) word operations and O(1) auxiliary space.
     pub fn is_irreducible_rabin(&self) -> bool {
-        let m = self.params.m;
-        let p = self.params.primitive_poly;
-
-        let p_poly = self.poly_from_binary(p, m);
-
-        // Test 1: gcd(p(x), x^(2^i) - x) = 1 for i = 1..m/2
-        for i in 1..=(m / 2) {
-            let exp = 1u64 << i; // 2^i
-            let x_pow = self.compute_x_power_value(exp);
-
-            // x^(2^i) - x (in GF(2), subtraction is XOR)
-            let x_val = 2u64; // x
-            let diff = x_pow ^ x_val;
-
-            if diff == 0 {
-                return false;
-            }
-
-            let diff_poly = self.poly_from_binary(diff, m);
-            let g = Gf2mPoly_::gcd(&p_poly, &diff_poly);
-
-            if g.degree() != Some(0) || g.coeff(0).value() != 1u64 {
-                return false;
-            }
-        }
-
-        // Test 2: x^(2^m) ≡ x (mod p(x))
-        self.compute_x_power_value(1u64 << m) == self.compute_x_power_value(1)
-    }
-
-    /// Returns the distinct prime factors of 2^m - 1 in ascending order.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the bounded factorization gives up, which happens for no
-    /// degree a `u64` field supports
-    /// (`test_order_prime_factors_cover_every_supported_degree`).
-    pub(crate) fn order_prime_factors(m: usize) -> Vec<u64> {
-        crate::field::extension::factor_order((1u64 << m) - 1)
-            .expect("2^m - 1 factors within the bounded search for every m < 64")
+        crate::primitive_polys::is_irreducible_u128(
+            self.params.primitive_poly.into(),
+            self.params.m as u32,
+        )
     }
 
     /// Creates the GF(2^8) field of [`Poly11d`](crate::gf2m::Poly11d), with
@@ -2524,26 +2433,6 @@ mod tests {
             }
         }
         assert!(cases > 0);
-    }
-
-    #[test]
-    fn test_order_prime_factors_cover_every_supported_degree() {
-        for m in 1usize..=63 {
-            let mut remaining = (1u64 << m) - 1;
-            let factors = Gf2mField::order_prime_factors(m);
-            assert!(factors.windows(2).all(|pair| pair[0] < pair[1]), "m={m}");
-            for q in factors {
-                assert!(q > 1 && remaining.is_multiple_of(q), "m={m} q={q}");
-                assert!(
-                    (2..q.min(1 << 16)).all(|d| !q.is_multiple_of(d)),
-                    "m={m}: factor {q} is composite"
-                );
-                while remaining.is_multiple_of(q) {
-                    remaining /= q;
-                }
-            }
-            assert_eq!(remaining, 1, "m={m}: incomplete factorization");
-        }
     }
 
     #[test]

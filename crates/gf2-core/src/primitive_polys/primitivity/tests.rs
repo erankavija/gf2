@@ -86,6 +86,17 @@ fn order_factor_tables_are_complete_and_prime() {
         for &q in *factors {
             assert!(prove_prime(q, &mut proven), "degree {m}: {q} is not prime");
         }
+        if m < u64::BITS as usize {
+            let distinct: Vec<_> = factors
+                .chunk_by(|a, b| a == b)
+                .map(|group| u64::try_from(group[0]).unwrap())
+                .collect();
+            assert_eq!(
+                crate::field::extension::factor_order((1u64 << m) - 1),
+                Some(distinct),
+                "degree {m}"
+            );
+        }
     }
 }
 
@@ -121,6 +132,53 @@ fn certificate_mul_mod_covers_the_full_u128_range() {
     }
 }
 
+fn check_primitivity(word: u128) {
+    use crate::{gf2m::Gf2mField, BitPoly};
+
+    let f = BitPoly::from_words(vec![word as u64, (word >> 64) as u64]);
+    let expected = f.is_irreducible() && {
+        let m = f.degree().unwrap();
+        let order = (1u128 << m) - 1;
+        let x = BitPoly::from_exponents(&[1]);
+        let one = BitPoly::one();
+        x.pow_mod(order, &f) == one
+            && ORDER_FACTORS[m]
+                .chunk_by(|a, b| a == b)
+                .all(|q| x.pow_mod(order / q[0], &f) != one)
+    };
+    assert_eq!(is_primitive_u128(word), expected, "{word:#x}");
+    if let Ok(word @ 2..) = u64::try_from(word) {
+        assert_eq!(
+            Gf2mField::candidate(word).verify_primitive(),
+            expected,
+            "{word:#x}"
+        );
+    }
+}
+
+#[test]
+fn primitivity_matches_packed_through_degree_16() {
+    for word in 0..1 << 17 {
+        check_primitivity(word);
+    }
+}
+
+#[test]
+fn primitivity_matches_packed_seeded_and_catalogued() {
+    let mut seed = 0xda30_ba0f;
+    for m in 17..=127 {
+        let top = 1u128 << m;
+        for _ in 0..4 {
+            let word = u128::from(crate::rng::splitmix64(&mut seed))
+                | (u128::from(crate::rng::splitmix64(&mut seed)) << 64);
+            check_primitivity(top | (word & (top - 1)));
+        }
+        if let Some(word) = crate::primitive_polys::PrimitivePolynomialDatabase::standard_u128(m) {
+            check_primitivity(word);
+        }
+    }
+}
+
 #[test]
 fn rejects_reducible_and_irreducible_nonprimitive_across_64() {
     for (m, polynomial, order_divisor) in [
@@ -135,6 +193,7 @@ fn rejects_reducible_and_irreducible_nonprimitive_across_64() {
             1,
             "degree {m}: x has proper order"
         );
+        check_primitivity(polynomial);
         assert!(!is_primitive_u128(polynomial), "degree {m}");
 
         // (x^(m-1) + 1)(x + 1), with nonzero constant coefficient.

@@ -6,6 +6,9 @@
 
 use crate::gf2m::Gf2mField_;
 
+// `@/issue/da30ba0f` records the comparison with BitPoly that keeps
+// this allocation-free checker for both word widths.
+
 /// Decides whether a binary polynomial is primitive over GF(2).
 ///
 /// Bit `i` is the coefficient of `x^i`, including the leading coefficient.
@@ -74,7 +77,7 @@ fn gcd_poly_u128(mut a: u128, mut b: u128) -> u128 {
 }
 
 /// Rabin: x^(2^m) = x and gcd(p, x^(2^(m/q)) - x) = 1 for each prime q | m.
-pub(super) fn is_irreducible_u128(polynomial: u128, m: u32) -> bool {
+pub(crate) fn is_irreducible_u128(polynomial: u128, m: u32) -> bool {
     let x = if m == 1 { polynomial & 1 } else { 2 };
     let mut current = x;
     for i in 1..=m {

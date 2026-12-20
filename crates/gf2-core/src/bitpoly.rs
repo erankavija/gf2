@@ -20,6 +20,15 @@ use crate::{packed_window, BitVec};
 /// Conversion from a [`BitVec`] remembers its length, including high zero
 /// coefficients, for conversion back. Width has no effect on arithmetic or
 /// equality. Arithmetic results use their minimal bit length. Conversion to and from [`FieldPoly`] costs O(degree + 1).
+///
+/// Test the trinomial `x^7 + x + 1` for irreducibility over GF(2).
+///
+/// ```
+/// use gf2_core::BitPoly;
+///
+/// let trinomial = BitPoly::from_exponents(&[7, 1, 0]);
+/// assert!(trinomial.is_irreducible());
+/// ```
 #[derive(Clone, Debug, Default)]
 pub struct BitPoly {
     words: Vec<u64>,
@@ -78,6 +87,34 @@ impl BitPoly {
         poly
     }
 
+    /// Sums the monomials `x^e` for the supplied exponents. Repeated exponents
+    /// cancel in pairs, and the empty slice denotes zero.
+    ///
+    /// Costs O(exponents.len() + n), where n is the word count through the
+    /// largest supplied exponent.
+    pub fn from_exponents(exponents: &[usize]) -> Self {
+        let Some(&highest) = exponents.iter().max() else {
+            return Self::zero();
+        };
+        let mut words = vec![0; highest / 64 + 1];
+        for &exponent in exponents {
+            words[exponent / 64] ^= 1 << (exponent % 64);
+        }
+        Self::from_words(words)
+    }
+
+    /// Packs `len` canonical binary coefficients in ascending order.
+    pub(crate) fn from_binary_coefficients(
+        len: usize,
+        coefficients: impl Iterator<Item = u64>,
+    ) -> Self {
+        let mut words = vec![0; len.div_ceil(64)];
+        for (i, coefficient) in coefficients.enumerate() {
+            words[i / 64] |= coefficient << (i % 64);
+        }
+        Self::from_words(words)
+    }
+
     /// Borrows the canonical coefficient words in O(1).
     pub fn words(&self) -> &[u64] {
         &self.words
@@ -112,10 +149,64 @@ impl BitPoly {
         self.words.is_empty()
     }
 
+    /// Tests irreducibility over GF(2) by Rabin's criterion (`@/citation/Rabin1980`).
+    /// Zero and one return `false`. Both linear polynomials return `true`.
+    ///
+    /// For degree `n > 1`, uses at most `n` modular squares, a root check
+    /// and at most one gcd per distinct prime divisor of `n`.
+    pub fn is_irreducible(&self) -> bool {
+        crate::field::irreducibility::is_irreducible_binary(self)
+    }
+
     /// Multiplies with the dispatched carry-less product in O(M(n)) word
     /// operations. Unequal widths use blocks of the shorter operand's width.
     pub fn mul(&self, rhs: &Self) -> Self {
         self.mul_split(rhs, ClmulSplit::structural())
+    }
+
+    /// Returns the product reduced modulo `modulus` using one multiplication
+    /// and one division.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the modulus is zero.
+    pub fn mul_mod(&self, rhs: &Self, modulus: &Self) -> Self {
+        self.mul(rhs).div_rem(modulus).1
+    }
+
+    /// Returns the square reduced modulo `modulus`, at the cost of one
+    /// [`Self::mul_mod`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the modulus is zero.
+    pub fn square_mod(&self, modulus: &Self) -> Self {
+        self.mul_mod(self, modulus)
+    }
+
+    /// Raises this polynomial to `exponent` modulo `modulus`. Exponent zero
+    /// returns `1 mod modulus`. Binary exponentiation takes one initial
+    /// reduction and O(log(exponent + 1)) modular products.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the modulus is zero.
+    pub fn pow_mod(&self, mut exponent: u128, modulus: &Self) -> Self {
+        let mut result = Self::one();
+        if exponent == 0 {
+            return result.div_rem(modulus).1;
+        }
+        let mut power = self.div_rem(modulus).1;
+        while exponent != 0 {
+            if exponent & 1 == 1 {
+                result = result.mul_mod(&power, modulus);
+            }
+            exponent >>= 1;
+            if exponent != 0 {
+                power = power.square_mod(modulus);
+            }
+        }
+        result
     }
 
     /// [`BitPoly::mul`] with its products held on the portable lane when
@@ -316,11 +407,7 @@ impl From<&BitPoly> for BitVec {
 impl From<&FieldPoly<Fp<2>>> for BitPoly {
     /// Packs ascending coefficients in O(number of coefficients).
     fn from(poly: &FieldPoly<Fp<2>>) -> Self {
-        let mut words = vec![0; poly.len().div_ceil(64)];
-        for (i, c) in poly.iter().enumerate() {
-            words[i / 64] |= c.value() << (i % 64);
-        }
-        Self::from_words(words)
+        Self::from_binary_coefficients(poly.len(), poly.iter().map(|c| c.value()))
     }
 }
 
