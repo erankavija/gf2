@@ -645,3 +645,5 @@ b037dca8	.	14	timeout --signal=INT --kill-after=10s 1800s python3 -B dev/scripts
 47c1538f	.agents/worktrees/gfpn-combined-guard	1020	bash "$GF2_EXT_ROOT/47c1538f/guard-364a48733/window/chain.sh"
 # c6a86032 REQ-03 selector comparison: base, candidate and null arms at alignments 6 and 7, five alternating rounds.
 c6a86032	.agents/worktrees/gfpn-c6a-guard-tip	20	bash "$GF2_EXT_ROOT/c6a86032/guard/line.sh" "$GF2_EXT_ROOT/c6a86032/guard/arms-982091622"
+# 47c1538f REQ-13 off-grid snapshot of main: 153 units, five rounds against the fastest verified references; resumable.
+47c1538f	.agents/worktrees/gfpn-req13-main-11ceea6a1	480	bash "$GF2_EXT_ROOT/47c1538f/req13-main-11ceea6a1/line.sh"
