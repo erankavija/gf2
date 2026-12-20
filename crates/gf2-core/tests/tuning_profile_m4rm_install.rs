@@ -8,11 +8,15 @@ use gf2_core::alg::m4rm::{
 };
 use gf2_core::{tuning, BitMatrix};
 
-support::fresh_tuning_test!(installed_m4rm_geometry_reaches_product, {
+fn install_geometry() {
     let profile =
         support::prepared_core_json(r#"{"m4rm":{"table_width":5,"table_count":3,"row_block":7}}"#)
             .expect("valid M4RM geometry");
     assert_eq!(tuning::install(profile), Ok(()));
+}
+
+support::fresh_tuning_test!(installed_m4rm_geometry_reaches_product, {
+    install_geometry();
     let route = m4rm_schedule_route(131, 257);
     let lhs = BitMatrix::random_seeded(16, 131, 1);
     let rhs = BitMatrix::random_seeded(131, 257, 2);
@@ -25,4 +29,25 @@ support::fresh_tuning_test!(installed_m4rm_geometry_reaches_product, {
         (route.table_width(), route.table_count(), route.row_block()),
         (5, 3, 7)
     );
+});
+
+support::fresh_tuning_test!(installed_m4rm_geometry_reaches_binary_polynomials, {
+    use gf2_core::alg::m4rm::reset_m4rm_effective_schedule_observation;
+    use gf2_core::BitPoly;
+
+    install_geometry();
+    let n = 128;
+    let mut cycle = BitMatrix::zeros(n, n);
+    for i in 0..n {
+        cycle.set(i, (i + 1) % n, true);
+    }
+    let expected = BitPoly::from_exponents(&[0, n]);
+    for polynomial in [BitMatrix::charpoly, BitMatrix::minpoly] {
+        reset_m4rm_effective_schedule_observation();
+        assert_eq!(polynomial(&cycle), expected);
+        assert_eq!(
+            m4rm_effective_schedule_observation(),
+            M4rmEffectiveScheduleObservation::Completed(m4rm_schedule_route(n, n))
+        );
+    }
 });
