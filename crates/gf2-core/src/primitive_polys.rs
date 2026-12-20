@@ -8,13 +8,8 @@
 
 mod primitivity;
 
+pub(crate) use primitivity::is_irreducible_u128;
 pub use primitivity::is_primitive_u128;
-
-#[cfg(test)]
-pub(crate) fn irreducible_candidate(polynomial: u128) -> bool {
-    assert!(polynomial > 1);
-    primitivity::is_irreducible_u128(polynomial, 127 - polynomial.leading_zeros())
-}
 
 use crate::field::extension::FieldId;
 use crate::field::modulus_select::{ModulusRegistry, RegistryEntry, RegistryProvenance};
@@ -251,7 +246,6 @@ impl PrimitivePolynomialDatabase {
 
 #[cfg(test)]
 mod tests {
-    use super::primitivity::is_irreducible_u128;
     use super::*;
     use crate::gf2m::Gf2mField;
 

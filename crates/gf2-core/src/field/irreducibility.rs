@@ -459,13 +459,13 @@ mod tests {
                 | (u128::from(f.words().get(1).copied().unwrap_or(0)) << 64);
             assert_eq!(
                 packed,
-                crate::primitive_polys::irreducible_candidate(word),
+                crate::primitive_polys::is_irreducible_u128(word, degree as u32),
                 "{f:?}"
             );
             if let Ok(word) = u64::try_from(word) {
                 assert_eq!(
                     packed,
-                    crate::gf2m::Gf2mField::irreducible_candidate(word),
+                    crate::gf2m::Gf2mField::candidate(word).is_irreducible_rabin(),
                     "{f:?}"
                 );
             }
