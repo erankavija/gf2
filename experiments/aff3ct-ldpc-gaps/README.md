@@ -36,9 +36,10 @@ export CARGO_NET_OFFLINE=true
 python3 experiments/aff3ct-ldpc-gaps/record-gf2-arms-build.py --arm gf2-batch-tuned
 ```
 
-The AFF3CT adapter is an independent nested workspace. Set `GF2_AFF3CT_ROOT`
-to the AFF3CT source/build directory containing its 4.7.0 static library, then
-use the same recorder with `--arm aff3ct-flooding-nms-f32-iterations`. Ordinary
+The AFF3CT adapter is an independent nested workspace. Follow the
+[AFF3CT build instructions](../../docs/how-to/reproduce-performance-evidence.md#build-aff3ct)
+to set `GF2_AFF3CT_ROOT` and build its static libraries. Use the same recorder
+with `--arm aff3ct-flooding-nms-f32-iterations`. Ordinary
 workspace builds and tests need no AFF3CT installation.
 
 The adapter's second executable, `aff3ct-fast-bench`, times one AFF3CT NMS

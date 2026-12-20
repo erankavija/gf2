@@ -81,3 +81,31 @@ dev/scripts/with-held-clock.sh --cpus "$cpus" taskset -c "$cpus" "$harness"
 
 Keep standard output with the run so it includes the same policy lines as the
 window record, and label the measurement an indication.
+
+## Build AFF3CT
+
+Set `GF2_AFF3CT_ROOT` to the absolute path of an AFF3CT v4.7.0 Git
+checkout with its submodules. Use a fresh build directory so an earlier
+cpptrace configuration cannot select another symbol backend.
+
+```sh
+cmake -S "$GF2_AFF3CT_ROOT" -B "$GF2_AFF3CT_ROOT/build" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CXX_FLAGS="-O3 -march=native -funroll-loops" \
+    -DAFF3CT_COMPILE_STATIC_LIB=ON -DAFF3CT_COMPILE_SHARED_LIB=OFF \
+    -DAFF3CT_MPI=OFF -DAFF3CT_LINK_GSL=OFF -DAFF3CT_LINK_MKL=OFF \
+    -DAFF3CT_INCLUDE_SPU_LIB=ON -DSPU_STACKTRACE=ON \
+    -DCPPTRACE_GET_SYMBOLS_WITH_ADDR2LINE=ON \
+    -DCPPTRACE_GET_SYMBOLS_WITH_LIBDWARF=OFF
+cmake --build "$GF2_AFF3CT_ROOT/build" --target aff3ct-static-lib cpptrace-lib
+```
+
+The [shared build code](../../experiments/common/aff3ct.rs) compiles the
+C++17 adapters with `-O3 -march=native -DNDEBUG` and the archive's feature
+definitions. Both harnesses link the staged `libaff3ct-4.7.0.a` and
+`libcpptrace.a` archives with `libdl` and `libstdc++` on GNU/Linux.
+StreamPU uses `addr2line` for stack traces, so this build needs no libdwarf,
+zlib or zstd. The Rust toolchain supplies its usual system links
+(`gcc_s`, `util`, `rt`, `pthread`, `m`, `dl` and `c` on x86-64 GNU/Linux).
+The encoder harness also links `libm4ri` or `libitpp` when
+`GF2_M4RI_ROOT` or `GF2_ITPP_ROOT`, respectively, names an install prefix.

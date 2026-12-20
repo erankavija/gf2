@@ -5,17 +5,8 @@ use std::fs::{self, File};
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Preprocessor definitions the pinned AFF3CT static library was built with.
-const AFF3CT_DEFINITIONS: [&str; 6] = [
-    "AFF3CT_EXT_STRINGS",
-    "AFF3CT_MULTI_PREC",
-    "AFF3CT_POLAR_BIT_PACKING",
-    "MIPP_ENABLE_BACKTRACE",
-    "SPU_COLORS",
-    "SPU_STACKTRACE",
-];
-
-const AFF3CT_LIBRARY: &str = "aff3ct-4.7.0";
+#[path = "../../common/aff3ct.rs"]
+mod aff3ct;
 
 /// First word `command` prints.
 fn first_word(command: &mut Command) -> String {
@@ -36,44 +27,16 @@ fn build_aff3ct() {
         env::var("GF2_AFF3CT_ROOT")
             .expect("GF2_AFF3CT_ROOT must name the staged AFF3CT tree for the AFF3CT arm"),
     );
-    assert!(
-        aff3ct.join("build/lib/libaff3ct-4.7.0.a").is_file(),
-        "GF2_AFF3CT_ROOT must contain build/lib/libaff3ct-4.7.0.a"
-    );
-    let mut build = cc::Build::new();
-    build
-        .cpp(true)
+    aff3ct::shim(&aff3ct)
         .file("cpp/throughput_shim.cpp")
-        .flag("-std=gnu++17")
-        .flag("-O3")
-        .flag("-march=native")
         .flag("-g1")
         .flag("-MD")
         .flag("-frecord-gcc-switches")
-        .define("NDEBUG", None)
-        .include("cpp");
-    for definition in AFF3CT_DEFINITIONS {
-        build.define(definition, None);
-    }
-    for include in [
-        "include",
-        "src",
-        "lib/streampu/src",
-        "lib/MIPP/include",
-        "lib/streampu/include",
-        "lib/streampu/lib/cli/src",
-        "lib/streampu/lib/json/single_include",
-        "lib/streampu/lib/rang/include",
-        "lib/streampu/lib/cpptrace/include",
-        "build/lib/streampu/include",
-    ] {
-        build.include(aff3ct.join(include));
-    }
-    build.compile("aff3ct_throughput_shim");
+        .include("cpp")
+        .compile("aff3ct_throughput_shim");
     rerun_if_compiler_input_changed();
 
-    let library_dir = aff3ct.join("build/lib");
-    let library = library_dir.join(format!("lib{AFF3CT_LIBRARY}.a"));
+    let library = aff3ct::link(&aff3ct);
     println!(
         "cargo:rustc-env=LDPC_THROUGHPUT_AFF3CT_LIBRARY_SHA256={}",
         first_word(
@@ -90,15 +53,6 @@ fn build_aff3ct() {
                 .args(["rev-parse", "HEAD"])
         )
     );
-    println!("cargo:rerun-if-changed={}", library.display());
-    println!("cargo:rustc-link-search=native={}", library_dir.display());
-    println!(
-        "cargo:rustc-link-search=native={}",
-        aff3ct.join("build/lib/streampu/lib/cpptrace/lib").display()
-    );
-    for library in [AFF3CT_LIBRARY, "cpptrace", "dwarf", "z", "zstd", "dl"] {
-        println!("cargo:rustc-link-lib={library}");
-    }
 }
 
 /// Names to cargo each prerequisite of the make rules `-MD` writes beside the
