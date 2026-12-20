@@ -46,10 +46,8 @@ if [ "$mode" = cargo-check ]; then
 fi
 
 if [ "$mode" = inputs ]; then
-  # The extracted crates' directories and those of their non-development path
-  # dependencies, as Cargo resolves them; the files through which Cargo
-  # configures the workspace; this script and the scripts it runs; and the
-  # proofs, which hold the committed extraction and the Lean build.
+  # Rust sources and build scripts for the non-dev dependency closure, plus
+  # Cargo's resolution inputs, the check scripts and the Lean project.
   python3 - "$REPO_ROOT" "$CORE_MANIFEST" "$ALGEBRA_MANIFEST" "$CODING_MANIFEST" <<'PY'
 import json
 import os
@@ -58,6 +56,7 @@ import sys
 
 root, manifests = sys.argv[1], sys.argv[2:]
 packages, roots, pending = {}, set(), [os.path.join(root, m) for m in manifests]
+paths = set()
 
 
 def metadata(manifest):
@@ -67,7 +66,13 @@ def metadata(manifest):
     data = json.loads(out)
     roots.add(data["workspace_root"])
     for package in data["packages"]:
-        packages[os.path.dirname(package["manifest_path"])] = package
+        manifest_path = package["manifest_path"]
+        paths.add(manifest_path)
+        packages[os.path.dirname(os.path.realpath(manifest_path))] = package
+        # Cargo loads manifests outside the compiled dependency closure to
+        # resolve the workspace, including path dev-dependencies.
+        paths.update(os.path.join(dep["path"], "Cargo.toml")
+                     for dep in package["dependencies"] if dep.get("path"))
 
 
 crates = set()
@@ -78,10 +83,13 @@ while pending:
     crates.add(directory)
     if directory not in packages:
         metadata(os.path.join(directory, "Cargo.toml"))
-    for dependency in packages.get(directory, {}).get("dependencies", []):
+    package = packages[directory]
+    paths.update(os.path.join(directory, name) for name in ("src", "build.rs"))
+    paths.update(target["src_path"] for target in package["targets"]
+                 if "custom-build" in target["kind"])
+    for dependency in package["dependencies"]:
         if dependency.get("path") and dependency.get("kind") != "dev":
             pending.append(os.path.join(dependency["path"], "Cargo.toml"))
-paths = set(crates)
 for workspace in roots:
     paths.update(os.path.join(workspace, name)
                  for name in ("Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain.toml"))
@@ -94,7 +102,26 @@ PY
   printf '%s\n' "scripts/$(basename "$0")" "$FIX_DUPES" "$FIX_ALGEBRA" "$LAKE_BUILD" proofs
   exit 0
 fi
-TOOLS_DIR="${LEAN_TOOLS_DIR:-$REPO_ROOT/target/lean-tools}"
+PRIMARY_ROOT="$REPO_ROOT"
+if IFS= read -r -d '' primary < <(git -C "$REPO_ROOT" worktree list --porcelain -z 2>/dev/null); then
+  PRIMARY_ROOT="${primary#worktree }"
+fi
+TOOLS_DIR="${LEAN_TOOLS_DIR:-$PRIMARY_ROOT/target/lean-tools}"
+stamp="$REPO_ROOT/target/charon/verified.sha256"
+cleanup() {
+  local status=$?
+  if [ "$mode" = check ] && [ "$status" -ne 0 ]; then
+    rm -f "$stamp"
+  fi
+  if [ -n "${linked_packages:-}" ]; then
+    rm -f "$linked_packages"
+  fi
+  if [ -n "${GENERATED_DIR:-}" ]; then
+    rm -rf "$GENERATED_DIR"
+  fi
+}
+trap cleanup EXIT
+
 for tool in charon charon-driver aeneas; do
   if [ ! -x "$TOOLS_DIR/bin/$tool" ]; then
     echo "ERROR: missing $TOOLS_DIR/bin/$tool; run scripts/install-lean-tools.sh"
@@ -102,9 +129,6 @@ for tool in charon charon-driver aeneas; do
   fi
 done
 export PATH="$TOOLS_DIR/bin:$PATH"
-# Generate into empty directories: a failed translator must not reuse committed output.
-GENERATED_DIR="$(mktemp -d)"
-trap 'rm -rf "$GENERATED_DIR"' EXIT
 LLBC_FILE="$REPO_ROOT/target/charon/gf2_core.llbc"
 LLBC_FILE_ALGEBRA="$REPO_ROOT/target/charon/gf2_algebra.llbc"
 LLBC_FILE_CODING="$REPO_ROOT/target/charon/gf2_coding.llbc"
@@ -250,6 +274,36 @@ if [ ! -f "$LLBC_FILE_CODING" ]; then
 fi
 echo "Charon extraction succeeded: $LLBC_FILE_CODING"
 
+if [ "$mode" = check ]; then
+  lean_bins=()
+  for tool in lean lake; do
+    if bin=$(cd "$PROOFS_DIR" && realpath -e "$(type -P "$tool")" 2>/dev/null); then
+      lean_bins+=("$bin")
+    fi
+    if bin=$(cd "$PROOFS_DIR" && elan which "$tool" 2>/dev/null) && [ -f "$bin" ]; then
+      lean_bins+=("$bin")
+    fi
+  done
+  # The comparison reads HEAD as well as the working tree.
+  checksum=$({
+    sha256sum --zero -- "$LLBC_FILE" "$LLBC_FILE_ALGEBRA" "$LLBC_FILE_CODING" \
+      "$REPO_ROOT/scripts/$(basename "$0")" \
+      "$REPO_ROOT/$FIX_DUPES" "$REPO_ROOT/$FIX_ALGEBRA" "$REPO_ROOT/$LAKE_BUILD" \
+      "$TOOLS_DIR/bin/"{charon,charon-driver,aeneas} "${lean_bins[@]}" &&
+    git -C "$REPO_ROOT" ls-tree -rz --full-tree HEAD -- proofs/ &&
+    find -L "$PROOFS_DIR" -path "$PROOFS_DIR/.lake" -prune -o -type f -print0 |
+      LC_ALL=C sort -z | xargs -0r sha256sum --zero --
+  } | sha256sum)
+  checksum=${checksum%% *}
+  if [ -f "$stamp" ] && [ "$(< "$stamp")" = "$checksum" ]; then
+    echo "Skipping Aeneas and lake because the inputs equal the last passing check."
+    exit 0
+  fi
+  rm -f "$stamp"
+fi
+
+# Generate into empty directories: a failed translator must not reuse committed output.
+GENERATED_DIR="$(mktemp -d)"
 echo ""
 echo "=== Step 2: Aeneas translation (gf2-core) ==="
 LEAN_DIR="$GENERATED_DIR/Gf2Core"
@@ -405,8 +459,22 @@ else
 fi
 
 echo "=== Step 4: Lake build ==="
+packages="$PROOFS_DIR/.lake/packages"
+primary_proofs="$PRIMARY_ROOT/proofs"
+if [ "$PRIMARY_ROOT" != "$REPO_ROOT" ] && [ -d "$primary_proofs/.lake/packages" ] \
+   && [ ! -e "$packages" ] && [ ! -L "$packages" ] \
+   && cmp -s "$PROOFS_DIR/lake-manifest.json" "$primary_proofs/lake-manifest.json" \
+   && cmp -s "$PROOFS_DIR/lean-toolchain" "$primary_proofs/lean-toolchain"; then
+  # Share the pinned packages for this build only so a later Lake update is local.
+  mkdir -p "$PROOFS_DIR/.lake"
+  ln -sT "$primary_proofs/.lake/packages" "$packages"
+  linked_packages="$packages"
+fi
 # The pinned Lake dependency is the same revision used by install-lean-tools.sh.
 "$REPO_ROOT/$LAKE_BUILD"
 
+if [ "$mode" = check ]; then
+  printf '%s\n' "$checksum" > "$stamp"
+fi
 echo ""
 echo "=== All steps passed ==="
