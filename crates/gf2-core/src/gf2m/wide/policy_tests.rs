@@ -150,10 +150,7 @@ fn generic_operations_respect_opt_out_before_and_after_preparation() {
         }
         let mut singular = a.clone();
         singular.set(n - 1, n - 1, v(0));
-        for primed in [false, true] {
-            if primed {
-                DefaultWide::<C>::prepare_tables();
-            }
+        let exercise = || {
             take_accesses();
             Plain::<C>::prepare_tables();
             let (q, r) = (&x * &y).div_rem(&x);
@@ -174,11 +171,80 @@ fn generic_operations_respect_opt_out_before_and_after_preparation() {
             assert_eq!(gemm(&transform, &singular), reduced);
             assert_eq!(singular.rank(), n - 1);
             assert_eq!(take_accesses(), [0; 4]);
-        }
+        };
+        exercise();
+        DefaultWide::<C>::prepare_tables();
+        exercise();
+        std::thread::scope(|scope| scope.spawn(exercise).join().unwrap());
     }
     check::<Config<4, 3>>();
     check::<Poly11b>();
 }
+
+#[test]
+fn opt_out_winograd_recurses_on_odd_rectangles_without_byte_tables() {
+    use crate::field::test_random_matrix::random_gf2m_wide_1;
+    use crate::field::winograd::{gemm_winograd_with_threshold, WINOGRAD_SPLITS};
+
+    type F = Plain<Poly11d>;
+    let (m, k, n) = (33, 35, 37);
+    let mut a = random_gf2m_wide_1::<WithoutTables<Poly11d>>(m, k, 1);
+    let mut b = random_gf2m_wide_1::<WithoutTables<Poly11d>>(k, n, 2);
+    a.set(m - 1, k - 1, F::from_u64(0x80));
+    b.set(k - 1, n - 1, F::from_u64(0xff));
+    let mut expected = FieldMatrix::<F>::zeros(m, n);
+    assert!(F::scalar_panelized_gemm_fallback_for_test(
+        a.as_data_slice(),
+        b.transpose().as_data_slice(),
+        m,
+        k,
+        n,
+        expected.as_data_mut_slice(),
+    ));
+
+    DefaultWide::<Poly11d>::prepare_tables();
+    take_accesses();
+    WINOGRAD_SPLITS.take();
+    assert_eq!(gemm_winograd_with_threshold(&a, &b, 16), expected);
+    assert!(WINOGRAD_SPLITS.take() > 1);
+    assert_eq!(take_accesses(), [0; 4]);
+}
+
+mod support {
+    use crate as gf2_core;
+    include!("../../../tests/support/core_tuning.rs");
+}
+
+support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
+    use crate::field::packed_powers::TABLE_REQUESTS;
+    use crate::field::ConstField;
+    use crate::gfpn::quotient::ConstGf125;
+    use crate::tuning::{self, CoreSelectors, CoreTuning, SparseMatmulRoute};
+
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.extension_field = selectors
+        .extension_field
+        .with_log_table_bytes(usize::MAX)
+        .with_sparse_matmul_route(SparseMatmulRoute::Table);
+    tuning::install(support::prepared_core(CoreTuning::from_selectors(
+        selectors,
+    )))
+    .unwrap();
+
+    // One product is below automatic table amortization, even for an eligible field.
+    let control = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, ConstGf125::one())]);
+    TABLE_REQUESTS.take();
+    assert_eq!(control.matmul(&control), control);
+    assert!(TABLE_REQUESTS.take() > 0);
+
+    DefaultWide::<Poly11b>::prepare_tables();
+    take_accesses();
+    let x = Plain::<Poly11b>::from_u64(0x80);
+    let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x)]);
+    assert_eq!(a.matmul(&a).get(0, 0), x * x);
+    assert_eq!(TABLE_REQUESTS.take(), 0);
+    assert_eq!(take_accesses(), [0; 4]);
+});
 
 #[test]
 fn declined_byte_hooks_leave_output_untouched() {
