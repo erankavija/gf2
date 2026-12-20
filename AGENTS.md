@@ -1,7 +1,6 @@
 # Engineering contract for gf2
 
-This guidance applies recursively to all contributors under
-`@/inv/document-placement`. `CLAUDE.md` is a symlink to this file.
+This guidance applies recursively to all contributors under `@/inv/document-placement`. `CLAUDE.md` is a symlink to this file.
 
 ## Mission
 
@@ -175,6 +174,7 @@ mechanical documentation check resolves.
 - **falsification-preserved** — Data that contradicts a criterion, hypothesis, or cited claim is recorded together with the contradiction; silent rework of the falsified statement is a defect.
 - **campaign-evidence** — A campaign is a measurement whose result a decision record or publication cites, or that spans several benchmark windows. It is a resumable sequence of bounded runs with one append-only execution log, and its record pins the executable digest, the configuration, the seed and the host facts the tool observes. Evidence is invalidated only by a change to those or to the tool's measurement behavior; a digest change that comes only from a comment-only or documentation-only source edit, Git commit IDs and clean/dirty status decide nothing. A ledger, schema, checker or protocol version beyond this is a defect unless a success criterion names it. Any other measurement carries a harness, a configuration and a host name.
 - **caller-trusted-fast-paths** — API contracts trust the caller: validation exists to catch mistakes and to amortize cost, never to defend against an adversary. A path that skips validation for performance is a distinct method under the _unchecked naming convention with its precondition documented, and violating that precondition is caller error with unspecified mathematical results — never grounds for sealing types, policing evidence provenance, or other adversarial hardening in a library that does HPC, not security.
+- **predictable-core-defaults** — gf2-core uses consistent APIs across runtime and compile-time fields, polynomials and matrices. Default dispatch selects the fastest justified conforming route from the field, input shape and backend, independent of call history, counters or warm-up. Callers can request or prohibit precomputation for resource constraints. Avoid redundant controls. Lazy initialization has a documented, bounded first-use cost and adds no recurring synchronization to arithmetic kernels. Assess each representation against the fastest applicable reference and explain and address material gaps.
 - **ergonomic-defaults** — Constructing a standard's code and decoding with defaults selects the fastest conforming path the host supports. Defaults follow the field's standard conventions, deviations are optional parameters, and where the algorithm permits the library adapts to its input instead of asking the caller.
 - **non-obvious-comments** — Comments and rustdoc carry only what the code leaves non-obvious, in the shortest form that conveys it. A rustdoc example shows a workflow a researcher would copy, including constructing a standard's code and its decoder; examples for accessors and direct field mappings are a defect.
 - **researcher-audience** — Permanent documentation addresses researchers evaluating or adopting gf2: it assumes relevant technical competence and states capabilities and measured results in neutral technical terms.
