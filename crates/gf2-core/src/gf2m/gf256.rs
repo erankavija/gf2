@@ -1,8 +1,8 @@
 //! One-byte binary extension fields with a compile-time modulus.
 
 use super::byte_table::{
-    byte_split_tables, gemm_bytes_aligning, gemm_transposed_bytes, GemmShape, Gf256GemmBlocking,
-    Gf256SplitTables,
+    byte_inverses, byte_split_tables, gemm_bytes_aligning, gemm_transposed_bytes, GemmShape,
+    Gf256GemmBlocking, Gf256SplitTables,
 };
 use super::newton_john::TypeWitness;
 use super::wide_config::scalar_dispatch;
@@ -89,25 +89,15 @@ impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
         Self::new(1)
     }
 
-    /// The multiplicative inverse, `None` for zero.
+    /// The multiplicative inverse, `None` for zero. One indexed read after
+    /// the first use builds product and inverse tables for this modulus.
     #[must_use]
     pub fn inverse(self) -> Option<Self> {
         if self.value == 0 {
             return None;
         }
-        // The nonzero elements form a group of order 2^m - 1.
-        let tables = Self::tables();
-        let mut result = 1u8;
-        let mut base = self.value;
-        let mut exponent = Self::MASK - 1;
-        while exponent != 0 {
-            if exponent & 1 == 1 {
-                result = tables[usize::from(result)].apply(base);
-            }
-            base = tables[usize::from(base)].apply(base);
-            exponent >>= 1;
-        }
-        Some(Self::new(result))
+        let inverses = byte_inverses(Self::DEGREE, Cfg::MODULUS[0] as u8);
+        Some(Self::new(inverses[usize::from(self.value)]))
     }
 
     pub(crate) fn tables() -> &'static Gf256SplitTables {
