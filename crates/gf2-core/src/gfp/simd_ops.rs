@@ -1094,7 +1094,7 @@ pub(crate) struct PrimeGemmScratch {
     /// Left, right transpose and output bytes.
     bytes: [Vec<u8>; 3],
     /// Operand, evaluation and product residues of a compact evaluation
-    /// product, and its coefficient sums.
+    /// product, and its coefficient and evaluation sums.
     compact: (Vec<u8>, Vec<u16>),
     /// Left, right transpose, output and the kernel's packed panels. The
     /// matvec packs its vector in the first and sums its rows in the third.

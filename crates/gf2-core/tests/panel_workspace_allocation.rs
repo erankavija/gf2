@@ -152,7 +152,11 @@ fn warm_public_panel_product() {
     });
 }
 
-fn check<const D: usize, C: ConstQuotientConfig<D>>(threshold: PanelThreshold, retained: bool) {
+fn check<const D: usize, C: ConstQuotientConfig<D>>(
+    threshold: PanelThreshold,
+    retained: bool,
+    exact_compact_request: bool,
+) {
     type F<const D: usize, C> = ConstQuotient<D, C>;
     let n = 64;
     let a = FieldMatrix::new(n, n, F::<D, C>::one());
@@ -172,6 +176,23 @@ fn check<const D: usize, C: ConstQuotientConfig<D>>(threshold: PanelThreshold, r
             "requested {} bytes including {output_bytes} output bytes",
             requests.bytes
         );
+        if exact_compact_request {
+            // The one output is joined by the plane iterators and row-block slices.
+            let block_metadata_bytes =
+                D * size_of::<std::slice::ChunksMut<'static, C::BaseField>>()
+                    + size_of::<Vec<&mut [C::BaseField]>>()
+                    + D * size_of::<&mut [C::BaseField]>();
+            assert_eq!(
+                (
+                    requests.allocations,
+                    requests.reallocations,
+                    requests.deallocations,
+                    requests.bytes
+                ),
+                (4, 0, 3, output_bytes + block_metadata_bytes as u64),
+                "warm compact product: {requests:?}; row-block metadata {block_metadata_bytes} bytes"
+            );
+        }
     }
     release_thread_scratch();
     assert!(product().1.bytes >= output_bytes + plane_bytes);
@@ -652,8 +673,12 @@ fn partial_fit_boundaries(module: &str) {
 fn serial_products(bound: usize) {
     install_bound(bound);
     let check_both = || {
-        check::<5, carriers::Gf243>(PanelThreshold::Karatsuba, bound == usize::MAX);
-        check::<3, carriers::Gf343>(PanelThreshold::EvaluationInterpolation, bound == usize::MAX);
+        check::<5, carriers::Gf243>(PanelThreshold::Karatsuba, bound == usize::MAX, false);
+        check::<3, carriers::Gf343>(
+            PanelThreshold::EvaluationInterpolation,
+            bound == usize::MAX,
+            bound == usize::MAX,
+        );
     };
     on_serial_worker(check_both);
 }
