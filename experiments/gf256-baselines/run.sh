@@ -8,10 +8,10 @@ set -euo pipefail
 # Usage: GF256_BASELINE_PREFIX=<install prefix> experiments/gf256-baselines/run.sh
 #
 # The prefix holds include/ and lib/ of ISA-L (libisal) and M4RIE (libm4rie,
-# libm4ri). GF256_BASELINE_CORE (default 8) is the core both arms run pinned
+# libm4ri). GF256_BASELINE_CORE is the core both arms run pinned
 # to. The script builds both arms, then measures: inside a benchmark window
 # (GF2_BENCH_WINDOW=1) it re-runs itself under ccx1-bench-flock.sh,
-# which pins to cores 6-11, and labels the table a window measurement; outside
+# which pins to one shared L3 group, and labels the table a window measurement; outside
 # one it measures unlocked and labels the table an indication. Beside the host
 # line it prints the SHA-256 of both measured executables and of the ISA-L
 # and M4RIE libraries the reference arm loads. It exits 1 when
@@ -19,7 +19,6 @@ set -euo pipefail
 
 : "${GF256_BASELINE_PREFIX:?name the ISA-L and M4RIE install prefix}"
 export GF256_BASELINE_PREFIX
-core=${GF256_BASELINE_CORE:-8}
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 flock="$root/$(python3 "$root/$(git -C "$root" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
@@ -38,6 +37,7 @@ if [[ "${1:-}" != --measure ]]; then
   fi
 fi
 
+core=${GF256_BASELINE_CORE:-$(python3 "$root/experiments/common/bench_topology.py" core)}
 echo "host $(hostname), $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'), core $core, $mode"
 lib="$GF256_BASELINE_PREFIX/lib"
 "$root/target/release/gf256-baselines" --digests "$out/arm" "$lib/libisal.so" "$lib/libm4rie.so" "$lib/libm4ri.so"

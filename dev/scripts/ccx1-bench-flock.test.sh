@@ -45,10 +45,25 @@ echo "flock $1 $(readlink "/proc/self/fd/$2")"
 EOF
 cat >"$TMP/bin/taskset" <<'EOF'
 #!/usr/bin/env bash
+if [[ $(basename "$0") == taskset ]]; then
+  [[ ${GF2_CCX1_CPUS:-} == "$2" ]] || exit 1
+fi
 echo "$(basename "$0") $*"
 EOF
 cp "$TMP/bin/taskset" "$TMP/bin/probe"
 chmod +x "$TMP/bin/flock" "$TMP/bin/taskset" "$TMP/bin/probe"
+# Simulate a host whose shared cache spans the first four cores.
+REAL_PYTHON=$(command -v python3)
+export REAL_PYTHON
+cat >"$TMP/bin/python3" <<'EOF'
+#!/usr/bin/env bash
+if [[ $1 == */bench_topology.py && $2 == group ]]; then
+  echo 0-3
+else
+  exec "$REAL_PYTHON" "$@"
+fi
+EOF
+chmod +x "$TMP/bin/python3"
 touch "$TMP/lock"
 lock=$(readlink -f "$TMP/lock")
 
@@ -63,8 +78,8 @@ full_host=$(
 
 policy0='clock: cpus=0,1,2,3 governor=performance epp=balance_performance min_khz=800000 max_khz=4500000 held=yes'
 policy6='clock: cpus=6,7,8,9,10,11 governor=performance epp=unavailable min_khz=800000 max_khz=4500000 held=yes'
-expected_default=$(printf '%s\n' "flock -x $lock" 'helper hold' "$policy6" \
-  "taskset -c 6-11 probe arg" 'helper release' "flock -u $lock")
+expected_default=$(printf '%s\n' "flock -x $lock" 'helper hold' "$policy0" \
+  "taskset -c 0-3 probe arg" 'helper release' "flock -u $lock")
 expected_full_host=$(printf '%s\n' "flock -x $lock" 'helper hold' "$policy0" "$policy6" \
   "probe arg" 'helper release' "flock -u $lock")
 
@@ -73,11 +88,12 @@ test "$full_host" = "$expected_full_host"
 
 # GF2_CCX1_CPUS replaces the pinned CPU list and nothing else.
 pinned=$(
-  PATH="$TMP/bin:$PATH" GF2_CCX1_LOCK="$TMP/lock" GF2_CCX1_CPUS=0-3 \
+  PATH="$TMP/bin:$PATH" GF2_CCX1_LOCK="$TMP/lock" GF2_CCX1_CPUS=7 \
     "$ROOT/dev/scripts/ccx1-bench-flock.sh" probe arg
 )
-expected_pinned=${expected_default/taskset -c 6-11/taskset -c 0-3}
-test "$pinned" = "${expected_pinned/"$policy6"/"$policy0"}"
+policy7=${policy6/6,7,8,9,10,11/7}
+expected_pinned=${expected_default/taskset -c 0-3/taskset -c 7}
+test "$pinned" = "${expected_pinned/"$policy0"/"$policy7"}"
 
 rc=0
 output=$(env -u GF2_BENCH_WINDOW "$ROOT/dev/scripts/ccx1-bench-flock.sh" true 2>&1) || rc=$?

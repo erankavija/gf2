@@ -5,8 +5,8 @@
 #
 # Environment: GF2_SRSRAN_ROOT, GF2_AFF3CT_ROOT and GF2_BCHLIB_ROOT name the
 # staged source trees (AFF3CT with its built static library); the one binary
-# links all three. ENCODE_COMPARE_WORKERS lists the NR worker counts (default
-# 1,12).
+# links all three. ENCODE_COMPARE_WORKERS lists the NR worker counts.
+# Defaults are one worker and one per available physical core.
 #
 # The script builds the comparison binary with target-cpu=native, then re-runs
 # itself under `ccx1-bench-flock.sh --full-host`, which refuses
