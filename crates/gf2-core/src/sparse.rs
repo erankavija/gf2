@@ -993,21 +993,52 @@ impl SpBitMatrix {
         )
     }
 
+    fn row_parities<'a>(&'a self, x: &'a BitVec) -> impl Iterator<Item = bool> + 'a {
+        assert_eq!(x.len(), self.cols, "input BitVec length must equal cols");
+        // CSR column indices are below cols, now also the input length.
+        self.indptr.windows(2).map(|range| {
+            self.indices[range[0]..range[1]]
+                .iter()
+                .fold(false, |parity, &col| parity ^ x.get_unchecked(col))
+        })
+    }
+
     /// Matrix-vector product y = A · x over GF(2).
+    ///
+    /// # Panics
+    ///
     /// Panics if `x.len() != self.cols()`.
     pub fn matvec(&self, x: &BitVec) -> BitVec {
-        assert_eq!(x.len(), self.cols, "input BitVec length must equal cols");
-        let mut y = BitVec::with_capacity(self.rows);
-        for r in 0..self.rows {
-            let mut acc = false;
-            let start = self.indptr[r];
-            let end = self.indptr[r + 1];
-            for &c in &self.indices[start..end] {
-                acc ^= x.get(c);
-            }
-            y.push_bit(acc);
-        }
+        let mut y = BitVec::zeros(self.rows);
+        self.matvec_into(x, &mut y);
         y
+    }
+
+    /// Overwrites `y` with A · x without allocating, in O(rows + nnz) time.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x.len() != self.cols()` or `y.len() != self.rows()`.
+    pub fn matvec_into(&self, x: &BitVec, y: &mut BitVec) {
+        assert_eq!(y.len(), self.rows, "output BitVec length must equal rows");
+        let mut parities = self.row_parities(x);
+        for word in y.words_mut() {
+            *word = parities
+                .by_ref()
+                .take(64)
+                .enumerate()
+                .fold(0, |bits, (i, parity)| bits | (u64::from(parity) << i));
+        }
+    }
+
+    /// Tests A · x = 0 without allocating, stopping at the first odd row
+    /// parity. Takes O(rows + nnz) time in the worst case.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x.len() != self.cols()`.
+    pub fn matvec_is_zero(&self, x: &BitVec) -> bool {
+        !self.row_parities(x).any(|parity| parity)
     }
 
     /// Sparse × sparse matrix multiplication `C = A · B` over GF(2).
@@ -1238,6 +1269,27 @@ impl SpBitMatrixDual {
     #[inline]
     pub fn matvec(&self, x: &BitVec) -> BitVec {
         self.csr.matvec(x)
+    }
+
+    /// Overwrites `y` with A · x without allocating, in O(rows + nnz) time.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x.len() != self.cols()` or `y.len() != self.rows()`.
+    #[inline]
+    pub fn matvec_into(&self, x: &BitVec, y: &mut BitVec) {
+        self.csr.matvec_into(x, y);
+    }
+
+    /// Tests A · x = 0 without allocating, stopping at the first odd row
+    /// parity. Takes O(rows + nnz) time in the worst case.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `x.len() != self.cols()`.
+    #[inline]
+    pub fn matvec_is_zero(&self, x: &BitVec) -> bool {
+        self.csr.matvec_is_zero(x)
     }
 
     /// Reduced row echelon form (RREF) of `self` over GF(2), computed by

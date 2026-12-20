@@ -1,4 +1,4 @@
-use gf2_core::sparse::{block_csr_from_csr, SpBitMatrix};
+use gf2_core::sparse::{block_csr_from_csr, SpBitMatrix, SpBitMatrixDual};
 use gf2_core::{matrix::BitMatrix, BitVec};
 
 #[test]
@@ -217,4 +217,80 @@ fn test_sparse_from_coo_deduplicated_roundtrip_dense() {
     let from_dense = SpBitMatrix::from_dense(&dense);
 
     assert_eq!(from_coo.to_dense(), from_dense.to_dense());
+}
+
+#[global_allocator]
+static ALLOCATOR: thread_allocations::CountingAllocator = thread_allocations::CountingAllocator;
+
+#[test]
+fn sparse_products_overwrite_without_allocating() {
+    fn check(
+        matrix: &BitMatrix,
+        product: impl Fn(&BitVec) -> BitVec,
+        write: impl Fn(&BitVec, &mut BitVec),
+        is_zero: impl Fn(&BitVec) -> bool,
+    ) {
+        let mut out = BitVec::ones(matrix.rows());
+        let mut last = BitVec::zeros(matrix.cols());
+        if !last.is_empty() {
+            last.set(last.len() - 1, true);
+        }
+        for x in [
+            last,
+            BitVec::ones(matrix.cols()),
+            BitVec::zeros(matrix.cols()),
+        ] {
+            let expected = product(&x);
+            assert_eq!(expected, matrix.matvec(&x));
+            let (zero, counts) = thread_allocations::count(|| {
+                write(&x, &mut out);
+                is_zero(&x)
+            });
+            assert!(counts.is_zero(), "{counts:?}");
+            assert_eq!(out, expected);
+            assert_eq!(out.words(), expected.words());
+            assert_eq!(zero, expected.count_ones() == 0);
+        }
+    }
+
+    let sizes = [0, 1, 63, 64, 65];
+    for rows in sizes {
+        for cols in sizes {
+            let mut matrix = BitMatrix::zeros(rows, cols);
+            if rows > 0 && cols > 0 {
+                matrix.set(0, 0, true);
+                matrix.set(rows - 1, cols - 1, true);
+                if cols > 2 {
+                    matrix.set(0, 1, true);
+                }
+            }
+            let csr = SpBitMatrix::from_dense(&matrix);
+            let dual = SpBitMatrixDual::from_dense(&matrix);
+            check(
+                &matrix,
+                |x| csr.matvec(x),
+                |x, y| csr.matvec_into(x, y),
+                |x| csr.matvec_is_zero(x),
+            );
+            check(
+                &matrix,
+                |x| dual.matvec(x),
+                |x, y| dual.matvec_into(x, y),
+                |x| dual.matvec_is_zero(x),
+            );
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "input BitVec length")]
+fn empty_product_still_checks_input_length() {
+    SpBitMatrix::zeros(0, 1).matvec_is_zero(&BitVec::zeros(0));
+}
+
+#[test]
+#[should_panic(expected = "output BitVec length")]
+fn empty_product_still_checks_output_length() {
+    SpBitMatrixDual::from_dense(&BitMatrix::zeros(0, 1))
+        .matvec_into(&BitVec::zeros(1), &mut BitVec::zeros(1));
 }

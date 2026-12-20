@@ -7,6 +7,7 @@ use gf2_coding::ldpc::{
     min_sum_check_row, DecoderAlgorithm, DecoderConfig, LdpcCode, LdpcDecoder, MinSumRule,
 };
 use gf2_coding::llr::Llr;
+use gf2_coding::test_support::ldpc_zero_syndrome;
 use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -367,6 +368,7 @@ impl ReferenceDecoder {
             }
         }
 
+        self.beliefs.copy_from_slice(llrs);
         let mut iterations = 0;
         let mut converged = false;
         let early_termination = self.config.early_termination();
@@ -376,7 +378,7 @@ impl ReferenceDecoder {
             self.variable_node_update(llrs);
             if early_termination {
                 let decoded = self.hard_decode();
-                if self.code.is_valid_codeword(&decoded) {
+                if ldpc_zero_syndrome(&self.code, &decoded) {
                     converged = true;
                     break;
                 }
@@ -384,8 +386,8 @@ impl ReferenceDecoder {
         }
 
         let codeword = self.hard_decode();
-        let syndrome_check_passed = self.code.is_valid_codeword(&codeword);
-        if !early_termination {
+        let syndrome_check_passed = ldpc_zero_syndrome(&self.code, &codeword);
+        if !early_termination || max_iterations == 0 {
             converged = syndrome_check_passed;
         }
         ReferenceOutcome {
@@ -459,7 +461,9 @@ fn decoder_matches_the_reference_on_a_small_irregular_code() {
             (2, 5),
         ],
     );
-    assert_decoder_matches_reference(&code, "irregular-3x6", &[1, 2, 3, 4, 5], 20);
+    for cap in [0, 20] {
+        assert_decoder_matches_reference(&code, "irregular-3x6", &[1, 2, 3, 4, 5], cap);
+    }
 }
 
 #[test]
