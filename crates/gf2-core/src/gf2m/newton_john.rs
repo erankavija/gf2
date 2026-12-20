@@ -245,6 +245,8 @@ impl Packing {
         words: usize,
     ) {
         let packing = Self::new(F::degree(w), F::modulus_low(w));
+        #[cfg(test)]
+        super::byte_table::LOCAL_TABLE_BUILDS.with(|count| count.set(count.get() + 1));
         table[..words].fill(0);
         let chunks = b_row.chunks_exact(packing.slots);
         let tail = chunks.remainder();

@@ -8,7 +8,7 @@
 #![allow(clippy::op_ref, clippy::assign_op_pattern)]
 
 use gf2_core::field::{ConstField, FiniteField};
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch, WithoutTables};
 use thread_allocations::{count, CountingAllocator};
 
 #[global_allocator]
@@ -104,11 +104,27 @@ fn portable_products_allocate_nothing() {
     assert_every_degree_allocates_nothing!(ScalarDispatch);
 }
 
-/// Inversion is `M - 1` squarings and `M - 2` products.
 #[test]
 fn inversion_allocates_nothing() {
     let (a, _) = operands::<4, Deg256>();
     let (inverse, counts) = count(|| a.inverse());
     assert!(counts.is_zero(), "{counts:?}");
     assert!(inverse.is_some());
+}
+
+#[test]
+fn byte_degree_preparation_and_inversion_allocate_nothing() {
+    fn check<C: Gf2mWideConfig<1>>() {
+        let x = Gf2mWide::<1, C>::from_u64(2);
+        let ((cold, warm), counts) = count(|| {
+            let cold = x.inverse();
+            Gf2mWide::<1, C>::prepare_tables();
+            (cold, x.inv())
+        });
+        assert!(counts.is_zero(), "{counts:?}");
+        assert_eq!(cold, warm);
+        assert_eq!(cold.unwrap() * x, Gf2mWide::one());
+    }
+    check::<Deg8>();
+    check::<WithoutTables<Deg8>>();
 }

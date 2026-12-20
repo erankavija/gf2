@@ -12,6 +12,8 @@ use super::barrett::BarrettReducerWide;
 use super::newton_john::TypeWitness;
 use super::wide_config::{scalar_dispatch, Gf2mWideConfig};
 
+#[cfg(test)]
+mod policy_tests;
 mod split;
 mod two_word;
 pub use split::{
@@ -45,6 +47,11 @@ fn gf256_skinny_output_params(
 /// Bit `i` of the element lives at `words[i >> 6] >> (i & 63) & 1`. `Cfg`
 /// encodes the extension degree and the defining polynomial as compile-time
 /// constants; see [`Gf2mWideConfig`] for its contract.
+///
+/// By default, one-word fields of degrees 2 through 8 use indexed byte
+/// tables for inversion and matrix operations. [`Self::prepare_tables`]
+/// moves the shared setup before first use. Wrap `Cfg` in
+/// [`super::WithoutTables`] to prohibit these tables across operations.
 ///
 /// Single-word dense products at degrees 2 through 8 share the byte carrier's
 /// blocked product. Degrees 2 through 7 try Newton–John first. Degrees 9
@@ -518,13 +525,32 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
         ))
     }
 
-    /// Computes the multiplicative inverse of `self` as `self^(2^M - 2)`
-    /// (Fermat's little theorem), returning `None` if `self` is zero.
+    pub(super) const BYTE_TABLES: bool =
+        N == 1 && Cfg::M >= 2 && Cfg::M <= 8 && Cfg::ALLOW_TABLES && !scalar_dispatch::<N, Cfg>();
+
+    /// Prepares the shared product and inverse tables and binds this thread's
+    /// inverse reference. Has no effect when tables are disabled or inapplicable.
     ///
-    /// # Complexity
+    /// The first request per modulus builds at most 256 split product rows
+    /// and uses three table products per nonzero residue to find the inverses.
+    /// Concurrent requests for that modulus wait for publication. The shared
+    /// registry reserves 512 records of 8,448 payload bytes plus metadata.
+    /// Static thread-local storage reserves 512 pointers per thread, even
+    /// on threads that never request tables. The first inverse or explicit
+    /// preparation binds the reference for that thread and modulus. Later
+    /// inversions need no synchronization. Input-dependent matrix tables
+    /// are built within the operation.
+    pub fn prepare_tables() {
+        if Self::BYTE_TABLES {
+            super::byte_table::wide_inverses(Cfg::M, Cfg::MODULUS[0] as u8);
+        }
+    }
+
+    /// Returns the multiplicative inverse, or `None` for zero.
     ///
-    /// `M - 1` squarings and `M - 2` multiplications for `M >= 2`, each a
-    /// [`Gf2mWide::mul_ref`].
+    /// Eligible one-word fields use an indexed read after the bounded setup
+    /// in [`Self::prepare_tables`]. Other configurations compute `self^(2^M - 2)`
+    /// with `M - 1` squarings and `M - 2` multiplications for `M >= 2`.
     ///
     /// # Examples
     ///
@@ -548,6 +574,13 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
     pub fn inverse(&self) -> Option<Self> {
         if self.is_zero() {
             return None;
+        }
+
+        if Self::BYTE_TABLES {
+            let inverses = super::byte_table::wide_inverses(Cfg::M, Cfg::MODULUS[0] as u8);
+            return Some(Self::from_u64(u64::from(
+                inverses[usize::from(self.words[0] as u8)],
+            )));
         }
 
         // Left-to-right square-and-multiply for e = 2^M - 2, whose bits M-1..=1 are
@@ -756,7 +789,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        if N != 1 || !(2..=8).contains(&Cfg::M) || scalar_dispatch::<N, Cfg>() {
+        if !Self::BYTE_TABLES {
             return false;
         }
         super::newton_john::try_schur(TypeWitness::new(), a, b, out, scratch)
@@ -769,8 +802,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
-        // Decline before claiming byte scratch on word GEMM routes.
-        if N != 1 || matches!(Cfg::M, 16 | 32) {
+        if !Self::BYTE_TABLES {
             return false;
         }
         super::elimination::with_scratch(scratch, (), |(), s| {
@@ -861,7 +893,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             Cfg::M,
             N == 1,
             (Cfg::MODULUS.first().copied().unwrap_or(0) & 0xff) as u8,
-            scalar_dispatch::<N, Cfg>(),
+            !Self::BYTE_TABLES,
             || true,
         ) else {
             return false;
@@ -944,7 +976,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
         }
         match Cfg::M {
             2..=7 => {
-                let accepted = !scalar_dispatch::<N, Cfg>()
+                let accepted = Self::BYTE_TABLES
                     && super::newton_john::try_gemm(
                         TypeWitness::new(),
                         a,
@@ -974,7 +1006,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             Cfg::M,
             N == 1,
             Cfg::MODULUS[0] as u8,
-            scalar_dispatch::<N, Cfg>(),
+            !Self::BYTE_TABLES,
             || true,
         ) else {
             return false;
@@ -1010,8 +1042,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
                 classical: true,
                 ..GemmCapability::PER_CELL
             },
-            (1, 8) => super::byte_table::classical_capability(!scalar_dispatch::<N, Cfg>()),
-            (1, 16 | 32)
+            (1, 8) if Self::BYTE_TABLES => super::byte_table::classical_capability(true),
+            (1, 8 | 16 | 32)
                 if !scalar_dispatch::<N, Cfg>() && crate::simd::maybe_gf2m_gemm().is_some() =>
             {
                 GemmCapability {
@@ -1060,11 +1092,11 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             Cfg::M,
             N == 1,
             reduction_low,
-            scalar_only,
+            !Self::BYTE_TABLES,
             || true,
         )
         .or_else(|| {
-            (N == 1 && (2..=7).contains(&Cfg::M) && !scalar_only)
+            (Self::BYTE_TABLES && Cfg::M < 8)
                 .then(|| super::byte_table::byte_split_tables(Cfg::M, reduction_low))
         });
         if let Some(tables) = tables {
