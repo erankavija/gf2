@@ -51,10 +51,11 @@ coefficient implicit.
 `Gf2mField_<V>` is generic over the sealed `UintExt` storage trait (`u8`
 through `u128`); `Gf2mField` is the `u64` alias. A field holds its
 parameters behind an `Arc`, and every element carries a clone of that
-handle. Arithmetic asserts that both operands share one handle, so elements
-of two separately constructed fields do not combine even when $m$ and the
-polynomial are equal: clone one `Gf2mField` and create every element from
-it.
+handle. Arithmetic accepts operands with the same degree and defining
+polynomial, even when their handles or table settings differ. Sharing a
+handle avoids the parameter comparison. For degrees through 16,
+`with_tables()` prepares logarithms and powers for multiplication and
+inversion. Byte-region operations manage their tables separately.
 
 `Gf2mField::gf256()` uses $x^8 + x^4 + x^3 + x^2 + 1$ (0x11D) and
 `Gf2mField::gf65536()` the DVB-T2 polynomial
@@ -68,6 +69,13 @@ zero-sized `Gf2mWideConfig<N>` implementor fixes $M$ and the modulus as
 associated constants, with $64(N - 1) < M \le 64N$, so elements carry no
 runtime parameters. The implementor guarantees irreducibility; the type
 does not check it.
+
+At degrees 2 through 8, `Gf2mWide<1, Cfg>` uses shared per-modulus
+tables for inversion by default. Call `Gf2mWide::<1, Cfg>::prepare_tables()`
+to prepare the tables and bind the calling thread's inverse reference.
+`Gf2mWide<1, WithoutTables<Cfg>>` excludes indexed product and inverse
+tables throughout generic operations, even after preparation. Explicit
+conversions use the destination field's policy.
 
 ### Byte-wide GF(2^m), degree 2 to 8
 
@@ -156,10 +164,11 @@ Batch and region entry points dispatch separately:
   the `simd` feature on AVX2 hosts and by scalar lookup otherwise.
   `kernels::ops::xor_bytes_inplace` uses the same
   dispatch for field addition on arbitrarily aligned byte slices.
-  Classical GEMM over a single-word representation
+  By default, classical GEMM over a single-word representation
   (`u64`-backed `Gf2mElement` or `Gf2mWide<1, Cfg>`) copies its operands
-  into bytes and runs the same blocked product; AXPY over those
-  representations makes one table-lookup pass over the elements.
+  into bytes and runs the same blocked product. AXPY makes one table-lookup
+  pass. With `WithoutTables`, the wide field uses word or scalar products
+  and declines the table-based AXPY hook.
 - `Gf2mWide` products all pass through one carry-less dispatch whose
   predicate is stated in the rustdoc of
   [`crates/gf2-core/src/gf2m/wide.rs`](../../crates/gf2-core/src/gf2m/wide.rs). Widths without
