@@ -346,6 +346,15 @@ impl BitVec {
     #[inline]
     pub fn get(&self, idx: usize) -> bool {
         assert!(idx < self.len_bits, "index out of bounds");
+        self.get_unchecked(idx)
+    }
+
+    /// Reads a bit with the precondition `idx < self.len()`.
+    /// An invalid index trips a debug assertion and may read padding or
+    /// panic on the backing word bounds in release builds.
+    #[inline]
+    pub(crate) fn get_unchecked(&self, idx: usize) -> bool {
+        debug_assert!(idx < self.len_bits);
         let word_idx = idx / 64;
         let bit_idx = idx % 64;
         (self.data[word_idx] >> bit_idx) & 1 == 1

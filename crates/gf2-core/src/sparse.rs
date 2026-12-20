@@ -995,10 +995,11 @@ impl SpBitMatrix {
 
     fn row_parities<'a>(&'a self, x: &'a BitVec) -> impl Iterator<Item = bool> + 'a {
         assert_eq!(x.len(), self.cols, "input BitVec length must equal cols");
+        // CSR column indices are below cols, now also the input length.
         self.indptr.windows(2).map(|range| {
             self.indices[range[0]..range[1]]
                 .iter()
-                .fold(false, |parity, &col| parity ^ x.get(col))
+                .fold(false, |parity, &col| parity ^ x.get_unchecked(col))
         })
     }
 
