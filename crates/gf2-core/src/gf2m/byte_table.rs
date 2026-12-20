@@ -137,6 +137,8 @@ impl Gf256GemmBlocking {
 
 /// Builds the nibble tables for a panel of the given field order.
 pub(super) fn build<const ORDER: usize>(reduction_low: u8) -> [SplitTable; ORDER] {
+    #[cfg(test)]
+    LOCAL_TABLE_BUILDS.set(LOCAL_TABLE_BUILDS.get() + 1);
     build_rows(ORDER, reduction_low)
 }
 
@@ -182,6 +184,8 @@ struct ByteTables {
 
 impl ByteTables {
     fn new(order: usize, reduction_low: u8) -> Self {
+        #[cfg(test)]
+        RECORD_BUILDS.set(RECORD_BUILDS.get() + 1);
         let products: Gf256SplitTables = build_rows(order, reduction_low);
         let mut inverses = [0; 256];
         // Nonzero elements pair with their inverses except for one. Their
@@ -213,11 +217,43 @@ pub(crate) fn split_tables(reduction_low: u8) -> &'static Gf256SplitTables {
     byte_split_tables(8, reduction_low)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static REGISTRY_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static INVERSE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static RECORD_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOCAL_TABLE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+std::thread_local! {
+    // Each thread acquires the shared record once per modulus, even when
+    // alternating fields. Only references live here.
+    static WIDE_INVERSES: [std::cell::OnceCell<&'static [u8; 256]>; REGISTRY_SLOTS] =
+        const { [const { std::cell::OnceCell::new() }; REGISTRY_SLOTS] };
+}
+
+#[inline]
+pub(super) fn wide_inverses(degree: usize, reduction_low: u8) -> &'static [u8; 256] {
+    #[cfg(test)]
+    INVERSE_REQUESTS.set(INVERSE_REQUESTS.get() + 1);
+    WIDE_INVERSES.with(|slots| {
+        *slots[monic_key(degree, reduction_low)]
+            .get_or_init(|| byte_inverses(degree, reduction_low))
+    })
+}
+
 /// Includes the leading bit so degrees sharing a modulus tail use distinct tables.
 #[inline]
+fn monic_key(degree: usize, reduction_low: u8) -> usize {
+    (1 << degree) | usize::from(reduction_low)
+}
+
+#[inline]
 fn byte_tables(degree: usize, reduction_low: u8) -> &'static ByteTables {
-    let order = 1 << degree;
-    TABLES[order | usize::from(reduction_low)].get_or_init(|| ByteTables::new(order, reduction_low))
+    #[cfg(test)]
+    REGISTRY_REQUESTS.set(REGISTRY_REQUESTS.get() + 1);
+    TABLES[monic_key(degree, reduction_low)]
+        .get_or_init(|| ByteTables::new(1 << degree, reduction_low))
 }
 
 #[inline]
@@ -741,14 +777,13 @@ pub const GF256_SCALAR_LANE: &str = "gf256-table-declined";
 ///    semantics; the compile-time-configured wide value carries its field in
 ///    its type and passes a constant `true`. It is evaluated only after the
 ///    two cheap guards above pass, so a declined call pays nothing for it.
-/// 4. `scalar_only` is clear. Only a test build's field sets it: a
-///    `Gf2mWideConfig::SCALAR_DISPATCH` configuration or a field from
-///    `Gf2mField_::with_scalar_dispatch`.
+/// 4. The field permits tables. Forced scalar dispatch and
+///    [`super::WithoutTables`] on wide values exclude them.
 ///
 /// Table eligibility is independent of SIMD. The byte product dispatches its
 /// blocks to the host vector kernel or the portable scalar kernel. Other
 /// degrees or backing widths, multi-word values, mixed field contexts and
-/// `scalar_only` leave the consumer on its ordinary path.
+/// disabled tables leave the consumer on its ordinary path.
 ///
 /// Either lane records itself through the witness
 /// [`last_gf256_table_lane`] reads.
@@ -756,10 +791,10 @@ pub(crate) fn gf256_table_dispatch(
     degree: usize,
     single_u64_word: bool,
     reduction_low: u8,
-    scalar_only: bool,
+    tables_disabled: bool,
     shared_field_context: impl FnOnce() -> bool,
 ) -> Option<&'static Gf256SplitTables> {
-    if degree == 8 && single_u64_word && !scalar_only && shared_field_context() {
+    if degree == 8 && single_u64_word && !tables_disabled && shared_field_context() {
         record_gf256_table_lane(GF256_TABLE_LANE);
         Some(split_tables(reduction_low))
     } else {

@@ -160,6 +160,14 @@ observation_cells! {
         max crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;
         #[cfg(test)]
         sum crate::field::winograd::WINOGRAD_SPLITS;
+        #[cfg(test)]
+        sum crate::gf2m::byte_table::REGISTRY_REQUESTS;
+        #[cfg(test)]
+        sum crate::gf2m::byte_table::INVERSE_REQUESTS;
+        #[cfg(test)]
+        sum crate::gf2m::byte_table::RECORD_BUILDS;
+        #[cfg(test)]
+        sum crate::gf2m::byte_table::LOCAL_TABLE_BUILDS;
         last(None) crate::gf2m::byte_table::LAST_GF256_TABLE_LANE;
         last(None) crate::gf2m::byte_table::LAST_GF256_GEMM_ROUTE;
         last(None) crate::gf2m::newton_john::observation::LAST;
@@ -187,6 +195,7 @@ mod tests {
         "OMIT_GEMM_LOAN",          // Test mode that withholds the lent GEMM part.
         "SMALL_X_SCRATCH",         // Reusable packed input vector.
         "SMALL_OUT_SCRATCH",       // Reusable packed output vector.
+        "WIDE_INVERSES",           // Per-thread references to shared modulus tables.
         "WORD_SCRATCH",            // Reusable word-prime matvec planes.
         "WORD_SUMS_SCRATCH",       // Reusable word-prime matvec residues.
         "INV_COUNT",               // Local arithmetic tally for serial batch tests.

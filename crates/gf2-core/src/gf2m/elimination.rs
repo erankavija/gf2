@@ -47,12 +47,12 @@ pub(super) trait ByteCarrier: PackedResidue {
 }
 
 impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mWide<N, Cfg> {
-    const QUARTIC_REDUCTION: Option<u8> = if N == 1 && Cfg::M == 4 && !scalar_dispatch::<N, Cfg>() {
+    const QUARTIC_REDUCTION: Option<u8> = if Self::BYTE_TABLES && Cfg::M == 4 {
         Some(Cfg::MODULUS[0] as u8)
     } else {
         None
     };
-    const ELIGIBLE: bool = N == 1 && Cfg::M == 8 && !scalar_dispatch::<N, Cfg>();
+    const ELIGIBLE: bool = Self::BYTE_TABLES && Cfg::M == 8;
     fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
         super::byte_table::split_tables(Cfg::MODULUS[0] as u8)
     }
@@ -357,6 +357,8 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     // The carriers have type-fixed moduli, so a filled table stays valid.
     // Every byte indexes it, so the scatter needs no bounds check.
     if elements.len() != 256 {
+        #[cfg(test)]
+        super::byte_table::LOCAL_TABLE_BUILDS.with(|count| count.set(count.get() + 1));
         elements.clear();
         elements.extend((0..256).map(|v| {
             let digits: [u64; 8] = std::array::from_fn(|bit| ((v >> bit) & 1) as u64);

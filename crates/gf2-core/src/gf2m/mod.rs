@@ -41,9 +41,9 @@ pub use presets::{Poly11b, Poly11d};
 pub(crate) use presets::{POLY_11D, POLY_DVB_T2_16};
 pub use uint_ext::UintExt;
 pub use wide::Gf2mWide;
-pub use wide_config::Gf2mWideConfig;
 #[cfg(any(test, feature = "test-support"))]
 pub use wide_config::ScalarDispatch;
+pub use wide_config::{Gf2mWideConfig, WithoutTables};
 
 /// Delayed-reduction product sums over a one-word modulus. Scalar dispatch
 /// and builds without `simd` keep to the portable lane.
