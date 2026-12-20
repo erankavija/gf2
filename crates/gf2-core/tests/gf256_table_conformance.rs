@@ -242,14 +242,7 @@ fn every_irreducible_degree_8_modulus_agrees_across_lanes() {
             continue;
         }
         irreducible += 1;
-        // `with_tables` builds log/antilog tables from the powers of x, which
-        // enumerate the multiplicative group only for a primitive modulus.
-        let fields = if field.verify_primitive() {
-            vec![element_field(low), element_field(low).with_tables()]
-        } else {
-            vec![element_field(low)]
-        };
-        for field in fields {
+        for field in [field.clone(), field.with_tables()] {
             for coefficient in [0u8, 1, 2, 0x53, 0xff] {
                 let scalar_field = field.clone().with_scalar_dispatch(true);
                 let (scalar, _) = element_axpy(&scalar_field, coefficient, &destination, &source);
