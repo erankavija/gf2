@@ -554,6 +554,14 @@ pub trait FiniteField:
         false
     }
 
+    /// Scales all entries of `y` in place by `a`. Return `true` after
+    /// updating the slice, or leave it unchanged and return `false`.
+    #[doc(hidden)]
+    #[inline]
+    fn try_simd_scale(_y: &mut [Self], _a: &Self) -> bool {
+        false
+    }
+
     /// Hook for an accelerated `y[i] += a · x[i]`. Returns `true` when `y` is
     /// updated and `false` (the default) when the caller should run the
     /// scalar loop.

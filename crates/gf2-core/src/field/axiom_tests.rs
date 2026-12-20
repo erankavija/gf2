@@ -569,6 +569,31 @@ fn check_mul_wide_consistency<F: FiniteField + Debug>(
         .expect("mul_to_wide consistency");
 }
 
+fn check_row_updates<F: FiniteField + Debug>(a: &[F], b: &[F]) {
+    use crate::field::matrix::FieldMatrix;
+
+    let factor = a.last().unwrap();
+    for n in [0, 1, 31, 32, 33] {
+        let data = a[..n].iter().chain(&b[..n]).cloned().collect();
+        let original = FieldMatrix::from_row_major(2, n, data);
+        for (dst, src) in [(0, 1), (1, 0), (1, 1)] {
+            let mut rows = original.clone();
+            rows.axpy_row(dst, src, factor.clone());
+            assert_eq!(rows.row(1 - dst), original.row(1 - dst));
+            for i in 0..n {
+                let product = factor.clone() * original.row(src)[i].clone();
+                assert_eq!(rows.row(dst)[i], original.row(dst)[i].clone() + product);
+            }
+        }
+        let mut rows = original.clone();
+        rows.scale_row(0, factor.clone());
+        assert_eq!(rows.row(1), original.row(1));
+        for (value, input) in rows.row(0).iter().zip(&a[..n]) {
+            assert_eq!(*value, input.clone() * factor.clone());
+        }
+    }
+}
+
 /// Dot products, dense and sparse matrix-vector products and a sparse
 /// matrix product equal the per-product sum for lengths 0, 1, 63, 64 and 65,
 /// with empty sparse rows and a sparse row of exactly that many nonzeros.
@@ -590,6 +615,7 @@ fn check_product_sums<F: FiniteField + Debug>(
     runner
         .run(&(vectors.clone(), vectors), |(a, b)| {
             let zero = a[0].zero_like();
+            check_row_updates(&a, &b);
             // Nonzero coefficients keep every sampled entry in the sparse row.
             let a: Vec<F> = a
                 .into_iter()

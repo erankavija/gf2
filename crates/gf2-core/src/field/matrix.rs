@@ -719,7 +719,10 @@ impl<F: FiniteField> FieldMatrix<F> {
             row,
             self.rows
         );
-        scale_slice(self.row_mut(row), &factor);
+        let entries = self.row_mut(row);
+        if !entries.is_empty() && !F::try_simd_scale(entries, &factor) {
+            scale_slice(entries, &factor);
+        }
     }
 
     /// Fused multiply-add on rows: `row[dst] += factor * row[src]`.
@@ -747,7 +750,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             // `row[dst] += factor · row[dst]` ⇔ `row[dst] := (1 + factor) · row[dst]`.
             let mut scale = factor;
             scale.add_one_assign();
-            scale_slice(self.row_mut(dst), &scale);
+            self.scale_row(dst, scale);
             return;
         }
         let cols = self.cols;
@@ -760,9 +763,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         } else {
             (hi_slice, &*lo_slice)
         };
-        for (d, s) in dst_slice.iter_mut().zip(src_slice.iter()) {
-            *d = d.clone() + factor.clone() * s.clone();
-        }
+        FieldVec::axpy_slices(dst_slice, &factor, src_slice);
     }
 
     /// Returns the first row `>= start_row` with a non-zero entry in `col`,
