@@ -798,31 +798,60 @@ impl BitMatrix {
             self.rows
         );
 
+        let xor = crate::kernels::ops::structural_xor(self.stride_words);
+        self.row_xor_unchecked(dst, src, xor);
+    }
+
+    /// XORs row `src` into row `dst` with a preselected kernel in linear time.
+    /// A row XORed with itself is cleared.
+    ///
+    /// Both indices must be below [`Self::rows`]. The kernel must XOR the
+    /// second slice into the first over all [`Self::stride_words`] words,
+    /// including any padding in the last word.
+    ///
+    /// # Panics
+    ///
+    /// Invalid indices panic in debug builds and may panic in release builds.
+    ///
+    /// # Examples
+    ///
+    /// Forward elimination with one kernel selection for all pivots.
+    ///
+    /// ```
+    /// use gf2_core::{BitMatrix, kernels::ops::resolve_xor_inplace};
+    ///
+    /// let mut a = BitMatrix::identity(3);
+    /// a.set(1, 0, true);
+    /// a.set(2, 1, true);
+    /// let xor = resolve_xor_inplace(a.stride_words());
+    /// let mut rank = 0;
+    /// for col in 0..a.cols() {
+    ///     let Some(pivot) = a.find_pivot_row(col, rank) else { continue };
+    ///     a.swap_rows(rank, pivot);
+    ///     for row in rank + 1..a.rows() {
+    ///         if a.get(row, col) {
+    ///             a.row_xor_unchecked(row, rank, xor);
+    ///         }
+    ///     }
+    ///     rank += 1;
+    /// }
+    /// assert_eq!(a, BitMatrix::identity(3));
+    /// ```
+    #[inline]
+    pub fn row_xor_unchecked(
+        &mut self,
+        dst: usize,
+        src: usize,
+        xor: crate::kernels::ops::XorInplaceFn,
+    ) {
+        debug_assert!(dst < self.rows);
+        debug_assert!(src < self.rows);
+        let stride = self.stride_words;
         if dst == src {
-            // XOR'ing a row with itself yields all zeros - just clear the row
-            let start = dst * self.stride_words;
-            for i in 0..self.stride_words {
-                self.data[start + i] = 0;
-            }
-            return;
-        }
-
-        let start_dst = dst * self.stride_words;
-        let start_src = src * self.stride_words;
-
-        use crate::kernels::ops::xor_inplace;
-        if start_dst < start_src {
-            let (left, right) = self.data.split_at_mut(start_src);
-            xor_inplace(
-                &mut left[start_dst..start_dst + self.stride_words],
-                &right[..self.stride_words],
-            );
+            self.data[dst * stride..][..stride].fill(0);
         } else {
-            let (left, right) = self.data.split_at_mut(start_dst);
-            xor_inplace(
-                &mut right[..self.stride_words],
-                &left[start_src..start_src + self.stride_words],
-            );
+            let (dst, src) = distinct_rows(&mut self.data, stride, dst, src);
+            xor(dst, src);
         }
     }
 
@@ -1530,12 +1559,21 @@ impl BitMatrix {
 /// XORs words `first..stride` of row `src` into row `dst` of row-major `data`
 /// with `stride`-word rows; `dst != src`.
 pub(crate) fn xor_row_from(data: &mut [u64], stride: usize, dst: usize, src: usize, first: usize) {
-    let (left, right) = data.split_at_mut(dst.max(src) * stride);
-    let low = &mut left[dst.min(src) * stride..][first..stride];
-    let high = &mut right[first..stride];
-    let (dst, src) = if dst < src { (low, high) } else { (high, low) };
-    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+    let (dst, src) = distinct_rows(data, stride, dst, src);
+    for (d, &s) in dst[first..].iter_mut().zip(&src[first..]) {
         *d ^= s;
+    }
+}
+
+#[inline]
+fn distinct_rows(data: &mut [u64], stride: usize, dst: usize, src: usize) -> (&mut [u64], &[u64]) {
+    let (left, right) = data.split_at_mut(dst.max(src) * stride);
+    let low = &mut left[dst.min(src) * stride..][..stride];
+    let high = &mut right[..stride];
+    if dst < src {
+        (low, high)
+    } else {
+        (high, low)
     }
 }
 
@@ -1555,6 +1593,18 @@ mod tests {
             },
             || TRANSPOSE_EFFECTIVE_OBSERVATION.get(),
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "dst row index")]
+    fn row_xor_checks_destination_before_self_clear() {
+        BitMatrix::zeros(1, 0).row_xor(1, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "src row index")]
+    fn row_xor_checks_source_even_for_empty_rows() {
+        BitMatrix::zeros(1, 0).row_xor(0, 1);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! products across the cache-block edges.
 
 use gf2_core::gf2m::{Gf256GemmBlocking, Gf2mField};
-use gf2_core::kernels::ops::xor_bytes_inplace;
+use gf2_core::kernels::ops::{xor_bytes_inplace, xor_bytes_kernel};
 use std::num::NonZeroUsize;
 
 fn lcg(state: &mut u64) -> u8 {
@@ -29,7 +29,11 @@ const LENGTHS: [usize; 20] = [
 #[test]
 fn axpy_matches_element_arithmetic_at_every_boundary_length() {
     let mut state = 1;
-    for field in fields() {
+    for field in fields()
+        .into_iter()
+        .flat_map(|f| [f.clone().with_scalar_dispatch(true), f])
+    {
+        let axpy = field.resolve_gf256_axpy();
         for len in LENGTHS {
             for (x_offset, y_offset) in [(0, 0), (1, 0), (0, 3), (5, 7)] {
                 let c = lcg(&mut state);
@@ -37,6 +41,9 @@ fn axpy_matches_element_arithmetic_at_every_boundary_length() {
                 let y: Vec<u8> = (0..len + y_offset).map(|_| lcg(&mut state)).collect();
                 let mut got = y.clone();
                 field.gf256_axpy(c, &x[x_offset..], &mut got[y_offset..]);
+                let mut reused = y.clone();
+                axpy(c, &x[x_offset..], &mut reused[y_offset..]);
+                assert_eq!(reused, got);
                 assert_eq!(got[..y_offset], y[..y_offset]);
                 for i in 0..len {
                     let expected = y[y_offset + i] ^ product(&field, c, x[x_offset + i]);
@@ -239,10 +246,34 @@ fn degenerate_products_write_the_empty_or_zero_matrix() {
 
 #[test]
 fn xor_accepts_independently_offset_byte_regions() {
-    let src: Vec<_> = (0..66).collect();
-    let mut dst = [0x5a; 65];
-    xor_bytes_inplace(&mut dst, &src[1..]);
-    assert!(dst.iter().zip(&src[1..]).all(|(&y, &x)| y == 0x5a ^ x));
+    let xor = xor_bytes_kernel();
+    for len in LENGTHS {
+        let src: Vec<_> = (0..=len).map(|i| i as u8).collect();
+        let mut dst = vec![0x5a; len];
+        let mut reused = dst.clone();
+        xor_bytes_inplace(&mut dst, &src[1..]);
+        xor(&mut reused, &src[1..]);
+        assert_eq!(reused, dst);
+        assert!(dst.iter().zip(&src[1..]).all(|(&y, &x)| y == 0x5a ^ x));
+    }
+}
+
+#[test]
+#[should_panic(expected = "region lengths differ")]
+fn resolved_xor_rejects_regions_of_different_lengths() {
+    xor_bytes_kernel()(&mut [0; 31], &[0; 32]);
+}
+
+#[test]
+#[should_panic(expected = "region lengths differ")]
+fn resolved_axpy_rejects_regions_of_different_lengths() {
+    Gf2mField::gf256().resolve_gf256_axpy()(3, &[0; 33], &mut [0; 32]);
+}
+
+#[test]
+#[should_panic(expected = "need a GF(2^8) field")]
+fn resolving_axpy_rejects_other_degrees() {
+    let _ = Gf2mField::gf65536().resolve_gf256_axpy();
 }
 
 #[test]
