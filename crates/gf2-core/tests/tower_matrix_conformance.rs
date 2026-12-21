@@ -12,6 +12,7 @@ use gf2_core::field::{
 use gf2_core::gfp::specialized::GoldilocksFp;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
+use gf2_core::reference::{PivotWindow, Routes, SparseProduct};
 
 mod common;
 #[path = "common/tower_presentations.rs"]
@@ -52,11 +53,34 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T)
             s.matvec(&x).map(|&v| embed(v))
         );
         assert_eq!(ts.matmat(&tb), mapped(&s.matmat(&b)));
-        assert_eq!(
-            ts.matmul(&SparseFieldMatrix::from_dense(&tb)),
-            mapped(&s.matmul(&SparseFieldMatrix::from_dense(&b)).to_dense()).to_sparse()
-        );
-        assert_eq!(ts.rref(), mapped(&s.rref().to_dense()).to_sparse());
+        let rhs = SparseFieldMatrix::from_dense(&tb);
+        let product = mapped(&s.matmul(&SparseFieldMatrix::from_dense(&b)).to_dense()).to_sparse();
+        let reduced = mapped(&s.rref().to_dense()).to_sparse();
+        assert_eq!(ts.matmul(&rhs), product);
+        assert_eq!(ts.rref(), reduced);
+        for route in [
+            SparseProduct::Automatic,
+            SparseProduct::Table,
+            SparseProduct::Carrier,
+        ] {
+            assert_eq!(
+                Routes::AUTOMATIC
+                    .with_sparse_product(route)
+                    .on(&ts)
+                    .matmul(&rhs),
+                product
+            );
+        }
+        for window in [
+            PivotWindow::Automatic,
+            PivotWindow::Within(0),
+            PivotWindow::Within(1),
+        ] {
+            assert_eq!(
+                Routes::AUTOMATIC.with_pivot_window(window).on(&ts).rref(),
+                reduced
+            );
+        }
         let (held, thold) = (a.clone().ple(), ta.clone().ple());
         let (rank, tr) = (held.rank(), thold.rank());
         let (p, l, e) = held.into_factors();

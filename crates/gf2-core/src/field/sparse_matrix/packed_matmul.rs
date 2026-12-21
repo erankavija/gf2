@@ -2,7 +2,6 @@
 
 use super::{convolution::Fold, FiniteField, RowSums, SparseFieldMatrix};
 use crate::field::{packed_powers::with_coordinates, CoordinateLayout, PresentationCoordinates};
-use crate::tuning::SparseMatmulRoute;
 
 struct Plan {
     prime: u64,
@@ -174,13 +173,6 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     }
 
     pub(super) fn packed_matmul(&self, other: &Self) -> Option<Self> {
-        let tuning = crate::tuning::active();
-        let selectors = tuning.extension_field();
-        if selectors.sparse_matmul_route() != SparseMatmulRoute::Auto
-            || !selectors.sparse_convolution()
-        {
-            return None;
-        }
         let witness = self.values.first()?;
         other.values.first()?;
         let codec = witness.presentation_coordinates()?;

@@ -9,6 +9,7 @@ use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::{ConstField, FiniteField};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
+use gf2_core::reference::{PivotWindow, Routes};
 
 struct Tower<const P: u64, const B: u64>;
 impl<const P: u64, const B: u64> ExtConfig for Tower<P, B> {
@@ -83,6 +84,19 @@ fn check<F: FiniteField>(a: SparseFieldMatrix<F>, zero: &F) {
     let expected = generic_rref(&a, zero);
     let actual = a.rref();
     assert_eq!(actual, expected, "shape {:?}", a.shape());
+    for window in [
+        PivotWindow::Automatic,
+        PivotWindow::Within(0),
+        PivotWindow::Within(1),
+    ] {
+        let routes = Routes::AUTOMATIC.with_pivot_window(window);
+        assert_eq!(
+            routes.on(&a).rref(),
+            expected,
+            "{window:?}, shape {:?}",
+            a.shape()
+        );
+    }
     for r in 0..actual.rows() {
         let mut previous = None;
         for (c, v) in actual.row_iter(r) {
@@ -381,7 +395,7 @@ fn delayed_products_preserve_generic_output() {
     );
 }
 
-fn products_with_singleton_pivots() -> usize {
+fn products_with_singleton_pivots(routes: Routes) -> usize {
     let one = Observed(Fp::<7>::one());
     let mut entries: Vec<_> = (0..4).map(|c| (0, c, one.clone())).collect();
     entries.extend((4..7).map(|c| (1, c, one.clone())));
@@ -389,16 +403,33 @@ fn products_with_singleton_pivots() -> usize {
     entries.extend((1..4).map(|c| (c + 1, c, one.clone())));
     let matrix = SparseFieldMatrix::from_triplets(5, 7, entries);
     let expected = generic_rref(&matrix, &one.zero_like());
-    PRODUCT_SUM_CALLS.with(|calls| calls.set(0));
-    assert_eq!(matrix.rref(), expected);
-    PRODUCT_SUM_CALLS.with(Cell::get)
+    PRODUCT_SUM_CALLS.set(0);
+    assert_eq!(routes.on(&matrix).rref(), expected);
+    let products = PRODUCT_SUM_CALLS.take();
+    if routes == Routes::AUTOMATIC {
+        assert_eq!(matrix.rref(), expected);
+        assert_eq!(PRODUCT_SUM_CALLS.take(), products);
+    }
+    products
 }
 
 #[test]
 fn singleton_pivots_avoid_propagating_their_columns() {
     // Removing the three singletons first leaves only the factor at (1, 0)
     // to multiply by a unit pivot row.
-    assert!(products_with_singleton_pivots() <= 1);
+    assert!(products_with_singleton_pivots(Routes::AUTOMATIC) <= 1);
+}
+
+#[test]
+fn finite_pivot_window_preserves_canonical_output() {
+    let products = |width| {
+        let routes = Routes::AUTOMATIC.with_pivot_window(PivotWindow::Within(width));
+        products_with_singleton_pivots(routes)
+    };
+    // Each additional column admits another singleton before column zero.
+    let [leftmost, one, two, all] = [0, 1, 2, 3].map(products);
+    assert!(leftmost > one && one > two && two > all);
+    assert_eq!(all, products_with_singleton_pivots(Routes::AUTOMATIC));
 }
 
 fn check_product_route<F: FiniteField>(x: F, offer_batch: bool) {
@@ -455,13 +486,16 @@ fn check_installed_product_route(max_direct_degree: usize) {
 
 #[cfg(feature = "tuning-profile")]
 support::fresh_tuning_test!(
-    finite_pivot_window_preserves_canonical_output,
+    conservative_pivot_window,
     {
-        let profile =
-            support::prepared_core_json(r#"{"sparse":{"rref_pivot_lookahead":1}}"#).unwrap();
-        gf2_core::tuning::install(profile).unwrap();
-        assert!(products_with_singleton_pivots() > 1);
-        conformance(|i| CubicExt::<Tower<7, 3>>::new(Fp::new(i), Fp::new(i / 7), Fp::new(i / 49)));
+        use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            CoreSelectors::CONSERVATIVE,
+        )))
+        .unwrap();
+        singleton_pivots_avoid_propagating_their_columns();
+        finite_pivot_window_preserves_canonical_output();
+        back_substitution_in_a_bidiagonal_chain_uses_each_link_once();
     },
     force_batch_for_all_carriers,
     { check_installed_product_route(0) },
@@ -482,6 +516,8 @@ fn back_substitution_in_a_bidiagonal_chain_uses_each_link_once() {
     let expected = generic_rref(&a, &Observed(Fp::zero()));
     PRODUCT_SUM_CALLS.with(|calls| calls.set(0));
     assert_eq!(a.rref(), expected);
-    // Each of the rows above the last merges one two-entry pivot.
-    assert!(PRODUCT_SUM_CALLS.with(Cell::get) <= 2 * (rows - 1));
+    // The dense panel scales only the tail of each two-entry pivot.
+    assert_eq!(PRODUCT_SUM_CALLS.take(), rows - 1);
+    assert_eq!(Routes::AUTOMATIC.on(&a).rref(), expected);
+    assert_eq!(PRODUCT_SUM_CALLS.take(), rows - 1);
 }

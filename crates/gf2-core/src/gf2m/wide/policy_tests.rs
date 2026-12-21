@@ -219,13 +219,12 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
     use crate::field::packed_powers::TABLE_REQUESTS;
     use crate::field::ConstField;
     use crate::gfpn::quotient::ConstGf125;
-    use crate::tuning::{self, CoreSelectors, CoreTuning, SparseMatmulRoute};
+    use crate::reference::{Routes, SparseProduct};
+    use crate::tuning::{self, CoreSelectors, CoreTuning};
 
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.extension_field = selectors
-        .extension_field
-        .with_log_table_bytes(usize::MAX)
-        .with_sparse_matmul_route(SparseMatmulRoute::Table);
+    selectors.extension_field = selectors.extension_field.with_log_table_bytes(usize::MAX);
+    let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))
@@ -234,14 +233,14 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
     // One product is below automatic table amortization, even for an eligible field.
     let control = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, ConstGf125::one())]);
     TABLE_REQUESTS.take();
-    assert_eq!(control.matmul(&control), control);
+    assert_eq!(routes.on(&control).matmul(&control), control);
     assert!(TABLE_REQUESTS.take() > 0);
 
     DefaultWide::<Poly11b>::prepare_tables();
     take_accesses();
     let x = Plain::<Poly11b>::from_u64(0x80);
     let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x)]);
-    assert_eq!(a.matmul(&a).get(0, 0), x * x);
+    assert_eq!(routes.on(&a).matmul(&a).get(0, 0), x * x);
     assert_eq!(TABLE_REQUESTS.take(), 0);
     assert_eq!(take_accesses(), [0; 4]);
 });
