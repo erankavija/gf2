@@ -1,0 +1,16 @@
+# Trinomials x^degree + x^middle + 1 of the paired irreducibility cells
+# (@/issue/9a8426f9). Each degree is a Mersenne exponent, so a trinomial of
+# that degree is irreducible exactly when it is primitive. The irreducible rows
+# are primitive trinomials with middle < degree / 2 listed by R. P. Brent,
+# S. Larvala and P. Zimmermann, "A fast algorithm for testing reducibility of
+# trinomials mod 2 and some new primitive trinomials of degree 3021377",
+# Math. Comp. 72 (2003) 1443-1452. Each reducible row takes a middle exponent
+# below degree / 2 that the list omits; its reducibility rests on the verdicts
+# of both libraries, which run.sh checks for every row outside timing.
+degree	middle	irreducible
+1279	216	1
+1279	217	0
+9689	84	1
+9689	85	0
+110503	25230	1
+110503	25231	0

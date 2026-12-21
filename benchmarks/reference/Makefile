@@ -45,8 +45,15 @@ M4RIE_LIBS   := -L/usr/local/lib -lm4rie -lm4ri -lm
 NTL_CFLAGS := -I/usr/local/include
 NTL_LIBS   := -L/usr/local/lib -lntl -lgmp -lm
 
-NTL_GF2X_CFLAGS := -I/opt/ntl-gf2x/include
-NTL_GF2X_LIBS   := /opt/ntl-gf2x/lib/libntl.so -Wl,-rpath,/opt/ntl-gf2x/lib -L/usr/local/lib -lgf2x -lgmp -lm
+# ntl_bitpoly_bench links the NTL install under NTL_BITPOLY_PREFIX. A
+# nonempty NTL_BITPOLY_GF2X names the gf2x library directory the executable
+# loads first, which also serves libntl's own gf2x dependency.
+NTL_BITPOLY_PREFIX ?= /opt/ntl-gf2x
+NTL_BITPOLY_GF2X   ?=
+NTL_BITPOLY_CFLAGS := -I$(NTL_BITPOLY_PREFIX)/include
+NTL_BITPOLY_GF2X_LIBS := -Wl,--no-as-needed -L$(NTL_BITPOLY_GF2X) -lgf2x -Wl,-rpath,$(NTL_BITPOLY_GF2X)
+NTL_BITPOLY_LIBS   := $(if $(NTL_BITPOLY_GF2X),$(NTL_BITPOLY_GF2X_LIBS)) \
+	$(NTL_BITPOLY_PREFIX)/lib/libntl.so -Wl,-rpath,$(NTL_BITPOLY_PREFIX)/lib -lgmp -lm
 
 # FLINT: header at /usr/local/include/flint, library at /usr/local/lib/libflint.so.
 # FLINT depends on GMP and MPFR.
@@ -104,9 +111,9 @@ m4ri_bench: m4ri_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_ar
 ntl_bench: ntl_bench.cpp gf2pow32_constants.h rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CXX) $(CXXSTD) $(OPT) $(NTL_CFLAGS) $< $(NTL_LIBS) -o $@
 
-# Opt-in target for an NTL installation with its gf2x backend enabled.
+# Opt-in target; run.sh builds it once per NTL configuration.
 ntl_bitpoly_bench: ntl_bitpoly_bench.cpp seed_helpers.h cell_args.h
-	@$(CXX) $(CXXSTD) $(OPT) $(NTL_GF2X_CFLAGS) $< $(NTL_GF2X_LIBS) -o $@
+	@$(CXX) $(CXXSTD) $(OPT) $(NTL_BITPOLY_CFLAGS) $< $(NTL_BITPOLY_LIBS) -o $@
 
 flint_bench: flint_bench.c rect_gemm.h comparison-primes.generated.h dense_cell_args.h cell_args.h
 	@$(CC) $(CSTD) $(OPT) $(FLINT_CFLAGS) $< $(FLINT_LIBS) -o $@

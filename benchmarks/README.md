@@ -44,7 +44,9 @@ All run output goes to `target/reference-benchmarks/` under the repository
 root (override with `GF2_BENCH_OUT`): `host.txt`, `results/`, and
 `image-id.txt`, the local content-addressable id of the built image. The
 bitpoly comparison writes its expected coefficient words to a per-run
-`bitpoly-expected.*` directory there.
+`bitpoly-expected.*` directory there, and its NTL clients, with
+`configurations.txt` recording each client's digest and resolved NTL, gf2x and
+GMP libraries, to a per-run `bitpoly-clients.*` directory.
 `run.sh --skip-build` warns when the image id differs from the recorded one.
 
 ## CSV schema
@@ -68,9 +70,14 @@ divisor of the matrix minimal polynomial. The FLINT sweep measures the
 matrix minimal polynomial.
 
 A header row is emitted by `run.sh` exactly once per file. Bitpoly rows use
-`GF(2)[x]`, with `m = k = 0`, `n` equal to polynomial degree, and
-`rank_regime = dense_monic`. Each row records the input seed, elapsed
-nanoseconds for one call, and calls per second.
+`GF(2)[x]`, with `m = 0` and `n` equal to polynomial degree. Each row records
+elapsed nanoseconds for one call and calls per second. Gcd and extended gcd
+rows have `k = 0`, `rank_regime = dense_monic` and the input seed.
+Irreducibility rows test the trinomial $x^n + x^k + 1$ of
+[`trinomials.tsv`](trinomials.tsv), with seed 0 and `rank_regime`
+`irreducible_trinomial` or `reducible_trinomial` by the verdict. NTL rows name
+their configuration as `ntl:<label>`, and `analyze.py` takes the configuration
+with the smallest mean time as the cell's denominator.
 
 ### Column rationale
 
@@ -465,6 +472,26 @@ the harnesses with `--warmup 0 --iters 1`, without a full timing run.
 
 # Use Docker if podman is unavailable.
 GF2_RUNTIME=docker ./benchmarks/run.sh
+```
+
+The bitpoly comparison measures every NTL configuration it is given.
+`--ntl-image LABEL=IMAGE:PREFIX` names an NTL install inside an image, and by
+default the pinned image's `/opt/ntl-gf2x` and `/usr/local` builds.
+`--ntl-prefix LABEL=DIR` names a host install. `--gf2x-prefix LABEL=DIR` adds
+one configuration per host NTL built with `NTL_GF2X_LIB`, which loads that
+gf2x install; `run.sh` stops if the loader resolves another one.
+`--bitpoly-op` and `--bitpoly-degree` select cells, and
+`--bitpoly-timeout` bounds each call, 1800 seconds by default. Before the
+samples of a cell, every NTL client must reproduce the gf2 client's input
+words and result, and for a trinomial the verdict of `trinomials.tsv`.
+`--bitpoly-check` runs these checks alone and times nothing.
+
+```bash
+# Qualify the irreducibility cells against the image builds and a host NTL with two gf2x installs.
+./benchmarks/run.sh --skip-build --skip-fflas --skip-m4ri --skip-ntl \
+    --bitpoly-op is_irreducible --bitpoly-check \
+    --ntl-prefix native=/opt/ntl --gf2x-prefix native=/opt/gf2x-native \
+    --gf2x-prefix tuned=/opt/gf2x-tuned
 ```
 
 ## Prerequisites
