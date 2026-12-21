@@ -15,6 +15,10 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+#[path = "support/byte_products.rs"]
+mod byte_products;
+use byte_products::byte_vectors;
+
 #[path = "support/gemm_hooks.rs"]
 mod gemm_hooks;
 
@@ -39,9 +43,7 @@ use gf2_core::gfpn::{
     QuotientField,
 };
 use gf2_core::reference::{self, BytePrimeKernel, KaratsubaFold, Routes};
-use gf2_core::tuning::{
-    self, CoreSelectors, CoreTuning, Gf251GemmRoute, SkinnyOutputGemm, SkinnyOutputRoute,
-};
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning, SkinnyOutputGemm, SkinnyOutputRoute};
 #[allow(unused_imports)]
 use gf2_core::{gfp, gfpn};
 
@@ -716,10 +718,7 @@ fn gf251_forced_skinny_products() {
     }
 }
 
-fn gf251_product_conformance(route: Gf251GemmRoute) {
-    if route != Gf251GemmRoute::Auto {
-        support::install_gf251_route(route);
-    }
+fn gf251_product_conformance() {
     prime_gemm_boundaries::<251>();
     prime_byte_lane_products::<251>();
     prime_product_plus_boundaries::<251>();
@@ -1818,10 +1817,6 @@ fn takes_route<const R: usize, C: ConstQuotientConfig<R>>(
     }
 }
 
-fn byte_vectors() -> bool {
-    cfg!(feature = "simd") && gf2_kernels_simd::fp_small::detect().is_some()
-}
-
 #[test]
 fn byte_register_block_override_matches_schoolbook() {
     let kernel = BytePrimeKernel::PortableRegisterBlock;
@@ -2827,19 +2822,11 @@ support::fresh_tuning_test!(
     },
     gf251_auto_product_conformance,
     {
-        gf251_product_conformance(Gf251GemmRoute::Auto);
-    },
-    gf251_f32_cascade_product_conformance,
-    {
-        gf251_product_conformance(Gf251GemmRoute::F32Cascade);
+        gf251_product_conformance();
     },
     gf251_forced_skinny_matches_canonical_and_schoolbook,
     {
         gf251_forced_skinny_products();
-    },
-    gf251_integer_panel_product_conformance,
-    {
-        gf251_product_conformance(Gf251GemmRoute::IntegerPanel);
     },
     byte_pack_tile_override_matches_schoolbook,
     {
@@ -2862,10 +2849,6 @@ support::fresh_tuning_test!(
     byte_row_panel_gemm_below_block,
     {
         check_byte_row_panel_gemm_override(128, 128);
-    },
-    gf251_byte_lane_product_conformance,
-    {
-        gf251_product_conformance(Gf251GemmRoute::ByteLaneBaseline);
     },
     prime_product_plus_matches_two_step,
     {

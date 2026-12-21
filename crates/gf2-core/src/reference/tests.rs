@@ -12,6 +12,8 @@ use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
 use crate::tuning::{self, CoreSelectors, CoreTuning};
 
+#[path = "../../tests/support/byte_products.rs"]
+mod byte_products;
 #[path = "../../tests/support/carrier_families.rs"]
 mod carriers;
 #[path = "../../tests/common/mod.rs"]
@@ -40,8 +42,14 @@ fn check_scalar_byte<const P: u64>(routes: Routes) {
     }
 }
 
+fn gf251_product_conformance() {
+    if !byte_products::byte_vectors() {
+        check_scalar_byte::<251>(Routes::AUTOMATIC);
+    }
+}
+
 fn check_byte_products() {
-    if cfg!(feature = "simd") && gf2_kernels_simd::fp_small::detect().is_some() {
+    if byte_products::byte_vectors() {
         return;
     }
     check_scalar_byte::<3>(Routes::AUTOMATIC);
