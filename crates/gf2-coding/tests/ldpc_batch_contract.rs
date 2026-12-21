@@ -19,7 +19,7 @@ use gf2_coding::llr::Llr;
 use gf2_coding::test_support::{ldpc_lane_backends, ldpc_zero_syndrome};
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::conformance::{batch_soft_decoder_contract, ConvergenceMix};
-use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
+use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, DecoderResult};
 use gf2_coding::tuning::DecodeSelectors;
 use gf2_core::BitVec;
 use rand::rngs::StdRng;
@@ -27,12 +27,6 @@ use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 
 const SEED: u64 = 0x941a_c609;
-
-const RULES: [DecoderAlgorithm; 3] = [
-    DecoderAlgorithm::MinSum,
-    DecoderAlgorithm::NormalizedMinSum(0.75),
-    DecoderAlgorithm::OffsetMinSum(0.5),
-];
 
 /// Batch sizes around each wave boundary of the first three waves.
 const BATCH_SIZES: [usize; 8] = [0, 1, 7, 8, 9, 15, 16, 17];
@@ -122,6 +116,18 @@ struct FrameResult {
     posterior: Vec<u32>,
 }
 
+impl FrameResult {
+    fn decoder_result(&self) -> DecoderResult {
+        DecoderResult {
+            decoded_bits: self.codeword.clone(),
+            iterations: self.outcome.iterations,
+            converged: self.outcome.converged,
+            syndrome_check_passed: self.outcome.syndrome_check_passed,
+            queries: self.outcome.queries,
+        }
+    }
+}
+
 fn posterior_bits(posterior: &[Llr]) -> Vec<u32> {
     posterior.iter().map(|llr| llr.value().to_bits()).collect()
 }
@@ -209,107 +215,120 @@ struct Case {
     sets: Vec<FrameSet>,
 }
 
-/// Asserts that `route` gives each frame of each set of `case` the result of
-/// the single-frame decoder, for every rule and both early-termination
-/// settings: over each of [`BATCH_SIZES`], under a permutation of the frames,
-/// and with the other frames of its wave replaced by a non-converging frame.
-fn assert_route_equals_single_frame(route: Route, case: &Case) {
-    let Case { code, cap, sets } = case;
-    for set in sets {
+fn assert_case(case: Case, algorithm: DecoderAlgorithm, qc: bool, shared: bool) {
+    let mut routes = vec![Route::SingleFrame];
+    for backend in ldpc_lane_backends() {
+        routes.extend([Route::Lane(backend), Route::LaneFromFourFrames(backend)]);
+        if qc {
+            routes.push(Route::Qc(backend));
+        }
+    }
+
+    for (index, set) in case.sets.iter().enumerate() {
         assert_eq!(set.frames.len(), FRAMES, "{}", set.name);
         let views: Vec<&[Llr]> = set.frames.iter().map(Vec::as_slice).collect();
-        for (algorithm, early_termination) in RULES
-            .into_iter()
-            .flat_map(|rule| [(rule, true), (rule, false)])
-        {
+        for early_termination in [true, false] {
             let config = DecoderConfig::new(algorithm, early_termination);
-            let label = format!("{} under {config:?} on {route:?}", set.name);
-            let expected = single_frame_results(code, config, *cap, &set.frames);
-            let mut decoder = route.decoder(code, config, *cap);
-            let lanes = decoder.batch_granularity();
-            for size in 1..=lanes {
-                assert_eq!(
-                    decoder.batch_route(size),
-                    route.of_wave(size, algorithm),
-                    "{label}"
-                );
-            }
-
-            if set.wave_mix && early_termination {
-                for wave in expected.chunks_exact(lanes) {
-                    let stops: Vec<_> = wave.iter().map(|frame| frame.outcome).collect();
-                    assert!(
-                        mixes_convergence(wave, *cap),
-                        "{label}: a wave needs early, late and capped frames, has {stops:?}"
+            let expected = single_frame_results(&case.code, config, case.cap, &set.frames);
+            for &route in &routes {
+                assert_route_equals_single_frame(route, &case, config, set, &views, &expected);
+                if shared && index == 0 && early_termination {
+                    batch_soft_decoder_contract(
+                        &mut route.decoder(&case.code, config, case.cap),
+                        |llrs| {
+                            let f = views
+                                .iter()
+                                .position(|&frame| std::ptr::eq(frame, llrs))
+                                .unwrap();
+                            expected[f].decoder_result()
+                        },
+                        &views,
+                        ConvergenceMix::EarlyLateAndNonConverging,
                     );
                 }
-            }
-
-            for size in BATCH_SIZES {
-                let got = batch_results(&mut decoder, &views[..size]);
-                assert_eq!(got.len(), size);
-                if (1..=lanes).contains(&size) {
-                    assert_eq!(
-                        decoder.last_wave_route(),
-                        Some(route.of_wave(size, algorithm)),
-                        "{size} frames, {label}"
-                    );
-                }
-                for (f, (got, expected)) in got.iter().zip(&expected).enumerate() {
-                    assert_eq!(
-                        got.outcome.syndrome_check_passed,
-                        ldpc_zero_syndrome(code, &got.codeword),
-                        "frame {f} of {size}, {label}"
-                    );
-                    assert_frame_eq(got, expected, format_args!("frame {f} of {size}, {label}"));
-                }
-            }
-
-            let mut order: Vec<usize> = (0..FRAMES).collect();
-            order.shuffle(&mut StdRng::seed_from_u64(SEED));
-            assert!(order.iter().enumerate().any(|(slot, &f)| slot != f));
-            let in_order = batch_results(&mut decoder, &views);
-            let permuted: Vec<&[Llr]> = order.iter().map(|&f| views[f]).collect();
-            for (slot, got) in batch_results(&mut decoder, &permuted).iter().enumerate() {
-                let f = order[slot];
-                assert_frame_eq(
-                    got,
-                    &in_order[f],
-                    format_args!("frame {f} permuted to slot {slot}, {label}"),
-                );
-            }
-
-            let stalled = expected
-                .iter()
-                .position(|frame| !frame.outcome.converged)
-                .unwrap_or_else(|| panic!("{label}: the set needs a non-converging frame"));
-            for lane in 0..lanes {
-                let mut wave = vec![views[stalled]; lanes];
-                wave[lane] = views[lane];
-                let got = batch_results(&mut decoder, &wave);
-                assert_frame_eq(
-                    &got[lane],
-                    &expected[lane],
-                    format_args!("frame {lane} among non-converging frames, {label}"),
-                );
             }
         }
     }
 }
 
-/// Asserts the shared batch contract on `route` over the first frame set of
-/// `case`, for every rule with early termination.
-fn assert_route_satisfies_the_batch_contract(route: Route, case: &Case) {
-    let Case { code, cap, sets } = case;
-    for algorithm in RULES {
-        let config = DecoderConfig::new(algorithm, true);
-        let mut decoder = route.decoder(code, config, *cap);
-        let mut single = LdpcDecoder::with_config(code.clone(), config);
-        batch_soft_decoder_contract(
-            &mut decoder,
-            |llrs| single.decode_to_codeword(llrs, *cap),
-            &sets[0].frames,
-            ConvergenceMix::EarlyLateAndNonConverging,
+/// Check each batch size, a permutation and each lane among stalled frames.
+fn assert_route_equals_single_frame(
+    route: Route,
+    case: &Case,
+    config: DecoderConfig,
+    set: &FrameSet,
+    views: &[&[Llr]],
+    expected: &[FrameResult],
+) {
+    let Case { code, cap, .. } = case;
+    let algorithm = config.algorithm();
+    let label = format!("{} under {config:?} on {route:?}", set.name);
+    let mut decoder = route.decoder(code, config, *cap);
+    let lanes = decoder.batch_granularity();
+    for size in 1..=lanes {
+        assert_eq!(
+            decoder.batch_route(size),
+            route.of_wave(size, algorithm),
+            "{label}"
+        );
+    }
+
+    if set.wave_mix && config.early_termination() {
+        for wave in expected.chunks_exact(lanes) {
+            let stops: Vec<_> = wave.iter().map(|frame| frame.outcome).collect();
+            assert!(
+                mixes_convergence(wave, *cap),
+                "{label}: a wave needs early, late and capped frames, has {stops:?}"
+            );
+        }
+    }
+
+    for size in BATCH_SIZES {
+        let got = batch_results(&mut decoder, &views[..size]);
+        assert_eq!(got.len(), size);
+        if (1..=lanes).contains(&size) {
+            assert_eq!(
+                decoder.last_wave_route(),
+                Some(route.of_wave(size, algorithm)),
+                "{size} frames, {label}"
+            );
+        }
+        for (f, (got, expected)) in got.iter().zip(expected).enumerate() {
+            assert_eq!(
+                got.outcome.syndrome_check_passed,
+                ldpc_zero_syndrome(code, &got.codeword),
+                "frame {f} of {size}, {label}"
+            );
+            assert_frame_eq(got, expected, format_args!("frame {f} of {size}, {label}"));
+        }
+    }
+
+    let mut order: Vec<usize> = (0..FRAMES).collect();
+    order.shuffle(&mut StdRng::seed_from_u64(SEED));
+    assert!(order.iter().enumerate().any(|(slot, &f)| slot != f));
+    let in_order = batch_results(&mut decoder, views);
+    let permuted: Vec<&[Llr]> = order.iter().map(|&f| views[f]).collect();
+    for (slot, got) in batch_results(&mut decoder, &permuted).iter().enumerate() {
+        let f = order[slot];
+        assert_frame_eq(
+            got,
+            &in_order[f],
+            format_args!("frame {f} permuted to slot {slot}, {label}"),
+        );
+    }
+
+    let stalled = expected
+        .iter()
+        .position(|frame| !frame.outcome.converged)
+        .unwrap_or_else(|| panic!("{label}: the set needs a non-converging frame"));
+    for lane in 0..lanes {
+        let mut wave = vec![views[stalled]; lanes];
+        wave[lane] = views[lane];
+        let got = batch_results(&mut decoder, &wave);
+        assert_frame_eq(
+            &got[lane],
+            &expected[lane],
+            format_args!("frame {lane} among non-converging frames, {label}"),
         );
     }
 }
@@ -551,147 +570,114 @@ fn high_degree_checks() -> Case {
     case(code, CAP, 0.5, true)
 }
 
-/// The cases of the suite on one route. Each 5G NR base graph is taken at
-/// three lifting sizes of different lifting-size sets.
-macro_rules! route_suite {
-    ($route:ident, $value:expr) => {
-        mod $route {
+/// Keep each fixture and rule separately schedulable. The shared contract
+/// uses the first (random-codeword) set with early termination.
+macro_rules! fixture {
+    ($name:ident, $case:expr, qc = $qc:literal, shared = $shared:literal) => {
+        mod $name {
             use super::*;
 
-            fn assert_case(case: Case) {
-                assert_route_equals_single_frame($value, &case);
+            #[test]
+            fn min_sum() {
+                assert_case($case, DecoderAlgorithm::MinSum, $qc, $shared);
             }
 
             #[test]
-            fn dvb_t2_short_random_codewords() {
-                assert_case(dvb_t2_short(random_codeword_frames));
+            fn normalized_min_sum() {
+                assert_case(
+                    $case,
+                    DecoderAlgorithm::NormalizedMinSum(0.75),
+                    $qc,
+                    $shared,
+                );
             }
 
             #[test]
-            fn dvb_t2_short_all_zero_codeword() {
-                assert_case(dvb_t2_short(all_zero_codeword_frames));
-            }
-
-            #[test]
-            fn nr_base_graph_1_lifting_size_4() {
-                assert_case(nr_mother(1, 4, 1.0, true));
-            }
-
-            #[test]
-            fn nr_base_graph_1_lifting_size_10() {
-                assert_case(nr_mother(1, 10, 1.0, false));
-            }
-
-            #[test]
-            fn nr_base_graph_1_lifting_size_24() {
-                assert_case(nr_mother(1, 24, 1.0, false));
-            }
-
-            #[test]
-            fn nr_base_graph_2_lifting_size_6() {
-                assert_case(nr_mother(2, 6, 1.2, true));
-            }
-
-            #[test]
-            fn nr_base_graph_2_lifting_size_14() {
-                assert_case(nr_mother(2, 14, 1.2, false));
-            }
-
-            #[test]
-            fn nr_base_graph_2_lifting_size_36() {
-                assert_case(nr_mother(2, 36, 1.2, false));
-            }
-
-            #[test]
-            fn nr_base_graph_1_rate_matched_punctured_and_filler() {
-                assert_case(nr_rate_matched(1, 600, 200, 0.9));
-            }
-
-            #[test]
-            fn nr_base_graph_2_rate_matched_punctured_and_filler() {
-                assert_case(nr_rate_matched(2, 256, 49, 1.0));
-            }
-
-            #[test]
-            fn hand_built_degree_one_checks() {
-                assert_case(degree_one_checks());
-            }
-
-            #[test]
-            fn hand_built_degree_two_checks() {
-                assert_case(degree_two_checks());
-            }
-
-            #[test]
-            fn hand_built_high_degree_checks() {
-                assert_case(high_degree_checks());
-            }
-
-            #[test]
-            fn shared_batch_contract_on_nr_base_graph_2() {
-                assert_route_satisfies_the_batch_contract($value, &nr_mother(2, 6, 1.2, false));
-            }
-
-            #[test]
-            fn shared_batch_contract_on_high_degree_checks() {
-                assert_route_satisfies_the_batch_contract($value, &high_degree_checks());
+            fn offset_min_sum() {
+                assert_case($case, DecoderAlgorithm::OffsetMinSum(0.5), $qc, $shared);
             }
         }
     };
 }
 
-#[cfg(feature = "simd")]
-route_suite!(avx2_lane_route, Route::Lane(LaneBackend::Avx2));
-#[cfg(feature = "simd")]
-route_suite!(
-    avx2_lane_route_from_four_frames,
-    Route::LaneFromFourFrames(LaneBackend::Avx2)
+fixture!(
+    dvb_t2_short_random_codewords,
+    dvb_t2_short(random_codeword_frames),
+    qc = false,
+    shared = false
 );
-route_suite!(portable_lane_route, Route::Lane(LaneBackend::Portable));
-route_suite!(
-    portable_lane_route_from_four_frames,
-    Route::LaneFromFourFrames(LaneBackend::Portable)
+fixture!(
+    dvb_t2_short_all_zero_codeword,
+    dvb_t2_short(all_zero_codeword_frames),
+    qc = false,
+    shared = false
 );
-route_suite!(single_frame_route, Route::SingleFrame);
-
-/// The QC route over codes that retain QC structure.
-macro_rules! qc_route_suite {
-    ($route:ident, $value:expr) => {
-        mod $route {
-            use super::*;
-
-            #[test]
-            fn nr_base_graph_1_lifting_size_4() {
-                assert_route_equals_single_frame($value, &nr_mother(1, 4, 1.0, true));
-            }
-
-            #[test]
-            fn nr_base_graph_1_lifting_size_24() {
-                assert_route_equals_single_frame($value, &nr_mother(1, 24, 1.0, false));
-            }
-
-            #[test]
-            fn nr_base_graph_2_lifting_size_6() {
-                assert_route_equals_single_frame($value, &nr_mother(2, 6, 1.2, true));
-            }
-
-            #[test]
-            fn nr_base_graph_1_rate_matched_punctured_and_filler() {
-                assert_route_equals_single_frame($value, &nr_rate_matched(1, 600, 200, 0.9));
-            }
-
-            #[test]
-            fn shared_batch_contract_on_nr_base_graph_2() {
-                assert_route_satisfies_the_batch_contract($value, &nr_mother(2, 6, 1.2, false));
-            }
-        }
-    };
-}
-
-#[cfg(feature = "simd")]
-qc_route_suite!(avx2_qc_route, Route::Qc(LaneBackend::Avx2));
-// The forced fallback of a host without the kernel.
-qc_route_suite!(portable_qc_route, Route::Qc(LaneBackend::Portable));
+fixture!(
+    nr_base_graph_1_lifting_size_4,
+    nr_mother(1, 4, 1.0, true),
+    qc = true,
+    shared = false
+);
+fixture!(
+    nr_base_graph_1_lifting_size_10,
+    nr_mother(1, 10, 1.0, false),
+    qc = false,
+    shared = false
+);
+fixture!(
+    nr_base_graph_1_lifting_size_24,
+    nr_mother(1, 24, 1.0, false),
+    qc = true,
+    shared = false
+);
+fixture!(
+    nr_base_graph_2_lifting_size_6,
+    nr_mother(2, 6, 1.2, true),
+    qc = true,
+    shared = true
+);
+fixture!(
+    nr_base_graph_2_lifting_size_14,
+    nr_mother(2, 14, 1.2, false),
+    qc = false,
+    shared = false
+);
+fixture!(
+    nr_base_graph_2_lifting_size_36,
+    nr_mother(2, 36, 1.2, false),
+    qc = false,
+    shared = false
+);
+fixture!(
+    nr_base_graph_1_rate_matched_punctured_and_filler,
+    nr_rate_matched(1, 600, 200, 0.9),
+    qc = true,
+    shared = false
+);
+fixture!(
+    nr_base_graph_2_rate_matched_punctured_and_filler,
+    nr_rate_matched(2, 256, 49, 1.0),
+    qc = false,
+    shared = false
+);
+fixture!(
+    hand_built_degree_one_checks,
+    degree_one_checks(),
+    qc = false,
+    shared = false
+);
+fixture!(
+    hand_built_degree_two_checks,
+    degree_two_checks(),
+    qc = false,
+    shared = false
+);
+fixture!(
+    hand_built_high_degree_checks,
+    high_degree_checks(),
+    qc = false,
+    shared = true
+);
 
 #[test]
 fn each_active_mask_keeps_the_passing_lanes_frozen() {
