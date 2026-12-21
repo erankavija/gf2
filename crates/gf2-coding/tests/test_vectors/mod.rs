@@ -1,6 +1,6 @@
 mod config;
 mod loader;
-mod parser;
+pub(super) mod parser;
 
 pub use config::ConfigError;
 pub use loader::TestVectorSet;

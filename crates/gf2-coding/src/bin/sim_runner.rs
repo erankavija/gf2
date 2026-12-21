@@ -1537,11 +1537,15 @@ taps = 4
     fn frame_parallel_results_are_identical_across_worker_counts() {
         let reference = frame_parallel_points(1, None);
         assert!(reference.points.iter().all(|p| p.num_frame_errors >= 5));
+        let reference_json = reference.to_json();
         for frames_per_worker in [None, NonZeroUsize::new(1), NonZeroUsize::new(7)] {
             for threads in [1, 2, 4, 8] {
+                if threads == 1 && frames_per_worker.is_none() {
+                    continue;
+                }
                 let results = frame_parallel_points(threads, frames_per_worker);
                 assert_eq!(
-                    reference.to_json(),
+                    reference_json,
                     results.to_json(),
                     "{threads} workers, {frames_per_worker:?} frames per worker"
                 );

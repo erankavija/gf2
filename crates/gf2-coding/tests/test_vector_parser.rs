@@ -178,3 +178,125 @@ fn test_bit_lengths_match_encoding_stages() {
 
     println!("✓ Bit lengths follow expected encoding progression");
 }
+
+mod parser_tests {
+    use super::test_vectors::parser::{
+        parse_binary_lines, parse_block_marker, parse_filename, parse_frame_marker, ParseError,
+        TestVectorFile,
+    };
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    #[test]
+    fn test_parse_filename() {
+        let (config, tp) = parse_filename("VV001-CR35_TP04_CSP.txt");
+        assert_eq!(config, "VV001-CR35");
+        assert_eq!(tp, "TP04");
+    }
+
+    #[test]
+    fn test_parse_frame_marker() {
+        assert_eq!(parse_frame_marker("# frame 1", 1).unwrap(), 1);
+        assert_eq!(parse_frame_marker("# frame 42", 2).unwrap(), 42);
+        assert!(parse_frame_marker("# frame", 3).is_err());
+    }
+
+    #[test]
+    fn test_parse_block_marker() {
+        assert_eq!(parse_block_marker("# block 1 of 202", 1).unwrap(), (1, 202));
+        assert_eq!(
+            parse_block_marker("# block 42 of 100", 2).unwrap(),
+            (42, 100)
+        );
+        assert!(parse_block_marker("# block 1", 3).is_err());
+    }
+
+    #[test]
+    fn test_parse_binary_lines() {
+        let lines = vec!["1010".to_string(), "1100".to_string()];
+        let bitvec = parse_binary_lines(&lines).unwrap();
+        assert_eq!(bitvec.len(), 8);
+        assert!(bitvec.get(0));
+        assert!(!bitvec.get(1));
+        assert!(bitvec.get(2));
+        assert!(!bitvec.get(3));
+        assert!(bitvec.get(4));
+        assert!(bitvec.get(5));
+        assert!(!bitvec.get(6));
+        assert!(!bitvec.get(7));
+    }
+
+    #[test]
+    fn test_parse_simple_file() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "% Comment line").unwrap();
+        writeln!(file, "# frame 1").unwrap();
+        writeln!(file, "# block 1 of 2").unwrap();
+        writeln!(file, "10101010").unwrap();
+        writeln!(file, "11001100").unwrap();
+        writeln!(file, "# block 2 of 2").unwrap();
+        writeln!(file, "00110011").unwrap();
+        writeln!(file, "01010101").unwrap();
+        file.flush().unwrap();
+
+        let tvf = TestVectorFile::from_file(file.path()).unwrap();
+        assert_eq!(tvf.num_frames(), 1);
+        assert_eq!(tvf.frame(0).len(), 2);
+
+        let block1 = &tvf.frame(0)[0];
+        assert_eq!(block1.frame_number, 1);
+        assert_eq!(block1.block_number, 1);
+        assert_eq!(block1.total_blocks, 2);
+        assert_eq!(block1.data.len(), 16);
+
+        let block2 = &tvf.frame(0)[1];
+        assert_eq!(block2.frame_number, 1);
+        assert_eq!(block2.block_number, 2);
+        assert_eq!(block2.total_blocks, 2);
+        assert_eq!(block2.data.len(), 16);
+    }
+
+    #[test]
+    fn test_parse_multiple_frames() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "# frame 1").unwrap();
+        writeln!(file, "# block 1 of 1").unwrap();
+        writeln!(file, "1010").unwrap();
+        writeln!(file, "# frame 2").unwrap();
+        writeln!(file, "# block 1 of 1").unwrap();
+        writeln!(file, "0101").unwrap();
+        file.flush().unwrap();
+
+        let tvf = TestVectorFile::from_file(file.path()).unwrap();
+        assert_eq!(tvf.num_frames(), 2);
+        assert_eq!(tvf.frame(0)[0].data.len(), 4);
+        assert_eq!(tvf.frame(1)[0].data.len(), 4);
+    }
+
+    #[test]
+    fn test_invalid_binary() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "# frame 1").unwrap();
+        writeln!(file, "# block 1 of 1").unwrap();
+        writeln!(file, "10X0").unwrap();
+        file.flush().unwrap();
+
+        let result = TestVectorFile::from_file(file.path());
+        assert!(matches!(result, Err(ParseError::InvalidBinary { .. })));
+    }
+
+    #[test]
+    fn test_block_count_mismatch() {
+        let mut file = NamedTempFile::new().unwrap();
+        writeln!(file, "# frame 1").unwrap();
+        writeln!(file, "# block 1 of 3").unwrap();
+        writeln!(file, "1010").unwrap();
+        writeln!(file, "# block 2 of 3").unwrap();
+        writeln!(file, "0101").unwrap();
+        // Missing block 3
+        file.flush().unwrap();
+
+        let result = TestVectorFile::from_file(file.path());
+        assert!(matches!(result, Err(ParseError::BlockCountMismatch { .. })));
+    }
+}
