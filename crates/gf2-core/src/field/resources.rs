@@ -43,28 +43,39 @@ pub(crate) use observation::{take_table_observations, TableKind};
 /// scalar dispatch skip the record even when it is already published.
 /// Prohibit also excludes logarithms, including in mixed operations.
 ///
-/// # One-word [`Gf2mWide`](crate::gf2m::Gf2mWide), degrees 2 through 8
+/// # Binary fields of degree 2 through 8
 ///
-/// Ordinary and Prepare use the same routes. The first inverse of a nonzero
-/// element or explicit preparation binds a reference on this thread. Bulk
+/// [`Gf2mByte`](crate::gf2m::Gf2mByte) and one-word [`Gf2mWide`](crate::gf2m::Gf2mWide)
+/// share a product and inverse record per modulus.
+///
+/// Ordinary and Prepare use the same routes. Explicit preparation, the
+/// first nonzero inverse or the first scalar byte multiplication binds
+/// a reference on this thread. Bulk
 /// operations can also obtain the shared record once before an inner loop.
 /// The first request per monic modulus builds up to 256 split product rows
 /// and computes inverses with three table products per nonzero residue.
 /// Concurrent requests for that modulus wait for publication. The registry
 /// reserves 512 slots of 8,448 payload bytes plus metadata for the lifetime
 /// of the process. Each thread reserves 512 pointers. After binding,
-/// inverses use thread-local reads without further synchronization.
+/// byte products and both carriers' inverses use thread-local reads
+/// without further synchronization.
 ///
 /// Quartic elimination panels and triangular leaves build 16 split tables
 /// (512 stack bytes) per call. Eligible quartic and degree-eight triangular
 /// leaves decode 256 elements on first use of their workspace. The resulting
-/// 2,048 bytes remain within the [thread scratch limit](super::panel_gemm::release_thread_scratch).
+/// 256 bytes for byte elements or 2,048 bytes for word elements remain
+/// within the [thread scratch limit](super::panel_gemm::release_thread_scratch).
 /// Explicit preparation does not allocate these operation-specific tables.
 ///
 /// Prohibit skips even previously published or bound records, uses
-/// exponentiation for inversion and declines table-based matrix hooks.
-/// It leaves ordinary scratch and compile-time constants available.
-/// Other degrees have no optional tables on this carrier.
+/// one-word products and exponentiation for inversion, and declines
+/// matrix hooks requiring those tables. Other degrees of the wide carrier
+/// have no optional tables.
+///
+/// Byte matrix products can still use Newton–John rows and M4RM Gray
+/// tables derived from the operands as scratch. The tower basis maps,
+/// CRT projections, weights and binary expansion tables, and bit-sliced
+/// Karatsuba spread table are compile-time constants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResourcePolicy {
     /// Build the tables selected by the default route on first use.

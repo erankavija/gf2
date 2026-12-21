@@ -1170,7 +1170,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: crate::field::resources::Resourc
 }
 
 /// The byte carrier uses the polynomial basis of its single-word configuration.
-impl<Cfg: Gf2mWideConfig<1>> FieldIdentity for crate::gf2m::Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: crate::field::resources::ResourceMarker> FieldIdentity
+    for crate::gf2m::Gf256<Cfg, R>
+{
     fn field_id(&self) -> FieldId {
         gf2m_wide_field_id::<1, Cfg>()
     }
@@ -1181,10 +1183,10 @@ impl<Cfg: Gf2mWideConfig<1>> FieldIdentity for crate::gf2m::Gf256<Cfg> {
         true
     }
     fn write_prime_coords(&self, out: &mut Vec<u64>) {
-        Gf2mWide::<1, Cfg>::from(*self).write_prime_coords(out);
+        Gf2mWide::<1, Cfg, R>::from(*self).write_prime_coords(out);
     }
     fn from_prime_coords(&self, coords: &[u64]) -> Result<Self, FieldError> {
-        Gf2mWide::<1, Cfg>::zero()
+        Gf2mWide::<1, Cfg, R>::zero()
             .from_prime_coords(coords)
             .map(Self::from)
     }

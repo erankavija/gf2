@@ -113,8 +113,19 @@ matrices.
 `Gf256<Cfg>` is `Gf2mByte<Cfg>` at degree 8. `gf2m::Poly11d` (0x11D, the
 field of `Gf2mField::gf256()`) and `gf2m::Poly11b` (0x11B, AES) are
 provided, so `FieldMatrix<Gf256<Poly11d>>` names a matrix over that field.
-At degree 8, scalar products and axpy use split tables. Dense products
-normally run the blocked byte kernel. Squares of order divisible by 64
+
+`Prepared<Gf256<Poly11d>>` and `Prohibited<Gf256<Poly11d>>` select the
+[resource policy](#optional-precomputation) without changing the layout.
+Conversion to and from `Gf2mWide<1, Cfg, R>` preserves the marker `R`.
+Ordinary and Prepare share split products and inverses with that carrier.
+The policy also governs the quartic elimination tables and triangular
+decode workspace. Prohibit uses one-word arithmetic for scalar products
+and inverses. Operand-derived Newton–John and M4RM rows are scratch.
+The tower and CRT maps, binary expansion tables and Karatsuba spread
+table are compile-time constants.
+
+At degree 8, scalar products and axpy use split tables by default. Dense
+products normally run the blocked byte kernel. Squares of order divisible by 64
 can use
 [bit-sliced Karatsuba](../../crates/gf2-core/src/gf2m/gf256_karatsuba.rs).
 Three levels reduce the product of eight binary coefficient planes to

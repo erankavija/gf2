@@ -3,16 +3,17 @@
 use super::{GroupedPlan, Packing};
 use crate::compute::HostCaches;
 use crate::field::panel_gemm::WorkspacePart;
+use crate::field::resources::ResourceMarker;
 use crate::gf2m::{Gf2mByte, Gf2mWideConfig};
 use crate::tuning::SkinnyOutputGemm;
 
 mod crt;
 mod tower;
 
-pub(super) fn try_product<Cfg: Gf2mWideConfig<1>>(
-    a: &[Gf2mByte<Cfg>],
-    b: &[Gf2mByte<Cfg>],
-    out: &mut [Gf2mByte<Cfg>],
+pub(super) fn try_product<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
+    a: &[Gf2mByte<Cfg, R>],
+    b: &[Gf2mByte<Cfg, R>],
+    out: &mut [Gf2mByte<Cfg, R>],
     n: usize,
     options: SkinnyOutputGemm,
     caches: HostCaches,
@@ -25,7 +26,7 @@ pub(super) fn try_product<Cfg: Gf2mWideConfig<1>>(
         let Some(plan) = tower::TowerProduct::<Cfg>::new(subdegree, n, options, caches) else {
             return false;
         };
-        LeafBuffers::with::<Cfg>(scratch, a.len(), |buffers| {
+        LeafBuffers::with::<Cfg, R>(scratch, a.len(), |buffers| {
             plan.product(a, b, out, n, buffers)
         });
         #[cfg(any(test, feature = "test-support"))]
@@ -34,7 +35,7 @@ pub(super) fn try_product<Cfg: Gf2mWideConfig<1>>(
         let Some(plan) = crt::CrtProduct::<Cfg>::new(n, options, caches) else {
             return false;
         };
-        LeafBuffers::with::<Cfg>(scratch, a.len(), |buffers| {
+        LeafBuffers::with::<Cfg, R>(scratch, a.len(), |buffers| {
             plan.product(a, b, out, n, buffers)
         });
         #[cfg(any(test, feature = "test-support"))]
@@ -131,7 +132,7 @@ struct LeafBuffers<'a> {
 }
 
 impl LeafBuffers<'_> {
-    fn with<Cfg: Gf2mWideConfig<1>>(
+    fn with<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
         scratch: Option<&mut WorkspacePart>,
         len: usize,
         run: impl FnOnce(&mut LeafBuffers<'_>),
@@ -149,9 +150,9 @@ impl LeafBuffers<'_> {
             });
         };
         #[cfg(not(verify_lean))]
-        super::super::elimination::with_scratch::<Gf2mByte<Cfg>, _, _>(
+        super::super::elimination::with_scratch::<Gf2mByte<Cfg, R>, _, _>(
             scratch,
-            super::TypeWitness::<Gf2mByte<Cfg>>::new(),
+            super::TypeWitness::<Gf2mByte<Cfg, R>>::new(),
             |_, s| multiply(&mut s.bytes, &mut s.wide.coefficients),
         );
         #[cfg(verify_lean)]
