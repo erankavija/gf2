@@ -19,6 +19,7 @@ use crate::field::matrix::FieldMatrix;
 use crate::field::panel_gemm::release_thread_scratch;
 use crate::field::triangular::trsm_upper;
 use crate::field::{convert_element, FieldIdentity, FieldPoly, FiniteField};
+use crate::gf2m::wide_config::WordConfig;
 use crate::gf2m::{
     elimination::retained_byte_decode_bytes, gf256_gemm_strip, take_last_gf256_gemm_route,
     with_gf256_classical_for_test, Gf256GemmRoute, Gf2mByte, Gf2mField_, Gf2mWide, Gf2mWideConfig,
@@ -30,12 +31,6 @@ use rayon::ThreadPoolBuilder;
 use TableKind::{ByteBinding, ByteDecode, ByteRegistry, QuarticSplit};
 
 type Wide<C, R = Ordinary> = Gf2mWide<1, C, R>;
-
-struct Config<const M: usize, const TAIL: u64>;
-impl<const M: usize, const TAIL: u64> Gf2mWideConfig<1> for Config<M, TAIL> {
-    const M: usize = M;
-    const MODULUS: [u64; 1] = [TAIL];
-}
 
 fn case<C: Gf2mWideConfig<1>, R: ResourceMarker>(check: &impl Check) {
     check.run(
@@ -369,17 +364,17 @@ fn shared<C: Gf2mWideConfig<1>>() {
 // Every case asserts the first publication in a process-wide registry.
 support::fresh_tuning_test!(
     wide_degree_two,
-    { shared::<Config<2, 3>>() },
+    { shared::<WordConfig<2, 3>>() },
     wide_degree_three,
-    { shared::<Config<3, 3>>() },
+    { shared::<WordConfig<3, 3>>() },
     wide_degree_four,
-    { shared::<Config<4, 3>>() },
+    { shared::<WordConfig<4, 3>>() },
     wide_degree_five,
-    { shared::<Config<5, 5>>() },
+    { shared::<WordConfig<5, 5>>() },
     wide_degree_six,
-    { shared::<Config<6, 3>>() },
+    { shared::<WordConfig<6, 3>>() },
     wide_degree_seven,
-    { shared::<Config<7, 3>>() },
+    { shared::<WordConfig<7, 3>>() },
     wide_degree_eight,
     { shared::<Poly11b>() }
 );

@@ -61,6 +61,15 @@ pub trait Gf2mWideConfig<const N: usize>: 'static {
     const SCALAR_DISPATCH: bool = false;
 }
 
+#[cfg(test)]
+pub(crate) struct WordConfig<const M: usize, const TAIL: u64>;
+
+#[cfg(test)]
+impl<const M: usize, const TAIL: u64> Gf2mWideConfig<1> for WordConfig<M, TAIL> {
+    const M: usize = M;
+    const MODULUS: [u64; 1] = [TAIL];
+}
+
 /// `Cfg` with [`Gf2mWideConfig::SCALAR_DISPATCH`] set: a
 /// [`crate::gf2m::Gf2mWide`] or [`crate::gf2m::Gf2mByte`] over it runs no SIMD,
 /// vector or carry-less-instruction kernel, so every accelerated hook declines

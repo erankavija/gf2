@@ -5,6 +5,7 @@ use crate::field::resources::{
 };
 use crate::field::sparse_matrix::SparseFieldMatrix;
 use crate::field::FiniteField;
+use crate::gf2m::wide_config::WordConfig;
 use crate::gf2m::{Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch};
 
 fn assert_no_tables() {
@@ -45,12 +46,6 @@ fn inverse_binds_each_modulus_once_per_thread() {
     });
 }
 
-struct Config<const M: usize, const TAIL: u64>;
-impl<const M: usize, const TAIL: u64> Gf2mWideConfig<1> for Config<M, TAIL> {
-    const M: usize = M;
-    const MODULUS: [u64; 1] = [TAIL];
-}
-
 type DefaultWide<C> = Gf2mWide<1, C>;
 type Plain<C> = Prohibited<DefaultWide<C>>;
 
@@ -62,8 +57,8 @@ fn preparation_skips_inapplicable_and_forced_scalar_configurations() {
         assert_eq!(x * x.inv().unwrap(), Gf2mWide::one());
         assert_no_tables();
     }
-    general::<Config<1, 1>, Ordinary>();
-    general::<Config<9, 0x11>, Ordinary>();
+    general::<WordConfig<1, 1>, Ordinary>();
+    general::<WordConfig<9, 0x11>, Ordinary>();
     general::<ScalarDispatch<Poly11d>, Ordinary>();
     general::<ScalarDispatch<Poly11d>, Prepare>();
     general::<ScalarDispatch<Poly11d>, Prohibit>();
@@ -194,7 +189,7 @@ fn declined_byte_hooks_leave_output_untouched() {
         assert_no_tables();
     }
     crate::gf2m::with_gf256_classical_for_test(true, || {
-        check::<Config<4, 3>>();
+        check::<WordConfig<4, 3>>();
         check::<Poly11d>();
     });
 }
