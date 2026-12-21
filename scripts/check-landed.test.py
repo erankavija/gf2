@@ -12,8 +12,8 @@ import tempfile
 
 from landing_gates_fixture import (
     DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, LeanRepository, attested, builtin, errored,
-    executed, expect, expect_status, fixture, gates_toml, latest, not_run, report, reply,
-    reused, run_id)
+    executed, expect, expect_lean_fallback, expect_status, fixture, gates_toml, latest, not_run,
+    report, reply, reused, run_id)
 from landing_gates import GitError, LEAN_CHECK, RunStatus, require_git_version
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landed")
@@ -331,13 +331,9 @@ def lean_cases(lean):
                   "lean extraction: failed", f"verify-lean passed at {lean.base}",
                   f"differing inputs: {core}", "scripts/install-lean-tools.sh",
                   absent=(LANDED, "lean extraction: reused"))
-    expect_status("failed verify-lean run",
-                  proven(executed("verify-lean", tip, 5, RunStatus.FAILED)), 1,
-                  "lean extraction: failed", "verify-lean has no passing run here",
-                  absent=(LANDED, "lean extraction: reused"))
-    expect_status("missing verify-lean run", proven(not_run("verify-lean", run_id(5))), 1,
-                  "verify-lean: not landed", "lean extraction: not judged",
-                  absent=(LANDED, "lean extraction: reused"))
+    expect_lean_fallback(tip, merged, "not landed",
+                         lambda runs, history: lean.check(fixture(runs, history, ref=ISSUE),
+                                                          env=ISSUE_ENV))
     expect_status("issue without verify-lean", landed(env=no_tools), 1,
                   "lean extraction: failed", "no verify-lean gate",
                   absent=(NONE_JUDGED, "lean extraction: reused"))

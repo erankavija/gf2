@@ -19,8 +19,9 @@ machine. Run records are machine-local, since the tracker ignores
 has no run here. The `landed` gate is skipped and listed as judged after the
 merge.
 
-Once every verdict counts, the committed Lean extraction is judged over the
-range from the merge base with main to the revision. The checkout's HEAD and
+Once all verdicts except possibly `verify-lean` count, the committed Lean
+extraction is judged from the merge base with main to the revision. This
+judgement cannot override a gate refusal. The checkout's HEAD and
 working tree must match the revision at the Cargo configuration among the
 paths `scripts/verify-lean.sh --inputs` lists, since it decides the list. When
 the range changes a listed path, a passing run of the issue's `verify-lean`
@@ -43,6 +44,7 @@ from sys import stderr
 
 from landing_gates import (
     EMPTY_TREE,
+    LEAN_GATE,
     MAIN,
     ExtractionLabel,
     GateKeyKind,
@@ -52,7 +54,6 @@ from landing_gates import (
     JitError,
     JitUnavailable,
     RunStatus,
-    executing_run,
     gate_definition,
     gate_kind,
     git,
@@ -64,6 +65,7 @@ from landing_gates import (
     parse_gate_run,
     parse_run_status,
     pin_verdict_commit,
+    read_executed_verdict,
     require_git_version,
     require_store_entry,
     sweep_verdict_pins,
@@ -78,32 +80,19 @@ def resolve_commit(revision):
     return out.strip() if status == 0 else None
 
 
-def judge_executed(issue_id, key, definition, run, status, commit, revision):
+def judge_executed(issue_id, key, definition, verdict, commit, revision):
     """Returns (counts, detail) for an executed-command gate's latest run.
 
     A refusal always names the recorded commit, the expected commit and the
     differing input paths, whatever the run's status.
     """
-    reused = is_reused(run)
-    executed = executing_run(key, run) if run.get("run_id") else None
-    origin_status = parse_run_status(executed.get("status")) if executed else None
+    reused = is_reused(verdict.latest)
+    executed = verdict.executed
     recorded = (executed or {}).get("commit")
     via = f" via origin run {executed.get('run_id')}" if reused and executed else ""
     same, paths = verdict_counts(definition, issue_id[:8], recorded, commit)
-    if not run.get("run_id") or status is None:
-        reason = "has no run"
-    elif status is not RunStatus.PASSED:
-        reason = f"latest run {run['run_id']} is {status.value}"
-    elif reused and executed is None:
-        reason = "the run that executed the checker is not found"
-    elif reused and origin_status is not RunStatus.PASSED:
-        reason = (
-            f"origin run {executed['run_id']} is "
-            f"{origin_status.value if origin_status else 'unknown'}"
-        )
-    elif not same:
-        reason = None
-    else:
+    reason = verdict.failure
+    if same and reason is None:
         pin_verdict_commit(issue_id, recorded)
         detail = f"ran at {recorded}{via}"
         return True, detail if recorded == commit else f"{detail}; {paths}"
@@ -117,20 +106,10 @@ def judge_executed(issue_id, key, definition, run, status, commit, revision):
     return False, "; ".join(parts + ([reason] if reason else []) + [force])
 
 
-def judge_gate(issue_id, key, commit, revision):
-    """Returns (counts, label, detail) for one required gate."""
-    if key.kind is GateKeyKind.LANDED:
-        return True, GateLabel.JUDGED_AFTER_MERGE, None
-    definition = gate_definition(key)
+def judge_nonexecuted(issue_id, key, kind):
+    """Returns (counts, label, detail) for a manual or built-in gate."""
     gate = parse_gate_run(jit("gate", "status", issue_id, key.value))
-    kind = gate_kind(definition)
     status = parse_run_status(gate.fields.get("status"))
-    if kind is GateKind.EXECUTED:
-        run = gate.fields if gate.recorded else {}
-        counts, detail = judge_executed(
-            issue_id, key, definition, run, status, commit, revision
-        )
-        return counts, GateLabel.COUNTS if counts else GateLabel.REFUSED, detail
     run_id = gate.fields.get("run_id")
     if status is None or (run_id is None and status is RunStatus.PENDING):
         return False, GateLabel.REFUSED, "has no run; no commit applies"
@@ -160,27 +139,42 @@ def check(issue_ref, revision):
     if catch_up:
         print(f"check-landing: refused: {catch_up} is a merge of main")
         return EXIT_REFUSED
-    refused = 0
+    refused = []
+    lean_verdict = None
     for gate in issue.get("gates") or []:
         key = parse_gate_key(gate["key"])
-        counts, label, detail = judge_gate(issue_id, key, commit, revision)
-        refused += not counts
+        if key.kind is GateKeyKind.LANDED:
+            print(f"  {key.value}: {GateLabel.JUDGED_AFTER_MERGE.value}")
+            continue
+        definition = gate_definition(key)
+        kind = gate_kind(definition)
+        if kind is GateKind.EXECUTED:
+            verdict = read_executed_verdict(issue_id, key)
+            if key == LEAN_GATE:
+                lean_verdict = verdict
+            counts, detail = judge_executed(issue_id, key, definition, verdict, commit, revision)
+            label = GateLabel.COUNTS if counts else GateLabel.REFUSED
+        else:
+            counts, label, detail = judge_nonexecuted(issue_id, key, kind)
+        if not counts:
+            refused.append(key)
         print(f"  {key.value}: {label.value}" + (f": {detail}" if detail else ""))
-    if refused:
+    if any(key != LEAN_GATE for key in refused):
         print(f"  lean extraction: {ExtractionLabel.NOT_JUDGED.value}: a verdict is refused")
+    else:
+        status, out, err = git("merge-base", MAIN, commit)
+        if status not in (0, 1):
+            raise GitError(f"cannot find the merge base of {MAIN} and {commit}: {err.strip()}")
+        fresh, label, detail = judge_extraction(out.strip() or EMPTY_TREE, commit, lean_verdict)
+        print(f"  lean extraction: {label.value}: {detail}")
+        if not fresh:
+            print(f"check-landing: {GateLabel.REFUSED.value}: the lean extraction {label.value}")
+            return EXIT_REFUSED
+    if refused:
         print(
-            f"check-landing: {GateLabel.REFUSED.value}: {refused} gate verdict(s) "
+            f"check-landing: {GateLabel.REFUSED.value}: {len(refused)} gate verdict(s) "
             f"do not count for {commit}"
         )
-        return EXIT_REFUSED
-    status, out, err = git("merge-base", MAIN, commit)
-    if status not in (0, 1):
-        raise GitError(f"cannot find the merge base of {MAIN} and {commit}: {err.strip()}")
-    fresh, label, detail = judge_extraction(out.strip() or EMPTY_TREE, commit, issue_id,
-                                           issue.get("gates"))
-    print(f"  lean extraction: {label.value}: {detail}")
-    if not fresh:
-        print(f"check-landing: {GateLabel.REFUSED.value}: the lean extraction {label.value}")
         return EXIT_REFUSED
     print(f"check-landing: every required verdict counts for {commit}")
     return EXIT_OK

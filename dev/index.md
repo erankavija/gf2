@@ -106,7 +106,8 @@ alone or joins a batch.
    through `scripts/tracker-env` in the branch's worktree. An issue whose
    range changes a path `./scripts/verify-lean.sh --inputs` lists carries the
    `verify-lean` gate (`jit gate add <issue> verify-lean`) and evaluates it
-   there.
+   there. The gate checks that the listed inputs match the commit at the
+   start and end of verification.
 2. `scripts/check-landing <issue> <tip>` (from a linked worktree,
    `scripts/tracker-env scripts/check-landing <issue> <tip>`, since the script
    refuses a linked worktree without `JIT_DATA_DIR`) verifies that every verdict counts
@@ -115,7 +116,7 @@ alone or joins a batch.
    from `main`. Reviews run concurrently and
    judge the issue's commits. It then judges the committed Lean extraction
    over the range from the merge base with `main` to the tip, as described
-   below; the `verify-lean` verdict at the tip stands for the check.
+   below. A passing `verify-lean` verdict at the tip covers this check.
 3. The tip merges into `main` with `git merge --no-ff`, under a
    `chore(jit:<id>): merge ...` subject.
 4. The merged-tree step: the required executed-command gates hold for the tree
@@ -146,23 +147,31 @@ alone or joins a batch.
    terminal issues. Open issues retain their pins.
 9. `scripts/tracker-snapshot` records the verdict and current issue state.
 
-Both landing checkers require the checkout's HEAD and working tree to match
+Both landing checkers judge extraction once all verdicts except possibly
+`verify-lean` count. A refusal of `verify-lean` still blocks landing even
+when the extraction passes. A required `verify-lean` gate needs a passing
+latest run and a passing run that executed the checker. It declares no
+static inputs, so its verdict counts only for the recorded commit under
+the gate counting rule.
+
+The checkers require the checkout's HEAD and working tree to match
 the range's last commit at the Cargo configuration among the paths
 `./scripts/verify-lean.sh --inputs` lists before deciding whether any input
 changed. The list includes the source trees and build scripts of the
 extracted crates and their non-development path dependencies, Cargo's
 manifests and configuration, the check scripts, and `proofs/`. It omits crate
 `tests/`, `benches/`, and `examples/` trees. The files that derive the list are
-in it, so a commit whose listed paths match lists the same paths. When the
-range changes a listed path, a checker passes the judgement without running the
-check if the run that executed the issue's `verify-lean` gate, followed as for
-any gate, passed at a commit whose listed paths are identical to the range's
-last commit, and names that commit. Run records are machine-local, so on a host
-without that run, for an issue without the gate, or after a failed or missing
-run, the checker requires the checkout to match the range's last commit at
-every listed path and runs `./scripts/verify-lean.sh` there. The check fails
-for stale extraction, a missing Lean tool, or a repository file in Cargo's
-dep-info outside the listed paths. The script uses `LEAN_TOOLS_DIR` when set,
+in it, so a commit whose listed paths match lists the same paths.
+
+When the range changes a listed path, a checker reuses a passing
+`verify-lean` verdict for extraction if the commit where the checker ran
+matches the range's last commit at every listed path. It names that commit.
+If the inputs differ, the issue lacks the gate, or a run failed or is
+missing on this machine, the checker requires the checkout to match the
+range's last commit at every listed path and runs `./scripts/verify-lean.sh`
+there. The check fails for stale extraction, a missing Lean tool, or a
+repository file in Cargo's dep-info outside the listed paths. The script
+uses `LEAN_TOOLS_DIR` when set,
 then checks the current checkout's `target/lean-tools` for the tools before
 falling back to that directory in the primary checkout. A linked worktree
 without local Lake packages links the primary checkout's packages when the

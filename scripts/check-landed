@@ -16,8 +16,10 @@ rule scripts/check-landing applies. A manual gate is listed as attested and a
 gate with a built-in checker as store-judged; neither records a commit, so
 neither imposes a condition.
 
-Once every gate verdict counts on main, the committed Lean extraction is
-judged over the update of main that brought the newest issue commit, from
+Once all verdicts except possibly `verify-lean` count on main, the committed
+Lean extraction is judged independently. A required `verify-lean` gate still
+needs a passing latest run and passing execution. The range is the
+update of main that brought the newest issue commit, from
 main's local reflog: a batch's update ends at the integration tip. Without
 that reflog entry, the range ends at the newest recorded gate commit on
 main's first-parent history that contains the newest issue commit, or else
@@ -38,7 +40,8 @@ the run without its record, so the gate has no run here.
 
 Exit statuses:
     0   every judged commit is on main, or no commit was judged
-    1   not landed: a judged gate has no run, its run records no commit, main
+    1   not landed: a required verify-lean run did not pass, a judged gate
+        has no run, its run records no commit, main
         reaches no commit for which its verdict counts, or the Lean extraction
         check fails
     2   git, jit or the store is unavailable or failed, or the issue does not exist
@@ -51,6 +54,7 @@ import sys
 from sys import stderr
 
 from landing_gates import (
+    LEAN_GATE,
     MAIN,
     ExtractionLabel,
     GateKeyKind,
@@ -60,7 +64,6 @@ from landing_gates import (
     JitError,
     JitUnavailable,
     counting_commit,
-    executing_run,
     gate_definition,
     gate_kind,
     is_reused,
@@ -68,20 +71,19 @@ from landing_gates import (
     judge_extraction,
     landing_commit,
     parse_gate_key,
-    parse_gate_run,
+    read_executed_verdict,
     require_git_version,
 )
 
 EXIT_OK, EXIT_NOT_LANDED, EXIT_JIT, EXIT_USAGE = 0, 1, 2, 64
 
 
-def judge_executed(issue_id, key, definition):
+def judge_executed(issue_id, verdict, definition):
     """Returns (recorded commit, detail) if the verdict counts on main."""
-    gate = parse_gate_run(jit("gate", "status", issue_id, key.value))
-    if not gate.recorded:
+    run = verdict.latest
+    if not run.get("run_id"):
         return None, "has no run, so no commit is recorded"
-    run = gate.fields
-    executed = executing_run(key, run)
+    executed = verdict.executed
     if executed is None:
         return None, (
             f"the run that executed the checker for run {run['run_id']} is not found"
@@ -109,6 +111,7 @@ def check(issue_id):
     issue_id = issue.get("id") or issue_id
     print(f"check-landed: issue {issue_id} against {MAIN}")
     recorded_commits, not_landed = set(), []
+    lean_verdict = None
     for gate in issue.get("gates") or []:
         key = parse_gate_key(gate["key"])
         if key.kind is GateKeyKind.LANDED:
@@ -119,27 +122,37 @@ def check(issue_id):
             label = GateLabel.STORE_JUDGED if kind is GateKind.BUILTIN else GateLabel.ATTESTED
             print(f"  {key.value}: {label.value}; imposes no condition")
             continue
-        recorded, detail = judge_executed(issue_id, key, definition)
-        label = GateLabel.ON_MAIN if recorded else GateLabel.NOT_LANDED
-        print(f"  {key.value}: {label.value}: {detail}")
+        verdict = read_executed_verdict(issue_id, key)
+        recorded, detail = judge_executed(issue_id, verdict, definition)
+        counts = bool(recorded)
         if recorded:
             recorded_commits.add(recorded)
-        else:
-            not_landed.append(key.value)
-    if not_landed:
+        if key == LEAN_GATE:
+            lean_verdict = verdict
+            if recorded and verdict.failure:
+                detail += f"; {verdict.failure}"
+                counts = False
+        label = GateLabel.ON_MAIN if counts else GateLabel.NOT_LANDED
+        print(f"  {key.value}: {label.value}: {detail}")
+        if not counts:
+            not_landed.append(key)
+    if any(key != LEAN_GATE for key in not_landed):
         print(f"  lean extraction: {ExtractionLabel.NOT_JUDGED.value}: a gate is not landed")
-        print(f"check-landed: {GateLabel.NOT_LANDED.value}: {', '.join(not_landed)}")
-        return EXIT_NOT_LANDED
-    landing, base = landing_commit(issue_id[:8], MAIN, recorded_commits)
-    if landing is None:
-        print(f"  lean extraction: {ExtractionLabel.NOT_JUDGED.value}:"
-              f" main holds no commit of jit:{issue_id[:8]}")
     else:
-        fresh, label, detail = judge_extraction(base, landing, issue_id, issue.get("gates"))
-        print(f"  lean extraction: {label.value}: {detail}")
-        if not fresh:
-            print(f"check-landed: {GateLabel.NOT_LANDED.value}: lean extraction")
-            return EXIT_NOT_LANDED
+        landing, base = landing_commit(issue_id[:8], MAIN, recorded_commits)
+        if landing is None:
+            print(f"  lean extraction: {ExtractionLabel.NOT_JUDGED.value}:"
+                  f" main holds no commit of jit:{issue_id[:8]}")
+        else:
+            fresh, label, detail = judge_extraction(base, landing, lean_verdict)
+            print(f"  lean extraction: {label.value}: {detail}")
+            if not fresh:
+                print(f"check-landed: {GateLabel.NOT_LANDED.value}: lean extraction")
+                return EXIT_NOT_LANDED
+    if not_landed:
+        names = ", ".join(key.value for key in not_landed)
+        print(f"check-landed: {GateLabel.NOT_LANDED.value}: {names}")
+        return EXIT_NOT_LANDED
     if not recorded_commits:
         print("check-landed: no executed-command gate, so no commit was judged")
     else:

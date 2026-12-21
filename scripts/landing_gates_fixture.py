@@ -429,6 +429,20 @@ def expect_status(label, result, status, *needles, absent=()):
         expect(label, needle not in text, f"unexpected {needle!r}\n{text}")
 
 
+def expect_lean_fallback(tip, end, refusal, check):
+    """A fresh extraction does not satisfy a missing or failed required gate."""
+    key = "verify-lean"
+    for label, run, history in (
+            ("failed", executed(key, tip, 5, RunStatus.FAILED), None),
+            ("missing", not_run(key, run_id(5), RunStatus.PASSED), None),
+            ("failed origin", reused(key, run_id(10), 5),
+             {key: [executed(key, tip, 10, RunStatus.FAILED)]})):
+        expect_status(f"{label} verify-lean run", check({key: run}, history), 1,
+                      f"{key}: {refusal}", "lean extraction: fresh",
+                      f"scripts/verify-lean.sh passed at {end}",
+                      "verify-lean has no passing run here", absent=("lean extraction: reused",))
+
+
 def report(name):
     """Prints the failures and returns the exit status."""
     if FAILURES:

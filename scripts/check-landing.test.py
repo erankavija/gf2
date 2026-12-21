@@ -13,7 +13,7 @@ import tempfile
 
 from landing_gates_fixture import (
     DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, LeanRepository, attested, builtin, errored, executed, expect,
-    expect_status, fixture, manifest,
+    expect_lean_fallback, expect_status, fixture, manifest,
     gates_toml, latest, not_run, report, reply, reused, run_id)
 from landing_gates import GitError, LEAN_CHECK, RunStatus, require_git_version
 
@@ -535,12 +535,18 @@ def lean_cases(lean):
     expect_status("issue without verify-lean gets the full check",
                   lean.check(calls, short, fresh, env=no_tools), 1, "lean extraction: failed",
                   "no verify-lean gate", "scripts/install-lean-tools.sh", absent=(SUCCESS,))
-    for label, run in (("failed", executed("verify-lean", fresh, 5, RunStatus.FAILED)),
-                       ("missing", not_run("verify-lean", run_id(5)))):
-        expect_status(f"{label} verify-lean run refuses the landing",
-                      lean.check(lean_gate(run), short, fresh, env=no_tools), 1,
-                      "verify-lean: refused", "lean extraction: not judged",
-                      absent=(SUCCESS, "lean extraction: reused"))
+    expect_lean_fallback(fresh, fresh, "refused",
+                         lambda runs, history: lean.check(fixture(runs, history), short, fresh))
+    later = lean.change("other/x", f"fix(jit:{short}): unrelated tail", parent=fresh)
+    expect_status("reuse across commits leaves required gate refused",
+                  lean.check(lean_gate(executed("verify-lean", fresh, 5)), short, later,
+                             env=no_tools), 1, "verify-lean: refused", "no declared inputs",
+                  f"lean extraction: reused: verify-lean passed at {fresh}",
+                  f"inputs identical at {later}", absent=(SUCCESS,))
+    expect_status("changed inputs force a full check across commits",
+                  lean.check(lean_gate(executed("verify-lean", lean.base, 5)), short, later,
+                             env=no_tools), 1, "verify-lean: refused", "lean extraction: failed",
+                  f"differing inputs: {core}", "scripts/install-lean-tools.sh", absent=(SUCCESS,))
 
 
 if __name__ == "__main__":
