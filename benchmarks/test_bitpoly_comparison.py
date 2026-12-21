@@ -27,7 +27,7 @@ class Trinomials(unittest.TestCase):
                               if round(math.log10(degree)) == decade)
             self.assertEqual(verdicts, ["0", "1"], decade)
 
-    def test_middle_exponents_lie_where_the_cited_list_is_complete(self):
+    def test_middle_exponents_lie_below_half_the_degree(self):
         for degree, middle, _ in trinomials():
             self.assertTrue(0 < middle <= degree // 2, (degree, middle))
 
