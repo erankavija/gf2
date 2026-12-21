@@ -1473,7 +1473,11 @@ impl GemmSelectors {
     /// `None` divides the last-level cache by the pool width, or by the global
     /// pool width outside a pool (the per-core share without `parallel`).
     /// Unknown cache budgets use private L2.
-    /// Zero limits reuse to a single call.
+    /// The same limit applies separately to each small- and word-prime
+    /// matvec buffer and to wide split-product scratch. Outside a pool these
+    /// use the per-core share. Zero disables retention for these buffers
+    /// and the shared workspace. The separate base-prime GEMM store is
+    /// uncapped. See [`crate::field::panel_gemm::release_thread_scratch`].
     #[must_use]
     pub fn with_panel_workspace_retention_bytes(mut self, bytes: Option<usize>) -> Self {
         self.panel_workspace_retention_bytes = bytes;
@@ -1487,11 +1491,21 @@ impl GemmSelectors {
 
     #[cfg(not(verify_lean))]
     pub(crate) fn panel_workspace_limit(&self) -> usize {
+        self.workspace_limit(true)
+    }
+
+    pub(crate) fn scratch_buffer_limit(&self) -> usize {
+        self.workspace_limit(false)
+    }
+
+    fn workspace_limit(&self, _use_global_pool: bool) -> usize {
         self.panel_workspace_retention_bytes.unwrap_or_else(|| {
             let caches = host_caches();
-            // Outside a pool this reads, and so initialises, the global pool.
+            // Outside a pool, current_num_threads initialises the global pool.
             #[cfg(feature = "parallel")]
-            if caches.last_level_size() != 0 {
+            if caches.last_level_size() != 0
+                && (_use_global_pool || rayon::current_thread_index().is_some())
+            {
                 return (caches.last_level_size() / rayon::current_num_threads()).max(1);
             }
             match caches.last_level_per_core() {

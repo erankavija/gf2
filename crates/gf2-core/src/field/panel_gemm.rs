@@ -796,10 +796,9 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
     run(&mut previous.1)
 }
 
-/// Releases the calling thread's idle elimination, panel and field buffers, its
-/// base-prime GEMM scratch and its retained packed-power table. After release, the next elimination or serial
-/// panel product starts cold.
-/// A call with no idle workspace does nothing.
+/// Releases the calling thread's idle elimination, panel, field, prime GEMM,
+/// prime matvec and wide split-product buffers and its retained packed-power
+/// table. A call with no idle workspace does nothing.
 ///
 /// A cold call or a growing shape allocates its live scratch on demand.
 /// Each call checks out its elimination and panel buffers by type. Nested
@@ -820,25 +819,33 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// later calls on the field reuse it while it stays within `B`.
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
-/// defaults to `B = floor(C / W)`, for at most `C` idle bytes across the
-/// pool. An external thread defaults to `B = floor(C / W_g)` for the global
+/// defaults to `B = floor(C / W)`, for at most `C` idle bytes in these parts
+/// across the pool. An external thread defaults to `B = floor(C / W_g)` for the global
 /// pool width `W_g`, so `T` external threads retain up to `T * C / W_g`.
 /// Without the `parallel` feature, `H` physical cores sharing the cache give
 /// `C / H` per thread.
 /// An unknown cache budget uses the detected L2 size or its conservative
 /// 256 KiB fallback. Independent pools add their own bounds.
 /// [`gemm.panel_workspace_retention_bytes`](crate::tuning::GemmSelectors::with_panel_workspace_retention_bytes)
-/// overrides the per-thread bound. Zero disables retention.
+/// overrides the per-thread bound. Zero disables retention of these parts.
+///
+/// Small- and word-prime matvec buffers and the wide Karatsuba buffer each
+/// have a separate allowance. Allocation or growth reads the same tuning
+/// setting, defaulting to the current pool share or the per-core share
+/// outside a pool. This lookup leaves the global pool uninitialized.
 ///
 /// The pack and output buffers of base-prime products outside an elimination
 /// (lone products, the nested panel products and parallel base-product tasks
 /// of a lone product, and medium-prime matrix-vector products) are one set per
-/// thread, as large as the thread's largest such product, and sit outside `B`.
-/// A product that runs while the thread's set is in use allocates its own
-/// buffers. Inside an elimination, every base product runs on the parts it
-/// lends, on whichever worker runs it. A small-prime batch that splits its
-/// rows across the pool keeps its packed operands across the pool wait, so
-/// outside an elimination it packs into buffers it allocates and frees.
+/// thread. Each retains its peak capacity outside `B`, even at zero, to
+/// avoid repeatedly faulting in fresh pages for nested products
+/// (@/issue/4681d2c3). After release, the next use allocates and fills the
+/// buffers again. A product that runs while the thread's set is in use
+/// allocates its own buffers. Inside an elimination, every base product
+/// runs on the parts it lends, on whichever worker runs it. A small-prime
+/// batch that splits its rows across the pool keeps its packed operands
+/// across the pool wait, so outside an elimination it packs into buffers it
+/// allocates and frees.
 ///
 /// # Complexity
 ///
@@ -849,16 +856,63 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// This function does not panic.
 #[cfg(not(verify_lean))]
 pub fn release_thread_scratch() {
-    let _ = RETAINED_WORKSPACE.try_with(|slot| {
-        if let Ok(mut idle) = slot.try_borrow_mut() {
-            idle.take();
-        }
-    });
+    release_idle(&RETAINED_WORKSPACE);
+    // A running product holds the part, so its slot is empty and stays so.
     let _ = PRIME_GEMM_SCRATCH.try_with(|slot| {
         if slot.take().is_some() {
             slot.set(Some(WorkspacePart::default()));
         }
     });
+    #[cfg(feature = "simd")]
+    crate::gfp::simd_ops::release_matvec_scratch();
+    crate::gf2m::wide::release_split_scratch();
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) fn release_idle<T: Default>(key: &'static std::thread::LocalKey<std::cell::RefCell<T>>) {
+    let _ = key.try_with(|slot| {
+        if let Ok(mut idle) = slot.try_borrow_mut() {
+            *idle = T::default();
+        }
+    });
+}
+
+/// Borrows the thread's buffers or fresh temporaries on re-entry. Tuning is
+/// immutable after its first read, so only growing buffers need a lookup.
+#[inline]
+pub(crate) fn with_thread_buffers<T: 'static, const N: usize, R>(
+    key: &'static std::thread::LocalKey<std::cell::RefCell<[Vec<T>; N]>>,
+    run: impl FnOnce(&mut [Vec<T>; N]) -> R,
+) -> R {
+    // A kernel panic must not leave new capacity unchecked on the next call.
+    struct Loan<'a, T, const N: usize> {
+        buffers: std::cell::RefMut<'a, [Vec<T>; N]>,
+        before: [usize; N],
+    }
+    impl<T, const N: usize> Drop for Loan<'_, T, N> {
+        fn drop(&mut self) {
+            if self.buffers.each_ref().map(Vec::capacity) == self.before {
+                return;
+            }
+            let bound = crate::tuning::active().gemm().scratch_buffer_limit();
+            for buffer in self.buffers.iter_mut() {
+                if buffer.capacity() * size_of::<T>() > bound {
+                    *buffer = Vec::new();
+                }
+            }
+        }
+    }
+
+    key.with(|slot| {
+        let Ok(buffers) = slot.try_borrow_mut() else {
+            return run(&mut std::array::from_fn(|_| Vec::new()));
+        };
+        let mut loan = Loan {
+            before: buffers.each_ref().map(Vec::capacity),
+            buffers,
+        };
+        run(&mut loan.buffers)
+    })
 }
 
 /// Sums the allocated bytes in the calling thread's idle workspace parts

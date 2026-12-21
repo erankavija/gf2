@@ -19,6 +19,10 @@ use super::wide_config::{scalar_dispatch, Gf2mWideConfig};
 mod policy_tests;
 mod split;
 mod two_word;
+#[cfg(not(verify_lean))]
+pub(crate) use split::release_split_scratch;
+#[cfg(feature = "test-support")]
+pub use split::split_scratch_bytes;
 pub use split::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, ClmulSplit,
 };
