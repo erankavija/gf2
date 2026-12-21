@@ -1,3 +1,5 @@
+#![allow(dead_code)] // Each integration binary uses a different subset of the DVB helpers.
+
 pub(super) mod config;
 mod loader;
 pub(super) mod parser;

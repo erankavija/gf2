@@ -12,7 +12,6 @@ pub struct TestVector {
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct TestVectorFile {
     pub test_point: String,
     pub config: String,

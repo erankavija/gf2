@@ -1,13 +1,11 @@
 use gf2_coding::CodeRate;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum FrameSize {
     Short,
     Normal,
 }
 
-#[allow(dead_code)]
 impl FrameSize {
     pub fn to_ldpc(self) -> gf2_coding::ldpc::dvb_t2::FrameSize {
         match self {
