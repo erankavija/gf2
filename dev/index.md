@@ -224,6 +224,14 @@ a test-budget verdict. GPU locking and thread reservations apply in both profile
 
 ## No-regression guard
 
+For work covered by [D-72](../.jit/docs/2caf738d-release-1-0/charter.md),
+compare the integrated production change with the baseline before its first
+change. Select affected workloads and the fixed sample once. Reuse that
+selection across the contributing issues. Keep earlier observations and
+unexplained changes visible. Test instrumentation or symbol churn alone
+does not expand the workload. Investigate a counter anomaly further when
+it can change a timing decision.
+
 The D-37 guard runs three tracked tools with the same `--driver` throughout.
 The default is `gfpn-compare`. For `elimination_perfstat`, every mode in a
 unit list must exist in both arms' witness.
@@ -315,7 +323,7 @@ refines the D-37 and D-42 counts.
   their respective bounds and the timed budget has paired page fault readings
   of `within` or `fall` on both layouts. Missing fault evidence blocks D-63.
   Timed decisions report instability and name any missing fault layouts.
-  Check D-44 huge-page step coverage separately for both arms and both layouts.
+  When relying on D-63, check D-44 step coverage on both arms and layouts.
 
 Resume counts with the same arguments to reuse recorded evidence. The
 original header must match, including the ordered windows where applicable.
