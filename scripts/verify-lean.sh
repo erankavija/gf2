@@ -118,11 +118,13 @@ if [ -z "${LEAN_TOOLS_DIR:-}" ] && { [ ! -x "$TOOLS_DIR/bin/charon" ] \
   TOOLS_DIR="$PRIMARY_ROOT/target/lean-tools"
 fi
 stamp="$REPO_ROOT/target/charon/verified.sha256"
+linked_packages=""
+GENERATED_DIR=""
 cleanup() {
-  if [ -n "${linked_packages:-}" ]; then
+  if [ -n "$linked_packages" ]; then
     rm -f "$linked_packages"
   fi
-  if [ -n "${GENERATED_DIR:-}" ]; then
+  if [ -n "$GENERATED_DIR" ]; then
     rm -rf "$GENERATED_DIR"
   fi
 }

@@ -358,6 +358,31 @@ class FreshExtractionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 41, result.stdout + result.stderr)
             self.assertIn("override selected", result.stderr)
 
+    def test_missing_tools_preserve_inherited_cleanup_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(SCRIPT, scripts / SCRIPT.name)
+            generated = root / "generated"
+            generated.mkdir()
+            marker = generated / "marker"
+            marker.touch()
+            packages = root / "packages"
+            packages.symlink_to(generated, target_is_directory=True)
+            result = subprocess.run(
+                ["bash", scripts / SCRIPT.name], cwd=root,
+                env=dict(os.environ, LEAN_TOOLS_DIR=str(root / "missing"),
+                         GENERATED_DIR=str(generated), linked_packages=str(packages)),
+                text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn(f"missing {root}/missing/bin/charon", result.stdout)
+            with self.subTest(path=marker):
+                self.assertTrue(marker.is_file())
+            with self.subTest(path=packages):
+                self.assertTrue(packages.is_symlink())
+
     def test_bare_repository_without_local_tools_falls_back_to_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
