@@ -23,7 +23,9 @@ fn kernel() -> Dot {
     portable
 }
 
-impl<const N: usize, C: Gf2mWideConfig<N>> Gf2mWide<N, C> {
+impl<const N: usize, C: Gf2mWideConfig<N>, R: crate::field::resources::ResourceMarker>
+    Gf2mWide<N, C, R>
+{
     pub(super) fn two_word_gemm(
         a: &[Self],
         bt: &[Self],

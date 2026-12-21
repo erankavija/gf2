@@ -6,6 +6,7 @@ use super::byte_table::{
 use super::newton_john::{PackedResidue, TypeWitness};
 use super::wide_config::scalar_dispatch;
 use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, UnitDiag};
+use crate::field::resources::Resolution;
 use crate::field::FiniteField;
 use gf2_kernels_simd::gf256_region::{Gf256RegionFns, SplitTable};
 
@@ -46,7 +47,9 @@ pub(super) trait ByteCarrier: PackedResidue {
     }
 }
 
-impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: super::Gf2mWideConfig<N>, R: crate::field::resources::ResourceMarker>
+    ByteCarrier for super::Gf2mWide<N, Cfg, R>
+{
     const QUARTIC_REDUCTION: Option<u8> = if Self::BYTE_TABLES && Cfg::M == 4 {
         Some(Cfg::MODULUS[0] as u8)
     } else {
@@ -54,7 +57,9 @@ impl<const N: usize, Cfg: super::Gf2mWideConfig<N>> ByteCarrier for super::Gf2mW
     };
     const ELIGIBLE: bool = Self::BYTE_TABLES && Cfg::M == 8;
     fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
-        super::byte_table::split_tables(Cfg::MODULUS[0] as u8)
+        Self::BYTE_PERMIT
+            .expect("admitted byte carrier")
+            .byte_products(8, Cfg::MODULUS[0] as u8)
     }
     fn byte(&self) -> u8 {
         self.words()[0] as u8
@@ -118,6 +123,15 @@ impl<F: FiniteField> crate::field::panel_gemm::RetainedWorkspace for Scratch<F> 
             + self.elements.capacity() * size_of::<F>()
             + self.wide.capacity_bytes()
     }
+}
+
+/// Payload bytes in this thread's idle byte decoding table for `F`.
+#[cfg(all(test, feature = "parallel"))]
+pub(crate) fn retained_byte_decode_bytes<F: FiniteField>() -> usize {
+    crate::field::panel_gemm::inspect_idle::<Scratch<F>, _>(|scratch| {
+        scratch.elements.capacity() * size_of::<F>()
+    })
+    .unwrap_or(0)
 }
 
 /// Runs `f` on the scratch lent by the caller, or on fresh buffers.
@@ -269,7 +283,9 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     }
     let small;
     let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {
-        small = super::byte_table::build::<16>(reduction);
+        small = Resolution::of(matrix[cols.start].resource_policy())
+            .byte_tables(true)?
+            .quartic_split(reduction);
         &small
     } else {
         F::tables(w)
@@ -341,6 +357,7 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     {
         return None;
     }
+    let permit = Resolution::of(a.row_slice(0)[0].resource_policy()).byte_tables(true)?;
     let codec = a.row_slice(0)[0].presentation_coordinates()?;
     if codec.layout() != CoordinateLayout::Binary
         || codec.degree() != degree
@@ -352,13 +369,15 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     let order = 1usize << degree;
     // Local vectors keep their lengths in registers. The admitted carriers'
     // codecs accept every element, so no `?` below drops them.
+    #[cfg(test)]
+    crate::field::resources::TableKind::ByteDecode.record(|counts| counts.local += 1);
     let mut elements = std::mem::take(&mut scratch.elements);
     let mut rhs = std::mem::take(&mut scratch.bytes[0]);
     // The carriers have type-fixed moduli, so a filled table stays valid.
     // Every byte indexes it, so the scatter needs no bounds check.
     if elements.len() != 256 {
         #[cfg(test)]
-        super::byte_table::LOCAL_TABLE_BUILDS.with(|count| count.set(count.get() + 1));
+        crate::field::resources::TableKind::ByteDecode.record(|counts| counts.build += 1);
         elements.clear();
         elements.extend((0..256).map(|v| {
             let digits: [u64; 8] = std::array::from_fn(|bit| ((v >> bit) & 1) as u64);
@@ -374,10 +393,10 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     let reduction = codec.encode_u16_unchecked(&(table[order / 2].clone() * &table[2]))?;
     let small;
     let tables: &[_] = if degree == 4 {
-        small = super::byte_table::build::<16>(reduction as u8);
+        small = permit.quartic_split(reduction as u8);
         &small
     } else {
-        super::byte_table::split_tables(reduction as u8)
+        permit.byte_products(8, reduction as u8)
     };
     let region = crate::gf256_region(false);
     rhs.clear();

@@ -3,6 +3,7 @@
 //! on first use. The region kernels multiply directly from its nibble tables.
 
 use crate::compute::{HostCaches, L2Geometry};
+use crate::field::resources::TablePermit;
 use gf2_kernels_simd::gf256_region::{GemmBlock, Gf256RegionFns, SplitTable};
 use std::num::NonZeroUsize;
 use std::sync::OnceLock;
@@ -39,9 +40,6 @@ pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::
         ..GemmCapability::PER_CELL
     }
 }
-
-/// An index includes the monic bit of a polynomial of degree at most eight.
-const REGISTRY_SLOTS: usize = 1 << 9;
 
 /// Cache blocks of the GF(2^8) byte matrix product: each block reads
 /// `depth` rows of the right operand over `width` of its columns, for every
@@ -133,137 +131,6 @@ impl Gf256GemmBlocking {
     pub const fn tile(self) -> usize {
         self.tile.get()
     }
-}
-
-/// Builds the nibble tables for a panel of the given field order.
-pub(super) fn build<const ORDER: usize>(reduction_low: u8) -> [SplitTable; ORDER] {
-    #[cfg(test)]
-    LOCAL_TABLE_BUILDS.set(LOCAL_TABLE_BUILDS.get() + 1);
-    build_rows(ORDER, reduction_low)
-}
-
-// The byte GEMM ABI indexes all 256 rows. For a smaller field only the first
-// `order` rows and columns are reachable.
-fn build_rows<const ROWS: usize>(order: usize, reduction_low: u8) -> [SplitTable; ROWS] {
-    let mut tables = [SplitTable {
-        low: [0; 16],
-        high: [0; 16],
-    }; ROWS];
-    for (coefficient, table) in tables[..order].iter_mut().enumerate() {
-        // The high nibble starts with coefficient · x^4. Each new basis
-        // bit doubles the filled prefix by adding that monomial.
-        let mut basis = coefficient as u8;
-        for (nibble, len) in [
-            (&mut table.low, order.min(16)),
-            (&mut table.high, order / 16),
-        ] {
-            for width in [1, 2, 4, 8] {
-                if width >= len {
-                    break;
-                }
-                let (lower, upper) = nibble.split_at_mut(width);
-                for (dst, &value) in upper.iter_mut().zip(lower.iter()) {
-                    *dst = value ^ basis;
-                }
-                let doubled = usize::from(basis) << 1;
-                basis = (if doubled & order == 0 {
-                    doubled
-                } else {
-                    doubled ^ order ^ usize::from(reduction_low)
-                }) as u8;
-            }
-        }
-    }
-    tables
-}
-
-struct ByteTables {
-    products: Gf256SplitTables,
-    inverses: [u8; 256],
-}
-
-impl ByteTables {
-    fn new(order: usize, reduction_low: u8) -> Self {
-        #[cfg(test)]
-        RECORD_BUILDS.set(RECORD_BUILDS.get() + 1);
-        let products: Gf256SplitTables = build_rows(order, reduction_low);
-        let mut inverses = [0; 256];
-        // Nonzero elements pair with their inverses except for one. Their
-        // product is one, so each inverse is the product of all other entries.
-        let mut prefix = 1;
-        for i in 1..order {
-            inverses[i] = prefix;
-            prefix = products[i].apply(prefix);
-        }
-        let mut suffix = 1;
-        for i in (1..order).rev() {
-            inverses[i] = products[usize::from(suffix)].apply(inverses[i]);
-            suffix = products[i].apply(suffix);
-        }
-        Self { products, inverses }
-    }
-}
-
-/// One lazily initialized table set per monic polynomial.
-static TABLES: [OnceLock<ByteTables>; REGISTRY_SLOTS] = [const { OnceLock::new() }; REGISTRY_SLOTS];
-
-/// Returns the process-wide table set for the reduction polynomial whose low
-/// eight bits are `reduction_low`, building it on the first touch of that key.
-///
-/// The first caller for a key builds the tables, concurrent callers for the
-/// same key block until they are published, and every later caller takes the
-/// published reference with no lock.
-pub(crate) fn split_tables(reduction_low: u8) -> &'static Gf256SplitTables {
-    byte_split_tables(8, reduction_low)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    pub(crate) static REGISTRY_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static INVERSE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static RECORD_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static LOCAL_TABLE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-std::thread_local! {
-    // Each thread acquires the shared record once per modulus, even when
-    // alternating fields. Only references live here.
-    static WIDE_INVERSES: [std::cell::OnceCell<&'static [u8; 256]>; REGISTRY_SLOTS] =
-        const { [const { std::cell::OnceCell::new() }; REGISTRY_SLOTS] };
-}
-
-#[inline]
-pub(super) fn wide_inverses(degree: usize, reduction_low: u8) -> &'static [u8; 256] {
-    #[cfg(test)]
-    INVERSE_REQUESTS.set(INVERSE_REQUESTS.get() + 1);
-    WIDE_INVERSES.with(|slots| {
-        *slots[monic_key(degree, reduction_low)]
-            .get_or_init(|| byte_inverses(degree, reduction_low))
-    })
-}
-
-/// Includes the leading bit so degrees sharing a modulus tail use distinct tables.
-#[inline]
-fn monic_key(degree: usize, reduction_low: u8) -> usize {
-    (1 << degree) | usize::from(reduction_low)
-}
-
-#[inline]
-fn byte_tables(degree: usize, reduction_low: u8) -> &'static ByteTables {
-    #[cfg(test)]
-    REGISTRY_REQUESTS.set(REGISTRY_REQUESTS.get() + 1);
-    TABLES[monic_key(degree, reduction_low)]
-        .get_or_init(|| ByteTables::new(1 << degree, reduction_low))
-}
-
-#[inline]
-pub(super) fn byte_split_tables(degree: usize, reduction_low: u8) -> &'static Gf256SplitTables {
-    &byte_tables(degree, reduction_low).products
-}
-
-#[inline]
-pub(super) fn byte_inverses(degree: usize, reduction_low: u8) -> &'static [u8; 256] {
-    &byte_tables(degree, reduction_low).inverses
 }
 
 /// XORs `table`'s products of the sources of `x` into the destinations of
@@ -778,7 +645,7 @@ pub const GF256_SCALAR_LANE: &str = "gf256-table-declined";
 ///    its type and passes a constant `true`. It is evaluated only after the
 ///    two cheap guards above pass, so a declined call pays nothing for it.
 /// 4. The field permits tables. Forced scalar dispatch and
-///    [`super::WithoutTables`] on wide values exclude them.
+///    [`Prohibit`](crate::field::resources::Prohibit) on wide values exclude them.
 ///
 /// Table eligibility is independent of SIMD. The byte product dispatches its
 /// blocks to the host vector kernel or the portable scalar kernel. Other
@@ -791,12 +658,14 @@ pub(crate) fn gf256_table_dispatch(
     degree: usize,
     single_u64_word: bool,
     reduction_low: u8,
-    tables_disabled: bool,
+    permit: Option<TablePermit>,
     shared_field_context: impl FnOnce() -> bool,
 ) -> Option<&'static Gf256SplitTables> {
-    if degree == 8 && single_u64_word && !tables_disabled && shared_field_context() {
+    if let Some(permit) =
+        permit.filter(|_| degree == 8 && single_u64_word && shared_field_context())
+    {
         record_gf256_table_lane(GF256_TABLE_LANE);
-        Some(split_tables(reduction_low))
+        Some(permit.byte_products(degree, reduction_low))
     } else {
         record_gf256_table_lane(GF256_SCALAR_LANE);
         None
@@ -871,12 +740,21 @@ pub fn last_gf256_table_lane() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::resources::{Resolution, ResourcePolicy};
     use crate::gf2m::Gf2mField;
+
+    fn permit(enabled: bool) -> Option<TablePermit> {
+        Resolution::of(ResourcePolicy::Ordinary).byte_tables(enabled)
+    }
+
+    fn split_tables(key: u8) -> &'static Gf256SplitTables {
+        permit(true).unwrap().byte_products(8, key)
+    }
 
     /// Independent schoolbook oracle: the carry-less product of two bytes,
     /// reduced by the degree-8 modulus bit by bit.
     ///
-    /// Shares no code with [`build`]'s doubling recurrence
+    /// Shares no code with the table builder's doubling recurrence
     /// and names no arithmetic from this crate.
     fn schoolbook_product(c: u8, v: u8, reduction_low: u8) -> u8 {
         let mut product: u16 = 0;
@@ -1269,7 +1147,7 @@ mod tests {
 
     #[test]
     fn the_dispatch_declines_every_configuration_outside_single_word_gf256() {
-        assert!(gf256_table_dispatch(8, true, 0x1d, false, || true).is_some());
+        assert!(gf256_table_dispatch(8, true, 0x1d, permit(true), || true).is_some());
         assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
 
         for (degree, single_word, scalar_only, shared) in [
@@ -1280,7 +1158,8 @@ mod tests {
             (8, true, false, false),
         ] {
             assert!(
-                gf256_table_dispatch(degree, single_word, 0x1d, scalar_only, || shared).is_none()
+                gf256_table_dispatch(degree, single_word, 0x1d, permit(!scalar_only), || shared)
+                    .is_none()
             );
             assert_eq!(last_gf256_table_lane(), GF256_SCALAR_LANE);
         }
@@ -1289,7 +1168,7 @@ mod tests {
     #[test]
     fn the_field_context_check_runs_only_after_the_cheap_guards_pass() {
         let mut evaluated = false;
-        assert!(gf256_table_dispatch(16, true, 0x1d, false, || {
+        assert!(gf256_table_dispatch(16, true, 0x1d, permit(true), || {
             evaluated = true;
             true
         })

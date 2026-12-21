@@ -54,6 +54,11 @@ impl<F> Clone for TypeWitness<F> {
 
 impl<F> Copy for TypeWitness<F> {}
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ROW_TABLE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Residues occupying a single packed lane of a Newton–John table.
 pub(super) trait PackedResidue: FiniteField {
     /// Identifies the field. A [`TypeWitness`] keeps the degree and modulus
@@ -100,7 +105,9 @@ fn unpack_lanes<const ADD: bool, F: PackedResidue>(w: F::Witness<'_>, word: u64,
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> PackedResidue for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: crate::field::resources::ResourceMarker>
+    PackedResidue for Gf2mWide<N, Cfg, R>
+{
     type Witness<'a> = TypeWitness<Self>;
     #[inline]
     fn degree(_: TypeWitness<Self>) -> usize {
@@ -246,7 +253,7 @@ impl Packing {
     ) {
         let packing = Self::new(F::degree(w), F::modulus_low(w));
         #[cfg(test)]
-        super::byte_table::LOCAL_TABLE_BUILDS.with(|count| count.set(count.get() + 1));
+        ROW_TABLE_BUILDS.with(|count| count.set(count.get() + 1));
         table[..words].fill(0);
         let chunks = b_row.chunks_exact(packing.slots);
         let tail = chunks.remainder();

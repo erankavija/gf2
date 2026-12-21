@@ -7,8 +7,9 @@
 // assignment forms are deliberate.
 #![allow(clippy::op_ref, clippy::assign_op_pattern)]
 
+use gf2_core::field::resources::{Ordinary, Prepare, Prohibit, ResourceMarker, ResourcePolicy};
 use gf2_core::field::{ConstField, FiniteField};
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch, WithoutTables};
+use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
 use thread_allocations::{count, CountingAllocator};
 
 #[global_allocator]
@@ -114,17 +115,35 @@ fn inversion_allocates_nothing() {
 
 #[test]
 fn byte_degree_preparation_and_inversion_allocate_nothing() {
-    fn check<C: Gf2mWideConfig<1>>() {
-        let x = Gf2mWide::<1, C>::from_u64(2);
+    fn check<R: ResourceMarker>() {
+        let x = Gf2mWide::<1, Deg8, R>::from_u64(2);
         let ((cold, warm), counts) = count(|| {
             let cold = x.inverse();
-            Gf2mWide::<1, C>::prepare_tables();
+            x.prepare_resources();
             (cold, x.inv())
         });
         assert!(counts.is_zero(), "{counts:?}");
         assert_eq!(cold, warm);
         assert_eq!(cold.unwrap() * x, Gf2mWide::one());
     }
-    check::<Deg8>();
-    check::<WithoutTables<Deg8>>();
+    check::<Ordinary>();
+    check::<Prepare>();
+    check::<Prohibit>();
+}
+
+#[test]
+fn multi_word_markers_have_no_preparation_or_retained_tables() {
+    fn check<R: ResourceMarker>() {
+        let x = Gf2mWide::<2, Deg128, R>::from_u64(2);
+        assert_eq!(x.resource_policy(), ResourcePolicy::Ordinary);
+        let (inverse, counts) = count(|| {
+            x.prepare_resources();
+            x.inv().unwrap()
+        });
+        assert!(counts.is_zero(), "{counts:?}");
+        assert_eq!(inverse * x, x.one_like());
+    }
+    check::<Ordinary>();
+    check::<Prepare>();
+    check::<Prohibit>();
 }

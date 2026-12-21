@@ -71,8 +71,11 @@ impl<V: crate::gf2m::UintExt> SimdVecOps for crate::gf2m::Gf2mElement_<V> {}
 // `Gf2mWide` participates in `FieldMatrix::gemm` paths but has no
 // dedicated SIMD batch hooks (its multiply is already vectorised via
 // `gf2_kernels_simd::gf2m_wide`).
-impl<const N: usize, Cfg: crate::gf2m::Gf2mWideConfig<N>> SimdVecOps
-    for crate::gf2m::Gf2mWide<N, Cfg>
+impl<
+        const N: usize,
+        Cfg: crate::gf2m::Gf2mWideConfig<N>,
+        R: crate::field::resources::ResourceMarker,
+    > SimdVecOps for crate::gf2m::Gf2mWide<N, Cfg, R>
 {
 }
 

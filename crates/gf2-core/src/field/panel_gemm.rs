@@ -815,6 +815,17 @@ pub fn retained_thread_scratch_bytes() -> usize {
     })
 }
 
+/// Inspects an idle part without a checkout, reordering or eviction.
+#[cfg(all(not(verify_lean), test, feature = "parallel"))]
+pub(crate) fn inspect_idle<W: RetainedWorkspace, T>(inspect: impl FnOnce(&W) -> T) -> Option<T> {
+    RETAINED_WORKSPACE.with(|slot| {
+        let idle = slot.borrow();
+        std::iter::successors(idle.as_deref(), |part| part.next.as_deref())
+            .find_map(|part| (&part.workspace as &dyn std::any::Any).downcast_ref::<W>())
+            .map(inspect)
+    })
+}
+
 #[cfg(not(verify_lean))]
 pub(crate) trait RetainedWorkspace: std::any::Any + Send {
     /// Releases heap-owning cells and returns the capacity of the remaining buffers.
