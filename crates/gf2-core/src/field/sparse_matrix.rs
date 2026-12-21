@@ -12,6 +12,10 @@ use crate::field::matrix::FieldMatrix;
 use crate::field::vec::FieldVec;
 use crate::field::{ConstField, FiniteField};
 use crate::matrix_like::MatrixLike;
+use crate::reference::choice::{Automatic, Choice};
+use crate::reference::PivotWindow;
+#[cfg(not(verify_lean))]
+use crate::reference::SparseProduct;
 
 #[cfg(not(verify_lean))]
 mod convolution;
@@ -721,38 +725,34 @@ pub(crate) mod log_products {
             ))
         }
 
-        pub(super) fn table_matmul(&self, other: &Self) -> Option<Self> {
-            use crate::tuning::SparseMatmulRoute;
-            let selectors = crate::tuning::active();
-            let selectors = selectors.extension_field();
-            let route = selectors.sparse_matmul_route();
+        pub(super) fn table_matmul(
+            &self,
+            other: &Self,
+            route: SparseProduct,
+            budget: usize,
+        ) -> Option<Self> {
             // Heap-owning carriers would allocate on every cloned product.
-            if route == SparseMatmulRoute::Generic || std::mem::needs_drop::<F>() {
+            if route == SparseProduct::Carrier || std::mem::needs_drop::<F>() {
                 return None;
             }
             let witness = self.log_witness()?;
             other.values.first()?;
-            with_coordinates!(coordinates(witness)?, |codec| self.table_matmul_with(
-                other,
-                codec,
-                route,
-                selectors.log_table_bytes()
-            ))
+            with_coordinates!(coordinates(witness)?, |codec| self
+                .table_matmul_with(other, codec, route, budget))
         }
 
         fn table_matmul_with(
             &self,
             other: &Self,
             codec: impl PowerCoordinates<F>,
-            route: crate::tuning::SparseMatmulRoute,
+            route: SparseProduct,
             table_budget: usize,
         ) -> Option<Self> {
-            use crate::tuning::SparseMatmulRoute;
             let q = codec.presentation().small_order()? as usize;
             let period = q - 1;
             let bytes = PackedPowers::bytes(q).checked_add(period.checked_mul(size_of::<F>())?)?;
             if bytes > table_budget
-                || (route == SparseMatmulRoute::Auto && !self.matmul_pairs_amortise(other, period))
+                || (route == SparseProduct::Automatic && !self.matmul_pairs_amortise(other, period))
             {
                 return None;
             }
@@ -894,6 +894,7 @@ pub(crate) mod log_products {
         use crate::gfpn::quotient::{
             ConstGf125, ConstGf81, ConstQuotient, ConstQuotientConfig, Gf9,
         };
+        use crate::reference::{Routes, SparseProduct};
         use crate::tuning::{self, CoreSelectors, CoreTuning};
         use MatmatDecoder::{Fixed as FixedMatmat, General as GeneralMatmat};
         use MatvecCoordinates::{Fixed, General};
@@ -926,12 +927,9 @@ pub(crate) mod log_products {
             .unwrap();
         }
 
-        fn install_matmul(route: tuning::SparseMatmulRoute, budget: usize) {
+        fn install_table_budget(budget: usize) {
             let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.extension_field = selectors
-                .extension_field
-                .with_log_table_bytes(budget)
-                .with_sparse_matmul_route(route);
+            selectors.extension_field = selectors.extension_field.with_log_table_bytes(budget);
             tuning::install(support::prepared_core(CoreTuning::from_selectors(
                 selectors,
             )))
@@ -942,22 +940,17 @@ pub(crate) mod log_products {
             PackedPowers::bytes(q) + (q - 1) * size_of::<F>()
         }
 
-        /// Runs the public product, reports whether it took the table, and
-        /// checks it against the native traversal of the same operands.
-        fn table_taken<F: FiniteField>(a: &SparseFieldMatrix<F>, b: &SparseFieldMatrix<F>) -> bool {
-            MATMUL_TABLE.take();
-            assert_matmul_generic(a, b);
-            MATMUL_TABLE.take()
-        }
-
-        fn assert_matmul_generic<F: FiniteField>(
+        fn table_taken<F: FiniteField>(
+            routes: Routes,
             a: &SparseFieldMatrix<F>,
             b: &SparseFieldMatrix<F>,
-        ) {
-            let product = a.matmul(b);
-            let native = a.matmul_generic(b);
-            assert_eq!(product.shape(), native.shape());
-            assert_eq!(product.as_raw_parts(), native.as_raw_parts());
+        ) -> bool {
+            MATMUL_TABLE.take();
+            MATMUL_PACKED.take();
+            let product = routes.on(a).matmul(b);
+            assert_eq!(MATMUL_PACKED.take(), None);
+            assert_eq!(product, a.matmul_generic(b));
+            MATMUL_TABLE.take()
         }
 
         fn packed_taken<F: FiniteField>(
@@ -965,7 +958,7 @@ pub(crate) mod log_products {
             b: &SparseFieldMatrix<F>,
         ) -> Option<PackedMatmulRoute> {
             MATMUL_PACKED.take();
-            assert_matmul_generic(a, b);
+            assert_eq!(a.matmul(b), a.matmul_generic(b));
             MATMUL_PACKED.take()
         }
 
@@ -1020,11 +1013,11 @@ pub(crate) mod log_products {
 
         /// Table route of the prime-base quotients at `rows` rows of
         /// [`column_times_row`].
-        fn quotient_routes(rows: usize) -> [bool; 2] {
+        fn quotient_routes(routes: Routes, rows: usize) -> [bool; 2] {
             let [a, b] = column_times_row(&ConstQuotient::<5, Gf243>::one(), rows);
-            let gf243 = table_taken(&a, &b);
+            let gf243 = table_taken(routes, &a, &b);
             let [a, b] = column_times_row(&ConstQuotient::<8, Binary8>::one(), rows);
-            [gf243, table_taken(&a, &b)]
+            [gf243, table_taken(routes, &a, &b)]
         }
 
         fn mixed_fixture<F: FiniteField>(generator: &F) -> [SparseFieldMatrix<F>; 2] {
@@ -1068,6 +1061,20 @@ pub(crate) mod log_products {
             expected.set(0, 1, one.clone());
             assert_eq!(matrix.matmat(&rhs), expected);
             assert_eq!(MATMAT_DECODER.take(), decoder);
+        }
+
+        #[test]
+        fn automatic_product_preserves_packed_routes() {
+            for (rows, expected) in [
+                (1, PackedMatmulRoute::Convolution),
+                (126, PackedMatmulRoute::Powers),
+            ] {
+                let [a, b] = column_times_row(&ConstGf125::one(), rows);
+                assert_eq!(packed_taken(&a, &b), Some(expected));
+                let [a, b] = column_times_row(&ConstGf125::one(), rows);
+                assert_eq!(Routes::AUTOMATIC.on(&a).matmul(&b), a.matmul_generic(&b));
+                assert_eq!(MATMUL_PACKED.take(), Some(expected));
+            }
         }
 
         support::fresh_tuning_test!(
@@ -1122,58 +1129,88 @@ pub(crate) mod log_products {
                 assert_route(ConstGf125::one(), None);
                 assert_matmat_route(ConstGf125::one(), None);
             },
+            matmul_conservative,
+            {
+                tuning::install(support::prepared_core(CoreTuning::from_selectors(
+                    CoreSelectors::CONSERVATIVE,
+                )))
+                .unwrap();
+                automatic_product_preserves_packed_routes();
+            },
             matmul_forced_table,
             {
-                install_matmul(tuning::SparseMatmulRoute::Table, usize::MAX);
-                assert_eq!(quotient_routes(1), [true, true]);
+                let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
+                install_table_budget(usize::MAX);
+                assert_eq!(quotient_routes(routes, 1), [true, true]);
                 let x = ConstGf125::new([Fp::new(0), Fp::new(1), Fp::new(0)]);
                 let [a, b] = mixed_fixture(&x);
-                assert!(table_taken(&a, &b));
-                assert!(table_taken(&a, &b), "warm logs");
+                assert!(table_taken(routes, &a, &b));
+                assert!(table_taken(routes, &a, &b), "warm logs");
                 assert!(table_taken(
-                    &b.matmul(&b.transpose().to_sparse()),
+                    routes,
+                    &routes.on(&b).matmul(&b.transpose().to_sparse()),
                     &a.transpose().to_sparse()
                 ));
                 assert!(
-                    table_taken(&a.matmul(&b), &b.transpose().to_sparse()),
+                    table_taken(
+                        routes,
+                        &routes.on(&a).matmul(&b),
+                        &b.transpose().to_sparse()
+                    ),
                     "product as operand"
                 );
                 let [a, b] = column_times_row(&ConstGf125::one(), 1);
-                assert!(table_taken(&a, &b), "below the reuse threshold");
-                assert!(table_taken(&b.transpose().to_sparse(), &b));
-                assert!(table_taken(&a, &a.transpose().to_sparse()));
+                assert!(table_taken(routes, &a, &b), "below the reuse threshold");
+                assert!(table_taken(routes, &b.transpose().to_sparse(), &b));
+                assert!(table_taken(routes, &a, &a.transpose().to_sparse()));
                 let y = Gf9::new(Fp::new(1), Fp::new(1));
                 let [a, b] = column_times_row(&y, 3);
-                assert!(table_taken(&a, &b));
-                // Prime fields and heap-owning carriers keep native products.
+                assert!(table_taken(routes, &a, &b));
+                let one = ConstGf125::one();
+                let square = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, one)]);
+                assert!(table_taken(routes, &square, &square), "aliased logs");
+                let field = ConstGf125::runtime_field().unwrap();
+                let [a, b] = column_times_row(&field.element(vec![Fp::one()]).unwrap(), 1);
+                assert!(!table_taken(routes, &a, &b), "heap-owning carrier");
+                assert!(a.cached_logs().is_none());
+
+                // Drop-free carriers have a fixed field. Supply the logs of the
+                // same singleton in a different field to exercise incompatibility.
+                let foreign = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, Gf9::one())]);
+                assert!(table_taken(routes, &foreign, &foreign));
+                let mut rhs = square.clone();
+                rhs.products = foreign.products;
+                assert!(!table_taken(routes, &square, &rhs));
                 let [a, b] = column_times_row(&Fp::<3>::one(), 200);
-                assert!(!table_taken(&a, &b));
+                assert!(!table_taken(routes, &a, &b));
                 let empty = SparseFieldMatrix::<ConstGf125>::zeros(2, 2);
                 let [a, _] = column_times_row(&ConstGf125::one(), 2);
-                assert!(!table_taken(&a.transpose().to_sparse(), &empty));
-                assert!(!table_taken(&empty, &empty));
+                assert!(!table_taken(routes, &a.transpose().to_sparse(), &empty));
+                assert!(!table_taken(routes, &empty, &empty));
             },
             matmul_table_budget_cutoff,
             {
                 let bytes = matmul_bytes::<ConstGf125>(125);
-                install_matmul(tuning::SparseMatmulRoute::Table, bytes);
+                let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
+                install_table_budget(bytes);
                 let [a, b] = column_times_row(&ConstGf125::one(), 1);
-                assert!(table_taken(&a, &b));
+                assert!(table_taken(routes, &a, &b));
             },
             matmul_table_budget_below_cutoff,
             {
                 let bytes = matmul_bytes::<ConstGf125>(125);
-                install_matmul(tuning::SparseMatmulRoute::Table, bytes - 1);
+                let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
+                install_table_budget(bytes - 1);
                 let [a, b] = column_times_row(&ConstGf125::one(), 1);
                 // Warm CSR logs do not bypass the combined footprint.
                 let x = FieldVec::from(vec![ConstGf125::one()]);
                 assert_eq!(a.matvec(&x).len(), 1);
                 assert!(a.cached_logs().is_some_and(Option::is_some));
-                assert!(!table_taken(&a, &b));
+                assert!(!table_taken(routes, &a, &b));
             },
             matmul_auto_prefers_bounded_odd_digits,
             {
-                install_matmul(tuning::SparseMatmulRoute::Auto, usize::MAX);
+                install_table_budget(usize::MAX);
                 let [a, b] = column_times_row(&ConstQuotient::<5, Gf243>::one(), 257);
                 assert_eq!(packed_taken(&a, &b), Some(PackedMatmulRoute::Powers));
                 assert!(a.cached_logs().is_some_and(Option::is_some));
@@ -1181,7 +1218,7 @@ pub(crate) mod log_products {
             },
             matmul_auto_convolution_bounds,
             {
-                install_matmul(tuning::SparseMatmulRoute::Auto, usize::MAX);
+                install_table_budget(usize::MAX);
                 struct Gaussian<const P: u64>;
                 impl<const P: u64> ConstQuotientConfig<2> for Gaussian<P> {
                     type BaseField = Fp<P>;
@@ -1210,7 +1247,7 @@ pub(crate) mod log_products {
             },
             matmul_auto_tries_powers_after_convolution_capacity,
             {
-                install_matmul(tuning::SparseMatmulRoute::Auto, usize::MAX);
+                install_table_budget(usize::MAX);
                 struct Gf251Squared;
                 impl ConstQuotientConfig<2> for Gf251Squared {
                     type BaseField = Fp<251>;
@@ -1240,6 +1277,7 @@ pub(crate) mod log_products {
             },
             matmul_auto_amortisation,
             {
+                let routes = Routes::AUTOMATIC;
                 let mut selectors = CoreSelectors::CONSERVATIVE;
                 selectors.extension_field = selectors
                     .extension_field
@@ -1250,28 +1288,28 @@ pub(crate) mod log_products {
                 )))
                 .unwrap();
                 // Periods 242 and 255 first amortise at 244 and 257 rows.
-                assert_eq!(quotient_routes(243), [false, false]);
-                assert_eq!(quotient_routes(244), [true, false]);
-                assert_eq!(quotient_routes(257), [true, true]);
+                assert_eq!(quotient_routes(routes, 243), [false, false]);
+                assert_eq!(quotient_routes(routes, 244), [true, false]);
+                assert_eq!(quotient_routes(routes, 257), [true, true]);
                 let one = ConstGf125::one();
                 // 2·rows ≥ rows + 2 + 124 first holds at 126 rows.
                 let [a, b] = column_times_row(&one, 125);
-                assert!(!table_taken(&a, &b));
+                assert!(!table_taken(routes, &a, &b));
                 let [a, b] = column_times_row(&one, 126);
-                assert!(table_taken(&a, &b));
+                assert!(table_taken(routes, &a, &b));
                 // Warm logs only charge the period: 2·62 = 124 pairs.
                 let [a, b] = column_times_row(&one, 62);
                 let _ = (
                     a.table_product(&FieldVec::from(vec![one]), false),
                     b.table_product(&FieldVec::from(vec![one, one]), false),
                 );
-                assert!(table_taken(&a, &b));
+                assert!(table_taken(routes, &a, &b));
                 let [a, b] = column_times_row(&one, 61);
                 let _ = (
                     a.table_product(&FieldVec::from(vec![one]), false),
                     b.table_product(&FieldVec::from(vec![one, one]), false),
                 );
-                assert!(!table_taken(&a, &b));
+                assert!(!table_taken(routes, &a, &b));
                 // A full first row and column: 2n − 1 logs and n² + n − 1 pairs.
                 // Charged once, n² − n ≥ 124 first holds at n = 12; charged
                 // twice, n = 12 would need 170 pairs against 155.
@@ -1285,17 +1323,18 @@ pub(crate) mod log_products {
                     )
                 };
                 let a = arrow(12);
-                assert!(!table_taken(&a, &a.clone()));
-                assert!(table_taken(&a, &a));
+                assert!(!table_taken(routes, &a, &a.clone()));
+                assert!(table_taken(routes, &a, &a));
                 let a = arrow(11);
-                assert!(!table_taken(&a, &a));
+                assert!(!table_taken(routes, &a, &a));
             },
             matmul_generic_route,
             {
-                install_matmul(tuning::SparseMatmulRoute::Generic, usize::MAX);
-                assert_eq!(quotient_routes(1000), [false, false]);
+                let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Carrier);
+                install_table_budget(usize::MAX);
+                assert_eq!(quotient_routes(routes, 1000), [false, false]);
                 let [a, b] = column_times_row(&ConstGf125::one(), 1000);
-                assert!(!table_taken(&a, &b));
+                assert!(!table_taken(routes, &a, &b));
                 assert!(a.cached_logs().is_none());
             }
         );
@@ -1967,6 +2006,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// also requires at least as many visited pairs as uncached operand
     /// logs plus q − 1. Carrier arithmetic is the final fallback.
     pub fn matmul(&self, other: &Self) -> Self {
+        self.matmul_dispatch(other, Automatic)
+    }
+
+    pub(crate) fn matmul_dispatch(&self, other: &Self, choice: impl Choice) -> Self {
         #[cfg(not(verify_lean))]
         {
             let pairs = self.nnz().saturating_mul(other.nnz()) / other.rows.max(1);
@@ -1980,15 +2023,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 let b = other.map_values(|v| plan.enter(v));
                 return self
                     .map_values(|v| plan.enter(v))
-                    .matmul_native(&b)
+                    .matmul_native(&b, choice)
                     .into_mapped_values(|v| plan.leave(v));
             }
         }
 
-        self.matmul_native(other)
+        self.matmul_native(other, choice)
     }
 
-    fn matmul_native(&self, other: &Self) -> Self {
+    fn matmul_native(&self, other: &Self, choice: impl Choice) -> Self {
         assert_eq!(
             self.cols, other.rows,
             "SparseFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
@@ -1997,12 +2040,29 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if self.rows == 0 || other.cols == 0 {
             return Self::zeros(self.rows, other.cols);
         }
+        #[cfg(verify_lean)]
+        let _ = choice.sparse_product();
         #[cfg(not(verify_lean))]
-        if let Some(product) = self
-            .packed_matmul(other)
-            .or_else(|| self.table_matmul(other))
         {
-            return product;
+            use crate::tuning::SparseMatmulRoute;
+            let tuning = crate::tuning::active();
+            let selectors = tuning.extension_field();
+            let route = match choice.sparse_product() {
+                SparseProduct::Automatic => match selectors.sparse_matmul_route() {
+                    SparseMatmulRoute::Auto => SparseProduct::Automatic,
+                    SparseMatmulRoute::Generic => SparseProduct::Carrier,
+                    SparseMatmulRoute::Table => SparseProduct::Table,
+                },
+                forced => forced,
+            };
+            if route == SparseProduct::Automatic && selectors.sparse_convolution() {
+                if let Some(product) = self.packed_matmul(other) {
+                    return product;
+                }
+            }
+            if let Some(product) = self.table_matmul(other, route, selectors.log_table_bytes()) {
+                return product;
+            }
         }
         self.matmul_generic(other)
     }
@@ -2120,6 +2180,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// Worst-case `O(rows · cols · min(rows, cols))` field operations.
     pub fn rref(&self) -> Self {
+        self.rref_dispatch(Automatic)
+    }
+
+    pub(crate) fn rref_dispatch(&self, choice: impl Choice) -> Self {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse_elimination(
             self.nnz(),
@@ -2128,14 +2192,14 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         )) {
             return self
                 .map_values(|v| plan.enter(v))
-                .rref_native()
+                .rref_native(choice)
                 .into_mapped_values(|v| plan.leave(v));
         }
 
-        self.rref_native()
+        self.rref_native(choice)
     }
 
-    fn rref_native(&self) -> Self {
+    fn rref_native(&self, choice: impl Choice) -> Self {
         let m = self.rows;
         let n = self.cols;
 
@@ -2156,16 +2220,25 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 crate::tuning::active().gemm().panel_workspace_limit(),
                 |w| {
                     let (workspace, fields) = w.elimination_scratch();
-                    self.rref_in(workspace, fields)
+                    self.rref_in(workspace, fields, choice)
                 },
             )
         }
         #[cfg(verify_lean)]
-        self.rref_in(&mut RrefWorkspace::default(), &mut Default::default())
+        self.rref_in(
+            &mut RrefWorkspace::default(),
+            &mut Default::default(),
+            choice,
+        )
     }
 
     /// `fields` is lent to the field's batch AXPY hook.
-    fn rref_in(&self, workspace: &mut RrefWorkspace<F>, fields: &mut WorkspacePart) -> Self {
+    fn rref_in(
+        &self,
+        workspace: &mut RrefWorkspace<F>,
+        fields: &mut WorkspacePart,
+        choice: impl Choice,
+    ) -> Self {
         let m = self.rows;
         let n = self.cols;
         let RrefWorkspace {
@@ -2381,7 +2454,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 }
             };
 
-        let lookahead = sparse.rref_pivot_lookahead();
+        let lookahead = match choice.pivot_window() {
+            PivotWindow::Automatic => sparse.rref_pivot_lookahead(),
+            PivotWindow::Within(offset) => offset,
+        };
         let mut dense_panel = None;
         let mut rank = 0;
         while let Some(first) = rows[rank..]

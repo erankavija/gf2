@@ -11,7 +11,7 @@ use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
 };
-use gf2_core::tuning::SparseMatmulRoute;
+use gf2_core::reference::{Routes, SparseProduct};
 use gf2_core::{gfp, gfpn};
 
 #[path = "support/carrier_families.rs"]
@@ -95,9 +95,14 @@ fn matmul_oracle<F: FieldIdentity>(
     SparseFieldMatrix::from_triplets(a.rows(), b.cols(), triplets)
 }
 
-fn assert_matmul<F: FieldIdentity>(a: &SparseFieldMatrix<F>, b: &SparseFieldMatrix<F>) {
+fn assert_matmul<F: FieldIdentity>(
+    routes: Routes,
+    a: &SparseFieldMatrix<F>,
+    b: &SparseFieldMatrix<F>,
+) {
     let expected = matmul_oracle(a, b);
-    let actual = a.matmul(b);
+    let actual = routes.on(a).matmul(b);
+    assert_eq!(actual, a.matmul(b));
     assert_eq!(actual.shape(), expected.shape());
     assert_eq!(
         actual.as_raw_parts(),
@@ -116,7 +121,7 @@ fn assert_matmul<F: FieldIdentity>(a: &SparseFieldMatrix<F>, b: &SparseFieldMatr
 /// Sparse-times-sparse products over every word-boundary shape: full,
 /// singleton and empty rows of `A`, and strided, last-column-only and empty
 /// rows of `B`, so several products collide in one output cell.
-fn matmul_conformance<F: FieldIdentity>(zero: &F) {
+fn matmul_conformance<F: FieldIdentity>(routes: Routes, zero: &F) {
     let left = |rows: usize, inner: usize| {
         let mut entries = Vec::new();
         for r in 0..rows {
@@ -150,14 +155,14 @@ fn matmul_conformance<F: FieldIdentity>(zero: &F) {
             let a = left(rows, inner);
             for cols in ORDERS {
                 let b = right(inner, cols);
-                assert_matmul(&a, &b);
+                assert_matmul(routes, &a, &b);
                 // Repeat with any operand caches warm.
-                assert_matmul(&a, &b);
+                assert_matmul(routes, &a, &b);
             }
             if rows == inner {
-                assert_matmul(&a, &a);
-                let product = a.matmul(&a);
-                assert_matmul(&product, &a);
+                assert_matmul(routes, &a, &a);
+                let product = routes.on(&a).matmul(&a);
+                assert_matmul(routes, &product, &a);
             }
         }
     }
@@ -179,15 +184,19 @@ fn matmul_conformance<F: FieldIdentity>(zero: &F) {
             (0, 0, x.clone()),
         ],
     );
-    assert_matmul(&a, &b);
+    assert_matmul(routes, &a, &b);
     let mut replaced = a.clone();
     replaced.clone_from(&SparseFieldMatrix::from_triplets(1, 3, [(0, 1, x.clone())]));
-    assert_matmul(&replaced, &b);
+    assert_matmul(routes, &replaced, &b);
 }
 
 fn conformance<F: FieldIdentity>(zero: F, fixed: bool) {
+    conformance_with(Routes::AUTOMATIC, zero, fixed);
+}
+
+fn conformance_with<F: FieldIdentity>(routes: Routes, zero: F, fixed: bool) {
     coordinate_conformance(&zero, fixed);
-    matmul_conformance(&zero);
+    matmul_conformance(routes, &zero);
 
     // A square CSR with one long row, one singleton and empty trailing rows.
     for order in ORDERS {
@@ -345,7 +354,6 @@ fn install_selectors(
     table_budget: usize,
     enable_fixed_matvec: bool,
     enable_fixed_matmat_decode: bool,
-    matmul: SparseMatmulRoute,
 ) {
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
@@ -355,8 +363,7 @@ fn install_selectors(
         .with_log_table_bytes(table_budget)
         .with_sparse_convolution(table_budget != 1)
         .with_fixed_sparse_matvec_coordinates(enable_fixed_matvec)
-        .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode)
-        .with_sparse_matmul_route(matmul);
+        .with_fixed_sparse_matmat_decode(enable_fixed_matmat_decode);
     let profile = support::prepared_core(CoreTuning::from_selectors(selectors));
     tuning::install(profile).unwrap();
 }
@@ -366,16 +373,16 @@ fn sparse_product_routes(
     enable_fixed_matvec: bool,
     enable_fixed_matmat_decode: bool,
     runtime_first: bool,
-    matmul: SparseMatmulRoute,
+    matmul: SparseProduct,
 ) {
     install_selectors(
         table_budget,
         enable_fixed_matvec,
         enable_fixed_matmat_decode,
-        matmul,
     );
+    let routes = Routes::AUTOMATIC.with_sparse_product(matmul);
 
-    conformance(test_fields::Gf9::zero(), false);
+    conformance_with(routes, test_fields::Gf9::zero(), false);
 
     // Over GF(25) = GF(5)[u]/(u² − 2), (1 + u)^8 ≠ 1, so 1 + u is a noncube.
     struct Square;
@@ -388,24 +395,24 @@ fn sparse_product_routes(
         type BaseField = QuadraticExt<Square>;
         const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(1), Fp::new(1));
     }
-    conformance(CubicExt::<Cube>::zero(), false);
+    conformance_with(routes, CubicExt::<Cube>::zero(), false);
 
     let static_zero = ConstQuotient::<5, Gf243>::zero();
     let runtime = ConstQuotient::<5, Gf243>::runtime_field().unwrap();
     let runtime_zero = runtime.element(vec![]).unwrap();
     assert_eq!(static_zero.field_id(), runtime_zero.field_id());
     if runtime_first {
-        conformance(runtime_zero.clone(), false);
+        conformance_with(routes, runtime_zero.clone(), false);
     }
-    comparison_field(static_zero);
+    comparison_field(routes, static_zero);
     if !runtime_first {
-        conformance(runtime_zero, false);
+        conformance_with(routes, runtime_zero, false);
     }
-    comparison_field(ConstQuotient::<2, Gf49A>::zero());
-    comparison_field(ConstQuotient::<3, Gf343>::zero());
-    comparison_field(ConstQuotient::<2, Gf961>::zero());
-    comparison_field(ConstQuotient::<4, Binary4>::zero());
-    comparison_field(ConstQuotient::<8, Binary8>::zero());
+    comparison_field(routes, ConstQuotient::<2, Gf49A>::zero());
+    comparison_field(routes, ConstQuotient::<3, Gf343>::zero());
+    comparison_field(routes, ConstQuotient::<2, Gf961>::zero());
+    comparison_field(routes, ConstQuotient::<4, Binary4>::zero());
+    comparison_field(routes, ConstQuotient::<8, Binary8>::zero());
 }
 
 // x^4 + x + 1.
@@ -431,9 +438,9 @@ impl ConstQuotientConfig<8> for Binary8 {
     ];
 }
 
-fn comparison_field<F: FieldIdentity>(zero: F) {
+fn comparison_field<F: FieldIdentity>(routes: Routes, zero: F) {
     exact_weights(&zero);
-    conformance(zero, true);
+    conformance_with(routes, zero, true);
 }
 
 support::fresh_tuning_test!(
@@ -448,11 +455,11 @@ support::fresh_tuning_test!(
         .unwrap();
         // Unequal halves and a modulus with three nonconstant terms.
         conformance(ConstQuotient::<5, Gf243>::zero(), true);
-        comparison_field(ConstQuotient::<8, Binary8>::zero());
+        comparison_field(Routes::AUTOMATIC, ConstQuotient::<8, Binary8>::zero());
     },
     sparse_products_with_native_convolution_override,
     {
-        install_selectors(1, true, true, SparseMatmulRoute::Auto);
+        install_selectors(1, true, true);
         let one = Octic::one();
         let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, one)]);
         assert_eq!(a.matvec(&vec![one].into()).as_slice(), &[one]);
@@ -461,25 +468,27 @@ support::fresh_tuning_test!(
     },
     sparse_products_with_fixed_coordinates,
     {
-        sparse_product_routes(usize::MAX, true, true, false, SparseMatmulRoute::Table);
+        sparse_product_routes(usize::MAX, true, true, false, SparseProduct::Table);
     },
     sparse_products_with_fixed_coordinates_runtime_first,
     {
-        sparse_product_routes(usize::MAX, true, true, true, SparseMatmulRoute::Auto);
-        centred_matmul_general_fold_capacity();
+        sparse_product_routes(usize::MAX, true, true, true, SparseProduct::Automatic);
+        centred_matmul_general_fold_capacity(Routes::AUTOMATIC);
     },
     sparse_products_with_general_coordinates,
     {
-        sparse_product_routes(usize::MAX, false, false, false, SparseMatmulRoute::Generic);
-        centred_matmul_general_fold_capacity();
+        sparse_product_routes(usize::MAX, false, false, false, SparseProduct::Carrier);
+        centred_matmul_general_fold_capacity(
+            Routes::AUTOMATIC.with_sparse_product(SparseProduct::Carrier),
+        );
     },
     sparse_products_with_generic_arithmetic,
     {
-        sparse_product_routes(1, true, true, false, SparseMatmulRoute::Table);
+        sparse_product_routes(1, true, true, false, SparseProduct::Table);
     },
     sparse_products_at_the_table_order_limit,
     {
-        install_selectors(usize::MAX, true, true, SparseMatmulRoute::Table);
+        install_selectors(usize::MAX, true, true);
         binary_order_limit();
     }
 );
@@ -618,8 +627,9 @@ fn binary_order_limit() {
     }
     let largest_log = F::indeterminate().pow(period - 1);
     let square = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, largest_log)]);
-    let product = square.matmul(&square);
-    assert_matmul(&square, &square);
+    let routes = Routes::AUTOMATIC.with_sparse_product(SparseProduct::Table);
+    let product = routes.on(&square).matmul(&square);
+    assert_matmul(routes, &square, &square);
     assert_eq!(product.as_raw_parts().2, &[largest_log * largest_log]);
 }
 
@@ -665,14 +675,14 @@ impl<const P: u64> ConstQuotientConfig<2> for Gaussian<P> {
     const MODULUS: [Fp<P>; 2] = [Fp::new(1), Fp::new(0)];
 }
 
-fn centred_products<F: FieldIdentity>(zero: F, overlap: usize) {
+fn centred_products<F: FieldIdentity>(routes: Routes, zero: F, overlap: usize) {
     let mid = zero.characteristic() / 2;
     let x = zero
         .from_prime_coords(&vec![mid; zero.extension_degree()])
         .unwrap();
     let y = -x.clone();
     let singleton = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x.clone())]);
-    assert_matmul(&singleton, &singleton);
+    assert_matmul(routes, &singleton, &singleton);
     let a = SparseFieldMatrix::from_triplets(
         7,
         overlap,
@@ -692,14 +702,15 @@ fn centred_products<F: FieldIdentity>(zero: F, overlap: usize) {
             .flat_map(|k| [(k, 0, x.clone()), (k, 1024, y.clone())])
             .chain((1..=64).map(|c| (0, c, if c % 2 == 0 { x.clone() } else { y.clone() }))),
     );
-    assert_matmul(&a, &b);
+    assert_matmul(routes, &a, &b);
 }
 
 #[test]
 fn centred_matmul_bounds_and_cancellation() {
     fn both<const D: usize, C: ConstQuotientConfig<D>>(overlap: usize) {
-        centred_products(ConstQuotient::<D, C>::zero(), overlap);
+        centred_products(Routes::AUTOMATIC, ConstQuotient::<D, C>::zero(), overlap);
         centred_products(
+            Routes::AUTOMATIC,
             ConstQuotient::<D, C>::runtime_field()
                 .unwrap()
                 .element(vec![])
@@ -722,7 +733,7 @@ fn centred_matmul_bounds_and_cancellation() {
     both::<2, Gaussian<65539>>(2);
 }
 
-fn centred_matmul_general_fold_capacity() {
+fn centred_matmul_general_fold_capacity(routes: Routes) {
     struct Cubic127;
     impl ConstQuotientConfig<3> for Cubic127 {
         type BaseField = Fp<127>;
@@ -734,8 +745,9 @@ fn centred_matmul_general_fold_capacity() {
     let fold_bound = (3 + 63 * (2 + 63)) * 63 * 63;
     let capacity = i32::MAX as usize / fold_bound;
     for overlap in [capacity, capacity + 1] {
-        centred_products(ConstQuotient::<3, Cubic127>::zero(), overlap);
+        centred_products(routes, ConstQuotient::<3, Cubic127>::zero(), overlap);
         centred_products(
+            routes,
             ConstQuotient::<3, Cubic127>::runtime_field()
                 .unwrap()
                 .element(vec![])
@@ -771,7 +783,7 @@ fn packed_convolution_sparse_products() {
     let unused = other.element(vec![Fp::new(1)]).unwrap();
     let product = x.clone() * &x;
     let b = SparseFieldMatrix::from_triplets(2, 1, [(0, 0, x.clone()), (1, 0, unused.clone())]);
-    assert_matmul(&a, &b);
+    assert_matmul(Routes::AUTOMATIC, &a, &b);
     let rhs: FieldVec<_> = vec![x.clone(), unused.clone()].into();
     assert_eq!(a.matvec(&rhs).as_slice(), std::slice::from_ref(&product));
     let mut rhs = FieldMatrix::from_rows(vec![
