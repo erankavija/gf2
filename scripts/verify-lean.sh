@@ -143,6 +143,30 @@ LLBC_FILE_CODING="$REPO_ROOT/target/charon/gf2_coding.llbc"
 GENERATED_DIR="$(mktemp -d)"
 cargo_messages="$GENERATED_DIR/charon.jsonl"
 
+gate_commit=
+if [ "$mode" = check ] && [ "${JIT_GATE_KEY:-}" = verify-lean ]; then
+  gate_commit=$(git -C "$REPO_ROOT" rev-parse HEAD)
+fi
+inputs=$(list_inputs)
+# JIT records the gate verdict against the commit, while extraction reads disk.
+check_gate_inputs() {
+  if [ -z "$gate_commit" ]; then
+    return 0
+  fi
+  local dirty
+  local -a paths
+  mapfile -t paths <<< "$inputs"
+  dirty=$(
+    git --literal-pathspecs -C "$REPO_ROOT" diff --name-only --no-renames "$gate_commit" -- "${paths[@]}" &&
+    git --literal-pathspecs -C "$REPO_ROOT" ls-files --others --exclude-standard -- "${paths[@]}"
+  ) || return
+  if [ -n "$dirty" ]; then
+    printf '%s\n' "ERROR: verify-lean inputs differ from $gate_commit:" "$dirty" >&2
+    return 1
+  fi
+}
+check_gate_inputs
+
 echo "=== Step 1: Charon extraction (gf2-core) ==="
 mkdir -p "$(dirname "$LLBC_FILE")"
 rm -f "$LLBC_FILE" "$LLBC_FILE_ALGEBRA" "$LLBC_FILE_CODING"
@@ -286,7 +310,6 @@ echo "Charon extraction succeeded: $LLBC_FILE_CODING"
 
 # Cargo's top-level dep-info also includes transitive sources. Use the artifact
 # messages to locate the three files for these builds.
-inputs=$(list_inputs)
 python3 - "$REPO_ROOT" "$inputs" "$cargo_messages" <<'PY'
 import json
 import re
@@ -347,6 +370,7 @@ stamp_key() {
 if [ "$mode" = check ]; then
   checksum=$(stamp_key)
   if [ -f "$stamp" ] && [ "$(< "$stamp")" = "$checksum" ]; then
+    check_gate_inputs
     echo "Skipping Aeneas and lake because the inputs equal the last passing check."
     exit 0
   fi
@@ -524,7 +548,9 @@ fi
 "$REPO_ROOT/$LAKE_BUILD"
 
 if [ "$mode" = check ]; then
-  if final_checksum=$(stamp_key) && [ "$final_checksum" = "$checksum" ]; then
+  final_checksum=$(stamp_key) || final_checksum=
+  check_gate_inputs
+  if [ "$final_checksum" = "$checksum" ]; then
     printf '%s\n' "$checksum" > "$stamp"
   else
     echo "Inputs changed during the check."

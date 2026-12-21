@@ -103,7 +103,7 @@ class FreshExtractionTests(unittest.TestCase):
             subprocess.run(["git", "-C", root, *args], check=True, capture_output=True)
 
         def commit():
-            git("add", "proofs", "crates", "Cargo.toml")
+            git("add", "scripts", "proofs", "crates", "Cargo.toml")
             git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "extraction")
 
         def verify(*args, **env):
@@ -146,6 +146,40 @@ class FreshExtractionTests(unittest.TestCase):
             self.assertIn("Aeneas translation", result.stdout)
             self.assertIn("Lake ran", result.stdout)
             self.assertEqual(stamp.read_text(), before)
+
+    def test_gate_requires_clean_inputs_even_with_matching_stamp(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            verify, _, _ = self.verified_repository(root)
+            gate = {"JIT_GATE_KEY": "verify-lean"}
+            tests = root / "crates/gf2-core/tests"
+            tests.mkdir()
+            (tests / "integration.rs").touch()
+            result = verify(**gate)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Skipping Aeneas and lake", result.stdout)
+
+            for name in ("lib.rs", "extra.rs"):
+                with self.subTest(name=name):
+                    path = root / "crates/gf2-core/src" / name
+                    path.write_text("// edited\n")
+                    result = verify(**gate)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(path.relative_to(root).as_posix(), result.stderr)
+                    if name == "lib.rs":
+                        path.write_text("")
+
+    def test_gate_rechecks_inputs_after_lake(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            verify, _, stamp = self.verified_repository(root)
+            source = root / "crates/gf2-core/src/lib.rs"
+            stamp.unlink()
+            result = verify(JIT_GATE_KEY="verify-lean", EDIT_PROOF=str(source))
+            self.assertIn("Lake ran", result.stdout)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(source.relative_to(root).as_posix(), result.stderr)
+            self.assertFalse(stamp.exists())
 
     def test_changed_committed_extraction_forces_comparison(self):
         for restore_worktree in (False, True):
@@ -330,7 +364,6 @@ class FreshExtractionTests(unittest.TestCase):
             )
             result = verify("--regenerate")
             self.assertEqual(result.returncode, 0, result.stderr)
-            subprocess.run(["git", "-C", primary, "add", "scripts"], check=True, capture_output=True)
             commit()
             checkout = Path(directory) / "linked"
             subprocess.run(["git", "-C", primary, "worktree", "add", "--detach", checkout],

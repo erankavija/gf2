@@ -12,8 +12,8 @@ import tempfile
 
 from landing_gates_fixture import (
     DEFINITIONS, ISSUE, SOURCE_ISSUE, Harness, LeanRepository, attested, builtin, errored,
-    executed, expect, expect_status, fixture, gates_toml, latest, not_run, report, reply,
-    reused, run_id)
+    executed, expect, expect_lean_fallback, expect_status, fixture, gates_toml, latest, not_run,
+    report, reply, reused, run_id)
 from landing_gates import GitError, LEAN_CHECK, RunStatus, require_git_version
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "check-landed")
@@ -312,6 +312,31 @@ def lean_cases(lean):
     expect("linear landing", h.git("rev-parse", f"{second}^1") == first)
     expect_status("linear stale extraction", landed(), 1, "lean extraction: failed",
                   "Committed Lean extraction differs", absent=(NONE_JUDGED,))
+
+    # REQ-01, REQ-02: the issue's verify-lean verdict stands in for the check
+    # only when it passed at a commit with the landing's inputs.
+    no_tools = {"LEAN_TOOLS_DIR": h.store}
+    tip = lean.change(core, f"fix{tag}: change proven", True, parent=lean.base)
+    merged = h.merge(lean.base, tip, f"chore{tag}: merge proven")
+    h.git("branch", "-f", "main", merged)
+
+    def proven(run):
+        return lean.check(fixture({"att": attested(3), "verify-lean": run}, ref=ISSUE),
+                          env={**ISSUE_ENV, **no_tools})
+
+    expect_status("verify-lean verdict reused", proven(executed("verify-lean", tip, 5)), 0,
+                  LANDED, f"lean extraction: reused: verify-lean passed at {tip}",
+                  f"inputs identical at {merged}")
+    expect_status("verify-lean inputs differ", proven(executed("verify-lean", lean.base, 5)), 1,
+                  "lean extraction: failed", f"verify-lean passed at {lean.base}",
+                  f"differing inputs: {core}", "scripts/install-lean-tools.sh",
+                  absent=(LANDED, "lean extraction: reused"))
+    expect_lean_fallback(tip, merged, "not landed",
+                         lambda runs, history: lean.check(fixture(runs, history, ref=ISSUE),
+                                                          env=ISSUE_ENV))
+    expect_status("issue without verify-lean", landed(env=no_tools), 1,
+                  "lean extraction: failed", "no verify-lean gate",
+                  absent=(NONE_JUDGED, "lean extraction: reused"))
 
 
 def lean_batch_cases(lean, regenerate):
