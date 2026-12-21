@@ -497,7 +497,7 @@ class WitnessRun(unittest.TestCase):
         with (patch.object(os, "getloadavg", side_effect=[(v,) for v in [4, 1, 4, 1, 1, 1, 1]]),
               patch.object(count.time, "sleep"), patch.object(count, "check_exec"),
               patch.object(count, "slope", side_effect=range(12))):
-            rows = count.repetitions(args, None, None, None, False)
+            rows = count.repetitions(args, d37.EliminationPerfstat.parse("rref 8 2"), None, None, False)
         self.assertEqual([(r["base"], r["tip"], r["layout"], r["layout_tip"]) for r in rows],
                          [(4, 5, 6, 7), (9, 8, 11, 10)])
 
@@ -850,7 +850,7 @@ class WitnessRun(unittest.TestCase):
               patch.object(count, "perf_values", return_value={}),
               self.assertRaisesRegex(ValueError, "call-count difference")):
             (self.root / "perf.csv").touch()
-            count.slope(args, unit.twin, None, "base", self.root)
+            count.slope(args, unit.twin, None, "base", self.root, unit.windows[0])
 
     def test_elimination_units(self):
         for mode in ("rref", "rref-right", "invert", "rank", "solve", "ple", "ordered", "other"):
@@ -1039,7 +1039,7 @@ class WitnessRun(unittest.TestCase):
         self.assertIn("lack a completed reading", decide_only())
 
     @contextlib.contextmanager
-    def gfpn_fault_witness(self, fault_rate, invoked, *, faults_only=False):
+    def gfpn_fault_witness(self, fault_rate, invoked, *, faults_only=False, sample_calls=None):
         real_run = subprocess.run
         repeats = {}
 
@@ -1058,6 +1058,8 @@ class WitnessRun(unittest.TestCase):
             rep = repeats.get(key, 0)
             repeats[key] = rep + 1
             invoked.append(key)
+            if sample_calls:
+                calls = sample_calls(workers, padded, side, rep, calls)
             faults = fault_rate(workers, padded, side, rep)
             events = count.FAULT if faults_only else f"{count.IR},{count.FAULT}"
             self.assertEqual(cmd[cmd.index("-e") + 1], events)
@@ -1072,6 +1074,188 @@ class WitnessRun(unittest.TestCase):
               patch.object(subprocess, "check_output", witness),
               patch.object(os, "getloadavg", return_value=(0, 0, 0))):
             yield
+
+    def assert_window(self, record, window):
+        for rep in record["repetitions"]:
+            for side, slope in rep.items():
+                if side not in ("load", "repetition"):
+                    self.assertEqual([slope[end]["size"] for end in ("short", "long")], window)
+                    self.assertGreater(slope["long"]["calls"], slope["short"]["calls"])
+
+    def test_common_window_restarts_all_arms_layouts_and_repetitions(self):
+        self.witnesses()
+        first, second, *_ = d37.GfpnCompare.windows
+        # The second unpadded baseline launch is the one-core null.
+        for target in [(1, False, "base", 0), (1, False, "tip", 0), (1, False, "base", 1),
+                       (1, True, "base", 1), (6, True, "tip", 1)]:
+            with self.subTest(target=target):
+                self.counts = self.root / str(target)
+
+                def calls(workers, padded, side, rep, size):
+                    if (workers, padded, side, rep) == target and size == first[1]:
+                        return first[0]
+                    return size
+
+                def rate(workers, padded, side, rep):
+                    return 12 if workers == target[0] and side == "tip" else 10
+
+                with (self.gfpn_fault_witness(rate, [], sample_calls=calls),
+                      contextlib.redirect_stderr(io.StringIO()) as rejected):
+                    self.run_count()
+                _, one, many = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+                affected, other = (one, many) if target[0] == 1 else (many, one)
+                self.assert_window(affected, second)
+                self.assert_window(other, first)
+                self.assertEqual(affected["faults"]["verdict"], "rise")
+                self.assertEqual(many["instructions"], one["instructions"])
+                refusal = json.loads(rejected.getvalue())
+                self.assertEqual(refusal["unit"], affected["unit"])
+                self.assertEqual(refusal["window"], first)
+                last = refusal["repetitions"][-1]
+                self.assertEqual(last["load"], [0, 0])
+                self.assertTrue(any(pair["long"]["calls"] == pair["short"]["calls"]
+                                    for side, pair in last.items() if side != "load"))
+
+    def test_common_window_distinguishes_equal_length_endpoints(self):
+        self.witnesses()
+        self.units.write_text("field/op/n1 one-core\n")
+        first, second, third, fourth = d37.GfpnCompare.windows
+        self.assertEqual(len(str(third[1])), len(str(fourth[1])))
+
+        def calls(workers, padded, side, rep, size):
+            return 1 if size in (first[1], second[1]) or (size == third[1] and padded) else size
+
+        with (self.gfpn_fault_witness(lambda *args: 10, [], sample_calls=calls),
+              contextlib.redirect_stderr(io.StringIO())):
+            self.run_count()
+        _, one = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+        self.assert_window(one, fourth)
+
+    def test_common_window_exhaustion_and_resume(self):
+        self.witnesses()
+        windows = d37.GfpnCompare.windows
+        log = self.counts / "run.jsonl"
+
+        def calls(workers, padded, side, rep, size):
+            return 1 if workers == 6 and padded and side == "base" else size
+
+        with (self.gfpn_fault_witness(lambda *args: 10, [], sample_calls=calls),
+              contextlib.redirect_stderr(io.StringIO()) as rejected,
+              self.assertRaisesRegex(ValueError, "no common")):
+            self.run_count()
+        self.assertEqual([json.loads(line)["window"] for line in rejected.getvalue().splitlines()],
+                         windows)
+        prefix = log.read_bytes()
+        header, one = map(json.loads, prefix.splitlines())
+        self.assertEqual(header["windows_ms"], windows)
+        with self.assertRaisesRegex(ValueError, "configuration"):
+            self.run_count(d37.DEFAULT_DRIVER, "--reps", "3")
+        with (patch.dict(d37.GfpnCompare.count_config, windows_ms=windows[::-1]),
+              self.assertRaisesRegex(ValueError, "configuration")):
+            self.run_count()
+
+        def resume_calls(workers, padded, side, rep, size):
+            return 1 if size == windows[0][1] else size
+
+        invoked = []
+        with (self.gfpn_fault_witness(lambda *args: 10, invoked, sample_calls=resume_calls),
+              contextlib.redirect_stderr(io.StringIO())):
+            self.run_count()
+        self.assertEqual({workers for workers, *_ in invoked}, {6})
+        self.assertTrue(log.read_bytes().startswith(prefix))
+        many, = map(json.loads, log.read_bytes()[len(prefix):].splitlines())
+        self.assertEqual(many["source"], one["unit"])
+        self.assertEqual(many["fixture"], one["fixture"])
+        self.assert_window(many, windows[1])
+
+    def test_common_window_ignores_overloaded_repetition(self):
+        self.witnesses()
+        self.units.write_text("field/op/n1 one-core\n")
+        first = d37.GfpnCompare.windows[0]
+
+        def calls(workers, padded, side, rep, size):
+            return 1 if padded and rep == 0 else size
+
+        with (self.gfpn_fault_witness(lambda *args: 10, [], sample_calls=calls),
+              patch.object(os, "getloadavg", side_effect=[(v,) for v in (1, 24, 2, 3, 4, 5)]),
+              patch.object(count.time, "sleep")):
+            self.run_count()
+        _, one = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
+        self.assert_window(one, first)
+        self.assertEqual([rep["load"] for rep in one["repetitions"]], [[2, 3], [4, 5]])
+
+    def test_common_window_keeps_metadata_errors_fatal(self):
+        self.witnesses()
+        original = d37.exec_record
+
+        def mismatch(argv, env):
+            record = original(argv, env)
+            if d37.SIDE_DIRS["tip"] in argv[0].parts:
+                record["cwd"] = "/other"
+            return record
+
+        with (self.gfpn_fault_witness(lambda *args: 10, [], sample_calls=lambda *args: 1),
+              patch.object(d37, "exec_record", mismatch),
+              self.assertRaisesRegex(ValueError, "unequal witness exec")):
+            self.run_count()
+        self.assertEqual(len((self.counts / "run.jsonl").read_text().splitlines()), 1)
+
+    def test_common_window_rejects_environment_change_between_repetitions(self):
+        self.witnesses()
+        self.units.write_text("field/op/n1 one-core\n")
+        environments = iter(("first", "first", "other", "other"))
+
+        def load():
+            os.environ["D37_TEST_CHANGE"] = next(environments)
+            return (0,)
+
+        with (self.gfpn_fault_witness(lambda *args: 10, []),
+              patch.object(os, "getloadavg", load),
+              self.assertRaisesRegex(ValueError, "unequal witness exec")):
+            self.run_count()
+
+    def test_common_window_fill_pins_retained_repetitions(self):
+        self.witnesses()
+        self.units.write_text("field/op/n1 one-core\n")
+        first, second, third, fourth = d37.GfpnCompare.windows
+
+        def calls(workers, padded, side, rep, size):
+            return 1 if size in (first[1], second[1]) else size
+
+        with (self.gfpn_fault_witness(lambda *args: 10, [], sample_calls=calls),
+              contextlib.redirect_stderr(io.StringIO())):
+            self.run_count()
+        log = self.counts / "run.jsonl"
+        header, one = map(json.loads, log.read_text().splitlines())
+        del one["fault_layouts"]["padded"]
+        for side in count.PADDED.values():
+            del one["repetitions"][1][side]
+        log.write_text(json.dumps(header) + "\n" + json.dumps(one) + "\n")
+        prefix = log.read_bytes()
+
+        def fill(sample_calls=None):
+            invoked = []
+            with (self.gfpn_fault_witness(lambda *args: 10, invoked, faults_only=True,
+                                          sample_calls=sample_calls),
+                  contextlib.redirect_stderr(io.StringIO())):
+                self.run_count(d37.DEFAULT_DRIVER, "--fill-missing-faults")
+            return invoked
+
+        with self.assertRaisesRegex(ValueError, "no common"):
+            fill(lambda *args: args[-1] if args[-1] == fourth[1] else 1)
+        self.assertEqual(log.read_bytes(), prefix)
+        retained = one["repetitions"][0]["layout"]["long"]
+        retained["size"] = fourth[1]
+        log.write_text(json.dumps(header) + "\n" + json.dumps(one) + "\n")
+        with self.assertRaisesRegex(ValueError, "window"):
+            fill()
+        log.write_bytes(prefix)
+        with patch.dict(os.environ, D37_TEST_CHANGE="1"), self.assertRaisesRegex(ValueError, "unequal"):
+            fill()
+        self.assertEqual(fill(), [(1, True, side, size) for side in ("tip", "base") for size in third])
+        self.assertTrue(log.read_bytes().startswith(prefix))
+        supplement, = map(json.loads, log.read_bytes()[len(prefix):].splitlines())
+        self.assert_window(supplement, third)
 
     def test_padded_faults_select_each_budget_independently(self):
         self.witnesses()

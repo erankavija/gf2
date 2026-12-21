@@ -268,7 +268,11 @@ def perf_values(text, events=(IR, FAULT)):
     return result
 
 
-def slope(args, unit, fx, side, out, pad=0, *, events=(IR, FAULT)):
+def increasing_calls(pair):
+    return pair["long"]["calls"] > pair["short"]["calls"]
+
+
+def slope(args, unit, fx, side, out, window, pad=0, *, events=(IR, FAULT)):
     cpus, workers = unit.lane(args)
     env = dict(os.environ, LC_ALL="C", RAYON_NUM_THREADS=str(workers))
     arm = view(args, d37.arm_path(args.arms, side, 6), pad)
@@ -286,12 +290,15 @@ def slope(args, unit, fx, side, out, pad=0, *, events=(IR, FAULT)):
         return reading
 
     setup = dict(setup=measure(0)) if isinstance(unit, d37.Dense) else {}
-    for low, high in unit.windows:
-        short, long = measure(low), measure(high)
-        if long["calls"] > short["calls"]:
-            return dict(short=short, long=long, **setup,
-                        **{event: per_call(short, long, event) for event in events})
-    raise ValueError(f"{unit.key}: no call-count difference")
+    low, high = window
+    short, long = measure(low), measure(high)
+    pair = dict(short=short, long=long, **setup)
+    if increasing_calls(pair):
+        pair.update({event: per_call(short, long, event) for event in events})
+    elif not isinstance(unit, d37.GfpnCompare):
+        raise ValueError(f"{unit.key}: no call-count difference")
+    # Keep both endpoints for D-61 and load checks before rejecting a window.
+    return pair
 
 
 @contextmanager
@@ -301,11 +308,13 @@ def lane_lock(path):
         yield
 
 
-def check_exec(row):
+def check_exec(row, previous=None):
     ends = ("short", "long", "setup") if "setup" in row["base"] else ("short", "long")
     first = row["base"]["short"]["exec"]
     for end in ends:
         records = {side: r[end]["exec"] for side, r in row.items()}
+        if previous is not None:
+            records["previous"] = previous[end]["exec"]
         check_exec_records(records)
         if any(records["base"][k] != v for k, v in first.items() if k != "argv_bytes"):
             raise ValueError(f"unequal witness exec strings: {records}")
@@ -323,37 +332,75 @@ def check_exec_records(records):
             raise ValueError(f"unequal witness exec strings: {records}")
 
 
-def repetitions(args, unit, fx, out, null, *, missing_padded=None):
-    rows = []
-    indices = range(args.reps) if missing_padded is None else missing_padded
-    for i in indices:
+def retained_window(unit, rows):
+    def sizes(pair):
+        return [pair.get(end, {}).get("size") for end in ("short", "long")]
+
+    window = sizes(rows[0]["base"])
+    for row in rows:
+        pairs = {side: pair for side, pair in row.items() if side != "load"}
+        if window not in unit.windows or any(
+                sizes(pair) != window or not increasing_calls(pair) for pair in pairs.values()):
+            raise ValueError(f"{unit.key}: padded fill needs one declared window")
+        check_exec(pairs, rows[0]["base"])
+    return window
+
+
+def repetitions(args, unit, fx, out, null, *, missing_padded=None, retained=None):
+    gfpn = isinstance(unit, d37.GfpnCompare)
+
+    def collect(i, window, previous):
+        def read(side, pad=0):
+            events = (IR, FAULT) if missing_padded is None else (FAULT,)
+            return slope(args, unit, fx, side, out, window, pad, events=events)
+
         order = d37.SIDES if i % 2 == 0 else d37.SIDES[::-1]
         while True:
             with lane_lock(args.lock):
                 start = os.getloadavg()[0]
                 if start < args.load_max:
                     if missing_padded is None:
-                        row = {side: slope(args, unit, fx, side, out) for side in order}
+                        row = {side: read(side) for side in order}
                         if null:
-                            row["null"] = slope(args, unit, fx, "base", out)
+                            row["null"] = read("base")
                         for side in order:
-                            row[PADDED[side]] = slope(args, unit, fx, side, out, d37.LAYOUT_PAD)
+                            row[PADDED[side]] = read(side, d37.LAYOUT_PAD)
                         if null and isinstance(unit, d37.Dense):
-                            row["layout_null"] = slope(args, unit, fx, "base", out, d37.LAYOUT_PAD)
-                        check_exec(row)
+                            row["layout_null"] = read("base", d37.LAYOUT_PAD)
+                        check_exec(row, previous)
                     else:
-                        padded = {side: slope(args, unit, fx, side, out, d37.LAYOUT_PAD,
-                                              events=(FAULT,))
-                                  for side in order}
-                        check_exec(padded)
+                        padded = {side: read(side, d37.LAYOUT_PAD) for side in order}
                         row = {PADDED[side]: reading for side, reading in padded.items()}
-                        row["repetition"] = i
+                        if gfpn:
+                            check_exec(dict(base=retained[i]["base"], **row))
+                        else:
+                            check_exec(padded)
                     end = os.getloadavg()[0]
                     if end < args.load_max:
-                        rows.append(dict(row, load=[start, end]))
-                        break
+                        return row, [start, end]
             time.sleep(30)
-    return rows
+
+    indices = range(args.reps) if missing_padded is None else missing_padded
+    windows = unit.windows
+    if missing_padded is not None and gfpn:
+        windows = [retained_window(unit, retained)]
+    for window in windows:
+        rows = []
+        for i in indices:
+            previous = rows[0]["base"] if gfpn and rows and missing_padded is None else None
+            row, load = collect(i, window, previous)
+            viable = not gfpn or all(map(increasing_calls, row.values()))
+            if missing_padded is not None:
+                row["repetition"] = i
+            rows.append(dict(row, load=load))
+            if not viable:
+                rejected = dict(unit=unit.key, window=window, repetitions=rows,
+                                reason="non-increasing calls")
+                print(json.dumps(rejected, default=float), file=sys.stderr, flush=True)
+                break
+        else:
+            return rows
+    raise ValueError(f"{unit.key}: no common window with a positive call-count difference")
 
 
 def paired_layouts(args, unit, fx, out, bounds):
@@ -557,7 +604,8 @@ def fill_missing_faults(args, log, done):
         if fx and d37.fixture_record(unit, fx) != record["inputs"]:
             raise ValueError(f"{unit.key}: fixture changed since count")
         with tempfile.TemporaryDirectory(dir=args.out) as temp:
-            readings = repetitions(args, unit, fx, Path(temp), False, missing_padded=missing)
+            readings = repetitions(args, unit, fx, Path(temp), False, missing_padded=missing,
+                                   retained=rows)
         for rep in readings:
             short = rows[rep["repetition"]]["base"]
             padded = rep[PADDED["base"]]
