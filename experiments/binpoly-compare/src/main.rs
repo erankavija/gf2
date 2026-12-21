@@ -580,6 +580,9 @@ fn run(args: &[String]) -> Result<()> {
         "check": options.check,
         "workers": 1,
         "arms_tsv_sha256": Sha256Digest::of(arms_text.as_bytes()).as_str(),
+        // Compile and configure commands of the staged arms and the LTO NTL.
+        "stage_build_options": fs::read_to_string(Path::new(&options.stage).join("build-options.txt"))
+            .unwrap_or_else(|e| format!("unavailable: {e}")),
         "gap": gap_version(&options.experiment),
         "gap_sources": artifacts(&[
             options.experiment.join("ext/gap-arm.sh").to_string_lossy().into_owned(),

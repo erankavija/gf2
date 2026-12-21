@@ -83,7 +83,7 @@ fixtures, under `work/`. A `run` event carries the mode (`window` or
 `indication`) and the `RunRecord`. It also carries the configuration: every
 option, the digests of `arms.tsv`, the GAP sources, each staged executable and
 the FLINT, NTL, Givaro, OpenBLAS, GMP and gf2x libraries it loads, plus the GAP
-version text. A `call` event records the phase, order, arm, round, outcome,
+version text and the stage's `build-options.txt`. A `call` event records the phase, order, arm, round, outcome,
 time and coefficient digest. gf2's coefficients are kept in full. A `unit`
 event carries the medians, the denominator and the ratio. A rerun into the
 same directory skips the calls already logged and refuses a log of another
@@ -97,12 +97,15 @@ bash experiments/binpoly-compare/run.sh check charpoly 1024 --qualify 1,63,64,65
 bash experiments/binpoly-compare/run.sh window minpoly 4096
 ```
 
-`stage` builds the native arms into `$GF2_EXT_ROOT/8398f25e/stage` and writes
-`SHA256SUMS` and `versions.txt`. It builds against the system FLINT, NTL and
-FFLAS-FFPACK and against the native and native-LTO prefixes that
+`stage` builds the native arms into `$GF2_EXT_ROOT/8398f25e/stage`. It writes
+`SHA256SUMS`, `versions.txt` and `build-options.txt`, which records every compile
+and configure command. The arms link against the system FLINT, NTL and
+FFLAS-FFPACK, and against the native and native-LTO prefixes that
 [`stage-references.sh`](../gfpn-compare/ext/stage-references.sh) installs for
-@/issue/47c1538f. `ntl-native-lto` is built only when the native-LTO prefix
-provides NTL; otherwise its calls are recorded as `absent`. `window` runs the
+@/issue/47c1538f. That script builds no LTO NTL. When it is missing, `stage`
+builds one into `$GF2_EXT_ROOT/8398f25e/ntl-native-lto`. The source is the same
+NTL 11.6.0, configured like the native build, compiled with
+`-O3 -march=native -flto` and linked with `-flto`. `window` runs the
 timed unit under `ccx1-bench-flock.sh` inside a benchmark window, pinned to
 `GF2_CCX1_CPUS`; outside one, the output is a labelled indication. Output goes
 to `${BINPOLY_COMPARE_OUT:-$GF2_EXT_ROOT/8398f25e/runs}/<mode>/<op>-<order>/`.

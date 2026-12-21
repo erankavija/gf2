@@ -8,10 +8,13 @@
 #   run.sh window charpoly|minpoly ORDER [driver options]
 #
 # `stage` builds the native arms into BINPOLY_STAGE (default
-# $GF2_EXT_ROOT/8398f25e/stage) against the system FLINT, NTL and FFLAS-FFPACK
-# and the native and native-LTO prefixes that
+# $GF2_EXT_ROOT/8398f25e/stage). It links them against the system FLINT, NTL
+# and FFLAS-FFPACK and against the native and native-LTO prefixes that
 # experiments/gfpn-compare/ext/stage-references.sh installs under
-# $GF2_EXT_ROOT/47c1538f, then writes SHA256SUMS there.
+# $GF2_EXT_ROOT/47c1538f. That script builds no LTO NTL, so `stage` also
+# builds one from its NTL source into $GF2_EXT_ROOT/8398f25e/ntl-native-lto.
+# Every compile and configure command goes to build-options.txt, and the
+# executables' digests go to SHA256SUMS.
 # `check` runs the qualification orders and one call per arm at ORDER and logs
 # no time; the caller pins it. `window` builds the driver, then runs the
 # timed unit under ccx1-bench-flock.sh inside a benchmark window, pinned to
@@ -26,6 +29,32 @@ ext_root=${GF2_EXT_ROOT:-$(dirname "$(git -C "$here" rev-parse --path-format=abs
 stage=${BINPOLY_STAGE:-$ext_root/8398f25e/stage}
 action=${1:?usage: run.sh stage | check OP ORDER | window OP ORDER}
 
+# Runs a command and appends it to the build record `record`.
+logged() {
+    local file=${record:-$stage/build-options.txt}
+    printf 'cd %q && ' "$PWD" >>"$file"
+    printf '%q ' "$@" >>"$file"
+    printf '\n' >>"$file"
+    "$@"
+}
+
+# NTL 11.6.0, the pin stage-references.sh stages, configured like its native
+# build and compiled and linked with -flto.
+build_ntl_lto() (
+    local lto=$1 source=$2
+    test -d "$source" || { echo "missing NTL source $source" >&2; return 1; }
+    mkdir -p "$lto/build"
+    local record=$lto/build-options.txt
+    : >"$record"
+    if [[ ! -d $lto/build/ntl-11.6.0 ]]; then cp -a "$source" "$lto/build/ntl-11.6.0"; fi
+    cd "$lto/build/ntl-11.6.0/src"
+    logged ./configure "PREFIX=$lto/prefix" SHARED=on NATIVE=on NTL_GMP_LIP=on GMP_PREFIX=/usr \
+        NTL_GF2X_LIB=on GF2X_PREFIX=/usr NTL_THREADS=on NTL_THREAD_BOOST=on \
+        'CXXFLAGS=-O3 -march=native -flto' 'LDFLAGS=-flto'
+    logged make -j"${CARGO_BUILD_JOBS:-2}"
+    logged make install
+)
+
 build_native() {
     local name=$1 library=$2 prefix=$3 linked
     shift 3
@@ -34,7 +63,7 @@ build_native() {
         test -r "$prefix/lib/lib$library.so" || { echo "missing $prefix/lib/lib$library.so" >&2; return 1; }
         args+=(-isystem "$prefix/include" -L"$prefix/lib" "-Wl,-rpath,$prefix/lib")
     fi
-    "${CXX:-c++}" "${args[@]}" "$@" "$here/ext/binpoly_arm.cpp" -l"$library" -lgmp -lm -o "$stage/$name"
+    logged "${CXX:-c++}" "${args[@]}" "$@" "$here/ext/binpoly_arm.cpp" -l"$library" -lgmp -lm -o "$stage/$name"
     linked=$(ldd "$stage/$name" | awk -v lib="lib$library.so" 'index($1, lib) == 1 {print $3}')
     [[ $linked -ef $prefix/lib/lib$library.so ]] || { echo "$name links $linked" >&2; return 1; }
 }
@@ -42,6 +71,7 @@ build_native() {
 case "$action" in
 stage)
     mkdir -p "$stage"
+    : >"$stage/build-options.txt"
     system=$(pkg-config --variable=prefix flint)
     reference=$ext_root/47c1538f
     build_native flint-system flint "$system" -DUSE_FLINT
@@ -49,14 +79,15 @@ stage)
     build_native flint-native-lto flint "$reference/native-lto/prefix" -DUSE_FLINT
     build_native ntl-system ntl "$system" -DUSE_NTL
     build_native ntl-native ntl "$reference/native/prefix" -DUSE_NTL
-    if [[ -r $reference/native-lto/prefix/lib/libntl.so ]]; then
-        build_native ntl-native-lto ntl "$reference/native-lto/prefix" -DUSE_NTL
-    else
-        echo "no NTL in $reference/native-lto/prefix; ntl-native-lto stays absent" >&2
+    ntl_lto=$ext_root/8398f25e/ntl-native-lto
+    if [[ ! -r $ntl_lto/prefix/lib/libntl.so ]]; then
+        build_ntl_lto "$ntl_lto" "$reference/src/ntl-11.6.0"
     fi
+    cat "$ntl_lto/build-options.txt" >>"$stage/build-options.txt"
+    build_native ntl-native-lto ntl "$ntl_lto/prefix" -DUSE_NTL
     read -r -a ffpack <<<"$(pkg-config --cflags --libs fflas-ffpack givaro)"
     for carrier in float double int64_t int32_t; do
-        "${CXX:-c++}" -std=c++17 -O3 -march=native -fopenmp -DCARRIER="$carrier" \
+        logged "${CXX:-c++}" -std=c++17 -O3 -march=native -fopenmp -DCARRIER="$carrier" \
             "$here/ext/binpoly_arm.cpp" "${ffpack[@]}" -lopenblas -o "$stage/ffpack-$carrier"
     done
     {
@@ -64,7 +95,7 @@ stage)
             "fflas-ffpack $(pkg-config --modversion fflas-ffpack), givaro $(pkg-config --modversion givaro)," \
             "$(${CXX:-c++} --version | head -n 1)"
     } >"$stage/versions.txt"
-    (cd "$stage" && sha256sum -- flint-* ntl-* ffpack-* >SHA256SUMS)
+    (cd "$stage" && sha256sum -- flint-* ntl-* ffpack-* "$ntl_lto"/prefix/lib/libntl.so.* >SHA256SUMS)
     cat "$stage/versions.txt" "$stage/SHA256SUMS"
     ;;
 check | window)
