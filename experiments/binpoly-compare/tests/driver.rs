@@ -37,7 +37,15 @@ fn run(experiment: &Path, out: &Path, extra: &[&str]) -> Output {
             "--qualify",
             "3",
         ])
-        .args(["--rounds", "2", "--bound-s", "2", "--stage"])
+        .args([
+            "--rounds",
+            "2",
+            "--bound-s",
+            "2",
+            "--qualify-bound-s",
+            "2",
+            "--stage",
+        ])
         .arg(experiment)
         .arg("--experiment")
         .arg(experiment)

@@ -1,7 +1,7 @@
 //! `binpoly-compare fixture <n> [<seed>]` writes a fixture to stdout.
 //! `binpoly-compare arm <operation> <fixture>` is the gf2 arm.
 //! `binpoly-compare run --operation OP --order N --stage DIR --experiment DIR
-//! --out DIR [--bound-s S] [--rounds R] [--repeat-within F] [--qualify LIST]
+//! --out DIR [--bound-s S] [--qualify-bound-s S] [--rounds R] [--repeat-within F] [--qualify LIST]
 //! [--seed S] [--check]` qualifies and times one unit; see the README.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -91,6 +91,7 @@ struct Options {
     experiment: PathBuf,
     out: PathBuf,
     bound_s: u64,
+    qualify_bound_s: u64,
     rounds: usize,
     repeat_within: f64,
     qualify: Vec<usize>,
@@ -114,6 +115,7 @@ fn options(args: &[String]) -> Result<Options> {
             "--experiment",
             "--out",
             "--bound-s",
+            "--qualify-bound-s",
             "--rounds",
             "--repeat-within",
             "--qualify",
@@ -152,6 +154,7 @@ fn options(args: &[String]) -> Result<Options> {
         experiment: fs::canonicalize(required("--experiment")?)?,
         out: PathBuf::from(required("--out")?),
         bound_s: get("--bound-s", "600").parse()?,
+        qualify_bound_s: get("--qualify-bound-s", "20").parse()?,
         rounds: if check { 1 } else { rounds },
         repeat_within: get("--repeat-within", "2").parse()?,
         qualify,
@@ -348,8 +351,13 @@ impl Unit {
         let key = (phase, n, self.runners[index].name.clone(), round);
         if !self.calls.contains_key(&key) {
             let o = &self.options;
+            let bound_s = if phase == Phase::Qualify {
+                o.qualify_bound_s
+            } else {
+                o.bound_s
+            };
             let (outcome, reply) =
-                self.runners[index].call(o.operation, fixture, n, o.bound_s, anchor)?;
+                self.runners[index].call(o.operation, fixture, n, bound_s, anchor)?;
             self.record(key.clone(), outcome, reply)?;
         }
         let (outcome, _, stored) = &self.calls[&key];
@@ -565,6 +573,7 @@ fn run(args: &[String]) -> Result<()> {
         "seed": options.seed,
         "fixture": "row-major low bits of SplitMix64",
         "bound_s": options.bound_s,
+        "qualify_bound_s": options.qualify_bound_s,
         "rounds": options.rounds,
         "repeat_within": options.repeat_within,
         "qualify": options.qualify,

@@ -58,8 +58,9 @@ input as `const`, and GAP's input matrix is immutable. Every arm runs with
    `--rounds` (default 5), time gf2 and each reference whose first-round time is
    within `--repeat-within` (default 2) of the fastest reference's. Round `r`
    rotates the arm list left by `r`.
-4. Each call runs under `timeout` with the per-call bound `--bound-s` (default
-   600). The outcome is `match`, `mismatch` (with the first differing
+4. Each call runs under `timeout`. The per-call bound is `--qualify-bound-s`
+   (default 20) at the qualification orders and `--bound-s` (default 600) at the
+   unit's order. Some excluded configurations hang at the qualification orders. The outcome is `match`, `mismatch` (with the first differing
    coefficient), `absent` (executable not staged), `timeout`, `crash` (exit
    status or signal and the last standard-error line) or `invalid` (a reply that
    violates the protocol). Only `match` calls contribute times. Each
