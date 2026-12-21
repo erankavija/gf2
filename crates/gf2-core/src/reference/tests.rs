@@ -11,15 +11,12 @@ use crate::field::ConstField;
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
 use crate::tuning::{self, CoreSelectors, CoreTuning};
+use crate::{carrier_families as carriers, core_tuning as support};
 
 #[path = "../../tests/support/byte_products.rs"]
 mod byte_products;
-#[path = "../../tests/support/carrier_families.rs"]
-mod carriers;
 #[path = "../../tests/common/mod.rs"]
 mod common;
-#[path = "../../tests/support/core_tuning.rs"]
-mod support;
 #[path = "../../tests/common/tower_presentations.rs"]
 #[allow(dead_code)]
 mod tower_presentations;

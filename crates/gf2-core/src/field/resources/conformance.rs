@@ -1,13 +1,6 @@
 //! Shared resource-policy contract over compile-time and runtime carriers.
 
-#[path = "../../../tests/support/carrier_families.rs"]
-mod carrier_families;
 mod operations;
-
-mod support {
-    use crate as gf2_core;
-    include!("../../../tests/support/core_tuning.rs");
-}
 
 use super::byte::byte_table_bound;
 use super::observation::{take_table_observations, TableCounts, TableKind, TableObservations};
@@ -26,6 +19,7 @@ use crate::gf2m::{
     Poly11b, Poly11d, ScalarDispatch,
 };
 use crate::reference::Routes;
+use crate::{carrier_families, core_tuning as support};
 use operations::{Check, Family, Operations};
 use proptest::strategy::Strategy;
 use rayon::ThreadPoolBuilder;

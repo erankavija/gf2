@@ -15,6 +15,13 @@
 #[cfg(test)]
 extern crate self as gf2_core;
 
+#[cfg(test)]
+#[path = "../tests/support/carrier_families.rs"]
+mod carrier_families;
+#[cfg(test)]
+#[path = "../tests/support/core_tuning.rs"]
+mod core_tuning;
+
 pub mod alg;
 pub mod bitpoly;
 mod bitslice;
