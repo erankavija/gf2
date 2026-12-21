@@ -71,6 +71,7 @@ fn assert_decline_leaves_output<const N: usize, Cfg: Gf2mWideConfig<N>>(
     for lend in [false, true] {
         let mut out = [value];
         assert!(!Gf2mWide::try_simd_gemm_row_major(
+            gf2_core::reference::Routes::AUTOMATIC,
             &[value],
             &[value],
             m,

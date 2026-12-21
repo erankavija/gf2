@@ -186,7 +186,7 @@ fn batch_products_conformance<F: ConstField>(element: impl Fn(u64) -> F) {
         let factor = element(211);
         let expected: Vec<_> = y.iter().zip(&x).map(|(y, x)| *y + factor * *x).collect();
         assert!(
-            F::try_simd_axpy(&mut y, &factor, &x),
+            F::try_simd_axpy(gf2_core::reference::Routes::AUTOMATIC, &mut y, &factor, &x),
             "carrier declined the base-kernel batch"
         );
         assert_eq!(y, expected);
@@ -216,10 +216,16 @@ fn batched_products_preserve_scalar_output() {
 fn declining_base_hooks() {
     const P: u64 = (1 << 61) - 1;
     let mut y = [Fp::<P>::one()];
-    assert!(!Fp::try_simd_axpy(&mut y, &Fp::one(), &[Fp::one()]));
+    assert!(!Fp::try_simd_axpy(
+        gf2_core::reference::Routes::AUTOMATIC,
+        &mut y,
+        &Fp::one(),
+        &[Fp::one()]
+    ));
     let mut part = Default::default();
     for lend in [false, true] {
         assert!(!Fp::try_simd_gemm_classical(
+            gf2_core::reference::Routes::AUTOMATIC,
             &[Fp::one()],
             &[Fp::one()],
             1,
@@ -236,6 +242,7 @@ fn declining_base_hooks() {
     let before = declined;
     let factor = ConstQuotient::<2, Quadratic<P>>::new([Fp::new(4), Fp::new(5)]);
     assert!(!ConstQuotient::try_simd_axpy(
+        gf2_core::reference::Routes::AUTOMATIC,
         &mut declined,
         &factor,
         &before
@@ -355,7 +362,12 @@ impl<F: FiniteField> FiniteField for Observed<F> {
     fn reduce_product_sum_wide(wide: &Self::Wide) -> Self {
         Self(F::reduce_product_sum_wide(wide))
     }
-    fn try_simd_axpy(_y: &mut [Self], _a: &Self, _x: &[Self]) -> bool {
+    fn try_simd_axpy(
+        _: gf2_core::reference::Routes,
+        _y: &mut [Self],
+        _a: &Self,
+        _x: &[Self],
+    ) -> bool {
         BATCH_OFFERS.with(|offers| offers.set(offers.get() + 1));
         false
     }

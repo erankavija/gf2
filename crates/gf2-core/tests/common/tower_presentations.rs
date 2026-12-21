@@ -8,7 +8,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn record_selection(flat: bool) {
+pub(super) fn record_selection(flat: bool) {
     let (calls, selected) = SELECTIONS.get();
     SELECTIONS.set((calls + 1, selected + usize::from(flat)));
 }

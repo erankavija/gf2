@@ -3,19 +3,20 @@
 use super::matrix::FieldMatrix;
 use super::packed_powers::{PackedLanes, PackedPowers};
 use super::panel_gemm::{
-    base_product_count, panel_route, PanelCarrier, PanelRoute, PanelThreshold,
+    base_product_count, panel_route_with_policy, PanelCarrier, PanelRoute, PanelThreshold,
 };
 use super::sparse_matrix::{csr_matvec, SparseFieldMatrix};
 use super::FieldVec;
 use super::{ConstField, FiniteField, PresentationCoordinates};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
+use crate::reference::{Routes, TowerPresentation};
 use crate::tuning::{self, TowerFlatRoute};
 use std::sync::Arc;
 
-/// Work and conversion volume at a tower operation's outer boundary.
+/// Work, conversion volume and route choices at a tower operation's outer boundary.
 #[derive(Clone, Copy)]
-pub struct FlatShape(ProductWork);
+pub struct FlatShape(ProductWork, Routes);
 
 #[derive(Clone, Copy)]
 enum ProductWork {
@@ -35,15 +36,20 @@ fn sparse_table_fits<F: FiniteField>(field: &F) -> bool {
 }
 
 impl FlatShape {
-    pub(super) fn gemm(m: usize, k: usize, n: usize) -> Self {
-        Self(ProductWork::Gemm(m, k, n))
+    pub(super) fn gemm(choice: Routes, m: usize, k: usize, n: usize) -> Self {
+        Self(ProductWork::Gemm(m, k, n), choice)
     }
 
-    pub(super) fn sparse(products: usize, elements: usize) -> Self {
-        Self(ProductWork::Sparse { products, elements })
+    pub(super) fn sparse(choice: Routes, products: usize, elements: usize) -> Self {
+        Self(ProductWork::Sparse { products, elements }, choice)
     }
 
-    pub(super) fn sparse_elimination(entries: usize, rows: usize, cols: usize) -> Self {
+    pub(super) fn sparse_elimination(
+        choice: Routes,
+        entries: usize,
+        rows: usize,
+        cols: usize,
+    ) -> Self {
         let width = entries / rows.max(1);
         // Overlapping pivot rows with more than two terms can grow on substitution.
         // In a wide matrix their reduced tails can span all the free columns.
@@ -52,7 +58,7 @@ impl FlatShape {
         } else {
             width
         };
-        Self(ProductWork::SparseElimination { entries, width })
+        Self(ProductWork::SparseElimination { entries, width }, choice)
     }
 
     fn conversion_budget<T: PanelCarrier, F: PanelCarrier>(self, tower: &T, flat: &F) -> usize {
@@ -72,11 +78,19 @@ impl FlatShape {
                     base_products,
                     concurrent,
                     ..
-                } = panel_route(flat, m, k, n, PanelThreshold::Structural)
+                } = panel_route_with_policy(
+                    self.1,
+                    flat,
+                    m,
+                    k,
+                    n,
+                    PanelThreshold::Structural,
+                    false,
+                )
                 else {
                     return 0;
                 };
-                let lanes = F::Base::gemm_capability(m, k, n).lane_width.max(1);
+                let lanes = F::Base::gemm_capability(self.1, m, k, n).lane_width.max(1);
                 let kernel_work = volume.saturating_mul(base_products) / lanes;
                 let work = if let (
                     false,
@@ -87,7 +101,15 @@ impl FlatShape {
                     },
                 ) = (
                     concurrent,
-                    panel_route(tower, m, k, n, PanelThreshold::Structural),
+                    panel_route_with_policy(
+                        self.1,
+                        tower,
+                        m,
+                        k,
+                        n,
+                        PanelThreshold::Structural,
+                        false,
+                    ),
                 ) {
                     // Serial flattening saves intermediate coefficient gathers and
                     // only the base GEMMs eliminated by changing the factorization.
@@ -137,7 +159,7 @@ pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
         FieldMatrix::from_row_major(m, n, self.leave(matrix.into_row_major().into()).into())
     }
 
-    fn gemm(&self, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T>;
+    fn gemm(&self, choice: Routes, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T>;
 
     fn packed_csr_product(
         &self,
@@ -272,7 +294,11 @@ impl<const P: u64, const D: usize> Basis<P, D> {
         })
     }
 
-    fn build<T: ConstField>(generator: T, codec: &impl PresentationCoordinates<T>) -> Self {
+    fn build<T: ConstField>(
+        choice: Routes,
+        generator: T,
+        codec: &impl PresentationCoordinates<T>,
+    ) -> Self {
         let mut powers = FieldMatrix::new(D, D, Fp::zero());
         let mut power = T::one();
         let mut digits = [Fp::zero(); D];
@@ -285,7 +311,9 @@ impl<const P: u64, const D: usize> Basis<P, D> {
             }
             power = power * generator;
         }
-        let inverse = powers.inv().expect("flat generator must span the tower");
+        let inverse = powers
+            .inv_dispatch(choice)
+            .expect("flat generator must span the tower");
         codec
             .encode_prime::<P, D>(&power, &mut digits)
             .expect("same presentation");
@@ -331,14 +359,14 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
         )
     }
 
-    fn gemm(&self, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T> {
+    fn gemm(&self, choice: Routes, a: &FieldMatrix<T>, b: &FieldMatrix<T>) -> FieldMatrix<T> {
         let zero = ConstQuotient::<D, C>::zero();
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
         if let (LinearMap::Permutation(enter), LinearMap::Permutation(leave)) =
             (&self.enter, &self.leave)
         {
             if let PanelRoute::Panels { algorithm, .. } =
-                panel_route(&zero, m, k, n, PanelThreshold::Structural)
+                panel_route_with_policy(choice, &zero, m, k, n, PanelThreshold::Structural, false)
             {
                 assert_eq!(k, b.rows(), "gemm: inner dimensions must match");
                 let witness = T::zero();
@@ -360,6 +388,7 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                 super::panel_gemm::with_panel_parts::<Fp<P>, _>(|workspace| {
                     workspace.set_algorithm(Some(algorithm));
                     super::panel_gemm::panel_product(
+                        choice,
                         &zero,
                         (m, k, n),
                         (workspace, None),
@@ -382,10 +411,10 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                 return FieldMatrix::from_row_major(m, n, result.into());
             }
         }
-        self.leave_matrix(super::matrix::gemm_native::<ConstQuotient<D, C>>(
-            &a.map_entries(|v| self.enter(v)),
-            &b.map_entries(|v| self.enter(v)),
-        ))
+        let enter = |v: &[T]| <Self as BasisConversion<T, ConstQuotient<D, C>>>::enter(self, v);
+        let product =
+            super::matrix::gemm_native(choice, &a.map_entries(enter), &b.map_entries(enter));
+        <Self as BasisConversion<T, ConstQuotient<D, C>>>::leave_matrix(self, product)
     }
 
     fn packed_csr_product(
@@ -436,17 +465,25 @@ where
 {
     /// Selects this compiled flat carrier in a tower configuration's presentation hook.
     /// `generator` is the tower element corresponding to the flat indeterminate.
-    /// The selected operation owns its power basis and inverse.
+    /// The selected operation owns its power basis and inverse. An unavailable
+    /// coordinate map declines even when [`TowerPresentation::Flat`] skips the
+    /// shape and budget checks. Preparation takes O(d³) field operations
+    /// and O(d²) space at degree d.
     ///
     /// # Panics
-    /// Panics if the generator does not span the tower or its minimal polynomial
-    /// differs from this carrier's modulus.
+    /// When preparation is attempted, panics for mismatched characteristic
+    /// or degree, a generator that fails to span the tower, or a minimal
+    /// polynomial different from this carrier's modulus.
     #[inline(always)]
     pub fn for_tower<T: ConstField + PanelCarrier>(
         shape: FlatShape,
         generator: T,
     ) -> Option<FlatPresentation<T, Self>> {
-        let policy = TowerFlatRoute::active();
+        let policy = match shape.1.tower {
+            TowerPresentation::Automatic => TowerFlatRoute::active(),
+            TowerPresentation::Flat => TowerFlatRoute::Flat,
+            TowerPresentation::Native => TowerFlatRoute::Native,
+        };
         let square = D.saturating_mul(D);
         if policy == TowerFlatRoute::Native {
             return None;
@@ -486,7 +523,7 @@ where
         let codec = generator.presentation_coordinates()?;
         assert_eq!((codec.characteristic(), codec.degree()), (P, D));
         let basis = Basis::<P, D>::interleaved(generator)
-            .unwrap_or_else(|| Basis::build(generator, &codec));
+            .unwrap_or_else(|| Basis::build(shape.1, generator, &codec));
         assert_eq!(
             basis.modulus,
             C::MODULUS,
@@ -502,13 +539,17 @@ where
 impl<F: FiniteField> FieldMatrix<F> {
     pub(super) fn flat_elimination(
         &self,
+        choice: Routes,
         output: usize,
     ) -> Option<FlatPresentation<F, impl FiniteField>> {
         let entries = self.as_data_slice().len();
-        F::flat_presentation(FlatShape(ProductWork::Elimination {
-            products: entries.saturating_mul(self.rows().min(self.cols())),
-            elements: entries.saturating_add(output),
-        }))
+        F::flat_presentation(FlatShape(
+            ProductWork::Elimination {
+                products: entries.saturating_mul(self.rows().min(self.cols())),
+                elements: entries.saturating_add(output),
+            },
+            choice,
+        ))
     }
 
     pub(super) fn map_entries<G: FiniteField>(
@@ -533,7 +574,75 @@ mod tests {
     fn basis<const A: u64>(sign: u64) -> Basis<7, 2> {
         let generator = QuadraticExt::<Quadratic<A>>::new(Fp::zero(), Fp::new(sign));
         let codec = generator.presentation_coordinates().unwrap();
-        Basis::build(generator, &codec)
+        Basis::build(Routes::AUTOMATIC, generator, &codec)
+    }
+
+    #[test]
+    fn unavailable_coordinates_decline_but_invalid_declarations_panic_on_preparation() {
+        use crate::field::batch_ops::OpCount;
+
+        struct Opaque;
+        impl ExtConfig for Opaque {
+            type BaseField = OpCount;
+            const NON_RESIDUE: OpCount = OpCount::new(3);
+        }
+
+        struct Flat<const P: u64, const D: usize, const A: u64>;
+        impl<const P: u64, const D: usize, const A: u64> ConstQuotientConfig<D> for Flat<P, D, A> {
+            type BaseField = Fp<P>;
+            const MODULUS: [Fp<P>; D] = {
+                let mut c = [Fp::new(0); D];
+                c[0] = Fp::new(A);
+                c
+            };
+        }
+
+        fn check(choice: Routes) {
+            let shape = FlatShape(
+                ProductWork::Elimination {
+                    products: 1024,
+                    elements: 1,
+                },
+                choice,
+            );
+            // The same x² − 3 over Fp<65537> on both sides, with the
+            // coordinate hook left at its declining default on OpCount.
+            let opaque = QuadraticExt::<Opaque>::new(OpCount::zero(), OpCount::one());
+            type Matching = ConstQuotient<2, Flat<65537, 2, 65534>>;
+            assert!(opaque.presentation_coordinates().is_none());
+            assert!(Matching::for_tower(shape, opaque).is_none());
+
+            type T = QuadraticExt<Quadratic<6>>;
+            let z = T::new(Fp::zero(), Fp::one());
+            type Good = ConstQuotient<2, Flat<7, 2, 1>>;
+            assert!(Good::for_tower(shape, z).is_some());
+            assert!(std::panic::catch_unwind(|| Good::for_tower(shape, T::one())).is_err());
+            assert!(
+                std::panic::catch_unwind(|| ConstQuotient::<2, Flat<7, 2, 2>>::for_tower(shape, z))
+                    .is_err()
+            );
+            assert!(
+                std::panic::catch_unwind(|| ConstQuotient::<2, Flat<5, 2, 2>>::for_tower(shape, z))
+                    .is_err()
+            );
+            assert!(
+                std::panic::catch_unwind(|| ConstQuotient::<3, Flat<7, 3, 4>>::for_tower(shape, z))
+                    .is_err()
+            );
+        }
+        check(Routes::AUTOMATIC);
+        check(Routes::AUTOMATIC.with_tower(TowerPresentation::Flat));
+        let shape = FlatShape::gemm(
+            Routes::AUTOMATIC.with_tower(TowerPresentation::Native),
+            64,
+            64,
+            64,
+        );
+        assert!(ConstQuotient::<2, Flat<7, 2, 1>>::for_tower(
+            shape,
+            QuadraticExt::<Quadratic<6>>::one()
+        )
+        .is_none());
     }
 
     #[test]
@@ -583,7 +692,10 @@ mod tests {
                 crate::field::matrix::gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
             super::super::matrix::each_gemm_loan(|| {
                 let actual = <Basis<5, 4> as BasisConversion<F, ConstQuotient<4, Flat>>>::gemm(
-                    &basis, &a, &b,
+                    &basis,
+                    Routes::AUTOMATIC,
+                    &a,
+                    &b,
                 );
                 assert_eq!(actual, expected);
             });

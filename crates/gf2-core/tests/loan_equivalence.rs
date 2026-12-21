@@ -49,12 +49,14 @@ fn check<F: FiniteField + FieldIdentity + std::fmt::Debug>(zero: F) {
         };
         let [mut without, mut with] = [c.clone(), c.clone()];
         let accepted_without = F::try_simd_schur_update(
+            gf2_core::reference::Routes::AUTOMATIC,
             &a.submat(.., ..),
             &b.submat(.., ..),
             &mut without.submat_mut(.., ..),
             None,
         );
         let accepted_with = F::try_simd_schur_update(
+            gf2_core::reference::Routes::AUTOMATIC,
             &a.submat(.., ..),
             &b.submat(.., ..),
             &mut with.submat_mut(.., ..),

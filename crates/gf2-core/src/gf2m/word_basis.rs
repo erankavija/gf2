@@ -5,6 +5,7 @@
 use crate::field::charpoly::reduce_with_pivot_inverses;
 use crate::field::matrix::BasisReducer;
 use crate::field::{FieldVec, FiniteField};
+use crate::reference::Routes;
 use gf2_kernels_simd::gf2m::WordDot;
 
 /// The word view of a one-word binary carrier.
@@ -17,6 +18,7 @@ pub(crate) struct WordCarrier<F> {
 }
 
 pub(crate) struct WordBasis<F: FiniteField> {
+    choice: Routes,
     carrier: WordCarrier<F>,
     columns: Vec<FieldVec<F>>,
     /// The first nonzero row of each column.
@@ -25,8 +27,9 @@ pub(crate) struct WordBasis<F: FiniteField> {
 }
 
 impl<F: FiniteField> WordBasis<F> {
-    pub(crate) fn new(carrier: WordCarrier<F>) -> Self {
+    pub(crate) fn new(choice: Routes, carrier: WordCarrier<F>) -> Self {
         Self {
+            choice,
             carrier,
             columns: Vec::new(),
             first: Vec::new(),
@@ -57,8 +60,13 @@ impl<F: FiniteField> BasisReducer<F> for WordBasis<F> {
         let WordCarrier { dot, word, element } = self.carrier;
         let Some((context, dot)) = v.first().and_then(|x| Some((x, dot(x)?))) else {
             let inverses: Option<Vec<F>> = self.pivot_inverses.iter().cloned().collect();
-            let (residual, coeffs) =
-                reduce_with_pivot_inverses(v, &self.columns, pivot_row_of_col, inverses.as_deref());
+            let (residual, coeffs) = reduce_with_pivot_inverses(
+                self.choice,
+                v,
+                &self.columns,
+                pivot_row_of_col,
+                inverses.as_deref(),
+            );
             return (residual.into(), coeffs);
         };
         let mut sums: Vec<u128> = v.iter().map(|x| u128::from(word(x))).collect();

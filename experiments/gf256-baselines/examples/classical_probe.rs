@@ -173,7 +173,9 @@ fn check_probe_consumers<F: FiniteField>(
     let mut solve_panels = [None; 2];
     for enabled in [false, true] {
         with_gf256_classical_for_test(enabled, || {
-            let cap = a.get(0, 0).gemm_capability_for(n, n, cols);
+            let cap =
+                a.get(0, 0)
+                    .gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC, n, n, cols);
             assert!(!cap.panels);
             assert_eq!(cap.lane_width, 1);
             assert_eq!(cap.classical, enabled);
@@ -379,13 +381,13 @@ fn main() {
         assert!(
             element_field(POLY_11B)
                 .element(1)
-                .gemm_capability_for(0, 0, 0)
+                .gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC, 0, 0, 0)
                 .classical,
             "the candidate requires a vector byte-product backend"
         );
         println!(
             "mode=window backend_classical={} panel_rows={panel} trsm_min_dim={} fused_min_volume={} packed_log_table_bytes={} ple_panel_width={panel_width} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
-            element_field(POLY_11B).element(1).gemm_capability_for(0,0,0).classical,
+            element_field(POLY_11B).element(1).gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC,0,0,0).classical,
             active.triangular().trsm_blocked_min_dim(),
             active.gemm().axpy_fast_path_min_volume(),
             active.extension_field().log_table_bytes()

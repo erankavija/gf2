@@ -1,8 +1,9 @@
 //! Scoped algorithm choices for tests and comparisons.
 //!
 //! A forced route bypasses automatic selection while preserving its result.
-//! Choices apply only to calls through the [view](Routes::on). They do not
-//! change tuning profiles or the execution of other calls.
+//! Pass [`Routes`] to a free function here, [borrow](Routes::on) a matrix or
+//! [move](Routes::own) it into a consuming call. The same choices apply
+//! throughout nested operations. Other calls and tuning profiles are unaffected.
 //!
 //! Named reference algorithms also include
 //! [Keller–Gehrig](crate::field::matrix::FieldMatrix::charpoly_keller_gehrig)
@@ -13,7 +14,53 @@
 //! [subproduct evaluation](crate::field::poly::batch_evaluate_subproduct) and
 //! [Horner evaluation](crate::field::FieldPoly::eval_batch).
 
-use crate::field::{sparse_matrix::SparseFieldMatrix, FiniteField};
+use crate::field::{
+    matrix::{self, FieldMatrix, MatView, MatViewMut},
+    ple::Ple,
+    sparse_matrix::SparseFieldMatrix,
+    triangular, FieldPoly, FieldVec, FiniteField,
+};
+
+/// Presentation of a tower matrix operation. For tests and comparisons,
+/// bypass automatic selection while preserving the field result.
+/// Conversion costs O(d) coordinate moves per entry for a permutation
+/// and O(d²) prime operations per entry for a general basis at degree d.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TowerPresentation {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Recurse in the tower's own basis.
+    Native,
+    /// Skip the shape and conversion budget tests. A carrier without a
+    /// configured, usable flat map still runs in its own basis.
+    Flat,
+}
+
+/// Reduction of an owned Karatsuba panel product. For tests and comparisons,
+/// bypass automatic selection with the same result and O(d²) base operations
+/// per output entry at relative degree d.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KaratsubaFold {
+    /// Follow ordinary dispatch, using signed additions when eligible by default.
+    #[default]
+    Automatic,
+    /// Reduce by general multiply-adds, even for signed moduli. This
+    /// leaves panel admission and the Karatsuba threshold unchanged.
+    General,
+}
+
+/// Whole products over odd byte primes. For tests and comparisons, bypass
+/// automatic scalar selection while preserving the result and O(m·k·n) work.
+/// Vector kernels retain priority.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BytePrimeKernel {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Use the integer register block in place of packed scalar dots.
+    PortableRegisterBlock,
+}
 
 /// Sparse multiplication algorithm in the presentation selected by
 /// [`SparseFieldMatrix::matmul`], including a flat tower presentation.
@@ -45,6 +92,9 @@ pub enum PivotWindow {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Routes {
+    pub(crate) tower: TowerPresentation,
+    pub(crate) karatsuba_fold: KaratsubaFold,
+    pub(crate) byte_prime_kernel: BytePrimeKernel,
     pub(crate) sparse_product: SparseProduct,
     pub(crate) pivot_window: PivotWindow,
 }
@@ -52,9 +102,33 @@ pub struct Routes {
 impl Routes {
     /// Reproduce the ordinary methods without forcing any algorithm.
     pub const AUTOMATIC: Self = Self {
+        tower: TowerPresentation::Automatic,
+        karatsuba_fold: KaratsubaFold::Automatic,
+        byte_prime_kernel: BytePrimeKernel::Automatic,
         sparse_product: SparseProduct::Automatic,
         pivot_window: PivotWindow::Automatic,
     };
+
+    /// Select the tower presentation, including nested products.
+    #[must_use]
+    pub const fn with_tower(mut self, route: TowerPresentation) -> Self {
+        self.tower = route;
+        self
+    }
+
+    /// Select the owned Karatsuba fold, including nested products.
+    #[must_use]
+    pub const fn with_karatsuba_fold(mut self, route: KaratsubaFold) -> Self {
+        self.karatsuba_fold = route;
+        self
+    }
+
+    /// Select the scalar kernel for byte primes, including nested products.
+    #[must_use]
+    pub const fn with_byte_prime_kernel(mut self, route: BytePrimeKernel) -> Self {
+        self.byte_prime_kernel = route;
+        self
+    }
 
     /// Select the sparse-times-sparse product algorithm.
     #[must_use]
@@ -68,6 +142,14 @@ impl Routes {
     pub const fn with_pivot_window(mut self, window: PivotWindow) -> Self {
         self.pivot_window = window;
         self
+    }
+
+    /// Move a matrix into a view for consuming operations without a clone.
+    pub fn own<M>(self, matrix: M) -> Owned<M> {
+        Owned {
+            matrix,
+            routes: self,
+        }
     }
 
     /// Borrow a matrix for operations under these choices.
@@ -85,7 +167,106 @@ pub struct Reference<'a, M> {
     routes: Routes,
 }
 
+/// A matrix moved into a reference operation for tests and comparisons.
+pub struct Owned<M> {
+    matrix: M,
+    routes: Routes,
+}
+
+impl<F: FiniteField> Owned<FieldMatrix<F>> {
+    /// Factor as in [`FieldMatrix::ple`], bypassing automatic selection
+    /// under the chosen routes. Same factors, panics and O(m·n·min(m,n)) work.
+    pub fn ple(self) -> Ple<FieldMatrix<F>> {
+        self.matrix.ple_dispatch(self.routes)
+    }
+}
+
+/// Multiply as in [`matrix::gemm`] for tests and comparisons, bypassing
+/// automatic tower, fold or byte-prime selection under the chosen routes.
+/// Same result and panics, with O(m·k·n) classical work at fixed degree.
+pub fn gemm<F: FiniteField>(
+    routes: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+) -> FieldMatrix<F> {
+    matrix::gemm_dispatch(routes, a, b)
+}
+
+impl<F: FiniteField> std::ops::Mul<&FieldMatrix<F>> for Reference<'_, FieldMatrix<F>> {
+    type Output = FieldMatrix<F>;
+
+    /// Multiply under the same choices as [`gemm`].
+    fn mul(self, rhs: &FieldMatrix<F>) -> Self::Output {
+        gemm(self.routes, self.matrix, rhs)
+    }
+}
+
+/// Dense operations for tests and comparisons. Forced choices bypass
+/// automatic selection throughout the calculation, with the same results
+/// and panics as the corresponding [`FieldMatrix`] methods.
+impl<F: FiniteField> Reference<'_, FieldMatrix<F>> {
+    /// [`FieldMatrix::ple`] on a clone, O(m·n·min(m,n)) field operations.
+    pub fn ple(&self) -> Ple<FieldMatrix<F>> {
+        self.routes.own(self.matrix.clone()).ple()
+    }
+
+    /// [`FieldMatrix::rank`] via [`Self::ple`] at the same cost.
+    pub fn rank(&self) -> usize {
+        self.matrix.rank_dispatch(self.routes)
+    }
+
+    /// Canonical [`FieldMatrix::rref`] and rank, O(m·n·min(m,n)) work.
+    pub fn rref(&self) -> (FieldMatrix<F>, usize) {
+        self.matrix.rref_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::rref_with_transform`], O(m²·(m+n)) work.
+    pub fn rref_with_transform(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        self.matrix.rref_with_transform_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::inv`] by factorization, O(n³) work.
+    pub fn inv(&self) -> Option<FieldMatrix<F>> {
+        self.matrix.inv_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::solve`] by factorization, O(n³) work.
+    pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+        self.matrix.solve_dispatch(self.routes, b)
+    }
+
+    /// [`FieldMatrix::solve_batch`], O(n³+n²·k) work for k right-hand sides.
+    pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
+        self.matrix.solve_batch_dispatch(self.routes, b)
+    }
+
+    /// [`FieldMatrix::charpoly`] via projection with O(n³) cubic fallback.
+    pub fn charpoly(&self) -> FieldPoly<F> {
+        self.matrix.charpoly_with_routes(self.routes)
+    }
+
+    /// [`FieldMatrix::minpoly`] via projection and cyclic decomposition.
+    /// A degree-d candidate may take O(d·n³) operations to verify.
+    pub fn minpoly(&self) -> FieldPoly<F> {
+        self.matrix.minpoly_with_routes(self.routes)
+    }
+}
+
+/// Sparse operations for tests and comparisons. Forced choices bypass
+/// automatic selection, with the same results and panics as the corresponding
+/// [`SparseFieldMatrix`] methods.
 impl<F: FiniteField> Reference<'_, SparseFieldMatrix<F>> {
+    /// [`SparseFieldMatrix::matvec`] in the selected tower basis, O(nnz) multiply-adds.
+    pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
+        self.matrix.matvec_dispatch(self.routes, x)
+    }
+
+    /// [`SparseFieldMatrix::matmat`] in the selected tower basis,
+    /// O(nnz·k) multiply-adds for k columns.
+    pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        self.matrix.matmat_dispatch(self.routes, b)
+    }
+
     /// Compute the same canonical CSR as [`SparseFieldMatrix::matmul`],
     /// bypassing automatic product selection when [`SparseProduct`] is forced.
     /// The scatter visits each contributing pair once. The decoded table
@@ -104,4 +285,115 @@ impl<F: FiniteField> Reference<'_, SparseFieldMatrix<F>> {
     pub fn rref(&self) -> SparseFieldMatrix<F> {
         self.matrix.rref_dispatch(self.routes)
     }
+}
+
+/// Solve an upper triangular system as in [`triangular::trsm_upper`] for
+/// tests and comparisons. Forced routes bypass automatic product selection
+/// with the same result, panics and O(m²·n) work.
+pub fn trsm_upper<F: FiniteField>(routes: Routes, a: MatView<'_, F>, b: MatViewMut<'_, F>) {
+    triangular::trsm_upper_dispatch(routes, a, b);
+}
+
+/// Solve a lower triangular system as in [`triangular::trsm_lower`] for
+/// tests and comparisons. Forced routes bypass automatic product selection
+/// with the same result, panics and O(m²·n) work.
+pub fn trsm_lower<F: FiniteField>(routes: Routes, a: MatView<'_, F>, b: MatViewMut<'_, F>) {
+    triangular::trsm_lower_dispatch(routes, a, b);
+}
+
+/// Solve an upper triangular system as in [`triangular::trsm_upper_blocked`] for
+/// tests and comparisons. Forced routes bypass automatic product selection
+/// with the same result, panics and O(m²·n) work.
+pub fn trsm_upper_blocked<F: FiniteField>(
+    routes: Routes,
+    a: MatView<'_, F>,
+    b: MatViewMut<'_, F>,
+    block_size: usize,
+) {
+    triangular::trsm_upper_blocked_dispatch(routes, a, b, block_size);
+}
+
+/// Solve a lower triangular system as in [`triangular::trsm_lower_blocked`] for
+/// tests and comparisons. Forced routes bypass automatic product selection
+/// with the same result, panics and O(m²·n) work.
+pub fn trsm_lower_blocked<F: FiniteField>(
+    routes: Routes,
+    a: MatView<'_, F>,
+    b: MatViewMut<'_, F>,
+    block_size: usize,
+) {
+    triangular::trsm_lower_blocked_dispatch(routes, a, b, block_size);
+}
+
+/// Run independent base GEMMs in the caller's pool for tests and comparisons.
+/// Each product keeps the supplied choices, bypassing automatic kernel and
+/// fold selection with the same result and classical O(m·k·n) work per pair.
+/// Results and optional observations follow pair order. Field overrides can
+/// return this function as their [`crate::field::panel_gemm::PanelProductBatch`].
+/// Pass `None` for `parts` outside a field hook.
+///
+/// # Panics
+///
+/// As in [`crate::field::panel_gemm::parallel_base_products`], a pair must
+/// have compatible fields and dimensions. Lent parts must match the pair count.
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub fn parallel_base_products<B: FiniteField>(
+    choice: Routes,
+    pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
+    record_observations: bool,
+    parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
+) -> Vec<FieldMatrix<B>> {
+    crate::field::panel_gemm::parallel_base_products_dispatch(
+        choice,
+        pairs,
+        record_observations,
+        parts,
+    )
+}
+
+/// Predict the prime GEMM route for tests and comparisons, bypassing automatic
+/// scalar selection as in [`gemm`]. As in [`crate::gfp::simd_ops::prime_gemm_route`],
+/// the portable integer block is reported as deferred. Constant work.
+/// Both inspectors are available with `simd`. The kernel choice itself
+/// also applies to builds without `simd`.
+#[cfg(feature = "simd")]
+#[must_use]
+pub fn prime_gemm_route<const P: u64>(
+    routes: Routes,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> crate::gfp::simd_ops::PrimeGemmRoute {
+    crate::gfp::simd_ops::prime_gemm_route_dispatch::<P>(routes, m, k, n)
+}
+
+/// Predict the structural panel threshold for tests and comparisons under
+/// the chosen byte-prime kernel, bypassing automatic scalar selection.
+/// Constant work. Panics as in [`crate::field::panel_gemm::structural_min_volume`].
+#[cfg(not(verify_lean))]
+#[must_use]
+pub fn structural_min_volume<B: FiniteField>(
+    routes: Routes,
+    d: usize,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> usize {
+    crate::field::panel_gemm::structural_min_volume_dispatch::<B>(routes, d, m, k, n)
+}
+
+/// Predict the panel route for tests and comparisons, bypassing automatic
+/// byte-prime selection as in [`gemm`]. At most cubic work in the relative
+/// degree. Panics as in [`crate::field::panel_gemm::panel_route`].
+#[cfg(not(verify_lean))]
+#[must_use]
+pub fn panel_route<F: crate::field::panel_gemm::PanelCarrier>(
+    routes: Routes,
+    sample: &F,
+    m: usize,
+    k: usize,
+    n: usize,
+    threshold: crate::field::panel_gemm::PanelThreshold,
+) -> crate::field::panel_gemm::PanelRoute {
+    crate::field::panel_gemm::panel_route_with_policy(routes, sample, m, k, n, threshold, false)
 }

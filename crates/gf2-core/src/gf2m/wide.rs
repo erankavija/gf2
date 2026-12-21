@@ -818,6 +818,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
 
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
+        _: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -922,7 +923,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
     /// that selects this lane; every other degree and every multi-word
     /// configuration declines and keeps the caller's scalar element loop.
-    fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
+    fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             Cfg::M,
             N == 1,
@@ -947,6 +948,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
     /// Reduces against the cyclic-decomposition basis with one reduction per
     /// residual entry and per pivot read.
     fn try_make_basis_reducer<'a>(
+        choice: crate::reference::Routes,
         _n: usize,
     ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
     where
@@ -954,6 +956,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
     {
         Self::word_dot()?;
         Some(Box::new(super::word_basis::WordBasis::new(
+            choice,
             super::word_basis::WordCarrier {
                 dot: |_: &Self| Self::word_dot(),
                 word: |x: &Self| x.words[0],
@@ -993,6 +996,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
     /// 2 through 7, the padded byte product for degree 8 and sliced Karatsuba
     /// for larger one-word degrees. A decline leaves the destination untouched.
     fn try_simd_gemm_row_major(
+        _: crate::reference::Routes,
         a: &[Self],
         b: &[Self],
         m: usize,
@@ -1065,6 +1069,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
     }
 
     fn gemm_capability(
+        _: crate::reference::Routes,
         _m: usize,
         _k: usize,
         _n: usize,
@@ -1108,6 +1113,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
     /// the host provides it, and the scalar panelized fallback when not; every
     /// other configuration declines.
     fn try_simd_gemm_classical(
+        _: crate::reference::Routes,
         a: &[Self],
         b_t: &[Self],
         m: usize,
@@ -2205,6 +2211,7 @@ mod tests {
             };
             let mut empty = [F::<C>::one(); 2];
             assert!(F::<C>::try_simd_gemm_classical(
+                crate::reference::Routes::AUTOMATIC,
                 &[],
                 &[],
                 1,
@@ -2221,6 +2228,7 @@ mod tests {
                 let bt: Vec<_> = (0..n * k).map(|_| values()).collect();
                 let mut result = vec![F::<C>::one(); m * n];
                 assert!(F::<C>::try_simd_gemm_classical(
+                    crate::reference::Routes::AUTOMATIC,
                     &a,
                     &bt,
                     m,

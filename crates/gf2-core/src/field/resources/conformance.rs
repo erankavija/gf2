@@ -25,6 +25,7 @@ use crate::gf2m::{
     with_gf256_classical_for_test, Gf256GemmRoute, Gf2mByte, Gf2mField_, Gf2mWide, Gf2mWideConfig,
     Poly11b, Poly11d, ScalarDispatch,
 };
+use crate::reference::Routes;
 use operations::{Check, Family, Operations};
 use proptest::strategy::Strategy;
 use rayon::ThreadPoolBuilder;
@@ -158,7 +159,16 @@ fn degree_eight_products<F: FiniteField>(v: fn(u64) -> F, allowed: bool) {
     let a = carrier_families::diagonal(m, &v(0), |_| v(2)).into_row_major();
     let mut out = vec![v(1); m];
     take_last_gf256_gemm_route();
-    let used = F::try_simd_gemm_row_major(a.as_slice(), &vec![v(3); m], m, m, 1, &mut out, None);
+    let used = F::try_simd_gemm_row_major(
+        Routes::AUTOMATIC,
+        a.as_slice(),
+        &vec![v(3); m],
+        m,
+        m,
+        1,
+        &mut out,
+        None,
+    );
     assert_eq!(used, allowed && strip > 1);
     assert_eq!(
         take_last_gf256_gemm_route(),
@@ -171,6 +181,7 @@ fn degree_eight_products<F: FiniteField>(v: fn(u64) -> F, allowed: bool) {
     let b = FieldMatrix::new(64, 64, v(3));
     let mut out = FieldMatrix::new(64, 64, v(1));
     let used = F::try_simd_schur_update(
+        Routes::AUTOMATIC,
         &a.submat(.., ..),
         &b.submat(.., ..),
         &mut out.submat_mut(.., ..),
@@ -190,12 +201,21 @@ fn matrix_tables<F: FiniteField>(v: fn(u64) -> F) {
     take_table_observations();
     with_gf256_classical_for_test(true, || {
         let mut out = [v(0)];
-        let used = F::try_simd_gemm_classical(&[v(2)], &[v(3)], 1, 1, 1, &mut out, None);
+        let used = F::try_simd_gemm_classical(
+            Routes::AUTOMATIC,
+            &[v(2)],
+            &[v(3)],
+            1,
+            1,
+            1,
+            &mut out,
+            None,
+        );
         assert_eq!(used, allowed || degree == 8);
         assert_eq!(out[0], if used { v(2) * v(3) } else { v(0) });
         assert_registry_access(allowed);
         let mut y = [v(1)];
-        let axpy = F::try_simd_axpy(&mut y, &v(2), &[v(3)]);
+        let axpy = F::try_simd_axpy(Routes::AUTOMATIC, &mut y, &v(2), &[v(3)]);
         assert_eq!(axpy, degree == 8 && allowed);
         assert_eq!(y[0], if axpy { v(1) + v(2) * v(3) } else { v(1) });
         assert_registry_access(axpy);
@@ -240,7 +260,7 @@ fn matrix_tables<F: FiniteField>(v: fn(u64) -> F) {
 
 fn basis_and_polynomial<C: Gf2mWideConfig<1>, R: ResourceMarker>() {
     let v = Wide::<C, R>::from_u64;
-    let mut basis = Wide::<C, R>::try_make_basis_reducer(2).unwrap();
+    let mut basis = Wide::<C, R>::try_make_basis_reducer(Routes::AUTOMATIC, 2).unwrap();
     basis.push_col_with_pivot_row(&[v(3), v(1)], 0);
     let (residual, coeffs) = basis.reduce(&[v(3), v(2)], &[0]);
     assert_eq!(residual, [v(0), v(3)]);

@@ -2,6 +2,7 @@
 
 #[cfg(not(verify_lean))]
 use super::{FlatPresentation, FlatShape};
+use crate::reference::Routes;
 use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
@@ -272,7 +273,9 @@ pub trait FiniteField:
     /// retained buffers pass those through [`with_gemm_scratch`](Self::with_gemm_scratch).
     #[doc(hidden)]
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn try_simd_gemm_classical(
+        _: Routes,
         a: &[Self],
         b_t: &[Self],
         m: usize,
@@ -302,6 +305,7 @@ pub trait FiniteField:
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_schur_update(
+        _: Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -343,7 +347,9 @@ pub trait FiniteField:
     /// whose kernel reads `b` by rows skips both transposes. The default
     /// declines. `scratch` lends the caller's field buffers.
     #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
     fn try_simd_gemm_row_major(
+        _: Routes,
         a: &[Self],
         b: &[Self],
         m: usize,
@@ -362,6 +368,7 @@ pub trait FiniteField:
     #[cfg(not(verify_lean))]
     fn fused_panel_route(
         &self,
+        _: Routes,
         _m: usize,
         _k: usize,
         _n: usize,
@@ -379,7 +386,9 @@ pub trait FiniteField:
     /// the caller's observation policy through the base products.
     #[doc(hidden)]
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn try_panel_gemm<A, B>(
+        _: Routes,
         alpha: &Self,
         a: &A,
         b: &B,
@@ -407,7 +416,9 @@ pub trait FiniteField:
     #[doc(hidden)]
     #[cfg(not(verify_lean))]
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     fn try_panel_gemm_owned<A, B>(
+        choice: Routes,
         a: &A,
         b: &B,
         zero: &Self,
@@ -422,6 +433,7 @@ pub trait FiniteField:
     {
         let _ = scratch;
         Self::try_panel_gemm(
+            choice,
             &zero.one_like(),
             a,
             b,
@@ -461,7 +473,9 @@ pub trait FiniteField:
     }
 
     /// Runs independent matrix products over this base field in the caller's
-    /// Rayon pool. Thread-shareable fields can select the panel batch kernel.
+    /// Rayon pool. With `parallel`, set this to
+    /// `Some(gf2_core::reference::parallel_base_products)` to use the shared
+    /// batch kernel with the caller's choices.
     #[doc(hidden)]
     #[cfg(not(verify_lean))]
     const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
@@ -483,6 +497,7 @@ pub trait FiniteField:
     #[cfg(not(verify_lean))]
     #[inline]
     fn compact_residues(
+        _: Routes,
         m: usize,
         k: usize,
         n: usize,
@@ -499,7 +514,12 @@ pub trait FiniteField:
     /// into the fused classical route. The default uses scalar per-cell work.
     #[doc(hidden)]
     #[inline]
-    fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {
+    fn gemm_capability(
+        _: Routes,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> crate::field::panel_gemm::GemmCapability {
         let _ = (m, k, n);
         crate::field::panel_gemm::GemmCapability::PER_CELL
     }
@@ -510,11 +530,12 @@ pub trait FiniteField:
     #[inline]
     fn gemm_capability_for(
         &self,
+        choice: Routes,
         m: usize,
         k: usize,
         n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
-        Self::gemm_capability(m, k, n)
+        Self::gemm_capability(choice, m, k, n)
     }
 
     /// Minimum right-hand-side width for automatic blocked triangular solves.
@@ -529,12 +550,12 @@ pub trait FiniteField:
     /// `(residual, coeffs)` with `residual = v − Σ coeffs[j]·basis[j]` for
     /// cyclic decomposition; `None` (the default) sends the caller to the
     /// scalar reduction. The reducer lives as long as `Self` does.
-    /// The reducer stays on the calling thread: it is not `Send`, because a
-    /// carrier's reducer holds field elements, and `FiniteField` carriers do
-    /// not require `Send`.
+    /// The reducer stays on the calling thread. Pass the operation's
+    /// [`Routes`] through to nested basis reduction and row updates.
     #[doc(hidden)]
     #[inline]
     fn try_make_basis_reducer<'a>(
+        _: Routes,
         n: usize,
     ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
     where
@@ -548,9 +569,8 @@ pub trait FiniteField:
     /// the chain-polynomial updates of cyclic decomposition; `None` (the
     /// default) sends the caller to the `FieldPoly` path. The handle lives as
     /// long as `Self` does.
-    /// The handle stays on the calling thread: it is not `Send`, because a
-    /// carrier's handle holds field elements, and `FiniteField` carriers do
-    /// not require `Send`.
+    /// The handle stays on the calling thread. Implementations need no
+    /// `Send` bound beyond that of the field elements.
     #[doc(hidden)]
     #[inline]
     fn try_make_chain_poly_arith<'a>(
@@ -585,7 +605,7 @@ pub trait FiniteField:
     /// scalar loop.
     #[doc(hidden)]
     #[inline]
-    fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
+    fn try_simd_axpy(_: Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let _ = (y, a, x);
         false
     }
@@ -600,13 +620,14 @@ pub trait FiniteField:
     #[doc(hidden)]
     #[inline]
     fn try_simd_axpy_with_workspace(
+        choice: Routes,
         y: &mut [Self],
         a: &Self,
         x: &[Self],
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
         let _ = scratch;
-        Self::try_simd_axpy(y, a, x)
+        Self::try_simd_axpy(choice, y, a, x)
     }
 
     /// Packs the row-major `m × k` matrix `a` once and returns a
@@ -615,9 +636,8 @@ pub trait FiniteField:
     /// and lives as long as `Self` does. The caller supplies exactly `m * k`
     /// entries. Use [`crate::field::matrix::PackedMatvec::matvec_with_route`]
     /// to select an alternate packed route when the handle supports it.
-    /// The handle stays on the calling thread: it is not `Send`, because a
-    /// carrier's handle holds field elements, and `FiniteField` carriers do
-    /// not require `Send`.
+    /// The handle stays on the calling thread. Implementations need no
+    /// `Send` bound beyond that of the field elements.
     #[inline]
     fn try_prepack_matvec<'a>(
         a: &[Self],
@@ -688,6 +708,7 @@ pub trait FiniteField:
     #[doc(hidden)]
     #[inline]
     fn try_extension_wiedemann_minpoly(
+        _: Routes,
         a: &crate::field::matrix::FieldMatrix<Self>,
     ) -> Option<crate::field::poly::FieldPoly<Self>> {
         let _ = a;

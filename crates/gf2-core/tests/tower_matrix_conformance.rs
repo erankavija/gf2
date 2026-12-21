@@ -12,7 +12,7 @@ use gf2_core::field::{
 use gf2_core::gfp::specialized::GoldilocksFp;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
-use gf2_core::reference::{PivotWindow, Routes, SparseProduct};
+use gf2_core::reference::{self, PivotWindow, Routes, SparseProduct, TowerPresentation};
 
 mod common;
 #[path = "common/tower_presentations.rs"]
@@ -34,7 +34,7 @@ fn matrix<F: ConstField>(
     result
 }
 
-fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T) {
+fn compare<F: ConstField + FieldIdentity, T: ConstField>(routes: Routes, embed: impl Fn(F) -> T) {
     let mapped = |m: &FieldMatrix<F>| matrix(m.rows(), m.cols(), |i, j| embed(m.get(i, j)));
     let polynomial = |f: FieldPoly<F>| FieldPoly::new(f.iter().map(|&x| embed(x)).collect());
     const SIZES: [usize; 5] = [0, 1, 63, 64, 65];
@@ -42,32 +42,29 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T)
         let a = field_matrix_from_seed(&F::zero(), 3, n, 17);
         let b = field_matrix_from_seed(&F::zero(), n, 2, 41);
         let (ta, tb) = (mapped(&a), mapped(&b));
-        assert_eq!(gemm(&ta, &tb), mapped(&gemm(&a, &b)));
+        assert_eq!(reference::gemm(routes, &ta, &tb), mapped(&gemm(&a, &b)));
         let (s, ts) = (
             SparseFieldMatrix::from_dense(&a),
             SparseFieldMatrix::from_dense(&ta),
         );
         let x = FieldVec::from((0..n).map(|i| b.get(i, 0)).collect::<Vec<_>>());
         assert_eq!(
-            ts.matvec(&x.map(|&v| embed(v))),
+            routes.on(&ts).matvec(&x.map(|&v| embed(v))),
             s.matvec(&x).map(|&v| embed(v))
         );
-        assert_eq!(ts.matmat(&tb), mapped(&s.matmat(&b)));
+        assert_eq!(routes.on(&ts).matmat(&tb), mapped(&s.matmat(&b)));
         let rhs = SparseFieldMatrix::from_dense(&tb);
         let product = mapped(&s.matmul(&SparseFieldMatrix::from_dense(&b)).to_dense()).to_sparse();
         let reduced = mapped(&s.rref().to_dense()).to_sparse();
-        assert_eq!(ts.matmul(&rhs), product);
-        assert_eq!(ts.rref(), reduced);
+        assert_eq!(routes.on(&ts).matmul(&rhs), product);
+        assert_eq!(routes.on(&ts).rref(), reduced);
         for route in [
             SparseProduct::Automatic,
             SparseProduct::Table,
             SparseProduct::Carrier,
         ] {
             assert_eq!(
-                Routes::AUTOMATIC
-                    .with_sparse_product(route)
-                    .on(&ts)
-                    .matmul(&rhs),
+                routes.with_sparse_product(route).on(&ts).matmul(&rhs),
                 product
             );
         }
@@ -76,22 +73,20 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T)
             PivotWindow::Within(0),
             PivotWindow::Within(1),
         ] {
-            assert_eq!(
-                Routes::AUTOMATIC.with_pivot_window(window).on(&ts).rref(),
-                reduced
-            );
+            assert_eq!(routes.with_pivot_window(window).on(&ts).rref(), reduced);
         }
-        let (held, thold) = (a.clone().ple(), ta.clone().ple());
+        let (held, thold) = (a.clone().ple(), routes.on(&ta).ple());
         let (rank, tr) = (held.rank(), thold.rank());
+        assert_eq!(routes.on(&ta).rank(), rank);
         let (p, l, e) = held.into_factors();
         let (tp, tl, te) = thold.into_factors();
-        assert_eq!(tp.apply(&gemm(&tl, &te)), ta);
+        assert_eq!(tp.apply(&reference::gemm(routes, &tl, &te)), ta);
         assert_eq!((tp, tl, te, tr), (p, mapped(&l), mapped(&e), rank));
         let (r, rank) = a.rref();
-        assert_eq!(ta.rref(), (mapped(&r), rank));
+        assert_eq!(routes.on(&ta).rref(), (mapped(&r), rank));
         let (transform, r) = a.rref_with_transform();
-        let (tx, tr) = ta.rref_with_transform();
-        assert_eq!(gemm(&tx, &ta), tr);
+        let (tx, tr) = routes.on(&ta).rref_with_transform();
+        assert_eq!(reference::gemm(routes, &tx, &ta), tr);
         assert_eq!((tx, tr), (mapped(&transform), mapped(&r)));
     }
 
@@ -99,17 +94,17 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T)
         let a = FieldMatrix::<F>::identity(n);
         let ta = mapped(&a);
         let x = FieldVec::from(vec![F::one(); n]);
-        assert_eq!(ta.inv(), a.inv().as_ref().map(&mapped));
+        assert_eq!(routes.on(&ta).inv(), a.inv().as_ref().map(&mapped));
         assert_eq!(
-            ta.solve(&x.map(|&v| embed(v))),
+            routes.on(&ta).solve(&x.map(|&v| embed(v))),
             a.solve(&x).map(|v| v.map(|&v| embed(v)))
         );
-        assert_eq!(ta.charpoly(), polynomial(a.charpoly()));
-        assert_eq!(ta.minpoly(), polynomial(a.minpoly()));
+        assert_eq!(routes.on(&ta).charpoly(), polynomial(a.charpoly()));
+        assert_eq!(routes.on(&ta).minpoly(), polynomial(a.minpoly()));
     }
     let a = SparseFieldMatrix::from_triplets(1, 2, [(0, 0, T::one()), (0, 1, T::one())]);
     let b = SparseFieldMatrix::from_triplets(2, 1, [(0, 0, T::one()), (1, 0, -T::one())]);
-    assert_eq!(a.matmul(&b), SparseFieldMatrix::zeros(1, 1));
+    assert_eq!(routes.on(&a).matmul(&b), SparseFieldMatrix::zeros(1, 1));
 
     for rank in [2, 3] {
         let a = field_matrix_with_rank_from_seed(&F::zero(), 3, 3, rank, 23);
@@ -117,22 +112,22 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(embed: impl Fn(F) -> T)
         let x = FieldVec::from(a.row(1).to_vec());
         let rhs = field_matrix_from_seed(&F::zero(), 3, 2, 41);
         assert_eq!(
-            ta.solve_batch(&mapped(&rhs)),
+            routes.on(&ta).solve_batch(&mapped(&rhs)),
             a.solve_batch(&rhs).as_ref().map(&mapped)
         );
-        assert_eq!(ta.inv(), a.inv().as_ref().map(&mapped));
+        assert_eq!(routes.on(&ta).inv(), a.inv().as_ref().map(&mapped));
         assert_eq!(
-            ta.solve(&x.map(|&v| embed(v))),
+            routes.on(&ta).solve(&x.map(|&v| embed(v))),
             a.solve(&x).map(|y| y.map(|&v| embed(v)))
         );
-        assert_eq!(ta.charpoly(), polynomial(a.charpoly()));
-        assert_eq!(ta.minpoly(), polynomial(a.minpoly()));
+        assert_eq!(routes.on(&ta).charpoly(), polynomial(a.charpoly()));
+        assert_eq!(routes.on(&ta).minpoly(), polynomial(a.minpoly()));
     }
 }
 
 // z² = y and y³ = A give the power basis 1, z, y, zy, y², zy².
-fn compare_quadratic_over_cubic<const P: u64, const A: u64>() {
-    compare(embed_quadratic_over_cubic::<P, A>);
+fn compare_quadratic_over_cubic<const P: u64, const A: u64>(routes: Routes) {
+    compare(routes, embed_quadratic_over_cubic::<P, A>);
 }
 
 fn embed_quadratic_over_cubic<const P: u64, const A: u64>(
@@ -142,7 +137,8 @@ fn embed_quadratic_over_cubic<const P: u64, const A: u64>(
     QuadraticExt::new(CubicExt::new(a, c, e), CubicExt::new(b, d, f))
 }
 
-fn sparse_tower_products(route: TowerFlatRoute) {
+fn sparse_tower_products(route: TowerPresentation) {
+    let routes = Routes::AUTOMATIC.with_tower(route);
     type F = ConstQuotient<6, Flat6<31, 3>>;
     let embed = embed_quadratic_over_cubic::<31, 3>;
     let mapped = |m: &FieldMatrix<F>| matrix(m.rows(), m.cols(), |i, j| embed(m.get(i, j)));
@@ -160,7 +156,7 @@ fn sparse_tower_products(route: TowerFlatRoute) {
         let mv = mapped(&a).to_sparse();
         let mm = mv.clone();
         let packing = match route {
-            TowerFlatRoute::Native => (SparseProductPacking::Native, 0),
+            TowerPresentation::Native => (SparseProductPacking::Native, 0),
             _ => {
                 let kind = if n == 195 {
                     SparseProductPacking::MixedConvolution
@@ -177,8 +173,8 @@ fn sparse_tower_products(route: TowerFlatRoute) {
             let column = |m: &FieldMatrix<_>| {
                 FieldVec::from((0..m.rows()).map(|i| m.get(i, 0)).collect::<Vec<_>>())
             };
-            assert_eq!(mv.matvec(&column(&b)), column(&expected));
-            assert_eq!(mm.matmat(&b), expected);
+            assert_eq!(routes.on(&mv).matvec(&column(&b)), column(&expected));
+            assert_eq!(routes.on(&mm).matmat(&b), expected);
             assert_eq!(
                 (mv.product_packing(), mm.product_packing()),
                 (packing, packing)
@@ -187,11 +183,11 @@ fn sparse_tower_products(route: TowerFlatRoute) {
     }
 }
 
-fn non_binomial_quadratic_over_quadratic() {
+fn non_binomial_quadratic_over_quadratic(routes: Routes) {
     type T = ConstQuotient<2, Outer5>;
     type F = ConstQuotient<4, Flat5>;
     let z = T::indeterminate();
-    compare(|a: F| {
+    compare(routes, |a: F| {
         a.coefficients().iter().rev().fold(T::zero(), |v, &c| {
             v * z + T::new([Y::new(c, Fp::zero()), Y::zero()])
         })
@@ -231,8 +227,8 @@ impl ExtConfig for CubicOuter {
     }
 }
 
-fn cubic_over_quadratic() {
-    compare(|x: ConstQuotient<6, Flat6<7, 3>>| {
+fn cubic_over_quadratic(routes: Routes) {
+    compare(routes, |x: ConstQuotient<6, Flat6<7, 3>>| {
         let [a, b, c, d, e, f] = *x.coefficients();
         CubicExt::<CubicOuter>::new(
             QuadraticExt::new(a, d),
@@ -249,18 +245,20 @@ impl ExtConfig for DepthThree {
     fn quadratic_flat(
         shape: FlatShape,
     ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
-        ConstQuotient::<12, Flat7>::for_tower(
+        let plan = ConstQuotient::<12, Flat7>::for_tower(
             shape,
             QuadraticExt::new(Fq6Small::zero(), Fq6Small::one()),
-        )
+        );
+        record_selection(plan.is_some());
+        plan
     }
 }
 
-fn depth_three_binomial_tower() {
+fn depth_three_binomial_tower(routes: Routes) {
     type Fq12Small = QuadraticExt<DepthThree>;
     type F = ConstQuotient<12, Flat7>;
     let z = Fq12Small::new(Fq6Small::zero(), Fq6Small::one());
-    compare(|a: F| {
+    compare(routes, |a: F| {
         a.coefficients()
             .iter()
             .rev()
@@ -283,20 +281,23 @@ impl ExtConfig for GoldOuter {
     const NON_RESIDUE: GoldY = GoldY::new(GoldilocksFp::new(0), GoldilocksFp::new(1));
 }
 
-fn goldilocks_tower_without_field_identity() {
+fn goldilocks_tower_without_field_identity(routes: Routes) {
     type T = QuadraticExt<GoldOuter>;
     let z = T::new(GoldY::zero(), GoldY::one());
     let a = matrix(1, 65, |_, j| if j % 2 == 0 { z } else { T::one() });
     let b = FieldMatrix::new(65, 1, z);
     let expected = (0..65).fold(T::zero(), |s, j| s + a.get(0, j) * z);
-    assert_eq!(gemm(&a, &b).get(0, 0), expected);
+    assert_eq!(reference::gemm(routes, &a, &b).get(0, 0), expected);
     let sparse = SparseFieldMatrix::from_dense(&a);
-    assert_eq!(sparse.matvec(&FieldVec::from(vec![z; 65]))[0], expected);
+    assert_eq!(
+        routes.on(&sparse).matvec(&FieldVec::from(vec![z; 65]))[0],
+        expected
+    );
 }
 
 #[path = "support/core_tuning.rs"]
 mod support;
-use gf2_core::tuning::{self, CoreSelectors, CoreTuning, TowerFlatRoute};
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
 macro_rules! expect_route {
     ($flat:expr, $op:expr) => {{
@@ -318,6 +319,7 @@ fn check_entries(n: usize, flat: bool) {
     let csr = a.to_sparse();
     expect_route!(flat, gemm(&a, &a));
     expect_route!(flat, a.clone().ple());
+    expect_route!(flat, a.rank());
     expect_route!(flat, a.rref());
     expect_route!(flat, a.rref_with_transform());
     expect_route!(flat, a.inv());
@@ -329,6 +331,58 @@ fn check_entries(n: usize, flat: bool) {
     expect_route!(flat, csr.matmat(&a));
     expect_route!(flat, csr.matmul(&csr));
     expect_route!(flat, csr.rref());
+}
+
+fn check_reference_entries<T: ConstField>(routes: Routes, n: usize, flat: bool) {
+    let a = FieldMatrix::<T>::identity(n);
+    let b = FieldVec::from(vec![T::one(); n]);
+    let csr = a.to_sparse();
+    let dense = routes.on(&a);
+    let sparse = routes.on(&csr);
+    expect_route!(flat, routes.on(&a) * &a);
+    expect_route!(flat, dense.ple());
+    expect_route!(flat, routes.own(a.clone()).ple());
+    expect_route!(flat, dense.rank());
+    expect_route!(flat, dense.rref());
+    expect_route!(flat, dense.rref_with_transform());
+    expect_route!(flat, dense.inv());
+    expect_route!(flat, dense.solve(&b));
+    expect_route!(flat, dense.solve_batch(&a));
+    expect_route!(flat, dense.charpoly());
+    expect_route!(flat, dense.minpoly());
+    expect_route!(flat, sparse.matvec(&b));
+    expect_route!(flat, sparse.matmat(&a));
+    expect_route!(flat, sparse.matmul(&csr));
+    expect_route!(flat, sparse.rref());
+}
+
+#[test]
+fn automatic_view_agrees_with_ordinary_entries() {
+    type T = QuadraticExt<QuadraticOverCubic<31, 3>>;
+    let routes = Routes::AUTOMATIC;
+    let a = field_matrix_with_rank_from_seed(&T::zero(), 8, 8, 8, 33);
+    let b = FieldVec::from(a.row(1).to_vec());
+    let csr = a.to_sparse();
+    let view = routes.on(&a);
+    let sparse = routes.on(&csr);
+    assert_eq!(routes.on(&a) * &a, gemm(&a, &a));
+    assert_eq!(view.ple().into_factors(), a.clone().ple().into_factors());
+    assert_eq!(
+        routes.own(a.clone()).ple().into_factors(),
+        a.clone().ple().into_factors()
+    );
+    assert_eq!(view.rank(), a.rank());
+    assert_eq!(view.rref(), a.rref());
+    assert_eq!(view.rref_with_transform(), a.rref_with_transform());
+    assert_eq!(view.inv(), a.inv());
+    assert_eq!(view.solve(&b), a.solve(&b));
+    assert_eq!(view.solve_batch(&a), a.solve_batch(&a));
+    assert_eq!(view.charpoly(), a.charpoly());
+    assert_eq!(view.minpoly(), a.minpoly());
+    assert_eq!(sparse.matvec(&b), csr.matvec(&b));
+    assert_eq!(sparse.matmat(&a), csr.matmat(&a));
+    assert_eq!(sparse.matmul(&csr), csr.matmul(&csr));
+    assert_eq!(sparse.rref(), csr.rref());
 }
 
 #[test]
@@ -405,7 +459,7 @@ fn serial_quadratic_panels_keep_the_dense_tower_basis() {
     assert_eq!(matvec_selection, (1, 0));
 }
 
-fn suite(route: TowerFlatRoute) {
+fn suite(route: TowerPresentation) {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     let ple = &selectors.ple;
     // Force recursive panels inside the 63-, 64- and 65-column cases.
@@ -417,7 +471,7 @@ fn suite(route: TowerFlatRoute) {
         ple.panel_u16_lane_max_cols(),
     )
     .unwrap();
-    selectors.extension_field = selectors.extension_field.with_tower_flat_route(route);
+
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))
@@ -428,22 +482,130 @@ fn suite(route: TowerFlatRoute) {
             .num_threads(workers)
             .build()
             .unwrap()
-            .install(|| sparse_tower_products(route));
+            .install(|| suite_in_pool(route));
     }
     #[cfg(not(feature = "parallel"))]
+    suite_in_pool(route);
+}
+
+fn suite_in_pool(route: TowerPresentation) {
+    let routes = Routes::AUTOMATIC.with_tower(route);
     sparse_tower_products(route);
-    check_entries(2, route == TowerFlatRoute::Flat);
-    check_entries(65, route == TowerFlatRoute::Flat);
-    compare_quadratic_over_cubic::<13, 2>();
-    compare_quadratic_over_cubic::<31, 3>();
-    non_binomial_quadratic_over_quadratic();
-    cubic_over_quadratic();
-    depth_three_binomial_tower();
-    goldilocks_tower_without_field_identity();
+    if route != TowerPresentation::Automatic {
+        for n in [0, 1, 2, 63, 64, 65] {
+            check_reference_entries::<QuadraticExt<QuadraticOverCubic<31, 3>>>(
+                routes,
+                n,
+                route == TowerPresentation::Flat,
+            );
+        }
+        check_reference_entries::<ConstQuotient<2, Outer5>>(
+            routes,
+            2,
+            route == TowerPresentation::Flat,
+        );
+        check_reference_entries::<QuadraticExt<DepthThree>>(
+            routes,
+            2,
+            route == TowerPresentation::Flat,
+        );
+    }
+    compare_quadratic_over_cubic::<13, 2>(routes);
+    compare_quadratic_over_cubic::<31, 3>(routes);
+    non_binomial_quadratic_over_quadratic(routes);
+    cubic_over_quadratic(routes);
+    depth_three_binomial_tower(routes);
+    goldilocks_tower_without_field_identity(routes);
 }
 support::fresh_tuning_test!(
+    conservative_tower_dispatch,
+    {
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            CoreSelectors::CONSERVATIVE,
+        )))
+        .unwrap();
+        structural_tower_dispatch();
+        automatic_view_agrees_with_ordinary_entries();
+    },
+    automatic,
+    { suite(TowerPresentation::Automatic) },
     forced_flat,
-    { suite(TowerFlatRoute::Flat) },
+    { suite(TowerPresentation::Flat) },
     forced_native,
-    { suite(TowerFlatRoute::Native) }
+    { suite(TowerPresentation::Native) }
 );
+
+#[test]
+fn flat_owned_panels_preserve_scoped_kernel_and_fold() {
+    use gf2_core::field::matrix::observe_gemm;
+    use gf2_core::reference::{BytePrimeKernel, KaratsubaFold};
+
+    // u² = -1 and z² = 1 + u give z⁴ + z² - 1 = 0 in characteristic three.
+    struct Base;
+    impl ExtConfig for Base {
+        type BaseField = Fp<3>;
+        const NON_RESIDUE: Fp<3> = Fp::new(2);
+    }
+    struct Flat;
+    impl ConstQuotientConfig<4> for Flat {
+        type BaseField = Fp<3>;
+        const MODULUS: [Fp<3>; 4] = [Fp::new(2), Fp::new(0), Fp::new(1), Fp::new(0)];
+    }
+    struct Tower;
+    impl ExtConfig for Tower {
+        type BaseField = QuadraticExt<Base>;
+        const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(1), Fp::new(1));
+        fn quadratic_flat(
+            shape: FlatShape,
+        ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+            let plan = ConstQuotient::<4, Flat>::for_tower(
+                shape,
+                QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),
+            );
+            record_selection(plan.is_some());
+            plan
+        }
+    }
+
+    let a = field_matrix_from_seed(&QuadraticExt::<Tower>::zero(), 63, 64, 7);
+    let b = field_matrix_from_seed(&QuadraticExt::<Tower>::zero(), 64, 65, 41);
+    let oracle = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    let flat = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
+    let general = flat
+        .with_karatsuba_fold(KaratsubaFold::General)
+        .with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock);
+    for (routes, signed) in [(flat, true), (general, false), (flat, true)] {
+        SELECTIONS.set((0, 0));
+        let (product, observed) = observe_gemm(|| routes.on(&a) * &b);
+        assert_eq!(SELECTIONS.get(), (1, 1));
+        assert_eq!(product, oracle);
+        assert_eq!(observed.signed_fold(), Some(signed));
+        #[cfg(not(feature = "simd"))]
+        assert_eq!(observed.byte_register_block(), Some(!signed));
+    }
+}
+
+#[test]
+fn triangular_views_preserve_both_schedules() {
+    use gf2_core::field::triangular;
+    use gf2_core::reference::BytePrimeKernel;
+
+    let a = FieldMatrix::<Fp<7>>::identity(65);
+    let b = field_matrix_from_seed(&Fp::<7>::zero(), 65, 63, 41);
+    let block = Routes::AUTOMATIC.with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock);
+    macro_rules! compare_solve {
+        ($name:ident $(, $size:expr)?) => {{
+            let mut ordinary = b.clone();
+            triangular::$name(a.submat(.., ..), ordinary.submat_mut(.., ..) $(, $size)?);
+            for routes in [Routes::AUTOMATIC, block] {
+                let mut reference = b.clone();
+                reference::$name(routes, a.submat(.., ..), reference.submat_mut(.., ..) $(, $size)?);
+                assert_eq!(ordinary, reference);
+            }
+        }};
+    }
+    compare_solve!(trsm_upper);
+    compare_solve!(trsm_lower);
+    compare_solve!(trsm_upper_blocked, 16);
+    compare_solve!(trsm_lower_blocked, 16);
+}

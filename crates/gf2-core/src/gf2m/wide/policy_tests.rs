@@ -7,6 +7,7 @@ use crate::field::sparse_matrix::SparseFieldMatrix;
 use crate::field::FiniteField;
 use crate::gf2m::wide_config::WordConfig;
 use crate::gf2m::{Gf2mWideConfig, Poly11b, Poly11d, ScalarDispatch};
+use crate::reference::Routes;
 
 fn assert_no_tables() {
     assert_eq!(take_table_observations(), Default::default());
@@ -120,7 +121,7 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
     use crate::field::packed_powers::TABLE_REQUESTS;
     use crate::field::ConstField;
     use crate::gfpn::quotient::ConstGf125;
-    use crate::reference::{Routes, SparseProduct};
+    use crate::reference::SparseProduct;
     use crate::tuning::{self, CoreSelectors, CoreTuning};
 
     let mut selectors = CoreSelectors::CONSERVATIVE;
@@ -156,11 +157,13 @@ fn declined_byte_hooks_leave_output_untouched() {
         take_table_observations();
         assert_eq!(Plain::<C>::simd_ple_panel_lane(None), None);
         assert!(!Plain::<C>::try_simd_axpy(
+            Routes::AUTOMATIC,
             out.as_data_mut_slice(),
             &Plain::<C>::one(),
             data
         ));
         assert!(!Plain::<C>::try_simd_gemm_row_major(
+            Routes::AUTOMATIC,
             data,
             &data[..n],
             n,
@@ -170,6 +173,7 @@ fn declined_byte_hooks_leave_output_untouched() {
             None
         ));
         assert!(!Plain::<C>::try_simd_schur_update(
+            Routes::AUTOMATIC,
             &a.submat(.., ..),
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
@@ -182,8 +186,16 @@ fn declined_byte_hooks_leave_output_untouched() {
             UnitDiag::Stored
         ));
         assert_eq!(out, a);
-        let used =
-            Plain::<C>::try_simd_gemm_classical(data, data, n, n, n, out.as_data_mut_slice(), None);
+        let used = Plain::<C>::try_simd_gemm_classical(
+            Routes::AUTOMATIC,
+            data,
+            data,
+            n,
+            n,
+            n,
+            out.as_data_mut_slice(),
+            None,
+        );
         assert_eq!(used, C::M == 8);
         assert_eq!(out, a);
         assert_no_tables();

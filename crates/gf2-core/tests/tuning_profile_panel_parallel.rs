@@ -15,13 +15,14 @@ mod support;
 
 use carrier_families::Gf243;
 use common::{Fq2Large, Fq3Fp31Beta11, Fq6Small};
-use gf2_core::field::matrix::{gemm, gemm_with_panel_threshold, FieldMatrix};
+use gf2_core::field::matrix::{gemm_with_panel_threshold, FieldMatrix};
 use gf2_core::field::panel_gemm::{
     last_panel_observation, panel_route, PanelCarrier, PanelRoute, PanelThreshold,
 };
 use gf2_core::field::ConstField;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::ConstQuotient;
+use gf2_core::reference::{KaratsubaFold, Routes};
 use gf2_core::tuning;
 
 fn concurrent<F: ConstField + PanelCarrier>(workers: usize, threshold: PanelThreshold) -> bool {
@@ -74,17 +75,31 @@ support::fresh_tuning_test!(
         )
         .unwrap();
         tuning::install(profile).unwrap();
-        panel_products::each_pool(|| degree_five(63, 65, 64, rayon::current_num_threads() > 1));
+        panel_products::each_pool(|| {
+            degree_five(
+                Routes::AUTOMATIC,
+                63,
+                65,
+                64,
+                rayon::current_num_threads() > 1,
+            )
+        });
         assert!(!concurrent::<Fq6Small>(6, PanelThreshold::Karatsuba));
     },
     installed_serial_cap_and_generic_finish,
     {
         let profile = support::prepared_core_json(
-            r#"{"gemm":{"panel_parallel_batch_cap":1,"panel_parallel_min_vector_chunks":0,"panel_signed_owned_finish":false,"panel_evaluation_min_operand_bytes":0}}"#,
+            r#"{"gemm":{"panel_parallel_batch_cap":1,"panel_parallel_min_vector_chunks":0,"panel_evaluation_min_operand_bytes":0}}"#,
         )
         .unwrap();
         tuning::install(profile).unwrap();
-        degree_five(65, 64, 63, false);
+        degree_five(
+            Routes::AUTOMATIC.with_karatsuba_fold(KaratsubaFold::General),
+            65,
+            64,
+            63,
+            false,
+        );
         assert!(concurrent::<Fq2Large>(6, PanelThreshold::Karatsuba));
         assert!(concurrent::<Fq3Fp31Beta11>(
             6,
@@ -110,7 +125,7 @@ support::fresh_tuning_test!(
     }
 );
 
-fn degree_five(m: usize, k: usize, n: usize, concurrent: bool) {
+fn degree_five(routes: Routes, m: usize, k: usize, n: usize, concurrent: bool) {
     type F = ConstQuotient<5, Gf243>;
     let matrix = |r, c, salt| {
         let mut out = FieldMatrix::<F>::new(r, c, F::zero());
@@ -132,7 +147,10 @@ fn degree_five(m: usize, k: usize, n: usize, concurrent: bool) {
     let a = matrix(m, k, 1);
     let b = matrix(k, n, 2);
     let generic = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
-    let product = gemm(&a, &b);
+    let (product, observed) = gf2_core::field::matrix::observe_gemm(|| routes.on(&a) * &b);
+    if routes != Routes::AUTOMATIC {
+        assert_eq!(observed.signed_fold(), Some(false));
+    }
     assert_eq!(product, generic);
     let route = panel_route(&F::zero(), m, k, n, PanelThreshold::Structural);
     assert_eq!(last_panel_observation(), Some(route));

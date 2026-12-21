@@ -89,7 +89,12 @@ fn expected_panels<F: PanelCarrier>(
     k: usize,
     n: usize,
 ) -> PanelRoute {
-    panel_products::expected_route(sample, threshold, (m, k, n))
+    panel_products::expected_route(
+        gf2_core::reference::Routes::AUTOMATIC,
+        sample,
+        threshold,
+        (m, k, n),
+    )
 }
 
 fn expected_structural_route<F: PanelCarrier>(
@@ -98,7 +103,7 @@ fn expected_structural_route<F: PanelCarrier>(
     k: usize,
     n: usize,
 ) -> GemmAxpyRoute {
-    let base = F::Base::gemm_capability(m, k, n);
+    let base = F::Base::gemm_capability(gf2_core::reference::Routes::AUTOMATIC, m, k, n);
     if (base.lane_width > 1 || base.classical || base.panels)
         && m * k * n >= structural_min_volume::<F::Base>(sample.relative_degree(), m, k, n)
     {
@@ -446,6 +451,7 @@ fn conformance_rectangular<F: PanelCarrier>(
                             if diagonals.is_none() && k == n && alpha == &one && beta == &one {
                                 let mut lent = before.clone();
                                 let used = F::try_panel_gemm_with_workspace(
+                                    gf2_core::reference::Routes::AUTOMATIC,
                                     (alpha, beta),
                                     &a,
                                     &b,
@@ -898,7 +904,10 @@ fn legacy_routes<F: FiniteField>(zero: F) {
                 out.submat_mut(.., ..),
                 threshold,
             );
-            let expected = if zero.gemm_capability_for(size, size, size).classical {
+            let expected = if zero
+                .gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC, size, size, size)
+                .classical
+            {
                 gemm_axpy_route(size, size, size)
             } else {
                 GemmAxpyRoute::PerCell

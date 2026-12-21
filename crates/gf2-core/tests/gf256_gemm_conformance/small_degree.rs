@@ -357,7 +357,14 @@ fn scalar_square_hook_declines_without_writing() {
         for scratch in [None, Some(&mut part)] {
             let mut out = vec![F::<Cfg>::new(3); n * n];
             assert!(!F::<Cfg>::try_simd_gemm_row_major(
-                &input, &input, n, n, n, &mut out, scratch
+                gf2_core::reference::Routes::AUTOMATIC,
+                &input,
+                &input,
+                n,
+                n,
+                n,
+                &mut out,
+                scratch
             ));
             assert!(out.iter().all(|v| v.value() == 3));
             assert_eq!(
@@ -536,7 +543,14 @@ support::fresh_tuning_test!(
                 for scratch in [None, Some(&mut part)] {
                     let mut out = vec![Byte::new(15); n * n];
                     assert!(Byte::try_simd_gemm_row_major(
-                        &left, &right, n, n, n, &mut out, scratch
+                        gf2_core::reference::Routes::AUTOMATIC,
+                        &left,
+                        &right,
+                        n,
+                        n,
+                        n,
+                        &mut out,
+                        scratch
                     ));
                     assert_eq!(out, left);
                     assert_eq!(

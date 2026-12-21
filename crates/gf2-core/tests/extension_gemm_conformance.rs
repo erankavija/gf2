@@ -38,6 +38,7 @@ use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
     QuotientField,
 };
+use gf2_core::reference::{self, BytePrimeKernel, KaratsubaFold, Routes};
 use gf2_core::tuning::{
     self, CoreSelectors, CoreTuning, Gf251GemmRoute, SkinnyOutputGemm, SkinnyOutputRoute,
 };
@@ -95,12 +96,17 @@ fn prime_schoolbook<const P: u64>(
 }
 
 fn prime_gemm_boundaries<const P: u64>() {
+    prime_gemm_boundaries_with::<P>(BytePrimeKernel::Automatic);
+}
+
+fn prime_gemm_boundaries_with<const P: u64>(kernel: BytePrimeKernel) {
+    let routes = Routes::AUTOMATIC.with_byte_prime_kernel(kernel);
     #[cfg(feature = "simd")]
     use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
 
     let minus_one = Fp::<P>::new(P - 1);
     for k in SHAPES {
-        for (m, n) in [(0, 63), (1, 64), (3, 65), (63, 0), (64, 1), (65, 3)] {
+        for (m, n) in [(0, 63), (1, 64), (3, 65), (63, 0), (64, 1), (65, 3), (k, k)] {
             let a = FieldMatrix::new(m, k, minus_one);
             let mut b = FieldMatrix::new(k, n, minus_one);
             for i in 0..k {
@@ -109,13 +115,31 @@ fn prime_gemm_boundaries<const P: u64>() {
                 }
             }
             let expected = prime_schoolbook(&a, &b);
-            let (product, _observed) = observe_gemm(|| gemm(&a, &b));
+            let (product, observed) = observe_gemm(|| reference::gemm(routes, &a, &b));
+            let (ordinary, ordinary_observed) = observe_gemm(|| gemm(&a, &b));
+            assert_eq!(ordinary, product);
+            if P <= 251 && m * k * n != 0 && !byte_vectors() {
+                assert_eq!(ordinary_observed.byte_register_block(), Some(false));
+                assert_eq!(
+                    observed.byte_register_block(),
+                    Some(kernel == BytePrimeKernel::PortableRegisterBlock)
+                );
+            }
             assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
             #[cfg(feature = "simd")]
             {
-                let route = prime_gemm_route::<P>(m, k, n);
+                let route = reference::prime_gemm_route::<P>(routes, m, k, n);
+                let ordinary_route = prime_gemm_route::<P>(m, k, n);
                 assert_eq!(
-                    _observed.prime_route(),
+                    ordinary_observed.prime_route(),
+                    (ordinary_route != PrimeGemmRoute::Deferred).then_some(ordinary_route)
+                );
+                assert_eq!(
+                    reference::prime_gemm_route::<P>(Routes::AUTOMATIC, m, k, n),
+                    ordinary_route
+                );
+                assert_eq!(
+                    observed.prime_route(),
                     (route != PrimeGemmRoute::Deferred).then_some(route)
                 );
             }
@@ -178,7 +202,16 @@ fn prime_routes_agree_with_and_without_a_loan() {
                 let b_t = vec![Fp::<P>::one(); n * k];
                 let mut out = vec![Fp::<P>::zero(); m * n];
                 let (accepted, observed) = observe_gemm(|| {
-                    Fp::<P>::try_simd_gemm_classical(&a, &b_t, m, k, n, &mut out, Some(&mut part))
+                    Fp::<P>::try_simd_gemm_classical(
+                        Routes::AUTOMATIC,
+                        &a,
+                        &b_t,
+                        m,
+                        k,
+                        n,
+                        &mut out,
+                        Some(&mut part),
+                    )
                 });
                 let route = prime_gemm_route::<P>(m, k, n);
                 if accepted
@@ -222,6 +255,7 @@ fn byte_lane_row_major_product_covers_partial_tiles() {
             for lend in [false, true] {
                 let mut out = vec![Fp::one(); 3 * n];
                 assert!(Fp::try_simd_gemm_row_major(
+                    Routes::AUTOMATIC,
                     &left,
                     &right,
                     3,
@@ -693,6 +727,7 @@ fn gf251_forced_skinny_products() {
     for lend in [false, true] {
         out.fill(F::one());
         assert!(F::try_simd_gemm_classical(
+            Routes::AUTOMATIC,
             &left,
             &bt,
             m,
@@ -1083,6 +1118,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
                     let mut out = vec![F::one(); m * n];
                     let (accepted, observed) = observe_gemm(|| {
                         F::try_simd_gemm_classical(
+                            Routes::AUTOMATIC,
                             left.as_slice(),
                             right.as_slice(),
                             m,
@@ -1204,6 +1240,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     for lend in [false, true] {
         let mut out = [F::new(9); 3 * 8];
         assert!(!F::try_simd_gemm_row_major(
+            Routes::AUTOMATIC,
             &[F::one(); 3 * 4 - 1],
             &[F::one(); 4 * 8],
             3,
@@ -1215,6 +1252,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         assert_eq!(out, [F::new(9); 3 * 8]);
         assert_eq!(
             F::try_simd_gemm_row_major(
+                Routes::AUTOMATIC,
                 &[F::one(); 3 * 4],
                 &[F::one(); 4 * 8],
                 3,
@@ -1266,7 +1304,12 @@ fn panels_under<F: PanelCarrier>(
     k: usize,
     n: usize,
 ) -> Option<PanelRoute> {
-    Some(panel_products::expected_route(sample, threshold, (m, k, n)))
+    Some(panel_products::expected_route(
+        Routes::AUTOMATIC,
+        sample,
+        threshold,
+        (m, k, n),
+    ))
 }
 
 fn panels_of<F: PanelCarrier>(sample: &F, m: usize, k: usize, n: usize) -> Option<PanelRoute> {
@@ -1758,27 +1801,83 @@ fn declared_moduli_are_irreducible() {
 fn takes_route_by_default<const R: usize, C: ConstQuotientConfig<R>>(
     coordinate: impl Fn(u64) -> C::BaseField,
 ) {
+    takes_route::<R, C>(BytePrimeKernel::Automatic, [1, 64], coordinate);
+}
+
+fn takes_route<const R: usize, C: ConstQuotientConfig<R>>(
+    kernel: BytePrimeKernel,
+    orders: impl IntoIterator<Item = usize>,
+    coordinate: impl Fn(u64) -> C::BaseField,
+) {
+    let routes = Routes::AUTOMATIC.with_byte_prime_kernel(kernel);
     let zero = ConstQuotient::<R, C>::zero();
     let element = const_quotient::<R, C>(coordinate);
-    assert!(64 * 64 * 64 >= structural_min_volume::<C::BaseField>(R, 64, 64, 64));
-    assert_eq!(
-        panel_route(&zero, 64, 64, 64, PanelThreshold::Structural),
-        panels_of(&zero, 64, 64, 64).unwrap()
-    );
-    let tiny = structural_min_volume::<C::BaseField>(R, 1, 1, 1);
-    assert_eq!(
-        panel_route(&zero, 1, 1, 1, PanelThreshold::Structural) == PanelRoute::Generic,
-        tiny > 1
-    );
-    let a = matrix(64, 64, 7, &zero, &element);
-    let b = matrix(64, 64, 8, &zero, &element);
-    reset_panel_observation();
-    let product = gemm(&a, &b);
-    assert_eq!(last_panel_observation(), panels_of(&zero, 64, 64, 64));
-    assert_eq!(
-        product,
-        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
-    );
+    for n in orders {
+        let volume = reference::structural_min_volume::<C::BaseField>(routes, R, n, n, n);
+        let predicted = reference::panel_route(routes, &zero, n, n, n, PanelThreshold::Structural);
+        if kernel == BytePrimeKernel::Automatic {
+            assert_eq!(volume, structural_min_volume::<C::BaseField>(R, n, n, n));
+            assert_eq!(
+                predicted,
+                panel_route(&zero, n, n, n, PanelThreshold::Structural)
+            );
+        }
+        let expected = if n > 0 && n * n * n >= volume {
+            panel_products::expected_route(routes, &zero, PanelThreshold::Structural, (n, n, n))
+        } else {
+            PanelRoute::Generic
+        };
+        assert_eq!(predicted, expected);
+        if n == 64 {
+            assert_ne!(expected, PanelRoute::Generic);
+        }
+        let a = matrix(n, n, 7, &zero, &element);
+        let b = matrix(n, n, 8, &zero, &element);
+        reset_panel_observation();
+        let (product, observed) = observe_gemm(|| routes.on(&a) * &b);
+        assert_eq!(
+            last_panel_observation().unwrap_or(PanelRoute::Generic),
+            expected
+        );
+        if n == 0 {
+            assert_eq!(last_panel_observation(), None);
+        }
+        if kernel == BytePrimeKernel::PortableRegisterBlock && !byte_vectors() {
+            assert_eq!(
+                observed.byte_register_block(),
+                (expected != PanelRoute::Generic).then_some(true)
+            );
+        }
+        assert_eq!(product, gemm(&a, &b));
+        assert_eq!(
+            product,
+            gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+        );
+    }
+}
+
+fn byte_vectors() -> bool {
+    cfg!(feature = "simd") && gf2_kernels_simd::fp_small::detect().is_some()
+}
+
+#[test]
+fn byte_register_block_override_matches_schoolbook() {
+    let kernel = BytePrimeKernel::PortableRegisterBlock;
+    let routes = Routes::AUTOMATIC.with_byte_prime_kernel(kernel);
+    let capability = Fp::<7>::gemm_capability(routes, 64, 64, 64);
+    assert_eq!(capability.classical, byte_vectors());
+    assert!(capability.lane_width > 1);
+    if !byte_vectors() {
+        assert_eq!(capability.lane_width, 4);
+        assert!(Fp::<7>::compact_residues(routes, 64, 64, 64).is_none());
+        assert_eq!(
+            reference::structural_min_volume::<Fp<7>>(routes, 2, 64, 64, 64),
+            gf2_core::tuning::host_caches().l1d / size_of::<Fp<7>>()
+        );
+    }
+    prime_gemm_boundaries_with::<7>(kernel);
+    prime_gemm_boundaries_with::<251>(kernel);
+    takes_route::<2, Gf49A>(kernel, SHAPES, coordinate::<7>);
 }
 
 #[test]
@@ -1797,7 +1896,12 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
     let byte_lane_zero = ConstQuotient::<3, Gf343>::zero();
     assert_eq!(
         panel_route(&byte_lane_zero, 64, 64, 64, PanelThreshold::Structural),
-        panel_products::expected_route(&byte_lane_zero, PanelThreshold::Structural, (64, 64, 64))
+        panel_products::expected_route(
+            Routes::AUTOMATIC,
+            &byte_lane_zero,
+            PanelThreshold::Structural,
+            (64, 64, 64)
+        )
     );
 
     let a = matrix(3, 7, 91, &byte_lane_zero, &const_quotient(coordinate::<7>));
@@ -1808,6 +1912,7 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
         gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic),
     );
     let forced = panel_products::expected_route(
+        Routes::AUTOMATIC,
         &byte_lane_zero,
         PanelThreshold::EvaluationInterpolation,
         (3, 7, 5),
@@ -1824,7 +1929,7 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
 
     let p62_zero = ConstQuotient::<4, P62Fourth>::zero();
     assert_eq!(
-        <Fp<P62> as FiniteField>::gemm_capability(64, 64, 64).lane_width,
+        <Fp<P62> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 64, 64, 64).lane_width,
         4
     );
     assert_eq!(
@@ -1832,6 +1937,7 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
         PanelRoute::Panels {
             relative_degree: 4,
             concurrent: panel_products::concurrent::<Fp<P62>>(
+                Routes::AUTOMATIC,
                 4,
                 PanelAlgorithm::EvaluationInterpolation,
                 (64, 64, 64),
@@ -1849,7 +1955,7 @@ fn evaluation_default_uses_the_immediate_base_lane_width() {
 fn structural_threshold_follows_degree_lanes_and_caches() {
     let l1d = gf2_core::tuning::host_caches().l1d;
     fn expected<B: FiniteField>(l1d: usize, d: usize, m: usize, k: usize, n: usize) -> usize {
-        let lanes = B::gemm_capability(m, k, n).lane_width;
+        let lanes = B::gemm_capability(Routes::AUTOMATIC, m, k, n).lane_width;
         (lanes * (l1d / std::mem::size_of::<B>())).div_ceil(d * d)
     }
     for (m, k, n) in [(1, 1, 1), (64, 64, 64), (256, 256, 256), (4, 512, 1024)] {
@@ -1870,10 +1976,13 @@ fn structural_threshold_follows_degree_lanes_and_caches() {
             expected::<Gf9>(l1d, 2, m, k, n)
         );
         assert_eq!(
-            <Fp<P62> as FiniteField>::gemm_capability(m, k, n).lane_width,
+            <Fp<P62> as FiniteField>::gemm_capability(Routes::AUTOMATIC, m, k, n).lane_width,
             4
         );
-        assert_eq!(<Gf9 as FiniteField>::gemm_capability(m, k, n).lane_width, 1);
+        assert_eq!(
+            <Gf9 as FiniteField>::gemm_capability(Routes::AUTOMATIC, m, k, n).lane_width,
+            1
+        );
     }
     assert!(
         structural_min_volume::<Fp<7>>(3, 64, 64, 64)
@@ -1891,7 +2000,7 @@ fn mersenne31_base_reports_its_gemm_kernel_lanes() {
     let avx2 = false;
     let lanes = if cfg!(feature = "simd") && avx2 { 8 } else { 1 };
     assert_eq!(
-        <Fp<M31> as FiniteField>::gemm_capability(64, 64, 64).lane_width,
+        <Fp<M31> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 64, 64, 64).lane_width,
         lanes
     );
     let l1d = gf2_core::tuning::host_caches().l1d;
@@ -2173,7 +2282,8 @@ fn algorithm_conformance<F: PanelCarrier>(zero: F, element: impl Fn(u64) -> F) {
     ] {
         reset_panel_observation();
         assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), generic);
-        let expected = panel_products::expected_route(&zero, threshold, (3, 7, 5));
+        let expected =
+            panel_products::expected_route(Routes::AUTOMATIC, &zero, threshold, (3, 7, 5));
         assert!(matches!(
             expected,
             PanelRoute::Panels { base_products, algorithm: actual, .. }
@@ -2313,6 +2423,19 @@ fn characteristic_two_supplies_exactly_two_finite_points() {
         type BaseField = Fp<2>;
         const MODULUS: [Fp<2>; 2] = [Fp::new(1), Fp::new(1)];
     }
+    let zero = ConstQuotient::<2, Gf4>::zero();
+    let element = const_quotient::<2, Gf4>(coordinate::<2>);
+    let a = matrix(64, 64, 7, &zero, &element);
+    let b = matrix(64, 64, 41, &zero, &element);
+    let oracle = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    let (result, observed) = observe_gemm(|| gemm(&a, &b));
+    assert_eq!(result, oracle);
+    // In characteristic two, the signed fold uses addition for both signs.
+    assert_eq!(observed.signed_fold(), Some(true));
+    let general = Routes::AUTOMATIC.with_karatsuba_fold(KaratsubaFold::General);
+    let (result, observed) = observe_gemm(|| general.on(&a) * &b);
+    assert_eq!(result, oracle);
+    assert_eq!(observed.signed_fold(), Some(false));
     algorithm_conformance(
         ConstQuotient::<2, Gf4>::zero(),
         const_quotient(coordinate::<2>),
@@ -2597,7 +2720,10 @@ fn wide_base_dispatch(force_digits: bool) {
         let accelerated = cfg!(feature = "simd")
             && gf2_kernels_simd::fp_medium_f64::detect().is_some()
             && force_digits;
-        assert_eq!(F::gemm_capability(1, k, b.cols()).classical, accelerated);
+        assert_eq!(
+            F::gemm_capability(Routes::AUTOMATIC, 1, k, b.cols()).classical,
+            accelerated
+        );
         #[cfg(feature = "simd")]
         {
             use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
@@ -2615,6 +2741,7 @@ fn wide_base_dispatch(force_digits: bool) {
             for lend in [false, true] {
                 let mut out = [F::one()];
                 assert!(F::try_simd_gemm_classical(
+                    Routes::AUTOMATIC,
                     a.row(0),
                     a.row(0),
                     1,
@@ -2703,7 +2830,7 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
                 standalone_exact
             );
             assert_eq!(
-                F::gemm_capability(a.rows(), k, n).classical,
+                F::gemm_capability(Routes::AUTOMATIC, a.rows(), k, n).classical,
                 standalone_exact
             );
 
@@ -2729,6 +2856,16 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
 }
 
 support::fresh_tuning_test!(
+    conservative_owned_products,
+    {
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            CoreSelectors::CONSERVATIVE,
+        )))
+        .unwrap();
+        scoped_general_fold_matches_signed_product();
+        characteristic_two_supplies_exactly_two_finite_points();
+        byte_register_block_override_matches_schoolbook();
+    },
     zero_retention_matches_generic,
     {
         let mut selectors = CoreSelectors::CONSERVATIVE;
@@ -2754,22 +2891,6 @@ support::fresh_tuning_test!(
     gf251_integer_panel_product_conformance,
     {
         gf251_product_conformance(Gf251GemmRoute::IntegerPanel);
-    },
-    byte_register_block_override_matches_schoolbook,
-    {
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors.gemm.with_byte_prime_register_block(true);
-        tuning::install(support::prepared_core(CoreTuning::from_selectors(
-            selectors,
-        )))
-        .unwrap();
-        let capability = Fp::<7>::gemm_capability(64, 64, 64);
-        let vector = cfg!(feature = "simd") && gf2_kernels_simd::fp_small::detect().is_some();
-        assert_eq!(capability.classical, vector);
-        assert!(capability.lane_width > 1);
-        prime_gemm_boundaries::<7>();
-        prime_gemm_boundaries::<251>();
-        takes_route_by_default::<2, Gf49A>(coordinate::<7>);
     },
     byte_pack_tile_override_matches_schoolbook,
     {
@@ -3147,9 +3268,14 @@ fn sextic_flat_takes_compact_evaluation_by_default() {
     let single = panel_route(&zero, 1, 64, 1, PanelThreshold::MinVolume(0));
     assert_eq!(
         single,
-        panel_products::expected_route(&zero, PanelThreshold::MinVolume(0), (1, 64, 1))
+        panel_products::expected_route(
+            Routes::AUTOMATIC,
+            &zero,
+            PanelThreshold::MinVolume(0),
+            (1, 64, 1)
+        )
     );
-    if <Fp<31> as FiniteField>::gemm_capability(1, 64, 1).lane_width > 4 {
+    if <Fp<31> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 1, 64, 1).lane_width > 4 {
         assert!(matches!(
             single,
             PanelRoute::Panels {
@@ -3193,4 +3319,65 @@ fn sextic_tower_reaches_compact_evaluation_on_every_pool() {
     panel_products::each_pool(check);
     #[cfg(not(feature = "parallel"))]
     check();
+}
+
+#[test]
+fn scoped_general_fold_matches_signed_product() {
+    let a = FieldMatrix::new(65, 64, Fq2Fp7NegOne::new(Fp::new(2), Fp::new(5)));
+    let b = FieldMatrix::new(64, 63, Fq2Fp7NegOne::new(Fp::new(4), Fp::new(3)));
+    let general = Routes::AUTOMATIC.with_karatsuba_fold(KaratsubaFold::General);
+    let (reference, observed) = observe_gemm(|| general.on(&a) * &b);
+    assert_eq!(observed.signed_fold(), Some(false));
+    let (ordinary, observed) = observe_gemm(|| gemm(&a, &b));
+    assert_eq!(observed.signed_fold(), Some(true));
+    assert_eq!(ordinary, reference);
+    assert_eq!(
+        ordinary,
+        gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic)
+    );
+    assert_eq!(ordinary, Routes::AUTOMATIC.on(&a) * &b);
+    let (evaluation, observed) =
+        observe_gemm(|| gemm_with_panel_threshold(&a, &b, PanelThreshold::EvaluationInterpolation));
+    assert_eq!(evaluation, reference);
+    assert_eq!(observed.signed_fold(), Some(false));
+
+    let mut fused = FieldMatrix::new(a.rows(), b.cols(), Fq2Fp7NegOne::zero());
+    let (_, observed) = observe_gemm(|| {
+        gf2_core::field::matrix::gemm_into_view_with_panel_threshold(
+            &a,
+            &b,
+            fused.submat_mut(.., ..),
+            PanelThreshold::Karatsuba,
+        )
+    });
+    assert_eq!(fused, reference);
+    assert_eq!(observed.signed_fold(), Some(false));
+
+    let unsigned = FieldMatrix::<ConstQuotient<2, Gf49A>>::identity(64);
+    let (product, observed) = observe_gemm(|| gemm(&unsigned, &unsigned));
+    assert_eq!(product, unsigned);
+    assert_eq!(observed.signed_fold(), Some(false));
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn external_panel_batch_opt_in_forwards_routes() {
+    use gf2_core::field::panel_gemm::{parallel_base_products, PanelProductBatch};
+
+    const fn opt_in<B: FiniteField>() -> Option<PanelProductBatch<B>> {
+        Some(reference::parallel_base_products)
+    }
+
+    const PRODUCT: PanelProductBatch<Fq2Fp7NegOne> = opt_in().unwrap();
+    let a = FieldMatrix::<Fq2Fp7NegOne>::identity(64);
+    let b = FieldMatrix::new(64, 64, Fq2Fp7NegOne::new(Fp::new(2), Fp::new(5)));
+    let pairs = [(&a, &b), (&b, &a)];
+    let automatic = parallel_base_products(&pairs, true, None);
+    assert_eq!(automatic, [b.clone(), b.clone()]);
+    let general = Routes::AUTOMATIC.with_karatsuba_fold(KaratsubaFold::General);
+    for (routes, signed) in [(Routes::AUTOMATIC, true), (general, false)] {
+        let (actual, observed) = observe_gemm(|| PRODUCT(routes, &pairs, true, None));
+        assert_eq!(actual, automatic);
+        assert_eq!(observed.signed_fold(), Some(signed));
+    }
 }

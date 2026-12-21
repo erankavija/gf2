@@ -59,7 +59,9 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
         Some((1, PleBaseRoute::BlockRecursive)),
         "the recorded solve must publish its PLE preparation's top-level base route"
     );
-    if <Fp<251> as FiniteField>::gemm_capability(0, 0, 0).classical {
+    if <Fp<251> as FiniteField>::gemm_capability(gf2_core::reference::Routes::AUTOMATIC, 0, 0, 0)
+        .classical
+    {
         assert_eq!(
             last_effective_trsm_panel_rows(),
             Some(8),

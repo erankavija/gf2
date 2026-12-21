@@ -51,7 +51,14 @@ support::fresh_tuning_test!(
         let a = FieldMatrix::<Fp<251>>::identity(8);
         let b = FieldMatrix::<Fp<251>>::identity(8);
         assert!(a.solve_batch(&b).is_some());
-        if <Fp<251> as FiniteField>::gemm_capability(0, 0, 0).classical {
+        if <Fp<251> as FiniteField>::gemm_capability(
+            gf2_core::reference::Routes::AUTOMATIC,
+            0,
+            0,
+            0,
+        )
+        .classical
+        {
             assert_eq!(
                 last_effective_trsm_panel_rows(),
                 Some(3),

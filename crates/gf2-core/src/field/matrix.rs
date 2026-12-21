@@ -4,6 +4,7 @@
 
 #[cfg(not(verify_lean))]
 use super::{FlatPresentation, FlatShape};
+use crate::reference::Routes;
 use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
 
@@ -763,7 +764,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         } else {
             (hi_slice, &*lo_slice)
         };
-        FieldVec::axpy_slices(dst_slice, &factor, src_slice);
+        FieldVec::axpy_slices(Routes::AUTOMATIC, dst_slice, &factor, src_slice);
     }
 
     /// Returns the first row `>= start_row` with a non-zero entry in `col`,
@@ -1830,6 +1831,8 @@ pub struct GemmTileObservation {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GemmObservation {
+    pub(crate) signed_fold: Option<bool>,
+    pub(crate) byte_register_block: Option<bool>,
     tiles: [Option<(usize, usize)>; GemmTileSite::ALL.len()],
     #[cfg(feature = "simd")]
     pub(crate) prime_route: Option<crate::gfp::simd_ops::PrimeGemmRoute>,
@@ -1862,9 +1865,26 @@ impl GemmObservation {
         self.prime_route
     }
 
+    /// Whether the last completed panel product used signed Karatsuba
+    /// reduction. General and evaluation folds report false. No panel
+    /// product reports [`None`].
+    #[must_use]
+    pub fn signed_fold(&self) -> Option<bool> {
+        self.signed_fold
+    }
+
+    /// Whether the last scalar byte-prime product ran the integer register
+    /// block (true) or packed dots (false). Absent for vector-only products.
+    #[must_use]
+    pub fn byte_register_block(&self) -> Option<bool> {
+        self.byte_register_block
+    }
+
     /// Folds `later`, observed after `self`, into `self`.
     #[cfg(feature = "parallel")]
     fn merge(&mut self, later: Self) {
+        self.signed_fold = later.signed_fold.or(self.signed_fold);
+        self.byte_register_block = later.byte_register_block.or(self.byte_register_block);
         for (slot, tile) in self.tiles.iter_mut().zip(later.tiles) {
             if tile.is_some() {
                 *slot = tile;
@@ -2037,29 +2057,40 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// transpose of `B`. Byte-lane base products pack `B` directly into transposed bytes.
 /// Sliced Karatsuba uses at most `3^ceil(log2(d))` binary matrix products.
 pub fn gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-    #[cfg(not(verify_lean))]
-    if let Some(FlatPresentation(plan)) =
-        F::flat_presentation(FlatShape::gemm(a.rows(), a.cols(), b.cols()))
-    {
-        return plan.gemm(a, b);
-    }
-
-    gemm_native(a, b)
+    gemm_dispatch(Routes::AUTOMATIC, a, b)
 }
 
-pub(super) fn gemm_native<F: FiniteField>(
+pub(crate) fn gemm_dispatch<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> FieldMatrix<F> {
-    gemm_native_with_workspace(a, b, None)
+    #[cfg(not(verify_lean))]
+    if let Some(FlatPresentation(plan)) =
+        F::flat_presentation(FlatShape::gemm(choice, a.rows(), a.cols(), b.cols()))
+    {
+        return plan.gemm(choice, a, b);
+    }
+
+    gemm_native(choice, a, b)
+}
+
+pub(super) fn gemm_native<F: FiniteField>(
+    choice: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+) -> FieldMatrix<F> {
+    gemm_native_with_workspace(choice, a, b, None)
 }
 
 pub(super) fn gemm_native_with_workspace<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> FieldMatrix<F> {
     gemm_tiled_with::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+        choice,
         a,
         b,
         PanelThreshold::Structural,
@@ -2084,7 +2115,13 @@ pub fn gemm_with_panel_threshold<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: PanelThreshold,
 ) -> FieldMatrix<F> {
-    gemm_tiled_with::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(a, b, threshold, None)
+    gemm_tiled_with::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+        Routes::AUTOMATIC,
+        a,
+        b,
+        threshold,
+        None,
+    )
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -2097,7 +2134,13 @@ fn gemm_tiled<
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> FieldMatrix<F> {
-    gemm_tiled_with::<F, ROW_TILE, COL_TILE, O>(a, b, PanelThreshold::Structural, None)
+    gemm_tiled_with::<F, ROW_TILE, COL_TILE, O>(
+        Routes::AUTOMATIC,
+        a,
+        b,
+        PanelThreshold::Structural,
+        None,
+    )
 }
 
 fn gemm_tiled_with<
@@ -2106,6 +2149,7 @@ fn gemm_tiled_with<
     const COL_TILE: usize,
     O: ObservationPolicy,
 >(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     threshold: PanelThreshold,
@@ -2158,8 +2202,8 @@ fn gemm_tiled_with<
         (Some(&mut *w.panels), Some(&mut *w.fields))
     });
     gemm_nonempty_into::<F, ROW_TILE, COL_TILE, O>(
-        a,
-        b,
+        choice,
+        (a, b),
         &zero,
         &mut out,
         &mut None,
@@ -2176,8 +2220,8 @@ pub(super) fn gemm_nonempty_into<
     const COL_TILE: usize,
     O: ObservationPolicy,
 >(
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
+    choice: Routes,
+    (a, b): (&FieldMatrix<F>, &FieldMatrix<F>),
     zero: &F,
     out: &mut FieldMatrix<F>,
     transpose: &mut Option<FieldMatrix<F>>,
@@ -2197,6 +2241,7 @@ pub(super) fn gemm_nonempty_into<
 
     #[cfg(not(verify_lean))]
     if F::try_panel_gemm_owned(
+        choice,
         &a.submat(.., ..),
         &b.submat(.., ..),
         zero,
@@ -2211,6 +2256,7 @@ pub(super) fn gemm_nonempty_into<
     let _ = panels;
     #[cfg(verify_lean)]
     if F::try_panel_gemm(
+        choice,
         &zero.one_like(),
         &a.submat(.., ..),
         &b.submat(.., ..),
@@ -2223,7 +2269,7 @@ pub(super) fn gemm_nonempty_into<
     }
 
     let ran = with_lent_fields::<F, _>(fields, |fields| {
-        try_whole_gemm_with(a, b, out, transpose, fields)
+        try_whole_gemm_with(choice, a, b, out, transpose, fields)
     });
     if ran {
         return;
@@ -2277,7 +2323,9 @@ pub(super) fn try_whole_gemm<F: FiniteField>(
     out: &mut FieldMatrix<F>,
 ) -> Result<(), FieldMatrix<F>> {
     let mut transpose = None;
-    if F::with_gemm_scratch(|fields| try_whole_gemm_with(a, b, out, &mut transpose, fields)) {
+    if F::with_gemm_scratch(|fields| {
+        try_whole_gemm_with(Routes::AUTOMATIC, a, b, out, &mut transpose, fields)
+    }) {
         Ok(())
     } else {
         Err(transpose.expect("declining kernel transposed b"))
@@ -2317,6 +2365,7 @@ pub(super) fn with_gemm_loan_mode<R>(omit: bool, check: impl FnOnce() -> R) -> R
 }
 
 fn try_whole_gemm_with<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     out: &mut FieldMatrix<F>,
@@ -2331,6 +2380,7 @@ fn try_whole_gemm_with<F: FiniteField>(
         fields = None;
     }
     if F::try_simd_gemm_row_major(
+        choice,
         left,
         b.data.as_slice(),
         m,
@@ -2344,7 +2394,7 @@ fn try_whole_gemm_with<F: FiniteField>(
 
     let b_t = b.transpose_reusing(transpose.take());
     let b_t = transpose.insert(b_t);
-    F::try_simd_gemm_classical(left, b_t.data.as_slice(), m, k, n, dest, fields)
+    F::try_simd_gemm_classical(choice, left, b_t.data.as_slice(), m, k, n, dest, fields)
 }
 
 /// Writes the transpose of a `rows × cols` source into `dst`. Tile width is
@@ -2407,13 +2457,13 @@ impl GemmTilePair {
 ///
 /// Panics if `a.cols() != b.rows()`, `out.rows() != a.rows()`, or
 /// `out.cols() != b.cols()`.
-pub(crate) fn gemm_into_view<F, A, B>(a: &A, b: &B, out: MatViewMut<'_, F>)
+pub(crate) fn gemm_into_view<F, A, B>(choice: Routes, a: &A, b: &B, out: MatViewMut<'_, F>)
 where
     F: FiniteField,
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_into_view_with_workspace(a, b, out, None);
+    gemm_into_view_with_workspace(choice, a, b, out, None);
 }
 
 pub(super) fn gemm_into_view_with_workspace<
@@ -2421,12 +2471,14 @@ pub(super) fn gemm_into_view_with_workspace<
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 >(
+    choice: Routes,
     a: &A,
     b: &B,
     out: MatViewMut<'_, F>,
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) {
     gemm_into_view_threshold_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+        choice,
         a,
         b,
         out,
@@ -2460,7 +2512,12 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     B: MatrixLike<F> + ?Sized,
 {
     gemm_into_view_threshold_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        a, b, out, threshold, None,
+        Routes::AUTOMATIC,
+        a,
+        b,
+        out,
+        threshold,
+        None,
     );
 }
 
@@ -2472,6 +2529,7 @@ fn gemm_into_view_threshold_tiled<
     const COL_TILE: usize,
     O: ObservationPolicy,
 >(
+    choice: Routes,
     a: &A,
     b: &B,
     mut out: MatViewMut<'_, F>,
@@ -2515,14 +2573,14 @@ fn gemm_into_view_threshold_tiled<
         return;
     }
     let zero: F = a.get(0, 0).zero_like();
-    if F::gemm_capability(m, k, n).panels && threshold != PanelThreshold::Generic {
+    if F::gemm_capability(choice, m, k, n).panels && threshold != PanelThreshold::Generic {
         // The fused hook checks the destination's field even at beta = 0.
         // An overwrite view may initially contain elements of another field.
         out.fill(zero.clone());
         if offer_fused_panel(
+            choice,
             (&zero.one_like(), &zero),
-            a,
-            b,
+            (a, b),
             &mut out,
             threshold.for_fused_entry(),
             O::ENABLED,
@@ -2584,6 +2642,7 @@ fn gemm_into_view_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TIL
     out: &mut FieldMatrix<F>,
 ) {
     gemm_into_view_threshold_tiled::<F, _, _, ROW_TILE, COL_TILE, RecordObservations>(
+        Routes::AUTOMATIC,
         a,
         b,
         out.submat_mut(.., ..),
@@ -2614,6 +2673,7 @@ impl GemmTilePair {
 /// by column so both log streams in each dot are contiguous.
 #[cfg(not(verify_lean))]
 fn packed_sub_product<F: FiniteField>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
@@ -2623,12 +2683,13 @@ fn packed_sub_product<F: FiniteField>(
 
     let sample = &a.row_slice(0)[0];
     with_coordinates!(coordinates(sample)?, |codec| packed_sub_product_with(
-        a, b, out, buffers, codec
+        choice, a, b, out, buffers, codec
     ))
 }
 
 #[cfg(not(verify_lean))]
 fn packed_sub_product_with<F: FiniteField>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: &mut MatViewMut<'_, F>,
@@ -2660,7 +2721,7 @@ fn packed_sub_product_with<F: FiniteField>(
     };
     let k = a.cols();
     if matches!(
-        sample.fused_panel_route(a.rows(), k, b.cols()),
+        sample.fused_panel_route(choice,a.rows(), k, b.cols()),
         PanelRoute::Panels { base_products, .. }
             if base_products <= crate::tuning::active().extension_field().max_panel_base_products()
     ) {
@@ -2699,9 +2760,9 @@ fn packed_sub_product_with<F: FiniteField>(
 }
 
 fn offer_fused_panel<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
+    choice: Routes,
     scalars: (&F, &F),
-    a: &A,
-    b: &B,
+    (a, b): (&A, &B),
     out: &mut MatViewMut<'_, F>,
     threshold: PanelThreshold,
     observe: bool,
@@ -2709,9 +2770,11 @@ fn offer_fused_panel<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
 ) -> bool {
     #[cfg(not(verify_lean))]
     if let Some(panels) = _panels {
-        return F::try_panel_gemm_with_workspace(scalars, a, b, out, threshold, observe, panels);
+        return F::try_panel_gemm_with_workspace(
+            choice, scalars, a, b, out, threshold, observe, panels,
+        );
     }
-    F::try_panel_gemm(scalars.0, a, b, scalars.1, out, threshold, observe)
+    F::try_panel_gemm(choice, scalars.0, a, b, scalars.1, out, threshold, observe)
 }
 
 /// Operand storage for fused updates after panel dispatch declines.
@@ -2773,6 +2836,7 @@ pub(super) enum SchurProduct {
 impl SchurProduct {
     pub(super) fn subtract<F: FiniteField, O: ObservationPolicy>(
         self,
+        choice: Routes,
         a: &MatView<'_, F>,
         b: &MatView<'_, F>,
         mut out: MatViewMut<'_, F>,
@@ -2788,9 +2852,10 @@ impl SchurProduct {
             {
                 min_dim
             }
-            _ => return gemm_sub_with_workspace::<F, O>(a, b, out, work),
+            _ => return gemm_sub_with_workspace::<F, O>(choice, a, b, out, work),
         };
-        let product = gemm_winograd_with_workspace(&a.to_owned(), &b.to_owned(), min_dim, work);
+        let product =
+            gemm_winograd_with_workspace(choice, &a.to_owned(), &b.to_owned(), min_dim, work);
         for i in 0..out.rows() {
             for j in 0..out.cols() {
                 out.set(i, j, out.get(i, j) - product.get(i, j));
@@ -2810,10 +2875,11 @@ pub(super) fn gemm_sub_into_view<F: FiniteField, O: ObservationPolicy>(
     b: &MatView<'_, F>,
     out: MatViewMut<'_, F>,
 ) {
-    gemm_sub_with_workspace::<F, O>(a, b, out, None);
+    gemm_sub_with_workspace::<F, O>(Routes::AUTOMATIC, a, b, out, None);
 }
 
 pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: MatViewMut<'_, F>,
@@ -2829,18 +2895,26 @@ pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
     }
     #[cfg(not(verify_lean))]
     if with_lent_fields::<F, _>(work.as_deref_mut().map(|w| &mut *w.fields), |fields| {
-        F::try_simd_schur_update(a, b, &mut out, fields)
+        F::try_simd_schur_update(choice, a, b, &mut out, fields)
     }) {
         O::gemm_axpy_route(GemmAxpyRoute::WholeGemm);
         return;
     }
     #[cfg(not(verify_lean))]
-    if packed_sub_product(a, b, &mut out, work.as_deref_mut().map(|w| &mut *w.buffers)).is_some() {
+    if packed_sub_product(
+        choice,
+        a,
+        b,
+        &mut out,
+        work.as_deref_mut().map(|w| &mut *w.buffers),
+    )
+    .is_some()
+    {
         O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }
     let one = a.row_slice(0)[0].one_like();
-    gemm_axpy_with_workspace::<F, O>(-one.clone(), a, b, one, out, work);
+    gemm_axpy_with_workspace::<F, O>(choice, -one.clone(), a, b, one, out, work);
 }
 
 /// [`gemm_axpy_with_workspace`] with no workspace.
@@ -2854,7 +2928,15 @@ pub(crate) fn gemm_axpy_into_view<F>(
 ) where
     F: FiniteField,
 {
-    gemm_axpy_with_workspace::<F, RecordObservations>(alpha, a, b, beta, out, None);
+    gemm_axpy_with_workspace::<F, RecordObservations>(
+        Routes::AUTOMATIC,
+        alpha,
+        a,
+        b,
+        beta,
+        out,
+        None,
+    );
 }
 
 /// Fused kernel `out ← α · A · B + β · out`, on `work`'s buffers and parts when given.
@@ -2882,6 +2964,7 @@ pub(crate) fn gemm_axpy_into_view<F>(
 /// Panel routes gather operands directly into base-field panels; otherwise
 /// `O(m · k · n)` field multiplications, plus one transposed copy of `B`.
 pub(super) fn gemm_axpy_with_workspace<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     alpha: F,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
@@ -2890,9 +2973,9 @@ pub(super) fn gemm_axpy_with_workspace<F: FiniteField, O: ObservationPolicy>(
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) {
     gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
+        choice,
         alpha,
-        a,
-        b,
+        (a, b),
         beta,
         out,
         PanelThreshold::Structural,
@@ -2923,7 +3006,13 @@ pub fn gemm_axpy_into_view_with_panel_threshold<F>(
     F: FiniteField,
 {
     gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        alpha, a, b, beta, out, threshold, None,
+        Routes::AUTOMATIC,
+        alpha,
+        (a, b),
+        beta,
+        out,
+        threshold,
+        None,
     );
 }
 
@@ -2933,9 +3022,9 @@ fn gemm_axpy_into_view_threshold_tiled<
     const COL_TILE: usize,
     O: ObservationPolicy,
 >(
+    choice: Routes,
     alpha: F,
-    a: &MatView<'_, F>,
-    b: &MatView<'_, F>,
+    (a, b): (&MatView<'_, F>, &MatView<'_, F>),
     beta: F,
     mut out: MatViewMut<'_, F>,
     threshold: PanelThreshold,
@@ -2974,12 +3063,12 @@ fn gemm_axpy_into_view_threshold_tiled<
     }
     let sample = &a.row_slice(0)[0];
     let zero = sample.zero_like();
-    let capability = sample.gemm_capability_for(m, k, n);
+    let capability = sample.gemm_capability_for(choice, m, k, n);
     if capability.panels
         && offer_fused_panel(
+            choice,
             (&alpha, &beta),
-            a,
-            b,
+            (a, b),
             &mut out,
             threshold.for_fused_entry(),
             O::ENABLED,
@@ -3016,7 +3105,16 @@ fn gemm_axpy_into_view_threshold_tiled<
         let ran = with_lent_fields::<F, _>(fields, |fields| {
             #[cfg(test)]
             let fields = fields.filter(|_| !gemm_loan_is_omitted());
-            F::try_simd_gemm_classical(a_flat, b_t.data.as_slice(), m, k, n, scratch, fields)
+            F::try_simd_gemm_classical(
+                choice,
+                a_flat,
+                b_t.data.as_slice(),
+                m,
+                k,
+                n,
+                scratch,
+                fields,
+            )
         });
         if ran {
             // The elimination update `α = −1, β = 1` subtracts without the
@@ -3152,9 +3250,9 @@ fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
     let b_view = b.submat(.., ..);
     let out_view = out.submat_mut(.., ..);
     gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
+        Routes::AUTOMATIC,
         one,
-        &a_view,
-        &b_view,
+        (&a_view, &b_view),
         zero,
         out_view,
         PanelThreshold::Structural,
@@ -3175,9 +3273,9 @@ fn gemm_axpy_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: us
     out: &mut FieldMatrix<F>,
 ) {
     gemm_axpy_into_view_threshold_tiled::<F, ROW_TILE, COL_TILE, RecordObservations>(
+        Routes::AUTOMATIC,
         alpha,
-        &a.submat(.., ..),
-        &b.submat(.., ..),
+        (&a.submat(.., ..), &b.submat(.., ..)),
         beta,
         out.submat_mut(.., ..),
         PanelThreshold::Structural,
@@ -3261,6 +3359,7 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
 /// operations through `MatrixLike::get`, with no transposed copy of `b`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn gemm_axpy_into_view_diag<F, A, B>(
+    choice: Routes,
     diag_a: UnitDiag,
     alpha: F,
     a: &A,
@@ -3282,6 +3381,7 @@ pub(super) fn gemm_axpy_into_view_diag<F, A, B>(
         GEMM_COL_TILE,
         RecordObservations,
     >(
+        choice,
         diag_a,
         alpha,
         a,
@@ -3329,7 +3429,18 @@ pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
         GEMM_ROW_TILE,
         GEMM_COL_TILE,
         RecordObservations,
-    >(diag_a, alpha, a, diag_b, b, beta, out, threshold, None);
+    >(
+        Routes::AUTOMATIC,
+        diag_a,
+        alpha,
+        a,
+        diag_b,
+        b,
+        beta,
+        out,
+        threshold,
+        None,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3341,6 +3452,7 @@ fn gemm_axpy_into_view_diag_threshold_tiled<
     const COL_TILE: usize,
     O: ObservationPolicy,
 >(
+    choice: Routes,
     diag_a: UnitDiag,
     alpha: F,
     a: &A,
@@ -3385,7 +3497,7 @@ fn gemm_axpy_into_view_diag_threshold_tiled<
     }
     let zero: F = out.get(0, 0).zero_like();
     let one: F = zero.one_like();
-    if F::gemm_capability(m, k, n).panels {
+    if F::gemm_capability(choice, m, k, n).panels {
         let a_unit = UnitDiagView {
             inner: a,
             one: one.clone(),
@@ -3397,9 +3509,9 @@ fn gemm_axpy_into_view_diag_threshold_tiled<
             diag: diag_b,
         };
         if offer_fused_panel(
+            choice,
             (&alpha, &beta),
-            &a_unit,
-            &b_unit,
+            (&a_unit, &b_unit),
             &mut out,
             threshold.for_fused_entry(),
             O::ENABLED,
@@ -3454,6 +3566,7 @@ fn gemm_diag_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: us
     out: &mut FieldMatrix<F>,
 ) {
     gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, ROW_TILE, COL_TILE, RecordObservations>(
+        Routes::AUTOMATIC,
         UnitDiag::Implicit,
         alpha,
         a,
@@ -4208,6 +4321,7 @@ pub(crate) mod tests {
         }
         reset_fieldmatrix_new_count();
         assert!(W::try_simd_schur_update(
+            Routes::AUTOMATIC,
             &left.submat(1..66, 1..66),
             &right.submat(1..66, 3..68),
             &mut out.submat_mut(2..67, 1..66),
@@ -5290,6 +5404,7 @@ pub(crate) mod tests {
         }
         let mut got = out0.clone();
         gemm_axpy_into_view_diag(
+            Routes::AUTOMATIC,
             diag_a,
             alpha,
             &a,
@@ -5321,7 +5436,10 @@ pub(crate) mod tests {
     /// `a · b`, as `gemm_axpy_into_view` probes it.
     fn classical_kernel_accepts<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> bool {
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
-        if !a.get(0, 0).gemm_capability_for(m, k, n).classical
+        if !a
+            .get(0, 0)
+            .gemm_capability_for(Routes::AUTOMATIC, m, k, n)
+            .classical
             || gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm
         {
             return false;
@@ -5329,6 +5447,7 @@ pub(crate) mod tests {
         let b_t = b.transpose();
         let mut out = vec![a.get(0, 0).zero_like(); m * n];
         let ran = F::try_simd_gemm_classical(
+            Routes::AUTOMATIC,
             a.data.as_slice(),
             b_t.data.as_slice(),
             m,
@@ -5340,6 +5459,7 @@ pub(crate) mod tests {
         let mut lent = vec![a.get(0, 0).zero_like(); m * n];
         assert_eq!(
             F::try_simd_gemm_classical(
+                Routes::AUTOMATIC,
                 a.data.as_slice(),
                 b_t.data.as_slice(),
                 m,
@@ -5378,6 +5498,7 @@ pub(crate) mod tests {
                     let mut got = out0.clone();
                     reset_last_gemm_axpy_dispatch_route();
                     gemm_axpy_with_workspace::<_, RecordObservations>(
+                        Routes::AUTOMATIC,
                         alpha,
                         &a_view,
                         &b_view,
@@ -5415,6 +5536,7 @@ pub(crate) mod tests {
         gemm_axpy_into_view(-one, &a, &b, one, expected.submat_mut(2..2 + m, 3..3 + n));
         let mut actual = c.clone();
         let used = Fp::<P>::try_simd_schur_update(
+            Routes::AUTOMATIC,
             &a,
             &b,
             &mut actual.submat_mut(2..2 + m, 3..3 + n),
@@ -5425,7 +5547,8 @@ pub(crate) mod tests {
             let available = crate::simd::maybe_fp_small_f32().is_some();
             assert_eq!(
                 used,
-                available && crate::gfp::simd_ops::schur_route_admits::<P>(m, k, n)
+                available
+                    && crate::gfp::simd_ops::schur_route_admits::<P>(Routes::AUTOMATIC, m, k, n)
             );
         }
         #[cfg(not(feature = "simd"))]
@@ -5584,6 +5707,7 @@ pub(crate) mod tests {
             let beta = Gf2m8::new([5]);
             let mut got = out0.clone();
             gemm_axpy_into_view_diag(
+                Routes::AUTOMATIC,
                 UnitDiag::Stored,
                 alpha,
                 &a,
@@ -5665,6 +5789,7 @@ pub(crate) mod tests {
         let mut got = out0.clone();
         let beta = f(2);
         gemm_axpy_into_view_diag(
+            Routes::AUTOMATIC,
             UnitDiag::Implicit,
             f(5),
             &a,
@@ -5689,6 +5814,7 @@ pub(crate) mod tests {
         let b = random_fp_matrix::<7>(3, 4, 2);
         let mut out = random_fp_matrix::<7>(0, 4, 3);
         gemm_axpy_into_view_diag(
+            Routes::AUTOMATIC,
             UnitDiag::Stored,
             f(1),
             &a,

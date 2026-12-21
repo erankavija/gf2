@@ -153,6 +153,7 @@ fn check_matrices<C: Gf2mWideConfig<1>>() {
         if (2..=7).contains(&C::M) {
             let mut schur = b.clone();
             let used = Gf2mWide::try_simd_schur_update(
+                gf2_core::reference::Routes::AUTOMATIC,
                 &a.submat(.., ..),
                 &b.submat(.., ..),
                 &mut schur.submat_mut(.., ..),
@@ -352,6 +353,7 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
             && gemm_axpy_route(n, n, n) == GemmAxpyRoute::WholeGemm;
         let mut out = a.clone();
         let used = Gf2mWide::try_simd_schur_update(
+            gf2_core::reference::Routes::AUTOMATIC,
             &a.submat(.., ..),
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
@@ -362,6 +364,7 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
         let mut forced_out = forced.clone();
         assert!(
             !Gf2mWide::try_simd_schur_update(
+                gf2_core::reference::Routes::AUTOMATIC,
                 &forced.submat(.., ..),
                 &forced.submat(.., ..),
                 &mut forced_out.submat_mut(.., ..),
@@ -377,6 +380,7 @@ fn scalar_dispatch_declines_the_small_degree_hooks() {
             let mut product = vec![Gf2mWide::one(); n * n];
             assert!(
                 !Gf2mWide::<1, ScalarDispatch<C>>::try_simd_gemm_row_major(
+                    gf2_core::reference::Routes::AUTOMATIC,
                     &forced_words,
                     &forced_words,
                     n,
@@ -402,7 +406,13 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
             .map(|i| Gf2mWide::from_u64((i as u64 * 0x9e37) & ((1 << C::M) - 1)))
             .collect();
         assert!(
-            !Gf2mWide::<1, ScalarDispatch<C>>::gemm_capability(n, n, n).classical,
+            !Gf2mWide::<1, ScalarDispatch<C>>::gemm_capability(
+                gf2_core::reference::Routes::AUTOMATIC,
+                n,
+                n,
+                n
+            )
+            .classical,
             "capability, degree {}",
             C::M
         );
@@ -411,6 +421,7 @@ fn scalar_dispatch_declines_the_word_gemm_kernels() {
             let mut product = vec![Gf2mWide::one(); n * n];
             assert!(
                 !Gf2mWide::<1, ScalarDispatch<C>>::try_simd_gemm_row_major(
+                    gf2_core::reference::Routes::AUTOMATIC,
                     &words,
                     &words,
                     n,
@@ -492,10 +503,20 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
 
     assert_eq!(Forced::try_simd_dot_product(&fa[..n], &fb[..n]), None);
     let mut y = b[..n].to_vec();
-    assert!(Dispatched::try_simd_axpy(&mut y, &a[1], &a[..n]));
+    assert!(Dispatched::try_simd_axpy(
+        gf2_core::reference::Routes::AUTOMATIC,
+        &mut y,
+        &a[1],
+        &a[..n]
+    ));
     let mut fy = fb[..n].to_vec();
     assert!(
-        !Forced::try_simd_axpy(&mut fy, &fa[1], &fa[..n]),
+        !Forced::try_simd_axpy(
+            gf2_core::reference::Routes::AUTOMATIC,
+            &mut fy,
+            &fa[1],
+            &fa[..n]
+        ),
         "forced axpy"
     );
     assert_eq!(fy, fb[..n], "a declined axpy leaves its destination");
@@ -516,6 +537,7 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
     let mut forced_part = Default::default();
     for lend in [false, true] {
         assert!(Dispatched::try_simd_gemm_row_major(
+            gf2_core::reference::Routes::AUTOMATIC,
             &a,
             &b,
             n,
@@ -527,6 +549,7 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
         let mut fout = vec![Forced::one(); n * n];
         assert!(
             !Forced::try_simd_gemm_row_major(
+                gf2_core::reference::Routes::AUTOMATIC,
                 &fa,
                 &fb,
                 n,
@@ -539,6 +562,7 @@ fn scalar_dispatch_declines_the_gf256_byte_hooks() {
         );
         assert!(
             !Forced::try_simd_gemm_classical(
+                gf2_core::reference::Routes::AUTOMATIC,
                 &fa,
                 &fb,
                 n,
@@ -713,6 +737,7 @@ fn check_runtime_declines<F: FiniteField>(sample: F) {
     let mut out = a.clone();
     assert_eq!(gemm_axpy_route(n, n, n), GemmAxpyRoute::WholeGemm);
     assert!(!F::try_simd_schur_update(
+        gf2_core::reference::Routes::AUTOMATIC,
         &a.submat(.., ..),
         &a.submat(.., ..),
         &mut out.submat_mut(.., ..),
@@ -927,6 +952,7 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
     }
     assert_eq!(
         Gf2mElement::try_simd_schur_update(
+            gf2_core::reference::Routes::AUTOMATIC,
             &av,
             &bv,
             &mut out.submat_mut(rows.clone(), cols.clone()),
@@ -944,6 +970,7 @@ fn check_runtime_schur(field: &Gf2mField, accepted: bool) {
                 let (mut a, mut b, mut out) = (a.clone(), b.clone(), out.clone());
                 [&mut a, &mut b, &mut out][operand].set(n, 2, cell);
                 let used = Gf2mElement::try_simd_schur_update(
+                    gf2_core::reference::Routes::AUTOMATIC,
                     &a.submat(rows.clone(), cols.clone()),
                     &b.submat(rows.clone(), cols.clone()),
                     &mut out.submat_mut(rows.clone(), cols.clone()),
@@ -983,6 +1010,7 @@ fn runtime_schur_declines_interior_foreign_context() {
                 let expected = out.clone();
                 assert!(
                     !Gf2mElement::try_simd_schur_update(
+                        gf2_core::reference::Routes::AUTOMATIC,
                         &a.submat(.., ..),
                         &b.submat(.., ..),
                         &mut out.submat_mut(.., ..),
@@ -1224,6 +1252,7 @@ mod forced_skinny_foreign {
                             let expected = out.clone();
                             assert!(
                                 !Gf2mElement::try_simd_schur_update(
+                                    gf2_core::reference::Routes::AUTOMATIC,
                                     &a.submat(.., ..),
                                     &b.submat(.., ..),
                                     &mut out.submat_mut(.., ..),
@@ -1324,10 +1353,16 @@ fn scalar_byte_hooks_decline() {
         let mut out = a.clone();
         let x = a.row(0);
         assert_eq!(F::try_simd_dot_product(x, x), None);
-        assert!(!F::try_simd_axpy(out.row_mut(0), &F::one(), x));
+        assert!(!F::try_simd_axpy(
+            gf2_core::reference::Routes::AUTOMATIC,
+            out.row_mut(0),
+            &F::one(),
+            x
+        ));
         let mut part = Default::default();
         for lend in [false, true] {
             assert!(!F::try_simd_gemm_row_major(
+                gf2_core::reference::Routes::AUTOMATIC,
                 x,
                 x,
                 1,
@@ -1338,6 +1373,7 @@ fn scalar_byte_hooks_decline() {
             ));
             assert_eq!(out, a);
             assert!(!F::try_simd_gemm_classical(
+                gf2_core::reference::Routes::AUTOMATIC,
                 x,
                 x,
                 1,
@@ -1355,6 +1391,7 @@ fn scalar_byte_hooks_decline() {
         );
         let view = a.submat(.., ..);
         assert!(!F::try_simd_schur_update(
+            gf2_core::reference::Routes::AUTOMATIC,
             &view,
             &view,
             &mut out.submat_mut(.., ..),

@@ -28,6 +28,7 @@ pub fn check<F: FiniteField>(
                 out.fill(sentinel.clone());
                 let accepted = if classical {
                     F::try_simd_gemm_classical(
+                        gf2_core::reference::Routes::AUTOMATIC,
                         a.as_slice(),
                         b_t.as_slice(),
                         m,
@@ -37,7 +38,16 @@ pub fn check<F: FiniteField>(
                         loan,
                     )
                 } else {
-                    F::try_simd_gemm_row_major(a.as_slice(), b.as_slice(), m, k, n, &mut out, loan)
+                    F::try_simd_gemm_row_major(
+                        gf2_core::reference::Routes::AUTOMATIC,
+                        a.as_slice(),
+                        b.as_slice(),
+                        m,
+                        k,
+                        n,
+                        &mut out,
+                        loan,
+                    )
                 };
                 if accepted {
                     assert_eq!(out, expected.as_slice(), "{m}×{k}×{n}");

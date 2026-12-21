@@ -250,6 +250,14 @@ impl<F: FiniteField> FieldPoly<F> {
         &self,
         a: &crate::field::matrix::FieldMatrix<F>,
     ) -> crate::field::matrix::FieldMatrix<F> {
+        self.eval_at_matrix_dispatch(crate::reference::Routes::AUTOMATIC, a)
+    }
+
+    pub(crate) fn eval_at_matrix_dispatch(
+        &self,
+        choice: crate::reference::Routes,
+        a: &crate::field::matrix::FieldMatrix<F>,
+    ) -> crate::field::matrix::FieldMatrix<F> {
         use crate::field::matrix::{gemm_into_view, FieldMatrix};
         let (m, n) = a.shape();
         assert_eq!(
@@ -283,7 +291,7 @@ impl<F: FiniteField> FieldPoly<F> {
         // Horner: result := result · a + c_k · I.
         let mut scratch = FieldMatrix::<F>::new(n, n, zero.clone());
         for k in (0..deg).rev() {
-            gemm_into_view(&result, a, scratch.submat_mut(.., ..));
+            gemm_into_view(choice, &result, a, scratch.submat_mut(.., ..));
             let ck = self.coeffs[k].clone();
             if !ck.is_zero() {
                 for i in 0..n {

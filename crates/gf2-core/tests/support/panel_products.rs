@@ -2,15 +2,17 @@ use gf2_core::field::panel_gemm::{
     base_product_count, PanelAlgorithm, PanelCarrier, PanelRoute, PanelThreshold,
 };
 use gf2_core::field::FiniteField;
+use gf2_core::reference::Routes;
 
 pub fn concurrent<B: FiniteField>(
+    routes: Routes,
     degree: usize,
     algorithm: PanelAlgorithm,
     shape: (usize, usize, usize),
 ) -> bool {
     let (m, k, n) = shape;
     let has_grain = degree <= 2 || algorithm != PanelAlgorithm::Karatsuba || {
-        let lanes = B::gemm_capability(m, k, n).lane_width.max(1);
+        let lanes = B::gemm_capability(routes, m, k, n).lane_width.max(1);
         let l2 = gf2_core::tuning::host_caches().l2;
         let chunks = m.saturating_mul(n).saturating_mul(k.div_ceil(lanes));
         chunks >= (l2 / std::mem::size_of::<B>().max(1)).max(1)
@@ -62,6 +64,7 @@ pub fn enough_points<F: PanelCarrier>(sample: &F) -> bool {
 /// the base at the shape, enough points, and `(2d − 1)(p − 1)²` within a
 /// `u16` lane.
 pub fn compact_lanes<F: PanelCarrier>(
+    routes: Routes,
     sample: &F,
     (m, k, n): (usize, usize, usize),
 ) -> Option<usize> {
@@ -69,7 +72,7 @@ pub fn compact_lanes<F: PanelCarrier>(
     if d < 2 || !enough_points(sample) {
         return None;
     }
-    let residues = F::Base::compact_residues(m, k, n)?;
+    let residues = F::Base::compact_residues(routes, m, k, n)?;
     let p = usize::from(residues.modulus);
     ((2 * d - 1) * (p - 1) * (p - 1) <= usize::from(u16::MAX)).then_some(residues.lane_width)
 }
@@ -150,15 +153,17 @@ fn recombination<F: PanelCarrier>(sample: &F) -> Vec<Vec<F::Base>> {
 /// saved byte-kernel vectors cover its `u16` transform vectors, and Karatsuba
 /// otherwise.
 pub fn default_algorithm<F: PanelCarrier>(
+    routes: Routes,
     sample: &F,
     (m, k, n): (usize, usize, usize),
 ) -> PanelAlgorithm {
     let d = sample.relative_degree();
-    if d >= 3 && enough_points(sample) && F::Base::gemm_capability(m, k, n).lane_width <= 4 {
+    if d >= 3 && enough_points(sample) && F::Base::gemm_capability(routes, m, k, n).lane_width <= 4
+    {
         return PanelAlgorithm::EvaluationInterpolation;
     }
     let saved = base_product_count(d).saturating_sub(2 * d - 1);
-    let Some(lanes) = compact_lanes(sample, (m, k, n)).filter(|_| saved > 0) else {
+    let Some(lanes) = compact_lanes(routes, sample, (m, k, n)).filter(|_| saved > 0) else {
         return PanelAlgorithm::Karatsuba;
     };
     // Points 1, …, 2d − 3 weigh every panel; zero and infinity select one.
@@ -180,6 +185,7 @@ pub fn default_algorithm<F: PanelCarrier>(
 
 /// The route a non-empty panel product reports under `threshold`.
 pub fn expected_route<F: PanelCarrier>(
+    routes: Routes,
     sample: &F,
     threshold: PanelThreshold,
     (m, k, n): (usize, usize, usize),
@@ -188,10 +194,10 @@ pub fn expected_route<F: PanelCarrier>(
     let algorithm = match threshold {
         PanelThreshold::Karatsuba => PanelAlgorithm::Karatsuba,
         PanelThreshold::EvaluationInterpolation => PanelAlgorithm::EvaluationInterpolation,
-        _ => default_algorithm(sample, (m, k, n)),
+        _ => default_algorithm(routes, sample, (m, k, n)),
     };
     let evaluation = algorithm == PanelAlgorithm::EvaluationInterpolation;
-    let compact = evaluation && compact_lanes(sample, (m, k, n)).is_some();
+    let compact = evaluation && compact_lanes(routes, sample, (m, k, n)).is_some();
     // Compact products share the pool only with their point evaluation.
     let operand = m.max(n) * k * std::mem::size_of::<F::Base>();
     let pooled = operand
@@ -201,7 +207,7 @@ pub fn expected_route<F: PanelCarrier>(
             .unwrap_or(gf2_core::tuning::host_caches().l2);
     PanelRoute::Panels {
         relative_degree: d,
-        concurrent: concurrent::<F::Base>(d, algorithm, (m, k, n)) && (!compact || pooled),
+        concurrent: concurrent::<F::Base>(routes, d, algorithm, (m, k, n)) && (!compact || pooled),
         base_products: if evaluation {
             2 * d - 1
         } else {

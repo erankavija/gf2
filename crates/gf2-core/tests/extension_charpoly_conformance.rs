@@ -127,7 +127,7 @@ fn reference_reduce<F: FiniteField>(
 /// to full rank, on vectors outside and inside the running span.
 fn basis_reducer_matches<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F) {
     for n in ORDERS.into_iter().filter(|&n| n > 0) {
-        let mut reducer = F::try_make_basis_reducer(n)
+        let mut reducer = F::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, n)
             .unwrap_or_else(|| panic!("order {n}: the carrier declines the basis reducer"));
         let mut basis: Vec<Vec<F>> = Vec::new();
         let mut pivots: Vec<usize> = Vec::new();
@@ -186,7 +186,7 @@ fn basis_with_later_pivot<F: PanelCarrier>(zero: &F, element: &impl Fn(u64) -> F
     let one = zero.one_like();
     let col = vec![one.clone(), nonzero(12, element)];
     let v = vec![zero.clone(), one];
-    let mut reducer = F::try_make_basis_reducer(2).unwrap();
+    let mut reducer = F::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, 2).unwrap();
     reducer.push_col_with_pivot_row(&col, 1);
     assert_eq!(reducer.reduce(&v, &[1]), reference_reduce(&v, &[col], &[1]));
 }
@@ -574,7 +574,8 @@ fn prepacked_matvec_rejects_another_runtime_field() {
 #[should_panic(expected = "one algebraic field")]
 fn basis_reducer_rejects_another_runtime_field_on_reduce() {
     let (f, g) = two_runtime_fields();
-    let mut reducer = QuotientElement::try_make_basis_reducer(1).unwrap();
+    let mut reducer =
+        QuotientElement::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, 1).unwrap();
     reducer.push_col_with_pivot_row(&[t(&f)], 0);
     let _ = reducer.reduce(&[t(&g)], &[0]);
 }
@@ -583,7 +584,8 @@ fn basis_reducer_rejects_another_runtime_field_on_reduce() {
 #[should_panic(expected = "one algebraic field")]
 fn basis_reducer_rejects_another_runtime_field_on_push() {
     let (f, g) = two_runtime_fields();
-    let mut reducer = QuotientElement::try_make_basis_reducer(2).unwrap();
+    let mut reducer =
+        QuotientElement::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, 2).unwrap();
     let zero = f.element(vec![]).unwrap();
     reducer.push_col_with_pivot_row(&[t(&f), zero], 0);
     reducer.push_col_with_pivot_row(&[g.element(vec![]).unwrap(), t(&g)], 1);
@@ -626,12 +628,20 @@ fn matvec_with_mixed_entry(position: usize) {
 }
 
 fn reducer_push_with_mixed_entry(position: usize) {
-    let mut reducer = QuotientElement::try_make_basis_reducer(MIXED_ORDER).unwrap();
+    let mut reducer = QuotientElement::try_make_basis_reducer(
+        gf2_core::reference::Routes::AUTOMATIC,
+        MIXED_ORDER,
+    )
+    .unwrap();
     reducer.push_col_with_pivot_row(&mixed_vector(position), 0);
 }
 
 fn reducer_reduce_with_mixed_entry(position: usize) {
-    let mut reducer = QuotientElement::try_make_basis_reducer(MIXED_ORDER).unwrap();
+    let mut reducer = QuotientElement::try_make_basis_reducer(
+        gf2_core::reference::Routes::AUTOMATIC,
+        MIXED_ORDER,
+    )
+    .unwrap();
     reducer.push_col_with_pivot_row(&mixed_vector(MIXED_ORDER), 0);
     let _ = reducer.reduce(&mixed_vector(position), &[0]);
 }
@@ -727,7 +737,8 @@ fn chain_and_basis_reduce_before_a_lane_carries() {
     let zero = field.element(vec![]).unwrap();
     let one = zero.one_like();
     let n = 65;
-    let mut basis = QuotientElement::try_make_basis_reducer(n).unwrap();
+    let mut basis =
+        QuotientElement::try_make_basis_reducer(gf2_core::reference::Routes::AUTOMATIC, n).unwrap();
     let mut v = vec![one.clone(); n];
     v[n - 1] = zero.clone();
     for pivot in 0..n - 1 {
