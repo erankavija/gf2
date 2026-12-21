@@ -1121,7 +1121,9 @@ impl<V: UintExt> FieldIdentity for Gf2mElement_<V> {
 
 /// The identity of a multi-word `GF(2^M)` element comes from its
 /// configuration, whose leading modulus coefficient is implicit.
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> FieldIdentity for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: crate::field::resources::ResourceMarker>
+    FieldIdentity for Gf2mWide<N, Cfg, R>
+{
     fn field_id(&self) -> FieldId {
         gf2m_wide_field_id::<N, Cfg>()
     }

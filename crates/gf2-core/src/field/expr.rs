@@ -1759,9 +1759,10 @@ impl_left_scalar_mul_proxy!(
     C: crate::gfpn::ExtConfig
 );
 impl_left_scalar_mul_proxy!(
-    crate::gf2m::Gf2mWide<N, Cfg>,
+    crate::gf2m::Gf2mWide<N, Cfg, R>,
     const N: usize,
-    Cfg: crate::gf2m::Gf2mWideConfig<N> + Send + Sync + 'static
+    Cfg: crate::gf2m::Gf2mWideConfig<N> + Send + Sync + 'static,
+    R: crate::field::resources::ResourceMarker
 );
 
 impl<'a, 'b, F: FiniteField> Add<&'b FieldMatrix<F>> for &'a FieldMatrix<F> {

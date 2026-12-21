@@ -1,12 +1,12 @@
 //! One-byte binary extension fields with a compile-time modulus.
 
 use super::byte_table::{
-    byte_inverses, byte_split_tables, gemm_bytes_aligning, gemm_transposed_bytes, GemmShape,
-    Gf256GemmBlocking, Gf256SplitTables,
+    gemm_bytes_aligning, gemm_transposed_bytes, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
 use super::newton_john::TypeWitness;
 use super::wide_config::scalar_dispatch;
 use super::{Gf2mWide, Gf2mWideConfig};
+use crate::field::resources::{Resolution, TablePermit};
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
@@ -96,12 +96,18 @@ impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
         if self.value == 0 {
             return None;
         }
-        let inverses = byte_inverses(Self::DEGREE, Cfg::MODULUS[0] as u8);
+        let inverses = Self::table_permit().byte_inverses(Self::DEGREE, Cfg::MODULUS[0] as u8);
         Some(Self::new(inverses[usize::from(self.value)]))
     }
 
+    fn table_permit() -> TablePermit {
+        Resolution::of(crate::field::FiniteField::resource_policy(&Self::zero()))
+            .byte_tables(true)
+            .expect("byte arithmetic uses indexed tables")
+    }
+
     pub(crate) fn tables() -> &'static Gf256SplitTables {
-        byte_split_tables(Self::DEGREE, Cfg::MODULUS[0] as u8)
+        Self::table_permit().byte_products(Self::DEGREE, Cfg::MODULUS[0] as u8)
     }
 
     fn product(self, rhs: Self) -> Self {

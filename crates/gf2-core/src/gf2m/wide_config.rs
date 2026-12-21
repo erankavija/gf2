@@ -54,35 +54,11 @@ pub trait Gf2mWideConfig<const N: usize>: 'static {
     /// Human-readable name of the field.
     const NAME: &'static str = "Gf2mWide";
 
-    /// Whether [`crate::gf2m::Gf2mWide`] may precompute indexed byte-field
-    /// products and inverses. [`WithoutTables`] disables this for a configuration.
-    const ALLOW_TABLES: bool = true;
-
     /// Makes every accelerated hook decline and every product take the
     /// portable path for elements over this configuration; see
     /// [`ScalarDispatch`].
     #[cfg(any(test, feature = "test-support"))]
     const SCALAR_DISPATCH: bool = false;
-}
-
-/// Applies a table-free policy to [`crate::gf2m::Gf2mWide`] over `Cfg`.
-///
-/// At degrees 2 through 8 this excludes shared and operation-local product
-/// and inverse tables, even when already prepared. Generic algorithms retain
-/// this policy through the element type. Other degrees, ordinary scratch,
-/// compile-time constants and binary-plane algorithms are unaffected.
-///
-/// Explicit conversions adopt the destination carrier's policy. In particular,
-/// [`crate::gf2m::Gf2mByte`] still uses its own tables with this configuration.
-pub struct WithoutTables<Cfg>(std::marker::PhantomData<fn() -> Cfg>);
-
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWideConfig<N> for WithoutTables<Cfg> {
-    const M: usize = Cfg::M;
-    const MODULUS: [u64; N] = Cfg::MODULUS;
-    const NAME: &'static str = Cfg::NAME;
-    const ALLOW_TABLES: bool = false;
-    #[cfg(any(test, feature = "test-support"))]
-    const SCALAR_DISPATCH: bool = Cfg::SCALAR_DISPATCH;
 }
 
 /// `Cfg` with [`Gf2mWideConfig::SCALAR_DISPATCH`] set: a
@@ -99,7 +75,6 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWideConfig<N> for ScalarDispatc
     const M: usize = Cfg::M;
     const MODULUS: [u64; N] = Cfg::MODULUS;
     const NAME: &'static str = Cfg::NAME;
-    const ALLOW_TABLES: bool = Cfg::ALLOW_TABLES;
     const SCALAR_DISPATCH: bool = true;
 }
 

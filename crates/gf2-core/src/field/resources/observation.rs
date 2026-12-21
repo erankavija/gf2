@@ -1,0 +1,76 @@
+use std::cell::Cell;
+use std::ops::{Add, Index};
+
+/// Optional tables observed at their access boundaries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableKind {
+    /// Shared product and inverse record.
+    ByteRegistry,
+    /// Worker-local reference to a shared record.
+    ByteBinding,
+    /// Quartic panel or substitution tables.
+    QuarticSplit,
+    /// Element decoding table in a triangular solve's workspace.
+    ByteDecode,
+}
+
+/// Observations for one kind of optional table.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableCounts {
+    /// Requests to the shared registry, including misses.
+    pub published: usize,
+    /// Requests to a local binding or workspace.
+    pub local: usize,
+    /// Probes of an unpublished registry slot.
+    pub slow: usize,
+    /// Constructions.
+    pub build: usize,
+    /// Mutex acquisitions.
+    pub lock: usize,
+}
+
+const KINDS: usize = TableKind::ByteDecode as usize + 1;
+
+/// Per-kind observations, summed across participating tasks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableObservations([TableCounts; KINDS]);
+
+impl Index<TableKind> for TableObservations {
+    type Output = TableCounts;
+
+    fn index(&self, kind: TableKind) -> &Self::Output {
+        &self.0[kind as usize]
+    }
+}
+
+impl Add for TableObservations {
+    type Output = Self;
+
+    fn add(mut self, rhs: Self) -> Self {
+        for (total, counts) in self.0.iter_mut().zip(rhs.0) {
+            total.published += counts.published;
+            total.local += counts.local;
+            total.slow += counts.slow;
+            total.build += counts.build;
+            total.lock += counts.lock;
+        }
+        self
+    }
+}
+
+thread_local! {
+    pub(crate) static TABLE_OBSERVATIONS: Cell<TableObservations> = Cell::default();
+}
+
+impl TableKind {
+    pub(crate) fn record(self, update: impl FnOnce(&mut TableCounts)) {
+        let mut counts = TABLE_OBSERVATIONS.get();
+        update(&mut counts.0[self as usize]);
+        TABLE_OBSERVATIONS.set(counts);
+    }
+}
+
+/// Drains the calling thread's optional-table observations.
+pub fn take_table_observations() -> TableObservations {
+    TABLE_OBSERVATIONS.take()
+}

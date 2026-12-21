@@ -60,6 +60,24 @@ pub trait FiniteField:
     /// For prime fields, this is typically a double-width integer (e.g., `u128` for `u64` elements).
     type Wide: Clone + Add<Output = Self::Wide> + AddAssign;
 
+    /// The optional precomputation policy of this element.
+    fn resource_policy(&self) -> super::resources::ResourcePolicy {
+        super::resources::ResourcePolicy::Ordinary
+    }
+
+    /// Clones this value by default. Carriers that support rebinding adopt
+    /// the witness's context for the same field. A foreign witness always
+    /// leaves the value and context unchanged.
+    #[must_use]
+    fn rebind_like(&self, _witness: &Self) -> Self {
+        self.clone()
+    }
+
+    /// Prepares the admitted tables determined by this element on this
+    /// thread. Has no effect under Prohibit or without applicable tables.
+    /// See [`ResourcePolicy`](super::resources::ResourcePolicy) for costs.
+    fn prepare_resources(&self) {}
+
     /// Returns the field characteristic.
     fn characteristic(&self) -> Self::Characteristic;
 

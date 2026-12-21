@@ -70,12 +70,29 @@ associated constants, with $64(N - 1) < M \le 64N$, so elements carry no
 runtime parameters. The implementor guarantees irreducibility; the type
 does not check it.
 
-At degrees 2 through 8, `Gf2mWide<1, Cfg>` uses shared per-modulus
-tables for inversion by default. Call `Gf2mWide::<1, Cfg>::prepare_tables()`
-to prepare the tables and bind the calling thread's inverse reference.
-`Gf2mWide<1, WithoutTables<Cfg>>` excludes indexed product and inverse
-tables throughout generic operations, even after preparation. Explicit
-conversions use the destination field's policy.
+### Optional precomputation
+
+The [`ResourcePolicy` rustdoc](../../crates/gf2-core/src/field/resources.rs)
+describes the governed tables, first-use costs and retention bounds.
+`FiniteField::resource_policy` reports the choice on an element.
+`Ordinary` builds tables when a selected route first needs them. `Prepare`
+requests optional precomputation. Selecting either marker costs no setup.
+Calling `prepare_resources()` on an element constructs the admitted tables
+determined by that element and binds them on the calling thread. `Prohibit`
+prevents both construction and reads, even after another worker prepares
+the same field.
+
+For example, at degrees 2 through 8 use `Prepared<Gf2mWide<1, Cfg>>` or
+`Prohibited<Gf2mWide<1, Cfg>>` to carry the choice through generic operations.
+The unmarked type uses `Ordinary`. The marker leaves the polynomial basis and
+field identity unchanged. `Rebound::rebound` changes the marker explicitly,
+and `convert_element` uses the destination's policy.
+
+The policy excludes ordinary workspace buffers and compile-time constants
+such as Barrett reducers from its scope. Workspace retention limits and
+`release_thread_scratch` govern idle buffers independently. Newton–John
+rows are operand-dependent scratch. The wide carrier declines the
+Newton–John route under `Prohibit` along with its other byte hooks.
 
 ### Byte-wide GF(2^m), degree 2 to 8
 
@@ -167,7 +184,7 @@ Batch and region entry points dispatch separately:
   By default, classical GEMM over a single-word representation
   (`u64`-backed `Gf2mElement` or `Gf2mWide<1, Cfg>`) copies its operands
   into bytes and runs the same blocked product. AXPY makes one table-lookup
-  pass. With `WithoutTables`, the wide field uses word or scalar products
+  pass. With `Prohibit`, the wide field uses word or scalar products
   and declines the table-based AXPY hook.
 - `Gf2mWide` products all pass through one carry-less dispatch whose
   predicate is stated in the rustdoc of

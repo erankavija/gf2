@@ -3,6 +3,9 @@
 //! [`crate::gf2m::Gf2mElement_`]. Elements are `Copy` and carry their
 //! configuration at the type level via a zero-sized [`Gf2mWideConfig`] marker.
 
+use crate::field::resources::{
+    Ordinary, Rebound, Resolution, ResourceMarker, ResourcePolicy, TablePermit,
+};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -49,9 +52,10 @@ fn gf256_skinny_output_params(
 /// constants; see [`Gf2mWideConfig`] for its contract.
 ///
 /// By default, one-word fields of degrees 2 through 8 use indexed byte
-/// tables for inversion and matrix operations. [`Self::prepare_tables`]
-/// moves the shared setup before first use. Wrap `Cfg` in
-/// [`super::WithoutTables`] to prohibit these tables across operations.
+/// tables for inversion and matrix operations. The trailing [`ResourceMarker`]
+/// selects a [`ResourcePolicy`]. Use [`FiniteField::prepare_resources`](crate::field::FiniteField::prepare_resources)
+/// to move shared setup before first use or [`Prohibited`](crate::field::resources::Prohibited)
+/// to exclude these tables throughout generic operations.
 ///
 /// Single-word dense products at degrees 2 through 8 share the byte carrier's
 /// blocked product. Degrees 2 through 7 try Newton–John first. Degrees 9
@@ -69,40 +73,50 @@ fn gf256_skinny_output_params(
 /// Bits at positions `>= Cfg::M` in the top word must be zero. This
 /// module's constructors (except [`Gf2mWide::from_words`]) and mutating
 /// operators preserve this invariant automatically.
-pub struct Gf2mWide<const N: usize, Cfg: Gf2mWideConfig<N>> {
+pub struct Gf2mWide<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker = Ordinary> {
     words: [u64; N],
-    _marker: PhantomData<fn() -> Cfg>,
+    _marker: PhantomData<fn() -> (Cfg, R)>,
 }
 
 // `Copy` / `Clone` / `PartialEq` / `Hash` are written by hand to keep `Cfg`, a
 // ZST marker, off their bounds.
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Copy for Gf2mWide<N, Cfg> {}
+impl<Cfg: Gf2mWideConfig<1>, From: ResourceMarker, To: ResourceMarker> Rebound<To>
+    for Gf2mWide<1, Cfg, From>
+{
+    type Field = Gf2mWide<1, Cfg, To>;
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Clone for Gf2mWide<N, Cfg> {
+    fn rebound(self) -> Self::Field {
+        Gf2mWide::from_words(self.words)
+    }
+}
+
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Copy for Gf2mWide<N, Cfg, R> {}
+
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Clone for Gf2mWide<N, Cfg, R> {
     #[inline]
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> PartialEq for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> PartialEq for Gf2mWide<N, Cfg, R> {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.words == other.words
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Eq for Gf2mWide<N, Cfg> {}
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Eq for Gf2mWide<N, Cfg, R> {}
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Hash for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Hash for Gf2mWide<N, Cfg, R> {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.words.hash(state);
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> fmt::Debug for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> fmt::Debug for Gf2mWide<N, Cfg, R> {
     /// Formats the element as `GF(2^M):0x<words in little-endian-limb order>`.
     ///
     /// Words are printed from `words[0]` (lowest-order limb) to `words[N-1]`
@@ -115,14 +129,16 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> fmt::Debug for Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> fmt::Display for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> fmt::Display
+    for Gf2mWide<N, Cfg, R>
+{
     /// Formats the element as `GF(2^M):0x<words in little-endian-limb order>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_gf2m_wide(f, Cfg::M, &self.words)
     }
 }
 
-/// Shared implementation for `Display` and `Debug` on `Gf2mWide<N, Cfg>`.
+/// Shared implementation for `Display` and `Debug` on `Gf2mWide<N, Cfg, R>`.
 ///
 /// Writes `GF(2^m):0x<word[0]>_<word[1]>_..._<word[N-1]>`, words ordered low to
 /// high. All words except the top one are zero-padded to 16 hex digits; the top
@@ -144,7 +160,7 @@ fn fmt_gf2m_wide(f: &mut fmt::Formatter<'_>, m: usize, words: &[u64]) -> fmt::Re
     Ok(())
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg, R> {
     /// Constructs an element directly from `words`, asserting in debug
     /// builds that the tail above bit `M` is already zero.
     ///
@@ -303,8 +319,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
 }
 
 #[allow(clippy::suspicious_arithmetic_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Add for &Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Add for &Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
     fn add(self, rhs: Self) -> Self::Output {
@@ -321,8 +337,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Add for &Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Add for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Add for Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
     fn add(mut self, rhs: Self) -> Self::Output {
@@ -331,19 +347,21 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Add for Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Add<&Gf2mWide<N, Cfg>> for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Add<&Gf2mWide<N, Cfg, R>>
+    for Gf2mWide<N, Cfg, R>
+{
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
-    fn add(mut self, rhs: &Gf2mWide<N, Cfg>) -> Self::Output {
+    fn add(mut self, rhs: &Gf2mWide<N, Cfg, R>) -> Self::Output {
         self += rhs;
         self
     }
 }
 
 #[allow(clippy::suspicious_arithmetic_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Sub for &Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Sub for &Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
     fn sub(self, rhs: Self) -> Self::Output {
@@ -352,8 +370,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Sub for &Gf2mWide<N, Cfg> {
 }
 
 #[allow(clippy::suspicious_arithmetic_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Sub for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Sub for Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
     fn sub(mut self, rhs: Self) -> Self::Output {
@@ -363,18 +381,20 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Sub for Gf2mWide<N, Cfg> {
 }
 
 #[allow(clippy::suspicious_arithmetic_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Sub<&Gf2mWide<N, Cfg>> for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Sub<&Gf2mWide<N, Cfg, R>>
+    for Gf2mWide<N, Cfg, R>
+{
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
-    fn sub(mut self, rhs: &Gf2mWide<N, Cfg>) -> Self::Output {
+    fn sub(mut self, rhs: &Gf2mWide<N, Cfg, R>) -> Self::Output {
         self -= rhs;
         self
     }
 }
 
 #[allow(clippy::suspicious_op_assign_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> AddAssign for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> AddAssign for Gf2mWide<N, Cfg, R> {
     #[inline]
     fn add_assign(&mut self, rhs: Self) {
         for (w, r) in self.words.iter_mut().zip(rhs.words.iter()) {
@@ -384,9 +404,11 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> AddAssign for Gf2mWide<N, Cfg> {
 }
 
 #[allow(clippy::suspicious_op_assign_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> AddAssign<&Gf2mWide<N, Cfg>> for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> AddAssign<&Gf2mWide<N, Cfg, R>>
+    for Gf2mWide<N, Cfg, R>
+{
     #[inline]
-    fn add_assign(&mut self, rhs: &Gf2mWide<N, Cfg>) {
+    fn add_assign(&mut self, rhs: &Gf2mWide<N, Cfg, R>) {
         for (w, r) in self.words.iter_mut().zip(rhs.words.iter()) {
             *w ^= *r;
         }
@@ -394,7 +416,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> AddAssign<&Gf2mWide<N, Cfg>> for Gf
 }
 
 #[allow(clippy::suspicious_op_assign_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> SubAssign for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> SubAssign for Gf2mWide<N, Cfg, R> {
     #[inline]
     fn sub_assign(&mut self, rhs: Self) {
         *self += rhs;
@@ -402,15 +424,17 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> SubAssign for Gf2mWide<N, Cfg> {
 }
 
 #[allow(clippy::suspicious_op_assign_impl)]
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> SubAssign<&Gf2mWide<N, Cfg>> for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> SubAssign<&Gf2mWide<N, Cfg, R>>
+    for Gf2mWide<N, Cfg, R>
+{
     #[inline]
-    fn sub_assign(&mut self, rhs: &Gf2mWide<N, Cfg>) {
+    fn sub_assign(&mut self, rhs: &Gf2mWide<N, Cfg, R>) {
         *self += rhs;
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Neg for &Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Neg for &Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
     fn neg(self) -> Self::Output {
@@ -419,8 +443,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Neg for &Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Neg for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Neg for Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
     fn neg(self) -> Self::Output {
@@ -428,7 +452,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Neg for Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg, R> {
     /// Barrett constants of a one-word modulus.
     const WORD_MODULUS: Option<gf2_kernels_simd::gf2m::WordModulus> = if N == 1 {
         Some(gf2_kernels_simd::gf2m::WordModulus::new(
@@ -525,31 +549,14 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
         ))
     }
 
-    pub(super) const BYTE_TABLES: bool =
-        N == 1 && Cfg::M >= 2 && Cfg::M <= 8 && Cfg::ALLOW_TABLES && !scalar_dispatch::<N, Cfg>();
-
-    /// Prepares the shared product and inverse tables and binds this thread's
-    /// inverse reference. Has no effect when tables are disabled or inapplicable.
-    ///
-    /// The first request per modulus builds at most 256 split product rows
-    /// and uses three table products per nonzero residue to find the inverses.
-    /// Concurrent requests for that modulus wait for publication. The shared
-    /// registry reserves 512 records of 8,448 payload bytes plus metadata.
-    /// Static thread-local storage reserves 512 pointers per thread, even
-    /// on threads that never request tables. The first inverse or explicit
-    /// preparation binds the reference for that thread and modulus. Later
-    /// inversions need no synchronization. Input-dependent matrix tables
-    /// are built within the operation.
-    pub fn prepare_tables() {
-        if Self::BYTE_TABLES {
-            super::byte_table::wide_inverses(Cfg::M, Cfg::MODULUS[0] as u8);
-        }
-    }
+    pub(super) const BYTE_PERMIT: Option<TablePermit> = Resolution::of(R::POLICY)
+        .byte_tables(N == 1 && Cfg::M >= 2 && Cfg::M <= 8 && !scalar_dispatch::<N, Cfg>());
+    pub(super) const BYTE_TABLES: bool = Self::BYTE_PERMIT.is_some();
 
     /// Returns the multiplicative inverse, or `None` for zero.
     ///
     /// Eligible one-word fields use an indexed read after the bounded setup
-    /// in [`Self::prepare_tables`]. Other configurations compute `self^(2^M - 2)`
+    /// in [`ResourcePolicy`]. Other configurations compute `self^(2^M - 2)`
     /// with `M - 1` squarings and `M - 2` multiplications for `M >= 2`.
     ///
     /// # Examples
@@ -576,8 +583,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
             return None;
         }
 
-        if Self::BYTE_TABLES {
-            let inverses = super::byte_table::wide_inverses(Cfg::M, Cfg::MODULUS[0] as u8);
+        if let Some(permit) = Self::BYTE_PERMIT {
+            let inverses = permit.bound_inverses(Cfg::M, Cfg::MODULUS[0] as u8);
             return Some(Self::from_u64(u64::from(
                 inverses[usize::from(self.words[0] as u8)],
             )));
@@ -629,8 +636,8 @@ pub(crate) fn mul_with_wide_reducer<const N: usize>(
     reducer.reduce_slice_routed(product.as_flattened(), scalar_only)
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Mul for &Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Mul for &Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
     fn mul(self, rhs: Self) -> Self::Output {
@@ -638,8 +645,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Mul for &Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Mul for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Mul for Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
     fn mul(self, rhs: Self) -> Self::Output {
@@ -647,40 +654,46 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Mul for Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Mul<&Gf2mWide<N, Cfg>> for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Mul<&Gf2mWide<N, Cfg, R>>
+    for Gf2mWide<N, Cfg, R>
+{
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
-    fn mul(self, rhs: &Gf2mWide<N, Cfg>) -> Self::Output {
+    fn mul(self, rhs: &Gf2mWide<N, Cfg, R>) -> Self::Output {
         self.mul_ref(rhs)
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Mul<Gf2mWide<N, Cfg>> for &Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Mul<Gf2mWide<N, Cfg, R>>
+    for &Gf2mWide<N, Cfg, R>
+{
+    type Output = Gf2mWide<N, Cfg, R>;
 
     #[inline]
-    fn mul(self, rhs: Gf2mWide<N, Cfg>) -> Self::Output {
+    fn mul(self, rhs: Gf2mWide<N, Cfg, R>) -> Self::Output {
         self.mul_ref(&rhs)
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> MulAssign for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> MulAssign for Gf2mWide<N, Cfg, R> {
     #[inline]
     fn mul_assign(&mut self, rhs: Self) {
         *self = self.mul_ref(&rhs);
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> MulAssign<&Gf2mWide<N, Cfg>> for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> MulAssign<&Gf2mWide<N, Cfg, R>>
+    for Gf2mWide<N, Cfg, R>
+{
     #[inline]
-    fn mul_assign(&mut self, rhs: &Gf2mWide<N, Cfg>) {
+    fn mul_assign(&mut self, rhs: &Gf2mWide<N, Cfg, R>) {
         *self = self.mul_ref(rhs);
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div for &Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Div for &Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     /// # Panics
     ///
@@ -692,8 +705,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div for &Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Div for Gf2mWide<N, Cfg, R> {
+    type Output = Gf2mWide<N, Cfg, R>;
 
     /// # Panics
     ///
@@ -705,27 +718,31 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div for Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div<&Gf2mWide<N, Cfg>> for Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Div<&Gf2mWide<N, Cfg, R>>
+    for Gf2mWide<N, Cfg, R>
+{
+    type Output = Gf2mWide<N, Cfg, R>;
 
     /// # Panics
     ///
     /// Panics if `rhs` is zero.
     #[inline]
-    fn div(self, rhs: &Gf2mWide<N, Cfg>) -> Self::Output {
+    fn div(self, rhs: &Gf2mWide<N, Cfg, R>) -> Self::Output {
         let inv = rhs.inverse().expect("division by zero in Gf2mWide");
         self.mul_ref(&inv)
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Div<Gf2mWide<N, Cfg>> for &Gf2mWide<N, Cfg> {
-    type Output = Gf2mWide<N, Cfg>;
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Div<Gf2mWide<N, Cfg, R>>
+    for &Gf2mWide<N, Cfg, R>
+{
+    type Output = Gf2mWide<N, Cfg, R>;
 
     /// # Panics
     ///
     /// Panics if `rhs` is zero.
     #[inline]
-    fn div(self, rhs: Gf2mWide<N, Cfg>) -> Self::Output {
+    fn div(self, rhs: Gf2mWide<N, Cfg, R>) -> Self::Output {
         let inv = rhs.inverse().expect("division by zero in Gf2mWide");
         self.mul_ref(&inv)
     }
@@ -744,8 +761,25 @@ impl crate::field::panel_gemm::RetainedWorkspace for WordGemmWorkspace {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::FiniteField
+    for Gf2mWide<N, Cfg, R>
+{
     type Characteristic = u64;
+
+    #[inline]
+    fn resource_policy(&self) -> ResourcePolicy {
+        if N == 1 {
+            R::POLICY
+        } else {
+            ResourcePolicy::Ordinary
+        }
+    }
+
+    fn prepare_resources(&self) {
+        if let Some(permit) = Self::BYTE_PERMIT {
+            permit.bound_inverses(Cfg::M, Cfg::MODULUS[0] as u8);
+        }
+    }
 
     /// `Wide = Self` because XOR addition over GF(2) never overflows — no
     /// intermediate reduction is required when accumulating sums of products.
@@ -893,7 +927,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             Cfg::M,
             N == 1,
             (Cfg::MODULUS.first().copied().unwrap_or(0) & 0xff) as u8,
-            !Self::BYTE_TABLES,
+            Self::BYTE_PERMIT,
             || true,
         ) else {
             return false;
@@ -1006,7 +1040,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             Cfg::M,
             N == 1,
             Cfg::MODULUS[0] as u8,
-            !Self::BYTE_TABLES,
+            Self::BYTE_PERMIT,
             || true,
         ) else {
             return false;
@@ -1059,9 +1093,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
 
     /// The thread's bounded field part lends the whole-product buffers and
     /// the byte scratch for Schur and triangular hooks.
-    fn with_gemm_scratch<R>(
-        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
-    ) -> R {
+    fn with_gemm_scratch<T>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> T,
+    ) -> T {
         crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
     }
 
@@ -1092,12 +1126,13 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
             Cfg::M,
             N == 1,
             reduction_low,
-            !Self::BYTE_TABLES,
+            Self::BYTE_PERMIT,
             || true,
         )
         .or_else(|| {
-            (Self::BYTE_TABLES && Cfg::M < 8)
-                .then(|| super::byte_table::byte_split_tables(Cfg::M, reduction_low))
+            Self::BYTE_PERMIT
+                .filter(|_| Cfg::M < 8)
+                .map(|permit| permit.byte_products(Cfg::M, reduction_low))
         });
         if let Some(tables) = tables {
             crate::gf2m::byte_table::gemm_region(
@@ -1183,7 +1218,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::FiniteField for Gf2mW
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg, R> {
     /// Body of the scalar panelized GEMM fallback, separate from
     /// `try_simd_gemm_classical` so tests reach it without runtime SIMD
     /// detection. Callers guarantee `N == 1` and `Cfg::M in {8, 16, 32}`
@@ -1258,7 +1293,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>> Gf2mWide<N, Cfg> {
     }
 }
 
-impl<const N: usize, Cfg: Gf2mWideConfig<N>> crate::field::ConstField for Gf2mWide<N, Cfg> {
+impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::ConstField
+    for Gf2mWide<N, Cfg, R>
+{
     fn zero() -> Self {
         Gf2mWide::zero()
     }

@@ -138,6 +138,10 @@ filter = '''
 '''
 threads-required = 4
 
+[[profile.default.overrides]]
+filter = 'package(gf2-core) and binary(=resource_policy_conformance) and test(/^wide_degree_/)'
+threads-required = 2
+
 # Defined on `default` so every profile, `slow` included, inherits it. The
 # `gpu-lock` script entry above repeats this filter verbatim;
 # scripts/check-gpu-lock-filter.py fails when they differ.

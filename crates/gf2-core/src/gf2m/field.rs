@@ -19,6 +19,7 @@ use super::barrett::{BarrettReducer, BarrettReducerWide};
 use super::uint_ext::UintExt;
 use super::wide::mul_with_wide_reducer;
 use crate::field::extension::FieldId;
+use crate::field::resources::{Resolution, ResourcePolicy};
 
 /// Builds inverse discrete-log and generator-power maps for a dense encoding
 /// of a field of order `2..=65536`, with zero and one encoded as 0 and 1.
@@ -806,7 +807,10 @@ impl Gf2mField_ {
             self.params.m, 8,
             "byte-region operations need a GF(2^8) field"
         );
-        crate::gf2m::byte_table::split_tables((self.params.primitive_poly & 0xff) as u8)
+        Resolution::of(ResourcePolicy::Ordinary)
+            .byte_tables(true)
+            .expect("byte region uses indexed tables")
+            .byte_products(8, (self.params.primitive_poly & 0xff) as u8)
     }
 }
 
@@ -1353,7 +1357,10 @@ impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
 
     fn tables(w: &Self) -> &'static super::byte_table::Gf256SplitTables {
         use super::newton_john::PackedResidue;
-        super::byte_table::split_tables(Self::modulus_low(w) as u8)
+        Resolution::of(crate::field::FiniteField::resource_policy(w))
+            .byte_tables(true)
+            .expect("admitted byte carrier")
+            .byte_products(8, Self::modulus_low(w) as u8)
     }
 
     fn byte(&self) -> u8 {
@@ -1560,7 +1567,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             a.params.m,
             V::IS_U64,
             (a.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
-            a.params.scalar_dispatch(),
+            Resolution::of(a.resource_policy()).byte_tables(!a.params.scalar_dispatch()),
             || {
                 y.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
                     && x.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
@@ -1664,7 +1671,8 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             context.params.m,
             V::IS_U64,
             (context.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
-            context.params.scalar_dispatch(),
+            Resolution::of(context.resource_policy())
+                .byte_tables(!context.params.scalar_dispatch()),
             || {
                 a.iter()
                     .chain(b_t.iter())
