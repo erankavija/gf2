@@ -16,6 +16,7 @@ use crate::field::matrix::{
 use crate::field::panel_gemm::WorkspacePart;
 use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
+use crate::matrix_like::MatrixLike;
 use crate::reference::Routes;
 use crate::tuning;
 
@@ -1126,6 +1127,39 @@ fn trmm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>
     }
 }
 
+// The two diagonal blocks retain arbitrary data outside their triangles.
+// Present zeros to both GEMM's panel gather and its scalar fallback.
+struct Triangle<'a, F, const UPPER: bool>(MatView<'a, F>, &'a F);
+
+impl<F: FiniteField, const UPPER: bool> MatrixLike<F> for Triangle<'_, F, UPPER> {
+    type Owned = FieldMatrix<F>;
+
+    fn rows(&self) -> usize {
+        self.0.rows()
+    }
+
+    fn cols(&self) -> usize {
+        self.0.cols()
+    }
+
+    #[inline]
+    fn get(&self, row: usize, col: usize) -> F {
+        let active = if UPPER { row <= col } else { row >= col };
+        if active {
+            self.0.get(row, col)
+        } else {
+            assert!(row < self.rows() && col < self.cols());
+            self.1.clone()
+        }
+    }
+
+    fn transpose(&self) -> Self::Owned {
+        let mut out = FieldMatrix::empty_scratch();
+        out.transpose_from(self);
+        out
+    }
+}
+
 fn trtri_upper_inner<F: FiniteField>(
     choice: Routes,
     a: MatViewMut<'_, F>,
@@ -1163,10 +1197,10 @@ fn trtri_upper_inner<F: FiniteField>(
     );
     // A12 ← −A11⁻¹ · A12 · A22⁻¹, through one `h × (m − h)` scratch for the
     // intermediate `A11⁻¹ · A12`.
-    let zero: F = top.as_view().get(0, 0).zero_like();
-    scratch.refill(h, m - h, zero);
+    let zero = top.as_view().row_slice(0)[0].zero_like();
+    scratch.refill(h, m - h, zero.clone());
     {
-        let a11_inv = top.submat(0..h, 0..h);
+        let a11_inv = Triangle::<_, true>(top.submat(0..h, 0..h), &zero);
         let a12_old = top.submat(0..h, h..m);
         gemm_into_view_with_workspace(
             choice,
@@ -1177,7 +1211,7 @@ fn trtri_upper_inner<F: FiniteField>(
         );
     }
     {
-        let a22_inv = bot.submat(0..(m - h), h..m);
+        let a22_inv = Triangle::<_, true>(bot.submat(0..(m - h), h..m), &zero);
         let a12_dst = top.submat_mut(0..h, h..m);
         gemm_into_view_with_workspace(choice, &*scratch, &a22_inv, a12_dst, updates);
     }
@@ -1278,10 +1312,10 @@ fn trtri_lower_inner<F: FiniteField>(
     );
     // A21 ← −A22⁻¹ · A21 · A11⁻¹, through one `(m − h) × h` scratch for the
     // intermediate `A22⁻¹ · A21`.
-    let zero: F = bot.as_view().get(0, 0).zero_like();
-    scratch.refill(m - h, h, zero);
+    let zero = bot.as_view().row_slice(0)[0].zero_like();
+    scratch.refill(m - h, h, zero.clone());
     {
-        let a22_inv = bot.submat(0..(m - h), h..m);
+        let a22_inv = Triangle::<_, false>(bot.submat(0..(m - h), h..m), &zero);
         let a21_old = bot.submat(0..(m - h), 0..h);
         gemm_into_view_with_workspace(
             choice,
@@ -1292,7 +1326,7 @@ fn trtri_lower_inner<F: FiniteField>(
         );
     }
     {
-        let a11_inv = top.submat(0..h, 0..h);
+        let a11_inv = Triangle::<_, false>(top.submat(0..h, 0..h), &zero);
         let a21_dst = bot.submat_mut(0..(m - h), 0..h);
         gemm_into_view_with_workspace(choice, &*scratch, &a11_inv, a21_dst, updates);
     }
@@ -2020,6 +2054,62 @@ mod tests {
         let mut a = FieldMatrix::<Fp<7>>::zeros(0, 0);
         trtri_upper(a.submat_mut(.., ..));
         trtri_lower(a.submat_mut(.., ..));
+    }
+
+    #[test]
+    fn trtri_ignores_opposite_triangle() {
+        assert_eq!(triangular_route(9), TriangularRoute::Recursive);
+        let mut upper = FieldMatrix::<Fp<7>>::identity(9);
+        upper.set(0, 4, Fp::new(1));
+        upper.set(1, 0, Fp::new(1));
+        let mut lower = upper.transpose();
+        let mut expected = upper.clone();
+        expected.set(0, 4, Fp::new(6));
+        trtri_upper(upper.submat_mut(.., ..));
+        trtri_lower(lower.submat_mut(.., ..));
+        assert_eq!(upper, expected);
+        assert_eq!(lower, expected.transpose());
+    }
+
+    #[test]
+    fn trtri_ignores_foreign_cells_in_strided_views() {
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::new(4, 0b10011);
+        let foreign = Gf2mField::new(4, 0b11001).element(2);
+        for n in [TRI_BASE_MAX_DIM_DEFAULT, 2 * TRI_BASE_MAX_DIM_DEFAULT + 1] {
+            let mut upper = FieldMatrix::new(n + 2, n + 3, foreign.clone());
+            let mut expected = upper.clone();
+            // The all-ones upper triangle inverts to a first difference.
+            for i in 0..n {
+                for j in i..n {
+                    upper.set(i + 1, j + 2, field.one());
+                    let value = match j - i {
+                        0 => field.one(),
+                        1 => -field.one(),
+                        _ => field.zero(),
+                    };
+                    expected.set(i + 1, j + 2, value);
+                }
+            }
+            let mut lower = upper.transpose();
+            trtri_upper(upper.submat_mut(1..n + 1, 2..n + 2));
+            trtri_lower(lower.submat_mut(2..n + 2, 1..n + 1));
+            assert_eq!(upper, expected);
+            assert_eq!(lower, expected.transpose());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "trtri_upper: A must be square")]
+    fn test_trtri_upper_rectangular_panics() {
+        trtri_upper(FieldMatrix::<Fp<7>>::zeros(9, 8).submat_mut(.., ..));
+    }
+
+    #[test]
+    #[should_panic(expected = "trtri_lower: A must be square")]
+    fn test_trtri_lower_rectangular_panics() {
+        trtri_lower(FieldMatrix::<Fp<7>>::zeros(8, 9).submat_mut(.., ..));
     }
 
     #[test]

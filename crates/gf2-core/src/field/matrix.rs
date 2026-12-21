@@ -279,7 +279,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             .extend_from_slice(source.as_data_slice());
     }
 
-    fn transpose_from<M: MatrixLike<F> + ?Sized>(&mut self, source: &M) {
+    pub(super) fn transpose_from<M: MatrixLike<F> + ?Sized>(&mut self, source: &M) {
         let (rows, cols) = source.shape();
         #[cfg(test)]
         if self.data.backing_mut().capacity() < rows * cols {
