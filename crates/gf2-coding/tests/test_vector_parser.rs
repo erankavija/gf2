@@ -300,3 +300,129 @@ mod parser_tests {
         assert!(matches!(result, Err(ParseError::BlockCountMismatch { .. })));
     }
 }
+
+mod config_tests {
+    use super::test_vectors::config::{DvbConfig, FrameSize};
+    use gf2_coding::CodeRate;
+
+    #[test]
+    fn test_parse_vv001_cr35() {
+        let config = DvbConfig::from_reference("VV001-CR35").unwrap();
+        assert_eq!(config.name, "VV001-CR35");
+        assert_eq!(config.frame_size, FrameSize::Normal);
+        assert_eq!(config.code_rate, CodeRate::Rate3_5);
+    }
+
+    #[test]
+    fn test_parse_all_code_rates() {
+        let rates = vec![
+            ("VV001-CR12", CodeRate::Rate1_2),
+            ("VV002-CR35", CodeRate::Rate3_5),
+            ("VV003-CR23", CodeRate::Rate2_3),
+            ("VV004-CR34", CodeRate::Rate3_4),
+            ("VV005-CR45", CodeRate::Rate4_5),
+            ("VV006-CR56", CodeRate::Rate5_6),
+        ];
+
+        for (ref_name, expected_rate) in rates {
+            let config = DvbConfig::from_reference(ref_name).unwrap();
+            assert_eq!(config.code_rate, expected_rate);
+        }
+    }
+
+    #[test]
+    fn test_invalid_reference() {
+        assert!(DvbConfig::from_reference("VV001").is_err());
+        assert!(DvbConfig::from_reference("INVALID").is_err());
+    }
+
+    #[test]
+    fn test_unknown_code_rate() {
+        assert!(DvbConfig::from_reference("VV001-CR99").is_err());
+    }
+}
+
+mod loader_tests {
+    use super::test_vectors::{self, TestVectorSet};
+
+    #[test]
+    #[ignore = "sim: requires the DVB test vectors (DVB_TEST_VECTORS_PATH)"]
+    fn test_load_vv001_cr35() {
+        if !test_vectors::test_vectors_available() {
+            eprintln!("Test vectors not available, skipping test");
+            return;
+        }
+
+        let base_path = test_vectors::test_vectors_path();
+        let vectors = TestVectorSet::load(&base_path, "VV001-CR35").unwrap();
+
+        assert_eq!(vectors.config.name, "VV001-CR35");
+        assert!(vectors.tp04.is_some());
+        assert!(vectors.tp05.is_some());
+        assert!(vectors.tp06.is_some());
+        assert!(vectors.tp07a.is_some());
+    }
+
+    #[test]
+    #[ignore = "sim: requires the DVB test vectors (DVB_TEST_VECTORS_PATH)"]
+    fn test_load_tp04_structure() {
+        if !test_vectors::test_vectors_available() {
+            eprintln!("Test vectors not available, skipping test");
+            return;
+        }
+
+        let base_path = test_vectors::test_vectors_path();
+        let vectors = TestVectorSet::load(&base_path, "VV001-CR35").unwrap();
+        let tp04 = vectors.tp04.expect("TP04 should be present");
+
+        assert!(tp04.num_frames() > 0, "Should have at least one frame");
+
+        let frame0 = tp04.frame(0);
+        assert!(!frame0.is_empty(), "Frame 0 should have blocks");
+
+        if let Some(first_block) = frame0.first() {
+            println!(
+                "First block: frame {}, block {} of {}, {} bits",
+                first_block.frame_number,
+                first_block.block_number,
+                first_block.total_blocks,
+                first_block.data.len()
+            );
+
+            assert_eq!(first_block.frame_number, 1);
+            assert_eq!(first_block.block_number, 1);
+            assert!(first_block.total_blocks > 0);
+            assert!(!first_block.data.is_empty());
+        }
+    }
+
+    #[test]
+    #[ignore = "sim: requires the DVB test vectors (DVB_TEST_VECTORS_PATH)"]
+    fn test_all_test_points_consistent() {
+        if !test_vectors::test_vectors_available() {
+            eprintln!("Test vectors not available, skipping test");
+            return;
+        }
+
+        let base_path = test_vectors::test_vectors_path();
+        let vectors = TestVectorSet::load(&base_path, "VV001-CR35").unwrap();
+
+        let tp04 = vectors.tp04.as_ref().expect("TP04 should be present");
+        let tp05 = vectors.tp05.as_ref().expect("TP05 should be present");
+        let tp06 = vectors.tp06.as_ref().expect("TP06 should be present");
+
+        assert_eq!(tp04.num_frames(), tp05.num_frames());
+        assert_eq!(tp04.num_frames(), tp06.num_frames());
+
+        assert_eq!(tp04.frame(0).len(), tp05.frame(0).len());
+        assert_eq!(tp04.frame(0).len(), tp06.frame(0).len());
+    }
+
+    #[test]
+    fn test_load_nonexistent_config() {
+        let base_path = test_vectors::test_vectors_path();
+        let result = TestVectorSet::load(&base_path, "VV999-CR99");
+
+        assert!(result.is_err());
+    }
+}
