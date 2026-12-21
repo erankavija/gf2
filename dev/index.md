@@ -247,6 +247,14 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   load gate. The worse layout determines the fault verdict. Either layout
   flags instability when an arm averages at least 100 faults per call and its
   spread exceeds 1%.
+  For `gfpn-compare`, each unit tries the journal's `windows_ms` pairs in
+  order. The first pair with more calls at the long endpoint on every arm,
+  requested null, repetition and layout wins. The load gate retries an
+  overloaded repetition at the same pair. A non-increasing call count under
+  the gate discards the entire candidate and restarts the unit at the next
+  pair. Keep stderr for the rejected readings. Deltas and verdicts play no
+  part in selection. An execution metadata mismatch or exhaustion of the
+  windows stops the pass without accepting the unit.
 - `dev/scripts/d37_timed.py` is a benchmark-window queue line for the fixed
   sample, every instruction rise whose larger relative delta at the two D-61
   argument lengths is at least 0.1 % (D-68), every noisy count, and every
@@ -309,14 +317,21 @@ refines the D-37 and D-42 counts.
   Timed decisions report instability and name any missing fault layouts.
   Check D-44 huge-page step coverage separately for both arms and both layouts.
 
-Resume counts with the same arguments to reuse recorded evidence. The tools
-recover fault layouts from the raw pairs in historical count logs when
-available. They report `fault_evidence: "incomplete"` with the missing layout
-names when evidence is absent, and the timed pass refuses such a count log. Add `--fill-missing-faults` to an existing
-non-dense count pass to collect missing padded pairs for units with recorded
-short pairs. The supplement appends the measured pairs, their load readings
-and exec records to the count log. A non-dense timed pass can resume from an
-append-only count log and reuse its recorded timings when the selection grows.
+Resume counts with the same arguments to reuse recorded evidence. The
+original header must match, including the ordered windows where applicable.
+Accepted records remain intact. An interrupted unit without a record starts
+at the first window. Use a separate journal for a changed configuration.
+
+The tools recover fault layouts from the raw pairs in historical count logs
+when available. They report `fault_evidence: "incomplete"` with the missing
+layout names when evidence is absent, and the timed pass refuses such a
+count log. Add `--fill-missing-faults` to an existing non-dense count pass to
+collect missing padded pairs for units with recorded short pairs. A
+`gfpn-compare` fill requires one declared window across all retained pairs
+and the same environment and working directory. The supplement appends the
+measured pairs, their load readings and exec records to the count log. A
+non-dense timed pass can resume from an append-only count log and reuse its
+recorded timings when the selection grows.
 
 Before each window launch, the lead checks with `ps` that no process of its
 workers runs (cargo, rustc, nextest, perf, valgrind, the witness binaries, or
