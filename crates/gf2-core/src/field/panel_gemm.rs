@@ -830,9 +830,9 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// overrides the per-thread bound. Zero disables retention of these parts.
 ///
 /// Small- and word-prime matvec buffers and the wide Karatsuba buffer each
-/// have a separate allowance. Allocation or growth reads the same tuning
-/// setting, defaulting to the current pool share or the per-core share
-/// outside a pool. This lookup leaves the global pool uninitialized.
+/// have a separate allowance. Their first use resolves tuning. The default
+/// uses the current pool share or the per-core share outside a pool, without
+/// starting a global pool. A change of pool width takes effect on reuse.
 ///
 /// The pack and output buffers of base-prime products outside an elimination
 /// (lone products, the nested panel products and parallel base-product tasks
@@ -877,41 +877,91 @@ pub(crate) fn release_idle<T: Default>(key: &'static std::thread::LocalKey<std::
     });
 }
 
-/// Borrows the thread's buffers or fresh temporaries on re-entry. Tuning is
-/// immutable after its first read, so only growing buffers need a lookup.
-#[inline]
-pub(crate) fn with_thread_buffers<T: 'static, const N: usize, R>(
-    key: &'static std::thread::LocalKey<std::cell::RefCell<[Vec<T>; N]>>,
-    run: impl FnOnce(&mut [Vec<T>; N]) -> R,
-) -> R {
-    // A kernel panic must not leave new capacity unchecked on the next call.
-    struct Loan<'a, T, const N: usize> {
-        buffers: std::cell::RefMut<'a, [Vec<T>; N]>,
-        before: [usize; N],
+/// A thread may join a Rayon pool after using its buffers outside one.
+/// The tuning profile is immutable, but its cache share depends on the pool.
+pub(crate) struct ThreadBuffers<T, const N: usize> {
+    buffers: [Vec<T>; N],
+    limit: Option<(Option<usize>, usize)>,
+}
+
+impl<T, const N: usize> Default for ThreadBuffers<T, N> {
+    fn default() -> Self {
+        Self::new()
     }
-    impl<T, const N: usize> Drop for Loan<'_, T, N> {
-        fn drop(&mut self) {
-            if self.buffers.each_ref().map(Vec::capacity) == self.before {
-                return;
-            }
-            let bound = crate::tuning::active().gemm().scratch_buffer_limit();
-            for buffer in self.buffers.iter_mut() {
-                if buffer.capacity() * size_of::<T>() > bound {
-                    *buffer = Vec::new();
-                }
-            }
+}
+
+impl<T, const N: usize> ThreadBuffers<T, N> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            buffers: [const { Vec::new() }; N],
+            limit: None,
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn bytes(&self) -> [usize; N] {
+        self.buffers
+            .each_ref()
+            .map(|v| v.capacity() * size_of::<T>())
+    }
+
+    #[inline]
+    fn run<R>(
+        &mut self,
+        pool_width: Option<usize>,
+        resolve: impl FnOnce() -> usize,
+        run: impl FnOnce(&mut [Vec<T>; N]) -> R,
+    ) -> R {
+        // Enforce the limit on unwind as well as a normal return.
+        struct Loan<'a, T, const N: usize> {
+            buffers: &'a mut [Vec<T>; N],
+            bound: usize,
+        }
+        impl<T, const N: usize> Drop for Loan<'_, T, N> {
+            fn drop(&mut self) {
+                for buffer in self.buffers.iter_mut() {
+                    if buffer.capacity() * size_of::<T>() > self.bound {
+                        *buffer = Vec::new();
+                    }
+                }
+            }
+        }
+
+        let bound = match self.limit {
+            Some((width, bound)) if width == pool_width => bound,
+            _ => {
+                let bound = resolve();
+                self.limit = Some((pool_width, bound));
+                bound
+            }
+        };
+        let loan = Loan {
+            buffers: &mut self.buffers,
+            bound,
+        };
+        run(loan.buffers)
+    }
+}
+
+/// A reentrant product runs with its own buffers.
+#[inline]
+pub(crate) fn with_thread_buffers<T: 'static, const N: usize, R>(
+    key: &'static std::thread::LocalKey<std::cell::RefCell<ThreadBuffers<T, N>>>,
+    run: impl FnOnce(&mut [Vec<T>; N]) -> R,
+) -> R {
     key.with(|slot| {
-        let Ok(buffers) = slot.try_borrow_mut() else {
+        let Ok(mut slot) = slot.try_borrow_mut() else {
             return run(&mut std::array::from_fn(|_| Vec::new()));
         };
-        let mut loan = Loan {
-            before: buffers.each_ref().map(Vec::capacity),
-            buffers,
-        };
-        run(&mut loan.buffers)
+        #[cfg(feature = "parallel")]
+        let width = rayon::current_thread_index().map(|_| rayon::current_num_threads());
+        #[cfg(not(feature = "parallel"))]
+        let width = None;
+        slot.run(
+            width,
+            || crate::tuning::active().gemm().scratch_buffer_limit(),
+            run,
+        )
     })
 }
 
@@ -4248,6 +4298,29 @@ mod tests {
             },
             || (last_panel_observation(), last_panel_evaluation_parallel()),
         );
+    }
+
+    #[test]
+    fn smaller_scratch_limit_on_reuse_evicts_only_oversized_buffers() {
+        let mut slot = ThreadBuffers::<u64, 2>::new();
+        slot.run(
+            None,
+            || usize::MAX,
+            |[small, large]| {
+                small.resize(4, 1);
+                large.resize(64, 2);
+            },
+        );
+        let bound = slot.buffers[0].capacity() * size_of::<u64>();
+        slot.run(
+            Some(2),
+            || bound,
+            |[small, large]| {
+                assert_eq!(small[0] + large[0], 3);
+            },
+        );
+        assert_eq!(slot.buffers[0].capacity() * size_of::<u64>(), bound);
+        assert_eq!(slot.buffers[1].capacity(), 0);
     }
 
     #[test]

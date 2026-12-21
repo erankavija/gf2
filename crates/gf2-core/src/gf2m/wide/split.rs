@@ -1,6 +1,7 @@
 //! The long carry-less product: Karatsuba down to the widest kernel the
 //! canonical dispatch runs.
 
+use crate::field::panel_gemm::{with_thread_buffers, ThreadBuffers};
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 
@@ -296,7 +297,7 @@ pub(super) fn clmul_into(
     if need == 0 {
         return plan.run(a, b, out, write, &mut []);
     }
-    crate::field::panel_gemm::with_thread_buffers(&SCRATCH, |[scratch]| {
+    with_thread_buffers(&SCRATCH, |[scratch]| {
         if scratch.len() < need {
             scratch.resize(need, 0);
         }
@@ -331,7 +332,7 @@ pub(super) fn clmul_array_into<const N: usize>(
 }
 
 std::thread_local! {
-    static SCRATCH: RefCell<[Vec<u64>; 1]> = const { RefCell::new([Vec::new()]) };
+    static SCRATCH: RefCell<ThreadBuffers<u64, 1>> = const { RefCell::new(ThreadBuffers::new()) };
 }
 
 #[cfg(not(verify_lean))]
@@ -344,7 +345,7 @@ pub(crate) fn release_split_scratch() {
 #[doc(hidden)]
 #[must_use]
 pub fn split_scratch_bytes() -> usize {
-    SCRATCH.with_borrow(|[v]| v.capacity() * size_of::<u64>())
+    SCRATCH.with_borrow(ThreadBuffers::bytes)[0]
 }
 
 /// Overwrites the `2n` words of `out` with the product of the `n`-word `a`

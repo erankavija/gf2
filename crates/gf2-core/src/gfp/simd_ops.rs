@@ -17,7 +17,7 @@ use crate::field::matrix::FieldMatrix;
 #[cfg(feature = "simd")]
 use crate::field::matrix::PackedMatvecRoute;
 #[cfg(feature = "simd")]
-use crate::field::panel_gemm::with_thread_buffers;
+use crate::field::panel_gemm::{with_thread_buffers, ThreadBuffers};
 #[cfg(feature = "simd")]
 use crate::field::FiniteField;
 use crate::field::PlePanelLane;
@@ -3062,16 +3062,16 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
 // The medium-prime matvec shares the GEMM buffers of `PrimeGemmScratch`.
 #[cfg(feature = "simd")]
 thread_local! {
-    static SMALL_X_SCRATCH: std::cell::RefCell<[Vec<u8>; 1]> =
-        const { std::cell::RefCell::new([Vec::new()]) };
-    static SMALL_OUT_SCRATCH: std::cell::RefCell<[Vec<u8>; 1]> =
-        const { std::cell::RefCell::new([Vec::new()]) };
+    static SMALL_X_SCRATCH: std::cell::RefCell<ThreadBuffers<u8, 1>> =
+        const { std::cell::RefCell::new(ThreadBuffers::new()) };
+    static SMALL_OUT_SCRATCH: std::cell::RefCell<ThreadBuffers<u8, 1>> =
+        const { std::cell::RefCell::new(ThreadBuffers::new()) };
     /// The word-prime matvec's `x` and `w` planes.
-    static WORD_SCRATCH: std::cell::RefCell<[Vec<f64>; 2]> =
-        const { std::cell::RefCell::new([Vec::new(), Vec::new()]) };
+    static WORD_SCRATCH: std::cell::RefCell<ThreadBuffers<f64, 2>> =
+        const { std::cell::RefCell::new(ThreadBuffers::new()) };
     /// Its `A · x` and `Aᵀ · w` residues.
-    static WORD_SUMS_SCRATCH: std::cell::RefCell<[Vec<u32>; 2]> =
-        const { std::cell::RefCell::new([Vec::new(), Vec::new()]) };
+    static WORD_SUMS_SCRATCH: std::cell::RefCell<ThreadBuffers<u32, 2>> =
+        const { std::cell::RefCell::new(ThreadBuffers::new()) };
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -3093,16 +3093,11 @@ pub fn matvec_scratch_bytes() -> [usize; 6] {
     return [0; 6];
     #[cfg(feature = "simd")]
     {
-        let [x, w] = WORD_SCRATCH.with_borrow(|pair| pair.each_ref().map(Vec::capacity));
-        let [y, z] = WORD_SUMS_SCRATCH.with_borrow(|pair| pair.each_ref().map(Vec::capacity));
-        [
-            SMALL_X_SCRATCH.with_borrow(|[v]| v.capacity()),
-            SMALL_OUT_SCRATCH.with_borrow(|[v]| v.capacity()),
-            x * size_of::<f64>(),
-            w * size_of::<f64>(),
-            y * size_of::<u32>(),
-            z * size_of::<u32>(),
-        ]
+        let [input] = SMALL_X_SCRATCH.with_borrow(ThreadBuffers::bytes);
+        let [output] = SMALL_OUT_SCRATCH.with_borrow(ThreadBuffers::bytes);
+        let [x, w] = WORD_SCRATCH.with_borrow(ThreadBuffers::bytes);
+        let [y, z] = WORD_SUMS_SCRATCH.with_borrow(ThreadBuffers::bytes);
+        [input, output, x, w, y, z]
     }
 }
 
