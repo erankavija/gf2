@@ -217,8 +217,9 @@ fn build_table(
 
 /// Multiplies two matrices over GF(2) on the calling thread. Skinny-output
 /// admission runs first. An admitted product uses serial batched parity.
-/// Other products use the serial M4RM schedule. The automatic CPU entry
-/// considers Rayon row strips only after skinny admission declines.
+/// Other products use the serial M4RM schedule. The `BitMatrix`
+/// multiplication operator and `CpuBackend::matmul` consider Rayon row
+/// strips, with the `parallel` feature, only after skinny admission declines.
 ///
 /// Computes C = A × B where A is m×k and B is k×n, producing C which is m×n.
 ///
@@ -242,7 +243,8 @@ pub fn multiply_parallel_for_test(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 }
 
 /// Admitted skinny products run serially. Other products select the M4RM
-/// schedule and then select row strips for the current Rayon pool.
+/// schedule and then select row strips for the current Rayon pool. The
+/// `BitMatrix` multiplication operator routes here.
 #[cfg(feature = "parallel")]
 pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     multiply_with_row_strips(a, b, RowStrips::Automatic)
@@ -425,6 +427,10 @@ fn multiply_groups<const PARALLEL: bool>(
     let table_words = stride << width;
     let alignment = ops::resolve_vector_words(stride);
     c.for_each_row_strip::<PARALLEL>(1, |first, output| {
+        #[cfg(all(test, feature = "parallel"))]
+        if PARALLEL {
+            tests::strip_rendezvous();
+        }
         // Align the table base so vector-sized rows avoid split loads.
         // Partial vectors keep the matrix stride.
         let mut storage = Vec::new();
@@ -562,6 +568,127 @@ mod tests {
         assert!(!admitted(1, 2, &low));
         let high = m4rm.with_parallel_min_worker_bytes(NonZeroUsize::new(usize::MAX));
         assert!(!admitted(64, 2, &high));
+    }
+
+    /// Worker-name prefix of the pool whose row strips meet at [`strip_rendezvous`].
+    #[cfg(feature = "parallel")]
+    const PROBE_THREAD: &str = "m4rm-strip-probe";
+
+    /// Distinct pool indices of probe workers that entered a row strip.
+    #[cfg(feature = "parallel")]
+    static STRIP_PROBE: (
+        std::sync::Mutex<std::collections::BTreeSet<usize>>,
+        std::sync::Condvar,
+    ) = (
+        std::sync::Mutex::new(std::collections::BTreeSet::new()),
+        std::sync::Condvar::new(),
+    );
+
+    /// Holds each row strip on a probe worker until a second worker has
+    /// entered one, so an admitted product completes only by spreading its
+    /// strips over several pool threads.
+    #[cfg(feature = "parallel")]
+    pub(super) fn strip_rendezvous() {
+        let current = std::thread::current();
+        if !current
+            .name()
+            .is_some_and(|name| name.starts_with(PROBE_THREAD))
+        {
+            return;
+        }
+        let (threads, arrived) = &STRIP_PROBE;
+        let mut threads = threads.lock().unwrap();
+        threads.insert(rayon::current_thread_index().expect("probe strips run on the pool"));
+        arrived.notify_all();
+        while threads.len() < 2 {
+            threads = arrived.wait(threads).unwrap();
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    fn in_pool<R: Send>(workers: usize, f: impl FnOnce() -> R + Send) -> R {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(f)
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn operator_runs_admitted_product_on_several_pool_threads() {
+        let a = BitMatrix::random_seeded(2048, 2048, 653);
+        let b = BitMatrix::random_seeded(2048, 2048, 654);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|index| format!("{PROBE_THREAD}-{index}"))
+            .build()
+            .unwrap();
+        let product = pool.install(|| {
+            USED_PARALLEL_ROW_STRIPS.set(None);
+            let product = &a * &b;
+            assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(true));
+            product
+        });
+        assert_eq!(product, multiply(&a, &b));
+        assert!(STRIP_PROBE.0.lock().unwrap().len() > 1);
+    }
+
+    /// The operator and `CpuBackend::matmul` select the same route and match
+    /// the serial product bit for bit on every pool size.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn operator_matches_serial_route_under_cpu_backend_selection() {
+        use crate::compute::{ComputeBackend, CpuBackend};
+
+        let edges = [0, 1, 63, 64, 65];
+        let mut shapes: Vec<_> = edges
+            .into_iter()
+            .flat_map(|m| {
+                edges
+                    .into_iter()
+                    .flat_map(move |k| edges.into_iter().map(move |n| (m, k, n)))
+            })
+            .collect();
+        shapes.extend([
+            (128, 128, 128),
+            (512, 512, 512),
+            (1024, 1024, 1024),
+            (2048, 2048, 2048),
+            (4096, 4096, 4096),
+            (4096, 1, 4096),
+            (1000, 4096, 300),
+            (4096, 333, 1025),
+            (65, 4096, 4096),
+            (3000, 129, 2000),
+        ]);
+        let cases: Vec<_> = shapes
+            .into_iter()
+            .enumerate()
+            .map(|(seed, (m, k, n))| {
+                let a = BitMatrix::random_seeded(m, k, 2 * seed as u64);
+                let b = BitMatrix::random_seeded(k, n, 2 * seed as u64 + 1);
+                let serial = multiply(&a, &b);
+                (a, b, serial)
+            })
+            .collect();
+        for workers in [1, 2, 4] {
+            let admitted = in_pool(workers, || {
+                let mut admitted = 0;
+                for (a, b, serial) in &cases {
+                    let shape = (a.rows(), a.cols(), b.cols());
+                    USED_PARALLEL_ROW_STRIPS.set(None);
+                    assert_eq!(&CpuBackend::new().matmul(a, b), serial, "{shape:?}");
+                    let backend = USED_PARALLEL_ROW_STRIPS.replace(None);
+                    assert_eq!(&(a * b), serial, "{shape:?}, {workers} workers");
+                    let operator = USED_PARALLEL_ROW_STRIPS.get();
+                    assert_eq!(operator, backend, "{shape:?}, {workers} workers");
+                    admitted += usize::from(operator == Some(true));
+                }
+                admitted
+            });
+            assert_eq!(admitted == 0, workers == 1, "{workers} workers");
+        }
     }
 
     #[cfg(feature = "parallel")]

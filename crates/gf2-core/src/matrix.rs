@@ -194,6 +194,13 @@ fn structural_macro_tile_blocks(caches: crate::compute::HostCaches) -> usize {
 /// also returns the pivot columns and row permutation. For a square system,
 /// [`Self::solve`] and [`Self::inv`] return `None` when the matrix is singular.
 ///
+/// `&a * &b` is the M4RM product. With the `parallel` feature it splits output
+/// row strips over the current Rayon pool when the pool has several workers and
+/// the shape covers each worker's table builds, the selection
+/// `CpuBackend::matmul` also makes. Otherwise, and in a single-worker pool, it
+/// runs on the calling thread. [`crate::alg::m4rm::multiply`] always runs on
+/// the calling thread.
+///
 /// # Examples
 ///
 /// Construct a generator for the length-three repetition code from its parity checks.
@@ -1483,6 +1490,12 @@ impl crate::matrix_like::MatrixLikeMut<bool> for BitMatrix {
 impl Mul<BitMatrix> for BitMatrix {
     type Output = BitMatrix;
 
+    /// The M4RM product, on the current Rayon pool when the `parallel`
+    /// feature is enabled and the shape admits row strips; see [`BitMatrix`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.cols() != rhs.rows()`.
     fn mul(self, rhs: BitMatrix) -> BitMatrix {
         crate::alg::matmul::multiply(&self, &rhs)
     }
@@ -1491,6 +1504,12 @@ impl Mul<BitMatrix> for BitMatrix {
 impl Mul<&BitMatrix> for BitMatrix {
     type Output = BitMatrix;
 
+    /// The M4RM product, on the current Rayon pool when the `parallel`
+    /// feature is enabled and the shape admits row strips; see [`BitMatrix`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.cols() != rhs.rows()`.
     fn mul(self, rhs: &BitMatrix) -> BitMatrix {
         crate::alg::matmul::multiply(&self, rhs)
     }
@@ -1499,6 +1518,12 @@ impl Mul<&BitMatrix> for BitMatrix {
 impl Mul<BitMatrix> for &BitMatrix {
     type Output = BitMatrix;
 
+    /// The M4RM product, on the current Rayon pool when the `parallel`
+    /// feature is enabled and the shape admits row strips; see [`BitMatrix`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.cols() != rhs.rows()`.
     fn mul(self, rhs: BitMatrix) -> BitMatrix {
         crate::alg::matmul::multiply(self, &rhs)
     }
@@ -1507,6 +1532,12 @@ impl Mul<BitMatrix> for &BitMatrix {
 impl Mul<&BitMatrix> for &BitMatrix {
     type Output = BitMatrix;
 
+    /// The M4RM product, on the current Rayon pool when the `parallel`
+    /// feature is enabled and the shape admits row strips; see [`BitMatrix`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `self.cols() != rhs.rows()`.
     fn mul(self, rhs: &BitMatrix) -> BitMatrix {
         crate::alg::matmul::multiply(self, rhs)
     }

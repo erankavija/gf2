@@ -228,7 +228,8 @@ Packed GF(2) products test skinny-output admission before selecting M4RM or
 Rayon row strips. By default, at least 64 rows and 64 inner bits amortize
 the transpose, the output fits in one word, and the grouped transposed columns
 fit in half the L1 data cache. AVX2 groups four columns and scalar execution
-uses one. Admitted products run serially, including through `CpuBackend::matmul`.
+uses one. Admitted products run serially, including through the `BitMatrix`
+multiplication operator and `CpuBackend::matmul`.
 `GemmSelectors::with_skinny_output` can override the bounds, force parity
 across multiple output words, or select baseline M4RM (@/issue/0598cfec).
 
@@ -240,12 +241,14 @@ row blocks from the output stride, selected vector width and per-core caches.
 The `m4rm` selectors `table_width`, `table_count` and `row_block` override
 the inner columns per table, tables per group and output rows per block.
 
-`CpuBackend::matmul` partitions output rows into independent Rayon strips
-when each worker has at least one row and the estimated output reads and
-writes across all groups cover that worker's table builds. A single inner
-column uses direct row XOR and compares initialized output bytes with L2
-capacity. The `m4rm.parallel_min_worker_bytes` selector replaces either
-minimum. A single worker runs serially.
+With the `parallel` feature, the `BitMatrix` multiplication operator and
+`CpuBackend::matmul` partition output rows into independent strips over the
+current Rayon pool when each worker has at least one row and the estimated
+output reads and writes across all groups cover that worker's table builds. A
+single inner column uses direct row XOR and compares initialized output bytes
+with L2 capacity. The `m4rm.parallel_min_worker_bytes` selector replaces
+either minimum. A single worker runs serially, and `alg::m4rm::multiply`
+always runs on the calling thread.
 
 Results do not depend on worker count or scheduling
 (`@/inv/deterministic-seeded-execution`):
