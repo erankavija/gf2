@@ -35,6 +35,38 @@ fn vector_dispatch_matches_element_arithmetic_across_prime_families() {
     check::<16_777_213>();
 }
 
+#[test]
+fn small_prime_spmm_at_u32_accumulator_boundary() {
+    use gf2_core::field::matrix::FieldMatrix;
+    use gf2_core::field::sparse_matrix::SparseFieldMatrix;
+    use gf2_core::field::FiniteField;
+    use gf2_core::gfp::Fp;
+
+    type F = Fp<251>;
+    // One AVX2 block and one scalar tail column. Every product is 1 mod 251.
+    const WIDTH: usize = 17;
+    let minus_one = F::new(250);
+    for nnz in [68_718, 68_719, 68_720, 70_000] {
+        let a = SparseFieldMatrix::from_triplets(1, nnz, (0..nnz).map(|k| (0, k, minus_one)));
+        let b = FieldMatrix::new(nnz, WIDTH, minus_one);
+        let expected = [F::new(nnz as u64); WIDTH];
+        assert_eq!(a.matmat(&b).row(0), expected, "nnz={nnz}");
+
+        let (rows, cols, values) = a.as_raw_parts();
+        let data = b.into_row_major();
+        let mut out = [F::new(0); WIDTH];
+        let dispatched =
+            F::try_simd_spmm(rows, cols, values, data.as_slice(), nnz, WIDTH, &mut out);
+        assert_eq!(
+            dispatched,
+            cfg!(feature = "simd") && gf2_kernels_simd::fp_small::detect().is_some()
+        );
+        if dispatched {
+            assert_eq!(out, expected, "SIMD nnz={nnz}");
+        }
+    }
+}
+
 mod proptest_cross_verify {
     use gf2_core::field::FiniteField;
     use gf2_core::gfp::Fp;
