@@ -729,7 +729,7 @@ pub(crate) mod log_products {
             &self,
             other: &Self,
             route: SparseProduct,
-            budget: usize,
+            selectors: &crate::tuning::ExtensionFieldSelectors,
         ) -> Option<Self> {
             // Heap-owning carriers would allocate on every cloned product.
             if route == SparseProduct::Carrier || std::mem::needs_drop::<F>() {
@@ -737,8 +737,12 @@ pub(crate) mod log_products {
             }
             let witness = self.log_witness()?;
             other.values.first()?;
-            with_coordinates!(coordinates(witness)?, |codec| self
-                .table_matmul_with(other, codec, route, budget))
+            with_coordinates!(coordinates(witness)?, |codec| self.table_matmul_with(
+                other,
+                codec,
+                route,
+                selectors.log_table_bytes()
+            ))
         }
 
         fn table_matmul_with(
@@ -2060,7 +2064,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     return product;
                 }
             }
-            if let Some(product) = self.table_matmul(other, route, selectors.log_table_bytes()) {
+            if let Some(product) = self.table_matmul(other, route, selectors) {
                 return product;
             }
         }
