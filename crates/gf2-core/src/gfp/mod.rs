@@ -440,7 +440,7 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
 impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
-        Some(crate::field::panel_gemm::parallel_base_products);
+        Some(crate::field::panel_gemm::parallel_base_products_dispatch);
 
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_EVALUATION: Option<
@@ -654,6 +654,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_gemm_row_major(
+        choice: crate::reference::Routes,
         a: &[Self],
         b: &[Self],
         m: usize,
@@ -675,6 +676,7 @@ impl<const P: u64> FiniteField for Fp<P> {
             return true;
         }
         simd_ops::fp_small_try_gemm(
+            choice,
             a,
             simd_ops::RightOperand::RowMajor(b),
             (m, k, n),
@@ -695,12 +697,13 @@ impl<const P: u64> FiniteField for Fp<P> {
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
     fn try_simd_schur_update(
+        choice: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        simd_ops::fp_try_schur_update(a, b, out, scratch)
+        simd_ops::fp_try_schur_update(choice, a, b, out, scratch)
     }
 
     /// Dispatches to the Mersenne31, byte-lane or medium-prime kernels first.
@@ -714,6 +717,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_gemm_classical(
+        choice: crate::reference::Routes,
         a: &[Self],
         b_t: &[Self],
         m: usize,
@@ -735,14 +739,27 @@ impl<const P: u64> FiniteField for Fp<P> {
         if simd_ops::fp_m31_try_gemm_classical::<P>(a, b_t, m, k, n, out, scratch.as_deref_mut()) {
             return true;
         }
-        if simd_ops::fp_small_try_gemm_classical::<P>(a, b_t, m, k, n, out, scratch.as_deref_mut())
-        {
+        if simd_ops::fp_small_try_gemm_classical::<P>(
+            choice,
+            a,
+            b_t,
+            (m, k, n),
+            out,
+            scratch.as_deref_mut(),
+        ) {
             return true;
         }
-        if simd_ops::fp_medium_try_gemm_panel::<P>(a, b_t, m, k, n, out, scratch.as_deref_mut()) {
+        if simd_ops::fp_medium_try_gemm_panel::<P>(
+            choice,
+            a,
+            b_t,
+            (m, k, n),
+            out,
+            scratch.as_deref_mut(),
+        ) {
             return true;
         }
-        block_gemm::try_gemm::<P>(a, b_t, m, k, n, out, scratch)
+        block_gemm::try_gemm::<P>(choice, a, b_t, (m, k, n), out, scratch)
     }
 
     /// Reports the whole-product arm of
@@ -755,9 +772,14 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// [`crate::field::matrix::gemm_with_panel_threshold`].
     #[cfg(not(verify_lean))]
     #[inline]
-    fn gemm_capability(m: usize, k: usize, n: usize) -> crate::field::panel_gemm::GemmCapability {
+    fn gemm_capability(
+        choice: crate::reference::Routes,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> crate::field::panel_gemm::GemmCapability {
         #[cfg(feature = "simd")]
-        if let Some(plan) = block_gemm::digit_plan::<P>(m, k, n) {
+        if let Some(plan) = block_gemm::digit_plan::<P>(choice, m, k, n) {
             return crate::field::panel_gemm::GemmCapability {
                 classical: true,
                 panels: false,
@@ -766,12 +788,12 @@ impl<const P: u64> FiniteField for Fp<P> {
         }
         crate::field::panel_gemm::GemmCapability {
             classical: simd_ops::fp_m31_gemm_classical_available::<P>()
-                || simd_ops::fp_small_gemm_classical_available::<P>(),
+                || simd_ops::fp_small_gemm_classical_available::<P>(choice),
             panels: false,
-            lane_width: if m > 0 && k > 0 && n > 0 && block_gemm::serves::<P>() {
+            lane_width: if m > 0 && k > 0 && n > 0 && block_gemm::serves::<P>(choice) {
                 block_gemm::BLOCK_COLS
             } else {
-                simd_ops::fp_gemm_lane_width::<P>(m, k, n)
+                simd_ops::fp_gemm_lane_width::<P>(choice, m, k, n)
             },
         }
     }
@@ -779,11 +801,12 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn compact_residues(
+        choice: crate::reference::Routes,
         m: usize,
         k: usize,
         n: usize,
     ) -> Option<crate::field::panel_gemm::CompactResidues<Self>> {
-        simd_ops::fp_compact_residues::<P>(m, k, n)
+        simd_ops::fp_compact_residues::<P>(choice, m, k, n)
     }
 
     /// Constructs a packed basis reducer for the cyclic-decomposition
@@ -791,6 +814,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_make_basis_reducer<'a>(
+        _: crate::reference::Routes,
         n: usize,
     ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
     where
@@ -828,7 +852,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// for `P > 65535` or when the `simd` feature / AVX2 are unavailable.
     #[cfg(not(verify_lean))]
     #[inline]
-    fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
+    fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         simd_ops::fp_try_axpy::<P>(y, a, x)
     }
 
@@ -893,9 +917,10 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_extension_wiedemann_minpoly(
+        choice: crate::reference::Routes,
         a: &crate::field::matrix::FieldMatrix<Self>,
     ) -> Option<crate::field::poly::FieldPoly<Self>> {
-        crate::field::extension_wiedemann::try_extension_wiedemann_fp::<P>(a)
+        crate::field::extension_wiedemann::try_extension_wiedemann_fp_dispatch::<P>(choice, a)
     }
 
     /// Panelized PLE base-case fast path for `Fp<P>`.

@@ -39,6 +39,8 @@ use crate::field::FiniteField;
 #[cfg(not(verify_lean))]
 use crate::matrix_like::MatrixLike;
 #[cfg(not(verify_lean))]
+use crate::reference::Routes;
+#[cfg(not(verify_lean))]
 use std::sync::Arc;
 
 /// Whole-product dispatch information returned by [`crate::field::FiniteField::gemm_capability`].
@@ -197,6 +199,7 @@ pub enum PanelAlgorithm {
 #[doc(hidden)]
 #[cfg(not(verify_lean))]
 pub type PanelProductBatch<B> = fn(
+    Routes,
     &[(&FieldMatrix<B>, &FieldMatrix<B>)],
     bool,
     Option<&mut [ProductParts]>,
@@ -208,6 +211,7 @@ pub type PanelProductBatch<B> = fn(
 #[doc(hidden)]
 #[cfg(not(verify_lean))]
 pub type PanelEvaluationBatch<B> = fn(
+    Routes,
     &mut PanelWorkspace<B>,
     &B,
     PanelProductBatch<B>,
@@ -262,6 +266,7 @@ fn pooled_evaluation<B>(
 
 #[cfg(not(verify_lean))]
 fn concurrent_kernel<B: FiniteField>(
+    choice: Routes,
     gemm: &crate::tuning::GemmSelectors,
     d: usize,
     algorithm: PanelAlgorithm,
@@ -287,7 +292,7 @@ fn concurrent_kernel<B: FiniteField>(
         }
         if recursive {
             let (m, k, n) = shape;
-            let lanes = B::gemm_capability(m, k, n).lane_width.max(1);
+            let lanes = B::gemm_capability(choice, m, k, n).lane_width.max(1);
             let chunks = m.saturating_mul(n).saturating_mul(k.div_ceil(lanes));
             let grain = gemm.panel_parallel_min_vector_chunks().unwrap_or_else(|| {
                 (crate::tuning::host_caches().l2 / std::mem::size_of::<B>().max(1)).max(1)
@@ -305,7 +310,7 @@ fn concurrent_kernel<B: FiniteField>(
     }
     #[cfg(not(feature = "parallel"))]
     {
-        let _ = (gemm, d, algorithm, shape);
+        let _ = (choice, gemm, d, algorithm, shape);
         None
     }
 }
@@ -371,8 +376,20 @@ pub fn base_product_count(d: usize) -> usize {
 #[must_use]
 #[cfg(not(verify_lean))]
 pub fn structural_min_volume<B: FiniteField>(d: usize, m: usize, k: usize, n: usize) -> usize {
+    structural_min_volume_dispatch::<B>(Routes::AUTOMATIC, d, m, k, n)
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) fn structural_min_volume_dispatch<B: FiniteField>(
+    choice: Routes,
+    d: usize,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> usize {
     let elements = crate::tuning::host_caches().l1d / std::mem::size_of::<B>().max(1);
-    (B::gemm_capability(m, k, n).lane_width.max(1) * elements.max(1)).div_ceil((d * d).max(1))
+    (B::gemm_capability(choice, m, k, n).lane_width.max(1) * elements.max(1))
+        .div_ceil((d * d).max(1))
 }
 
 /// Reports the route [`crate::field::matrix::gemm_with_panel_threshold`]
@@ -389,7 +406,7 @@ pub fn panel_route<F: PanelCarrier>(
     n: usize,
     threshold: PanelThreshold,
 ) -> PanelRoute {
-    panel_route_with_policy(sample, m, k, n, threshold, false)
+    panel_route_with_policy(Routes::AUTOMATIC, sample, m, k, n, threshold, false)
 }
 
 /// Reports the panel route available to a fused view update for `sample` and
@@ -406,11 +423,12 @@ pub fn fused_panel_route<F: PanelCarrier>(
     n: usize,
     threshold: PanelThreshold,
 ) -> PanelRoute {
-    panel_route_with_policy(sample, m, k, n, threshold, true)
+    panel_route_with_policy(Routes::AUTOMATIC, sample, m, k, n, threshold, true)
 }
 
 #[cfg(not(verify_lean))]
-fn panel_route_with_policy<F: PanelCarrier>(
+pub(crate) fn panel_route_with_policy<F: PanelCarrier>(
+    choice: Routes,
     sample: &F,
     m: usize,
     k: usize,
@@ -418,16 +436,17 @@ fn panel_route_with_policy<F: PanelCarrier>(
     threshold: PanelThreshold,
     fused: bool,
 ) -> PanelRoute {
-    let Some(forced) = panel_admission(sample, m, k, n, threshold, fused) else {
+    let Some(forced) = panel_admission(choice, sample, m, k, n, threshold, fused) else {
         return PanelRoute::Generic;
     };
-    let Selection { algorithm, compact } = select_algorithm(sample, (m, k, n), forced, &mut None);
+    let Selection { algorithm, compact } =
+        select_algorithm(choice, sample, (m, k, n), forced, &mut None);
     let d = sample.relative_degree();
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();
     PanelRoute::Panels {
         relative_degree: d,
-        concurrent: concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n)).is_some()
+        concurrent: concurrent_kernel::<F::Base>(choice, gemm, d, algorithm, (m, k, n)).is_some()
             && (compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2)),
         base_products: match algorithm {
             PanelAlgorithm::Karatsuba => base_product_count(d),
@@ -450,6 +469,7 @@ struct Selection<B> {
 /// algorithm it forces.
 #[cfg(not(verify_lean))]
 fn panel_admission<F: PanelCarrier>(
+    choice: Routes,
     sample: &F,
     m: usize,
     k: usize,
@@ -461,7 +481,7 @@ fn panel_admission<F: PanelCarrier>(
         return None;
     }
     let d = sample.relative_degree();
-    if fused && !F::gemm_capability(m, k, n).panels {
+    if fused && !F::gemm_capability(choice, m, k, n).panels {
         return None;
     }
     if fused
@@ -470,14 +490,14 @@ fn panel_admission<F: PanelCarrier>(
             PanelThreshold::Structural | PanelThreshold::FusedStructural
         )
     {
-        let capability = F::Base::gemm_capability(m, k, n);
+        let capability = F::Base::gemm_capability(choice, m, k, n);
         if capability.lane_width <= 1 && !capability.classical && !capability.panels {
             return None;
         }
     }
     let min_volume = match threshold {
         PanelThreshold::Structural | PanelThreshold::FusedStructural => {
-            structural_min_volume::<F::Base>(d, m, k, n)
+            structural_min_volume_dispatch::<F::Base>(choice, d, m, k, n)
         }
         PanelThreshold::MinVolume(volume) => volume,
         PanelThreshold::Karatsuba | PanelThreshold::EvaluationInterpolation => 0,
@@ -508,6 +528,7 @@ fn has_evaluation_points<F: PanelCarrier>(sample: &F) -> bool {
 
 #[cfg(not(verify_lean))]
 fn select_algorithm<F: PanelCarrier>(
+    choice: Routes,
     sample: &F,
     shape: (usize, usize, usize),
     forced: Option<PanelAlgorithm>,
@@ -527,20 +548,20 @@ fn select_algorithm<F: PanelCarrier>(
                 has_evaluation_points(sample),
                 "evaluation/interpolation needs 2d - 2 distinct prime-subfield points"
             );
-            evaluation(compact_residues(sample, shape))
+            evaluation(compact_residues(choice, sample, shape))
         }
         None if sample.relative_degree() >= 3
             && has_evaluation_points(sample)
-            && F::Base::gemm_capability(shape.0, shape.1, shape.2).lane_width <= 4 =>
+            && F::Base::gemm_capability(choice, shape.0, shape.1, shape.2).lane_width <= 4 =>
         {
-            evaluation(compact_residues(sample, shape))
+            evaluation(compact_residues(choice, sample, shape))
         }
         // Degree two has K(2) = 2d − 1 products, so evaluation saves none.
         None if sample.relative_degree() == 2 => Selection {
             algorithm: PanelAlgorithm::Karatsuba,
             compact: None,
         },
-        None => match compact_residues(sample, shape)
+        None => match compact_residues(choice, sample, shape)
             .filter(|residues| compact_pays(sample, residues, shape, plan))
         {
             Some(residues) => evaluation(Some(residues)),
@@ -560,6 +581,7 @@ fn select_algorithm<F: PanelCarrier>(
 /// coefficient `2d − 1`, so `(2d − 1)(p − 1)²` must not exceed `u16::MAX`.
 #[cfg(not(verify_lean))]
 fn compact_residues<F: PanelCarrier>(
+    choice: Routes,
     sample: &F,
     (m, k, n): (usize, usize, usize),
 ) -> Option<CompactResidues<F::Base>> {
@@ -567,7 +589,7 @@ fn compact_residues<F: PanelCarrier>(
     if d < 2 || !has_evaluation_points(sample) {
         return None;
     }
-    let residues = F::Base::compact_residues(m, k, n)?;
+    let residues = F::Base::compact_residues(choice, m, k, n)?;
     let largest = usize::from(residues.modulus).checked_sub(1)?.pow(2);
     (largest.checked_mul(2 * d - 1)? <= usize::from(u16::MAX)).then_some(residues)
 }
@@ -651,6 +673,7 @@ impl<B: FiniteField> PanelBuffers<B> {
 
     fn product(
         &mut self,
+        choice: Routes,
         x: &FieldMatrix<B>,
         y: &FieldMatrix<B>,
         observe: bool,
@@ -658,6 +681,7 @@ impl<B: FiniteField> PanelBuffers<B> {
     ) -> FieldMatrix<B> {
         let out = self.take(x.rows(), y.cols());
         multiply_base(
+            choice,
             x,
             y,
             out,
@@ -1371,7 +1395,15 @@ pub fn panel_gemm<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> +
     out: &mut MatViewMut<'_, F>,
     workspace: &mut PanelWorkspace<F::Base>,
 ) {
-    panel_gemm_with_observations((alpha, beta), a, b, out, (workspace, None), true, false);
+    panel_gemm_with_observations(
+        Routes::AUTOMATIC,
+        (alpha, beta),
+        (a, b),
+        out,
+        (workspace, None),
+        true,
+        false,
+    );
 }
 
 #[cfg(not(verify_lean))]
@@ -1380,9 +1412,9 @@ fn panel_gemm_with_observations<
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 >(
+    choice: Routes,
     (alpha, beta): (&F, &F),
-    a: &A,
-    b: &B,
+    (a, b): (&A, &B),
     out: &mut MatViewMut<'_, F>,
     (workspace, loan): (&mut PanelWorkspace<F::Base>, Option<&mut BaseLoan>),
     record_observations: bool,
@@ -1426,6 +1458,7 @@ fn panel_gemm_with_observations<
     }
     let template = a.get(0, 0);
     panel_product(
+        choice,
         &template,
         (m, k, n),
         (workspace, loan),
@@ -1454,7 +1487,9 @@ fn panel_gemm_with_observations<
 }
 
 #[cfg(not(verify_lean))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn panel_product<F: PanelCarrier, R>(
+    choice: Routes,
     template: &F,
     (m, k, n): (usize, usize, usize),
     workspace: (&mut PanelWorkspace<F::Base>, Option<&mut BaseLoan>),
@@ -1481,6 +1516,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     prepare(&mut workspace.b_panels, (k, n));
     gather_b(&mut workspace.b_panels);
     let Selection { algorithm, compact } = select_algorithm(
+        choice,
         template,
         (m, k, n),
         workspace.algorithm,
@@ -1489,10 +1525,12 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     let tuning = crate::tuning::active();
     let gemm = tuning.gemm();
     // Compact evaluation fuses its products with the transforms of their rows.
-    let batch = concurrent_kernel::<F::Base>(gemm, d, algorithm, (m, k, n))
+    let batch = concurrent_kernel::<F::Base>(choice, gemm, d, algorithm, (m, k, n))
         .filter(|_| compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2));
-    let use_signed_fold =
-        owned && algorithm == PanelAlgorithm::Karatsuba && gemm.panel_signed_owned_finish();
+    let use_signed_fold = owned
+        && algorithm == PanelAlgorithm::Karatsuba
+        && choice.karatsuba_fold == crate::reference::KaratsubaFold::Automatic
+        && gemm.panel_signed_owned_finish();
     let signed = if use_signed_fold {
         signed_modulus(template, d, &base_zero)
     } else {
@@ -1512,8 +1550,8 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
                 (buffers, &mut workspace.coefficients)
             };
             karatsuba(
-                &workspace.a_panels,
-                &workspace.b_panels,
+                choice,
+                (&workspace.a_panels, &workspace.b_panels),
                 &mut base_products,
                 record_observations,
                 batch.as_ref(),
@@ -1540,6 +1578,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
         }
         (PanelAlgorithm::EvaluationInterpolation, None) => {
             evaluation_product(
+                choice,
                 template,
                 (workspace, loan),
                 &mut base_products,
@@ -1556,6 +1595,10 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     workspace.cell = cell;
     #[cfg(any(test, feature = "test-support"))]
     if record_observations {
+        #[cfg(test)]
+        super::matrix::record_gemm_observation(|observation| {
+            observation.signed_fold = Some(signed.is_some())
+        });
         LAST_PANEL.set(Some(PanelRoute::Panels {
             relative_degree: d,
             base_products,
@@ -1639,9 +1682,9 @@ pub(crate) enum PanelDestination<'a> {
 // pair; `scatter_scaled` keeps the quotient multiplication in its cell loop.
 #[inline(never)]
 pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
+    choice: Routes,
     scalars: (&F, &F),
-    a: &A,
-    b: &B,
+    (a, b): (&A, &B),
     out: &mut MatViewMut<'_, F>,
     threshold: PanelThreshold,
     record_observations: bool,
@@ -1655,7 +1698,7 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
     }
     let sample = a.get(0, 0);
     let fused = threshold == PanelThreshold::FusedStructural;
-    let Some(forced) = panel_admission(&sample, m, k, n, threshold, fused) else {
+    let Some(forced) = panel_admission(choice, &sample, m, k, n, threshold, fused) else {
         return false;
     };
     let (owned, lent) = match destination {
@@ -1665,9 +1708,9 @@ pub(crate) fn offer<F: PanelCarrier, A: MatrixLike<F> + ?Sized, B: MatrixLike<F>
     let mut product = |workspace: &mut PanelWorkspace<F::Base>, loan: Option<&mut BaseLoan>| {
         workspace.set_algorithm(forced);
         panel_gemm_with_observations(
+            choice,
             scalars,
-            a,
-            b,
+            (a, b),
             out,
             (workspace, loan),
             record_observations,
@@ -1698,7 +1741,8 @@ macro_rules! elimination_panel_hook {
         #[doc(hidden)]
         #[cfg(not(verify_lean))]
         #[inline]
-        fn try_panel_gemm_with_workspace<A, B>(
+        #[allow(clippy::too_many_arguments)]
+        fn try_panel_gemm_with_workspace<A, B>(choice: $crate::reference::Routes,
             scalars: (&Self, &Self), a: &A, b: &B,
             out: &mut $crate::field::matrix::MatViewMut<'_, Self>,
             threshold: $crate::field::panel_gemm::PanelThreshold, observe: bool,
@@ -1708,15 +1752,15 @@ macro_rules! elimination_panel_hook {
             A: $crate::matrix_like::MatrixLike<Self> + ?Sized,
             B: $crate::matrix_like::MatrixLike<Self> + ?Sized,
         {
-            $crate::field::panel_gemm::elimination_panel_hook!(@$route scalars, a, b, out, threshold, observe, workspace)
+            $crate::field::panel_gemm::elimination_panel_hook!(@$route choice, scalars, a, b, out, threshold, observe, workspace)
         }
     };
-    (@default $s:ident, $a:ident, $b:ident, $out:ident, $threshold:ident, $observe:ident, $work:ident) => {{
+    (@default $choice:ident, $s:ident, $a:ident, $b:ident, $out:ident, $threshold:ident, $observe:ident, $work:ident) => {{
         let _ = $work;
-        Self::try_panel_gemm($s.0, $a, $b, $s.1, $out, $threshold, $observe)
+        Self::try_panel_gemm($choice, $s.0, $a, $b, $s.1, $out, $threshold, $observe)
     }};
-    (@panels $s:ident, $a:ident, $b:ident, $out:ident, $threshold:ident, $observe:ident, $work:ident) => {
-        $crate::field::panel_gemm::offer($s, $a, $b, $out, $threshold, $observe,
+    (@panels $choice:ident, $s:ident, $a:ident, $b:ident, $out:ident, $threshold:ident, $observe:ident, $work:ident) => {
+        $crate::field::panel_gemm::offer($choice, $s,($a, $b), $out, $threshold, $observe,
             $crate::field::panel_gemm::PanelDestination::Fused(Some($work)))
     };
 }
@@ -1735,6 +1779,7 @@ macro_rules! panel_gemm_hook {
         #[cfg(not(verify_lean))]
         #[inline]
         fn gemm_capability(
+            _: $crate::reference::Routes,
             _m: usize,
             _k: usize,
             _n: usize,
@@ -1749,21 +1794,25 @@ macro_rules! panel_gemm_hook {
         #[inline]
         fn fused_panel_route(
             &self,
+            choice: $crate::reference::Routes,
             m: usize,
             k: usize,
             n: usize,
         ) -> $crate::field::panel_gemm::PanelRoute {
-            $crate::field::panel_gemm::fused_panel_route(
+            $crate::field::panel_gemm::panel_route_with_policy(
+                choice,
                 self,
                 m,
                 k,
                 n,
                 $crate::field::panel_gemm::PanelThreshold::Structural,
+                true,
             )
         }
         #[cfg(not(verify_lean))]
         #[inline]
         fn try_panel_gemm<A, B>(
+            choice: $crate::reference::Routes,
             alpha: &Self,
             a: &A,
             b: &B,
@@ -1777,9 +1826,9 @@ macro_rules! panel_gemm_hook {
             B: $crate::matrix_like::MatrixLike<Self> + ?Sized,
         {
             $crate::field::panel_gemm::offer(
+                choice,
                 (alpha, beta),
-                a,
-                b,
+                (a, b),
                 out,
                 threshold,
                 record_observations,
@@ -1790,6 +1839,7 @@ macro_rules! panel_gemm_hook {
         #[cfg(not(verify_lean))]
         #[inline]
         fn try_panel_gemm_owned<A, B>(
+            choice: $crate::reference::Routes,
             a: &A,
             b: &B,
             zero: &Self,
@@ -1803,9 +1853,9 @@ macro_rules! panel_gemm_hook {
             B: $crate::matrix_like::MatrixLike<Self> + ?Sized,
         {
             $crate::field::panel_gemm::offer(
+                choice,
                 (&zero.one_like(), zero),
-                a,
-                b,
+                (a, b),
                 out,
                 threshold,
                 record_observations,
@@ -1827,12 +1877,13 @@ macro_rules! panel_gemm_hook {
         #[cfg(not(verify_lean))]
         #[inline]
         fn try_make_basis_reducer<'a>(
+            choice: $crate::reference::Routes,
             n: usize,
         ) -> Option<Box<dyn $crate::field::matrix::BasisReducer<Self> + 'a>>
         where
             Self: 'a,
         {
-            $crate::field::panel_gemm::make_basis_reducer(n)
+            $crate::field::panel_gemm::make_basis_reducer(choice, n)
         }
         #[cfg(not(verify_lean))]
         #[inline]
@@ -2190,7 +2241,9 @@ fn evaluate<B: FiniteField>(
 // the serial Karatsuba path of the caller.
 #[cfg(not(verify_lean))]
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn evaluation_product<F: PanelCarrier>(
+    choice: Routes,
     template: &F,
     (workspace, mut loan): (&mut PanelWorkspace<F::Base>, Option<&mut BaseLoan>),
     products: &mut usize,
@@ -2221,7 +2274,7 @@ fn evaluation_product<F: PanelCarrier>(
         .filter(|_| pooled_evaluation::<F::Base>(selectors, (m, k, n), private_l2))
     {
         let parts = loan.map(|loan| loan.batch(r));
-        *products += evaluate_in_pool(workspace, &zero, batch, record_observations, parts);
+        *products += evaluate_in_pool(choice, workspace, &zero, batch, record_observations, parts);
         record_executed_panel_evaluation(record_observations, true);
         return;
     }
@@ -2253,6 +2306,7 @@ fn evaluation_product<F: PanelCarrier>(
             );
         }
         let values = multiply_evaluated(
+            choice,
             &workspace.evaluated_a,
             &workspace.evaluated_b,
             batch,
@@ -2272,6 +2326,7 @@ fn evaluation_product<F: PanelCarrier>(
                 &mut scratch,
             );
             let product = workspace.buffers.product(
+                choice,
                 &workspace.evaluated_a[0],
                 &workspace.evaluated_b[0],
                 record_observations,
@@ -2287,6 +2342,7 @@ fn evaluation_product<F: PanelCarrier>(
 
 #[cfg(not(verify_lean))]
 fn multiply_evaluated<B: FiniteField>(
+    choice: Routes,
     a: &[FieldMatrix<B>],
     b: &[FieldMatrix<B>],
     batch: PanelProductBatch<B>,
@@ -2294,11 +2350,12 @@ fn multiply_evaluated<B: FiniteField>(
     parts: Option<&mut [ProductParts]>,
 ) -> Vec<FieldMatrix<B>> {
     let pairs: Vec<_> = a.iter().zip(b).collect();
-    batch(&pairs, record_observations, parts)
+    batch(choice, &pairs, record_observations, parts)
 }
 
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 pub(crate) fn parallel_evaluation_product<B: FiniteField>(
+    choice: Routes,
     workspace: &mut PanelWorkspace<B>,
     zero: &B,
     batch: PanelProductBatch<B>,
@@ -2321,6 +2378,7 @@ pub(crate) fn parallel_evaluation_product<B: FiniteField>(
             });
     });
     let values = multiply_evaluated(
+        choice,
         &workspace.evaluated_a,
         &workspace.evaluated_b,
         batch,
@@ -2653,8 +2711,8 @@ fn compact_product<F: PanelCarrier>(
 /// from [`base_product_count`]`(d)` base products, counted in `products`.
 #[cfg(not(verify_lean))]
 fn karatsuba<B: FiniteField>(
-    a: &[FieldMatrix<B>],
-    b: &[FieldMatrix<B>],
+    choice: Routes,
+    (a, b): (&[FieldMatrix<B>], &[FieldMatrix<B>]),
     products: &mut usize,
     record_observations: bool,
     batch: Option<&ConcurrentProducts<B>>,
@@ -2667,13 +2725,13 @@ fn karatsuba<B: FiniteField>(
     match d {
         1 => {
             *products += 1;
-            out.push(buffers.product(&a[0], &b[0], record_observations, loan));
+            out.push(buffers.product(choice, &a[0], &b[0], record_observations, loan));
         }
         2 => {
             let pairs = [(0, 0), (0, 1), (1, 1)];
             let [p0, mut p1, p2] = terminal_products(
-                a,
-                b,
+                choice,
+                (a, b),
                 pairs,
                 batch,
                 buffers,
@@ -2688,8 +2746,8 @@ fn karatsuba<B: FiniteField>(
         3 => {
             let pairs = [(0, 0), (1, 1), (2, 2), (0, 1), (0, 2), (1, 2)];
             let [p0, p1, p2, mut p01, mut p02, mut p12] = terminal_products(
-                a,
-                b,
+                choice,
+                (a, b),
                 pairs,
                 batch,
                 buffers,
@@ -2712,8 +2770,8 @@ fn karatsuba<B: FiniteField>(
             let (a_lo, a_hi) = a.split_at(h);
             let (b_lo, b_hi) = b.split_at(h);
             karatsuba(
-                a_lo,
-                b_lo,
+                choice,
+                (a_lo, b_lo),
                 products,
                 record_observations,
                 batch,
@@ -2722,8 +2780,8 @@ fn karatsuba<B: FiniteField>(
             );
             let mut high = Vec::new();
             karatsuba(
-                a_hi,
-                b_hi,
+                choice,
+                (a_hi, b_hi),
                 products,
                 record_observations,
                 batch,
@@ -2734,8 +2792,8 @@ fn karatsuba<B: FiniteField>(
             let b_mid: Vec<_> = (0..h).map(|i| buffers.sum(&b_lo[i], b_hi.get(i))).collect();
             let mut mid = Vec::new();
             karatsuba(
-                &a_mid,
-                &b_mid,
+                choice,
+                (&a_mid, &b_mid),
                 products,
                 record_observations,
                 batch,
@@ -2769,8 +2827,8 @@ fn karatsuba<B: FiniteField>(
 
 #[cfg(not(verify_lean))]
 fn terminal_products<B: FiniteField, const N: usize>(
-    a: &[FieldMatrix<B>],
-    b: &[FieldMatrix<B>],
+    choice: Routes,
+    (a, b): (&[FieldMatrix<B>], &[FieldMatrix<B>]),
     pairs: [(usize, usize); N],
     batch: Option<&ConcurrentProducts<B>>,
     buffers: &mut PanelBuffers<B>,
@@ -2780,11 +2838,23 @@ fn terminal_products<B: FiniteField, const N: usize>(
     let Some((batch, width)) = batch.and_then(|batch| batch.width(N).map(|w| (batch, w))) else {
         return pairs.map(|(i, j)| {
             if i == j {
-                return buffers.product(&a[i], &b[i], record_observations, loan.as_deref_mut());
+                return buffers.product(
+                    choice,
+                    &a[i],
+                    &b[i],
+                    record_observations,
+                    loan.as_deref_mut(),
+                );
             }
             let left = buffers.sum(&a[i], Some(&a[j]));
             let right = buffers.sum(&b[i], Some(&b[j]));
-            let out = buffers.product(&left, &right, record_observations, loan.as_deref_mut());
+            let out = buffers.product(
+                choice,
+                &left,
+                &right,
+                record_observations,
+                loan.as_deref_mut(),
+            );
             buffers.free.extend([left, right]);
             out
         });
@@ -2811,7 +2881,12 @@ fn terminal_products<B: FiniteField, const N: usize>(
             })
             .collect();
         let parts = loan.as_deref_mut().map(|loan| loan.batch(operands.len()));
-        values.extend((batch.multiply)(&operands, record_observations, parts));
+        values.extend((batch.multiply)(
+            choice,
+            &operands,
+            record_observations,
+            parts,
+        ));
         for (left, right) in sums.into_iter().flatten() {
             buffers.free.extend([left, right]);
         }
@@ -3002,6 +3077,16 @@ pub fn parallel_base_products<B: FiniteField>(
     record_observations: bool,
     parts: Option<&mut [ProductParts]>,
 ) -> Vec<FieldMatrix<B>> {
+    parallel_base_products_dispatch(Routes::AUTOMATIC, pairs, record_observations, parts)
+}
+
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub(crate) fn parallel_base_products_dispatch<B: FiniteField>(
+    choice: Routes,
+    pairs: &[(&FieldMatrix<B>, &FieldMatrix<B>)],
+    record_observations: bool,
+    parts: Option<&mut [ProductParts]>,
+) -> Vec<FieldMatrix<B>> {
     use rayon::prelude::*;
 
     let prime_multi_wave = cfg!(feature = "simd")
@@ -3013,7 +3098,7 @@ pub fn parallel_base_products<B: FiniteField>(
         &(&FieldMatrix<B>, &FieldMatrix<B>),
         Option<&mut ProductParts>,
     )| {
-        let multiply = || multiply_base(a, b, None, &mut None, record_observations, parts);
+        let multiply = || multiply_base(choice, a, b, None, &mut None, record_observations, parts);
         #[cfg(test)]
         let multiply = || super::matrix::with_gemm_loan_mode(omit_loan, multiply);
         // Nested extension products check out no idle part of the worker:
@@ -3044,6 +3129,7 @@ pub fn parallel_base_products<B: FiniteField>(
 
 #[cfg(not(verify_lean))]
 fn multiply_base<B: FiniteField>(
+    choice: Routes,
     x: &FieldMatrix<B>,
     y: &FieldMatrix<B>,
     out: Option<FieldMatrix<B>>,
@@ -3053,7 +3139,7 @@ fn multiply_base<B: FiniteField>(
 ) -> FieldMatrix<B> {
     assert_eq!(x.cols(), y.rows());
     if x.is_empty() || y.is_empty() {
-        return crate::field::matrix::gemm_native(x, y);
+        return crate::field::matrix::gemm_native(choice, x, y);
     }
     let zero = x.as_data_slice()[0].zero_like();
     let mut out = if let Some(mut out) = out {
@@ -3072,8 +3158,8 @@ fn multiply_base<B: FiniteField>(
     });
     if record_observations {
         gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-            x,
-            y,
+            choice,
+            (x, y),
             &zero,
             &mut out,
             transpose,
@@ -3082,8 +3168,8 @@ fn multiply_base<B: FiniteField>(
         );
     } else {
         gemm_nonempty_into::<B, GEMM_ROW_TILE, GEMM_COL_TILE, QuietObservations>(
-            x,
-            y,
+            choice,
+            (x, y),
             &zero,
             &mut out,
             transpose,
@@ -3175,18 +3261,24 @@ pub fn last_panel_observation() -> Option<PanelRoute> {
 /// $O(d n)$ base operations and `c` carrier multiplications.
 #[cfg(not(verify_lean))]
 pub(crate) fn make_basis_reducer<'a, F: PanelCarrier + 'a>(
+    choice: Routes,
     n: usize,
 ) -> Option<Box<dyn crate::field::matrix::BasisReducer<F> + 'a>> {
     if n == 0 {
         return None;
     }
-    Some(Box::new(PanelBasisReducer::<'a, F> { n, state: None }))
+    Some(Box::new(PanelBasisReducer::<'a, F> {
+        choice,
+        n,
+        state: None,
+    }))
 }
 
 /// The basis of [`make_basis_reducer`]; its base storage is sized by the
 /// first pushed column, whose element supplies the field.
 #[cfg(not(verify_lean))]
 struct PanelBasisReducer<'a, F: PanelCarrier> {
+    choice: Routes,
     n: usize,
     state: Option<BasisState<'a, F>>,
 }
@@ -3310,6 +3402,7 @@ struct PanelBasisState<'a, F: PanelCarrier> {
 /// Scalar elimination over a base field whose own reducer hook declines.
 #[cfg(not(verify_lean))]
 struct ScalarBasis<B: FiniteField> {
+    choice: Routes,
     columns: Vec<FieldVec<B>>,
     pivot_inverses: Vec<B>,
 }
@@ -3335,6 +3428,7 @@ impl<B: FiniteField> crate::field::matrix::BasisReducer<B> for ScalarBasis<B> {
 
     fn reduce(&self, v: &[B], pivot_row_of_col: &[usize]) -> (Vec<B>, Vec<B>) {
         let (residual, coeffs) = crate::field::charpoly::reduce_with_pivot_inverses(
+            self.choice,
             v,
             &self.columns,
             pivot_row_of_col,
@@ -3373,8 +3467,9 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
                 });
             }
             let d = sample.relative_degree();
-            let base = F::Base::try_make_basis_reducer(d * n).unwrap_or_else(|| {
+            let base = F::Base::try_make_basis_reducer(self.choice, d * n).unwrap_or_else(|| {
                 Box::new(ScalarBasis {
+                    choice: self.choice,
                     columns: Vec::new(),
                     pivot_inverses: Vec::new(),
                 })
@@ -4390,7 +4485,13 @@ mod tests {
                     let selectors = crate::tuning::CoreSelectors::CONSERVATIVE
                         .gemm
                         .with_panel_evaluation_min_operand_bytes(minimum);
-                    let batch = concurrent_kernel::<Base>(&selectors, 4, algorithm, shape);
+                    let batch = concurrent_kernel::<Base>(
+                        Routes::AUTOMATIC,
+                        &selectors,
+                        4,
+                        algorithm,
+                        shape,
+                    );
                     assert_eq!(batch.is_some(), workers > 1);
                     // The gate compact evaluation shares.
                     assert_eq!(
@@ -4402,6 +4503,7 @@ mod tests {
                     workspace.b_panels = (4..8).map(|i| random_matrix(k, n, i)).collect();
                     let mut products = 0;
                     evaluation_product(
+                        Routes::AUTOMATIC,
                         &template,
                         (&mut workspace, Some(&mut BaseLoan::default())),
                         &mut products,
@@ -4439,8 +4541,8 @@ mod tests {
         let mut products = 0;
         let mut coefficients = Vec::new();
         karatsuba(
-            &a,
-            &b,
+            Routes::AUTOMATIC,
+            (&a, &b),
             &mut products,
             false,
             batch,
@@ -4483,6 +4585,7 @@ mod tests {
         static WIDTHS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
         fn record(
+            _: Routes,
             pairs: &[(&FieldMatrix<Base>, &FieldMatrix<Base>)],
             record_observations: bool,
             _: Option<&mut [ProductParts]>,
@@ -4687,7 +4790,13 @@ mod tests {
             let (k, n) = (SIDES[(t + 1) % 5], SIDES[(t + 2) % 5]);
             let (x, y, z) = (matrix(m, k, 1), matrix(k, n, 2), matrix(m, k, 4));
             let mut fresh = PanelBuffers::default();
-            let product = fresh.product(&x, &y, false, Some(&mut BaseLoan::default()));
+            let product = fresh.product(
+                Routes::AUTOMATIC,
+                &x,
+                &y,
+                false,
+                Some(&mut BaseLoan::default()),
+            );
             let sum = fresh.sum(&x, Some(&z));
             assert_eq!(product, crate::field::matrix::gemm(&x, &y));
             let mut parts = BaseLoan::default();
@@ -4697,7 +4806,7 @@ mod tests {
                     let mut reused = PanelBuffers::<Fp<11>>::default();
                     reused.free.push(donor());
                     assert_eq!(
-                        reused.product(&x, &y, false, Some(&mut parts)),
+                        reused.product(Routes::AUTOMATIC, &x, &y, false, Some(&mut parts)),
                         product,
                         "{rows}x{cols}"
                     );

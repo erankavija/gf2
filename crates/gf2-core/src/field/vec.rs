@@ -315,6 +315,10 @@ impl<F: FiniteField> FieldVec<F> {
     ///
     /// Panics if `self.len() != rhs.len()`.
     pub fn axpy(&mut self, a: &F, rhs: &Self) {
+        self.axpy_dispatch(crate::reference::Routes::AUTOMATIC, a, rhs)
+    }
+
+    pub(crate) fn axpy_dispatch(&mut self, choice: crate::reference::Routes, a: &F, rhs: &Self) {
         assert_eq!(
             self.len(),
             rhs.len(),
@@ -322,11 +326,11 @@ impl<F: FiniteField> FieldVec<F> {
             self.len(),
             rhs.len()
         );
-        Self::axpy_slices(self.as_mut_slice(), a, rhs.as_slice());
+        Self::axpy_slices(choice, self.as_mut_slice(), a, rhs.as_slice());
     }
 
-    pub(super) fn axpy_slices(dst: &mut [F], a: &F, src: &[F]) {
-        if F::try_simd_axpy(dst, a, src) {
+    pub(super) fn axpy_slices(choice: crate::reference::Routes, dst: &mut [F], a: &F, src: &[F]) {
+        if F::try_simd_axpy(choice, dst, a, src) {
             return;
         }
         for (y, x) in dst.iter_mut().zip(src) {

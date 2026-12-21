@@ -56,8 +56,18 @@ fn classical_gemm_pack_belongs_to_each_loan() {
         macro_rules! product {
             ($loan:expr) => {{
                 out.fill(F::zero());
-                let (ran, requests) =
-                    count(|| F::try_simd_gemm_classical(&a, &b_t, n, n, n, &mut out, $loan));
+                let (ran, requests) = count(|| {
+                    F::try_simd_gemm_classical(
+                        gf2_core::reference::Routes::AUTOMATIC,
+                        &a,
+                        &b_t,
+                        n,
+                        n,
+                        n,
+                        &mut out,
+                        $loan,
+                    )
+                });
                 assert_eq!(ran, lent, "classical route over {field}");
                 assert!(
                     !ran || out.iter().all(|x| *x == dot),
@@ -484,6 +494,7 @@ fn warm_byte_schur_and_triangular_leaves_reuse_lent_scratch() {
     let mut out = a.clone();
     let mut schur = |out: &mut FieldMatrix<F>| {
         F::try_simd_schur_update(
+            gf2_core::reference::Routes::AUTOMATIC,
             &a.submat(.., ..),
             &a.submat(.., ..),
             &mut out.submat_mut(.., ..),
@@ -772,7 +783,16 @@ support::fresh_tuning_test!(
             for (loan, warm) in [(true, false), (true, true), (false, false)] {
                 out.fill(F::zero());
                 let (ran, requests) = count(|| {
-                    F::try_simd_gemm_row_major(&a, &b, m, k, n, &mut out, loan.then_some(&mut part))
+                    F::try_simd_gemm_row_major(
+                        gf2_core::reference::Routes::AUTOMATIC,
+                        &a,
+                        &b,
+                        m,
+                        k,
+                        n,
+                        &mut out,
+                        loan.then_some(&mut part),
+                    )
                 });
                 assert!(ran);
                 // Odd k leaves one copy of each repeated row in characteristic two.
@@ -1299,7 +1319,7 @@ mod elimination_loans {
         let mut y: Vec<_> = (0..96).map(|i| element(i * 31 + 1)).collect();
         let expected: Vec<_> = y.iter().zip(&x).map(|(y, x)| *y + a * *x).collect();
         let before = unlent_prime_gemm_calls();
-        let ran = Cubic251::try_simd_axpy(&mut y, &a, &x);
+        let ran = Cubic251::try_simd_axpy(gf2_core::reference::Routes::AUTOMATIC, &mut y, &a, &x);
         assert_eq!(unlent_prime_gemm_calls() - before, usize::from(ran));
         if ran {
             assert!(y == expected);

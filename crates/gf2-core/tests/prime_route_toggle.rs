@@ -42,6 +42,7 @@ fn check_route(preference: Gf251GemmRoute) {
         let b = FieldMatrix::zeros(k, n);
         let mut out = FieldMatrix::zeros(m, n);
         let used = Fp::<251>::try_simd_schur_update(
+            gf2_core::reference::Routes::AUTOMATIC,
             &a.submat(.., ..),
             &b.submat(.., ..),
             &mut out.submat_mut(.., ..),

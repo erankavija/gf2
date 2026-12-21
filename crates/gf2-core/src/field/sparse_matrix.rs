@@ -12,9 +12,10 @@ use crate::field::matrix::FieldMatrix;
 use crate::field::vec::FieldVec;
 use crate::field::{ConstField, FiniteField};
 use crate::matrix_like::MatrixLike;
+use crate::reference::PivotWindow;
+use crate::reference::Routes;
 #[cfg(not(verify_lean))]
 use crate::reference::SparseProduct;
-use crate::reference::{PivotWindow, Routes};
 
 #[cfg(not(verify_lean))]
 mod convolution;
@@ -1731,6 +1732,12 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// Dense operations retain their panel selection. See
     /// [the override](crate::tuning::ExtensionFieldSelectors::with_sparse_convolution).
     pub fn matvec(&self, x: &FieldVec<F>) -> FieldVec<F> {
+        self.matvec_dispatch(Routes::AUTOMATIC, x)
+    }
+
+    pub(crate) fn matvec_dispatch(&self, choice: Routes, x: &FieldVec<F>) -> FieldVec<F> {
+        #[cfg(verify_lean)]
+        let _ = choice;
         assert_eq!(
             x.len(),
             self.cols,
@@ -1740,6 +1747,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         );
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
+            choice,
             self.nnz(),
             self.nnz().saturating_add(self.rows).saturating_add(x.len()),
         )) {
@@ -1855,6 +1863,12 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matmat_decode).
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        self.matmat_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    pub(crate) fn matmat_dispatch(&self, choice: Routes, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        #[cfg(verify_lean)]
+        let _ = choice;
         assert_eq!(
             self.cols,
             b.rows(),
@@ -1864,6 +1878,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         );
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
+            choice,
             self.nnz().saturating_mul(b.cols()),
             self.nnz()
                 .saturating_add(b.rows().saturating_add(self.rows).saturating_mul(b.cols())),
@@ -2017,6 +2032,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         {
             let pairs = self.nnz().saturating_mul(other.nnz()) / other.rows.max(1);
             if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse(
+                choice,
                 pairs,
                 // The result holds at most one entry per visited pair.
                 self.nnz()
@@ -2189,6 +2205,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     pub(crate) fn rref_dispatch(&self, choice: Routes) -> Self {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse_elimination(
+            choice,
             self.nnz(),
             self.rows,
             self.cols,
@@ -2283,6 +2300,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         fn scale_values<G: FiniteField>(
+            choice: Routes,
             values: &[G],
             factor: &G,
             scaled: &mut Vec<G>,
@@ -2294,7 +2312,13 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 // x + (factor - 1) x reuses the batch AXPY hook for scaling.
                 scaled.extend_from_slice(values);
                 let adjustment = factor.clone() - factor.one_like();
-                if G::try_simd_axpy_with_workspace(scaled, &adjustment, values, Some(fields)) {
+                if G::try_simd_axpy_with_workspace(
+                    choice,
+                    scaled,
+                    &adjustment,
+                    values,
+                    Some(fields),
+                ) {
                     return;
                 }
                 scaled.clear();
@@ -2308,6 +2332,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         // `factor` must be non-zero, so no entry becomes zero.
         fn scale_row<G: FiniteField>(
+            choice: Routes,
             row: &mut [(usize, G)],
             factor: &G,
             batch: bool,
@@ -2315,7 +2340,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         ) {
             let values: Vec<_> = row.iter().map(|(_, v)| v.clone()).collect();
             let mut scaled = Vec::new();
-            scale_values(&values, factor, &mut scaled, batch, fields);
+            scale_values(choice, &values, factor, &mut scaled, batch, fields);
             for ((_, out), value) in row.iter_mut().zip(scaled) {
                 *out = value;
             }
@@ -2366,7 +2391,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         // A reduced panel pivot has no entries in the other panel pivot columns.
         // Each multiplier can therefore be read from the original target row.
+        #[allow(clippy::too_many_arguments)]
         fn reduce_panel<G: FiniteField>(
+            choice: Routes,
             rows: &mut [Vec<(usize, G)>],
             start: usize,
             pivot_at: &mut [usize],
@@ -2405,7 +2432,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                         values.clear();
                         values.extend(pivot.iter().map(|(_, x)| x.clone()));
                         scaled.clear();
-                        scale_values(&values, factor, &mut scaled, true, fields);
+                        scale_values(choice, &values, factor, &mut scaled, true, fields);
                         for ((c, _), v) in pivot.iter().zip(&scaled) {
                             dense[*c] -= v;
                         }
@@ -2450,7 +2477,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                             axpy(target, pivot, pos, &pivot_values[1..], merged);
                         } else {
                             products.clear();
-                            scale_values(to_scale, &target[pos].1, products, batch, fields);
+                            scale_values(choice, to_scale, &target[pos].1, products, batch, fields);
                             axpy(target, pivot, pos, &products[first_product..], merged);
                         }
                     }
@@ -2487,7 +2514,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     let inv = value
                         .inv()
                         .expect("SparseFieldMatrix::rref: non-zero pivot must invert in a field");
-                    scale_row(pivot, &inv, batch, fields);
+                    scale_row(choice, pivot, &inv, batch, fields);
                 }
                 eliminate(pivot, unused, fields);
                 rank += 1;
@@ -2499,6 +2526,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     (vec![usize::MAX; n], vec![zero.clone(); n], zero)
                 });
                 reduce_panel(
+                    choice,
                     &mut rows[..rank],
                     start,
                     pivot_at,

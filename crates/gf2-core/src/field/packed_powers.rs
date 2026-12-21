@@ -653,7 +653,8 @@ mod tests {
         use crate::gfpn::quotient::Gf9;
         let one = Gf9::one();
         let before = TABLE_REQUESTS.get();
-        let mut basis = Gf9::try_make_basis_reducer(2).unwrap();
+        let mut basis =
+            Gf9::try_make_basis_reducer(crate::reference::Routes::AUTOMATIC, 2).unwrap();
         basis.push_col(&[one, one]);
         let basis_used = TABLE_REQUESTS.get() > before;
         let before = TABLE_REQUESTS.get();

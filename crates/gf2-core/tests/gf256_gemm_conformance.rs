@@ -268,6 +268,7 @@ fn binary_gemm_hook_workspace_conformance() {
     for lend in [false, true] {
         let mut output = [field.element(33)];
         assert!(!Gf2mElement::try_simd_gemm_classical(
+            gf2_core::reference::Routes::AUTOMATIC,
             &[field.element(2)],
             &[other.element(3)],
             1,
@@ -1085,7 +1086,7 @@ fn gf256_classical_availability_uses_the_field_degree() {
         assert_eq!(
             element_field(poly)
                 .element(1)
-                .gemm_capability_for(32, 32, 16)
+                .gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC, 32, 32, 16)
                 .classical,
             vector_backend
         );
@@ -1095,18 +1096,38 @@ fn gf256_classical_availability_uses_the_field_degree() {
         assert!(
             !smaller_field
                 .element(1)
-                .gemm_capability_for(32, 32, 16)
+                .gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC, 32, 32, 16)
                 .classical
         );
     });
     // The dynamic type alone cannot distinguish degree eight from other fields.
-    assert!(!<Gf2mElement as FiniteField>::gemm_capability(0, 0, 0).classical);
+    assert!(
+        !<Gf2mElement as FiniteField>::gemm_capability(
+            gf2_core::reference::Routes::AUTOMATIC,
+            0,
+            0,
+            0
+        )
+        .classical
+    );
     assert_eq!(
-        <Gf2mWide<1, Poly11b> as FiniteField>::gemm_capability(0, 0, 0).classical,
+        <Gf2mWide<1, Poly11b> as FiniteField>::gemm_capability(
+            gf2_core::reference::Routes::AUTOMATIC,
+            0,
+            0,
+            0
+        )
+        .classical,
         vector_backend
     );
     assert_eq!(
-        <Gf2mWide<1, Poly11d> as FiniteField>::gemm_capability(0, 0, 0).classical,
+        <Gf2mWide<1, Poly11d> as FiniteField>::gemm_capability(
+            gf2_core::reference::Routes::AUTOMATIC,
+            0,
+            0,
+            0
+        )
+        .classical,
         vector_backend
     );
 }
@@ -1202,7 +1223,13 @@ fn check_strided_schur_products() {
         }
         let _ = take_last_gf256_gemm_route();
         assert!(with_gf256_classical_for_test(true, || {
-            F::try_simd_schur_update(&a, &b, &mut actual.submat_mut(1..1 + m, 3..3 + n), None)
+            F::try_simd_schur_update(
+                gf2_core::reference::Routes::AUTOMATIC,
+                &a,
+                &b,
+                &mut actual.submat_mut(1..1 + m, 3..3 + n),
+                None,
+            )
         }));
         assert_eq!(
             take_last_gf256_gemm_route().is_some(),

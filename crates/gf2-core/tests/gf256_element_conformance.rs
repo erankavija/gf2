@@ -215,6 +215,7 @@ fn degenerate_products_are_zero<Cfg: Gf2mWideConfig<1>>() {
         for lend in [false, true] {
             let mut out = vec![Gf256::<Cfg>::new(0xc3); m * n];
             assert!(Gf256::try_simd_gemm_row_major(
+                gf2_core::reference::Routes::AUTOMATIC,
                 &a,
                 &b,
                 m,
@@ -226,6 +227,7 @@ fn degenerate_products_are_zero<Cfg: Gf2mWideConfig<1>>() {
             assert!(out.iter().all(Gf256::is_zero), "row-major {m}x{k}x{n}");
             let mut out = vec![Gf256::<Cfg>::new(0xc3); m * n];
             assert!(Gf256::try_simd_gemm_classical(
+                gf2_core::reference::Routes::AUTOMATIC,
                 &a,
                 &b,
                 m,

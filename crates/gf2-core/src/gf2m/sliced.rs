@@ -219,9 +219,19 @@ mod tests {
         let a = vec![F::from_u64(0x8000); m * k];
         let b = vec![F::from_u64(2); k * n];
         let mut out = vec![F::one(); m * n];
-        assert!(F::try_simd_gemm_row_major(&a, &b, m, k, n, &mut out, None));
+        assert!(F::try_simd_gemm_row_major(
+            crate::reference::Routes::AUTOMATIC,
+            &a,
+            &b,
+            m,
+            k,
+            n,
+            &mut out,
+            None
+        ));
         assert_eq!(out, vec![F::from_words(Dvb::MODULUS); m * n]);
         assert!(!F::try_simd_gemm_row_major(
+            crate::reference::Routes::AUTOMATIC,
             &a[..(m - 1) * k],
             &b,
             m - 1,
@@ -371,12 +381,26 @@ mod tests {
         let mut b = a.clone();
         let mut out = a.clone();
         assert!(Gf2mElement::try_simd_gemm_row_major(
-            &a, &b, n, n, n, &mut out, None
+            crate::reference::Routes::AUTOMATIC,
+            &a,
+            &b,
+            n,
+            n,
+            n,
+            &mut out,
+            None
         ));
         let product = out.clone();
         b[n * n - 1] = Gf2mField::gf256().element(2);
         assert!(!Gf2mElement::try_simd_gemm_row_major(
-            &a, &b, n, n, n, &mut out, None
+            crate::reference::Routes::AUTOMATIC,
+            &a,
+            &b,
+            n,
+            n,
+            n,
+            &mut out,
+            None
         ));
         assert_eq!(out, product);
     }

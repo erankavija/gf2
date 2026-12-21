@@ -257,6 +257,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
 
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
+        _: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -368,7 +369,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
 
     /// Runs the byte-region kernel on the element storage itself; a call
     /// allocates nothing.
-    fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
+    fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         if scalar_dispatch::<1, Cfg>() {
             return false;
         }
@@ -385,6 +386,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     /// large degree-eight squares. All routes read the right operand
     /// in row order, including the blocked byte product.
     fn try_simd_gemm_row_major(
+        _: crate::reference::Routes,
         a: &[Self],
         b: &[Self],
         m: usize,
@@ -449,6 +451,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     /// `out`; only the right operand, which this hook receives transposed, is
     /// copied back into row order.
     fn try_simd_gemm_classical(
+        _: crate::reference::Routes,
         a: &[Self],
         b_t: &[Self],
         m: usize,

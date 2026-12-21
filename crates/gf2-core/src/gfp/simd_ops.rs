@@ -670,16 +670,26 @@ pub(crate) fn fp_m31_gemm_classical_available<const P: u64>() -> bool {
 /// [`PrimeGemmRoute::lane_width`] of [`prime_gemm_select`].
 #[cfg(feature = "simd")]
 #[inline]
-pub(crate) fn fp_gemm_lane_width<const P: u64>(m: usize, k: usize, n: usize) -> usize {
+pub(crate) fn fp_gemm_lane_width<const P: u64>(
+    choice: crate::reference::Routes,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> usize {
     if m > 0 && k > 0 && n > 0 && fp_m31_gemm_classical_available::<P>() {
         return M31_GEMM_STRIP;
     }
-    prime_gemm_select::<P>(m, k, n).lane_width()
+    prime_gemm_select::<P>(choice, m, k, n).lane_width()
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_gemm_lane_width<const P: u64>(_m: usize, _k: usize, _n: usize) -> usize {
+pub(crate) fn fp_gemm_lane_width<const P: u64>(
+    _: crate::reference::Routes,
+    _m: usize,
+    _k: usize,
+    _n: usize,
+) -> usize {
     1
 }
 
@@ -869,7 +879,12 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
 /// B even when ordinary GEMM prefers its integer dot, and one full column
 /// tile qualifies once two complete row tiles reuse the packed right panel.
 #[cfg(all(feature = "simd", not(verify_lean)))]
-pub(crate) fn schur_route_admits<const P: u64>(m: usize, k: usize, n: usize) -> bool {
+pub(crate) fn schur_route_admits<const P: u64>(
+    choice: crate::reference::Routes,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> bool {
     use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
     use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
 
@@ -878,7 +893,7 @@ pub(crate) fn schur_route_admits<const P: u64>(m: usize, k: usize, n: usize) -> 
     } else {
         F32_MIN_COLS
     };
-    let route = prime_gemm_select_with_f32_width::<P>(m, k, n, min_cols);
+    let route = prime_gemm_select_with_f32_width::<P>(choice, m, k, n, min_cols);
     let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
     (byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade)
         && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
@@ -892,6 +907,7 @@ pub(crate) fn schur_route_admits<const P: u64>(m: usize, k: usize, n: usize) -> 
 /// threshold applies to shorter updates. Explicit GF(251) routes take precedence.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(super) fn fp_try_schur_update<const P: u64>(
+    choice: crate::reference::Routes,
     a: &crate::field::matrix::MatView<'_, Fp<P>>,
     b: &crate::field::matrix::MatView<'_, Fp<P>>,
     out: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
@@ -903,7 +919,7 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         return false;
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    if !schur_route_admits::<P>(m, k, n) {
+    if !schur_route_admits::<P>(choice, m, k, n) {
         return false;
     }
     let Some(kernel) = crate::simd::maybe_fp_small_f32() else {
@@ -1218,19 +1234,26 @@ fn with_matvec_buffers<R>(f: impl FnOnce(&mut PrimeGemmScratch) -> R) -> R {
 
 /// The transposed whole-product hook and callers with a prepared word transpose.
 pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
+    choice: crate::reference::Routes,
     a: &[Fp<P>],
     b_t: &[Fp<P>],
-    m: usize,
-    k: usize,
-    n: usize,
+    (m, k, n): (usize, usize, usize),
     out: &mut [Fp<P>],
     scratch: Loan<'_>,
 ) -> bool {
-    fp_small_try_gemm(a, RightOperand::Transposed(b_t), (m, k, n), out, scratch)
+    fp_small_try_gemm(
+        choice,
+        a,
+        RightOperand::Transposed(b_t),
+        (m, k, n),
+        out,
+        scratch,
+    )
 }
 
 /// Byte kernels accept either layout. Float cascades use the transposed hook.
 pub(super) fn fp_small_try_gemm<const P: u64>(
+    choice: crate::reference::Routes,
     a: &[Fp<P>],
     right: RightOperand<'_, Fp<P>>,
     (m, k, n): (usize, usize, usize),
@@ -1248,13 +1271,13 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
         return false;
     }
     #[cfg(not(feature = "simd"))]
-    if !packed_scalar_byte_gemm() {
+    if !packed_scalar_byte_gemm(choice) {
         return false;
     }
     #[cfg(feature = "simd")]
     let p_u8 = P as u8;
     #[cfg(feature = "simd")]
-    match prime_gemm_select::<P>(m, k, n) {
+    match prime_gemm_select::<P>(choice, m, k, n) {
         PrimeGemmRoute::F32CascadeTabled => {
             let RightOperand::Transposed(b_t) = right else {
                 return false;
@@ -1357,6 +1380,8 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
         }
         _ => return false,
     }
+    #[cfg(test)]
+    crate::field::matrix::record_gemm_observation(|o| o.byte_register_block = Some(false));
     fp_small_gemm_row_panel::<P, false, 1>(
         a,
         right,
@@ -1450,6 +1475,7 @@ fn byte_row_panels<const COLUMN_GROUP: usize>(
 /// scale of the field.
 #[cfg(not(verify_lean))]
 pub(crate) fn fp_compact_residues<const P: u64>(
+    choice: crate::reference::Routes,
     m: usize,
     k: usize,
     n: usize,
@@ -1462,7 +1488,7 @@ pub(crate) fn fp_compact_residues<const P: u64>(
     let scalar: (Multiply, EncodeRight<P>, usize) =
         (compact_scalar_product::<P>, compact_encode_right::<P, 1>, 1);
     #[cfg(feature = "simd")]
-    let (multiply, encode_right, lane_width) = match prime_gemm_select::<P>(m, k, n) {
+    let (multiply, encode_right, lane_width) = match prime_gemm_select::<P>(choice, m, k, n) {
         PrimeGemmRoute::ByteLaneBaseline => {
             const LANES: usize = PrimeGemmRoute::ByteLaneBaseline.lane_width();
             (
@@ -1475,7 +1501,7 @@ pub(crate) fn fp_compact_residues<const P: u64>(
         _ => return None,
     };
     #[cfg(not(feature = "simd"))]
-    let (multiply, encode_right, lane_width) = if packed_scalar_byte_gemm() {
+    let (multiply, encode_right, lane_width) = if packed_scalar_byte_gemm(choice) {
         scalar
     } else {
         return None;
@@ -2252,8 +2278,9 @@ impl PrimeGemmRoute {
 }
 
 #[inline]
-fn packed_scalar_byte_gemm() -> bool {
-    !crate::tuning::active().gemm().byte_prime_register_block()
+fn packed_scalar_byte_gemm(choice: crate::reference::Routes) -> bool {
+    choice.byte_prime_kernel == crate::reference::BytePrimeKernel::Automatic
+        && !crate::tuning::active().gemm().byte_prime_register_block()
 }
 
 #[cfg(all(feature = "simd", test))]
@@ -2276,8 +2303,8 @@ fn byte_gemm_vectors_enabled() -> bool {
 
 #[cfg(feature = "simd")]
 #[inline]
-fn scalar_byte_gemm_route() -> PrimeGemmRoute {
-    if packed_scalar_byte_gemm() {
+fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
+    if packed_scalar_byte_gemm(choice) {
         PrimeGemmRoute::ScalarByte
     } else {
         PrimeGemmRoute::Deferred
@@ -2294,12 +2321,18 @@ fn scalar_byte_gemm_route() -> PrimeGemmRoute {
 /// follow [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
 #[cfg(feature = "simd")]
 #[must_use]
-pub(crate) fn prime_gemm_select<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
-    prime_gemm_select_with_f32_width::<P>(m, k, n, F32_MIN_COLS)
+pub(crate) fn prime_gemm_select<const P: u64>(
+    choice: crate::reference::Routes,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> PrimeGemmRoute {
+    prime_gemm_select_with_f32_width::<P>(choice, m, k, n, F32_MIN_COLS)
 }
 
 #[cfg(feature = "simd")]
 fn prime_gemm_select_with_f32_width<const P: u64>(
+    choice: crate::reference::Routes,
     m: usize,
     k: usize,
     n: usize,
@@ -2311,7 +2344,7 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
 
     if fp_small_enabled::<P>() {
         if !byte_gemm_vectors_enabled() {
-            return scalar_byte_gemm_route();
+            return scalar_byte_gemm_route(choice);
         }
         let f32_selected = select_f32_path::<P>(n, min_cols);
         if P == 251 {
@@ -2340,7 +2373,7 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
         return if crate::simd::maybe_fp_small().is_some() {
             PrimeGemmRoute::ByteLaneBaseline
         } else {
-            scalar_byte_gemm_route()
+            scalar_byte_gemm_route(choice)
         };
     }
 
@@ -2382,6 +2415,16 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
+    prime_gemm_route_dispatch::<P>(crate::reference::Routes::AUTOMATIC, m, k, n)
+}
+
+#[cfg(feature = "simd")]
+pub(crate) fn prime_gemm_route_dispatch<const P: u64>(
+    choice: crate::reference::Routes,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> PrimeGemmRoute {
     #[cfg(not(verify_lean))]
     if m > 0 && k > 0 && n > 0 && fp_m31_gemm_classical_available::<P>() {
         return if m31_gemm_plan((m, k, n)).is_some() {
@@ -2390,10 +2433,10 @@ pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemm
             PrimeGemmRoute::Mersenne31Dot
         };
     }
-    let route = prime_gemm_select::<P>(m, k, n);
+    let route = prime_gemm_select::<P>(choice, m, k, n);
     #[cfg(not(verify_lean))]
     if route == PrimeGemmRoute::Deferred {
-        if let Some(plan) = super::block_gemm::digit_plan::<P>(m, k, n) {
+        if let Some(plan) = super::block_gemm::digit_plan::<P>(choice, m, k, n) {
             return plan.route();
         }
     }
@@ -2462,11 +2505,10 @@ pub(super) fn record_executed_prime_gemm_route(route: PrimeGemmRoute) {
 /// disabled, or AVX2 detection failed.
 #[cfg(feature = "simd")]
 pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
+    choice: crate::reference::Routes,
     a: &[Fp<P>],
     b_t: &[Fp<P>],
-    m: usize,
-    k: usize,
-    n: usize,
+    (m, k, n): (usize, usize, usize),
     out: &mut [Fp<P>],
     scratch: Loan<'_>,
 ) -> bool {
@@ -2476,7 +2518,7 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
 
     // Arm selection belongs to `prime_gemm_select` alone; see the small-prime
     // dispatcher for the shape of this match.
-    match prime_gemm_select::<P>(m, k, n) {
+    match prime_gemm_select::<P>(choice, m, k, n) {
         PrimeGemmRoute::F64Cascade => {
             #[cfg(any(test, feature = "test-support"))]
             record_executed_prime_gemm_route(PrimeGemmRoute::F64Cascade);
@@ -2572,11 +2614,10 @@ fn fp_medium_f64_try_gemm<const P: u64>(
 #[cfg(not(feature = "simd"))]
 #[inline]
 pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
+    _: crate::reference::Routes,
     _a: &[Fp<P>],
     _b_t: &[Fp<P>],
-    _m: usize,
-    _k: usize,
-    _n: usize,
+    (_m, _k, _n): (usize, usize, usize),
     _out: &mut [Fp<P>],
     _scratch: Loan<'_>,
 ) -> bool {
@@ -3535,13 +3576,15 @@ pub(crate) fn fp_chain_poly_arith_available<const P: u64>() -> bool {
 /// Byte primes use a detected vector kernel or the portable packed kernel
 /// when selected. Medium primes require the detected u16 kernel.
 #[inline]
-pub(crate) fn fp_small_gemm_classical_available<const P: u64>() -> bool {
+pub(crate) fn fp_small_gemm_classical_available<const P: u64>(
+    choice: crate::reference::Routes,
+) -> bool {
     if fp_small_enabled::<P>() {
         #[cfg(feature = "simd")]
         if byte_gemm_vectors_enabled() && crate::simd::maybe_fp_small().is_some() {
             return true;
         }
-        return packed_scalar_byte_gemm();
+        return packed_scalar_byte_gemm(choice);
     }
     #[cfg(feature = "simd")]
     if fp_medium_eligible::<P>() {
@@ -4136,6 +4179,7 @@ mod tests {
             }
             let mut out = FieldMatrix::new(m, n, max);
             assert!(fp_try_schur_update(
+                crate::reference::Routes::AUTOMATIC,
                 &a.submat(.., ..),
                 &b.submat(.., ..),
                 &mut out.submat_mut(.., ..),
@@ -4194,6 +4238,7 @@ mod tests {
             for scratch in [None, Some(&mut part)] {
                 packed_product.fill(Fp::<P>::new(0));
                 assert!(Fp::<P>::try_simd_gemm_row_major(
+                    crate::reference::Routes::AUTOMATIC,
                     a.as_data_slice(),
                     b.as_data_slice(),
                     m,
@@ -4205,7 +4250,27 @@ mod tests {
                 assert_eq!(packed_product, native_product.as_data_slice());
             }
             let route = prime_gemm_route::<P>(m, k, n);
-            let capability = Fp::<P>::gemm_capability(m, k, n);
+            let capability = Fp::<P>::gemm_capability(crate::reference::Routes::AUTOMATIC, m, k, n);
+            use crate::field::matrix::observe_gemm;
+            use crate::reference::{self, BytePrimeKernel, Routes};
+            let block =
+                Routes::AUTOMATIC.with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock);
+            let (forced, observed) = observe_gemm(|| block.on(&a) * &b);
+            assert_eq!(forced, native_product);
+            assert_eq!(observed.byte_register_block, Some(true));
+            assert_eq!(observed.prime_route(), None);
+            assert_eq!(
+                reference::prime_gemm_route::<P>(block, m, k, n),
+                PrimeGemmRoute::Deferred
+            );
+            let forced_capability = Fp::<P>::gemm_capability(block, m, k, n);
+            assert_eq!(forced_capability.lane_width, 4);
+            assert!(!forced_capability.classical);
+            assert!(Fp::<P>::compact_residues(block, m, k, n).is_none());
+            let (packed, observed) = observe_gemm(|| gemm(&a, &b));
+            assert_eq!(packed, forced);
+            assert_eq!(observed.byte_register_block, Some(false));
+            assert_eq!(observed.prime_route(), Some(route));
             FORCE_SCALAR_BYTE_GEMM.with(|flag| flag.set(false));
 
             assert_eq!(route, PrimeGemmRoute::ScalarByte);
@@ -4510,8 +4575,14 @@ mod tests {
                         let a: Vec<Fp<P>> = vec![Fp::<P>::new(0); m * k];
                         let bt: Vec<Fp<P>> = vec![Fp::<P>::new(0); n * k];
                         let mut out = vec![Fp::<P>::new(0); m * n];
-                        let used =
-                            fp_small_try_gemm_classical::<P>(&a, &bt, m, k, n, &mut out, None);
+                        let used = fp_small_try_gemm_classical::<P>(
+                            crate::reference::Routes::AUTOMATIC,
+                            &a,
+                            &bt,
+                            (m, k, n),
+                            &mut out,
+                            None,
+                        );
                         assert!(!used, "zero-dim shape must return false");
                         continue;
                     }
@@ -4532,8 +4603,14 @@ mod tests {
                         }
                     }
                     let mut out_simd = vec![Fp::<P>::new(0); m * n];
-                    let used =
-                        fp_small_try_gemm_classical::<P>(&a, &bt, m, k, n, &mut out_simd, None);
+                    let used = fp_small_try_gemm_classical::<P>(
+                        crate::reference::Routes::AUTOMATIC,
+                        &a,
+                        &bt,
+                        (m, k, n),
+                        &mut out_simd,
+                        None,
+                    );
                     assert!(
                         used,
                         "fp_small_try_gemm_classical must succeed on AVX2 host"
@@ -4552,20 +4629,18 @@ mod tests {
                     let mut part = Default::default();
                     let mut out_simd2 = vec![Fp::<P>::new(0); m * n];
                     let _ = fp_small_try_gemm_classical::<P>(
+                        crate::reference::Routes::AUTOMATIC,
                         &a,
                         &bt,
-                        m,
-                        k,
-                        n,
+                        (m, k, n),
                         &mut out_simd2,
                         Some(&mut part),
                     );
                     let used2 = fp_small_try_gemm_classical::<P>(
+                        crate::reference::Routes::AUTOMATIC,
                         &a,
                         &bt,
-                        m,
-                        k,
-                        n,
+                        (m, k, n),
                         &mut out_simd2,
                         Some(&mut part),
                     );
@@ -4615,7 +4690,7 @@ mod tests {
                 let a: Vec<Fp<251>> = vec![Fp::<251>::new(0); m * k];
                 let bt: Vec<Fp<251>> = vec![Fp::<251>::new(0); n * k];
                 let mut out = vec![Fp::<251>::new(0); m * n];
-                let used = fp_small_try_gemm_classical::<251>(&a, &bt, m, k, n, &mut out, None);
+                let used = fp_small_try_gemm_classical::<251>(crate::reference::Routes::AUTOMATIC,&a, &bt,(m, k, n), &mut out, None);
                 proptest::prop_assert!(!used);
                 return Ok(());
             }
@@ -4643,7 +4718,7 @@ mod tests {
                 }
             };
             let accelerated = |out: &mut [Fp<251>]| {
-                assert!(fp_small_try_gemm_classical::<251>(&a, &bt, m, k, n, out, None));
+                assert!(fp_small_try_gemm_classical::<251>(crate::reference::Routes::AUTOMATIC,&a, &bt,(m, k, n), out, None));
             };
             let mut implementations: Vec<Implementation<Fill<'_>>> =
                 vec![Implementation::new("Fp<251> dot-product loop", &reference)];

@@ -1207,7 +1207,8 @@ pub trait ConstQuotientConfig<const R: usize>: 'static {
     /// The base field $B$, itself a compile-time carrier with an identity.
     type BaseField: ConstField + FieldIdentity;
 
-    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    /// Supply a compiled presentation by passing the shape unchanged to
+    /// [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
     #[cfg(not(verify_lean))]
     fn quotient_flat(
         _: FlatShape,
@@ -1897,14 +1898,20 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
     ///
     /// Panics if the slice lengths differ.
     #[cfg(not(verify_lean))]
-    fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
-        Self::try_simd_axpy_with_workspace(y, a, x, None)
+    fn try_simd_axpy(
+        choice: crate::reference::Routes,
+        y: &mut [Self],
+        a: &Self,
+        x: &[Self],
+    ) -> bool {
+        Self::try_simd_axpy_with_workspace(choice, y, a, x, None)
     }
 
     /// [`try_simd_axpy`](Self::try_simd_axpy) with the base product on
     /// `scratch`.
     #[cfg(not(verify_lean))]
     fn try_simd_axpy_with_workspace(
+        choice: crate::reference::Routes,
         y: &mut [Self],
         a: &Self,
         x: &[Self],
@@ -1920,7 +1927,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
             }
             return true;
         }
-        let capability = C::BaseField::gemm_capability(R, R, x.len());
+        let capability = C::BaseField::gemm_capability(choice, R, R, x.len());
         if !capability.classical && capability.lane_width <= 1 {
             return false;
         }
@@ -1951,6 +1958,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
         let ran =
             crate::field::panel_gemm::with_lent_fields::<C::BaseField, _>(scratch, |scratch| {
                 C::BaseField::try_simd_gemm_classical(
+                    choice,
                     &map,
                     &packed,
                     R,

@@ -68,7 +68,7 @@ fn gf251_below_the_column_bound_executes_the_reported_baseline() {
     assert_eq!(executed_route::<251>(m, k, n), reported);
     assert_eq!(reported, byte_baseline());
     assert_eq!(
-        Fp::<251>::gemm_capability(m, k, n).lane_width,
+        Fp::<251>::gemm_capability(gf2_core::reference::Routes::AUTOMATIC, m, k, n).lane_width,
         reported.lane_width()
     );
 }

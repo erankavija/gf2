@@ -9,6 +9,7 @@ use crate::field::poly::FieldPoly;
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
 use crate::gfp::Fp;
+use crate::reference::Routes;
 
 // The embedded matrix has zero `α`-components, so
 // `embed(A) · (v_0 + v_1·u) = (A·v_0) + (A·v_1)·u`: an extension matvec is `k`
@@ -276,25 +277,38 @@ fn gen_cubic_random_vec<F: FiniteField>(n: usize, zero: &F, one: &F, seed: u64) 
 pub fn try_extension_wiedemann_fp<const P: u64>(
     a: &FieldMatrix<Fp<P>>,
 ) -> Option<FieldPoly<Fp<P>>> {
+    try_extension_wiedemann_fp_dispatch(Routes::AUTOMATIC, a)
+}
+
+pub(crate) fn try_extension_wiedemann_fp_dispatch<const P: u64>(
+    choice: Routes,
+    a: &FieldMatrix<Fp<P>>,
+) -> Option<FieldPoly<Fp<P>>> {
     match (P, a.rows()) {
-        (7, 7..=48) | (251, 251..=63_000) => run_quadratic(a),
-        (7, 49..=342) => run_cubic(a),
+        (7, 7..=48) | (251, 251..=63_000) => run_quadratic(choice, a),
+        (7, 49..=342) => run_cubic(choice, a),
         _ => None,
     }
 }
 
-fn run_quadratic<const P: u64>(a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>> {
-    run_attempts(a, 0x6C92_6DE0_E3DA_DDA1, wiedemann_attempt_quadratic)
+fn run_quadratic<const P: u64>(choice: Routes, a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>> {
+    run_attempts(
+        choice,
+        a,
+        0x6C92_6DE0_E3DA_DDA1,
+        wiedemann_attempt_quadratic,
+    )
 }
 
-fn run_cubic<const P: u64>(a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>> {
-    run_attempts(a, 0x6C92_6DE0_E3DA_DDA2, wiedemann_attempt_cubic)
+fn run_cubic<const P: u64>(choice: Routes, a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>> {
+    run_attempts(choice, a, 0x6C92_6DE0_E3DA_DDA2, wiedemann_attempt_cubic)
 }
 
 /// Each candidate is a monic base-field divisor of the minimal polynomial. Degree
 /// `n` establishes equality directly. Smaller divisors undergo a separate
 /// annihilation check for each retry.
 fn run_attempts<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     seed: u64,
     attempt: impl Fn(&PackedBaseMatrix<'_, F>, u64) -> Option<FieldPoly<F>>,
@@ -307,7 +321,7 @@ fn run_attempts<F: FiniteField>(
             continue;
         };
         if candidate.degree() == Some(pa.rows)
-            || poly_annihilates_a_lasvegas(&candidate, a, attempt_seed.wrapping_add(0xA1))
+            || poly_annihilates_a_lasvegas(choice, &candidate, a, attempt_seed.wrapping_add(0xA1))
         {
             return Some(candidate);
         }
@@ -332,7 +346,7 @@ mod tests {
             "minpoly should be monic"
         );
         assert!(
-            poly_annihilates_a_lasvegas(&mp, &a, 0xDEAD_BEEF),
+            poly_annihilates_a_lasvegas(Routes::AUTOMATIC, &mp, &a, 0xDEAD_BEEF),
             "extension Wiedemann result must annihilate A"
         );
     }
@@ -346,7 +360,12 @@ mod tests {
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n);
         assert!(mp.leading_coeff().unwrap().is_one());
-        assert!(poly_annihilates_a_lasvegas(&mp, &a, 0xDEAD_BEEF));
+        assert!(poly_annihilates_a_lasvegas(
+            Routes::AUTOMATIC,
+            &mp,
+            &a,
+            0xDEAD_BEEF
+        ));
     }
 
     #[test]
@@ -378,7 +397,12 @@ mod tests {
             try_extension_wiedemann_fp::<7>(&a).expect("Fp<7> n=64 must engage extension path");
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n, "minpoly degree {} exceeds n={}", d, n);
-        assert!(poly_annihilates_a_lasvegas(&mp, &a, 0xDEAD_BEEF));
+        assert!(poly_annihilates_a_lasvegas(
+            Routes::AUTOMATIC,
+            &mp,
+            &a,
+            0xDEAD_BEEF
+        ));
     }
 
     /// Engages for `Fp<7>` n=10 (q=7 ≤ 10 and 7^2 = 49 > 10) through the
@@ -391,7 +415,12 @@ mod tests {
             .expect("Fp<7> n=10 must engage extension quadratic path");
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n, "minpoly degree {} exceeds n={}", d, n);
-        assert!(poly_annihilates_a_lasvegas(&mp, &a, 0xDEAD_BEEF));
+        assert!(poly_annihilates_a_lasvegas(
+            Routes::AUTOMATIC,
+            &mp,
+            &a,
+            0xDEAD_BEEF
+        ));
     }
 
     /// Adversarial Jordan-block correctness over the base field: J_3(2) ⊕ J_2(0)
@@ -413,9 +442,9 @@ mod tests {
         a.set(3, 4, Fp::<7>::new(1));
 
         let mp_via_dispatch = a.minpoly();
-        if let Some(mp) = run_quadratic(&a) {
+        if let Some(mp) = run_quadratic(Routes::AUTOMATIC, &a) {
             assert!(
-                poly_annihilates_a_lasvegas(&mp, &a, 0xCAFE),
+                poly_annihilates_a_lasvegas(Routes::AUTOMATIC, &mp, &a, 0xCAFE),
                 "adversarial Jordan extension minpoly must annihilate A"
             );
             assert_eq!(
@@ -437,7 +466,7 @@ mod tests {
             for seed in [1u64, 17, 42, 1000] {
                 let a = make_random_fp::<7>(n, seed);
                 let dispatch_mp = a.minpoly();
-                if let Some(ext_mp) = run_quadratic(&a) {
+                if let Some(ext_mp) = run_quadratic(Routes::AUTOMATIC, &a) {
                     assert_returned_poly_is_consistent_divisor::<7>(
                         &ext_mp,
                         &dispatch_mp,
@@ -447,7 +476,7 @@ mod tests {
                         seed,
                     );
                 }
-                if let Some(ext_mp) = run_cubic(&a) {
+                if let Some(ext_mp) = run_cubic(Routes::AUTOMATIC, &a) {
                     assert_returned_poly_is_consistent_divisor::<7>(
                         &ext_mp,
                         &dispatch_mp,
@@ -467,7 +496,7 @@ mod tests {
             for seed in [1u64, 17, 42, 1000] {
                 let a = make_random_fp::<251>(n, seed);
                 let dispatch_mp = a.minpoly();
-                if let Some(ext_mp) = run_quadratic(&a) {
+                if let Some(ext_mp) = run_quadratic(Routes::AUTOMATIC, &a) {
                     assert_returned_poly_is_consistent_divisor::<251>(
                         &ext_mp,
                         &dispatch_mp,
@@ -523,7 +552,7 @@ mod tests {
     fn test_quadratic_projection_fp7_random() {
         let n = 16;
         let a = make_random_fp::<7>(n, 0x1234_5678);
-        let mp = run_quadratic(&a).expect("must engage at n=16");
+        let mp = run_quadratic(Routes::AUTOMATIC, &a).expect("must engage at n=16");
         let dispatch_mp = a.minpoly();
         assert_eq!(mp, dispatch_mp);
         let zero = Fp::<7>::new(0);
@@ -539,7 +568,7 @@ mod tests {
     fn test_quadratic_projection_fp251_random() {
         let n = 16;
         let a = make_random_fp::<251>(n, 0xDEAD_BEEF);
-        let mp = run_quadratic(&a).expect("must engage at n=16");
+        let mp = run_quadratic(Routes::AUTOMATIC, &a).expect("must engage at n=16");
         let dispatch_mp = a.minpoly();
         assert_eq!(mp, dispatch_mp);
         let zero = Fp::<251>::new(0);
@@ -574,11 +603,19 @@ mod tests {
             for i in 0..n {
                 a.set(i, i, scalar);
             }
+            let expected = FieldPoly::new(vec![minus_three, one]);
             assert_eq!(
-                try_extension_wiedemann_fp(&a),
-                Some(FieldPoly::new(vec![minus_three, one])),
+                try_extension_wiedemann_fp(&a).as_ref(),
+                Some(&expected),
                 "extension degree {k}"
             );
+            let routes = crate::reference::Routes::AUTOMATIC
+                .with_byte_prime_kernel(crate::reference::BytePrimeKernel::PortableRegisterBlock);
+            assert_eq!(
+                Fp::<7>::try_extension_wiedemann_minpoly(routes, &a).as_ref(),
+                Some(&expected)
+            );
+            assert_eq!(routes.on(&a).minpoly(), expected);
         }
     }
 

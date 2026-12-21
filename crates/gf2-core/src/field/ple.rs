@@ -18,6 +18,7 @@ use crate::field::triangular::{
 };
 use crate::field::vec::{scale_slice, FieldVec};
 use crate::field::{FiniteField, PlePanelLane};
+use crate::reference::Routes;
 use crate::tuning;
 
 /// Conservative default for `ple.scalar_base_max_cols()`: the widest column
@@ -409,6 +410,7 @@ pub(crate) fn record_ple_panel_cols(cols: usize) {
 /// the whole panel. Share the inverse of its upper factor across the remaining
 /// rows. A missing pivot leaves the input untouched for the full scan.
 fn try_tall_byte_panel<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     a: &mut MatViewMut<'_, F>,
     cols: std::ops::Range<usize>,
     perm: &mut [usize],
@@ -460,9 +462,15 @@ fn try_tall_byte_panel<F: FiniteField, O: ObservationPolicy>(
     for i in 0..n {
         inverse.set(i, i, -zero.one_like());
     }
-    trsm_upper_with_policy::<F, O>(head.as_view(), inverse.reborrow(), Some(work.updates));
+    trsm_upper_with_policy::<F, O>(
+        choice,
+        head.as_view(),
+        inverse.reborrow(),
+        Some(work.updates),
+    );
     let mut bottom = a.submat_mut(n.., cols);
     gemm_sub_with_workspace::<F, O>(
+        choice,
         &bottom.as_view(),
         &inverse.as_view(),
         result.reborrow(),
@@ -479,16 +487,18 @@ fn try_tall_byte_panel<F: FiniteField, O: ObservationPolicy>(
 /// Factors a panel leaf, trying the shared upper inverse of a tall packed
 /// byte panel before the field's panel kernel.
 fn try_panel_leaf<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     a: &mut MatViewMut<'_, F>,
-    col_lo: usize,
-    col_hi: usize,
+    (col_lo, col_hi): (usize, usize),
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
     work: &mut PleUpdate<'_, '_, F>,
     packed_byte: bool,
 ) -> Option<usize> {
     if packed_byte {
-        if let Some(rank) = try_tall_byte_panel::<F, O>(a, col_lo..col_hi, perm, pivot_cols, work) {
+        if let Some(rank) =
+            try_tall_byte_panel::<F, O>(choice, a, col_lo..col_hi, perm, pivot_cols, work)
+        {
             return Some(rank);
         }
     }
@@ -618,6 +628,7 @@ fn ple_lane_max_cols(
 /// Factors the entire matrix in the compact storage of [`split_compact`].
 /// Records its destination-to-source row permutation and pivot columns.
 fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     working: &mut FieldMatrix<F>,
     perm: &mut Vec<usize>,
     pivots: &mut Vec<usize>,
@@ -643,9 +654,9 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
         });
     let widths = PleWidths::for_lane(product, lane, packed_byte);
     let rank = ple_in_place_window::<F, O>(
+        choice,
         working.submat_mut(.., ..),
-        0,
-        n,
+        (0, n),
         perm,
         pivots,
         &mut PleUpdate { block, updates },
@@ -671,9 +682,9 @@ pub(super) fn ple_window<F: FiniteField>(
     pivots.clear();
     EliminationWorkspace::<F>::with(|w, updates| {
         ple_in_place_window::<F, RecordObservations>(
+            Routes::AUTOMATIC,
             working.submat_mut(.., ..),
-            0,
-            n,
+            (0, n),
             perm,
             pivots,
             &mut PleUpdate {
@@ -817,9 +828,9 @@ fn ple_panel_route_resolved(
 /// non-contiguous when the left half is rank-deficient, so `L1` and `L1_bot`
 /// are read from `pivot_cols`, never from the prefix `[col_lo, col_lo + r1)`.
 fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     mut a: MatViewMut<'_, F>,
-    col_lo: usize,
-    col_hi: usize,
+    (col_lo, col_hi): (usize, usize),
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
     work: &mut PleUpdate<'_, '_, F>,
@@ -846,14 +857,20 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
     match ple_panel_route_resolved(widths.panel_base_max_cols, widths.panel_lane_max_cols, win) {
         PlePanelRoute::SubPanelRecursion => {
             return ple_panel_recursive_window::<F, O>(
-                a, col_lo, col_hi, perm, pivot_cols, work, widths,
+                choice,
+                a,
+                (col_lo, col_hi),
+                perm,
+                pivot_cols,
+                work,
+                widths,
             );
         }
         PlePanelRoute::PanelBase => {
             if let Some(rank) = try_panel_leaf::<F, O>(
+                choice,
                 &mut a,
-                col_lo,
-                col_hi,
+                (col_lo, col_hi),
                 perm,
                 pivot_cols,
                 work,
@@ -869,10 +886,19 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
     let mid = col_lo + h;
 
     let pivot_cols_start = pivot_cols.len();
-    let r1 = ple_in_place_window::<F, O>(a.reborrow(), col_lo, mid, perm, pivot_cols, work, widths);
+    let r1 = ple_in_place_window::<F, O>(
+        choice,
+        a.reborrow(),
+        (col_lo, mid),
+        perm,
+        pivot_cols,
+        work,
+        widths,
+    );
 
     if r1 > 0 && mid < col_hi {
         update_right::<F, O>(
+            choice,
             &mut a,
             0,
             &pivot_cols[pivot_cols_start..],
@@ -886,7 +912,15 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
     // swaps stay full-row.
     let r2 = if r1 < m && mid < col_hi {
         let (_top, a4) = a.split_rows_mut(r1);
-        ple_in_place_window::<F, O>(a4, mid, col_hi, &mut perm[r1..], pivot_cols, work, widths)
+        ple_in_place_window::<F, O>(
+            choice,
+            a4,
+            (mid, col_hi),
+            &mut perm[r1..],
+            pivot_cols,
+            work,
+            widths,
+        )
     } else {
         0
     };
@@ -903,9 +937,9 @@ fn ple_in_place_window<F: FiniteField, O: ObservationPolicy>(
 /// kernel reports absolute pivot columns and propagates its row swaps across
 /// the full parent column range, left and right of the sub-panel.
 fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     mut a: MatViewMut<'_, F>,
-    col_lo: usize,
-    col_hi: usize,
+    (col_lo, col_hi): (usize, usize),
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
     work: &mut PleUpdate<'_, '_, F>,
@@ -929,9 +963,9 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
         // given, so it receives the rows below `rank_total`.
         let r_i_opt = if rank_total == 0 {
             try_panel_leaf::<F, O>(
+                choice,
                 &mut a.reborrow(),
-                col_cur,
-                sub_hi,
+                (col_cur, sub_hi),
                 perm,
                 pivot_cols,
                 work,
@@ -940,9 +974,9 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
         } else {
             let (_top, mut bot) = a.reborrow().split_rows_mut(rank_total);
             try_panel_leaf::<F, O>(
+                choice,
                 &mut bot,
-                col_cur,
-                sub_hi,
+                (col_cur, sub_hi),
                 &mut perm[rank_total..],
                 pivot_cols,
                 work,
@@ -955,9 +989,9 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
             None => {
                 if rank_total == 0 {
                     ple_in_place_window_no_panel::<F, O>(
+                        choice,
                         a.reborrow(),
-                        col_cur,
-                        sub_hi,
+                        (col_cur, sub_hi),
                         perm,
                         pivot_cols,
                         work,
@@ -966,9 +1000,9 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
                 } else {
                     let (_top, bot) = a.reborrow().split_rows_mut(rank_total);
                     ple_in_place_window_no_panel::<F, O>(
+                        choice,
                         bot,
-                        col_cur,
-                        sub_hi,
+                        (col_cur, sub_hi),
                         &mut perm[rank_total..],
                         pivot_cols,
                         work,
@@ -980,6 +1014,7 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
 
         if r_i > 0 && sub_hi < col_hi {
             update_right::<F, O>(
+                choice,
                 &mut a,
                 rank_total,
                 &pivot_cols[pivot_cols_start..],
@@ -999,9 +1034,9 @@ fn ple_panel_recursive_window<F: FiniteField, O: ObservationPolicy>(
 /// [`ple_in_place_window`] without the panel arms, for a sub-panel whose
 /// kernel dispatch declined.
 fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     mut a: MatViewMut<'_, F>,
-    col_lo: usize,
-    col_hi: usize,
+    (col_lo, col_hi): (usize, usize),
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
     work: &mut PleUpdate<'_, '_, F>,
@@ -1027,9 +1062,9 @@ fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
     let mid = col_lo + h;
     let pivot_cols_start = pivot_cols.len();
     let r1 = ple_in_place_window_no_panel::<F, O>(
+        choice,
         a.reborrow(),
-        col_lo,
-        mid,
+        (col_lo, mid),
         perm,
         pivot_cols,
         work,
@@ -1038,6 +1073,7 @@ fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
 
     if r1 > 0 && mid < col_hi {
         update_right::<F, O>(
+            choice,
             &mut a,
             0,
             &pivot_cols[pivot_cols_start..],
@@ -1050,9 +1086,9 @@ fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
     let r2 = if r1 < m && mid < col_hi {
         let (_top, a4) = a.split_rows_mut(r1);
         ple_in_place_window_no_panel::<F, O>(
+            choice,
             a4,
-            mid,
-            col_hi,
+            (mid, col_hi),
             &mut perm[r1..],
             pivot_cols,
             work,
@@ -1067,6 +1103,7 @@ fn ple_in_place_window_no_panel<F: FiniteField, O: ObservationPolicy>(
 /// Row-major subviews cannot split across columns. Gather the unit-lower
 /// block for TRSM, then reuse its storage for the multipliers below it.
 fn update_right<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     a: &mut MatViewMut<'_, F>,
     row_off: usize,
     pivots: &[usize],
@@ -1094,6 +1131,7 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
         dst[i] = one.clone();
     }
     trsm_lower_with_product::<F, O>(
+        choice,
         block.submat(.., ..),
         a.submat_mut(row_off..row_off + r, tail.clone()),
         product,
@@ -1107,6 +1145,7 @@ fn update_right<F: FiniteField, O: ObservationPolicy>(
         let right = a.submat_mut(row_off.., tail);
         let (top, out) = right.split_rows_mut(r);
         product.subtract::<F, O>(
+            choice,
             &block.submat(.., ..),
             &top.as_view(),
             out,
@@ -1221,8 +1260,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Prime fields factor in f64 panels under the conditions of
     /// [`rref`](Self::rref).
     pub fn ple(self) -> Ple<Self> {
+        self.ple_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn ple_dispatch(self, choice: Routes) -> Ple<Self> {
         #[cfg(not(verify_lean))]
-        if let Some(held) = self.flat_ple() {
+        if let Some(held) = self.flat_ple(choice) {
             return held;
         }
 
@@ -1236,19 +1279,20 @@ impl<F: FiniteField> FieldMatrix<F> {
             };
         }
 
-        self.ple_with_policy::<RecordObservations>(SchurProduct::Fused)
+        self.ple_with_policy::<RecordObservations>(choice, SchurProduct::Fused)
     }
 
     #[cfg(not(verify_lean))]
-    pub(super) fn flat_ple(&self) -> Option<Ple<Self>> {
+    pub(super) fn flat_ple(&self, choice: Routes) -> Option<Ple<Self>> {
         let FlatPresentation(plan) = self.flat_elimination(
+            choice,
             self.rows()
                 .saturating_add(self.cols())
                 .saturating_mul(self.rows().min(self.cols())),
         )?;
         let flat = self
             .map_entries(|v| plan.enter(v))
-            .ple_with_policy::<RecordObservations>(SchurProduct::Fused);
+            .ple_with_policy::<RecordObservations>(choice, SchurProduct::Fused);
         Some(Ple {
             matrix: plan.leave_matrix(flat.matrix),
             rows: flat.rows,
@@ -1283,10 +1327,17 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Computes [`ple`](Self::ple) without test-support matrix route observations.
     #[cfg(any(test, feature = "test-support"))]
     pub fn ple_quiet_for_test(self) -> Ple<Self> {
-        self.ple_with_policy::<crate::field::matrix::QuietObservations>(SchurProduct::Fused)
+        self.ple_with_policy::<crate::field::matrix::QuietObservations>(
+            Routes::AUTOMATIC,
+            SchurProduct::Fused,
+        )
     }
 
-    pub(super) fn ple_with_policy<O: ObservationPolicy>(self, product: SchurProduct) -> Ple<Self> {
+    pub(super) fn ple_with_policy<O: ObservationPolicy>(
+        self,
+        choice: Routes,
+        product: SchurProduct,
+    ) -> Ple<Self> {
         if self.is_empty() {
             return Ple {
                 rows: Permutation {
@@ -1297,7 +1348,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             };
         }
         EliminationWorkspace::<F>::with(|w, updates| {
-            self.ple_in::<O>(product, &mut w.block, updates)
+            self.ple_in::<O>(choice, product, &mut w.block, updates)
         })
     }
 
@@ -1305,13 +1356,22 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// the caller's checked-out workspace.
     pub(super) fn ple_in<O: ObservationPolicy>(
         mut self,
+        choice: Routes,
         product: SchurProduct,
         block: &mut FieldMatrix<F>,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Ple<Self> {
         let mut perm = Vec::new();
         let mut pivots = Vec::new();
-        ple_in_place::<F, O>(&mut self, &mut perm, &mut pivots, block, updates, product);
+        ple_in_place::<F, O>(
+            choice,
+            &mut self,
+            &mut perm,
+            &mut pivots,
+            block,
+            updates,
+            product,
+        );
         Ple {
             matrix: self,
             rows: Permutation { perm },
@@ -1336,6 +1396,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// `O(m · n · min(m, n) + m² · (r + 1))` field operations, where
     /// `r = rank(self)`.
     pub fn row_echelon(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        self.row_echelon_dispatch(Routes::AUTOMATIC)
+    }
+
+    fn row_echelon_dispatch(&self, choice: Routes) -> (Self, Self) {
         let (m, n) = self.shape();
         if m == 0 {
             let x = zero_matrix_like(0, 0, self);
@@ -1360,7 +1424,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return (x, e);
         }
 
-        let (p, x, e) = self.echelon_transform_columns();
+        let (p, x, e) = self.echelon_transform_columns(choice);
         (scatter_transform(x, &p), e)
     }
 
@@ -1390,6 +1454,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
             let rank = ple_in_place::<F, RecordObservations>(
+                Routes::AUTOMATIC,
                 &mut working,
                 &mut w.perm,
                 &mut w.pivots,
@@ -1413,7 +1478,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// workspace checkout. A single row is its own echelon form with the
     /// identity transform, so it takes no checkout; `rref_with_transform`
     /// scales its pivot afterwards, as for every shape.
-    fn echelon_transform_columns(&self) -> (Permutation, Self, Self) {
+    fn echelon_transform_columns(&self, choice: Routes) -> (Permutation, Self, Self) {
         if self.rows() == 1 && self.cols() > 0 {
             let one = self.get(0, 0).one_like();
             return (
@@ -1424,11 +1489,12 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
         EliminationWorkspace::<F>::with(|w, updates| {
             let held = self.clone().ple_in::<RecordObservations>(
+                choice,
                 SchurProduct::Fused,
                 &mut w.block,
                 updates,
             );
-            self.transform_columns_in(held, updates)
+            self.transform_columns_in(choice, held, updates)
         })
     }
 
@@ -1436,6 +1502,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// The remaining columns are the last `m − r` columns of the identity.
     fn transform_columns_in(
         &self,
+        choice: Routes,
         held: Ple<Self>,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> (Permutation, Self, Self) {
@@ -1460,12 +1527,14 @@ impl<F: FiniteField> FieldMatrix<F> {
         if r > 0 {
             let (mut x_top, x_bottom) = x.submat_mut(.., ..).split_rows_mut(r);
             trsm_lower_with_policy::<F, RecordObservations>(
+                choice,
                 l.submat(..r, ..),
                 x_top.reborrow(),
                 Some(&mut *updates),
             );
             if r < m {
                 gemm_sub_with_workspace::<F, RecordObservations>(
+                    choice,
                     &l.submat(r.., ..),
                     &x_top.as_view(),
                     x_bottom,
@@ -1502,16 +1571,22 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// `O(m · n · r)` field operations for PLE and `O(r² · (n − r))` for the
     /// triangular solve, where `r = rank(self)`.
     pub fn rref(&self) -> (Self, usize) {
+        self.rref_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn rref_dispatch(&self, choice: Routes) -> (Self, usize) {
         #[cfg(not(verify_lean))]
-        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.as_data_slice().len()) {
-            let (r, rank) = self.map_entries(|v| plan.enter(v)).rref_native();
+        if let Some(FlatPresentation(plan)) =
+            self.flat_elimination(choice, self.as_data_slice().len())
+        {
+            let (r, rank) = self.map_entries(|v| plan.enter(v)).rref_native(choice);
             return (plan.leave_matrix(r), rank);
         }
 
-        self.rref_native()
+        self.rref_native(choice)
     }
 
-    fn rref_native(&self) -> (Self, usize) {
+    fn rref_native(&self, choice: Routes) -> (Self, usize) {
         if self.is_empty() {
             return (self.clone(), 0);
         }
@@ -1523,6 +1598,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
             let rank = ple_in_place::<F, RecordObservations>(
+                choice,
                 &mut working,
                 &mut w.perm,
                 &mut w.pivots,
@@ -1530,7 +1606,14 @@ impl<F: FiniteField> FieldMatrix<F> {
                 updates,
                 SchurProduct::Fused,
             );
-            working.finish_rref(&w.pivots, &mut w.perm, &mut w.upper, &mut w.block, updates);
+            working.finish_rref(
+                choice,
+                &w.pivots,
+                &mut w.perm,
+                &mut w.upper,
+                &mut w.block,
+                updates,
+            );
             (working, rank)
         })
     }
@@ -1554,6 +1637,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
         EliminationWorkspace::<F>::with(|w, updates| {
             result.rank = ple_in_place::<F, RecordObservations>(
+                Routes::AUTOMATIC,
                 &mut result.matrix,
                 &mut result.row_perm.perm,
                 &mut result.pivot_cols,
@@ -1562,6 +1646,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 SchurProduct::Fused,
             );
             result.matrix.finish_rref(
+                Routes::AUTOMATIC,
                 &result.pivot_cols,
                 &mut w.perm,
                 &mut w.upper,
@@ -1577,6 +1662,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     #[inline]
     fn finish_rref(
         &mut self,
+        choice: Routes,
         pivot_cols: &[usize],
         free_cols: &mut Vec<usize>,
         upper: &mut Self,
@@ -1599,6 +1685,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             }
             if leading {
                 super::triangular::trsm_upper_with_policy::<F, RecordObservations>(
+                    choice,
                     upper.submat(.., ..),
                     self.submat_mut(..rank, rank..),
                     Some(updates),
@@ -1609,6 +1696,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 free_cols.extend((0..n).filter(|j| pivots.next_if_eq(j).is_none()));
                 materialise_block_at_cols(&self.submat(.., ..), 0, free_cols, rank, free);
                 super::triangular::trsm_upper_with_policy::<F, RecordObservations>(
+                    choice,
                     upper.submat(.., ..),
                     free.submat_mut(.., ..),
                     Some(updates),
@@ -1655,25 +1743,35 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// `O(m · n · min(m, n) + m² · (r + 1))` field operations, where
     /// `r = rank(self)`.
     pub fn rref_with_transform(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        self.rref_with_transform_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn rref_with_transform_dispatch(
+        &self,
+        choice: Routes,
+    ) -> (FieldMatrix<F>, FieldMatrix<F>) {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = self.flat_elimination(
+            choice,
             self.rows()
                 .saturating_mul(self.rows())
                 .saturating_add(self.as_data_slice().len()),
         ) {
-            let (x, r) = self.map_entries(|v| plan.enter(v)).rref_transform_native();
+            let (x, r) = self
+                .map_entries(|v| plan.enter(v))
+                .rref_transform_native(choice);
             return (plan.leave_matrix(x), plan.leave_matrix(r));
         }
 
-        self.rref_transform_native()
+        self.rref_transform_native(choice)
     }
 
-    fn rref_transform_native(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+    fn rref_transform_native(&self, choice: Routes) -> (FieldMatrix<F>, FieldMatrix<F>) {
         let (m, n) = self.shape();
         if m == 0 || n == 0 {
-            return self.row_echelon();
+            return self.row_echelon_dispatch(choice);
         }
-        let (p, mut x, mut e) = self.echelon_transform_columns();
+        let (p, mut x, mut e) = self.echelon_transform_columns(choice);
         let zero = self.get(0, 0).zero_like();
         let one = zero.one_like();
 
@@ -1696,7 +1794,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             }
         }
 
-        if try_blocked_back_sub(&mut x, &mut e, &pivots, m, n) {
+        if try_blocked_back_sub(choice, &mut x, &mut e, &pivots, m, n) {
             return (scatter_transform(x, &p), e);
         }
 
@@ -1733,7 +1831,11 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// `O(m · n · min(m, n))` field operations.
     pub fn rank(&self) -> usize {
-        self.clone().ple().rank()
+        self.rank_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn rank_dispatch(&self, choice: Routes) -> usize {
+        self.clone().ple_dispatch(choice).rank()
     }
 
     /// Returns a basis of the right null-space `{ v ∈ Fⁿ : self · v = 0 }`:
@@ -1865,6 +1967,7 @@ fn back_sub_route_resolved(blocked_back_sub_min_dim: usize, m: usize, n: usize) 
 /// Returns `false` without touching `x` or `e` when [`back_sub_route`]
 /// reports [`BackSubRoute::Scalar`] for `(m, n)`; otherwise returns `true`.
 pub(crate) fn try_blocked_back_sub<F: FiniteField>(
+    choice: Routes,
     x: &mut FieldMatrix<F>,
     e: &mut FieldMatrix<F>,
     pivots: &[(usize, usize)],
@@ -1931,6 +2034,7 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
                 }
             }
             trsm_upper_with_policy::<F, RecordObservations>(
+                choice,
                 e_piv_piv.submat(.., ..),
                 e_piv_free.submat_mut(.., ..),
                 Some(updates),
@@ -1945,6 +2049,7 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
         // For `r == 1` the 1×1 unit block makes the solve the identity.
         if r > 1 {
             trsm_upper_with_policy::<F, RecordObservations>(
+                choice,
                 e_piv_piv.submat(.., ..),
                 x.submat_mut(..r, ..),
                 Some(updates),
@@ -2494,14 +2599,15 @@ mod tests {
                     assert_eq!(a.rref_with_transform(), (one, a.clone()));
                     continue;
                 }
-                let (p, x, e) = a.echelon_transform_columns();
+                let (p, x, e) = a.echelon_transform_columns(Routes::AUTOMATIC);
                 let (q, y, f) = EliminationWorkspace::with_local(|w, updates| {
                     let held = a.clone().ple_in::<RecordObservations>(
+                        Routes::AUTOMATIC,
                         SchurProduct::Fused,
                         &mut w.block,
                         updates,
                     );
-                    a.transform_columns_in(held, updates)
+                    a.transform_columns_in(Routes::AUTOMATIC, held, updates)
                 });
                 assert_eq!(p.indices(), q.indices(), "n = {n}");
                 assert_eq!((x, e), (y, f), "n = {n}");

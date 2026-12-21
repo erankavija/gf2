@@ -21,6 +21,7 @@ use crate::field::triangular::{
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
 use crate::field::Ple;
+use crate::reference::Routes;
 use crate::tuning;
 
 /// Conservative default for `dense_inverse.blocked_min_dim()`, consumed
@@ -56,6 +57,7 @@ fn inv_route_resolved(blocked_min_dim: usize, n: usize) -> InvRoute {
 
 /// Solves the two triangular systems after full-rank PLE and RHS permutation.
 fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     compact: &FieldMatrix<F>,
     y: &mut FieldMatrix<F>,
     triangular: &tuning::TriangularSelectors,
@@ -72,7 +74,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
             let sample = &compact.as_data_slice()[0];
             // TRSM asks for shape-independent classical support. Its trailing
             // updates have different shapes from the complete solve.
-            sample.gemm_capability_for(0, 0, 0).classical
+            sample.gemm_capability_for(choice, 0, 0, 0).classical
                 && (trsm_blocked_min_dim == 0 || y.cols() >= sample.trsm_blocked_min_rhs())
         };
 
@@ -80,6 +82,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     // full rank.
     if blocked {
         trsm_lower_blocked_with_policy::<F, O>(
+            choice,
             compact.submat(.., ..),
             y.submat_mut(.., ..),
             trsm_panel_rows,
@@ -88,6 +91,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
         );
     } else {
         trsm_lower_with_product::<F, O>(
+            choice,
             compact.submat(.., ..),
             y.submat_mut(.., ..),
             SchurProduct::Fused,
@@ -100,13 +104,19 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     // rank (pivots on the leading diagonal because rank == n).
     if blocked {
         trsm_upper_blocked_with_policy::<F, O>(
+            choice,
             compact.submat(.., ..),
             y.submat_mut(.., ..),
             trsm_panel_rows,
             updates,
         );
     } else {
-        trsm_upper_with_policy::<F, O>(compact.submat(.., ..), y.submat_mut(.., ..), updates);
+        trsm_upper_with_policy::<F, O>(
+            choice,
+            compact.submat(.., ..),
+            y.submat_mut(.., ..),
+            updates,
+        );
     }
 }
 
@@ -122,18 +132,24 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Panics
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<Self> {
+        self.inv_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn inv_dispatch(&self, choice: Routes) -> Option<Self> {
         #[cfg(not(verify_lean))]
-        if let Some(FlatPresentation(plan)) = self.flat_elimination(self.as_data_slice().len()) {
+        if let Some(FlatPresentation(plan)) =
+            self.flat_elimination(choice, self.as_data_slice().len())
+        {
             return self
                 .map_entries(|v| plan.enter(v))
-                .inv_native()
+                .inv_native(choice)
                 .map(|m| plan.leave_matrix(m));
         }
 
-        self.inv_native()
+        self.inv_native(choice)
     }
 
-    fn inv_native(&self) -> Option<Self> {
+    fn inv_native(&self, choice: Routes) -> Option<Self> {
         #[cfg(all(feature = "simd", not(verify_lean)))]
         if self.rows() == self.cols() && inv_route(self.rows()) == InvRoute::BlockedPanelized {
             if let Some(factors) = super::prime_panels::factor(self) {
@@ -142,8 +158,8 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
         let matrix = self.clone();
         EliminationWorkspace::<F>::with(|w, updates| {
-            let held = matrix.ple_for_solve::<RecordObservations>(&mut w.block, updates);
-            held.inv_in(&mut w.block, updates)
+            let held = matrix.ple_for_solve::<RecordObservations>(choice, &mut w.block, updates);
+            held.inv_in(choice, &mut w.block, updates)
         })
     }
 
@@ -151,13 +167,14 @@ impl<F: FiniteField> FieldMatrix<F> {
     // exceeds the thread's retention bound between calls.
     fn ple_for_solve<O: ObservationPolicy>(
         self,
+        choice: Routes,
         block: &mut Self,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Ple<Self> {
         if self.is_empty() {
-            self.ple_with_policy::<O>(SchurProduct::Fused)
+            self.ple_with_policy::<O>(choice, SchurProduct::Fused)
         } else {
-            self.ple_in::<O>(SchurProduct::Fused, block, updates)
+            self.ple_in::<O>(choice, SchurProduct::Fused, block, updates)
         }
     }
 
@@ -169,21 +186,30 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Panics
     /// Panics if the matrix is not square or `b.len() != self.rows()`.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+        self.solve_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    pub(crate) fn solve_dispatch(&self, choice: Routes, b: &FieldVec<F>) -> Option<FieldVec<F>> {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) =
-            self.flat_elimination(b.len().saturating_add(self.cols()))
+            self.flat_elimination(choice, b.len().saturating_add(self.cols()))
         {
             return self
                 .map_entries(|v| plan.enter(v))
-                .solve_with_product(&plan.enter(b.as_slice()).into(), SchurProduct::Fused)
+                .solve_with_product(
+                    choice,
+                    &plan.enter(b.as_slice()).into(),
+                    SchurProduct::Fused,
+                )
                 .map(|v| plan.leave(v.into()).into());
         }
 
-        self.solve_with_product(b, SchurProduct::Fused)
+        self.solve_with_product(choice, b, SchurProduct::Fused)
     }
 
     pub(super) fn solve_with_product(
         &self,
+        choice: Routes,
         b: &FieldVec<F>,
         product: SchurProduct,
     ) -> Option<FieldVec<F>> {
@@ -194,16 +220,16 @@ impl<F: FiniteField> FieldMatrix<F> {
             }
         }
         if self.is_empty() {
-            return self
-                .clone()
-                .ple_with_policy::<RecordObservations>(product)
-                .solve(b);
-        }
-        EliminationWorkspace::<F>::with(|w, updates| {
             let held = self
                 .clone()
-                .ple_in::<RecordObservations>(product, &mut w.block, updates);
-            held.solve_in(b, updates)
+                .ple_with_policy::<RecordObservations>(choice, product);
+            return EliminationWorkspace::<F>::with_local(|_, u| held.solve_in(choice, b, u));
+        }
+        EliminationWorkspace::<F>::with(|w, updates| {
+            let held =
+                self.clone()
+                    .ple_in::<RecordObservations>(choice, product, &mut w.block, updates);
+            held.solve_in(choice, b, updates)
         })
     }
 
@@ -213,32 +239,37 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Panics
     /// Panics if the matrix is not square or the row counts differ.
     pub fn solve_batch(&self, b: &Self) -> Option<Self> {
+        self.solve_batch_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    pub(crate) fn solve_batch_dispatch(&self, choice: Routes, b: &Self) -> Option<Self> {
         #[cfg(not(verify_lean))]
-        if let Some(held) = self.flat_ple() {
+        if let Some(held) = self.flat_ple(choice) {
             // Flat PLE checks out scratch over a different field.
             return EliminationWorkspace::<F>::with(|_, u| {
                 held.solve_batch_with_policy::<RecordObservations>(
+                    choice,
                     b,
                     tuning::active().triangular(),
                     u,
                 )
             });
         }
-        self.solve_batch_native::<RecordObservations>(b)
+        self.solve_batch_native::<RecordObservations>(choice, b)
     }
 
-    fn solve_batch_native<O: ObservationPolicy>(&self, b: &Self) -> Option<Self> {
+    fn solve_batch_native<O: ObservationPolicy>(&self, choice: Routes, b: &Self) -> Option<Self> {
         let matrix = self.clone();
         EliminationWorkspace::<F>::with(|w, updates| {
-            let held = matrix.ple_for_solve::<O>(&mut w.block, updates);
-            held.solve_batch_with_policy::<O>(b, tuning::active().triangular(), updates)
+            let held = matrix.ple_for_solve::<O>(choice, &mut w.block, updates);
+            held.solve_batch_with_policy::<O>(choice, b, tuning::active().triangular(), updates)
         })
     }
 
     /// Computes [`solve_batch`](Self::solve_batch) without matrix route observations.
     #[cfg(any(test, feature = "test-support"))]
     pub fn solve_batch_quiet_for_test(&self, b: &Self) -> Option<Self> {
-        self.solve_batch_native::<QuietObservations>(b)
+        self.solve_batch_native::<QuietObservations>(Routes::AUTOMATIC, b)
     }
 
     /// Computes the determinant using one PLE.
@@ -264,11 +295,12 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square or the right-hand side has a different length.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
-        EliminationWorkspace::<F>::with_local(|_, u| self.solve_in(b, u))
+        EliminationWorkspace::<F>::with_local(|_, u| self.solve_in(Routes::AUTOMATIC, b, u))
     }
 
     fn solve_in(
         &self,
+        choice: Routes,
         b: &FieldVec<F>,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldVec<F>> {
@@ -290,6 +322,7 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
                 .collect(),
         );
         solve_ple_factors::<F, RecordObservations>(
+            choice,
             &self.matrix,
             &mut y,
             tuning::active().triangular(),
@@ -305,7 +338,12 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// Panics if the matrix is not square or the row counts differ.
     pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
-            self.solve_batch_with_policy::<RecordObservations>(b, tuning::active().triangular(), u)
+            self.solve_batch_with_policy::<RecordObservations>(
+                Routes::AUTOMATIC,
+                b,
+                tuning::active().triangular(),
+                u,
+            )
         })
     }
 
@@ -319,15 +357,26 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     ) -> Option<FieldMatrix<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
             if record {
-                self.solve_batch_with_policy::<RecordObservations>(b, selectors, u)
+                self.solve_batch_with_policy::<RecordObservations>(
+                    Routes::AUTOMATIC,
+                    b,
+                    selectors,
+                    u,
+                )
             } else {
-                self.solve_batch_with_policy::<QuietObservations>(b, selectors, u)
+                self.solve_batch_with_policy::<QuietObservations>(
+                    Routes::AUTOMATIC,
+                    b,
+                    selectors,
+                    u,
+                )
             }
         })
     }
 
     fn solve_batch_with_policy<O: ObservationPolicy>(
         &self,
+        choice: Routes,
         b: &FieldMatrix<F>,
         selectors: &tuning::TriangularSelectors,
         updates: &mut UpdateWorkspace<'_, F>,
@@ -348,7 +397,7 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         for (r, &src) in self.rows.indices().iter().enumerate() {
             y.row_mut(r).clone_from_slice(b.row(src));
         }
-        solve_ple_factors::<F, O>(&self.matrix, &mut y, selectors, Some(updates));
+        solve_ple_factors::<F, O>(choice, &self.matrix, &mut y, selectors, Some(updates));
         Some(y)
     }
 
@@ -358,11 +407,14 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<FieldMatrix<F>> {
-        EliminationWorkspace::<F>::with_local(|w, u| self.inv_in(&mut w.block, u))
+        EliminationWorkspace::<F>::with_local(|w, u| {
+            self.inv_in(Routes::AUTOMATIC, &mut w.block, u)
+        })
     }
 
     fn inv_in(
         &self,
+        choice: Routes,
         block: &mut FieldMatrix<F>,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldMatrix<F>> {
@@ -381,8 +433,14 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
                 for i in 0..n {
                     out.set(i, i, one.clone());
                 }
-                trsm_lower_identity(self.matrix.submat(.., ..), out.submat_mut(.., ..), updates);
+                trsm_lower_identity(
+                    choice,
+                    self.matrix.submat(.., ..),
+                    out.submat_mut(.., ..),
+                    updates,
+                );
                 trsm_upper_with_policy::<F, RecordObservations>(
+                    choice,
                     self.matrix.submat(.., ..),
                     out.submat_mut(.., ..),
                     Some(updates),
@@ -401,9 +459,14 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
             }
             InvRoute::ScalarPle => {
                 let (_, mut l, mut e) = self.clone().into_factors();
-                trtri_lower_with_scratch(l.submat_mut(.., ..), block, Some(updates));
-                trtri_upper_with_scratch(e.submat_mut(.., ..), block, Some(updates));
-                trtrm_with_workspace(l.submat_mut(.., ..), e.submat(.., ..), Some(updates));
+                trtri_lower_with_scratch(choice, l.submat_mut(.., ..), block, Some(updates));
+                trtri_upper_with_scratch(choice, e.submat_mut(.., ..), block, Some(updates));
+                trtrm_with_workspace(
+                    choice,
+                    l.submat_mut(.., ..),
+                    e.submat(.., ..),
+                    Some(updates),
+                );
                 for i in 0..n {
                     for (&j, value) in self.rows.indices().iter().zip(l.row(i)) {
                         out.row_mut(i)[j] = value.clone();
@@ -618,12 +681,17 @@ mod tests {
         let expected: FieldVec<_> = (1..=n).map(|i| Fp::new(i as u64)).collect();
         let rhs = a.matvec(&expected);
         let product = SchurProduct::Winograd { min_dim: 4 };
-        assert_eq!(a.solve_with_product(&rhs, product), Some(expected.clone()));
+        assert_eq!(
+            a.solve_with_product(Routes::AUTOMATIC, &rhs, product),
+            Some(expected.clone())
+        );
         assert_eq!(a.solve(&rhs), Some(expected));
         for i in 0..n {
             a.set(i, 0, Fp::new(0));
         }
-        assert!(a.solve_with_product(&rhs, product).is_none());
+        assert!(a
+            .solve_with_product(Routes::AUTOMATIC, &rhs, product)
+            .is_none());
     }
 
     #[test]
@@ -991,7 +1059,7 @@ mod tests {
         trtri_upper(e.submat_mut(.., ..));
         let zero = a.get(0, 0).zero_like();
         let mut temp = FieldMatrix::new(n, n, zero.clone());
-        gemm_into_view(&e, &l, temp.submat_mut(.., ..));
+        gemm_into_view(Routes::AUTOMATIC, &e, &l, temp.submat_mut(.., ..));
         let mut out = FieldMatrix::new(n, n, zero);
         let perm_idx = perm.indices();
         for i in 0..n {
@@ -1882,7 +1950,7 @@ mod tests {
         let mut y = perm.inverse().apply(&b_mat);
         let ns_perm = t.elapsed().as_nanos();
         let t = std::time::Instant::now();
-        if <Fp<P> as FiniteField>::gemm_capability(0, 0, 0).classical
+        if <Fp<P> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 0, 0, 0).classical
             && n >= TRSM_BLOCKED_PANEL_SIZE
         {
             trsm_lower_blocked(
@@ -1895,7 +1963,7 @@ mod tests {
         }
         let ns_trsm_lower = t.elapsed().as_nanos();
         let t = std::time::Instant::now();
-        if <Fp<P> as FiniteField>::gemm_capability(0, 0, 0).classical
+        if <Fp<P> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 0, 0, 0).classical
             && n >= TRSM_BLOCKED_PANEL_SIZE
         {
             trsm_upper_blocked(

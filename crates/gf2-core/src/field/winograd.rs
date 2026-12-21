@@ -5,6 +5,7 @@
 use super::matrix::UpdateWorkspace;
 use crate::field::matrix::FieldMatrix;
 use crate::field::{FieldVec, FiniteField};
+use crate::reference::Routes;
 use crate::tuning;
 
 /// Conservative default for `gemm.winograd_min_dim`, consumed by
@@ -88,7 +89,14 @@ pub fn gemm_winograd_observed<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> (FieldMatrix<F>, WinogradRoute) {
-    gemm_winograd_inner(a, b, tuning::active().gemm().winograd_min_dim(), 0, None)
+    gemm_winograd_inner(
+        Routes::AUTOMATIC,
+        a,
+        b,
+        tuning::active().gemm().winograd_min_dim(),
+        0,
+        None,
+    )
 }
 
 /// [`gemm_winograd`] with an explicit base-case threshold in place of the
@@ -109,16 +117,17 @@ pub fn gemm_winograd_with_threshold<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: usize,
 ) -> FieldMatrix<F> {
-    gemm_winograd_with_workspace(a, b, threshold, None)
+    gemm_winograd_with_workspace(Routes::AUTOMATIC, a, b, threshold, None)
 }
 
 pub(super) fn gemm_winograd_with_workspace<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     threshold: usize,
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> FieldMatrix<F> {
-    gemm_winograd_inner(a, b, threshold, 0, work).0
+    gemm_winograd_inner(choice, a, b, threshold, 0, work).0
 }
 
 pub(super) fn within_winograd_headroom<F: FiniteField>(level: u32, k: usize) -> bool {
@@ -143,6 +152,7 @@ pub(super) fn within_winograd_headroom<F: FiniteField>(level: u32, k: usize) -> 
 /// the recursion depth, 0 at the public entry points, and feeds the theorem-4
 /// gate.
 fn gemm_winograd_inner<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     threshold: usize,
@@ -168,7 +178,7 @@ fn gemm_winograd_inner<F: FiniteField>(
         || !within_winograd_headroom::<F>(level, k)
     {
         return (
-            super::matrix::gemm_native_with_workspace(a, b, work),
+            super::matrix::gemm_native_with_workspace(choice, a, b, work),
             WinogradRoute::Classical,
         );
     }
@@ -184,7 +194,7 @@ fn gemm_winograd_inner<F: FiniteField>(
     let a_padded = pad_to(a, m_even, k_even, &zero);
     let b_padded = pad_to(b, k_even, n_even, &zero);
 
-    let c_padded = winograd_step(&a_padded, &b_padded, &zero, threshold, level, work);
+    let c_padded = winograd_step(choice, &a_padded, &b_padded, &zero, threshold, level, work);
 
     let c = if (m_even, n_even) == (m, n) {
         c_padded
@@ -203,6 +213,7 @@ std::thread_local! {
 /// One Winograd level: the S/T sums, seven recursive multiplies and the
 /// U-assembly. Both inputs must have all-even dimensions.
 fn winograd_step<F: FiniteField>(
+    choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     zero: &F,
@@ -243,13 +254,29 @@ fn winograd_step<F: FiniteField>(
     let t3 = sub_mats(&b22, &b12);
     let t4 = sub_mats(&t2, &b21);
 
-    let m1 = gemm_winograd_inner(&a11, &b11, threshold, level + 1, work.as_deref_mut()).0;
-    let m2 = gemm_winograd_inner(&a12, &b21, threshold, level + 1, work.as_deref_mut()).0;
-    let m3 = gemm_winograd_inner(&s4, &b22, threshold, level + 1, work.as_deref_mut()).0;
-    let m4 = gemm_winograd_inner(&a22, &t4, threshold, level + 1, work.as_deref_mut()).0;
-    let m5 = gemm_winograd_inner(&s1, &t1, threshold, level + 1, work.as_deref_mut()).0;
-    let m6 = gemm_winograd_inner(&s2, &t2, threshold, level + 1, work.as_deref_mut()).0;
-    let m7 = gemm_winograd_inner(&s3, &t3, threshold, level + 1, work).0;
+    let m1 = gemm_winograd_inner(
+        choice,
+        &a11,
+        &b11,
+        threshold,
+        level + 1,
+        work.as_deref_mut(),
+    )
+    .0;
+    let m2 = gemm_winograd_inner(
+        choice,
+        &a12,
+        &b21,
+        threshold,
+        level + 1,
+        work.as_deref_mut(),
+    )
+    .0;
+    let m3 = gemm_winograd_inner(choice, &s4, &b22, threshold, level + 1, work.as_deref_mut()).0;
+    let m4 = gemm_winograd_inner(choice, &a22, &t4, threshold, level + 1, work.as_deref_mut()).0;
+    let m5 = gemm_winograd_inner(choice, &s1, &t1, threshold, level + 1, work.as_deref_mut()).0;
+    let m6 = gemm_winograd_inner(choice, &s2, &t2, threshold, level + 1, work.as_deref_mut()).0;
+    let m7 = gemm_winograd_inner(choice, &s3, &t3, threshold, level + 1, work).0;
 
     let c11 = add_mats(&m1, &m2);
     let u2 = add_mats(&m1, &m6);
@@ -1063,7 +1090,8 @@ mod tests {
         crate::field::ple::EliminationWorkspace::with_local(|_, updates| {
             for threshold in [1usize, 2, 3, 4, 5, 6, 7, 8, usize::MAX] {
                 for work in [None, Some(&mut *updates)] {
-                    let got = gemm_winograd_with_workspace(&a, &b, threshold, work);
+                    let got =
+                        gemm_winograd_with_workspace(Routes::AUTOMATIC, &a, &b, threshold, work);
                     assert_eq!(got, expected, "threshold = {threshold}");
                 }
             }

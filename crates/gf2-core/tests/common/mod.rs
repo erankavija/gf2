@@ -6,6 +6,7 @@
 #![allow(dead_code)]
 #![deny(unsafe_code)]
 
+use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{CubicExt, ExtConfig, QuadraticExt};
 
@@ -77,6 +78,19 @@ impl ExtConfig for Fq2Fp7NegOneConfig {
     }
 }
 pub type Fq2Fp7NegOne = QuadraticExt<Fq2Fp7NegOneConfig>;
+
+pub fn signed_product() -> [FieldMatrix<Fq2Fp7NegOne>; 2] {
+    let a = FieldMatrix::new(65, 64, Fq2Fp7NegOne::new(Fp::new(2), Fp::new(5)));
+    let b = FieldMatrix::new(64, 63, Fq2Fp7NegOne::new(Fp::new(4), Fp::new(3)));
+    [a, b]
+}
+
+#[cfg(feature = "parallel")]
+pub fn batch_product() -> [FieldMatrix<Fq2Fp7NegOne>; 2] {
+    let a = FieldMatrix::<Fq2Fp7NegOne>::identity(64);
+    let b = FieldMatrix::new(64, 64, Fq2Fp7NegOne::new(Fp::new(2), Fp::new(5)));
+    [a, b]
+}
 
 /// GF(101²) with β = 99 ≡ −2 (mod 101). Default `mul_by_non_residue`.
 pub struct Fq2Fp101NegTwoConfig;

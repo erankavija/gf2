@@ -1445,6 +1445,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// polynomial), so separately constructed equal fields stay packed.
     #[cfg(not(verify_lean))]
     fn try_simd_schur_update(
+        _: crate::reference::Routes,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &crate::field::matrix::MatView<'_, Self>,
         out: &mut crate::field::matrix::MatViewMut<'_, Self>,
@@ -1562,7 +1563,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// that selects this lane; it declines when the operands do not all share
     /// the coefficient's field context, so a mixed-context call reaches the
     /// caller's scalar loop and its field-context assertion.
-    fn try_simd_axpy(y: &mut [Self], a: &Self, x: &[Self]) -> bool {
+    fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             a.params.m,
             V::IS_U64,
@@ -1591,6 +1592,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 
     fn gemm_capability_for(
         &self,
+        _: crate::reference::Routes,
         _m: usize,
         _k: usize,
         _n: usize,
@@ -1615,6 +1617,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 
     #[cfg(not(verify_lean))]
     fn try_simd_gemm_row_major(
+        _: crate::reference::Routes,
         a: &[Self],
         b: &[Self],
         m: usize,
@@ -1656,6 +1659,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     ///
     /// The operand supplies the extension degree to the capability query.
     fn try_simd_gemm_classical(
+        _: crate::reference::Routes,
         a: &[Self],
         b_t: &[Self],
         m: usize,
@@ -1700,6 +1704,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// Reduces against the cyclic-decomposition basis with one reduction per
     /// residual entry and per pivot read.
     fn try_make_basis_reducer<'a>(
+        choice: crate::reference::Routes,
         _n: usize,
     ) -> Option<Box<dyn crate::field::matrix::BasisReducer<Self> + 'a>>
     where
@@ -1709,6 +1714,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return None;
         }
         Some(Box::new(super::word_basis::WordBasis::new(
+            choice,
             super::word_basis::WordCarrier {
                 dot: Self::word_dot,
                 word: |x| x.value.as_u64_truncated(),

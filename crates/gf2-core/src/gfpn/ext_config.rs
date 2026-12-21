@@ -22,7 +22,8 @@ use crate::field::{FiniteField, FlatPresentation, FlatShape};
 ///
 /// [`FiniteField`]: crate::field::FiniteField
 pub trait ExtConfig: 'static {
-    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    /// Supply a compiled presentation by passing the shape unchanged to
+    /// [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
     #[cfg(not(verify_lean))]
     fn quadratic_flat(
         _: FlatShape,
@@ -33,7 +34,8 @@ pub trait ExtConfig: 'static {
         None::<FlatPresentation<_, Self::BaseField>>
     }
 
-    /// Supplies a compiled presentation via [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    /// Supply a compiled presentation by passing the shape unchanged to
+    /// [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
     #[cfg(not(verify_lean))]
     fn cubic_flat(_: FlatShape) -> Option<FlatPresentation<super::CubicExt<Self>, impl FiniteField>>
     where

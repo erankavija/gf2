@@ -58,7 +58,11 @@ fn configured_width_overrides_automatic_tile_count() {
     assert_eq!(width_for_cache(n, 1, 0, 0), 1);
 }
 
-pub(super) fn full_degree<F: FiniteField>(a: &FieldMatrix<F>, k: usize) -> Option<FieldPoly<F>> {
+pub(super) fn full_degree<F: FiniteField>(
+    choice: crate::reference::Routes,
+    a: &FieldMatrix<F>,
+    k: usize,
+) -> Option<FieldPoly<F>> {
     let n = a.rows();
     if k < 2 || k > n {
         return None;
@@ -115,7 +119,7 @@ pub(super) fn full_degree<F: FiniteField>(a: &FieldMatrix<F>, k: usize) -> Optio
     // omitted power in the retained monomials A^(j/k) V[:, j%k].
     // These are the minimal matrix generator's columns: a relation
     // among the retained monomials would contradict independence of K.
-    let feedback = basis.solve_batch(&ends)?.transpose();
+    let feedback = basis.solve_batch_dispatch(choice, &ends)?.transpose();
     let packed = F::try_prepack_matvec(feedback.as_data_slice(), k, n)?;
     let mut history = basis.row(projection).to_vec();
     let mut tail = vec![zero.clone(); k];

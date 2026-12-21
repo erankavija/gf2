@@ -173,6 +173,9 @@ fn batch_inverse_core<F: FiniteField>(
 }
 
 #[cfg(test)]
+pub(super) use tests::OpCount;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::field::{ConstField, FiniteField};
@@ -343,10 +346,10 @@ mod tests {
     }
 
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-    struct OpCount(Fp<65537>);
+    pub(in crate::field) struct OpCount(Fp<65537>);
 
     impl OpCount {
-        fn new(v: u64) -> Self {
+        pub(in crate::field) const fn new(v: u64) -> Self {
             Self(Fp::<65537>::new(v))
         }
     }
@@ -433,6 +436,18 @@ mod tests {
         }
     }
 
+    impl ConstField for OpCount {
+        fn zero() -> Self {
+            Self(Fp::zero())
+        }
+        fn one() -> Self {
+            Self(Fp::one())
+        }
+        fn order() -> u128 {
+            Fp::<65537>::order()
+        }
+    }
+
     impl FiniteField for OpCount {
         type Characteristic = u64;
         type Wide = u128;
@@ -455,6 +470,12 @@ mod tests {
         }
         fn zero_like(&self) -> Self {
             Self(self.0.zero_like())
+        }
+        fn zero_hint() -> Option<Self> {
+            Some(Self::zero())
+        }
+        fn cardinality_log2_hint() -> Option<u32> {
+            Fp::<65537>::cardinality_log2_hint()
         }
         fn one_like(&self) -> Self {
             Self(self.0.one_like())
