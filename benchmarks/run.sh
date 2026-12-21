@@ -14,8 +14,15 @@
 #   ./benchmarks/run.sh --skip-fflas      # skip fflas-ffpack
 #   ./benchmarks/run.sh --skip-m4ri       # skip M4RI
 #   ./benchmarks/run.sh --skip-ntl        # skip NTL matrix operations
-#   ./benchmarks/run.sh --skip-bitpoly    # skip paired gf2/NTL polynomial gcd
+#   ./benchmarks/run.sh --skip-bitpoly    # skip paired gf2/NTL polynomial cells
 #   ./benchmarks/run.sh --iters 5        # samples per bitpoly cell
+#   ./benchmarks/run.sh --bitpoly-op is_irreducible --bitpoly-degree 1279
+#                                         # select bitpoly operations and degrees
+#   ./benchmarks/run.sh --bitpoly-timeout 1800  # per-call bound in seconds
+#   ./benchmarks/run.sh --bitpoly-check   # qualify every bitpoly client, time nothing
+#   ./benchmarks/run.sh --ntl-image LABEL=IMAGE:PREFIX  # NTL install in an image
+#   ./benchmarks/run.sh --ntl-prefix LABEL=DIR    # NTL install on the host
+#   ./benchmarks/run.sh --gf2x-prefix LABEL=DIR   # gf2x install for host NTL
 #   ./benchmarks/run.sh --image-tag T     # use a non-default tag
 #   ./benchmarks/run.sh --smoke-equality  # run matrix equality oracles before timing
 #
@@ -53,6 +60,13 @@ RUN_NTL=1
 RUN_BITPOLY=1
 RUN_SMOKE_EQUALITY=0
 SEED_OVERRIDE=""
+BITPOLY_OPS=()
+BITPOLY_DEGREES=()
+BITPOLY_TIMEOUT=1800
+BITPOLY_CHECK=0
+NTL_IMAGES=()
+NTL_PREFIXES=()
+GF2X_PREFIXES=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -66,6 +80,13 @@ while [[ $# -gt 0 ]]; do
         --warmup)          WARMUP="$2"; shift 2 ;;
         --iters)           ITERS="$2"; shift 2 ;;
         --smoke-equality)  RUN_SMOKE_EQUALITY=1; shift ;;
+        --bitpoly-op)      BITPOLY_OPS+=("$2"); shift 2 ;;
+        --bitpoly-degree)  BITPOLY_DEGREES+=("$2"); shift 2 ;;
+        --bitpoly-timeout) BITPOLY_TIMEOUT="$2"; shift 2 ;;
+        --bitpoly-check)   BITPOLY_CHECK=1; shift ;;
+        --ntl-image)       NTL_IMAGES+=("$2"); shift 2 ;;
+        --ntl-prefix)      NTL_PREFIXES+=("$2"); shift 2 ;;
+        --gf2x-prefix)     GF2X_PREFIXES+=("$2"); shift 2 ;;
         -h|--help)
             sed -n '2,/^$/p' "${BASH_SOURCE[0]}"
             exit 0
@@ -102,6 +123,29 @@ if [[ "${RUN_BITPOLY}" -eq 1 ]]; then
         echo "run.sh: bitpoly --seed must be an unsigned 64-bit integer" >&2
         exit 2
     fi
+    if [[ ! "${BITPOLY_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "run.sh: --bitpoly-timeout must be a positive number of seconds" >&2
+        exit 2
+    fi
+    (( ${#BITPOLY_OPS[@]} )) || BITPOLY_OPS=(gcd extended_gcd is_irreducible)
+    for op in "${BITPOLY_OPS[@]}"; do
+        case "${op}" in gcd|extended_gcd|is_irreducible) ;; *)
+            echo "run.sh: unknown --bitpoly-op ${op}" >&2; exit 2 ;;
+        esac
+    done
+    (( ${#NTL_IMAGES[@]} )) ||
+        NTL_IMAGES=("image-gf2x=${IMAGE_TAG}:/opt/ntl-gf2x" "image-plain=${IMAGE_TAG}:/usr/local")
+    for spec in "${NTL_IMAGES[@]}"; do
+        if [[ ! "${spec}" =~ ^[[:alnum:]_.+-]+=[^:]+(:[^:]+)?:/[^:]*$ ]]; then
+            echo "run.sh: --ntl-image takes LABEL=IMAGE:PREFIX, got ${spec}" >&2; exit 2
+        fi
+    done
+    for spec in "${NTL_PREFIXES[@]}" "${GF2X_PREFIXES[@]}"; do
+        if [[ ! "${spec}" =~ ^[[:alnum:]_.+-]+=/ ]]; then
+            echo "run.sh: --ntl-prefix and --gf2x-prefix take LABEL=ABSOLUTE_DIR, got ${spec}" >&2
+            exit 2
+        fi
+    done
 fi
 echo "[run.sh] runtime=${RUNTIME} image=${IMAGE_TAG} seed=${SEED}" >&2
 echo "[run.sh] warmup=${WARMUP} iters=${ITERS}" >&2
@@ -284,6 +328,9 @@ TS="$(date -u +%Y%m%dT%H%M%SZ)"
 # means "real timing run" → results/<TS>.csv. Set means
 # results/<prefix>-<TS>.csv plus a separate <prefix>-latest.csv symlink.
 CSV_PREFIX="${GF2_CSV_PREFIX:-}"
+if [[ "${BITPOLY_CHECK}" -eq 1 && -z "${CSV_PREFIX}" ]]; then
+    CSV_PREFIX=bitpoly-check
+fi
 if [[ -n "${CSV_PREFIX}" ]]; then
     CSV_OUT="${RESULTS_DIR}/${CSV_PREFIX}-${TS}.csv"
     LATEST_LINK="${RESULTS_DIR}/${CSV_PREFIX}-latest.csv"
@@ -411,7 +458,11 @@ if [[ "${RUN_NTL}" -eq 1 ]]; then
         >> "${CSV_OUT}"
 fi
 
-# The paired client checks operands, gcd words and its own Bézout identity.
+# Each paired cell compares the gf2 client's input and output words, and for
+# trinomials the verdict, with every NTL configuration before the samples and
+# again outside the timer of each sample. The NTL client also checks its own
+# Bézout identity. Rows of an NTL configuration name it as `ntl:<label>`;
+# analyze.py takes the fastest as the cell's denominator.
 if [[ "${RUN_BITPOLY}" -eq 1 ]]; then
     echo "[run.sh] building the host bitpoly benchmark" >&2
     bitpoly_exe="$(
@@ -419,28 +470,144 @@ if [[ "${RUN_BITPOLY}" -eq 1 ]]; then
         cargo bench --locked -p gf2-core --bench bitpoly --no-run --message-format=json \
             | python3 -c 'import json, sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "bitpoly"][-1])'
     )"
-    echo "[run.sh] compiling ntl_bitpoly_bench inside ${IMAGE_TAG}" >&2
-    "${RUNTIME}" run --rm \
-        --security-opt label=disable \
-        -v "${HERE}:/work${MOUNT_OPTS}" \
-        "${IMAGE_TAG}" bash -c "${COMPILE_CMD} ntl_bitpoly_bench"
+    cpus="$(taskset -pc $$ | sed 's/.*: //')"
+    clients="$(mktemp -d "${OUT_DIR}/bitpoly-clients.XXXXXX")"
+    labels=()
+    declare -A client_image=()
 
+    # Records the client's digest and the NTL and gf2x libraries it loads.
+    record_client() {
+        local label="$1" origin="$2"
+        shift 2
+        {
+            echo "## ${label}: ${origin}"
+            sha256sum "${clients}/${label}/ntl_bitpoly_bench" | sed "s|${clients}/||"
+            "$@" | grep -E 'lib(ntl|gf2x|gmp)' || true
+        } >> "${clients}/configurations.txt"
+    }
+
+    for spec in "${NTL_IMAGES[@]}"; do
+        label="${spec%%=*}"; rest="${spec#*=}"
+        image="${rest%:*}"; prefix="${rest##*:}"
+        echo "[run.sh] compiling ntl_bitpoly_bench for ${label} (${prefix} in ${image})" >&2
+        mkdir "${clients}/${label}"
+        "${RUNTIME}" run --rm \
+            --security-opt label=disable \
+            -v "${HERE}:/work${MOUNT_OPTS}" \
+            -v "${clients}/${label}:/client${MOUNT_OPTS}" \
+            "${image}" bash -c "set -e; cd /work/reference
+                make -B ntl_bitpoly_bench NTL_BITPOLY_PREFIX=${prefix} 1>&2
+                mv ntl_bitpoly_bench /client/"
+        record_client "${label}" "${prefix} in ${image} ($("${RUNTIME}" image inspect --format '{{.Id}}' "${image}"))" \
+            "${RUNTIME}" run --rm --security-opt label=disable \
+            -v "${clients}/${label}:/client:ro" "${image}" ldd /client/ntl_bitpoly_bench
+        labels+=("${label}")
+        client_image["${label}"]="${image}"
+    done
+
+    # Builds a host client and fails unless the loader resolves its libraries
+    # from the named installs.
+    host_client() {
+        local label="$1" prefix="$2" gf2x="$3" resolved
+        echo "[run.sh] compiling ntl_bitpoly_bench for ${label} on the host" >&2
+        mkdir "${clients}/${label}"
+        make -s -C "${HERE}/reference" -B ntl_bitpoly_bench \
+            "NTL_BITPOLY_PREFIX=${prefix}" "NTL_BITPOLY_GF2X=${gf2x:+${gf2x}/lib}" 1>&2
+        mv "${HERE}/reference/ntl_bitpoly_bench" "${clients}/${label}/"
+        resolved="$(ldd "${clients}/${label}/ntl_bitpoly_bench")"
+        if ! grep -q "libntl[^ ]* => ${prefix}/lib/" <<< "${resolved}" ||
+            { [[ -n "${gf2x}" ]] && ! grep -q "libgf2x[^ ]* => ${gf2x}/lib/" <<< "${resolved}"; }; then
+            echo "run.sh: ${label} does not load NTL from ${prefix}${gf2x:+ and gf2x from ${gf2x}}" >&2
+            exit 1
+        fi
+        record_client "${label}" "${prefix}${gf2x:+ with gf2x ${gf2x}}" \
+            ldd "${clients}/${label}/ntl_bitpoly_bench"
+        labels+=("${label}")
+    }
+
+    for spec in "${NTL_PREFIXES[@]}"; do
+        ntl_label="${spec%%=*}"; prefix="${spec#*=}"
+        host_client "${ntl_label}" "${prefix}" ""
+        # NTL calls gf2x through its shared library only when built with it.
+        if printf '#ifndef NTL_GF2X_LIB\n#error\n#endif\n' |
+            c++ -include "${prefix}/include/NTL/config.h" -x c++ -fsyntax-only - 2>/dev/null; then
+            for gf2x_spec in "${GF2X_PREFIXES[@]}"; do
+                host_client "${ntl_label}+gf2x-${gf2x_spec%%=*}" "${prefix}" "${gf2x_spec#*=}"
+            done
+        fi
+    done
+    echo "[run.sh] NTL configurations recorded in ${clients}/configurations.txt" >&2
+
+    selected_degree() {
+        (( ${#BITPOLY_DEGREES[@]} == 0 )) || [[ " ${BITPOLY_DEGREES[*]} " == *" $1 "* ]]
+    }
+    # One line per cell: operation, degree, input flag, input value, verdict.
+    cells=()
+    for op in "${BITPOLY_OPS[@]}"; do
+        if [[ "${op}" == is_irreducible ]]; then
+            while IFS=$'\t' read -r degree middle irreducible; do
+                [[ "${degree}" =~ ^[0-9]+$ ]] || continue
+                if selected_degree "${degree}"; then
+                    cells+=("${op} ${degree} --middle ${middle} ${irreducible}")
+                fi
+            done < "${HERE}/trinomials.tsv"
+        else
+            for degree in 10000 100000 1000000; do
+                if selected_degree "${degree}"; then
+                    cells+=("${op} ${degree} --seed ${BITPOLY_SEED} -")
+                fi
+            done
+        fi
+    done
+
+    export RAYON_NUM_THREADS=1
+    bounded=(timeout --kill-after=10s "${BITPOLY_TIMEOUT}s")
     expected_dir="$(mktemp -d "${OUT_DIR}/bitpoly-expected.XXXXXX")"
-    for degree in 10000 100000 1000000; do
-        for op in gcd extended_gcd; do
-            echo "[run.sh] pairing ${ITERS} samples of ${op} at degree ${degree}" >&2
-            expected="${op}-${degree}.words"
-            cell=("${op}" "${degree}" --seed "${BITPOLY_SEED}")
-            "${bitpoly_exe}" --bitpoly-smoke "${cell[@]}" > "${expected_dir}/${expected}"
-            for ((sample = 0; sample < ITERS; ++sample)); do
-                gf2_row="$("${bitpoly_exe}" --bitpoly-cell "${cell[@]}")"
-                ntl_row="$("${RUNTIME}" run --rm \
-                    --security-opt label=disable \
-                    -v "${HERE}:/work${MOUNT_OPTS}" \
-                    -v "${expected_dir}:/reference-benchmarks:ro" \
-                    "${IMAGE_TAG}" /work/reference/ntl_bitpoly_bench --bitpoly-cell "${cell[@]}" \
-                    --expected "/reference-benchmarks/${expected}")"
-                printf '%s\n' "${gf2_row}" "${ntl_row}" >> "${CSV_OUT}"
+    # Runs one NTL configuration's client in its image or on the host.
+    ntl_client() {
+        local label="$1"
+        shift
+        if [[ -n "${client_image[${label}]:-}" ]]; then
+            "${RUNTIME}" run --rm \
+                --security-opt label=disable --network=none \
+                -v "${clients}/${label}:/client:ro" \
+                -v "${expected_dir}:/reference-benchmarks:ro" \
+                "${client_image[${label}]}" "${bounded[@]}" taskset -c "${cpus}" \
+                /client/ntl_bitpoly_bench "$@"
+        else
+            "${bounded[@]}" "${clients}/${label}/ntl_bitpoly_bench" "$@"
+        fi
+    }
+    for line in "${cells[@]}"; do
+        read -r op degree flag value claim <<< "${line}"
+        cell=("${op}" "${degree}" "${flag}" "${value}")
+        expected="${op}-${degree}-${value}.words"
+        echo "[run.sh] ${op} at degree ${degree} (${flag#--} ${value})" >&2
+        "${bounded[@]}" "${bitpoly_exe}" --bitpoly-smoke "${cell[@]}" > "${expected_dir}/${expected}"
+        if [[ "${claim}" != - && "$(tail -n 1 "${expected_dir}/${expected}")" != "${claim}" ]]; then
+            echo "run.sh: gf2 contradicts trinomials.tsv for ${op} ${degree} ${flag} ${value}" >&2
+            exit 1
+        fi
+        for label in "${labels[@]}"; do
+            if ! ntl_client "${label}" --bitpoly-smoke "${cell[@]}" |
+                cmp -s - "${expected_dir}/${expected}"; then
+                echo "run.sh: ntl:${label} and gf2 differ for ${op} ${degree} ${flag} ${value}" >&2
+                exit 1
+            fi
+        done
+        echo "[run.sh] gf2 and every NTL configuration agree" >&2
+        (( BITPOLY_CHECK )) && continue
+        echo "[run.sh] pairing ${ITERS} samples" >&2
+        for ((sample = 0; sample < ITERS; ++sample)); do
+            "${bounded[@]}" "${bitpoly_exe}" --bitpoly-cell "${cell[@]}" >> "${CSV_OUT}"
+            for label in "${labels[@]}"; do
+                if [[ -n "${client_image[${label}]:-}" ]]; then
+                    reference="/reference-benchmarks/${expected}"
+                else
+                    reference="${expected_dir}/${expected}"
+                fi
+                row="$(ntl_client "${label}" --bitpoly-cell "${cell[@]}" --expected "${reference}")"
+                printf '%s\n' "${row/#ntl,/ntl:${label},}" >> "${CSV_OUT}"
             done
         done
     done

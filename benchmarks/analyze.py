@@ -7,9 +7,11 @@ Both inputs share the schema documented in `benchmarks/README.md`:
     lib,operation,field,m,k,n,rank_regime,seed,wall_ns,throughput_ops
 
 Where `lib` is one of {"gf2", "fflas-ffpack", "m4ri", "m4rie",
-"linbox", "ntl", "flint"}. `reference_lib_for()` selects the canonical
-reference for each operation and field, including FLINT for prime-field
-matrix minimal polynomials.
+"linbox", "ntl", "flint"}, or `<lib>:<configuration>` for one build of a
+reference. `reference_lib_for()` selects the canonical reference for each
+operation and field, including FLINT for prime-field matrix minimal
+polynomials. A cell's denominator is that reference's configuration with the
+smallest mean time.
 
 Usage
 -----
@@ -107,6 +109,8 @@ class Cell:
 
     def label(self) -> str:
         """Human-readable label used for the table row's leftmost cell."""
+        if self.rank_regime.endswith("_trinomial"):
+            return f"x^{self.n} + x^{self.k} + 1 [{self.rank_regime}]"
         if self.m == self.k == self.n:
             shape = f"n={self.n}"
         else:
@@ -384,17 +388,21 @@ def render_table(op: str, field_value: str, rows: List[CellRow]) -> str:
     buf.write("|---|---|---|---|---|---|\n")
     for r in rows:
         gf2 = r.by_lib.get("gf2")
-        ref = r.by_lib.get(ref_lib)
+        configurations = [lib for lib in r.by_lib
+                          if lib == ref_lib or lib.startswith(ref_lib + ":")]
+        denominator = min(configurations, key=lambda lib: r.by_lib[lib].wall_ns, default=None)
+        ref = r.by_lib[denominator] if denominator else None
         gf2_wall = gf2.wall_ns if gf2 else None
         gf2_tput = gf2.throughput_ops if gf2 else None
         ref_wall = ref.wall_ns if ref else None
         ref_tput = ref.throughput_ops if ref else None
+        named = f" ({denominator})" if denominator and denominator != ref_lib else ""
         buf.write(
             "| {label} | {gw} | {gt} | {rw} | {rt} | {ratio} |\n".format(
                 label=r.cell.label(),
                 gw=_fmt_ns(gf2_wall),
                 gt=_fmt_tput(gf2_tput),
-                rw=_fmt_ns(ref_wall),
+                rw=_fmt_ns(ref_wall) + named,
                 rt=_fmt_tput(ref_tput),
                 ratio=_fmt_ratio(gf2_tput, ref_tput),
             )
