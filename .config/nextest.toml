@@ -185,6 +185,10 @@ filter = '''
         test(test_simd_vs_scalar_n32) or test(test_parallel_cross_check_n28)
     ))
     or (package(gf2-coding) and binary(dvb_t2_density_evolution))
+    or (package(gf2-core) and binary(poly_oracle_conformance)
+        and test(=babybear_padding_boundaries_below_field_limit))
+    or (package(gf2-core) and binary(poly_oracle_conformance)
+        and test(=babybear_padding_boundary_at_field_limit))
 '''
 test-group = 'slow-serial'
 

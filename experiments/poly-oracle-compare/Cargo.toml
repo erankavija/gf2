@@ -1,0 +1,10 @@
+[package]
+name = "poly-oracle-compare"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+description = "Polynomial oracle fixture checked against FLINT nmod_poly and NTL zz_pX"
+
+[dependencies]
+gf2-core = { path = "../../crates/gf2-core", default-features = false }
