@@ -5,14 +5,6 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TOOLS_DIR="${LEAN_TOOLS_DIR:-$REPO_ROOT/target/lean-tools}"
-if [ -z "${LEAN_TOOLS_DIR:-}" ] && { [ ! -x "$TOOLS_DIR/bin/charon" ] \
-   || [ ! -x "$TOOLS_DIR/bin/charon-driver" ] || [ ! -x "$TOOLS_DIR/bin/aeneas" ]; }; then
-  if common=$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
-     && [[ "$common" == */.git ]] \
-     && [ "$(git -C "${common%/.git}" rev-parse --show-toplevel 2>/dev/null)" = "${common%/.git}" ]; then
-    TOOLS_DIR="${common%/.git}/target/lean-tools"
-  fi
-fi
 mkdir -p "$TOOLS_DIR"
 TOOLS_DIR="$(cd "$TOOLS_DIR" && pwd)"
 AENEAS_REV="$(python3 - "$REPO_ROOT/proofs/lakefile.lean" <<'PY'
