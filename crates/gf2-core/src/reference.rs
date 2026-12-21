@@ -397,3 +397,6 @@ pub fn panel_route<F: crate::field::panel_gemm::PanelCarrier>(
 ) -> crate::field::panel_gemm::PanelRoute {
     crate::field::panel_gemm::panel_route_with_policy(routes, sample, m, k, n, threshold, false)
 }
+
+#[cfg(all(test, not(verify_lean)))]
+mod tests;

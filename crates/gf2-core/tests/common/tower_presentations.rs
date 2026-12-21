@@ -1,6 +1,8 @@
 use super::{ConstQuotientConfig, CubicExt, ExtConfig, Fp, QuadraticExt};
+use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::{ConstField, FiniteField, FlatPresentation, FlatShape};
 use gf2_core::gfpn::ConstQuotient;
+use gf2_core::reference::{Routes, TowerPresentation};
 
 #[cfg(test)]
 thread_local! {
@@ -69,4 +71,47 @@ pub(super) struct Flat5;
 impl ConstQuotientConfig<4> for Flat5 {
     type BaseField = Fp<5>;
     const MODULUS: [Fp<5>; 4] = [Fp::new(4), Fp::new(3), Fp::new(4), Fp::new(2)];
+}
+
+pub(super) fn flat_owned_product() -> [FieldMatrix<impl ConstField>; 2] {
+    use gf2_core::bench_seed::field_matrix_from_seed;
+    // u² = -1 and z² = 1 + u give z⁴ + z² - 1 = 0 in characteristic three.
+    struct Base;
+    impl ExtConfig for Base {
+        type BaseField = Fp<3>;
+        const NON_RESIDUE: Fp<3> = Fp::new(2);
+    }
+    struct Flat;
+    impl ConstQuotientConfig<4> for Flat {
+        type BaseField = Fp<3>;
+        const MODULUS: [Fp<3>; 4] = [Fp::new(2), Fp::new(0), Fp::new(1), Fp::new(0)];
+    }
+    struct Tower;
+    impl ExtConfig for Tower {
+        type BaseField = QuadraticExt<Base>;
+        const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(1), Fp::new(1));
+        fn quadratic_flat(
+            shape: FlatShape,
+        ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+            let plan = ConstQuotient::<4, Flat>::for_tower(
+                shape,
+                QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),
+            );
+            record_selection(plan.is_some());
+            plan
+        }
+    }
+
+    let a = field_matrix_from_seed(&QuadraticExt::<Tower>::zero(), 63, 64, 7);
+    let b = field_matrix_from_seed(&QuadraticExt::<Tower>::zero(), 64, 65, 41);
+    [a, b]
+}
+
+pub(super) fn flat_product_routes() -> [(Routes, bool); 3] {
+    use gf2_core::reference::{BytePrimeKernel, KaratsubaFold};
+    let flat = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
+    let general = flat
+        .with_karatsuba_fold(KaratsubaFold::General)
+        .with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock);
+    [(flat, true), (general, false), (flat, true)]
 }

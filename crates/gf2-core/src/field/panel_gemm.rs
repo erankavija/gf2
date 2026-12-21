@@ -1595,6 +1595,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
     workspace.cell = cell;
     #[cfg(any(test, feature = "test-support"))]
     if record_observations {
+        #[cfg(test)]
         super::matrix::record_gemm_observation(|observation| {
             observation.signed_fold = Some(signed.is_some())
         });

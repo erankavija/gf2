@@ -537,51 +537,22 @@ support::fresh_tuning_test!(
 
 #[test]
 fn flat_owned_panels_preserve_scoped_kernel_and_fold() {
-    use gf2_core::field::matrix::observe_gemm;
-    use gf2_core::reference::{BytePrimeKernel, KaratsubaFold};
-
-    // u² = -1 and z² = 1 + u give z⁴ + z² - 1 = 0 in characteristic three.
-    struct Base;
-    impl ExtConfig for Base {
-        type BaseField = Fp<3>;
-        const NON_RESIDUE: Fp<3> = Fp::new(2);
-    }
-    struct Flat;
-    impl ConstQuotientConfig<4> for Flat {
-        type BaseField = Fp<3>;
-        const MODULUS: [Fp<3>; 4] = [Fp::new(2), Fp::new(0), Fp::new(1), Fp::new(0)];
-    }
-    struct Tower;
-    impl ExtConfig for Tower {
-        type BaseField = QuadraticExt<Base>;
-        const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(1), Fp::new(1));
-        fn quadratic_flat(
-            shape: FlatShape,
-        ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
-            let plan = ConstQuotient::<4, Flat>::for_tower(
-                shape,
-                QuadraticExt::new(Self::BaseField::zero(), Self::BaseField::one()),
-            );
-            record_selection(plan.is_some());
-            plan
-        }
-    }
-
-    let a = field_matrix_from_seed(&QuadraticExt::<Tower>::zero(), 63, 64, 7);
-    let b = field_matrix_from_seed(&QuadraticExt::<Tower>::zero(), 64, 65, 41);
+    let [a, b] = flat_owned_product();
     let oracle = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
-    let flat = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
-    let general = flat
-        .with_karatsuba_fold(KaratsubaFold::General)
-        .with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock);
-    for (routes, signed) in [(flat, true), (general, false), (flat, true)] {
+    for (routes, _) in flat_product_routes() {
         SELECTIONS.set((0, 0));
-        let (product, observed) = observe_gemm(|| routes.on(&a) * &b);
+        let (actual, _observed) = gf2_core::field::matrix::observe_gemm(|| routes.on(&a) * &b);
+        assert_eq!(actual, oracle);
         assert_eq!(SELECTIONS.get(), (1, 1));
-        assert_eq!(product, oracle);
-        assert_eq!(observed.signed_fold(), Some(signed));
-        #[cfg(not(feature = "simd"))]
-        assert_eq!(observed.byte_register_block(), Some(!signed));
+        #[cfg(feature = "simd")]
+        {
+            use gf2_core::gfp::simd_ops::PrimeGemmRoute;
+            let predicted = reference::prime_gemm_route::<3>(routes, a.rows(), a.cols(), b.cols());
+            assert_eq!(
+                _observed.prime_route(),
+                (predicted != PrimeGemmRoute::Deferred).then_some(predicted)
+            );
+        }
     }
 }
 

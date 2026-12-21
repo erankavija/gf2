@@ -1831,7 +1831,9 @@ pub struct GemmTileObservation {
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GemmObservation {
+    #[cfg(test)]
     pub(crate) signed_fold: Option<bool>,
+    #[cfg(test)]
     pub(crate) byte_register_block: Option<bool>,
     tiles: [Option<(usize, usize)>; GemmTileSite::ALL.len()],
     #[cfg(feature = "simd")]
@@ -1865,26 +1867,14 @@ impl GemmObservation {
         self.prime_route
     }
 
-    /// Whether the last completed panel product used signed Karatsuba
-    /// reduction. General and evaluation folds report false. No panel
-    /// product reports [`None`].
-    #[must_use]
-    pub fn signed_fold(&self) -> Option<bool> {
-        self.signed_fold
-    }
-
-    /// Whether the last scalar byte-prime product ran the integer register
-    /// block (true) or packed dots (false). Absent for vector-only products.
-    #[must_use]
-    pub fn byte_register_block(&self) -> Option<bool> {
-        self.byte_register_block
-    }
-
     /// Folds `later`, observed after `self`, into `self`.
     #[cfg(feature = "parallel")]
     fn merge(&mut self, later: Self) {
-        self.signed_fold = later.signed_fold.or(self.signed_fold);
-        self.byte_register_block = later.byte_register_block.or(self.byte_register_block);
+        #[cfg(test)]
+        {
+            self.signed_fold = later.signed_fold.or(self.signed_fold);
+            self.byte_register_block = later.byte_register_block.or(self.byte_register_block);
+        }
         for (slot, tile) in self.tiles.iter_mut().zip(later.tiles) {
             if tile.is_some() {
                 *slot = tile;

@@ -1380,7 +1380,7 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
         }
         _ => return false,
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     crate::field::matrix::record_gemm_observation(|o| o.byte_register_block = Some(false));
     fp_small_gemm_row_panel::<P, false, 1>(
         a,
@@ -4257,7 +4257,7 @@ mod tests {
                 Routes::AUTOMATIC.with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock);
             let (forced, observed) = observe_gemm(|| block.on(&a) * &b);
             assert_eq!(forced, native_product);
-            assert_eq!(observed.byte_register_block(), Some(true));
+            assert_eq!(observed.byte_register_block, Some(true));
             assert_eq!(observed.prime_route(), None);
             assert_eq!(
                 reference::prime_gemm_route::<P>(block, m, k, n),
@@ -4269,7 +4269,7 @@ mod tests {
             assert!(Fp::<P>::compact_residues(block, m, k, n).is_none());
             let (packed, observed) = observe_gemm(|| gemm(&a, &b));
             assert_eq!(packed, forced);
-            assert_eq!(observed.byte_register_block(), Some(false));
+            assert_eq!(observed.byte_register_block, Some(false));
             assert_eq!(observed.prime_route(), Some(route));
             FORCE_SCALAR_BYTE_GEMM.with(|flag| flag.set(false));
 

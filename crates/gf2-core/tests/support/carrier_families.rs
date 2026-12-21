@@ -37,6 +37,36 @@ pub(crate) fn coordinate<const P: u64>(seed: u64) -> Fp<P> {
     }
 }
 
+pub(crate) fn prime_products<const P: u64>() -> impl Iterator<Item = [FieldMatrix<Fp<P>>; 2]> {
+    ORDERS.into_iter().flat_map(|k| {
+        [(0, 63), (1, 64), (3, 65), (63, 0), (64, 1), (65, 3), (k, k)]
+            .into_iter()
+            .map(move |(m, n)| {
+                let minus_one = Fp::<P>::new(P - 1);
+                let a = FieldMatrix::new(m, k, minus_one);
+                let mut b = FieldMatrix::new(k, n, minus_one);
+                for i in 0..k {
+                    for j in 1..n {
+                        b.set(i, j, coordinate((i * n + j) as u64));
+                    }
+                }
+                [a, b]
+            })
+    })
+}
+
+pub(crate) struct Gf4;
+impl ConstQuotientConfig<2> for Gf4 {
+    type BaseField = Fp<2>;
+    const MODULUS: [Fp<2>; 2] = [Fp::new(1), Fp::new(1)];
+}
+
+pub(crate) fn binary_product() -> [FieldMatrix<ConstQuotient<2, Gf4>>; 2] {
+    let zero = ConstQuotient::<2, Gf4>::zero();
+    let element = const_quotient::<2, Gf4>(coordinate::<2>);
+    [7, 41].map(|salt| random(64, salt, &zero, &element))
+}
+
 pub(crate) fn random<F: FiniteField>(
     n: usize,
     salt: u64,
@@ -187,4 +217,31 @@ pub(crate) fn runtime_element<const P: u64>(
             .element((0..degree).map(|i| coordinate(seed + i as u64)).collect())
             .unwrap()
     }
+}
+
+#[cfg(all(feature = "parallel", feature = "tuning-profile"))]
+pub(crate) fn degree_five_product(
+    m: usize,
+    k: usize,
+    n: usize,
+) -> [FieldMatrix<ConstQuotient<5, Gf243>>; 2] {
+    type F = ConstQuotient<5, Gf243>;
+    let matrix = |r, c, salt| {
+        let mut out = FieldMatrix::<F>::new(r, c, F::zero());
+        for i in 0..r {
+            for j in 0..c {
+                out.set(
+                    i,
+                    j,
+                    F::new(std::array::from_fn(|t| {
+                        Fp::new(
+                            ((i * i + 3 * j * j + i * j + t * t + t * (i + j) + salt) % 3) as u64,
+                        )
+                    })),
+                );
+            }
+        }
+        out
+    };
+    [matrix(m, k, 1), matrix(k, n, 2)]
 }

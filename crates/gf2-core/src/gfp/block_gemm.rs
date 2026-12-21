@@ -149,7 +149,7 @@ pub(crate) fn try_gemm<const P: u64>(
     }
     simd_ops::with_gemm_buffers::<P, _>(scratch, |buffers| {
         integer_product(a, b_t, m, k, n, out, &mut buffers.block);
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         if P <= 251 {
             crate::field::matrix::record_gemm_observation(|o| o.byte_register_block = Some(true));
         }
