@@ -298,14 +298,21 @@ VERIFY_LEAN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "verify-l
 
 # Stand-in Charon: the extraction of a crate is the digest of its sources.
 CHARON = """#!{python}
-import hashlib, os, sys
+import hashlib, json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 crate = Path(args[args.index("--manifest-path") + 1]).parent
 digest = hashlib.sha256()
 for path in sorted((crate / "src").rglob("*.rs")):
     digest.update(path.read_bytes())
-Path(args[args.index("--dest-file") + 1]).write_text(digest.hexdigest() + "\\n")
+dest = Path(args[args.index("--dest-file") + 1])
+dest.write_text(digest.hexdigest() + "\\n")
+# Report the build as Cargo does, with dep-info naming the crate's sources.
+rlib = dest.parent / "deps" / ("lib" + crate.name.replace("-", "_") + ".rlib")
+rlib.parent.mkdir(exist_ok=True)
+sources = " ".join(str(p) for p in sorted((crate / "src").rglob("*.rs")))
+rlib.with_suffix(".d").write_text(str(rlib) + ": " + sources + "\\n")
+print(json.dumps(dict(reason="compiler-artifact", filenames=[str(rlib)])))
 """
 
 # Stand-in Aeneas: every generated file holds the extraction it translates.

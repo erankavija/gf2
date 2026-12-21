@@ -39,9 +39,9 @@ results. Optimization never relaxes mathematical or standards conformance.
   `CARGO_CI_STEPS='^clippy$' ./scripts/cargo-ci.sh`; its `--lib` pass denies print and `dbg!` macros.
 - Build API documentation with `cargo doc --workspace $(./scripts/cargo-features.sh doc) --no-deps`;
   `doc` selects the one host-independent set both CI entry points document.
-- Check Lean extraction freshness with `./scripts/verify-lean.sh` and regenerate
-  with `./scripts/verify-lean.sh --regenerate`. Build committed proof sources
-  with `(cd proofs && lake build)`.
+- Check Lean extraction with `./scripts/verify-lean.sh`, regenerate with `--regenerate`, and list
+  its inputs, the extracted crates' sources and manifests without `tests/`, `benches/` and `examples/`,
+  with `--inputs`. For tool and Lake package borrowing, see `dev/index.md`. Build proofs with `(cd proofs && lake build)`.
 - Build the ROCm-only crate explicitly with
   `cargo build --manifest-path crates/gf2-kernels-hip/Cargo.toml` on a suitable
   host. It is intentionally outside the default Cargo workspace.

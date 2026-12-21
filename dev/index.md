@@ -144,17 +144,21 @@ alone or joins a batch.
 Both landing checkers require the checkout's HEAD and working tree to match
 the range's last commit at the Cargo configuration among the paths
 `./scripts/verify-lean.sh --inputs` lists before deciding whether any input
-changed, and at every listed path when one changed. The script derives the paths
-from the extracted crates and their non-development path dependencies as
-Cargo resolves them, the workspace's Cargo configuration, the script and the
-scripts it runs, and `proofs/`. When the range changes a listed path, the
+changed, and at every listed path when one changed. The list includes the
+source trees and build scripts of the extracted crates and their
+non-development path dependencies, Cargo's manifests and configuration, the
+check scripts, and `proofs/`. It omits crate `tests/`, `benches/`, and
+`examples/` trees. When the range changes a listed path, the
 checkers run `./scripts/verify-lean.sh` in that checkout. The check fails for
-stale extraction or a missing Lean tool. A linked worktree points
-`LEAN_TOOLS_DIR` at the primary checkout's `target/lean-tools` or installs the
-tools with `scripts/install-lean-tools.sh`. A range that changes no input runs
-no Lean tool. A checkout's first run builds the Lean dependencies, which takes
-minutes; step 2 runs in the branch's worktree before the merge, so the
-`landed` gate's run there in step 6 finds the build current.
+stale extraction, a missing Lean tool, or a repository file in Cargo's dep-info
+outside the listed paths. The script uses `LEAN_TOOLS_DIR` when set, then checks
+the current checkout's `target/lean-tools` for the tools before falling back to
+that directory in the primary checkout. A linked worktree without local Lake
+packages links the primary checkout's packages when the manifest and Lean
+toolchain match. Lake writes any package build outputs through the link.
+A range that changes no input runs no Lean tool. After Charon regenerates the
+LLBC, the check skips Aeneas and Lake when the LLBC, proof files, check
+scripts, and tool inputs match the last passing check in that checkout.
 
 A batch lands several branches behind one build, and its lead chooses its
 size. An integration branch starts at `main` and merges each branch with
