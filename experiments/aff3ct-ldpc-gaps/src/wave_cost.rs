@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 use tuning_campaign_support::abtest::{
     bootstrap_seed, median, paired_bootstrap_speedup, BootstrapInterval, PairedObservation,
@@ -261,12 +261,13 @@ fn paired(ns: &[Vec<u64>], baseline: Arm, candidate: Arm) -> Vec<PairedObservati
         .collect()
 }
 
-fn bundle_dir(input_root: &Path, bundle: &str) -> PathBuf {
-    input_root.join("bundles").join(bundle)
-}
-
-fn load(input_root: &Path, bundle: &str, manifest: &BundleManifest) -> Result<Workload, String> {
-    let dir = bundle_dir(input_root, bundle);
+/// The recorded workload of `bundle` in `dir`, checked against `manifest`
+/// and to hold whole lane waves.
+pub(crate) fn load(
+    dir: &Path,
+    bundle: &str,
+    manifest: &BundleManifest,
+) -> Result<Workload, String> {
     let workload = Workload::load(&DecoderCase {
         bundle: dir.to_string_lossy().into_owned(),
         code: manifest.code.clone(),
@@ -281,9 +282,7 @@ fn load(input_root: &Path, bundle: &str, manifest: &BundleManifest) -> Result<Wo
         return Err(format!("{bundle}: bundle manifest changed during setup"));
     }
     if manifest.frames == 0 || !manifest.frames.is_multiple_of(LANES) {
-        return Err(format!(
-            "{bundle}: sorted comparison requires full lane waves"
-        ));
+        return Err(format!("{bundle}: the comparison requires full lane waves"));
     }
     Ok(workload)
 }
@@ -476,55 +475,24 @@ pub fn run(
     root: &RepositoryRoot,
     report: &mut impl Write,
 ) -> Result<(), String> {
-    let manifests = config
-        .bundles
-        .iter()
-        .map(|bundle| load_manifest(&bundle_dir(input_root, bundle)).map_err(|e| e.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let cpu = *observed_cpus()
-        .first()
-        .ok_or("the process observes no CPU")?;
-    if pin_current_thread(cpu)? != [cpu] {
-        return Err(format!("the worker is not pinned to CPU {cpu}"));
-    }
-    let backend = LaneBackend::detected();
-    if !config.indication && backend != LaneBackend::Avx2 {
-        return Err("the window configuration requires the AVX2 lane backend".to_owned());
-    }
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").map_err(|e| e.to_string())?;
-    let configuration = json!({
-        "configuration": config,
-        "inputs": manifests,
-        "hostname": host.trim(),
-        "cpu": cpu,
-        "lane_backend": format!("{backend:?}"),
-    });
-    let digest = Sha256Digest::of(
-        &serde_json::to_vec(&configuration).expect("the configuration serializes"),
-    );
-    let record = RunRecord::observe(
-        root,
-        digest,
+    let bundles_dir = input_root.join("bundles");
+    let manifests = load_manifests(&bundles_dir, &config.bundles)?;
+    let mut session = Session::open(
+        config,
+        &manifests,
         config.seed,
-        RngIdentity {
-            algorithm: RngAlgorithm::Xoshiro256StarStar,
-            version: "tuning-campaign-support abtest".to_owned(),
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    let log_path = out_dir.join(EXECUTION_LOG);
-    let (mut log, completed) = open_log(&log_path, record, configuration)?;
+        config.indication,
+        &out_dir.join(EXECUTION_LOG),
+        root,
+    )?;
+    let (backend, cpu) = (session.backend, session.cpu);
     for (bundle, manifest) in config.bundles.iter().zip(&manifests) {
-        if completed.contains(bundle) {
+        if session.completed.contains(bundle) {
             continue;
         }
-        let workload = load(input_root, bundle, manifest)?;
+        let workload = load(&bundles_dir.join(bundle), bundle, manifest)?;
         let result = measure(config, &workload, bundle, backend, cpu)?;
-        log.append(&Event::Completed {
-            bundle: bundle.clone(),
-            result: serde_json::to_value(&result).map_err(|e| e.to_string())?,
-        })
-        .map_err(|e| e.to_string())?;
+        session.complete(bundle, &result)?;
         let mode = if config.indication {
             "indication"
         } else {
@@ -535,12 +503,112 @@ pub fn run(
         writeln!(
             report,
             "{mode} on {} CPU {cpu}, {bundle} ({} paired repetitions): modeled terminated-lane share {:.4} [{:.4}, {:.4}], in-order over oracle-sorted {:.4} [{:.4}, {:.4}]",
-            host.trim(), sorted.pairs, share.estimate, share.lower, share.upper,
+            session.host, sorted.pairs, share.estimate, share.lower, share.upper,
             sorted.estimate, sorted.lower, sorted.upper,
         )
         .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// The manifests of `bundles` under `bundles_dir`.
+pub(crate) fn load_manifests(
+    bundles_dir: &Path,
+    bundles: &[String],
+) -> Result<Vec<BundleManifest>, String> {
+    bundles
+        .iter()
+        .map(|bundle| load_manifest(&bundles_dir.join(bundle)).map_err(|e| e.to_string()))
+        .collect()
+}
+
+/// A run's pinned worker, lane backend and host, with its execution log and
+/// the bundles the log records as complete.
+pub(crate) struct Session {
+    log: ExecutionLog,
+    pub completed: BTreeSet<String>,
+    pub cpu: u32,
+    pub backend: LaneBackend,
+    pub host: String,
+}
+
+impl Session {
+    /// Pins the calling thread to its first observed CPU and opens the log at
+    /// `log_path` under the run identity of `config`, `manifests`, the host,
+    /// the CPU and the lane backend. A run that is no indication requires
+    /// the AVX2 backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns pinning, backend and I/O failures, and refuses a log of
+    /// another run identity or configuration.
+    pub(crate) fn open(
+        config: &impl Serialize,
+        manifests: &[BundleManifest],
+        seed: u64,
+        indication: bool,
+        log_path: &Path,
+        root: &RepositoryRoot,
+    ) -> Result<Self, String> {
+        let cpu = *observed_cpus()
+            .first()
+            .ok_or("the process observes no CPU")?;
+        if pin_current_thread(cpu)? != [cpu] {
+            return Err(format!("the worker is not pinned to CPU {cpu}"));
+        }
+        let backend = LaneBackend::detected();
+        if !indication && backend != LaneBackend::Avx2 {
+            return Err("the window configuration requires the AVX2 lane backend".to_owned());
+        }
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map_err(|e| e.to_string())?
+            .trim()
+            .to_owned();
+        let configuration = json!({
+            "configuration": config,
+            "inputs": manifests,
+            "hostname": host,
+            "cpu": cpu,
+            "lane_backend": format!("{backend:?}"),
+        });
+        let digest = Sha256Digest::of(
+            &serde_json::to_vec(&configuration).expect("the configuration serializes"),
+        );
+        let record = RunRecord::observe(
+            root,
+            digest,
+            seed,
+            RngIdentity {
+                algorithm: RngAlgorithm::Xoshiro256StarStar,
+                version: "tuning-campaign-support abtest".to_owned(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let (log, completed) = open_log(log_path, record, configuration)?;
+        Ok(Self {
+            log,
+            completed,
+            cpu,
+            backend,
+            host,
+        })
+    }
+
+    /// Appends the completion of `bundle` with its `result`.
+    ///
+    /// # Errors
+    ///
+    /// Returns serialization and I/O failures.
+    pub(crate) fn complete(&mut self, bundle: &str, result: &impl Serialize) -> Result<(), String> {
+        self.log
+            .append(&Event::Completed {
+                bundle: bundle.to_owned(),
+                result: serde_json::to_value(result).map_err(|e| e.to_string())?,
+            })
+            .map_err(|e| e.to_string())?;
+        self.completed.insert(bundle.to_owned());
+        Ok(())
+    }
 }
 
 /// A record of the execution log.

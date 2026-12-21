@@ -189,9 +189,36 @@ for both timing ratios. The estimated time attributed to terminated lanes uses
 a constant-cost model calibrated against the zero-cap arm. Its share interval
 reflects timing uncertainty under that model. Syndrome scanning may vary with
 the active lanes and with the terminal decisions, and the retrospective arm
-excludes the cost of constructing its grouping. Isolating the policy cost
-and measuring a replacement's net savings require a matched intervention.
+excludes the cost of constructing its grouping. The complete-call comparison
+below measures the policy change directly.
 
 The log records the executable identity, configuration, input manifests, host,
 selected CPU and lane backend. A rerun resumes after completed bundles and
 refuses a different run identity or configuration.
+
+### Fixed waves against immediate refill
+
+`refill-cost.sh OUT_DIR` runs the complete-call comparison for
+@/issue/f768c925 under `dev/scripts/ccx1-bench-flock.sh`. It reads the
+recorded bundle directories from `GF2_LDPC_BUNDLES` and writes
+`execution.jsonl` to `OUT_DIR`. `refill-cost --indication OUT_DIR` runs fewer
+pairs outside a window and labels every line an indication; without the flag
+the binary refuses to time unless `GF2_BENCH_WINDOW=1` and the benchmark lock
+is inherited.
+
+One pinned worker times complete calls over each bundle's frames: the
+production lane batch decoder, and a packed worker with the same kernels that
+either keeps the wave barrier or refills a retired lane at the next step.
+Both packed schedules emit each frame from its retiring syndrome. Before
+timing, every arm must reproduce the single-frame decoder's outcomes and
+information decisions on every frame, and the packed schedules its codewords
+and the offline earliest-free slot history. A mismatch refuses the bundle.
+Fixed retirement minus refill and production minus refill each run as a
+separate paired pass with a warm-up per arm and seeded counterbalanced order.
+The log keeps each pair's order and times, the signed differences, their
+median with a paired percentile bootstrap interval on a separate seed, the
+per-order medians, and the held, empty and active lane-steps and syndrome
+visits of each schedule. A signed difference is the net time of the
+scheduling choice, including changed masks, syndrome work and drain; it
+assigns no time to individual lanes.
+
