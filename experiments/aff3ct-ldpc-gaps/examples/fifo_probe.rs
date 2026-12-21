@@ -148,6 +148,15 @@ struct Trace {
     emitted_at: Vec<Option<usize>>,
 }
 impl Trace {
+    // Each before hook checks masks and local ages against the slot history.
+    fn assert_same(&self, reference: &Self) {
+        assert_eq!(self.history, reference.history);
+        assert_eq!(self.closed, reference.closed);
+        assert_eq!(self.emitted_at, reference.emitted_at);
+        assert_eq!(self.active_rows, reference.active_rows);
+        assert_eq!(self.terminal_rows, reference.terminal_rows);
+    }
+
     fn new(span: Span, frames: usize) -> Self {
         Self {
             span,
@@ -242,7 +251,7 @@ impl Lanes {
             while mask != 0 {
                 let l = mask.trailing_zeros() as usize;
                 mask &= mask - 1;
-                let value = sources[l].get(var).copied().unwrap_or(Llr::zero());
+                let value = sources[l][var];
                 channel.0[l] = value.value();
                 self.belief[var].0[l] = value.value();
                 self.hard[var] |= u8::from(value.hard_decision()) << l;
@@ -354,7 +363,7 @@ impl Lanes {
                     );
                 });
                 let failed = self.failing(active, observer, false);
-                let mut retired = 0;
+                let mut replacements = 0;
                 for lane in 0..LANES {
                     let bit = 1 << lane;
                     if active & bit == 0 {
@@ -364,7 +373,6 @@ impl Lanes {
                     if failed & bit != 0 && ages[lane] < CAP {
                         continue;
                     }
-                    retired |= bit;
                     active &= !bit;
                     let frame = slots[lane].take().unwrap();
                     if schedule != Schedule::FixedEnd {
@@ -373,14 +381,15 @@ impl Lanes {
                         self.emit(out, frame, lane, ages[lane], failed, observer);
                         ages[lane] = 0;
                         if schedule == Schedule::Fifo && next < frames.len() {
+                            replacements |= bit;
                             slots[lane] = Some(next);
                             next += 1;
                             active |= bit;
                         }
                     }
                 }
-                if schedule == Schedule::Fifo && retired != 0 && active != 0 {
-                    self.initialize(frames, slots, retired);
+                if replacements != 0 {
+                    self.initialize(frames, slots, replacements);
                 }
             }
             if schedule == Schedule::FixedEnd {
@@ -441,8 +450,7 @@ fn replay(code: &LdpcCode, frames: &[&[Llr]], schedule: Schedule, single: &Outpu
     };
     let observed = run(Span::Kernels);
     let empty = run(Span::Empty);
-    assert_eq!(observed.active_rows, empty.active_rows);
-    assert_eq!(observed.terminal_rows, empty.terminal_rows);
+    empty.assert_same(&observed);
     observed
 }
 
@@ -461,7 +469,16 @@ fn verify(code: &LdpcCode, llrs: &[f32]) -> (Vec<DecodeOutcome>, Ordering) {
     assert_eq!(end.history, barrier.history);
     assert_eq!(end.active_rows, barrier.active_rows);
     let fifo = run(Schedule::Fifo);
-    check_whole(code, llrs, &single);
+    check_whole(
+        code,
+        llrs,
+        &single,
+        [
+            (Schedule::FixedEnd, &end),
+            (Schedule::FixedRetire, &barrier),
+            (Schedule::Fifo, &fifo),
+        ],
+    );
     let visits = |trace: &Trace| trace.active_rows.iter().sum::<usize>();
     (single.outcomes, visits(&fifo).cmp(&visits(&barrier)))
 }
@@ -508,17 +525,17 @@ fn replacement_is_local(code: &LdpcCode, llrs: &[f32]) {
     lanes.hard.fill(0x55);
     slots[1] = Some(LANES);
     slots[6] = None;
-    lanes.initialize(&frames, slots, 0x42);
-    for l in 0..LANES {
-        let survivor = l != 1 && l != 6;
+    lanes.initialize(&frames, slots, 1 << 1);
+    for (l, slot) in slots.into_iter().enumerate() {
+        let unchanged = l != 1;
         for v in 0..code.n() {
-            let channel = slots[l].map(|i| frames[i][v]).unwrap_or(Llr::zero());
+            let channel = frames[slot.unwrap_or(l)][v];
             assert_eq!(lanes.channel[v].0[l].to_bits(), channel.value().to_bits());
-            let expected = if survivor { 3.75 } else { channel.value() };
+            let expected = if unchanged { 3.75 } else { channel.value() };
             assert_eq!(lanes.belief[v].0[l].to_bits(), expected.to_bits());
             assert_eq!(
                 lanes.hard[v] >> l & 1 != 0,
-                if survivor {
+                if unchanged {
                     l % 2 == 0
                 } else {
                     channel.hard_decision()
@@ -526,8 +543,11 @@ fn replacement_is_local(code: &LdpcCode, llrs: &[f32]) {
             );
         }
         for (edge, &var) in lanes.layout.check_edge_var().iter().enumerate() {
-            assert_eq!(lanes.incoming[edge].0[l], if survivor { 1.25 } else { 0.0 });
-            let expected = if survivor {
+            assert_eq!(
+                lanes.incoming[edge].0[l],
+                if unchanged { 1.25 } else { 0.0 }
+            );
+            let expected = if unchanged {
                 -2.5
             } else {
                 lanes.channel[var as usize].0[l]
@@ -558,7 +578,7 @@ impl ReplayWorker {
         }
     }
 
-    fn call(&mut self, llrs: &[f32], schedule: Schedule) {
+    fn call(&mut self, llrs: &[f32], schedule: Schedule, observer: &mut impl Observe) {
         assert_eq!(llrs.len(), self.packed.len());
         for (slot, &llr) in self.packed.iter_mut().zip(llrs) {
             *slot = Llr::new(llr);
@@ -568,7 +588,7 @@ impl ReplayWorker {
             .chunks_exact(self.lanes.layout.n())
             .collect::<Vec<_>>();
         self.lanes
-            .decode(black_box(&frames), &mut self.out, schedule, &mut ());
+            .decode(black_box(&frames), &mut self.out, schedule, observer);
         for (word, frame) in self
             .out
             .words
@@ -583,17 +603,34 @@ impl ReplayWorker {
     }
 }
 
-fn check_whole(code: &LdpcCode, llrs: &[f32], single: &Output) {
+fn check_whole(code: &LdpcCode, llrs: &[f32], single: &Output, controls: [(Schedule, &Trace); 3]) {
     let count = single.outcomes.len();
+    let decisions = single
+        .words
+        .iter()
+        .flat_map(|word| (0..code.k()).map(move |bit| u8::from(word.get(bit))))
+        .collect::<Vec<_>>();
     let mut fixed = BatchWorker::new(code, config(ALPHA, true), CAP, count, ROUTE).unwrap();
     fixed.decode_batch(llrs);
     assert_eq!(fixed.outcomes(), single.outcomes);
-    for schedule in [Schedule::FixedEnd, Schedule::FixedRetire, Schedule::Fifo] {
-        let mut replay = ReplayWorker::new(code, count);
-        replay.call(llrs, schedule);
-        assert_eq!(replay.out.outcomes, single.outcomes);
-        assert_eq!(replay.out.words, single.words);
-        assert_eq!(replay.decisions, fixed.decisions);
+    assert_eq!(fixed.decisions, decisions);
+
+    let check = |worker: &ReplayWorker| {
+        assert!(worker.out.post.is_empty());
+        assert_eq!(worker.out.outcomes, single.outcomes);
+        assert_eq!(worker.out.words, single.words);
+        assert_eq!(worker.decisions, decisions);
+    };
+    for (schedule, reference) in controls {
+        let mut worker = ReplayWorker::new(code, count);
+        worker.call(llrs, schedule, &mut ());
+        check(&worker);
+        for span in [Span::Kernels, Span::Empty] {
+            let mut trace = Trace::new(span, count);
+            worker.call(llrs, schedule, &mut trace);
+            check(&worker);
+            trace.assert_same(reference);
+        }
     }
 }
 
@@ -738,5 +775,51 @@ fn empty_span_leaves_both_kernels_outside() {
             events.borrow_mut().push(Work)
         });
         assert_eq!(events.into_inner(), expected);
+    }
+}
+
+#[test]
+fn packed_worker_forwards_each_observer() {
+    if LaneBackend::detected() != LaneBackend::Avx2 {
+        return;
+    }
+    let code = LdpcCode::from_edges(1, 2, &[(0, 0)]);
+    let mut worker = ReplayWorker::new(&code, 1);
+    let llrs = [1.0, -3.0];
+    for span in [Span::Kernels, Span::Empty] {
+        let mut trace = Trace::new(span, 1);
+        worker.call(&llrs, Schedule::Fifo, &mut trace);
+        assert!(worker.out.post.is_empty());
+        assert_eq!(trace.emitted_at, [Some(1)]);
+    }
+}
+
+#[test]
+fn fifo_leaves_unfilled_slots_intact() {
+    if LaneBackend::detected() != LaneBackend::Avx2 {
+        return;
+    }
+    let code = LdpcCode::from_edges(1, 2, &[(0, 0)]);
+    // Lane zero stays through the cap. The other lanes retire together
+    // and only lane one gets a replacement, which itself retires next.
+    for count in [LANES, LANES + 1] {
+        let mut llrs = (1..=count)
+            .flat_map(|i| [1.0, i as f32])
+            .collect::<Vec<_>>();
+        llrs[0] = -1.0;
+        let mut worker = ReplayWorker::new(&code, count);
+        worker.call(&llrs, Schedule::Fifo, &mut ());
+        for lane in 0..LANES {
+            let frame = if lane == 1 && count > LANES {
+                LANES
+            } else {
+                lane
+            };
+            assert_eq!(
+                worker.lanes.channel[1].0[lane],
+                llrs[frame * 2 + 1],
+                "lane {lane}"
+            );
+        }
     }
 }
