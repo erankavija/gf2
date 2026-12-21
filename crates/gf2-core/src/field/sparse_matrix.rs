@@ -12,10 +12,9 @@ use crate::field::matrix::FieldMatrix;
 use crate::field::vec::FieldVec;
 use crate::field::{ConstField, FiniteField};
 use crate::matrix_like::MatrixLike;
-use crate::reference::choice::{Automatic, Choice};
-use crate::reference::PivotWindow;
 #[cfg(not(verify_lean))]
 use crate::reference::SparseProduct;
+use crate::reference::{PivotWindow, Routes};
 
 #[cfg(not(verify_lean))]
 mod convolution;
@@ -2010,10 +2009,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// also requires at least as many visited pairs as uncached operand
     /// logs plus q − 1. Carrier arithmetic is the final fallback.
     pub fn matmul(&self, other: &Self) -> Self {
-        self.matmul_dispatch(other, Automatic)
+        self.matmul_dispatch(other, Routes::AUTOMATIC)
     }
 
-    pub(crate) fn matmul_dispatch(&self, other: &Self, choice: impl Choice) -> Self {
+    pub(crate) fn matmul_dispatch(&self, other: &Self, choice: Routes) -> Self {
         #[cfg(not(verify_lean))]
         {
             let pairs = self.nnz().saturating_mul(other.nnz()) / other.rows.max(1);
@@ -2035,7 +2034,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         self.matmul_native(other, choice)
     }
 
-    fn matmul_native(&self, other: &Self, choice: impl Choice) -> Self {
+    fn matmul_native(&self, other: &Self, choice: Routes) -> Self {
         assert_eq!(
             self.cols, other.rows,
             "SparseFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
@@ -2045,13 +2044,13 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return Self::zeros(self.rows, other.cols);
         }
         #[cfg(verify_lean)]
-        let _ = choice.sparse_product();
+        let _ = choice.sparse_product;
         #[cfg(not(verify_lean))]
         {
             use crate::tuning::SparseMatmulRoute;
             let tuning = crate::tuning::active();
             let selectors = tuning.extension_field();
-            let route = match choice.sparse_product() {
+            let route = match choice.sparse_product {
                 SparseProduct::Automatic => match selectors.sparse_matmul_route() {
                     SparseMatmulRoute::Auto => SparseProduct::Automatic,
                     SparseMatmulRoute::Generic => SparseProduct::Carrier,
@@ -2184,10 +2183,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// Worst-case `O(rows · cols · min(rows, cols))` field operations.
     pub fn rref(&self) -> Self {
-        self.rref_dispatch(Automatic)
+        self.rref_dispatch(Routes::AUTOMATIC)
     }
 
-    pub(crate) fn rref_dispatch(&self, choice: impl Choice) -> Self {
+    pub(crate) fn rref_dispatch(&self, choice: Routes) -> Self {
         #[cfg(not(verify_lean))]
         if let Some(FlatPresentation(plan)) = F::flat_presentation(FlatShape::sparse_elimination(
             self.nnz(),
@@ -2203,7 +2202,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         self.rref_native(choice)
     }
 
-    fn rref_native(&self, choice: impl Choice) -> Self {
+    fn rref_native(&self, choice: Routes) -> Self {
         let m = self.rows;
         let n = self.cols;
 
@@ -2241,7 +2240,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         &self,
         workspace: &mut RrefWorkspace<F>,
         fields: &mut WorkspacePart,
-        choice: impl Choice,
+        choice: Routes,
     ) -> Self {
         let m = self.rows;
         let n = self.cols;
@@ -2458,7 +2457,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 }
             };
 
-        let lookahead = match choice.pivot_window() {
+        let lookahead = match choice.pivot_window {
             PivotWindow::Automatic => sparse.rref_pivot_lookahead(),
             PivotWindow::Within(offset) => offset,
         };

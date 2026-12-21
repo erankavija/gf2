@@ -45,8 +45,8 @@ pub enum PivotWindow {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Routes {
-    sparse_product: SparseProduct,
-    pivot_window: PivotWindow,
+    pub(crate) sparse_product: SparseProduct,
+    pub(crate) pivot_window: PivotWindow,
 }
 
 impl Routes {
@@ -103,40 +103,5 @@ impl<F: FiniteField> Reference<'_, SparseFieldMatrix<F>> {
     /// Worst-case cost is `O(rows · cols · min(rows, cols))` field operations.
     pub fn rref(&self) -> SparseFieldMatrix<F> {
         self.matrix.rref_dispatch(self.routes)
-    }
-}
-
-// Public within a private module so field hooks can bound their choice parameter.
-pub(crate) mod choice {
-    use super::{PivotWindow, Routes, SparseProduct};
-
-    pub trait Choice: Copy {
-        fn sparse_product(self) -> SparseProduct;
-        fn pivot_window(self) -> PivotWindow;
-    }
-
-    #[derive(Clone, Copy)]
-    pub(crate) struct Automatic;
-
-    impl Choice for Automatic {
-        #[inline]
-        fn sparse_product(self) -> SparseProduct {
-            Routes::AUTOMATIC.sparse_product
-        }
-
-        #[inline]
-        fn pivot_window(self) -> PivotWindow {
-            Routes::AUTOMATIC.pivot_window
-        }
-    }
-
-    impl Choice for Routes {
-        fn sparse_product(self) -> SparseProduct {
-            self.sparse_product
-        }
-
-        fn pivot_window(self) -> PivotWindow {
-            self.pivot_window
-        }
     }
 }
