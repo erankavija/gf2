@@ -517,6 +517,24 @@ proptest! {
 }
 
 #[test]
+fn bitvec_rank_select_at_word_boundaries() {
+    for len in WORD_BOUNDARIES {
+        for reference in [
+            vec![false; len],
+            vec![true; len],
+            (0..len).map(|i| i % 2 == 0).collect(),
+            (0..len).map(|i| i == 63 || i == 64).collect(),
+        ] {
+            let bv = bitvec_from_bits(&reference);
+            check_queries(&bv, &reference).unwrap_or_else(|error| panic!("length {len}: {error}"));
+            for k in reference.iter().filter(|&&bit| bit).count() + 1..=len {
+                assert_eq!(bv.select(k), None, "length {len}, select({k})");
+            }
+        }
+    }
+}
+
+#[test]
 fn rank_after_write_bits_sees_the_written_bits_at_the_word_boundaries() {
     for len in WORD_BOUNDARIES {
         for &offset in WORD_BOUNDARIES.iter().filter(|&&offset| offset <= len) {

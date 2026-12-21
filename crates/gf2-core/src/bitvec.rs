@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::ops::{BitAndAssign, BitOrAssign, BitXorAssign, RangeBounds};
-use std::sync::Mutex;
+use std::sync::OnceLock;
 
 /// Reverses the lowest `num_bits` bits of `x`.
 #[inline]
@@ -22,9 +22,15 @@ struct RankSelectIndex {
     superblocks: Vec<usize>,
     /// Popcount within superblock for each block (64-bit boundary)
     blocks: Vec<u16>,
+    /// Total popcount of the vector
+    total: usize,
 }
 
 /// An owning, growable bit string backed by `Vec<u64>`.
+///
+/// The first rank or select query that needs the index builds it in one pass
+/// over the backing words. Later queries read it without locking. Mutable
+/// access to the backing words discards the index.
 ///
 /// ## Invariants
 ///
@@ -36,8 +42,7 @@ struct RankSelectIndex {
 pub struct BitVec {
     data: Vec<u64>,
     len_bits: usize,
-    /// Lazy rank/select index (built on first query, thread-safe); reset by `words_mut`
-    rank_select_index: Mutex<Option<RankSelectIndex>>,
+    rank_select_index: OnceLock<RankSelectIndex>,
 }
 
 impl Clone for BitVec {
@@ -45,8 +50,8 @@ impl Clone for BitVec {
         Self {
             data: self.data.clone(),
             len_bits: self.len_bits,
-            // Don't clone the index - let it be built lazily in the clone
-            rank_select_index: Mutex::new(None),
+            // The clone builds its own index on demand.
+            rank_select_index: OnceLock::new(),
         }
     }
 }
@@ -152,12 +157,11 @@ fn write_run(
     }
 }
 
-/// Drops a built rank/select index, out of line so that every inlined
-/// writer keeps only the test of [`BitVec::words_mut`].
+/// Out of line, so inlined writers keep only the emptiness test of [`BitVec::words_mut`].
 #[cold]
 #[inline(never)]
-fn discard_index(index: &mut Option<RankSelectIndex>) {
-    *index = None;
+fn discard_index(index: &mut OnceLock<RankSelectIndex>) {
+    drop(index.take());
 }
 
 impl BitVec {
@@ -166,7 +170,7 @@ impl BitVec {
         Self {
             data: Vec::new(),
             len_bits: 0,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         }
     }
 
@@ -176,7 +180,7 @@ impl BitVec {
         Self {
             data: Vec::with_capacity(words),
             len_bits: 0,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         }
     }
 
@@ -186,7 +190,7 @@ impl BitVec {
         Self {
             data: vec![0u64; num_words],
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         }
     }
 
@@ -196,7 +200,7 @@ impl BitVec {
             return Self {
                 data: Vec::new(),
                 len_bits: 0,
-                rank_select_index: Mutex::new(None),
+                rank_select_index: OnceLock::new(),
             };
         }
 
@@ -212,7 +216,7 @@ impl BitVec {
         Self {
             data,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         }
     }
 
@@ -237,7 +241,7 @@ impl BitVec {
         let mut bv = Self {
             data,
             len_bits,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
         bv.mask_tail();
         bv
@@ -278,7 +282,7 @@ impl BitVec {
         Self {
             data,
             len_bits: bits.len(),
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         }
     }
 
@@ -641,63 +645,50 @@ impl BitVec {
             .fold(false, |acc, p| acc ^ p)
     }
 
-    /// Mutable access to the backing words; discards the rank/select index.
+    /// Returns mutable access to the backing words and discards the rank/select index.
     ///
     /// Every mutation of `data` goes through this accessor. The slot is
-    /// written only when it holds an index: an unconditional `None` store is
-    /// built narrow and reloaded wide, which stalls store forwarding on every
-    /// writer.
+    /// reset only when it holds an index; an unconditional reset would cost
+    /// a store on every writer.
     #[inline]
     pub(crate) fn words_mut(&mut self) -> &mut Vec<u64> {
-        let index = self.rank_select_index.get_mut().unwrap();
-        if index.is_some() {
-            discard_index(index);
+        if self.rank_select_index.get_mut().is_some() {
+            discard_index(&mut self.rank_select_index);
         }
         &mut self.data
     }
 
-    /// Builds the rank/select index if not already built.
-    fn ensure_index(&self) {
-        let mut index = self.rank_select_index.lock().unwrap();
-        if index.is_some() {
-            return;
-        }
+    fn ensure_index(&self) -> &RankSelectIndex {
+        self.rank_select_index.get_or_init(|| {
+            let num_words = self.data.len();
+            let num_superblocks = num_words.div_ceil(8);
+            let mut superblocks = Vec::with_capacity(num_superblocks);
+            let mut blocks = Vec::with_capacity(num_words);
 
-        let num_words = self.data.len();
-        if num_words == 0 {
-            *index = Some(RankSelectIndex {
-                superblocks: Vec::new(),
-                blocks: Vec::new(),
-            });
-            return;
-        }
+            let mut cumulative = 0usize;
 
-        let num_superblocks = num_words.div_ceil(8);
-        let mut superblocks = Vec::with_capacity(num_superblocks);
-        let mut blocks = Vec::with_capacity(num_words);
+            for sb_idx in 0..num_superblocks {
+                superblocks.push(cumulative);
+                let mut sb_count = 0u16;
 
-        let mut cumulative = 0usize;
+                let start_word = sb_idx * 8;
+                let end_word = ((sb_idx + 1) * 8).min(num_words);
 
-        for sb_idx in 0..num_superblocks {
-            superblocks.push(cumulative);
-            let mut sb_count = 0u16;
+                for word in &self.data[start_word..end_word] {
+                    blocks.push(sb_count);
+                    let word_count = word.count_ones() as u16;
+                    sb_count += word_count;
+                }
 
-            let start_word = sb_idx * 8;
-            let end_word = ((sb_idx + 1) * 8).min(num_words);
-
-            for word in &self.data[start_word..end_word] {
-                blocks.push(sb_count);
-                let word_count = word.count_ones() as u16;
-                sb_count += word_count;
+                cumulative += sb_count as usize;
             }
 
-            cumulative += sb_count as usize;
-        }
-
-        *index = Some(RankSelectIndex {
-            superblocks,
-            blocks,
-        });
+            RankSelectIndex {
+                superblocks,
+                blocks,
+                total: cumulative,
+            }
+        })
     }
 
     /// Returns the number of set bits in the range `[0..=idx]`.
@@ -708,17 +699,12 @@ impl BitVec {
     ///
     /// # Complexity
     ///
-    /// O(1) after index is built. Index building is O(n) and happens lazily on first query.
+    /// O(1) once the index is built; the first query builds it in one
+    /// O(n / 64) pass.
     pub fn rank(&self, idx: usize) -> usize {
         assert!(idx < self.len_bits, "index out of bounds");
 
-        if self.len_bits == 0 {
-            return 0;
-        }
-
-        self.ensure_index();
-        let index = self.rank_select_index.lock().unwrap();
-        let index = index.as_ref().unwrap();
+        let index = self.ensure_index();
 
         let word_idx = idx / 64;
         let bit_idx = idx % 64;
@@ -744,16 +730,13 @@ impl BitVec {
     ///
     /// # Complexity
     ///
-    /// O(n / 64) for the population count that bounds `k`, plus a binary
-    /// search over the rank index.
+    /// A binary search over the index once it is built; the first query
+    /// builds it in one O(n / 64) pass.
     pub fn select(&self, k: usize) -> Option<usize> {
-        if k >= self.count_ones() {
+        let index = self.ensure_index();
+        if k >= index.total {
             return None;
         }
-
-        self.ensure_index();
-        let index = self.rank_select_index.lock().unwrap();
-        let index = index.as_ref().unwrap();
 
         let target = k + 1;
 
@@ -887,7 +870,7 @@ impl BitVec {
         Self {
             data,
             len_bits,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         }
     }
 
@@ -968,7 +951,7 @@ impl BitVec {
         let mut bv = Self {
             data,
             len_bits,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
         bv.mask_tail();
         bv
@@ -1006,14 +989,14 @@ impl BitVec {
             return Self {
                 data: vec![0u64; len_bits.div_ceil(64)],
                 len_bits,
-                rank_select_index: Mutex::new(None),
+                rank_select_index: OnceLock::new(),
             };
         }
         if p == 1.0 {
             let mut bv = Self {
                 data: vec![u64::MAX; len_bits.div_ceil(64)],
                 len_bits,
-                rank_select_index: Mutex::new(None),
+                rank_select_index: OnceLock::new(),
             };
             bv.mask_tail();
             return bv;
@@ -2109,9 +2092,9 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "index out of bounds")]
     fn test_rank_empty() {
-        let bv = BitVec::new();
-        assert_eq!(bv.len(), 0);
+        BitVec::new().rank(0);
     }
 
     #[test]
@@ -2289,6 +2272,90 @@ mod tests {
     }
 
     #[test]
+    fn test_rank_select_concurrent_readers() {
+        const READERS: usize = 6;
+
+        let sequential = BitVec::from_bools(&(0..1025).map(|i| i % 7 < 2).collect::<Vec<_>>());
+        let ranks: Vec<_> = (0..sequential.len()).map(|i| sequential.rank(i)).collect();
+        let selections: Vec<_> = (0..=sequential.count_ones())
+            .map(|k| sequential.select(k))
+            .collect();
+        let shared = sequential.clone();
+        assert!(shared.rank_select_index.get().is_none());
+        let start = std::sync::Barrier::new(READERS);
+
+        std::thread::scope(|scope| {
+            for _ in 0..READERS {
+                scope.spawn(|| {
+                    start.wait();
+                    for (i, &expected) in ranks.iter().enumerate() {
+                        assert_eq!(shared.rank(i), expected);
+                    }
+                    for (k, &expected) in selections.iter().enumerate() {
+                        assert_eq!(shared.select(k), expected);
+                    }
+                });
+            }
+        });
+    }
+
+    #[track_caller]
+    fn assert_rank_select_index_invalidated(mutate: impl FnOnce(&mut BitVec)) {
+        let mut bv = BitVec::from_words(vec![0b11, 1], 65);
+        assert_eq!(bv.rank(64), 3);
+
+        mutate(&mut bv);
+
+        assert!(bv.rank_select_index.get().is_none());
+        assert_eq!(bv.select(0), bv.find_first_set());
+        if !bv.is_empty() {
+            assert_eq!(bv.rank(bv.len() - 1), bv.count_ones());
+        }
+    }
+
+    #[test]
+    fn test_rank_select_invalidation_after_words_mut() {
+        assert_rank_select_index_invalidated(|bv| bv.words_mut()[0] = 0);
+    }
+
+    #[test]
+    fn test_rank_select_invalidation_after_mutation() {
+        assert_rank_select_index_invalidated(|bv| bv.set(0, false));
+        assert_rank_select_index_invalidated(|bv| bv.push_bit(true));
+        assert_rank_select_index_invalidated(|bv| {
+            bv.pop_bit();
+        });
+        assert_rank_select_index_invalidated(|bv| bv.write_bits(0, &[0, 1], 65));
+        assert_rank_select_index_invalidated(|bv| bv.write_bits(0, &[0], 2));
+        assert_rank_select_index_invalidated(|bv| bv.copy_bits(0, &BitVec::zeros(2), 0, 2));
+        assert_rank_select_index_invalidated(|bv| *bv &= &BitVec::zeros(65));
+        assert_rank_select_index_invalidated(|bv| *bv |= &BitVec::ones(65));
+        assert_rank_select_index_invalidated(|bv| *bv ^= &BitVec::ones(65));
+        assert_rank_select_index_invalidated(BitVec::not_into);
+        for shift in [1, 64, 65] {
+            assert_rank_select_index_invalidated(|bv| bv.shift_left(shift));
+            assert_rank_select_index_invalidated(|bv| bv.shift_right(shift));
+        }
+        assert_rank_select_index_invalidated(|bv| bv.bit_slice_mut(..).set(0, false));
+        assert_rank_select_index_invalidated(BitVec::clear);
+        assert_rank_select_index_invalidated(|bv| bv.resize(64, false));
+        assert_rank_select_index_invalidated(|bv| bv.resize(66, true));
+        assert_rank_select_index_invalidated(BitVec::mask_tail);
+        assert_rank_select_index_invalidated(|bv| bv.bit_reverse_into(64));
+        assert_rank_select_index_invalidated(|bv| bv.polar_transform_into(32));
+        assert_rank_select_index_invalidated(|bv| bv.polar_transform_into(64));
+        assert_rank_select_index_invalidated(|bv| bv.polar_transform_inverse_into(64));
+    }
+
+    #[cfg(feature = "rand")]
+    #[test]
+    fn test_rank_select_invalidation_after_fill_random() {
+        assert_rank_select_index_invalidated(|bv| {
+            bv.fill_random(&mut rand::rngs::mock::StepRng::new(0, 0));
+        });
+    }
+
+    #[test]
     fn test_rank_select_invariant() {
         let bytes: Vec<u8> = (0..128).map(|i| (i % 256) as u8).collect();
         let bv = BitVec::from_bytes_le(&bytes);
@@ -2369,7 +2436,7 @@ mod kani_proofs {
         BitVec {
             data,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         }
     }
 
@@ -2445,7 +2512,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data: vec![masked_word],
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         bv.shift_left(k);
@@ -2479,7 +2546,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         bv.not_into();
@@ -2519,12 +2586,12 @@ mod kani_proofs {
         let mut a = BitVec {
             data: data_a,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
         let b = BitVec {
             data: data_b,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         a.xor_into(&b);
@@ -2554,7 +2621,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data: vec![masked_word],
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         bv.shift_right(k);
@@ -2594,12 +2661,12 @@ mod kani_proofs {
         let mut a = BitVec {
             data: data_a,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
         let b = BitVec {
             data: data_b,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         a.and_into(&b);
@@ -2638,12 +2705,12 @@ mod kani_proofs {
         let mut a = BitVec {
             data: data_a,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
         let b = BitVec {
             data: data_b,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         a.or_into(&b);
@@ -2670,7 +2737,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data: vec![masked_word],
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         let idx: usize = kani::any();
@@ -2708,7 +2775,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         let bit: bool = kani::any();
@@ -2738,7 +2805,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data: vec![masked_word],
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         let new_len: usize = kani::any();
@@ -2770,7 +2837,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data: vec![masked_word],
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         let new_len: usize = kani::any();
@@ -2803,7 +2870,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data: vec![masked_word],
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         let new_len: usize = kani::any();
@@ -2833,7 +2900,7 @@ mod kani_proofs {
         let mut bv = BitVec {
             data,
             len_bits: len,
-            rank_select_index: Mutex::new(None),
+            rank_select_index: OnceLock::new(),
         };
 
         bv.clear();
