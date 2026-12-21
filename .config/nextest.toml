@@ -139,7 +139,7 @@ filter = '''
 threads-required = 4
 
 [[profile.default.overrides]]
-filter = 'package(gf2-core) and binary(=resource_policy_conformance) and test(/^wide_degree_/)'
+filter = 'package(gf2-core) and kind(lib) and test(/^field::resources::conformance::wide_degree_/)'
 threads-required = 2
 
 # Defined on `default` so every profile, `slow` included, inherits it. The

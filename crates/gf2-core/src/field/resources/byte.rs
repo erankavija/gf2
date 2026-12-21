@@ -1,6 +1,6 @@
 //! Byte records shared by all binary carriers, keyed by monic modulus.
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use super::TableKind;
 use super::TablePermit;
 use crate::gf2m::byte_table::Gf256SplitTables;
@@ -52,7 +52,7 @@ struct ByteTables {
 
 impl ByteTables {
     fn new(order: usize, reduction_low: u8) -> Self {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         TableKind::ByteRegistry.record(|counts| counts.build += 1);
         let products: Gf256SplitTables = build_rows(order, reduction_low);
         let mut inverses = [0; 256];
@@ -83,8 +83,8 @@ std::thread_local! {
 }
 
 /// Whether this thread has bound the record for this monic modulus.
-#[cfg(any(test, feature = "test-support"))]
-pub fn byte_table_bound<C: crate::gf2m::Gf2mWideConfig<1>>() -> bool {
+#[cfg(all(test, feature = "parallel"))]
+pub(super) fn byte_table_bound<C: crate::gf2m::Gf2mWideConfig<1>>() -> bool {
     (2..=8).contains(&C::M)
         && BYTE_BINDINGS.with(|slots| slots[monic_key(C::M, C::MODULUS[0] as u8)].get().is_some())
 }
@@ -99,14 +99,14 @@ impl TablePermit {
     /// Builds the nibble tables for a quartic panel.
     #[cfg(not(verify_lean))]
     pub(crate) fn quartic_split(&self, reduction_low: u8) -> [SplitTable; 16] {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         TableKind::QuarticSplit.record(|counts| counts.build += 1);
         build_rows(16, reduction_low)
     }
 
     #[inline]
     pub(crate) fn bound_inverses(&self, degree: usize, reduction_low: u8) -> &'static [u8; 256] {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         TableKind::ByteBinding.record(|counts| counts.local += 1);
         BYTE_BINDINGS.with(|slots| {
             &slots[monic_key(degree, reduction_low)]
@@ -118,7 +118,7 @@ impl TablePermit {
     #[inline]
     fn byte_tables(&self, degree: usize, reduction_low: u8) -> &'static ByteTables {
         let slot = &TABLES[monic_key(degree, reduction_low)];
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         TableKind::ByteRegistry.record(|counts| {
             counts.published += 1;
             counts.slow += usize::from(slot.get().is_none());

@@ -3,15 +3,14 @@
 use super::ConstField;
 
 mod byte;
-#[cfg(any(test, feature = "test-support"))]
-pub use byte::byte_table_bound;
-
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(test, feature = "parallel"))]
+mod conformance;
+#[cfg(test)]
 mod observation;
-#[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
+#[cfg(all(test, feature = "parallel"))]
 pub(crate) use observation::TABLE_OBSERVATIONS;
-#[cfg(any(test, feature = "test-support"))]
-pub use observation::{take_table_observations, TableCounts, TableKind, TableObservations};
+#[cfg(test)]
+pub(crate) use observation::{take_table_observations, TableKind};
 
 /// The optional precomputation allowed for operations on a field element.
 ///

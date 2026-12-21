@@ -11,6 +11,10 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+// Shared integration fixtures must use this test build's field types.
+#[cfg(test)]
+extern crate self as gf2_core;
+
 pub mod alg;
 pub mod bitpoly;
 mod bitslice;

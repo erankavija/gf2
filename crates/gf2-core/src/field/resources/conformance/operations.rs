@@ -1,13 +1,11 @@
 //! Shared field operations and worker observations for resource-policy families.
 
 use super::carrier_families::{diagonal, ORDERS};
-use gf2_core::field::matrix::gemm;
-use gf2_core::field::resources::{
-    take_table_observations, ResourcePolicy, TableKind, TableObservations,
-};
-use gf2_core::field::sparse_matrix::SparseFieldMatrix;
-use gf2_core::field::triangular::trsm_upper;
-use gf2_core::field::{
+use super::{take_table_observations, ResourcePolicy, TableKind, TableObservations};
+use crate::field::matrix::gemm;
+use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::triangular::trsm_upper;
+use crate::field::{
     batch_inverse, batch_inverse_in_place, batch_inverse_skip_zeros, batch_inverse_with_scratch,
     FieldPoly, FiniteField,
 };

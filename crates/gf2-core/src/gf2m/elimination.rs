@@ -126,8 +126,8 @@ impl<F: FiniteField> crate::field::panel_gemm::RetainedWorkspace for Scratch<F> 
 }
 
 /// Payload bytes in this thread's idle byte decoding table for `F`.
-#[cfg(any(test, feature = "test-support"))]
-pub fn retained_byte_decode_bytes<F: FiniteField>() -> usize {
+#[cfg(all(test, feature = "parallel"))]
+pub(crate) fn retained_byte_decode_bytes<F: FiniteField>() -> usize {
     crate::field::panel_gemm::inspect_idle::<Scratch<F>, _>(|scratch| {
         scratch.elements.capacity() * size_of::<F>()
     })
@@ -369,14 +369,14 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     let order = 1usize << degree;
     // Local vectors keep their lengths in registers. The admitted carriers'
     // codecs accept every element, so no `?` below drops them.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     crate::field::resources::TableKind::ByteDecode.record(|counts| counts.local += 1);
     let mut elements = std::mem::take(&mut scratch.elements);
     let mut rhs = std::mem::take(&mut scratch.bytes[0]);
     // The carriers have type-fixed moduli, so a filled table stays valid.
     // Every byte indexes it, so the scatter needs no bounds check.
     if elements.len() != 256 {
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         crate::field::resources::TableKind::ByteDecode.record(|counts| counts.build += 1);
         elements.clear();
         elements.extend((0..256).map(|v| {

@@ -160,6 +160,7 @@ observation_cells! {
         max crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;
         #[cfg(test)]
         sum crate::field::winograd::WINOGRAD_SPLITS;
+        #[cfg(test)]
         sum crate::field::resources::TABLE_OBSERVATIONS;
         #[cfg(test)]
         sum crate::gf2m::newton_john::ROW_TABLE_BUILDS;

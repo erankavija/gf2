@@ -31,8 +31,6 @@ pub use byte_table::{
     gf256_gemm_strip, last_gf256_table_lane, take_last_gf256_gemm_route, Gf256GemmRoute,
     GF256_SCALAR_LANE, GF256_TABLE_LANE,
 };
-#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
-pub use elimination::retained_byte_decode_bytes;
 pub use field::*;
 pub use gf256::{Gf256, Gf2mByte};
 #[cfg(feature = "test-support")]

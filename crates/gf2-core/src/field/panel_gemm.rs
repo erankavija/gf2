@@ -816,7 +816,7 @@ pub fn retained_thread_scratch_bytes() -> usize {
 }
 
 /// Inspects an idle part without a checkout, reordering or eviction.
-#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+#[cfg(all(not(verify_lean), test, feature = "parallel"))]
 pub(crate) fn inspect_idle<W: RetainedWorkspace, T>(inspect: impl FnOnce(&W) -> T) -> Option<T> {
     RETAINED_WORKSPACE.with(|slot| {
         let idle = slot.borrow();
