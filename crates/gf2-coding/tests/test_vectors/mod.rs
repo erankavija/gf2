@@ -1,6 +1,8 @@
-mod config;
+#![allow(dead_code)] // Each integration binary uses a different subset of the DVB helpers.
+
+pub(super) mod config;
 mod loader;
-mod parser;
+pub(super) mod parser;
 
 pub use config::ConfigError;
 pub use loader::TestVectorSet;
