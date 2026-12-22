@@ -4253,6 +4253,63 @@ mod tests {
         };
     }
 
+    /// A foreign operand, scalar factor or destination entry stops the product,
+    /// an overwritten destination entry included.
+    #[test]
+    fn a_foreign_entry_stops_the_panel_product() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let field = |constant| {
+            let modulus = [constant, 0, 1].map(Fp::<13>::new).to_vec();
+            crate::gfpn::QuotientField::new(Fp::<13>::new(0), FieldPoly::new(modulus)).unwrap()
+        };
+        let (field, foreign) = (field(2), field(5));
+        let own = |v| field.element(vec![Fp::new(v), Fp::new(v / 2)]).unwrap();
+        let foreign = foreign.element(vec![Fp::new(1)]).unwrap();
+        let matrix = |rows: usize, cols: usize| {
+            let entries = (1..=rows * cols).map(|i| own(i as u64 % 13));
+            FieldMatrix::from_row_major(rows, cols, entries.collect())
+        };
+        let (m, k, n) = (3, 4, 5);
+        let run = |algorithm, factors: [u64; 2], place: Option<(usize, usize)>| {
+            let mut operands = [matrix(m, k), matrix(k, n), matrix(m, n)];
+            let [mut alpha, mut beta] = factors.map(own);
+            match place {
+                Some((3, _)) => alpha = foreign.clone(),
+                Some((4, _)) => beta = foreign.clone(),
+                Some((operand, i)) => {
+                    let cells = operands[operand].as_data_mut_slice();
+                    cells[i * (cells.len() - 1) / 2] = foreign.clone();
+                }
+                None => {}
+            }
+            let [a, b, mut out] = operands;
+            let mut workspace = PanelWorkspace::default();
+            workspace.set_algorithm(Some(algorithm));
+            let mut out = out.submat_mut(.., ..);
+            let product = || panel_gemm(&alpha, &a, &b, &beta, &mut out, &mut workspace);
+            catch_unwind(AssertUnwindSafe(product)).is_err()
+        };
+        for algorithm in [
+            PanelAlgorithm::Karatsuba,
+            PanelAlgorithm::EvaluationInterpolation,
+        ] {
+            // The scaled update and the overwriting product.
+            for factors in [[3, 4], [1, 0]] {
+                assert!(!run(algorithm, factors, None), "{algorithm:?} {factors:?}");
+                for operand in 0..5 {
+                    // First, middle and last entry.
+                    for i in 0..3 {
+                        assert!(
+                            run(algorithm, factors, Some((operand, i))),
+                            "{algorithm:?} {factors:?} {operand} {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn panel_workspace_retention_tracks_allocated_capacity() {
         #[cfg(feature = "parallel")]
