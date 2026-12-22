@@ -3565,8 +3565,9 @@ impl<F: PanelCarrier> TableBasis<F> {
                 coeffs.push(codec.element(t, t.power(factor), t.lanes));
                 let negative = t.negate_log(factor);
                 let first = col.first_nonzero;
+                let powers = t.powers();
                 for (sum, &a) in sums[first..].iter_mut().zip(&col.logs[first..]) {
-                    *sum += t.product(a, negative);
+                    *sum += PackedPowers::product_in(powers, a, negative);
                 }
             }
         }
