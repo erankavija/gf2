@@ -289,7 +289,6 @@ fn matched_barrier_uses_retiring_syndrome() {
 #[test]
 fn empty_span_leaves_both_kernels_outside() {
     use aff3ct_ldpc_gaps::refill::{Observe, Slots};
-    use aff3ct_ldpc_gaps::refill_cost::check_family;
     use std::cell::RefCell;
     #[derive(Debug, PartialEq)]
     enum Event {

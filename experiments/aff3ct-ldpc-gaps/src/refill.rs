@@ -9,7 +9,9 @@
 //! rescans every occupied lane there, as production does.
 //! [`Schedule::FixedRetire`] keeps the wave barrier but emits each frame on
 //! retirement from its retiring syndrome. [`Schedule::Fifo`] emits likewise
-//! and hands the vacated lane to the next input frame at the next step.
+//! and hands the vacated lane to the next input frame at the next step. A
+//! zero cap issues no step: every schedule emits the channel hard decisions
+//! from one syndrome scan per wave.
 
 use gf2_coding::ldpc::{EdgeLayout, LdpcCode};
 use gf2_coding::llr::Llr;
@@ -125,7 +127,7 @@ pub trait Observe {
     fn after(&mut self) {}
     fn emitted(&mut self, _frame: usize) {}
     /// A syndrome scan that visited `visited` check rows; `terminal` marks
-    /// the wave-end scan of [`Schedule::FixedEnd`].
+    /// a wave-end scan, of [`Schedule::FixedEnd`] or of a zero cap.
     fn syndrome(&mut self, _visited: usize, _terminal: bool) {}
 }
 
@@ -443,7 +445,7 @@ impl Lanes {
             next += size;
             self.initialize(frames, slots, u8::MAX);
             let occupied = u8::MAX >> (LANES - size);
-            let mut active = occupied;
+            let mut active = if self.cap == 0 { 0 } else { occupied };
             while active != 0 {
                 let held = if schedule == Schedule::Fifo {
                     0
@@ -500,7 +502,7 @@ impl Lanes {
                     self.initialize(frames, slots, replacements);
                 }
             }
-            if schedule == Schedule::FixedEnd {
+            if schedule == Schedule::FixedEnd || self.cap == 0 {
                 // Production keeps retired lanes to the wave's end.
                 let failed = self.failing(occupied, observer, true);
                 for (lane, &age) in ages[..size].iter().enumerate() {
@@ -585,7 +587,9 @@ impl PackedWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gf2_coding::ldpc::LaneBackend;
+    use crate::batch::{config, ArmPolicy};
+    use crate::refill_cost::{check_schedule, Reference};
+    use gf2_coding::ldpc::{BatchRoute, LaneBackend};
 
     const CAP: usize = 50;
 
@@ -703,6 +707,52 @@ mod tests {
                 LANES * counts.steps,
                 counts.active + counts.held + counts.empty
             );
+        }
+    }
+
+    #[test]
+    fn a_zero_cap_matches_the_production_decoder_without_a_step() {
+        if !avx2() {
+            return;
+        }
+        // Odd frames pass the channel syndrome test and even frames fail it.
+        let code = LdpcCode::from_edges(1, 2, &[(0, 0)]);
+        let route = BatchRoute::Lane(LaneBackend::Avx2);
+        for count in [1, LANES - 1, LANES, 2 * LANES + 1] {
+            let llrs = (0..count)
+                .flat_map(|i| [if i % 2 == 0 { -1.0 } else { 1.0 }, -2.0])
+                .collect::<Vec<_>>();
+            let frames = Llr::from_f32_slice(&llrs)
+                .chunks_exact(code.n())
+                .collect::<Vec<_>>();
+            let mut production = Output::new(count, code.n());
+            route
+                .build_decoder(&code, config(0.75, true), 0, count)
+                .unwrap()
+                .decode_batch_with_posteriors(
+                    &frames,
+                    &mut production.words,
+                    &mut production.outcomes,
+                    &mut production.post,
+                );
+            assert!(production.outcomes.iter().all(|o| o.iterations == 0));
+            let reference = Reference::decode(&code, &llrs, 0, 0.75);
+            assert_eq!(production.outcomes, reference.outcomes);
+            for schedule in [Schedule::FixedEnd, Schedule::FixedRetire, Schedule::Fifo] {
+                let mut out = Output::new(count, code.n());
+                let mut trace = Trace::new(Span::Kernels, count);
+                Lanes::new(&code, 0, 0.75)
+                    .unwrap()
+                    .decode(&frames, &mut out, schedule, &mut trace);
+                assert_eq!(out.mismatch(&production), None, "{schedule:?} {count}");
+                assert!(trace.history.is_empty(), "{schedule:?} issues a step");
+                assert!(trace.emitted_at.iter().all(|&tick| tick == Some(0)));
+                if schedule != Schedule::FixedEnd {
+                    let mut worker = PackedWorker::new(&code, count, 0, 0.75).unwrap();
+                    check_schedule(&mut worker, &llrs, schedule, &reference).unwrap();
+                    assert_eq!(worker.decisions(), reference.decisions);
+                }
+            }
         }
     }
 }

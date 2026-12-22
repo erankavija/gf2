@@ -280,14 +280,21 @@ pub fn check_schedule(
         let last = oracle
             .iter()
             .rposition(|slots| slots.contains(&Some(frame)));
-        if *emitted != last.map(|tick| tick + 1) {
+        // A zero-iteration frame occupies no step and is emitted at tick zero.
+        if *emitted != Some(last.map_or(0, |tick| tick + 1)) {
             return Err(format!(
                 "{schedule:?}: frame {frame} is not emitted on retirement"
             ));
         }
     }
     let slots = trace.counts;
-    if !trace.terminal_rows.is_empty()
+    // Only a zero cap, which issues no step, scans at the wave's end.
+    let wave_end_scans = if oracle.is_empty() {
+        frames.div_ceil(LANES)
+    } else {
+        0
+    };
+    if trace.terminal_rows.len() != wave_end_scans
         || slots.steps != oracle.len()
         || LANES * slots.steps != slots.active + slots.held + slots.empty
         || slots.active
