@@ -144,7 +144,8 @@ with the same run identity selected. A resumed run whose test differs therefore
 keeps every logged sample and only adds rounds. The report prints the rounds
 of each configuration and labels a one-round configuration, which has a single
 time and no quartiles. If that time is below the fastest median of its side,
-the report states the contradiction and the comparison is incomplete.
+the report states the contradiction and the comparison is incomplete. Repeating
+the invocation applies the test again.
 
 ### Run cells
 
