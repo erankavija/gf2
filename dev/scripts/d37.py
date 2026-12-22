@@ -263,7 +263,8 @@ class Dense(NamedTuple):
         **dict.fromkeys(("runtime-0x11d", "runtime-0x1002d"), {
             "trsm-upper", "trmm-upper", "trtrm", "dot", "axpy", "poly-mul", "poly-divrem",
             "mul-add", "add-mul", "combine", "fgemm", "scale", "simd-dot", "sparse-matvec",
-            "sparse-tmatvec", "sparse-matmul", "mat-add", "mat-add-assign", "poly-add"}),
+            "sparse-tmatvec", "sparse-matmul", "mat-add", "mat-add-assign", "poly-add",
+            "diag-update"}),
         "byte-0x11d": {"pluq", "rref", "solve", "poly-mul", "inverse"},
     }
     one_operand = {"pluq", "rref", "invert", "trtri-upper", "trtri-lower", "inverse", "scale"}

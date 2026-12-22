@@ -23,7 +23,10 @@ use gf2_core::bench_seed::{
     splitmix64,
 };
 use gf2_core::field::expr::Evaluate;
-use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::matrix::{
+    gemm, gemm_axpy_into_view_diag_with_panel_threshold, FieldMatrix, UnitDiag,
+};
+use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::triangular::{trmm_upper, trsm_upper, trtri_lower, trtri_upper, trtrm};
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
@@ -88,6 +91,8 @@ enum Operation {
     MatAdd,
     MatAddAssign,
     PolyAdd,
+    /// `C += alpha * A * U`, where the diagonal of `U` is an implicit one.
+    DiagUpdate,
 }
 
 impl Operation {
@@ -124,6 +129,7 @@ impl Operation {
             "mat-add" => Some(Self::MatAdd),
             "mat-add-assign" => Some(Self::MatAddAssign),
             "poly-add" => Some(Self::PolyAdd),
+            "diag-update" => Some(Self::DiagUpdate),
             _ => None,
         }
     }
@@ -140,7 +146,7 @@ impl Operation {
             Self::SparseMatvec | Self::SparseTmatvec => Some(ROW_WEIGHT * n),
             Self::SparseMatmul => Some(ROW_WEIGHT * ROW_WEIGHT * n),
             Self::MatAdd | Self::MatAddAssign | Self::PolyMul => Some(n * n),
-            Self::Fgemm => Some(n * n * n),
+            Self::Fgemm | Self::DiagUpdate => Some(n * n * n),
             _ => None,
         }
     }
@@ -175,6 +181,7 @@ impl Operation {
                     | Self::MatAdd
                     | Self::MatAddAssign
                     | Self::PolyAdd
+                    | Self::DiagUpdate
                     | Self::TrsmUpper
                     | Self::TrmmUpper
                     | Self::Trtrm
@@ -231,7 +238,8 @@ impl Operation {
             | Self::SparseMatmul
             | Self::MatAdd
             | Self::MatAddAssign
-            | Self::PolyAdd => Some(PRODUCT_SALT),
+            | Self::PolyAdd
+            | Self::DiagUpdate => Some(PRODUCT_SALT),
             _ => None,
         }
     }
@@ -741,6 +749,28 @@ impl Cell<'_> {
                 matrices,
                 |(a, _)| a.clone(),
                 |(_, b), sum| *sum += b,
+                |(), sum| entries(&sum),
+                residue,
+            ),
+            Operation::DiagUpdate => repeated!(
+                self,
+                inputs,
+                || {
+                    let alpha = factor();
+                    let one = alpha.one_like();
+                    (matrices(), alpha, one)
+                },
+                |((a, _), ..)| a.clone(),
+                |((a, unit), alpha, one), sum| gemm_axpy_into_view_diag_with_panel_threshold(
+                    UnitDiag::Stored,
+                    alpha.clone(),
+                    a,
+                    UnitDiag::Implicit,
+                    unit,
+                    one.clone(),
+                    sum.submat_mut(.., ..),
+                    PanelThreshold::Structural,
+                ),
                 |(), sum| entries(&sum),
                 residue,
             ),

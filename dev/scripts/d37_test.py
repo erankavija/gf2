@@ -472,7 +472,8 @@ SHORT_OPERATIONS = [
                         (("fgemm",), (8,)),
                         (("sparse-tmatvec", "sparse-matvec", "sparse-matmul", "mat-add",
                           "mat-add-assign"), (8, 64)),
-                        (("poly-add", "poly-mul"), (4, 8)))
+                        (("poly-add", "poly-mul"), (4, 8)), (("poly-add", "poly-mul"), (1, 2)),
+                        (("diag-update",), (8, 64)))
     for op in ops for field in (RUNTIME, RUNTIME_16) for n in orders]
 
 
@@ -653,7 +654,8 @@ class WitnessRun(unittest.TestCase):
                 ("pluq", "runtime-0x11d", False), ("fgemm", "0x11d", True),
                 ("combine", "0x11d", True), ("mul-add", "7", False),
                 ("scale", "runtime-0x11d", True), ("simd-dot", "0x11d", True),
-                ("dot", "0x1002d", True), ("poly-mul", "byte-0x1002d", True),
+                ("dot", "0x1002d", True), ("diag-update", "7", True),
+                ("poly-mul", "byte-0x1002d", True),
                 ("pluq", "byte-0x13", False), ("pluq", "0x13", False)):
             row = dense_row(operation, field, "carrier", 64, salt=PRODUCT_SALT if salted else None)
             with self.subTest(row=row), self.assertRaises(ValueError):
