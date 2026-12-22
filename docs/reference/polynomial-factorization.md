@@ -90,9 +90,10 @@ The printed digest identifies that output.
 
 For each prefix run the complete `_factor`, `_factor_with_cantor_zassenhaus`,
 `_factor_with_kaltofen_shoup` and `_factor_with_berlekamp` entry points,
-including unit recovery. FLINT 3.6.0 initializes random state internally
-with `flint_rand_init`. The full entry points take no caller seed. Include
-any other applicable faster configuration in the comparison. Report
+including unit recovery. In FLINT 3.6.0 (`@/citation/FlintTeam2026`) these
+entry points take no caller seed: the equal-degree and Berlekamp splitters
+initialize their random state with `flint_rand_init`.
+Include any other applicable faster configuration in the comparison. Report
 unsupported and failed cases.
 
 ## Validation and timing
