@@ -3,7 +3,8 @@
 //! [`crate::gfpn::BatchExtField`], and `Fp<P>` overrides its default-`None`
 //! hooks to route through AVX2 kernels in `gf2-kernels-simd`. When the `simd`
 //! feature is disabled or AVX2 is unavailable at runtime, byte GEMM defaults
-//! to packed scalar dots. The caller can select the Montgomery register block.
+//! to packed scalar dots. [`crate::reference::BytePrimeKernel`] can force the
+//! Montgomery register block.
 
 #[cfg(feature = "simd")]
 mod skinny_panel;
@@ -2794,8 +2795,9 @@ pub(crate) fn prime_gemm_select<const P: u64>(
 /// the right operand reports `Digits(2)` for its two channels.
 /// AVX2/FMA, a full register tile and the private
 /// L2 footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
-/// Without a vector byte kernel, the register-block override defers to the
-/// portable integer block.
+/// Without a vector byte kernel, odd byte primes report
+/// [`PrimeGemmRoute::ScalarByte`] at nonempty shapes.
+/// [`crate::reference::prime_gemm_route`] reports forced kernels.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {

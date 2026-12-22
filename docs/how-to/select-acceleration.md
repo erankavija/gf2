@@ -138,8 +138,8 @@ field names.
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
 
 A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
-Tower matrix operations weigh the basis change against panel work or the
-number of sparse products.
+Tower matrix operations weigh the basis change against panel work at the
+prime kernel’s lane width or sparse products at the available table budget.
 
 Set `log_table_bytes` to one byte to disable log-table admission, or to
 zero to use private L2. Set `max_panel_base_products` to zero to prefer a
