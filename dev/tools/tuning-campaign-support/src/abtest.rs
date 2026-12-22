@@ -202,6 +202,77 @@ pub fn paired_bootstrap_speedup(
     alpha: f64,
     seed: u64,
 ) -> Result<BootstrapInterval, AbError> {
+    let (estimate, lower, upper) =
+        paired_bootstrap(pairs, resamples, alpha, seed, speedup_of_medians)?;
+    Ok(BootstrapInterval {
+        estimate,
+        lower,
+        upper,
+        confidence: 1.0 - alpha,
+        alpha,
+        resamples,
+        seed,
+        pairs: pairs.len(),
+    })
+}
+
+/// Median of the signed within-pair differences, baseline minus candidate,
+/// in nanoseconds per call. Positive when the baseline takes longer.
+pub fn signed_median_difference(pairs: &[PairedObservation]) -> Result<f64, AbError> {
+    let mut differences: Vec<f64> = pairs
+        .iter()
+        .map(|pair| pair.baseline_ns_per_call - pair.candidate_ns_per_call)
+        .collect();
+    median(&mut differences)
+}
+
+/// Percentile bootstrap interval for [`signed_median_difference`], in
+/// nanoseconds per call.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedInterval {
+    /// Signed median difference on the observed pairs.
+    pub estimate: f64,
+    pub lower: f64,
+    pub upper: f64,
+    pub confidence: f64,
+    pub alpha: f64,
+    pub resamples: u32,
+    pub seed: u64,
+    pub pairs: usize,
+}
+
+/// [`paired_bootstrap_speedup`] for [`signed_median_difference`]: the same
+/// whole-pair draws and nearest ranks, with the sign of every difference kept.
+pub fn paired_bootstrap_signed_difference(
+    pairs: &[PairedObservation],
+    resamples: u32,
+    alpha: f64,
+    seed: u64,
+) -> Result<SignedInterval, AbError> {
+    let (estimate, lower, upper) =
+        paired_bootstrap(pairs, resamples, alpha, seed, signed_median_difference)?;
+    Ok(SignedInterval {
+        estimate,
+        lower,
+        upper,
+        confidence: 1.0 - alpha,
+        alpha,
+        resamples,
+        seed,
+        pairs: pairs.len(),
+    })
+}
+
+/// The estimate of `statistic` on `pairs` and the nearest-rank percentile
+/// bounds of its replicates over whole-pair draws with replacement.
+fn paired_bootstrap(
+    pairs: &[PairedObservation],
+    resamples: u32,
+    alpha: f64,
+    seed: u64,
+    statistic: fn(&[PairedObservation]) -> Result<f64, AbError>,
+) -> Result<(f64, f64, f64), AbError> {
     if pairs.len() < 2 {
         return Err(AbError("bootstrap needs at least two pairs".into()));
     }
@@ -211,7 +282,7 @@ pub fn paired_bootstrap_speedup(
     if !(0.0 < alpha && alpha <= 0.5) {
         return Err(AbError("two-sided alpha must lie in (0, 0.5]".into()));
     }
-    let estimate = speedup_of_medians(pairs)?;
+    let estimate = statistic(pairs)?;
     let mut generator = Xoshiro256StarStar::seed_from_u64(seed);
     let mut replicates = Vec::with_capacity(resamples as usize);
     let mut draw = Vec::with_capacity(pairs.len());
@@ -220,20 +291,15 @@ pub fn paired_bootstrap_speedup(
         for _ in 0..pairs.len() {
             draw.push(pairs[generator.below(pairs.len())]);
         }
-        replicates.push(speedup_of_medians(&draw)?);
+        replicates.push(statistic(&draw)?);
     }
     replicates.sort_by(|a, b| a.partial_cmp(b).expect("finite replicates"));
     let count = replicates.len();
-    Ok(BootstrapInterval {
+    Ok((
         estimate,
-        lower: replicates[bootstrap_rank(alpha / 2.0, count)],
-        upper: replicates[bootstrap_rank(1.0 - alpha / 2.0, count)],
-        confidence: 1.0 - alpha,
-        alpha,
-        resamples,
-        seed,
-        pairs: pairs.len(),
-    })
+        replicates[bootstrap_rank(alpha / 2.0, count)],
+        replicates[bootstrap_rank(1.0 - alpha / 2.0, count)],
+    ))
 }
 
 /// Pairs to bootstrap under one seed at several two-sided error rates: the
@@ -445,6 +511,44 @@ mod tests {
         let mut again = Xoshiro256StarStar::seed_from_u64(0);
         assert_eq!(first, again.next_u64());
         assert_ne!(first, generator.next_u64());
+    }
+
+    fn pairs_of(values: &[(f64, f64)]) -> Vec<PairedObservation> {
+        values
+            .iter()
+            .map(|&(baseline, candidate)| PairedObservation {
+                baseline_ns_per_call: baseline,
+                candidate_ns_per_call: candidate,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_signed_median_pairs_differences_rather_than_marginal_medians() {
+        let pairs = pairs_of(&[(1.0, 2.0), (10.0, 10.0), (100.0, 3.0)]);
+        assert_eq!(signed_median_difference(&pairs), Ok(0.0));
+        let constant = pairs_of(&[(2.0, 1.0), (102.0, 101.0), (202.0, 201.0)]);
+        for seed in [0, 1, 0xf768_c925] {
+            let interval = paired_bootstrap_signed_difference(&constant, 100, 0.05, seed).unwrap();
+            assert_eq!(
+                (interval.estimate, interval.lower, interval.upper),
+                (1.0, 1.0, 1.0)
+            );
+        }
+    }
+
+    #[test]
+    fn signed_intervals_keep_the_sign_and_reject_invalid_samples() {
+        let pairs = pairs_of(&[(5.0, 7.0), (6.0, 9.0), (4.0, 4.5), (8.0, 8.0)]);
+        let interval = paired_bootstrap_signed_difference(&pairs, 1000, 0.05, 3).unwrap();
+        assert!(interval.upper <= 0.0 && interval.lower < 0.0);
+        assert_eq!(interval.pairs, 4);
+        let ties = pairs_of(&[(3.0, 3.0); 5]);
+        let tied = paired_bootstrap_signed_difference(&ties, 100, 0.05, 3).unwrap();
+        assert_eq!((tied.estimate, tied.lower, tied.upper), (0.0, 0.0, 0.0));
+        assert!(paired_bootstrap_signed_difference(&pairs[..1], 100, 0.05, 3).is_err());
+        let infinite = pairs_of(&[(1.0, f64::INFINITY), (1.0, 1.0)]);
+        assert!(paired_bootstrap_signed_difference(&infinite, 100, 0.05, 3).is_err());
     }
 
     #[test]
