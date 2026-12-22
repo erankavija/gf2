@@ -241,12 +241,12 @@ row blocks from the output stride, selected vector width and per-core caches.
 The `m4rm` selectors `table_width`, `table_count` and `row_block` override
 the inner columns per table, tables per group and output rows per block.
 
-With the `parallel` feature, `CpuBackend::matmul` partitions output rows into
-independent strips on the current Rayon pool. The candidate is the most
-strips, up to one per worker, for which the estimated output reads and writes
-of each strip across all groups cover its own table builds. A single inner
-column uses direct row XOR and builds no tables, and each strip initializes at
-least the L2 capacity.
+With the `parallel` feature, the `BitMatrix` multiplication operator and
+`CpuBackend::matmul` partition output rows into independent strips on the
+current Rayon pool. The candidate is the most strips, up to one per worker, for
+which the estimated output reads and writes of each strip across all groups
+cover its own table builds. A single inner column uses direct row XOR and
+builds no tables, and each strip initializes at least the L2 capacity.
 
 The product is split into those $n$ strips only if the lookup work that leaves
 the caller exceeds the cost of the hand-over:
@@ -261,9 +261,8 @@ again, $h = 2$. The cost grows with the pool, so a small product can run in
 parallel on a small pool and serially on a larger one.
 
 The `m4rm.parallel_min_worker_bytes` selector replaces the strip minimum and
-the hand-over condition. A pool of one worker runs serially. The `BitMatrix`
-multiplication operator and `alg::m4rm::multiply` always run on the calling
-thread.
+the hand-over condition. A pool of one worker runs serially, and
+`alg::m4rm::multiply` always runs on the calling thread.
 
 Results do not depend on worker count or scheduling
 (`@/inv/deterministic-seeded-execution`):
