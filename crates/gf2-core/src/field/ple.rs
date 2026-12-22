@@ -4,6 +4,7 @@
 
 use super::matrix::{SchurProduct, UpdateBuffers, UpdateWorkspace};
 use super::panel_gemm::WorkspacePart;
+use super::resources::resolve_in_place;
 #[cfg(not(verify_lean))]
 use super::FlatPresentation;
 use crate::alg::rref::Rref;
@@ -1304,6 +1305,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Panics if a nonzero pivot fails to invert.
     #[cfg(any(test, feature = "test-support"))]
     pub fn ple_scalar_for_test(mut self) -> Ple<Self> {
+        resolve_in_place(self.as_data_mut_slice());
         let (m, n) = self.shape();
         let mut rows = Permutation::identity(m);
         let mut pivots = Vec::with_capacity(m.min(n));
@@ -1355,6 +1357,18 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// [`ple_with_policy`](Self::ple_with_policy) of a nonempty matrix in
     /// the caller's checked-out workspace.
     pub(super) fn ple_in<O: ObservationPolicy>(
+        mut self,
+        choice: Routes,
+        product: SchurProduct,
+        block: &mut FieldMatrix<F>,
+        updates: &mut UpdateWorkspace<'_, F>,
+    ) -> Ple<Self> {
+        resolve_in_place(self.as_data_mut_slice());
+        self.ple_in_resolved::<O>(choice, product, block, updates)
+    }
+
+    /// As `ple_in`, with the policy already resolved across the whole solve.
+    pub(super) fn ple_in_resolved<O: ObservationPolicy>(
         mut self,
         choice: Routes,
         product: SchurProduct,
@@ -1453,6 +1467,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
+            resolve_in_place(working.as_data_mut_slice());
             let rank = ple_in_place::<F, RecordObservations>(
                 Routes::AUTOMATIC,
                 &mut working,
@@ -1464,7 +1479,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             );
             // Compact storage keeps `L` multipliers left of each pivot and in
             // the rows below the rank.
-            let zero = self.get(0, 0).zero_like();
+            let zero = working.get(0, 0).zero_like();
             let (top, bottom) = working.as_data_mut_slice().split_at_mut(rank * n);
             bottom.fill(zero.clone());
             for (row, &pivot) in top.chunks_exact_mut(n).zip(&w.pivots) {
@@ -1480,12 +1495,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// scales its pivot afterwards, as for every shape.
     fn echelon_transform_columns(&self, choice: Routes) -> (Permutation, Self, Self) {
         if self.rows() == 1 && self.cols() > 0 {
-            let one = self.get(0, 0).one_like();
-            return (
-                Permutation::identity(1),
-                FieldMatrix::new(1, 1, one),
-                self.clone(),
-            );
+            let mut row = self.clone();
+            resolve_in_place(row.as_data_mut_slice());
+            let one = row.get(0, 0).one_like();
+            return (Permutation::identity(1), FieldMatrix::new(1, 1, one), row);
         }
         EliminationWorkspace::<F>::with(|w, updates| {
             let held = self.clone().ple_in::<RecordObservations>(
@@ -1508,8 +1521,8 @@ impl<F: FiniteField> FieldMatrix<F> {
     ) -> (Permutation, Self, Self) {
         let (m, n) = self.shape();
         let r = held.rank();
+        let zero = held.matrix.get(0, 0).zero_like();
         let (p, l, e) = held.into_factors();
-        let zero = self.get(0, 0).zero_like();
         let one = zero.one_like();
         let width = if r == 0 { m } else { r };
         let mut x = FieldMatrix::new(m, width, zero.clone());
@@ -1597,6 +1610,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
+            resolve_in_place(working.as_data_mut_slice());
             let rank = ple_in_place::<F, RecordObservations>(
                 choice,
                 &mut working,
@@ -1636,6 +1650,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return result;
         }
         EliminationWorkspace::<F>::with(|w, updates| {
+            resolve_in_place(result.matrix.as_data_mut_slice());
             result.rank = ple_in_place::<F, RecordObservations>(
                 Routes::AUTOMATIC,
                 &mut result.matrix,
@@ -1772,7 +1787,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return self.row_echelon_dispatch(choice);
         }
         let (p, mut x, mut e) = self.echelon_transform_columns(choice);
-        let zero = self.get(0, 0).zero_like();
+        let zero = e.get(0, 0).zero_like();
         let one = zero.one_like();
 
         let mut pivots: Vec<(usize, usize)> = Vec::new();
@@ -1880,7 +1895,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             pivot_cols,
             ..
         } = self.rref_with_metadata();
-        let zero = self.get(0, 0).zero_like();
+        let zero = r.get(0, 0).zero_like();
         let one = zero.one_like();
 
         let mut pivots = pivot_cols.iter().copied().peekable();

@@ -7,6 +7,10 @@
 //! size the default leaf from the private caches and byte kernel width. The blocked solves
 //! [`trsm_upper_blocked`] and [`trsm_lower_blocked`] follow
 //! `@/citation/Higham2002` §14.1.
+//!
+//! Runtime binary inputs resolve their [resource policy](super::resources::ResourcePolicy)
+//! over the stored, participating entries. Mixed policies can require a
+//! temporary `O(m²)` copy of a borrowed triangle of order `m`.
 
 use crate::field::matrix::{
     gemm_axpy_into_view_diag, gemm_axpy_with_workspace, gemm_into_view_with_workspace,
@@ -14,6 +18,7 @@ use crate::field::matrix::{
     RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
 };
 use crate::field::panel_gemm::WorkspacePart;
+use crate::field::resources::{mixed_witness, rebind_all};
 use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
 use crate::matrix_like::MatrixLike;
@@ -165,6 +170,92 @@ pub fn last_effective_triangular_route() -> Option<(usize, TriangularRoute)> {
     LAST_EFFECTIVE_TRIANGULAR_ROUTE.get()
 }
 
+// Only public entries need resolution. PLE and the recursive kernels
+// already share one policy across all of their subproblems.
+#[derive(Clone, Copy)]
+enum Part {
+    Upper,
+    Lower,
+    StrictLower,
+    Full,
+}
+
+impl Part {
+    fn columns(self, row: usize, cols: usize) -> std::ops::Range<usize> {
+        match self {
+            Self::Upper => row..cols,
+            Self::Lower => 0..row + 1,
+            Self::StrictLower => 0..row,
+            Self::Full => 0..cols,
+        }
+    }
+
+    fn entries<'a, F: FiniteField>(self, a: &'a MatView<'_, F>) -> impl Iterator<Item = &'a F> {
+        (0..a.rows()).flat_map(move |i| &a.row_slice(i)[self.columns(i, a.cols())])
+    }
+
+    fn rebind<F: FiniteField>(self, a: &mut MatViewMut<'_, F>, witness: &F) {
+        for i in 0..a.rows() {
+            let cols = self.columns(i, a.cols());
+            rebind_all(&mut a.row_slice_mut(i)[cols], witness);
+        }
+    }
+
+    #[inline]
+    fn resolve<F: FiniteField>(self, a: &mut MatViewMut<'_, F>) {
+        if F::zero_hint().is_none() && a.rows() == a.cols() {
+            if let Some(w) = mixed_witness(self.entries(&a.as_view())).cloned() {
+                self.rebind(a, &w);
+            }
+        }
+    }
+
+    #[inline]
+    fn with_rhs<F: FiniteField>(
+        self,
+        a: MatView<'_, F>,
+        mut b: MatViewMut<'_, F>,
+        rhs: Part,
+        run: impl FnOnce(MatView<'_, F>, MatViewMut<'_, F>),
+    ) {
+        if F::zero_hint().is_some()
+            || a.rows() == 0
+            || b.cols() == 0
+            || a.rows() != a.cols()
+            || a.rows() != b.rows()
+            || (matches!(rhs, Part::StrictLower) && b.cols() != a.rows())
+        {
+            return run(a, b);
+        }
+        let w = mixed_witness(self.entries(&a).chain(rhs.entries(&b.as_view()))).cloned();
+        if matches!(rhs, Part::StrictLower)
+            && triangular_route(a.rows()) == TriangularRoute::Recursive
+        {
+            // TRTRM's dense updates use the implicit zeros above L's diagonal.
+            let zero = w.as_ref().unwrap_or(&a.row_slice(0)[0]).zero_like();
+            for i in 0..b.rows() {
+                b.row_slice_mut(i)[i + 1..].fill(zero.clone());
+            }
+        }
+        if let Some(w) = w {
+            rhs.rebind(&mut b, &w);
+            let mut resolved = FieldMatrix::new(a.rows(), a.cols(), w.zero_like());
+            for i in 0..a.rows() {
+                let cols = self.columns(i, a.cols());
+                for (d, x) in resolved.row_mut(i)[cols.clone()]
+                    .iter_mut()
+                    .zip(&a.row_slice(i)[cols])
+                {
+                    *d = x.rebind_like(&w);
+                }
+            }
+            run(resolved.submat(.., ..), b);
+        } else {
+            run(a, b);
+        }
+    }
+}
+
 /// Solves the upper-triangular system `A · X = B` in place, overwriting `b`
 /// with `X` (`@/citation/DumasPernet2012` §2.1, alg. 2.1).
 ///
@@ -190,8 +281,10 @@ pub(crate) fn trsm_upper_dispatch<F: FiniteField>(
     a: MatView<'_, F>,
     b: MatViewMut<'_, F>,
 ) {
-    super::ple::EliminationWorkspace::<F>::with(|_, u| {
-        trsm_upper_with_policy::<F, RecordObservations>(choice, a, b, Some(u))
+    Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
+        super::ple::EliminationWorkspace::<F>::with(|_, u| {
+            trsm_upper_with_policy::<F, RecordObservations>(choice, a, b, Some(u))
+        });
     });
 }
 
@@ -246,8 +339,10 @@ pub(crate) fn trsm_lower_dispatch<F: FiniteField>(
     a: MatView<'_, F>,
     b: MatViewMut<'_, F>,
 ) {
-    super::ple::EliminationWorkspace::<F>::with(|_, u| {
-        trsm_lower_with_policy::<F, RecordObservations>(choice, a, b, Some(u))
+    Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
+        super::ple::EliminationWorkspace::<F>::with(|_, u| {
+            trsm_lower_with_policy::<F, RecordObservations>(choice, a, b, Some(u))
+        });
     });
 }
 
@@ -354,8 +449,16 @@ pub(crate) fn trsm_upper_blocked_dispatch<F: FiniteField>(
     b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
-    super::ple::EliminationWorkspace::<F>::with(|_, u| {
-        trsm_upper_blocked_with_policy::<F, RecordObservations>(choice, a, b, block_size, Some(u));
+    Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
+        super::ple::EliminationWorkspace::<F>::with(|_, u| {
+            trsm_upper_blocked_with_policy::<F, RecordObservations>(
+                choice,
+                a,
+                b,
+                block_size,
+                Some(u),
+            );
+        });
     });
 }
 
@@ -412,15 +515,17 @@ pub(crate) fn trsm_lower_blocked_dispatch<F: FiniteField>(
     b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
-    super::ple::EliminationWorkspace::<F>::with(|_, u| {
-        trsm_lower_blocked_with_policy::<F, RecordObservations>(
-            choice,
-            a,
-            b,
-            block_size,
-            Some(u),
-            UnitDiag::Stored,
-        );
+    Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
+        super::ple::EliminationWorkspace::<F>::with(|_, u| {
+            trsm_lower_blocked_with_policy::<F, RecordObservations>(
+                choice,
+                a,
+                b,
+                block_size,
+                Some(u),
+                UnitDiag::Stored,
+            );
+        });
     });
 }
 
@@ -492,8 +597,10 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    super::ple::EliminationWorkspace::<F>::with(|_, u| {
-        trmm_upper_inner(Routes::AUTOMATIC, a, b, base_case_max_dim, Some(u))
+    Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
+        super::ple::EliminationWorkspace::<F>::with(|_, u| {
+            trmm_upper_inner(Routes::AUTOMATIC, a, b, base_case_max_dim, Some(u))
+        });
     });
     RecordObservations::triangular_route(base_case_max_dim, route);
 }
@@ -529,8 +636,10 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    super::ple::EliminationWorkspace::<F>::with(|_, u| {
-        trmm_lower_inner(a, b, base_case_max_dim, u)
+    Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
+        super::ple::EliminationWorkspace::<F>::with(|_, u| {
+            trmm_lower_inner(a, b, base_case_max_dim, u)
+        });
     });
     RecordObservations::triangular_route(base_case_max_dim, route);
 }
@@ -547,7 +656,8 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
 /// # Complexity
 ///
 /// `O(m³)` field operations.
-pub fn trtri_upper<F: FiniteField>(a: MatViewMut<'_, F>) {
+pub fn trtri_upper<F: FiniteField>(mut a: MatViewMut<'_, F>) {
+    Part::Upper.resolve(&mut a);
     super::ple::EliminationWorkspace::<F>::with(|w, u| {
         trtri_upper_with_scratch(Routes::AUTOMATIC, a, &mut w.block, Some(u))
     });
@@ -584,7 +694,8 @@ pub(super) fn trtri_upper_with_scratch<F: FiniteField>(
 /// # Complexity
 ///
 /// `O(m³)` field operations.
-pub fn trtri_lower<F: FiniteField>(a: MatViewMut<'_, F>) {
+pub fn trtri_lower<F: FiniteField>(mut a: MatViewMut<'_, F>) {
+    Part::Lower.resolve(&mut a);
     super::ple::EliminationWorkspace::<F>::with(|w, u| {
         trtri_lower_with_scratch(Routes::AUTOMATIC, a, &mut w.block, Some(u))
     });
@@ -655,8 +766,10 @@ pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
 /// assert_eq!(l_compressed, expected);
 /// ```
 pub fn trtrm<F: FiniteField>(l: MatViewMut<'_, F>, u: MatView<'_, F>) {
-    super::ple::EliminationWorkspace::<F>::with(|_, updates| {
-        trtrm_with_workspace(Routes::AUTOMATIC, l, u, Some(updates))
+    Part::Upper.with_rhs(u, l, Part::StrictLower, |u, l| {
+        super::ple::EliminationWorkspace::<F>::with(|_, updates| {
+            trtrm_with_workspace(Routes::AUTOMATIC, l, u, Some(updates))
+        });
     });
 }
 
@@ -1520,10 +1633,121 @@ fn trtrm_base<F: FiniteField>(l: &mut MatViewMut<'_, F>, u: &MatView<'_, F>) {
 mod tests {
     use super::*;
     use crate::field::matrix::gemm;
+    use crate::field::resources::{
+        take_table_observations,
+        ResourcePolicy::{Prepare, Prohibit},
+    };
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
-    use crate::gf2m::{Gf2mWide, Poly11b};
+    use crate::gf2m::{Gf2mElement, Gf2mField, Gf2mWide, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
+
+    fn runtime_fields() -> (Gf2mField, Gf2mField, Gf2mField) {
+        let field = Gf2mField::gf256().with_resources(Prepare);
+        field.one().prepare_resources();
+        (
+            field,
+            Gf2mField::gf256().with_resources(Prohibit),
+            Gf2mField::new(8, 0x11b).with_resources(Prohibit),
+        )
+    }
+
+    #[test]
+    fn mixed_runtime_triangular_products_and_solves_resolve_both_views() {
+        let (field, prohibited, foreign) = runtime_fields();
+        for upper in [true, false] {
+            let mut a = FieldMatrix::new(3, 3, field.zero());
+            for i in 0..3 {
+                a.set(i, i, field.element(2));
+            }
+            if upper {
+                a.set(2, 0, foreign.one());
+            } else {
+                a.set(0, 2, foreign.one());
+            }
+            let check =
+                |expected, run: fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>)| {
+                    for last_a in [false, true] {
+                        let mut a = a.clone();
+                        let mut b = FieldMatrix::new(3, 2, field.element(6));
+                        if last_a {
+                            a.set(2, 2, prohibited.element(2));
+                        } else {
+                            b.set(2, 1, prohibited.element(6));
+                        }
+                        take_table_observations();
+                        run(a.submat(.., ..), b.submat_mut(.., ..));
+                        assert_eq!(take_table_observations(), Default::default());
+                        assert_eq!(b, FieldMatrix::new(3, 2, field.element(expected)));
+                        assert!(b
+                            .as_data_slice()
+                            .iter()
+                            .all(|v| v.resource_policy() == Prohibit));
+                    }
+                };
+            if upper {
+                check(3, trsm_upper);
+                check(3, |a, b| trsm_upper_blocked(a, b, 1));
+                check(12, trmm_upper);
+            } else {
+                check(3, trsm_lower);
+                check(3, |a, b| trsm_lower_blocked(a, b, 1));
+                check(12, trmm_lower);
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_runtime_trtri_ignores_the_opposite_triangle() {
+        let (field, prohibited, foreign) = runtime_fields();
+        for n in [3, tuning::active().triangular().base_case_max_dim() + 1] {
+            for upper in [true, false] {
+                let mut a = FieldMatrix::new(n, n, field.zero());
+                for i in 0..n {
+                    a.set(i, i, field.element(2));
+                }
+                let (i, j) = if upper { (n - 1, 0) } else { (0, n - 1) };
+                a.set(i, j, foreign.one());
+                a.set(n - 1, n - 1, prohibited.element(2));
+                take_table_observations();
+                if upper {
+                    trtri_upper(a.submat_mut(.., ..));
+                } else {
+                    trtri_lower(a.submat_mut(.., ..));
+                }
+                assert_eq!(take_table_observations(), Default::default());
+                assert_eq!(a.get(i, j), foreign.one());
+                assert_eq!(a.get(0, 0), prohibited.element(2).inv().unwrap());
+                assert_eq!(a.get(0, 0).resource_policy(), Prohibit);
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_runtime_trtrm_ignores_implicit_diagonal() {
+        let (field, prohibited, foreign) = runtime_fields();
+        for n in [3, tuning::active().triangular().base_case_max_dim() + 1] {
+            let mut l = FieldMatrix::new(n, n, foreign.zero());
+            let mut u = FieldMatrix::new(n, n, field.zero());
+            for i in 0..n {
+                u.set(i, i, field.element(2));
+                l.row_mut(i)[..i].fill(field.zero());
+                l.set(i, i, foreign.one());
+            }
+            u.set(n - 1, 0, foreign.one());
+            l.set(n - 1, n - 2, prohibited.element(3));
+            take_table_observations();
+            trtrm(l.submat_mut(.., ..), u.submat(.., ..));
+            assert_eq!(take_table_observations(), Default::default());
+            u.set(n - 1, 0, field.zero());
+            u.set(n - 1, n - 2, field.element(6));
+            assert_eq!(l, u);
+            assert!(l
+                .as_data_slice()
+                .iter()
+                .all(|v| v.resource_policy() == Prohibit));
+        }
+    }
 
     #[test]
     fn triangular_workspace_conformance() {
