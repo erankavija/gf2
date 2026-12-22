@@ -18,7 +18,7 @@ use crate::field::matrix::{
     RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
 };
 use crate::field::panel_gemm::WorkspacePart;
-use crate::field::resources::{mixed_witness, rebind_all};
+use crate::field::resources::{assert_one_field, mixed_witness, rebind_all};
 use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
 use crate::matrix_like::MatrixLike;
@@ -977,15 +977,21 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
     let _ = scratch;
     let m = a.rows();
     for i in 0..m {
-        if diagonal == UnitDiag::Stored && !a.get(i, i).is_one() {
+        if diagonal == UnitDiag::Stored {
             let pivot = a.get(i, i);
-            let inv = pivot.inv().unwrap_or_else(|| {
-                panic!(
-                    "trsm_lower: zero pivot at A[{}, {}] = 0 — matrix is singular",
-                    i, i
-                )
-            });
-            scale_slice(b.row_slice_mut(i), &inv);
+            if pivot.is_one() {
+                if F::zero_hint().is_none() {
+                    assert_one_field(&pivot, b.as_view().row_slice(i));
+                }
+            } else {
+                let inv = pivot.inv().unwrap_or_else(|| {
+                    panic!(
+                        "trsm_lower: zero pivot at A[{}, {}] = 0 — matrix is singular",
+                        i, i
+                    )
+                });
+                scale_slice(b.row_slice_mut(i), &inv);
+            }
         }
         let (solved, mut below) = b.reborrow().split_rows_mut(i + 1);
         let src = solved.as_view();
@@ -1695,6 +1701,59 @@ mod tests {
                 check(12, trmm_lower);
             }
         }
+    }
+
+    /// A unit pivot leaves its row unscaled, so only its field check can meet a
+    /// foreign pivot, or a foreign right-hand side of a system of order one.
+    #[test]
+    fn unit_pivots_check_their_field() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        fn check<F: FiniteField>(field: F, foreign: F) {
+            let solves: [fn(MatView<'_, F>, MatViewMut<'_, F>); 4] = [
+                trsm_lower,
+                |a, b| trsm_lower_blocked(a, b, 2),
+                trsm_upper,
+                |a, b| trsm_upper_blocked(a, b, 2),
+            ];
+            for (n, cols) in [(1, 1), (1, 9), (3, 1), (3, 9), (9, 1), (9, 9)] {
+                let mut a = FieldMatrix::new(n, n, field.zero_like());
+                for i in 0..n {
+                    a.set(i, i, field.one_like());
+                }
+                let b = FieldMatrix::new(n, cols, field.one_like());
+                let rejects = |a: &FieldMatrix<F>, b: &FieldMatrix<F>, at: &str| {
+                    for (s, solve) in solves.iter().enumerate() {
+                        let mut b = b.clone();
+                        let run = || solve(a.submat(.., ..), b.submat_mut(.., ..));
+                        let result = catch_unwind(AssertUnwindSafe(run));
+                        assert!(result.is_err(), "solve {s} {n}x{cols}: {at} accepted");
+                    }
+                };
+                for i in [0, n / 2, n - 1] {
+                    let mut mixed = a.clone();
+                    mixed.set(i, i, foreign.one_like());
+                    rejects(&mixed, &b, &format!("pivot {i}"));
+                    for j in [0, cols / 2, cols - 1] {
+                        let mut b = b.clone();
+                        b.set(i, j, foreign.one_like());
+                        rejects(&a, &b, &format!("entry {i} {j}"));
+                    }
+                }
+            }
+        }
+        for (m, p, q) in [(8, 0x11d, 0x11b), (16, 0x1100b, 0x1002d)] {
+            check(Gf2mField::new(m, p).one(), Gf2mField::new(m, q).one());
+        }
+        let quotient = |c| {
+            let modulus = [c, 0, 1].map(Fp::<13>::new).to_vec();
+            let field = crate::gfpn::QuotientField::new(
+                Fp::<13>::new(0),
+                crate::field::FieldPoly::new(modulus),
+            );
+            field.unwrap().element(vec![Fp::new(1)]).unwrap()
+        };
+        check(quotient(2), quotient(5));
     }
 
     #[test]

@@ -206,6 +206,19 @@ pub(crate) fn one_handle<F: FiniteField>(first: &F, values: &[F]) -> bool {
     }) && tail.iter().all(|v| first.shares_handle(v))
 }
 
+/// Panics as addition does unless `values` lie in the field of `first`, for
+/// steps whose value needs no arithmetic. Values on the handle of `first` cost
+/// a pointer comparison each. Constant fields have nothing to check.
+#[inline]
+pub(crate) fn assert_one_field<F: FiniteField>(first: &F, values: &[F]) {
+    if !one_handle(first, values) {
+        let mut sum = first.zero_like();
+        for v in values {
+            sum += v;
+        }
+    }
+}
+
 /// Streams borrowed operands or by-value leaves of a lazy expression.
 /// No arithmetic happens until every participating handle has been seen.
 pub(crate) struct PolicyWitness<T> {
