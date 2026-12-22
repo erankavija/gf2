@@ -465,7 +465,7 @@ fn multiply_groups<const PARALLEL: bool>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::kernels::ops::xor_inplace;
 
@@ -570,6 +570,31 @@ mod tests {
         assert!(!admitted(64, 2, &high));
     }
 
+    /// Worker-name prefix of the pool whose row strips [`count_strips`] counts.
+    #[cfg(feature = "parallel")]
+    const COUNTED_THREAD: &str = "m4rm-strip-count";
+
+    /// Row strips entered by workers of the counted pool.
+    #[cfg(feature = "parallel")]
+    static COUNTED_STRIPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Runs `f` on a pool of `workers` and returns the parallel row strips its
+    /// products entered on any of them. Route cells are thread-local, so they
+    /// miss a product that a stolen task runs.
+    #[cfg(feature = "parallel")]
+    pub(crate) fn count_strips(workers: usize, f: impl FnOnce() + Send) -> usize {
+        static ONE_POOL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ONE_POOL.lock().unwrap();
+        COUNTED_STRIPS.store(0, std::sync::atomic::Ordering::SeqCst);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .thread_name(|index| format!("{COUNTED_THREAD}-{index}"))
+            .build()
+            .unwrap()
+            .install(f);
+        COUNTED_STRIPS.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Worker-name prefix of the pool whose row strips meet at [`strip_rendezvous`].
     #[cfg(feature = "parallel")]
     const PROBE_THREAD: &str = "m4rm-strip-probe";
@@ -590,6 +615,12 @@ mod tests {
     #[cfg(feature = "parallel")]
     pub(super) fn strip_rendezvous() {
         let current = std::thread::current();
+        if current
+            .name()
+            .is_some_and(|name| name.starts_with(COUNTED_THREAD))
+        {
+            COUNTED_STRIPS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         if !current
             .name()
             .is_some_and(|name| name.starts_with(PROBE_THREAD))

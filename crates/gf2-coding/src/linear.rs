@@ -126,7 +126,8 @@ impl LinearBlockCode {
                 c_t.set(i, 0, codeword.get(i));
             }
 
-            let s_matrix = h * &c_t;
+            // Decoders call this per word, often inside a parallel frame loop.
+            let s_matrix = gf2_core::alg::m4rm::multiply(h, &c_t);
 
             s_matrix.col_as_bitvec(0)
         })

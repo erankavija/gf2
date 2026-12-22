@@ -299,7 +299,8 @@ fn sliced_product<const PARALLEL: bool>(
     let binary = |a: &BitMatrix, b: &BitMatrix| {
         let s = Instant::now();
         let p = if leaf == 0 {
-            a * b
+            // The library's leaf, serial inside its parallel product.
+            gf2_core::alg::m4rm::multiply(a, b)
         } else if leaf == 1 {
             tiled(a, b)
         } else if leaf == 2 {
@@ -383,7 +384,7 @@ fn main() {
         "binary" => {
             let a = BitMatrix::random_seeded(n, n, 1);
             let b = BitMatrix::random_seeded(n, n, 2);
-            let c = measured(|| &a * &b, num(2));
+            let c = measured(|| gf2_core::alg::m4rm::multiply(&a, &b), num(2));
             let route = gf2_core::alg::m4rm::m4rm_schedule_route(n, n);
             println!("route m4rm schedule={route:?}");
             report("bitmatrix-mul", &bit_bytes(&c), &bit_bytes(&(&a * &b)));
