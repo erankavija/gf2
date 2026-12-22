@@ -22,7 +22,6 @@ use std::time::Instant;
 
 use gf2_core::bench_seed::{
     fp_matrix_from_seed, fp_vec_from_seed, gf2m_wide_1_matrix_from_seed, gf2m_wide_1_vec_from_seed,
-    splitmix64,
 };
 use gf2_core::field::expr::Evaluate;
 use gf2_core::field::matrix::{
@@ -35,6 +34,7 @@ use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
 use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
+use gf2_core::rng::splitmix64;
 
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 /// The native drivers draw the second product operand from this seed salt.
