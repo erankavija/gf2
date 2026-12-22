@@ -122,10 +122,8 @@ pub(super) trait Carrier {
     const LEVELS: usize;
     /// Whether the type fixes the field, so all policies share its table.
     const TYPE_FIXED: bool = true;
-    /// Whether this carrier runs the shared operation list.
-    /// Nested runtime arithmetic allocates for each product, so that carrier
-    /// leaves the list to its single-level counterpart.
-    const OPERATIONS: bool = true;
+    /// Matrix orders of the shared operation list.
+    const ORDERS: &'static [usize] = &operations::DEFAULT_ORDERS;
     /// Runtime carriers construct a new descriptor on every call.
     fn one<M: ResourceMarker>() -> Self::Element<M>;
 }
@@ -174,7 +172,7 @@ type_fixed!(Nested, 2, QuadraticExt<EightyOne<M>>);
 type_fixed!(Quotient, 1, ConstQuotient<3, TwentySeven<M>>);
 type_fixed!(BinaryQuotient, 1, ConstQuotient<2, TwoFiftySix<M>>);
 
-fn runtime<F: FieldIdentity>(zero: F, modulus: Vec<F>) -> QuotientElement<F> {
+pub(super) fn runtime<F: FieldIdentity>(zero: F, modulus: Vec<F>) -> QuotientElement<F> {
     QuotientField::new(zero, FieldPoly::new(modulus))
         .unwrap()
         .indeterminate()
@@ -192,12 +190,13 @@ impl Carrier for RuntimeQuotient {
 }
 
 /// GF(3⁴) as a runtime quadratic over a runtime quadratic.
-struct RuntimeNested;
+pub(super) struct RuntimeNested;
 impl Carrier for RuntimeNested {
     type Element<M: ResourceMarker> = QuotientElement<QuotientElement<Fp<3, M>>>;
     const LEVELS: usize = 2;
     const TYPE_FIXED: bool = false;
-    const OPERATIONS: bool = false;
+    // Nested runtime arithmetic allocates for each product.
+    const ORDERS: &'static [usize] = &[0, 1, 5, 33];
     fn one<M: ResourceMarker>() -> Self::Element<M> {
         let one = runtime(Fp::<3, M>::zero(), [1, 0, 1].map(Fp::new).to_vec());
         // t² − (1 + i), with −(1 + i) = 2 + 2i.
@@ -287,9 +286,6 @@ fn structured<F: FiniteField>(value: impl Fn(u64) -> F, encode: fn(&F) -> u64) -
 }
 
 fn case<C: Carrier, M: ResourceMarker>(one: &C::Element<M>, operations: &Operations) {
-    if !C::OPERATIONS {
-        return;
-    }
     operations.run(
         M::POLICY,
         [2, 5].map(|i| element(one, i)),
@@ -328,9 +324,7 @@ fn shared<C: Carrier>() {
     let encode = |v: &Plain<_>| code(&v.0);
     let ((expected, products), counts) = observe(&pool, || {
         (
-            C::OPERATIONS
-                .then(|| operations::exercise([2, 5].map(plain), encode))
-                .unwrap_or_default(),
+            operations::exercise_at(C::ORDERS, [2, 5].map(plain), encode),
             structured(plain, encode),
         )
     });
@@ -338,6 +332,7 @@ fn shared<C: Carrier>() {
 
     let operations = Operations {
         pool: &pool,
+        orders: C::ORDERS,
         expected: &expected,
     };
     let prohibited = || {

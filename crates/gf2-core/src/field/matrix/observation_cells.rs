@@ -141,6 +141,8 @@ observation_cells! {
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_PARTITIONS;
         last(0) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;
+        #[cfg(test)]
+        sum crate::gfpn::quotient::POLICY_READS;
         #[cfg(not(verify_lean))]
         last(None) crate::field::panel_gemm::LAST_PANEL;
         #[cfg(not(verify_lean))]

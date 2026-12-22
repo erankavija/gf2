@@ -147,9 +147,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// Packs the entries where forward products convolve.
     pub(super) fn prepare_convolution(&self) {
         if let Some((codec, permit)) = self.convolution_permit() {
-            crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| {
-                self.convolution_packing(&codec, permit);
-            });
+            if let Some(geometry) = Geometry::new(codec.characteristic(), codec.degree()) {
+                crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| {
+                    self.convolution_packing(&codec, geometry, permit);
+                });
+            }
         }
     }
 
@@ -172,9 +174,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     fn convolution_packing(
         &self,
         codec: &impl PresentationCoordinates<F>,
+        geometry: Geometry,
         _permit: TablePermit,
-    ) -> Option<(Geometry, &Packing)> {
-        let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
+    ) -> Option<&Packing> {
         let slot = &self.products.get_or_init(Default::default).convolution;
         #[cfg(test)]
         if matches!(slot.get(), Some(Some(_))) {
@@ -195,7 +197,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             TableKind::Convolution.record(|counts| counts.build += 1);
             Some(packing)
         });
-        Some((geometry, packing.as_ref()?))
+        packing.as_ref()
     }
 
     fn convolve(
@@ -205,8 +207,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         rhs: &[F],
         width: usize,
     ) -> Option<FieldVec<F>> {
-        let (geometry, packing) = self.convolution_packing(&codec, permit)?;
+        let retained = self.products.get().and_then(|p| p.convolution.get());
+        if matches!(retained, Some(None)) {
+            return None;
+        }
+        // An operand holding another field's entry declines here, before the
+        // matrix retains a packing that its product cannot use.
+        let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
         let packed_rhs = geometry.pack(rhs, |v, digits| codec.encode(v, digits))?;
+        let packing = self.convolution_packing(&codec, geometry, permit)?;
         let witness = &self.values[0];
         let decode = |digits: &[u64]| {
             let mut value = witness.clone();

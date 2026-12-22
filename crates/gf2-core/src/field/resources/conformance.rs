@@ -341,6 +341,7 @@ fn shared<C: Gf2mWideConfig<1>>() {
     });
     let operations = Operations {
         pool: &pool,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     };
     let prohibited = || {
@@ -402,6 +403,7 @@ fn shared<C: Gf2mWideConfig<1>>() {
     let serial = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let operations = Operations {
         pool: &serial,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     };
     family.visit(&operations);

@@ -477,6 +477,7 @@ fn shared<const P: u64>() {
     let expected = pool.install(|| operations::exercise(inputs::<P>().map(oracle), |v| v.value()));
     let operations = Operations {
         pool: &pool,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     };
     let prohibited = || {
@@ -539,6 +540,7 @@ fn shared<const P: u64>() {
     let serial = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     family.visit(&Operations {
         pool: &serial,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     });
 }
@@ -712,6 +714,7 @@ fn absent_witness_rejects_every_table_access() {
         pool.install(|| operations::exercise(inputs::<1_000_003>().map(F::new), |x| x.value()));
     let operations = Operations {
         pool: &pool,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     };
     let accepts = |encode: fn(&F) -> u64| {

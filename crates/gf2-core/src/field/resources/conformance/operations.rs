@@ -1,6 +1,6 @@
 //! Shared field operations and worker observations for resource-policy families.
 
-use super::carrier_families::{diagonal, ORDERS};
+use super::carrier_families::diagonal;
 use super::{take_table_observations, ResourcePolicy, TableKind, TableObservations};
 use crate::field::matrix::gemm;
 use crate::field::sparse_matrix::SparseFieldMatrix;
@@ -10,6 +10,9 @@ use crate::field::{
     FieldPoly, FiniteField,
 };
 use rayon::ThreadPool;
+
+/// The word boundary and one order between the panel and blocked sizes.
+pub const DEFAULT_ORDERS: [usize; 6] = [0, 1, 63, 64, 65, 33];
 
 pub trait Family {
     fn visit(&self, check: &impl Check);
@@ -45,6 +48,7 @@ pub fn observe<T: Send>(
 
 pub struct Operations<'a> {
     pub pool: &'a ThreadPool,
+    pub orders: &'a [usize],
     pub expected: &'a [u64],
 }
 
@@ -58,7 +62,7 @@ impl Check for Operations<'_> {
     ) {
         let (actual, counts) = observe(self.pool, || {
             assert_eq!(inputs[0].resource_policy(), policy);
-            exercise(inputs, encode)
+            exercise_at(self.orders, inputs, encode)
         });
         match witness.filter(|_| policy != ResourcePolicy::Prohibit) {
             Some(kind) => assert!(counts[kind].local + counts[kind].published > 0),
@@ -73,7 +77,15 @@ impl Check for Operations<'_> {
 
 /// Record every coefficient of products, inverses and batch results.
 /// Solves and row reductions have prescribed results for this input.
-pub fn exercise<F: FiniteField>([x, y]: [F; 2], encode: fn(&F) -> u64) -> Vec<u64> {
+pub fn exercise<F: FiniteField>(inputs: [F; 2], encode: fn(&F) -> u64) -> Vec<u64> {
+    exercise_at(&DEFAULT_ORDERS, inputs, encode)
+}
+
+pub fn exercise_at<F: FiniteField>(
+    orders: &[usize],
+    [x, y]: [F; 2],
+    encode: fn(&F) -> u64,
+) -> Vec<u64> {
     let zero = x.zero_like();
     let one = x.one_like();
     let policy = x.resource_policy();
@@ -82,7 +94,7 @@ pub fn exercise<F: FiniteField>([x, y]: [F; 2], encode: fn(&F) -> u64) -> Vec<u6
         encode(v)
     };
     let mut results = Vec::new();
-    for n in ORDERS.into_iter().chain([33]) {
+    for &n in orders {
         let values: Vec<_> = (0..n)
             .map(|i| if i % 2 == 0 { x.clone() } else { y.clone() })
             .collect();

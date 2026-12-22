@@ -47,7 +47,7 @@ use super::panel_gemm::WorkspacePart;
 use super::resources::ResourcePolicy;
 #[cfg(test)]
 use super::resources::TableKind;
-use super::resources::{mixed_slices, mixed_witness, PolicyWitness};
+use super::resources::{mixed_slices, mixed_witness, one_handle, PolicyWitness};
 use std::borrow::Borrow;
 
 struct RrefWorkspace<F> {
@@ -280,6 +280,20 @@ pub(crate) fn csr_dense_witness<'a, F: FiniteField>(
     if F::zero_hint().is_some() {
         return None;
     }
+    let (&first, true) = (columns.first()?, width != 0) else {
+        return mixed_slices([values]);
+    };
+    // Operands of one handle each are settled by one entry of either.
+    let right = &rhs[first * width];
+    let mut uniform = one_handle(&values[0], values);
+    if uniform {
+        visit_csr_dense_participants(&[], columns, rhs, width, |v| {
+            uniform &= right.shares_handle(v);
+        });
+    }
+    if uniform {
+        return mixed_witness([&values[0], right]);
+    }
     let mut witness = PolicyWitness::new();
     // A run of entries that share a handle reads its policy once.
     let mut last: Option<&F> = None;
@@ -290,6 +304,31 @@ pub(crate) fn csr_dense_witness<'a, F: FiniteField>(
         }
     });
     witness.mixed()
+}
+
+/// [`mixed_witness`] over two operands, each settled by its first entry when
+/// it carries one handle.
+fn mixed_operands<'a, F: FiniteField, L, R>(
+    left: impl Fn() -> L,
+    right: impl Fn() -> R,
+) -> Option<&'a F>
+where
+    L: Iterator<Item = &'a F>,
+    R: Iterator<Item = &'a F>,
+{
+    fn uniform<'a, F: FiniteField>(mut entries: impl Iterator<Item = &'a F>) -> Option<&'a F> {
+        let first = entries.next()?;
+        entries.all(|v| first.shares_handle(v)).then_some(first)
+    }
+    if F::zero_hint().is_some() {
+        return None;
+    }
+    if let Some(left) = uniform(left()) {
+        if let Some(right) = uniform(right()) {
+            return mixed_witness([left, right]);
+        }
+    }
+    mixed_witness(left().chain(right()))
 }
 
 /// Returns a field zero from the first element of `from_values`, else from
@@ -1869,10 +1908,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// marks it as prepared, so that products stop charging its logarithms
     /// against their pair count.
     ///
-    /// The field of the entries is prepared first. Small extensions then
-    /// encode one `u16` per stored entry. Presentations without that table
-    /// pack 16 bytes per stored entry where forward products convolve. The
-    /// packing of a tower in flat coordinates waits for the first product.
+    /// The field of the entries is prepared first. Where its packed powers
+    /// are admitted, the matrix then retains one `u16` logarithm per stored
+    /// entry (2 bytes). Every automatic product reads those logarithms in
+    /// place of a convolution packing, so none is built. Without admitted
+    /// powers, a field whose forward products convolve retains two packed
+    /// halves per stored entry (16 bytes) once any row fits the convolution.
+    /// Other fields retain nothing in the matrix. The packing of a tower in
+    /// flat coordinates (16 bytes per stored entry) depends on the basis and
+    /// waits for the first product.
     ///
     /// The mark is copied by [`Clone`] and stays with each copy. Results of
     /// products are unmarked. Entries under
@@ -2079,14 +2123,13 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if self.cols == 0 {
             return FieldVec::new();
         }
-        let participating_rhs = self
-            .row_ptr
-            .windows(2)
-            .zip(x.as_slice())
-            .filter_map(|(bounds, xr)| (bounds[0] != bounds[1]).then_some(xr));
+        let participating_rhs = || {
+            let rows = self.row_ptr.windows(2).zip(x.as_slice());
+            rows.filter_map(|(bounds, xr)| (bounds[0] != bounds[1]).then_some(xr))
+        };
         // Whole operands of one policy need no pass over the participants.
         let winner = mixed_slices([self.values.as_slice(), x.as_slice()])
-            .and_then(|_| mixed_witness(self.values.iter().chain(participating_rhs)));
+            .and_then(|_| mixed_operands(|| self.values.iter(), participating_rhs));
         if let Some(winner) = winner {
             return self.transpose_product(x, winner, |v| v.rebind_like(winner));
         }
@@ -2400,14 +2443,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if F::zero_hint().is_some() || self.nnz() == 0 || other.nnz() == 0 {
             return None;
         }
-        let left = self
-            .col_idx
-            .iter()
-            .zip(&self.values)
-            .filter_map(|(&k, a)| (other.row_ptr[k] != other.row_ptr[k + 1]).then_some(a));
-        let right = indexed_rows(&self.col_idx, other.rows)
-            .flat_map(|k| &other.values[other.row_ptr[k]..other.row_ptr[k + 1]]);
-        mixed_witness(left.chain(right)).or_else(|| {
+        let left = || {
+            let entries = self.col_idx.iter().zip(&self.values);
+            entries.filter_map(|(&k, a)| (other.row_ptr[k] != other.row_ptr[k + 1]).then_some(a))
+        };
+        let right = || {
+            indexed_rows(&self.col_idx, other.rows)
+                .flat_map(|k| &other.values[other.row_ptr[k]..other.row_ptr[k + 1]])
+        };
+        mixed_operands(left, right).or_else(|| {
             // The packed routes read the policy of each operand's first entry.
             // One that takes no part must agree with those that do.
             let mut participating = self.col_idx.iter().zip(&self.values);

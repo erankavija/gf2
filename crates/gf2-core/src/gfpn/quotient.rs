@@ -608,6 +608,12 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static POLICY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// An element of a runtime polynomial quotient field.
 ///
 /// Coefficients are always reduced to degree below the modulus and padded to
@@ -1018,6 +1024,8 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
 
     #[inline]
     fn resource_policy(&self) -> crate::field::resources::ResourcePolicy {
+        #[cfg(test)]
+        POLICY_READS.set(POLICY_READS.get() + 1);
         self.params.base_zero.resource_policy()
     }
 
