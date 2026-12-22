@@ -1705,8 +1705,9 @@ def dense_release(source):
     for operation, field in (("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
                              ("dot", "runtime-0x1002d-pair")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
-    for mode, operation in (("--dense-cell", "trtri-upper"), ("--dense-smoke", "combine")):
-        run(dense, mode, operation, "7", "4", "--seed", "1", status=2)
+    for mode, operation, field in (("--dense-cell", "trtri-upper", "7"), ("--dense-smoke", "combine", "7"),
+                                   ("--dense-smoke", "dot", "runtime-0x11d")):
+        run(dense, mode, operation, field, "4", "--seed", "1", status=2)
     with patch.dict(env, {"GF2_DENSE_COMPARE_GF256": "1"}):
         run(dense, "--d37", "describe", *args, status=2)
         run(gemm, "--d37", "describe", *product.arguments.split(), status=2)

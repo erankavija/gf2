@@ -8,8 +8,7 @@
 //! swaps a row from the top half below. Its rows read `swap-heavy` in place
 //! of `uniform`.
 //! A smoke run of `trtri-upper` or `trtri-lower` prints the operand and exits
-//! with status 4 if the result is wrong. A smoke run of a repeated operation
-//! over a `runtime-` field prints the result of one call.
+//! with status 4 if the result is wrong.
 //! `--d37 list` prints the operation and field of every kind of guard cell, and
 //! `--d37 result` in place of a call count prints the result of one call.
 //! In a `runtime-…-pair` cell the second operand belongs to a separately
@@ -131,7 +130,8 @@ const OPERATIONS: &[Entry] = &[
     (Operation::Construct, "construct", None, &[]),
 ];
 
-/// Operations whose cells exist only under `--d37`, apart from smoke runs.
+/// Operations whose cells exist only under `--d37`, apart from the smoke
+/// runs of a triangular inverse.
 #[rustfmt::skip]
 const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::TrtriUpper, "trtri-upper", None, COMPILED),
@@ -304,7 +304,7 @@ fn scalar<F: FiniteField>(entries: &[F]) -> F {
 ///
 /// The loop body holds the only call of the library operation, so an operation
 /// the library lets inline is inlined there as in a caller's loop, and the cell
-/// times it in that form. A smoke run takes its result from the same loop.
+/// times it in that form. `--d37 result` takes its result from the same loop.
 /// The operands, the state and the result are opaque in every repetition, so
 /// no length is known at compile time and no work leaves the loop. The result
 /// is dropped in the timed interval.
@@ -582,11 +582,6 @@ impl Cell<'_> {
         self.operation.second_operand().map(|salt| self.seed ^ salt)
     }
 
-    /// The guard request; a smoke run prints its result.
-    fn request(&self) -> d37::Request {
-        self.guard.unwrap_or(d37::Request::Result)
-    }
-
     /// Times enough repetitions in `calls` to reach `REPEATED_WORK`, or prints
     /// the `values` of one repetition. `calls` returns the last result;
     /// `repeated!` supplies it.
@@ -600,7 +595,7 @@ impl Cell<'_> {
         values: impl FnOnce(T, S) -> Vec<F>,
         residue: impl Fn(F) -> u64,
     ) -> ExitCode {
-        let request = self.request();
+        let request = self.guard.expect("guard request");
         if matches!(request, d37::Request::Result) {
             let operands = setup();
             let mut state = state(&operands);
@@ -634,7 +629,7 @@ impl Cell<'_> {
         values: impl FnOnce(T) -> Vec<F>,
         residue: impl Fn(F) -> u64,
     ) -> ExitCode {
-        let request = self.request();
+        let request = self.guard.expect("guard request");
         if matches!(request, d37::Request::Result) {
             let operands = setup();
             let state = state(&operands);
@@ -1249,12 +1244,7 @@ fn main() -> ExitCode {
     };
     let accepted = match guard {
         Some(_) => !smoke && operation.guard_accepts(field),
-        None if carrier.is_some() => {
-            smoke
-                && field.starts_with("runtime-")
-                && operation.repeated_work(order).is_some()
-                && operation.guard_accepts(field)
-        }
+        None if carrier.is_some() => false,
         None => !operation.guard_only() || (smoke && operation.is_triangular_inverse()),
     };
     if !accepted {
