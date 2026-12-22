@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Range, Sub, SubAssign};
 use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "simd")]
@@ -1834,6 +1834,40 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                 element: Self::with_word,
             },
         )))
+    }
+
+    /// The whole-product hooks compare the handles, or the fields and
+    /// policies, of all entries before they read a table.
+    #[inline]
+    fn product_resolves_policy(&self) -> bool {
+        self.params.word_modulus.is_some()
+    }
+
+    fn try_one_policy_products(
+        a: &[Self],
+        b_t: &[Self],
+        k: usize,
+        (rows, cols): (Range<usize>, Range<usize>),
+        out: &mut [Self],
+    ) -> bool {
+        let (left, right) = (&a[0], &b_t[0]);
+        if !left.interchangeable(right) || !left.shares_handle(&out[0]) {
+            return false;
+        }
+        let Some(dot) = left.word_dot() else {
+            return false;
+        };
+        let handles = OperandHandles::of(left, right);
+        let width = b_t.len() / k;
+        for i in rows {
+            let a_row = &a[i * k..][..k];
+            let columns = b_t[cols.start * k..cols.end * k].chunks_exact(k);
+            for (cell, column) in out[i * width..][cols.clone()].iter_mut().zip(columns) {
+                let value = dot.dot(a_row, column, |side, x| handles.word(side, x));
+                cell.value = V::from_u64(value);
+            }
+        }
+        handles.matched()
     }
 
     /// The word sum reads no table, so it runs while the handles are compared.
