@@ -1,6 +1,7 @@
 //! Shared resource-policy contract over compile-time and runtime carriers.
 
 mod byte;
+mod extension;
 mod operations;
 mod prime;
 mod runtime;

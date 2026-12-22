@@ -544,7 +544,7 @@ fn shared<const P: u64>() {
 }
 
 // z² = y and y³ = 3 over the seven-element field give z⁶ = 3.
-struct Cubic<M>(PhantomData<M>);
+pub(super) struct Cubic<M>(PhantomData<M>);
 impl<M: ResourceMarker> ExtConfig for Cubic<M> {
     type BaseField = Fp<7, M>;
     const NON_RESIDUE: Fp<7, M> = Fp::new(3);
