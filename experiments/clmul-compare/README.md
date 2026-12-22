@@ -11,8 +11,14 @@ samples `src/lib.rs` states.
 
 The comparison binary is the [`external/`](external/) crate, outside the
 workspace: its build links the gf2x install prefix `GF2_GF2X_PREFIX` names.
-`compare.sh` builds it once for every `prefix-*` directory under
-`GF2_GF2X_ROOT`, so the table reports gf2x's fastest configuration per size.
+Run [`stage-references.sh`](stage-references.sh) on the measurement host with
+`GF2_EXT_ROOT` set to the external staging root. The script pins the source
+and build options and installs the gf2x profiles under
+`$GF2_EXT_ROOT/c7113c5a`. Set `GF2_GF2X_ROOT` to that directory.
+`compare.sh` builds the comparison binary once per `prefix-*` directory
+and reports gf2x's fastest configuration per size. The staging script
+reuses existing prefixes.
+
 Run `bash experiments/clmul-compare/compare.sh` for an indication and add
 `--window` for a stated result, which needs a quiet host the caller
 arranges. Both modes write the labelled table under `target/`, below

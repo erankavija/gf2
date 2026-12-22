@@ -37,10 +37,10 @@ configurations of one reference, it selects the fastest checked one per cell.
 | AFF3CT v4.7.0 | [AFF3CT build options and link dependencies](../how-to/reproduce-performance-evidence.md#build-aff3ct) | Compile-time SIMD from `-march=native`; the harness requests scalar or inter-frame SIMD and the precision per run |
 | srsRAN Project 25.10 | [`build.rs`](../../experiments/encode-compare/external/build.rs) compiles `SRSRAN_SOURCES` and the adapter with `cc`, `-std=c++17 -O3 -march=native`, and `NDEBUG` | [`srsran_nr.cpp`](../../experiments/encode-compare/external/cpp/srsran_nr.cpp) constructs `ldpc_encoder_avx2` when `__builtin_cpu_supports("avx2")` is true and `ldpc_encoder_generic` otherwise, plus `ldpc_rate_matcher_impl`. srsRAN 25.10 has no AVX-512 LDPC encoder, so AVX2 is its fastest x86 encoder |
 | bchlib | Compiled by the comparison binary's build with `-O3 -march=native`, once with run-time parameters and once with `CONFIG_BCH_CONST_PARAMS` fixed to each cell's $(m, t)$ | The faster build per cell |
-| gf2x 1.3.0 | `./configure --disable-static --enable-shared` once per `prefix-*` install: `native` with `CFLAGS="-O3 -march=native"`, `tuned` with `CFLAGS="-O3 -march=x86-64-v3"`, `conservative` with `CFLAGS=-O2`; configure adds `-msse2 -msse3 -mssse3 -msse4.1 -mpclmul` to each | PCLMULQDQ low-level multiplication, detected by configure; the fastest prefix per size |
-| ISA-L | `./configure --disable-static CFLAGS="-O3 -march=native -fPIC"`, assembled with NASM 2.16.03 | The multibinary entry point `gf_vect_mad` selects among its SSE, AVX, AVX2 and AVX-512 variants, GFNI ones included, by CPUID at load |
-| M4RI | `./configure --disable-static CFLAGS="-O3 -march=native -fPIC"`; SSE2 enabled, OpenMP off | The library's SSE2 kernels |
-| M4RIE | `./configure --disable-static --with-m4ri=<the M4RI prefix> CFLAGS="-O3 -march=native -fPIC"` | The three multiplication routines named by the entry that uses it |
+| gf2x 1.3.0 | [Carry-less product staging script](../../experiments/clmul-compare/stage-references.sh) | PCLMULQDQ low-level multiplication, detected by configure; the fastest prefix per size |
+| ISA-L | [GF(2^8) staging script](../../experiments/gf256-baselines/stage-references.sh) | The multibinary entry point `gf_vect_mad` selects among its SSE, AVX, AVX2 and AVX-512 variants, GFNI ones included, by CPUID at load |
+| M4RI | [GF(2^8) staging script](../../experiments/gf256-baselines/stage-references.sh) | The library's SSE2 kernels |
+| M4RIE | [GF(2^8) staging script](../../experiments/gf256-baselines/stage-references.sh) | The three multiplication routines named by the entry that uses it |
 | FLINT 3.6.0 | Installed system library or native `--enable-shared --disable-static --enable-pthread --enable-assembly --enable-avx2` with `-O3 -march=native`, OpenBLAS and required `fft_small` detection. Both C11 clients use `-O3 -march=native` | Eligible `fq_nmod`, `fq_zech` and `fq` configurations with automatic selection or forced KS or classical GEMM. The system `fq_nmod` dense conversion serves as the sparse RREF fallback |
 | NTL 11.6.0 | Both reference image builds use `SHARED=on NTL_GMP_LIP=on` and NTL's default compiler flags. The `/opt/ntl-gf2x` build also uses `NTL_GF2X_LIB=on GF2X_PREFIX=/usr/local`. The independent $\mathrm{GF}(p^n)$ harness uses a staged or system NTL. The C++17 clients use `-O3 -march=native` | `ntl_bitpoly_bench` runs against every configuration `benchmarks/run.sh` is given, by default both image builds, and the fastest is the denominator per cell; it tests irreducibility with `IterIrredTest`, NTL's only `GF2X` irreducibility test. The other image clients use `/usr/local` because gf2x speeds up `GF2X` and slows GF(2^32) matrix multiplication. The $\mathrm{GF}(p^n)$ comparison evaluates eligible `zz_pE` and `ZZ_pE` configurations |
 | LinBox 1.7.1 with Givaro 4.2.2 | System libraries. C++17 clients use `-O3 -march=native` and OpenBLAS. Dense clients use `pkg-config` flags, with sequential and `-fopenmp` builds. The sparse client uses `-fopenmp -DDISABLE_COMMENTATOR` | Eligible `MatrixDomain`, Toom–Cook and sparse configurations |
@@ -48,11 +48,9 @@ configurations of one reference, it selects the fastest checked one per cell.
 
 ISA-L, M4RI and M4RIE install into one prefix, `$GF2_EXT_ROOT/6c6b09b1/prefix`.
 
-The pinned reference image installs gf2x with
-`./configure --prefix=/usr/local --disable-static --enable-shared CFLAGS="-O3 -march=native"`.
+The pinned reference image uses its own [gf2x build recipe](../../benchmarks/Containerfile).
 The image build checks for the gf2x shared library and compiles probes against
 both NTL configuration headers to verify where `NTL_GF2X_LIB` is enabled.
-[`benchmarks/Containerfile`](../../benchmarks/Containerfile)
 
 For $\mathrm{GF}(p^n)$, the driver selects the fastest checked reference
 configuration as the denominator for each workload and worker budget.

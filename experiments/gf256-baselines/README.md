@@ -15,12 +15,16 @@ generic routes, their ratio, and the fastest reference configuration. Above
 the table the script prints the host and the SHA-256 of gf2's arm, of the
 references' arm and of the ISA-L and M4RIE libraries it loads.
 
+Run [`stage-references.sh`](stage-references.sh) on the measurement host with
+`GF2_EXT_ROOT` set to the external staging root. The script pins the
+sources and build options and installs ISA-L, M4RI and M4RIE into
+`$GF2_EXT_ROOT/6c6b09b1/prefix`. Set `GF256_BASELINE_PREFIX` to that
+prefix when running the comparison. The script reuses an existing prefix.
+
 Run `bash experiments/gf256-baselines/run.sh` for an indication and add
 `--window` for a stated result, which needs a quiet host the caller
 arranges. Both modes save the labelled table in
 `target/gf256-baselines/table.txt`.
 
-The libraries are built outside the tree and named by
-`GF256_BASELINE_PREFIX`, which holds their `include/` and `lib/`.
 [`src/main.rs`](src/main.rs) is gf2's arm and [`ext/arm.c`](ext/arm.c) the
 references'.
