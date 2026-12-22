@@ -9,7 +9,9 @@ use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
 use std::slice::from_ref;
 
-use crate::field::resources::{mixed_slices, one_handle, rebind_all, resolved_get, PolicyWitness};
+use crate::field::resources::{
+    mixed_slices, rebind_all, representatives, resolved_get, PolicyWitness,
+};
 use crate::field::vec::scale_slice;
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
@@ -2642,8 +2644,10 @@ fn resolve_update<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + 
     let policy = beta.resource_policy();
     let mut mixed = false;
     participants(&mut |run| {
-        mixed =
-            mixed || !(one_handle(beta, run) || run.iter().all(|v| v.resource_policy() == policy));
+        mixed = mixed
+            || representatives(run)
+                .iter()
+                .any(|v| v.resource_policy() != policy);
     });
     if !mixed {
         return None;

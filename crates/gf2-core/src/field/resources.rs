@@ -2,6 +2,7 @@
 
 use super::{ConstField, FiniteField};
 use crate::matrix_like::MatrixLike;
+use std::slice;
 
 mod byte;
 #[cfg(all(test, feature = "parallel"))]
@@ -170,7 +171,14 @@ pub(crate) fn mixed_witness<'a, F: FiniteField>(
     let mut witness = PolicyWitness::new();
     witness.push::<F>(first);
     witness.push::<F>(other);
-    values.for_each(|v| witness.push::<F>(v));
+    // A run of entries that share a handle reads its policy once.
+    let mut last = other;
+    values.for_each(|v| {
+        if !last.shares_handle(v) {
+            witness.push::<F>(v);
+            last = v;
+        }
+    });
     witness.mixed()
 }
 
@@ -217,6 +225,16 @@ pub(crate) fn assert_one_field<F: FiniteField>(first: &F, values: &[F]) {
         for v in values {
             sum += v;
         }
+    }
+}
+
+/// The entries whose policies decide for `values`: the first alone when all
+/// share its handle.
+#[inline]
+pub(crate) fn representatives<F: FiniteField>(values: &[F]) -> &[F] {
+    match values.first() {
+        Some(first) if one_handle(first, values) => slice::from_ref(first),
+        _ => values,
     }
 }
 
@@ -277,10 +295,7 @@ impl<F: FiniteField> PolicyWitness<F> {
     /// Observes entries in order, cloning only a new winner.
     #[inline]
     pub(crate) fn observe_slice(&mut self, values: &[F]) {
-        if self.winner().is_some_and(|w| one_handle(w, values)) {
-            return;
-        }
-        for value in values {
+        for value in representatives(values) {
             if self.superseded_by(value) {
                 self.winner = Some(value.clone());
             }

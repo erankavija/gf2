@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::field::expr::Evaluate;
-use crate::field::matrix::FieldMatrix;
+use crate::field::matrix::{gemm, FieldMatrix};
 use crate::field::poly::FieldPoly;
 use crate::field::resources::take_table_observations;
 use crate::field::sparse_matrix::SparseFieldMatrix;
@@ -58,6 +58,14 @@ fn operations(
     out.push(("sparse matvec", ab.clone(), sparse.matvec(b)));
     let product = sparse.matmat(&two_columns(b));
     out.push(("sparse matmat", ab.clone(), one(product.get(0, 1).clone())));
+    let column = FieldMatrix::from_row_major(n, 1, b.clone());
+    let diagonal = (0..n).map(|i| (i, i, b[i].clone()));
+    let product = sparse.matmul(&SparseFieldMatrix::from_triplets(n, n, diagonal));
+    out.push(("sparse product", ab.clone(), cells(product.to_dense())));
+    out.push(("gemm", ab.clone(), cells(gemm(&row(a), &column))));
+    let mut product = FieldMatrix::from_row_major(1, 1, one(c.zero_like()));
+    (&row(a) * &column).evaluate_into(&mut product);
+    out.push(("gemm into", ab.clone(), cells(product)));
     let mut sum = row(a);
     sum += &row(b);
     out.push(("matrix +=", ab.clone(), cells(sum)));

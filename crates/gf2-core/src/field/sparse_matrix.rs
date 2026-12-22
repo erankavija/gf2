@@ -249,7 +249,14 @@ pub(crate) fn csr_dense_witness<'a, F: FiniteField>(
         return None;
     }
     let mut witness = PolicyWitness::new();
-    visit_csr_dense_participants(values, columns, rhs, width, |v| witness.push::<F>(v));
+    // A run of entries that share a handle reads its policy once.
+    let mut last: Option<&F> = None;
+    visit_csr_dense_participants(values, columns, rhs, width, |v| {
+        if !last.is_some_and(|last| last.shares_handle(v)) {
+            witness.push::<F>(v);
+            last = Some(v);
+        }
+    });
     witness.mixed()
 }
 
