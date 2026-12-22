@@ -22,7 +22,7 @@ pub type Arms = BTreeMap<String, Arm>;
 pub fn configurations(cell: Cell, dir: &Path) -> Arms {
     let mut arms = Arms::new();
     for carrier in cell.carriers() {
-        arms.insert(format!("gf2-{carrier:?}"), Arm::Gf2(carrier));
+        arms.insert(carrier.arm(), Arm::Gf2(carrier));
     }
     let representations: &[&str] = match cell.m {
         1 => &["nmod"],

@@ -62,7 +62,10 @@ root. Compile C callers with `cc -O3 -march=native -DNDEBUG`, the selected
 prefix's include and library directories, and `-lflint -lmpfr -lgmp -lm -lpthread`.
 The [client build](../../experiments/poly-factor-compare/build-flint.sh)
 takes the staged reference root containing the two native prefixes and a
-separate output directory. It finds system FLINT with `pkg-config`. Use a
+new directory for the clients, which it creates. It refuses an existing
+directory, so the clients an execution log names stay intact. Rebuild after a
+change to the [client source](../../experiments/poly-factor-compare/flint.c).
+It finds system FLINT with `pkg-config`. Use a
 little-endian Linux host with FLINT 3.6.0. The driver checks the resolved
 FLINT library against the selected prefix on each invocation.
 
@@ -71,7 +74,7 @@ experiments/poly-factor-compare/build-flint.sh "$GF2_EXT_ROOT/47c1538f" "$CLIENT
 target/release/poly-factor-compare '2^8' 16 repeated "$CLIENT_DIR"
 ```
 
-The example verifies one cell without taking timings. Use a field argument
+The example verifies one cell and reports no times. Use a field argument
 of the form `2^m` for binary extensions or a decimal prime for prime fields,
 then a degree and the family `dense`, `equal` or `repeated`. Degrees 63 and 65
 accept only untimed dense checks. Each gf2 worker verifies reconstruction,
@@ -99,8 +102,9 @@ duplicates and exact reconstruction outside timing. Compare canonical results
 across callers for every input. An invalid result excludes that configuration
 and remains visible in the report.
 
-Use the [benchmark window](../how-to/reproduce-performance-evidence.md#schedule-a-measurement)
-with a single CPU in `GF2_CCX1_CPUS`, one library thread per implementation
+Arrange a [quiet host with a fixed clock](../how-to/reproduce-performance-evidence.md#prepare-the-host).
+Timing requires an affinity of exactly one CPU, which `bench-pin.sh` sets from
+`GF2_CCX1_CPUS`. Use one library thread per implementation
 and the same host and instruction set. Record CPU affinity, clock policy and
 the effective thread counts. Cycle through all four prepared inputs in seed
 order. Include normalization, decomposition, sorting by degree then
@@ -109,25 +113,71 @@ through an optimization barrier, and result destruction. Exclude input
 import, context creation, checks and output serialization.
 
 Each batch uses a fresh process. Warm it for at least two full cycles and
-250 ms before starting the timer. Measure nine batches per configuration,
-each consisting of complete cycles lasting at least 250 ms in total.
+250 ms before starting the timer. A batch consists of complete cycles lasting
+at least 250 ms in total. Measure nine batches, one per round, for each
+configuration outside the [one-round rule](#one-round-rule).
 Order configurations by their recorded name, rotating
 the first position forward one per round. Divide elapsed time by completed
 factorizations within each batch. Report the median and interquartile range
-(third and seventh sorted samples) per configuration. For each cell report
-the fastest conforming configuration on each side and the ratio
-`FLINT median / gf2 median`. A value above one favors gf2.
+(third and seventh sorted samples) per nine-round configuration. For each cell
+report the fastest conforming nine-round configuration on each side and the
+ratio `FLINT median / gf2 median`. A value above one favors gf2.
 
-For a window run, append `--window "$LOG" "$MAX_BATCHES"` to the driver
-arguments in the single-CPU window wrapper. Use one external append-only
+### One-round rule
+
+A configuration whose verified single call exceeds 20 times the cell's fastest
+verified single call runs one round. A ratio of exactly 20 keeps nine.
+The single call is the mean over the verification calls of the same invocation,
+one per input. The worker times each call from the prepared input to the sorted
+result, excluding process start, import, result destruction and output.
+
+Two configurations run nine rounds at any ratio: the cell's fastest FLINT
+configuration by single call, and gf2's default route. The default route is
+the representation a caller gets without selecting one, `Fp` for prime fields
+and `Gf2mField` for binary fields, which stores `u64` words without tables.
+The report lists an exempted configuration above the ratio as a finding.
+
+The log records for every verified configuration the single-call time, the
+ratio, the exemption that applied, the rounds this invocation's test selected
+and the rounds required. The rounds required are the most that any invocation
+with the same run identity selected. A resumed run whose test differs therefore
+keeps every logged sample and only adds rounds. The report prints the rounds
+of each configuration and labels a one-round configuration, which has a single
+time and no quartiles. If that time is below the fastest median of its side,
+the report states the contradiction and the comparison is incomplete.
+
+### Run cells
+
+Append `--window "$LOG" "$MAX_BATCHES"` to the driver arguments to time one
+cell. Field, degree and family select it, so the loop lists select the cells
+of a campaign. This command covers the timed grid on CPU 8:
+
+```sh
+export GF2_CCX1_CPUS=8
+PIN=$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file bench-pin.sh)
+MAX_BATCHES=1000
+for field in '2^8' '2^16' '2^32' 7 65537 2147483647; do
+    for degree in 16 64 256 512; do
+        for family in dense equal repeated; do
+            "$PIN" target/release/poly-factor-compare "$field" "$degree" "$family" \
+                "$CLIENT_DIR" --window "$LOG" "$MAX_BATCHES" ||
+                echo "incomplete: $field $degree $family" >&2
+        done
+    done
+done
+```
+
+Use one external append-only
 log across cells. Each invocation verifies the inputs again and attempts
-at most the given positive number of new batches. The shared process runner
+at most the given positive number of new batches. Nine times the number of
+configurations suffices for a cell without failures. The shared process runner
 bounds each check and batch separately. Resume by repeating the invocation.
 Reuse the first successful sample per configuration and round with the same
-run identity. Attempt untried batches before retrying failed batches in order
-of their last failure, oldest first. A failed configuration waits until the
-next invocation. Only complete, verified series enter the summary.
-The log retains
+run identity, which includes the executable digest. Attempt untried batches
+before retrying failed batches in order of their last failure, oldest first.
+A failed configuration waits until the next invocation. Only complete,
+verified series enter the comparison, and the report names every other
+configuration as incomplete. The log retains
 timeouts and failures, executable and linked library digests, compiler
 details, configuration, seeds and observed host facts under
 `@/inv/campaign-evidence`. A partial comparison identifies only the fastest
