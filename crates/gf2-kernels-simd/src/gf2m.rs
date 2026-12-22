@@ -335,6 +335,15 @@ impl WordModulus {
     }
 }
 
+/// The operand of a product that an entry comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// The first operand.
+    Left,
+    /// The second operand.
+    Right,
+}
+
 /// Product sums over one-word GF(2^m), `m <= 64`, that XOR unreduced
 /// carry-less products and Barrett-reduce each sum once. Reduction is linear
 /// over GF(2), so the result equals the sum of the reduced products.
@@ -380,7 +389,7 @@ impl WordDot {
 
     /// The field product of two words below `2^m`.
     pub fn mul(self, a: u64, b: u64) -> u64 {
-        self.dot(&[a], &[b], |&x| x)
+        self.dot(&[a], &[b], |_, &x| x)
     }
 
     /// XORs the unreduced products `factor · word(x[i])` into `sums[i]`, so
@@ -402,12 +411,13 @@ impl WordDot {
         }
     }
 
-    /// Returns `Σ word(a[i]) · word(b[i])` reduced modulo the field polynomial.
+    /// Returns `Σ word(Left, a[i]) · word(Right, b[i])` reduced modulo the
+    /// field polynomial.
     ///
     /// # Panics
     ///
     /// Panics if `a.len() != b.len()`.
-    pub fn dot<T>(self, a: &[T], b: &[T], word: impl Fn(&T) -> u64) -> u64 {
+    pub fn dot<T>(self, a: &[T], b: &[T], word: impl Fn(Side, &T) -> u64) -> u64 {
         assert_eq!(a.len(), b.len(), "WordDot::dot: length mismatch");
         #[cfg(target_arch = "x86_64")]
         if self.clmul {
@@ -415,14 +425,16 @@ impl WordDot {
             return unsafe { crate::x86::clmul::dot_barrett(a, b, self.modulus, word) };
         }
         let sum = a.iter().zip(b).fold(0u128, |sum, (x, y)| {
-            sum ^ crate::clmul_u64_scalar(word(x), word(y))
+            sum ^ crate::clmul_u64_scalar(word(Side::Left, x), word(Side::Right, y))
         });
         self.modulus.reduce_portable(sum)
     }
 
     /// Writes `out = A · rhs` for the CSR matrix `A` (`row_ptr`, `cols`,
     /// `values`) and the row-major `rhs` of `width` columns through `write`,
-    /// one reduction per output entry. An empty row writes zeros.
+    /// one reduction per output entry. An empty row writes zeros. `word` reads
+    /// the entries of `values` as [`Side::Left`] and of `rhs` as
+    /// [`Side::Right`].
     ///
     /// `A` has `row_ptr.len() - 1` rows; row `r` holds the entries
     /// `row_ptr[r]..row_ptr[r + 1]` of `cols` and `values`, which have equal
@@ -449,7 +461,7 @@ impl WordDot {
         rhs: &[T],
         width: usize,
         out: &mut [O],
-        word: impl Fn(&T) -> u64,
+        word: impl Fn(Side, &T) -> u64,
         mut write: impl FnMut(&mut O, u64),
     ) {
         let rows = row_ptr.len().saturating_sub(1);
@@ -484,9 +496,9 @@ impl WordDot {
             let range = bounds[0]..bounds[1];
             sums.fill(0);
             for (value, &col) in values[range.clone()].iter().zip(&cols[range]) {
-                let entry = word(value);
+                let entry = word(Side::Left, value);
                 for (sum, x) in sums.iter_mut().zip(&rhs[col * width..][..width]) {
-                    *sum ^= crate::clmul_u64_scalar(entry, word(x));
+                    *sum ^= crate::clmul_u64_scalar(entry, word(Side::Right, x));
                 }
             }
             for (cell, &sum) in dst.iter_mut().zip(&sums) {
@@ -571,7 +583,7 @@ mod tests {
                         sum ^ naive_mod(crate::clmul_u64_scalar(x, y), modulus, degree)
                     });
                     assert_eq!(
-                        dot.dot(&a[..n], &b[..n], |&x| x),
+                        dot.dot(&a[..n], &b[..n], |_, &x| x),
                         expected,
                         "degree {degree}, length {n}, clmul {}",
                         dot.is_clmul()
@@ -642,7 +654,7 @@ mod tests {
                         &rhs,
                         width,
                         &mut out,
-                        |&x| x,
+                        |_, &x| x,
                         |o, v| *o = v,
                     );
                     assert_eq!(out, expected, "degree {degree}, width {width}");

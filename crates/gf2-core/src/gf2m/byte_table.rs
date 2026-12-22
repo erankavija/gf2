@@ -651,11 +651,12 @@ pub const GF256_SCALAR_LANE: &str = "gf256-table-declined";
 ///    `u64`-backed word, which is `V::IS_U64` for the runtime-context element
 ///    and `N == 1` for the wide value.
 /// 3. `shared_field_context` returns `true`. The runtime-context element
-///    passes a pointer comparison of every operand's field handle against the
-///    coefficient's, which preserves the scalar path's field-context assertion
-///    semantics; the compile-time-configured wide value carries its field in
-///    its type and passes a constant `true`. It is evaluated only after the
-///    two cheap guards above pass, so a declined call pays nothing for it.
+///    passes a comparison of the operands' field handles, which leaves
+///    operands of several fields or policies to the scalar path and its
+///    field-context assertion; the compile-time-configured wide value
+///    carries its field in its type and passes a constant `true`. It is
+///    evaluated only after the two cheap guards above pass, so a declined
+///    call pays nothing for it.
 /// 4. The field permits tables. Forced scalar dispatch and
 ///    [`Prohibit`](crate::field::resources::Prohibit) exclude them on all carriers.
 ///

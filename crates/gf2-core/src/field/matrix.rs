@@ -909,10 +909,11 @@ impl<F: FiniteField> FieldMatrix<F> {
         if self.rows == 0 {
             return FieldVec::new();
         }
-        if let Some(context) = x.as_slice().first() {
+        if let (Some(left), Some(right)) = (self.as_data_slice().first(), x.as_slice().first()) {
             let mut y = Vec::new();
             for row in self.as_data_slice().chunks_exact(self.cols) {
-                let Some(sum) = F::try_one_handle_dot_product(context, row, x.as_slice()) else {
+                let Some(sum) = F::try_one_policy_dot_product(left, right, row, x.as_slice())
+                else {
                     break;
                 };
                 if y.is_empty() {

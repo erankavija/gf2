@@ -482,7 +482,7 @@ fn byte_hooks_validate_all_handles_before_binding() {
         ] {
             let x = field.element(2);
             let y = last.element(3);
-            // The AXPY and classical GEMM hooks require one shared descriptor.
+            // The classical GEMM hook requires one shared descriptor.
             let lane = if allowed { field.element(3) } else { y.clone() };
             with_gf256_classical_for_test(true, || {
                 let mut out = [field.zero()];

@@ -175,7 +175,8 @@ pub(crate) fn mixed_witness<'a, F: FiniteField>(
 }
 
 /// [`mixed_witness`] over the entries of `parts` in order, for operands
-/// stored contiguously.
+/// stored contiguously. Operands of one handle each are settled by their
+/// first entries.
 #[inline(always)]
 pub(crate) fn mixed_slices<F: FiniteField, const N: usize>(parts: [&[F]; N]) -> Option<&F> {
     #[cold]
@@ -187,9 +188,9 @@ pub(crate) fn mixed_slices<F: FiniteField, const N: usize>(parts: [&[F]; N]) -> 
     if F::zero_hint().is_some() {
         return None;
     }
-    let first = parts.iter().find_map(|part| part.first())?;
-    if parts.iter().all(|part| one_handle(first, part)) {
-        return None;
+    let uniform = |part: &&[F]| part.first().is_none_or(|first| one_handle(first, part));
+    if parts.iter().all(uniform) {
+        return mixed_witness(parts.into_iter().filter_map(<[F]>::first));
     }
     scan(parts)
 }

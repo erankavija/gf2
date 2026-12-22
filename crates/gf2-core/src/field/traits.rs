@@ -223,26 +223,45 @@ pub trait FiniteField:
         None
     }
 
-    /// The dot product of nonempty `a` and `b` when a table-free kernel
-    /// exists and every entry [shares the handle](Self::shares_handle) of
-    /// `context`. The kernel compares handles as it reads the entries, so the
-    /// caller needs no policy scan. `None` (the default) computes nothing
-    /// observable and leaves the scan and any field mismatch to the caller.
+    /// The dot product of nonempty `a` and `b` under the handle of `left` when
+    /// a table-free kernel exists and `left`, `right` and all entries belong to
+    /// one field under one policy. The kernel compares each entry of `a` with
+    /// `left` and of `b` with `right` as it reads them, so operands of one
+    /// handle each need no scan. `None` (the default) computes nothing
+    /// observable and leaves the policy resolution and any field mismatch to
+    /// the caller.
     #[doc(hidden)]
     #[inline]
-    fn try_one_handle_dot_product(context: &Self, a: &[Self], b: &[Self]) -> Option<Self> {
-        let _ = (context, a, b);
+    fn try_one_policy_dot_product(
+        left: &Self,
+        right: &Self,
+        a: &[Self],
+        b: &[Self],
+    ) -> Option<Self> {
+        let _ = (left, right, a, b);
         None
     }
 
-    /// Adds `src` to `dst`, or subtracts it, over a prefix whose entries all
-    /// share the handle of `dst[0]`, and returns its length. The operands have
-    /// equal length and the sums read no optional table. The caller resolves
-    /// the policies of both whole operands before it finishes the rest. Zero
-    /// (the default) leaves everything to the caller.
+    /// Computes `dst[i] += a · src[i]` when `dst`, `src` and `a` carry one
+    /// handle each, of one field and one policy, and returns whether it did.
+    /// Entries of `dst` keep their handle. `false` (the default) leaves `dst`
+    /// unchanged and the policy resolution to the caller.
     #[doc(hidden)]
     #[inline]
-    fn add_one_handle_prefix(dst: &mut [Self], src: &[Self], subtract: bool) -> usize {
+    fn try_one_policy_axpy(dst: &mut [Self], a: &Self, src: &[Self]) -> bool {
+        let _ = (dst, a, src);
+        false
+    }
+
+    /// Adds `src` to `dst`, or subtracts it, over a prefix in which `dst` and
+    /// `src` carry one handle each, of one field and one policy, and returns
+    /// its length. Entries of `dst` keep their handle. The operands have equal
+    /// length and the sums read no optional table. The caller resolves the
+    /// policies of both whole operands before it finishes the rest. Zero (the
+    /// default) leaves everything to the caller.
+    #[doc(hidden)]
+    #[inline]
+    fn add_one_policy_prefix(dst: &mut [Self], src: &[Self], subtract: bool) -> usize {
         let _ = (dst, src, subtract);
         0
     }

@@ -1,4 +1,4 @@
-//! Handle resolution of bulk operations with one differing entry.
+//! Handle resolution of bulk operations over several handles.
 
 use super::*;
 use crate::field::expr::Evaluate;
@@ -164,6 +164,84 @@ fn distinct_handles_of_one_policy_are_not_rebound() {
     }
 }
 
+/// The second operand comes whole from another handle of the field.
+#[test]
+fn operands_of_two_handles_resolve_as_one_field() {
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        for policy in [Ordinary, Prepare, Prohibit] {
+            for other in [Ordinary, Prepare, Prohibit] {
+                let (left, right) = (make(policy), make(other));
+                let winner = if policy.meet(other) == policy {
+                    &left
+                } else {
+                    &right
+                }
+                .zero();
+                let c = left.element(6);
+                for n in [1, 4, 63, 64, 65, 300] {
+                    let entry = |i: usize| (i % 250 + 1) as u64;
+                    let vector = |f: &Gf2mField, shift: usize| -> Vector {
+                        (0..n).map(|i| f.element(entry(i + shift))).collect()
+                    };
+                    let (a, b) = (vector(&left, 0), vector(&right, 100));
+                    let expected = operations(&a, &vector(&left, 100), &c);
+                    take_table_observations();
+                    let mixed = operations(&a, &b, &c);
+                    let counts = take_table_observations();
+                    if policy == Prohibit {
+                        assert_eq!(counts, Default::default(), "{n}");
+                    }
+                    for ((name, _, got), (_, _, expected)) in mixed.iter().zip(&expected) {
+                        assert_eq!(got, expected, "{name} {n}");
+                        // `scale` and `poly eval` read only the first operand.
+                        let only_left = matches!(*name, "scale" | "poly eval");
+                        let handle = if only_left { &c } else { &winner };
+                        assert!(got.iter().all(|v| same(v, handle)), "{name} {n}: handle");
+                    }
+                    // The scalar as the operand of the other handle.
+                    let scaled = a.scale(&right.element(6));
+                    assert_eq!(scaled, a.scale(&c));
+                    assert!(scaled.iter().all(|v| same(v, &winner)), "scale {n}: handle");
+                }
+            }
+        }
+    }
+}
+
+/// Operands of one policy need no second kernel run, whether their handles
+/// differ between the operands or within one.
+#[test]
+fn equal_policies_run_each_product_sum_once() {
+    use crate::gf2m::WORD_DOT_RUNS;
+
+    let [field, other] = [(); 2].map(|()| Gf2mField::new(16, 0x1100b));
+    for n in LENGTHS {
+        let whole = (0..n).map(|i| other.element(i as u64 + 1)).collect();
+        let first = operands(&field, &field, n, None).0;
+        for (a, b) in [
+            (first, whole),
+            operands(&field, &other, n, Some(n - 1)),
+            operands(&field, &other, n, Some(2 * n - 1)),
+        ] {
+            let row = FieldMatrix::from_row_major(1, n, a.clone());
+            let sparse = SparseFieldMatrix::from_dense(&row);
+            let runs = |run: &dyn Fn()| {
+                WORD_DOT_RUNS.set(0);
+                run();
+                WORD_DOT_RUNS.get()
+            };
+            assert_eq!(runs(&|| drop(a.dot_product(&b))), 1, "dot {n}");
+            assert_eq!(runs(&|| drop(row.matvec(&b))), 1, "matvec {n}");
+            assert_eq!(runs(&|| drop(sparse.matvec(&b))), 1, "spmv {n}");
+            let rhs = two_columns(&b);
+            assert_eq!(runs(&|| drop(sparse.matmat(&rhs))), 1, "spmm {n}");
+            // The batch kernel, where the host has one, is not counted.
+            assert!(runs(&|| drop(a.simd_dot_product(&b))) <= 1, "simd {n}");
+        }
+    }
+}
+
 #[test]
 fn empty_operands_need_no_witness() {
     let field = Gf2mField::gf256();
@@ -201,71 +279,91 @@ const FOREIGN_POLICIES: [(ResourcePolicy, ResourcePolicy); 5] = [
 fn a_foreign_entry_reaches_the_arithmetic() {
     for (policy, other) in FOREIGN_POLICIES {
         let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let second = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let strict = second.clone().with_resources(Prohibit);
         let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
         let c = field.element(6);
+        let check = |a: &Vector, b: &Vector, in_first: bool, at: &str| {
+            let n = a.len();
+            let row = |v: &Vector| FieldMatrix::from_row_major(1, n, v.clone());
+            let column = |v: &Vector| FieldMatrix::from_row_major(n, 1, v.clone());
+            let sparse = |m: FieldMatrix<Gf2mElement>| SparseFieldMatrix::from_dense(&m);
+            let poly = |v: &Vector| FieldPoly::new(v.as_slice().to_vec());
+            let both = || {
+                let rows = [a, b].map(|v| v.as_slice().to_vec()).concat();
+                FieldMatrix::from_row_major(2, n, rows.into())
+            };
+            let cases: [(&str, &dyn Fn()); 24] = [
+                ("simd dot", &|| drop(a.simd_dot_product(b))),
+                ("dot", &|| drop(a.dot_product(b))),
+                ("add", &|| drop(a.add_vec(b))),
+                ("sub", &|| drop(a.sub_vec(b))),
+                ("mul", &|| drop(a.mul_vec(b))),
+                ("axpy", &|| a.clone().axpy(&c, b)),
+                ("matvec", &|| drop(row(a).matvec(b))),
+                ("transposed matvec", &|| drop(column(a).matvec_transpose(b))),
+                ("matrix +", &|| {
+                    (&row(a) + &row(b)).evaluate_into(&mut row(a))
+                }),
+                ("eager matrix +", &|| drop(row(a) + row(b))),
+                ("matrix -", &|| drop(&row(a) - &row(b))),
+                ("matrix +=", &|| row(a).add_assign(&row(b))),
+                ("matrix -=", &|| row(a).sub_assign(&row(b))),
+                ("sparse matvec", &|| drop(sparse(row(a)).matvec(b))),
+                ("sparse transposed matvec", &|| {
+                    drop(sparse(column(a)).matvec_transpose(b))
+                }),
+                ("sparse matmat", &|| {
+                    drop(sparse(row(a)).matmat(&two_columns(b)))
+                }),
+                ("sparse matmul", &|| {
+                    drop(sparse(row(a)).matmul(&sparse(column(b))))
+                }),
+                ("poly +", &|| drop(&poly(a) + &poly(b))),
+                ("poly -", &|| drop(&poly(a) - &poly(b))),
+                ("poly *", &|| drop(&poly(a) * &poly(b))),
+                ("poly +=", &|| poly(a).add_assign(&poly(b))),
+                ("poly -=", &|| poly(a).sub_assign(&poly(b))),
+                ("axpy_row down", &|| both().axpy_row(1, 0, c.clone())),
+                ("axpy_row up", &|| both().axpy_row(0, 1, c.clone())),
+            ];
+            for (name, run) in cases {
+                assert!(rejects(run), "{name} {policy:?} {other:?} {at}");
+            }
+            // Operations on the first operand and a factor.
+            let scales: [(&str, &dyn Fn()); 6] = [
+                ("scale", &|| drop(a.scale(&c))),
+                ("matrix *=", &|| row(a).mul_assign(c.clone())),
+                ("matrix *= one", &|| row(a).mul_assign(field.one())),
+                ("scale_row", &|| row(a).scale_row(0, c.clone())),
+                ("axpy_row in place", &|| row(a).axpy_row(0, 0, c.clone())),
+                ("poly scale", &|| poly(a).scale(&c)),
+            ];
+            for (name, run) in scales {
+                assert_eq!(rejects(run), in_first, "{name} {policy:?} {at}");
+            }
+        };
         for n in LENGTHS {
-            for place in places(n) {
-                let (a, b) = operands(&field, &foreign, n, Some(place));
-                let row = |v: &Vector| FieldMatrix::from_row_major(1, n, v.clone());
-                let column = |v: &Vector| FieldMatrix::from_row_major(n, 1, v.clone());
-                let sparse = |m: FieldMatrix<Gf2mElement>| SparseFieldMatrix::from_dense(&m);
-                let poly = |v: &Vector| FieldPoly::new(v.as_slice().to_vec());
-                let both = || {
-                    let rows = [&a, &b].map(|v| v.as_slice().to_vec()).concat();
-                    FieldMatrix::from_row_major(2, n, rows.into())
-                };
-                let cases: [(&str, &dyn Fn()); 23] = [
-                    ("dot", &|| drop(a.dot_product(&b))),
-                    ("add", &|| drop(a.add_vec(&b))),
-                    ("sub", &|| drop(a.sub_vec(&b))),
-                    ("mul", &|| drop(a.mul_vec(&b))),
-                    ("axpy", &|| a.clone().axpy(&c, &b)),
-                    ("matvec", &|| drop(row(&a).matvec(&b))),
-                    ("transposed matvec", &|| {
-                        drop(column(&a).matvec_transpose(&b))
-                    }),
-                    ("matrix +", &|| {
-                        (&row(&a) + &row(&b)).evaluate_into(&mut row(&a))
-                    }),
-                    ("eager matrix +", &|| drop(row(&a) + row(&b))),
-                    ("matrix -", &|| drop(&row(&a) - &row(&b))),
-                    ("matrix +=", &|| row(&a).add_assign(&row(&b))),
-                    ("matrix -=", &|| row(&a).sub_assign(&row(&b))),
-                    ("sparse matvec", &|| drop(sparse(row(&a)).matvec(&b))),
-                    ("sparse transposed matvec", &|| {
-                        drop(sparse(column(&a)).matvec_transpose(&b))
-                    }),
-                    ("sparse matmat", &|| {
-                        drop(sparse(row(&a)).matmat(&two_columns(&b)))
-                    }),
-                    ("sparse matmul", &|| {
-                        drop(sparse(row(&a)).matmul(&sparse(column(&b))))
-                    }),
-                    ("poly +", &|| drop(&poly(&a) + &poly(&b))),
-                    ("poly -", &|| drop(&poly(&a) - &poly(&b))),
-                    ("poly *", &|| drop(&poly(&a) * &poly(&b))),
-                    ("poly +=", &|| poly(&a).add_assign(&poly(&b))),
-                    ("poly -=", &|| poly(&a).sub_assign(&poly(&b))),
-                    ("axpy_row down", &|| both().axpy_row(1, 0, c.clone())),
-                    ("axpy_row up", &|| both().axpy_row(0, 1, c.clone())),
-                ];
-                for (name, run) in cases {
-                    assert!(rejects(run), "{name} {policy:?} {other:?} {n} {place}");
-                }
-                // Operations on the first operand and a factor.
-                let scales: [(&str, &dyn Fn()); 6] = [
-                    ("scale", &|| drop(a.scale(&c))),
-                    ("matrix *=", &|| row(&a).mul_assign(c.clone())),
-                    ("matrix *= one", &|| row(&a).mul_assign(field.one())),
-                    ("scale_row", &|| row(&a).scale_row(0, c.clone())),
-                    ("axpy_row in place", &|| row(&a).axpy_row(0, 0, c.clone())),
-                    ("poly scale", &|| poly(&a).scale(&c)),
-                ];
-                for (name, run) in scales {
-                    assert_eq!(rejects(run), place < n, "{name} {policy:?} {n} {place}");
+            // The second operand shares the first one's handle, or has its own
+            // of the same or a stricter policy.
+            for right in [&field, &second, &strict] {
+                for place in places(n) {
+                    let entry = |i: usize| {
+                        let home = if i < n { &field } else { right };
+                        let handle = if i == place { &foreign } else { home };
+                        handle.element((i % n + 1 + 100 * (i / n)) as u64)
+                    };
+                    let (a, b) = ((0..n).map(entry).collect(), (n..2 * n).map(entry).collect());
+                    check(&a, &b, place < n, &format!("{n} {place}"));
                 }
             }
             let (a, b) = operands(&field, &field, n, None);
+            check(
+                &a,
+                &operands(&foreign, &foreign, n, None).1,
+                false,
+                &format!("{n} whole"),
+            );
             let c = foreign.element(6);
             assert!(rejects(&|| drop(a.scale(&c))), "foreign factor {n}");
             assert!(rejects(&|| a.clone().axpy(&c, &b)), "foreign factor {n}");

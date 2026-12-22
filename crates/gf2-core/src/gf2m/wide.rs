@@ -493,7 +493,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg,
             rhs,
             width,
             out,
-            |x| x.words[0],
+            |_, x| x.words[0],
             |cell, value| *cell = Self::from_u64(value),
         );
         true
@@ -966,7 +966,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
     }
 
     fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], _zero: &Self) -> Option<Self> {
-        let value = Self::word_dot()?.dot(a, b, |x| x.words[0]);
+        let value = Self::word_dot()?.dot(a, b, |_, x| x.words[0]);
         Some(Self::from_u64(value))
     }
 

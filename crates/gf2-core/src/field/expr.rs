@@ -1538,7 +1538,7 @@ pub(crate) fn sub_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
 }
 
 fn assign_entries<F: FiniteField>(dst: &mut [F], src: &[F], subtract: bool) {
-    let done = F::add_one_handle_prefix(dst, src, subtract);
+    let done = F::add_one_policy_prefix(dst, src, subtract);
     if done == dst.len() {
         return;
     }

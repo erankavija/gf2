@@ -21,7 +21,7 @@ use super::barrett::BarrettReducerWide;
 use super::uint_ext::UintExt;
 use super::wide::mul_with_wide_reducer;
 use crate::field::extension::FieldId;
-use crate::field::resources::{BinaryLogs, Resolution, ResourcePolicy};
+use crate::field::resources::{one_handle, BinaryLogs, Resolution, ResourcePolicy};
 
 /// Builds inverse discrete-log and generator-power maps for a dense encoding
 /// of a field of order `2..=65536`, with zero and one encoded as 0 and 1.
@@ -845,6 +845,51 @@ impl<V: UintExt> Gf2mElement_<V> {
         Arc::ptr_eq(&self.params, &rhs.params) || same_params(&self.params, &rhs.params)
     }
 
+    /// Whether results of this element's handle and of `rhs`'s agree in field,
+    /// policy and [scalar request](Gf2mField_::with_scalar_dispatch), so that
+    /// either handle may carry a result of both.
+    #[inline(always)]
+    fn interchangeable(&self, rhs: &Self) -> bool {
+        Arc::ptr_eq(&self.params, &rhs.params)
+            || self.params.policy == rhs.params.policy
+                && self.params.scalar_dispatch() == rhs.params.scalar_dispatch()
+                && same_params(&self.params, &rhs.params)
+    }
+
+    /// Outlined to leave the registers of a product sum to its kernel.
+    #[cold]
+    #[inline(never)]
+    fn interchangeable_with_all(&self, a: &[Self], b: &[Self]) -> bool {
+        a.iter().chain(b).all(|x| self.interchangeable(x))
+    }
+
+    /// Whether each part carries one handle, and this element's is
+    /// [interchangeable](Self::interchangeable) with it.
+    #[inline(always)]
+    fn shares_policy_with(&self, parts: [&[Self]; 2]) -> bool {
+        parts.iter().all(|part| {
+            part.first()
+                .is_none_or(|first| self.interchangeable(first) && one_handle(first, part))
+        })
+    }
+
+    /// The handle resolved from `self` followed by the other operands of a
+    /// product.
+    ///
+    /// # Panics
+    ///
+    /// Panics when an operand belongs to another field, as a product would.
+    #[inline(always)]
+    pub(crate) fn resolved_operands<'a>(
+        &'a self,
+        others: impl IntoIterator<Item = &'a Self>,
+    ) -> &'a Self {
+        others.into_iter().fold(self, |winner, x| {
+            winner.word_operand(x);
+            winner.resolved(x)
+        })
+    }
+
     /// Called only after checking field compatibility.
     #[inline]
     fn resolved<'a>(&'a self, rhs: &'a Self) -> &'a Self {
@@ -1629,16 +1674,14 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// that selects this lane; it declines when the operands do not all share
     /// the coefficient's field context, so a mixed-context call reaches the
     /// caller's scalar loop and its field-context assertion.
+    /// Takes operands of one handle each, of one field and one policy.
     fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             a.params.m,
             V::IS_U64,
             (a.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
             a.params.byte_permit(),
-            || {
-                y.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
-                    && x.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
-            },
+            || a.shares_policy_with([&*y, x]),
         ) else {
             return false;
         };
@@ -1786,24 +1829,43 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         )))
     }
 
-    /// The word sum reads no table, so a foreign handle only discards it.
-    fn try_one_handle_dot_product(context: &Self, a: &[Self], b: &[Self]) -> Option<Self> {
-        let differs = std::cell::Cell::new(0);
-        let word = |x: &Self| context.compared_word(x, &differs);
-        let value = context.word_dot()?.dot(a, b, word);
-        (differs.get() == 0).then(|| context.with_word(value))
+    /// The word sum reads no table, so it runs while the handles are compared.
+    fn try_one_policy_dot_product(
+        left: &Self,
+        right: &Self,
+        a: &[Self],
+        b: &[Self],
+    ) -> Option<Self> {
+        if !left.interchangeable(right) {
+            return None;
+        }
+        let handles = OperandHandles::of(left, right);
+        let value = left.word_dot()?.dot(a, b, |side, x| handles.word(side, x));
+        (handles.matched() || left.interchangeable_with_all(a, b)).then(|| left.with_word(value))
     }
 
-    fn add_one_handle_prefix(dst: &mut [Self], src: &[Self], _subtract: bool) -> usize {
+    fn try_one_policy_axpy(dst: &mut [Self], a: &Self, src: &[Self]) -> bool {
+        let one_policy = a.shares_policy_with([&*dst, src]);
+        if one_policy {
+            let scalar_only = a.params.scalar_dispatch();
+            for (y, x) in dst.iter_mut().zip(src) {
+                y.value ^= a.product(a.value, x.value, scalar_only).value;
+            }
+        }
+        one_policy
+    }
+
+    fn add_one_policy_prefix(dst: &mut [Self], src: &[Self], _subtract: bool) -> usize {
         // XORs a block after comparing all its handles.
         #[inline(always)]
         fn add_block<V: UintExt>(
             first: &Gf2mElement_<V>,
+            src_first: &Gf2mElement_<V>,
             dst: &mut [Gf2mElement_<V>],
             src: &[Gf2mElement_<V>],
         ) -> bool {
             let differs = dst.iter().zip(src).fold(0, |d, (x, y)| {
-                d | first.handle_difference(x) | first.handle_difference(y)
+                d | first.handle_difference(x) | src_first.handle_difference(y)
             });
             if differs == 0 {
                 for (x, y) in dst.iter_mut().zip(src) {
@@ -1813,18 +1875,21 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             differs == 0
         }
 
-        let Some(first) = dst.first().cloned() else {
+        let (Some(first), Some(src_first)) = (dst.first().cloned(), src.first()) else {
             return 0;
         };
+        if !first.interchangeable(src_first) {
+            return 0;
+        }
         let (blocks, tail) = dst.as_chunks_mut::<8>();
         let (src_blocks, src_tail) = src.as_chunks::<8>();
         for (i, (x, y)) in blocks.iter_mut().zip(src_blocks).enumerate() {
-            if !add_block(&first, x, y) {
+            if !add_block(&first, src_first, x, y) {
                 return 8 * i;
             }
         }
         let done = 8 * blocks.len();
-        done + if add_block(&first, tail, src_tail) {
+        done + if add_block(&first, src_first, tail, src_tail) {
             tail.len()
         } else {
             0
@@ -1834,7 +1899,9 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     /// Takes the field of the first operand, or of `zero` for empty input.
     fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], zero: &Self) -> Option<Self> {
         let context = a.first().unwrap_or(zero);
-        let value = context.word_dot()?.dot(a, b, |x| context.word_operand(x));
+        let value = context
+            .word_dot()?
+            .dot(a, b, |_, x| context.word_operand(x));
         Some(context.with_word(value))
     }
 
@@ -1909,24 +1976,32 @@ impl<V: UintExt> Gf2mElement_<V> {
             return false;
         }
         let write = |cell: &mut Self, value| cell.value = V::from_u64(value);
-        // One handle settles the policy and the lane. The sums read no
-        // table, so they run while the handles are compared; the resolved
-        // run below replaces every cell after a mismatch.
-        if let Some((first, dot)) = values.first().and_then(|v| Some((v, v.word_dot()?))) {
-            first.bind_cells(out);
-            let differs = std::cell::Cell::new(0);
-            let word = |x: &Self| first.compared_word(x, &differs);
-            dot.csr(row_ptr, cols, values, rhs, width, out, word, write);
-            if differs.get() == 0 {
-                return true;
+        // The sums read no table, so they run while the handles of each
+        // operand are compared with its first participant.
+        let mut computed = None;
+        if let (Some(left), Some(&col)) = (values.first(), cols.first()) {
+            let right = &rhs[col * width];
+            if let Some(dot) = left.word_dot().filter(|_| left.interchangeable(right)) {
+                left.bind_cells(out);
+                let handles = OperandHandles::of(left, right);
+                let word = |side, x: &Self| handles.word(side, x);
+                dot.csr(row_ptr, cols, values, rhs, width, out, word, write);
+                if handles.matched() {
+                    return true;
+                }
+                computed = Some(left);
             }
         }
         let mut witness = crate::field::resources::PolicyWitness::new();
         let mut scalar_only = false;
         crate::field::sparse_matrix::visit_csr_dense_participants(values, cols, rhs, width, |v| {
             scalar_only |= v.params.scalar_dispatch();
+            computed = computed.filter(|left| left.interchangeable(v));
             witness.push::<Self>(v);
         });
+        if computed.is_some() {
+            return true;
+        }
         let winner = witness.winner().copied().unwrap_or(&context).clone();
         // Without participants the destination makes the request.
         scalar_only |= winner.params.scalar_dispatch();
@@ -1934,7 +2009,7 @@ impl<V: UintExt> Gf2mElement_<V> {
             return false;
         };
         winner.bind_cells(out);
-        let word = |x: &Self| winner.word_operand(x);
+        let word = |_, x: &Self| winner.word_operand(x);
         super::word_dot(modulus, scalar_only)
             .csr(row_ptr, cols, values, rhs, width, out, word, write);
         true
@@ -1949,19 +2024,54 @@ impl<V: UintExt> Gf2mElement_<V> {
         }
     }
 
-    /// The word of `x`, recording in `differs` whether `x` carries another
-    /// handle. The caller discards a sum with a nonzero record.
+    /// The address identifying this element's handle.
     #[inline(always)]
-    fn compared_word(&self, x: &Self, differs: &std::cell::Cell<usize>) -> u64 {
-        differs.set(differs.get() | self.handle_difference(x));
-        x.value.as_u64_truncated()
+    fn handle(&self) -> usize {
+        Arc::as_ptr(&self.params) as usize
     }
 
     /// Zero exactly when both elements carry one handle. Differences combine
     /// by OR, which vectorizes with the loop that reads the values.
     #[inline(always)]
     pub(crate) fn handle_difference(&self, other: &Self) -> usize {
-        Arc::as_ptr(&self.params) as usize ^ Arc::as_ptr(&other.params) as usize
+        other.handle().wrapping_sub(self.handle())
+    }
+}
+
+/// The handles of the two operands of a product sum, and a record of the
+/// entries that carry another one. One struct, so that a kernel loop holds a
+/// single address and can keep the fields in registers. The handles are
+/// negated, which leaves the loop one addition per comparison.
+struct OperandHandles {
+    left: usize,
+    right: usize,
+    differs: std::cell::Cell<usize>,
+}
+
+impl OperandHandles {
+    fn of<V: UintExt>(left: &Gf2mElement_<V>, right: &Gf2mElement_<V>) -> Self {
+        Self {
+            left: left.handle().wrapping_neg(),
+            right: right.handle().wrapping_neg(),
+            differs: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The word of an entry of the operand `side`, whose handle is compared.
+    #[inline(always)]
+    fn word<V: UintExt>(&self, side: simd_word::Side, x: &Gf2mElement_<V>) -> u64 {
+        let negated = match side {
+            simd_word::Side::Left => self.left,
+            simd_word::Side::Right => self.right,
+        };
+        self.differs
+            .set(self.differs.get() | x.handle().wrapping_add(negated));
+        x.value.as_u64_truncated()
+    }
+
+    /// Whether every entry read so far carries the handle of its operand.
+    fn matched(&self) -> bool {
+        self.differs.get() == 0
     }
 }
 
