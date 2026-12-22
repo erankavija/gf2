@@ -592,3 +592,52 @@ fn dense_product_sums_take_the_lane_of_the_resolved_handle() {
         assert_eq!(run(a, b, &strict), host);
     }
 }
+
+#[test]
+fn owned_and_borrowed_scalar_forms_resolve_alike() {
+    /// The three ownership forms of `*`, `+` and `-`, in that order.
+    fn forms(a: &Gf2mElement, b: &Gf2mElement) -> Vec<Box<dyn Fn() -> Gf2mElement>> {
+        macro_rules! forms {
+            ($($op:tt)*) => {
+                vec![$(
+                    { let (a, b) = (a.clone(), b.clone()); Box::new(move || &a $op &b) as Box<_> },
+                    { let (a, b) = (a.clone(), b.clone()); Box::new(move || a.clone() $op &b) },
+                    { let (a, b) = (a.clone(), b.clone()); Box::new(move || a.clone() $op b.clone()) },
+                )*]
+            };
+        }
+        forms!(* + -)
+    }
+
+    let policies = [Ordinary, Prepare, Prohibit];
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        let foreign = Gf2mField::new(degree, if degree == 8 { 0x12b } else { 0x1002d });
+        for policy in policies {
+            let left = make(policy);
+            let rights = policies.map(make);
+            for right in rights.iter().chain([&left]) {
+                for (x, y) in [(6, 45), (0, 45), (6, 0)] {
+                    let (a, b) = (left.element(x), right.element(y));
+                    let expected = [&a * &left.element(y), left.element(x ^ y)];
+                    let winner = if policy.meet(b.resource_policy()) == policy {
+                        &a
+                    } else {
+                        &b
+                    };
+                    for (i, form) in forms(&a, &b).iter().enumerate() {
+                        let got = form();
+                        assert_eq!(got, expected[usize::from(i >= 3)], "form {i}");
+                        assert!(same(&got, winner), "form {i}: handle");
+                    }
+                }
+            }
+            let (own, other) = (left.element(6), foreign.element(6));
+            for (a, b) in [(&own, &other), (&other, &own)] {
+                for (i, form) in forms(a, b).iter().enumerate() {
+                    assert!(catch_unwind(AssertUnwindSafe(form)).is_err(), "form {i}");
+                }
+            }
+        }
+    }
+}

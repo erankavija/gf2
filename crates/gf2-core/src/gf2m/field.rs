@@ -1126,8 +1126,14 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
 impl<V: UintExt> Gf2mElement_<V> {
     #[inline]
     fn product(&self, left: V, right: V, scalar_only: bool) -> Self {
+        self.with_raw_value(self.product_value(left, right, scalar_only))
+    }
+
+    /// The value of a product over this handle's field and policy.
+    #[inline]
+    fn product_value(&self, left: V, right: V, scalar_only: bool) -> V {
         if left.is_zero() || right.is_zero() {
-            return self.with_raw_value(V::ZERO);
+            return V::ZERO;
         }
 
         // Priority 1: table-based multiplication.
@@ -1137,17 +1143,17 @@ impl<V: UintExt> Gf2mElement_<V> {
             let order = exp_table.len();
             let log_result = (log_a + log_b) % order;
 
-            return self.with_raw_value(V::from_u16(exp_table[log_result]));
+            return V::from_u16(exp_table[log_result]);
         }
 
         #[cfg(all(feature = "simd", any(test, feature = "test-support")))]
         if scalar_only && V::IS_U64 {
-            return self.with_raw_value(Gf2mField_::<V>::mul_raw(
+            return Gf2mField_::<V>::mul_raw(
                 left,
                 right,
                 self.params.m,
                 self.params.primitive_poly,
-            ));
+            );
         }
 
         // Priority 2a: all-in-one PCLMULQDQ + Barrett kernel (3 clmul ops in one
@@ -1164,7 +1170,7 @@ impl<V: UintExt> Gf2mElement_<V> {
                 barrett.modulus() as u64,
                 barrett.degree(),
             );
-            return self.with_raw_value(V::from_u64(result));
+            return V::from_u64(result);
         }
 
         // Priority 2b: Split PCLMULQDQ raw clmul + Barrett reduction (fallback
@@ -1175,7 +1181,7 @@ impl<V: UintExt> Gf2mElement_<V> {
         {
             let product = clmul_fn(left.as_u64_truncated(), right.as_u64_truncated());
             let result = barrett.reduce_with_clmul(product, clmul_fn);
-            return self.with_raw_value(V::from_u64(result));
+            return V::from_u64(result);
         }
 
         // Priority 3: SIMD combined mul+reduce.
@@ -1187,7 +1193,7 @@ impl<V: UintExt> Gf2mElement_<V> {
                 self.params.m,
                 self.params.primitive_poly.as_u64_truncated(),
             );
-            return self.with_raw_value(V::from_u64(result));
+            return V::from_u64(result);
         }
 
         let wide_reducer = self
@@ -1195,15 +1201,13 @@ impl<V: UintExt> Gf2mElement_<V> {
             .wide_reducer
             .as_ref()
             .filter(|_| V::BITS == u128::BITS);
-        let result = if let Some(reducer) = wide_reducer {
+        if let Some(reducer) = wide_reducer {
             let [lo, hi] =
                 mul_with_wide_reducer(reducer, &wide_words(left), &wide_words(right), scalar_only);
             V::from_u64(lo) | (V::from_u64(hi) << u64::BITS)
         } else {
             Gf2mField_::<V>::mul_raw(left, right, self.params.m, self.params.primitive_poly)
-        };
-
-        self.with_raw_value(result)
+        }
     }
 }
 
@@ -1219,7 +1223,7 @@ impl<V: UintExt> Mul for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
     fn mul(self, rhs: Self) -> Self::Output {
-        &self * &rhs
+        self * &rhs
     }
 }
 
@@ -1331,8 +1335,13 @@ impl<V: UintExt> Sub<&Gf2mElement_<V>> for Gf2mElement_<V> {
 impl<V: UintExt> Mul<&Gf2mElement_<V>> for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    fn mul(self, rhs: &Gf2mElement_<V>) -> Self::Output {
-        &self * rhs
+    /// The product keeps the handle of `self` when `rhs` shares it.
+    fn mul(mut self, rhs: &Gf2mElement_<V>) -> Self::Output {
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            return &self * rhs;
+        }
+        self.value = self.product_value(self.value, rhs.value, self.params.scalar_dispatch());
+        self
     }
 }
 
@@ -1849,7 +1858,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         if one_policy {
             let scalar_only = a.params.scalar_dispatch();
             for (y, x) in dst.iter_mut().zip(src) {
-                y.value ^= a.product(a.value, x.value, scalar_only).value;
+                y.value ^= a.product_value(a.value, x.value, scalar_only);
             }
         }
         one_policy
@@ -2032,7 +2041,7 @@ impl<V: UintExt> Gf2mElement_<V> {
         }
         let scalar_only = winner.params.scalar_dispatch();
         a.iter().zip(b).fold(winner.zero_like(), |mut sum, (x, y)| {
-            sum.value ^= winner.product(x.value, y.value, scalar_only).value;
+            sum.value ^= winner.product_value(x.value, y.value, scalar_only);
             sum
         })
     }
