@@ -12,6 +12,7 @@ use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::str::FromStr;
 use std::time::Instant;
 
 use binpoly_compare::{
@@ -57,11 +58,39 @@ enum Phase {
     Timed,
 }
 
+/// How a run's times are labelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Mode {
+    Window,
+    Indication,
+}
+
+impl Mode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Mode::Window => "window",
+            Mode::Indication => "indication",
+        }
+    }
+}
+
+impl FromStr for Mode {
+    type Err = String;
+
+    fn from_str(text: &str) -> std::result::Result<Self, String> {
+        [Mode::Window, Mode::Indication]
+            .into_iter()
+            .find(|mode| mode.as_str() == text)
+            .ok_or_else(|| format!("unknown mode {text}"))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 enum Event {
     Run {
-        mode: String,
+        mode: Mode,
         record: Box<RunRecord>,
         configuration: Value,
     },
@@ -98,8 +127,7 @@ struct Options {
     qualify: Vec<usize>,
     seed: u64,
     check: bool,
-    /// The label of the run event: `window` or `indication`.
-    mode: String,
+    mode: Mode,
 }
 
 fn options(args: &[String]) -> Result<Options> {
@@ -151,11 +179,10 @@ fn options(args: &[String]) -> Result<Options> {
     if rounds == 0 || qualify.contains(&0) {
         return Err("rounds and qualification orders must be positive".into());
     }
-    let mode = match values.get("--mode").copied() {
-        Some(mode @ ("window" | "indication")) => mode,
-        Some(other) => return Err(format!("unknown mode {other}").into()),
+    let mode = match values.get("--mode") {
+        Some(mode) => mode.parse()?,
         // A check logs no time.
-        None if check => "indication",
+        None if check => Mode::Indication,
         None => return Err("a timed run needs --mode window|indication".into()),
     };
     Ok(Options {
@@ -171,7 +198,7 @@ fn options(args: &[String]) -> Result<Options> {
         qualify,
         seed: get("--seed", "12345").parse()?,
         check,
-        mode: mode.to_owned(),
+        mode,
     })
 }
 
@@ -457,7 +484,15 @@ impl Unit {
                 timed.retain(|&i| i == 0 || keep.contains(self.runners[i].name.as_str()));
             }
             for index in rotation(&timed, round) {
-                self.ensure(Phase::Timed, n, index, round, &fixture, Some(&anchor))?;
+                let gf2 = self.ensure(Phase::Timed, n, index, round, &fixture, Some(&anchor))?;
+                if index == 0 && gf2.is_none() {
+                    let key = (Phase::Timed, n, GF2.to_owned(), round);
+                    return Err(format!(
+                        "gf2 failed at order {n} in timed round {round}: {}",
+                        status(&self.calls[&key].0)
+                    )
+                    .into());
+                }
             }
         }
         self.consensus(Phase::Timed, n)?;
@@ -618,10 +653,19 @@ fn run(args: &[String]) -> Result<()> {
     for event in ExecutionLog::read::<Event>(&log_path)? {
         match event {
             Event::Run {
-                record: earlier, ..
-            } if earlier.identity != record.identity => {
+                mode,
+                record: earlier,
+                ..
+            } => {
+                let other = if earlier.identity != record.identity {
+                    "another identity".to_owned()
+                } else if mode != options.mode {
+                    format!("mode {}", mode.as_str())
+                } else {
+                    continue;
+                };
                 return Err(format!(
-                    "{} holds a run of another identity; use a new output directory",
+                    "{} holds a run of {other}; use a new output directory",
                     log_path.display()
                 )
                 .into());
@@ -645,11 +689,11 @@ fn run(args: &[String]) -> Result<()> {
     eprintln!(
         "host {} {} log {}",
         fs::read_to_string("/proc/sys/kernel/hostname")?.trim(),
-        options.mode,
+        options.mode.as_str(),
         log_path.display()
     );
     log.append(&Event::Run {
-        mode: options.mode.clone(),
+        mode: options.mode,
         record: Box::new(record),
         configuration,
     })?;

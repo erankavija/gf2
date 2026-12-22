@@ -69,8 +69,8 @@ input as `const`, and GAP's input matrix is immutable. Every arm runs with
    denominator is the reference with the smallest median, and the printed ratio
    is gf2's median divided by it.
 
-A unit fails when gf2 fails at any order. It also fails when no reference
-matches gf2 but two references agree with each other.
+A unit fails when gf2 fails at any order or in any round. It also fails when no
+reference matches gf2 but two references agree with each other.
 
 `--check` runs one round, logs no times and prints outcomes only. Use it to
 check correctness. A timed run needs `--mode window` or `--mode indication`.
@@ -88,7 +88,8 @@ version text and the stage's `build-options.txt`. A `call` event records the pha
 time and coefficient digest. gf2's coefficients are kept in full. A `unit`
 event carries the medians, the denominator and the ratio. A rerun into the
 same directory skips the calls already logged and refuses a log of another
-run identity.
+run identity or mode. `--check` is part of the identity, so a check and a timed
+run take separate directories.
 
 ## Running
 
