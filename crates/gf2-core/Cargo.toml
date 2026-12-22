@@ -76,7 +76,10 @@ tuning-profile = ["dep:serde", "dep:serde_json", "dep:sha2"]
 # Exposes the canonical field axiom test harness (`field::axiom_tests`) to
 # integration tests, benchmarks, and downstream crates. Off by default; gets
 # auto-enabled under `cargo test` via the self-dev-dependency above.
-test-support = ["rand", "dep:proptest", "test-scratch", "dep:num-bigint"]
+test-support = ["rand", "bench-seed", "dep:proptest", "test-scratch", "dep:num-bigint"]
+# The seeded input generator `bench_seed` alone, for executables that time the
+# library without the observation stores and route overrides of `test-support`.
+bench-seed = ["rand"]
 # Scratch alone is shared with the tuning tools.
 test-scratch = ["dep:tempfile", "dep:rustix"]
 

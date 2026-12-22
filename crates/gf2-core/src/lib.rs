@@ -47,7 +47,7 @@ pub mod tuning;
 
 pub mod rng;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(any(test, feature = "bench-seed"))]
 pub mod bench_seed;
 
 #[cfg(feature = "test-support")]
