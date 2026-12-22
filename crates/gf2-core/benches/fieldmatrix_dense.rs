@@ -102,6 +102,8 @@ enum Operation {
     /// `trsm_lower` with a stored unit diagonal and one right-hand side. Each
     /// solve in one timed call takes the solution of the one before.
     TrsmLowerVec,
+    /// The product of a dense matrix and a vector.
+    Matvec,
 }
 
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
@@ -128,9 +130,9 @@ const OPERATIONS: &[Entry] = &[
     (Operation::Rref, "rref", None, COMPILED_BYTE),
     (Operation::RrefWithTransform, "rref-with-transform", None, &[]),
     (Operation::Invert, "invert", None, COMPILED),
-    (Operation::Solve, "solve", Some(RHS_SALT), &["byte-0x11d"]),
-    (Operation::Charpoly, "charpoly", None, &[]),
-    (Operation::Minpoly, "minpoly", None, &[]),
+    (Operation::Solve, "solve", Some(RHS_SALT), &["prime", "byte-0x11d"]),
+    (Operation::Charpoly, "charpoly", None, &["prime"]),
+    (Operation::Minpoly, "minpoly", None, &["prime"]),
     (Operation::Fgemm, "fgemm", Some(PRODUCT_SALT),
         &["prime", "runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"]),
     (Operation::Construct, "construct", None, &[]),
@@ -142,7 +144,7 @@ const OPERATIONS: &[Entry] = &[
 const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::TrtriUpper, "trtri-upper", None, COMPILED),
     (Operation::TrtriLower, "trtri-lower", None, COMPILED),
-    (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT), RUNTIME),
+    (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT), PRIME_RUNTIME),
     (Operation::TrmmUpper, "trmm-upper", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Trtrm, "trtrm", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Dot, "dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
@@ -164,6 +166,7 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::PolyAdd, "poly-add", Some(PRODUCT_SALT), RUNTIME),
     (Operation::DiagUpdate, "diag-update", Some(PRODUCT_SALT), RUNTIME),
     (Operation::TrsmLowerVec, "trsm-lower-vec", Some(PRODUCT_SALT), RUNTIME),
+    (Operation::Matvec, "matvec", Some(PRODUCT_SALT), &["prime"]),
 ];
 
 fn operations() -> impl Iterator<Item = &'static Entry> {
@@ -196,13 +199,13 @@ impl Operation {
     }
 
     /// The element operations of one call at order `n`, for the operations
-    /// that `Cell::repeated` runs over a runtime field.
+    /// that `Cell::repeated` runs.
     fn repeated_work(self, n: usize) -> Option<usize> {
         match self {
             Self::Dot | Self::Axpy | Self::Scale | Self::SimdDot | Self::PolyAdd => Some(n),
             Self::SparseMatvec | Self::SparseTmatvec => Some(ROW_WEIGHT * n),
             Self::SparseMatmul => Some(ROW_WEIGHT * ROW_WEIGHT * n),
-            Self::MatAdd | Self::MatAddAssign | Self::PolyMul => Some(n * n),
+            Self::MatAdd | Self::MatAddAssign | Self::PolyMul | Self::Matvec => Some(n * n),
             // Makes the repeat count odd at orders 8 and 64. A unit triangle
             // over GF(2^m) has a power of two as its multiplicative order, so
             // an even chain of solves could return its input.
@@ -617,7 +620,7 @@ impl Cell<'_> {
         let work = self.operation.repeated_work(self.order).unwrap();
         let repeats = (REPEATED_WORK / work).max(1);
         let scope = format!(
-            "{repeats} runs of the operation, each with its result drop, \
+            "the operation {repeats} times, each with its result drop, \
              without setup and operand clones"
         );
         request.run_scoped(&scope, inputs, setup, |operands| {
@@ -838,7 +841,8 @@ impl Cell<'_> {
         }
     }
 
-    /// Runs the operation once per timed call.
+    /// Runs the operation once per timed call, except for `matvec`, which
+    /// repeats when short.
     fn guard<F: FiniteField>(
         &self,
         carrier: &str,
@@ -892,6 +896,28 @@ impl Cell<'_> {
                 |_| (),
                 |(a, rhs), ()| a.solve(rhs),
                 |x| x.into(),
+                residue,
+            ),
+            Operation::Charpoly | Operation::Minpoly => self.single(
+                inputs,
+                matrix,
+                |_| (),
+                |a, ()| {
+                    Some(match self.operation {
+                        Operation::Charpoly => a.charpoly(),
+                        _ => a.minpoly(),
+                    })
+                },
+                |polynomial| polynomial.iter().cloned().collect(),
+                residue,
+            ),
+            Operation::Matvec => repeated!(
+                self,
+                inputs,
+                || (matrix(), short_filled(&fill, n, seed_b.unwrap())),
+                |_| (),
+                |(a, x), _| a.matvec(x),
+                |y, ()| y.into(),
                 residue,
             ),
             Operation::Inverse => self.single(

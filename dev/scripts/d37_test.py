@@ -484,6 +484,14 @@ PAIR_OPERATIONS = [
     for ops, orders in ((("dot", "simd-dot", "axpy"), (4, 256)),
                         (("mat-add-assign", "sparse-matvec"), (64,)), (("fgemm",), (8,)))
     for op in ops for n in orders]
+# Prime-field operations of the dense layer, at the default routes.
+PRIME_OPERATIONS = [
+    *(dense_row(op, p, f"Fp<{p}>", 256) for op in ("charpoly", "minpoly") for p in ("7", "251")),
+    *(dense_row(op, p, f"Fp<{p}>", 256, salt=salt)
+      for op, salt in (("solve", RHS_SALT), ("trsm-upper", PRODUCT_SALT)) for p in ("251", "65521")),
+    *(dense_row("matvec", p, f"Fp<{p}>", n, salt=PRODUCT_SALT) for p in ("7", "251") for n in (64, 1024)),
+]
+UNIT_ROWS = DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
 
 
 def cargo_messages(paths, features=("bench-seed", "rand"), kernels=()):
@@ -771,9 +779,8 @@ class WitnessRun(unittest.TestCase):
                 d37.units(self.units, "dense")
 
     def test_dense_guard_rows_parse(self):
-        rows = DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS
-        self.units.write_text("\n".join(rows))
-        self.assertEqual([u.key for u in d37.units(self.units, "dense")], rows)
+        self.units.write_text("\n".join(UNIT_ROWS))
+        self.assertEqual([u.key for u in d37.units(self.units, "dense")], UNIT_ROWS)
 
     def test_arms_must_agree_on_every_digest(self):
         base = {"a": "1", "b": None, "c": "3"}
@@ -2035,7 +2042,6 @@ def dense_release(source):
 
     for binary in (dense, gemm):
         count.dump_symbol(binary)
-    rows = DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS
     listing = [json.loads(line)["inputs"]
                for line in run(gemm, "--d37", "describe", "--list").splitlines()]
     field_ids = [line.split(":")[0] for line in run(gemm, "--list").splitlines()
@@ -2045,7 +2051,7 @@ def dense_release(source):
     for row in (DENSE_M31, DENSE_INVERSE,
                 "fieldmatrix_gemm\t--test ^gemm_rect/Gf2m4_0x13/Gf2m4_0x13/64x64x64$\t"
                 "Gf2mByte Gf2m4_0x13\t13428542715040001011\t12207273274375569134\tone-core\tsquare",
-                *rows):
+                *UNIT_ROWS):
         for thread in d37.CALLING_THREADS:
             unit = d37.Dense.parse(row)._replace(calling_thread=thread)
             for calls in ("describe", 0, 3):
@@ -2068,10 +2074,10 @@ def dense_release(source):
                 if result.returncode:
                     wrong.add(cell)
     kinds = [kind.split() for kind in run(dense, "--d37", "list").splitlines()]
-    cells = dict.fromkeys(row.split("\t")[1].removeprefix("--dense-cell ") for row in rows)
+    cells = dict.fromkeys(row.split("\t")[1].removeprefix("--dense-cell ") for row in UNIT_ROWS)
     listed = {(op, "7" if field == "prime" else field) for op, field in kinds}
-    test.assertLessEqual({tuple(cell.split()[:2]) for cell in cells} - {
-        (op, "2147483647") for op in TRTRI_OPERATIONS}, listed)
+    test.assertLessEqual({(op, "7" if field.isdigit() else field)
+                          for op, field, *_ in map(str.split, cells)}, listed)
     cells.update(dict.fromkeys(f"{op} {field} {KIND_ORDER} --seed 1" for op, field in sorted(listed)))
     digests = {}
     for cell in cells:
@@ -2111,7 +2117,7 @@ def dense_release(source):
         run(dense, "--d37", "describe", *args, status=2)
         run(gemm, "--d37", "describe", *product.arguments.split(), status=2)
     print(f"Dense release checks passed on {len(field_ids)} field registrations and "
-          f"{len(digests)} dense cells, {len(rows)} of them unit rows.")
+          f"{len(digests)} dense cells, {len(UNIT_ROWS)} of them unit rows.")
     return digests
 
 
