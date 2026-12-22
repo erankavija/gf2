@@ -273,39 +273,52 @@ enum RowStrips {
     Rayon,
 }
 
+/// Row strips for an M4RM product on a pool of `workers`: the most, up to one
+/// per worker, that each meet the strip minimum. One strip means the serial
+/// route.
+///
+/// The estimated work of some rows is their output traffic, a read and a write
+/// of each row per table group. A strip's minimum is the bytes of the tables it
+/// builds, so that building them costs no more than applying them. Direct
+/// row XOR builds no tables, and each strip initializes at least an L2 of
+/// output. [`M4rmSelectors::with_parallel_min_worker_bytes`] replaces the
+/// minimum.
+///
+/// The strip count is a maximum over the counts up to `workers`, so it is
+/// nondecreasing in the pool size.
 #[cfg(feature = "parallel")]
-fn should_use_parallel(
+fn select_row_strips(
     m4rm: &M4rmSelectors,
-    rows: usize,
-    inner: usize,
-    cols: usize,
+    (rows, inner, cols): (usize, usize, usize),
     route: M4rmScheduleRoute,
     workers: usize,
-) -> bool {
-    if workers < 2 || rows < workers || route.table_width == 0 {
-        return false;
+    caches: crate::compute::HostCaches,
+) -> usize {
+    if workers < 2 || route.table_width == 0 {
+        return 1;
     }
-    let row_bytes = cols.div_ceil(64) as u128 * size_of::<u64>() as u128;
-    let worker_rows = rows / workers;
-    let width = route.table_width;
-    let entries = (inner.div_ceil(width) as u128) << width;
-    let builds = worker_rows.div_ceil(route.row_block) as u128;
-    let minimum = m4rm.parallel_min_worker_bytes().map_or_else(
-        || {
-            if inner == 1 {
-                crate::tuning::host_caches().l2 as u128
-            } else {
-                entries * row_bytes * builds
-            }
-        },
-        |bytes| bytes.get() as u128,
-    );
-    let passes = if inner == 1 {
-        1
-    } else {
-        2 * inner.div_ceil(route.group_width()) as u128
+    let row_bytes = (cols.div_ceil(64) * size_of::<u64>()) as u128;
+    let passes = match inner {
+        1 => 1,
+        _ => 2 * inner.div_ceil(route.group_width()) as u128,
     };
-    passes * worker_rows as u128 * row_bytes >= minimum
+    let traffic = |rows: usize| passes * rows as u128 * row_bytes;
+    let entries = (inner.div_ceil(route.table_width) as u128) << route.table_width;
+    let minimum = |strip_rows: usize| match m4rm.parallel_min_worker_bytes() {
+        Some(bytes) => bytes.get() as u128,
+        None if inner == 1 => caches.l2 as u128,
+        None => entries * row_bytes * strip_rows.div_ceil(route.row_block) as u128,
+    };
+    // A one-block strip has the smallest minimum, which bounds the search.
+    let fewest_rows = minimum(1).div_ceil(traffic(1)).max(1);
+    let fitting = usize::try_from(rows as u128 / fewest_rows).unwrap_or(rows);
+    (2..=workers.min(fitting))
+        .rev()
+        .find(|strips| {
+            let strip_rows = rows / strips;
+            traffic(strip_rows) >= minimum(strip_rows)
+        })
+        .unwrap_or(1)
 }
 
 fn parity_params(inner: usize, group: usize, l1d: usize) -> crate::tuning::SkinnyOutputParams {
@@ -376,20 +389,20 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
 
     let m4rm = tuning.m4rm();
     let route = m4rm_schedule_route_for_selectors(m4rm, k, n);
-    let parallel = match row_strips {
-        RowStrips::Serial => false,
+    let strips = match row_strips {
+        RowStrips::Serial => 1,
         #[cfg(feature = "parallel")]
-        RowStrips::Automatic => {
-            should_use_parallel(m4rm, m, k, n, route, rayon::current_num_threads())
-        }
+        RowStrips::Automatic => select_row_strips(
+            m4rm,
+            (m, k, n),
+            route,
+            rayon::current_num_threads(),
+            crate::tuning::host_caches(),
+        ),
         #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
-        RowStrips::Rayon => true,
+        RowStrips::Rayon => rayon::current_num_threads(),
     };
-    let result = if parallel {
-        multiply_groups::<true>(a, b, route)
-    } else {
-        multiply_groups::<false>(a, b, route)
-    };
+    let result = multiply_groups(a, b, route, strips);
     #[cfg(any(test, feature = "test-support"))]
     M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::Completed(route));
     result
@@ -408,20 +421,22 @@ pub fn multiply_with_selectors_for_test(
     selectors: &M4rmSelectors,
 ) -> BitMatrix {
     assert_eq!(a.cols(), b.rows());
-    multiply_groups::<false>(
+    multiply_groups(
         a,
         b,
         m4rm_schedule_route_for_selectors(selectors, a.cols(), b.cols()),
+        1,
     )
 }
 
-fn multiply_groups<const PARALLEL: bool>(
+fn multiply_groups(
     a: &BitMatrix,
     b: &BitMatrix,
     route: M4rmScheduleRoute,
+    strips: usize,
 ) -> BitMatrix {
     if a.cols() == 1 {
-        return a.mul_row_xor_dispatch::<PARALLEL>(b);
+        return a.mul_row_xor_dispatch(b, strips);
     }
     let mut c = BitMatrix::zeros(a.rows(), b.cols());
     if a.rows() == 0 || route.table_width == 0 {
@@ -433,9 +448,9 @@ fn multiply_groups<const PARALLEL: bool>(
     let width = route.table_width;
     let table_words = stride << width;
     let alignment = ops::resolve_vector_words(stride);
-    c.for_each_row_strip::<PARALLEL>(1, |first, output| {
+    c.for_each_row_strip(strips, |first, output| {
         #[cfg(all(test, feature = "parallel"))]
-        if PARALLEL {
+        if strips > 1 {
             tests::strip_rendezvous();
         }
         // Align the table base so vector-sized rows avoid split loads.
@@ -557,24 +572,183 @@ pub(crate) mod tests {
 
     #[cfg(feature = "parallel")]
     #[test]
-    fn parallel_threshold_counts_group_passes_and_worker_builds() {
+    fn strip_minimum_counts_group_passes_builds_and_caches() {
         use std::num::NonZeroUsize;
         let m4rm = M4rmSelectors::try_new(Some(4), Some(4), Some(64)).unwrap();
         let route = m4rm_schedule_route_for_selectors(&m4rm, 64, 65);
-        let admitted = |rows, workers, tuning: &M4rmSelectors| {
-            should_use_parallel(tuning, rows, 64, 65, route, workers)
+        let caches = |l1d, l2| crate::compute::HostCaches { l1d, l2, line: 64 };
+        let strips = |rows, workers, l1d, tuning: &M4rmSelectors| {
+            let caches = caches(l1d, usize::MAX);
+            select_row_strips(tuning, (rows, 64, 65), route, workers, caches)
         };
-        // Four passes read and write 32 rows per worker against 16 tables of 16 entries.
-        assert!(!admitted(63, 2, &m4rm));
-        assert!(admitted(64, 2, &m4rm));
-        assert!(!admitted(64, 1, &m4rm));
+        // Four passes read and write 32 rows per strip against 16 tables of 16 entries.
+        assert_eq!(strips(63, 2, 1, &m4rm), 1);
+        assert_eq!(strips(64, 2, 1, &m4rm), 2);
+        assert_eq!(strips(64, 1, 1, &m4rm), 1);
+        assert_eq!(strips(96, 12, 1, &m4rm), 3);
+        // Blocks of 40 rows make a 50-row strip build twice, which takes 64
+        // rows to cover, and leave a 33-row strip at one build.
+        let short = M4rmSelectors::try_new(Some(4), Some(4), Some(40)).unwrap();
+        let blocks = m4rm_schedule_route_for_selectors(&short, 64, 65);
+        let short_strips =
+            |workers| select_row_strips(&short, (100, 64, 65), blocks, workers, caches(1, 1));
+        assert_eq!([1, 2, 3, 12].map(short_strips), [1, 1, 3, 3]);
+        // The table builds alone bound a strip, whatever the caches hold.
+        assert_eq!(strips(128, 12, usize::MAX, &m4rm), 4);
+        // Direct row XOR writes 1024 rows of 512 bytes per 512 KiB.
+        let direct = m4rm_schedule_route_for_selectors(&m4rm, 1, 4096);
+        let direct_strips =
+            |rows| select_row_strips(&m4rm, (rows, 1, 4096), direct, 12, caches(1, 512 << 10));
+        assert_eq!([2047, 2048, 4096].map(direct_strips), [1, 2, 4]);
         let low = m4rm
             .clone()
             .with_parallel_min_worker_bytes(NonZeroUsize::new(1));
-        assert!(admitted(2, 2, &low));
-        assert!(!admitted(1, 2, &low));
+        assert_eq!(strips(2, 2, usize::MAX, &low), 2);
+        assert_eq!(strips(1, 2, usize::MAX, &low), 1);
         let high = m4rm.with_parallel_min_worker_bytes(NonZeroUsize::new(usize::MAX));
-        assert!(!admitted(64, 2, &high));
+        assert_eq!(strips(64, 2, 1, &high), 1);
+    }
+
+    /// Cache and vector geometries that stand in for the host's.
+    #[cfg(feature = "parallel")]
+    const GEOMETRIES: [(usize, usize, usize); 4] = [
+        (32 << 10, 512 << 10, 4),
+        (48 << 10, 1 << 20, 8),
+        (32 << 10, 256 << 10, 1),
+        (4 << 10, 16 << 10, 2),
+    ];
+
+    /// Row strips that automatic selection gives a product on a host with the
+    /// injected (L1d bytes, L2 bytes, vector words).
+    #[cfg(feature = "parallel")]
+    fn strips_on(
+        (l1d, l2, vector_words): (usize, usize, usize),
+        m4rm: &M4rmSelectors,
+        shape: (usize, usize, usize),
+        workers: usize,
+    ) -> usize {
+        let caches = crate::compute::HostCaches { l1d, l2, line: 64 };
+        let (_, k, n) = shape;
+        let route = schedule(m4rm, k, n.div_ceil(64), vector_words, caches);
+        select_row_strips(m4rm, shape, route, workers, caches)
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn square_products_select_strips_for_each_pool() {
+        let pools = [1, 2, 4, 6, 12];
+        for geometry in &GEOMETRIES[..2] {
+            for (order, expected) in [
+                // One strip needs all 1024 rows to cover its 128 tables of 256 entries.
+                (1024, [1, 1, 1, 1, 1]),
+                // A strip needs 507 rows, so four fit.
+                (2048, [1, 2, 4, 4, 4]),
+                // A strip needs 255 rows, so sixteen fit.
+                (4096, [1, 2, 4, 6, 12]),
+            ] {
+                let selected = pools.map(|workers| {
+                    let shape = (order, order, order);
+                    strips_on(*geometry, conservative_m4rm(), shape, workers)
+                });
+                assert_eq!(selected, expected, "order {order}, {geometry:?}");
+            }
+        }
+    }
+
+    /// Each strip of a small product covers its table builds, at any total size.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn small_products_split_when_strips_cover_their_builds() {
+        let pools = [1, 2, 4, 6, 12, 24];
+        for (shape, expected) in [
+            // Two passes over eight rows cover one table of 16 entries.
+            ((16, 8, 64), [1, 2, 2, 2, 2, 2]),
+            ((128, 8, 64), [1, 2, 4, 6, 12, 16]),
+            ((512, 8, 128), [1, 2, 4, 6, 12, 24]),
+            ((1024, 8, 64), [1, 2, 4, 6, 12, 24]),
+            // Four passes over 64 rows cover 16 tables of 16 entries.
+            ((127, 64, 128), [1; 6]),
+            ((128, 64, 128), [1, 2, 2, 2, 2, 2]),
+            ((512, 64, 128), [1, 2, 4, 6, 8, 8]),
+        ] {
+            let selected =
+                pools.map(|workers| strips_on(GEOMETRIES[0], conservative_m4rm(), shape, workers));
+            assert_eq!(selected, expected, "{shape:?}");
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn strips_never_decrease_as_the_pool_grows() {
+        use std::num::NonZeroUsize;
+
+        let rows = [
+            1, 2, 16, 63, 64, 65, 128, 129, 507, 512, 1000, 1024, 2049, 4096, 10_000,
+        ];
+        let inner = [1, 2, 8, 63, 64, 65, 333, 1024, 2048, 5000];
+        let cols = [1, 64, 65, 128, 256, 1025, 2048, 8192, 40_000];
+        let selectors = [
+            conservative_m4rm().clone(),
+            // Blocks shorter than a strip repeat the table builds within it.
+            M4rmSelectors::try_new(None, None, Some(300)).unwrap(),
+            conservative_m4rm()
+                .clone()
+                .with_parallel_min_worker_bytes(NonZeroUsize::new(4096)),
+        ];
+        for geometry in GEOMETRIES {
+            for (which, m4rm) in selectors.iter().enumerate() {
+                let mut parallel = 0;
+                for shape in rows
+                    .iter()
+                    .flat_map(|&m| inner.iter().map(move |&k| (m, k)))
+                    .flat_map(|(m, k)| cols.iter().map(move |&n| (m, k, n)))
+                {
+                    let mut previous = 1;
+                    for workers in 1..=64 {
+                        let strips = strips_on(geometry, m4rm, shape, workers);
+                        assert!(
+                            (previous..=workers).contains(&strips) && strips <= shape.0,
+                            "{shape:?}, {geometry:?}, selectors {which}: {previous} strips, \
+                             then {strips} with {workers} workers"
+                        );
+                        previous = strips;
+                    }
+                    parallel += usize::from(previous > 1);
+                }
+                assert!(parallel > 0, "{geometry:?}, selectors {which}");
+            }
+        }
+    }
+
+    /// Every strip count partitions the rows and reproduces the serial product.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn products_match_serial_for_each_strip_count() {
+        crate::compute::field::run_in_dedicated_parallel_pool(3, || {
+            for (m, k, n) in [(65, 129, 65), (64, 1, 300), (7, 64, 1)] {
+                let a = BitMatrix::random_seeded(m, k, 11);
+                let b = BitMatrix::random_seeded(k, n, 12);
+                let route = m4rm_schedule_route(k, n);
+                let serial = multiply(&a, &b);
+                for strips in 1..=6 {
+                    let visited = std::sync::Mutex::new(Vec::new());
+                    let mut out = BitMatrix::zeros(m, n);
+                    let stride = out.stride_words();
+                    out.for_each_row_strip(strips, |first, words| {
+                        visited.lock().unwrap().push((first, words.len() / stride));
+                    });
+                    let mut visited = visited.into_inner().unwrap();
+                    visited.sort_unstable();
+                    assert!(visited.len() <= strips);
+                    let end = visited.iter().fold(0, |next, &(first, rows)| {
+                        assert_eq!(first, next);
+                        first + rows
+                    });
+                    assert_eq!(end, m);
+                    assert_eq!(multiply_groups(&a, &b, route, strips), serial);
+                }
+            }
+        });
     }
 
     /// Worker-name prefix of the pool whose row strips [`count_strips`] counts.
@@ -720,9 +894,10 @@ pub(crate) mod tests {
                 (a, b, serial)
             })
             .collect();
-        for workers in [1, 2, 4] {
+        let mut narrower = vec![false; cases.len()];
+        for workers in [1, 2, 4, 6, 12] {
             let admitted = run_in_dedicated_parallel_pool(workers, || {
-                let mut admitted = 0;
+                let mut admitted = Vec::new();
                 for (a, b, serial) in &cases {
                     let shape = (a.rows(), a.cols(), b.cols());
                     M4RM_ROW_STRIPS.set(None);
@@ -732,11 +907,19 @@ pub(crate) mod tests {
                     let operator = M4RM_ROW_STRIPS.get();
                     // An empty product starts no strips and records none.
                     assert!(operator.unwrap_or(1) == 1, "{shape:?}, {workers} workers");
-                    admitted += usize::from(backend > Some(1));
+                    admitted.push(backend > Some(1));
                 }
                 admitted
             });
-            assert_eq!(admitted == 0, workers == 1, "{workers} workers");
+            assert_eq!(admitted.contains(&true), workers > 1, "{workers} workers");
+            for ((a, b, _), (before, now)) in cases.iter().zip(narrower.iter().zip(&admitted)) {
+                let shape = (a.rows(), a.cols(), b.cols());
+                assert!(
+                    before <= now,
+                    "{shape:?} turns serial with {workers} workers"
+                );
+            }
+            narrower = admitted;
         }
     }
 
@@ -765,16 +948,11 @@ pub(crate) mod tests {
     fn skinny_parity_precedes_automatic_row_strips() {
         use crate::compute::{ComputeBackend, CpuBackend};
 
-        let (m, k, n) = (512, 64, 64);
+        let (m, k, n) = (1 << 14, 64, 64);
         let m4rm = conservative_m4rm();
-        assert!(should_use_parallel(
-            m4rm,
-            m,
-            k,
-            n,
-            m4rm_schedule_route(k, n),
-            4
-        ));
+        let route = m4rm_schedule_route(k, n);
+        let caches = crate::tuning::host_caches();
+        assert!(select_row_strips(m4rm, (m, k, n), route, 4, caches) > 1);
         let a = BitMatrix::random_seeded(m, k, 653);
         let b = BitMatrix::identity(n);
         crate::compute::field::run_in_dedicated_parallel_pool(4, || {

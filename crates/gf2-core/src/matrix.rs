@@ -195,8 +195,9 @@ fn structural_macro_tile_blocks(caches: crate::compute::HostCaches) -> usize {
 /// [`Self::solve`] and [`Self::inv`] return `None` when the matrix is singular.
 ///
 /// `&a * &b` is the M4RM product on the calling thread. With the `parallel`
-/// feature, `CpuBackend::matmul` can split output row strips over the current
-/// Rayon pool.
+/// feature, `CpuBackend::matmul` can split the output into row strips on the
+/// current Rayon pool: at most one per worker and as many as cover their own
+/// table builds.
 ///
 /// # Examples
 ///
@@ -236,13 +237,14 @@ impl fmt::Debug for BitMatrix {
 impl BitMatrix {
     /// Multiplies two matrices with the direct row-XOR accumulator: each output
     /// row is the XOR of the rows of `rhs` selected by the set bits of the
-    /// corresponding row of `self`.
+    /// corresponding row of `self`. The output rows are split into at most
+    /// `strips` tasks, as in [`Self::for_each_row_strip`].
     ///
     /// # Complexity
     ///
     /// O(nnz(`self`) × `rhs.cols().div_ceil(64)`) word operations.
     #[inline(never)]
-    pub(crate) fn mul_row_xor_dispatch<const PARALLEL: bool>(&self, rhs: &BitMatrix) -> BitMatrix {
+    pub(crate) fn mul_row_xor_dispatch(&self, rhs: &BitMatrix, strips: usize) -> BitMatrix {
         assert_eq!(
             self.cols,
             rhs.rows(),
@@ -262,7 +264,7 @@ impl BitMatrix {
         let xor = crate::kernels::ops::resolve_xor_inplace(out.stride_words);
 
         let stride = out.stride_words;
-        out.for_each_row_strip::<PARALLEL>(1, |first, words| {
+        out.for_each_row_strip(strips, |first, words| {
             for (offset, out_row) in words.chunks_exact_mut(stride).enumerate() {
                 let lhs_row = self.row_words(first + offset);
 
@@ -284,19 +286,18 @@ impl BitMatrix {
         out
     }
 
-    /// Visits disjoint strips of whole rows, with boundaries aligned to a
-    /// kernel's row tile. The serial specialization processes all rows at once.
-    pub(crate) fn for_each_row_strip<const PARALLEL: bool>(
+    /// Visits at most `strips` disjoint strips of whole rows, as tasks on the
+    /// current Rayon pool. A single strip runs on the calling thread.
+    pub(crate) fn for_each_row_strip(
         &mut self,
-        tile_rows: usize,
+        strips: usize,
         update: impl Fn(usize, &mut [u64]) + Sync,
     ) {
         #[cfg(feature = "parallel")]
-        if PARALLEL && !self.data.is_empty() {
+        if strips > 1 && !self.data.is_empty() {
             use rayon::prelude::*;
-            let strips = rayon::current_num_threads();
-            let rows = self.rows.div_ceil(strips).next_multiple_of(tile_rows);
-            let words = rows.min(self.rows) * self.stride_words;
+            let rows = self.rows.div_ceil(strips);
+            let words = rows * self.stride_words;
             crate::field::matrix::exclude_pool_waits(|| {
                 self.data
                     .par_chunks_mut(words)
@@ -309,8 +310,7 @@ impl BitMatrix {
             crate::alg::m4rm::M4RM_ROW_STRIPS.set(Some(self.data.len().div_ceil(words)));
             return;
         }
-        #[cfg(not(feature = "parallel"))]
-        let _ = tile_rows;
+        debug_assert!(strips <= 1 || self.data.is_empty());
         update(0, &mut self.data);
         #[cfg(any(test, feature = "test-support"))]
         crate::alg::m4rm::M4RM_ROW_STRIPS.set(Some(1));
@@ -324,7 +324,7 @@ impl BitMatrix {
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn mul_row_xor_for_test(&self, rhs: &BitMatrix) -> BitMatrix {
-        self.mul_row_xor_dispatch::<false>(rhs)
+        self.mul_row_xor_dispatch(rhs, 1)
     }
 
     /// Test-support hook for exercising the Strassen-family multiplier.
