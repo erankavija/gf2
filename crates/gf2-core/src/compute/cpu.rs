@@ -56,7 +56,14 @@ impl ComputeBackend for CpuBackend {
     }
 
     fn matmul(&self, a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
-        a * b
+        #[cfg(feature = "parallel")]
+        {
+            crate::alg::m4rm::multiply_automatic(a, b)
+        }
+        #[cfg(not(feature = "parallel"))]
+        {
+            a * b
+        }
     }
 
     fn rref(&self, matrix: &BitMatrix, order: PivotOrder) -> Rref<BitMatrix> {

@@ -315,12 +315,12 @@ mod tests {
         }
     }
 
-    /// The operator control shows that a binary leaf of this order splits into
+    /// The control shows that a binary leaf of this order splits into
     /// row strips on the same pool when it may.
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     #[test]
     fn leaves_run_serially_under_the_parallel_schedule() {
-        use crate::alg::m4rm::tests::count_strips;
+        use crate::alg::m4rm::{multiply_automatic, tests::count_strips};
         use std::num::NonZeroUsize;
 
         let n = 2048;
@@ -333,7 +333,7 @@ mod tests {
         let plane = BitMatrix::random_seeded(n, n, 1);
         let a: Vec<u8> = (0..n * n).map(|i| (i * 167 + i / n) as u8).collect();
         let mut out = vec![0; n * n];
-        assert!(count_strips(2, || drop(&plane * &plane)) > 1);
+        assert!(count_strips(2, || drop(multiply_automatic(&plane, &plane))) > 1);
         let strips = count_strips(2, || {
             assert_eq!(schedule(&shape, blocking), Some(Schedule::Parallel));
             assert!(try_multiply(&shape, blocking, &a, &a, 0x1d, &mut out));

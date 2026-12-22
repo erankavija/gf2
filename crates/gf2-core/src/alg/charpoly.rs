@@ -11,7 +11,6 @@ impl BitMatrix {
     /// diagonal companion blocks contribute one factor each. There is no
     /// size crossover. Products and transposes respect the installed
     /// [`crate::tuning::M4rmSelectors`] and [`crate::tuning::BitMatrixSelectors`].
-    /// With the `parallel` feature, large products use the current Rayon pool.
     ///
     /// For order `n`, the basis and terminal relations cost
     /// `O(n² ⌈n/64⌉ log(n + 1))` word operations and `O(n ⌈n/64⌉)` words.

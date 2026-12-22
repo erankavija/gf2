@@ -218,8 +218,9 @@ fn build_table(
 /// Multiplies two matrices over GF(2) on the calling thread. Skinny-output
 /// admission runs first. An admitted product uses serial batched parity.
 /// Other products use the serial M4RM schedule. The `BitMatrix`
-/// multiplication operator and `CpuBackend::matmul` consider Rayon row
-/// strips, with the `parallel` feature, only after skinny admission declines.
+/// multiplication operator routes here. `CpuBackend::matmul` considers Rayon
+/// row strips, with the `parallel` feature, only after skinny admission
+/// declines.
 ///
 /// Computes C = A × B where A is m×k and B is k×n, producing C which is m×n.
 ///
@@ -243,8 +244,8 @@ pub fn multiply_parallel_for_test(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
 }
 
 /// Admitted skinny products run serially. Other products select the M4RM
-/// schedule and then select row strips for the current Rayon pool. The
-/// `BitMatrix` multiplication operator routes here.
+/// schedule and then select row strips for the current Rayon pool.
+/// `CpuBackend::matmul` routes here.
 #[cfg(feature = "parallel")]
 pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     multiply_with_row_strips(a, b, RowStrips::Automatic)
@@ -638,7 +639,9 @@ pub(crate) mod tests {
 
     #[cfg(feature = "parallel")]
     #[test]
-    fn operator_runs_admitted_product_on_several_pool_threads() {
+    fn cpu_backend_runs_admitted_product_on_several_pool_threads() {
+        use crate::compute::{ComputeBackend, CpuBackend};
+
         let a = BitMatrix::random_seeded(2048, 2048, 653);
         let b = BitMatrix::random_seeded(2048, 2048, 654);
         let pool = rayon::ThreadPoolBuilder::new()
@@ -648,7 +651,7 @@ pub(crate) mod tests {
             .unwrap();
         let product = pool.install(|| {
             USED_PARALLEL_ROW_STRIPS.set(None);
-            let product = &a * &b;
+            let product = CpuBackend::new().matmul(&a, &b);
             assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(true));
             product
         });
@@ -656,11 +659,27 @@ pub(crate) mod tests {
         assert!(STRIP_PROBE.0.lock().unwrap().len() > 1);
     }
 
-    /// The operator and `CpuBackend::matmul` select the same route and match
-    /// the serial product bit for bit on every pool size.
+    /// Called from outside a pool, where a hand-over to sleeping workers costs
+    /// more than a small product, the operator starts no row strips.
     #[cfg(feature = "parallel")]
     #[test]
-    fn operator_matches_serial_route_under_cpu_backend_selection() {
+    fn operator_called_outside_a_pool_starts_no_row_strips() {
+        assert_eq!(rayon::current_thread_index(), None);
+        for (m, k, n) in [(128, 8, 64), (512, 8, 128), (1024, 8, 64), (1024, 32, 256)] {
+            let a = BitMatrix::random_seeded(m, k, 653);
+            let b = BitMatrix::random_seeded(k, n, 654);
+            USED_PARALLEL_ROW_STRIPS.set(None);
+            let product = &a * &b;
+            assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(false), "{m}x{k}x{n}");
+            assert_eq!(product, multiply(&a, &b));
+        }
+    }
+
+    /// `CpuBackend::matmul` matches the serial product bit for bit on every
+    /// pool size. The operator matches it too and starts no row strips.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn cpu_backend_and_operator_match_the_serial_product() {
         use crate::compute::field::run_in_dedicated_parallel_pool;
         use crate::compute::{ComputeBackend, CpuBackend};
 
@@ -705,8 +724,8 @@ pub(crate) mod tests {
                     let backend = USED_PARALLEL_ROW_STRIPS.replace(None);
                     assert_eq!(&(a * b), serial, "{shape:?}, {workers} workers");
                     let operator = USED_PARALLEL_ROW_STRIPS.get();
-                    assert_eq!(operator, backend, "{shape:?}, {workers} workers");
-                    admitted += usize::from(operator == Some(true));
+                    assert_ne!(operator, Some(true), "{shape:?}, {workers} workers");
+                    admitted += usize::from(backend == Some(true));
                 }
                 admitted
             });
