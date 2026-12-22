@@ -675,7 +675,11 @@ def landing_commit(short_id, ref, recorded_commits):
     if not commits:
         return None, None
     newest = commits[-1]
-    later = _git_lines("rev-list", "--first-parent", "--ancestry-path", f"{newest}..{ref}")
+    # With --first-parent, --ancestry-path misses a merge whose second parent
+    # is a descendant of `newest`, so the two walks are intersected.
+    containing = set(_git_lines("rev-list", "--ancestry-path", f"{newest}..{ref}"))
+    later = [commit for commit in _git_lines("rev-list", "--first-parent", f"{newest}..{ref}")
+             if commit in containing]
     introduced = newest
     if later and parent_or_empty(later[-1]) != newest:
         introduced = later[-1]
