@@ -55,7 +55,16 @@ pub enum KaratsubaFold {
 /// Vector kernels retain priority.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BytePrimeKernel {
-    /// Follow ordinary dispatch.
+    /// Follow ordinary dispatch: without a vector byte kernel, pack both
+    /// operands to bytes and compute one output per dot (lane width 1).
+    ///
+    /// The register block shares each left load across its four block columns
+    /// but reads both operands as 64-bit words. Bytes fit eight times as many
+    /// coefficients in L1d and L2, and their products accumulate in 32-bit
+    /// sums. As an indication, on fraktaali (32 KiB L1d, 512 KiB L2) packed
+    /// bytes took 0.26 to 0.29 of the register block's time for
+    /// primes 7 and 251 at orders 64 and 256, with one worker in a release
+    /// build without `simd` (@/issue/d0c9e195).
     #[default]
     Automatic,
     /// Use the integer register block in place of packed scalar dots.
