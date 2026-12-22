@@ -23,35 +23,11 @@ fn create_parity_check_matrix() -> BitMatrix {
 }
 
 fn encode(message: &BitVec, g: &BitMatrix) -> BitVec {
-    let mut msg_matrix = BitMatrix::zeros(1, 4);
-    for i in 0..4 {
-        msg_matrix.set(0, i, message.get(i));
-    }
-
-    let codeword_matrix = &msg_matrix * g;
-
-    let mut codeword = BitVec::new();
-    for i in 0..7 {
-        codeword.push_bit(codeword_matrix.get(0, i));
-    }
-
-    codeword
+    g.matvec_transpose(message)
 }
 
 fn syndrome(received: &BitVec, h: &BitMatrix) -> BitVec {
-    let mut received_matrix = BitMatrix::zeros(7, 1);
-    for i in 0..7 {
-        received_matrix.set(i, 0, received.get(i));
-    }
-
-    let syndrome_matrix = h * &received_matrix;
-
-    let mut s = BitVec::new();
-    for i in 0..3 {
-        s.push_bit(syndrome_matrix.get(i, 0));
-    }
-
-    s
+    h.matvec(received)
 }
 
 fn decode(received: &BitVec, h: &BitMatrix) -> BitVec {
