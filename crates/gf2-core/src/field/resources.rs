@@ -209,7 +209,11 @@ pub(crate) fn mixed_slices<F: FiniteField, const N: usize>(parts: [&[F]; N]) -> 
     }
     let uniform = |part: &&[F]| part.first().is_none_or(|first| one_handle(first, part));
     if parts.iter().all(uniform) {
-        return mixed_witness(parts.into_iter().filter_map(<[F]>::first));
+        let mut witness = PolicyWitness::new();
+        for first in parts.into_iter().filter_map(<[F]>::first) {
+            witness.push::<F>(first);
+        }
+        return witness.mixed();
     }
     scan(parts)
 }
