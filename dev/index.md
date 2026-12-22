@@ -293,10 +293,14 @@ singular inversion at the alignment-6 one-core baseline. Only status 3 there
 advances the seed by one. Every other run uses the first accepted seed.
 The zero-call reading includes process startup, fixture generation and
 teardown. The short-to-long counter slope and Callgrind pairs include the
-in-place operand clone and result drop. Timed samples exclude those costs
-and fixture generation, except that a cell which repeats a short operation
-within one call also times the drop of each repetition's result. Both timed arms use the same call count for a unit,
-calibrated from the baseline long batch after its first call.
+in-place operand clone and result drop. The timer excludes fixture generation
+and operand clones; the `timed_scope` of each sample states what it covers.
+Both timed arms use the same call count for a unit, calibrated from the
+baseline long batch after its first call.
+
+`python3 dev/scripts/d37_test.py --dense-release ARM [ARM]` runs every kind of
+guard cell of one retained arm directory, prints a digest of each result and,
+given a second directory, fails on a cell whose results differ.
 
 The witness's per-call count depends on the byte lengths of its argument
 strings through allocator state set before the timed loop. Charter D-61

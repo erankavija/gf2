@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -432,6 +431,7 @@ DENSE_M31 = ("fieldmatrix_gemm\t--test ^gemm/Fp_M31/Fp_M31/16$\tFp_M31\t"
 TRTRI_OPERATIONS = ("trtri-upper", "trtri-lower")
 TRTRI_FIELDS = {"7": "Fp<7>", "2147483647": "Fp<2147483647>", "0x11d": "Gf2mWide<1,Poly11d>"}
 WRONG_INVERSE = 4  # The driver's exit status.
+KIND_ORDER = 12  # Both inversions are nonsingular there at seed 1.
 # This revision's triangular inverse reads the opposite triangle.
 FAULTY_INVERSE_BASE = "6b1486aa95f1005880ae0d8b551aec98a9e5a3a5"
 PRODUCT_SALT = 0x1111_1111_1111_1111
@@ -640,7 +640,7 @@ class WitnessRun(unittest.TestCase):
         for bad in (DENSE_M31.replace("16$", "1.*$"), DENSE_M31.replace("16$", "16"),
                     DENSE_M31.replace("core-set", "one-core-tower"),
                     DENSE_INVERSE.replace("--seed", "--seed 2 --seed"),
-                    DENSE_INVERSE.replace("invert", "inv"), DENSE_M31 + "\n" + DENSE_M31,
+                    DENSE_INVERSE.replace("invert", "Invert"), DENSE_M31 + "\n" + DENSE_M31,
                     DENSE_M31 + "\n" + DENSE_M31.replace("square", "duplicate"),
                     DENSE_INVERSE + "\n" + DENSE_INVERSE.replace("30", "31").replace(
                         "one-core", "core-set")):
@@ -648,26 +648,17 @@ class WitnessRun(unittest.TestCase):
             with self.subTest(row=bad), self.assertRaises(ValueError):
                 d37.units(self.units, "dense")
 
-    def test_dense_operation_field_pairs(self):
+    def test_dense_guard_rows_parse(self):
         rows = DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS
         self.units.write_text("\n".join(rows))
         self.assertEqual([u.key for u in d37.units(self.units, "dense")], rows)
-        for operation, field, salted in (
-                ("trtri-upper", "0x11d", True), ("trtri-lower", "byte-0x11d", False),
-                ("trsm-upper", "7", True), ("trsm-upper", "runtime-0x11d", False),
-                ("dot", "byte-0x11d", True), ("poly-divrem", "byte-0x11d", True),
-                ("inverse", "0x11d", False), ("inverse", "byte-0x11d", True),
-                ("solve", "byte-0x11d", False), ("solve", "7", True),
-                ("pluq", "runtime-0x11d", False), ("fgemm", "0x11d", True),
-                ("combine", "0x11d", True), ("mul-add", "7", False),
-                ("scale", "runtime-0x11d", True), ("simd-dot", "0x11d", True),
-                ("dot", "0x1002d", True), ("diag-update", "7", True),
-                ("poly-mul", "byte-0x1002d", True), ("poly-mul", "runtime-0x11d-pair", True),
-                ("dot", "runtime-0x1002d-pair", True), ("dot", "0x11d-pair", True),
-                ("pluq", "byte-0x13", False), ("pluq", "0x13", False)):
-            row = dense_row(operation, field, "carrier", 64, salt=PRODUCT_SALT if salted else None)
-            with self.subTest(row=row), self.assertRaises(ValueError):
-                d37.Dense.parse(row)
+
+    def test_arms_must_agree_on_every_digest(self):
+        base = {"a": "1", "b": None, "c": "3"}
+        compare_digests(base, {"a": "1", "b": "2", "c": "3"})
+        for tip in ({"a": "1", "b": "2", "c": "4"}, {"a": "1", "b": "2"}):
+            with self.subTest(tip=tip), self.assertRaises(AssertionError):
+                compare_digests(base, tip)
 
     def test_wrong_inverse_passes_only_at_the_faulty_base(self):
         base, tip = (d37.arm_path(self.arms, side, 6) for side in d37.SIDES)
@@ -758,7 +749,8 @@ class WitnessRun(unittest.TestCase):
                 seen.append(cmd)
                 if d37.SIDE_DIRS[side] in cmd[3].parts:
                     raise subprocess.CalledProcessError(status, cmd)
-                return json.dumps(dict(calls=1, elapsed_ns=123, after_first_ns=0, inputs=unit.inputs, workers=1))
+                return json.dumps(dict(calls=1, elapsed_ns=123, after_first_ns=0, inputs=unit.inputs,
+                                       timed_scope="operation", workers=1))
             self.counts = self.root / side
             with (patch.object(subprocess, "check_output", witness),
                   self.assertRaises(subprocess.CalledProcessError)):
@@ -821,7 +813,8 @@ class WitnessRun(unittest.TestCase):
                 elapsed *= 2 if tip and exe.parent.name == "a6" else 1
             self.assertEqual(seed, singular + 1)
             return json.dumps(dict(workers=workers, inputs=inputs, calls=calls,
-                                            elapsed_ns=elapsed, after_first_ns=after_first))
+                                            elapsed_ns=elapsed, after_first_ns=after_first,
+                                            timed_scope="operation"))
 
         with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
               patch.object(subprocess, "check_output", witness)):
@@ -884,9 +877,11 @@ class WitnessRun(unittest.TestCase):
 
     def test_dense_mismatched_triplets_and_zero_call_difference(self):
         unit = d37.Dense.parse(DENSE_M31)
-        valid = dict(calls=1, workers=1, inputs=unit.inputs, elapsed_ns=120, after_first_ns=0)
+        valid = dict(calls=1, workers=1, inputs=unit.inputs, elapsed_ns=120, after_first_ns=0,
+                     timed_scope="operation")
         for args in (dict(calls=0), dict(workers=2), dict(inputs=dict(unit.inputs, seed_b=1)),
-                     dict(inputs=dict(unit.inputs, carrier="other")), dict(elapsed_ns=0)):
+                     dict(inputs=dict(unit.inputs, carrier="other")), dict(elapsed_ns=0),
+                     dict(timed_scope="")):
             with self.assertRaises(ValueError):
                 unit.sample(json.dumps(dict(valid, **args)), 1, 1)
         args = SimpleNamespace(cpu=3, view=lambda path, pad: path, arms=self.arms)
@@ -1614,13 +1609,23 @@ def check_inverse(source, cell, status):
         raise AssertionError(f"{cell}: triangular inverse check exited {status}")
 
 
+def compare_digests(one, other):
+    """Fail on a cell whose results differ. None stands for a tolerated wrong inverse."""
+    if one.keys() != other.keys():
+        raise AssertionError(f"arms ran different cells: {sorted(one.keys() ^ other.keys())}")
+    differing = [cell for cell in one if None not in (one[cell], other[cell]) and one[cell] != other[cell]]
+    if differing:
+        raise AssertionError(f"results differ between arms: {differing}")
+
+
 def dense_release(source):
     """Use a retained arm directory or a focused release build's Cargo JSON output.
 
-    Prints each triangular inverse's comparison with the inverse of the clean
-    triangle, which `check_inverse` judges, and a digest of each short runtime
-    result, which must agree between arms. A pair cell must give the result of
-    the cell whose operands share one field handle.
+    Returns and prints a digest of each guard cell's result: every unit row,
+    and every operation and field the witness lists. `check_inverse` judges
+    each triangular inverse against the clean triangle; a wrong one it
+    tolerates has the digest None. A pair cell must give the result of the
+    cell whose operands share one field handle.
     """
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
                 else build.bench_artifacts(source))
@@ -1635,6 +1640,7 @@ def dense_release(source):
 
     for binary in (dense, gemm):
         count.dump_symbol(binary)
+    rows = DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS
     listing = [json.loads(line)["inputs"]
                for line in run(gemm, "--d37", "describe", "--list").splitlines()]
     field_ids = [line.split(":")[0] for line in run(gemm, "--list").splitlines()
@@ -1644,16 +1650,17 @@ def dense_release(source):
     for row in (DENSE_M31, DENSE_INVERSE,
                 "fieldmatrix_gemm\t--test ^gemm_rect/Gf2m4_0x13/Gf2m4_0x13/64x64x64$\t"
                 "Gf2mByte Gf2m4_0x13\t13428542715040001011\t12207273274375569134\tone-core\tsquare",
-                *DENSE_OPERATIONS, *SHORT_OPERATIONS, *PAIR_OPERATIONS):
+                *rows):
         unit = d37.Dense.parse(row)
         for calls in ("describe", 0, 3):
             output = run(binaries[unit.harness], "--d37", str(calls), *unit.arguments.split())
             unit.sample(output, 1, calls)
+    wrong = set()
     for operation in TRTRI_OPERATIONS:
         for field in TRTRI_FIELDS:
-            for order in (64, 256):
-                cell = f"{operation} {field} {order}"
-                result = subprocess.run([dense, "--dense-smoke", *cell.split(), "--seed", "1"],
+            for order in (KIND_ORDER, 64, 256):
+                cell = f"{operation} {field} {order} --seed 1"
+                result = subprocess.run([dense, "--dense-smoke", *cell.split()],
                                         env=env, text=True, capture_output=True)
                 check_inverse(source, cell, result.returncode)
                 operand = list(map(int, result.stdout.split()))
@@ -1661,25 +1668,29 @@ def dense_release(source):
                 for row in range(order):
                     cols = range(row + 1) if operation == "trtri-upper" else range(row, order)
                     test.assertTrue(all(operand[row * order + col] for col in cols), cell)
-                print(cell, "differs" if result.returncode else "equal")
-    for row in SHORT_OPERATIONS + PAIR_OPERATIONS:
-        cell = row.split("\t")[1].removeprefix("--dense-cell ")
-        output = run(dense, "--dense-smoke", *cell.split())
+                if result.returncode:
+                    wrong.add(cell)
+    kinds = [kind.split() for kind in run(dense, "--d37", "list").splitlines()]
+    cells = dict.fromkeys(row.split("\t")[1].removeprefix("--dense-cell ") for row in rows)
+    listed = {(op, "7" if field == "prime" else field) for op, field in kinds}
+    test.assertLessEqual({tuple(cell.split()[:2]) for cell in cells} - {
+        (op, "2147483647") for op in TRTRI_OPERATIONS}, listed)
+    cells.update(dict.fromkeys(f"{op} {field} {KIND_ORDER} --seed 1" for op, field in sorted(listed)))
+    digests = {}
+    for cell in cells:
+        def result(cell):
+            return run(dense, "--d37", "result", "--dense-cell", *cell.split())
+        output = result(cell)
         test.assertTrue(any(map(int, output.split())), cell)
-        if row in PAIR_OPERATIONS:
-            shared = run(dense, "--dense-smoke", *cell.replace("-pair", "").split())
-            test.assertEqual(output, shared, cell)
-        print(cell, hashlib.sha256(output.encode()).hexdigest()[:16])
-    driver = (d37.ROOT / build.DENSE_SOURCES[0]).read_text()
-    operations = set(re.findall(r'"([a-z-]+)" => Some\(Self::', driver))
-    test.assertLessEqual(set().union(*d37.Dense.cells.values()), operations)
-    for field, accepted in d37.Dense.cells.items():
-        for operation in sorted(operations):
-            args = ("--dense-cell", operation, "7" if field == "prime" else field, "16", "--seed", "1")
-            output = run(dense, "--d37", "describe", *args, status=0 if operation in accepted else 2)
-            if operation in accepted:
-                test.assertEqual(json.loads(output)["inputs"]["seed_b"] is None,
-                                 operation in d37.Dense.one_operand, (operation, field))
+        if "-pair" in cell:
+            test.assertEqual(output, result(cell.replace("-pair", "")), cell)
+        digests[cell] = None if cell in wrong else hashlib.sha256(output.encode()).hexdigest()[:16]
+        print(cell, digests[cell] or "wrong inverse")
+    operations = {op for op, _ in kinds}
+    for field in {field for _, field in kinds}:
+        name = "7" if field == "prime" else field
+        for operation in sorted(operations - {op for op, f in kinds if f == field}):
+            run(dense, "--d37", "describe", "--dense-cell", operation, name, "4", "--seed", "1", status=2)
     product = d37.Dense.parse(DENSE_M31)
     run(gemm, *product.arguments.split())
     for bad in ("^gemm/Fp_M31/Fp_M31/1", "^gemm/Fp_M31/Fp_M31/1$", ".*"):
@@ -1699,11 +1710,14 @@ def dense_release(source):
     with patch.dict(env, {"GF2_DENSE_COMPARE_GF256": "1"}):
         run(dense, "--d37", "describe", *args, status=2)
         run(gemm, "--d37", "describe", *product.arguments.split(), status=2)
-    print(f"Dense release checks passed on {len(field_ids)} field registrations and the dense CLI.")
+    print(f"Dense release checks passed on {len(field_ids)} field registrations and "
+          f"{len(digests)} dense cells, {len(rows)} of them unit rows.")
+    return digests
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--dense-release":
-        dense_release(Path(sys.argv[2]))
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--dense-release":
+        arms = [dense_release(Path(arm)) for arm in sys.argv[2:]]
+        compare_digests(arms[0], arms[-1])
     else:
         unittest.main()

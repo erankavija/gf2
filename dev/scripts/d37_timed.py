@@ -18,7 +18,8 @@ reading. Both budgets reuse that evidence.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
 Dense samples use a fixed call count per unit calibrated from the base count
-pass, timing operations without input generation, in-place operand clone or result drop.
+pass. Each sample records the witness's `timed_scope`, which states what its
+timer covers.
 
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
@@ -131,7 +132,7 @@ def measure(args, launcher, unit, fx, inputs, alignment, order, log, *, clock=ti
             if sample.get("inputs", inputs) != inputs:
                 raise ValueError(f"{unit.key}: seed or checksum differs from count")
             if isinstance(unit, d37.Dense):
-                operation.update(calls=sample["calls"], elapsed_ns=sample["elapsed_ns"])
+                operation.update({key: sample[key] for key in ("calls", "elapsed_ns", "timed_scope")})
             return sample
 
         for side in order:
