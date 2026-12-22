@@ -9,6 +9,7 @@ use gf2_coding::bch::{
 use gf2_coding::traits::block::{BlockCode, BlockEncoder};
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::BitVec;
 use thread_allocations::{count, CountingAllocator};
@@ -27,8 +28,9 @@ fn corrupted(word: &BitVec, errors: usize) -> BitVec {
 
 #[test]
 fn layout_correction_reaches_no_allocator() {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(7, 0b1000_0011).with_tables())
-        .expect("x^7 + x + 1 presents GF(128)");
+    let extension =
+        BinaryPrimeExt::new(Gf2mField::new(7, 0b1000_0011).with_resources(ResourcePolicy::Prepare))
+            .expect("x^7 + x + 1 presents GF(128)");
     let code = BinaryBchCode::primitive_narrow_sense(
         extension,
         DesignedDistance::try_from(21).expect("a positive designed distance"),

@@ -1,13 +1,14 @@
 //! Runtime binary-field arithmetic and polynomial conversion properties.
 
 mod tests {
+    use gf2_core::field::resources::ResourcePolicy;
     use gf2_core::gf2m::Gf2mField;
     use proptest::prelude::*;
 
     proptest! {
         #[test]
         fn prop_table_multiply_equals_schoolbook(a in 1u64..16, b in 1u64..16) {
-            let field_with_tables = Gf2mField::new(4, 0b10011).with_tables();
+            let field_with_tables = Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare);
             let field_no_tables = Gf2mField::new(4, 0b10011);
 
             let elem_a_t = field_with_tables.element(a);
@@ -55,7 +56,7 @@ mod tests {
 
         #[test]
         fn prop_gf256_table_multiply_equals_schoolbook(a in 1u64..256, b in 1u64..256) {
-            let field_with_tables = Gf2mField::gf256().with_tables();
+            let field_with_tables = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
             let field_no_tables = Gf2mField::gf256();
 
             let elem_a_t = field_with_tables.element(a);

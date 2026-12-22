@@ -52,10 +52,13 @@ coefficient implicit.
 through `u128`); `Gf2mField` is the `u64` alias. A field holds its
 parameters behind an `Arc`, and every element carries a clone of that
 handle. Arithmetic accepts operands with the same degree and defining
-polynomial, even when their handles or table settings differ. Sharing a
-handle avoids the parameter comparison. For degrees through 16,
-`with_tables()` prepares logarithms and powers for multiplication and
-inversion. Byte-region operations manage their tables separately.
+polynomial. Sharing a handle avoids the parameter comparison.
+`with_resources(ResourcePolicy::Prepare)` builds logarithms and powers for
+multiplication and inversion through degree 16. The default `Ordinary`
+leaves these tables absent even after multiplication. Mixed arithmetic
+uses the more restrictive handle, including in-place updates and zero
+results. `Prohibit` wins over `Ordinary`, then `Prepare`, with the left
+operand winning ties. Conversions take the destination handle.
 
 `Gf2mField::gf256()` uses $x^8 + x^4 + x^3 + x^2 + 1$ (0x11D) and
 `Gf2mField::gf65536()` the DVB-T2 polynomial
@@ -161,8 +164,7 @@ times the generic API over `Gf256<Cfg>` beside the byte-region API.
 
 A single-word product selects its path in this order:
 
-1. Log/antilog tables, when `with_tables()` built them. Tables exist only for
-   $m \le 16$.
+1. Log/antilog tables, when both inputs carry `Prepare` and $m \le 16$.
 2. With the `simd` feature, `u64` storage and an x86 host reporting
    PCLMULQDQ and SSE4.1: a carry-less product followed by Barrett reduction.
 3. Portable shift-and-reduce multiplication.
@@ -177,15 +179,18 @@ Batch and region entry points dispatch separately:
   `Gf2mField::gf256_scale`, `Gf2mField::gf256_axpy` and
   `Gf2mField::gf256_gemm`, run the kernels of `gf2_kernels_simd::gf256_region`.
   The kernels multiply by a constant using two 16-entry nibble tables built
-  once per reduction polynomial. They apply the tables through `vpshufb` under
+  once per reduction polynomial under `Ordinary` and `Prepare`. The split
+  tables are optional precomputation. Matrix packing buffers are scratch.
+  The kernels apply the tables through `vpshufb` under
   the `simd` feature on AVX2 hosts and by scalar lookup otherwise.
   `kernels::ops::xor_bytes_inplace` uses the same
   dispatch for field addition on arbitrarily aligned byte slices.
   By default, classical GEMM over a single-word representation
   (`u64`-backed `Gf2mElement` or `Gf2mWide<1, Cfg>`) copies its operands
   into bytes and runs the same blocked product. AXPY makes one table-lookup
-  pass. With `Prohibit`, the wide field uses word or scalar products
-  and declines the table-based AXPY hook.
+  pass. Under `Prohibit` both carriers decline the table-based AXPY hook.
+  Standalone runtime byte operations, including resolved AXPY and both
+  GEMM layouts, use shift-and-reduce arithmetic without tables.
 - `Gf2mWide` products all pass through one carry-less dispatch whose
   predicate is stated in the rustdoc of
   [`crates/gf2-core/src/gf2m/wide.rs`](../../crates/gf2-core/src/gf2m/wide.rs). Widths without
@@ -399,7 +404,7 @@ describes the caller overrides.
 Arithmetic in $\mathrm{GF}(2^m)$ is correct for any irreducible defining
 polynomial. Primitivity, where $x$ itself generates the multiplicative
 group, matters when an application identifies $\alpha$ with $x$, as BCH and
-Reed–Solomon root sets do. `with_tables()` searches for a generator starting
+Reed–Solomon root sets do. `with_resources(ResourcePolicy::Prepare)` searches for a generator starting
 at $x$ and builds its tables from the first one found;
 `primitive_element()` returns it. Standards-defined codes use the
 polynomial their standard fixes; `gf2_coding::bch::dvb_t2::DvbBchParams`

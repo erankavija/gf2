@@ -74,6 +74,16 @@ pub trait FiniteField:
         self.clone()
     }
 
+    /// Whether both elements hold the same context handle, which implies one
+    /// field and one [`resource_policy`](Self::resource_policy). `false`, the
+    /// default, claims nothing. The answer must not read the shared context,
+    /// so that a policy scan over a common handle stays a pointer comparison.
+    #[doc(hidden)]
+    #[inline(always)]
+    fn shares_handle(&self, _other: &Self) -> bool {
+        false
+    }
+
     /// Prepares the admitted tables determined by this element on this
     /// thread. Has no effect under Prohibit or without applicable tables.
     /// See [`ResourcePolicy`](super::resources::ResourcePolicy) for costs.
@@ -204,12 +214,37 @@ pub trait FiniteField:
     ///
     /// `None` (the default) sends the caller to the generic
     /// [`mul_product_sum_wide`](Self::mul_product_sum_wide) path. `zero`
-    /// supplies the field of an empty sum.
+    /// supplies the field of an empty sum. The caller resolves the input
+    /// policies for the whole operation before entering this inner kernel.
     #[doc(hidden)]
     #[inline]
     fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], zero: &Self) -> Option<Self> {
         let _ = (a, b, zero);
         None
+    }
+
+    /// The dot product of nonempty `a` and `b` when a table-free kernel
+    /// exists and every entry [shares the handle](Self::shares_handle) of
+    /// `context`. The kernel compares handles as it reads the entries, so the
+    /// caller needs no policy scan. `None` (the default) computes nothing
+    /// observable and leaves the scan and any field mismatch to the caller.
+    #[doc(hidden)]
+    #[inline]
+    fn try_one_handle_dot_product(context: &Self, a: &[Self], b: &[Self]) -> Option<Self> {
+        let _ = (context, a, b);
+        None
+    }
+
+    /// Adds `src` to `dst`, or subtracts it, over a prefix whose entries all
+    /// share the handle of `dst[0]`, and returns its length. The operands have
+    /// equal length and the sums read no optional table. The caller resolves
+    /// the policies of both whole operands before it finishes the rest. Zero
+    /// (the default) leaves everything to the caller.
+    #[doc(hidden)]
+    #[inline]
+    fn add_one_handle_prefix(dst: &mut [Self], src: &[Self], subtract: bool) -> usize {
+        let _ = (dst, src, subtract);
+        0
     }
 
     /// Hook for a SIMD dot product of `a` and `b` over a prime field.
@@ -601,7 +636,9 @@ pub trait FiniteField:
 
     /// Hook for an accelerated `y[i] += a · x[i]`. Returns `true` when `y` is
     /// updated and `false` (the default) when the caller should run the
-    /// scalar loop.
+    /// scalar loop. An override declines operands of differing
+    /// [`resource_policy`](Self::resource_policy) before any optional table
+    /// access, so the caller offers the update ahead of its policy scan.
     #[doc(hidden)]
     #[inline]
     fn try_simd_axpy(_: Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {

@@ -13,6 +13,7 @@ use gf2_coding::bch::{BchDecodeOutcome, BinaryBchCode, BinaryBchDecoder};
 use gf2_coding::traits::block::{BlockCode, BlockEncoder};
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::BitVec;
@@ -152,7 +153,8 @@ fn run_syndrome_identity(frame_size: FrameSize, label: &str) {
 
 /// The primitive narrow-sense mother code of one DVB-T2 configuration.
 fn mother_code(params: &DvbBchParams) -> BinaryBchCode {
-    let field = Gf2mField::new(params.field_m, params.primitive_poly).with_tables();
+    let field = Gf2mField::new(params.field_m, params.primitive_poly)
+        .with_resources(ResourcePolicy::Prepare);
     let code = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
         extension: BinaryPrimeExt::new(field).expect("the DVB-T2 modulus is primitive"),
         designed_distance: DesignedDistance::try_from(2 * params.t as u64 + 1)

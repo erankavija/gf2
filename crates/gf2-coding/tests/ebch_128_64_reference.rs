@@ -13,6 +13,7 @@ use gf2_coding::traits::block::{
 };
 use gf2_coding::transform::Extended;
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::{BitMatrix, BitVec};
 use serde::Deserialize;
@@ -73,8 +74,9 @@ fn fixture() -> ReferenceFixture {
 }
 
 fn reference_code() -> ReferenceCode {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(7, 0b10000011).with_tables())
-        .expect("x^7 + x + 1 presents GF(128)");
+    let extension =
+        BinaryPrimeExt::new(Gf2mField::new(7, 0b10000011).with_resources(ResourcePolicy::Prepare))
+            .expect("x^7 + x + 1 presents GF(128)");
     let base = BinaryBchCode::primitive_narrow_sense(
         extension,
         DesignedDistance::try_from(21).expect("a positive designed distance"),

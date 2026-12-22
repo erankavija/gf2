@@ -14,6 +14,7 @@ use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::BitVec;
 use serde_json::json;
@@ -65,7 +66,7 @@ fn bench_ldpc_batch_backend(c: &mut Criterion) {
 }
 
 fn primitive_code(degree: usize, modulus: u64, designed_distance: u64) -> BinaryBchCode {
-    let field = Gf2mField::new(degree, modulus).with_tables();
+    let field = Gf2mField::new(degree, modulus).with_resources(ResourcePolicy::Prepare);
     let extension = BinaryPrimeExt::new(field).unwrap();
     let designed_distance = DesignedDistance::try_from(designed_distance).unwrap();
     BinaryBchCode::primitive_narrow_sense(extension, designed_distance).unwrap()

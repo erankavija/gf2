@@ -1422,6 +1422,7 @@ fn witness_longest_run(defining_set: &[RootExponent], length: usize) -> BchDista
 mod tests {
     use super::*;
     use gf2_core::field::modulus_select::select_modulus;
+    use gf2_core::field::resources::ResourcePolicy;
     use gf2_core::field::ConstField;
     use gf2_core::gf2m::{Gf2mElement, Gf2mField};
     use gf2_core::gfp::Fp;
@@ -1862,7 +1863,10 @@ mod tests {
                 "bound for BCH({n}, {k}, {t})"
             );
 
-            let expected = minimal_polynomial_lcm(&Gf2mField::new(m, modulus).with_tables(), t);
+            let expected = minimal_polynomial_lcm(
+                &Gf2mField::new(m, modulus).with_resources(ResourcePolicy::Prepare),
+                t,
+            );
             let degree = code.generator().degree().expect("a nonzero generator");
             assert_eq!(
                 expected.degree(),

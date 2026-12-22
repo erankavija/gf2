@@ -15,6 +15,7 @@ use gf2_coding::error::CodeError;
 use gf2_coding::traits::block::{BlockCode, BlockEncoder};
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::{BinaryPrimeExt, FieldExtension};
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FieldPoly;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::gfp::Fp;
@@ -23,8 +24,9 @@ use gf2_core::BitVec;
 /// The primitive narrow-sense code over $\mathrm{GF}(2^4)$ with designed
 /// distance $2t + 1$: BCH(15, 11) for $t = 1$ and BCH(15, 7) for $t = 2$.
 fn gf16_code(t: u64) -> BinaryBchCode {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_tables())
-        .expect("x^4 + x + 1 presents GF(16)");
+    let extension =
+        BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare))
+            .expect("x^4 + x + 1 presents GF(16)");
     let designed_distance =
         DesignedDistance::try_from(2 * t + 1).expect("a positive designed distance");
     BinaryBchCode::primitive_narrow_sense(extension, designed_distance)
@@ -951,8 +953,10 @@ mod layout_decode_tests {
     /// BCH(127, 64) with $t = 10$: the message block ends at coordinate 63, so
     /// the first word boundary is also the message-parity boundary.
     fn wide_code() -> BinaryBchCode {
-        let extension = BinaryPrimeExt::new(Gf2mField::new(7, 0b1000_0011).with_tables())
-            .expect("x^7 + x + 1 presents GF(128)");
+        let extension = BinaryPrimeExt::new(
+            Gf2mField::new(7, 0b1000_0011).with_resources(ResourcePolicy::Prepare),
+        )
+        .expect("x^7 + x + 1 presents GF(128)");
         let code = BinaryBchCode::primitive_narrow_sense(
             extension,
             DesignedDistance::try_from(21).expect("a positive designed distance"),

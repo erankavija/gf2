@@ -508,10 +508,12 @@ mod tests {
         };
         use crate::transform::Extended;
         use gf2_core::field::extension::BinaryPrimeExt;
+        use gf2_core::field::resources::ResourcePolicy;
         use gf2_core::gf2m::Gf2mField;
 
-        let extension = BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_tables())
-            .expect("a valid binary BCH extension");
+        let extension =
+            BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare))
+                .expect("a valid binary BCH extension");
         let base = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
             extension,
             designed_distance: DesignedDistance::try_from(3)
@@ -769,6 +771,7 @@ mod tests {
         };
         use crate::transform::Extended;
         use gf2_core::field::extension::BinaryPrimeExt;
+        use gf2_core::field::resources::ResourcePolicy;
         use gf2_core::gf2m::Gf2mField;
 
         fn build_ebch(
@@ -776,9 +779,11 @@ mod tests {
             primitive_polynomial: u64,
             designed_distance: u64,
         ) -> Extended<BinaryBchCode> {
-            let extension =
-                BinaryPrimeExt::new(Gf2mField::new(degree, primitive_polynomial).with_tables())
-                    .expect("a valid binary BCH extension");
+            let extension = BinaryPrimeExt::new(
+                Gf2mField::new(degree, primitive_polynomial)
+                    .with_resources(ResourcePolicy::Prepare),
+            )
+            .expect("a valid binary BCH extension");
             let base = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
                 extension,
                 designed_distance: DesignedDistance::try_from(designed_distance)

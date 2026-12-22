@@ -3,6 +3,7 @@
 
 #![cfg(feature = "hip")]
 
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FieldPoly;
 use gf2_core::gf2m::{Gf2mField, Gf2mPoly};
 use gf2_kernels_hip::host::device_mem_info;
@@ -10,7 +11,7 @@ use gf2_kernels_hip::launch_bch_syndrome::{gf_mul_device_batch, BchFieldTables, 
 
 /// GF(2^4) with the standard primitive polynomial x^4 + x + 1 (`0b10011`).
 fn gf16() -> Gf2mField {
-    Gf2mField::new(4, 0b10011).with_tables()
+    Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare)
 }
 
 fn tables_from(field: &Gf2mField) -> BchFieldTables {
@@ -77,7 +78,7 @@ fn test_gpu_uploaded_tables_equal_cpu_for_dvb_fields() {
         (14usize, 0b100000000101011u64),
         (16usize, 0b10000000000101101u64),
     ] {
-        let field = Gf2mField::new(m, poly).with_tables();
+        let field = Gf2mField::new(m, poly).with_resources(ResourcePolicy::Prepare);
         let tables = tables_from(&field);
         assert_eq!(tables.exp(), field.exp_table().unwrap());
         assert_eq!(tables.log(), field.log_table().unwrap());

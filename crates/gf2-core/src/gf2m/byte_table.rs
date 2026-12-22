@@ -650,7 +650,7 @@ pub const GF256_SCALAR_LANE: &str = "gf256-table-declined";
 ///    its type and passes a constant `true`. It is evaluated only after the
 ///    two cheap guards above pass, so a declined call pays nothing for it.
 /// 4. The field permits tables. Forced scalar dispatch and
-///    [`Prohibit`](crate::field::resources::Prohibit) on wide values exclude them.
+///    [`Prohibit`](crate::field::resources::Prohibit) exclude them on all carriers.
 ///
 /// Table eligibility is independent of SIMD. The byte product dispatches its
 /// blocks to the host vector kernel or the portable scalar kernel. Other

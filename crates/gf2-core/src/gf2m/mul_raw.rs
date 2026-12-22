@@ -131,7 +131,8 @@ mod tests {
 
     #[test]
     fn test_gf2m_mul_raw_exhaustive_gf16() {
-        let field = crate::gf2m::Gf2mField::new(4, 0b10011).with_tables();
+        let field = crate::gf2m::Gf2mField::new(4, 0b10011)
+            .with_resources(crate::field::resources::ResourcePolicy::Prepare);
         for a_val in 0..16u64 {
             for b_val in 0..16u64 {
                 let elem_a = field.element(a_val);

@@ -2,6 +2,7 @@
 
 mod common;
 
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::{ConstField, FieldIdentity, FiniteField, PresentationCoordinates};
 use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::{specialized::GoldilocksFp, Fp};
@@ -69,7 +70,9 @@ fn carrier_answers() {
 fn runtime_binary_encoding_checks_the_modulus() {
     let witness = Gf2mField::new(4, 0x13).zero();
     let codec = witness.presentation_coordinates().unwrap();
-    let same = Gf2mField::new(4, 0x13).with_tables().element(9);
+    let same = Gf2mField::new(4, 0x13)
+        .with_resources(ResourcePolicy::Prepare)
+        .element(9);
     let other = Gf2mField::new(4, 0x19).element(9);
     let mut digits = [0; 4];
     assert_eq!(codec.encode(&same, &mut digits), Some(()));

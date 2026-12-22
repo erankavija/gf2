@@ -596,10 +596,12 @@ mod tests {
     fn accepts_a_canonical_bch_generator_matrix() {
         use crate::bch::spec::{BchSpec, BinaryBchCode, DesignedDistance};
         use gf2_core::field::extension::BinaryPrimeExt;
+        use gf2_core::field::resources::ResourcePolicy;
         use gf2_core::gf2m::Gf2mField;
 
-        let extension = BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_tables())
-            .expect("a valid binary BCH extension");
+        let extension =
+            BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare))
+                .expect("a valid binary BCH extension");
         let code = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
             extension,
             designed_distance: DesignedDistance::try_from(3)

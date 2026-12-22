@@ -32,7 +32,7 @@ fn case<C: Gf2mWideConfig<1>, R: ResourceMarker>(check: &impl Check) {
         R::POLICY,
         [2, 3].map(Wide::<C, R>::from_u64),
         |x| x.words()[0],
-        ByteBinding,
+        Some(ByteBinding),
     );
 }
 

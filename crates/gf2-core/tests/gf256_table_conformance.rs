@@ -8,6 +8,7 @@
 
 use std::panic::AssertUnwindSafe;
 
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{
     last_gf256_table_lane, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
@@ -242,7 +243,7 @@ fn every_irreducible_degree_8_modulus_agrees_across_lanes() {
             continue;
         }
         irreducible += 1;
-        for field in [field.clone(), field.with_tables()] {
+        for field in [field.clone(), field.with_resources(ResourcePolicy::Prepare)] {
             for coefficient in [0u8, 1, 2, 0x53, 0xff] {
                 let scalar_field = field.clone().with_scalar_dispatch(true);
                 let (scalar, _) = element_axpy(&scalar_field, coefficient, &destination, &source);

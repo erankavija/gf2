@@ -7,7 +7,9 @@ use super::{FlatPresentation, FlatShape};
 use crate::reference::Routes;
 use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
+use std::slice::from_ref;
 
+use crate::field::resources::{mixed_slices, one_handle, rebind_all, resolved_get, PolicyWitness};
 use crate::field::vec::scale_slice;
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::{MatrixLike, MatrixLikeMut};
@@ -242,6 +244,27 @@ impl<F: FiniteField> FieldMatrix<F> {
         self.data.as_mut_slice()
     }
 
+    pub(crate) fn rebind_like(&self, witness: &F) -> Self {
+        Self::from_raw_parts(self.rows, self.cols, self.data.rebind_like(witness))
+    }
+
+    /// Evaluates a proxy once the policy of all participating leaves is known.
+    pub(crate) fn materialise_resolved(
+        source: &(impl MatrixLike<F> + ?Sized),
+        witness: Option<&F>,
+    ) -> Self {
+        let (rows, cols) = source.shape();
+        let mut data = FieldVec::with_capacity(rows * cols);
+        if cols != 0 {
+            for i in 0..rows {
+                for j in 0..cols {
+                    data.push(resolved_get(source, i, j, witness));
+                }
+            }
+        }
+        Self::from_raw_parts(rows, cols, data)
+    }
+
     pub(super) fn empty_scratch() -> Self {
         Self::from_raw_parts(0, 0, FieldVec::new())
     }
@@ -285,11 +308,11 @@ impl<F: FiniteField> FieldMatrix<F> {
         if self.data.backing_mut().capacity() < rows * cols {
             FIELDMATRIX_NEW_COUNT.with(|c| c.set(c.get() + 1));
         }
-        let dst = self.overwrite_cells(cols, rows, || source.get(0, 0));
+        let dst = self.overwrite_cells(cols, rows, || resolved_get(source, 0, 0, None));
         let tile_bytes = crate::tuning::active().gemm().transpose_tile_width_bytes();
         transpose_blocked(rows, cols, tile_bytes, dst, |col, top, out| {
             for (cell, row) in out.iter_mut().zip(top..) {
-                *cell = source.get(row, col);
+                *cell = resolved_get(source, row, col, None);
             }
         });
     }
@@ -721,6 +744,12 @@ impl<F: FiniteField> FieldMatrix<F> {
             self.rows
         );
         let entries = self.row_mut(row);
+        let factor = if let Some(w) = mixed_slices([&*entries, from_ref(&factor)]).cloned() {
+            rebind_all(entries, &w);
+            factor.rebind_like(&w)
+        } else {
+            factor
+        };
         if !entries.is_empty() && !F::try_simd_scale(entries, &factor) {
             scale_slice(entries, &factor);
         }
@@ -871,6 +900,28 @@ impl<F: FiniteField> FieldMatrix<F> {
         if self.rows == 0 {
             return FieldVec::new();
         }
+        if let Some(context) = x.as_slice().first() {
+            let mut y = Vec::new();
+            for row in self.as_data_slice().chunks_exact(self.cols) {
+                let Some(sum) = F::try_one_handle_dot_product(context, row, x.as_slice()) else {
+                    break;
+                };
+                if y.is_empty() {
+                    y.reserve_exact(self.rows);
+                }
+                y.push(sum);
+            }
+            if y.len() == self.rows {
+                return y.into();
+            }
+        }
+        if let Some(w) = mixed_slices([self.as_data_slice(), x.as_slice()]) {
+            return self.rebind_like(w).matvec_resolved(&x.rebind_like(w));
+        }
+        self.matvec_resolved(x)
+    }
+
+    pub(super) fn matvec_resolved(&self, x: &FieldVec<F>) -> FieldVec<F> {
         // A zero without `F: ConstField`: from `x[0]` when `cols > 0`, else
         // from `F::zero_hint()`.
         let zero: F = if self.cols > 0 {
@@ -930,6 +981,15 @@ impl<F: FiniteField> FieldMatrix<F> {
         if self.cols == 0 {
             return FieldVec::new();
         }
+        if let Some(w) = mixed_slices([self.as_data_slice(), x.as_slice()]) {
+            return self
+                .rebind_like(w)
+                .matvec_transpose_resolved(&x.rebind_like(w));
+        }
+        self.matvec_transpose_resolved(x)
+    }
+
+    fn matvec_transpose_resolved(&self, x: &FieldVec<F>) -> FieldVec<F> {
         // The zero witness follows the rule of `matvec`.
         let zero: F = if self.rows > 0 {
             x.as_slice()[0].zero_like()
@@ -974,6 +1034,10 @@ impl<F: FiniteField> MatrixLike<F> for FieldMatrix<F> {
     #[inline]
     fn get(&self, row: usize, col: usize) -> F {
         FieldMatrix::get(self, row, col)
+    }
+
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
+        leaf(self.as_data_slice());
     }
 
     #[inline]
@@ -1121,6 +1185,10 @@ impl<F: FiniteField> MatrixLike<F> for MatView<'_, F> {
     #[inline]
     fn get(&self, row: usize, col: usize) -> F {
         MatView::get(self, row, col)
+    }
+
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
+        (0..self.rows).for_each(|row| leaf(self.row_slice(row)));
     }
 
     fn transpose(&self) -> FieldMatrix<F> {
@@ -1409,6 +1477,10 @@ impl<F: FiniteField> MatrixLike<F> for MatViewMut<'_, F> {
     #[inline]
     fn get(&self, row: usize, col: usize) -> F {
         MatViewMut::get(self, row, col)
+    }
+
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
+        self.as_view().visit_leaves(leaf);
     }
 
     fn transpose(&self) -> FieldMatrix<F> {
@@ -2242,6 +2314,61 @@ pub(super) fn gemm_nonempty_into<F: FiniteField, O: ObservationPolicy>(
     threshold: PanelThreshold,
     (panels, fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
 ) {
+    let rebound;
+    let (a, b, zero) = if let Some(w) = mixed_slices([a.as_data_slice(), b.as_data_slice()]) {
+        rebound = (a.rebind_like(w), b.rebind_like(w), zero.rebind_like(w));
+        out.as_data_mut_slice().fill(rebound.2.clone());
+        (&rebound.0, &rebound.1, &rebound.2)
+    } else {
+        (a, b, zero)
+    };
+
+    gemm_nonempty_resolved_into::<F, O>(
+        choice,
+        (a, b),
+        zero,
+        out,
+        transpose,
+        threshold,
+        (panels, fields),
+    );
+}
+
+/// Inner products of a resolved Winograd or Keller–Gehrig problem.
+pub(super) fn gemm_nonempty_resolved<F: FiniteField>(
+    choice: Routes,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    work: Option<&mut UpdateWorkspace<'_, F>>,
+) -> FieldMatrix<F> {
+    debug_assert!(!a.is_empty() && !b.is_empty() && a.cols == b.rows);
+    let zero = a.data.as_slice()[0].zero_like();
+    let mut out =
+        FieldMatrix::from_raw_parts(a.rows, b.cols, FieldVec::zeros_from(a.rows * b.cols, &zero));
+    let parts = work.map_or((None, None), |w| {
+        (Some(&mut *w.panels), Some(&mut *w.fields))
+    });
+    gemm_nonempty_resolved_into::<F, RecordObservations>(
+        choice,
+        (a, b),
+        &zero,
+        &mut out,
+        &mut None,
+        PanelThreshold::Structural,
+        parts,
+    );
+    out
+}
+
+fn gemm_nonempty_resolved_into<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
+    (a, b): (&FieldMatrix<F>, &FieldMatrix<F>),
+    zero: &F,
+    out: &mut FieldMatrix<F>,
+    transpose: &mut Option<FieldMatrix<F>>,
+    threshold: PanelThreshold,
+    (panels, fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
+) {
     // `dot_product_slices` chunks by `kmax`, so the `Wide` accumulator does
     // not overflow for any inner dimension.
     let kmax = F::max_unreduced_additions();
@@ -2440,6 +2567,88 @@ fn transpose_blocked<F>(
     }
 }
 
+/// Visits the entries as [`MatrixLike::visit_leaves`] does, without reading an
+/// implicit diagonal.
+fn visit_entries<F: FiniteField, M: MatrixLike<F> + ?Sized>(
+    m: &M,
+    diag: UnitDiag,
+    leaf: &mut dyn FnMut(&[F]),
+) {
+    if diag == UnitDiag::Stored {
+        m.visit_leaves(leaf);
+    } else {
+        for i in 0..m.rows() {
+            for j in (0..m.cols()).filter(|&j| j != i) {
+                m.get_with(i, j, &mut |v| {
+                    leaf(from_ref(&v));
+                    None
+                });
+            }
+        }
+    }
+}
+
+fn rebound_view<F: FiniteField, M: MatrixLike<F> + ?Sized>(
+    m: &M,
+    diag: UnitDiag,
+    w: &F,
+) -> FieldMatrix<F> {
+    let source = UnitDiagView {
+        inner: m,
+        one: w.one_like(),
+        diag,
+    };
+    FieldMatrix::materialise_resolved(&source, Some(w))
+}
+
+/// Resolves the external update once. Recursive solves and PLE already
+/// operate on resolved operands and call the tiled kernels directly.
+fn resolve_update<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + ?Sized>(
+    (diag_a, a): (UnitDiag, &A),
+    (diag_b, b): (UnitDiag, &B),
+    alpha: &mut F,
+    beta: &mut F,
+    out: &mut MatViewMut<'_, F>,
+) -> Option<(FieldMatrix<F>, FieldMatrix<F>)> {
+    if F::zero_hint().is_some()
+        || out.rows() == 0
+        || out.cols() == 0
+        || a.cols() != b.rows()
+        || (a.rows(), b.cols()) != (out.rows(), out.cols())
+    {
+        return None;
+    }
+    let participants = |leaf: &mut dyn FnMut(&[F])| {
+        if a.cols() != 0 {
+            leaf(from_ref(alpha));
+            visit_entries(a, diag_a, leaf);
+            visit_entries(b, diag_b, leaf);
+        }
+        leaf(from_ref(beta));
+        out.visit_leaves(leaf);
+    };
+    // An owned witness allocates over a quotient field, so take one only
+    // when some policy differs.
+    let policy = beta.resource_policy();
+    let mut mixed = false;
+    participants(&mut |run| {
+        mixed =
+            mixed || !(one_handle(beta, run) || run.iter().all(|v| v.resource_policy() == policy));
+    });
+    if !mixed {
+        return None;
+    }
+    let mut inputs = PolicyWitness::new();
+    participants(&mut |run| inputs.observe_slice(run));
+    let w = inputs.mixed()?;
+    *alpha = alpha.rebind_like(&w);
+    *beta = beta.rebind_like(&w);
+    for i in 0..out.rows() {
+        rebind_all(out.row_slice_mut(i), &w);
+    }
+    Some((rebound_view(a, diag_a, &w), rebound_view(b, diag_b, &w)))
+}
+
 /// Writes `A · B` into `out`, using coefficient panels when admitted and
 /// otherwise a blocked traversal with a transposed copy of `B`.
 ///
@@ -2501,14 +2710,41 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_into_view_threshold_tiled::<F, A, B, RecordObservations>(
-        Routes::AUTOMATIC,
-        a,
-        b,
-        out,
-        threshold,
-        None,
-    );
+    gemm_view_entry::<F, A, B, RecordObservations>(a, b, out, threshold);
+}
+
+fn gemm_view_entry<
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+    O: ObservationPolicy,
+>(
+    a: &A,
+    b: &B,
+    out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) {
+    if F::zero_hint().is_none()
+        && a.rows() != 0
+        && b.cols() != 0
+        && a.cols() == b.rows()
+        && (a.rows(), b.cols()) == (out.rows(), out.cols())
+    {
+        let mut inputs = PolicyWitness::new();
+        inputs.observe_matrix(a);
+        inputs.observe_matrix(b);
+        if let Some(w) = inputs.mixed() {
+            return gemm_into_view_threshold_tiled::<F, _, _, O>(
+                Routes::AUTOMATIC,
+                &rebound_view(a, UnitDiag::Stored, &w),
+                &rebound_view(b, UnitDiag::Stored, &w),
+                out,
+                threshold,
+                None,
+            );
+        }
+    }
+    gemm_into_view_threshold_tiled::<F, _, _, O>(Routes::AUTOMATIC, a, b, out, threshold, None);
 }
 
 fn gemm_into_view_threshold_tiled<F, A, B, O: ObservationPolicy>(
@@ -2555,7 +2791,7 @@ fn gemm_into_view_threshold_tiled<F, A, B, O: ObservationPolicy>(
         O::gemm_axpy_route(GemmAxpyRoute::PerCell);
         return;
     }
-    let zero: F = a.get(0, 0).zero_like();
+    let zero: F = resolved_get(a, 0, 0, None).zero_like();
     if F::gemm_capability(choice, m, k, n).panels && threshold != PanelThreshold::Generic {
         // The fused hook checks the destination's field even at beta = 0.
         // An overwrite view may initially contain elements of another field.
@@ -2578,8 +2814,13 @@ fn gemm_into_view_threshold_tiled<F, A, B, O: ObservationPolicy>(
         let transpose = &mut w.buffers.transpose;
         transpose.transpose_from(b);
         gemm_transposed_into(a, transpose, out, zero, tiles);
-    } else {
+    } else if F::zero_hint().is_some() {
         gemm_transposed_into(a, &b.transpose(), out, zero, tiles);
+    } else {
+        // Reading the already-resolved proxy avoids a second policy scan.
+        let mut transpose = FieldMatrix::empty_scratch();
+        transpose.transpose_from(b);
+        gemm_transposed_into(a, &transpose, out, zero, tiles);
     }
     O::gemm_axpy_route(GemmAxpyRoute::PerCell);
     O::gemm_tiles(GemmTileSite::MatrixGemmIntoView, tiles.0, tiles.1);
@@ -2601,7 +2842,7 @@ fn gemm_transposed_into<F: FiniteField, A: MatrixLike<F> + ?Sized, T: MatrixLike
                 for j in j_blk..j_end {
                     let mut acc = zero.clone();
                     for t in 0..k {
-                        acc += a.get(i, t) * b_t.get(j, t);
+                        acc += resolved_get(a, i, t, None) * b_t.get(j, t);
                     }
                     out.set(i, j, acc);
                 }
@@ -2946,7 +3187,29 @@ pub fn gemm_axpy_into_view_with_panel_threshold<F>(
 ) where
     F: FiniteField,
 {
-    gemm_axpy_into_view_threshold_tiled::<F, RecordObservations>(
+    gemm_update_entry::<F, RecordObservations>(alpha, a, b, beta, out, threshold);
+}
+
+fn gemm_update_entry<F: FiniteField, O: ObservationPolicy>(
+    mut alpha: F,
+    a: &MatView<'_, F>,
+    b: &MatView<'_, F>,
+    mut beta: F,
+    mut out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) {
+    let rebound = resolve_update(
+        (UnitDiag::Stored, a),
+        (UnitDiag::Stored, b),
+        &mut alpha,
+        &mut beta,
+        &mut out,
+    );
+    let views = rebound
+        .as_ref()
+        .map(|(a, b)| (a.submat(.., ..), b.submat(.., ..)));
+    let (a, b) = views.as_ref().map_or((a, b), |(a, b)| (a, b));
+    gemm_axpy_into_view_threshold_tiled::<F, O>(
         Routes::AUTOMATIC,
         alpha,
         (a, b),
@@ -3188,14 +3451,13 @@ fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
     let a_view = a.submat(.., ..);
     let b_view = b.submat(.., ..);
     let out_view = out.submat_mut(.., ..);
-    gemm_axpy_into_view_threshold_tiled::<F, O>(
-        Routes::AUTOMATIC,
+    gemm_update_entry::<F, O>(
         one,
-        (&a_view, &b_view),
+        &a_view,
+        &b_view,
         zero,
         out_view,
         PanelThreshold::Structural,
-        None,
     );
 }
 
@@ -3236,6 +3498,14 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
             self.one.clone()
         } else {
             self.inner.get(row, col)
+        }
+    }
+
+    fn get_with(&self, row: usize, col: usize, leaf: &mut dyn FnMut(F) -> Option<F>) -> Option<F> {
+        if self.diag == UnitDiag::Implicit && row == col {
+            leaf(self.one.clone())
+        } else {
+            self.inner.get_with(row, col, leaf)
         }
     }
 
@@ -3313,7 +3583,43 @@ pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_axpy_into_view_diag_threshold_tiled::<F, A, B, RecordObservations>(
+    gemm_diag_entry::<F, A, B, RecordObservations>(
+        diag_a, alpha, a, diag_b, b, beta, out, threshold,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gemm_diag_entry<
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+    O: ObservationPolicy,
+>(
+    diag_a: UnitDiag,
+    mut alpha: F,
+    a: &A,
+    diag_b: UnitDiag,
+    b: &B,
+    mut beta: F,
+    mut out: MatViewMut<'_, F>,
+    threshold: PanelThreshold,
+) {
+    if let Some((a, b)) = resolve_update((diag_a, a), (diag_b, b), &mut alpha, &mut beta, &mut out)
+    {
+        return gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, O>(
+            Routes::AUTOMATIC,
+            diag_a,
+            alpha,
+            &a,
+            diag_b,
+            &b,
+            beta,
+            out,
+            threshold,
+            None,
+        );
+    }
+    gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, O>(
         Routes::AUTOMATIC,
         diag_a,
         alpha,
@@ -3411,12 +3717,12 @@ fn gemm_axpy_into_view_diag_threshold_tiled<F, A, B, O: ObservationPolicy>(
                         let a_val = if diag_a == UnitDiag::Implicit && i == kk {
                             one.clone()
                         } else {
-                            a.get(i, kk)
+                            resolved_get(a, i, kk, None)
                         };
                         let b_val = if diag_b == UnitDiag::Implicit && kk == j {
                             one.clone()
                         } else {
-                            b.get(kk, j)
+                            resolved_get(b, kk, j, None)
                         };
                         acc += a_val * b_val;
                     }

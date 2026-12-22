@@ -1,3 +1,4 @@
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::{factor, prove_irreducible, FieldIdentity, FieldPoly};
 use gf2_core::gf2m::{Gf256, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
@@ -152,7 +153,7 @@ impl Cell {
             Carrier::U16 | Carrier::U16Tables => {
                 let field = Gf2mField_::<u16>::new(self.m, self.modulus.try_into()?);
                 let field = if matches!(carrier, Carrier::U16Tables) {
-                    field.with_tables()
+                    field.with_resources(ResourcePolicy::Prepare)
                 } else {
                     field
                 };
@@ -161,16 +162,16 @@ impl Cell {
             Carrier::U32 | Carrier::U32Tables => {
                 let field = Gf2mField_::<u32>::new(self.m, self.modulus.try_into()?);
                 let field = if matches!(carrier, Carrier::U32Tables) {
-                    field.with_tables()
+                    field.with_resources(ResourcePolicy::Prepare)
                 } else {
                     field
                 };
                 run!(field.zero())
             }
             Carrier::U64 => run!(runtime().zero()),
-            Carrier::U64Tables => run!(runtime().with_tables().zero()),
+            Carrier::U64Tables => run!(runtime().with_resources(ResourcePolicy::Prepare).zero()),
             Carrier::U128 => run!(wide_word().zero()),
-            Carrier::U128Tables => run!(wide_word().with_tables().zero()),
+            Carrier::U128Tables => run!(wide_word().with_resources(ResourcePolicy::Prepare).zero()),
             Carrier::Wide => match self.m {
                 8 => run!(Gf2mWide::<1, Poly11d>::from_u64(0)),
                 16 => run!(Gf2mWide::<1, Wide<16, 0x2d>>::from_u64(0)),

@@ -2,8 +2,10 @@
 //! `Vec<F>` for any [`FiniteField`], and [`StridedIter`] for column access in
 //! row-major matrix layouts.
 
+use crate::field::resources::{mixed_slices, one_handle, rebind_all};
 use crate::field::{ConstField, FiniteField};
 use std::ops::Index;
+use std::slice::from_ref;
 
 /// The SIMD dot-product step sizes three stack buffers (`u64`, `u64`, `u128`).
 const DOT_CHUNK_LEN: usize = 256;
@@ -194,7 +196,12 @@ impl<F: FiniteField> From<FieldVec<F>> for Vec<F> {
 }
 
 impl<F: FiniteField> FieldVec<F> {
+    pub(crate) fn rebind_like(&self, witness: &F) -> Self {
+        self.map(|x| x.rebind_like(witness))
+    }
+
     /// Computes `∑ self[i] * rhs[i]` with delayed reduction.
+    /// Mixed runtime policies require one linear scan and temporary copies.
     ///
     /// # Panics
     ///
@@ -213,6 +220,16 @@ impl<F: FiniteField> FieldVec<F> {
             rhs.len()
         );
         assert!(!self.is_empty(), "dot_product: vectors must not be empty");
+        if let Some(value) = F::try_one_handle_dot_product(&self.data[0], &self.data, &rhs.data) {
+            return value;
+        }
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            return self.rebind_like(w).dot_resolved(&rhs.rebind_like(w));
+        }
+        self.dot_resolved(rhs)
+    }
+
+    pub(super) fn dot_resolved(&self, rhs: &Self) -> F {
         if let Some(value) = F::try_simd_dot_product(&self.data, &rhs.data) {
             return value;
         }
@@ -304,9 +321,20 @@ pub(crate) fn dot_product_slices<F: FiniteField>(a: &[F], b: &[F], zero: &F) -> 
 impl<F: FiniteField> FieldVec<F> {
     /// Returns a new `FieldVec` with each element multiplied by scalar `a`.
     pub fn scale(&self, a: &F) -> Self {
-        FieldVec {
-            data: self.data.iter().map(|e| e.clone() * a.clone()).collect(),
+        if F::zero_hint().is_none() && !one_handle(a, &self.data) {
+            if let Some(scaled) = self.scale_mixed(a) {
+                return scaled;
+            }
         }
+        self.iter().map(|e| e.clone() * a).collect()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn scale_mixed(&self, a: &F) -> Option<Self> {
+        let w = mixed_slices([self.as_slice(), from_ref(a)])?;
+        let factor = a.rebind_like(w);
+        Some(self.iter().map(|e| e.rebind_like(w) * &factor).collect())
     }
 
     /// In-place fused multiply-add: `self[i] += a * rhs[i]` for all `i`.
@@ -333,8 +361,50 @@ impl<F: FiniteField> FieldVec<F> {
         if F::try_simd_axpy(choice, dst, a, src) {
             return;
         }
+        if F::zero_hint().is_none()
+            && !(one_handle(a, dst) && one_handle(a, src))
+            && Self::axpy_mixed(dst, a, src)
+        {
+            return;
+        }
+        Self::axpy_entries(dst, a, src);
+    }
+
+    /// Resolves operands of several handles; `false` when their policies agree.
+    #[cold]
+    #[inline(never)]
+    fn axpy_mixed(dst: &mut [F], a: &F, src: &[F]) -> bool {
+        let Some(w) = mixed_slices([&*dst, from_ref(a), src]).cloned() else {
+            return false;
+        };
+        rebind_all(dst, &w);
+        let factor = a.rebind_like(&w);
         for (y, x) in dst.iter_mut().zip(src) {
-            *y += a.clone() * x.clone();
+            *y += factor.clone() * x.rebind_like(&w);
+        }
+        true
+    }
+
+    pub(super) fn axpy_resolved(&mut self, choice: crate::reference::Routes, a: &F, rhs: &Self) {
+        Self::axpy_slices_resolved(choice, self.as_mut_slice(), a, rhs.as_slice());
+    }
+
+    pub(super) fn axpy_slices_resolved(
+        choice: crate::reference::Routes,
+        dst: &mut [F],
+        a: &F,
+        src: &[F],
+    ) {
+        debug_assert_eq!(dst.len(), src.len());
+        if !F::try_simd_axpy(choice, dst, a, src) {
+            Self::axpy_entries(dst, a, src);
+        }
+    }
+
+    #[inline]
+    fn axpy_entries(dst: &mut [F], a: &F, src: &[F]) {
+        for (y, x) in dst.iter_mut().zip(src) {
+            *y += a.clone() * x;
         }
     }
 }
@@ -356,17 +426,13 @@ impl<F: FiniteField + SimdVecOps> FieldVec<F> {
             self.len(),
             rhs.len()
         );
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            return self.zip_with(rhs, |a, b| a.rebind_like(w) + b.rebind_like(w));
+        }
         if let Some(out) = F::try_simd_add_vec(&self.data, &rhs.data) {
             return FieldVec { data: out };
         }
-        FieldVec {
-            data: self
-                .data
-                .iter()
-                .zip(rhs.data.iter())
-                .map(|(a, b)| a.clone() + b.clone())
-                .collect(),
-        }
+        self.zip_with(rhs, |a, b| a.clone() + b)
     }
 
     /// Returns `self[i] - rhs[i]` element-wise.
@@ -385,17 +451,13 @@ impl<F: FiniteField + SimdVecOps> FieldVec<F> {
             self.len(),
             rhs.len()
         );
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            return self.zip_with(rhs, |a, b| a.rebind_like(w) - b.rebind_like(w));
+        }
         if let Some(out) = F::try_simd_sub_vec(&self.data, &rhs.data) {
             return FieldVec { data: out };
         }
-        FieldVec {
-            data: self
-                .data
-                .iter()
-                .zip(rhs.data.iter())
-                .map(|(a, b)| a.clone() - b.clone())
-                .collect(),
-        }
+        self.zip_with(rhs, |a, b| a.clone() - b)
     }
 
     /// Returns the Hadamard product `self[i] * rhs[i]` element-wise.
@@ -414,17 +476,13 @@ impl<F: FiniteField + SimdVecOps> FieldVec<F> {
             self.len(),
             rhs.len()
         );
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            return self.zip_with(rhs, |a, b| a.rebind_like(w) * b.rebind_like(w));
+        }
         if let Some(out) = F::try_simd_mul_vec(&self.data, &rhs.data) {
             return FieldVec { data: out };
         }
-        FieldVec {
-            data: self
-                .data
-                .iter()
-                .zip(rhs.data.iter())
-                .map(|(a, b)| a.clone() * b.clone())
-                .collect(),
-        }
+        self.zip_with(rhs, |a, b| a.clone() * b)
     }
 }
 
@@ -540,14 +598,28 @@ impl FieldVec<Gf2mElement> {
             "simd_dot_product: vectors must not be empty"
         );
 
-        self.try_simd_dot_product_chunked::<CHUNK>(rhs)
-            .unwrap_or_else(|| self.dot_product(rhs))
+        // The kernel reads no table, so it runs ahead of the policy scan.
+        let sum = self.try_simd_dot_product_chunked::<CHUNK>(rhs);
+        if let Some((value, true)) = sum {
+            return value;
+        }
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            let (a, b) = (self.rebind_like(w), rhs.rebind_like(w));
+            return a
+                .try_simd_dot_product_chunked::<CHUNK>(&b)
+                .map_or_else(|| a.dot_resolved(&b), |(value, _)| value);
+        }
+        sum.map_or_else(|| self.dot_resolved(rhs), |(value, _)| value)
     }
 
-    /// Returns `None` when the batch kernel is unavailable. Chunks of `CHUNK`
+    /// The sum under the first entry's handle and whether every entry shares
+    /// it, or `None` when the batch kernel is unavailable. Chunks of `CHUNK`
     /// elements keep the scratch buffers on the stack.
     #[cfg(feature = "simd")]
-    fn try_simd_dot_product_chunked<const CHUNK: usize>(&self, rhs: &Self) -> Option<Gf2mElement> {
+    fn try_simd_dot_product_chunked<const CHUNK: usize>(
+        &self,
+        rhs: &Self,
+    ) -> Option<(Gf2mElement, bool)> {
         debug_assert!(CHUNK > 0, "SIMD dot-product chunk must be non-zero");
         let sample = &self.data[0];
         let batch_fn = sample.clmul_batch_fn()?;
@@ -558,6 +630,7 @@ impl FieldVec<Gf2mElement> {
         let mut b_buf = [0u64; CHUNK];
         let mut p_buf = [0u128; CHUNK];
 
+        let mut differs = 0;
         let mut acc: u128 = 0;
         let mut offset = 0;
         let n = self.len();
@@ -575,6 +648,7 @@ impl FieldVec<Gf2mElement> {
             {
                 a_buf[i] = a.value();
                 b_buf[i] = b.value();
+                differs |= sample.handle_difference(a) | sample.handle_difference(b);
             }
 
             batch_fn(
@@ -597,11 +671,14 @@ impl FieldVec<Gf2mElement> {
 
         let result = reducer.reduce_with_clmul(acc, clmul_fn);
 
-        Some(sample.with_raw_value(result))
+        Some((sample.with_raw_value(result), differs == 0))
     }
 
     #[cfg(not(feature = "simd"))]
-    fn try_simd_dot_product_chunked<const CHUNK: usize>(&self, _rhs: &Self) -> Option<Gf2mElement> {
+    fn try_simd_dot_product_chunked<const CHUNK: usize>(
+        &self,
+        _rhs: &Self,
+    ) -> Option<(Gf2mElement, bool)> {
         let _ = CHUNK;
         None
     }
