@@ -1097,7 +1097,7 @@ impl<V: UintExt> Add for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
     fn add(self, rhs: Self) -> Self::Output {
-        &self + &rhs
+        self + &rhs
     }
 }
 
@@ -1311,15 +1311,20 @@ impl<V: UintExt> Sub for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
     fn sub(self, rhs: Self) -> Self::Output {
-        &self - &rhs
+        self - &rhs
     }
 }
 
 impl<V: UintExt> Add<&Gf2mElement_<V>> for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    fn add(self, rhs: &Gf2mElement_<V>) -> Self::Output {
-        &self + rhs
+    /// The result keeps the handle of `self` when `rhs` shares it.
+    fn add(mut self, rhs: &Gf2mElement_<V>) -> Self::Output {
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            return &self + rhs;
+        }
+        self.value ^= rhs.value;
+        self
     }
 }
 
@@ -1327,8 +1332,13 @@ impl<V: UintExt> Add<&Gf2mElement_<V>> for Gf2mElement_<V> {
 impl<V: UintExt> Sub<&Gf2mElement_<V>> for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    fn sub(self, rhs: &Gf2mElement_<V>) -> Self::Output {
-        &self - rhs
+    /// The result keeps the handle of `self` when `rhs` shares it.
+    fn sub(mut self, rhs: &Gf2mElement_<V>) -> Self::Output {
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            return &self - rhs;
+        }
+        self.value ^= rhs.value;
+        self
     }
 }
 
