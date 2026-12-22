@@ -2,6 +2,7 @@
 
 use super::byte_table::{GemmShape, Gf256GemmBlocking};
 use super::sliced::{karatsuba, reduce};
+use crate::alg::m4rm::multiply;
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 use crate::kernels::ops;
 use crate::BitMatrix;
@@ -64,12 +65,10 @@ pub(super) fn try_multiply(
 ) -> bool {
     match schedule(shape, blocking) {
         None => return false,
-        Some(Schedule::Serial) => {
-            product::<false>(a, b, shape.n, modulus, out, |x, y| x * y, || {})
-        }
+        Some(Schedule::Serial) => product::<false>(a, b, shape.n, modulus, out, multiply, || {}),
         #[cfg(all(feature = "parallel", not(verify_lean)))]
         Some(Schedule::Parallel) => crate::field::matrix::exclude_pool_waits(|| {
-            product::<true>(a, b, shape.n, modulus, out, |x, y| x * y, || {});
+            product::<true>(a, b, shape.n, modulus, out, multiply, || {});
         }),
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -314,6 +313,32 @@ mod tests {
                 assert_eq!(square(1, 64), Some(Schedule::Parallel));
             });
         }
+    }
+
+    /// The operator control shows that a binary leaf of this order splits into
+    /// row strips on the same pool when it may.
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn leaves_run_serially_under_the_parallel_schedule() {
+        use crate::alg::m4rm::tests::count_strips;
+        use std::num::NonZeroUsize;
+
+        let n = 2048;
+        let shape = GemmShape { m: n, k: n, n };
+        let blocking = Gf256GemmBlocking::new(
+            NonZeroUsize::MIN,
+            NonZeroUsize::new(64).unwrap(),
+            NonZeroUsize::MIN,
+        );
+        let plane = BitMatrix::random_seeded(n, n, 1);
+        let a: Vec<u8> = (0..n * n).map(|i| (i * 167 + i / n) as u8).collect();
+        let mut out = vec![0; n * n];
+        assert!(count_strips(2, || drop(&plane * &plane)) > 1);
+        let strips = count_strips(2, || {
+            assert_eq!(schedule(&shape, blocking), Some(Schedule::Parallel));
+            assert!(try_multiply(&shape, blocking, &a, &a, 0x1d, &mut out));
+        });
+        assert_eq!(strips, 0);
     }
 
     #[cfg(all(feature = "parallel", not(verify_lean)))]

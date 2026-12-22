@@ -112,6 +112,10 @@ impl LinearBlockCode {
     /// # Panics
     ///
     /// Panics if `codeword.len() != n()`
+    ///
+    /// # Complexity
+    ///
+    /// O((n - k) · n/64) word operations on the calling thread.
     pub fn syndrome(&self, codeword: &BitVec) -> Option<BitVec> {
         assert_eq!(
             codeword.len(),
@@ -120,16 +124,7 @@ impl LinearBlockCode {
             self.n
         );
 
-        self.h.as_ref().map(|h| {
-            let mut c_t = BitMatrix::zeros(self.n, 1);
-            for i in 0..self.n {
-                c_t.set(i, 0, codeword.get(i));
-            }
-
-            let s_matrix = h * &c_t;
-
-            s_matrix.col_as_bitvec(0)
-        })
+        self.h.as_ref().map(|h| h.matvec(codeword))
     }
 
     /// Creates the Hamming code with n = 2^r - 1, k = n - r and d_min = 3.
@@ -514,6 +509,28 @@ mod tests {
             syndrome.count_ones() > 0,
             "Corrupted codeword should have non-zero syndrome"
         );
+    }
+
+    /// H · cᵀ as a matrix product, for every pair of word-boundary dimensions.
+    /// A parity-check matrix has at most n rows; `matvec` covers the others.
+    #[test]
+    fn syndrome_matches_the_matrix_product() {
+        let edges = [0, 1, 63, 64, 65];
+        for (r, n) in edges.into_iter().flat_map(|r| edges.map(|n| (r, n))) {
+            let h = BitMatrix::random_seeded(r, n, 71 * r as u64 + n as u64);
+            let words = BitMatrix::random_seeded(n, 3, 97 * n as u64 + r as u64);
+            let products = gf2_core::alg::m4rm::multiply(&h, &words);
+            for column in 0..words.cols() {
+                let word = words.col_as_bitvec(column);
+                let expected = products.col_as_bitvec(column);
+                assert_eq!(h.matvec(&word), expected, "{r}x{n}");
+                if r <= n {
+                    let g = BitMatrix::zeros(n - r, n);
+                    let code = LinearBlockCode::new_systematic(g, Some(h.clone()));
+                    assert_eq!(code.syndrome(&word), Some(expected), "{r}x{n}");
+                }
+            }
+        }
     }
 
     #[test]

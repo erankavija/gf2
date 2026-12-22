@@ -60,7 +60,9 @@ fn product<const PARALLEL: bool, F: PackedResidue>(
     };
     #[cfg(not(feature = "parallel"))]
     let (a, b) = (left(), right());
-    let mut c = karatsuba::<PARALLEL>(&a, &b, &|x, y| x * y);
+    // The leaves are the parallel tasks, and a base batch takes this path on
+    // its own workers, so each leaf stays on its thread.
+    let mut c = karatsuba::<PARALLEL>(&a, &b, &crate::alg::m4rm::multiply);
     drop((a, b));
     reduce(&mut c, degree, modulus);
     let transpose = BitMatrix::resolved_block_kernel();
@@ -325,6 +327,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The operator control shows that a binary leaf of this shape splits into
+    /// row strips on the same pool when it may.
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn leaves_run_serially_in_parallel_products_and_base_batches() {
+        use crate::alg::m4rm::tests::count_strips;
+        use crate::field::panel_gemm::with_base_batch;
+        use crate::gf2m::newton_john::TypeWitness;
+
+        type F = Gf2mWide<1, Dvb>;
+        let (m, k, n) = (2048, 256, 256);
+        let (x, y) = (
+            BitMatrix::random_seeded(m, k, 1),
+            BitMatrix::random_seeded(k, n, 2),
+        );
+        assert!(count_strips(2, || drop(&x * &y)) > 1);
+        let elements = |len: usize| -> Vec<F> { (0..len as u64).map(F::from_u64).collect() };
+        let (a, b) = (elements(m * k), elements(k * n));
+        let mut out = vec![F::one(); m * n];
+        let mut run = || multiply(TypeWitness::new(), GemmShape { m, k, n }, &a, &b, &mut out);
+        assert_eq!(count_strips(2, &mut run), 0);
+        assert_eq!(count_strips(2, || with_base_batch(false, 2, run)), 0);
     }
 
     #[test]

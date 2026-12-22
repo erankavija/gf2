@@ -167,7 +167,8 @@ fn sliced(a: &[BitMatrix; 4], b: &[BitMatrix; 4]) -> [BitMatrix; 4] {
     let n = a[0].rows();
     let mut out = std::array::from_fn(|_| BitMatrix::zeros(n, n));
     for (i, mask) in MASK.into_iter().enumerate() {
-        let term = evaluate(a, mask).as_ref() * evaluate(b, mask).as_ref();
+        let term =
+            gf2_core::alg::m4rm::multiply(evaluate(a, mask).as_ref(), evaluate(b, mask).as_ref());
         // Outer weights 1+x², x²+x⁴, x² modulo x⁴+x+1, inner 1+x, x+x², x.
         let coeff = mul4([5, 7, 4][i / 3], [3, 6, 2][i % 3]);
         for (bit, dst) in out.iter_mut().enumerate() {
@@ -227,7 +228,7 @@ fn planes(n: usize, mode: &str) {
     match mode {
         "sliced" => measured(|| join(&sliced(&split(&a), &split(&b))), 9, batch),
         "native" => measured(|| sliced(&pa, &pb), 9, batch),
-        "binary" => measured(|| &pa[0] * &pb[0], 9, batch),
+        "binary" => measured(|| gf2_core::alg::m4rm::multiply(&pa[0], &pb[0]), 9, batch),
         _ => unreachable!(),
     }
 }

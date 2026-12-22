@@ -128,7 +128,9 @@ impl<Cfg: Gf2mWideConfig<1>> CrtProduct<Cfg> {
     ) {
         let left = Self::split_binary(a, n);
         let right = Self::split_binary(b, n);
-        let binary: [_; 3] = std::array::from_fn(|i| &left[i] * &right[i]);
+        // Parallel base batches run this product on their own workers.
+        let binary: [_; 3] =
+            std::array::from_fn(|i| crate::alg::m4rm::multiply(&left[i], &right[i]));
         for (r, row) in out.chunks_exact_mut(n).enumerate() {
             let planes = binary.each_ref().map(|m| m.row_words(r));
             let (full, tail) = row.as_chunks_mut::<64>();
