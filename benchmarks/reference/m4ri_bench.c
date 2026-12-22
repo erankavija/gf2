@@ -5,6 +5,7 @@
  * the strict c11 + glibc combination the container's gcc-12 ships with. */
 #define _POSIX_C_SOURCE 200809L
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -66,6 +67,77 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
+/* Scheduler run time of each thread of this process, from its schedstat. */
+typedef struct {
+    long tid;
+    unsigned long long ns;
+} ThreadTime;
+enum { MAX_THREADS = 1024 };
+
+/* The kernel brings a thread's schedstat up to date when it blocks, so the
+ * caller first sleeps past the spin of idle OpenMP workers and blocks itself. */
+static int thread_times(ThreadTime* out) {
+    nanosleep(&(struct timespec){.tv_nsec = 50000000}, NULL);
+    DIR* tasks = opendir("/proc/self/task");
+    if (!tasks) return -1;
+    int count = 0;
+    for (struct dirent* entry; (entry = readdir(tasks));) {
+        if (entry->d_name[0] == '.') continue;
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/task/%s/schedstat", entry->d_name);
+        FILE* stat = fopen(path, "r");
+        if (!stat) continue; /* The thread exited. */
+        const int read = count < MAX_THREADS && fscanf(stat, "%llu", &out[count].ns) == 1;
+        fclose(stat);
+        if (!read) {
+            count = -1;
+            break;
+        }
+        out[count++].tid = strtol(entry->d_name, NULL, 10);
+    }
+    closedir(tasks);
+    return count;
+}
+
+/* Prints the number of threads, the caller included, whose run time advanced
+ * after `before`; a thread started since then counts once it has run. */
+static int report_threads(const ThreadTime* before, int count) {
+    ThreadTime* after = malloc(MAX_THREADS * sizeof *after);
+    const int observed = after ? thread_times(after) : -1;
+    if (count < 0 || observed < 0) {
+        free(after);
+        fprintf(stderr, "cannot read the scheduler run time of this process's threads\n");
+        return 1;
+    }
+    int ran = 0;
+    for (int i = 0; i < observed; ++i) {
+        unsigned long long start = 0;
+        for (int j = 0; j < count; ++j)
+            if (before[j].tid == after[i].tid) start = before[j].ns;
+        ran += after[i].ns > start;
+    }
+    free(after);
+    printf("threads active=%d\n", ran);
+    fflush(stdout);
+    return 0;
+}
+
+/* Row-major hash of a matrix's bits, 64 columns per little-endian word; the
+ * gf2 driver hashes BitMatrix the same way. */
+static uint64_t matrix_digest(const mzd_t* M) {
+    uint64_t h = 0x6a09e667f3bcc909ULL;
+    for (rci_t r = 0; r < M->nrows; ++r) {
+        for (rci_t c0 = 0; c0 < M->ncols; c0 += 64) {
+            uint64_t word = 0;
+            for (rci_t c = c0; c < M->ncols && c < c0 + 64; ++c)
+                word |= (uint64_t)mzd_read_bit(M, r, c) << (c - c0);
+            h = (h ^ word) * 0x9e3779b97f4a7c15ULL;
+            h ^= h >> 32;
+        }
+    }
+    return h;
+}
+
 static void emit_csv(const char* op,
                      size_t m, size_t k, size_t n,
                      const char* regime,
@@ -90,13 +162,17 @@ static void dump_matrix(const mzd_t* A) {
 enum rect_product {
     AUTO, M4RM, NAIVE, M4RM_CLEAR, M4RM_ACCUMULATE, ADD_AUTO, ADD_M4RM,
     ADD_NAIVE, PRETRANSPOSED, PRETRANSPOSED_ADD, VECTOR_ROWS,
-    VECTOR_ROWS_ADD, DJB, DJB_TRANSPOSED, AUTO_TRANSPOSED, M4RM_TRANSPOSED, NAIVE_TRANSPOSED,
+    VECTOR_ROWS_ADD, DJB, DJB_TRANSPOSED, AUTO_TRANSPOSED, M4RM_TRANSPOSED, NAIVE_TRANSPOSED, MP,
 };
 
 static const char* const rect_configs[] = {
     "auto", "m4rm", "naive", "m4rm-clear", "m4rm-accumulate", "add-auto", "add-m4rm",
     "add-naive", "pretransposed", "pretransposed-add", "vector-rows",
     "vector-rows-add", "djb", "djb-transposed", "auto-transposed", "m4rm-transposed", "naive-transposed",
+#if __M4RI_HAVE_OPENMP
+    /* The four-section OpenMP product of m4ri/mp.c, in builds configured with --enable-openmp. */
+    "mp",
+#endif
 };
 
 static mzd_t* rect_product(enum rect_product config, const mzd_t* A, const mzd_t* B,
@@ -105,6 +181,9 @@ static mzd_t* rect_product(enum rect_product config, const mzd_t* A, const mzd_t
         case AUTO: return mzd_mul(NULL, A, B, cutoff);
         case M4RM: return mzd_mul_m4rm(NULL, A, B, 0);
         case NAIVE: return mzd_mul_naive(NULL, A, B);
+#if __M4RI_HAVE_OPENMP
+        case MP: return mzd_mul_mp(NULL, A, B, cutoff);
+#endif
         case AUTO_TRANSPOSED:
         case M4RM_TRANSPOSED:
         case NAIVE_TRANSPOSED:
@@ -149,8 +228,11 @@ static void mul_sample(mzd_t* C, enum rect_product config, const mzd_t* A, const
     else mzd_free(rect_product(config, A, B, At, Bt, map, cutoff));
 }
 
-static void bench_product(GemmCell cell, const char* regime,
-                          int warmup, int iters, int paired, int dump, enum rect_product config, int cutoff) {
+/* `report` adds the thread line to the timing row; `digest` replaces the
+ * timing with one product and prints the digests of A, B and C and the
+ * threads that ran for it. */
+static int bench_product(GemmCell cell, const char* regime, int warmup, int iters, int paired, int dump,
+                         enum rect_product config, int cutoff, int report, int digest) {
     const rci_t m = (rci_t)cell.m, k = (rci_t)cell.k, n = (rci_t)cell.n;
     mzd_t* A;
     if (strcmp(regime, "deficient") == 0 && n > 1) {
@@ -174,13 +256,23 @@ static void bench_product(GemmCell cell, const char* regime,
         mzd_free(copy);
     }
 
+    int status = 0;
+    ThreadTime* before = report || digest ? malloc(MAX_THREADS * sizeof *before) : NULL;
+    int threads = -1;
     if (dump) {
         C = rect_product(config, A, B, At, Bt, map, cutoff);
         dump_matrix(A);
         dump_matrix(B);
         dump_matrix(C);
+    } else if (digest) {
+        if (before) threads = thread_times(before);
+        C = rect_product(config, A, B, At, Bt, map, cutoff);
+        printf("digest %016llx %016llx %016llx\n", (unsigned long long)matrix_digest(A),
+               (unsigned long long)matrix_digest(B), (unsigned long long)matrix_digest(C));
+        status = report_threads(before, threads);
     } else {
         for (int i = 0; i < warmup; ++i) mul_sample(C, config, A, B, At, Bt, map, cutoff);
+        if (before) threads = thread_times(before);
         uint64_t total_ns = 0;
         for (int i = 0; i < iters; ++i) {
             uint64_t start = monotonic_ns();
@@ -191,20 +283,23 @@ static void bench_product(GemmCell cell, const char* regime,
         double tput = 2.0 * (double)m * (double)k * (double)n
                       / ((double)mean_ns * 1.0e-9);
         emit_csv("matmul", m, k, n, regime, cell.seed_a, mean_ns, tput);
+        if (report) status = report_threads(before, threads);
     }
 
+    free(before);
     if (map) djb_free(map);
     if (At) mzd_free(At);
     if (Bt) mzd_free(Bt);
     mzd_free(A);
     mzd_free(B);
     if (C) mzd_free(C);
+    return status;
 }
 
 static void bench_matmul(rci_t n, const char* regime, uint64_t seed,
                          int warmup, int iters) {
     const GemmCell cell = {n, n, n, seed, seed ^ 0x1111111111111111ULL};
-    bench_product(cell, regime, warmup, iters, 0, 0, AUTO, 0);
+    bench_product(cell, regime, warmup, iters, 0, 0, AUTO, 0, 0, 0);
 }
 
 /* PLUQ benchmark (issue 5dea7457).
@@ -659,6 +754,8 @@ int main(int argc, char** argv) {
     int warmup = 3;
     int iters  = 5;
     int smoke  = 0;
+    int report = 0;
+    int digest = 0;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--dense-list") == 0 || strcmp(argv[i], "--dense-cell") == 0 ||
@@ -678,29 +775,33 @@ int main(int argc, char** argv) {
                 !cutoff || cutoff > INT_MAX) return 2;
         } else if (strcmp(argv[i], "--smoke") == 0) {
             smoke = 1;
+        } else if (strcmp(argv[i], "--report-threads") == 0) {
+            report = 1;
+        } else if (strcmp(argv[i], "--digest") == 0) {
+            digest = 1;
         } else {
             int parsed = rect_gemm_parse(&rect, argc, argv, &i);
             if (parsed > 0) continue;
             if (parsed < 0) return 2;
             fprintf(stderr,
                     "usage: m4ri_bench [--seed N] [--warmup K] [--iters K] [--smoke] "
-                    GF2_RECT_BINARY_GEMM_USAGE " [--cutoff N for auto]\n");
+                    GF2_RECT_BINARY_GEMM_USAGE " [--cutoff N for auto or mp] [--report-threads | --digest]\n");
             return 2;
         }
     }
 
-    if ((rect.config || cutoff) && !rect.field) return 2;
+    if ((rect.config || cutoff || report || digest) && !rect.field) return 2;
     if (rect.field != 0) {
         const int config = rect_gemm_config(&rect, rect_configs, sizeof(rect_configs) / sizeof(*rect_configs));
-        if (config < 0 || (cutoff && config != AUTO)) return 2;
-        if (!rect.binary || rect.field != 2 || smoke || warmup < 0 || iters < 1 ||
+        if (config < 0 || (cutoff && config != AUTO && config != MP)) return 2;
+        if (!rect.binary || rect.field != 2 || smoke || warmup < 0 || iters < 1 || (report && digest) ||
+            ((report || digest) && rect.dump) ||
             rect.cell.m > INT_MAX || rect.cell.k > INT_MAX || rect.cell.n > INT_MAX) {
             fprintf(stderr, "unsupported GF(2) rectangle descriptor or options\n");
             return 2;
         }
-        bench_product(rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump,
-                      (enum rect_product)config, (int)cutoff);
-        return 0;
+        return bench_product(rect.cell, "uniform_rect_owned", warmup, iters, 1, rect.dump,
+                             (enum rect_product)config, (int)cutoff, report, digest);
     }
 
     fprintf(stderr,

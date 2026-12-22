@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use criterion::{black_box, criterion_group, BenchmarkId, Criterion, Throughput};
 use gf2_core::alg::m4rm::multiply;
+use gf2_core::compute::ComputeBackend;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::gf2m::{Gf2mByte, Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::matrix::BitMatrix;
@@ -517,9 +518,78 @@ fn emit_extension<C: Gf2mWideConfig<1>>(listing: ProductListing) {
     );
 }
 
+/// Scheduler run time of each thread of this process, keyed by thread ID.
+///
+/// The kernel brings a thread's schedstat up to date when it blocks, so the
+/// caller first sleeps until spinning pool workers and itself have blocked.
+fn thread_times() -> std::io::Result<Vec<(u64, u64)>> {
+    std::thread::sleep(SETTLE);
+    let mut times = Vec::new();
+    for task in std::fs::read_dir("/proc/self/task")? {
+        let task = task?;
+        // A thread that exited since the listing has no schedstat.
+        let Ok(stat) = std::fs::read_to_string(task.path().join("schedstat")) else {
+            continue;
+        };
+        let parse = |text: Option<&str>| text.and_then(|value| value.parse().ok());
+        let invalid = || std::io::Error::other("malformed task entry");
+        let tid = parse(task.file_name().to_str()).ok_or_else(invalid)?;
+        let ns = parse(stat.split_whitespace().next()).ok_or_else(invalid)?;
+        times.push((tid, ns));
+    }
+    Ok(times)
+}
+
+/// The global Rayon pool size; the first call starts the pool.
+fn pool_size() -> usize {
+    #[cfg(feature = "parallel")]
+    return rayon::current_num_threads();
+    #[cfg(not(feature = "parallel"))]
+    return 1;
+}
+
+/// Prints the number of threads, the caller included, whose run time advanced
+/// since `before`, as the M4RI driver reports it, with the Rayon pool size and
+/// whether the `parallel` feature is built.
+fn report_threads(before: &[(u64, u64)]) -> std::io::Result<()> {
+    let ran = thread_times()?
+        .into_iter()
+        .filter(|&(tid, ns)| {
+            let start = before
+                .iter()
+                .find(|&&(id, _)| id == tid)
+                .map_or(0, |&(_, ns)| ns);
+            ns > start
+        })
+        .count();
+    let parallel = u8::from(cfg!(feature = "parallel"));
+    println!(
+        "threads active={ran} pool={} parallel={parallel}",
+        pool_size()
+    );
+    Ok(())
+}
+
+/// Row-major hash of the matrix bits in 64-column words, as `matrix_digest` in
+/// `m4ri_bench.c` computes it.
+fn digest(matrix: &BitMatrix) -> u64 {
+    let mut h: u64 = 0x6a09_e667_f3bc_c909;
+    for row in 0..matrix.rows() {
+        for &word in matrix.row_words(row) {
+            h = (h ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h ^= h >> 32;
+        }
+    }
+    h
+}
+
+/// Outlasts the spin of idle Rayon and OpenMP workers before they block.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
+
 // Match the M4RI owned-result timer, including allocation and destruction of the output.
+// `operator` is the `&a * &b` product, `cpu-backend` the `CpuBackend` matmul.
 fn bit_square(args: &[String]) -> Option<ExitCode> {
-    let [order, seed_a, seed_b, mode] = args else {
+    let [route, order, seed_a, seed_b, mode] = args else {
         return None;
     };
     let n: usize = order.parse().ok()?;
@@ -527,31 +597,68 @@ fn bit_square(args: &[String]) -> Option<ExitCode> {
     let seed_b = seed_b.parse().ok()?;
     let a = splitmix_bits(n, n, seed_a);
     let b = splitmix_bits(n, n, seed_b);
-    let product = || black_box(&a) * black_box(&b);
-    if mode == "smoke" {
-        for matrix in [&a, &b, &product()] {
-            for i in 0..n {
-                for j in 0..n {
-                    let separator = if i == 0 && j == 0 { "" } else { " " };
-                    print!("{separator}{}", u8::from(matrix.get(i, j)));
+    let backend = match route.as_str() {
+        "operator" => None,
+        "cpu-backend" => Some(gf2_core::compute::CpuBackend::new()),
+        _ => return None,
+    };
+    let product = || match &backend {
+        None => black_box(&a) * black_box(&b),
+        Some(backend) => backend.matmul(black_box(&a), black_box(&b)),
+    };
+    let threads = match mode.as_str() {
+        "smoke" => {
+            for matrix in [&a, &b, &product()] {
+                for i in 0..n {
+                    for j in 0..n {
+                        let separator = if i == 0 && j == 0 { "" } else { " " };
+                        print!("{separator}{}", u8::from(matrix.get(i, j)));
+                    }
                 }
+                println!();
             }
-            println!();
+            return Some(ExitCode::SUCCESS);
         }
-    } else {
-        let calls = mode.parse::<std::num::NonZeroU32>().ok()?.get();
-        drop(black_box(product()));
-        let mut elapsed = std::time::Duration::ZERO;
-        for _ in 0..calls {
-            let start = std::time::Instant::now();
+        "digest" => {
+            // The pool's start is not part of the product.
+            pool_size();
+            let before = thread_times();
+            let c = product();
+            println!(
+                "digest {:016x} {:016x} {:016x}",
+                digest(&a),
+                digest(&b),
+                digest(&c)
+            );
+            before
+        }
+        calls => {
+            let calls = calls.parse::<std::num::NonZeroU32>().ok()?.get();
+            // The pool's start is not part of the product.
+            pool_size();
             drop(black_box(product()));
-            elapsed += start.elapsed();
+            let before = thread_times();
+            let mut elapsed = std::time::Duration::ZERO;
+            for _ in 0..calls {
+                let start = std::time::Instant::now();
+                drop(black_box(product()));
+                elapsed += start.elapsed();
+            }
+            let ns = elapsed.as_nanos() / u128::from(calls);
+            let throughput = 2.0 * (n as f64).powi(3) / (ns as f64 * 1e-9);
+            println!(
+                "gf2,matmul,GF(2),{n},{n},{n},uniform_rect_owned,{seed_a},{ns},{throughput:e}"
+            );
+            before
         }
-        let ns = elapsed.as_nanos() / u128::from(calls);
-        let throughput = 2.0 * (n as f64).powi(3) / (ns as f64 * 1e-9);
-        println!("gf2,matmul,GF(2),{n},{n},{n},uniform_rect_owned,{seed_a},{ns},{throughput:e}");
+    };
+    match threads.and_then(|before| report_threads(&before)) {
+        Ok(()) => Some(ExitCode::SUCCESS),
+        Err(error) => {
+            eprintln!("cannot read the scheduler run time of this process's threads: {error}");
+            Some(ExitCode::FAILURE)
+        }
     }
-    Some(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {

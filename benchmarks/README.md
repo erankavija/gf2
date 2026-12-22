@@ -374,36 +374,79 @@ seeds. A completed cell, timed, excluded or expired, is not run again. A deadlin
 the same row resumes those cells under the same pins, using its
 append-only JSON Lines log.
 
-#### One-core square BitMatrix product
+#### Square BitMatrix product on k workers
 
-The `--square-m4ri` row compares the public owned product of two
-`BitMatrix` operands with M4RI on identical SplitMix bits. Stage the release
-`fieldmatrix_gemm` executable at `$GF2_EXT_ROOT/035f0b79/fieldmatrix_gemm`.
-Build it with `cargo bench -p gf2-core --features parallel --bench fieldmatrix_gemm --no-run`.
+The `--square-m4ri` row compares owned products of two `BitMatrix`
+operands with M4RI on identical SplitMix bits, on one or more CPU sets. Each
+`--cpus LIST` names a set of k CPUs on distinct physical cores within the
+affinity `dev/scripts/bench-pin.sh` takes from `GF2_CCX1_CPUS`, by default
+CPU 8 for this row; without `--cpus` the row takes that whole affinity. A set
+spanning more than one L3 domain is labelled `cross-CCD`. Both libraries run with k
+workers: gf2 with a Rayon pool of k, M4RI with `OMP_NUM_THREADS=k`.
+
+[`square-m4ri-arms.tsv`](square-m4ri-arms.tsv) lists the gf2 arms: the driver
+route, its claim, `parallel` or `observed`, and its record label. Every arm
+runs one driver, built with the `parallel` feature by
+`cargo bench -p gf2-core --features parallel --bench fieldmatrix_gemm --no-run`.
 The default image and each M4RI variant in the image manifest of
-@/issue/3d593744 supply their own headers and library. For each corresponding
-`label` and full `image` ID, stage the driver from the checkout being measured.
+@/issue/3d593744 supply their own headers and library. With more than one
+worker the sweep adds `m4ri-openmp`, the pinned M4RI of
+[`Containerfile`](Containerfile) configured with `--enable-openmp`:
 
 ```bash
-dir="$GF2_EXT_ROOT/035f0b79/$label"
-mkdir -p "$dir"
-cp benchmarks/reference/{Makefile,m4ri_bench.c,rect_gemm.h,dense_cell_args.h,cell_args.h,seed_helpers.h,comparison-primes.inc} "$dir/"
-podman run --rm --pull=never --network=none --userns=keep-id \
-  --volume "$dir:/work:Z" --workdir /work --entrypoint /usr/bin/make "$image" -B m4ri_bench &&
-  printf '%s\n' "$image" > "$dir/image-id.txt"
+podman build --build-arg M4RI_CONFIGURE_OPTIONS=--enable-openmp \
+  -t gf2-bench:cand-m4ri-openmp -f benchmarks/Containerfile benchmarks/
+```
+
+Write a manifest of `label image` lines for the M4RI builds the row uses and
+stage the drivers from the checkout being measured:
+
+```bash
+benchmarks/stage-square-m4ri.sh STAGE IMAGES "$FIELDMATRIX_GEMM_EXE"
 ```
 
 The runtime verifies the staged image IDs and checks both inputs and every
-output bit on a reduced square against scalar multiplication. Run just this check with
-`python3 benchmarks/square-m4ri.py STAGE IMAGES --check`.
+output bit on a reduced square against scalar multiplication. Before timing
+each order on each set, every route must reproduce the gf2 digests of both
+inputs and the product. Run just these checks, which time nothing, with
+`python3 benchmarks/square-m4ri.py STAGE IMAGES --check [--cpus LIST ...]`.
+`--quick-workers K ...` runs them at the smallest order only, for each K on the
+inherited affinity, which may hold fewer than K physical cores.
 
-For each order the sweep ranks the median of three sample means from
+This command measures orders 1024, 2048 and 4096 with 1, 2, 4 and 6 workers on
+CPUs 6-11 and 12 workers on CPUs 0-11. The CPU lists are for a host where these
+are distinct physical cores and CPUs 6-11 share one L3 domain:
+
+```bash
+GF2_CCX1_CPUS=0-11 bash benchmarks/reference-window.sh --square-m4ri STAGE IMAGES \
+  --cpus 6 --cpus 6-7 --cpus 6-9 --cpus 6-11 --cpus 0-11
+```
+
+For each order and set the sweep ranks the median of three sample means from
 `mzd_mul_m4rm`, default `mzd_mul`, and explicit power-of-two cutoffs from 64
-through the order. The row compares the winner with gf2 over five rounds,
-alternating which runs first. Each sample warms the operands with one call and
-times five owned products including output destruction. The ratio divides the
-two paired medians. The stage holds the append-only sample log used to resume
-an interrupted row on the same host, configuration and executables.
+through the order, in every build. With more than one worker it adds
+`mzd_mul_mp`, the four-section OpenMP product, at the default and each
+cutoff. The row compares the winner with every gf2 arm over five rounds,
+alternating the order. Each sample warms the operands with one call and times five
+owned products including output destruction. The ratio divides the two paired
+medians.
+
+Each driver reports the threads whose scheduler run time advanced during the
+timed calls, read from `/proc/self/task/*/schedstat`; gf2 also reports its
+Rayon pool size and whether it was built with `parallel`. The row refuses a gf2
+driver built without `parallel`, a gf2 arm with a pool other than k, an
+`m4ri-openmp` route on other than k threads and any other build on other than
+one. A `parallel` arm whose paired samples ran on fewer than k threads has that
+cell refused with the reason `missing evidence: serial route at pool k`; the
+other arms and cells are still measured. An `observed` arm's active count is
+recorded only, and its label gains the route its paired samples show, serial
+when only the caller ran. The M4RI count is threads started, not threads busy: an OpenMP team
+keeps k threads while `mzd_mul_mp` keeps at most four of them busy.
+
+One invocation measures every cell, the one-worker cells included. It writes a new append-only log in the stage, headed by the
+host, configuration, executable digests and invocation, and never resumes an
+earlier one: a rerun measures the whole grid again. A stated result needs a
+quiet host, which the caller arranges.
 
 #### Extended-budget result rows
 

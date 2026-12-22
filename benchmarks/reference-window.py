@@ -579,8 +579,10 @@ def clean_container(identifier, interrupted):
         signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
-def capture_container(image, binary, args, budget, deadline, *, in_image=False):
-    """Run a host executable mounted read-only, or with ``in_image`` a program of the image."""
+def capture_container(image, binary, args, budget, deadline, *, in_image=False, threads=1):
+    """Run a host executable mounted read-only, or with ``in_image`` a program of the image.
+
+    OpenMP and Rayon get ``threads`` workers; OpenBLAS keeps one."""
     executable = None if in_image else Path(binary).resolve(strict=True)
     name = "gf2-ref-window-" + uuid.uuid4().hex
     identifier = name
@@ -593,8 +595,8 @@ def capture_container(image, binary, args, budget, deadline, *, in_image=False):
         "podman", "create", "--pull=never", "--network=none", "--read-only",
         "--name", name, "--timeout", str(max(1, math.ceil(budget))),
         *(() if in_image else ("--mount", f"type=bind,src={executable.parent},target=/qualified,ro")),
-        "--env", "OPENBLAS_NUM_THREADS=1", "--env", "OMP_NUM_THREADS=1",
-        "--env", "RAYON_NUM_THREADS=1", "--env", f"GF2_REFERENCE_BUDGET_S={budget:g}",
+        "--env", "OPENBLAS_NUM_THREADS=1", "--env", f"OMP_NUM_THREADS={threads}",
+        "--env", f"RAYON_NUM_THREADS={threads}", "--env", f"GF2_REFERENCE_BUDGET_S={budget:g}",
         "--entrypoint", "/usr/bin/timeout", image, "--kill-after=0.1s", f"{inside:g}s",
         "/usr/bin/taskset", "-c", cpus, binary if in_image else f"/qualified/{executable.name}", *args,
     ]
@@ -614,12 +616,14 @@ def capture_container(image, binary, args, budget, deadline, *, in_image=False):
         clean_container(identifier, interrupted)
 
 
-def checked_run(command, budget, env=ENV, *, image=None, singular=False) -> tuple[Status, str | None]:
+def checked_run(command, budget, env=ENV, *, image=None, singular=False,
+                threads=1) -> tuple[Status, str | None]:
     deadline = time.monotonic() + budget
     try:
         result = (
-            capture_container(image, command[0], command[1:], budget, deadline)
-            if image else capture(command, deadline, env)
+            capture_container(image, command[0], command[1:], budget, deadline, threads=threads)
+            if image else capture(command, deadline, dict(env, OMP_NUM_THREADS=str(threads),
+                                                          RAYON_NUM_THREADS=str(threads)))
         )
     except OSError as error:
         result = 125, "", str(error)
@@ -635,8 +639,8 @@ def checked_run(command, budget, env=ENV, *, image=None, singular=False) -> tupl
     return Status.FAILED, None
 
 
-def bounded_read(command, budget, image=None):
-    status, output = checked_run(command, budget, image=image)
+def bounded_read(command, budget, image=None, *, threads=1):
+    status, output = checked_run(command, budget, image=image, threads=threads)
     if status is not Status.OK:
         raise ValueError(f"{shlex.join(command)}: {status.value}")
     return output.splitlines()
@@ -1278,7 +1282,7 @@ def resolve_image(image, budget):
     return image
 
 
-def describe_worker():
+def describe_worker(workers=1):
     cpus = sorted(os.sched_getaffinity(0))
     policies = set()
     for cpu in cpus:
@@ -1287,7 +1291,7 @@ def describe_worker():
             policies.add(governor.read_text().strip())
         except OSError:
             policies.add("unavailable")
-    print(f"host={socket.gethostname()} workers=1 cpus={','.join(map(str, cpus))} "
+    print(f"host={socket.gethostname()} workers={workers} cpus={','.join(map(str, cpus))} "
           f"governor={','.join(sorted(policies))}", file=sys.stderr)
 
 
