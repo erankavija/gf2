@@ -268,6 +268,8 @@ impl Part {
 /// * Panics if `a.rows() != b.rows()`.
 /// * Panics on a zero diagonal element of `a` when `b` has at least one
 ///   column.
+/// * Panics if operands it reads belong to different runtime fields, leaving
+///   the destination's contents unspecified.
 ///
 /// # Complexity
 ///
@@ -326,6 +328,8 @@ pub(super) fn trsm_upper_with_policy<F: FiniteField, O: ObservationPolicy>(
 /// * Panics if `a.rows() != b.rows()`.
 /// * Panics on a zero diagonal element of `a` when `b` has at least one
 ///   column.
+/// * Panics if operands it reads belong to different runtime fields, leaving
+///   the destination's contents unspecified.
 ///
 /// # Complexity
 ///
@@ -576,6 +580,8 @@ pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolic
 ///
 /// * Panics if `a.rows() != a.cols()`.
 /// * Panics if `a.rows() != b.rows()`.
+/// * Panics if operands it reads belong to different runtime fields, leaving
+///   the destination's contents unspecified.
 ///
 /// # Complexity
 ///
@@ -615,6 +621,8 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
 ///
 /// * Panics if `a.rows() != a.cols()`.
 /// * Panics if `a.rows() != b.rows()`.
+/// * Panics if operands it reads belong to different runtime fields, leaving
+///   the destination's contents unspecified.
 ///
 /// # Complexity
 ///
@@ -652,6 +660,8 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
 ///
 /// * Panics if `a.rows() != a.cols()`.
 /// * Panics on a zero diagonal element of `a`.
+/// * Panics if operands it reads belong to different runtime fields, leaving
+///   the destination's contents unspecified.
 ///
 /// # Complexity
 ///
@@ -690,6 +700,8 @@ pub(super) fn trtri_upper_with_scratch<F: FiniteField>(
 ///
 /// * Panics if `a.rows() != a.cols()`.
 /// * Panics on a zero diagonal element of `a`.
+/// * Panics if operands it reads belong to different runtime fields, leaving
+///   the destination's contents unspecified.
 ///
 /// # Complexity
 ///
@@ -732,6 +744,8 @@ pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
 ///
 /// * Panics if `l.rows() != l.cols()`, `u.rows() != u.cols()`, or
 ///   `l.rows() != u.rows()`.
+/// * Panics if operands it reads belong to different runtime fields, leaving
+///   the destination's contents unspecified.
 ///
 /// # Complexity
 ///

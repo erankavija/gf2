@@ -739,6 +739,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Panics
     ///
     /// Panics if `row >= self.rows()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     pub fn scale_row(&mut self, row: usize, factor: F) {
         assert!(
             row < self.rows,
@@ -763,6 +766,9 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Panics
     ///
     /// Panics if either row index is out of bounds.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     pub fn axpy_row(&mut self, dst: usize, src: usize, factor: F) {
         assert!(
             dst < self.rows,
@@ -2702,7 +2708,10 @@ pub(super) fn gemm_into_view_with_workspace<
 ///
 /// # Panics
 ///
-/// Panics on incompatible matrix shapes or incompatible runtime fields.
+/// Panics on incompatible matrix shapes.
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
 pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     a: &A,
     b: &B,
@@ -3172,7 +3181,10 @@ pub(super) fn gemm_axpy_with_workspace<F: FiniteField, O: ObservationPolicy>(
 ///
 /// # Panics
 ///
-/// Panics on incompatible matrix shapes or incompatible runtime fields.
+/// Panics on incompatible matrix shapes.
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
 pub fn gemm_axpy_into_view_with_panel_threshold<F>(
     alpha: F,
     a: &MatView<'_, F>,
@@ -3411,6 +3423,9 @@ fn gemm_axpy_cells<F: FiniteField>(
 ///
 /// Panics when either operand is empty, when their inner dimensions differ,
 /// or when `out` does not have the product shape.
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
 #[cfg(any(test, feature = "test-support"))]
 pub fn run_gemm_axpy_dispatch_for_test<F: FiniteField>(
     a: &FieldMatrix<F>,
@@ -3563,7 +3578,10 @@ pub(super) fn gemm_axpy_into_view_diag<F, A, B>(
 ///
 /// # Panics
 ///
-/// Panics on incompatible matrix shapes or incompatible runtime fields.
+/// Panics on incompatible matrix shapes.
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
 #[allow(clippy::too_many_arguments)]
 pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
     diag_a: UnitDiag,

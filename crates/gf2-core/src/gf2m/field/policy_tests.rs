@@ -173,28 +173,33 @@ fn empty_operands_need_no_witness() {
     }
 }
 
+/// Whether `run` panics as a scalar operation on two fields does.
+fn rejects(run: &dyn Fn()) -> bool {
+    let Err(payload) = catch_unwind(AssertUnwindSafe(run)) else {
+        return false;
+    };
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    assert!(message.unwrap().contains("different fields"), "{message:?}");
+    true
+}
+
+/// Policies of the common and of the foreign field.
+const FOREIGN_POLICIES: [(ResourcePolicy, ResourcePolicy); 5] = [
+    (Ordinary, Ordinary),
+    (Prepare, Prepare),
+    (Prohibit, Prohibit),
+    (Ordinary, Prohibit),
+    (Prohibit, Ordinary),
+];
+
 /// An operand of another field panics as a scalar operation on it does, with
 /// equal policies as with differing ones.
 #[test]
 fn a_foreign_entry_reaches_the_arithmetic() {
-    let rejects = |run: &dyn Fn()| {
-        let Err(payload) = catch_unwind(AssertUnwindSafe(run)) else {
-            return false;
-        };
-        let message = payload
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| payload.downcast_ref::<&str>().copied());
-        assert!(message.unwrap().contains("different fields"), "{message:?}");
-        true
-    };
-    for (policy, other) in [
-        (Ordinary, Ordinary),
-        (Prepare, Prepare),
-        (Prohibit, Prohibit),
-        (Ordinary, Prohibit),
-        (Prohibit, Ordinary),
-    ] {
+    for (policy, other) in FOREIGN_POLICIES {
         let field = Gf2mField::new(8, 0x11d).with_resources(policy);
         let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
         let c = field.element(6);
@@ -205,7 +210,11 @@ fn a_foreign_entry_reaches_the_arithmetic() {
                 let column = |v: &Vector| FieldMatrix::from_row_major(n, 1, v.clone());
                 let sparse = |m: FieldMatrix<Gf2mElement>| SparseFieldMatrix::from_dense(&m);
                 let poly = |v: &Vector| FieldPoly::new(v.as_slice().to_vec());
-                let cases: [(&str, &dyn Fn()); 19] = [
+                let both = || {
+                    let rows = [&a, &b].map(|v| v.as_slice().to_vec()).concat();
+                    FieldMatrix::from_row_major(2, n, rows.into())
+                };
+                let cases: [(&str, &dyn Fn()); 23] = [
                     ("dot", &|| drop(a.dot_product(&b))),
                     ("add", &|| drop(a.add_vec(&b))),
                     ("sub", &|| drop(a.sub_vec(&b))),
@@ -235,16 +244,211 @@ fn a_foreign_entry_reaches_the_arithmetic() {
                     ("poly +", &|| drop(&poly(&a) + &poly(&b))),
                     ("poly -", &|| drop(&poly(&a) - &poly(&b))),
                     ("poly *", &|| drop(&poly(&a) * &poly(&b))),
+                    ("poly +=", &|| poly(&a).add_assign(&poly(&b))),
+                    ("poly -=", &|| poly(&a).sub_assign(&poly(&b))),
+                    ("axpy_row down", &|| both().axpy_row(1, 0, c.clone())),
+                    ("axpy_row up", &|| both().axpy_row(0, 1, c.clone())),
                 ];
                 for (name, run) in cases {
                     assert!(rejects(run), "{name} {policy:?} {other:?} {n} {place}");
                 }
-                assert_eq!(rejects(&|| drop(a.scale(&c))), place < n);
+                // Operations on the first operand and a factor.
+                let scales: [(&str, &dyn Fn()); 6] = [
+                    ("scale", &|| drop(a.scale(&c))),
+                    ("matrix *=", &|| row(&a).mul_assign(c.clone())),
+                    ("matrix *= one", &|| row(&a).mul_assign(field.one())),
+                    ("scale_row", &|| row(&a).scale_row(0, c.clone())),
+                    ("axpy_row in place", &|| row(&a).axpy_row(0, 0, c.clone())),
+                    ("poly scale", &|| poly(&a).scale(&c)),
+                ];
+                for (name, run) in scales {
+                    assert_eq!(rejects(run), place < n, "{name} {policy:?} {n} {place}");
+                }
             }
             let (a, b) = operands(&field, &field, n, None);
             let c = foreign.element(6);
             assert!(rejects(&|| drop(a.scale(&c))), "foreign factor {n}");
             assert!(rejects(&|| a.clone().axpy(&c, &b)), "foreign factor {n}");
+        }
+    }
+}
+
+type Writer = fn([&mut FieldMatrix<Gf2mElement>; 3]);
+
+/// Every matrix form that writes into caller storage panics on a foreign entry
+/// it reads, so none returns with a partially written destination.
+#[test]
+fn a_foreign_entry_stops_every_write_into_caller_storage() {
+    use crate::field::batch_ops::{
+        batch_inverse_in_place, batch_inverse_skip_zeros_in_place, batch_inverse_with_scratch,
+    };
+    use crate::field::matrix::{
+        gemm_axpy_into_view_diag_with_panel_threshold, gemm_axpy_into_view_with_panel_threshold,
+        gemm_into_view_with_panel_threshold, MatView, MatViewMut, UnitDiag,
+    };
+    use crate::field::panel_gemm::PanelThreshold::Structural;
+    use crate::field::triangular::*;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Read {
+        None,
+        Full,
+        Upper,
+        Lower,
+        StrictLower,
+    }
+    use Read::{Full, Lower, StrictLower, Upper};
+    impl Read {
+        fn covers(self, i: usize, j: usize) -> bool {
+            match self {
+                Self::None => false,
+                Full => true,
+                Upper => i <= j,
+                Lower => i >= j,
+                StrictLower => i > j,
+            }
+        }
+    }
+    fn views<R>(
+        [a, _, out]: [&mut FieldMatrix<Gf2mElement>; 3],
+        run: impl Fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>) -> R,
+    ) -> R {
+        run(a.submat(.., ..), out.submat_mut(.., ..))
+    }
+    fn update(
+        diagonals: [UnitDiag; 2],
+        [a, b, out]: [&mut FieldMatrix<Gf2mElement>; 3],
+        beta: u64,
+    ) {
+        let scalar = |v| a.get(1, 0).zero_like().with_raw_value(v);
+        gemm_axpy_into_view_diag_with_panel_threshold(
+            diagonals[0],
+            scalar(6),
+            &*a,
+            diagonals[1],
+            &*b,
+            scalar(beta),
+            out.submat_mut(.., ..),
+            Structural,
+        );
+    }
+    use UnitDiag::{Implicit, Stored};
+
+    // Each writer with the cells of `a`, `b` and the destination it reads.
+    let writers: [(&str, [Read; 3], Writer); 20] = [
+        ("trsm_upper", [Upper, Read::None, Full], |m| {
+            views(m, trsm_upper)
+        }),
+        ("trsm_lower", [Lower, Read::None, Full], |m| {
+            views(m, trsm_lower)
+        }),
+        ("trsm_upper_blocked", [Upper, Read::None, Full], |m| {
+            views(m, |a, b| trsm_upper_blocked(a, b, 4))
+        }),
+        ("trsm_lower_blocked", [Lower, Read::None, Full], |m| {
+            views(m, |a, b| trsm_lower_blocked(a, b, 4))
+        }),
+        ("trmm_upper", [Upper, Read::None, Full], |m| {
+            views(m, trmm_upper)
+        }),
+        ("trmm_lower", [Lower, Read::None, Full], |m| {
+            views(m, trmm_lower)
+        }),
+        ("trtri_upper", [Read::None, Read::None, Upper], |m| {
+            views(m, |_, a| trtri_upper(a))
+        }),
+        ("trtri_lower", [Read::None, Read::None, Lower], |m| {
+            views(m, |_, a| trtri_lower(a))
+        }),
+        ("trtrm", [Upper, Read::None, StrictLower], |m| {
+            views(m, |u, l| trtrm(l, u))
+        }),
+        (
+            "product into view",
+            [Full, Full, Read::None],
+            |[a, b, out]| {
+                gemm_into_view_with_panel_threshold(&*a, &*b, out.submat_mut(.., ..), Structural)
+            },
+        ),
+        ("update of view", [Full; 3], |[a, b, out]| {
+            let c = a.get(1, 0).with_raw_value(6);
+            let (a, b) = (a.submat(.., ..), b.submat(.., ..));
+            let out = out.submat_mut(.., ..);
+            gemm_axpy_into_view_with_panel_threshold(c.clone(), &a, &b, c, out, Structural)
+        }),
+        ("diagonal update", [Full; 3], |m| update([Stored; 2], m, 6)),
+        ("unit left update", [StrictLower, Full, Full], |m| {
+            update([Implicit, Stored], m, 6)
+        }),
+        ("unit right update", [Full, StrictLower, Full], |m| {
+            update([Stored, Implicit], m, 6)
+        }),
+        ("overwriting update", [Full, Full, Read::None], |m| {
+            update([Stored; 2], m, 0)
+        }),
+        (
+            "product evaluate_into",
+            [Full, Full, Read::None],
+            |[a, b, out]| (&*a * &*b).evaluate_into(out),
+        ),
+        (
+            "scaled evaluate_into",
+            [Full, Read::None, Read::None],
+            |[a, _, out]| (&*a * a.get(1, 0).with_raw_value(6)).evaluate_into(out),
+        ),
+        (
+            "batch_inverse_in_place",
+            [Read::None, Read::None, Full],
+            |[_, _, out]| batch_inverse_in_place(out.as_data_mut_slice()).unwrap(),
+        ),
+        (
+            "batch_inverse_with_scratch",
+            [Full, Read::None, Read::None],
+            |[a, b, out]| {
+                let (out, scratch) = (out.as_data_mut_slice(), b.as_data_mut_slice());
+                batch_inverse_with_scratch(a.as_data_slice(), out, scratch).unwrap()
+            },
+        ),
+        (
+            "batch_inverse_skip_zeros_in_place",
+            [Read::None, Read::None, Full],
+            |[_, _, out]| batch_inverse_skip_zeros_in_place(out.as_data_mut_slice()),
+        ),
+    ];
+    for (policy, other) in FOREIGN_POLICIES {
+        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        // Below and above the triangular base case and the packed products.
+        for n in [2, 9, 17] {
+            let make = |salt: usize| {
+                let entry = |i| field.element((i * 7 % 250 + salt) as u64);
+                FieldMatrix::from_row_major(n, n, (0..n * n).map(entry).collect())
+            };
+            for (name, read, run) in &writers {
+                for (operand, read) in read.iter().enumerate() {
+                    for (i, j) in [
+                        (0, 0),
+                        (n / 2, n / 2),
+                        (n - 1, n - 1),
+                        (0, n - 1),
+                        (n - 1, 0),
+                    ] {
+                        // Units reach the arithmetic without a multiplication.
+                        for value in [1, 6] {
+                            let run = || {
+                                let mut m = [make(1), make(2), make(3)];
+                                m[operand].set(i, j, foreign.element(value));
+                                run(m.each_mut());
+                            };
+                            let at = format!("{name} {policy:?} {other:?} {n} {operand} {i} {j}");
+                            // A write-only or skipped foreign cell is no error.
+                            if read.covers(i, j) {
+                                assert!(rejects(&run), "{at} {value}");
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

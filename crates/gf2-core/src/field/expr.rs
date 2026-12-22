@@ -140,6 +140,9 @@ pub trait Evaluate<F: FiniteField> {
     /// # Panics
     ///
     /// Panics if `out.shape() != self.shape()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn evaluate_into(self, out: &mut FieldMatrix<F>);
 
     /// Logical shape of the expression, in rows × cols.
@@ -1568,8 +1571,10 @@ impl<F: FiniteField> AddAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     ///
     /// # Panics
     ///
-    /// Panics if `self.shape() != rhs.shape()`, or if the entries belong to
-    /// different runtime fields.
+    /// Panics if `self.shape() != rhs.shape()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn add_assign(&mut self, rhs: &FieldMatrix<F>) {
         assert!(
             self.shape() == rhs.shape(),
@@ -1588,8 +1593,10 @@ impl<F: FiniteField> SubAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     ///
     /// # Panics
     ///
-    /// Panics if `self.shape() != rhs.shape()`, or if the entries belong to
-    /// different runtime fields.
+    /// Panics if `self.shape() != rhs.shape()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn sub_assign(&mut self, rhs: &FieldMatrix<F>) {
         assert!(
             self.shape() == rhs.shape(),
@@ -1608,7 +1615,8 @@ impl<F: FiniteField> MulAssign<F> for FieldMatrix<F> {
     ///
     /// # Panics
     ///
-    /// Panics if the entries and `factor` belong to different runtime fields.
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn mul_assign(&mut self, factor: F) {
         let entries = self.as_data_mut_slice();
         let factor = if let Some(w) = mixed_slices([&*entries, from_ref(&factor)]).cloned() {

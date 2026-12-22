@@ -1398,8 +1398,10 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 ///
 /// Panics if `a.cols() != b.rows()` or `out` is not `a.rows() × b.cols()`,
 /// when evaluation is forced with insufficient prime-subfield points,
-/// and wherever the carrier's own arithmetic panics for these operands, as
-/// for elements of different runtime fields.
+/// and wherever the carrier's own arithmetic panics for these operands.
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
 ///
 /// # Complexity
 ///

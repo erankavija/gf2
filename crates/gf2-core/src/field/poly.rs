@@ -256,6 +256,11 @@ impl<F: FiniteField> FieldPoly<F> {
     }
 
     /// Multiplies this polynomial in place by a scalar.
+    ///
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     pub fn scale(&mut self, c: &F) {
         if let Some(w) = mixed_slices([&self.coeffs, from_ref(c)]).cloned() {
             rebind_all(&mut self.coeffs, &w);
@@ -897,24 +902,40 @@ impl<F: FiniteField> Neg for &FieldPoly<F> {
 }
 
 impl<F: FiniteField> AddAssign<FieldPoly<F>> for FieldPoly<F> {
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn add_assign(&mut self, rhs: FieldPoly<F>) {
         *self = self.add_impl(&rhs, false);
     }
 }
 
 impl<'a, F: FiniteField> AddAssign<&'a FieldPoly<F>> for FieldPoly<F> {
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn add_assign(&mut self, rhs: &'a FieldPoly<F>) {
         *self = self.add_impl(rhs, false);
     }
 }
 
 impl<F: FiniteField> SubAssign<FieldPoly<F>> for FieldPoly<F> {
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn sub_assign(&mut self, rhs: FieldPoly<F>) {
         *self = self.add_impl(&rhs, true);
     }
 }
 
 impl<'a, F: FiniteField> SubAssign<&'a FieldPoly<F>> for FieldPoly<F> {
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn sub_assign(&mut self, rhs: &'a FieldPoly<F>) {
         *self = self.add_impl(rhs, true);
     }

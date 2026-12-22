@@ -348,6 +348,9 @@ impl<F: FiniteField> FieldVec<F> {
     /// # Panics
     ///
     /// Panics if `self.len() != rhs.len()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     pub fn axpy(&mut self, a: &F, rhs: &Self) {
         self.axpy_dispatch(crate::reference::Routes::AUTOMATIC, a, rhs)
     }

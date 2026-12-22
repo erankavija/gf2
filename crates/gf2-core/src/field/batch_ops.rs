@@ -33,6 +33,11 @@ pub fn batch_inverse<F: FiniteField>(elements: &[F]) -> Option<Vec<F>> {
 /// In-place batch inversion; returns `None` if any element is zero
 /// (leaving the slice unchanged in that case).
 ///
+/// # Panics
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
+///
 /// # Complexity
 ///
 /// `O(N)` time; `O(N)` scratch for the prefix products.
@@ -60,6 +65,9 @@ pub fn batch_inverse_in_place<F: FiniteField>(elements: &mut [F]) -> Option<()> 
 /// # Panics
 ///
 /// Panics if `output.len() != elements.len()` or `scratch.len() != elements.len()`.
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
 pub fn batch_inverse_with_scratch<F: FiniteField>(
     elements: &[F],
     output: &mut [F],
@@ -96,6 +104,11 @@ pub fn batch_inverse_skip_zeros<F: FiniteField>(elements: &[F]) -> Vec<F> {
 }
 
 /// In-place version of [`batch_inverse_skip_zeros`].
+///
+/// # Panics
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
 ///
 /// # Complexity
 ///
