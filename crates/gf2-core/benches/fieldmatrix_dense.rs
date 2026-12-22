@@ -48,6 +48,10 @@ const PRODUCT_SALT: u64 = 0x1111_1111_1111_1111;
 const REPEATED_WORK: usize = 1 << 16;
 /// Entries per row of a sparse operand.
 const ROW_WEIGHT: usize = 4;
+/// Equal diagonal blocks of the `minpoly-low` operand, which bound the degree
+/// of its minimal polynomial by `n / LOW_DEGREE_BLOCKS`. A degree below `n`
+/// makes `minpoly` certify its candidate against a basis of the whole space.
+const LOW_DEGREE_BLOCKS: usize = 4;
 /// The columns of a sparse operand come from this seed salt.
 const COLUMN_SALT: u64 = 0x2222_2222_2222_2222;
 /// Vectors and polynomials up to this length hold no zero, which would
@@ -104,6 +108,9 @@ enum Operation {
     TrsmLowerVec,
     /// The product of a dense matrix and a vector.
     Matvec,
+    /// The minimal polynomial of a matrix of [`LOW_DEGREE_BLOCKS`] equal
+    /// diagonal blocks, conjugated by a dense matrix.
+    MinpolyLow,
 }
 
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
@@ -167,6 +174,7 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::DiagUpdate, "diag-update", Some(PRODUCT_SALT), RUNTIME),
     (Operation::TrsmLowerVec, "trsm-lower-vec", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Matvec, "matvec", Some(PRODUCT_SALT), &["prime"]),
+    (Operation::MinpolyLow, "minpoly-low", Some(PRODUCT_SALT), &["prime"]),
 ];
 
 fn operations() -> impl Iterator<Item = &'static Entry> {
@@ -908,6 +916,26 @@ impl Cell<'_> {
                         _ => a.minpoly(),
                     })
                 },
+                |polynomial| polynomial.iter().cloned().collect(),
+                residue,
+            ),
+            Operation::MinpolyLow => self.single(
+                inputs,
+                || {
+                    let side = n.div_ceil(LOW_DEGREE_BLOCKS);
+                    let block = fill(side, side, self.seed);
+                    let mut blocks = FieldMatrix::new(n, n, block.get(0, 0).zero_like());
+                    for i in 0..n {
+                        for j in (0..n).filter(|j| i / side == j / side) {
+                            blocks.set(i, j, block.get(i % side, j % side));
+                        }
+                    }
+                    let basis = fill(n, n, seed_b.unwrap());
+                    let inverse = basis.inv().expect("a nonsingular basis");
+                    gemm(&gemm(&basis, &blocks), &inverse)
+                },
+                |_| (),
+                |a, ()| Some(a.minpoly()),
                 |polynomial| polynomial.iter().cloned().collect(),
                 residue,
             ),

@@ -489,6 +489,7 @@ PRIME_OPERATIONS = [
     *(dense_row(op, p, f"Fp<{p}>", 256) for op in ("charpoly", "minpoly") for p in ("7", "251")),
     *(dense_row(op, p, f"Fp<{p}>", 256, salt=salt)
       for op, salt in (("solve", RHS_SALT), ("trsm-upper", PRODUCT_SALT)) for p in ("251", "65521")),
+    *(dense_row("minpoly-low", p, f"Fp<{p}>", 256, salt=PRODUCT_SALT) for p in ("7", "251")),
     *(dense_row("matvec", p, f"Fp<{p}>", n, salt=PRODUCT_SALT) for p in ("7", "251") for n in (64, 1024)),
 ]
 UNIT_ROWS = DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
