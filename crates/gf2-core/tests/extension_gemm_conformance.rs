@@ -1193,6 +1193,279 @@ fn check_m31_rows() {
     });
 }
 
+/// The staged small-prime base-product batch: concurrent packing, then the
+/// concatenated output rows of all products split across the caller's pool.
+#[cfg(feature = "parallel")]
+mod small_prime_rows {
+    use super::*;
+    use gf2_core::compute::field::run_in_dedicated_parallel_pool;
+    use gf2_core::field::matrix::force_gemm_task_rows;
+    use gf2_core::field::panel_gemm::{parallel_base_products, with_prime_gemm_scratch_borrowed};
+    use std::num::NonZeroUsize;
+
+    type Shape = (usize, usize, usize);
+
+    const WORKERS: [usize; 6] = [1, 2, 3, 4, 5, 7];
+
+    /// The row tasks a batch over `shapes` runs in a pool of `workers`
+    /// under the forced `grain`, or `None` when it keeps one task per
+    /// product: an empty extent, unequal inner or output widths, a route
+    /// other than the byte lanes, one worker, a single task or fewer default
+    /// tasks than products the pool runs at once.
+    fn expected_tasks<const P: u64>(
+        shapes: &[Shape],
+        workers: usize,
+        grain: Option<usize>,
+    ) -> Option<usize> {
+        #[cfg(feature = "simd")]
+        {
+            use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+            let &(_, k, n) = shapes.first()?;
+            let byte = |&(m, k, n): &Shape| {
+                matches!(
+                    prime_gemm_route::<P>(m, k, n),
+                    PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::ScalarByte
+                )
+            };
+            if workers < 2 || shapes.iter().any(|s| s.1 != k || s.2 != n || !byte(s)) {
+                return None;
+            }
+            let rows: usize = shapes.iter().map(|s| s.0).sum();
+            let grain = match grain {
+                Some(grain) => grain,
+                None => {
+                    // Each task carries at least an L2 of byte products.
+                    let floor = tuning::host_caches().l2.div_ceil(k * n);
+                    let tasks = (rows / floor).min(workers);
+                    if tasks < shapes.len().min(workers).max(2) {
+                        return None;
+                    }
+                    rows.div_ceil(tasks)
+                }
+            };
+            (grain < rows).then(|| rows.div_ceil(grain))
+        }
+        #[cfg(not(feature = "simd"))]
+        {
+            let _ = (shapes, workers, grain);
+            None
+        }
+    }
+
+    fn operands<const P: u64>(shapes: &[Shape]) -> Vec<(FieldMatrix<Fp<P>>, FieldMatrix<Fp<P>>)> {
+        shapes
+            .iter()
+            .zip(0u64..)
+            .map(|(&(m, k, n), salt)| {
+                (
+                    matrix(m, k, 41 + salt, &Fp::zero(), &coordinate::<P>),
+                    matrix(k, n, 53 + salt, &Fp::zero(), &coordinate::<P>),
+                )
+            })
+            .collect()
+    }
+
+    /// Runs the batch hook of `Fp<P>` over `shapes` in each pool width and
+    /// compares every product with the one-worker batch and, for small
+    /// shapes, the schoolbook. Returns how many runs split rows.
+    fn check_batches<const P: u64>(shapes_list: &[Vec<Shape>], grain: Option<usize>) -> usize {
+        let batch = Fp::<P>::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
+        let mut staged = 0;
+        for shapes in shapes_list {
+            let operands = operands::<P>(shapes);
+            let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
+            let expected =
+                run_in_dedicated_parallel_pool(1, || batch(Routes::AUTOMATIC, &pairs, false, None));
+            for ((a, b), product) in operands.iter().zip(&expected) {
+                if a.rows() * a.cols() * b.cols() <= 65 * 65 * 65 {
+                    assert_eq!(product, &prime_schoolbook(a, b), "{shapes:?}");
+                }
+            }
+            for workers in WORKERS {
+                let tasks = expected_tasks::<P>(shapes, workers, grain);
+                staged += usize::from(tasks.is_some());
+                for record in [true, false] {
+                    let (products, _observed) = run_in_dedicated_parallel_pool(workers, || {
+                        observe_gemm(|| batch(Routes::AUTOMATIC, &pairs, record, None))
+                    });
+                    assert_eq!(products, expected, "{shapes:?}, {workers} workers");
+                    #[cfg(feature = "simd")]
+                    assert_eq!(
+                        _observed.base_row_tasks(),
+                        tasks.filter(|_| record),
+                        "{shapes:?}, {workers} workers, recorded {record}"
+                    );
+                    #[cfg(feature = "simd")]
+                    if let Some(tasks) = tasks.filter(|_| record) {
+                        let rows: usize = shapes.iter().map(|s| s.0).sum();
+                        let expected = grain.unwrap_or(rows.div_ceil(tasks));
+                        assert_eq!(_observed.base_task_rows(), Some(expected), "{shapes:?}");
+                    }
+                }
+            }
+        }
+        staged
+    }
+
+    fn forced_shapes() -> Vec<Vec<Shape>> {
+        let mut list: Vec<Vec<Shape>> = SHAPES.map(|o| vec![(o, o, o); 3]).into();
+        list.extend([
+            vec![(65, 63, 1); 3],
+            vec![(64, 65, 63); 3],
+            vec![(65, 63, 65); 3],
+            vec![(65, 0, 13); 3],
+            vec![(0, 17, 9), (3, 17, 9), (5, 17, 9)],
+            // Uneven products cut tasks at their boundaries.
+            vec![(1, 63, 65), (64, 63, 65), (65, 63, 65)],
+            vec![(17, 13, 13); 2],
+            vec![(33, 64, 65)],
+            // Differing widths keep one task per product.
+            vec![(9, 8, 7), (9, 8, 6)],
+        ]);
+        list
+    }
+
+    fn check_forced(grain: usize) {
+        force_gemm_task_rows(NonZeroUsize::new(grain));
+        // The byte primes: smallest, the quadratic fixture's and largest.
+        for staged in [
+            check_batches::<3>(&forced_shapes(), Some(grain)),
+            check_batches::<7>(&forced_shapes(), Some(grain)),
+            check_batches::<251>(&forced_shapes(), Some(grain)),
+        ] {
+            assert_eq!(staged > 0, cfg!(feature = "simd"), "row splits");
+        }
+    }
+
+    /// Partial final column blocks: 13 budgeted columns round to 12 for the
+    /// four-column vector group and leave a partial block at width 65.
+    fn install_partial_column_blocks() {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_byte_row_panel_cols(NonZeroUsize::new(13));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+    }
+
+    fn check_default_grain() {
+        let l2 = tuning::host_caches().l2;
+        let (k, n) = (64, 64);
+        let floor = l2.div_ceil(k * n);
+        let shapes = [
+            vec![(floor, k, n); 3],
+            vec![(floor - 1, k, n), (floor, k, n), (floor + 1, k, n)],
+            vec![(floor / 2, k, n); 3],
+            // Two tasks: a split in a pool of two, one per product in wider ones.
+            vec![(2 * floor / 3 + 1, k, n); 3],
+            vec![(2 * floor - 1, k, n)],
+        ];
+        check_batches::<7>(&shapes, None);
+    }
+
+    /// Products over GF(7²) and a tower over it agree with the generic route
+    /// in each pool, nested in a held prime scratch, borrowed fallback,
+    /// concurrent callers and eliminations that lend their parts.
+    fn check_nested_and_concurrent(grain: usize) {
+        force_gemm_task_rows(NonZeroUsize::new(grain));
+        let zero = Fq2Fp7NegOne::zero();
+        let element = |s| Fq2Fp7NegOne::new(coordinate(s), coordinate(s + 1));
+        let (m, k, n) = (65, 63, 65);
+        let a = matrix(m, k, 31, &zero, &element);
+        let b = matrix(k, n, 33, &zero, &element);
+        let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+        let quadratic = || gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba);
+
+        let tower_zero = Fq6Small::zero();
+        let tower = |s| {
+            let c = |t| gf2_core::gfpn::QuadraticExt::new(coordinate::<7>(t), coordinate(t + 1));
+            Fq6Small::new(c(s), c(s + 2), c(s + 4))
+        };
+        let x = matrix(33, 31, 61, &tower_zero, &tower);
+        let y = matrix(31, 35, 67, &tower_zero, &tower);
+        let tower_expected = gemm_with_panel_threshold(&x, &y, PanelThreshold::Generic);
+
+        let square = matrix(65, 65, 71, &zero, &element);
+        let eliminate = || (square.rank(), square.rref(), square.inv());
+        let eliminated = run_in_dedicated_parallel_pool(1, eliminate);
+
+        for workers in WORKERS {
+            run_in_dedicated_parallel_pool(workers, || {
+                let route = panel_route(&zero, m, k, n, PanelThreshold::Karatsuba);
+                let shapes = [(m, k, n); 3];
+                let _tasks = match route {
+                    PanelRoute::Panels {
+                        concurrent: true, ..
+                    } => expected_tasks::<7>(&shapes, workers, Some(grain)),
+                    _ => None,
+                };
+                let (product, _observed) = observe_gemm(quadratic);
+                assert_eq!(product, expected, "{workers} workers");
+                #[cfg(feature = "simd")]
+                assert_eq!(_observed.base_row_tasks(), _tasks, "{workers} workers");
+                assert_eq!(
+                    with_prime_gemm_scratch_borrowed(quadratic),
+                    expected,
+                    "borrowed fallback, {workers} workers"
+                );
+                Fp::<7>::with_gemm_scratch(|part| {
+                    assert!(part.is_some());
+                    let (left, right) = rayon::join(quadratic, quadratic);
+                    assert_eq!(left, expected);
+                    assert_eq!(right, expected);
+                });
+                assert_eq!(
+                    gemm_with_panel_threshold(&x, &y, PanelThreshold::Karatsuba),
+                    tower_expected,
+                    "tower, {workers} workers"
+                );
+                // Each of three concurrent quadratic products splits its own
+                // batch over its share of the pool.
+                let (products, _observed) =
+                    observe_gemm(|| parallel_base_products(&[(&a, &b); 3], true, None));
+                assert!(products.iter().all(|product| product == &expected));
+                #[cfg(feature = "simd")]
+                {
+                    let share = workers / 3;
+                    let nested = expected_tasks::<7>(&shapes, share, Some(grain));
+                    assert_eq!(
+                        _observed.base_row_tasks(),
+                        nested.map(|tasks| tasks.min(share)),
+                        "nested batches, {workers} workers"
+                    );
+                }
+                assert_eq!(eliminate(), eliminated, "elimination, {workers} workers");
+            });
+        }
+    }
+
+    support::fresh_tuning_test!(
+        small_prime_rows_one_row_tasks,
+        {
+            check_forced(1);
+        },
+        small_prime_rows_uneven_tasks_partial_column_blocks,
+        {
+            install_partial_column_blocks();
+            check_forced(7);
+        },
+        small_prime_rows_tasks_wider_than_products,
+        {
+            check_forced(64);
+        },
+        small_prime_rows_default_grain,
+        {
+            check_default_grain();
+        },
+        small_prime_rows_nested_and_concurrent,
+        {
+            check_nested_and_concurrent(7);
+        }
+    );
+}
+
 fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     #[cfg(all(feature = "simd", not(verify_lean)))]
     use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};

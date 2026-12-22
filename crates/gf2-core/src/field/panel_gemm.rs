@@ -836,7 +836,9 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// thread, as large as the thread's largest such product, and sit outside `B`.
 /// A product that runs while the thread's set is in use allocates its own
 /// buffers. Inside an elimination, every base product runs on the parts it
-/// lends, on whichever worker runs it.
+/// lends, on whichever worker runs it. A small-prime batch that splits its
+/// rows across the pool keeps its packed operands across the pool wait, so
+/// outside an elimination it packs into buffers it allocates and frees.
 ///
 /// # Complexity
 ///
@@ -942,6 +944,14 @@ mod lent {
     }
 }
 pub(crate) use lent::{ProductParts, WorkspacePart};
+
+#[cfg(all(feature = "parallel", feature = "simd", not(verify_lean)))]
+impl ProductParts {
+    /// The part this product lends to its field hooks.
+    pub(crate) fn fields(&mut self) -> &mut WorkspacePart {
+        &mut self.fields
+    }
+}
 
 #[cfg(not(verify_lean))]
 impl WorkspacePart {
@@ -1423,6 +1433,10 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// independently. A base product needs one vector chunk per base element
 /// in private L2 by default. The recursive grain and batch cap are
 /// configurable through [`crate::tuning::GemmSelectors`].
+/// A batch of small-prime byte-lane products packs its operands
+/// concurrently, then splits the concatenated output rows of its products
+/// into at most one task per worker, unless that gives fewer tasks than
+/// the pool runs products at once.
 /// One worker streams the products sequentially.
 ///
 /// For `r = 2d - 1` evaluation points the concurrent batch holds at most
@@ -1432,7 +1446,8 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 /// sequential path. Both routes can additionally have up to
 /// `min(workers, r) - 1` extra base-kernel workspaces live (`r = 3` for
 /// quadratic Karatsuba), each holding the right operand in the layout
-/// required by the selected kernel. Recursive Karatsuba stages
+/// required by the selected kernel; a small-prime batch that splits its rows
+/// holds one per product in any pool. Recursive Karatsuba stages
 /// operand pairs for one terminal group, subject to the batch cap. Every
 /// concurrent base product allocates its result. The submitter consumes
 /// results in pair order.

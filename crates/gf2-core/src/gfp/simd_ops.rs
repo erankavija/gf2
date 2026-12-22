@@ -12,6 +12,8 @@ use super::montgomery::MontConsts;
 #[cfg(feature = "simd")]
 use super::use_specialized_storage;
 use super::Fp;
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+use crate::field::matrix::FieldMatrix;
 #[cfg(feature = "simd")]
 use crate::field::matrix::PackedMatvecRoute;
 #[cfg(feature = "simd")]
@@ -521,6 +523,70 @@ fn m31_row_grain(
     }
 }
 
+/// The output rows of one product and its matching raw rows, each slice
+/// holding `rows` whole rows.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+struct RowSegment<'a, T, U> {
+    rows: usize,
+    out: &'a mut [T],
+    raw: &'a mut [U],
+}
+
+/// Runs `apply(segment, first_row, out, raw)` over row tasks of `grain`
+/// rows each, counted through the concatenated rows of `segments`, and
+/// returns the number of tasks. A task spanning a segment boundary runs one
+/// piece per segment in order. A single task runs on the caller.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn gemm_row_tasks<T: Send, U: Send>(
+    grain: usize,
+    segments: &mut [RowSegment<'_, T, U>],
+    apply: impl Fn(usize, usize, &mut [T], &mut [U]) + Sync,
+) -> usize {
+    let total: usize = segments.iter().map(|segment| segment.rows).sum();
+    debug_assert!(grain > 0 || total == 0);
+    #[cfg(feature = "parallel")]
+    if grain < total {
+        use rayon::prelude::*;
+        let mut pieces = Vec::with_capacity(total.div_ceil(grain) + segments.len());
+        let mut offset = 0;
+        for (index, segment) in segments.iter_mut().enumerate() {
+            let (out_width, raw_width) = (
+                segment.out.len() / segment.rows.max(1),
+                segment.raw.len() / segment.rows.max(1),
+            );
+            let mut start = 0;
+            while start < segment.rows {
+                let task = (offset + start) / grain;
+                let end = ((task + 1) * grain - offset).min(segment.rows);
+                let rows = end - start;
+                let out;
+                (out, segment.out) =
+                    std::mem::take(&mut segment.out).split_at_mut(rows * out_width);
+                let raw;
+                (raw, segment.raw) =
+                    std::mem::take(&mut segment.raw).split_at_mut(rows * raw_width);
+                pieces.push((task, index, start, out, raw));
+                start = end;
+            }
+            offset += segment.rows;
+        }
+        crate::field::matrix::exclude_pool_waits(|| {
+            pieces
+                .par_chunk_by_mut(|left, right| left.0 == right.0)
+                .for_each(|task| {
+                    for (_, segment, start, out, raw) in task {
+                        apply(*segment, *start, out, raw);
+                    }
+                });
+        });
+        return total.div_ceil(grain);
+    }
+    for (index, segment) in segments.iter_mut().enumerate() {
+        apply(index, 0, segment.out, segment.raw);
+    }
+    1
+}
+
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline]
 fn m31_rows<const P: u64>(
@@ -530,19 +596,16 @@ fn m31_rows<const P: u64>(
     acc: &mut [u32],
     apply: impl Fn(usize, &mut [Fp<P>], &mut [u32]) + Sync,
 ) {
-    #[cfg(feature = "parallel")]
-    if grain < out.len() / n {
-        use rayon::prelude::*;
-        return crate::field::matrix::exclude_pool_waits(|| {
-            out.par_chunks_mut(grain * n)
-                .zip_eq(acc.par_chunks_mut(grain * M31_GEMM_STRIP))
-                .enumerate()
-                .for_each(|(i, (rows, acc))| apply(i * grain, rows, acc));
-        });
-    }
-    #[cfg(not(feature = "parallel"))]
-    let _ = (grain, n);
-    apply(0, out, acc);
+    let rows = out.len() / n;
+    gemm_row_tasks(
+        grain,
+        &mut [RowSegment {
+            rows,
+            out,
+            raw: acc,
+        }],
+        |_, start, out, acc| apply(start, out, acc),
+    );
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -1405,16 +1468,26 @@ pub(super) fn with_gemm_buffers<const P: u64, R>(
 ) -> R {
     #[cfg(not(verify_lean))]
     if let Some(part) = part {
-        // A type check, never a replacement: the store keeps what it holds.
-        return if part.holds::<PrimeGemmScratch>() {
-            f(part.get::<PrimeGemmScratch>())
-        } else {
-            f(&mut part.get::<FpScratch<P>>().gemm)
-        };
+        return f(lent_gemm_buffers::<P>(part));
     }
     #[cfg(verify_lean)]
     let _ = part;
     f(&mut PrimeGemmScratch::default())
+}
+
+/// The GEMM buffers of a lent part: the thread's prime GEMM store, or an
+/// elimination's [`FpScratch`].
+#[cfg(not(verify_lean))]
+#[inline]
+fn lent_gemm_buffers<const P: u64>(
+    part: &mut crate::field::panel_gemm::WorkspacePart,
+) -> &mut PrimeGemmScratch {
+    // A type check, never a replacement: the store keeps what it holds.
+    if part.holds::<PrimeGemmScratch>() {
+        part.get::<PrimeGemmScratch>()
+    } else {
+        &mut part.get::<FpScratch<P>>().gemm
+    }
 }
 
 /// [`FiniteField::with_gemm_scratch`] of the prime fields: `f` runs with the
@@ -1542,6 +1615,181 @@ fn byte_row_panel_width(cols: usize, group: usize, n: usize) -> usize {
 // Matches the shared left loads in the AVX2 row-panel kernel.
 #[cfg(any(feature = "simd", feature = "test-support"))]
 const FP_SMALL_AVX2_COLUMN_GROUP: usize = 4;
+
+/// [`FiniteField::CONCURRENT_PANEL_PRODUCTS`] of `Fp<P>`. A small-prime
+/// batch on the byte lanes whose rows fill more than one task encodes its
+/// operands concurrently, then splits the concatenated output rows across
+/// the caller's pool; every other batch runs one task per product.
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+pub(super) fn fp_base_products<const P: u64>(
+    choice: crate::reference::Routes,
+    pairs: &[(&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>)],
+    record_observations: bool,
+    parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
+) -> Vec<FieldMatrix<Fp<P>>> {
+    #[cfg(feature = "simd")]
+    if let Some((residues, grain)) = staged_batch::<P>(choice, pairs) {
+        let (products, _tasks) = fp_small_staged_sweep::<P>(pairs, parts, &residues, grain);
+        #[cfg(any(test, feature = "test-support"))]
+        if record_observations {
+            let (a, b) = pairs[0];
+            let route = prime_gemm_select::<P>(choice, a.rows(), a.cols(), b.cols());
+            record_executed_prime_gemm_route(route);
+            crate::field::matrix::record_gemm_observation(|observation| {
+                #[cfg(test)]
+                if route == PrimeGemmRoute::ScalarByte {
+                    observation.byte_register_block = Some(false);
+                }
+                observation.base_row_tasks = Some(_tasks);
+                observation.base_task_rows = Some(grain);
+            });
+        }
+        return products;
+    }
+    crate::field::panel_gemm::parallel_base_products_dispatch(
+        choice,
+        pairs,
+        record_observations,
+        parts,
+    )
+}
+
+/// The byte residues and rows per task of a staged batch, or `None` unless
+/// the pairs share their inner and output widths, all take one byte
+/// row-panel kernel and fill more than one task.
+#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+fn staged_batch<const P: u64>(
+    choice: crate::reference::Routes,
+    pairs: &[(&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>)],
+) -> Option<(crate::field::panel_gemm::CompactResidues<Fp<P>>, usize)> {
+    let (first, b) = pairs.first()?;
+    let (k, n) = (first.cols(), b.cols());
+    let residues = fp_compact_residues::<P>(choice, first.rows(), k, n)?;
+    let mut rows = 0;
+    for (a, b) in pairs {
+        if a.cols() != k || b.shape() != (k, n) {
+            return None;
+        }
+        // One lane width names one kernel.
+        if fp_compact_residues::<P>(choice, a.rows(), k, n)?.lane_width != residues.lane_width {
+            return None;
+        }
+        rows += a.rows();
+    }
+    let requested = crate::field::matrix::forced_gemm_task_rows();
+    let grain = staged_row_grain(pairs.len(), rows, (k, n), requested)?;
+    Some((residues, grain))
+}
+
+/// Rows per task of a staged batch of `products` small-prime products with
+/// `rows` concatenated output rows, each `k > 0` deep and `n > 0` wide: a
+/// forced grain, else at most one task per worker of the caller's budget,
+/// each over at least an L2's worth of byte products. `None` keeps one task
+/// per product: one worker, a single task, or default tasks fewer than the
+/// products the budget runs at once.
+#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+fn staged_row_grain(
+    products: usize,
+    rows: usize,
+    (k, n): (usize, usize),
+    requested: Option<std::num::NonZeroUsize>,
+) -> Option<usize> {
+    let workers = crate::field::panel_gemm::base_product_workers();
+    if workers <= 1 {
+        return None;
+    }
+    let grain = match requested {
+        Some(grain) if crate::field::panel_gemm::in_parallel_base_batch() => {
+            grain.get().max(rows.div_ceil(workers))
+        }
+        Some(grain) => grain.get(),
+        None => {
+            let floor = tuning::host_caches()
+                .l2
+                .div_ceil(k.saturating_mul(n))
+                .max(1);
+            let tasks = (rows / floor).min(workers);
+            if tasks < products.min(workers).max(2) {
+                return None;
+            }
+            rows.div_ceil(tasks)
+        }
+    };
+    (grain < rows).then_some(grain)
+}
+
+/// Encodes the operands of every pair concurrently, then sweeps the
+/// concatenated output rows in tasks of `grain` rows, each through the L2
+/// column blocks of the serial product against its pair's shared right
+/// residues. Returns the products and the number of row tasks.
+///
+/// Each pair encodes into its lent part, else into buffers of this call, so
+/// no thread's prime GEMM store is held across a pool wait.
+#[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+fn fp_small_staged_sweep<const P: u64>(
+    pairs: &[(&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>)],
+    parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
+    residues: &crate::field::panel_gemm::CompactResidues<Fp<P>>,
+    grain: usize,
+) -> (Vec<FieldMatrix<Fp<P>>>, usize) {
+    use crate::field::matrix::map_pool_tasks;
+    use rayon::prelude::*;
+
+    let (k, n) = (pairs[0].0.cols(), pairs[0].1.cols());
+    let encode = |(a, b): (&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>),
+                  scratch: &mut PrimeGemmScratch| {
+        let [left, right, dest] = &mut scratch.bytes;
+        left.resize(a.rows() * k, 0);
+        right.resize(n * k, 0);
+        dest.resize(a.rows() * n, 0);
+        (residues.encode_left)(a.as_data_slice(), left);
+        (residues.encode_right)(b.as_data_slice(), k, n, right);
+        FieldMatrix::new(a.rows(), n, Fp::<P>::new(0))
+    };
+    let mut fresh = Vec::new();
+    let encoded = match parts {
+        Some(parts) => {
+            assert_eq!(parts.len(), pairs.len(), "one lent part per pair");
+            let tasks = pairs.par_iter().zip(parts.par_iter_mut());
+            map_pool_tasks(tasks, |(&pair, parts)| {
+                // As a batch member, so the part draws no retained storage.
+                let scratch = crate::field::panel_gemm::with_base_batch(false, 1, move || {
+                    lent_gemm_buffers::<P>(parts.fields())
+                });
+                let out = encode(pair, scratch);
+                (scratch, out)
+            })
+        }
+        None => {
+            fresh.resize_with(pairs.len(), PrimeGemmScratch::default);
+            let tasks = pairs.par_iter().zip(fresh.par_iter_mut());
+            map_pool_tasks(tasks, |(&pair, scratch)| {
+                let out = encode(pair, scratch);
+                (scratch, out)
+            })
+        }
+    };
+    let (mut scratches, mut outputs): (Vec<_>, Vec<_>) = encoded.into_iter().unzip();
+    let mut operands = Vec::with_capacity(pairs.len());
+    let mut segments = Vec::with_capacity(pairs.len());
+    for (scratch, out) in scratches.iter_mut().zip(&mut outputs) {
+        let [left, right, dest] = &mut scratch.bytes;
+        operands.push((left.as_slice(), right.as_slice()));
+        segments.push(RowSegment {
+            rows: out.rows(),
+            out: out.as_data_mut_slice(),
+            raw: dest.as_mut_slice(),
+        });
+    }
+    let tasks = gemm_row_tasks(grain, &mut segments, |product, start, out, dest| {
+        let rows = dest.len() / n;
+        let (left, right) = operands[product];
+        let left = &left[start * k..(start + rows) * k];
+        (residues.multiply)(left, right, (rows, k, n), dest);
+        unpack_small_prime_storage(out, dest);
+    });
+    (outputs, tasks)
+}
 
 #[inline]
 fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool, const COLUMN_GROUP: usize>(
@@ -4266,6 +4514,222 @@ mod tests {
                 width,
                 "{cols} {group} {n}"
             );
+        }
+    }
+
+    /// Every row runs once, with its own raw row, in a piece that stays in
+    /// one segment and one grain window of the concatenated rows.
+    #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn row_tasks_cover_each_row_once_within_its_window() {
+        use std::sync::Mutex;
+
+        let check = |rows: &[usize], grain: usize| {
+            let offsets: Vec<usize> = rows
+                .iter()
+                .scan(0, |offset, &r| {
+                    let start = *offset;
+                    *offset += r;
+                    Some(start)
+                })
+                .collect();
+            let total: usize = rows.iter().sum();
+            let mut outs: Vec<Vec<usize>> = rows.iter().map(|&r| vec![0; 3 * r]).collect();
+            let mut raws: Vec<Vec<u8>> = rows.iter().map(|&r| vec![0; r]).collect();
+            let windows = Mutex::new(Vec::new());
+            let mut segments: Vec<_> = rows
+                .iter()
+                .zip(outs.iter_mut().zip(&mut raws))
+                .map(|(&rows, (out, raw))| RowSegment { rows, out, raw })
+                .collect();
+            let tasks = gemm_row_tasks(grain, &mut segments, |segment, start, out, raw| {
+                let len = raw.len();
+                assert_eq!(out.len(), 3 * len);
+                assert!(len > 0 || total == 0 || rows[segment] == 0);
+                let first = offsets[segment] + start;
+                if len > 0 {
+                    assert_eq!(first / grain, (first + len - 1) / grain, "{rows:?}/{grain}");
+                    windows.lock().unwrap().push(first / grain);
+                }
+                for (i, cell) in out.iter_mut().enumerate() {
+                    *cell += start + i / 3 + 1;
+                }
+                raw.iter_mut().for_each(|byte| *byte += 1);
+            });
+            assert_eq!(tasks, total.div_ceil(grain).max(1), "{rows:?}/{grain}");
+            for (out, raw) in outs.iter().zip(&raws) {
+                assert!(raw.iter().all(|&byte| byte == 1), "{rows:?}/{grain}");
+                for (i, &cell) in out.iter().enumerate() {
+                    assert_eq!(cell, i / 3 + 1, "{rows:?}/{grain}");
+                }
+            }
+            let mut windows = windows.into_inner().unwrap();
+            windows.sort_unstable();
+            windows.dedup();
+            if grain < total {
+                assert_eq!(windows, (0..tasks).collect::<Vec<_>>());
+            }
+        };
+        for workers in [1, 2, 3, 5] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    for rows in [
+                        &[0][..],
+                        &[1],
+                        &[65],
+                        &[5, 0, 7, 3],
+                        &[63, 64, 65],
+                        &[1, 1, 1],
+                    ] {
+                        for grain in [1, 2, 3, 4, 7, 64, 65, 200] {
+                            check(rows, grain);
+                        }
+                    }
+                });
+        }
+    }
+
+    #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+    mod staged_rows {
+        use super::*;
+        use crate::field::panel_gemm::{
+            in_parallel_base_batch, with_base_batch, CompactResidues, ProductParts,
+        };
+        use crate::field::ConstField;
+        use crate::reference::{BytePrimeKernel, Routes};
+        use std::num::NonZeroUsize;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        fn in_pool<R: Send>(workers: usize, f: impl FnOnce() -> R + Send) -> R {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(f)
+        }
+
+        #[test]
+        fn staged_grain_fills_the_caller_budget() {
+            let requested = NonZeroUsize::new(7);
+            let grain = |rows, k, n, requested| staged_row_grain(3, rows, (k, n), requested);
+            in_pool(1, || assert_eq!(grain(195, 63, 65, requested), None));
+            in_pool(3, || {
+                assert_eq!(grain(195, 63, 65, requested), Some(7));
+                assert_eq!(grain(7, 63, 65, requested), None);
+                // A batch member's tasks stay within its share of the pool.
+                assert_eq!(
+                    with_base_batch(false, 2, || grain(195, 63, 65, requested)),
+                    Some(98)
+                );
+                assert_eq!(
+                    with_base_batch(true, 1, || grain(195, 63, 65, requested)),
+                    None
+                );
+                // Each default task carries at least an L2 of byte products.
+                let (k, n) = (64, 64);
+                let floor = crate::tuning::host_caches().l2.div_ceil(k * n);
+                assert_eq!(grain(2 * floor - 1, k, n, None), None);
+                assert_eq!(staged_row_grain(2, 2 * floor, (k, n), None), Some(floor));
+                // Two tasks would run three products on two of three workers.
+                assert_eq!(grain(2 * floor, k, n, None), None);
+                assert_eq!(grain(3 * floor, k, n, None), Some(floor));
+                assert_eq!(grain(12 * floor, k, n, None), Some(4 * floor));
+            });
+        }
+
+        type F = Fp<7>;
+
+        fn operands(shapes: &[(usize, usize, usize)]) -> Vec<(FieldMatrix<F>, FieldMatrix<F>)> {
+            shapes
+                .iter()
+                .enumerate()
+                .map(|(s, &(m, k, n))| {
+                    let entry = |i: usize| F::new(((i * 5 + s * 3) % 7) as u64);
+                    let mut a = FieldMatrix::new(m, k, F::zero());
+                    let mut b = FieldMatrix::new(k, n, F::zero());
+                    (0..m * k).for_each(|i| a.set(i / k, i % k, entry(i)));
+                    (0..k * n).for_each(|i| b.set(i / n, i % n, entry(i + 1)));
+                    (a, b)
+                })
+                .collect()
+        }
+
+        #[test]
+        fn staged_sweep_recovers_lent_parts_after_a_task_unwinds() {
+            let operands = operands(&[(5, 3, 2), (1, 3, 2), (9, 3, 2)]);
+            let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
+            let expected: Vec<_> = operands
+                .iter()
+                .map(|(a, b)| crate::field::matrix::gemm(a, b))
+                .collect();
+            let residues = || fp_compact_residues::<7>(Routes::AUTOMATIC, 1, 3, 2).unwrap();
+            let panicking = CompactResidues {
+                multiply: |_, _, _, _| std::panic::resume_unwind(Box::new(())),
+                ..residues()
+            };
+            // No worker's prime GEMM store is held while row tasks run.
+            let observing = CompactResidues {
+                multiply: |left, bt, shape, dest| {
+                    with_prime_gemm_store(|part| assert!(part.is_some()));
+                    let residues = fp_compact_residues::<7>(Routes::AUTOMATIC, 1, 3, 2);
+                    (residues.unwrap().multiply)(left, bt, shape, dest);
+                },
+                ..residues()
+            };
+            in_pool(2, || {
+                let mut parts: Vec<ProductParts> =
+                    (0..3).map(|_| ProductParts::default()).collect();
+                for lent in [true, false] {
+                    let panic = catch_unwind(AssertUnwindSafe(|| {
+                        let parts = lent.then_some(&mut parts[..]);
+                        fp_small_staged_sweep::<7>(&pairs, parts, &panicking, 4)
+                    }));
+                    assert!(panic.unwrap_err().is::<()>());
+                    assert!(!in_parallel_base_batch());
+                    for grain in [1, 4, 14] {
+                        let parts = lent.then_some(&mut parts[..]);
+                        let (products, tasks) =
+                            fp_small_staged_sweep::<7>(&pairs, parts, &observing, grain);
+                        assert_eq!(products, expected, "grain {grain}, lent {lent}");
+                        assert_eq!(tasks, 15usize.div_ceil(grain));
+                    }
+                }
+            });
+        }
+
+        /// The packed scalar byte route splits rows like the vector route,
+        /// and a batch forced to the portable register block does not.
+        #[test]
+        fn staged_batch_follows_the_scalar_byte_route() {
+            let (k, n) = (64, 65);
+            let m = crate::tuning::host_caches().l2.div_ceil(k * n);
+            let operands = operands(&[(m, k, n); 3]);
+            let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
+            let expected: Vec<_> = operands
+                .iter()
+                .map(|(a, b)| crate::field::matrix::gemm(a, b))
+                .collect();
+            let batch = F::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
+            in_pool(2, || {
+                // The pool's threads end with the test, and their flags too.
+                FORCE_SCALAR_BYTE_GEMM.set(true);
+                let run = |routes| {
+                    crate::field::matrix::observe_gemm(|| batch(routes, &pairs, true, None))
+                };
+                let (products, observed) = run(Routes::AUTOMATIC);
+                assert_eq!(products, expected);
+                assert_eq!(observed.base_row_tasks(), Some(2));
+                assert_eq!(observed.base_task_rows(), Some((3 * m).div_ceil(2)));
+                assert_eq!(observed.prime_route(), Some(PrimeGemmRoute::ScalarByte));
+                assert_eq!(observed.byte_register_block, Some(false));
+                let (products, observed) = run(Routes::AUTOMATIC
+                    .with_byte_prime_kernel(BytePrimeKernel::PortableRegisterBlock));
+                assert_eq!(products, expected);
+                assert_eq!(observed.base_row_tasks(), None);
+            });
         }
     }
 

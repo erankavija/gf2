@@ -440,7 +440,7 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
 impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
-        Some(crate::field::panel_gemm::parallel_base_products_dispatch);
+        Some(simd_ops::fp_base_products::<P>);
 
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_EVALUATION: Option<

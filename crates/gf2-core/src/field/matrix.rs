@@ -1785,13 +1785,15 @@ impl ObservationPolicy for QuietObservations {}
 static FORCED_GEMM_TASK_ROWS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Forces the output rows per task of GF(2^8) byte and Mersenne-31 GEMM for
+/// Forces the output rows per task of GF(2^8) byte and Mersenne-31 GEMM, and
+/// of small-prime base-product batches through their concatenated rows, for
 /// the whole process; `None` restores the grain derived from the shape,
 /// caches and pool width.
 ///
 /// Row-partition tests use it. Runtime tuning profiles carry no row grain.
 /// A single worker still runs serially. Inside a parallel product batch, byte
-/// products stay serial and Mersenne-31 uses at most its worker share.
+/// products stay serial, and Mersenne-31 and a nested small-prime batch use
+/// at most their worker share.
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_gemm_task_rows(rows: Option<std::num::NonZeroUsize>) {
     FORCED_GEMM_TASK_ROWS.store(
@@ -1831,7 +1833,8 @@ pub struct GemmTileObservation {
 /// Execution observations of one [`observe_gemm`] call: the tile pair each
 /// production blocked-loop site consumed, the last prime-field GEMM arm that
 /// ran and the largest executed and packed depths of the prime cascades,
-/// including base products that ran on pool workers.
+/// including base products that ran on pool workers, and the row tasks of the
+/// last small-prime base-product row split.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GemmObservation {
@@ -1846,6 +1849,10 @@ pub struct GemmObservation {
     pub(crate) prime_depth: Option<usize>,
     #[cfg(feature = "simd")]
     pub(crate) prime_packed_depth: Option<usize>,
+    #[cfg(feature = "simd")]
+    pub(crate) base_row_tasks: Option<usize>,
+    #[cfg(feature = "simd")]
+    pub(crate) base_task_rows: Option<usize>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1898,6 +1905,23 @@ impl GemmObservation {
         self.prime_packed_depth
     }
 
+    /// The row tasks of the last small-prime base-product batch that split
+    /// its concatenated output rows across the pool, or `None` when none did.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn base_row_tasks(&self) -> Option<usize> {
+        self.base_row_tasks
+    }
+
+    /// The output rows per task of the batch [`Self::base_row_tasks`] counts,
+    /// taken through the concatenated rows of its products; the last task can
+    /// hold fewer.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn base_task_rows(&self) -> Option<usize> {
+        self.base_task_rows
+    }
+
     /// Folds `later`, observed after `self`, into `self`.
     #[cfg(feature = "parallel")]
     fn merge(&mut self, later: Self) {
@@ -1919,6 +1943,11 @@ impl GemmObservation {
         {
             self.prime_depth = self.prime_depth.max(later.prime_depth);
             self.prime_packed_depth = self.prime_packed_depth.max(later.prime_packed_depth);
+        }
+        #[cfg(feature = "simd")]
+        if later.base_row_tasks.is_some() {
+            self.base_row_tasks = later.base_row_tasks;
+            self.base_task_rows = later.base_task_rows;
         }
     }
 }
