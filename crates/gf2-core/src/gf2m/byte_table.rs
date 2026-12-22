@@ -151,6 +151,13 @@ pub(crate) fn axpy_elements<Y, X>(
     accumulate: impl Fn(&mut Y, u8),
 ) {
     debug_assert_eq!(y.len(), x.len());
+    // A row costs one split lookup per byte value, more than a shorter slice.
+    if x.len() < 256 {
+        for (destination, source) in y.iter_mut().zip(x) {
+            accumulate(destination, table.apply(source_byte(source)));
+        }
+        return;
+    }
     let row: [u8; 256] = core::array::from_fn(|value| table.apply(value as u8));
     for (destination, source) in y.iter_mut().zip(x) {
         accumulate(destination, row[usize::from(source_byte(source))]);
