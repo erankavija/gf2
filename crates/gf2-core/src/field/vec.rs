@@ -665,12 +665,15 @@ impl FieldVec<Gf2mElement> {
                 &mut p_buf[..chunk_len],
             );
 
-            // Two sums halve the dependency chain.
-            let (pairs, tail) = p_buf[..chunk_len].as_chunks::<2>();
-            let [even, odd] = pairs
-                .iter()
-                .fold([0; 2], |[even, odd], [p, q]| [even ^ p, odd ^ q]);
-            acc ^= tail.iter().fold(even ^ odd, |sum, p| sum ^ p);
+            // Four sums shorten the dependency chain.
+            let (fours, tail) = p_buf[..chunk_len].as_chunks::<4>();
+            let mut sums = [0; 4];
+            for four in fours {
+                for (sum, p) in sums.iter_mut().zip(four) {
+                    *sum ^= *p;
+                }
+            }
+            acc ^= sums.iter().chain(tail).fold(0, |sum, p| sum ^ p);
 
             offset = end;
         }

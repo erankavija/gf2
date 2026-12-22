@@ -106,8 +106,24 @@ pub(crate) fn ymm_batch_lane_supported() -> bool {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 unsafe fn clmul_batch_sequential(a: &[u64], b: &[u64], out: &mut [u128]) {
-    for i in 0..a.len() {
-        out[i] = clmul_u64(a[i], b[i]);
+    use std::arch::x86_64::*;
+
+    // One load of each operand serves two products.
+    let (a_runs, a_tail) = a.as_chunks::<8>();
+    let (b_runs, b_tail) = b.as_chunks::<8>();
+    let (out_runs, out_tail) = out.as_chunks_mut::<8>();
+    for ((a, b), out) in a_runs.iter().zip(b_runs).zip(out_runs) {
+        for i in 0..4 {
+            let (a, b) = (&a[2 * i..][..2], &b[2 * i..][..2]);
+            let out = &mut out[2 * i..][..2];
+            let x = _mm_loadu_si128(a.as_ptr().cast());
+            let y = _mm_loadu_si128(b.as_ptr().cast());
+            _mm_store_si128((&raw mut out[0]).cast(), _mm_clmulepi64_si128::<0x00>(x, y));
+            _mm_store_si128((&raw mut out[1]).cast(), _mm_clmulepi64_si128::<0x11>(x, y));
+        }
+    }
+    for ((a, b), out) in a_tail.iter().zip(b_tail).zip(out_tail) {
+        *out = clmul_u64(*a, *b);
     }
 }
 
