@@ -476,7 +476,7 @@ SHORT_OPERATIONS = [
                         (("sparse-tmatvec", "sparse-matvec", "sparse-matmul", "mat-add",
                           "mat-add-assign"), (8, 64)),
                         (("poly-add", "poly-mul"), (4, 8)), (("poly-add", "poly-mul"), (1, 2)),
-                        (("diag-update",), (8, 64)))
+                        (("diag-update",), (8, 64)), (("trsm-lower-vec",), (8, 64)))
     for op in ops for field in (RUNTIME, RUNTIME_16) for n in orders]
 # The operands come from two separately constructed equal fields.
 PAIR_OPERATIONS = [
