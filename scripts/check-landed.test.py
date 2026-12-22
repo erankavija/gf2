@@ -38,6 +38,8 @@ def main():
         for regenerate in (False, True):
             batch = os.path.join(tmp, f"batch-{regenerate}")
             lean_batch_cases(LeanRepository(Harness(batch, SCRIPT), batch), regenerate)
+            stack = os.path.join(tmp, f"stack-{regenerate}")
+            lean_stack_cases(LeanRepository(Harness(stack, SCRIPT), stack), regenerate)
     finally:
         shutil.rmtree(tmp)
     return report("check-landed")
@@ -381,6 +383,47 @@ def lean_batch_cases(lean, regenerate):
         expect_status("regenerated batch without a main reflog entry",
                       lean.check(fixture(runs, ref=ISSUE), env=ISSUE_ENV),
                       0, "lean extraction: fresh", f"passed at {tip}", core)
+
+
+def lean_stack_cases(lean, regenerate):
+    """One `--no-ff` merge brings a linear stack in which each issue's newest
+    commit has a later commit of another issue above it."""
+    h = lean.h
+    core, algebra = "crates/gf2-core/src/lib.rs", "crates/gf2-algebra/src/lib.rs"
+    lean.change(core, f"fix(jit:{ISSUE[:8]}): change extraction input", parent=lean.base)
+    lean.change(algebra, f"fix(jit:{SOURCE_ISSUE[:8]}): change another input")
+    tip = lean.change("other/x", "fix(jit:none): finish the stack", regenerate)
+    # Main has moved on, so the merge's tree and its first parent are its own.
+    base = h.commit({"other/y": "y\n"}, parent=lean.base, message="fix(jit:none): advance main")
+    h.git("checkout", "-q", "main")
+    h.git("merge", "-q", "--ff-only", base)
+    h.git("merge", "-q", "--no-ff", "-m", "chore(jit:none): merge stack", tip)
+    merged = h.git("rev-parse", "HEAD")
+    h.commit({"other/x": "later\n"}, message="fix(jit:none): later")
+
+    def landed(issue_id, runs, env=None):
+        return lean.check(fixture(runs, ref=issue_id, issue_id=issue_id),
+                          env={"JIT_ISSUE_ID": issue_id, **(env or {})})
+
+    def judge(reflog):
+        for issue_id in (ISSUE, SOURCE_ISSUE):
+            label = f"stack, {issue_id[:8]}, regenerated={regenerate}, {reflog}"
+            result = landed(issue_id, {"ci": executed("ci", merged, 1)})
+            if not regenerate:
+                expect_status(label, result, 1, "lean extraction: failed",
+                              f"exited 1 at {merged}", core, algebra, absent=(LANDED,))
+                continue
+            expect_status(label, result, 0, LANDED, "lean extraction: fresh",
+                          f"passed at {merged}", core, algebra)
+            expect_status(f"{label}, verify-lean verdict at the stack's tip",
+                          landed(issue_id, {"verify-lean": executed("verify-lean", tip, 5)},
+                                 {"LEAN_TOOLS_DIR": h.store}),
+                          0, LANDED, f"lean extraction: reused: verify-lean passed at {tip}",
+                          f"inputs identical at {merged}")
+
+    judge("with a main reflog entry")
+    h.git("reflog", "expire", "--expire=all", "main")
+    judge("without a main reflog entry")
 
 
 if __name__ == "__main__":
