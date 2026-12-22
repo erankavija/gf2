@@ -629,7 +629,12 @@ pub(crate) mod log_products {
     /// Columns whose packed sums and right-hand-side segment stay in private
     /// cache beside a table of `table` bytes. A table above `l2`, which only
     /// Prepare admits, leaves the first-level cache to the block.
-    pub(super) fn column_block(table: usize, budget: usize, l2: usize, l1d: usize) -> usize {
+    pub(in crate::field) fn column_block(
+        table: usize,
+        budget: usize,
+        l2: usize,
+        l1d: usize,
+    ) -> usize {
         let available = match budget {
             0 if table > l2 => l1d,
             0 => (l2 - table).min(l1d),
@@ -2451,17 +2456,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             indexed_rows(&self.col_idx, other.rows)
                 .flat_map(|k| &other.values[other.row_ptr[k]..other.row_ptr[k + 1]])
         };
-        mixed_operands(left, right).or_else(|| {
-            // The packed routes read the policy of each operand's first entry.
-            // One that takes no part must agree with those that do.
-            let mut participating = self.col_idx.iter().zip(&self.values);
-            let (_, first) =
-                participating.find(|(&k, _)| other.row_ptr[k] != other.row_ptr[k + 1])?;
-            [&self.values[0], &other.values[0]]
-                .iter()
-                .any(|v| v.resource_policy() != first.resource_policy())
-                .then_some(first)
-        })
+        mixed_operands(left, right)
     }
 
     fn matmul_generic(&self, other: &Self) -> Self {

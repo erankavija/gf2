@@ -14,6 +14,7 @@ use crate::core_tuning as support;
 use crate::field::matrix::{gemm, gemm_into_view, gemm_with_panel_threshold, FieldMatrix};
 use crate::field::panel_gemm::PanelThreshold;
 use crate::field::ple::EliminationWorkspace;
+use crate::field::sparse_matrix::log_products::column_block;
 use crate::field::sparse_matrix::{SparseFieldMatrix, SparseProductPacking};
 use crate::field::{
     ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PresentationCoordinates,
@@ -457,6 +458,86 @@ fn mixed_descriptors() {
     }
 }
 
+/// Operands of one descriptor each resolve to the more restrictive one, on
+/// either side and with every other table primed.
+fn uniform_operands() {
+    const N: usize = 27;
+    type Element = QuotientElement<Gf2mElement>;
+    let pool = workers(2);
+    let [prohibit, ordinary, prepare] = [
+        RuntimeBinary::one::<Prohibit>(),
+        RuntimeBinary::one::<Ordinary>(),
+        RuntimeBinary::one::<Prepare>(),
+    ];
+    let run = |left: &Element, right: &Element| {
+        let policy = left.resource_policy().meet(right.resource_policy());
+        let [a, c] = [left, right].map(|one| {
+            let mut matrix = sparse(one, N);
+            matrix.prepare_resources();
+            matrix
+        });
+        // Unit triangular, so that the solve has a solution.
+        let mut triangular = FieldMatrix::new(N, N, left.zero_like());
+        for i in 0..N {
+            for j in i + 1..N {
+                triangular.set(i, j, element(left, (19 * i + 7 * j) as u64 % 256));
+            }
+            triangular.set(i, i, left.clone());
+        }
+        let b = block(right, N, N);
+        let x: FieldVec<_> = b.row(0).iter().cloned().collect::<Vec<_>>().into();
+        let list = |m: FieldMatrix<Element>| m.as_data_slice().to_vec();
+        let operations: Vec<Operation<'_, Element>> = vec![
+            (
+                "sparse matvec",
+                Box::new(|| a.matvec(&x).as_slice().to_vec()),
+            ),
+            (
+                "sparse transpose",
+                Box::new(|| a.matvec_transpose(&x).as_slice().to_vec()),
+            ),
+            ("sparse matmat", Box::new(|| list(a.matmat(&b)))),
+            (
+                "sparse matmul",
+                Box::new(|| a.matmul(&c).as_raw_parts().2.to_vec()),
+            ),
+            (
+                "matvec",
+                Box::new(|| triangular.matvec(&x).as_slice().to_vec()),
+            ),
+            ("gemm", Box::new(|| list(gemm(&triangular, &b)))),
+            (
+                "solve",
+                Box::new(|| triangular.solve(&x).unwrap().as_slice().to_vec()),
+            ),
+        ];
+        let results = operations.into_iter().map(|(name, operation)| {
+            let (values, counts) = observe(&pool, operation);
+            let context = format!("{name}: {policy:?}");
+            if policy == ResourcePolicy::Prohibit {
+                assert_eq!(counts, TableObservations::default(), "{context}");
+            } else if left.resource_policy() == right.resource_policy()
+                && ["sparse matvec", "sparse transpose", "sparse matmat"].contains(&name)
+            {
+                assert_ne!(counts, TableObservations::default(), "{context}");
+            }
+            assert!(
+                values.iter().all(|v| v.resource_policy() == policy),
+                "{context}"
+            );
+            (name, values.iter().map(code).collect::<Vec<_>>())
+        });
+        results.collect::<Vec<_>>()
+    };
+    let expected = run(&ordinary, &ordinary);
+    let choices = [&prohibit, &ordinary, &prepare];
+    for left in choices {
+        for right in choices {
+            assert_eq!(run(left, right), expected);
+        }
+    }
+}
+
 /// Stored entries that take no part in a product neither admit nor exclude a
 /// table, and the result carries the descriptor of those that do.
 fn idle_entries() {
@@ -483,17 +564,19 @@ fn idle_entries() {
             a.as_raw_parts().2[0].resource_policy(),
             idle.resource_policy()
         );
-        take_table_observations();
-        let product = a.matmul(&b);
-        let counts = take_table_observations();
-        if one.resource_policy() == ResourcePolicy::Prohibit {
-            assert_eq!(counts, TableObservations::default());
+        for route in [SparseProduct::Automatic, SparseProduct::Table] {
+            let routes = Routes::AUTOMATIC.with_sparse_product(route);
+            take_table_observations();
+            let product = a.matmul_dispatch(&b, routes);
+            let counts = take_table_observations();
+            if one.resource_policy() == ResourcePolicy::Prohibit {
+                assert_eq!(counts, TableObservations::default(), "{route:?}");
+            }
+            assert_eq!(product, base.matmul(&base));
+            let values = product.as_raw_parts().2;
+            let policy = one.resource_policy();
+            assert!(values.iter().all(|v| v.resource_policy() == policy));
         }
-        assert_eq!(product, base.matmul(&base));
-        let values = product.as_raw_parts().2;
-        assert!(values
-            .iter()
-            .all(|v| v.resource_policy() == one.resource_policy()));
     }
 }
 
@@ -540,20 +623,32 @@ impl<M: ResourceMarker> ConstQuotientConfig<4> for FlatFourth<M> {
     const MODULUS: [Fp<5, M>; 4] = [Fp::new(3), Fp::new(0), Fp::new(0), Fp::new(0)];
 }
 
+/// The widths beside the column block of a sparse product over a field of
+/// order `q`, from the formula and the host caches that the product uses.
+fn block_widths(q: usize) -> [usize; 3] {
+    let caches = tuning::host_caches();
+    let budget = tuning::active().extension_field().raw_log_table_bytes();
+    let block = column_block(
+        crate::field::packed_powers::PackedPowers::bytes(q),
+        budget,
+        caches.l2,
+        caches.l1d,
+    );
+    [(block - 1).max(1), block, block + 1]
+}
+
 /// A matrix whose preparation retained logarithms neither builds nor reads
 /// the convolution packing on any route, on both sides of the pair count,
-/// the column block, the flat pricing and the parallel split.
-fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) {
-    let q = u64::from(
-        one.presentation_coordinates()
-            .unwrap()
-            .small_order()
-            .unwrap(),
-    );
-    let value = |k: usize| element(one, (37 * k as u64 + 11) % (q - 1) + 1);
-    let square = |n: usize| {
-        let cell = |r: usize, j: usize| (r, (r + j * (n / 4)) % n, value(4 * r + j));
-        let cells = (0..n).flat_map(|r| (0..4).map(move |j| (r, j)));
+/// the column block, the flat pricing and the parallel split. Returns the
+/// presentations that automatic pricing chose for matmat and for matmul, as
+/// whether a native and a flat one occurred.
+fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) -> [[bool; 2]; 2] {
+    let order = one.presentation_coordinates().unwrap().small_order();
+    let q = order.unwrap() as usize;
+    let value = |k: usize| element(one, ((37 * k + 11) % (q - 1) + 1) as u64);
+    let square = |n: usize, weight: usize| {
+        let cell = |r: usize, j: usize| (r, (r + j * (n / weight)) % n, value(weight * r + j));
+        let cells = (0..n).flat_map(|r| (0..weight).map(move |j| (r, j)));
         let triplets: Vec<_> = cells.map(|(r, j)| cell(r, j)).collect();
         SparseFieldMatrix::from_triplets(n, n, triplets)
     };
@@ -567,33 +662,44 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) {
         );
         a
     };
-    let towers = [
-        TowerPresentation::Automatic,
-        TowerPresentation::Native,
-        TowerPresentation::Flat,
-    ];
     let quiet = |pool: &ThreadPool, name: &str, op: &(dyn Fn() + Sync)| {
         let ((), counts) = observe(pool, op);
         assert_eq!(counts[Convolution], TableCounts::default(), "{name}");
     };
+    // The dispatchers price these shapes.
+    let flat = |products: usize, elements: usize| {
+        F::flat_presentation(FlatShape::sparse(Routes::AUTOMATIC, products, elements)).is_some()
+    };
+    let mut chosen = [[false; 2]; 2];
+    let block = block_widths(q);
+    let beside_block: Vec<usize> = [1, 2, 3].into_iter().chain(block).collect();
+    let generic = |a: &FieldMatrix<F>, b: &FieldMatrix<F>| {
+        gemm_with_panel_threshold(a, b, PanelThreshold::Generic)
+    };
     for threads in [1, 2, 4] {
         let pool = workers(threads);
-        for n in [5, 27, 130] {
-            let a = prepare(square(n));
-            let (plain, dense) = (square(n), a.to_dense());
-            let widths: &[usize] = if n == 5 {
-                &[1, 2, 3, 4095, 4097]
-            } else {
-                &[1, 2, 65]
-            };
-            for tower in towers {
+        for (n, weight) in [(5, 4), (27, 4), (27, 16), (130, 4), (130, 16)] {
+            let a = prepare(square(n, weight));
+            let (plain, dense) = (square(n, weight), a.to_dense());
+            let nnz = a.nnz();
+            let widths: &[usize] = if n == 5 { &beside_block } else { &[1, 2, 65] };
+            for tower in [
+                TowerPresentation::Automatic,
+                TowerPresentation::Native,
+                TowerPresentation::Flat,
+            ] {
+                let automatic = tower == TowerPresentation::Automatic;
                 let routes = Routes::AUTOMATIC.with_tower(tower);
                 for &width in widths {
-                    let entries = (0..n * width).map(|k| value(3 * k + 1)).collect::<Vec<_>>();
+                    let entries: Vec<_> = (0..n * width).map(|k| value(3 * k + 1)).collect();
                     let b = FieldMatrix::from_row_major(n, width, entries.into());
-                    let expected = gemm_with_panel_threshold(&dense, &b, PanelThreshold::Generic);
+                    let expected = generic(&dense, &b);
+                    let choice = flat(nnz * width, nnz + 2 * n * width);
+                    if automatic {
+                        chosen[0][usize::from(choice)] = true;
+                    }
                     quiet(&pool, "matmat", &|| {
-                        assert_eq!(a.matmat_dispatch(routes, &b), expected)
+                        assert_eq!(a.matmat_dispatch(routes, &b), expected);
                     });
                     quiet(&pool, "lazy operand", &|| {
                         let mut out = FieldMatrix::new(n, width, one.zero_like());
@@ -601,6 +707,9 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) {
                         assert_eq!(out, expected);
                     });
                     if width == 1 {
+                        // One product per stored entry never repays the
+                        // conversion of at least that many entries.
+                        assert!(!choice, "matvec");
                         let x: FieldVec<F> = b.as_data_slice().to_vec().into();
                         quiet(&pool, "matvec", &|| {
                             let y = a.matvec_dispatch(routes, &x);
@@ -612,7 +721,12 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) {
                         });
                     }
                 }
-                let expected = gemm_with_panel_threshold(&dense, &dense, PanelThreshold::Generic);
+                if automatic {
+                    let pairs = nnz * nnz / n;
+                    let choice = flat(pairs, 2 * nnz + pairs.min(n * n));
+                    chosen[1][usize::from(choice)] = true;
+                }
+                let expected = generic(&dense, &dense);
                 for (left, right) in [(&a, &a), (&a, &plain), (&plain, &a)] {
                     quiet(&pool, "matmul", &|| {
                         assert_eq!(left.matmul_dispatch(right, routes).to_dense(), expected);
@@ -624,27 +738,32 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) {
             assert_eq!(a.product_packing().0, SparseProductPacking::PackedPowers);
         }
         // Prepared operands charge one period: 2·rows pairs against q − 1.
-        let threshold = (q as usize - 1).div_ceil(2);
+        let threshold = (q - 1).div_ceil(2);
         for (rows, packed) in [(threshold - 1, false), (threshold, true)] {
-            let column = (0..rows).map(|r| (r, 0, value(r))).collect::<Vec<_>>();
+            let column: Vec<_> = (0..rows).map(|r| (r, 0, value(r))).collect();
+            let row = [0, 1].map(|c| (0, c, value(c)));
             let a = prepare(SparseFieldMatrix::from_triplets(rows, 1, column));
-            let b = prepare(SparseFieldMatrix::from_triplets(
-                1,
-                2,
-                [0, 1].map(|c| (0, c, value(c))),
-            ));
-            let native = Routes::AUTOMATIC.with_tower(TowerPresentation::Native);
-            let (_, counts) = observe(&pool, || a.matmul_dispatch(&b, native));
-            assert_eq!(counts[Convolution], TableCounts::default());
-            assert_eq!(counts[MatrixLogs].local == 2, packed, "{rows} rows");
+            let b = prepare(SparseFieldMatrix::from_triplets(1, 2, row));
+            // The flat copies of a prepared tower carry its preparation mark.
+            for tower in [TowerPresentation::Native, TowerPresentation::Flat] {
+                let routes = Routes::AUTOMATIC.with_tower(tower);
+                let (_, counts) = observe(&pool, || a.matmul_dispatch(&b, routes));
+                assert_eq!(counts[Convolution], TableCounts::default());
+                let read = counts[MatrixLogs] != TableCounts::default();
+                assert_eq!(read, packed, "{rows} rows, {tower:?}");
+            }
         }
     }
+    chosen
 }
 
 fn prepared_logs<M: ResourceMarker>() {
-    prepared_logs_suffice(&ConstQuotient::<5, Quintic<M>>::one());
-    prepared_logs_suffice(&runtime_quintic::<M>());
-    prepared_logs_suffice(&QuadraticExt::<Fourth<M>>::one());
+    let native_only = [[true, false]; 2];
+    let compiled = prepared_logs_suffice(&ConstQuotient::<5, Quintic<M>>::one());
+    assert_eq!(compiled, native_only);
+    assert_eq!(prepared_logs_suffice(&runtime_quintic::<M>()), native_only);
+    let tower = prepared_logs_suffice(&QuadraticExt::<Fourth<M>>::one());
+    assert_eq!(tower, [[true; 2]; 2], "both presentations");
 }
 
 /// Without admitted powers, preparation builds the packing that the first
@@ -780,6 +899,8 @@ support::fresh_tuning_test!(
     { elimination::<RuntimeQuotient>() },
     matrix_mixed_descriptors,
     { mixed_descriptors() },
+    matrix_uniform_operands,
+    { uniform_operands() },
     matrix_idle_entries,
     { idle_entries() },
     matrix_logs_nested,
