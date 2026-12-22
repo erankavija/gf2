@@ -595,6 +595,11 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 /// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
 /// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
 /// overrides that threshold or forces the per-cell route.
+///
+/// [`resource_policy`](FiniteField::resource_policy) reports
+/// [`Ordinary`](crate::field::resources::ResourcePolicy::Ordinary) whatever the
+/// policy of the base field, which its base-field products honour
+/// (@/issue/66ba4861).
 pub struct QuotientElement<F: FieldIdentity> {
     coefficients: Vec<F>,
     params: Arc<QuotientParams<F>>,
@@ -1258,6 +1263,14 @@ pub trait ConstQuotientConfig<const R: usize>: 'static {
 /// [`max_unreduced_additions`](FiniteField::max_unreduced_additions) divided
 /// by `R`, since one coefficient contains at most `R` base products. When
 /// that quotient is zero, products are fully reduced and the budget is one.
+///
+/// [`resource_policy`](FiniteField::resource_policy) reports the policy of the
+/// base field. A value over a base under
+/// [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit) reports
+/// Prohibit while its packed-power tables are still built and read
+/// (@/issue/66ba4861).
+/// [`prepare_resources`](FiniteField::prepare_resources) has no effect on this
+/// type until @/issue/66ba4861; prepare a base-field value instead.
 pub struct ConstQuotient<const R: usize, C: ConstQuotientConfig<R>> {
     coefficients: [C::BaseField; R],
 }
@@ -1800,6 +1813,15 @@ impl<const R: usize, C: ConstQuotientConfig<R>> Neg for &ConstQuotient<R, C> {
 impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R, C> {
     type Characteristic = u64;
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
+
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn resource_policy(&self) -> crate::field::resources::ResourcePolicy {
+        self.coefficients
+            .first()
+            .map(FiniteField::resource_policy)
+            .unwrap_or_default()
+    }
 
     #[cfg(not(verify_lean))]
     #[inline(always)]

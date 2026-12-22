@@ -5,14 +5,17 @@ use super::{take_table_observations, TableCounts, TableKind, TableObservations};
 use super::{Ordinary, Prepare, Prohibit, Rebound, ResourceMarker, ResourcePolicy};
 use crate::core_tuning as support;
 use crate::field::axiom_tests::{fp_strategy, test_const_field_axioms};
-use crate::field::matrix::{gemm, observe_gemm, FieldMatrix};
+use crate::field::matrix::{gemm, gemm_with_panel_threshold, observe_gemm, FieldMatrix};
+use crate::field::panel_gemm::PanelThreshold;
 use crate::field::runtime_prime::RuntimePrime;
-use crate::field::{ConstField, FieldVec, FiniteField, PlePanelLane};
+use crate::field::{ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PlePanelLane};
 use crate::gfp::Fp;
-use crate::reference::Routes;
+use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
+use crate::reference::{self, Routes, TowerPresentation};
 use crate::simd::maybe_fp_small;
 use proptest::strategy::Strategy;
 use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::marker::PhantomData;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use TableKind::{ByteBinding, ByteDecode, ByteRegistry, MediumInverse, QuarticSplit, SmallPrime};
 
@@ -442,6 +445,121 @@ fn shared<const P: u64>() {
     });
 }
 
+// z² = y and y³ = 3 over the seven-element field give z⁶ = 3.
+struct Cubic<M>(PhantomData<M>);
+impl<M: ResourceMarker> ExtConfig for Cubic<M> {
+    type BaseField = Fp<7, M>;
+    const NON_RESIDUE: Fp<7, M> = Fp::new(3);
+}
+
+struct Sextic<M>(PhantomData<M>);
+impl<M: ResourceMarker> ExtConfig for Sextic<M> {
+    type BaseField = CubicExt<Cubic<M>>;
+    const NON_RESIDUE: Self::BaseField = CubicExt::new(Fp::new(0), Fp::new(1), Fp::new(0));
+    fn quadratic_flat(
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
+        let generator = QuadraticExt::new(CubicExt::zero(), CubicExt::one());
+        ConstQuotient::<6, Flat>::for_tower(shape, generator)
+    }
+}
+
+struct Flat;
+impl ConstQuotientConfig<6> for Flat {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 6] = {
+        let mut modulus = [Fp::new(0); 6];
+        modulus[0] = Fp::new(4);
+        modulus
+    };
+}
+
+// t² − (1 + z) over the sextic field, a quotient above two binomial levels.
+// The norm of 1 + z to the prime field is 1 − 3 = 5, a non-square.
+struct Quotient<M>(PhantomData<M>);
+impl<M: ResourceMarker> ConstQuotientConfig<2> for Quotient<M> {
+    type BaseField = QuadraticExt<Sextic<M>>;
+    const MODULUS: [Self::BaseField; 2] = [
+        QuadraticExt::new(
+            CubicExt::new(Fp::new(6), Fp::new(0), Fp::new(0)),
+            CubicExt::new(Fp::new(6), Fp::new(0), Fp::new(0)),
+        ),
+        QuadraticExt::new(
+            CubicExt::new(Fp::new(0), Fp::new(0), Fp::new(0)),
+            CubicExt::new(Fp::new(0), Fp::new(0), Fp::new(0)),
+        ),
+    ];
+}
+
+/// Every level reports the policy of the prime, and rebinding keeps the value.
+fn composite_policy<M: ResourceMarker>() {
+    fn check<F: ConstField>(policy: ResourcePolicy) {
+        let v = F::one() + F::one();
+        assert_eq!(v.resource_policy(), policy);
+        assert_eq!(F::zero().resource_policy(), policy);
+        let rebound = v.rebind_like(&F::one());
+        assert_eq!((rebound, rebound.resource_policy()), (v, policy));
+    }
+    check::<CubicExt<Cubic<M>>>(M::POLICY);
+    check::<QuadraticExt<Sextic<M>>>(M::POLICY);
+    check::<ConstQuotient<2, Quotient<M>>>(M::POLICY);
+    assert!(ConstQuotient::<2, Quotient<M>>::extension().is_ok());
+}
+
+/// Returns the reference coordinates after checking the automatic and forced
+/// flat products against them.
+fn tower_product<M: ResourceMarker>(pool: &ThreadPool) -> Vec<u64> {
+    type Tower<M> = QuadraticExt<Sextic<M>>;
+    let n = 128;
+    let matrix = |seed: usize| {
+        let mut digits = (seed..).map(|i| Fp::new((i * i + i / 7) as u64));
+        let mut cubic = || {
+            let [a, b, c] = std::array::from_fn(|_| digits.next().unwrap());
+            CubicExt::new(a, b, c)
+        };
+        let entries: Vec<_> = (0..n * n)
+            .map(|_| Tower::<M>::new(cubic(), cubic()))
+            .collect();
+        FieldMatrix::from_row_major(n, n, entries.into())
+    };
+    let (a, b) = (matrix(1), matrix(5));
+    let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    let admitted = M::POLICY != ResourcePolicy::Prohibit;
+    for routes in [
+        Routes::AUTOMATIC,
+        Routes::AUTOMATIC.with_tower(TowerPresentation::Flat),
+    ] {
+        let ((product, flat), counts) = operations::observe(pool, || {
+            let flat = Tower::<M>::flat_presentation(FlatShape::gemm(routes, n, n, n)).is_some();
+            (reference::gemm(routes, &a, &b), flat)
+        });
+        assert_eq!(product, expected, "{:?} {routes:?}", M::POLICY);
+        assert_eq!(flat, admitted, "{:?} {routes:?}", M::POLICY);
+        assert_warm(counts, admitted.then_some(SmallPrime), (M::POLICY, routes));
+    }
+    expected
+        .as_data_slice()
+        .iter()
+        .flat_map(|x| [x.c0(), x.c1()])
+        .flat_map(|x| [x.c0(), x.c1(), x.c2()])
+        .map(|x| x.value())
+        .collect()
+}
+
+/// A prohibited prime under two extension levels keeps the native route.
+fn nested_tower() {
+    composite_policy::<Prohibit>();
+    composite_policy::<Ordinary>();
+    composite_policy::<Prepare>();
+    let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    std::thread::spawn(|| Fp::<7>::one().prepare_resources())
+        .join()
+        .unwrap();
+    let expected = tower_product::<Prohibit>(&pool);
+    assert_eq!(tower_product::<Ordinary>(&pool), expected);
+    assert_eq!(tower_product::<Prepare>(&pool), expected);
+}
+
 /// `None` accepts a family without tables and rejects each kind of table
 /// and each kind of access planted on a pool worker.
 #[test]
@@ -493,5 +611,7 @@ support::fresh_tuning_test!(
     prime_65521,
     { shared::<65521>() },
     prime_above_word,
-    { shared::<1_000_003>() }
+    { shared::<1_000_003>() },
+    prime_nested_tower,
+    { nested_tower() }
 );
