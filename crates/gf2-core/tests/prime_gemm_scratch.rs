@@ -60,6 +60,25 @@ fn binary_products_keep_no_prime_scratch() {
     assert!(prime_gemm_scratch_bytes() > 0);
 }
 
+/// A release during a product leaves the lent buffers to that product, and
+/// the slot stays empty until the product returns them.
+fn release_during_a_product_leaves_the_lent_set() {
+    install_bound(0);
+    let a = matrix(256, |x| Fp::<251>::new(x % 251));
+    let expected = gemm(&a, &a);
+    let held = prime_gemm_scratch_bytes();
+    assert!(held > 0, "a bound of zero does not cover the prime set");
+    with_prime_gemm_scratch_borrowed(|| {
+        release_thread_scratch();
+        let second = || with_prime_gemm_scratch_borrowed(|| ());
+        assert!(std::panic::catch_unwind(second).is_err());
+        assert_eq!(gemm(&a, &a), expected);
+    });
+    assert_eq!(prime_gemm_scratch_bytes(), held);
+    release_thread_scratch();
+    assert_eq!(prime_gemm_scratch_bytes(), 0);
+}
+
 /// A medium-prime matvec issued while the store is borrowed allocates its own
 /// buffers and returns the product.
 fn matvec_while_the_store_is_borrowed() {
@@ -208,6 +227,10 @@ support::fresh_tuning_test!(
     binary_products_keep_no_scratch_in_the_prime_store,
     {
         binary_products_keep_no_prime_scratch();
+    },
+    release_leaves_a_lent_prime_set_to_its_product,
+    {
+        release_during_a_product_leaves_the_lent_set();
     },
     medium_matvec_with_the_prime_store_borrowed_matches_the_product,
     {

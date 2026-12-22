@@ -837,9 +837,10 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// The pack and output buffers of base-prime products outside an elimination
 /// (lone products, the nested panel products and parallel base-product tasks
 /// of a lone product, and medium-prime matrix-vector products) are one set per
-/// thread. Each retains its peak capacity outside `B`, even at zero, to
-/// avoid repeatedly faulting in fresh pages for nested products
-/// (@/issue/4681d2c3). After release, the next use allocates and fills the
+/// thread. Each retains its peak capacity outside `B` to avoid repeatedly
+/// faulting in fresh pages for nested products (@/issue/4681d2c3). At a
+/// bound of zero, an elimination or panel product releases an idle set
+/// before it runs. After release, the next use allocates and fills the
 /// buffers again. A product that runs while the thread's set is in use
 /// allocates its own buffers. Inside an elimination, every base product
 /// runs on the parts it lends, on whichever worker runs it. A small-prime
