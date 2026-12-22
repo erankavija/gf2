@@ -105,6 +105,15 @@ class RenderTests(unittest.TestCase):
                     random.Random(seed).shuffle(records)
                 self.assertEqual(render(root / f"out-{seed}", write(root / f"logs-{seed}", shuffled)), reference, seed)
 
+    def test_optional_run_members_leave_the_rendering_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            reference = render(root / "plain", write(root / "plain-logs", logs()))
+            extended = logs()
+            for records in extended.values():
+                records[0].update(units_sha256="a" * 64, gf2_core_features=[["bench-seed"]])
+            self.assertEqual(render(root / "extended", write(root / "extended-logs", extended)), reference)
+
     def test_every_cell_appears_with_its_status(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

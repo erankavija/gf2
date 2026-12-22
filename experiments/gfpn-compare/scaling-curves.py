@@ -16,6 +16,9 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT / "experiments/common"))
+import timed_build  # noqa: E402
+
 FIELDS = ("7^2", "(2^31-1)^2", "2^8")
 OPS = ("gemm", "ple", "inv")
 ORDERS = (1024, 2048, 4096)
@@ -218,6 +221,12 @@ def main():
     ext = Path(os.environ["GF2_EXT_ROOT"]).resolve()
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     helper = (Path.cwd() / target / "release/examples/scaling-cell").resolve()
+    gf2_build = None
+    if any("gf2" in names for names in selected.values()):
+        try:
+            gf2_build = timed_build.accepted_build(helper)
+        except timed_build.RefusedBuild as refusal:
+            parser.error(f"{refusal} (run.sh build)")
     if seeds:
         checked = set()
         for point, names in selected.items():
@@ -305,7 +314,9 @@ def main():
                     record(journal, dict(key=key, ns=ns, wall_s=walls[key],
                                          start_ns=start_ns, end_ns=end_ns,
                                          host=socket.gethostname(), cpus=cpus, image=image_id,
-                                         sha256=executable_digest(binary)))
+                                         sha256=executable_digest(binary),
+                                         **(dict(gf2_core_features=gf2_build["gf2_core_features"])
+                                            if name == "gf2" else {})))
                     rows[key] = ns
                     completed += 1
     except TimeoutError:

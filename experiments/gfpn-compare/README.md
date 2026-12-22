@@ -97,7 +97,7 @@ The loader checks metadata, digests, canonical coordinates and CSR structure
 before executing a call.
 
 Every input sampler is a witness generator from
-`gf2_core::bench_seed`, enabled through gf2-core's `test-support` feature.
+`gf2_core::bench_seed`, enabled through gf2-core's `bench-seed` feature.
 The master is that module's `MASTER_SEED`. Operand i, indexed from zero in the
 manifest order (A, then B or b), uses
 `derive_seed(MASTER_SEED, workload_id, i, 0, 0)`. Neither budget nor worker count
@@ -116,8 +116,9 @@ inverse, is outside the measurement.
 
 The quotient arm first certifies its exact `ConstQuotient<d,C>` presentation
 with `ConstQuotient::extension()` and fails on a rejected modulus. It builds
-gf2-core with the `parallel` and `test-support` features, so the core-set budget
-runs gf2's parallel paths on the set's workers. The timed
+gf2-core with the `parallel` feature, so the core-set budget
+runs gf2's parallel paths on the set's workers, and
+[without `test-support`](#timed-executables). The timed
 region is the shipped public operation on pre-imported native operands, with
 default settings. Fixture import, result projection, output writing, worker-pool
 setup and result destruction are excluded. Dense `rref` times
@@ -165,10 +166,30 @@ generation and reference-library installation are unnecessary for those tests.
 
 ## Paired driver
 
+### Timed executables
+
+gf2-core's `test-support` feature adds observation stores and route overrides
+to library paths, so a timed gf2 executable is built without it:
+
+```sh
+experiments/gfpn-compare/run.sh build
+```
+
+The command builds the binaries and the `scaling-cell` example through
+[`timed_build.py`](../common/timed_build.py). It reads the resolved features of
+every gf2-core unit from Cargo's build messages, fails if any unit has
+`test-support`, and otherwise writes `<executable>.build.json` with the
+executable's SHA-256 and those features. `indicate`, `window` and
+`scaling-curves.py` refuse an executable without a matching record, as after
+a workspace build that unifies the feature into it. The diagnostic probes need
+the observations and build with `--features test-support`.
+
+### Indications and windows
+
 Build the binaries before an indication:
 
 ```sh
-cargo build --release -p gfpn-compare
+experiments/gfpn-compare/run.sh build
 experiments/gfpn-compare/run.sh indicate '7^2/gemm/n64'
 experiments/gfpn-compare/run.sh indicate '7^2/ple/n64-full-rank'
 ```
@@ -297,7 +318,7 @@ capability and eligibility checks to each active working field.
 ```sh
 target/release/gfpn-compare draw --seed "$CLOSURE_PIN" > "$TMPDIR/gfpn-held-out.json"
 target/release/gfpn-compare draw --seed "$CLOSURE_PIN" --list
-GFPN_OFFGRID_CONFIG="$TMPDIR/gfpn-held-out.json" cargo build --release -p gfpn-compare
+GFPN_OFFGRID_CONFIG="$TMPDIR/gfpn-held-out.json" experiments/gfpn-compare/run.sh build
 target/release/gfpn-compare verify --grid offgrid --order 16
 ```
 
@@ -501,7 +522,7 @@ Records are JSON objects with the `event` discriminant, without a schema version
 
 | `event` | Members and meaning |
 |---|---|
-| `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`. |
+| `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`, optional `units_sha256`, and `gf2_core_features`: the sorted feature lists of the distinct gf2-core units in the timed arm's build, the build script's unit included. A record without this member does not state the features. |
 | `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, off-grid gf2 `routes` and off-grid reference `check_elapsed`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, `mismatch` + `location`, or off-grid `not-reached`). A dominated outcome includes `dominance` with `fastest_check`, `bound`, and `output_verified`. Check durations have integer `secs` and `nanos` members. |
 | `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`. |
 | `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`, and off-grid `pruning`. |
@@ -639,7 +660,7 @@ staging host.
 Run the driver's check phase on small dense workloads:
 
 ```sh
-cargo build --release -p gfpn-compare
+experiments/gfpn-compare/run.sh build
 target/release/gfpn-compare verify --order 16
 # Select one configuration by its exact name:
 target/release/gfpn-compare verify --order 16 --arm flint-fq_nmod-auto-system

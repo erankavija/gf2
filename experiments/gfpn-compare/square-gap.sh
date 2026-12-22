@@ -67,7 +67,7 @@ case "$part" in
     echo "nj-grid pack-scan group-grid packed-grid other: recorded diagnostic sweeps"
     ;;
   build)
-    cargo build --release -p gfpn-compare --example square-gap-probe
+    cargo build --release -p gfpn-compare --features test-support --example square-gap-probe
     cargo bench -p gf2-core --bench fieldmatrix_gemm --no-run
     ;;
   m4rie) m4rie "$@" ;;

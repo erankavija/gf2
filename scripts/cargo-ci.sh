@@ -312,6 +312,7 @@ run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 # These fixtures exercise benchmark wrappers without touching benchmark state.
 run_step bench-topology-self-test python3 -B experiments/common/test_bench_topology.py
+run_step timed-build-self-test python3 -B experiments/common/test_timed_build.py
 run_step comparison-mode-self-test bash experiments/common/tests/comparison.sh
 run_step bench-criterion-wrapper-self-test bash dev/scripts/criterion-1.5x.test.sh
 run_step bench-ppc-compare-self-test bash dev/scripts/ppc-compare.test.sh
@@ -358,6 +359,10 @@ run_step tuning-coding-codec-only cargo check -p gf2-coding --no-default-feature
 # build, which has a kernel route to select. The same target runs without
 # `simd` in `scalar-lane-nextest`, whose selection includes it.
 run_step default-features-core-check cargo check -p gf2-core --all-targets --profile ci-test
+
+# The diagnostic probes of `gfpn-compare` need a feature that the workspace set
+# of a host without hipcc leaves out.
+run_step gfpn-probes-check cargo check -p gfpn-compare --examples --features test-support --profile ci-test
 
 # The shared doc mode keeps doc and doctest features independent of the host.
 # The doc steps build under `ci-test` to skip release-mode LTO.

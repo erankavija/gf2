@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 git init -q
 mkdir -p experiments/{common,gfpn-compare,permanent-benchmarks} target/release
-cp "$root"/experiments/common/comparison.sh experiments/common/
+cp "$root"/experiments/common/{comparison.sh,timed_build.py} experiments/common/
 for name in gfpn-compare permanent-benchmarks; do
     cp "$root/experiments/$name/run.sh" "experiments/$name/"
 done
@@ -27,7 +27,11 @@ exec "$@"
 STUB
 cat >cargo <<'STUB'
 #!/usr/bin/env bash
-[[ $1 == build ]] && exit 0
+if [[ $1 == build ]]; then
+    [[ $* == *--message-format=* ]] &&
+        echo '{"reason":"compiler-artifact","target":{"name":"gf2_core"},"features":[],"executable":null}'
+    exit 0
+fi
 echo 'csv' >>'raw results.csv'
 STUB
 cat >target/release/gfpn-compare <<'STUB'
