@@ -553,7 +553,7 @@ theorem packed7_add_correct (a b : Std.U64) (i : Fin 16)
       dec7 (nib r.w.val i.val)
         = dec7 (nib a.val i.val) + dec7 (nib b.val i.val) := by
   unfold packed.packed7.Packed7.add_inherent
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFp7U64U128.add
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.add
   obtain ⟨L, hL, hcL⟩ := add_lut_spec
   rw [hL]
   simp only [bind_ok]
@@ -570,7 +570,7 @@ theorem packed7_sub_correct (a b : Std.U64) (i : Fin 16)
       dec7 (nib r.w.val i.val)
         = dec7 (nib a.val i.val) - dec7 (nib b.val i.val) := by
   unfold packed.packed7.Packed7.sub_inherent
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFp7U64U128.sub
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.sub
   obtain ⟨L, hL, hcL⟩ := sub_lut_spec
   rw [hL]
   simp only [bind_ok]
@@ -587,7 +587,7 @@ theorem packed7_mul_correct (a b : Std.U64) (i : Fin 16)
       dec7 (nib r.w.val i.val)
         = dec7 (nib a.val i.val) * dec7 (nib b.val i.val) := by
   unfold packed.packed7.Packed7.mul_inherent
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFp7U64U128.mul
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.mul
   obtain ⟨L, hL, hcL⟩ := mul_lut_spec
   rw [hL]
   simp only [bind_ok]
@@ -606,7 +606,7 @@ theorem packed7_neg_correct (a : Std.U64) (i : Fin 16)
     ∃ r, packed.packed7.Packed7.neg_inherent ⟨a⟩ = ok r ∧
       dec7 (nib r.w.val i.val) = -(dec7 (nib a.val i.val)) := by
   unfold packed.packed7.Packed7.neg_inherent
-    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFp7U64U128.neg
+    packed.packed7.Packed7.Insts.Gf2_algebraPackedPackedFieldFpOrdinary7U64U128.neg
   obtain ⟨L, hL, hcL⟩ := sub_lut_spec
   rw [hL]
   simp only [bind_ok]

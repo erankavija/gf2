@@ -382,12 +382,14 @@ private lemma redc_precond' {P : Std.U64} {a b : Std.U64}
     _ ≤ P.val * 2 ^ 63 := Nat.mul_le_mul_left _ hP.2.2
     _ < P.val * 2 ^ 64 := by have := hP.2.1; omega
 
-theorem mul_progress {P : Std.U64} {a b : Std.U64}
-    (hP : ValidPrime P) (ha : a.val < P.val) (hb : b.val < P.val)
+theorem mul_progress {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
+    {x y : gfp.Fp M P}
+    (hP : ValidPrime P) (hx : x.1.val < P.val) (hy : y.1.val < P.val)
     (hP2 : P.val ≠ 2) :
-    ∃ r, gfp.Fp.Insts.CoreOpsArithMulFpFp.mul (P := P) a b = ok r ∧
-      r.val < P.val := by
+    ∃ z, gfp.Fp.Insts.CoreOpsArithMulFpFp.mul d x y = ok z ∧
+      z.1.val < P.val := by
   unfold gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
+  simp only [gfp.Fp.uncurry_fst]
   -- P ≠ 2 branch
   simp only [show ¬(P = 2#u64) from fun h => hP2 (congrArg UScalar.val h ▸ rfl), ite_false]
   obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
@@ -395,59 +397,52 @@ theorem mul_progress {P : Std.U64} {a b : Std.U64}
   by_cases hspec : b_spec = true
   · -- specialized branch
     simp only [hspec, ite_true]
-    obtain ⟨r, hr_eq, hr_lt, _⟩ := Specialized.specialized_mul_correct hP ha hb
-    exact ⟨r, by simp [hr_eq], hr_lt⟩
+    obtain ⟨r, hr_eq, hr_lt, _⟩ := Specialized.specialized_mul_correct hP hx hy
+    exact ⟨_, by rw [hr_eq, bind_ok]; exact rfl, hr_lt⟩
   · -- montgomery branch
     have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
     subst hbf; rw [if_neg (by decide)]
-    -- Extract values step by step using step
-    have hspec2 : (do
-        let i ← lift (UScalar.cast .U128 a)
-        let i1 ← lift (UScalar.cast .U128 b)
-        let i2 ← i * i1
-        let i3 ← gfp.montgomery.redc P i2
-        ok i3) ⦃ r => r.val < P.val ⦄ := by
-      step as ⟨i, hi⟩
-      step as ⟨i1, hi1⟩
-      step as ⟨i2, hi2⟩
-      have ha128 : i.val = a.val := by rw [hi]; exact U64.cast_U128_val_eq a
-      have hb128 : i1.val = b.val := by rw [hi1]; exact U64.cast_U128_val_eq b
-      have hprod_bound : i2.val < P.val * 2 ^ 64 :=
-        redc_precond' hP ha hb i2 (by rw [hi2, ha128, hb128])
-      step
-      assumption
-    exact result_spec_exists hspec2
-theorem neg_progress {P : Std.U64} {a : Std.U64}
-    (hP : ValidPrime P) (ha : a.val < P.val) :
-    ∃ r, gfp.Fp.Insts.CoreOpsArithNegFp.neg (P := P) a = ok r ∧
-      r.val < P.val := by
+    apply result_spec_exists
+    step as ⟨i, hi⟩
+    step as ⟨i1, hi1⟩
+    step as ⟨i2, hi2⟩
+    have ha128 : i.val = x.1.val := by rw [hi]; exact U64.cast_U128_val_eq x.1
+    have hb128 : i1.val = y.1.val := by rw [hi1]; exact U64.cast_U128_val_eq y.1
+    have hprod_bound : i2.val < P.val * 2 ^ 64 :=
+      redc_precond' hP hx hy i2 (by rw [hi2, ha128, hb128])
+    step as ⟨r, hr⟩
+    exact (spec_ok _).mpr hr
+
+/-- `neg` returns its input on zero and packs `P - x.1` otherwise. -/
+theorem neg_progress {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
+    {x : gfp.Fp M P}
+    (_hP : ValidPrime P) (hx : x.1.val < P.val) :
+    ∃ z, gfp.Fp.Insts.CoreOpsArithNegFp.neg d x = ok z ∧
+      z.1.val < P.val ∧ (x.1.val = 0 → z = x) ∧
+      (x.1.val ≠ 0 → z.1.val = P.val - x.1.val) := by
   unfold gfp.Fp.Insts.CoreOpsArithNegFp.neg
+  simp only [gfp.Fp.uncurry_fst]
   split
-  case isTrue h => exact ⟨a, rfl, ha⟩
+  case isTrue h => exact ⟨x, rfl, hx, fun _ => rfl, fun hne => absurd (by simp [h]) hne⟩
   case isFalse h =>
     have h0val : (⟨0#64⟩ : U64).val = 0 := by decide
-    have hane : a.val ≠ 0 := by
+    have hane : x.1.val ≠ 0 := by
       intro heq; apply h
-      exact UScalar.val_eq_imp a ⟨0#64⟩ (by rw [h0val]; exact heq)
-    simp only [HSub.hSub, Sub.sub, UScalar.sub,
-               show ¬ (P.val < a.val) from by omega, ite_false, bind_ok]
-    refine ⟨_, rfl, ?_⟩
-    simp only [UScalar.val, BitVec.toNat_ofNat, Nat.sub_eq]
-    change (P.val - a.val) % 2 ^ UScalarTy.U64.numBits < P.val
-    have hbits : UScalarTy.U64.numBits = 64 := by decide
-    rw [hbits]
-    have : P.val - a.val < 2 ^ 64 := by have := hP.2.2; omega
-    rw [Nat.mod_eq_of_lt this]
+      exact UScalar.val_eq_imp x.1 ⟨0#64⟩ (by rw [h0val]; exact heq)
+    apply result_spec_exists
+    step as ⟨i1, hi1⟩
+    refine (spec_ok _).mpr ⟨?_, fun h0 => absurd h0 hane, fun _ => hi1⟩
+    show i1.val < P.val
     omega
 
 /-! ## Fp.new and Fp.value step -/
 
-theorem fp_new_progress {P : Std.U64}
+theorem fp_new_progress {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
     (hP : ValidPrime P) (v : Std.U64) (hP2 : P.val ≠ 2) :
-    ∃ r, gfp.Fp.new P v = ok r ∧ r.val < P.val := by
+    ∃ x, gfp.Fp.new P d v = ok x ∧ x.1.val < P.val := by
   unfold gfp.Fp.new
   -- VALIDATED succeeds
-  have hval : gfp.Fp.VALIDATED P ⦃ fun _ => True ⦄ := FpVal.validated_progress hP
+  have hval : gfp.Fp.VALIDATED P d ⦃ fun _ => True ⦄ := FpVal.validated_progress d hP
   obtain ⟨_, hval_eq, _⟩ := result_spec_exists hval
   simp only [hval_eq, bind_ok]
   -- v % P succeeds and reduced < P
@@ -466,20 +461,19 @@ theorem fp_new_progress {P : Std.U64}
   by_cases hspec : b_spec = true
   · -- specialized: return reduced
     simp only [hspec, ite_true]
-    exact ⟨reduced, rfl, hred_lt⟩
+    exact ⟨_, rfl, hred_lt⟩
   · -- montgomery: to_mont
     have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
     subst hbf; rw [if_neg (by decide)]
-    have hmono : (do let i ← gfp.montgomery.to_mont P reduced; ok i) = gfp.montgomery.to_mont P reduced := by
-      simp only [Aeneas.Std.bind_pure]
-    rw [hmono]
     obtain ⟨r, hr_eq, hr_lt⟩ := result_spec_exists (to_mont_progress hP hred_lt)
-    exact ⟨r, hr_eq, hr_lt⟩
+    exact ⟨_, by rw [hr_eq, bind_ok]; exact rfl, hr_lt⟩
 
-theorem fp_value_progress {P : Std.U64} {a : Std.U64}
-    (hP : ValidPrime P) (ha : a.val < P.val) (hP2 : P.val ≠ 2) :
-    ∃ r, gfp.Fp.value (P := P) a = ok r ∧ r.val < P.val := by
+theorem fp_value_progress {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
+    {x : gfp.Fp M P}
+    (hP : ValidPrime P) (hx : x.1.val < P.val) (hP2 : P.val ≠ 2) :
+    ∃ v, gfp.Fp.value d x = ok v ∧ v.val < P.val := by
   unfold gfp.Fp.value
+  simp only [gfp.Fp.uncurry_fst]
   -- P ≠ 2 branch
   simp only [show ¬(P = 2#u64) from fun h => hP2 (congrArg UScalar.val h ▸ rfl), ite_false]
   obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
@@ -487,18 +481,18 @@ theorem fp_value_progress {P : Std.U64} {a : Std.U64}
   by_cases hspec : b_spec = true
   · -- specialized: return self (< P by assumption)
     simp only [hspec, ite_true]
-    exact ⟨a, rfl, ha⟩
+    exact ⟨x.1, rfl, hx⟩
   · -- montgomery: from_mont
     have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
     subst hbf; rw [if_neg (by decide)]
-    obtain ⟨r, hr_eq, hr_lt⟩ := result_spec_exists (from_mont_progress hP ha)
-    exact ⟨r, hr_eq, hr_lt⟩
+    exact result_spec_exists (from_mont_progress hP hx)
 
 /-! ## max_unreduced_additions step -/
 
 @[step]
-theorem max_unreduced_additions_progress {P : Std.U64} (hP : ValidPrime P) :
-    gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P
+theorem max_unreduced_additions_progress {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) (hP : ValidPrime P) :
+    gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d
     ⦃ fun _ => True ⦄ := by
   unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
   step as ⟨i, hi⟩          -- cast U128 P
@@ -608,13 +602,15 @@ theorem option_expect_some_progress {T : Type} (x : T) (msg : Str) :
 
 /-! ## inv / div step -/
 
-theorem inv_progress {P : Std.U64} {self : Std.U64}
-    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hself : self.val < P.val) (hne : self.val ≠ 0) :
-    ∃ r, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv (P := P) self
-      = ok (some r) ∧ r.val < P.val := by
+theorem inv_progress {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
+    {x : gfp.Fp M P}
+    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hx : x.1.val < P.val) (hne : x.1.val ≠ 0) :
+    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv d x
+      = ok (some z) ∧ z.1.val < P.val := by
   unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
+  simp only [gfp.Fp.uncurry_fst]
   -- self ≠ 0 branch
-  simp only [show ¬(self = 0#u64) from fun h => hne (congrArg UScalar.val h ▸ rfl), ite_false]
+  simp only [show ¬(x.1 = 0#u64) from fun h => hne (congrArg UScalar.val h ▸ rfl), ite_false]
   -- P ≠ 2 branch
   simp only [show ¬(P = 2#u64) from fun h => hP2 (congrArg UScalar.val h ▸ rfl), ite_false]
   obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
@@ -630,8 +626,8 @@ theorem inv_progress {P : Std.U64} {self : Std.U64}
     obtain ⟨e, he_eq⟩ := he
     simp only [he_eq, bind_ok]
     have h1 : (1#u64 : Std.U64).val < P.val := by have := hP.2.1; scalar_tac
-    obtain ⟨r, hr_eq, hr_lt⟩ := Specialized.inv_loop_bound hP 1#u64 self e h1 hself
-    exact ⟨r, by simp [hr_eq], hr_lt⟩
+    obtain ⟨r, hr_eq, hr_lt⟩ := Specialized.inv_loop_bound hP 1#u64 x.1 e h1 hx
+    exact ⟨_, by rw [hr_eq, bind_ok]; exact rfl, hr_lt⟩
   · -- montgomery branch: mod_pow_mont
     have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
     subst hbf; rw [if_neg (by decide)]
@@ -641,20 +637,21 @@ theorem inv_progress {P : Std.U64} {self : Std.U64}
       exact ⟨e, he_eq⟩
     obtain ⟨e, he_eq⟩ := he
     simp only [he_eq, bind_ok]
-    obtain ⟨r, hr_eq, hr_lt⟩ := mod_pow_mont_progress hP self e hself
-    exact ⟨r, by simp [hr_eq], hr_lt⟩
+    obtain ⟨r, hr_eq, hr_lt⟩ := mod_pow_mont_progress hP x.1 e hx
+    exact ⟨_, by rw [hr_eq, bind_ok]; exact rfl, hr_lt⟩
 
-theorem div_progress {P : Std.U64} {self rhs : Std.U64}
+theorem div_progress {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
+    {x y : gfp.Fp M P}
     (hP : ValidPrime P) (hP2 : P.val ≠ 2)
-    (hself : self.val < P.val) (hrhs : rhs.val < P.val) (hne : rhs.val ≠ 0) :
-    ∃ r, gfp.Fp.Insts.CoreOpsArithDivFpFp.div (P := P) self rhs = ok r ∧ r.val < P.val := by
+    (hx : x.1.val < P.val) (hy : y.1.val < P.val) (hne : y.1.val ≠ 0) :
+    ∃ z, gfp.Fp.Insts.CoreOpsArithDivFpFp.div d x y = ok z ∧ z.1.val < P.val := by
   unfold gfp.Fp.Insts.CoreOpsArithDivFpFp.div
-  obtain ⟨inv_r, hinv_eq, hinv_lt⟩ := inv_progress hP hP2 hrhs hne
+  obtain ⟨inv_r, hinv_eq, hinv_lt⟩ := inv_progress d hP hP2 hy hne
   simp only [hinv_eq, bind_ok]
   -- Option.expect (some inv_r)
   simp only [core.option.Option.expect, Result.ofOption, bind_ok]
   -- mul
-  exact mul_progress hP hself hinv_lt hP2
+  exact mul_progress d hP hx hinv_lt hP2
 
 end FpProgress
 

@@ -50,22 +50,24 @@ noncomputable def FpVal.add' {P : Std.U64} (hP : ValidPrime P)
   have h := FpProgress.mont_add_progress hP a.h_lt b.h_lt
   ⟨h.choose, h.choose_spec.2⟩
 
-/-- Multiplication: extract from mul step -/
-noncomputable def FpVal.mul' {P : Std.U64} (hP : ValidPrime P) (hP2 : P.val ≠ 2)
-    (a b : FpVal P) : FpVal P :=
-  have h := FpProgress.mul_progress hP a.h_lt b.h_lt hP2
-  ⟨h.choose, h.choose_spec.2⟩
+/-- Multiplication: extract from mul step on the packed inputs -/
+noncomputable def FpVal.mul' {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
+    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (a b : FpVal P) : FpVal P :=
+  have h := FpProgress.mul_progress d (x := gfp.Fp.ofWord a.mont) (y := gfp.Fp.ofWord b.mont)
+    hP (by rw [gfp.Fp.ofWord_fst]; exact a.h_lt) (by rw [gfp.Fp.ofWord_fst]; exact b.h_lt) hP2
+  ⟨h.choose.1, h.choose_spec.2⟩
 
-/-- Negation: extract from neg step -/
-noncomputable def FpVal.neg' {P : Std.U64} (hP : ValidPrime P)
-    (a : FpVal P) : FpVal P :=
-  have h := FpProgress.neg_progress hP a.h_lt
-  ⟨h.choose, h.choose_spec.2⟩
+/-- Negation: extract from neg step on the packed input -/
+noncomputable def FpVal.neg' {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
+    (hP : ValidPrime P) (a : FpVal P) : FpVal P :=
+  have h := FpProgress.neg_progress d (x := gfp.Fp.ofWord a.mont)
+    hP (by rw [gfp.Fp.ofWord_fst]; exact a.h_lt)
+  ⟨h.choose.1, h.choose_spec.2.1⟩
 
 /-- Subtraction: defined via add and neg -/
-noncomputable def FpVal.sub' {P : Std.U64} (hP : ValidPrime P)
-    (a b : FpVal P) : FpVal P :=
-  FpVal.add' hP a (FpVal.neg' hP b)
+noncomputable def FpVal.sub' {M : Type _} {P : Std.U64} (d : field.resources.ResourceMarker M)
+    (hP : ValidPrime P) (a b : FpVal P) : FpVal P :=
+  FpVal.add' hP a (FpVal.neg' d hP b)
 
 /-! ## Equivalence with ZMod -/
 

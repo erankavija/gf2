@@ -225,10 +225,10 @@ plumbing is discharged by `simp` over the def unfoldings; the residual
 attribute [local simp] packed.packed5.decode5 packed.packed5.encode5
   packed.packed5.add_circuit packed.packed5.sub_circuit
   packed.packed5.mul_circuit
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFp5U64U128.add
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFp5U64U128.sub
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFp5U64U128.mul
-  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFp5U64U128.neg
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.add
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.sub
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.mul
+  packed.packed5.Packed5.Insts.Gf2_algebraPackedPackedFieldFpOrdinary5U64U128.neg
   packed.packed5.Packed5.add_inherent packed.packed5.Packed5.sub_inherent
   packed.packed5.Packed5.mul_inherent packed.packed5.Packed5.neg_inherent
   Array.index_usize Array.make

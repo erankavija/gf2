@@ -1,5 +1,6 @@
 -- External models for the selected gf2-core extraction.
--- Wrapping negation and U128 addition are concrete; other externals are trusted.
+-- Wrapping negation, U128 addition and the PhantomData operations are concrete;
+-- other externals are trusted.
 module
 public import Aeneas
 public import Gf2Core.Types
@@ -63,6 +64,38 @@ axiom core.fmt.Formatter.debug_struct
 @[rust_fun "core::hash::impls::{core::hash::Hash<u64>}::hash"]
 axiom U64.Insts.CoreHashHash.hash
   {H : Type _} (HasherInst : core.hash.Hasher H) : Std.U64 → H → Result H
+
+/-- [core::marker::{impl core::hash::Hash for core::marker::PhantomData<T>}::hash]:
+    Source: '/rustc/library/core/src/marker.rs'
+    Name pattern: [core::marker::{core::hash::Hash<core::marker::PhantomData<@T>>}::hash]
+    Visibility: public -/
+@[rust_fun
+  "core::marker::{core::hash::Hash<core::marker::PhantomData<@T>>}::hash"]
+def core.marker.PhantomData.Insts.CoreHashHash.hash
+  {T : Type _} {H : Type _} (hashHasherInst : core.hash.Hasher H)
+  (_ : core.marker.PhantomData T) (state : H) : Result H :=
+  ok state
+
+/-- [core::marker::{impl core::cmp::PartialEq<core::marker::PhantomData<T>> for core::marker::PhantomData<T>}::eq]:
+    Source: '/rustc/library/core/src/marker.rs'
+    Name pattern: [core::marker::{core::cmp::PartialEq<core::marker::PhantomData<@T>, core::marker::PhantomData<@T>>}::eq]
+    Visibility: public -/
+@[rust_fun
+  "core::marker::{core::cmp::PartialEq<core::marker::PhantomData<@T>, core::marker::PhantomData<@T>>}::eq"]
+def core.marker.PhantomData.Insts.CoreCmpPartialEqPhantomData.eq
+  {T : Type _} (_ _ : core.marker.PhantomData T) : Result Bool :=
+  ok true
+
+/-- [core::marker::{impl core::clone::Clone for core::marker::PhantomData<T>}::clone]:
+    Source: '/rustc/library/core/src/marker.rs'
+    Name pattern: [core::marker::{core::clone::Clone<core::marker::PhantomData<@T>>}::clone]
+    Visibility: public -/
+@[rust_fun
+  "core::marker::{core::clone::Clone<core::marker::PhantomData<@T>>}::clone"]
+def core.marker.PhantomData.Insts.CoreCloneClone.clone
+  {T : Type _} (q : core.marker.PhantomData T) :
+  Result (core.marker.PhantomData T) :=
+  ok q
 
 /-- [core::num::{u64}::wrapping_neg]:
     Source: '/rustc/library/core/src/num/uint_macros.rs'; this code is generated from a macro invocation at: '/rustc/library/core/src/num/mod.rs'

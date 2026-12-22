@@ -13,6 +13,31 @@ open gf2_core
 
 set_option maxHeartbeats 400000
 
+namespace gf2_core
+
+/-- The element of `Fp<P, M>` stored as the word `u`, written $[u]_M$. Proofs
+reach the pair carrier only through the projection lemmas below. -/
+def gfp.Fp.ofWord {M : Type _} {P : Std.U64} (u : Std.U64) : gfp.Fp M P := (u, ())
+
+namespace gfp.Fp
+
+variable {M : Type _} {P : Std.U64}
+
+@[simp] theorem ofWord_fst (u : Std.U64) : (ofWord (M := M) (P := P) u).1 = u := rfl
+
+theorem eta (x : gfp.Fp M P) : x = ofWord x.1 := rfl
+
+theorem ext {x y : gfp.Fp M P} (h : x.1 = y.1) : x = y := by
+  rw [eta x, eta y, h]
+
+/-- Eliminates the generated `let (i, _) := x` destructuring. -/
+@[simp] theorem uncurry_fst {β : Type _} (x : gfp.Fp M P) (f : Std.U64 → β) :
+    uncurry (fun i _ => f i) x = f x.1 := rfl
+
+end gfp.Fp
+
+end gf2_core
+
 /-- A prime P that fits in u64 Montgomery arithmetic: prime, > 1, ≤ 2^63.
     The bound P ≤ 2^63 ensures P * R < 2^128 where R = 2^64. -/
 def ValidPrime (P : Std.U64) : Prop :=
@@ -45,8 +70,9 @@ theorem validPrime_pos {P : Std.U64} (hP : ValidPrime P) : 0 < P.val := by
 
 /-- ValidPrime implies VALIDATED succeeds (spec form for @[step]) -/
 @[step]
-theorem validated_progress {P : Std.U64} (hP : ValidPrime P) :
-    gfp.Fp.VALIDATED P ⦃ fun _ => True ⦄ := by
+theorem validated_progress {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) (hP : ValidPrime P) :
+    gfp.Fp.VALIDATED P d ⦃ fun _ => True ⦄ := by
   simp only [gfp.Fp.VALIDATED]
   step <;> try (have := hP.2.1; scalar_tac)
   step as ⟨i, hi⟩

@@ -17,6 +17,13 @@ It does not replace function bodies or synthesize default methods.
 `Gf2Core/FunsExternal.lean` is hand-maintained. It provides concrete definitions
 for wrapping negation and checked U128 addition/add-assignment.
 
+The `core::marker::PhantomData` operations reached by the derived `Clone`,
+`PartialEq` and `Hash` impls of `Fp<P, M>` are concrete models of the pinned
+standard library: `clone` returns its argument, `eq` returns `true` and
+`hash` returns the hasher state unchanged. Proofs about these impls take the
+marker's dictionaries from the parent fields of its `ResourceMarker`
+dictionary.
+
 Other external declarations are trusted axioms. They include formatting,
 hashing, scalar queries, opaque trait defaults, and batch helpers outside the
 proved scalar arithmetic. Aeneas's unsuccessful `Debug::fmt` translations
