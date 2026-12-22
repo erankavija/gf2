@@ -6583,7 +6583,7 @@ mod campaign_owner {
 
         fn candidates(self) -> Vec<ExtentCandidate> {
             let scalars: &[usize] = match self {
-                Self::Transpose => &[2, 4, 8, 16, 32],
+                Self::Transpose => &transpose_tiles(),
                 Self::Soa => &[4096, 8192, 16384, 32768, 65536],
                 // The one-factor fixtures have 512 inner columns, so the
                 // structural width reaches at most seven bits.
@@ -6846,8 +6846,18 @@ mod campaign_owner {
         streams: Vec<SeedStream>,
     }
 
+    #[cfg(test)]
+    std::thread_local! {
+        static INJECTED_TRANSPOSE_TILE: std::cell::Cell<Option<usize>> =
+            const { std::cell::Cell::new(None) };
+    }
+
     /// The tile edge the conservative selectors derive on this host.
     fn derived_transpose_tile() -> usize {
+        #[cfg(test)]
+        if let Some(tile) = INJECTED_TRANSPOSE_TILE.get() {
+            return tile;
+        }
         gf2_core::matrix::transpose_route_for_selectors(
             CoreTuning::CONSERVATIVE.bit_matrix(),
             usize::MAX,
@@ -6929,10 +6939,24 @@ mod campaign_owner {
                 "extent/retained coverage differs from owner codec: measured={}/{CORE_FIELDS}, schema={}/{}",
                 measured.len(),
                 all.len(),
-                EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len(),
+                EXPECTED_CORE_SCHEMA_FIELDS + OPTIONAL_EXTENT_FIELDS.len(),
             ));
         }
         Ok(measured)
+    }
+
+    /// The measured transpose tiles: the derived tile, up to two halvings of
+    /// it while they stay positive, and doublings up to five tiles.
+    fn transpose_tiles() -> [usize; 5] {
+        let tile = derived_transpose_tile();
+        let halvings = tile.ilog2().min(2) as usize;
+        std::array::from_fn(|i| {
+            if i <= halvings {
+                tile >> (halvings - i)
+            } else {
+                tile << (i - halvings)
+            }
+        })
     }
 
     fn extent_cells() -> Vec<ExtentCell> {
@@ -9019,6 +9043,42 @@ mod campaign_owner {
             }
         }
 
+        /// Replaces the calling thread's derived transpose tile until dropped.
+        #[allow(dead_code)]
+        struct InjectedTile;
+        #[allow(dead_code)]
+        impl InjectedTile {
+            fn set(tile: usize) -> Self {
+                INJECTED_TRANSPOSE_TILE.set(Some(tile));
+                Self
+            }
+        }
+        impl Drop for InjectedTile {
+            fn drop(&mut self) {
+                INJECTED_TRANSPOSE_TILE.set(None);
+            }
+        }
+
+        /// The tiles of the first transpose shape in acquisition order.
+        #[allow(dead_code)]
+        fn transpose_order(manifest: &OwnerManifest) -> Vec<usize> {
+            manifest
+                .ordered_units
+                .iter()
+                .filter_map(|unit| {
+                    let case: OwnerCase = unit.case.decode().unwrap();
+                    match case.kind {
+                        OwnerCaseKind::Extent { cell }
+                            if cell.field == ExtentField::Transpose && cell.shape_index == 0 =>
+                        {
+                            Some(cell.scalar())
+                        }
+                        _ => None,
+                    }
+                })
+                .collect()
+        }
+
         #[allow(dead_code)]
         fn synthetic_observation(cell: &ExtentCell) -> ExtentObservation {
             let schedule = match cell.field {
@@ -9266,6 +9326,7 @@ mod campaign_owner {
         }
         #[test]
         fn owner_emission_preserves_timing_selected_threshold_and_extents() {
+            let _tile = InjectedTile::set(8);
             let (_stage, request) = owner_emit_request(false, |kind| match kind {
                 OwnerCaseKind::Threshold { spec }
                     if spec.field == CalibratedField::DivRemFastMinLen
@@ -9640,6 +9701,16 @@ mod campaign_owner {
 
         #[test]
         fn accepted_complete_experiment_measures_defaults_and_reopens_only_its_measured_leaves() {
+            let _tile = InjectedTile::set(8);
+            check_accepted_complete_experiment();
+        }
+        #[test]
+        fn accepted_complete_experiment_follows_a_twelve_block_tile() {
+            let _tile = InjectedTile::set(12);
+            check_accepted_complete_experiment();
+        }
+        #[allow(dead_code)]
+        fn check_accepted_complete_experiment() {
             require_simd_arm(simd_backend());
             let request = request();
             let manifest = manifest(&request).unwrap();
@@ -9756,6 +9827,7 @@ mod campaign_owner {
 
         #[test]
         fn complete_manifest_preserves_retained_order_and_rotates_extent_blocks() {
+            let _tile = InjectedTile::set(8);
             let request = request();
             let manifest = manifest(&request).unwrap();
             let encoded = serde_json::to_vec(&manifest).unwrap();
@@ -9801,18 +9873,8 @@ mod campaign_owner {
                 .collect();
             assert_eq!(retained, expected);
             assert_eq!(retained.len(), EXPECTED_GRID_ARM_CELLS * 6);
-            let transpose:Vec<_>=cases.iter().filter(|case|matches!(&case.kind,OwnerCaseKind::Extent{cell} if cell.field==ExtentField::Transpose&&cell.shape_index==0)).collect();
-            let values: Vec<_> = transpose
-                .iter()
-                .map(|case| {
-                    let OwnerCaseKind::Extent { cell } = &case.kind else {
-                        unreachable!()
-                    };
-                    cell.scalar()
-                })
-                .collect();
             assert_eq!(
-                values,
+                transpose_order(&manifest),
                 [
                     2, 4, 8, 16, 32, 2, 4, 8, 16, 32, 2, 32, 16, 8, 4, 8, 16, 32, 2, 4, 8, 4, 2,
                     32, 16, 32, 2, 4, 8, 16
@@ -9925,7 +9987,7 @@ mod campaign_owner {
 
         #[test]
         fn extent_transpose_fresh_probe_proves_full_installed_and_scalar_semantics() {
-            fresh_probe(scalar_cell(ExtentField::Transpose, 2));
+            fresh_probe(scalar_cell(ExtentField::Transpose, transpose_tiles()[0]));
         }
         #[test]
         fn extent_soa_fresh_probe_observes_all_four_operations() {
@@ -9974,7 +10036,50 @@ mod campaign_owner {
         }
 
         #[test]
+        fn transpose_grid_holds_five_ascending_tiles_around_the_derived_tile() {
+            for (tile, expected) in [
+                (1, [1, 2, 4, 8, 16]),
+                (2, [1, 2, 4, 8, 16]),
+                (3, [1, 3, 6, 12, 24]),
+                (8, [2, 4, 8, 16, 32]),
+                (12, [3, 6, 12, 24, 48]),
+            ] {
+                let _tile = InjectedTile::set(tile);
+                assert_eq!(transpose_tiles(), expected);
+                assert!(expected.is_sorted_by(|a, b| a < b));
+                assert!(expected.contains(&tile));
+                preflight().unwrap();
+                // Each candidate executes its own schedules over the shapes.
+                let schedules = transpose_tiles().map(|value| {
+                    std::array::from_fn::<_, 3, _>(|shape_index| {
+                        ExtentCell {
+                            shape_index,
+                            ..scalar_cell(ExtentField::Transpose, value)
+                        }
+                        .transpose_schedule()
+                    })
+                });
+                for (i, schedule) in schedules.iter().enumerate() {
+                    assert!(!schedules[..i].contains(schedule), "tile {tile}");
+                }
+            }
+        }
+
+        #[test]
+        fn transpose_blocks_rotate_over_the_derived_candidates() {
+            let _tile = InjectedTile::set(12);
+            assert_eq!(
+                transpose_order(&manifest(&request()).unwrap()),
+                [
+                    3, 6, 12, 24, 48, 3, 6, 12, 24, 48, 3, 48, 24, 12, 6, 12, 24, 48, 3, 6, 12, 6,
+                    3, 48, 24, 48, 3, 6, 12, 24
+                ]
+            );
+        }
+
+        #[test]
         fn extent_grid_adds_exactly_the_declared_cells_and_codec_leaves() {
+            let _tile = InjectedTile::set(8);
             let cells = extent_cells();
             assert_eq!(cells.len(), 105);
             assert_eq!(cells.len() + EXPECTED_GRID_ARM_CELLS + 24, CORE_CELLS);
@@ -10083,6 +10188,7 @@ mod campaign_owner {
 
         #[test]
         fn extent_candidate_validation_rejects_wrong_grid_and_shape() {
+            let _tile = InjectedTile::set(8);
             let mut cell = extent_cells().remove(0);
             assert!(cell.validate().is_ok());
             cell.candidate = ExtentCandidate::Scalar { value: 3 };
