@@ -597,9 +597,13 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 /// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
 /// overrides that threshold or forces the per-cell route.
 ///
-/// [`resource_policy`](FiniteField::resource_policy) reports
-/// [`Ordinary`](crate::field::resources::ResourcePolicy::Ordinary) whatever the
-/// policy of the base field, which its base-field products honour
+/// [`resource_policy`](FiniteField::resource_policy) reports the policy of the
+/// base witness that the field was constructed with. Arithmetic over two
+/// descriptors of one field resolves the policies before its first
+/// coefficient operation and returns the more restrictive descriptor, the
+/// left one on a tie. Matrix products, eliminations and basis reductions of
+/// a value under [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit)
+/// still build and read packed-power tables and convolution packings
 /// (@/issue/66ba4861).
 pub struct QuotientElement<F: FieldIdentity> {
     coefficients: Vec<F>,
@@ -686,8 +690,7 @@ impl<F: FieldIdentity> QuotientElement<F> {
 
     /// Equal identities fix the base field, the modulus in canonical
     /// coordinates and the polynomial basis, so compatible operands store
-    /// interchangeable coefficients and the in-place operations read them
-    /// directly whichever descriptor built them.
+    /// interchangeable coefficients, which differ at most in their policy.
     fn assert_compatible(&self, other: &Self) {
         assert!(
             Arc::ptr_eq(&self.params, &other.params)
@@ -696,8 +699,34 @@ impl<F: FieldIdentity> QuotientElement<F> {
         );
     }
 
+    /// Takes the descriptor of `rhs` when its policy is more restrictive, so
+    /// the operation that follows runs under the more restrictive of the two.
+    /// Operands that share a descriptor need only the pointer comparison.
+    #[inline]
+    fn resolve(&mut self, rhs: &Self) {
+        #[cold]
+        #[inline(never)]
+        fn resolve_distinct<F: FieldIdentity>(
+            element: &mut QuotientElement<F>,
+            rhs: &QuotientElement<F>,
+        ) {
+            element.assert_compatible(rhs);
+            let policy = element.resource_policy();
+            if policy.meet(rhs.resource_policy()) != policy {
+                for coefficient in &mut element.coefficients {
+                    *coefficient = coefficient.rebind_like(&rhs.params.base_zero);
+                }
+                element.params = Arc::clone(&rhs.params);
+            }
+        }
+
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            resolve_distinct(self, rhs);
+        }
+    }
+
     fn multiply_assign(&mut self, rhs: &Self) {
-        self.assert_compatible(rhs);
+        self.resolve(rhs);
         let degree = self.params.degree;
         let product = &mut self.coefficients;
         product.resize_with(self.params.product_len(), || self.params.base_zero.clone());
@@ -817,7 +846,7 @@ impl<F: FieldIdentity> AddAssign for QuotientElement<F> {
 impl<F: FieldIdentity> AddAssign<&Self> for QuotientElement<F> {
     /// Adds coefficient-wise in place, in `O(r)` base-field additions.
     fn add_assign(&mut self, rhs: &Self) {
-        self.assert_compatible(rhs);
+        self.resolve(rhs);
         for (left, right) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
             *left += right;
         }
@@ -856,7 +885,7 @@ impl<F: FieldIdentity> SubAssign<&Self> for QuotientElement<F> {
     /// # Panics
     /// Panics when the operands belong to different algebraic fields.
     fn sub_assign(&mut self, rhs: &Self) {
-        self.assert_compatible(rhs);
+        self.resolve(rhs);
         for (left, right) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
             *left -= right;
         }
@@ -927,9 +956,16 @@ impl<F: FieldIdentity> Div for &QuotientElement<F> {
     /// Panics when `rhs` is zero, matching the crate's other field carriers.
     #[allow(clippy::suspicious_arithmetic_impl)]
     fn div(self, rhs: Self) -> Self::Output {
-        self * &rhs
-            .inv()
-            .expect("division by zero in a polynomial quotient field")
+        let mut quotient = self.clone();
+        quotient.resolve(rhs);
+        // The inversion already follows the policy of the quotient.
+        let inverse = if quotient.resource_policy() == rhs.resource_policy() {
+            rhs.inv()
+        } else {
+            rhs.rebind_like(&quotient).inv()
+        };
+        quotient *= &inverse.expect("division by zero in a polynomial quotient field");
+        quotient
     }
 }
 
@@ -952,6 +988,28 @@ impl<F: FieldIdentity> Div<&Self> for QuotientElement<F> {
 impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
     type Characteristic = u64;
     type Wide = Self;
+
+    #[inline]
+    fn resource_policy(&self) -> crate::field::resources::ResourcePolicy {
+        self.params.base_zero.resource_policy()
+    }
+
+    #[inline]
+    fn shares_handle(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.params, &other.params)
+    }
+
+    fn rebind_like(&self, witness: &Self) -> Self {
+        let (params, target) = (&self.params, &witness.params);
+        if Arc::ptr_eq(params, target) || params.field_id != target.field_id {
+            return self.clone();
+        }
+        target.element(
+            self.coefficients
+                .iter()
+                .map(|c| c.rebind_like(&target.base_zero)),
+        )
+    }
 
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(
@@ -1030,9 +1088,9 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
     /// Panics when the operands belong to different algebraic fields, as `*`
     /// and `+` do.
     fn mul_add_assign(&mut self, a: &Self, b: &Self, scratch: &mut Self) {
-        self.assert_compatible(a);
-        a.assert_compatible(b);
-        let params = &a.params;
+        self.resolve(a);
+        self.resolve(b);
+        let params = &self.params;
         let (degree, zero) = (params.degree, &params.base_zero);
         let buffer = &mut scratch.coefficients;
         buffer.reserve_exact(params.product_len().saturating_sub(buffer.len()));
@@ -2448,6 +2506,102 @@ mod tests {
         let mut copy = c.clone();
         copy.clone_from(&a);
         assert_eq!(copy, a);
+    }
+
+    #[test]
+    fn mixed_descriptors_resolve_before_coefficient_arithmetic() {
+        use crate::field::resources::{take_table_observations, ResourcePolicy, TableKind};
+        use crate::gf2m::{Gf2mElement, Gf2mField};
+        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+        type Element = QuotientElement<QuotientElement<Gf2mElement>>;
+
+        // y² + y + c over GF(16), then z² + z + d over that quotient.
+        fn quadratic<F: FieldIdentity>(base: F, constants: &[F]) -> QuotientField<F> {
+            constants
+                .iter()
+                .find_map(|c| {
+                    let one = base.one_like();
+                    let modulus = FieldPoly::new(vec![c.clone(), one.clone(), one]);
+                    QuotientField::new(base.clone(), modulus).ok()
+                })
+                .expect("an irreducible Artin-Schreier quadratic exists")
+        }
+        fn field(policy: ResourcePolicy) -> QuotientField<QuotientElement<Gf2mElement>> {
+            let base = Gf2mField::new(4, 0b10011).with_resources(policy);
+            let constants: Vec<_> = (1..16).map(|v| base.element(v)).collect();
+            let middle = quadratic(base.element(0), &constants);
+            let constants = middle.elements().unwrap();
+            quadratic(middle.indeterminate().zero_like(), &constants)
+        }
+        let policies = [Ordinary, Prepare, Prohibit];
+        let fields = policies.map(field);
+        let value = |i: usize, index| fields[i].element_at_canonical_index(index).unwrap();
+        let uniform = |v: &Element, policy| {
+            assert_eq!(v.resource_policy(), policy);
+            for c in v.coefficients() {
+                assert_eq!(c.resource_policy(), policy);
+                assert!(c
+                    .coefficients()
+                    .iter()
+                    .all(|c| c.resource_policy() == policy));
+            }
+        };
+        let run = |policy, op: &dyn Fn() -> Element| {
+            take_table_observations();
+            let result = op();
+            let reads = take_table_observations()[TableKind::BinaryLogs].local;
+            assert!(policy == Prepare || reads == 0, "{policy:?}: {reads} reads");
+            uniform(&result, policy);
+            result
+        };
+        let (x, y, z) = (0x1a2b, 0x3c4d, 0x5e6f);
+        let [sum, difference, product, quotient, fused] = {
+            let [x, y, z] = [x, y, z].map(|v| value(0, v));
+            [&x + &y, &x - &y, &x * &y, &x / &y, &z + &(&x * &y)]
+        };
+        assert_eq!(&quotient * &value(0, y), value(0, x));
+        for (i, p) in policies.into_iter().enumerate() {
+            for (j, q) in policies.into_iter().enumerate() {
+                let (a, b) = (value(i, x), value(j, y));
+                uniform(&a, p);
+                assert_eq!(run(p.meet(q), &|| &a + &b), sum);
+                assert_eq!(run(p.meet(q), &|| &a - &b), difference);
+                assert_eq!(run(p.meet(q), &|| &a * &b), product);
+                assert_eq!(run(p.meet(q), &|| &a / &b), quotient);
+                let rebound = a.rebind_like(&b);
+                uniform(&rebound, q);
+                assert_eq!(rebound, a);
+                assert!(rebound.coefficients.capacity() >= rebound.params.product_len());
+                for (k, r) in policies.into_iter().enumerate() {
+                    let result = run(p.meet(q).meet(r), &|| {
+                        let mut target = value(k, z);
+                        // A scratch value can come from any descriptor.
+                        target.mul_add_assign(&a, &b, &mut value(1, z));
+                        target
+                    });
+                    assert_eq!(result, fused);
+                }
+            }
+        }
+
+        // Equal policies keep the left descriptor.
+        let left = value(0, x);
+        let right = field(Ordinary).element_at_canonical_index(y).unwrap();
+        assert!(Arc::ptr_eq(&(&left * &right).params, &left.params));
+        assert!(Arc::ptr_eq(&(&right * &left).params, &right.params));
+
+        // A foreign field is never relabelled, in either order.
+        let [foreign, other] = [[1, 0, 1], [2, 1, 1]].map(|modulus| {
+            let modulus = FieldPoly::new(modulus.map(Fp::<3>::new).to_vec());
+            QuotientField::new(Fp::zero(), modulus)
+                .unwrap()
+                .indeterminate()
+        });
+        for (a, b) in [(&foreign, &other), (&other, &foreign)] {
+            assert!(Arc::ptr_eq(&a.rebind_like(b).params, &a.params));
+            assert!(std::panic::catch_unwind(|| a * b).is_err());
+            assert!(std::panic::catch_unwind(|| a / b).is_err());
+        }
     }
 
     #[test]
