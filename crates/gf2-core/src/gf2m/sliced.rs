@@ -431,6 +431,52 @@ mod tests {
         assert_eq!(out, product);
     }
 
+    #[cfg(not(verify_lean))]
+    #[test]
+    fn runtime_product_declines_a_differing_policy_or_scalar_request() {
+        use crate::field::resources::ResourcePolicy::{Ordinary, Prepare, Prohibit};
+        use crate::gf2m::{Gf2mElement, Gf2mField};
+        let n = structural_minimum(Dvb::M);
+        for policy in [Ordinary, Prepare, Prohibit] {
+            let make = |policy| Gf2mField::gf65536().with_resources(policy);
+            let field = make(policy);
+            let uniform = vec![field.element(2); n * n];
+            let run = |[a, b, out]: [&[Gf2mElement]; 3]| {
+                let mut out = out.to_vec();
+                let ran = Gf2mElement::try_simd_gemm_row_major(
+                    crate::reference::Routes::AUTOMATIC,
+                    a,
+                    b,
+                    n,
+                    n,
+                    n,
+                    &mut out,
+                    None,
+                );
+                (ran, out)
+            };
+            let others = [Ordinary, Prepare, Prohibit]
+                .map(|other| (make(other), other == policy))
+                .into_iter()
+                .chain([(field.clone().with_scalar_dispatch(true), false)]);
+            for (other, admitted) in others {
+                for operand in 0..3 {
+                    for place in [0, n * n - 1] {
+                        let mut changed = uniform.clone();
+                        changed[place] = other.element(2);
+                        let mut operands = [&uniform[..]; 3];
+                        operands[operand] = &changed;
+                        let (ran, out) = run(operands);
+                        assert_eq!(ran, admitted, "{policy:?} {operand} {place}");
+                        if !admitted {
+                            assert_eq!(out, operands[2]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     #[test]
     fn caller_pools_agree_on_rectangular_product() {
