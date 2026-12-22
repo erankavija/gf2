@@ -606,15 +606,6 @@ mod tests {
     }
 
     #[cfg(feature = "parallel")]
-    fn in_pool<R: Send>(workers: usize, f: impl FnOnce() -> R + Send) -> R {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(workers)
-            .build()
-            .unwrap()
-            .install(f)
-    }
-
-    #[cfg(feature = "parallel")]
     #[test]
     fn operator_runs_admitted_product_on_several_pool_threads() {
         let a = BitMatrix::random_seeded(2048, 2048, 653);
@@ -639,6 +630,7 @@ mod tests {
     #[cfg(feature = "parallel")]
     #[test]
     fn operator_matches_serial_route_under_cpu_backend_selection() {
+        use crate::compute::field::run_in_dedicated_parallel_pool;
         use crate::compute::{ComputeBackend, CpuBackend};
 
         let edges = [0, 1, 63, 64, 65];
@@ -673,7 +665,7 @@ mod tests {
             })
             .collect();
         for workers in [1, 2, 4] {
-            let admitted = in_pool(workers, || {
+            let admitted = run_in_dedicated_parallel_pool(workers, || {
                 let mut admitted = 0;
                 for (a, b, serial) in &cases {
                     let shape = (a.rows(), a.cols(), b.cols());
