@@ -26,3 +26,8 @@ set_option maxRecDepth 2048
 @[rust_type "core::fmt::builders::DebugStruct" (mutRegions := #[0])]
 axiom core.fmt.builders.DebugStruct : Type
 
+/-- [gf2_core::field::resources::ResourcePolicy]
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Visibility: public -/
+axiom field.resources.ResourcePolicy : Type
+

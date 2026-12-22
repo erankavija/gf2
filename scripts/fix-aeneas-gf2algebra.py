@@ -14,7 +14,7 @@ opaque in this extraction, surfacing as `Unknown constant`.
 These gf2_core defs are not exercised by the bipedal3 proofs.
 The bipedal3 inherent / trait arithmetic operates purely on `Std.U64`
 words; the only thing the proofs care about is the body shape of the four
-`Insts.Gf2_algebraPackedPackedFieldFp3U64U128.{add,sub,mul,neg}` defs and
+`Insts.Gf2_algebraPackedPackedFieldFpOrdinary3U64U128.{add,sub,mul,neg}` defs and
 the four `Bipedal3.{add,sub,mul,neg}_inherent` wrappers.
 
 This script rewrites the broken / partial gf2_core defs as axioms in
@@ -54,11 +54,21 @@ FP_CORE_OPS_DEF_RE = re.compile(
     r"^def (?P<name>gf2_core\.gfp\.Fp\.Insts\.CoreOps[A-Za-z0-9_]+)(?=\s)",
     re.MULTILINE,
 )
+# `Fp<P, M>` wrappers bind the marker, the modulus and the marker's
+# `ResourceMarker` dictionary, in that order; Aeneas wraps them at any space.
+FP_BINDERS = (
+    "{M : Type _}",
+    "(P : Std.U64)",
+    "(fieldresourcesResourceMarkerInst : gf2_core.field.resources.ResourceMarker M)",
+)
 FP_CORE_OPS_WRAPPER_RE = re.compile(
     r"@\[reducible, rust_trait_impl\s+\"(?P<marker>[^\"]+)\"\]\s*\n"
-    r"def (?P<name>gf2_core\.gfp\.Fp\.Insts\.CoreOps[A-Za-z0-9_]+) "
-    r"\(P : Std\.U64\)\s*:\s*"
-    r"(?P<sig>[^=]+?)\s*:= \{[\s\S]*?\n\}\n",
+    r"def (?P<name>gf2_core\.gfp\.Fp\.Insts\.CoreOps[A-Za-z0-9_]+)"
+    + "".join(
+        r"\s+" + r"\s+".join(map(re.escape, binder.split()))
+        for binder in FP_BINDERS
+    )
+    + r"\s*:\s*(?P<sig>[^=]+?)\s*:= \{[\s\S]*?\n\}\n",
     re.MULTILINE,
 )
 
@@ -111,7 +121,7 @@ def axiomatize_opaque_fp_wrappers(text: str) -> tuple[str, int]:
         # Axioms cannot be `@[reducible]`; keep only `rust_trait_impl`.
         return (
             f"@[rust_trait_impl \"{marker}\"]\n"
-            f"axiom {name} (P : Std.U64) :\n  {sig}\n"
+            f"axiom {name} {' '.join(FP_BINDERS)} :\n  {sig}\n"
         )
 
     replaced = 0

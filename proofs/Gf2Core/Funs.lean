@@ -336,82 +336,121 @@ def gfp.use_specialized_storage (p : Std.U64) : Result Bool := do
     | gfp.specialized.PrimeShape.Goldilocks => ok false
     | gfp.specialized.PrimeShape.Generic => ok false
 
-/-- [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<P>}::clone]:
+/-- [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<M, P>}::clone]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreCloneClone.clone
-  {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
-  ok self
+  {M : Type _} {P : Std.U64} (corecloneCloneInst : core.clone.Clone M)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M)
+  (self : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  let (i, pd) := self
+  let i1 ← lift (core.clone.impls.CloneU64.clone i)
+  let pd1 ← core.marker.PhantomData.Insts.CoreCloneClone.clone pd
+  ok (i1, pd1)
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreCloneClone (P : Std.U64) : core.clone.Clone (gfp.Fp P)
-  := {
-  clone := gfp.Fp.Insts.CoreCloneClone.clone
+def gfp.Fp.Insts.CoreCloneClone {M : Type _} (P : Std.U64) (corecloneCloneInst
+  : core.clone.Clone M) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) : core.clone.Clone (gfp.Fp M P) := {
+  clone := gfp.Fp.Insts.CoreCloneClone.clone corecloneCloneInst
+    fieldresourcesResourceMarkerInst
 }
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::marker::Copy for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::marker::Copy for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreMarkerCopy (P : Std.U64) : core.marker.Copy (gfp.Fp P)
-  := {
-  cloneInst := gfp.Fp.Insts.CoreCloneClone P
+def gfp.Fp.Insts.CoreMarkerCopy {M : Type _} (P : Std.U64) (coremarkerCopyInst
+  : core.marker.Copy M) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) : core.marker.Copy (gfp.Fp M P) := {
+  cloneInst := gfp.Fp.Insts.CoreCloneClone P coremarkerCopyInst.cloneInst
+    fieldresourcesResourceMarkerInst
 }
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::marker::StructuralPartialEq for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::marker::StructuralPartialEq for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreMarkerStructuralPartialEq (P : Std.U64) :
-  core.marker.StructuralPartialEq (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreMarkerStructuralPartialEq {M : Type _} (P : Std.U64)
+  (corecmpPartialEqInst : core.cmp.PartialEq M M)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.marker.StructuralPartialEq (gfp.Fp M P) := {
 }
 
-/-- [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::eq]:
+/-- [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::eq]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreCmpPartialEqFp.eq
-  {P : Std.U64} (self : gfp.Fp P) (other : gfp.Fp P) : Result Bool := do
-  ok (self = other)
+  {M : Type _} {P : Std.U64} (corecmpPartialEqInst : core.cmp.PartialEq M M)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M)
+  (self : gfp.Fp M P) (other : gfp.Fp M P) :
+  Result Bool
+  := do
+  let (i, pd) := self
+  let (i1, pd1) := other
+  if i = i1
+  then core.marker.PhantomData.Insts.CoreCmpPartialEqPhantomData.eq pd pd1
+  else ok false
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreCmpPartialEqFp (P : Std.U64) : core.cmp.PartialEq (gfp.Fp
-  P) (gfp.Fp P) := {
-  eq := gfp.Fp.Insts.CoreCmpPartialEqFp.eq
+def gfp.Fp.Insts.CoreCmpPartialEqFp {M : Type _} (P : Std.U64)
+  (corecmpPartialEqInst : core.cmp.PartialEq M M)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.cmp.PartialEq (gfp.Fp M P) (gfp.Fp M P) := {
+  eq := gfp.Fp.Insts.CoreCmpPartialEqFp.eq corecmpPartialEqInst
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<P>}::assert_fields_are_eq]:
+/-- [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<M, P>}::assert_fields_are_eq]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreCmpEq.assert_fields_are_eq
-  {P : Std.U64} (self : gfp.Fp P) : Result Unit := do
+  {M : Type _} {P : Std.U64} (corecmpEqInst : core.cmp.Eq M)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M)
+  (self : gfp.Fp M P) :
+  Result Unit
+  := do
   ok ()
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreCmpEq (P : Std.U64) : core.cmp.Eq (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreCmpEq {M : Type _} (P : Std.U64) (corecmpEqInst :
+  core.cmp.Eq M) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) : core.cmp.Eq (gfp.Fp M P) := {
   partialEqInst := gfp.Fp.Insts.CoreCmpPartialEqFp P
+    corecmpEqInst.partialEqInst fieldresourcesResourceMarkerInst
   assert_fields_are_eq := gfp.Fp.Insts.CoreCmpEq.assert_fields_are_eq
+    corecmpEqInst fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<P>}::hash]:
+/-- [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<M, P>}::hash]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreHashHash.hash
-  {__H : Type _} {P : Std.U64} (corehashHasherInst : core.hash.Hasher __H)
-  (self : gfp.Fp P) (state : __H) :
+  {M : Type _} {__H : Type _} {P : Std.U64} (corehashHashInst : core.hash.Hash
+  M) (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M)
+  (corehashHasherInst : core.hash.Hasher __H) (self : gfp.Fp M P) (state : __H)
+  :
   Result __H
   := do
-  U64.Insts.CoreHashHash.hash corehashHasherInst self state
+  let (i, pd) := self
+  let state1 ← U64.Insts.CoreHashHash.hash corehashHasherInst i state
+  core.marker.PhantomData.Insts.CoreHashHash.hash corehashHasherInst pd state1
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreHashHash (P : Std.U64) : core.hash.Hash (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreHashHash {M : Type _} (P : Std.U64) (corehashHashInst :
+  core.hash.Hash M) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) : core.hash.Hash (gfp.Fp M P) := {
   hash := fun {H : Type} (corehashHasherInst : core.hash.Hasher H) =>
-    gfp.Fp.Insts.CoreHashHash.hash corehashHasherInst
+    gfp.Fp.Insts.CoreHashHash.hash corehashHashInst
+    fieldresourcesResourceMarkerInst corehashHasherInst
 }
 
 /-- [gf2_core::gfp::montgomery::compute_p_inv]: loop body 0:
@@ -476,26 +515,35 @@ def gfp.montgomery.from_mont (P : Std.U64) (a : Std.U64) : Result Std.U64 := do
   let i ← lift (UScalar.cast .U128 a)
   gfp.montgomery.redc P i
 
-/-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::value]:
+/-- [gf2_core::gfp::{gf2_core::gfp::Fp<M, P>}::value]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
-def gfp.Fp.value {P : Std.U64} (self : gfp.Fp P) : Result Std.U64 := do
+def gfp.Fp.value
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result Std.U64
+  := do
   if P = 2#u64
-  then ok self
+  then let (i, _) := self
+       ok i
   else
     let b ← gfp.use_specialized_storage P
     if b
-    then ok self
-    else gfp.montgomery.from_mont P self
+    then let (i, _) := self
+         ok i
+    else let (i, _) := self
+         gfp.montgomery.from_mont P i
 
-/-- [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<P>}::fmt]:
+/-- [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<M, P>}::fmt]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreFmtDebug.fmt
-  {P : Std.U64} (self : gfp.Fp P) (f : core.fmt.Formatter) :
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P)
+  (f : core.fmt.Formatter) :
   Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
   := do
-  let i ← gfp.Fp.value self
+  let i ← gfp.Fp.value fieldresourcesResourceMarkerInst self
   let a ← core.fmt.rt.Argument.new_display U64.Insts.CoreFmtDisplay P
   let a1 ← core.fmt.rt.Argument.new_display U64.Insts.CoreFmtDisplay i
   let a2 ←
@@ -506,17 +554,21 @@ def gfp.Fp.Insts.CoreFmtDebug.fmt
         ]) (Array.make 2#usize [ a, a1 ])
   core.fmt.Formatter.write_fmt f a2
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreFmtDebug (P : Std.U64) : core.fmt.Debug (gfp.Fp P) := {
-  fmt := gfp.Fp.Insts.CoreFmtDebug.fmt
+def gfp.Fp.Insts.CoreFmtDebug {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.fmt.Debug (gfp.Fp M P) := {
+  fmt := gfp.Fp.Insts.CoreFmtDebug.fmt fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::VALIDATED]
+/-- [gf2_core::gfp::{gf2_core::gfp::Fp<M, P>}::VALIDATED]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[global_simps, irreducible]
-def gfp.Fp.VALIDATED (P : Std.U64) : Result Unit := do
+def gfp.Fp.VALIDATED {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M)
+  : Result Unit := do
   massert (P > 1#u64)
   let i ← 1#u64 <<< 63#i32
   massert (P <= i)
@@ -555,31 +607,43 @@ def gfp.montgomery.to_mont (P : Std.U64) (a : Std.U64) : Result Std.U64 := do
   let i3 ← i * i2
   gfp.montgomery.redc P i3
 
-/-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::new]:
+/-- [gf2_core::gfp::{gf2_core::gfp::Fp<M, P>}::new]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
-def gfp.Fp.new (P : Std.U64) (value : Std.U64) : Result (gfp.Fp P) := do
-  gfp.Fp.VALIDATED P
+def gfp.Fp.new
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (value : Std.U64) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.VALIDATED P fieldresourcesResourceMarkerInst
   let reduced ← value % P
   if P = 2#u64
-  then ok reduced
+  then ok (reduced, ())
   else
     let b ← gfp.use_specialized_storage P
     if b
-    then ok reduced
+    then ok (reduced, ())
     else let i ← gfp.montgomery.to_mont P reduced
-         ok i
+         ok (i, ())
 
-/-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::raw_storage]:
+/-- [gf2_core::gfp::{gf2_core::gfp::Fp<M, P>}::raw_storage]:
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
-def gfp.Fp.raw_storage {P : Std.U64} (self : gfp.Fp P) : Result Std.U64 := do
-  ok self
+def gfp.Fp.raw_storage
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result Std.U64
+  := do
+  let (i, _) := self
+  ok i
 
-/-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::from_raw_storage]:
+/-- [gf2_core::gfp::{gf2_core::gfp::Fp<M, P>}::from_raw_storage]:
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 def gfp.Fp.from_raw_storage
-  (P : Std.U64) (raw : Std.U64) : Result (gfp.Fp P) := do
-  ok raw
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (raw : Std.U64) :
+  Result (gfp.Fp M P)
+  := do
+  ok (raw, ())
 
 /-- [gf2_core::gfp::specialized::proth_reduce_u64]:
     Source: 'crates/gf2-core/src/gfp/specialized.rs'
@@ -822,26 +886,29 @@ def gfp.specialized_mul
     let i4 ← i2 % i3
     ok (UScalar.cast .U64 i4)
 
-/-- [gf2_core::gfp::{impl core::fmt::Display for gf2_core::gfp::Fp<P>}::fmt]:
+/-- [gf2_core::gfp::{impl core::fmt::Display for gf2_core::gfp::Fp<M, P>}::fmt]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreFmtDisplay.fmt
-  {P : Std.U64} (self : gfp.Fp P) (f : core.fmt.Formatter) :
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P)
+  (f : core.fmt.Formatter) :
   Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
   := do
-  let args ← gfp.Fp.value self
+  let args ← gfp.Fp.value fieldresourcesResourceMarkerInst self
   let a ← core.fmt.rt.Argument.new_display U64.Insts.CoreFmtDisplay args
   let a1 ←
     core.fmt.Arguments.new (Array.make 2#usize [ 192#u8, 0#u8 ])
       (Array.make 1#usize [ a ])
   core.fmt.Formatter.write_fmt f a1
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::fmt::Display for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::fmt::Display for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreFmtDisplay (P : Std.U64) : core.fmt.Display (gfp.Fp P)
-  := {
-  fmt := gfp.Fp.Insts.CoreFmtDisplay.fmt
+def gfp.Fp.Insts.CoreFmtDisplay {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.fmt.Display (gfp.Fp M P) := {
+  fmt := gfp.Fp.Insts.CoreFmtDisplay.fmt fieldresourcesResourceMarkerInst
 }
 
 /-- [gf2_core::gfp::specialized::canonical_add]:
@@ -866,24 +933,34 @@ def gfp.montgomery.mont_add
   let correction ← lift (i1 &&& P)
   ok (core.num.U64.wrapping_add result correction)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::add]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithAddFpFp.add
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
   let b ← gfp.use_specialized_storage P
   if b
-  then let i ← gfp.specialized.canonical_add P self rhs
-       ok i
-  else let i ← gfp.montgomery.mont_add P self rhs
-       ok i
+  then
+    let (i, _) := self
+    let (i1, _) := rhs
+    let i2 ← gfp.specialized.canonical_add P i i1
+    ok (i2, ())
+  else
+    let (i, _) := self
+    let (i1, _) := rhs
+    let i2 ← gfp.montgomery.mont_add P i i1
+    ok (i2, ())
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithAddFpFp (P : Std.U64) : core.ops.arith.Add (gfp.Fp
-  P) (gfp.Fp P) (gfp.Fp P) := {
-  add := gfp.Fp.Insts.CoreOpsArithAddFpFp.add
+def gfp.Fp.Insts.CoreOpsArithAddFpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Add (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
+  add := gfp.Fp.Insts.CoreOpsArithAddFpFp.add fieldresourcesResourceMarkerInst
 }
 
 /-- [gf2_core::gfp::specialized::canonical_sub]:
@@ -906,70 +983,97 @@ def gfp.montgomery.mont_sub
   let correction ← lift (i1 &&& P)
   ok (core.num.U64.wrapping_add result correction)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::sub]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithSubFpFp.sub
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
   let b ← gfp.use_specialized_storage P
   if b
-  then let i ← gfp.specialized.canonical_sub P self rhs
-       ok i
-  else let i ← gfp.montgomery.mont_sub P self rhs
-       ok i
+  then
+    let (i, _) := self
+    let (i1, _) := rhs
+    let i2 ← gfp.specialized.canonical_sub P i i1
+    ok (i2, ())
+  else
+    let (i, _) := self
+    let (i1, _) := rhs
+    let i2 ← gfp.montgomery.mont_sub P i i1
+    ok (i2, ())
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithSubFpFp (P : Std.U64) : core.ops.arith.Sub (gfp.Fp
-  P) (gfp.Fp P) (gfp.Fp P) := {
-  sub := gfp.Fp.Insts.CoreOpsArithSubFpFp.sub
+def gfp.Fp.Insts.CoreOpsArithSubFpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Sub (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
+  sub := gfp.Fp.Insts.CoreOpsArithSubFpFp.sub fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::mul]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
   if P = 2#u64
-  then let i ← lift (self &&& rhs)
-       ok i
+  then
+    let (i, _) := self
+    let (i1, _) := rhs
+    let i2 ← lift (i &&& i1)
+    ok (i2, ())
   else
     let b ← gfp.use_specialized_storage P
     if b
-    then let i ← gfp.specialized_mul P self rhs
-         ok i
+    then
+      let (i, _) := self
+      let (i1, _) := rhs
+      let i2 ← gfp.specialized_mul P i i1
+      ok (i2, ())
     else
-      let i ← lift (UScalar.cast .U128 self)
-      let i1 ← lift (UScalar.cast .U128 rhs)
-      let i2 ← i * i1
-      let i3 ← gfp.montgomery.redc P i2
-      ok i3
+      let (i, _) := self
+      let i1 ← lift (UScalar.cast .U128 i)
+      let (i2, _) := rhs
+      let i3 ← lift (UScalar.cast .U128 i2)
+      let i4 ← i1 * i3
+      let i5 ← gfp.montgomery.redc P i4
+      ok (i5, ())
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithMulFpFp (P : Std.U64) : core.ops.arith.Mul (gfp.Fp
-  P) (gfp.Fp P) (gfp.Fp P) := {
-  mul := gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
+def gfp.Fp.Insts.CoreOpsArithMulFpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Mul (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
+  mul := gfp.Fp.Insts.CoreOpsArithMulFpFp.mul fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::neg]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::neg]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithNegFp.neg
-  {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
-  if self = 0#u64
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  let (i, _) := self
+  if i = 0#u64
   then ok self
-  else let i ← P - self
-       ok i
+  else let i1 ← P - i
+       ok (i1, ())
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithNegFp (P : Std.U64) : core.ops.arith.Neg (gfp.Fp
-  P) (gfp.Fp P) := {
-  neg := gfp.Fp.Insts.CoreOpsArithNegFp.neg
+def gfp.Fp.Insts.CoreOpsArithNegFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Neg (gfp.Fp M P) (gfp.Fp M P) := {
+  neg := gfp.Fp.Insts.CoreOpsArithNegFp.neg fieldresourcesResourceMarkerInst
 }
 
 /-- [gf2_core::gfp::montgomery::{gf2_core::gfp::montgomery::MontConsts<P>}::R_MOD_P]
@@ -1028,7 +1132,7 @@ def gfp.montgomery.mod_pow_mont
   let result ← gfp.montgomery.MontConsts.R_MOD_P P
   gfp.montgomery.mod_pow_mont_loop P base exp result
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]: loop body 0:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::inv]: loop body 0:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 @[rust_loop_body]
@@ -1051,7 +1155,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop.body
     else ok (cont (result1, base, e1))
   else ok (done result)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]: loop 0:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::inv]: loop 0:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 @[rust_loop]
@@ -1065,16 +1169,20 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop
       result1 base1 e1)
     (result, base, e)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::inv]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
-  {P : Std.U64} (self : gfp.Fp P) : Result (Option (gfp.Fp P)) := do
-  if self = 0#u64
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result (Option (gfp.Fp M P))
+  := do
+  let (base, _) := self
+  if base = 0#u64
   then ok none
   else
     if P = 2#u64
-    then ok (some 1#u64)
+    then ok (some (1#u64, ()))
     else
       let b ← gfp.use_specialized_storage P
       if b
@@ -1082,230 +1190,315 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
         let e ← P - 2#u64
         let result ←
           gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv_loop P 1#u64
-            self e
-        ok (some result)
+            base e
+        ok (some (result, ()))
       else
         let i ← P - 2#u64
-        let i1 ← gfp.montgomery.mod_pow_mont P self i
-        ok (some i1)
+        let i1 ← gfp.montgomery.mod_pow_mont P base i
+        ok (some (i1, ()))
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::div]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::div]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithDivFpFp.div
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  let o ← gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  let o ←
+    gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
+      fieldresourcesResourceMarkerInst rhs
   let f ← core.option.Option.expect o (toStr "division by zero in Fp")
-  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul self f
+  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul fieldresourcesResourceMarkerInst self f
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithDivFpFp (P : Std.U64) : core.ops.arith.Div (gfp.Fp
-  P) (gfp.Fp P) (gfp.Fp P) := {
-  div := gfp.Fp.Insts.CoreOpsArithDivFpFp.div
+def gfp.Fp.Insts.CoreOpsArithDivFpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Div (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
+  div := gfp.Fp.Insts.CoreOpsArithDivFpFp.div fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add_assign]:
+/-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::add_assign]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithAddAssignFp.add_assign
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithAddFpFp.add self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithAddFpFp.add fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithAddAssignFp (P : Std.U64) :
-  core.ops.arith.AddAssign (gfp.Fp P) (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreOpsArithAddAssignFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.AddAssign (gfp.Fp M P) (gfp.Fp M P) := {
   add_assign := gfp.Fp.Insts.CoreOpsArithAddAssignFp.add_assign
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add_assign]:
+/-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::add_assign]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp.add_assign
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithAddFpFp.add self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithAddFpFp.add fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp (P : Std.U64) :
-  core.ops.arith.AddAssign (gfp.Fp P) (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.AddAssign (gfp.Fp M P) (gfp.Fp M P) := {
   add_assign := gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp.add_assign
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub_assign]:
+/-- [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::sub_assign]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp.sub_assign
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithSubFpFp.sub self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithSubFpFp.sub fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp (P : Std.U64) :
-  core.ops.arith.SubAssign (gfp.Fp P) (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.SubAssign (gfp.Fp M P) (gfp.Fp M P) := {
   sub_assign := gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp.sub_assign
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul_assign]:
+/-- [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::mul_assign]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp.mul_assign
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp (P : Std.U64) :
-  core.ops.arith.MulAssign (gfp.Fp P) (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.MulAssign (gfp.Fp M P) (gfp.Fp M P) := {
   mul_assign := gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp.mul_assign
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::add]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithAddShared0FpFp.add
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithAddFpFp.add self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithAddFpFp.add fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithAddShared0FpFp (P : Std.U64) : core.ops.arith.Add
-  (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreOpsArithAddShared0FpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Add (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
   add := gfp.Fp.Insts.CoreOpsArithAddShared0FpFp.add
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::add]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}::add]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithAddShared0FpFp.add
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithAddFpFp.add self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithAddFpFp.add fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def Shared0Fp.Insts.CoreOpsArithAddShared0FpFp (P : Std.U64) :
-  core.ops.arith.Add (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
+def Shared0Fp.Insts.CoreOpsArithAddShared0FpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Add (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
   add := Shared0Fp.Insts.CoreOpsArithAddShared0FpFp.add
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::sub]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithSubShared0FpFp.sub
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithSubFpFp.sub self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithSubFpFp.sub fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithSubShared0FpFp (P : Std.U64) : core.ops.arith.Sub
-  (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreOpsArithSubShared0FpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Sub (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
   sub := gfp.Fp.Insts.CoreOpsArithSubShared0FpFp.sub
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::sub]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}::sub]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithSubShared0FpFp.sub
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithSubFpFp.sub self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithSubFpFp.sub fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def Shared0Fp.Insts.CoreOpsArithSubShared0FpFp (P : Std.U64) :
-  core.ops.arith.Sub (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
+def Shared0Fp.Insts.CoreOpsArithSubShared0FpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Sub (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
   sub := Shared0Fp.Insts.CoreOpsArithSubShared0FpFp.sub
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::mul]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithMulShared0FpFp.mul
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithMulShared0FpFp (P : Std.U64) : core.ops.arith.Mul
-  (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreOpsArithMulShared0FpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Mul (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
   mul := gfp.Fp.Insts.CoreOpsArithMulShared0FpFp.mul
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::mul]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}::mul]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithMulShared0FpFp.mul
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithMulFpFp.mul fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def Shared0Fp.Insts.CoreOpsArithMulShared0FpFp (P : Std.U64) :
-  core.ops.arith.Mul (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
+def Shared0Fp.Insts.CoreOpsArithMulShared0FpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Mul (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
   mul := Shared0Fp.Insts.CoreOpsArithMulShared0FpFp.mul
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::div]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::div]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.CoreOpsArithDivShared0FpFp.div
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithDivFpFp.div self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithDivFpFp.div fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.CoreOpsArithDivShared0FpFp (P : Std.U64) : core.ops.arith.Div
-  (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
+def gfp.Fp.Insts.CoreOpsArithDivShared0FpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Div (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
   div := gfp.Fp.Insts.CoreOpsArithDivShared0FpFp.div
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::div]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}::div]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithDivShared0FpFp.div
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithDivFpFp.div self rhs
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithDivFpFp.div fieldresourcesResourceMarkerInst self
+    rhs
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def Shared0Fp.Insts.CoreOpsArithDivShared0FpFp (P : Std.U64) :
-  core.ops.arith.Div (gfp.Fp P) (gfp.Fp P) (gfp.Fp P) := {
+def Shared0Fp.Insts.CoreOpsArithDivShared0FpFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Div (gfp.Fp M P) (gfp.Fp M P) (gfp.Fp M P) := {
   div := Shared0Fp.Insts.CoreOpsArithDivShared0FpFp.div
+    fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}::neg]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}::neg]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def Shared0Fp.Insts.CoreOpsArithNegFp.neg
-  {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
-  gfp.Fp.Insts.CoreOpsArithNegFp.neg self
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.Insts.CoreOpsArithNegFp.neg fieldresourcesResourceMarkerInst self
 
-/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for &'_0 gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<M, P>> for &'_0 gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def Shared0Fp.Insts.CoreOpsArithNegFp (P : Std.U64) : core.ops.arith.Neg
-  (gfp.Fp P) (gfp.Fp P) := {
-  neg := Shared0Fp.Insts.CoreOpsArithNegFp.neg
+def Shared0Fp.Insts.CoreOpsArithNegFp {M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker M) :
+  core.ops.arith.Neg (gfp.Fp M P) (gfp.Fp M P) := {
+  neg := Shared0Fp.Insts.CoreOpsArithNegFp.neg fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::max_unreduced_additions]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::max_unreduced_additions]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
-  (P : Std.U64) : Result Std.Usize := do
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) :
+  Result Std.Usize
+  := do
   let i ← lift (UScalar.cast .U128 P)
   let i1 ← i - 1#u128
   let i2 ← lift (UScalar.cast .U128 P)
@@ -1320,17 +1513,20 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
     then ok core.num.Usize.MAX
     else ok (UScalar.cast .Usize k)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_product_sum_wide]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::reduce_product_sum_wide]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
-  (P : Std.U64) (wide : Std.U128) : Result (gfp.Fp P) := do
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (wide : Std.U128) :
+  Result (gfp.Fp M P)
+  := do
   if P = 2#u64
   then
     let i ← lift (UScalar.cast .U128 P)
     let i1 ← wide % i
     let i2 ← lift (UScalar.cast .U64 i1)
-    ok i2
+    ok (i2, ())
   else
     let b ← gfp.use_specialized_storage P
     if b
@@ -1338,7 +1534,7 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
       let i ← lift (UScalar.cast .U128 P)
       let i1 ← wide % i
       let i2 ← lift (UScalar.cast .U64 i1)
-      ok i2
+      ok (i2, ())
     else
       let i ← wide >>> 64#i32
       let i1 ← lift (UScalar.cast .U64 i)
@@ -1349,149 +1545,211 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
       let i5 ← lift (UScalar.cast .U128 i4)
       let i6 ← lift (i3 ||| i5)
       let i7 ← gfp.montgomery.redc P i6
-      ok i7
+      ok (i7, ())
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_wide]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::reduce_wide]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
-  (P : Std.U64) (wide : Std.U128) : Result (gfp.Fp P) := do
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (wide : Std.U128) :
+  Result (gfp.Fp M P)
+  := do
   let i ← lift (UScalar.cast .U128 P)
   let i1 ← wide % i
   let i2 ← lift (UScalar.cast .U64 i1)
-  gfp.Fp.new P i2
+  gfp.Fp.new P fieldresourcesResourceMarkerInst i2
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_product_sum_wide]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::mul_product_sum_wide]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_product_sum_wide
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result Std.U128 := do
-  let i ← lift (UScalar.cast .U128 self)
-  let i1 ← lift (UScalar.cast .U128 rhs)
-  i * i1
-
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_to_wide]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Visibility: public -/
-def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
-  {P : Std.U64} (self : gfp.Fp P) (rhs : gfp.Fp P) : Result Std.U128 := do
-  let i ← gfp.Fp.value self
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result Std.U128
+  := do
+  let (i, _) := self
   let i1 ← lift (UScalar.cast .U128 i)
-  let i2 ← gfp.Fp.value rhs
+  let (i2, _) := rhs
   let i3 ← lift (UScalar.cast .U128 i2)
   i1 * i3
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::to_wide]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::mul_to_wide]:
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
+    Visibility: public -/
+def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) (rhs : gfp.Fp M P) :
+  Result Std.U128
+  := do
+  let i ← gfp.Fp.value fieldresourcesResourceMarkerInst self
+  let i1 ← lift (UScalar.cast .U128 i)
+  let i2 ← gfp.Fp.value fieldresourcesResourceMarkerInst rhs
+  let i3 ← lift (UScalar.cast .U128 i2)
+  i1 * i3
+
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::to_wide]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
-  {P : Std.U64} (self : gfp.Fp P) : Result Std.U128 := do
-  let i ← gfp.Fp.value self
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result Std.U128
+  := do
+  let i ← gfp.Fp.value fieldresourcesResourceMarkerInst self
   ok (UScalar.cast .U128 i)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::cardinality_log2_hint]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::cardinality_log2_hint]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.cardinality_log2_hint
-  (P : Std.U64) : Result (Option Std.U32) := do
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) :
+  Result (Option Std.U32)
+  := do
   let i ← core.num.U64.BITS - 1#u32
   let i1 ← lift (core.num.U64.leading_zeros P)
   let i2 ← i - i1
   ok (some i2)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::zero_hint]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::zero_hint]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_hint
-  (P : Std.U64) : Result (Option (gfp.Fp P)) := do
-  ok (some 0#u64)
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) :
+  Result (Option (gfp.Fp M P))
+  := do
+  ok (some (0#u64, ()))
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::one_like]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::one_like]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
-  {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
   if P = 2#u64
-  then ok 1#u64
+  then ok (1#u64, ())
   else
     let b ← gfp.use_specialized_storage P
     if b
-    then ok 1#u64
+    then ok (1#u64, ())
     else let i ← gfp.montgomery.MontConsts.R_MOD_P P
-         ok i
+         ok (i, ())
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::zero_like]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::zero_like]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_like
-  {P : Std.U64} (self : gfp.Fp P) : Result (gfp.Fp P) := do
-  ok 0#u64
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result (gfp.Fp M P)
+  := do
+  ok (0#u64, ())
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_one]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::is_one]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
-  {P : Std.U64} (self : gfp.Fp P) : Result Bool := do
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result Bool
+  := do
   if P = 2#u64
-  then ok (self = 1#u64)
+  then let (i, _) := self
+       ok (i = 1#u64)
   else
     let b ← gfp.use_specialized_storage P
     if b
-    then ok (self = 1#u64)
-    else let i ← gfp.montgomery.MontConsts.R_MOD_P P
-         ok (self = i)
+    then let (i, _) := self
+         ok (i = 1#u64)
+    else
+      let (i, _) := self
+      let i1 ← gfp.montgomery.MontConsts.R_MOD_P P
+      ok (i = i1)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_zero]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::is_zero]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_zero
-  {P : Std.U64} (self : gfp.Fp P) : Result Bool := do
-  ok (self = 0#u64)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result Bool
+  := do
+  let (i, _) := self
+  ok (i = 0#u64)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::extension_degree]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::extension_degree]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.extension_degree
-  {P : Std.U64} (self : gfp.Fp P) : Result Std.Usize := do
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result Std.Usize
+  := do
   ok 1#usize
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::characteristic]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::characteristic]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.characteristic
-  {P : Std.U64} (self : gfp.Fp P) : Result Std.U64 := do
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) (self : gfp.Fp M P) :
+  Result Std.U64
+  := do
   ok P
 
-/-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
-  field.traits.FiniteField (gfp.Fp P) Std.U64 Std.U128 := {
+def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 {M : Type _} (P :
+  Std.U64) (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker
+  M) : field.traits.FiniteField (gfp.Fp M P) Std.U64 Std.U128 := {
   corecloneCloneInst := gfp.Fp.Insts.CoreCloneClone P
+    fieldresourcesResourceMarkerInst.coremarkerCopyInst.cloneInst
+    fieldresourcesResourceMarkerInst
   corecmpPartialEqInst := gfp.Fp.Insts.CoreCmpPartialEqFp P
+    fieldresourcesResourceMarkerInst.corecmpEqInst.partialEqInst
+    fieldresourcesResourceMarkerInst
   corecmpEqInst := gfp.Fp.Insts.CoreCmpEq P
+    fieldresourcesResourceMarkerInst.corecmpEqInst
+    fieldresourcesResourceMarkerInst
   corehashHashInst := gfp.Fp.Insts.CoreHashHash P
+    fieldresourcesResourceMarkerInst.corehashHashInst
+    fieldresourcesResourceMarkerInst
   corefmtDebugInst := gfp.Fp.Insts.CoreFmtDebug P
+    fieldresourcesResourceMarkerInst
   coreopsarithAddInst := gfp.Fp.Insts.CoreOpsArithAddFpFp P
+    fieldresourcesResourceMarkerInst
   coreopsarithAddSelfSharedSelfSelfInst :=
-    gfp.Fp.Insts.CoreOpsArithAddShared0FpFp P
+    gfp.Fp.Insts.CoreOpsArithAddShared0FpFp P fieldresourcesResourceMarkerInst
   coreopsarithSubInst := gfp.Fp.Insts.CoreOpsArithSubFpFp P
+    fieldresourcesResourceMarkerInst
   coreopsarithSubSelfSharedSelfSelfInst :=
-    gfp.Fp.Insts.CoreOpsArithSubShared0FpFp P
+    gfp.Fp.Insts.CoreOpsArithSubShared0FpFp P fieldresourcesResourceMarkerInst
   coreopsarithMulInst := gfp.Fp.Insts.CoreOpsArithMulFpFp P
+    fieldresourcesResourceMarkerInst
   coreopsarithMulSelfSharedSelfSelfInst :=
-    gfp.Fp.Insts.CoreOpsArithMulShared0FpFp P
+    gfp.Fp.Insts.CoreOpsArithMulShared0FpFp P fieldresourcesResourceMarkerInst
   coreopsarithDivInst := gfp.Fp.Insts.CoreOpsArithDivFpFp P
+    fieldresourcesResourceMarkerInst
   coreopsarithDivSelfSharedSelfSelfInst :=
-    gfp.Fp.Insts.CoreOpsArithDivShared0FpFp P
+    gfp.Fp.Insts.CoreOpsArithDivShared0FpFp P fieldresourcesResourceMarkerInst
   coreopsarithNegInst := gfp.Fp.Insts.CoreOpsArithNegFp P
+    fieldresourcesResourceMarkerInst
   coreopsarithAddAssignInst := gfp.Fp.Insts.CoreOpsArithAddAssignFp P
+    fieldresourcesResourceMarkerInst
   coreopsarithAddAssignSelfSharedSelfInst :=
     gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp P
+    fieldresourcesResourceMarkerInst
   coreopsarithSubAssignSelfSharedSelfInst :=
     gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp P
+    fieldresourcesResourceMarkerInst
   coreopsarithMulAssignSelfSharedSelfInst :=
     gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp P
+    fieldresourcesResourceMarkerInst
   corecloneCloneCharacteristicInst := core.clone.CloneU64
   corefmtDebugCharacteristicInst := core.fmt.DebugU64
   corecmpPartialEqCharacteristicInst := core.cmp.PartialEqU64
@@ -1501,70 +1759,98 @@ def gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P : Std.U64) :
   coreopsarithAddAssignWideInst := U128.Insts.CoreOpsArithAddAssignU128
   characteristic :=
     gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.characteristic
+    fieldresourcesResourceMarkerInst
   extension_degree :=
     gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.extension_degree
+    fieldresourcesResourceMarkerInst
   is_zero := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_zero
+    fieldresourcesResourceMarkerInst
   is_one := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
+    fieldresourcesResourceMarkerInst
   inv := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
+    fieldresourcesResourceMarkerInst
   zero_like := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_like
+    fieldresourcesResourceMarkerInst
   one_like := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
+    fieldresourcesResourceMarkerInst
   zero_hint := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_hint P
+    fieldresourcesResourceMarkerInst
   cardinality_log2_hint :=
     gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.cardinality_log2_hint P
+    fieldresourcesResourceMarkerInst
   to_wide := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
+    fieldresourcesResourceMarkerInst
   mul_to_wide := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
+    fieldresourcesResourceMarkerInst
   mul_product_sum_wide :=
     gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_product_sum_wide
+    fieldresourcesResourceMarkerInst
   reduce_wide := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
-    P
+    P fieldresourcesResourceMarkerInst
   reduce_product_sum_wide :=
     gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
-    P
+    P fieldresourcesResourceMarkerInst
   max_unreduced_additions :=
     gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
-    P
+    P fieldresourcesResourceMarkerInst
 }
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::order]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<M, P>}::order]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.order
-  (P : Std.U64) : Result Std.U128 := do
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) :
+  Result Std.U128
+  := do
   ok (UScalar.cast .U128 P)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::one]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<M, P>}::one]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.one
-  (P : Std.U64) : Result (gfp.Fp P) := do
-  gfp.Fp.VALIDATED P
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.VALIDATED P fieldresourcesResourceMarkerInst
   if P = 2#u64
-  then ok 1#u64
+  then ok (1#u64, ())
   else
     let b ← gfp.use_specialized_storage P
     if b
-    then ok 1#u64
+    then ok (1#u64, ())
     else let i ← gfp.montgomery.MontConsts.R_MOD_P P
-         ok i
+         ok (i, ())
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}::zero]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<M, P>}::zero]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
 def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.zero
-  (P : Std.U64) : Result (gfp.Fp P) := do
-  gfp.Fp.VALIDATED P
-  ok 0#u64
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  field.resources.ResourceMarker M) :
+  Result (gfp.Fp M P)
+  := do
+  gfp.Fp.VALIDATED P fieldresourcesResourceMarkerInst
+  ok (0#u64, ())
 
-/-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<P>}]
+/-- Trait implementation: [gf2_core::gfp::{impl gf2_core::field::traits::ConstField<u64, u128> for gf2_core::gfp::Fp<M, P>}]
     Source: 'crates/gf2-core/src/gfp/mod.rs' -/
 @[reducible]
-def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128 (P : Std.U64) :
-  field.traits.ConstField (gfp.Fp P) Std.U64 Std.U128 := {
+def gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128 {M : Type _} (P :
+  Std.U64) (fieldresourcesResourceMarkerInst : field.resources.ResourceMarker
+  M) : field.traits.ConstField (gfp.Fp M P) Std.U64 Std.U128 := {
   FiniteFieldInst := gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 P
+    fieldresourcesResourceMarkerInst
   coremarkerCopyInst := gfp.Fp.Insts.CoreMarkerCopy P
+    fieldresourcesResourceMarkerInst.coremarkerCopyInst
+    fieldresourcesResourceMarkerInst
   zero := gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.zero P
+    fieldresourcesResourceMarkerInst
   one := gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.one P
+    fieldresourcesResourceMarkerInst
   order := gfp.Fp.Insts.Gf2_coreFieldTraitsConstFieldU64U128.order P
+    fieldresourcesResourceMarkerInst
 }
 
 /-- [gf2_core::gfp::specialized::{impl core::fmt::Debug for gf2_core::gfp::specialized::PrimeShape}::fmt]:

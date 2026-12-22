@@ -21,6 +21,13 @@ set_option maxRecDepth 2048
 
 namespace gf2_core
 
+/-- [core::marker::PhantomData]
+    Source: '/rustc/library/core/src/marker.rs'
+    Name pattern: [core::marker::PhantomData]
+    Visibility: public -/
+@[reducible, rust_type "core::marker::PhantomData"]
+def core.marker.PhantomData (T : Type _) := Unit
+
 /-- Trait declaration: [core::ops::arith::Add]
     Source: '/rustc/library/core/src/ops/arith.rs'
     Name pattern: [core::ops::arith::Add]
@@ -88,6 +95,17 @@ structure core.ops.arith.SubAssign (Self : Type _) (Rhs : Type _) where
 @[rust_trait "core::ops::arith::MulAssign"]
 structure core.ops.arith.MulAssign (Self : Type _) (Rhs : Type _) where
   mul_assign : Self → Rhs → Result Self
+
+/-- Trait declaration: [gf2_core::field::resources::ResourceMarker]
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Visibility: public -/
+structure field.resources.ResourceMarker (Self : Type _) where
+  POLICY : Result field.resources.ResourcePolicy
+  coremarkerCopyInst : core.marker.Copy Self
+  corecmpEqInst : core.cmp.Eq Self
+  corehashHashInst : core.hash.Hash Self
+  corefmtDebugInst : core.fmt.Debug Self
+  coredefaultDefaultInst : core.default.Default Self
 
 /-- Trait declaration: [gf2_core::field::traits::FiniteField]
     Source: 'crates/gf2-core/src/field/traits.rs'
@@ -161,8 +179,7 @@ inductive gfp.specialized.PrimeShape where
 /-- [gf2_core::gfp::Fp]
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Visibility: public -/
-@[reducible]
-def gfp.Fp (P : Std.U64) := Std.U64
+def gfp.Fp (M : Type _) (P : Std.U64) := Std.U64 × core.marker.PhantomData M
 
 /-- [gf2_core::gfp::montgomery::MontConsts]
     Source: 'crates/gf2-core/src/gfp/montgomery.rs' -/

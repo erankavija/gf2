@@ -26,10 +26,24 @@ set_option maxRecDepth 2048
 @[rust_type "core::fmt::builders::DebugStruct" (mutRegions := #[0])]
 axiom core.fmt.builders.DebugStruct : Type
 
+/-- [gf2_core::field::resources::ResourcePolicy]
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::ResourcePolicy]
+    Visibility: public -/
+@[rust_type "gf2_core::field::resources::ResourcePolicy"]
+axiom gf2_core.field.resources.ResourcePolicy : Type
+
+/-- [gf2_core::field::resources::Ordinary]
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::Ordinary]
+    Visibility: public -/
+@[rust_type "gf2_core::field::resources::Ordinary"]
+axiom gf2_core.field.resources.Ordinary : Type
+
 /-- [gf2_core::gfp::Fp]
     Source: 'crates/gf2-core/src/gfp/mod.rs'
     Name pattern: [gf2_core::gfp::Fp]
     Visibility: public -/
 @[rust_type "gf2_core::gfp::Fp"]
-axiom gf2_core.gfp.Fp (P : Std.U64) : Type
+axiom gf2_core.gfp.Fp (M : Type _) (P : Std.U64) : Type
 
