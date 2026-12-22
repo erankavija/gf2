@@ -87,6 +87,7 @@ filter = '''
     )) or (package(gf2-algebra) and (
         binary(cas_cross_validation) or test(gray_blocks_agree_across_worker_counts)
     )) or (package(gf2-coding) and test(/weight::/))
+    or (package(gf2-core) and binary(=poly_factor) and test(=seeded_splits_agree_across_pools))
 '''
 threads-required = 4
 

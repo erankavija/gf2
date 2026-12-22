@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use super::poly_mod::{frobenius_gcd, is_one, q_frobenius};
 use crate::field::extension::{
     Basis, CertificateBasis, ExtensionCertificate, FactorWitness, FieldError, FieldId,
     FieldIdentity, ModulusId,
@@ -186,7 +187,7 @@ fn prove_with_field_arithmetic<F: FieldIdentity>(
             )
         },
         gcd_degree: |value: &FieldPoly<F>, x: &FieldPoly<F>| {
-            let gcd = FieldPoly::gcd(f, &(value - x));
+            let gcd = frobenius_gcd(f, value, x);
             (!is_one(&gcd)).then(|| {
                 gcd.degree()
                     .expect("a gcd with a nonzero modulus is nonzero")
@@ -357,10 +358,6 @@ fn unsupported_size(degree: usize, characteristic: u64) -> FieldError {
     }
 }
 
-fn is_one<F: FiniteField>(polynomial: &FieldPoly<F>) -> bool {
-    polynomial.degree() == Some(0) && polynomial.leading_coeff().is_some_and(FiniteField::is_one)
-}
-
 fn prime_divisors(mut value: usize) -> Vec<usize> {
     let mut divisors = Vec::new();
     let mut factor = 2usize;
@@ -377,52 +374,6 @@ fn prime_divisors(mut value: usize) -> Vec<usize> {
         divisors.push(value);
     }
     divisors
-}
-
-fn q_frobenius<F: FieldIdentity>(
-    value: &FieldPoly<F>,
-    modulus: &FieldPoly<F>,
-    witness: &F,
-    base_degree: usize,
-    characteristic: u64,
-) -> FieldPoly<F> {
-    let mut result = value.clone();
-    for _ in 0..base_degree {
-        result = pow_mod(&result, characteristic, modulus, witness);
-    }
-    result
-}
-
-fn pow_mod<F: FieldIdentity>(
-    value: &FieldPoly<F>,
-    exponent: u64,
-    modulus: &FieldPoly<F>,
-    witness: &F,
-) -> FieldPoly<F> {
-    let mut result = FieldPoly::one_like(witness);
-    let (_, mut power) = value.div_rem(modulus);
-    let mut exponent = exponent;
-
-    while exponent != 0 {
-        if exponent & 1 == 1 {
-            result = mul_mod(&result, &power, modulus);
-        }
-        exponent >>= 1;
-        if exponent != 0 {
-            power = mul_mod(&power, &power, modulus);
-        }
-    }
-    result
-}
-
-fn mul_mod<F: FieldIdentity>(
-    left: &FieldPoly<F>,
-    right: &FieldPoly<F>,
-    modulus: &FieldPoly<F>,
-) -> FieldPoly<F> {
-    let product = left * right;
-    let (_, remainder) = product.div_rem(modulus);
-    remainder
 }
 
 #[cfg(test)]

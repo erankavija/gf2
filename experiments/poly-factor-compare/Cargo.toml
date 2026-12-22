@@ -1,0 +1,14 @@
+[package]
+name = "poly-factor-compare"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+description = "Single-core complete polynomial factorization against FLINT"
+
+[dependencies]
+gf2-core = { path = "../../crates/gf2-core" }
+experiments-common = { path = "../common" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tuning-campaign-support = { workspace = true }
