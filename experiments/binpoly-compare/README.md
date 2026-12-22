@@ -116,16 +116,16 @@ goes to
 `${BINPOLY_COMPARE_OUT:-$GF2_EXT_ROOT/8398f25e/runs}/<dir>/<op>-<order>/`,
 where `<dir>` is `window`, `indication` or `check`.
 
-The stated result takes these eight runs. Each comment gives the cost observed
-on the host fraktaali, as an example.
+The stated result takes these eight runs. @/issue/8398f25e records the observed
+duration of each.
 
 ```sh
-bash experiments/binpoly-compare/run.sh window charpoly 1024  # 1 minute
-bash experiments/binpoly-compare/run.sh window charpoly 2048  # 4 minutes
-bash experiments/binpoly-compare/run.sh window charpoly 4096  # 39 minutes
-bash experiments/binpoly-compare/run.sh window charpoly 8192  # 132 minutes
-bash experiments/binpoly-compare/run.sh window minpoly 1024   # under 1 minute
-bash experiments/binpoly-compare/run.sh window minpoly 2048   # 1 minute
-bash experiments/binpoly-compare/run.sh window minpoly 4096   # 7 minutes
-bash experiments/binpoly-compare/run.sh window minpoly 8192   # 13 minutes
+bash experiments/binpoly-compare/run.sh window charpoly 1024
+bash experiments/binpoly-compare/run.sh window charpoly 2048
+bash experiments/binpoly-compare/run.sh window charpoly 4096
+bash experiments/binpoly-compare/run.sh window charpoly 8192
+bash experiments/binpoly-compare/run.sh window minpoly 1024
+bash experiments/binpoly-compare/run.sh window minpoly 2048
+bash experiments/binpoly-compare/run.sh window minpoly 4096
+bash experiments/binpoly-compare/run.sh window minpoly 8192
 ```
