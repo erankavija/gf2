@@ -1785,13 +1785,15 @@ impl ObservationPolicy for QuietObservations {}
 static FORCED_GEMM_TASK_ROWS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-/// Forces the output rows per task of GF(2^8) byte and Mersenne-31 GEMM for
+/// Forces the output rows per task of GF(2^8) byte and Mersenne-31 GEMM, and
+/// of small-prime base-product batches through their concatenated rows, for
 /// the whole process; `None` restores the grain derived from the shape,
 /// caches and pool width.
 ///
 /// Row-partition tests use it. Runtime tuning profiles carry no row grain.
 /// A single worker still runs serially. Inside a parallel product batch, byte
-/// products stay serial and Mersenne-31 uses at most its worker share.
+/// products stay serial, and Mersenne-31 and a nested small-prime batch use
+/// at most their worker share.
 #[cfg(any(test, feature = "test-support"))]
 pub fn force_gemm_task_rows(rows: Option<std::num::NonZeroUsize>) {
     FORCED_GEMM_TASK_ROWS.store(
