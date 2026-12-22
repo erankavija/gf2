@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -429,6 +430,9 @@ DENSE_M31 = ("fieldmatrix_gemm\t--test ^gemm/Fp_M31/Fp_M31/16$\tFp_M31\t"
              "14998965907096525217\t13522574482209246213\tcore-set\tsquare")
 TRTRI_OPERATIONS = ("trtri-upper", "trtri-lower")
 TRTRI_FIELDS = {"7": "Fp<7>", "2147483647": "Fp<2147483647>", "0x11d": "Gf2mWide<1,Poly11d>"}
+WRONG_INVERSE = 4  # The driver's exit status.
+# This revision's triangular inverse reads the opposite triangle.
+FAULTY_INVERSE_BASE = "6b1486aa95f1005880ae0d8b551aec98a9e5a3a5"
 PRODUCT_SALT = 0x1111_1111_1111_1111
 RHS_SALT = 0xDEAD_BEEF_CAFE_BABE
 
@@ -639,6 +643,23 @@ class WitnessRun(unittest.TestCase):
             row = dense_row(operation, field, "carrier", 64, salt=PRODUCT_SALT if salted else None)
             with self.subTest(row=row), self.assertRaises(ValueError):
                 d37.Dense.parse(row)
+
+    def test_wrong_inverse_passes_only_at_the_faulty_base(self):
+        base, tip = (d37.arm_path(self.arms, side, 6) for side in d37.SIDES)
+        self.arms.mkdir()
+        for revision in (None, "6819991c5" + "0" * 31, FAULTY_INVERSE_BASE):
+            if revision:
+                (self.arms / "build.json").write_text(json.dumps(
+                    dict(revisions=dict(base=revision, tip=FAULTY_INVERSE_BASE))))
+            for source in (base, tip):
+                check_inverse(source, "cell", 0)
+                for status in (1, WRONG_INVERSE):
+                    with self.subTest(revision=revision, source=source, status=status):
+                        if (revision, source, status) == (FAULTY_INVERSE_BASE, base, WRONG_INVERSE):
+                            check_inverse(source, "cell", status)
+                        else:
+                            with self.assertRaises(AssertionError):
+                                check_inverse(source, "cell", status)
 
     def test_dense_layout_and_dump_cardinality(self):
         base = d37.exec_record([Path("/arm/witness"), "--d37", "1"], {})
@@ -1558,11 +1579,21 @@ class WitnessRun(unittest.TestCase):
                                  ("rise", 0.02, expected))
 
 
+def check_inverse(source, cell, status):
+    """Accept a wrong triangular inverse only from a base arm of FAULTY_INVERSE_BASE."""
+    base = source.parent.name == d37.SIDE_DIRS["base"]
+    record = source.parent.parent / "build.json"
+    faulty = (base and record.exists()
+              and json.loads(record.read_text())["revisions"]["base"] == FAULTY_INVERSE_BASE)
+    if status not in ((0, WRONG_INVERSE) if faulty else (0,)):
+        raise AssertionError(f"{cell}: triangular inverse check exited {status}")
+
+
 def dense_release(source):
     """Use a retained arm directory or a focused release build's Cargo JSON output.
 
     Prints each triangular inverse's comparison with the inverse of the clean
-    triangle. A base arm may differ, any other build must be equal.
+    triangle, which `check_inverse` judges.
     """
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
                 else build.bench_artifacts(source))
@@ -1597,15 +1628,23 @@ def dense_release(source):
                 cell = f"{operation} {field} {order}"
                 result = subprocess.run([dense, "--dense-smoke", *cell.split(), "--seed", "1"],
                                         env=env, text=True, capture_output=True)
-                test.assertIn(result.returncode, (0, 4), (cell, result.stderr))
+                check_inverse(source, cell, result.returncode)
                 operand = list(map(int, result.stdout.split()))
                 test.assertEqual(len(operand), order * order)
                 for row in range(order):
                     cols = range(row + 1) if operation == "trtri-upper" else range(row, order)
                     test.assertTrue(all(operand[row * order + col] for col in cols), cell)
                 print(cell, "differs" if result.returncode else "equal")
-                if source.parent.name != d37.SIDE_DIRS["base"]:
-                    test.assertEqual(result.returncode, 0, cell)
+    driver = (d37.ROOT / build.DENSE_SOURCES[0]).read_text()
+    operations = set(re.findall(r'"([a-z-]+)" => Some\(Self::', driver))
+    test.assertLessEqual(set().union(*d37.Dense.cells.values()), operations)
+    for field, accepted in d37.Dense.cells.items():
+        for operation in sorted(operations):
+            args = ("--dense-cell", operation, "7" if field == "prime" else field, "16", "--seed", "1")
+            output = run(dense, "--d37", "describe", *args, status=0 if operation in accepted else 2)
+            if operation in accepted:
+                test.assertEqual(json.loads(output)["inputs"]["seed_b"] is None,
+                                 operation in d37.Dense.one_operand, (operation, field))
     product = d37.Dense.parse(DENSE_M31)
     run(gemm, *product.arguments.split())
     for bad in ("^gemm/Fp_M31/Fp_M31/1", "^gemm/Fp_M31/Fp_M31/1$", ".*"):
@@ -1617,9 +1656,7 @@ def dense_release(source):
     run(dense, "--d37", "1", *args, status=3)
     run(dense, "--d37", "1", *args, "--seed", "2", status=2)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
-    for operation, field in (("trsm-upper", "7"), ("inverse", "0x11d"), ("solve", "7"),
-                             ("fgemm", "0x11d"), ("pluq", "runtime-0x11d"), ("dot", "byte-0x11d"),
-                             ("pluq", "0x13"), ("pluq", "x-7")):
+    for operation, field in (("pluq", "0x13"), ("pluq", "x-7")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
     for mode, operation in (("--dense-cell", "trtri-upper"), ("--dense-smoke", "combine")):
         run(dense, mode, operation, "7", "4", "--seed", "1", status=2)

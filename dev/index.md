@@ -273,6 +273,9 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   only units that lack one. `--dry` rehearses the run under a
   separate output name and measures nothing citable.
 
+The regression guard builds `gfpn-compare` with
+`--offgrid experiments/gfpn-compare/offgrid-guard.json`.
+
 For `--driver dense`, build from the checkout containing the committed guard
 harness. Both library revisions use those benchmark sources and the parallel
 feature. Leave `GF2_DENSE_COMPARE_GF256` unset. Supply units and the fixed
@@ -290,7 +293,7 @@ singular inversion at the alignment-6 one-core baseline. Only status 3 there
 advances the seed by one. Every other run uses the first accepted seed.
 The zero-call reading includes process startup, fixture generation and
 teardown. The short-to-long counter slope and Callgrind pairs include the
-consumed PLE input clone and result drop. Timed samples exclude those costs
+in-place operand clone and result drop. Timed samples exclude those costs
 and fixture generation. Both timed arms use the same call count for a unit,
 calibrated from the baseline long batch after its first call.
 

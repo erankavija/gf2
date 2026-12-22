@@ -362,7 +362,8 @@ def add_driver(cli):
                      help="unit lines: gfpn-compare CELL BUDGET (default), or "
                           "elimination_perfstat MODE ORDER CALLS [TABLE_BITS TABLE_BYTES], "
                           "or dense TSV with columns " + Dense.header.replace("\t", ", ") + ". "
-                          "Omit the driver name from each line.")
+                          "Omit the driver name from each line. Dense solve cells: seed 1 is "
+                          "checked nonsingular over byte-0x11d at orders 64 and 256.")
 
 
 def units(path, driver=DEFAULT_DRIVER, *, allow_empty=False):

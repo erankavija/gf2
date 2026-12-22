@@ -18,7 +18,8 @@ reading. Both budgets reuse that evidence.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
 Dense samples use a fixed call count per unit calibrated from the base count
-pass, timing operations without input generation, PLE clone or result drop.
+pass, timing operations without input generation, in-place operand
+clone or result drop.
 
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;

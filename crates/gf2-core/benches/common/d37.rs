@@ -66,7 +66,7 @@ fn d37_invoke(operation: &mut dyn FnMut() -> Option<Duration>) -> Option<Duratio
     operation()
 }
 
-/// PLE clones its consumed input before this timer. Results drop after it.
+/// In-place operands are cloned before this timer. Results drop after it.
 /// Counter slopes and entry-to-entry Callgrind pairs include both costs.
 pub(super) fn timed<T>(operation: impl FnOnce() -> Option<T>) -> Option<Duration> {
     let start = Instant::now();

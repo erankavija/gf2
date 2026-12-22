@@ -602,16 +602,23 @@ impl Cell<'_> {
                             Some(out)
                         })
                     }
-                    Operation::MulAdd | Operation::AddMul | Operation::Combine => {
+                    Operation::MulAdd | Operation::AddMul => {
                         let b = b.as_ref().unwrap();
-                        let (alpha, beta) = (scalar(a.row(0)), scalar(b.row(0)));
                         let mut out = a.clone();
                         d37::timed(|| {
                             match self.operation {
                                 Operation::MulAdd => (a * b + a).evaluate_into(&mut out),
-                                Operation::AddMul => (a + a * b).evaluate_into(&mut out),
-                                _ => (a * alpha + b * beta).evaluate_into(&mut out),
+                                _ => (a + a * b).evaluate_into(&mut out),
                             }
+                            Some(out)
+                        })
+                    }
+                    Operation::Combine => {
+                        let b = b.as_ref().unwrap();
+                        let (alpha, beta) = (scalar(a.row(0)), scalar(b.row(0)));
+                        let mut out = a.clone();
+                        d37::timed(|| {
+                            (a * alpha + b * beta).evaluate_into(&mut out);
                             Some(out)
                         })
                     }
