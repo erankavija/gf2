@@ -8,7 +8,14 @@ use std::time::{Duration, Instant};
 pub(super) enum Request {
     Describe,
     Calls(usize),
+    /// Prints the values of one call. A witness that supports it answers it
+    /// without `run`.
+    Result,
 }
+
+/// What `timed` covers when it holds one operation.
+const SINGLE_SCOPE: &str =
+    "one run of the operation, without setup, operand clones and result drop";
 
 impl Request {
     pub(super) fn parse(token: &str) -> Option<Self> {
@@ -17,6 +24,7 @@ impl Request {
         }
         match token {
             "describe" => Some(Self::Describe),
+            "result" => Some(Self::Result),
             n => n.parse().ok().map(Self::Calls),
         }
     }
@@ -26,8 +34,24 @@ impl Request {
         self,
         inputs: serde_json::Value,
         setup: impl FnOnce() -> P,
+        operation: impl FnMut(&P) -> Option<Duration>,
+    ) -> ExitCode {
+        self.run_scoped(SINGLE_SCOPE, inputs, setup, operation)
+    }
+
+    /// `timed_scope` states what the timer covers in each call. The output
+    /// carries it into the records.
+    pub(super) fn run_scoped<P>(
+        self,
+        timed_scope: &str,
+        inputs: serde_json::Value,
+        setup: impl FnOnce() -> P,
         mut operation: impl FnMut(&P) -> Option<Duration>,
     ) -> ExitCode {
+        if matches!(self, Self::Result) {
+            eprintln!("this witness prints no result");
+            return ExitCode::from(2);
+        }
         #[cfg(feature = "parallel")]
         let workers = rayon::current_num_threads();
         #[cfg(not(feature = "parallel"))]
@@ -53,7 +77,7 @@ impl Request {
             "{}",
             serde_json::json!({
                 "inputs": inputs, "workers": workers, "calls": calls, "elapsed_ns": elapsed.as_nanos(),
-                "after_first_ns": (elapsed - first).as_nanos(),
+                "after_first_ns": (elapsed - first).as_nanos(), "timed_scope": timed_scope,
             })
         );
         ExitCode::SUCCESS
@@ -66,8 +90,9 @@ fn d37_invoke(operation: &mut dyn FnMut() -> Option<Duration>) -> Option<Duratio
     operation()
 }
 
-/// PLE clones its consumed input before this timer. Results drop after it.
-/// Counter slopes and entry-to-entry Callgrind pairs include both costs.
+/// The returned value drops after this timer. The caller clones in-place
+/// operands before it. Counter slopes and entry-to-entry Callgrind pairs
+/// include both costs.
 pub(super) fn timed<T>(operation: impl FnOnce() -> Option<T>) -> Option<Duration> {
     let start = Instant::now();
     let result = operation();

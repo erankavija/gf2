@@ -273,6 +273,9 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   only units that lack one. `--dry` rehearses the run under a
   separate output name and measures nothing citable.
 
+The regression guard builds `gfpn-compare` with
+`--offgrid experiments/gfpn-compare/offgrid-guard.json`.
+
 For `--driver dense`, build from the checkout containing the committed guard
 harness. Both library revisions use those benchmark sources and the parallel
 feature. Leave `GF2_DENSE_COMPARE_GF256` unset. Supply units and the fixed
@@ -290,9 +293,10 @@ singular inversion at the alignment-6 one-core baseline. Only status 3 there
 advances the seed by one. Every other run uses the first accepted seed.
 The zero-call reading includes process startup, fixture generation and
 teardown. The short-to-long counter slope and Callgrind pairs include the
-consumed PLE input clone and result drop. Timed samples exclude those costs
-and fixture generation. Both timed arms use the same call count for a unit,
-calibrated from the baseline long batch after its first call.
+in-place operand clone and result drop. The timer excludes fixture generation
+and operand clones; the `timed_scope` of each sample states what it covers.
+Both timed arms use the same call count for a unit, calibrated from the
+baseline long batch after its first call.
 
 The witness's per-call count depends on the byte lengths of its argument
 strings through allocator state set before the timed loop. Charter D-61
@@ -336,9 +340,12 @@ recorded timings when the selection grows.
 Every output directory lies outside the tracked tree, and each run log opens
 with the arm digests, configuration and host. The self-test runs by hand with
 `python3 dev/scripts/d37_test.py`. Check the release witnesses with
-`python3 dev/scripts/d37_test.py --dense-release SOURCE`. Supply a retained
-dense arm's alignment directory or the Cargo JSON log of a focused release
-build.
+`python3 dev/scripts/d37_test.py --dense-release SOURCE [SOURCE]`. Supply a
+retained dense arm's alignment directory or the Cargo JSON log of a focused
+release build. The check digests the result of every kind of
+`fieldmatrix_dense` guard cell and fails if two sources differ. It tolerates
+wrong results only from the triangular inverses of a base arm built at
+`FAULTY_INVERSE_BASE`, the revision the script names.
 
 The timed pass appends sample timestamps to the run log.
 

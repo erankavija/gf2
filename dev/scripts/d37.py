@@ -70,6 +70,7 @@ class GfpnCompare(NamedTuple):
     cell: str
     budget: str
 
+    carriers = ("tower", "runtime")
     cargo = ("-p", "gfpn-compare", "--bins")
     binaries = (ARM, FIXTURE, "gfpn-compare")
     release_dir = Path(".")
@@ -83,7 +84,7 @@ class GfpnCompare(NamedTuple):
     def parse(cls, line):
         cell, budget = line.split()
         unit = cls(cell, budget)
-        if unit.twin.budget not in ("one-core", "one-core-tower"):
+        if unit.twin.budget not in ("one-core", *(f"one-core-{c}" for c in cls.carriers)):
             raise ValueError(f"invalid budget: {budget}")
         return unit
 
@@ -112,8 +113,9 @@ class GfpnCompare(NamedTuple):
     def command(self, arm, fx, out, workers, ms):
         cmd = [arm / ARM, "--cell", self.cell, "--fixture", fx, "--out", out,
                "--workers", str(workers), "--min-sample-ms", str(ms)]
-        if self.budget.endswith("-tower"):
-            cmd.extend(["--carrier", "tower"])
+        carrier = self.budget.rpartition("-")[2]
+        if carrier in self.carriers:
+            cmd.extend(["--carrier", carrier])
         return cmd
 
     def sample(self, text, workers, size):
@@ -249,10 +251,10 @@ class Dense(NamedTuple):
     windows = ((1, 3),)
     sample_ms = 500
     count_config = dict(setup_calls=0, short_calls=windows[0][0], long_calls=windows[0][1],
-                        count_scope="process slopes include PLE clone and result drop",
+                        count_scope="process slopes include in-place operand clone and result drop",
                         sample_ms=sample_ms)
-    timed_config = dict(sample_ms=sample_ms,
-                        timed_scope="operation excluding setup, PLE clone and result drop")
+    # Each sample records the scope of its timer, which the witness states.
+    timed_config = dict(sample_ms=sample_ms)
 
     @classmethod
     def parse(cls, line):
@@ -263,10 +265,11 @@ class Dense(NamedTuple):
                 or any(not 0 <= seed < 2**64 for seed in (unit.seed_a, unit.seed_b or 0))):
             raise ValueError(f"invalid dense selection: {line}")
         if harness == cls.binaries[0]:
-            match = re.fullmatch(r"--dense-cell (pluq|rref|invert|fgemm) "
-                                 r"(0x11d|[1-9][0-9]*) ([1-9][0-9]*) --seed ([0-9]+)", arguments)
-            if (not match or match[4] != a or int(match[3]) > 4096
-                    or (match[1] == "fgemm") != (unit.seed_b is not None)):
+            # The witness refuses an operation it does not offer over the field,
+            # and `sample` compares the carrier and the seeds.
+            match = re.fullmatch(r"--dense-cell [a-z-]+ (?:[a-z0-9-]*0x[0-9a-f]+[a-z-]*|[1-9][0-9]*) "
+                                 r"([1-9][0-9]*) --seed ([0-9]+)", arguments)
+            if not match or match[2] != a or int(match[1]) > 4096:
                 raise ValueError(f"invalid dense cell: {line}")
         elif harness == cls.binaries[1]:
             if unit.seed_b is None or not re.fullmatch(
@@ -313,7 +316,7 @@ class Dense(NamedTuple):
         line, = [line for line in text.splitlines() if line.startswith("{")]
         sample = json.loads(line)
         calls = 0 if size == "describe" else size
-        if (sample["inputs"] != self.inputs or sample["workers"] != workers
+        if (sample["inputs"] != self.inputs or not sample["timed_scope"] or sample["workers"] != workers
                 or sample["calls"] != calls or not isinstance(sample["elapsed_ns"], int)
                 or (sample["elapsed_ns"] <= 0 if calls else sample["elapsed_ns"] != 0)
                 or not isinstance(sample["after_first_ns"], int)
@@ -349,7 +352,8 @@ def add_driver(cli):
                      help="unit lines: gfpn-compare CELL BUDGET (default), or "
                           "elimination_perfstat MODE ORDER CALLS [TABLE_BITS TABLE_BYTES], "
                           "or dense TSV with columns " + Dense.header.replace("\t", ", ") + ". "
-                          "Omit the driver name from each line.")
+                          "Omit the driver name from each line. Dense solve cells: seed 1 is "
+                          "checked nonsingular over byte-0x11d at orders 64 and 256.")
 
 
 def units(path, driver=DEFAULT_DRIVER, *, allow_empty=False):
