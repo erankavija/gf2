@@ -139,7 +139,7 @@ def main():
         ["git", "-C", d37.ROOT, "rev-parse", "--verify", "--end-of-options",
          getattr(args, side) + "^{commit}"], text=True).strip() for side in d37.SIDES}
     arms.mkdir(parents=True)
-    env = dict(os.environ, CARGO_POOL="off", CARGO_NET_OFFLINE="true")
+    env = dict(os.environ, CARGO_NET_OFFLINE="true")
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     env.pop("GFPN_OFFGRID_CONFIG", None)
     if args.offgrid:
