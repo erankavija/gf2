@@ -7,7 +7,7 @@ use crate::field::resources::{
     ResourcePolicy::{Ordinary, Prepare, Prohibit},
     TableKind,
 };
-use crate::field::{matrix::FieldMatrix, prove_irreducible, FieldError};
+use crate::field::{factor, factor_with_seed, matrix::FieldMatrix, prove_irreducible, FieldError};
 use crate::gf2m::{Gf2mElement, Gf2mField};
 
 type Poly = FieldPoly<Gf2mElement>;
@@ -149,6 +149,66 @@ fn automatic_interpolation_resolves_every_small_point_count() {
             check_poly(&poly, &winner);
             assert_eq!(poly, expected);
         }
+    }
+}
+
+#[test]
+fn factorization_resolves_every_coefficient_before_arithmetic() {
+    let field = primed();
+    let e = |v| field.element(v);
+    // Two roots, one repeated, and an irreducible quadratic under a unit.
+    let quadratic = (1..256)
+        .map(|c| Poly::new(vec![e(c), e(1), e(1)]))
+        .find(|q| prove_irreducible(q, &e(1)).is_ok())
+        .unwrap();
+    let roots = Poly::from_roots(&[e(2), e(2), e(7)]);
+    let f = (&roots * &quadratic).mul_scalar(&e(9));
+    take_table_observations();
+    let expected = factor(&f).unwrap();
+    assert!(take_table_observations()[TableKind::BinaryLogs].local > 0);
+    assert_eq!(expected.unit, e(9));
+    assert_eq!(expected.factors.len(), 3);
+
+    for policy in [Ordinary, Prohibit] {
+        let winner = field.clone().with_resources(policy).element(5);
+        for place in 0..f.len() {
+            let mixed = Poly::new(
+                f.iter()
+                    .enumerate()
+                    .map(|(i, c)| match i == place {
+                        true => c.rebind_like(&winner),
+                        false => c.clone(),
+                    })
+                    .collect(),
+            );
+            for seed in [None, Some(0), Some(7)] {
+                let result = match seed {
+                    None => factor(&mixed),
+                    Some(seed) => factor_with_seed(&mixed, seed),
+                }
+                .unwrap();
+                let counts = take_table_observations();
+                assert_eq!(counts[TableKind::BinaryLogs], Default::default());
+                if policy == Prohibit {
+                    assert_eq!(counts, Default::default());
+                }
+                assert_eq!(result, expected);
+                check(&result.unit, &winner);
+                for term in &result.factors {
+                    for c in term.polynomial.iter() {
+                        check(c, &winner);
+                    }
+                }
+            }
+        }
+    }
+
+    let foreign = Gf2mField::new(8, 0x11b).with_resources(Prohibit).one();
+    for coefficients in [[foreign.clone(), e(1)], [e(1), foreign]] {
+        assert!(matches!(
+            factor(&Poly::new(coefficients.to_vec())),
+            Err(FieldError::IdentityMismatch { .. })
+        ));
     }
 }
 

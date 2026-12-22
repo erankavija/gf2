@@ -33,9 +33,11 @@ pub struct PolynomialFactorization<F: FiniteField> {
 /// Factors a nonzero polynomial over its coefficient field using seed zero.
 ///
 /// See [factoring a binary BCH generator](../../../gf2_coding/bch/spec/type.BinaryBchCode.html#factoring-the-generator)
-/// for an application. The returned [`PolynomialFactorization`] uses the
-/// leading coefficient's field context. Coefficients must represent a valid
-/// finite field, including a prime characteristic and irreducible moduli.
+/// for an application. Coefficients must represent a valid finite field,
+/// including a prime characteristic and irreducible moduli. Runtime
+/// coefficients of differing policies resolve before any arithmetic, and
+/// every returned element carries the resolved handle (see
+/// [`ResourcePolicy`](super::resources::ResourcePolicy)).
 ///
 /// # Errors
 ///
@@ -80,10 +82,18 @@ pub fn factor_with_seed<F: FieldIdentity>(
     f: &FieldPoly<F>,
     seed: u64,
 ) -> Result<PolynomialFactorization<F>, FieldError> {
-    let unit = f
+    let lead = f
         .leading_coeff()
-        .expect("cannot factor the zero polynomial")
-        .clone();
+        .expect("cannot factor the zero polynomial");
+    f.with_scalar(lead, |f, unit| factor_resolved(f, unit.clone(), seed))
+}
+
+/// Factors `f` with leading coefficient `unit`, both under one policy.
+fn factor_resolved<F: FieldIdentity>(
+    f: &FieldPoly<F>,
+    unit: F,
+    seed: u64,
+) -> Result<PolynomialFactorization<F>, FieldError> {
     let mut factors = Vec::new();
     if f.len() == 1 {
         return Ok(PolynomialFactorization { unit, factors });
