@@ -296,7 +296,7 @@ $p-1$ and $s$ the largest positive width with $k 2^{2s} \le 2^{53}$.
 | Prime field | GEMM route |
 |---|---|
 | $p=2$ | Bitwise field arithmetic |
-| $3 \le p \le 251$ | Byte lanes, with an f32 cascade for wide outputs at 251 by default |
+| $3 \le p \le 251$ | Byte lanes, with an integer panel for skinny outputs at 251 |
 | $251 < p < 2^{16}$ | u16 panel or f64 cascade for wide outputs, with $k_c(p-1)^2 \le 2^{53}$ per cascade chunk |
 | $p=2^{31}-1$ | Mersenne31 row-major strips or transposed dots |
 | Other canonical Mersenne and Proth primes, and `GoldilocksFp` | Canonical field arithmetic |

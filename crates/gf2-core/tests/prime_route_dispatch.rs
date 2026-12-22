@@ -10,6 +10,9 @@ use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::CoreTuning;
 
+/// The fixed medium output width from which ordinary GEMM takes the f64 cascade.
+const MEDIUM_F64_WIDTH: usize = 512;
+
 fn byte_baseline() -> PrimeGemmRoute {
     if gf2_kernels_simd::fp_small::detect().is_some() {
         PrimeGemmRoute::ByteLaneBaseline
@@ -29,16 +32,18 @@ fn executed_route<const Q: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute 
 }
 
 #[test]
-fn gf251_above_the_column_bound_executes_the_reported_cascade() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
-    let (m, k, n) = (4, 64, cols);
-
-    let reported = prime_gemm_route::<251>(m, k, n);
-    assert_eq!(executed_route::<251>(m, k, n), reported);
-    if gf2_kernels_simd::fp_small_f32::detect().is_some() {
-        assert!(reported.is_f32_cascade());
-    } else {
-        assert_eq!(reported, byte_baseline());
+fn gf251_ordinary_products_execute_byte_lanes_at_every_width() {
+    for (m, k, n) in [(4, 64, 511), (4, 64, 512), (4, 64, 1024), (64, 256, 2048)] {
+        assert_eq!(
+            prime_gemm_route::<251>(m, k, n),
+            byte_baseline(),
+            "{m}×{k}×{n}"
+        );
+        assert_eq!(
+            executed_route::<251>(m, k, n),
+            byte_baseline(),
+            "{m}×{k}×{n}"
+        );
     }
 }
 
@@ -60,9 +65,8 @@ fn gf251_rectangles_execute_the_integer_panel_when_it_fits() {
 }
 
 #[test]
-fn gf251_below_the_column_bound_executes_the_reported_baseline() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
-    let (m, k, n) = (4, 64, cols - 1);
+fn gf251_reports_the_lane_width_of_the_executed_baseline() {
+    let (m, k, n) = (4, 64, 511);
 
     let reported = prime_gemm_route::<251>(m, k, n);
     assert_eq!(executed_route::<251>(m, k, n), reported);
@@ -74,9 +78,8 @@ fn gf251_below_the_column_bound_executes_the_reported_baseline() {
 }
 
 #[test]
-fn a_small_prime_below_the_prime_bound_executes_the_reported_baseline() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
-    let (m, k, n) = (4, 64, cols);
+fn a_neighbouring_small_prime_executes_the_reported_baseline() {
+    let (m, k, n) = (4, 64, 512);
 
     let reported = prime_gemm_route::<241>(m, k, n);
     assert_eq!(executed_route::<241>(m, k, n), reported);
@@ -85,7 +88,7 @@ fn a_small_prime_below_the_prime_bound_executes_the_reported_baseline() {
 
 #[test]
 fn a_medium_prime_above_the_column_bound_executes_the_reported_cascade() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols();
+    let cols = MEDIUM_F64_WIDTH;
     let (m, k, n) = (4, 64, cols);
 
     let reported = prime_gemm_route::<65521>(m, k, n);
@@ -95,7 +98,7 @@ fn a_medium_prime_above_the_column_bound_executes_the_reported_cascade() {
 
 #[test]
 fn a_medium_prime_below_the_column_bound_executes_the_reported_baseline() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols();
+    let cols = MEDIUM_F64_WIDTH;
     let (m, k, n) = (4, 64, cols - 1);
 
     let reported = prime_gemm_route::<65521>(m, k, n);

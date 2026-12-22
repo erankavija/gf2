@@ -1,12 +1,13 @@
 //! Route observation for the prime-field GEMM dispatchers in the default
-//! build, where the compile-time `prime_route` family holds the conservative
-//! boundaries. Whether a cascade kernel is registered is a host property, so
-//! each boundary test reads the arm at a reference cell above the bound and
+//! build. Whether a cascade kernel is registered is a host property, so each
+//! boundary test reads the arm at a reference cell above the bound and
 //! asserts against that arm.
 #![cfg(feature = "simd")]
 
 use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
-use gf2_core::tuning::CoreTuning;
+
+/// The fixed medium output width from which ordinary GEMM takes the f64 cascade.
+const MEDIUM_F64_WIDTH: usize = 512;
 
 /// Operand shape held fixed across the boundary walks: the window predicates
 /// take `m` and `k` but select on `P` and `n` alone.
@@ -14,55 +15,28 @@ const M: usize = 64;
 const K: usize = 64;
 
 #[test]
-fn gf251_takes_the_f32_cascade_from_the_conservative_column_bound() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
-    let below = cols
-        .checked_sub(1)
-        .expect("the bound admits a cell below it");
-
-    let at_bound = prime_gemm_route::<251>(M, K, cols);
-    if at_bound.is_f32_cascade() {
-        assert!(prime_gemm_route::<251>(M, K, cols + 1).is_f32_cascade());
-        assert!(
-            !prime_gemm_route::<251>(M, K, below).is_f32_cascade(),
-            "the column bound must exclude the cell below it"
-        );
+fn byte_primes_report_byte_lanes_at_wide_outputs() {
+    let baseline = if gf2_kernels_simd::fp_small::detect().is_some() {
+        PrimeGemmRoute::ByteLaneBaseline
     } else {
-        assert_eq!(
-            prime_gemm_route::<251>(M, K, below),
-            at_bound,
-            "this host registers no f32 cascade kernel, so the dispatcher \
-             takes the same arm on both sides of the column bound"
-        );
-    }
-}
-
-#[test]
-fn small_primes_below_the_conservative_prime_bound_never_take_the_cascade() {
-    let conservative = CoreTuning::CONSERVATIVE;
-    let prime_route = conservative.prime_route();
-    assert!(
-        (242..=251).contains(&prime_route.f32_min_prime()),
-        "the conservative prime_route.f32_min_prime is {}, outside the \
-         (241, 251] window this test brackets; re-pin it against the \
-         in-scope primes adjacent to the new bound",
-        prime_route.f32_min_prime()
-    );
-    let wide = prime_route.f32_min_cols() + 512;
-
-    for route in [
-        prime_gemm_route::<7>(M, K, wide),
-        prime_gemm_route::<31>(M, K, wide),
-        prime_gemm_route::<127>(M, K, wide),
-        prime_gemm_route::<241>(M, K, wide),
-    ] {
-        assert!(!route.is_f32_cascade());
+        PrimeGemmRoute::ScalarByte
+    };
+    for n in [511, 512, 513, 2048] {
+        for route in [
+            prime_gemm_route::<7>(M, K, n),
+            prime_gemm_route::<31>(M, K, n),
+            prime_gemm_route::<127>(M, K, n),
+            prime_gemm_route::<241>(M, K, n),
+            prime_gemm_route::<251>(M, K, n),
+        ] {
+            assert_eq!(route, baseline, "{n} columns");
+        }
     }
 }
 
 #[test]
 fn medium_primes_take_the_f64_cascade_from_the_conservative_column_bound() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols();
+    let cols = MEDIUM_F64_WIDTH;
     let below = cols
         .checked_sub(1)
         .expect("the bound admits a cell below it");
@@ -90,7 +64,7 @@ fn medium_primes_take_the_f64_cascade_from_the_conservative_column_bound() {
 
 #[test]
 fn a_single_row_outside_the_packed_prime_windows_defers() {
-    let wide = CoreTuning::CONSERVATIVE.prime_route().f64_min_cols() + 512;
+    let wide = MEDIUM_F64_WIDTH + 512;
 
     assert_eq!(
         prime_gemm_route::<65537>(1, K, wide),
@@ -101,7 +75,7 @@ fn a_single_row_outside_the_packed_prime_windows_defers() {
 
 #[test]
 fn a_degenerate_shape_reaches_no_dispatcher_arm() {
-    let cols = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
+    let cols = 512;
 
     // Both dispatchers reject `m == 0 || k == 0 || n == 0` before selecting.
     assert_eq!(

@@ -182,12 +182,7 @@ fn products_two_adic<F: OracleField + TwoAdicField>(cases: &[ProductCase]) {
         } else {
             assert_eq!(residues(&a.mul_ntt(&b)), want, "mul_ntt: {ctx}");
         }
-        // `mul_fast` documents a panic when its NTT arm exceeds the limit;
-        // any result it returns is checked.
-        match catch_unwind(AssertUnwindSafe(|| mul_fast(&a, &b))) {
-            Ok(got) => assert_eq!(residues(&got), want, "mul_fast: {ctx}"),
-            Err(_) => assert!(past_limit, "mul_fast panicked within limit: {ctx}"),
-        }
+        assert_eq!(residues(&mul_fast(&a, &b)), want, "mul_fast: {ctx}");
         // A transform shorter than the product folds it cyclically.
         if !c.a.is_empty() && !c.b.is_empty() {
             let n = c.a.len().max(c.b.len()).next_power_of_two();

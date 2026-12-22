@@ -286,14 +286,8 @@ pub enum ProfileField {
     DivRemFastMinLen,
     /// The subproduct-tree length threshold.
     SubproductMinLen,
-    /// The fast interpolation point-count threshold.
-    InterpolateFastMinPoints,
-    /// The simple-transpose block-count ceiling.
-    TransposeSimpleMaxBlocks,
     /// The transpose macro-tile block extent.
     TransposeMacroTileBlocks,
-    /// The structure-of-arrays parallelization length threshold.
-    ParallelMinLen,
     /// The structure-of-arrays parallel chunk length.
     ParallelChunkLen,
     /// Inner columns per M4RM table.
@@ -312,12 +306,8 @@ pub enum ProfileField {
     TrsmBlockedMinDim,
     /// The blocked triangular-solve panel-row extent.
     TrsmPanelRows,
-    /// The minimum dimension for the Winograd GEMM path.
-    WinogradMinDim,
     /// The minimum number of simultaneously runnable panel products.
     PanelParallelMinProducts,
-    /// Output rows per GF(2^8) GEMM task.
-    Gf256GemmRowGrain,
     /// Extra L2 lines per aligned GF(2^8) right operand row.
     Gf256GemmPaddingLines,
     /// The minimum dimension for bit-sliced binary extension products.
@@ -348,20 +338,10 @@ pub enum ProfileField {
     KellerGehrigMinDim,
     /// The minimal-polynomial early-stop confidence margin.
     MinpolyEarlyStopBits,
-    /// The F32 prime-route threshold.
-    F32MinPrime,
-    /// The F32 column-count threshold.
-    F32MinCols,
-    /// The F64 column-count threshold.
-    F64MinCols,
-    /// The k-axis chunk cap of the F32 route.
-    F32KChunkCap,
+    /// The minimum order of resident prime factorization.
+    ResidentMinOrder,
     /// The k-axis chunk cap of the F64 route.
     F64KChunkCap,
-    /// The fixed-coordinate sparse matvec switch.
-    FixedSparseMatvecCoordinates,
-    /// The fixed packed-output decoder switch for sparse matmat.
-    FixedSparseMatmatDecode,
     /// The forward sparse polynomial-convolution switch.
     SparseConvolution,
     /// The whole-operation compiled tower presentation.
@@ -388,10 +368,7 @@ impl ProfileField {
             Self::KaratsubaMaxOutLen => "karatsuba_max_out_len",
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
-            Self::InterpolateFastMinPoints => "interpolate_fast_min_points",
-            Self::TransposeSimpleMaxBlocks => "transpose_simple_max_blocks",
             Self::TransposeMacroTileBlocks => "transpose_macro_tile_blocks",
-            Self::ParallelMinLen => "parallel_min_len",
             Self::ParallelChunkLen => "parallel_chunk_len",
             Self::TableWidth => "table_width",
             Self::TableCount => "table_count",
@@ -401,9 +378,7 @@ impl ProfileField {
             Self::BlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
             Self::TrsmPanelRows => "trsm_panel_rows",
-            Self::WinogradMinDim => "winograd_min_dim",
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
-            Self::Gf256GemmRowGrain => "gf256_gemm_row_grain",
             Self::Gf256GemmPaddingLines => "gf256_gemm_padding_lines",
             Self::SlicedKaratsubaMinOrder => "sliced_karatsuba_min_order",
             Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
@@ -417,13 +392,8 @@ impl ProfileField {
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::KellerGehrigMinDim => "keller_gehrig_min_dim",
             Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
-            Self::F32MinPrime => "f32_min_prime",
-            Self::F32MinCols => "f32_min_cols",
-            Self::F64MinCols => "f64_min_cols",
-            Self::F32KChunkCap => "f32_k_chunk_cap",
+            Self::ResidentMinOrder => "resident_min_order",
             Self::F64KChunkCap => "f64_k_chunk_cap",
-            Self::FixedSparseMatvecCoordinates => "fixed_sparse_matvec_coordinates",
-            Self::FixedSparseMatmatDecode => "fixed_sparse_matmat_decode",
             Self::SparseConvolution => "sparse_convolution",
             Self::TowerFlatRoute => "tower_flat_route",
             Self::SparseMatmulRoute => "sparse_matmul_route",
@@ -629,7 +599,6 @@ pub struct PolynomialSelectors {
     karatsuba_max_out_len: usize,
     div_rem_fast_min_len: usize,
     subproduct_min_len: usize,
-    interpolate_fast_min_points: usize,
 }
 
 impl PolynomialSelectors {
@@ -645,7 +614,6 @@ impl PolynomialSelectors {
         karatsuba_max_out_len: usize,
         div_rem_fast_min_len: usize,
         subproduct_min_len: usize,
-        interpolate_fast_min_points: usize,
     ) -> Result<Self, ProfileError> {
         if karatsuba_min_degree == 0 {
             return Err(out_of_range(
@@ -668,19 +636,11 @@ impl PolynomialSelectors {
                 subproduct_min_len as u64,
             ));
         }
-        if interpolate_fast_min_points == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Polynomial,
-                ProfileField::InterpolateFastMinPoints,
-                interpolate_fast_min_points as u64,
-            ));
-        }
         Ok(Self {
             karatsuba_min_degree,
             karatsuba_max_out_len,
             div_rem_fast_min_len,
             subproduct_min_len,
-            interpolate_fast_min_points,
         })
     }
 
@@ -703,52 +663,42 @@ impl PolynomialSelectors {
     pub fn subproduct_min_len(&self) -> usize {
         self.subproduct_min_len
     }
-
-    /// Returns the minimum point count for fast interpolation.
-    pub fn interpolate_fast_min_points(&self) -> usize {
-        self.interpolate_fast_min_points
-    }
 }
 
 /// Selector values for bit-matrix algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BitMatrixSelectors {
-    transpose_simple_max_blocks: usize,
-    transpose_macro_tile_blocks: usize,
+    transpose_macro_tile_blocks: Option<usize>,
 }
 
 impl BitMatrixSelectors {
     /// Builds a validated bit-matrix selector family.
+    ///
+    /// `transpose_macro_tile_blocks` is the transpose tile edge in 64×64
+    /// blocks; `None` derives it from the first-level data cache, as
+    /// [`crate::matrix::transpose_route`] states.
     ///
     /// # Errors
     ///
     /// Returns [`ProfileError::SelectorOutOfRange`] when
     /// `transpose_macro_tile_blocks` is zero because the macro-tile walk must
     /// advance by at least one block.
-    pub fn try_new(
-        transpose_simple_max_blocks: usize,
-        transpose_macro_tile_blocks: usize,
-    ) -> Result<Self, ProfileError> {
-        if transpose_macro_tile_blocks == 0 {
+    pub fn try_new(transpose_macro_tile_blocks: Option<usize>) -> Result<Self, ProfileError> {
+        if transpose_macro_tile_blocks == Some(0) {
             return Err(out_of_range(
                 ProfileFamily::BitMatrix,
                 ProfileField::TransposeMacroTileBlocks,
-                transpose_macro_tile_blocks as u64,
+                0_u64,
             ));
         }
         Ok(Self {
-            transpose_simple_max_blocks,
             transpose_macro_tile_blocks,
         })
     }
 
-    /// Returns the maximum block count for simple transpose.
-    pub fn transpose_simple_max_blocks(&self) -> usize {
-        self.transpose_simple_max_blocks
-    }
-
-    /// Returns the macro-tile block extent for transpose.
-    pub fn transpose_macro_tile_blocks(&self) -> usize {
+    /// Returns the caller's transpose tile edge in 64×64 blocks, or `None`
+    /// for the cache-derived edge.
+    pub fn transpose_macro_tile_blocks(&self) -> Option<usize> {
         self.transpose_macro_tile_blocks
     }
 }
@@ -756,7 +706,6 @@ impl BitMatrixSelectors {
 /// Selector values for structure-of-arrays batch algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoaBatchSelectors {
-    parallel_min_len: usize,
     parallel_chunk_len: usize,
 }
 
@@ -765,12 +714,9 @@ impl SoaBatchSelectors {
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when
-    /// `parallel_chunk_len` is zero because parallel chunks must advance.
-    pub fn try_new(
-        parallel_min_len: usize,
-        parallel_chunk_len: usize,
-    ) -> Result<Self, ProfileError> {
+    /// Returns [`ProfileError::SelectorOutOfRange`] when `parallel_chunk_len`
+    /// is zero because parallel chunks must advance.
+    pub fn try_new(parallel_chunk_len: usize) -> Result<Self, ProfileError> {
         if parallel_chunk_len == 0 {
             return Err(out_of_range(
                 ProfileFamily::SoaBatch,
@@ -778,15 +724,7 @@ impl SoaBatchSelectors {
                 parallel_chunk_len as u64,
             ));
         }
-        Ok(Self {
-            parallel_min_len,
-            parallel_chunk_len,
-        })
-    }
-
-    /// Returns the minimum batch length for parallel execution.
-    pub fn parallel_min_len(&self) -> usize {
-        self.parallel_min_len
+        Ok(Self { parallel_chunk_len })
     }
 
     /// Returns the parallel batch chunk length.
@@ -1087,7 +1025,7 @@ impl PleSelectors {
     /// [`gf2_kernels_simd::fp_small_ple::PANEL_SCRATCH_COLS`]. Zero leaves
     /// byte primes without the byte panel lane: word elimination splits their
     /// windows recursively, and the resident f64 route of
-    /// [`PrimeRouteSelectors::f64_min_cols`] admits them.
+    /// [`PrimeRouteSelectors::resident_min_order`] admits them.
     pub fn panel_byte_lane_max_cols(&self) -> usize {
         self.panel_byte_lane_max_cols
     }
@@ -1173,29 +1111,6 @@ impl Default for MontgomeryGemm {
     fn default() -> Self {
         Self::STRUCTURAL
     }
-}
-
-/// Route preference for GF(251) GEMM. Format-2 profiles encode the
-/// discriminant as `gemm.gf251_route`. Omission defaults to [`Self::Auto`].
-///
-/// Explicit routes apply to nonempty products when their SIMD kernel is
-/// available. If a requested kernel is unavailable, dispatch tries the
-/// byte-lane baseline and then defers to the portable product.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Gf251GemmRoute {
-    /// Use the f32 cascade within its compile-time window, the AVX2 integer panel
-    /// on admitted skinny shapes, and otherwise the byte baseline.
-    /// [`SkinnyOutputRoute::ForceSkinny`] gives the panel first preference.
-    /// For a fused Schur update, one full column tile also qualifies once two
-    /// complete row tiles can reuse the packed right panel.
-    #[default]
-    Auto = 0,
-    /// Use the tabled f32/FMA cascade at any eligible shape (route A).
-    F32Cascade = 1,
-    /// Use the pure-integer panel kernel at any eligible shape (route C).
-    IntegerPanel = 2,
-    /// Use the byte-lane row-panel baseline at any eligible shape.
-    ByteLaneBaseline = 3,
 }
 
 /// Route preference for an owned product with a skinny output.
@@ -1397,13 +1312,10 @@ fn skinny_output_admission_checks_shape_budget_and_overflow() {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GemmSelectors {
     axpy_fast_path_min_volume: usize,
-    winograd_min_dim: usize,
     panel_parallel_min_products: usize,
     montgomery: MontgomeryGemm,
-    gf251_route: Gf251GemmRoute,
     byte_prime_register_block: bool,
     skinny_output: SkinnyOutputGemm,
-    gf256_gemm_row_grain: Option<NonZeroUsize>,
     gf256_gemm_padding_lines: Option<NonZeroUsize>,
     sliced_karatsuba_min_order: Option<NonZeroUsize>,
     panel_parallel_batch_cap: Option<NonZeroUsize>,
@@ -1416,22 +1328,18 @@ pub struct GemmSelectors {
 }
 
 impl GemmSelectors {
-    /// Sets the AXPY and Winograd thresholds. Both admit every `usize` value.
-    pub fn try_new(
-        axpy_fast_path_min_volume: usize,
-        winograd_min_dim: usize,
-    ) -> Result<Self, ProfileError> {
+    /// Sets the AXPY threshold, which admits every `usize` value.
+    pub fn try_new(axpy_fast_path_min_volume: usize) -> Result<Self, ProfileError> {
         Ok(Self {
             montgomery: MontgomeryGemm::STRUCTURAL,
             axpy_fast_path_min_volume,
-            winograd_min_dim,
             ..CoreSelectors::CONSERVATIVE.gemm
         })
     }
 
     /// Sets the minimum number of products that can run simultaneously before
-    /// panel GEMM uses the caller's pool. Values below two still require two
-    /// independent products and two workers.
+    /// panel GEMM batches them. Values below two behave like two, including
+    /// automatic row scheduling for quadratic Mersenne-31 Karatsuba.
     #[must_use]
     pub fn with_panel_parallel_min_products(mut self, minimum: usize) -> Self {
         self.panel_parallel_min_products = minimum;
@@ -1453,18 +1361,6 @@ impl GemmSelectors {
     /// Returns the wide Montgomery product's backend and packing parameters.
     pub fn montgomery(&self) -> MontgomeryGemm {
         self.montgomery
-    }
-
-    /// Sets the GF(251) product route.
-    #[must_use]
-    pub fn with_gf251_route(mut self, route: Gf251GemmRoute) -> Self {
-        self.gf251_route = route;
-        self
-    }
-
-    /// Returns the configured GF(251) product route.
-    pub fn gf251_route(&self) -> Gf251GemmRoute {
-        self.gf251_route
     }
 
     /// Selects the Montgomery register block for byte primes when no vector
@@ -1500,20 +1396,6 @@ impl GemmSelectors {
     /// Returns the route, admission, and slab overrides for skinny-output products.
     pub fn skinny_output(&self) -> SkinnyOutputGemm {
         self.skinny_output
-    }
-
-    /// Sets the output rows per task for GF(2^8) byte products. With
-    /// `None`, the blocking, shape and pool width determine the grain.
-    /// A single worker or an enclosing base-product batch stays serial.
-    #[must_use]
-    pub fn with_gf256_gemm_row_grain(mut self, rows: Option<NonZeroUsize>) -> Self {
-        self.gf256_gemm_row_grain = rows;
-        self
-    }
-
-    /// Output rows per GF(2^8) GEMM task if explicitly requested.
-    pub fn gf256_gemm_row_grain(&self) -> Option<NonZeroUsize> {
-        self.gf256_gemm_row_grain
     }
 
     /// Requests extra L2 lines per aligned GF(2^8) right operand row.
@@ -1672,11 +1554,6 @@ impl GemmSelectors {
     pub fn axpy_fast_path_min_volume(&self) -> usize {
         self.axpy_fast_path_min_volume
     }
-
-    /// Returns the minimum dimension for the Winograd GEMM path.
-    pub fn winograd_min_dim(&self) -> usize {
-        self.winograd_min_dim
-    }
 }
 
 /// Selector values for characteristic- and minimal-polynomial algorithms.
@@ -1738,40 +1615,26 @@ impl CharpolySelectors {
 /// Selector values for prime-field routes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrimeRouteSelectors {
-    f32_min_prime: usize,
-    f32_min_cols: usize,
-    f64_min_cols: usize,
-    f32_k_chunk_cap: usize,
+    resident_min_order: usize,
     f64_k_chunk_cap: usize,
 }
 
 impl PrimeRouteSelectors {
     /// Builds a validated prime-route selector family.
     ///
-    /// Every `usize` route bound is admissible: zero opens the floating-point
-    /// route to every prime or output width, and a bound above the largest
-    /// supported prime or width closes it.
+    /// Every `usize` order bound is admissible: zero admits every order the
+    /// exactness bound allows, and `usize::MAX` admits none.
     ///
     /// # Errors
     ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when a chunk cap is zero,
-    /// because the k-axis walk must advance, or when `f64_k_chunk_cap` exceeds
+    /// Returns [`ProfileError::SelectorOutOfRange`] when `f64_k_chunk_cap` is
+    /// zero, because the k-axis walk must advance, or when it exceeds
     /// [`gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX`], above which a
     /// chunk's sum leaves the f64 exact-integer range.
     pub fn try_new(
-        f32_min_prime: usize,
-        f32_min_cols: usize,
-        f64_min_cols: usize,
-        f32_k_chunk_cap: usize,
+        resident_min_order: usize,
         f64_k_chunk_cap: usize,
     ) -> Result<Self, ProfileError> {
-        if f32_k_chunk_cap == 0 {
-            return Err(out_of_range(
-                ProfileFamily::PrimeRoute,
-                ProfileField::F32KChunkCap,
-                f32_k_chunk_cap as u64,
-            ));
-        }
         if f64_k_chunk_cap == 0
             || f64_k_chunk_cap > gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP_MAX
         {
@@ -1782,47 +1645,35 @@ impl PrimeRouteSelectors {
             ));
         }
         Ok(Self {
-            f32_min_prime,
-            f32_min_cols,
-            f64_min_cols,
-            f32_k_chunk_cap,
+            resident_min_order,
             f64_k_chunk_cap,
         })
     }
 
-    /// Returns the minimum prime for the F32 route.
-    pub fn f32_min_prime(&self) -> usize {
-        self.f32_min_prime
+    /// Minimum order of resident prime factorization, which keeps the
+    /// factors in f64 panels. PLE, echelon form, RREF, single-RHS solve and
+    /// blocked inverse compare the smaller matrix dimension with this bound.
+    /// The route admits a prime field when `(p-1) + r(p-1)²` stays below 2⁵³
+    /// at that dimension `r`; a byte prime also needs a zero
+    /// [`PleSelectors::panel_byte_lane_max_cols`]. `usize::MAX` selects word
+    /// elimination. The default of four u16 pivot-panel widths
+    /// ([`gf2_kernels_simd::fp_medium_ple::KC_U16`]) gives resident
+    /// elimination two levels of binary splits above the leaf; the selector
+    /// stays under its own exception recorded in `@/issue/767f5dda`.
+    pub fn resident_min_order(&self) -> usize {
+        self.resident_min_order
     }
 
-    /// Returns the minimum F32 route column count.
-    pub fn f32_min_cols(&self) -> usize {
-        self.f32_min_cols
-    }
-
-    /// Minimum f64 product width and resident prime elimination order.
-    /// PLE, echelon form, RREF, single-RHS solve and blocked inverse compare
-    /// the smaller matrix dimension with this bound. The route admits a prime
-    /// field when `(p-1) + r(p-1)²` stays below 2⁵³ at that dimension `r`; a
-    /// byte prime also needs a zero
-    /// [`PleSelectors::panel_byte_lane_max_cols`]. `usize::MAX` selects word elimination.
-    pub fn f64_min_cols(&self) -> usize {
-        self.f64_min_cols
-    }
-
-    /// Returns the k-axis chunk cap of the F32 route.
+    /// Returns the k-axis chunk cap of the f64 cascade.
     ///
-    /// The kernel reduces its accumulators after every
-    /// `min(floor(2^24 / (p-1)²), cap)` steps, so the cap bounds the packed
-    /// B-panel slice one chunk reads.
-    pub fn f32_k_chunk_cap(&self) -> usize {
-        self.f32_k_chunk_cap
-    }
-
-    /// Returns the k-axis chunk cap of the F64 route.
-    ///
-    /// The kernel reduces its accumulators after every `min(k, cap)` steps,
-    /// so the cap bounds the packed B-panel slice one chunk reads.
+    /// The medium-prime ordinary product, fused Schur update and block
+    /// Krylov product pass it to their kernels, and resident prime
+    /// elimination bounds its update chunk by it. A kernel reduces its
+    /// accumulators after every `min(k, cap)` steps, so the cap bounds the
+    /// packed B-panel slice one chunk reads. The default
+    /// [`gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP`] is excepted from the
+    /// structural clause of `@/inv/structural-performance-defaults` under
+    /// `@/issue/767f5dda`; this selector is its override.
     pub fn f64_k_chunk_cap(&self) -> usize {
         self.f64_k_chunk_cap
     }
@@ -1861,8 +1712,6 @@ pub enum TowerFlatRoute {
 pub struct ExtensionFieldSelectors {
     log_table_bytes: usize,
     max_panel_base_products: usize,
-    fixed_sparse_matvec_coordinates: bool,
-    fixed_sparse_matmat_decode: bool,
     sparse_convolution: bool,
     pub(crate) tower_flat_route: TowerFlatRoute,
     sparse_matmul_route: SparseMatmulRoute,
@@ -1874,36 +1723,6 @@ impl ExtensionFieldSelectors {
     pub fn with_tower_flat_route(mut self, route: TowerFlatRoute) -> Self {
         self.tower_flat_route = route;
         self
-    }
-
-    /// Enables automatic fixed-coordinate conversion in forward sparse
-    /// matvec. When disabled, admitted tables use the general codec.
-    /// Profiles encode this switch as 0 or 1 and default to enabled.
-    #[must_use]
-    pub fn with_fixed_sparse_matvec_coordinates(mut self, enabled: bool) -> Self {
-        self.fixed_sparse_matvec_coordinates = enabled;
-        self
-    }
-
-    /// Returns whether forward sparse matvec may use fixed-coordinate
-    /// conversion when the field and table are eligible.
-    pub fn fixed_sparse_matvec_coordinates(&self) -> bool {
-        self.fixed_sparse_matvec_coordinates
-    }
-
-    /// Enables fixed packed-result decoding in admitted sparse matmat tables.
-    /// Unsupported field presentations keep using the general decoder. Profiles
-    /// encode this switch as 0 or 1 and default to enabled.
-    #[must_use]
-    pub fn with_fixed_sparse_matmat_decode(mut self, enabled: bool) -> Self {
-        self.fixed_sparse_matmat_decode = enabled;
-        self
-    }
-
-    /// Returns whether sparse matmat may use fixed packed-result decoding when
-    /// the field and table are eligible.
-    pub fn fixed_sparse_matmat_decode(&self) -> bool {
-        self.fixed_sparse_matmat_decode
     }
 
     /// Enables packed polynomial convolution for eligible CSR rows in forward
@@ -2047,12 +1866,9 @@ impl CoreSelectors {
             simd_min_words: None,
         },
         bit_matrix: BitMatrixSelectors {
-            transpose_simple_max_blocks:
-                crate::matrix::BitMatrix::TRANSPOSE_CACHE_TILE_THRESHOLD_BLOCKS,
-            transpose_macro_tile_blocks: crate::matrix::MACRO_TILE_BLOCKS,
+            transpose_macro_tile_blocks: None,
         },
         soa_batch: SoaBatchSelectors {
-            parallel_min_len: crate::compute::SOA_PARALLEL_MIN_LEN,
             parallel_chunk_len: crate::compute::SOA_PARALLEL_CHUNK_LEN,
         },
         m4rm: M4rmSelectors {
@@ -2079,13 +1895,10 @@ impl CoreSelectors {
         },
         gemm: GemmSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
-            winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,
             montgomery: MontgomeryGemm::STRUCTURAL,
-            gf251_route: Gf251GemmRoute::Auto,
             byte_prime_register_block: false,
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
-            gf256_gemm_row_grain: None,
             gf256_gemm_padding_lines: None,
             sliced_karatsuba_min_order: None,
             panel_parallel_batch_cap: None,
@@ -2106,20 +1919,14 @@ impl CoreSelectors {
             karatsuba_max_out_len: crate::field::poly::NTT_THRESHOLD,
             div_rem_fast_min_len: crate::field::poly::DIV_REM_THRESHOLD,
             subproduct_min_len: crate::field::poly::SUBPRODUCT_THRESHOLD,
-            interpolate_fast_min_points: crate::field::poly_interpolate::INTERPOLATE_THRESHOLD,
         },
         prime_route: PrimeRouteSelectors {
-            f32_min_prime: crate::gfp::simd_ops::N_THRESH_PRIME as usize,
-            f32_min_cols: crate::gfp::simd_ops::F32_MIN_COLS,
-            f64_min_cols: crate::gfp::simd_ops::F64_MIN_COLS,
-            f32_k_chunk_cap: gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP,
+            resident_min_order: 4 * gf2_kernels_simd::fp_medium_ple::KC_U16,
             f64_k_chunk_cap: gf2_kernels_simd::fp_medium_f64::K_CHUNK_CAP,
         },
         extension_field: ExtensionFieldSelectors {
             log_table_bytes: 0,
             max_panel_base_products: 3,
-            fixed_sparse_matvec_coordinates: true,
-            fixed_sparse_matmat_decode: true,
             sparse_convolution: true,
             tower_flat_route: TowerFlatRoute::Auto,
             sparse_matmul_route: SparseMatmulRoute::Auto,
@@ -2302,8 +2109,6 @@ struct CorePresence {
 
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
-    const FIXED_SPARSE_MATVEC_COORDINATES: u128 = 1 << 51;
-    const FIXED_SPARSE_MATMAT_DECODE: u128 = 1 << 52;
     const TOWER_FLAT_ROUTE: u128 = 1 << 66;
     const SPARSE_MATMUL_ROUTE: u128 = 1 << 56;
     const M4RM_TABLE_WIDTH: u128 = 1 << 6;
@@ -2311,7 +2116,6 @@ impl CorePresence {
     const M4RM_ROW_BLOCK: u128 = 1 << 8;
     const M4RM_PARALLEL_MIN_WORKER_BYTES: u128 = 1 << 58;
     const SKINNY_OUTPUT: u128 = 1 << 59;
-    const GF251_ROUTE: u128 = 1 << 60;
     const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
     const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
     const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
@@ -2320,26 +2124,37 @@ impl CorePresence {
     const TRI_BASE_MAX_DIM: u128 = 1 << 17;
     const PANEL_BASE_MAX_COLS: u128 = 1 << 18;
     const SIMD_MIN_WORDS: u128 = 1 << 0;
+    const TRANSPOSE_MACRO_TILE_BLOCKS: u128 = 1 << 3;
     const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
         families: ((1 << 14) - 1) & !(1 << 8),
-        fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1)
-            & !(Self::SIMD_MIN_WORDS | Self::PANEL_BASE_MAX_COLS)
+        fields: ((1 << 51) - 1)
+            & !(Self::SIMD_MIN_WORDS
+                | Self::PANEL_BASE_MAX_COLS
+                | Self::TRANSPOSE_MACRO_TILE_BLOCKS)
             & !((1 << 13) - Self::M4RM_TABLE_WIDTH)
-            & !((1 << 1) | (1 << 23) | (1 << 24) | (1 << 27) | (1 << 39)),
+            & !((1 << 1)
+                | (1 << 2)
+                | (1 << 4)
+                | (1 << 23)
+                | (1 << 24)
+                | (1 << 26)
+                | (1 << 27)
+                | (1 << 33)
+                | (1 << 34)
+                | (1 << 35)
+                | (1 << 37)
+                | (1 << 39)),
     };
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields
-            | Self::FIXED_SPARSE_MATVEC_COORDINATES
-            | Self::FIXED_SPARSE_MATMAT_DECODE
             | Self::SPARSE_MATMUL_ROUTE
             | Self::SPARSE_CONVOLUTION
             | Self::TOWER_FLAT_ROUTE,
         ..Self::CONSERVATIVE
     };
 
-    const GF256_GEMM_ROW_GRAIN: u128 = 1 << 68;
     const GF256_GEMM_PADDING_LINES: u128 = 1 << 69;
     const SLICED_KARATSUBA_MIN_ORDER: u128 = 1 << 70;
     const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
@@ -2357,8 +2172,8 @@ impl CorePresence {
         if selectors.bit_backend.simd_min_words.is_some() {
             presence.fields |= Self::SIMD_MIN_WORDS;
         }
-        if gemm.gf256_gemm_row_grain.is_some() {
-            presence.fields |= Self::GF256_GEMM_ROW_GRAIN;
+        if selectors.bit_matrix.transpose_macro_tile_blocks.is_some() {
+            presence.fields |= Self::TRANSPOSE_MACRO_TILE_BLOCKS;
         }
         if gemm.gf256_gemm_padding_lines.is_some() {
             presence.fields |= Self::GF256_GEMM_PADDING_LINES;
@@ -2389,9 +2204,6 @@ impl CorePresence {
         }
         if !gemm.skinny_output.is_structural() {
             presence.fields |= Self::SKINNY_OUTPUT;
-        }
-        if !matches!(gemm.gf251_route, Gf251GemmRoute::Auto) {
-            presence.fields |= Self::GF251_ROUTE;
         }
         if gemm.byte_prime_register_block {
             presence.fields |= Self::BYTE_PRIME_REGISTER_BLOCK;
@@ -2578,28 +2390,10 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         let bit_backend =
             BitBackendSelectors::try_new(section_optional(bit_backend.simd_min_words)?)
                 .map_err(core_section_error)?;
-        let bit_matrix = BitMatrixSelectors::try_new(
-            section_optional(bit_matrix.transpose_simple_max_blocks)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .bit_matrix
-                    .transpose_simple_max_blocks,
-            ),
-            section_optional(bit_matrix.transpose_macro_tile_blocks)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .bit_matrix
-                    .transpose_macro_tile_blocks,
-            ),
-        )
-        .map_err(core_section_error)?;
+        let bit_matrix =
+            BitMatrixSelectors::try_new(section_optional(bit_matrix.transpose_macro_tile_blocks)?)
+                .map_err(core_section_error)?;
         let soa_batch = SoaBatchSelectors::try_new(
-            section_optional(soa_batch.parallel_min_len)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .soa_batch
-                    .parallel_min_len,
-            ),
             section_optional(soa_batch.parallel_chunk_len)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2708,8 +2502,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .gemm
                     .axpy_fast_path_min_volume,
             ),
-            section_optional(gemm.winograd_min_dim)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.gemm.winograd_min_dim),
         )
         .map_err(core_section_error)?
         .with_panel_parallel_min_products(
@@ -2739,19 +2531,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             digit_width: section_optional(gemm.montgomery_digit_width)?
                 .and_then(std::num::NonZeroU32::new),
         })
-        .with_gf251_route(match section_optional(gemm.gf251_route)?.unwrap_or(0) {
-            0 => Gf251GemmRoute::Auto,
-            1 => Gf251GemmRoute::F32Cascade,
-            2 => Gf251GemmRoute::IntegerPanel,
-            3 => Gf251GemmRoute::ByteLaneBaseline,
-            value => {
-                return Err(SectionError::SelectorOutOfRange {
-                    family: "gemm",
-                    field: "gf251_route",
-                    value,
-                });
-            }
-        })
         .with_byte_prime_register_block(
             section_optional(gemm.byte_prime_register_block)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.byte_prime_register_block),
@@ -2777,10 +2556,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             slab_bytes: section_optional(gemm.skinny_output_slab_bytes)?
                 .and_then(NonZeroUsize::new),
         })
-        .with_gf256_gemm_row_grain(positive(
-            gemm.gf256_gemm_row_grain,
-            ProfileField::Gf256GemmRowGrain,
-        )?)
         .with_gf256_gemm_padding_lines(positive(
             gemm.gf256_gemm_padding_lines,
             ProfileField::Gf256GemmPaddingLines,
@@ -2849,26 +2624,14 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .polynomial
                     .subproduct_min_len,
             ),
-            section_optional(polynomial.interpolate_fast_min_points)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .polynomial
-                    .interpolate_fast_min_points,
-            ),
         )
         .map_err(core_section_error)?;
         let prime_route = PrimeRouteSelectors::try_new(
-            section_optional(prime_route.f32_min_prime)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.prime_route.f32_min_prime),
-            section_optional(prime_route.f32_min_cols)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.prime_route.f32_min_cols),
-            section_optional(prime_route.f64_min_cols)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.prime_route.f64_min_cols),
-            section_optional(prime_route.f32_k_chunk_cap)?.unwrap_or(
+            section_optional(prime_route.resident_min_order)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
                     .prime_route
-                    .f32_k_chunk_cap,
+                    .resident_min_order,
             ),
             section_optional(prime_route.f64_k_chunk_cap)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2887,42 +2650,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                         .extension_field
                         .max_panel_base_products,
                 ),
-            fixed_sparse_matvec_coordinates: match section_optional(
-                extension_field.fixed_sparse_matvec_coordinates,
-            )? {
-                None => {
-                    CoreSelectors::CONSERVATIVE
-                        .extension_field
-                        .fixed_sparse_matvec_coordinates
-                }
-                Some(0) => false,
-                Some(1) => true,
-                Some(value) => {
-                    return Err(core_section_error(out_of_range(
-                        ProfileFamily::ExtensionField,
-                        ProfileField::FixedSparseMatvecCoordinates,
-                        value,
-                    )));
-                }
-            },
-            fixed_sparse_matmat_decode: match section_optional(
-                extension_field.fixed_sparse_matmat_decode,
-            )? {
-                None => {
-                    CoreSelectors::CONSERVATIVE
-                        .extension_field
-                        .fixed_sparse_matmat_decode
-                }
-                Some(0) => false,
-                Some(1) => true,
-                Some(value) => {
-                    return Err(core_section_error(out_of_range(
-                        ProfileFamily::ExtensionField,
-                        ProfileField::FixedSparseMatmatDecode,
-                        value,
-                    )));
-                }
-            },
             sparse_convolution: match section_optional(extension_field.sparse_convolution)? {
                 None => {
                     CoreSelectors::CONSERVATIVE
@@ -3060,15 +2787,12 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     family!(
         bit_matrix,
         1 << 1,
-        [
-            transpose_simple_max_blocks => 1 << 2,
-            transpose_macro_tile_blocks => 1 << 3,
-        ]
+        [transpose_macro_tile_blocks => CorePresence::TRANSPOSE_MACRO_TILE_BLOCKS]
     );
     family!(
         soa_batch,
         1 << 2,
-        [parallel_min_len => 1 << 4, parallel_chunk_len => 1 << 5]
+        [parallel_chunk_len => 1 << 5]
     );
     family!(
         m4rm,
@@ -3110,14 +2834,12 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         1 << 7,
         [
             axpy_fast_path_min_volume => 1 << 25,
-            winograd_min_dim => 1 << 26,
             panel_parallel_min_products => 1 << 44,
             montgomery_route => 1 << 46,
             montgomery_tile => 1 << 47,
             montgomery_min_operand_bytes => 1 << 48,
             montgomery_panel_group => 1 << 49,
             montgomery_digit_width => 1 << 50,
-            gf256_gemm_row_grain => CorePresence::GF256_GEMM_ROW_GRAIN,
             gf256_gemm_padding_lines => CorePresence::GF256_GEMM_PADDING_LINES,
             sliced_karatsuba_min_order => CorePresence::SLICED_KARATSUBA_MIN_ORDER,
             panel_parallel_batch_cap => CorePresence::PANEL_PARALLEL_BATCH_CAP,
@@ -3127,7 +2849,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             transpose_tile_bytes => CorePresence::TRANSPOSE_TILE_BYTES,
             byte_row_panel_cols => CorePresence::BYTE_ROW_PANEL_COLS,
             panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
-            gf251_route => CorePresence::GF251_ROUTE,
             byte_prime_register_block => CorePresence::BYTE_PRIME_REGISTER_BLOCK,
             skinny_output_route => CorePresence::SKINNY_OUTPUT,
             skinny_output_min_rows => CorePresence::SKINNY_OUTPUT,
@@ -3155,17 +2876,13 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             karatsuba_max_out_len => 1 << 30,
             div_rem_fast_min_len => 1 << 31,
             subproduct_min_len => 1 << 32,
-            interpolate_fast_min_points => 1 << 33,
         ]
     );
     family!(
         prime_route,
         1 << 11,
         [
-            f32_min_prime => 1 << 34,
-            f32_min_cols => 1 << 35,
-            f64_min_cols => 1 << 36,
-            f32_k_chunk_cap => 1 << 37,
+            resident_min_order => 1 << 36,
             f64_k_chunk_cap => 1 << 38,
         ]
     );
@@ -3175,8 +2892,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         [
             log_table_bytes => 1 << 43,
             max_panel_base_products => 1 << 45,
-            fixed_sparse_matvec_coordinates => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES,
-            fixed_sparse_matmat_decode => CorePresence::FIXED_SPARSE_MATMAT_DECODE,
             sparse_convolution => CorePresence::SPARSE_CONVOLUTION,
             tower_flat_route => CorePresence::TOWER_FLAT_ROUTE,
             sparse_matmul_route => CorePresence::SPARSE_MATMUL_ROUTE,
@@ -3223,15 +2938,13 @@ fn encode_core_body(
         "bit_matrix",
         1 << 1,
         [
-            "transpose_simple_max_blocks" => 1 << 2 => selectors.bit_matrix.transpose_simple_max_blocks,
-            "transpose_macro_tile_blocks" => 1 << 3 => selectors.bit_matrix.transpose_macro_tile_blocks,
+            "transpose_macro_tile_blocks" => CorePresence::TRANSPOSE_MACRO_TILE_BLOCKS => selectors.bit_matrix.transpose_macro_tile_blocks.expect("declared transpose tile"),
         ]
     );
     family!(
         "soa_batch",
         1 << 2,
         [
-            "parallel_min_len" => 1 << 4 => selectors.soa_batch.parallel_min_len,
             "parallel_chunk_len" => 1 << 5 => selectors.soa_batch.parallel_chunk_len,
         ]
     );
@@ -3278,14 +2991,12 @@ fn encode_core_body(
         1 << 7,
         [
             "axpy_fast_path_min_volume" => 1 << 25 => selectors.gemm.axpy_fast_path_min_volume,
-            "winograd_min_dim" => 1 << 26 => selectors.gemm.winograd_min_dim,
             "panel_parallel_min_products" => 1 << 44 => selectors.gemm.panel_parallel_min_products,
             "montgomery_route" => 1 << 46 => selectors.gemm.montgomery.route as usize,
             "montgomery_tile" => 1 << 47 => selectors.gemm.montgomery.tile as usize,
             "montgomery_min_operand_bytes" => 1 << 48 => selectors.gemm.montgomery.min_operand_bytes.map_or(0, std::num::NonZeroUsize::get),
             "montgomery_panel_group" => 1 << 49 => selectors.gemm.montgomery.panel_group.map_or(0, std::num::NonZeroUsize::get),
             "montgomery_digit_width" => 1 << 50 => selectors.gemm.montgomery.digit_width.map_or(0, |v| v.get() as usize),
-            "gf256_gemm_row_grain" => CorePresence::GF256_GEMM_ROW_GRAIN => selectors.gemm.gf256_gemm_row_grain.expect("declared rows"),
             "gf256_gemm_padding_lines" => CorePresence::GF256_GEMM_PADDING_LINES => selectors.gemm.gf256_gemm_padding_lines.expect("declared lines"),
             "sliced_karatsuba_min_order" => CorePresence::SLICED_KARATSUBA_MIN_ORDER => selectors.gemm.sliced_karatsuba_min_order.expect("declared minimum order"),
             "panel_parallel_batch_cap" => CorePresence::PANEL_PARALLEL_BATCH_CAP => selectors.gemm.panel_parallel_batch_cap.expect("declared batch cap"),
@@ -3295,7 +3006,6 @@ fn encode_core_body(
             "transpose_tile_bytes" => CorePresence::TRANSPOSE_TILE_BYTES => selectors.gemm.transpose_tile_bytes.expect("declared transpose tile width"),
             "byte_row_panel_cols" => CorePresence::BYTE_ROW_PANEL_COLS => selectors.gemm.byte_row_panel_cols.expect("declared byte row-panel width").get(),
             "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
-            "gf251_route" => CorePresence::GF251_ROUTE => selectors.gemm.gf251_route as usize,
             "byte_prime_register_block" => CorePresence::BYTE_PRIME_REGISTER_BLOCK => selectors.gemm.byte_prime_register_block,
             "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
             "skinny_output_min_rows" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_rows.map_or(0, NonZeroUsize::get),
@@ -3323,17 +3033,13 @@ fn encode_core_body(
             "karatsuba_max_out_len" => 1 << 30 => selectors.polynomial.karatsuba_max_out_len,
             "div_rem_fast_min_len" => 1 << 31 => selectors.polynomial.div_rem_fast_min_len,
             "subproduct_min_len" => 1 << 32 => selectors.polynomial.subproduct_min_len,
-            "interpolate_fast_min_points" => 1 << 33 => selectors.polynomial.interpolate_fast_min_points,
         ]
     );
     family!(
         "prime_route",
         1 << 11,
         [
-            "f32_min_prime" => 1 << 34 => selectors.prime_route.f32_min_prime,
-            "f32_min_cols" => 1 << 35 => selectors.prime_route.f32_min_cols,
-            "f64_min_cols" => 1 << 36 => selectors.prime_route.f64_min_cols,
-            "f32_k_chunk_cap" => 1 << 37 => selectors.prime_route.f32_k_chunk_cap,
+            "resident_min_order" => 1 << 36 => selectors.prime_route.resident_min_order,
             "f64_k_chunk_cap" => 1 << 38 => selectors.prime_route.f64_k_chunk_cap,
         ]
     );
@@ -3343,10 +3049,6 @@ fn encode_core_body(
         [
             "log_table_bytes" => 1 << 43 => selectors.extension_field.log_table_bytes,
             "max_panel_base_products" => 1 << 45 => selectors.extension_field.max_panel_base_products,
-            "fixed_sparse_matvec_coordinates" => CorePresence::FIXED_SPARSE_MATVEC_COORDINATES
-                => usize::from(selectors.extension_field.fixed_sparse_matvec_coordinates),
-            "fixed_sparse_matmat_decode" => CorePresence::FIXED_SPARSE_MATMAT_DECODE
-                => usize::from(selectors.extension_field.fixed_sparse_matmat_decode),
             "sparse_convolution" => CorePresence::SPARSE_CONVOLUTION => usize::from(selectors.extension_field.sparse_convolution),
             "tower_flat_route" => CorePresence::TOWER_FLAT_ROUTE => selectors.extension_field.tower_flat_route as usize,
             "sparse_matmul_route" => CorePresence::SPARSE_MATMUL_ROUTE
@@ -3517,7 +3219,6 @@ struct JsonBitBackend {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonBitMatrix {
-    transpose_simple_max_blocks: Present<usize>,
     transpose_macro_tile_blocks: Present<usize>,
 }
 
@@ -3525,7 +3226,6 @@ struct JsonBitMatrix {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonSoaBatch {
-    parallel_min_len: Present<usize>,
     parallel_chunk_len: Present<usize>,
 }
 
@@ -3572,7 +3272,6 @@ struct JsonPle {
 #[serde(default, deny_unknown_fields)]
 struct JsonGemm {
     axpy_fast_path_min_volume: Present<usize>,
-    winograd_min_dim: Present<usize>,
     panel_parallel_min_products: Present<usize>,
     montgomery_route: Present<usize>,
     montgomery_tile: Present<usize>,
@@ -3580,7 +3279,6 @@ struct JsonGemm {
     montgomery_min_operand_bytes: Present<usize>,
     montgomery_panel_group: Present<usize>,
     montgomery_digit_width: Present<u32>,
-    gf256_gemm_row_grain: Present<usize>,
     gf256_gemm_padding_lines: Present<usize>,
     sliced_karatsuba_min_order: Present<usize>,
     panel_parallel_batch_cap: Present<usize>,
@@ -3590,7 +3288,6 @@ struct JsonGemm {
     transpose_tile_bytes: Present<usize>,
     byte_row_panel_cols: Present<usize>,
     panel_signed_owned_finish: Present<bool>,
-    gf251_route: Present<u64>,
     byte_prime_register_block: Present<bool>,
     skinny_output_route: Present<u64>,
     skinny_output_min_rows: Present<usize>,
@@ -3618,17 +3315,13 @@ struct JsonPolynomial {
     karatsuba_max_out_len: Present<usize>,
     div_rem_fast_min_len: Present<usize>,
     subproduct_min_len: Present<usize>,
-    interpolate_fast_min_points: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonPrimeRoute {
-    f32_min_prime: Present<usize>,
-    f32_min_cols: Present<usize>,
-    f64_min_cols: Present<usize>,
-    f32_k_chunk_cap: Present<usize>,
+    resident_min_order: Present<usize>,
     f64_k_chunk_cap: Present<usize>,
 }
 
@@ -3638,8 +3331,6 @@ struct JsonPrimeRoute {
 struct JsonExtensionField {
     log_table_bytes: Present<usize>,
     max_panel_base_products: Present<usize>,
-    fixed_sparse_matvec_coordinates: Present<u64>,
-    fixed_sparse_matmat_decode: Present<u64>,
     sparse_convolution: Present<u64>,
     tower_flat_route: Present<u64>,
     sparse_matmul_route: Present<u64>,

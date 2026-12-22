@@ -820,6 +820,13 @@ impl<'a, F: FiniteField> SubAssign<&'a FieldPoly<F>> for FieldPoly<F> {
 /// schoolbook algorithm; at or above it both operands recurse through
 /// Karatsuba. [`crate::tuning::CoreTuning::CONSERVATIVE`] consumes this
 /// constant.
+///
+/// The value is an owner-named exception to the structural clause of
+/// @/inv/structural-performance-defaults: operation counts place the
+/// crossover near degree 11, while in @/issue/389aa4de schoolbook wins at
+/// degree 8, the arms tie at 16 and Karatsuba wins from 31. Evidence:
+/// the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
+/// on host fraktaali, one field and one host.
 pub const KARATSUBA_THRESHOLD: usize = 32;
 
 /// The selected arm of the [`FieldPoly::mul`] schoolbook/Karatsuba
@@ -872,6 +879,12 @@ fn mul_route_resolved(
 /// [`FieldPoly::eval_batch`] (`O(n · k)` naive Horner); at or above
 /// the threshold it pays for the subproduct tree build and top-down
 /// reduction.
+///
+/// The value is an owner-named exception to the structural clause of
+/// @/inv/structural-performance-defaults: the tree's operation count never
+/// falls below Horner's, while in @/issue/389aa4de the tree wins from 512
+/// points. Evidence: the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
+/// on host fraktaali, one field and one host.
 pub const SUBPRODUCT_THRESHOLD: usize = 4096;
 
 /// The selected arm of batch evaluation dispatch.
@@ -1262,7 +1275,14 @@ impl<'b, F: FiniteField> Mul<&'b FieldPoly<F>> for &FieldPoly<F> {
 /// active profile value, [`mul_fast`] routes through [`FieldPoly::mul_ntt`];
 /// at or below it, through the schoolbook / Karatsuba dispatch.
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`] consumes this constant.
-pub const NTT_THRESHOLD: usize = 128;
+///
+/// The value is an owner-named exception to the structural clause of
+/// @/inv/structural-performance-defaults: the measured crossover is not
+/// monotone in the output length. Karatsuba wins at 191, the arms tie at
+/// 255, Karatsuba wins at 383 and the transform wins from 511. Evidence:
+/// the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
+/// on host fraktaali, one field and one host.
+pub const NTT_THRESHOLD: usize = 383;
 
 /// The selected arm of the [`mul_fast`] Karatsuba/NTT dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1276,7 +1296,8 @@ pub enum MulFastRoute {
 /// Reports the arm selected by [`mul_fast`] for a product output length.
 ///
 /// The comparison uses the active `polynomial.karatsuba_max_out_len()`
-/// profile value.
+/// profile value. A selected NTT arm whose padded transform exceeds the
+/// field's limit runs the Karatsuba arm instead; see [`mul_fast`].
 #[must_use]
 pub fn mul_fast_route(out_len: usize) -> MulFastRoute {
     mul_fast_route_resolved(
@@ -1363,17 +1384,16 @@ impl<F: TwoAdicField> FieldPoly<F> {
 /// nightly `specialization` feature, so NTT dispatch is this separate free
 /// function. An output length at or below the active
 /// `polynomial.karatsuba_max_out_len()` profile value uses the dispatcher of
-/// [`FieldPoly::mul`]; a longer one uses [`FieldPoly::mul_ntt`].
-///
-/// # Panics
-///
-/// Panics if the NTT arm is selected and the transform length exceeds
-/// `2^F::TWO_ADICITY`.
+/// [`FieldPoly::mul`]; a longer one uses [`FieldPoly::mul_ntt`] when the
+/// padded transform `N = next_power_of_two(n + m - 1)` fits
+/// `2^F::TWO_ADICITY`, and the dispatcher of [`FieldPoly::mul`] otherwise,
+/// so every product succeeds (@/inv/ergonomic-defaults). Call
+/// [`FieldPoly::mul_ntt`] to require the transform.
 ///
 /// # Complexity
 ///
-/// `O(n · m)` field multiplications at or below the active profile value
-/// and `O(N log N)` above, where `N = next_power_of_two(n + m - 1)`.
+/// `O(N log N)` field multiplications on the NTT arm; the dispatcher of
+/// [`FieldPoly::mul`] otherwise.
 pub fn mul_fast<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
     if a.is_zero() || b.is_zero() {
         return FieldPoly { coeffs: Vec::new() };
@@ -1382,28 +1402,17 @@ pub fn mul_fast<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPol
     let polynomial = tuning.polynomial();
     let out_len = a.coeffs.len() + b.coeffs.len() - 1;
     match mul_fast_route_resolved(polynomial.karatsuba_max_out_len(), out_len) {
-        MulFastRoute::Karatsuba => {
-            mul_dispatch(&a.coeffs, &b.coeffs, polynomial.karatsuba_min_degree())
-        }
-        MulFastRoute::Ntt => a.mul_ntt(b),
+        MulFastRoute::Ntt if transform_fits::<F>(out_len) => a.mul_ntt(b),
+        _ => mul_dispatch(&a.coeffs, &b.coeffs, polynomial.karatsuba_min_degree()),
     }
 }
 
-// Newton products can exceed the field's transform limit even when the
-// requested precision fits. Check each full product before truncation.
-fn mul_newton<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
-    if a.is_zero() || b.is_zero() {
-        return FieldPoly { coeffs: Vec::new() };
-    }
-    let out_len = a.len() + b.len() - 1;
-    if out_len
+/// Whether the radix-2 transform of a product of `out_len` coefficients fits
+/// `2^F::TWO_ADICITY`, the eligibility condition [`FieldPoly::mul_ntt`] asserts.
+fn transform_fits<F: TwoAdicField>(out_len: usize) -> bool {
+    out_len
         .checked_next_power_of_two()
         .is_some_and(|n| n.trailing_zeros() <= F::TWO_ADICITY)
-    {
-        mul_fast(a, b)
-    } else {
-        a.mul(b)
-    }
 }
 
 /// Conservative default for `polynomial.div_rem_fast_min_len()` in the active
@@ -1414,6 +1423,12 @@ fn mul_newton<F: TwoAdicField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<
 /// When either operand has fewer coefficients than the active profile value,
 /// [`FieldPoly::div_rem_auto`] uses the schoolbook implementation; otherwise
 /// the Newton-iteration path.
+///
+/// The value is an owner-named exception to the structural clause of
+/// @/inv/structural-performance-defaults: the Newton cost inherits the
+/// measured multiplication crossovers, and in @/issue/389aa4de long division
+/// wins at 512 coefficients. Evidence: the @/issue/389aa4de and @/issue/eaae1b56 calibrations on `Fp<65537>`
+/// on host fraktaali, one field and one host.
 pub const DIV_REM_THRESHOLD: usize = 2048;
 
 /// The selected arm of the [`FieldPoly::div_rem_auto`] dispatcher.
@@ -1453,8 +1468,9 @@ impl<F: TwoAdicField> FieldPoly<F> {
     /// ```
     ///
     /// so after `⌈log₂ k⌉` steps the precision reaches `k`. The products are
-    /// truncated to the current precision. Each uses [`mul_fast`] when its
-    /// padded transform fits the field and [`FieldPoly::mul`] otherwise.
+    /// truncated to the current precision and use [`mul_fast`], which falls
+    /// back to the dispatcher of [`FieldPoly::mul`] past the field's transform
+    /// limit.
     /// `k == 0` returns the zero polynomial.
     ///
     /// # Panics
@@ -1503,7 +1519,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
             let f_trunc = truncate_to_len(self, next_prec);
 
             // h = self · g   mod x^{next_prec}
-            let fg = mul_newton(&f_trunc, &g);
+            let fg = mul_fast(&f_trunc, &g);
             let h = truncate_to_len(&fg, next_prec);
 
             // r = 2 − h   mod x^{next_prec}
@@ -1516,7 +1532,7 @@ impl<F: TwoAdicField> FieldPoly<F> {
             let r = FieldPoly::new(r_coeffs);
 
             // g ← g · r   mod x^{next_prec}
-            let gr = mul_newton(&g, &r);
+            let gr = mul_fast(&g, &r);
             g = truncate_to_len(&gr, next_prec);
 
             prec = next_prec;
@@ -1596,14 +1612,14 @@ impl<F: TwoAdicField> FieldPoly<F> {
         let rev_dividend = reverse_poly(self);
         let rev_dividend_trunc = truncate_to_len(&rev_dividend, k + 1);
 
-        let prod = mul_newton(&rev_dividend_trunc, &rev_inv);
+        let prod = mul_fast(&rev_dividend_trunc, &rev_inv);
         let rev_quotient = truncate_to_len(&prod, k + 1);
 
         // Pad to length k + 1 before reversing so the quotient coefficients
         // land at their ascending-degree positions.
         let quotient = reverse_poly_padded(&rev_quotient, k + 1);
 
-        let dq = mul_newton(divisor, &quotient);
+        let dq = mul_fast(divisor, &quotient);
         let remainder = self - &dq;
 
         (quotient, remainder)

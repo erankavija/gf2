@@ -292,8 +292,7 @@ pub(crate) mod simd {
     /// (`@/citation/GotoGeijn2008`, `@/citation/VanZee2015`) for `P ≤ 251`,
     /// if any.
     ///
-    /// GF(251) GEMM dispatch selects it when the installed route preference is
-    /// [`crate::tuning::Gf251GemmRoute::IntegerPanel`].
+    /// GF(251) GEMM dispatch selects it on admitted skinny outputs.
     ///
     /// Returns `None` on non-AVX2 hardware.
     #[inline]

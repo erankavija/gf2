@@ -1532,10 +1532,9 @@ def dense_release(source):
     run(dense, "--d37", "1", *args, status=3)
     run(dense, "--d37", "1", *args, "--seed", "2", status=2)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
-    for name in ("GF2_DENSE_COMPARE_GF256", "GF2_GF251_ROUTE_A", "GF2_GF251_ROUTE_C"):
-        with patch.dict(env, {name: "1"}):
-            run(dense, "--d37", "describe", *args, status=2)
-            run(gemm, "--d37", "describe", *product.arguments.split(), status=2)
+    with patch.dict(env, {"GF2_DENSE_COMPARE_GF256": "1"}):
+        run(dense, "--d37", "describe", *args, status=2)
+        run(gemm, "--d37", "describe", *product.arguments.split(), status=2)
     print(f"Dense release checks passed on {len(field_ids)} field registrations and the dense CLI.")
 
 

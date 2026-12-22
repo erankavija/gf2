@@ -32,9 +32,6 @@ use gf2_core::field::poly::{
     batch_evaluate_auto_route, div_rem_auto_route, mul_fast, mul_fast_route, mul_route,
     BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulFastRoute, MulRoute,
 };
-use gf2_core::field::poly_interpolate::{
-    interpolate_auto, interpolate_auto_two_adic, interpolate_route, InterpolateRoute,
-};
 use gf2_core::field::triangular::{
     last_effective_triangular_route, triangular_route, TriangularRoute,
 };
@@ -42,14 +39,10 @@ use gf2_core::field::triangular::{
     last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
 };
 use gf2_core::field::triangular::{trsm_route, TrsmRoute};
-use gf2_core::field::winograd::{
-    gemm_winograd, gemm_winograd_observed, winograd_route, WinogradRoute,
-};
 use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{BatchExtField, ExtConfig};
 use gf2_core::kernels::Backend;
-use gf2_core::matrix::{transpose_route, TransposeRoute};
 use gf2_core::rng::Lcg;
 use gf2_core::test_scratch::scratch;
 use gf2_core::tuning;
@@ -200,9 +193,6 @@ const FRESH_RESULT_PREFIX: &str = tuning_campaign_support::transport::FRESH_RESU
 const CHILD_OBSERVATION_PREFIX: &str = "GF2_TUNING_CHILD_OBSERVATION=";
 #[cfg(test)]
 #[allow(dead_code)]
-const INTERPOLATION_RECONCILIATION_PREFIX: &str = "GF2_TUNING_INTERPOLATION=";
-#[cfg(test)]
-#[allow(dead_code)]
 const SAMPLE_PREFIX: &str = "GF2_TUNING_SAMPLES=";
 #[cfg(test)]
 #[allow(dead_code)]
@@ -218,13 +208,13 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 43;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 33;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 306;
+const EXPECTED_GRID_ARM_CELLS: usize = 216;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_PROBE_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS;
@@ -249,19 +239,6 @@ const SEED_ROLE_DIVISOR: u64 = 0xE;
 const SEED_ROLE_EVAL_POLY: u64 = 0xC;
 const SEED_ROLE_EVAL_POINTS: u64 = 0xF;
 const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
-    (
-        CalibratedField::TransposeSimpleMaxBlocks,
-        &[("matrix", 0x100)],
-    ),
-    (
-        CalibratedField::SoaParallelMinLen,
-        &[
-            ("quadratic_lhs", 0x200),
-            ("quadratic_rhs", 0x201),
-            ("cubic_lhs", 0x202),
-            ("cubic_rhs", 0x203),
-        ],
-    ),
     (
         CalibratedField::DenseInverseM4riMinDim,
         &[("unit_lower", 0x400), ("unit_upper", 0x401)],
@@ -289,14 +266,6 @@ const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
     (
         CalibratedField::GemmAxpyFastPathMinVolume,
         &[("lhs", 0x900), ("rhs", 0x901)],
-    ),
-    (
-        CalibratedField::InterpolateFastMinPoints,
-        &[("coefficients", 0xa00), ("point_offset", 0xa01)],
-    ),
-    (
-        CalibratedField::WinogradMinDim,
-        &[("lhs", 0xd00), ("rhs", 0xd01)],
     ),
     (
         CalibratedField::TriangularBaseCaseMaxDim,
@@ -329,11 +298,6 @@ const FORCED_ARM_PROFILE_ID: &str = "calibration-forced-arm";
 /// arithmetic.
 type F = Fp<65537>;
 
-const MERSENNE_61: u64 = (1u64 << 61) - 1;
-
-/// Keep the GEMM extent probe on the production per-cell tiled bodies.
-type GemmF = Fp<MERSENNE_61>;
-
 /// The Mersenne-31 prime of the seam threshold fields' recorded provenance.
 const MERSENNE_31: u64 = 2_147_483_647;
 
@@ -356,36 +320,28 @@ enum CalibratedField {
     KaratsubaMaxOutLen,
     DivRemFastMinLen,
     SubproductMinLen,
-    TransposeSimpleMaxBlocks,
-    SoaParallelMinLen,
     DenseInverseM4riMinDim,
     DenseInverseBlockedMinDim,
     TrsmBlockedMinDim,
     PlePanelBaseMaxCols,
     PleBlockedBackSubMinDim,
     GemmAxpyFastPathMinVolume,
-    InterpolateFastMinPoints,
-    WinogradMinDim,
     TriangularBaseCaseMaxDim,
     PleScalarBaseMaxCols,
 }
 
 impl CalibratedField {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 12] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
         Self::SubproductMinLen,
-        Self::TransposeSimpleMaxBlocks,
-        Self::SoaParallelMinLen,
         Self::DenseInverseM4riMinDim,
         Self::DenseInverseBlockedMinDim,
         Self::TrsmBlockedMinDim,
         Self::PlePanelBaseMaxCols,
         Self::PleBlockedBackSubMinDim,
         Self::GemmAxpyFastPathMinVolume,
-        Self::InterpolateFastMinPoints,
-        Self::WinogradMinDim,
         Self::TriangularBaseCaseMaxDim,
         Self::PleScalarBaseMaxCols,
     ];
@@ -398,16 +354,12 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => 2,
             Self::DivRemFastMinLen => 3,
             Self::SubproductMinLen => 4,
-            Self::TransposeSimpleMaxBlocks => 5,
-            Self::SoaParallelMinLen => 6,
             Self::DenseInverseM4riMinDim => 9,
             Self::DenseInverseBlockedMinDim => 10,
             Self::TrsmBlockedMinDim => 11,
             Self::PlePanelBaseMaxCols => 12,
             Self::PleBlockedBackSubMinDim => 13,
             Self::GemmAxpyFastPathMinVolume => 14,
-            Self::InterpolateFastMinPoints => 15,
-            Self::WinogradMinDim => 28,
             Self::TriangularBaseCaseMaxDim => 29,
             Self::PleScalarBaseMaxCols => 30,
         }
@@ -418,16 +370,13 @@ impl CalibratedField {
             Self::KaratsubaMinDegree
             | Self::KaratsubaMaxOutLen
             | Self::DivRemFastMinLen
-            | Self::SubproductMinLen
-            | Self::InterpolateFastMinPoints => "polynomial",
-            Self::TransposeSimpleMaxBlocks => "bit_matrix",
-            Self::SoaParallelMinLen => "soa_batch",
+            | Self::SubproductMinLen => "polynomial",
             Self::DenseInverseM4riMinDim | Self::DenseInverseBlockedMinDim => "dense_inverse",
             Self::TrsmBlockedMinDim | Self::TriangularBaseCaseMaxDim => "triangular",
             Self::PlePanelBaseMaxCols
             | Self::PleBlockedBackSubMinDim
             | Self::PleScalarBaseMaxCols => "ple",
-            Self::GemmAxpyFastPathMinVolume | Self::WinogradMinDim => "gemm",
+            Self::GemmAxpyFastPathMinVolume => "gemm",
         }
     }
 
@@ -449,7 +398,6 @@ impl CalibratedField {
         matches!(
             self,
             Self::KaratsubaMaxOutLen
-                | Self::TransposeSimpleMaxBlocks
                 | Self::PlePanelBaseMaxCols
                 | Self::TriangularBaseCaseMaxDim
                 | Self::PleScalarBaseMaxCols
@@ -477,16 +425,12 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => profile.polynomial().karatsuba_max_out_len(),
             Self::DivRemFastMinLen => profile.polynomial().div_rem_fast_min_len(),
             Self::SubproductMinLen => profile.polynomial().subproduct_min_len(),
-            Self::TransposeSimpleMaxBlocks => profile.bit_matrix().transpose_simple_max_blocks(),
-            Self::SoaParallelMinLen => profile.soa_batch().parallel_min_len(),
             Self::DenseInverseM4riMinDim => profile.dense_inverse().m4ri_min_dim(),
             Self::DenseInverseBlockedMinDim => profile.dense_inverse().blocked_min_dim(),
             Self::TrsmBlockedMinDim => profile.triangular().trsm_blocked_min_dim(),
             Self::PlePanelBaseMaxCols => profile.ple().panel_base_max_cols(),
             Self::PleBlockedBackSubMinDim => profile.ple().blocked_back_sub_min_dim(),
             Self::GemmAxpyFastPathMinVolume => profile.gemm().axpy_fast_path_min_volume(),
-            Self::InterpolateFastMinPoints => profile.polynomial().interpolate_fast_min_points(),
-            Self::WinogradMinDim => profile.gemm().winograd_min_dim(),
             Self::TriangularBaseCaseMaxDim => profile.triangular().base_case_max_dim(),
             Self::PleScalarBaseMaxCols => profile.ple().scalar_base_max_cols(),
         }
@@ -498,16 +442,12 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "karatsuba",
             Self::DivRemFastMinLen => "div_rem",
             Self::SubproductMinLen => "eval_batch",
-            Self::TransposeSimpleMaxBlocks => "simple",
-            Self::SoaParallelMinLen => "sequential",
             Self::DenseInverseM4riMinDim => "scalar",
             Self::DenseInverseBlockedMinDim => "scalar_ple",
             Self::TrsmBlockedMinDim => "recursive",
             Self::PlePanelBaseMaxCols => "panel_base",
             Self::PleBlockedBackSubMinDim => "scalar",
             Self::GemmAxpyFastPathMinVolume => "per_cell",
-            Self::InterpolateFastMinPoints => "barycentric",
-            Self::WinogradMinDim => "classical",
             Self::TriangularBaseCaseMaxDim => "base_case",
             Self::PleScalarBaseMaxCols => "scalar_base",
         }
@@ -519,16 +459,12 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "mul_ntt",
             Self::DivRemFastMinLen => "div_rem_fast",
             Self::SubproductMinLen => "subproduct_auto",
-            Self::TransposeSimpleMaxBlocks => "macro_tiled",
-            Self::SoaParallelMinLen => "parallel",
             Self::DenseInverseM4riMinDim => "m4ri",
             Self::DenseInverseBlockedMinDim => "blocked_panelized",
             Self::TrsmBlockedMinDim => "blocked",
             Self::PlePanelBaseMaxCols => "sub_panel_recursion",
             Self::PleBlockedBackSubMinDim => "blocked",
             Self::GemmAxpyFastPathMinVolume => "whole_gemm",
-            Self::InterpolateFastMinPoints => "subproduct_tree",
-            Self::WinogradMinDim => "winograd",
             Self::TriangularBaseCaseMaxDim => "recursive",
             Self::PleScalarBaseMaxCols => "block_recursive",
         }
@@ -562,18 +498,14 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "product length",
             Self::DivRemFastMinLen => "divisor length",
             Self::SubproductMinLen => "coefficients = points",
-            Self::TransposeSimpleMaxBlocks => "64-row blocks",
-            Self::SoaParallelMinLen => "batch elements",
             Self::DenseInverseM4riMinDim
             | Self::DenseInverseBlockedMinDim
             | Self::TrsmBlockedMinDim
             | Self::PlePanelBaseMaxCols
             | Self::PleBlockedBackSubMinDim
-            | Self::WinogradMinDim
             | Self::TriangularBaseCaseMaxDim => "matrix dimension",
             Self::PleScalarBaseMaxCols => "matrix columns",
             Self::GemmAxpyFastPathMinVolume => "matrix volume",
-            Self::InterpolateFastMinPoints => "points",
         }
     }
 
@@ -605,12 +537,7 @@ impl CalibratedField {
             Self::SubproductMinLen => {
                 vec![128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192]
             }
-            Self::TransposeSimpleMaxBlocks
-            | Self::DenseInverseBlockedMinDim
-            | Self::InterpolateFastMinPoints => vec![2, 4, 8, 15, 16, 17, 32, 64, 128],
-            Self::SoaParallelMinLen => vec![
-                4096, 8192, 16_384, 32_767, 32_768, 32_769, 65_536, 131_072, 262_144,
-            ],
+            Self::DenseInverseBlockedMinDim => vec![2, 4, 8, 15, 16, 17, 32, 64, 128],
             Self::TrsmBlockedMinDim => vec![8, 16, 32, 63, 64, 65, 96, 128, 256],
             Self::PlePanelBaseMaxCols => vec![16, 32, 64, 96, 127, 128, 129, 160, 256],
             Self::PleBlockedBackSubMinDim => {
@@ -619,21 +546,13 @@ impl CalibratedField {
             Self::GemmAxpyFastPathMinVolume => {
                 vec![64, 512, 1728, 3375, 4096, 4913, 8000, 13_824, 32_768]
             }
-            Self::WinogradMinDim => vec![32, 64, 96, 127, 128, 129, 192, 256, 512],
             Self::TriangularBaseCaseMaxDim => vec![2, 4, 6, 7, 8, 9, 12, 16, 32],
             Self::PleScalarBaseMaxCols => vec![2, 3, 4, 6, 8, 12, 16, 24, 32],
         }
     }
 
     fn variants(self) -> &'static [SweepVariant] {
-        if self == Self::InterpolateFastMinPoints {
-            &[
-                SweepVariant::GenericInterpolation,
-                SweepVariant::TwoAdicInterpolation,
-            ]
-        } else {
-            &[SweepVariant::Standard]
-        }
+        &[SweepVariant::Standard]
     }
 }
 
@@ -644,38 +563,30 @@ impl fmt::Display for CalibratedField {
             Self::KaratsubaMaxOutLen => "karatsuba_max_out_len",
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
-            Self::TransposeSimpleMaxBlocks => "transpose_simple_max_blocks",
-            Self::SoaParallelMinLen => "parallel_min_len",
             Self::DenseInverseM4riMinDim => "m4ri_min_dim",
             Self::DenseInverseBlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
             Self::PlePanelBaseMaxCols => "panel_base_max_cols",
             Self::PleBlockedBackSubMinDim => "blocked_back_sub_min_dim",
             Self::GemmAxpyFastPathMinVolume => "axpy_fast_path_min_volume",
-            Self::InterpolateFastMinPoints => "interpolate_fast_min_points",
-            Self::WinogradMinDim => "winograd_min_dim",
             Self::TriangularBaseCaseMaxDim => "base_case_max_dim",
             Self::PleScalarBaseMaxCols => "scalar_base_max_cols",
         })
     }
 }
 
-/// A selector may have more than one production dispatcher implementation.
+/// The production dispatcher a sweep measures; every swept selector has one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SweepVariant {
     #[default]
     Standard,
-    GenericInterpolation,
-    TwoAdicInterpolation,
 }
 
 impl fmt::Display for SweepVariant {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Standard => "standard",
-            Self::GenericInterpolation => "generic",
-            Self::TwoAdicInterpolation => "two_adic",
         })
     }
 }
@@ -1291,22 +1202,12 @@ impl ExtConfig for CubicBeta3 {
 
 /// Exact eight-bank fixture for one fresh child.
 enum FollowOnFixture {
-    Transpose(Vec<BitMatrix>),
-    Soa {
-        quadratic_lhs: Vec<BatchExtField<F, 2>>,
-        quadratic_rhs: Vec<BatchExtField<F, 2>>,
-        cubic_lhs: Vec<BatchExtField<F, 3>>,
-        cubic_rhs: Vec<BatchExtField<F, 3>>,
-    },
     BitInverse(Vec<BitMatrix>),
     FieldInverse(Vec<FieldMatrix<Fp251>>),
     Trsm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
     PlePanel(Vec<FieldMatrix<Fp251>>),
     PleBackSub(Vec<FieldMatrix<Fp251>>),
     Gemm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
-    Interpolation(Vec<Vec<(F, F)>>),
-    /// Square Mersenne-31 left and right GEMM operands.
-    Winograd(Vec<(FieldMatrix<M31>, FieldMatrix<M31>)>),
     /// An invertible Mersenne-31 coefficient matrix `L * U` and a dense
     /// right-hand side.
     TriangularBase(Vec<(FieldMatrix<M31>, FieldMatrix<M31>)>),
@@ -1532,53 +1433,9 @@ fn cube_dim(volume: usize) -> Result<usize, String> {
         .ok_or_else(|| format!("{volume} is not a predeclared GEMM cube volume"))
 }
 
-fn interpolation_fixture(size: usize, field: CalibratedField, bank: usize) -> Vec<(F, F)> {
-    let mut coeff_rng = Lcg::new(bank_seed(field, size, 0xa00, bank));
-    let coefficients: Vec<F> = (0..size)
-        .map(|_| F::new(1 + coeff_rng.next_u64() % 65_536))
-        .collect();
-    let offset = Lcg::new(bank_seed(field, size, 0xa01, bank)).next_u64() % 65_536;
-    (0..size)
-        .map(|index| {
-            let x = F::new((offset + (index as u64).wrapping_mul(1_000_003)) % 65_536 + 1);
-            let y = coefficients
-                .iter()
-                .rev()
-                .fold(F::new(0), |value, coefficient| value * x + *coefficient);
-            (x, y)
-        })
-        .collect()
-}
-
 fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<FollowOnFixture, String> {
     let banks = 0..BIT_FIXTURES;
     Ok(match field {
-        CalibratedField::TransposeSimpleMaxBlocks => FollowOnFixture::Transpose(
-            banks
-                .map(|bank| {
-                    bit_matrix_from_words(64 * size, 64 * size, bank_seed(field, size, 0x100, bank))
-                })
-                .collect(),
-        ),
-        CalibratedField::SoaParallelMinLen => {
-            let mut quadratic_lhs = Vec::with_capacity(BIT_FIXTURES);
-            let mut quadratic_rhs = Vec::with_capacity(BIT_FIXTURES);
-            let mut cubic_lhs = Vec::with_capacity(BIT_FIXTURES);
-            let mut cubic_rhs = Vec::with_capacity(BIT_FIXTURES);
-            for bank in banks {
-                quadratic_lhs.push(soa_batch(size, bank_seed(field, size, 0x200, bank)));
-                quadratic_rhs.push(soa_batch(size, bank_seed(field, size, 0x201, bank)));
-                cubic_lhs.push(soa_batch(size, bank_seed(field, size, 0x202, bank)));
-                cubic_rhs.push(soa_batch(size, bank_seed(field, size, 0x203, bank)));
-            }
-            FollowOnFixture::Soa {
-                quadratic_lhs,
-                quadratic_rhs,
-                cubic_lhs,
-                cubic_rhs,
-            }
-        }
-
         CalibratedField::DenseInverseM4riMinDim => FollowOnFixture::BitInverse(
             banks
                 .map(|bank| bit_lu_fixture(size, field, bank))
@@ -1649,29 +1506,6 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
                     .collect(),
             )
         }
-        CalibratedField::InterpolateFastMinPoints => FollowOnFixture::Interpolation(
-            banks
-                .map(|bank| interpolation_fixture(size, field, bank))
-                .collect(),
-        ),
-        CalibratedField::WinogradMinDim => FollowOnFixture::Winograd(
-            banks
-                .map(|bank| {
-                    (
-                        filled_fp_matrix::<MERSENNE_31>(
-                            size,
-                            size,
-                            bank_seed(field, size, 0xd00, bank),
-                        ),
-                        filled_fp_matrix::<MERSENNE_31>(
-                            size,
-                            size,
-                            bank_seed(field, size, 0xd01, bank),
-                        ),
-                    )
-                })
-                .collect(),
-        ),
         CalibratedField::TriangularBaseCaseMaxDim => FollowOnFixture::TriangularBase(
             banks
                 .map(|bank| {
@@ -1786,40 +1620,12 @@ fn digest_batch<const N: usize>(batch: &BatchExtField<F, N>) -> String {
     format!("{:x}", digest.finalize())
 }
 
-fn digest_points(points: &[(F, F)]) -> String {
-    let mut digest = Sha256Hasher::new();
-    digest.update(b"gf2-calibration-interpolation-points-v1");
-    digest.update(points.len().to_le_bytes());
-    for (x, y) in points {
-        digest.update(x.value().to_le_bytes());
-        digest.update(y.value().to_le_bytes());
-    }
-    format!("{:x}", digest.finalize())
-}
-
 fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
     match fixture {
-        FollowOnFixture::Transpose(banks) | FollowOnFixture::BitInverse(banks) => digest_tuple(
+        FollowOnFixture::BitInverse(banks) => digest_tuple(
             b"gf2-calibration-unary-bit-banks-v1",
             banks.iter().map(digest_bit_matrix),
         ),
-        FollowOnFixture::Soa {
-            quadratic_lhs,
-            quadratic_rhs,
-            cubic_lhs,
-            cubic_rhs,
-        } => digest_tuple(
-            b"gf2-calibration-soa-banks-v1",
-            (0..quadratic_lhs.len()).flat_map(|bank| {
-                [
-                    digest_batch(&quadratic_lhs[bank]),
-                    digest_batch(&quadratic_rhs[bank]),
-                    digest_batch(&cubic_lhs[bank]),
-                    digest_batch(&cubic_rhs[bank]),
-                ]
-            }),
-        ),
-
         FollowOnFixture::FieldInverse(banks)
         | FollowOnFixture::PlePanel(banks)
         | FollowOnFixture::PleBackSub(banks) => digest_tuple(
@@ -1831,16 +1637,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
             banks
                 .iter()
                 .flat_map(|(lhs, rhs)| [digest_field_matrix(lhs), digest_field_matrix(rhs)]),
-        ),
-        FollowOnFixture::Interpolation(banks) => digest_tuple(
-            b"gf2-calibration-interpolation-banks-v1",
-            banks.iter().map(|points| digest_points(points)),
-        ),
-        FollowOnFixture::Winograd(banks) => digest_tuple(
-            b"gf2-calibration-winograd-m31-banks-v1",
-            banks
-                .iter()
-                .flat_map(|(lhs, rhs)| [digest_m31_matrix(lhs), digest_m31_matrix(rhs)]),
         ),
         FollowOnFixture::TriangularBase(banks) => digest_tuple(
             b"gf2-calibration-solve-m31-banks-v1",
@@ -1857,21 +1653,18 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
 
 fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String> {
     Ok(match field {
-        CalibratedField::TransposeSimpleMaxBlocks => format!("{}x{}", 64 * size, 64 * size),
-        CalibratedField::SoaParallelMinLen => format!("quadratic+cubic length={size}"),
         CalibratedField::DenseInverseM4riMinDim
         | CalibratedField::DenseInverseBlockedMinDim
         | CalibratedField::PlePanelBaseMaxCols
         | CalibratedField::PleBlockedBackSubMinDim
         | CalibratedField::PleScalarBaseMaxCols => format!("{size}x{size}"),
-        CalibratedField::TrsmBlockedMinDim
-        | CalibratedField::WinogradMinDim
-        | CalibratedField::TriangularBaseCaseMaxDim => format!("{size}x{size} * {size}x{size}"),
+        CalibratedField::TrsmBlockedMinDim | CalibratedField::TriangularBaseCaseMaxDim => {
+            format!("{size}x{size} * {size}x{size}")
+        }
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let d = cube_dim(size)?;
             format!("{d}x{d} * {d}x{d}")
         }
-        CalibratedField::InterpolateFastMinPoints => format!("{size} distinct points"),
         _ => return Err(format!("{field} is not a follow-on")),
     })
 }
@@ -1896,20 +1689,9 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
         | CalibratedField::SubproductMinLen => {
             ("production_dispatch".to_owned(), "not_required".to_owned())
         }
-        CalibratedField::TransposeSimpleMaxBlocks
-        | CalibratedField::DenseInverseM4riMinDim
-        | CalibratedField::DenseInverseBlockedMinDim => {
+        CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
             ("not_required".to_owned(), "not_required".to_owned())
         }
-        CalibratedField::SoaParallelMinLen => (
-            match spec.arm {
-                Arm::Conservative => "sequential_no_chunk".to_owned(),
-                Arm::Asymptotic => {
-                    format!("parallel_chunk={REQUIRED_SOA_PARALLEL_CHUNK_LEN}")
-                }
-            },
-            "dedicated_pool_width=4".to_owned(),
-        ),
         CalibratedField::TrsmBlockedMinDim => (
             match spec.arm {
                 Arm::Conservative => "panel_rows=None".to_owned(),
@@ -1941,19 +1723,6 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
                 Arm::Asymptotic => "WholeGemm".to_owned(),
             },
             "fp251_whole_gemm_available=true".to_owned(),
-        ),
-        CalibratedField::InterpolateFastMinPoints => {
-            (spec.variant.to_string(), "not_required".to_owned())
-        }
-        CalibratedField::WinogradMinDim => (
-            format!(
-                "dispatch={:?} base=whole_gemm",
-                match spec.arm {
-                    Arm::Conservative => WinogradRoute::Classical,
-                    Arm::Asymptotic => WinogradRoute::Winograd,
-                }
-            ),
-            "m31_whole_gemm_available=true".to_owned(),
         ),
         CalibratedField::TriangularBaseCaseMaxDim => (
             format!(
@@ -2094,118 +1863,6 @@ fn execute_follow_on(
         ..OperationObservation::default()
     };
     let result_digest = match (spec.field, fixture) {
-        (CalibratedField::TransposeSimpleMaxBlocks, FollowOnFixture::Transpose(banks)) => {
-            let route = transpose_route(spec.size, spec.size);
-            observation.observed_route = match route {
-                TransposeRoute::Simple => "simple",
-                TransposeRoute::MacroTiled { .. } => "macro_tiled",
-            }
-            .to_owned();
-            let result = banks[bank].transpose();
-            if result.transpose() != banks[bank] {
-                return Err("transpose did not round-trip".to_owned());
-            }
-            for row in 0..banks[bank].rows() {
-                for col in 0..banks[bank].cols() {
-                    if result.get(col, row) != banks[bank].get(row, col) {
-                        return Err("transpose failed entrywise scalar semantics".to_owned());
-                    }
-                }
-            }
-            digest_bit_matrix(&result)
-        }
-        (
-            CalibratedField::SoaParallelMinLen,
-            FollowOnFixture::Soa {
-                quadratic_lhs,
-                quadratic_rhs,
-                cubic_lhs,
-                cubic_rhs,
-            },
-        ) => {
-            observation.observed_route = match soa_parallel_route(spec.size) {
-                SoaParallelRoute::Sequential => "sequential",
-                SoaParallelRoute::Parallel => "parallel",
-            }
-            .to_owned();
-            let pool_width = rayon::current_num_threads();
-            if pool_width != 4 {
-                observation.observed_route = "unavailable_before_dispatch".to_owned();
-                observation.effective_observation = "unavailable".to_owned();
-                observation.capability_observation = format!("dedicated_pool_width={pool_width}");
-                observation.availability = ChildAvailability::Unavailable {
-                    omission: CapabilityOmission::SoaPoolWidth {
-                        observed: pool_width,
-                    },
-                };
-                return Ok(observation);
-            }
-            let mut effective = Vec::new();
-            reset_last_effective_soa_chunk();
-            let q_mul = quadratic_lhs[bank]
-                .batch_mul_quadratic::<QuadraticBeta3>(&quadratic_rhs[paired_bank(bank)]);
-            effective.push(last_effective_soa_chunk());
-            reset_last_effective_soa_chunk();
-            let q_square = quadratic_lhs[bank].batch_square_quadratic::<QuadraticBeta3>();
-            effective.push(last_effective_soa_chunk());
-            reset_last_effective_soa_chunk();
-            let c_mul =
-                cubic_lhs[bank].batch_mul_cubic::<CubicBeta3>(&cubic_rhs[paired_bank(bank)]);
-            effective.push(last_effective_soa_chunk());
-            reset_last_effective_soa_chunk();
-            let c_square = cubic_lhs[bank].batch_square_cubic::<CubicBeta3>();
-            effective.push(last_effective_soa_chunk());
-            let expected_q_mul = campaign_owner::scalar_soa_product(
-                &quadratic_lhs[bank],
-                &quadratic_rhs[paired_bank(bank)],
-            );
-            let expected_q_square =
-                campaign_owner::scalar_soa_product(&quadratic_lhs[bank], &quadratic_lhs[bank]);
-            let expected_c_mul =
-                campaign_owner::scalar_soa_product(&cubic_lhs[bank], &cubic_rhs[paired_bank(bank)]);
-            let expected_c_square =
-                campaign_owner::scalar_soa_product(&cubic_lhs[bank], &cubic_lhs[bank]);
-            if (0..2).any(|lane| {
-                q_mul.coeff(lane) != expected_q_mul.coeff(lane)
-                    || q_square.coeff(lane) != expected_q_square.coeff(lane)
-            }) || (0..3).any(|lane| {
-                c_mul.coeff(lane) != expected_c_mul.coeff(lane)
-                    || c_square.coeff(lane) != expected_c_square.coeff(lane)
-            }) {
-                return Err(
-                    "retained SoA composite differs from scalar field arithmetic".to_owned(),
-                );
-            }
-            {
-                let expected = if spec.arm == Arm::Asymptotic {
-                    vec![Some(REQUIRED_SOA_PARALLEL_CHUNK_LEN); 4]
-                } else {
-                    vec![None; 4]
-                };
-                if effective != expected {
-                    return Err(format!(
-                        "SoA effective chunks {effective:?}, expected {expected:?}"
-                    ));
-                }
-                observation.effective_observation = if spec.arm == Arm::Asymptotic {
-                    format!("parallel_chunk={}", expected[0].unwrap())
-                } else {
-                    "sequential_no_chunk".to_owned()
-                };
-            }
-
-            observation.capability_observation = format!("dedicated_pool_width={pool_width}");
-            digest_tuple(
-                b"gf2-calibration-soa-result-v1",
-                [
-                    digest_batch(&q_mul),
-                    digest_batch(&q_square),
-                    digest_batch(&c_mul),
-                    digest_batch(&c_square),
-                ],
-            )
-        }
-
         (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
             observation.observed_route = match invert_route(spec.size) {
                 InvertRoute::Scalar => "scalar",
@@ -2439,72 +2096,6 @@ fn execute_follow_on(
             observation.effective_observation = format!("{expected:?}");
             digest_field_matrix(&result)
         }
-        (CalibratedField::InterpolateFastMinPoints, FollowOnFixture::Interpolation(banks)) => {
-            observation.observed_route = match interpolate_route(spec.size) {
-                InterpolateRoute::Barycentric => "barycentric",
-                InterpolateRoute::SubproductTree => "subproduct_tree",
-            }
-            .to_owned();
-            let result = match spec.variant {
-                SweepVariant::GenericInterpolation => interpolate_auto(&banks[bank]),
-                SweepVariant::TwoAdicInterpolation => interpolate_auto_two_adic(&banks[bank]),
-                SweepVariant::Standard => {
-                    return Err("interpolation child lacks a dispatcher variant".to_owned())
-                }
-            }
-            .map_err(|error| format!("interpolation failed: {error}"))?;
-            if banks[bank].iter().any(|(x, y)| result.eval(x) != *y) {
-                return Err("interpolation failed reconstruction".to_owned());
-            }
-            observation.effective_observation = spec.variant.to_string();
-            digest_poly(&result)
-        }
-        (CalibratedField::WinogradMinDim, FollowOnFixture::Winograd(banks)) => {
-            if !<M31 as FiniteField>::gemm_capability(
-                gf2_core::reference::Routes::AUTOMATIC,
-                0,
-                0,
-                0,
-            )
-            .classical
-            {
-                observation.observed_route = "unavailable_before_dispatch".to_owned();
-                observation.effective_observation = "unavailable".to_owned();
-                observation.capability_observation = "m31_whole_gemm_available=false".to_owned();
-                observation.availability = ChildAvailability::Unavailable {
-                    omission: CapabilityOmission::M31WholeGemmUnavailable,
-                };
-                return Ok(observation);
-            }
-            let d = spec.size;
-            observation.observed_route = match winograd_route(d, d, d) {
-                WinogradRoute::Classical => "classical",
-                WinogradRoute::Winograd => "winograd",
-            }
-            .to_owned();
-            let (lhs, rhs) = (&banks[bank].0, &banks[paired_bank(bank)].1);
-            let ((result, dispatch), gemm) =
-                gf2_core::field::matrix::observe_gemm(|| gemm_winograd_observed(lhs, rhs));
-            let dispatch = Some(dispatch);
-            let tiles = gemm.tiles();
-            if result != scalar_field_matmul(lhs, rhs) {
-                return Err("Winograd result differs from the scalar product".to_owned());
-            }
-            let expected = match spec.arm {
-                Arm::Conservative => WinogradRoute::Classical,
-                Arm::Asymptotic => WinogradRoute::Winograd,
-            };
-            // Every classical leaf takes the whole-GEMM kernel; a per-cell
-            // leaf would publish its blocked-loop tile site.
-            if dispatch != Some(expected) || !tiles.is_empty() {
-                return Err(format!(
-                    "Winograd dispatch/leaf observation {dispatch:?}/{tiles:?}, expected {expected:?} with whole-GEMM leaves"
-                ));
-            }
-            observation.effective_observation = format!("dispatch={expected:?} base=whole_gemm");
-            observation.capability_observation = "m31_whole_gemm_available=true".to_owned();
-            digest_m31_matrix(&result)
-        }
         (CalibratedField::TriangularBaseCaseMaxDim, FollowOnFixture::TriangularBase(banks)) => {
             observation.observed_route = match triangular_route(spec.size) {
                 TriangularRoute::BaseCase => "base_case",
@@ -2637,31 +2228,9 @@ fn execute_direct_timed(spec: ChildSpec, fixture: &mut Fixture, logical_index: u
 
 /// Executes only the declared production operation for one timed
 /// `FollowOnFixture` call. PLE copies its bank entry to supply an owned matrix.
-/// The SoA case assumes the child already entered its dedicated four-thread pool.
 fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_index: usize) {
     let bank = logical_index & (BIT_FIXTURES - 1);
     match (spec.field, fixture) {
-        (CalibratedField::TransposeSimpleMaxBlocks, FollowOnFixture::Transpose(banks)) => {
-            black_box(banks[bank].transpose());
-        }
-        (
-            CalibratedField::SoaParallelMinLen,
-            FollowOnFixture::Soa {
-                quadratic_lhs,
-                quadratic_rhs,
-                cubic_lhs,
-                cubic_rhs,
-            },
-        ) => {
-            black_box(
-                quadratic_lhs[bank]
-                    .batch_mul_quadratic::<QuadraticBeta3>(&quadratic_rhs[paired_bank(bank)]),
-            );
-            black_box(quadratic_lhs[bank].batch_square_quadratic::<QuadraticBeta3>());
-            black_box(cubic_lhs[bank].batch_mul_cubic::<CubicBeta3>(&cubic_rhs[paired_bank(bank)]));
-            black_box(cubic_lhs[bank].batch_square_cubic::<CubicBeta3>());
-        }
-
         (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
             black_box(
                 banks[bank]
@@ -2689,18 +2258,6 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
         }
         (CalibratedField::PleBlockedBackSubMinDim, FollowOnFixture::PleBackSub(banks)) => {
             black_box(banks[bank].rref_with_transform());
-        }
-        (CalibratedField::InterpolateFastMinPoints, FollowOnFixture::Interpolation(banks)) => {
-            let result = match spec.variant {
-                SweepVariant::GenericInterpolation => interpolate_auto(&banks[bank]),
-                SweepVariant::TwoAdicInterpolation => interpolate_auto_two_adic(&banks[bank]),
-                SweepVariant::Standard => panic!("timed interpolation lacks a dispatcher variant"),
-            }
-            .expect("preflight proved interpolation fixture valid");
-            black_box(result);
-        }
-        (CalibratedField::WinogradMinDim, FollowOnFixture::Winograd(banks)) => {
-            black_box(gemm_winograd(&banks[bank].0, &banks[paired_bank(bank)].1));
         }
         (CalibratedField::TriangularBaseCaseMaxDim, FollowOnFixture::TriangularBase(banks)) => {
             black_box(
@@ -2853,13 +2410,11 @@ fn classify_gemm_effective(
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case", tag = "reason", deny_unknown_fields)]
 enum CapabilityOmission {
-    SoaPoolWidth { observed: usize },
     PleByteLaneUnavailable,
     PlePanelKernelDeclined,
     Fp251WholeGemmUnavailable,
     TrsmBlockedCalleeDeclined,
     GemmWholeKernelDeclined,
-    M31WholeGemmUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2992,7 +2547,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 p.karatsuba_max_out_len(),
                 p.div_rem_fast_min_len(),
                 p.subproduct_min_len(),
-                p.interpolate_fast_min_points(),
             )
             .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new(
@@ -3009,7 +2563,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 value,
                 p.div_rem_fast_min_len(),
                 p.subproduct_min_len(),
-                p.interpolate_fast_min_points(),
             )
             .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new(
@@ -3026,7 +2579,6 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 p.karatsuba_max_out_len(),
                 value,
                 p.subproduct_min_len(),
-                p.interpolate_fast_min_points(),
             )
             .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new(
@@ -3035,49 +2587,18 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 value,
             ));
         }
-        CalibratedField::SubproductMinLen | CalibratedField::InterpolateFastMinPoints => {
+        CalibratedField::SubproductMinLen => {
             let value = forced(spec.size + 1, spec.size);
             let p = &selectors.polynomial;
-            let (subproduct, interpolation) = if spec.field == CalibratedField::SubproductMinLen {
-                (value, p.interpolate_fast_min_points())
-            } else {
-                (p.subproduct_min_len(), value)
-            };
             selectors.polynomial = PolynomialSelectors::try_new(
                 p.karatsuba_min_degree(),
                 p.karatsuba_max_out_len(),
                 p.div_rem_fast_min_len(),
-                subproduct,
-                interpolation,
+                value,
             )
             .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new(
-                "polynomial",
-                &spec.field.to_string(),
-                value,
-            ));
+            values.push(ForcedValue::new("polynomial", "subproduct_min_len", value));
         }
-        CalibratedField::TransposeSimpleMaxBlocks => {
-            let value = forced(spec.size, spec.size - 1);
-            let p = &selectors.bit_matrix;
-            selectors.bit_matrix =
-                BitMatrixSelectors::try_new(value, p.transpose_macro_tile_blocks())
-                    .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new(
-                "bit_matrix",
-                "transpose_simple_max_blocks",
-                value,
-            ));
-        }
-        CalibratedField::SoaParallelMinLen => {
-            let value = forced(spec.size + 1, spec.size);
-            let chunk = REQUIRED_SOA_PARALLEL_CHUNK_LEN;
-            selectors.soa_batch =
-                SoaBatchSelectors::try_new(value, chunk).map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new("soa_batch", "parallel_min_len", value));
-            values.push(ForcedValue::new("soa_batch", "parallel_chunk_len", chunk));
-        }
-
         CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
             let value = forced(spec.size + 1, spec.size);
             let p = &selectors.dense_inverse;
@@ -3148,18 +2669,8 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
         }
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let value = forced(spec.size + 1, spec.size);
-            let p = &selectors.gemm;
-            selectors.gemm = GemmSelectors::try_new(value, p.winograd_min_dim())
-                .map_err(|error| error.to_string())?;
+            selectors.gemm = GemmSelectors::try_new(value).map_err(|error| error.to_string())?;
             values.push(ForcedValue::new("gemm", "axpy_fast_path_min_volume", value));
-        }
-        CalibratedField::WinogradMinDim => {
-            let value = forced(spec.size + 1, spec.size);
-            let axpy = selectors.gemm.axpy_fast_path_min_volume();
-            selectors.gemm =
-                GemmSelectors::try_new(axpy, value).map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new("gemm", "winograd_min_dim", value));
-            values.push(ForcedValue::new("gemm", "axpy_fast_path_min_volume", axpy));
         }
         CalibratedField::TriangularBaseCaseMaxDim => {
             let value = forced(spec.size, spec.size - 1);
@@ -3373,11 +2884,7 @@ fn run_child_with_context(
         tuning_campaign_support::campaign::Sha256Digest,
     )>,
 ) -> Result<ChildReport, String> {
-    if spec.field == CalibratedField::InterpolateFastMinPoints {
-        if spec.variant == SweepVariant::Standard {
-            return Err("interpolation requires generic or two_adic variant".to_owned());
-        }
-    } else if spec.variant != SweepVariant::Standard {
+    if spec.variant != SweepVariant::Standard {
         return Err(format!(
             "{} does not admit variant {}",
             spec.field, spec.variant
@@ -3509,11 +3016,7 @@ fn run_child_with_context(
             },
         })
     };
-    if spec.field == CalibratedField::SoaParallelMinLen {
-        run_in_dedicated_parallel_pool(4, || finish(&mut fixture))
-    } else {
-        finish(&mut fixture)
-    }
+    finish(&mut fixture)
 }
 
 /// Chooses the entry protocol for a fresh tuning child.
@@ -3807,10 +3310,8 @@ fn expected_omission_effective(omission: &CapabilityOmission) -> &'static str {
         CapabilityOmission::PlePanelKernelDeclined => "max_panel_cols=None",
         CapabilityOmission::TrsmBlockedCalleeDeclined => "panel_rows=None",
         CapabilityOmission::GemmWholeKernelDeclined => "PerCell",
-        CapabilityOmission::SoaPoolWidth { .. }
-        | CapabilityOmission::PleByteLaneUnavailable
-        | CapabilityOmission::Fp251WholeGemmUnavailable
-        | CapabilityOmission::M31WholeGemmUnavailable => "unavailable",
+        CapabilityOmission::PleByteLaneUnavailable
+        | CapabilityOmission::Fp251WholeGemmUnavailable => "unavailable",
     }
 }
 
@@ -3825,10 +3326,8 @@ fn verify_unavailable_routes(
         CapabilityOmission::PlePanelKernelDeclined => "kernel_declined",
         CapabilityOmission::TrsmBlockedCalleeDeclined => "blocked_callee_declined",
         CapabilityOmission::GemmWholeKernelDeclined => "per_cell",
-        CapabilityOmission::SoaPoolWidth { .. }
-        | CapabilityOmission::PleByteLaneUnavailable
-        | CapabilityOmission::Fp251WholeGemmUnavailable
-        | CapabilityOmission::M31WholeGemmUnavailable => "unavailable_before_dispatch",
+        CapabilityOmission::PleByteLaneUnavailable
+        | CapabilityOmission::Fp251WholeGemmUnavailable => "unavailable_before_dispatch",
     };
     if requested != expected || observed != expected_observed {
         return Err(format!(
@@ -3871,12 +3370,6 @@ fn verify_capability_omission(
     capability: &str,
 ) -> Result<(), String> {
     let valid = match omission {
-        CapabilityOmission::SoaPoolWidth { observed } => {
-            spec.field == CalibratedField::SoaParallelMinLen
-                && *observed != 4
-                && capability == format!("dedicated_pool_width={observed}")
-        }
-
         CapabilityOmission::PleByteLaneUnavailable => {
             spec.field == CalibratedField::PlePanelBaseMaxCols
                 && capability.starts_with("carrier_lane=")
@@ -3904,10 +3397,6 @@ fn verify_capability_omission(
             spec.field == CalibratedField::TrsmBlockedMinDim
                 && spec.arm == Arm::Asymptotic
                 && capability == "fp251_whole_gemm_available=true"
-        }
-        CapabilityOmission::M31WholeGemmUnavailable => {
-            spec.field == CalibratedField::WinogradMinDim
-                && capability == "m31_whole_gemm_available=false"
         }
     };
     if !valid {
@@ -4017,7 +3506,6 @@ fn run_capability_report(protocol: &Protocol) -> Result<(), String> {
     let controller = env::current_exe()
         .map_err(|error| format!("controller has no executable path: {error}"))?;
     let capability_fields = [
-        CalibratedField::SoaParallelMinLen,
         CalibratedField::TrsmBlockedMinDim,
         CalibratedField::PlePanelBaseMaxCols,
         CalibratedField::GemmAxpyFastPathMinVolume,
@@ -4236,67 +3724,6 @@ fn select(field: CalibratedField, points: &[GridPoint]) -> Selection {
     }
 }
 
-fn reconcile_interpolation(generic: &Selection, two_adic: &Selection) -> Selection {
-    let default = CalibratedField::InterpolateFastMinPoints.conservative_default();
-    match (generic, two_adic) {
-        (
-            Selection::KeptDefault {
-                reason: Fallback::NoComparableGridPoint,
-                ..
-            },
-            _,
-        )
-        | (
-            _,
-            Selection::KeptDefault {
-                reason: Fallback::NoComparableGridPoint,
-                ..
-            },
-        ) => Selection::KeptDefault {
-            value: default,
-            reason: Fallback::NoComparableGridPoint,
-        },
-        (Selection::Crossover { .. }, Selection::Crossover { .. }) => {
-            if generic.value() >= two_adic.value() {
-                generic.clone()
-            } else {
-                two_adic.clone()
-            }
-        }
-        (Selection::KeptDefault { reason, .. }, _) | (_, Selection::KeptDefault { reason, .. }) => {
-            Selection::KeptDefault {
-                value: default,
-                reason: reason.clone(),
-            }
-        }
-    }
-}
-
-#[derive(serde::Serialize)]
-#[cfg(test)]
-#[allow(dead_code)]
-struct InterpolationReconciliation<'a> {
-    generic: &'a Selection,
-    two_adic: &'a Selection,
-    shared: &'a Selection,
-}
-
-#[cfg(test)]
-#[allow(dead_code)]
-fn interpolation_reconciliation_line(
-    generic: &Selection,
-    two_adic: &Selection,
-    shared: &Selection,
-) -> Result<String, String> {
-    serde_json::to_string(&InterpolationReconciliation {
-        generic,
-        two_adic,
-        shared,
-    })
-    .map(|json| format!("{INTERPOLATION_RECONCILIATION_PREFIX}{json}"))
-    .map_err(|error| format!("cannot encode interpolation reconciliation: {error}"))
-}
-
 /// The swept retained threshold values, named one per field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SelectedValues {
@@ -4304,16 +3731,12 @@ struct SelectedValues {
     karatsuba_max_out_len: usize,
     div_rem_fast_min_len: usize,
     subproduct_min_len: usize,
-    transpose_simple_max_blocks: usize,
-    soa_parallel_min_len: usize,
     dense_inverse_m4ri_min_dim: usize,
     dense_inverse_blocked_min_dim: usize,
     trsm_blocked_min_dim: usize,
     ple_panel_base_max_cols: usize,
     ple_blocked_back_sub_min_dim: usize,
     gemm_axpy_fast_path_min_volume: usize,
-    interpolate_fast_min_points: usize,
-    winograd_min_dim: usize,
     triangular_base_case_max_dim: usize,
     ple_scalar_base_max_cols: usize,
 }
@@ -4334,16 +3757,12 @@ impl SelectedValues {
             karatsuba_max_out_len: value_of(CalibratedField::KaratsubaMaxOutLen),
             div_rem_fast_min_len: value_of(CalibratedField::DivRemFastMinLen),
             subproduct_min_len: value_of(CalibratedField::SubproductMinLen),
-            transpose_simple_max_blocks: value_of(CalibratedField::TransposeSimpleMaxBlocks),
-            soa_parallel_min_len: value_of(CalibratedField::SoaParallelMinLen),
             dense_inverse_m4ri_min_dim: value_of(CalibratedField::DenseInverseM4riMinDim),
             dense_inverse_blocked_min_dim: value_of(CalibratedField::DenseInverseBlockedMinDim),
             trsm_blocked_min_dim: value_of(CalibratedField::TrsmBlockedMinDim),
             ple_panel_base_max_cols: value_of(CalibratedField::PlePanelBaseMaxCols),
             ple_blocked_back_sub_min_dim: value_of(CalibratedField::PleBlockedBackSubMinDim),
             gemm_axpy_fast_path_min_volume: value_of(CalibratedField::GemmAxpyFastPathMinVolume),
-            interpolate_fast_min_points: value_of(CalibratedField::InterpolateFastMinPoints),
-            winograd_min_dim: value_of(CalibratedField::WinogradMinDim),
             triangular_base_case_max_dim: value_of(CalibratedField::TriangularBaseCaseMaxDim),
             ple_scalar_base_max_cols: value_of(CalibratedField::PleScalarBaseMaxCols),
         }
@@ -4352,7 +3771,7 @@ impl SelectedValues {
 
 /// Builds the profile from the swept values.
 ///
-/// `PolynomialSelectors::try_new` takes five consecutive `usize` parameters, so
+/// `PolynomialSelectors::try_new` takes four consecutive `usize` parameters, so
 /// a transposition among the polynomial thresholds would compile. Each value is
 /// bound to a local named for its own field immediately before the call, which
 /// puts the argument order and the field names on one screen.
@@ -4367,7 +3786,6 @@ fn build_profile(
     let karatsuba_max_out_len: usize = selected.karatsuba_max_out_len;
     let div_rem_fast_min_len: usize = selected.div_rem_fast_min_len;
     let subproduct_min_len: usize = selected.subproduct_min_len;
-    let interpolate_fast_min_points: usize = selected.interpolate_fast_min_points;
 
     let bit_backend = BitBackendSelectors::try_new(None).map_err(|error| error.to_string())?;
     let polynomial = PolynomialSelectors::try_new(
@@ -4375,20 +3793,14 @@ fn build_profile(
         karatsuba_max_out_len,
         div_rem_fast_min_len,
         subproduct_min_len,
-        interpolate_fast_min_points,
     )
     .map_err(|error| error.to_string())?;
     let conservative = &CoreTuning::CONSERVATIVE;
-    let bit_matrix = BitMatrixSelectors::try_new(
-        selected.transpose_simple_max_blocks,
-        conservative.bit_matrix().transpose_macro_tile_blocks(),
-    )
-    .map_err(|error| error.to_string())?;
-    let soa_batch = SoaBatchSelectors::try_new(
-        selected.soa_parallel_min_len,
-        conservative.soa_batch().parallel_chunk_len(),
-    )
-    .map_err(|error| error.to_string())?;
+    let bit_matrix =
+        BitMatrixSelectors::try_new(conservative.bit_matrix().transpose_macro_tile_blocks())
+            .map_err(|error| error.to_string())?;
+    let soa_batch = SoaBatchSelectors::try_new(conservative.soa_batch().parallel_chunk_len())
+        .map_err(|error| error.to_string())?;
 
     let dense_inverse = DenseInverseSelectors::try_new(
         selected.dense_inverse_m4ri_min_dim,
@@ -4409,11 +3821,8 @@ fn build_profile(
         conservative.ple().panel_u16_lane_max_cols(),
     )
     .map_err(|error| error.to_string())?;
-    let gemm = GemmSelectors::try_new(
-        selected.gemm_axpy_fast_path_min_volume,
-        selected.winograd_min_dim,
-    )
-    .map_err(|error| error.to_string())?;
+    let gemm = GemmSelectors::try_new(selected.gemm_axpy_fast_path_min_volume)
+        .map_err(|error| error.to_string())?;
     let assembly = match &measurement {
         MeasurementProvenance::Calibrated {
             source_revision,
@@ -5021,16 +4430,12 @@ mod tests {
         karatsuba_max_out_len: 33,
         div_rem_fast_min_len: 44,
         subproduct_min_len: 55,
-        transpose_simple_max_blocks: 16,
-        soa_parallel_min_len: 32_768,
         dense_inverse_m4ri_min_dim: 8,
         dense_inverse_blocked_min_dim: 16,
         trsm_blocked_min_dim: 64,
         ple_panel_base_max_cols: 128,
         ple_blocked_back_sub_min_dim: 128,
         gemm_axpy_fast_path_min_volume: 4096,
-        interpolate_fast_min_points: 16,
-        winograd_min_dim: 96,
         triangular_base_case_max_dim: 6,
         ple_scalar_base_max_cols: 3,
     };
@@ -5429,9 +4834,9 @@ mod tests {
     fn a_run_short_of_one_field_cannot_publish_the_larger_omission_set() {
         let document = profile_from(&DISTINCT).to_json();
         let mut sweeps = measured_sweeps();
-        sweeps.retain(|sweep| sweep.field != CalibratedField::TransposeSimpleMaxBlocks);
+        sweeps.retain(|sweep| sweep.field != CalibratedField::KaratsubaMinDegree);
         sweeps.push(concluded(
-            CalibratedField::TransposeSimpleMaxBlocks,
+            CalibratedField::KaratsubaMinDegree,
             Fallback::NoComparableGridPoint,
         ));
         let omitted = omitted_fields(&document, &sweeps).unwrap();
@@ -5596,18 +5001,6 @@ mod tests {
             &[128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192],
         ),
         (
-            CalibratedField::TransposeSimpleMaxBlocks,
-            SweepVariant::Standard,
-            &[2, 4, 8, 15, 16, 17, 32, 64, 128],
-        ),
-        (
-            CalibratedField::SoaParallelMinLen,
-            SweepVariant::Standard,
-            &[
-                4096, 8192, 16_384, 32_767, 32_768, 32_769, 65_536, 131_072, 262_144,
-            ],
-        ),
-        (
             CalibratedField::DenseInverseM4riMinDim,
             SweepVariant::Standard,
             &[1, 2, 4, 7, 8, 9, 16, 32, 64],
@@ -5636,21 +5029,6 @@ mod tests {
             CalibratedField::GemmAxpyFastPathMinVolume,
             SweepVariant::Standard,
             &[64, 512, 1728, 3375, 4096, 4913, 8000, 13_824, 32_768],
-        ),
-        (
-            CalibratedField::InterpolateFastMinPoints,
-            SweepVariant::GenericInterpolation,
-            &[2, 4, 8, 15, 16, 17, 32, 64, 128],
-        ),
-        (
-            CalibratedField::InterpolateFastMinPoints,
-            SweepVariant::TwoAdicInterpolation,
-            &[2, 4, 8, 15, 16, 17, 32, 64, 128],
-        ),
-        (
-            CalibratedField::WinogradMinDim,
-            SweepVariant::Standard,
-            &[32, 64, 96, 127, 128, 129, 192, 256, 512],
         ),
         (
             CalibratedField::TriangularBaseCaseMaxDim,
@@ -5706,7 +5084,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_912_500);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_350_000);
     }
 
     #[allow(dead_code)]
@@ -5741,20 +5119,6 @@ mod tests {
             CalibratedField::SubproductMinLen => {
                 vec![ForcedValue::new("polynomial", "subproduct_min_len", lower)]
             }
-            CalibratedField::InterpolateFastMinPoints => vec![ForcedValue::new(
-                "polynomial",
-                "interpolate_fast_min_points",
-                lower,
-            )],
-            CalibratedField::TransposeSimpleMaxBlocks => vec![ForcedValue::new(
-                "bit_matrix",
-                "transpose_simple_max_blocks",
-                upper,
-            )],
-            CalibratedField::SoaParallelMinLen => vec![
-                ForcedValue::new("soa_batch", "parallel_min_len", lower),
-                ForcedValue::new("soa_batch", "parallel_chunk_len", 16_384),
-            ],
             CalibratedField::DenseInverseM4riMinDim => {
                 vec![ForcedValue::new("dense_inverse", "m4ri_min_dim", lower)]
             }
@@ -5775,10 +5139,6 @@ mod tests {
             CalibratedField::GemmAxpyFastPathMinVolume => {
                 vec![ForcedValue::new("gemm", "axpy_fast_path_min_volume", lower)]
             }
-            CalibratedField::WinogradMinDim => vec![
-                ForcedValue::new("gemm", "winograd_min_dim", lower),
-                ForcedValue::new("gemm", "axpy_fast_path_min_volume", 4096),
-            ],
             CalibratedField::TriangularBaseCaseMaxDim => vec![
                 ForcedValue::new("triangular", "base_case_max_dim", upper),
                 ForcedValue::new("triangular", "trsm_blocked_min_dim", usize::MAX),
@@ -5852,11 +5212,7 @@ mod tests {
 
     #[test]
     fn bit_and_parallel_forcing_and_codec_are_exact_at_every_grid_arm() {
-        assert_forcing_and_codec(&[
-            CalibratedField::TransposeSimpleMaxBlocks,
-            CalibratedField::SoaParallelMinLen,
-            CalibratedField::DenseInverseM4riMinDim,
-        ]);
+        assert_forcing_and_codec(&[CalibratedField::DenseInverseM4riMinDim]);
     }
 
     #[test]
@@ -5870,17 +5226,13 @@ mod tests {
     }
 
     #[test]
-    fn gemm_and_interpolation_forcing_and_codec_are_exact_at_every_grid_arm() {
-        assert_forcing_and_codec(&[
-            CalibratedField::GemmAxpyFastPathMinVolume,
-            CalibratedField::InterpolateFastMinPoints,
-        ]);
+    fn gemm_forcing_and_codec_are_exact_at_every_grid_arm() {
+        assert_forcing_and_codec(&[CalibratedField::GemmAxpyFastPathMinVolume]);
     }
 
     #[test]
     fn seam_forcing_and_codec_are_exact_at_every_grid_arm() {
         assert_forcing_and_codec(&[
-            CalibratedField::WinogradMinDim,
             CalibratedField::TriangularBaseCaseMaxDim,
             CalibratedField::PleScalarBaseMaxCols,
         ]);
@@ -5953,68 +5305,6 @@ mod tests {
     }
 
     #[test]
-    fn soa_operand_digest_is_bank_major_then_role_major() {
-        let quadratic = |base: u64| {
-            (0..BIT_FIXTURES)
-                .map(|bank| {
-                    BatchExtField::new([
-                        vec![F::new(base + bank as u64)],
-                        vec![F::new(base + 100 + bank as u64)],
-                    ])
-                })
-                .collect::<Vec<_>>()
-        };
-        let cubic = |base: u64| {
-            (0..BIT_FIXTURES)
-                .map(|bank| {
-                    BatchExtField::new([
-                        vec![F::new(base + bank as u64)],
-                        vec![F::new(base + 100 + bank as u64)],
-                        vec![F::new(base + 200 + bank as u64)],
-                    ])
-                })
-                .collect::<Vec<_>>()
-        };
-        let fixture = FollowOnFixture::Soa {
-            quadratic_lhs: quadratic(1),
-            quadratic_rhs: quadratic(20),
-            cubic_lhs: cubic(40),
-            cubic_rhs: cubic(80),
-        };
-        let FollowOnFixture::Soa {
-            quadratic_lhs,
-            quadratic_rhs,
-            cubic_lhs,
-            cubic_rhs,
-        } = &fixture
-        else {
-            unreachable!()
-        };
-        let bank_major = digest_tuple(
-            b"gf2-calibration-soa-banks-v1",
-            (0..BIT_FIXTURES).flat_map(|bank| {
-                [
-                    digest_batch(&quadratic_lhs[bank]),
-                    digest_batch(&quadratic_rhs[bank]),
-                    digest_batch(&cubic_lhs[bank]),
-                    digest_batch(&cubic_rhs[bank]),
-                ]
-            }),
-        );
-        let role_major = digest_tuple(
-            b"gf2-calibration-soa-banks-v1",
-            quadratic_lhs
-                .iter()
-                .map(digest_batch)
-                .chain(quadratic_rhs.iter().map(digest_batch))
-                .chain(cubic_lhs.iter().map(digest_batch))
-                .chain(cubic_rhs.iter().map(digest_batch)),
-        );
-        assert_eq!(follow_on_operand_digest(&fixture), bank_major);
-        assert_ne!(bank_major, role_major);
-    }
-
-    #[test]
     fn a_monotone_crossover_selects_its_smallest_winning_grid_point() {
         let points = vec![
             point(16, 100.0, 120.0, 0.01),
@@ -6045,23 +5335,6 @@ mod tests {
             Selection::Crossover {
                 value: 127,
                 crossover: 255,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn transpose_uses_reversed_upper_bound_publication() {
-        let points = vec![
-            point(2, 100.0, 120.0, 0.01),
-            point(4, 100.0, 50.0, 0.01),
-            point(8, 100.0, 40.0, 0.01),
-        ];
-        assert!(matches!(
-            select(CalibratedField::TransposeSimpleMaxBlocks, &points),
-            Selection::Crossover {
-                value: 2,
-                crossover: 4,
                 ..
             }
         ));
@@ -6168,59 +5441,6 @@ mod tests {
     }
 
     #[test]
-    fn interpolation_reconciliation_uses_max_default_and_uncalibrated_precedence() {
-        let crossover = |value| Selection::Crossover {
-            value,
-            crossover: value,
-            band: 0.01,
-            margin: 0.10,
-        };
-        let default = CalibratedField::InterpolateFastMinPoints.conservative_default();
-        let measured_default = Selection::KeptDefault {
-            value: default,
-            reason: Fallback::NoGridPointWins,
-        };
-        let uncalibrated = Selection::KeptDefault {
-            value: default,
-            reason: Fallback::NoComparableGridPoint,
-        };
-
-        assert_eq!(
-            reconcile_interpolation(&crossover(16), &crossover(32)),
-            crossover(32)
-        );
-        assert_eq!(
-            reconcile_interpolation(&crossover(32), &measured_default),
-            measured_default
-        );
-        assert_eq!(
-            reconcile_interpolation(&measured_default, &uncalibrated),
-            uncalibrated
-        );
-    }
-
-    #[test]
-    fn interpolation_reconciliation_line_records_both_variants_and_shared_result() {
-        let generic = Selection::KeptDefault {
-            value: 16,
-            reason: Fallback::NoGridPointWins,
-        };
-        let two_adic = Selection::Crossover {
-            value: 32,
-            crossover: 32,
-            band: 0.01,
-            margin: 0.10,
-        };
-        let shared = reconcile_interpolation(&generic, &two_adic);
-        let line = interpolation_reconciliation_line(&generic, &two_adic, &shared).unwrap();
-        assert!(line.starts_with(INTERPOLATION_RECONCILIATION_PREFIX));
-        assert!(line.contains("\"generic\""));
-        assert!(line.contains("\"two_adic\""));
-        assert!(line.contains("\"shared\""));
-        assert!(line.contains("\"no_grid_point_wins\""));
-    }
-
-    #[test]
     fn selected_values_fall_back_to_the_defaults_of_unswept_fields() {
         let selected = SelectedValues::from_sweeps(&[]);
         assert_eq!(
@@ -6230,9 +5450,6 @@ mod tests {
                 karatsuba_max_out_len: CalibratedField::KaratsubaMaxOutLen.conservative_default(),
                 div_rem_fast_min_len: CalibratedField::DivRemFastMinLen.conservative_default(),
                 subproduct_min_len: CalibratedField::SubproductMinLen.conservative_default(),
-                transpose_simple_max_blocks: CalibratedField::TransposeSimpleMaxBlocks
-                    .conservative_default(),
-                soa_parallel_min_len: CalibratedField::SoaParallelMinLen.conservative_default(),
 
                 dense_inverse_m4ri_min_dim: CalibratedField::DenseInverseM4riMinDim
                     .conservative_default(),
@@ -6245,9 +5462,6 @@ mod tests {
                     .conservative_default(),
                 gemm_axpy_fast_path_min_volume: CalibratedField::GemmAxpyFastPathMinVolume
                     .conservative_default(),
-                interpolate_fast_min_points: CalibratedField::InterpolateFastMinPoints
-                    .conservative_default(),
-                winograd_min_dim: CalibratedField::WinogradMinDim.conservative_default(),
                 triangular_base_case_max_dim: CalibratedField::TriangularBaseCaseMaxDim
                     .conservative_default(),
                 ple_scalar_base_max_cols: CalibratedField::PleScalarBaseMaxCols
@@ -6344,7 +5558,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 28, 29, 30]
+            [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 29, 30]
         );
         for (field, size, role, expected) in [
             (
@@ -6398,13 +5612,6 @@ mod tests {
     #[allow(dead_code)]
     fn follow_on_roles_oracle(field: CalibratedField) -> &'static [(&'static str, u64)] {
         match field {
-            CalibratedField::TransposeSimpleMaxBlocks => &[("matrix", 0x100)],
-            CalibratedField::SoaParallelMinLen => &[
-                ("quadratic_lhs", 0x200),
-                ("quadratic_rhs", 0x201),
-                ("cubic_lhs", 0x202),
-                ("cubic_rhs", 0x203),
-            ],
             CalibratedField::DenseInverseM4riMinDim => {
                 &[("unit_lower", 0x400), ("unit_upper", 0x401)]
             }
@@ -6421,10 +5628,6 @@ mod tests {
                 ("row_mix", 0x802),
             ],
             CalibratedField::GemmAxpyFastPathMinVolume => &[("lhs", 0x900), ("rhs", 0x901)],
-            CalibratedField::InterpolateFastMinPoints => {
-                &[("coefficients", 0xa00), ("point_offset", 0xa01)]
-            }
-            CalibratedField::WinogradMinDim => &[("lhs", 0xd00), ("rhs", 0xd01)],
             CalibratedField::TriangularBaseCaseMaxDim => {
                 &[("unit_lower", 0xe00), ("unit_upper", 0xe01), ("rhs", 0xe02)]
             }
@@ -6708,14 +5911,6 @@ mod tests {
                 "per_cell",
                 CapabilityOmission::GemmWholeKernelDeclined,
                 "fp251_whole_gemm_available=true",
-            ),
-            (
-                CalibratedField::SoaParallelMinLen,
-                4096,
-                Arm::Asymptotic,
-                "unavailable_before_dispatch",
-                CapabilityOmission::SoaPoolWidth { observed: 3 },
-                "dedicated_pool_width=3",
             ),
             (
                 CalibratedField::PlePanelBaseMaxCols,
@@ -7042,7 +6237,6 @@ mod tests {
                         conservative.karatsuba_max_out_len(),
                         conservative.div_rem_fast_min_len(),
                         conservative.subproduct_min_len(),
-                        conservative.interpolate_fast_min_points(),
                     )
                     .is_ok(),
                     "{arm} at {size} forces an inadmissible threshold"
@@ -7167,16 +6361,12 @@ mod tests {
         fresh_pair_karatsuba_output: KaratsubaMaxOutLen,
         fresh_pair_division: DivRemFastMinLen,
         fresh_pair_evaluation: SubproductMinLen,
-        fresh_pair_transpose: TransposeSimpleMaxBlocks,
-        fresh_pair_soa: SoaParallelMinLen,
         fresh_pair_bit_inverse: DenseInverseM4riMinDim,
         fresh_pair_field_inverse: DenseInverseBlockedMinDim,
         fresh_pair_trsm: TrsmBlockedMinDim,
         fresh_pair_ple_panel: PlePanelBaseMaxCols,
         fresh_pair_back_sub: PleBlockedBackSubMinDim,
         fresh_pair_gemm: GemmAxpyFastPathMinVolume,
-        fresh_pair_interpolation_variants: InterpolateFastMinPoints,
-        fresh_pair_winograd: WinogradMinDim,
         fresh_pair_triangular_base: TriangularBaseCaseMaxDim,
         fresh_pair_ple_scalar_base: PleScalarBaseMaxCols,
     }
@@ -7188,7 +6378,7 @@ mod tests {
             repetitions: 1,
             target_ms: 1,
         };
-        let field = CalibratedField::TransposeSimpleMaxBlocks;
+        let field = CalibratedField::KaratsubaMinDegree;
         let spec = ChildSpec {
             field,
             variant: SweepVariant::Standard,
@@ -7255,7 +6445,7 @@ mod tests {
             .map(|field| expected_operand_digest(field, field.grid()[0]).unwrap());
         assert_eq!(
             digest_tuple(b"retained-fixtures", digests),
-            "b37eca2b93e71b24c5f3e0358cf4792d73b0a5c5e316c1801ab477365865f3ac"
+            "451c89f3ee464f54e3ee3fd595440482f73ab3d0550d78462196832c121d604e"
         );
     }
 
@@ -7312,22 +6502,29 @@ mod tests {
 /// Crate-owned extent cases and artifact decisions for the neutral campaign driver.
 mod campaign_owner {
     use super::*;
-    use gf2_core::field::matrix::{GemmTilePair, GemmTileSite};
     use gf2_core::field::vec::{DotChunkCandidate, FieldVec};
     use gf2_core::gf2m::{Gf2mElement, Gf2mField};
     use serde::{Deserialize, Serialize};
     use tuning_campaign_support::{seed, statistics, transport};
 
-    const OWNER_PROTOCOL: &str = "core-tuning-campaign-v4";
+    const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 624;
-    const CORE_FIELDS: usize = 22;
+    const CORE_CELLS: usize = 345;
+    const CORE_FIELDS: usize = 18;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize =
-        EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len() - CORE_FIELDS;
+        EXPECTED_CORE_SCHEMA_FIELDS + OPTIONAL_EXTENT_FIELDS.len() - CORE_FIELDS;
     const M4RM_FIELDS: [ExtentField; 3] = [
+        ExtentField::M4rmWidth,
+        ExtentField::M4rmCount,
+        ExtentField::M4rmBlock,
+    ];
+    /// Extents whose codec leaf the conservative profile omits for a
+    /// structural default.
+    const OPTIONAL_EXTENT_FIELDS: [ExtentField; 4] = [
+        ExtentField::Transpose,
         ExtentField::M4rmWidth,
         ExtentField::M4rmCount,
         ExtentField::M4rmBlock,
@@ -7342,20 +6539,18 @@ mod campaign_owner {
         M4rmCount,
         M4rmBlock,
         Trsm,
-        GemmTiles,
         Dot,
         M4rmJoint,
     }
 
     impl ExtentField {
-        const ALL: [Self; 8] = [
+        const ALL: [Self; 7] = [
             Self::Transpose,
             Self::Soa,
             Self::M4rmWidth,
             Self::M4rmCount,
             Self::M4rmBlock,
             Self::Trsm,
-            Self::GemmTiles,
             Self::Dot,
         ];
 
@@ -7367,7 +6562,6 @@ mod campaign_owner {
                 Self::M4rmCount => 19,
                 Self::M4rmBlock => 20,
                 Self::Trsm => 23,
-                Self::GemmTiles => 24,
                 Self::Dot => 26,
                 Self::M4rmJoint => 18,
             }
@@ -7382,14 +6576,14 @@ mod campaign_owner {
                 Self::M4rmBlock => &["m4rm.row_block"],
                 Self::Trsm => &["triangular.trsm_panel_rows"],
                 // Compiled candidates contribute evidence only. They have no profile path.
-                Self::GemmTiles | Self::Dot => &[],
+                Self::Dot => &[],
                 Self::M4rmJoint => &["m4rm.table_width", "m4rm.table_count", "m4rm.row_block"],
             }
         }
 
         fn candidates(self) -> Vec<ExtentCandidate> {
             let scalars: &[usize] = match self {
-                Self::Transpose => &[2, 4, 8, 16, 32],
+                Self::Transpose => &transpose_tiles(),
                 Self::Soa => &[4096, 8192, 16384, 32768, 65536],
                 // The one-factor fixtures have 512 inner columns, so the
                 // structural width reaches at most seven bits.
@@ -7398,15 +6592,6 @@ mod campaign_owner {
                 Self::M4rmBlock => &[4, 8, 16, 32, 64],
                 Self::Trsm => &[8, 16, 32, 64, 128],
                 Self::Dot => &[128, 256, 512],
-                Self::GemmTiles => {
-                    return GemmTilePair::ALL
-                        .into_iter()
-                        .map(|pair| {
-                            let (row, col) = pair.extents();
-                            ExtentCandidate::Tiles { row, col }
-                        })
-                        .collect()
-                }
                 Self::M4rmJoint => return vec![self.default_candidate()],
             };
             let mut candidates: Vec<_> = scalars
@@ -7422,10 +6607,6 @@ mod campaign_owner {
         }
 
         fn default_candidate(self) -> ExtentCandidate {
-            if self == Self::GemmTiles {
-                let (row, col) = gf2_core::field::matrix::selected_gemm_tiles();
-                return ExtentCandidate::Tiles { row, col };
-            }
             if self == Self::Dot {
                 return ExtentCandidate::Scalar {
                     value: gf2_core::field::vec::selected_dot_chunk_len(),
@@ -7439,6 +6620,11 @@ mod campaign_owner {
             }
             if self.is_m4rm() {
                 return ExtentCandidate::Derived;
+            }
+            if self == Self::Transpose {
+                return ExtentCandidate::Scalar {
+                    value: derived_transpose_tile(),
+                };
             }
             let body =
                 complete_selector_value(&CoreTuning::CONSERVATIVE).expect("conservative codec");
@@ -7468,7 +6654,6 @@ mod campaign_owner {
     enum ExtentCandidate {
         Scalar { value: usize },
         Derived,
-        Tiles { row: usize, col: usize },
         Vector { proposed: bool, values: M4rmVector },
     }
 
@@ -7504,60 +6689,17 @@ mod campaign_owner {
         }
     }
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    enum ExtentSite {
-        MatrixGemm,
-        MatrixGemmIntoView,
-        MatrixGemmAxpyIntoView,
-        MatrixGemmAxpyIntoViewDiag,
-        ExprGemmWithBeta,
-        ExprGemmTransA,
-        ExprGemmTransAWithBeta,
-    }
-    impl ExtentSite {
-        fn production(self) -> GemmTileSite {
-            match self {
-                Self::MatrixGemm => GemmTileSite::MatrixGemm,
-                Self::MatrixGemmIntoView => GemmTileSite::MatrixGemmIntoView,
-                Self::MatrixGemmAxpyIntoView => GemmTileSite::MatrixGemmAxpyIntoView,
-                Self::MatrixGemmAxpyIntoViewDiag => GemmTileSite::MatrixGemmAxpyIntoViewDiag,
-                Self::ExprGemmWithBeta => GemmTileSite::ExprGemmWithBeta,
-                Self::ExprGemmTransA => GemmTileSite::ExprGemmTransA,
-                Self::ExprGemmTransAWithBeta => GemmTileSite::ExprGemmTransAWithBeta,
-            }
-        }
-        fn all() -> Vec<Self> {
-            GemmTileSite::ALL
-                .into_iter()
-                .map(|site| match site {
-                    GemmTileSite::MatrixGemm => Self::MatrixGemm,
-                    GemmTileSite::MatrixGemmIntoView => Self::MatrixGemmIntoView,
-                    GemmTileSite::MatrixGemmAxpyIntoView => Self::MatrixGemmAxpyIntoView,
-                    GemmTileSite::MatrixGemmAxpyIntoViewDiag => Self::MatrixGemmAxpyIntoViewDiag,
-                    GemmTileSite::ExprGemmWithBeta => Self::ExprGemmWithBeta,
-                    GemmTileSite::ExprGemmTransA => Self::ExprGemmTransA,
-                    GemmTileSite::ExprGemmTransAWithBeta => Self::ExprGemmTransAWithBeta,
-                })
-                .collect()
-        }
-    }
-
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct ExtentCell {
         field: ExtentField,
         shape_index: usize,
-        site: Option<ExtentSite>,
         candidate: ExtentCandidate,
     }
     impl ExtentCell {
         fn validate(&self) -> Result<(), String> {
             if self.shape_index >= self.field.shape_count() {
                 return Err("unknown extent shape".to_owned());
-            }
-            if (self.field == ExtentField::GemmTiles) != self.site.is_some() {
-                return Err("extent site does not match field".to_owned());
             }
             if self.field == ExtentField::M4rmJoint {
                 match &self.candidate {
@@ -7593,9 +6735,6 @@ mod campaign_owner {
                 ExtentField::Soa => [65536, 131072, 262144][self.shape_index],
                 ExtentField::Trsm => [129, 193, 257][self.shape_index],
                 ExtentField::Dot => [4097, 16385, 65537][self.shape_index],
-                ExtentField::GemmTiles => {
-                    return [(65, 64, 129), (129, 128, 257), (193, 192, 385)][self.shape_index]
-                }
                 _ => unreachable!(),
             };
             (n, n, n)
@@ -7627,7 +6766,6 @@ mod campaign_owner {
                 ExtentField::Trsm => {
                     &[("unit_lower", 0x600), ("unit_upper", 0x601), ("rhs", 0x602)]
                 }
-                ExtentField::GemmTiles => &[("lhs", 0x900), ("rhs", 0x901), ("addend", 0x902)],
                 ExtentField::Dot => &[("lhs", 0xb00), ("rhs", 0xb01)],
                 _ => &[("lhs", 0x300), ("rhs", 0x301)],
             }
@@ -7661,14 +6799,15 @@ mod campaign_owner {
                 _ => unreachable!("validated scalar extent"),
             }
         }
-        fn pair(&self) -> GemmTilePair {
-            let ExtentCandidate::Tiles { row, col } = self.candidate else {
-                unreachable!("validated GEMM pair")
-            };
-            GemmTilePair::ALL
-                .into_iter()
-                .find(|pair| pair.extents() == (row, col))
-                .expect("validated pair")
+        /// A block grid within one tile takes the simple traversal.
+        fn transpose_schedule(&self) -> EffectiveSchedule {
+            let (n, _, _) = self.dimensions();
+            let blocks = self.scalar();
+            if n.div_ceil(64) <= blocks {
+                EffectiveSchedule::TransposeSimple
+            } else {
+                EffectiveSchedule::MacroTiled { blocks }
+            }
         }
         fn section(&self) -> Result<CoreTuning, String> {
             self.validate()?;
@@ -7685,16 +6824,8 @@ mod campaign_owner {
                 }
                 _ => unreachable!("validated extent candidate"),
             }
-            match self.field {
-                ExtentField::Transpose => {
-                    set_leaf(&mut body, "bit_matrix.transpose_simple_max_blocks", 0)?
-                }
-                ExtentField::Soa => set_leaf(&mut body, "soa_batch.parallel_min_len", 0)?,
-                ExtentField::Trsm => set_leaf(&mut body, "triangular.trsm_blocked_min_dim", 0)?,
-                ExtentField::GemmTiles => {
-                    set_leaf(&mut body, "gemm.axpy_fast_path_min_volume", usize::MAX)?
-                }
-                _ => {}
+            if self.field == ExtentField::Trsm {
+                set_leaf(&mut body, "triangular.trsm_blocked_min_dim", 0)?;
             }
 
             CoreTuningCodec::decode_body(
@@ -7715,9 +6846,33 @@ mod campaign_owner {
         streams: Vec<SeedStream>,
     }
 
+    #[cfg(test)]
+    std::thread_local! {
+        static INJECTED_TRANSPOSE_TILE: std::cell::Cell<Option<usize>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The tile edge the conservative selectors derive on this host.
+    fn derived_transpose_tile() -> usize {
+        #[cfg(test)]
+        if let Some(tile) = INJECTED_TRANSPOSE_TILE.get() {
+            return tile;
+        }
+        gf2_core::matrix::transpose_route_for_selectors(
+            CoreTuning::CONSERVATIVE.bit_matrix(),
+            usize::MAX,
+            1,
+        )
+        .macro_tile_blocks()
+        .expect("the derived tile is finite")
+    }
+
     fn set_leaf(body: &mut serde_json::Value, path: &str, value: usize) -> Result<(), String> {
-        if let Some(field) = path.strip_prefix("m4rm.") {
-            body["m4rm"][field] = serde_json::json!(value);
+        let optional = OPTIONAL_EXTENT_FIELDS
+            .iter()
+            .any(|field| field.paths().contains(&path));
+        if let (true, Some((family, field))) = (optional, path.split_once('.')) {
+            body[family][field] = serde_json::json!(value);
             return Ok(());
         }
         let pointer = format!("/{}", path.replace('.', "/"));
@@ -7751,11 +6906,12 @@ mod campaign_owner {
         Ok(values)
     }
 
-    // Expose the optional M4RM keys only for enumeration. Absent geometry
+    // Expose the optional extent keys only for enumeration. Absent geometry
     // in a measured profile selects the derived defaults.
     fn inventory_section() -> CoreTuning {
         let mut selectors = calibration_defaults().selectors().clone();
         selectors.m4rm = M4rmSelectors::try_new(Some(1), Some(1), Some(1)).unwrap();
+        selectors.bit_matrix = BitMatrixSelectors::try_new(Some(1)).unwrap();
         CoreTuning::from_selectors(selectors)
     }
 
@@ -7773,35 +6929,46 @@ mod campaign_owner {
         measured.sort();
         measured.dedup();
         if measured.len() != CORE_FIELDS
-            || all.len() != EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len()
+            || all.len() != EXPECTED_CORE_SCHEMA_FIELDS + OPTIONAL_EXTENT_FIELDS.len()
             || measured.iter().any(|path| {
                 !all.iter()
                     .any(|leaf| format!("{}.{}", leaf.family, leaf.field) == *path)
             })
         {
-            return Err("extent/retained coverage differs from owner codec".to_owned());
+            return Err(format!(
+                "extent/retained coverage differs from owner codec: measured={}/{CORE_FIELDS}, schema={}/{}",
+                measured.len(),
+                all.len(),
+                EXPECTED_CORE_SCHEMA_FIELDS + OPTIONAL_EXTENT_FIELDS.len(),
+            ));
         }
         Ok(measured)
+    }
+
+    /// The measured transpose tiles: the derived tile, up to two halvings of
+    /// it while they stay positive, and doublings up to five tiles.
+    fn transpose_tiles() -> [usize; 5] {
+        let tile = derived_transpose_tile();
+        let halvings = tile.ilog2().min(2) as usize;
+        std::array::from_fn(|i| {
+            if i <= halvings {
+                tile >> (halvings - i)
+            } else {
+                tile << (i - halvings)
+            }
+        })
     }
 
     fn extent_cells() -> Vec<ExtentCell> {
         let mut cells = Vec::new();
         for field in ExtentField::ALL {
             for shape_index in 0..field.shape_count() {
-                let sites = if field == ExtentField::GemmTiles {
-                    ExtentSite::all().into_iter().map(Some).collect()
-                } else {
-                    vec![None]
-                };
-                for site in sites {
-                    for candidate in field.candidates() {
-                        cells.push(ExtentCell {
-                            field,
-                            shape_index,
-                            site,
-                            candidate,
-                        });
-                    }
+                for candidate in field.candidates() {
+                    cells.push(ExtentCell {
+                        field,
+                        shape_index,
+                        candidate,
+                    });
                 }
             }
         }
@@ -7814,12 +6981,6 @@ mod campaign_owner {
         upper: FieldMatrix<Fp251>,
         rhs: FieldMatrix<Fp251>,
     }
-    struct GemmBank {
-        lhs: FieldMatrix<GemmF>,
-        rhs: FieldMatrix<GemmF>,
-        addend: FieldMatrix<GemmF>,
-        transposed_lhs: FieldMatrix<GemmF>,
-    }
     enum ExtentFixture {
         Transpose(Vec<BitMatrix>),
         Soa {
@@ -7830,29 +6991,9 @@ mod campaign_owner {
         },
         M4rm(Vec<(BitMatrix, BitMatrix)>),
         Trsm(Vec<TrsmBank>),
-        Gemm(Vec<GemmBank>),
         Dot(Vec<(FieldVec<Gf2mElement>, FieldVec<Gf2mElement>)>),
     }
 
-    fn fp_matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-        let mut rng = Lcg::new(seed);
-        let mut out = FieldMatrix::zeros(rows, cols);
-        for row in 0..rows {
-            for col in 0..cols {
-                out.set(row, col, Fp::new(rng.next_u64() % P));
-            }
-        }
-        out
-    }
-    fn scalar_fp_transpose<const P: u64>(a: &FieldMatrix<Fp<P>>) -> FieldMatrix<Fp<P>> {
-        let mut out = FieldMatrix::zeros(a.cols(), a.rows());
-        for row in 0..a.rows() {
-            for col in 0..a.cols() {
-                out.set(col, row, a.get(row, col));
-            }
-        }
-        out
-    }
     fn digest_fp<const P: u64>(matrix: &FieldMatrix<Fp<P>>) -> String {
         let mut h = Sha256Hasher::new();
         h.update(b"gf2-extent-prime-matrix-v1");
@@ -7923,19 +7064,6 @@ mod campaign_owner {
                     })
                     .collect(),
             ),
-            ExtentField::GemmTiles => ExtentFixture::Gemm(
-                banks
-                    .map(|bank| {
-                        let lhs = fp_matrix::<MERSENNE_61>(m, k, cell.seed(0x900, bank));
-                        GemmBank {
-                            transposed_lhs: scalar_fp_transpose(&lhs),
-                            lhs,
-                            rhs: fp_matrix::<MERSENNE_61>(k, n, cell.seed(0x901, bank)),
-                            addend: fp_matrix::<MERSENNE_61>(m, n, cell.seed(0x902, bank)),
-                        }
-                    })
-                    .collect(),
-            ),
             ExtentField::Dot => {
                 let field = Gf2mField::gf256();
                 ExtentFixture::Dot(
@@ -7991,11 +7119,6 @@ mod campaign_owner {
                 ExtentFixture::Trsm(banks) => {
                     vec![digest_fp(&banks[bank].a), digest_fp(&banks[bank].rhs)]
                 }
-                ExtentFixture::Gemm(banks) => vec![
-                    digest_fp(&banks[bank].lhs),
-                    digest_fp(&banks[bank].rhs),
-                    digest_fp(&banks[bank].addend),
-                ],
                 ExtentFixture::Dot(banks) => {
                     vec![digest_dot(&banks[bank].0), digest_dot(&banks[bank].1)]
                 }
@@ -8053,126 +7176,15 @@ mod campaign_owner {
         out
     }
 
-    fn gemm_oracle(site: ExtentSite, left: &GemmBank, right: &GemmBank) -> FieldMatrix<GemmF> {
-        let mut a = left.lhs.clone();
-        let mut b = right.rhs.clone();
-        if site == ExtentSite::MatrixGemmAxpyIntoViewDiag {
-            for i in 0..a.rows().min(a.cols()) {
-                a.set(i, i, GemmF::new(1));
-            }
-            for i in 0..b.rows().min(b.cols()) {
-                b.set(i, i, GemmF::new(1));
-            }
-        }
-        let product = scalar_field_matmul(&a, &b);
-        let (alpha, beta) = match site {
-            ExtentSite::MatrixGemmAxpyIntoView
-            | ExtentSite::MatrixGemmAxpyIntoViewDiag
-            | ExtentSite::ExprGemmTransAWithBeta => (3, 5),
-            ExtentSite::ExprGemmWithBeta => (1, 5),
-            _ => return product,
-        };
-        let mut output = product.clone();
-        for row in 0..output.rows() {
-            for col in 0..output.cols() {
-                output.set(
-                    row,
-                    col,
-                    GemmF::new(alpha) * product.get(row, col)
-                        + GemmF::new(beta) * left.addend.get(row, col),
-                );
-            }
-        }
-        output
-    }
-
-    /// A const specialization is resolved once before any timing, including site selection.
-    enum BoundGemm {
-        Ordinary(gf2_core::field::matrix::GemmCandidateFn<GemmF>),
-        Into(gf2_core::field::matrix::GemmIntoViewCandidateFn<GemmF>),
-        Axpy(gf2_core::field::matrix::GemmAxpyCandidateFn<GemmF>),
-        Diag(gf2_core::field::matrix::GemmDiagCandidateFn<GemmF>),
-        Beta(gf2_core::field::expr::ExprGemmBetaCandidateFn<GemmF>),
-        Trans(gf2_core::field::expr::ExprGemmTransCandidateFn<GemmF>),
-        TransBeta(gf2_core::field::expr::ExprGemmTransBetaCandidateFn<GemmF>),
-    }
-    impl BoundGemm {
-        fn new(cell: &ExtentCell) -> Self {
-            let pair = cell.pair();
-            match cell.site.expect("validated GEMM site") {
-                ExtentSite::MatrixGemm => Self::Ordinary(pair.gemm_fn()),
-                ExtentSite::MatrixGemmIntoView => Self::Into(pair.gemm_into_view_fn()),
-                ExtentSite::MatrixGemmAxpyIntoView => Self::Axpy(pair.gemm_axpy_fn()),
-                ExtentSite::MatrixGemmAxpyIntoViewDiag => Self::Diag(pair.gemm_diag_fn()),
-                ExtentSite::ExprGemmWithBeta => Self::Beta(pair.expr_gemm_beta_fn()),
-                ExtentSite::ExprGemmTransA => Self::Trans(pair.expr_gemm_trans_fn()),
-                ExtentSite::ExprGemmTransAWithBeta => {
-                    Self::TransBeta(pair.expr_gemm_trans_beta_fn())
-                }
-            }
-        }
-        fn call(&self, left: &GemmBank, right: &GemmBank) -> FieldMatrix<GemmF> {
-            let (m, n) = (left.lhs.rows(), right.rhs.cols());
-            match self {
-                Self::Ordinary(f) => f(&left.lhs, &right.rhs),
-                Self::Into(f) => {
-                    let mut out = FieldMatrix::zeros(m, n);
-                    f(&left.lhs, &right.rhs, &mut out);
-                    out
-                }
-                Self::Axpy(f) => {
-                    let mut out = left.addend.clone();
-                    f(
-                        GemmF::new(3),
-                        &left.lhs,
-                        &right.rhs,
-                        GemmF::new(5),
-                        &mut out,
-                    );
-                    out
-                }
-                Self::Diag(f) => {
-                    let mut out = left.addend.clone();
-                    f(
-                        GemmF::new(3),
-                        &left.lhs,
-                        &right.rhs,
-                        GemmF::new(5),
-                        &mut out,
-                    );
-                    out
-                }
-                Self::Beta(f) => {
-                    let mut out = FieldMatrix::zeros(m, n);
-                    f(&left.lhs, &right.rhs, GemmF::new(5), &left.addend, &mut out);
-                    out
-                }
-                Self::Trans(f) => {
-                    let mut out = FieldMatrix::zeros(m, n);
-                    f(&left.transposed_lhs, &right.rhs, &mut out);
-                    out
-                }
-                Self::TransBeta(f) => {
-                    let mut out = FieldMatrix::zeros(m, n);
-                    f(
-                        GemmF::new(3),
-                        &left.transposed_lhs,
-                        &right.rhs,
-                        GemmF::new(5),
-                        &left.addend,
-                        &mut out,
-                    );
-                    out
-                }
-            }
-        }
-    }
-
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(tag = "route", rename_all = "snake_case", deny_unknown_fields)]
     enum EffectiveSchedule {
+        TransposeSimple,
         MacroTiled {
             blocks: usize,
+        },
+        SoaSequential {
+            chunk: usize,
         },
         SoaParallel {
             chunk: usize,
@@ -8184,11 +7196,6 @@ mod campaign_owner {
         },
         TrsmBlocked {
             panel_rows: usize,
-        },
-        GemmTiles {
-            row: usize,
-            col: usize,
-            site: ExtentSite,
         },
         DotClmulBarrett {
             chunk: usize,
@@ -8229,7 +7236,7 @@ mod campaign_owner {
             && max_effective_panel_dispatch_cols().is_none()
             && last_effective_ple_base_route().is_none()
     }
-    fn extent_oracle_digest(cell: &ExtentCell, fixture: &ExtentFixture) -> String {
+    fn extent_oracle_digest(fixture: &ExtentFixture) -> String {
         let mut outputs = Vec::new();
         for bank in 0..BIT_FIXTURES {
             let rhs = paired_bank(bank);
@@ -8270,9 +7277,6 @@ mod campaign_owner {
                 ExtentFixture::Trsm(banks) => {
                     digest_fp(&scalar_trsm(&banks[bank], &banks[rhs].rhs))
                 }
-                ExtentFixture::Gemm(banks) => {
-                    digest_fp(&gemm_oracle(cell.site.unwrap(), &banks[bank], &banks[rhs]))
-                }
                 ExtentFixture::Dot(banks) => {
                     digest_dot_result(banks[bank].0.dot_product(&banks[rhs].1))
                 }
@@ -8285,7 +7289,6 @@ mod campaign_owner {
     fn probe_extent(
         cell: &ExtentCell,
         fixture: &ExtentFixture,
-        bound_gemm: Option<&BoundGemm>,
         bound_dot: Option<gf2_core::field::vec::DotChunkCandidateFn>,
     ) -> Result<(String, Vec<ExtentObservation>), String> {
         use gf2_core::alg::m4rm::M4rmEffectiveScheduleObservation;
@@ -8304,22 +7307,22 @@ mod campaign_owner {
                 ExtentFixture::Transpose(banks) => {
                     reset_transpose_effective_observation();
                     let result = banks[bank].transpose();
-                    if transpose_effective_observation()
-                        != (TransposeEffectiveObservation::MacroTiled {
-                            macro_tile_blocks: cell.scalar(),
-                        })
-                    {
-                        return Err("transpose failed consumed macro-tile observation".to_owned());
+                    let schedule = cell.transpose_schedule();
+                    let visited = match schedule {
+                        EffectiveSchedule::MacroTiled { blocks } => {
+                            TransposeEffectiveObservation::MacroTiled {
+                                macro_tile_blocks: blocks,
+                            }
+                        }
+                        _ => TransposeEffectiveObservation::Simple,
+                    };
+                    if transpose_effective_observation() != visited {
+                        return Err("transpose failed consumed tile observation".to_owned());
                     }
                     if result.transpose() != banks[bank] {
                         return Err("transpose failed involution".to_owned());
                     }
-                    (
-                        digest_bit_matrix(&result),
-                        EffectiveSchedule::MacroTiled {
-                            blocks: cell.scalar(),
-                        },
-                    )
+                    (digest_bit_matrix(&result), schedule)
                 }
                 ExtentFixture::Soa {
                     quadratic_lhs,
@@ -8328,12 +7331,11 @@ mod campaign_owner {
                     cubic_rhs,
                 } => {
                     let width = rayon::current_num_threads();
-                    if width != 4
-                        || soa_parallel_route(cell.dimensions().0) != SoaParallelRoute::Parallel
-                    {
-                        return Err("SoA required dedicated parallel route unavailable".to_owned());
+                    if width != 4 {
+                        return Err("SoA required dedicated pool unavailable".to_owned());
                     }
                     pool = Some(width);
+                    let route = soa_parallel_route(cell.dimensions().0);
                     reset_last_effective_soa_chunk();
                     let a = quadratic_lhs[bank]
                         .batch_mul_quadratic::<QuadraticBeta3>(&quadratic_rhs[rhs]);
@@ -8347,9 +7349,13 @@ mod campaign_owner {
                     reset_last_effective_soa_chunk();
                     let d = cubic_lhs[bank].batch_square_cubic::<CubicBeta3>();
                     let fourth = last_effective_soa_chunk();
-                    if [first, second, third, fourth] != [Some(cell.scalar()); 4] {
+                    let expected_chunks = match route {
+                        SoaParallelRoute::Sequential => [None; 4],
+                        SoaParallelRoute::Parallel => [Some(cell.scalar()); 4],
+                    };
+                    if [first, second, third, fourth] != expected_chunks {
                         return Err(
-                            "SoA did not consume the candidate at all four operations".to_owned()
+                            "SoA operations did not follow structural chunk admission".to_owned()
                         );
                     }
                     (
@@ -8362,8 +7368,13 @@ mod campaign_owner {
                                 digest_batch(&d),
                             ],
                         ),
-                        EffectiveSchedule::SoaParallel {
-                            chunk: cell.scalar(),
+                        match route {
+                            SoaParallelRoute::Sequential => EffectiveSchedule::SoaSequential {
+                                chunk: cell.scalar(),
+                            },
+                            SoaParallelRoute::Parallel => EffectiveSchedule::SoaParallel {
+                                chunk: cell.scalar(),
+                            },
                         },
                     )
                 }
@@ -8424,30 +7435,6 @@ mod campaign_owner {
                         },
                     )
                 }
-                ExtentFixture::Gemm(banks) => {
-                    let (result, gemm) = gf2_core::field::matrix::observe_gemm(|| {
-                        bound_gemm
-                            .expect("bound GEMM")
-                            .call(&banks[bank], &banks[rhs])
-                    });
-                    let observations = gemm.tiles();
-                    let (row, col) = cell.pair().extents();
-                    let site = cell.site.unwrap();
-                    let expected = gf2_core::field::matrix::GemmTileObservation {
-                        site: site.production(),
-                        row_tile: row,
-                        col_tile: col,
-                    };
-                    if observations != [expected] {
-                        return Err(format!(
-                            "GEMM missing exact candidate/site evidence: {observations:?}"
-                        ));
-                    }
-                    (
-                        digest_fp(&result),
-                        EffectiveSchedule::GemmTiles { row, col, site },
-                    )
-                }
                 ExtentFixture::Dot(banks) => {
                     gf2_core::field::vec::reset_max_effective_dot_chunk_len();
                     let result = bound_dot.expect("bound dot")(&banks[bank].0, &banks[rhs].1);
@@ -8494,23 +7481,18 @@ mod campaign_owner {
         observation: &ExtentObservation,
     ) -> Result<(), String> {
         let expected = match cell.field {
-            ExtentField::Transpose => EffectiveSchedule::MacroTiled {
-                blocks: cell.scalar(),
-            },
+            ExtentField::Transpose => cell.transpose_schedule(),
+            ExtentField::Soa if cell.dimensions().0 / cell.scalar() < 2 => {
+                EffectiveSchedule::SoaSequential {
+                    chunk: cell.scalar(),
+                }
+            }
             ExtentField::Soa => EffectiveSchedule::SoaParallel {
                 chunk: cell.scalar(),
             },
             ExtentField::Trsm => EffectiveSchedule::TrsmBlocked {
                 panel_rows: cell.scalar(),
             },
-            ExtentField::GemmTiles => {
-                let (row, col) = cell.pair().extents();
-                EffectiveSchedule::GemmTiles {
-                    row,
-                    col,
-                    site: cell.site.unwrap(),
-                }
-            }
             ExtentField::Dot => EffectiveSchedule::DotClmulBarrett {
                 chunk: cell.scalar(),
             },
@@ -8538,7 +7520,6 @@ mod campaign_owner {
 
     fn time_extent(
         fixture: &ExtentFixture,
-        bound_gemm: Option<&BoundGemm>,
         bound_dot: Option<gf2_core::field::vec::DotChunkCandidateFn>,
         bank: usize,
     ) {
@@ -8570,13 +7551,6 @@ mod campaign_owner {
                         .a
                         .solve_batch_quiet_for_test(&banks[rhs].rhs)
                         .expect("verified invertible fixture"),
-                );
-            }
-            ExtentFixture::Gemm(banks) => {
-                black_box(
-                    bound_gemm
-                        .expect("bound GEMM")
-                        .call(&banks[bank], &banks[rhs]),
                 );
             }
             ExtentFixture::Dot(banks) => {
@@ -8683,19 +7657,14 @@ mod campaign_owner {
                     "core-extents"
                 };
                 let field = match cell.field {
-                    ExtentField::GemmTiles => "gemm.tiles",
                     ExtentField::Dot => "dot.chunk",
                     ExtentField::M4rmJoint => "m4rm.joint",
                     field => field.paths()[0],
                 };
-                let stratum = match cell.site {
-                    Some(site) => format!("shape-{}-{site:?}", cell.shape_index),
-                    None => format!("shape-{}", cell.shape_index),
-                };
+                let stratum = format!("shape-{}", cell.shape_index);
                 let candidate = match &cell.candidate {
                     ExtentCandidate::Derived => "derived".to_owned(),
                     ExtentCandidate::Scalar { value } => format!("candidate-{value}"),
-                    ExtentCandidate::Tiles { row, col } => format!("row-{row}-col-{col}"),
                     ExtentCandidate::Vector { proposed, .. } => {
                         if *proposed {
                             "proposed".to_owned()
@@ -8807,36 +7776,28 @@ mod campaign_owner {
         }
         for field in ExtentField::ALL {
             for shape_index in 0..field.shape_count() {
-                let sites = if field == ExtentField::GemmTiles {
-                    ExtentSite::all().into_iter().map(Some).collect()
-                } else {
-                    vec![None]
-                };
-                for site in sites {
-                    for task in std::iter::once(Task::Probe)
-                        .chain((0..DEFAULT_EXECUTIONS).map(|execution| Task::Measure { execution }))
-                    {
-                        let mut candidates = field.candidates();
-                        if let Task::Measure { execution } = task {
-                            let count = candidates.len();
-                            candidates.rotate_left(execution as usize % count);
-                            if execution % 2 == 1 {
-                                candidates.reverse();
-                            }
+                for task in std::iter::once(Task::Probe)
+                    .chain((0..DEFAULT_EXECUTIONS).map(|execution| Task::Measure { execution }))
+                {
+                    let mut candidates = field.candidates();
+                    if let Task::Measure { execution } = task {
+                        let count = candidates.len();
+                        candidates.rotate_left(execution as usize % count);
+                        if execution % 2 == 1 {
+                            candidates.reverse();
                         }
-                        for candidate in candidates {
-                            let cell = ExtentCell {
-                                field,
-                                shape_index,
-                                site,
-                                candidate,
-                            };
-                            cases.push(OwnerCase::new(
-                                request,
-                                OwnerCaseKind::Extent { cell },
-                                task,
-                            )?);
-                        }
+                    }
+                    for candidate in candidates {
+                        let cell = ExtentCell {
+                            field,
+                            shape_index,
+                            candidate,
+                        };
+                        cases.push(OwnerCase::new(
+                            request,
+                            OwnerCaseKind::Extent { cell },
+                            task,
+                        )?);
                     }
                 }
             }
@@ -8856,7 +7817,6 @@ mod campaign_owner {
                     let cell = ExtentCell {
                         field: ExtentField::M4rmJoint,
                         shape_index,
-                        site: None,
                         candidate: ExtentCandidate::Vector {
                             proposed,
                             values: M4rmVector::conservative(),
@@ -8871,7 +7831,11 @@ mod campaign_owner {
             }
         }
         if cases.len() != CORE_CELLS * 6 {
-            return Err("core ordered work count mismatch".to_owned());
+            return Err(format!(
+                "core ordered work count is {}, expected {}",
+                cases.len(),
+                CORE_CELLS * 6
+            ));
         }
         Ok(cases)
     }
@@ -8953,16 +7917,11 @@ mod campaign_owner {
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
     struct OrdinaryCompanionConstants {
-        gemm_row_tile: usize,
-        gemm_col_tile: usize,
         dot_chunk_len: usize,
     }
     impl OrdinaryCompanionConstants {
         fn observe() -> Self {
-            let (gemm_row_tile, gemm_col_tile) = gf2_core::field::matrix::selected_gemm_tiles();
             Self {
-                gemm_row_tile,
-                gemm_col_tile,
                 dot_chunk_len: gf2_core::field::vec::selected_dot_chunk_len(),
             }
         }
@@ -9045,8 +8004,7 @@ mod campaign_owner {
                 let operands_sha256 =
                     Sha256Digest::new(extent_operand_digest(&fixture)).map_err(err)?;
                 let oracle_sha256 =
-                    Sha256Digest::new(extent_oracle_digest(cell, &fixture)).map_err(err)?;
-                let gemm = (cell.field == ExtentField::GemmTiles).then(|| BoundGemm::new(cell));
+                    Sha256Digest::new(extent_oracle_digest(&fixture)).map_err(err)?;
                 let dot = (cell.field == ExtentField::Dot).then(|| {
                     DotChunkCandidate::ALL
                         .into_iter()
@@ -9055,7 +8013,7 @@ mod campaign_owner {
                         .function()
                 });
                 let finish = || -> Result<_, String> {
-                    let (result, observations) = probe_extent(cell, &fixture, gemm.as_ref(), dot)?;
+                    let (result, observations) = probe_extent(cell, &fixture, dot)?;
                     let result_sha256 = Sha256Digest::new(result).map_err(err)?;
                     if result_sha256 != oracle_sha256 {
                         return Err(
@@ -9067,7 +8025,7 @@ mod campaign_owner {
                         neutral::execution_with_progress(
                             &case.identity,
                             &case_sha256,
-                            &mut |bank| time_extent(&fixture, gemm.as_ref(), dot, bank),
+                            &mut |bank| time_extent(&fixture, dot, bank),
                             &mut io::stderr().lock(),
                         )
                         .map_err(err)?
@@ -9216,7 +8174,7 @@ mod campaign_owner {
                 if reconstruct {
                     let fixture = build_extent_fixture(cell)?;
                     if operands_sha256.as_str() != extent_operand_digest(&fixture)
-                        || oracle_sha256.as_str() != extent_oracle_digest(cell, &fixture)
+                        || oracle_sha256.as_str() != extent_oracle_digest(&fixture)
                     {
                         return Err("extent fixture or scalar oracle digest failed independent reconstruction".to_owned());
                     }
@@ -9330,38 +8288,30 @@ mod campaign_owner {
                 let mut schedules = Vec::new();
                 let mut strata = Vec::new();
                 for shape_index in 0..field.shape_count() {
-                    let sites = if field == ExtentField::GemmTiles {
-                        ExtentSite::all().into_iter().map(Some).collect()
-                    } else {
-                        vec![None]
+                    let cell = ExtentCell {
+                        field,
+                        shape_index,
+                        candidate: candidate.clone(),
                     };
-                    for site in sites {
-                        let cell = ExtentCell {
-                            field,
-                            shape_index,
-                            site,
-                            candidate: candidate.clone(),
-                        };
-                        let kind = OwnerCaseKind::Extent { cell };
-                        let probe = self.get(kind.clone(), Task::Probe)?;
-                        let evidence: OwnerEvidence = probe.result.payload.decode().map_err(err)?;
-                        let OwnerEvidence::Extent { observations, .. } = evidence else {
-                            return Err("extent has threshold evidence".to_owned());
-                        };
-                        schedules.push(observations[0].schedule.clone());
-                        let mut medians = Vec::new();
-                        for execution in 0..5 {
-                            let timed = self.get(kind.clone(), Task::Measure { execution })?;
-                            if timed.result.payload != probe.result.payload {
-                                return Err("extent timed/probe evidence diverges".to_owned());
-                            }
-                            medians.push(
-                                statistics::execution_median(&timed.result.samples, execution)
-                                    .map_err(err)?,
-                            );
+                    let kind = OwnerCaseKind::Extent { cell };
+                    let probe = self.get(kind.clone(), Task::Probe)?;
+                    let evidence: OwnerEvidence = probe.result.payload.decode().map_err(err)?;
+                    let OwnerEvidence::Extent { observations, .. } = evidence else {
+                        return Err("extent has threshold evidence".to_owned());
+                    };
+                    schedules.push(observations[0].schedule.clone());
+                    let mut medians = Vec::new();
+                    for execution in 0..5 {
+                        let timed = self.get(kind.clone(), Task::Measure { execution })?;
+                        if timed.result.payload != probe.result.payload {
+                            return Err("extent timed/probe evidence diverges".to_owned());
                         }
-                        strata.push(medians);
+                        medians.push(
+                            statistics::execution_median(&timed.result.samples, execution)
+                                .map_err(err)?,
+                        );
                     }
+                    strata.push(medians);
                 }
                 series.push(statistics::CandidateSeries {
                     candidate: candidate.clone(),
@@ -9372,52 +8322,44 @@ mod campaign_owner {
             // Pairing binds common deterministic operands and mathematical answers,
             // even where the candidate changes the effective schedule.
             for shape_index in 0..field.shape_count() {
-                let sites = if field == ExtentField::GemmTiles {
-                    ExtentSite::all().into_iter().map(Some).collect()
-                } else {
-                    vec![None]
-                };
-                for site in sites {
-                    let mut paired = None;
-                    for candidate in candidates {
-                        let entry = self.get(
-                            OwnerCaseKind::Extent {
-                                cell: ExtentCell {
-                                    field,
-                                    shape_index,
-                                    site,
-                                    candidate: candidate.clone(),
-                                },
+                let mut paired = None;
+                for candidate in candidates {
+                    let entry = self.get(
+                        OwnerCaseKind::Extent {
+                            cell: ExtentCell {
+                                field,
+                                shape_index,
+                                candidate: candidate.clone(),
                             },
-                            Task::Probe,
-                        )?;
-                        let OwnerEvidence::Extent {
-                            seeds,
-                            dimensions,
-                            operands_sha256,
-                            oracle_sha256,
-                            result_sha256,
-                            ..
-                        } = entry.result.payload.decode().map_err(err)?
-                        else {
-                            return Err("wrong pairing evidence".to_owned());
-                        };
-                        let this = (
-                            seeds,
-                            dimensions,
-                            operands_sha256,
-                            oracle_sha256,
-                            result_sha256,
-                        );
-                        if let Some(previous) = &paired {
-                            if previous != &this {
-                                return Err(
-                                    "candidate-paired operands/oracle/results differ".to_owned()
-                                );
-                            }
-                        } else {
-                            paired = Some(this);
+                        },
+                        Task::Probe,
+                    )?;
+                    let OwnerEvidence::Extent {
+                        seeds,
+                        dimensions,
+                        operands_sha256,
+                        oracle_sha256,
+                        result_sha256,
+                        ..
+                    } = entry.result.payload.decode().map_err(err)?
+                    else {
+                        return Err("wrong pairing evidence".to_owned());
+                    };
+                    let this = (
+                        seeds,
+                        dimensions,
+                        operands_sha256,
+                        oracle_sha256,
+                        result_sha256,
+                    );
+                    if let Some(previous) = &paired {
+                        if previous != &this {
+                            return Err(
+                                "candidate-paired operands/oracle/results differ".to_owned()
+                            );
                         }
+                    } else {
+                        paired = Some(this);
                     }
                 }
             }
@@ -9490,20 +8432,7 @@ mod campaign_owner {
                         points,
                     });
                 }
-                if field == CalibratedField::InterpolateFastMinPoints {
-                    let selection =
-                        reconcile_interpolation(&variants[0].selection, &variants[1].selection);
-                    // Retain both independently measured input curves beside reconciliation.
-                    sweeps.extend(variants);
-                    sweeps.push(FieldSweep {
-                        field,
-                        variant: SweepVariant::Standard,
-                        points: Vec::new(),
-                        selection,
-                    });
-                } else {
-                    sweeps.extend(variants);
-                }
+                sweeps.extend(variants);
             }
             Ok(sweeps)
         }
@@ -9517,7 +8446,6 @@ mod campaign_owner {
     fn one_factor_decisions(input: &AnalysisInput<'_>) -> Result<Vec<NamedExtentDecision>, String> {
         ExtentField::ALL
             .into_iter()
-            .filter(|field| *field != ExtentField::GemmTiles)
             .map(|field| {
                 let series = input.extent_series(field, &field.candidates())?;
                 Ok(NamedExtentDecision {
@@ -9602,7 +8530,6 @@ mod campaign_owner {
         schema: String,
         retained_thresholds: Vec<FieldSweep>,
         extents: Vec<NamedExtentDecision>,
-        gemm: statistics::GemmDecision,
         proposed_m4rm: M4rmVector,
         joint_m4rm: statistics::JointVectorDecision<M4rmVector>,
         measured: Vec<String>,
@@ -9613,23 +8540,6 @@ mod campaign_owner {
         let thresholds = input.thresholds()?;
         let extents = one_factor_decisions(input)?;
         let proposed = suggested_m4rm(&extents)?;
-        let gemm_series = input
-            .extent_series(ExtentField::GemmTiles, &ExtentField::GemmTiles.candidates())?
-            .into_iter()
-            .map(|series| {
-                let ExtentCandidate::Tiles { row, col } = series.candidate else {
-                    unreachable!()
-                };
-                statistics::CandidateSeries {
-                    candidate: (row, col),
-                    schedules: series.schedules,
-                    strata: series.strata,
-                }
-            })
-            .collect::<Vec<_>>();
-        let gemm =
-            statistics::analyze_gemm(&gemm_series, gf2_core::field::matrix::selected_gemm_tiles())
-                .map_err(err)?;
         let joint_series = input
             .extent_series(
                 ExtentField::M4rmJoint,
@@ -9679,7 +8589,12 @@ mod campaign_owner {
                 let ExtentCandidate::Scalar { value } = named.decision.selected else {
                     unreachable!()
                 };
-                set_leaf(&mut body, path, value)?;
+                // A derived default stays absent so the loader re-derives it.
+                let derived = OPTIONAL_EXTENT_FIELDS.contains(&named.field)
+                    && named.decision.selected == named.field.default_candidate();
+                if !derived {
+                    set_leaf(&mut body, path, value)?;
+                }
             }
         }
         for (path, value) in ExtentField::M4rmJoint
@@ -9714,7 +8629,6 @@ mod campaign_owner {
                 schema: OWNER_PROTOCOL.to_owned(),
                 retained_thresholds: thresholds,
                 extents,
-                gemm,
                 proposed_m4rm: proposed,
                 joint_m4rm: joint,
                 measured,
@@ -9884,7 +8798,6 @@ mod campaign_owner {
             let cell = ExtentCell {
                 field,
                 shape_index: 0,
-                site: (field == ExtentField::GemmTiles).then_some(ExtentSite::MatrixGemm),
                 candidate: candidate.clone(),
             };
             cell.validate()?;
@@ -9932,8 +8845,6 @@ mod campaign_owner {
         full_grid_probes: bool,
         timed_children: u64,
         fp251_whole_gemm: bool,
-        /// The whole-GEMM kernel every Winograd classical leaf takes.
-        m31_whole_gemm: bool,
         /// Mersenne-31's PLE panel lane; absent, so the panel selectors stay
         /// unreachable in the scalar-base experiment.
         m31_ple_panel_lane: Option<String>,
@@ -9959,9 +8870,6 @@ mod campaign_owner {
         fn validate(&self) -> Result<(), String> {
             if !self.fp251_whole_gemm {
                 return Err("required Fp251 whole-GEMM capability unavailable".to_owned());
-            }
-            if !self.m31_whole_gemm {
-                return Err("required Mersenne-31 whole-GEMM capability unavailable".to_owned());
             }
             if self.m31_ple_panel_lane.is_some() {
                 return Err("Mersenne-31 must register no PLE panel lane".to_owned());
@@ -10032,13 +8940,6 @@ mod campaign_owner {
             full_grid_probes: false,
             timed_children: 0,
             fp251_whole_gemm: <Fp251 as FiniteField>::gemm_capability(
-                gf2_core::reference::Routes::AUTOMATIC,
-                0,
-                0,
-                0,
-            )
-            .classical,
-            m31_whole_gemm: <M31 as FiniteField>::gemm_capability(
                 gf2_core::reference::Routes::AUTOMATIC,
                 0,
                 0,
@@ -10142,26 +9043,57 @@ mod campaign_owner {
             }
         }
 
+        /// Replaces the calling thread's derived transpose tile until dropped.
+        #[allow(dead_code)]
+        struct InjectedTile;
+        #[allow(dead_code)]
+        impl InjectedTile {
+            fn set(tile: usize) -> Self {
+                INJECTED_TRANSPOSE_TILE.set(Some(tile));
+                Self
+            }
+        }
+        impl Drop for InjectedTile {
+            fn drop(&mut self) {
+                INJECTED_TRANSPOSE_TILE.set(None);
+            }
+        }
+
+        /// The tiles of the first transpose shape in acquisition order.
+        #[allow(dead_code)]
+        fn transpose_order(manifest: &OwnerManifest) -> Vec<usize> {
+            manifest
+                .ordered_units
+                .iter()
+                .filter_map(|unit| {
+                    let case: OwnerCase = unit.case.decode().unwrap();
+                    match case.kind {
+                        OwnerCaseKind::Extent { cell }
+                            if cell.field == ExtentField::Transpose && cell.shape_index == 0 =>
+                        {
+                            Some(cell.scalar())
+                        }
+                        _ => None,
+                    }
+                })
+                .collect()
+        }
+
         #[allow(dead_code)]
         fn synthetic_observation(cell: &ExtentCell) -> ExtentObservation {
             let schedule = match cell.field {
-                ExtentField::Transpose => EffectiveSchedule::MacroTiled {
-                    blocks: cell.scalar(),
-                },
+                ExtentField::Transpose => cell.transpose_schedule(),
+                ExtentField::Soa if cell.dimensions().0 / cell.scalar() < 2 => {
+                    EffectiveSchedule::SoaSequential {
+                        chunk: cell.scalar(),
+                    }
+                }
                 ExtentField::Soa => EffectiveSchedule::SoaParallel {
                     chunk: cell.scalar(),
                 },
                 ExtentField::Trsm => EffectiveSchedule::TrsmBlocked {
                     panel_rows: cell.scalar(),
                 },
-                ExtentField::GemmTiles => {
-                    let (row, col) = cell.pair().extents();
-                    EffectiveSchedule::GemmTiles {
-                        row,
-                        col,
-                        site: cell.site.unwrap(),
-                    }
-                }
                 ExtentField::Dot => EffectiveSchedule::DotClmulBarrett {
                     chunk: cell.scalar(),
                 },
@@ -10384,7 +9316,7 @@ mod campaign_owner {
             });
             assert_eq!(
                 digest_tuple(b"extent-fixtures", digests),
-                "d771e5042abe02a29f6b2671915a9aecb0083832c25dd91ccd295df10030cd9c"
+                "b05eb535c0e87b924f424416bf95816c42804694f23f6a3188b697378d594da6"
             );
         }
         #[test]
@@ -10394,6 +9326,7 @@ mod campaign_owner {
         }
         #[test]
         fn owner_emission_preserves_timing_selected_threshold_and_extents() {
+            let _tile = InjectedTile::set(8);
             let (_stage, request) = owner_emit_request(false, |kind| match kind {
                 OwnerCaseKind::Threshold { spec }
                     if spec.field == CalibratedField::DivRemFastMinLen
@@ -10406,10 +9339,6 @@ mod campaign_owner {
                     }
                 }
                 OwnerCaseKind::Extent { cell } => match cell.field {
-                    ExtentField::GemmTiles => {
-                        let (row, col) = cell.pair().extents();
-                        (row + col) as u64 * 100
-                    }
                     ExtentField::Transpose => 100 * (cell.scalar().ilog2().abs_diff(2) as u64 + 1),
                     _ => 1000,
                 },
@@ -10427,7 +9356,7 @@ mod campaign_owner {
                 ProducedCoreProfile::from_json(&fs::read_to_string(artifact.path).unwrap())
                     .unwrap();
             assert_eq!(profile.polynomial().div_rem_fast_min_len(), 128);
-            assert_eq!(profile.bit_matrix().transpose_macro_tile_blocks(), 4);
+            assert_eq!(profile.bit_matrix().transpose_macro_tile_blocks(), Some(4));
 
             let decisions: serde_json::Value = serde_json::from_str(decisions.as_str()).unwrap();
             let transpose = decisions["extents"]
@@ -10437,8 +9366,7 @@ mod campaign_owner {
                 .find(|extent| extent["field"] == "transpose")
                 .unwrap();
             let selected = serde_json::json!(statistics::DecisionReason::SelectedNonDefault);
-            assert_eq!(decisions["gemm"]["selected"], serde_json::json!([16, 32]));
-            assert_eq!(decisions["gemm"]["reason"], selected);
+            assert!(decisions.get("gemm").is_none());
             assert_eq!(transpose["decision"]["reason"], selected);
         }
         #[test]
@@ -10504,7 +9432,8 @@ mod campaign_owner {
             uppercase.campaign_id = token("gf2-dbd8787d-20261001T000000Z-1").unwrap();
             let error = manifest(&uppercase).unwrap_err();
             assert!(error.contains("tuning profile ID"), "{error}");
-            assert!(manifest(&request()).is_ok());
+            let valid = manifest(&request());
+            assert!(valid.is_ok(), "valid campaign manifest failed: {valid:?}");
         }
         #[test]
         fn seam_campaign_ids_minted_by_the_launcher_are_profile_ids() {
@@ -10700,7 +9629,6 @@ mod campaign_owner {
             let original = serde_json::to_value(&report).unwrap();
             for (pointer, value) in [
                 ("/fp251_whole_gemm", serde_json::json!(false)),
-                ("/m31_whole_gemm", serde_json::json!(false)),
                 ("/m31_ple_panel_lane", serde_json::json!("Byte")),
                 ("/simd_backend", serde_json::Value::Null),
                 ("/dedicated_pool_width", serde_json::json!(1)),
@@ -10730,11 +9658,19 @@ mod campaign_owner {
         fn owner_rejects_companion_mutation_independently_of_compiled_candidate() {
             let request = request();
             let ordinary = OrdinaryCompanionConstants::observe();
-            let candidate = ExtentField::GemmTiles.candidates().into_iter().find(|candidate| !matches!(candidate, ExtentCandidate::Tiles { row, col } if *row == ordinary.gemm_row_tile && *col == ordinary.gemm_col_tile)).unwrap();
+            let candidate = ExtentField::Dot
+                .candidates()
+                .into_iter()
+                .find(|candidate| {
+                    *candidate
+                        != ExtentCandidate::Scalar {
+                            value: ordinary.dot_chunk_len,
+                        }
+                })
+                .unwrap();
             let cell = ExtentCell {
-                field: ExtentField::GemmTiles,
+                field: ExtentField::Dot,
                 shape_index: 0,
-                site: Some(ExtentSite::MatrixGemm),
                 candidate,
             };
             let case =
@@ -10756,7 +9692,7 @@ mod campaign_owner {
             else {
                 unreachable!()
             };
-            ordinary_companions.gemm_row_tile += 1;
+            ordinary_companions.dot_chunk_len += 1;
             result.payload = CanonicalJson::from_serializable(&evidence).unwrap();
             assert!(validate_result(&unit, &result, false)
                 .unwrap_err()
@@ -10765,6 +9701,16 @@ mod campaign_owner {
 
         #[test]
         fn accepted_complete_experiment_measures_defaults_and_reopens_only_its_measured_leaves() {
+            let _tile = InjectedTile::set(8);
+            check_accepted_complete_experiment();
+        }
+        #[test]
+        fn accepted_complete_experiment_follows_a_twelve_block_tile() {
+            let _tile = InjectedTile::set(12);
+            check_accepted_complete_experiment();
+        }
+        #[allow(dead_code)]
+        fn check_accepted_complete_experiment() {
             require_simd_arm(simd_backend());
             let request = request();
             let manifest = manifest(&request).unwrap();
@@ -10812,7 +9758,7 @@ mod campaign_owner {
             assert!(decisions
                 .extents
                 .iter()
-                .filter(|d| d.field.is_m4rm())
+                .filter(|d| d.field.is_m4rm() || OPTIONAL_EXTENT_FIELDS.contains(&d.field))
                 .all(|d| d.decision.selected == d.field.default_candidate()));
             profile.section = section;
             let document = profile.to_json();
@@ -10822,7 +9768,7 @@ mod campaign_owner {
                 serde_json::to_value(CoreTuningCodec::encode_body(&reopened.section).unwrap())
                     .unwrap();
             let present = flatten_selectors(&encoded).unwrap();
-            assert_eq!(present.len(), CORE_FIELDS - M4RM_FIELDS.len());
+            assert_eq!(present.len(), CORE_FIELDS - OPTIONAL_EXTENT_FIELDS.len());
             assert!(present.iter().all(|leaf| decisions
                 .measured
                 .contains(&format!("{}.{}", leaf.family, leaf.field))));
@@ -10881,6 +9827,7 @@ mod campaign_owner {
 
         #[test]
         fn complete_manifest_preserves_retained_order_and_rotates_extent_blocks() {
+            let _tile = InjectedTile::set(8);
             let request = request();
             let manifest = manifest(&request).unwrap();
             let encoded = serde_json::to_vec(&manifest).unwrap();
@@ -10926,18 +9873,8 @@ mod campaign_owner {
                 .collect();
             assert_eq!(retained, expected);
             assert_eq!(retained.len(), EXPECTED_GRID_ARM_CELLS * 6);
-            let transpose:Vec<_>=cases.iter().filter(|case|matches!(&case.kind,OwnerCaseKind::Extent{cell} if cell.field==ExtentField::Transpose&&cell.shape_index==0)).collect();
-            let values: Vec<_> = transpose
-                .iter()
-                .map(|case| {
-                    let OwnerCaseKind::Extent { cell } = &case.kind else {
-                        unreachable!()
-                    };
-                    cell.scalar()
-                })
-                .collect();
             assert_eq!(
-                values,
+                transpose_order(&manifest),
                 [
                     2, 4, 8, 16, 32, 2, 4, 8, 16, 32, 2, 32, 16, 8, 4, 8, 16, 32, 2, 4, 8, 4, 2,
                     32, 16, 32, 2, 4, 8, 16
@@ -11044,14 +9981,13 @@ mod campaign_owner {
             ExtentCell {
                 field,
                 shape_index: 0,
-                site: None,
                 candidate: ExtentCandidate::Scalar { value },
             }
         }
 
         #[test]
         fn extent_transpose_fresh_probe_proves_full_installed_and_scalar_semantics() {
-            fresh_probe(scalar_cell(ExtentField::Transpose, 2));
+            fresh_probe(scalar_cell(ExtentField::Transpose, transpose_tiles()[0]));
         }
         #[test]
         fn extent_soa_fresh_probe_observes_all_four_operations() {
@@ -11085,60 +10021,67 @@ mod campaign_owner {
                 fresh_probe(scalar_cell(ExtentField::Dot, 128));
             }
         }
-        macro_rules! gemm_probe_test {
-            ($name:ident, $site:ident) => {
-                #[test]
-                fn $name() {
-                    fresh_probe(ExtentCell {
-                        field: ExtentField::GemmTiles,
-                        shape_index: 0,
-                        site: Some(ExtentSite::$site),
-                        candidate: ExtentCandidate::Tiles { row: 16, col: 32 },
-                    });
-                }
-            };
-        }
-        gemm_probe_test!(extent_gemm_ordinary_formula, MatrixGemm);
-        gemm_probe_test!(extent_gemm_into_formula, MatrixGemmIntoView);
-        gemm_probe_test!(extent_gemm_axpy_formula, MatrixGemmAxpyIntoView);
-        gemm_probe_test!(
-            extent_gemm_implicit_diagonal_formula,
-            MatrixGemmAxpyIntoViewDiag
-        );
-        gemm_probe_test!(extent_gemm_expression_beta_formula, ExprGemmWithBeta);
-        gemm_probe_test!(extent_gemm_expression_transpose_formula, ExprGemmTransA);
-        gemm_probe_test!(
-            extent_gemm_expression_transpose_beta_formula,
-            ExprGemmTransAWithBeta
-        );
-
         #[test]
         fn compiled_candidates_leave_the_profile_unchanged() {
-            for field in [ExtentField::GemmTiles, ExtentField::Dot] {
-                let cell = |candidate| ExtentCell {
-                    field,
-                    shape_index: 0,
-                    site: (field == ExtentField::GemmTiles).then_some(ExtentSite::MatrixGemm),
-                    candidate,
-                };
-                let expected = cell(field.default_candidate()).section().unwrap();
-                for candidate in field.candidates() {
-                    assert_eq!(cell(candidate).section().unwrap(), expected);
+            let field = ExtentField::Dot;
+            let cell = |candidate| ExtentCell {
+                field,
+                shape_index: 0,
+                candidate,
+            };
+            let expected = cell(field.default_candidate()).section().unwrap();
+            for candidate in field.candidates() {
+                assert_eq!(cell(candidate).section().unwrap(), expected);
+            }
+        }
+
+        #[test]
+        fn transpose_grid_holds_five_ascending_tiles_around_the_derived_tile() {
+            for (tile, expected) in [
+                (1, [1, 2, 4, 8, 16]),
+                (2, [1, 2, 4, 8, 16]),
+                (3, [1, 3, 6, 12, 24]),
+                (8, [2, 4, 8, 16, 32]),
+                (12, [3, 6, 12, 24, 48]),
+            ] {
+                let _tile = InjectedTile::set(tile);
+                assert_eq!(transpose_tiles(), expected);
+                assert!(expected.is_sorted_by(|a, b| a < b));
+                assert!(expected.contains(&tile));
+                preflight().unwrap();
+                // Each candidate executes its own schedules over the shapes.
+                let schedules = transpose_tiles().map(|value| {
+                    std::array::from_fn::<_, 3, _>(|shape_index| {
+                        ExtentCell {
+                            shape_index,
+                            ..scalar_cell(ExtentField::Transpose, value)
+                        }
+                        .transpose_schedule()
+                    })
+                });
+                for (i, schedule) in schedules.iter().enumerate() {
+                    assert!(!schedules[..i].contains(schedule), "tile {tile}");
                 }
             }
         }
 
         #[test]
-        fn extent_grid_adds_exactly_the_declared_cells_and_codec_leaves() {
-            let cells = extent_cells();
-            assert_eq!(cells.len(), 294);
+        fn transpose_blocks_rotate_over_the_derived_candidates() {
+            let _tile = InjectedTile::set(12);
             assert_eq!(
-                cells
-                    .iter()
-                    .filter(|c| c.field == ExtentField::GemmTiles)
-                    .count(),
-                189
+                transpose_order(&manifest(&request()).unwrap()),
+                [
+                    3, 6, 12, 24, 48, 3, 6, 12, 24, 48, 3, 48, 24, 12, 6, 12, 24, 48, 3, 6, 12, 6,
+                    3, 48, 24, 48, 3, 6, 12, 24
+                ]
             );
+        }
+
+        #[test]
+        fn extent_grid_adds_exactly_the_declared_cells_and_codec_leaves() {
+            let _tile = InjectedTile::set(8);
+            let cells = extent_cells();
+            assert_eq!(cells.len(), 105);
             assert_eq!(cells.len() + EXPECTED_GRID_ARM_CELLS + 24, CORE_CELLS);
             let measured = measured_inventory().unwrap();
             assert_eq!(measured.len(), CORE_FIELDS);
@@ -11146,7 +10089,7 @@ mod campaign_owner {
             let leaves = flatten_selectors(&all).unwrap();
             assert_eq!(
                 leaves.len(),
-                EXPECTED_CORE_SCHEMA_FIELDS + M4RM_FIELDS.len()
+                EXPECTED_CORE_SCHEMA_FIELDS + OPTIONAL_EXTENT_FIELDS.len()
             );
             assert_eq!(
                 leaves
@@ -11161,7 +10104,7 @@ mod campaign_owner {
         }
 
         #[test]
-        fn extent_seeds_pair_candidates_and_gemm_sites_and_m4rm_shapes() {
+        fn extent_seeds_pair_candidates_and_m4rm_shapes() {
             let cells = extent_cells();
             for field in ExtentField::ALL {
                 let same_shape: Vec<_> = cells
@@ -11244,13 +10187,14 @@ mod campaign_owner {
         }
 
         #[test]
-        fn extent_candidate_validation_rejects_wrong_grid_site_and_controls() {
+        fn extent_candidate_validation_rejects_wrong_grid_and_shape() {
+            let _tile = InjectedTile::set(8);
             let mut cell = extent_cells().remove(0);
             assert!(cell.validate().is_ok());
             cell.candidate = ExtentCandidate::Scalar { value: 3 };
             assert!(cell.validate().is_err());
             cell.candidate = ExtentCandidate::Scalar { value: 2 };
-            cell.site = Some(ExtentSite::MatrixGemm);
+            cell.shape_index = cell.field.shape_count();
             assert!(cell.validate().is_err());
         }
     }

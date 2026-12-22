@@ -15,11 +15,7 @@ It does not replace function bodies or synthesize default methods.
 ## External models
 
 `Gf2Core/FunsExternal.lean` is hand-maintained. It provides concrete definitions
-for wrapping negation and checked U128 addition/add-assignment. The default
-`FiniteField::theorem_4_operand_bound` returns `u128::MAX`, matching
-`crates/gf2-core/src/field/traits.rs`. Making this default concrete lets
-Aeneas's `impl_def` resolve the extension-field dictionaries without a
-recursive reference through an opaque default.
+for wrapping negation and checked U128 addition/add-assignment.
 
 Other external declarations are trusted axioms. They include formatting,
 hashing, scalar queries, opaque trait defaults, and batch helpers outside the

@@ -127,7 +127,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// identity in groups of columns. Primes admitted as for
     /// [`rref`](Self::rref) can instead keep the factors in f64 panels while
     /// `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
-    /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
+    /// [resident order threshold](crate::tuning::PrimeRouteSelectors::resident_min_order).
     ///
     /// # Panics
     /// Panics if the matrix is not square.
@@ -181,7 +181,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Solves `A · x = b` using one PLE. Returns `None` if singular.
     /// Primes admitted as for [`rref`](Self::rref) keep the factors in f64
     /// panels through both triangular solves while `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
-    /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols).
+    /// [resident order threshold](crate::tuning::PrimeRouteSelectors::resident_min_order).
     ///
     /// # Panics
     /// Panics if the matrix is not square or `b.len() != self.rows()`.
@@ -680,7 +680,7 @@ mod tests {
         }
         let expected: FieldVec<_> = (1..=n).map(|i| Fp::new(i as u64)).collect();
         let rhs = a.matvec(&expected);
-        let product = SchurProduct::Winograd { min_dim: 4 };
+        let product = SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(4));
         assert_eq!(
             a.solve_with_product(Routes::AUTOMATIC, &rhs, product),
             Some(expected.clone())

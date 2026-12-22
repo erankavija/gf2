@@ -56,8 +56,8 @@ pub(super) fn classical_capability(eligible: bool) -> crate::field::panel_gemm::
 /// count. Within a parallel base-product batch each product stays serial.
 /// Whole-strip rows of the right operand can be copied to an aligned buffer.
 /// The stride gains cache lines when the block would fill every way of its
-/// L2 sets. The [GEMM selectors](crate::tuning::GemmSelectors) override both
-/// the row grain and the padding.
+/// L2 sets. The [GEMM selectors](crate::tuning::GemmSelectors) override the
+/// padding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gf256GemmBlocking {
     depth: NonZeroUsize,
@@ -295,7 +295,12 @@ impl GemmPlan {
             selectors.gf256_gemm_padding_lines(),
         );
         #[cfg(all(feature = "parallel", not(verify_lean)))]
-        let grain = row_grain(shape, blocking, strip, selectors.gf256_gemm_row_grain());
+        let grain = row_grain(
+            shape,
+            blocking,
+            strip,
+            crate::field::matrix::forced_gemm_task_rows(),
+        );
         #[cfg(any(not(feature = "parallel"), verify_lean))]
         let grain = shape.m;
         Self {
@@ -751,6 +756,42 @@ mod tests {
         permit(true).unwrap().byte_products(8, key)
     }
 
+    #[cfg(all(feature = "parallel", not(verify_lean)))]
+    mod installed_rows {
+        use super::*;
+        use crate::compute::field::run_in_dedicated_parallel_pool;
+        use crate::core_tuning as support;
+        use crate::field::matrix::force_gemm_task_rows;
+
+        support::fresh_tuning_test!(shared_gemm_grain_partitions_both_kernels, {
+            force_gemm_task_rows(NonZeroUsize::new(7));
+            let shape = GemmShape { m: 19, k: 3, n: 5 };
+            let plan = || GemmPlan::new(&shape, Gf256GemmBlocking::structural(), false);
+            run_in_dedicated_parallel_pool(1, || assert_eq!(plan().grain, shape.m));
+            run_in_dedicated_parallel_pool(3, || {
+                assert_eq!(plan().grain, 7);
+                #[cfg(feature = "simd")]
+                if gf2_kernels_simd::mersenne::detect().is_some() {
+                    use crate::gfp::{simd_ops::m31_rows_fill_pool, Fp};
+                    // Seven rows give a third task only after the fourteenth row.
+                    let active = crate::tuning::active();
+                    let fills = |m| {
+                        m31_rows_fill_pool::<Fp<2147483647>>(
+                            active.gemm(),
+                            (m, shape.k, shape.n),
+                            3,
+                        )
+                    };
+                    assert!(!fills(14));
+                    assert!(fills(15));
+                }
+                crate::field::panel_gemm::with_base_batch(false, 2, || {
+                    assert_eq!(plan().grain, shape.m);
+                });
+            });
+        });
+    }
+
     /// Independent schoolbook oracle: the carry-less product of two bytes,
     /// reduced by the degree-8 modulus bit by bit.
     ///
@@ -1040,7 +1081,7 @@ mod tests {
                 tiny.m
             );
             for multi_wave in [false, true] {
-                with_base_batch(multi_wave, || {
+                with_base_batch(multi_wave, 1, || {
                     assert_eq!(forced(), tiny.m);
                     assert_eq!(row_grain(&large, blocking, 32, None), large.m);
                 });

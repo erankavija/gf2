@@ -28,7 +28,8 @@ mod panel_products;
 use gf2_core::field::expr::Evaluate;
 use gf2_core::field::extension::FieldIdentity;
 use gf2_core::field::matrix::{
-    gemm, gemm_with_panel_threshold, observe_gemm, FieldMatrix, GemmTilePair,
+    gemm, gemm_axpy_into_view_with_panel_threshold, gemm_with_panel_threshold, observe_gemm,
+    FieldMatrix,
 };
 use gf2_core::field::panel_gemm::{
     base_product_count, last_panel_observation, panel_gemm, panel_route, reset_panel_observation,
@@ -199,8 +200,8 @@ fn prime_routes_agree_with_and_without_a_loan() {
         }
     }
 
-    // Byte lanes, the f32 cascade, the u16 panel, the f64 cascade and the
-    // Mersenne31 dot, strip and panel routes.
+    // Byte lanes, the u16 panel, the f64 cascade and the Mersenne31 dot, strip
+    // and panel routes.
     check::<7>(&[(2, 65, 512)]);
     check::<251>(&[(2, 65, 512), (3, 64, 1024)]);
     check::<257>(&[(2, 65, 512)]);
@@ -334,9 +335,8 @@ fn byte_lane_montgomery_product_matches_canonical_and_schoolbook() {
 fn gf251_rectangular_products() {
     use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
 
-    let bound = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
     let zero = Fp::<251>::zero();
-    for (m, k, n) in [(1024, 1024, 8), (4, 64, bound - 1), (4, 64, bound)] {
+    for (m, k, n) in [(1024, 1024, 8), (4, 64, 511), (4, 64, 512), (9, 65, 1025)] {
         let a = matrix(m, k, 0x251a, &zero, &coordinate::<251>);
         let b = matrix(k, n, 0x251b, &zero, &coordinate::<251>);
         let expected = prime_schoolbook(&a, &b);
@@ -412,6 +412,31 @@ fn prime_gemm_long_boundaries<const P: u64>() {
     }
 }
 
+/// Non-skinny products whose dots straddle the GF(251) u32 accumulation
+/// bound, 68719 · 250² < 2³² ≤ 68720 · 250², with every residue maximal.
+fn prime_gemm_long_rectangles<const P: u64>() {
+    #[cfg(feature = "simd")]
+    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+
+    let minus_one = Fp::<P>::new(P - 1);
+    let (m, n) = (5, 65);
+    for k in [68_719, 68_720] {
+        let a = FieldMatrix::new(m, k, minus_one);
+        let b = FieldMatrix::new(k, n, minus_one);
+        let expected = FieldMatrix::new(m, n, Fp::new(k as u64 % P));
+        let (product, _observed) = observe_gemm(|| gemm(&a, &b));
+        assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
+        #[cfg(feature = "simd")]
+        {
+            let route = prime_gemm_route::<P>(m, k, n);
+            assert_eq!(
+                _observed.prime_route(),
+                (route != PrimeGemmRoute::Deferred).then_some(route)
+            );
+        }
+    }
+}
+
 fn prime_gemm_reduced_chunk_boundaries<const P: u64>() {
     let chunk = REDUCED_BYTE_LANE_CHUNK;
     let minus_one = Fp::<P>::new(P - 1);
@@ -454,6 +479,7 @@ fn byte_lane_prime_gemm_reduced_chunk_boundaries() {
 #[test]
 fn byte_lane_prime_gemm_long_inner_dimensions() {
     prime_gemm_long_boundaries::<241>();
+    prime_gemm_long_rectangles::<241>();
 }
 
 #[test]
@@ -724,6 +750,7 @@ fn gf251_product_conformance() {
     prime_product_plus_boundaries::<251>();
     prime_gemm_reduced_chunk_boundaries::<251>();
     prime_gemm_long_boundaries::<251>();
+    prime_gemm_long_rectangles::<251>();
     gf251_gemm_ones_by_minus_ones();
     #[cfg(feature = "simd")]
     gf251_rectangular_products();
@@ -969,7 +996,8 @@ fn f64_cascade_crosses_maximum_chunk_cap() {
 #[cfg(feature = "tuning-profile")]
 #[test]
 fn mersenne31_profile_without_skinny_output_uses_auto() {
-    let profile = support::prepared_core_json(r#"{"gemm":{"winograd_min_dim":128}}"#).unwrap();
+    let profile =
+        support::prepared_core_json(r#"{"gemm":{"panel_parallel_min_products":3}}"#).unwrap();
     assert_eq!(
         profile
             .section::<CoreTuning>()
@@ -980,6 +1008,189 @@ fn mersenne31_profile_without_skinny_output_uses_auto() {
             .skinny_output(),
         SkinnyOutputGemm::default()
     );
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn mersenne31_gemm_fringes_in_each_pool() {
+    check_m31_rows();
+}
+
+#[cfg(feature = "parallel")]
+mod m31_rows {
+    use super::*;
+
+    fn check_schedule(minimum: usize, requested_grain: Option<usize>) {
+        let zero = ConstQuotient::<2, M31Sq>::zero();
+        let other = ConstQuotient::<2, P62Sq>::zero();
+        let accelerated = cfg!(all(feature = "simd", not(verify_lean)))
+            && gf2_kernels_simd::mersenne::detect().is_some();
+        let depth = (tuning::host_caches().l2 / size_of::<u32>()).max(1);
+        let tile = gf2_kernels_simd::mersenne::M31_GEMM_ROWS;
+        for workers in [1, 2, 3, 4, 5, 6, 7] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let admitted = workers.min(3) >= minimum.max(2);
+                    let rows = workers * tile;
+                    let uneven = minimum <= 2 && accelerated && matches!(workers, 2 | 4 | 5);
+                    let products = |route| {
+                        matches!(
+                            route,
+                            PanelRoute::Panels {
+                                concurrent: true,
+                                ..
+                            }
+                        )
+                    };
+                    let route = |m| panel_route(&zero, m, depth, 1, PanelThreshold::Karatsuba);
+                    for m in [rows - 1, rows] {
+                        // Each dot row reaches the L2 work floor. The automatic
+                        // grain budgets only complete microtiles.
+                        let fills_pool =
+                            requested_grain.map_or(m == rows, |grain| m.div_ceil(grain) == workers);
+                        assert_eq!(
+                            products(route(m)),
+                            admitted && !(uneven && fills_pool),
+                            "workers={workers}, rows={m}, requested grain={requested_grain:?}"
+                        );
+                    }
+                    assert_eq!(
+                        products(panel_route(
+                            &other,
+                            rows,
+                            depth,
+                            1,
+                            PanelThreshold::Karatsuba
+                        )),
+                        admitted
+                    );
+                });
+        }
+    }
+
+    #[test]
+    fn mersenne31_default_product_schedule() {
+        check_schedule(2, None);
+
+        let zero = ConstQuotient::<2, M31Sq>::zero();
+        let element = const_quotient(coordinate::<M31>);
+        let (m, k, n) = (16, 64, 513);
+        let a = matrix(m, k, 31, &zero, &element);
+        let b = matrix(k, n, 33, &zero, &element);
+        let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+        for workers in [2, 3, 4, 5] {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(workers)
+                .build()
+                .unwrap()
+                .install(|| {
+                    let threshold = PanelThreshold::Karatsuba;
+                    let route = panel_route(&zero, m, k, n, threshold);
+                    reset_panel_observation();
+                    assert_eq!(gemm_with_panel_threshold(&a, &b, threshold), expected);
+                    assert_eq!(last_panel_observation(), Some(route));
+                });
+        }
+    }
+
+    #[cfg(feature = "tuning-profile")]
+    mod committed {
+        use super::*;
+        use gf2_core::tuning::{CoreTuningCodec, ProfileRegistryBuilder};
+
+        support::fresh_tuning_test!(mersenne31_committed_product_schedule, {
+            let registry = ProfileRegistryBuilder::new()
+                .register::<CoreTuning, CoreTuningCodec>()
+                .unwrap()
+                .build()
+                .unwrap();
+            let profile = registry
+                .from_json(include_str!("../data/tuning-profiles/conservative.json"))
+                .unwrap();
+            tuning::install(profile).unwrap();
+            check_schedule(2, None);
+        });
+    }
+
+    fn with_minimum(minimum: usize) {
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors.gemm.with_panel_parallel_min_products(minimum);
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+        check_schedule(minimum, None);
+    }
+
+    support::fresh_tuning_test!(
+        mersenne31_zero_minimum,
+        {
+            with_minimum(0);
+        },
+        mersenne31_one_minimum,
+        {
+            with_minimum(1);
+        },
+        mersenne31_three_minimum,
+        {
+            with_minimum(3);
+        },
+        mersenne31_four_minimum,
+        {
+            with_minimum(4);
+        },
+        mersenne31_forced_rows_in_each_pool,
+        {
+            gf2_core::field::matrix::force_gemm_task_rows(std::num::NonZeroUsize::new(3));
+            check_schedule(2, Some(3));
+            check_m31_rows();
+        }
+    );
+}
+
+#[cfg(feature = "parallel")]
+fn check_m31_rows() {
+    type F = Fp<M31>;
+    let panic = catch_unwind(|| {
+        F::with_gemm_scratch(|part| {
+            assert!(part.is_some());
+            std::panic::resume_unwind(Box::new(()));
+        });
+    });
+    assert!(panic.unwrap_err().is::<()>());
+    F::with_gemm_scratch(|part| assert!(part.is_some()));
+    let cases = [
+        (16, 16, 16),
+        (65, 65, 1),
+        (65, 65, 8),
+        (65, 65, 513),
+        (17, 513, 513),
+    ]
+    .map(|(m, k, n)| {
+        let a = matrix(m, k, 21, &F::zero(), &coordinate::<M31>);
+        let b = matrix(k, n, 23, &F::zero(), &coordinate::<M31>);
+        let expected = prime_schoolbook(&a, &b);
+        (a, b, expected)
+    });
+    let zero = ConstQuotient::<2, M31Sq>::zero();
+    let element = const_quotient(coordinate::<M31>);
+    let a = matrix(65, 65, 31, &zero, &element);
+    let b = matrix(65, 65, 33, &zero, &element);
+    let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
+    panel_products::each_pool(|| {
+        gemm_hooks::check(cases.clone(), &F::one());
+        F::with_gemm_scratch(|part| {
+            assert!(part.is_some());
+            F::with_gemm_scratch(|nested| assert!(nested.is_none()));
+            assert_eq!(
+                gemm_with_panel_threshold(&a, &b, PanelThreshold::Karatsuba),
+                expected
+            );
+        });
+    });
 }
 
 fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
@@ -2150,7 +2361,18 @@ fn mismatched_scalars_panic_as_on_the_generic_route() {
     let foreign_zero = other.element(vec![]).unwrap();
     let foreign_one = foreign_zero.one_like();
     let element = runtime_element(&field, 3);
-    let generic = GemmTilePair::R32C64.gemm_axpy_fn::<QuotientElement<Fp<5>>>();
+    type E = QuotientElement<Fp<5>>;
+    let generic =
+        |alpha: E, a: &FieldMatrix<E>, b: &FieldMatrix<E>, beta: E, out: &mut FieldMatrix<E>| {
+            gemm_axpy_into_view_with_panel_threshold(
+                alpha,
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                beta,
+                out.submat_mut(.., ..),
+                PanelThreshold::Structural,
+            );
+        };
     let cases = [
         (foreign_one.clone(), zero.clone(), false),
         (foreign_zero.clone(), one.clone(), false),
@@ -2703,10 +2925,9 @@ fn wide_base_dispatch(force_digits: bool) {
 #[cfg(all(feature = "simd", feature = "parallel"))]
 fn observation_excludes_a_sibling_run_while_waiting() {
     // One worker: the waiting call's yield runs the joined sibling on its thread.
-    let bound = CoreTuning::CONSERVATIVE.prime_route().f32_min_cols();
     let zero = Fp::<251>::zero();
     let a = matrix(4, 64, 0x251a, &zero, &coordinate::<251>);
-    let b = matrix(64, bound, 0x251b, &zero, &coordinate::<251>);
+    let b = matrix(64, 512, 0x251b, &zero, &coordinate::<251>);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()

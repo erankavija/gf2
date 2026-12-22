@@ -626,13 +626,6 @@ impl<const P: u64> FiniteField for Fp<P> {
         }
     }
 
-    /// Theorem-4 (`@/citation/DumasPernet2012` §1.4) per-cell operand bound `P - 1`. See
-    /// [`FiniteField::theorem_4_operand_bound`] for the semantics.
-    #[inline]
-    fn theorem_4_operand_bound() -> u128 {
-        (P as u128).saturating_sub(1)
-    }
-
     /// Routes the small-prime AVX2 byte-lane dot kernel for
     /// `Fp<P>` with `P ≤ 251`. Returns `None` for primes outside that
     /// range (the chunked-Wide loop in
@@ -782,8 +775,8 @@ impl<const P: u64> FiniteField for Fp<P> {
         if let Some(plan) = block_gemm::digit_plan::<P>(choice, m, k, n) {
             return crate::field::panel_gemm::GemmCapability {
                 classical: true,
-                panels: false,
                 lane_width: plan.route().lane_width(),
+                ..crate::field::panel_gemm::GemmCapability::PER_CELL
             };
         }
         crate::field::panel_gemm::GemmCapability {
@@ -795,6 +788,7 @@ impl<const P: u64> FiniteField for Fp<P> {
             } else {
                 simd_ops::fp_gemm_lane_width::<P>(choice, m, k, n)
             },
+            ..crate::field::panel_gemm::GemmCapability::PER_CELL
         }
     }
 

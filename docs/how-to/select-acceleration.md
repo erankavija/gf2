@@ -67,8 +67,13 @@ section lists the other reporters.
 
 ### Install a tuning profile
 
-The matrix-vector word threshold, classical GEMM tiles and SIMD field-vector
-dot-product scratch length are compiled into the library. Use
+The matrix-vector word threshold and SIMD field-vector dot-product scratch
+length are compiled into the library. Classical GEMM tiles derive from the
+shape, the element size and the per-core L2, with no setting.
+`gemm_winograd` peels a level when the half dimension $h$ meets
+$h^2 s \ge L_2/2$ for $s$-byte elements and the field's own product takes
+no subcubic route at that shape, such as the bit-sliced $\mathbb{F}_{2^8}$
+product that `gemm.sliced_karatsuba_min_order` moves. Use
 `BitMatrix::matvec_with_route` to select the scalar or SIMD lane per call.
 The tuning envelope applies process-wide to runtime selectors.
 `gf2_core::tuning::install` accepts one envelope, once, before the first
@@ -131,7 +136,6 @@ field names.
 | Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
 | Packed log-table capacity and the panel product limit for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes`, `with_max_panel_base_products` | `extension_field.log_table_bytes`, `extension_field.max_panel_base_products` |
 | Packed polynomial convolution for forward sparse matvec, matmat and automatic matmul | `ExtensionFieldSelectors::with_sparse_convolution` | `extension_field.sparse_convolution` |
-| Fixed-coordinate encoding for sparse matvec and fixed decoding for sparse matmat | `ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates`, `with_fixed_sparse_matmat_decode` | `extension_field.fixed_sparse_matvec_coordinates`, `extension_field.fixed_sparse_matmat_decode` |
 | Tower matrix presentation | `ExtensionFieldSelectors::with_tower_flat_route` | `extension_field.tower_flat_route` |
 | Sparse-times-sparse product route | `ExtensionFieldSelectors::with_sparse_matmul_route` | `extension_field.sparse_matmul_route` |
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
@@ -153,6 +157,10 @@ is the final fallback.
 carrier elements. `SparseMatmulRoute::Table` (profile value `2`) bypasses
 the pair-count threshold for eligible fields within the table budget.
 [`gf2_core::tuning`](../../crates/gf2-core/src/tuning/mod.rs)
+
+Regenerate any profile that specifies a decoder for forward sparse products.
+The field presentation determines the decoder for an admitted table.
+[`SparseFieldMatrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
 
 ### Admit the BCH encode families
 
@@ -295,8 +303,11 @@ With `parallel`, batch entry points distribute independent items over rayon,
 for example `CpuBackend::batch_matvec` and `BatchExtField` multiplication in
 `gf2-core` and BCH batch encoding in `gf2-coding`; without it they process the
 same items on the calling thread.
-`BatchExtField` batches fan out only from `soa_batch.parallel_min_len`
-elements, which `gf2_core::compute::field::soa_parallel_route` reports.
+`BatchExtField` batches are eligible to fan out when they contain at least two
+full `soa_batch.parallel_chunk_len` chunks, which
+`gf2_core::compute::field::soa_parallel_route` reports. The dispatcher also
+requires more than one rayon worker; a one-worker pool runs the batch on the
+calling thread.
 Results do not depend on the thread count
 ([parallelism](../concepts/acceleration-architecture.md#parallelism)).
 

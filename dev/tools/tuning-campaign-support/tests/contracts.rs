@@ -10,10 +10,9 @@ use tuning_campaign_support::journal::{
 use tuning_campaign_support::scratch::ScratchPath;
 use tuning_campaign_support::seed::{bank_role, fixture_seed, EXTENT_SEED_ROOT};
 use tuning_campaign_support::statistics::{
-    analyze_extent, analyze_gemm, analyze_joint_vector, classify_curve, empirical_summary,
-    select_threshold, CandidateSeries, CurveShape, DecisionReason, GemmGridBoundary,
-    JointVectorReason, ThresholdDirection, ThresholdFallback, ThresholdPoint, ThresholdSelection,
-    WindowStatistics,
+    analyze_extent, analyze_joint_vector, classify_curve, empirical_summary, select_threshold,
+    CandidateSeries, CurveShape, DecisionReason, JointVectorReason, ThresholdDirection,
+    ThresholdFallback, ThresholdPoint, ThresholdSelection, WindowStatistics,
 };
 use tuning_campaign_support::timing::{
     calibrated_calls_with, execution_window_start, TimingSample, MAX_CALLS,
@@ -167,127 +166,6 @@ fn scalar_series<C: Copy>(candidate: C, values: f64) -> CandidateSeries<C, Strin
         schedules: vec![format!("schedule-{values}")],
         strata: vec![vec![values; 5]],
     }
-}
-
-#[test]
-fn coupled_gemm_requires_all_slices_and_one_strict_pair_winner() {
-    let rows = [16, 32, 64];
-    let cols = [32, 64, 128];
-    let candidates: Vec<_> = rows
-        .into_iter()
-        .flat_map(|row| {
-            cols.into_iter().map(move |col| {
-                let value =
-                    10.0 + if row == 32 { 0.0 } else { 2.0 } + if col == 64 { 0.0 } else { 1.0 };
-                scalar_series((row, col), value)
-            })
-        })
-        .collect();
-    let decision = analyze_gemm(&candidates, (16, 32)).unwrap();
-    assert_eq!(decision.selected, (32, 64));
-    assert_eq!(decision.reason, DecisionReason::SelectedNonDefault);
-    assert_eq!(
-        decision.grid_boundary_limited,
-        Some(GemmGridBoundary {
-            row: false,
-            column: false,
-        })
-    );
-    assert!(decision
-        .slices
-        .iter()
-        .all(|slice| slice.shape == CurveShape::Unimodal));
-
-    let mut reversed = candidates;
-    reversed[0].strata[0] = vec![10.0; 5];
-    reversed[1].strata[0] = vec![12.0; 5];
-    reversed[2].strata[0] = vec![8.0; 5];
-    let decision = analyze_gemm(&reversed, (16, 32)).unwrap();
-    assert_eq!(decision.selected, (16, 32));
-    assert_eq!(decision.reason, DecisionReason::NonMonotoneCurve);
-}
-
-#[test]
-fn coupled_gemm_records_corner_edge_and_interior_grid_boundaries() {
-    let rows = [16, 32, 64];
-    let cols = [32, 64, 128];
-    for (target_row, target_col, expected) in [
-        (
-            0,
-            0,
-            GemmGridBoundary {
-                row: true,
-                column: true,
-            },
-        ),
-        (
-            0,
-            1,
-            GemmGridBoundary {
-                row: true,
-                column: false,
-            },
-        ),
-        (
-            1,
-            1,
-            GemmGridBoundary {
-                row: false,
-                column: false,
-            },
-        ),
-    ] {
-        let candidates: Vec<_> = (0_usize..3)
-            .flat_map(|row| {
-                (0_usize..3).map(move |col| {
-                    let value = 10.0
-                        + 3.0 * row.abs_diff(target_row) as f64
-                        + 2.0 * col.abs_diff(target_col) as f64;
-                    scalar_series((rows[row], cols[col]), value)
-                })
-            })
-            .collect();
-        let decision = analyze_gemm(&candidates, (64, 128)).unwrap();
-        assert_eq!(decision.selected, (rows[target_row], cols[target_col]));
-        assert_eq!(decision.grid_boundary_limited, Some(expected));
-    }
-}
-
-#[test]
-fn coupled_gemm_ties_and_cross_stratum_regressions_keep_the_pair_default() {
-    let rows = [16, 32, 64];
-    let cols = [32, 64, 128];
-    let base: Vec<_> = rows
-        .into_iter()
-        .flat_map(|row| {
-            cols.into_iter().map(move |col| {
-                let value =
-                    10.0 + if row == 32 { 0.0 } else { 2.0 } + if col == 64 { 0.0 } else { 1.0 };
-                scalar_series((row, col), value)
-            })
-        })
-        .collect();
-    let mut tied = base;
-    tied[3].strata[0] = tied[4].strata[0].clone();
-    let decision = analyze_gemm(&tied, (16, 32)).unwrap();
-    assert_eq!(decision.selected, (16, 32));
-    assert_eq!(decision.reason, DecisionReason::UnresolvedMinimum);
-
-    let cross: Vec<_> = (0..3)
-        .flat_map(|row| {
-            (0..3).map(move |col| CandidateSeries {
-                candidate: (rows[row], cols[col]),
-                schedules: vec![format!("s0-{row}-{col}"), format!("s1-{row}-{col}")],
-                strata: vec![
-                    vec![10.0 + row as f64 + col as f64; 5],
-                    vec![10.0 + 20.0 * row.abs_diff(1) as f64 + 20.0 * col.abs_diff(1) as f64; 5],
-                ],
-            })
-        })
-        .collect();
-    let decision = analyze_gemm(&cross, (16, 32)).unwrap();
-    assert_eq!(decision.selected, (16, 32));
-    assert_eq!(decision.reason, DecisionReason::CrossStratumConflict);
 }
 
 #[test]

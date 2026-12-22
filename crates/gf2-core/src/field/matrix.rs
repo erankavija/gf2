@@ -1529,15 +1529,45 @@ impl<F: FiniteField + fmt::Display> fmt::Display for FieldMatrix<F> {
 // `crate::field::expr` and return proxy types, so `&a * &b + &c` fuses into
 // one kernel call at evaluation.
 
-/// Compile-time blocking shared by classical GEMM and fused expressions.
-pub(crate) const GEMM_ROW_TILE: usize = 32;
-pub(crate) const GEMM_COL_TILE: usize = 64;
-
-/// Returns the compile-time GEMM tile pair used by ordinary production APIs.
+/// The `(row, column)` tile pair of the per-cell GEMM loops for an
+/// `m × k` by `k × n` product over `F`.
+///
+/// One tile reads `row` rows of `A` and `column` rows of `Bᵀ`, each `k`
+/// elements long. The side `T = max(1, ⌊L2 / (4·k·s)⌋)`, with `s` the size of
+/// `F`, lets an `A` block and a `Bᵀ` block of `T` rows share half of the
+/// per-core L2; each extent is clamped to its dimension and kept positive.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
-pub const fn selected_gemm_tiles() -> (usize, usize) {
-    (GEMM_ROW_TILE, GEMM_COL_TILE)
+pub fn structural_gemm_tiles<F>(m: usize, k: usize, n: usize) -> (usize, usize) {
+    gemm_tiles::<F>(m, k, n)
+}
+
+// Carry the clipped end across tiles. A separate step count can spill into the dot loop.
+pub(super) fn gemm_column_tiles(len: usize, tile: usize) -> impl Iterator<Item = (usize, usize)> {
+    let mut end = 0usize;
+    std::iter::from_fn(move || {
+        if end >= len {
+            return None;
+        }
+        let start = end;
+        end = start.saturating_add(tile).min(len);
+        Some((start, end))
+    })
+}
+
+// Out of line: inlined, its arithmetic on `k` changes the register
+// allocation of the bodies' dot loops.
+#[inline(never)]
+pub(crate) fn gemm_tiles<F>(m: usize, k: usize, n: usize) -> (usize, usize) {
+    gemm_tile_pair(crate::tuning::host_caches().l2, size_of::<F>(), m, k, n)
+}
+
+fn gemm_tile_pair(l2: usize, element_bytes: usize, m: usize, k: usize, n: usize) -> (usize, usize) {
+    let block_row_bytes = 4usize
+        .saturating_mul(k.max(1))
+        .saturating_mul(element_bytes.max(1));
+    let side = (l2 / block_row_bytes).max(1);
+    (side.min(m).max(1), side.min(n).max(1))
 }
 
 /// Conservative default for the tuning-profile field
@@ -1661,7 +1691,7 @@ impl GemmTileSite {
 ///
 /// The computational kernels are generic over this zero-sized policy so a
 /// calibration timing adapter can instantiate the production body without
-/// candidate-dependent observation writes. Ordinary entry points use
+/// observation writes. Ordinary entry points use
 /// [`RecordObservations`]; in builds without test support its methods compile
 /// to no-ops.
 pub(crate) trait ObservationPolicy {
@@ -1751,65 +1781,38 @@ pub(crate) struct QuietObservations;
 
 impl ObservationPolicy for QuietObservations {}
 
-/// One admissible compile-time GEMM tile pair for calibration.
-///
-/// Each value resolves to a monomorphized production body; installing a
-/// runtime tuning profile does not select one of these compiled extents.
-/// Resolver methods are constant-time and do not panic. Returned functions
-/// inherit the shape, field, and complexity contracts of their named GEMM
-/// operations.
 #[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GemmTilePair {
-    /// 16 rows by 32 columns.
-    R16C32,
-    /// 16 rows by 64 columns.
-    R16C64,
-    /// 16 rows by 128 columns.
-    R16C128,
-    /// 32 rows by 32 columns.
-    R32C32,
-    /// 32 rows by 64 columns.
-    R32C64,
-    /// 32 rows by 128 columns.
-    R32C128,
-    /// 64 rows by 32 columns.
-    R64C32,
-    /// 64 rows by 64 columns.
-    R64C64,
-    /// 64 rows by 128 columns.
-    R64C128,
+static FORCED_GEMM_TASK_ROWS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Forces the output rows per task of GF(2^8) byte and Mersenne-31 GEMM for
+/// the whole process; `None` restores the grain derived from the shape,
+/// caches and pool width.
+///
+/// Row-partition tests use it. Runtime tuning profiles carry no row grain.
+/// A single worker still runs serially. Inside a parallel product batch, byte
+/// products stay serial and Mersenne-31 uses at most its worker share.
+#[cfg(any(test, feature = "test-support"))]
+pub fn force_gemm_task_rows(rows: Option<std::num::NonZeroUsize>) {
+    FORCED_GEMM_TASK_ROWS.store(
+        rows.map_or(0, std::num::NonZeroUsize::get),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl GemmTilePair {
-    /// All admissible pairs in protocol order.
-    pub const ALL: [Self; 9] = [
-        Self::R16C32,
-        Self::R16C64,
-        Self::R16C128,
-        Self::R32C32,
-        Self::R32C64,
-        Self::R32C128,
-        Self::R64C32,
-        Self::R64C64,
-        Self::R64C128,
-    ];
-
-    /// Returns the `(row_tile, col_tile)` pair.
-    #[must_use]
-    pub const fn extents(self) -> (usize, usize) {
-        match self {
-            Self::R16C32 => (16, 32),
-            Self::R16C64 => (16, 64),
-            Self::R16C128 => (16, 128),
-            Self::R32C32 => (32, 32),
-            Self::R32C64 => (32, 64),
-            Self::R32C128 => (32, 128),
-            Self::R64C32 => (64, 32),
-            Self::R64C64 => (64, 64),
-            Self::R64C128 => (64, 128),
-        }
+/// The rows per task `force_gemm_task_rows` set, or `None` without `test-support`.
+#[cfg(all(any(feature = "parallel", feature = "simd"), not(verify_lean)))]
+#[inline]
+pub(crate) fn forced_gemm_task_rows() -> Option<std::num::NonZeroUsize> {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        std::num::NonZeroUsize::new(
+            FORCED_GEMM_TASK_ROWS.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        None
     }
 }
 
@@ -1826,8 +1829,9 @@ pub struct GemmTileObservation {
 }
 
 /// Execution observations of one [`observe_gemm`] call: the tile pair each
-/// production blocked-loop site consumed and the last prime-field GEMM arm
-/// that ran, including base products that ran on pool workers.
+/// production blocked-loop site consumed, the last prime-field GEMM arm that
+/// ran and the largest executed and packed depths of the prime cascades,
+/// including base products that ran on pool workers.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GemmObservation {
@@ -1838,6 +1842,10 @@ pub struct GemmObservation {
     tiles: [Option<(usize, usize)>; GemmTileSite::ALL.len()],
     #[cfg(feature = "simd")]
     pub(crate) prime_route: Option<crate::gfp::simd_ops::PrimeGemmRoute>,
+    #[cfg(feature = "simd")]
+    pub(crate) prime_depth: Option<usize>,
+    #[cfg(feature = "simd")]
+    pub(crate) prime_packed_depth: Option<usize>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1867,6 +1875,29 @@ impl GemmObservation {
         self.prime_route
     }
 
+    /// The most k-axis steps a prime-field cascade kernel accumulated in one
+    /// pass: the requested depth after its limits by the inner dimension, the
+    /// exactness bound and the cache chunk of the consumer. The consumers are
+    /// the byte-prime and medium Schur updates, the medium f64 product, the
+    /// block Krylov product and resident prime elimination. `None` when none
+    /// ran.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn prime_depth(&self) -> Option<usize> {
+        self.prime_depth
+    }
+
+    /// The most k-axis steps a Schur update or resident prime elimination
+    /// packed at a time. A packed byte-prime panel can span several passes of
+    /// [`Self::prime_depth`] steps. `None` when neither ran; the medium f64
+    /// and block Krylov products pack their whole inner dimension and leave
+    /// it unset.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn prime_packed_depth(&self) -> Option<usize> {
+        self.prime_packed_depth
+    }
+
     /// Folds `later`, observed after `self`, into `self`.
     #[cfg(feature = "parallel")]
     fn merge(&mut self, later: Self) {
@@ -1883,6 +1914,11 @@ impl GemmObservation {
         #[cfg(feature = "simd")]
         if later.prime_route.is_some() {
             self.prime_route = later.prime_route;
+        }
+        #[cfg(feature = "simd")]
+        {
+            self.prime_depth = self.prime_depth.max(later.prime_depth);
+            self.prime_packed_depth = self.prime_packed_depth.max(later.prime_packed_depth);
         }
     }
 }
@@ -2079,13 +2115,7 @@ pub(super) fn gemm_native_with_workspace<F: FiniteField>(
     b: &FieldMatrix<F>,
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> FieldMatrix<F> {
-    gemm_tiled_with::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        choice,
-        a,
-        b,
-        PanelThreshold::Structural,
-        work,
-    )
+    gemm_tiled_with::<F, RecordObservations>(choice, a, b, PanelThreshold::Structural, work)
 }
 
 /// [`gemm`] with the extension-field panel route of
@@ -2105,40 +2135,10 @@ pub fn gemm_with_panel_threshold<F: FiniteField>(
     b: &FieldMatrix<F>,
     threshold: PanelThreshold,
 ) -> FieldMatrix<F> {
-    gemm_tiled_with::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
-        Routes::AUTOMATIC,
-        a,
-        b,
-        threshold,
-        None,
-    )
+    gemm_tiled_with::<F, RecordObservations>(Routes::AUTOMATIC, a, b, threshold, None)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-fn gemm_tiled<
-    F: FiniteField,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-) -> FieldMatrix<F> {
-    gemm_tiled_with::<F, ROW_TILE, COL_TILE, O>(
-        Routes::AUTOMATIC,
-        a,
-        b,
-        PanelThreshold::Structural,
-        None,
-    )
-}
-
-fn gemm_tiled_with<
-    F: FiniteField,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
+fn gemm_tiled_with<F: FiniteField, O: ObservationPolicy>(
     choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
@@ -2191,7 +2191,7 @@ fn gemm_tiled_with<
     let (panels, fields) = work.map_or((None, None), |w| {
         (Some(&mut *w.panels), Some(&mut *w.fields))
     });
-    gemm_nonempty_into::<F, ROW_TILE, COL_TILE, O>(
+    gemm_nonempty_into::<F, O>(
         choice,
         (a, b),
         &zero,
@@ -2204,12 +2204,7 @@ fn gemm_tiled_with<
 }
 
 /// The owned GEMM dispatch for conforming nonempty operands and a zeroed destination.
-pub(super) fn gemm_nonempty_into<
-    F: FiniteField,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
+pub(super) fn gemm_nonempty_into<F: FiniteField, O: ObservationPolicy>(
     choice: Routes,
     (a, b): (&FieldMatrix<F>, &FieldMatrix<F>),
     zero: &F,
@@ -2275,10 +2270,11 @@ pub(super) fn gemm_nonempty_into<
     let medium_pack_ok = F::try_pack_fp_medium_u16(a.data.as_slice(), &mut a_pack_buf).is_some()
         && F::try_pack_fp_medium_u16(b_t.data.as_slice(), &mut b_pack_buf).is_some();
 
-    for i_blk in (0..a.rows).step_by(ROW_TILE) {
-        let i_end = (i_blk + ROW_TILE).min(a.rows);
-        for j_blk in (0..b.cols).step_by(COL_TILE) {
-            let j_end = (j_blk + COL_TILE).min(b.cols);
+    let (row_tile, col_tile) = gemm_tiles::<F>(a.rows, inner, b.cols);
+    for i_blk in (0..a.rows).step_by(row_tile) {
+        let i_end = (i_blk + row_tile).min(a.rows);
+        for j_blk in (0..b.cols).step_by(col_tile) {
+            let j_end = (j_blk + col_tile).min(b.cols);
             for i in i_blk..i_end {
                 let a_row = &a.data.as_slice()[i * a.cols..(i + 1) * a.cols];
                 let out_row = &mut out.data.as_mut_slice()[i * out.cols..(i + 1) * out.cols];
@@ -2302,7 +2298,7 @@ pub(super) fn gemm_nonempty_into<
             }
         }
     }
-    O::gemm_tiles(GemmTileSite::MatrixGemm, ROW_TILE, COL_TILE);
+    O::gemm_tiles(GemmTileSite::MatrixGemm, row_tile, col_tile);
 }
 
 /// Tries the whole-product hooks on validated, nonempty shapes. On decline,
@@ -2415,31 +2411,6 @@ fn transpose_blocked<F>(
     }
 }
 
-/// Function-pointer type for a monomorphized GEMM tile candidate.
-#[cfg(any(test, feature = "test-support"))]
-pub type GemmCandidateFn<F> = fn(&FieldMatrix<F>, &FieldMatrix<F>) -> FieldMatrix<F>;
-
-#[cfg(any(test, feature = "test-support"))]
-impl GemmTilePair {
-    /// Resolves this pair to the shared production GEMM body.
-    ///
-    /// Resolve once before a timing loop; the returned function contains no
-    /// runtime candidate branch.
-    pub fn gemm_fn<F: FiniteField>(self) -> GemmCandidateFn<F> {
-        match self {
-            Self::R16C32 => gemm_tiled::<F, 16, 32, RecordObservations>,
-            Self::R16C64 => gemm_tiled::<F, 16, 64, RecordObservations>,
-            Self::R16C128 => gemm_tiled::<F, 16, 128, RecordObservations>,
-            Self::R32C32 => gemm_tiled::<F, 32, 32, RecordObservations>,
-            Self::R32C64 => gemm_tiled::<F, 32, 64, RecordObservations>,
-            Self::R32C128 => gemm_tiled::<F, 32, 128, RecordObservations>,
-            Self::R64C32 => gemm_tiled::<F, 64, 32, RecordObservations>,
-            Self::R64C64 => gemm_tiled::<F, 64, 64, RecordObservations>,
-            Self::R64C128 => gemm_tiled::<F, 64, 128, RecordObservations>,
-        }
-    }
-}
-
 /// Writes `A · B` into `out`, using coefficient panels when admitted and
 /// otherwise a blocked traversal with a transposed copy of `B`.
 ///
@@ -2467,7 +2438,7 @@ pub(super) fn gemm_into_view_with_workspace<
     out: MatViewMut<'_, F>,
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) {
-    gemm_into_view_threshold_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+    gemm_into_view_threshold_tiled::<F, A, B, RecordObservations>(
         choice,
         a,
         b,
@@ -2501,7 +2472,7 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_into_view_threshold_tiled::<F, A, B, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+    gemm_into_view_threshold_tiled::<F, A, B, RecordObservations>(
         Routes::AUTOMATIC,
         a,
         b,
@@ -2511,14 +2482,7 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     );
 }
 
-fn gemm_into_view_threshold_tiled<
-    F,
-    A,
-    B,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
+fn gemm_into_view_threshold_tiled<F, A, B, O: ObservationPolicy>(
     choice: Routes,
     a: &A,
     b: &B,
@@ -2580,34 +2544,30 @@ fn gemm_into_view_threshold_tiled<
             return;
         }
     }
+    let tiles = gemm_tiles::<F>(m, k, n);
     if let Some(w) = work {
         let transpose = &mut w.buffers.transpose;
         transpose.transpose_from(b);
-        gemm_transposed_into::<F, A, _, ROW_TILE, COL_TILE>(a, transpose, out, zero);
+        gemm_transposed_into(a, transpose, out, zero, tiles);
     } else {
-        gemm_transposed_into::<F, A, _, ROW_TILE, COL_TILE>(a, &b.transpose(), out, zero);
+        gemm_transposed_into(a, &b.transpose(), out, zero, tiles);
     }
     O::gemm_axpy_route(GemmAxpyRoute::PerCell);
-    O::gemm_tiles(GemmTileSite::MatrixGemmIntoView, ROW_TILE, COL_TILE);
+    O::gemm_tiles(GemmTileSite::MatrixGemmIntoView, tiles.0, tiles.1);
 }
 
-fn gemm_transposed_into<
-    F: FiniteField,
-    A: MatrixLike<F> + ?Sized,
-    T: MatrixLike<F>,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
->(
+fn gemm_transposed_into<F: FiniteField, A: MatrixLike<F> + ?Sized, T: MatrixLike<F>>(
     a: &A,
     b_t: &T,
     mut out: MatViewMut<'_, F>,
     zero: F,
+    (row_tile, col_tile): (usize, usize),
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b_t.rows());
-    for i_blk in (0..m).step_by(ROW_TILE) {
-        let i_end = (i_blk + ROW_TILE).min(m);
-        for j_blk in (0..n).step_by(COL_TILE) {
-            let j_end = (j_blk + COL_TILE).min(n);
+    for i_blk in (0..m).step_by(row_tile) {
+        let i_end = i_blk + row_tile.min(m - i_blk);
+        for j_blk in (0..n).step_by(col_tile) {
+            let j_end = (j_blk + col_tile).min(n);
             for i in i_blk..i_end {
                 for j in j_blk..j_end {
                     let mut acc = zero.clone();
@@ -2617,44 +2577,6 @@ fn gemm_transposed_into<
                     out.set(i, j, acc);
                 }
             }
-        }
-    }
-}
-
-/// Function-pointer type for the view-writing GEMM candidate adapter.
-#[cfg(any(test, feature = "test-support"))]
-pub type GemmIntoViewCandidateFn<F> = fn(&FieldMatrix<F>, &FieldMatrix<F>, &mut FieldMatrix<F>);
-
-#[cfg(any(test, feature = "test-support"))]
-fn gemm_into_view_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: usize>(
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    out: &mut FieldMatrix<F>,
-) {
-    gemm_into_view_threshold_tiled::<F, _, _, ROW_TILE, COL_TILE, RecordObservations>(
-        Routes::AUTOMATIC,
-        a,
-        b,
-        out.submat_mut(.., ..),
-        PanelThreshold::Structural,
-        None,
-    );
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl GemmTilePair {
-    /// Resolves this pair to the shared view-writing GEMM body.
-    pub fn gemm_into_view_fn<F: FiniteField>(self) -> GemmIntoViewCandidateFn<F> {
-        match self {
-            Self::R16C32 => gemm_into_view_candidate::<F, 16, 32>,
-            Self::R16C64 => gemm_into_view_candidate::<F, 16, 64>,
-            Self::R16C128 => gemm_into_view_candidate::<F, 16, 128>,
-            Self::R32C32 => gemm_into_view_candidate::<F, 32, 32>,
-            Self::R32C64 => gemm_into_view_candidate::<F, 32, 64>,
-            Self::R32C128 => gemm_into_view_candidate::<F, 32, 128>,
-            Self::R64C32 => gemm_into_view_candidate::<F, 64, 32>,
-            Self::R64C64 => gemm_into_view_candidate::<F, 64, 64>,
-            Self::R64C128 => gemm_into_view_candidate::<F, 64, 128>,
         }
     }
 }
@@ -2820,7 +2742,7 @@ pub(super) struct UpdateWorkspace<'a, F: FiniteField> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SchurProduct {
     Fused,
-    Winograd { min_dim: usize },
+    Winograd(super::winograd::WinogradAdmission),
 }
 
 impl SchurProduct {
@@ -2832,20 +2754,20 @@ impl SchurProduct {
         mut out: MatViewMut<'_, F>,
         work: Option<&mut UpdateWorkspace<'_, F>>,
     ) {
-        use super::winograd::{
-            gemm_winograd_with_workspace, winograd_takes_base_case, within_winograd_headroom,
-        };
-        let min_dim = match self {
-            Self::Winograd { min_dim }
-                if !winograd_takes_base_case(min_dim, a.rows(), a.cols(), b.cols())
-                    && within_winograd_headroom::<F>(0, a.cols()) =>
+        use super::winograd::gemm_winograd_with_workspace;
+        let admission = match self {
+            Self::Winograd(admission)
+                if a.rows() > 0
+                    && a.cols() > 0
+                    && b.cols() > 0
+                    && admission.peels(choice, &a.get(0, 0), (a.rows(), a.cols(), b.cols())) =>
             {
-                min_dim
+                admission
             }
             _ => return gemm_sub_with_workspace::<F, O>(choice, a, b, out, work),
         };
         let product =
-            gemm_winograd_with_workspace(choice, &a.to_owned(), &b.to_owned(), min_dim, work);
+            gemm_winograd_with_workspace(choice, &a.to_owned(), &b.to_owned(), admission, work);
         for i in 0..out.rows() {
             for j in 0..out.cols() {
                 out.set(i, j, out.get(i, j) - product.get(i, j));
@@ -2962,7 +2884,7 @@ pub(super) fn gemm_axpy_with_workspace<F: FiniteField, O: ObservationPolicy>(
     out: MatViewMut<'_, F>,
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) {
-    gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
+    gemm_axpy_into_view_threshold_tiled::<F, O>(
         choice,
         alpha,
         (a, b),
@@ -2995,7 +2917,7 @@ pub fn gemm_axpy_into_view_with_panel_threshold<F>(
 ) where
     F: FiniteField,
 {
-    gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, RecordObservations>(
+    gemm_axpy_into_view_threshold_tiled::<F, RecordObservations>(
         Routes::AUTOMATIC,
         alpha,
         (a, b),
@@ -3006,12 +2928,7 @@ pub fn gemm_axpy_into_view_with_panel_threshold<F>(
     );
 }
 
-fn gemm_axpy_into_view_threshold_tiled<
-    F,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
+fn gemm_axpy_into_view_threshold_tiled<F, O: ObservationPolicy>(
     choice: Routes,
     alpha: F,
     (a, b): (&MatView<'_, F>, &MatView<'_, F>),
@@ -3150,8 +3067,9 @@ fn gemm_axpy_into_view_threshold_tiled<
     };
 
     let packed = medium_pack_ok.then_some((a_pack_buf.as_slice(), b_pack_buf.as_slice()));
-    gemm_axpy_cells::<F, ROW_TILE, COL_TILE>((&alpha, &beta), a, b_t, packed, &zero, &mut out);
-    O::gemm_tiles(GemmTileSite::MatrixGemmAxpyIntoView, ROW_TILE, COL_TILE);
+    let tiles = gemm_tiles::<F>(m, k, n);
+    gemm_axpy_cells((&alpha, &beta), a, b_t, packed, &zero, &mut out, tiles);
+    O::gemm_tiles(GemmTileSite::MatrixGemmAxpyIntoView, tiles.0, tiles.1);
     O::gemm_axpy_route(GemmAxpyRoute::PerCell);
 }
 
@@ -3159,19 +3077,21 @@ fn gemm_axpy_into_view_threshold_tiled<
 /// so the dot loop's register allocation is independent of the dispatcher's
 /// other routes.
 #[inline(never)]
-fn gemm_axpy_cells<F: FiniteField, const ROW_TILE: usize, const COL_TILE: usize>(
+fn gemm_axpy_cells<F: FiniteField>(
     (alpha, beta): (&F, &F),
     a: &MatView<'_, F>,
     b_t: &FieldMatrix<F>,
     packed: Option<(&[u16], &[u16])>,
     zero: &F,
     out: &mut MatViewMut<'_, F>,
+    (row_tile, col_tile): (usize, usize),
 ) {
     let (m, k, n) = (a.rows(), a.cols(), b_t.rows());
-    for i_blk in (0..m).step_by(ROW_TILE) {
-        let i_end = (i_blk + ROW_TILE).min(m);
-        for j_blk in (0..n).step_by(COL_TILE) {
-            let j_end = (j_blk + COL_TILE).min(n);
+    let mut i_end = 0;
+    while i_end < m {
+        let i_blk = i_end;
+        i_end = i_blk + row_tile.min(m - i_blk);
+        for (j_blk, j_end) in gemm_column_tiles(n, col_tile) {
             for i in i_blk..i_end {
                 let a_row = a.row_slice(i);
                 debug_assert_eq!(a_row.len(), k);
@@ -3239,7 +3159,7 @@ fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
     let a_view = a.submat(.., ..);
     let b_view = b.submat(.., ..);
     let out_view = out.submat_mut(.., ..);
-    gemm_axpy_into_view_threshold_tiled::<F, GEMM_ROW_TILE, GEMM_COL_TILE, O>(
+    gemm_axpy_into_view_threshold_tiled::<F, O>(
         Routes::AUTOMATIC,
         one,
         (&a_view, &b_view),
@@ -3248,47 +3168,6 @@ fn run_gemm_axpy_with_policy<F: FiniteField, O: ObservationPolicy>(
         PanelThreshold::Structural,
         None,
     );
-}
-
-/// Function-pointer type for a monomorphized fused GEMM candidate.
-#[cfg(any(test, feature = "test-support"))]
-pub type GemmAxpyCandidateFn<F> = fn(F, &FieldMatrix<F>, &FieldMatrix<F>, F, &mut FieldMatrix<F>);
-
-#[cfg(any(test, feature = "test-support"))]
-fn gemm_axpy_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: usize>(
-    alpha: F,
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    beta: F,
-    out: &mut FieldMatrix<F>,
-) {
-    gemm_axpy_into_view_threshold_tiled::<F, ROW_TILE, COL_TILE, RecordObservations>(
-        Routes::AUTOMATIC,
-        alpha,
-        (&a.submat(.., ..), &b.submat(.., ..)),
-        beta,
-        out.submat_mut(.., ..),
-        PanelThreshold::Structural,
-        None,
-    );
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl GemmTilePair {
-    /// Resolves this pair to the shared fused GEMM body.
-    pub fn gemm_axpy_fn<F: FiniteField>(self) -> GemmAxpyCandidateFn<F> {
-        match self {
-            Self::R16C32 => gemm_axpy_candidate::<F, 16, 32>,
-            Self::R16C64 => gemm_axpy_candidate::<F, 16, 64>,
-            Self::R16C128 => gemm_axpy_candidate::<F, 16, 128>,
-            Self::R32C32 => gemm_axpy_candidate::<F, 32, 32>,
-            Self::R32C64 => gemm_axpy_candidate::<F, 32, 64>,
-            Self::R32C128 => gemm_axpy_candidate::<F, 32, 128>,
-            Self::R64C32 => gemm_axpy_candidate::<F, 64, 32>,
-            Self::R64C64 => gemm_axpy_candidate::<F, 64, 64>,
-            Self::R64C128 => gemm_axpy_candidate::<F, 64, 128>,
-        }
-    }
 }
 
 /// Diagonal handling for [`gemm_axpy_into_view_diag_with_panel_threshold`].
@@ -3363,14 +3242,7 @@ pub(super) fn gemm_axpy_into_view_diag<F, A, B>(
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_axpy_into_view_diag_threshold_tiled::<
-        F,
-        A,
-        B,
-        GEMM_ROW_TILE,
-        GEMM_COL_TILE,
-        RecordObservations,
-    >(
+    gemm_axpy_into_view_diag_threshold_tiled::<F, A, B, RecordObservations>(
         choice,
         diag_a,
         alpha,
@@ -3412,14 +3284,7 @@ pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_axpy_into_view_diag_threshold_tiled::<
-        F,
-        A,
-        B,
-        GEMM_ROW_TILE,
-        GEMM_COL_TILE,
-        RecordObservations,
-    >(
+    gemm_axpy_into_view_diag_threshold_tiled::<F, A, B, RecordObservations>(
         Routes::AUTOMATIC,
         diag_a,
         alpha,
@@ -3434,14 +3299,7 @@ pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn gemm_axpy_into_view_diag_threshold_tiled<
-    F,
-    A,
-    B,
-    const ROW_TILE: usize,
-    const COL_TILE: usize,
-    O: ObservationPolicy,
->(
+fn gemm_axpy_into_view_diag_threshold_tiled<F, A, B, O: ObservationPolicy>(
     choice: Routes,
     diag_a: UnitDiag,
     alpha: F,
@@ -3513,10 +3371,10 @@ fn gemm_axpy_into_view_diag_threshold_tiled<
     }
     // A unit-diagonal operand has no contiguous slice for
     // `dot_product_slices`, so the dot product is evaluated eagerly.
-    for i_blk in (0..m).step_by(ROW_TILE) {
-        let i_end = (i_blk + ROW_TILE).min(m);
-        for j_blk in (0..n).step_by(COL_TILE) {
-            let j_end = (j_blk + COL_TILE).min(n);
+    let (row_tile, col_tile) = gemm_tiles::<F>(m, k, n);
+    for i_blk in (0..m).step_by(row_tile) {
+        let i_end = (i_blk + row_tile).min(m);
+        for (j_blk, j_end) in gemm_column_tiles(n, col_tile) {
             for i in i_blk..i_end {
                 for j in j_blk..j_end {
                     let mut acc = zero.clone();
@@ -3540,51 +3398,7 @@ fn gemm_axpy_into_view_diag_threshold_tiled<
         }
     }
     O::gemm_axpy_route(GemmAxpyRoute::PerCell);
-    O::gemm_tiles(GemmTileSite::MatrixGemmAxpyIntoViewDiag, ROW_TILE, COL_TILE);
-}
-
-/// Function-pointer type for the implicit-diagonal GEMM candidate adapter.
-#[cfg(any(test, feature = "test-support"))]
-pub type GemmDiagCandidateFn<F> = fn(F, &FieldMatrix<F>, &FieldMatrix<F>, F, &mut FieldMatrix<F>);
-
-#[cfg(any(test, feature = "test-support"))]
-fn gemm_diag_candidate<F: FiniteField, const ROW_TILE: usize, const COL_TILE: usize>(
-    alpha: F,
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    beta: F,
-    out: &mut FieldMatrix<F>,
-) {
-    gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, ROW_TILE, COL_TILE, RecordObservations>(
-        Routes::AUTOMATIC,
-        UnitDiag::Implicit,
-        alpha,
-        a,
-        UnitDiag::Implicit,
-        b,
-        beta,
-        out.submat_mut(.., ..),
-        PanelThreshold::Structural,
-        None,
-    );
-}
-
-#[cfg(any(test, feature = "test-support"))]
-impl GemmTilePair {
-    /// Resolves this pair to the shared implicit-diagonal fused GEMM body.
-    pub fn gemm_diag_fn<F: FiniteField>(self) -> GemmDiagCandidateFn<F> {
-        match self {
-            Self::R16C32 => gemm_diag_candidate::<F, 16, 32>,
-            Self::R16C64 => gemm_diag_candidate::<F, 16, 64>,
-            Self::R16C128 => gemm_diag_candidate::<F, 16, 128>,
-            Self::R32C32 => gemm_diag_candidate::<F, 32, 32>,
-            Self::R32C64 => gemm_diag_candidate::<F, 32, 64>,
-            Self::R32C128 => gemm_diag_candidate::<F, 32, 128>,
-            Self::R64C32 => gemm_diag_candidate::<F, 64, 32>,
-            Self::R64C64 => gemm_diag_candidate::<F, 64, 64>,
-            Self::R64C128 => gemm_diag_candidate::<F, 64, 128>,
-        }
-    }
+    O::gemm_tiles(GemmTileSite::MatrixGemmAxpyIntoViewDiag, row_tile, col_tile);
 }
 
 fn resolve_range(bounds: impl RangeBounds<usize>, upper: usize) -> (usize, usize) {
@@ -3644,6 +3458,37 @@ pub(crate) mod tests {
                 sibling,
             );
         });
+    }
+
+    #[test]
+    fn gemm_tile_pair_shares_half_of_l2_between_the_blocks() {
+        const L2: usize = 512 << 10;
+        let wide = usize::MAX;
+        // Eight-byte elements: k = 64, 128 and 192 give 256, 128 and 85.
+        assert_eq!(gemm_tile_pair(L2, 8, wide, 64, wide), (256, 256));
+        assert_eq!(gemm_tile_pair(L2, 8, wide, 128, wide), (128, 128));
+        assert_eq!(gemm_tile_pair(L2, 8, wide, 192, wide), (85, 85));
+        assert_eq!(gemm_tile_pair(L2, 8, wide, 4096, wide), (4, 4));
+        assert_eq!(gemm_tile_pair(L2, 1, wide, 4096, wide), (32, 32));
+        // A k at which one row of each block exceeds half of L2 keeps T = 1.
+        for k in [L2 / 32, L2 / 32 + 1, L2, usize::MAX] {
+            assert_eq!(gemm_tile_pair(L2, 8, wide, k, wide), (1, 1), "k = {k}");
+        }
+        assert_eq!(gemm_tile_pair(L2, 8, wide, L2 / 64, wide), (2, 2));
+        // Dimensions below T bound their own extent, and a step stays positive.
+        assert_eq!(gemm_tile_pair(L2, 8, 3, 64, 5), (3, 5));
+        assert_eq!(gemm_tile_pair(L2, 8, 0, 64, 0), (1, 1));
+        assert_eq!(gemm_tile_pair(L2, 8, 1000, 0, 1000), (1000, 1000));
+        assert_eq!(gemm_tile_pair(L2, 0, wide, 64, wide), (2048, 2048));
+        // T − 1, T and T + 1 in either dimension.
+        for (m, n, expected) in [
+            (127, 129, (127, 128)),
+            (128, 128, (128, 128)),
+            (129, 127, (128, 127)),
+        ] {
+            assert_eq!(gemm_tile_pair(L2, 8, m, 128, n), expected, "{m}x128x{n}");
+        }
+        assert_eq!(gemm_tile_pair(0, 8, 9, 64, 9), (1, 1));
     }
 
     /// One worker: the waiting side's `yield_now` runs the joined sibling,
@@ -4826,7 +4671,10 @@ pub(crate) mod tests {
 
     /// Naive triple-loop gemm reference: every multiply is reduced
     /// immediately, bypassing the `Wide` accumulator.
-    fn naive_gemm<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+    pub(crate) fn naive_gemm<F: FiniteField>(
+        a: &FieldMatrix<F>,
+        b: &FieldMatrix<F>,
+    ) -> FieldMatrix<F> {
         assert_eq!(a.cols, b.rows);
         let m = a.rows;
         let n = b.cols;
@@ -5020,9 +4868,9 @@ pub(crate) mod tests {
             F: crate::field::ConstField + FromGf2mU64,
         {
             for (m, k, n) in [
-                (GEMM_ROW_TILE - 1, 8, GEMM_COL_TILE - 1),
-                (GEMM_ROW_TILE, 8, GEMM_COL_TILE),
-                (GEMM_ROW_TILE + 1, 8, GEMM_COL_TILE + 1),
+                (31, 8, 63),
+                (32, 8, 64),
+                (33, 8, 65),
                 (17, 32, 65),
                 (65, 32, 17),
             ] {
@@ -5045,7 +4893,7 @@ pub(crate) mod tests {
             (crate::gf2m::Gf2mField::gf256(), 0xFF),
             (crate::gf2m::Gf2mField::gf65536(), 0xFFFF),
         ] {
-            for (m, k, n) in [(9, 8, 7), (7, 32, 9), (GEMM_ROW_TILE + 1, 8, 11)] {
+            for (m, k, n) in [(9, 8, 7), (7, 32, 9), (33, 8, 11)] {
                 let a =
                     random_gf2m_matrix_with_mask(&field, m, k, 0xABCDu64 ^ (m * k) as u64, mask);
                 let b =
@@ -5114,12 +4962,15 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gemm_block_boundary_crossing_fp7() {
-        // Dims straddle the `GEMM_ROW_TILE` and `GEMM_COL_TILE` boundaries.
+        // An inner dimension that makes the structural side four, so the
+        // dims straddle tile boundaries.
+        let k = crate::tuning::host_caches().l2 / (4 * size_of::<Fp<7>>() * 4);
+        let t = gemm_tiles::<Fp<7>>(usize::MAX, k, usize::MAX).0;
         let cases = [
-            (GEMM_ROW_TILE - 1, 8, GEMM_COL_TILE - 1),
-            (GEMM_ROW_TILE, 8, GEMM_COL_TILE),
-            (GEMM_ROW_TILE + 1, 8, GEMM_COL_TILE + 1),
-            (2 * GEMM_ROW_TILE, 3, 2 * GEMM_COL_TILE),
+            (t - 1, k, t + 1),
+            (t, k, t),
+            (t + 1, k, t - 1),
+            (2 * t + 1, k, 2 * t - 1),
             (35, 7, 70),
         ];
         for (m, k, n) in cases {
@@ -5566,6 +5417,7 @@ pub(crate) mod tests {
         let ple = tuning.ple();
         sweep::<7>(ple.panel_byte_lane_max_cols());
         sweep::<31>(ple.panel_byte_lane_max_cols());
+        sweep::<241>(ple.panel_byte_lane_max_cols());
         sweep::<251>(ple.panel_byte_lane_max_cols());
         let (mr, nr) = (
             gf2_kernels_simd::fp_small_f32::M_R,
@@ -5591,7 +5443,6 @@ pub(crate) mod tests {
             check_whole_gemm_axpy_strided::<7>(m, k, n, 0x5B00 + (m * k + n) as u64);
             check_whole_gemm_axpy_strided::<65521>(m, k, n, 0x5B01 + (m * k + n) as u64);
         }
-        // `Fp<251>` reaches its f32 cascade from 512 output columns.
         for &(m, k, n) in &[(1usize, 65, 513), (65, 64, 512), (63, 1, 575)] {
             check_whole_gemm_axpy_strided::<251>(m, k, n, 0x5B02 + (m * k + n) as u64);
         }

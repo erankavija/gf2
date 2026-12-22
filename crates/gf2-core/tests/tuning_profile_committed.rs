@@ -29,7 +29,6 @@ fn committed_core_owner_envelope_is_strict_canonical_and_complete() {
     );
     let section = prepared.section::<CoreTuning>().unwrap().unwrap().section;
     assert!(!section.gemm().byte_prime_register_block());
-    assert_eq!(section.gemm().gf256_gemm_row_grain(), None);
     assert_eq!(section.gemm().gf256_gemm_padding_lines(), None);
     assert_eq!(section.gemm().sliced_karatsuba_min_order(), None);
     assert_eq!(section.gemm().panel_parallel_batch_cap(), None);

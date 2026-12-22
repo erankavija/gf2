@@ -1562,7 +1562,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// [byte panel lane](crate::tuning::PleSelectors::panel_byte_lane_max_cols)
     /// the selectors disable, can keep the compact factors in f64 panels through
     /// back substitution, subject to the
-    /// [prime route threshold](crate::tuning::PrimeRouteSelectors::f64_min_cols)
+    /// [resident order threshold](crate::tuning::PrimeRouteSelectors::resident_min_order)
     /// and the exact accumulation bound `(p-1) + r(p-1)² < 2⁵³` at order
     /// `r = min(m, n)`.
     ///

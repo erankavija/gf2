@@ -8,12 +8,6 @@ use std::ops::{Mul, RangeBounds};
 #[cfg(any(feature = "simd", feature = "test-support"))]
 pub(crate) const MATVEC_SIMD_MIN_WORDS: usize = 8;
 
-/// Conservative default definition for `bit_matrix.transpose_macro_tile_blocks`.
-///
-/// The active profile's `transpose_macro_tile_blocks` value replaces this
-/// default at the transpose dispatch entry.
-pub(crate) const MACRO_TILE_BLOCKS: usize = 8;
-
 /// The selected arm of the [`BitMatrix::matvec`] dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MatvecRoute {
@@ -119,16 +113,22 @@ impl TransposeRoute {
     }
 }
 
-/// Reports the block-count arm of [`BitMatrix::transpose`].
+/// Reports the block-count arm of [`BitMatrix::transpose`] for a matrix of
+/// `n_row_blocks` × `n_col_blocks` 64×64 blocks.
 ///
-/// The two selector values are read once from the active
-/// `bit_matrix.transpose_simple_max_blocks` and
-/// `bit_matrix.transpose_macro_tile_blocks` profile fields. The transpose
-/// dispatcher uses the same resolved selectors and macro-tile extent.
+/// The tile edge $T$ is the active `bit_matrix.transpose_macro_tile_blocks`
+/// request or, omitted, $\max(1, \lfloor L_{1d} / (64\,\ell) \rfloor)$
+/// for first-level data cache $L_{1d}$ and line size $\ell$ in bytes: one
+/// tile row writes $64T$ output rows, one line each, which the cache keeps
+/// across the tile's block rows. A 32 KiB L1d with 64-byte lines gives
+/// $T = 8$. A block grid within one tile on both axes
+/// takes the simple traversal, which is that tile's walk; a larger grid takes
+/// the macro-tiled traversal with edge $T$. The transpose dispatcher uses the
+/// same resolved selectors.
 #[must_use]
 pub fn transpose_route(n_row_blocks: usize, n_col_blocks: usize) -> TransposeRoute {
     let tuning = tuning::active();
-    transpose_route_resolved(tuning.bit_matrix(), n_row_blocks, n_col_blocks)
+    transpose_route_for_selectors(tuning.bit_matrix(), n_row_blocks, n_col_blocks)
 }
 
 /// The 64×64 block kernel and lane [`BitMatrix::transpose`] resolves: under
@@ -154,19 +154,26 @@ pub fn transpose_block_lane() -> gf2_kernels_simd::transpose::TransposeLane {
     resolved_transpose_block().1
 }
 
-/// Reports the transpose arm against already-resolved selector values.
-fn transpose_route_resolved(
+/// Resolves the [`transpose_route`] arm with explicit tuning selectors.
+#[must_use]
+pub fn transpose_route_for_selectors(
     selectors: &tuning::BitMatrixSelectors,
     n_row_blocks: usize,
     n_col_blocks: usize,
 ) -> TransposeRoute {
-    if n_row_blocks.max(n_col_blocks) <= selectors.transpose_simple_max_blocks() {
+    let macro_tile_blocks = selectors
+        .transpose_macro_tile_blocks()
+        .unwrap_or_else(|| structural_macro_tile_blocks(tuning::host_caches()));
+    if n_row_blocks.max(n_col_blocks) <= macro_tile_blocks {
         TransposeRoute::Simple
     } else {
-        TransposeRoute::MacroTiled {
-            macro_tile_blocks: selectors.transpose_macro_tile_blocks(),
-        }
+        TransposeRoute::MacroTiled { macro_tile_blocks }
     }
+}
+
+/// The tile edge whose $64T$ output rows, one cache line each, fill L1d.
+fn structural_macro_tile_blocks(caches: crate::compute::HostCaches) -> usize {
+    (caches.l1d / caches.line.max(1).saturating_mul(64)).max(1)
 }
 
 /// A row-major, bit-packed boolean matrix.
@@ -980,7 +987,7 @@ impl BitMatrix {
         let n_row_blocks = self.rows.div_ceil(64);
         let n_col_blocks = self.cols.div_ceil(64);
 
-        let route = transpose_route_resolved(selectors, n_row_blocks, n_col_blocks);
+        let route = transpose_route_for_selectors(selectors, n_row_blocks, n_col_blocks);
         match route {
             TransposeRoute::Simple => {
                 Self::transpose_inner_loop(
@@ -1028,12 +1035,6 @@ impl BitMatrix {
         record_transpose_effective_observation(route);
         out
     }
-
-    /// Conservative default definition for
-    /// `bit_matrix.transpose_simple_max_blocks` (in 64×64 bit-blocks): at or
-    /// below the active value in both dimensions the transpose driver uses the
-    /// simple two-level block loop, above it the macro-tiled outer loop.
-    pub(crate) const TRANSPOSE_CACHE_TILE_THRESHOLD_BLOCKS: usize = 16;
 
     /// Inner loop over a (br, bc) range of 64×64 bit-blocks.
     #[allow(clippy::too_many_arguments)]
@@ -1580,6 +1581,24 @@ fn distinct_rows(data: &mut [u64], stride: usize, dst: usize, src: usize) -> (&m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn structural_tile_output_rows_fill_the_first_level_cache() {
+        let tile = |l1d, line| {
+            structural_macro_tile_blocks(crate::compute::HostCaches {
+                l1d,
+                l2: 1 << 20,
+                line,
+            })
+        };
+        assert_eq!(tile(32 << 10, 64), 8);
+        assert_eq!(tile(48 << 10, 64), 12);
+        assert_eq!(tile(128 << 10, 128), 16);
+        assert_eq!(tile((32 << 10) - 1, 64), 7);
+        assert_eq!(tile(1 << 10, 64), 1);
+        assert_eq!(tile(32 << 10, 0), 512);
+        assert_eq!(tile(0, 64), 1);
+    }
 
     #[cfg(feature = "parallel")]
     #[test]

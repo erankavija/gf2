@@ -251,6 +251,11 @@ harness = false
 required-features = ["rand"]
 
 [[bench]]
+name = "gemm_structural_choices"
+harness = false
+required-features = ["rand", "test-support"]
+
+[[bench]]
 name = "triangular"
 harness = false
 required-features = ["rand"]
@@ -498,17 +503,11 @@ required-features = ["tuning-profile"]
 name = "tuning_profile_gemm_install_above"
 required-features = ["tuning-profile"]
 
-# ── Issue `e2744fcf` (epic `6dc81018`) — Winograd threshold route observation
+# ── Winograd admission under an installed bit-sliced byte order
 # ────────────────────────────────────────────────────────────────────────────
-# One installed profile per binary: the first target moves the threshold below
-# the conservative default, and the second moves it above that boundary.
 [[test]]
 name = "tuning_profile_winograd_install"
-required-features = ["tuning-profile"]
-
-[[test]]
-name = "tuning_profile_winograd_install_above"
-required-features = ["tuning-profile"]
+required-features = ["simd", "test-support", "tuning-profile"]
 
 [[test]]
 name = "ple_panel_effective_no_simd"

@@ -217,7 +217,8 @@ on both paths and compares the results.
 Each crate's `parallel` feature fans independent work out over rayon, with
 the fan-out threshold or chunk size read from a tuning selector where one
 exists. Examples are extension-field batch arithmetic in `gf2-core` above
-`soa_batch.parallel_min_len`, and `permanent_bipedal3_parallel` in
+two full `soa_batch.parallel_chunk_len` chunks, and
+`permanent_bipedal3_parallel` in
 `gf2-algebra`, which splits the Gray-code subset walk into chunks of
 `permanent.gray_chunk_subsets` subsets. Library calls use the current rayon
 pool. `RAYON_NUM_THREADS` sizes the global pool, and `gf2-sim` builds its

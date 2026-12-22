@@ -8,7 +8,7 @@ use crate::field::ConstField;
 use crate::gfpn::{BatchExtField, ExtConfig, SimdKaratsubaHook};
 use crate::tuning;
 
-pub use super::{SOA_PARALLEL_CHUNK_LEN, SOA_PARALLEL_MIN_LEN};
+pub use super::SOA_PARALLEL_CHUNK_LEN;
 
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
@@ -16,6 +16,10 @@ std::thread_local! {
     /// `None` means no product ran since [`reset_last_effective_soa_chunk`].
     // Restored by field::matrix::observation_cells.
     pub(crate) static LAST_EFFECTIVE_SOA_CHUNK: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    /// Number of output chunks executed by the calling thread's last parallel
+    /// batch product.
+    pub(crate) static LAST_EFFECTIVE_SOA_PARTITIONS: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -26,6 +30,14 @@ std::thread_local! {
 #[must_use]
 pub fn last_effective_soa_chunk() -> Option<usize> {
     LAST_EFFECTIVE_SOA_CHUNK.with(std::cell::Cell::get)
+}
+
+/// Returns the output partition count of the most recent parallel batch
+/// product, or `None` if none ran since [`reset_last_effective_soa_chunk`].
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn last_effective_soa_partition_count() -> Option<usize> {
+    LAST_EFFECTIVE_SOA_PARTITIONS.with(std::cell::Cell::get)
 }
 
 /// Runs `f` inside a dedicated rayon pool of `threads` workers, so that
@@ -51,6 +63,7 @@ pub fn run_in_dedicated_parallel_pool<R: Send>(threads: usize, f: impl FnOnce() 
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_last_effective_soa_chunk() {
     LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(None));
+    LAST_EFFECTIVE_SOA_PARTITIONS.with(|cell| cell.set(None));
 }
 
 /// Arm that [`soa_parallel_route`] selects for a batch length.
@@ -62,28 +75,29 @@ pub enum SoaParallelRoute {
     Parallel,
 }
 
-/// Compares `len` with the active `soa_batch.parallel_min_len()` profile
-/// value. A [`SoaParallelRoute::Parallel`] batch still runs on the calling
-/// thread when the rayon pool has one worker.
+/// Reports eligibility from the active `soa_batch.parallel_chunk_len()` value.
+/// A batch is eligible when it contains at least two full chunks. Eligible work
+/// still runs on the calling thread when the rayon pool has one worker.
 #[must_use]
 pub fn soa_parallel_route(len: usize) -> SoaParallelRoute {
-    soa_parallel_route_resolved(tuning::active().soa_batch().parallel_min_len(), len)
+    soa_parallel_route_resolved(tuning::active().soa_batch().parallel_chunk_len(), len)
 }
 
-fn soa_parallel_route_resolved(parallel_min_len: usize, len: usize) -> SoaParallelRoute {
-    if len >= parallel_min_len {
+fn soa_parallel_route_resolved(chunk_len: usize, len: usize) -> SoaParallelRoute {
+    debug_assert_ne!(chunk_len, 0);
+    if len / chunk_len >= 2 {
         SoaParallelRoute::Parallel
     } else {
         SoaParallelRoute::Sequential
     }
 }
 
-/// Returns whether a SoA batch of `len` elements fans out: `len` reaches
-/// `parallel_min_len` and the rayon pool has more than one worker.
+/// Returns whether a SoA batch of `len` elements is eligible and the rayon
+/// pool has more than one worker.
 #[cfg(feature = "parallel")]
 #[inline]
-pub(crate) fn should_parallelize_soa_batch_resolved(parallel_min_len: usize, len: usize) -> bool {
-    soa_parallel_route_resolved(parallel_min_len, len) == SoaParallelRoute::Parallel
+pub(crate) fn should_parallelize_soa_batch_resolved(chunk_len: usize, len: usize) -> bool {
+    soa_parallel_route_resolved(chunk_len, len) == SoaParallelRoute::Parallel
         && rayon::current_num_threads() > 1
 }
 
@@ -116,7 +130,7 @@ where
         .par_chunks_mut(chunk_len)
         .zip(c1.par_chunks_mut(chunk_len))
         .enumerate();
-    map_pool_tasks(chunks, |(chunk_idx, (out_c0, out_c1))| {
+    let _partitions = map_pool_tasks(chunks, |(chunk_idx, (out_c0, out_c1))| {
         let start = chunk_idx * chunk_len;
         let end = start + out_c0.len();
         quadratic_chunk::<F, C>(
@@ -130,7 +144,10 @@ where
     });
 
     #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
+    {
+        LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
+        LAST_EFFECTIVE_SOA_PARTITIONS.with(|cell| cell.set(Some(_partitions.len())));
+    }
 
     BatchExtField::new([c0, c1])
 }
@@ -203,7 +220,7 @@ where
         .zip(c1.par_chunks_mut(chunk_len))
         .zip(c2.par_chunks_mut(chunk_len))
         .enumerate();
-    map_pool_tasks(chunks, |(chunk_idx, ((out_c0, out_c1), out_c2))| {
+    let _partitions = map_pool_tasks(chunks, |(chunk_idx, ((out_c0, out_c1), out_c2))| {
         let start = chunk_idx * chunk_len;
         let end = start + out_c0.len();
         cubic_chunk::<F, C>(
@@ -220,7 +237,10 @@ where
     });
 
     #[cfg(any(test, feature = "test-support"))]
-    LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
+    {
+        LAST_EFFECTIVE_SOA_CHUNK.with(|cell| cell.set(Some(chunk_len)));
+        LAST_EFFECTIVE_SOA_PARTITIONS.with(|cell| cell.set(Some(_partitions.len())));
+    }
 
     BatchExtField::new([c0, c1, c2])
 }

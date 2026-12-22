@@ -33,7 +33,6 @@ support::fresh_tuning_test!(completed_extent_observations_report_consumed_values
     let profile = support::prepared_core_json(&format!(
         r#"{{
             "bit_matrix": {{
-              "transpose_simple_max_blocks": 1,
               "transpose_macro_tile_blocks": {MACRO_TILE_BLOCKS}
             }},
             "m4rm": {{

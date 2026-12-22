@@ -661,10 +661,10 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
     )
     .unwrap();
     let explicit_default: CanonicalValue = serde_json::from_str(&format!(
-        "{{\"bit_matrix\":{{\"transpose_simple_max_blocks\":{}}}}}",
+        "{{\"gemm\":{{\"panel_parallel_min_products\":{}}}}}",
         CoreTuning::CONSERVATIVE
-            .bit_matrix()
-            .transpose_simple_max_blocks()
+            .gemm()
+            .panel_parallel_min_products()
     ))
     .unwrap();
     let explicit = CoreTuningCodec::decode_body(explicit_default).unwrap();
@@ -681,7 +681,7 @@ fn core_omission_is_encoding_state_but_not_dispatch_state() {
         .unwrap();
     assert_ne!(omitted_json, explicit_json);
     assert!(omitted_json.contains("\"selectors\":{}"));
-    assert!(explicit_json.contains("\"bit_matrix\":{\"transpose_simple_max_blocks\":"));
+    assert!(explicit_json.contains("\"gemm\":{\"panel_parallel_min_products\":"));
 
     let reopened = core_registry().from_json(&omitted_json).unwrap();
     assert_eq!(
@@ -706,23 +706,7 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
     assert_eq!(selectors["extension_field"]["max_panel_base_products"], 3);
     let owner: serde_json::Value =
         serde_json::from_str(include_str!("../data/tuning-profiles/conservative.json")).unwrap();
-    assert_eq!(
-        selectors["extension_field"]["fixed_sparse_matvec_coordinates"],
-        1
-    );
     let mut canonical = selectors.clone();
-    canonical["extension_field"]
-        .as_object_mut()
-        .unwrap()
-        .remove("fixed_sparse_matvec_coordinates");
-    assert_eq!(
-        selectors["extension_field"]["fixed_sparse_matmat_decode"],
-        1
-    );
-    canonical["extension_field"]
-        .as_object_mut()
-        .unwrap()
-        .remove("fixed_sparse_matmat_decode");
     assert_eq!(selectors["extension_field"]["sparse_convolution"], 1);
     canonical["extension_field"]
         .as_object_mut()
@@ -748,86 +732,44 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
 }
 
 #[test]
+fn retired_sparse_decode_keys_are_rejected() {
+    let accepted: Vec<_> = [
+        "fixed_sparse_matvec_coordinates",
+        "fixed_sparse_matmat_decode",
+        "fixed_sparse_decode",
+    ]
+    .into_iter()
+    .filter(|&key| {
+        let body =
+            serde_json::from_value(serde_json::json!({"extension_field": {key: 1}})).unwrap();
+        !matches!(
+            CoreTuningCodec::decode_body(body),
+            Err(SectionError::InvalidBody(_))
+        )
+    })
+    .collect();
+    assert!(
+        accepted.is_empty(),
+        "expected unknown-field errors for {accepted:?}"
+    );
+}
+
+#[test]
 fn extension_field_selectors_round_trip_independently() {
-    for (json, budget, limit, fixed_matvec, fixed_matmat) in [
-        (
-            r#"{"extension_field":{"log_table_bytes":4358}}"#,
-            4358,
-            3,
-            true,
-            true,
-        ),
+    for (json, budget, limit) in [
+        (r#"{"extension_field":{"log_table_bytes":4358}}"#, 4358, 3),
         (
             r#"{"extension_field":{"max_panel_base_products":0}}"#,
             CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
             0,
-            true,
-            true,
-        ),
-        (
-            r#"{"extension_field":{"fixed_sparse_matvec_coordinates":0}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            3,
-            false,
-            true,
-        ),
-        (
-            r#"{"extension_field":{"fixed_sparse_matvec_coordinates":1}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            3,
-            true,
-            true,
-        ),
-        (
-            r#"{"extension_field":{"fixed_sparse_matmat_decode":0}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            3,
-            true,
-            false,
-        ),
-        (
-            r#"{"extension_field":{"fixed_sparse_matmat_decode":1}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            3,
-            true,
-            true,
         ),
     ] {
         let body: CanonicalValue = serde_json::from_str(json).unwrap();
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
         assert_eq!(section.extension_field().log_table_bytes(), budget);
         assert_eq!(section.extension_field().max_panel_base_products(), limit);
-        assert_eq!(
-            section.extension_field().fixed_sparse_matvec_coordinates(),
-            fixed_matvec
-        );
-        assert_eq!(
-            section.extension_field().fixed_sparse_matmat_decode(),
-            fixed_matmat
-        );
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
-    let invalid =
-        serde_json::from_str(r#"{"extension_field":{"fixed_sparse_matvec_coordinates":2}}"#)
-            .unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(invalid),
-        Err(SectionError::SelectorOutOfRange {
-            family: "extension_field",
-            field: "fixed_sparse_matvec_coordinates",
-            value: 2,
-        })
-    ));
-    let invalid =
-        serde_json::from_str(r#"{"extension_field":{"fixed_sparse_matmat_decode":2}}"#).unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(invalid),
-        Err(SectionError::SelectorOutOfRange {
-            family: "extension_field",
-            field: "fixed_sparse_matmat_decode",
-            value: 2,
-        })
-    ));
 }
 
 #[test]
@@ -910,7 +852,6 @@ fn sparse_matmul_route_round_trips_by_discriminant() {
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
         assert_eq!(section.extension_field().sparse_matmul_route(), route);
         assert_eq!(section.extension_field().log_table_bytes(), budget);
-        assert!(section.extension_field().fixed_sparse_matmat_decode());
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
     let invalid: CanonicalValue =
@@ -930,7 +871,7 @@ fn montgomery_overrides_round_trip_and_older_profiles_use_structural_defaults() 
     use gf2_core::tuning::{ExactTile, MontgomeryGemm, MontgomeryGemmRoute};
     for (json, expected) in [
         (
-            r#"{"gemm":{"winograd_min_dim":32}}"#,
+            r#"{"gemm":{"panel_parallel_min_products":3}}"#,
             MontgomeryGemm::default(),
         ),
         (
@@ -980,9 +921,9 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
     const ALL_ZERO: &str = r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0,"skinny_output_slab_bytes":0}}"#;
     for (json, expected, canonical) in [
         (
-            r#"{"gemm":{"winograd_min_dim":32}}"#,
+            r#"{"gemm":{"panel_parallel_min_products":3}}"#,
             SkinnyOutputGemm::default(),
-            r#"{"gemm":{"winograd_min_dim":32}}"#,
+            r#"{"gemm":{"panel_parallel_min_products":3}}"#,
         ),
         (ALL_ZERO, SkinnyOutputGemm::default(), ALL_ZERO),
         (
@@ -1061,43 +1002,26 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
 }
 
 #[test]
-fn gf251_gemm_route_round_trips_as_an_optional_selector() {
-    use gf2_core::tuning::Gf251GemmRoute;
-
-    for (json, route) in [
-        (r#"{"gemm":{"winograd_min_dim":32}}"#, Gf251GemmRoute::Auto),
-        (r#"{"gemm":{"gf251_route":0}}"#, Gf251GemmRoute::Auto),
-        (r#"{"gemm":{"gf251_route":1}}"#, Gf251GemmRoute::F32Cascade),
-        (
-            r#"{"gemm":{"gf251_route":2}}"#,
-            Gf251GemmRoute::IntegerPanel,
-        ),
-        (
-            r#"{"gemm":{"gf251_route":3}}"#,
-            Gf251GemmRoute::ByteLaneBaseline,
-        ),
+fn core_codec_rejects_removed_prime_gemm_keys() {
+    for (family, name) in [
+        ("gemm", "gf251_route"),
+        ("prime_route", "f32_min_prime"),
+        ("prime_route", "f32_min_cols"),
+        ("prime_route", "f32_k_chunk_cap"),
+        ("prime_route", "f64_min_cols"),
     ] {
-        let body: CanonicalValue = serde_json::from_str(json).unwrap();
-        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-        assert_eq!(section.gemm().gf251_route(), route);
-        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
-
-        let mut selectors = CoreSelectors::CONSERVATIVE;
-        selectors.gemm = selectors.gemm.with_gf251_route(route);
-        let programmatic = CoreTuning::from_selectors(selectors);
-        let encoded = CoreTuningCodec::encode_body(&programmatic).unwrap();
-        assert_eq!(CoreTuningCodec::decode_body(encoded).unwrap(), programmatic);
+        for value in [0, 1] {
+            let body: CanonicalValue =
+                serde_json::from_value(serde_json::json!({ (family): { (name): value } })).unwrap();
+            assert!(
+                matches!(
+                    CoreTuningCodec::decode_body(body),
+                    Err(SectionError::InvalidBody(_))
+                ),
+                "{family}.{name}"
+            );
+        }
     }
-
-    let invalid = serde_json::from_str(r#"{"gemm":{"gf251_route":4}}"#).unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(invalid),
-        Err(SectionError::SelectorOutOfRange {
-            family: "gemm",
-            field: "gf251_route",
-            value: 4,
-        })
-    ));
 }
 
 #[test]
@@ -1124,6 +1048,9 @@ fn core_codec_rejects_compiled_choices_as_profile_keys() {
         r#"{"field_vec":{}}"#,
         r#"{"gemm":{"row_tile":32}}"#,
         r#"{"gemm":{"col_tile":64}}"#,
+        r#"{"gemm":{"winograd_min_dim":128}}"#,
+        r#"{"gemm":{"axpy_fast_path_min_volume":4096,"winograd_min_dim":128}}"#,
+        r#"{"soa_batch":{"parallel_min_len":32768}}"#,
     ] {
         let value: CanonicalValue = serde_json::from_str(body).unwrap();
         assert!(
@@ -1137,13 +1064,44 @@ fn core_codec_rejects_compiled_choices_as_profile_keys() {
 }
 
 #[test]
+fn core_codec_rejects_row_grain_keys() {
+    for name in ["gemm_row_grain", "gf256_gemm_row_grain"] {
+        let value: CanonicalValue =
+            serde_json::from_value(serde_json::json!({"gemm": { (name): 3 }})).unwrap();
+        assert!(
+            matches!(
+                CoreTuningCodec::decode_body(value),
+                Err(SectionError::InvalidBody(_))
+            ),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn core_codec_rejects_the_removed_transpose_entry_key() {
+    for value in [0, 16, usize::MAX] {
+        let body: CanonicalValue = serde_json::from_value(
+            serde_json::json!({"bit_matrix": {"transpose_simple_max_blocks": value}}),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                CoreTuningCodec::decode_body(body),
+                Err(SectionError::InvalidBody(_))
+            ),
+            "{value}"
+        );
+    }
+}
+
+#[test]
 fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
     use std::num::NonZeroUsize;
 
     for (name, value, expected) in [
-        ("gf256_gemm_row_grain", 3, [Some(3), None, None]),
-        ("gf256_gemm_padding_lines", 5, [None, Some(5), None]),
-        ("sliced_karatsuba_min_order", 64, [None, None, Some(64)]),
+        ("gf256_gemm_padding_lines", 5, [Some(5), None]),
+        ("sliced_karatsuba_min_order", 64, [None, Some(64)]),
     ] {
         let body =
             |value| serde_json::from_value(serde_json::json!({"gemm": { (name): value }})).unwrap();
@@ -1152,7 +1110,6 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
         let gemm = section.gemm();
         assert_eq!(
             [
-                gemm.gf256_gemm_row_grain(),
                 gemm.gf256_gemm_padding_lines(),
                 gemm.sliced_karatsuba_min_order(),
             ],
@@ -1168,7 +1125,6 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
     let mut selectors = CoreSelectors::CONSERVATIVE;
     selectors.gemm = selectors
         .gemm
-        .with_gf256_gemm_row_grain(NonZeroUsize::new(3))
         .with_gf256_gemm_padding_lines(NonZeroUsize::new(5))
         .with_sliced_karatsuba_min_order(NonZeroUsize::new(usize::MAX));
     let section = CoreTuning::from_selectors(selectors);
@@ -1268,7 +1224,6 @@ fn panel_gemm_selectors_round_trip_independently() {
         let mut selectors = CoreTuning::CONSERVATIVE.selectors().clone();
         selectors.gemm = selectors
             .gemm
-            .with_gf256_gemm_row_grain(NonZeroUsize::new(bytes))
             .with_gf256_gemm_padding_lines(NonZeroUsize::new(2))
             .with_panel_parallel_batch_cap(NonZeroUsize::new(4))
             .with_panel_parallel_min_vector_chunks(Some(0))
@@ -1413,8 +1368,6 @@ fn tuning_block_krylov_width_round_trips_independently() {
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"charpoly":{"block_krylov_width":null}}"#,
-        r#"{"extension_field":{"fixed_sparse_matvec_coordinates":null}}"#,
-        r#"{"extension_field":{"fixed_sparse_matmat_decode":null}}"#,
         r#"{"extension_field":{"sparse_matmul_route":null}}"#,
         r#"{"m4rm":{"parallel_min_worker_bytes":null}}"#,
         r#"{"bit_backend":null}"#,
@@ -1435,8 +1388,8 @@ fn core_range_errors_retain_the_exact_owner_family_field_and_value() {
         .to_json(&core_envelope(CoreTuning::CONSERVATIVE), &assembly())
         .unwrap();
     let changed = recompute_content_digest(&json.replacen(
-        "\"transpose_macro_tile_blocks\":8",
-        "\"transpose_macro_tile_blocks\":0",
+        "\"bit_matrix\":{}",
+        "\"bit_matrix\":{\"transpose_macro_tile_blocks\":0}",
         1,
     ));
 

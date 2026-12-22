@@ -9,7 +9,7 @@ mod panel_products;
 use carrier_families::Gf243;
 use gf2_core::field::matrix::{
     fused_gemm_axpy_route, last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route,
-    FieldMatrix, GemmAxpyRoute, GemmTilePair,
+    run_gemm_axpy_dispatch_for_test, FieldMatrix, GemmAxpyRoute,
 };
 use gf2_core::field::panel_gemm::{
     fused_panel_route, last_panel_observation, reset_panel_observation, structural_min_volume,
@@ -119,7 +119,7 @@ fn check_structural_route<F: PanelCarrier>(zero: F) {
     let mut out = FieldMatrix::new(64, 64, zero.clone());
     reset_last_gemm_axpy_dispatch_route();
     reset_panel_observation();
-    GemmTilePair::R32C64.gemm_axpy_fn()(zero.one_like(), &a, &b, zero.clone(), &mut out);
+    run_gemm_axpy_dispatch_for_test(&a, &b, &mut out);
     let expected = expected_structural_route(&zero, 64, 64, 64);
     assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
     assert_eq!(

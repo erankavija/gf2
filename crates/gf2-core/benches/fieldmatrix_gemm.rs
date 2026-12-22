@@ -12,10 +12,6 @@ use gf2_core::compute::ComputeBackend;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::gf2m::{Gf2mByte, Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::matrix::BitMatrix;
-use gf2_core::tuning::{
-    self, CompiledProfileProvenance, CoreSelectors, CoreTuning, Gf251GemmRoute, PreparedEnvelope,
-    ProfileId,
-};
 
 #[path = "common/seed.rs"]
 mod seed;
@@ -209,26 +205,6 @@ fn bench_rect_product<M>(
         fill,
         product,
     );
-}
-
-fn install_gf251_benchmark_route() {
-    let route = if std::env::var("GF2_GF251_ROUTE_A").as_deref() == Ok("1") {
-        Gf251GemmRoute::F32Cascade
-    } else if std::env::var("GF2_GF251_ROUTE_C").as_deref() == Ok("1") {
-        Gf251GemmRoute::IntegerPanel
-    } else {
-        return;
-    };
-    let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = selectors.gemm.with_gf251_route(route);
-    let id = ProfileId::parse("fieldmatrix-gemm").unwrap();
-    let prepared =
-        PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
-            .insert(CoreTuning::from_selectors(selectors))
-            .unwrap()
-            .build()
-            .unwrap();
-    tuning::install(prepared).unwrap();
 }
 
 fn bench_prime<const P: u64>(c: &mut Runner<'_>, label: &str, rectangular: bool) {
@@ -719,7 +695,6 @@ fn main() -> ExitCode {
             emit_extension::<Conway32>(listing);
         }
         _ => {
-            install_gf251_benchmark_route();
             gemm_benches();
             Criterion::default().configure_from_args().final_summary();
         }

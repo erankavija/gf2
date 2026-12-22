@@ -17,8 +17,6 @@ use crate::field::matrix::PackedMatvecRoute;
 #[cfg(feature = "simd")]
 use crate::field::FiniteField;
 use crate::field::PlePanelLane;
-#[cfg(feature = "simd")]
-use crate::tuning::Gf251GemmRoute;
 #[cfg(all(feature = "simd", not(verify_lean)))]
 use crate::tuning::{self, SkinnyOutputParams};
 #[cfg(feature = "simd")]
@@ -462,6 +460,91 @@ fn m31_pack_panel<const P: u64>(
     }
 }
 
+#[cfg(all(feature = "parallel", feature = "simd", not(verify_lean)))]
+pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
+    gemm: &tuning::GemmSelectors,
+    (m, k, n): (usize, usize, usize),
+    workers: usize,
+) -> bool {
+    use std::any::TypeId;
+    if TypeId::of::<B>() != TypeId::of::<Fp<M31>>() || !fp_m31_gemm_classical_available::<M31>() {
+        return false;
+    }
+    let caches = tuning::host_caches();
+    let (depth, cols) = M31GemmPlan::new((m, k, n), gemm.skinny_output(), caches)
+        .map_or((k, n), |plan| (plan.packed_depth, plan.panel_cols));
+    let grain = m31_row_grain(
+        (m, depth, cols),
+        crate::field::matrix::forced_gemm_task_rows(),
+        caches.l2,
+    );
+    m.div_ceil(grain) == workers
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+fn m31_row_grain(
+    (m, depth, cols): (usize, usize, usize),
+    requested: Option<std::num::NonZeroUsize>,
+    l2_bytes: usize,
+) -> usize {
+    #[cfg(not(feature = "parallel"))]
+    {
+        let _ = (depth, cols, requested, l2_bytes);
+        m
+    }
+    #[cfg(feature = "parallel")]
+    {
+        // Amortize each fork over at least an L2's worth of word products.
+        let words = (l2_bytes / size_of::<u32>()).max(1);
+        let floor = words
+            .div_ceil(depth.saturating_mul(cols))
+            .next_multiple_of(M31_GEMM_ROWS);
+        let groups = m / floor;
+        if requested.is_none() && groups < 2 {
+            return m;
+        }
+        let workers = crate::field::panel_gemm::base_product_workers();
+        if workers <= 1 {
+            return m;
+        }
+        if let Some(rows) = requested {
+            let grain = rows.get().min(m);
+            return if crate::field::panel_gemm::in_parallel_base_batch() {
+                grain.max(m.div_ceil(workers))
+            } else {
+                grain
+            };
+        }
+        m.div_ceil(groups.min(workers))
+            .next_multiple_of(M31_GEMM_ROWS)
+            .min(m)
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline]
+fn m31_rows<const P: u64>(
+    grain: usize,
+    n: usize,
+    out: &mut [Fp<P>],
+    acc: &mut [u32],
+    apply: impl Fn(usize, &mut [Fp<P>], &mut [u32]) + Sync,
+) {
+    #[cfg(feature = "parallel")]
+    if grain < out.len() / n {
+        use rayon::prelude::*;
+        return crate::field::matrix::exclude_pool_waits(|| {
+            out.par_chunks_mut(grain * n)
+                .zip_eq(acc.par_chunks_mut(grain * M31_GEMM_STRIP))
+                .enumerate()
+                .for_each(|(i, (rows, acc))| apply(i * grain, rows, acc));
+        });
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = (grain, n);
+    apply(0, out, acc);
+}
+
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(super) fn fp_m31_try_gemm<const P: u64>(
     a: &[Fp<P>],
@@ -482,9 +565,13 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
     let Some(fns) = crate::simd::maybe_mersenne() else {
         return false;
     };
-    let Some(plan) = m31_gemm_plan(shape) else {
+    let caches = tuning::host_caches();
+    let active = tuning::active();
+    let gemm = active.gemm();
+    let Some(plan) = M31GemmPlan::new(shape, gemm.skinny_output(), caches) else {
         return false;
     };
+    let requested = crate::field::matrix::forced_gemm_task_rows();
 
     with_gemm_buffers::<P, _>(scratch, |scratch| {
         let [left, right, acc] = &mut scratch.m31;
@@ -506,29 +593,43 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
         for (dst, src) in left.iter_mut().zip(a) {
             *dst = src.raw_storage() as u32;
         }
-        let g = M31_GEMM_STRIP;
+        let grain = m31_row_grain(
+            (m, plan.packed_depth, plan.panel_cols),
+            requested,
+            caches.l2,
+        );
+        let scratch = (left.as_slice(), right.as_mut_slice(), acc.as_mut_slice());
         match plan.traversal {
             M31GemmTraversal::Strips { slab_depth } => {
-                for col in (0..n).step_by(g) {
-                    let live = (n - col).min(g);
-                    acc.fill(0);
-                    m31_pack_panel(right, rhs, (k, n), 0, col, live, k);
-                    for (slab, rhs) in right.chunks(slab_depth * g).enumerate() {
-                        plan.apply_slab(fns, &left[slab * slab_depth..], k, rhs, acc);
-                    }
-                    m31_scatter_strip(out, acc, n, col, live);
+                if grain < m {
+                    m31_gemm_strips::<P, true>(
+                        &plan,
+                        slab_depth,
+                        scratch,
+                        rhs,
+                        (k, n, grain),
+                        out,
+                        fns,
+                    );
+                } else {
+                    m31_gemm_strips::<P, false>(
+                        &plan,
+                        slab_depth,
+                        scratch,
+                        rhs,
+                        (k, n, grain),
+                        out,
+                        fns,
+                    );
                 }
             }
             M31GemmTraversal::Panels { fringe_depth } => {
-                m31_gemm_panels(
-                    &plan,
-                    fringe_depth,
-                    (left, right, acc),
-                    rhs,
-                    (k, n),
-                    out,
-                    fns,
-                );
+                let shape = (k, n, grain);
+                if grain < m {
+                    m31_gemm_panels::<P, true>(&plan, fringe_depth, scratch, rhs, shape, out, fns);
+                } else {
+                    m31_gemm_panels::<P, false>(&plan, fringe_depth, scratch, rhs, shape, out, fns);
+                }
             }
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -539,12 +640,71 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline(never)]
-fn m31_gemm_panels<const P: u64>(
+fn m31_gemm_strips<const P: u64, const PARALLEL: bool>(
+    plan: &M31GemmPlan,
+    slab_depth: usize,
+    (left, right, acc): (&[u32], &mut [u32], &mut [u32]),
+    rhs: RightOperand<'_, Fp<P>>,
+    (k, n, grain): (usize, usize, usize),
+    out: &mut [Fp<P>],
+    fns: &gf2_kernels_simd::mersenne::MersenneFns,
+) {
+    let g = M31_GEMM_STRIP;
+    for col in (0..n).step_by(g) {
+        let live = (n - col).min(g);
+        m31_pack_panel(right, rhs, (k, n), 0, col, live, k);
+        if PARALLEL {
+            m31_rows(grain, n, out, acc, |start, out, acc| {
+                m31_apply_strip(
+                    plan,
+                    fns,
+                    slab_depth,
+                    &left[start * k..],
+                    right,
+                    (k, n, col, live),
+                    (out, acc),
+                );
+            });
+        } else {
+            m31_apply_strip(
+                plan,
+                fns,
+                slab_depth,
+                left,
+                right,
+                (k, n, col, live),
+                (out, acc),
+            );
+        }
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline(always)]
+fn m31_apply_strip<const P: u64>(
+    plan: &M31GemmPlan,
+    fns: &gf2_kernels_simd::mersenne::MersenneFns,
+    slab_depth: usize,
+    left: &[u32],
+    right: &[u32],
+    (k, n, col, live): (usize, usize, usize, usize),
+    (out, acc): (&mut [Fp<P>], &mut [u32]),
+) {
+    acc.fill(0);
+    for (slab, rhs) in right.chunks(slab_depth * M31_GEMM_STRIP).enumerate() {
+        plan.apply_slab(fns, &left[slab * slab_depth..], k, rhs, acc);
+    }
+    m31_scatter_strip(out, acc, n, col, live);
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline(never)]
+fn m31_gemm_panels<const P: u64, const PARALLEL: bool>(
     plan: &M31GemmPlan,
     fringe_depth: usize,
     scratch: (&[u32], &mut [u32], &mut [u32]),
     rhs: RightOperand<'_, Fp<P>>,
-    (k, n): (usize, usize),
+    (k, n, grain): (usize, usize, usize),
     out: &mut [Fp<P>],
     fns: &gf2_kernels_simd::mersenne::MersenneFns,
 ) {
@@ -562,18 +722,49 @@ fn m31_gemm_panels<const P: u64>(
             let strip_words = depth * g;
             let packed = &mut right[..cols.div_ceil(g) * strip_words];
             m31_pack_panel(packed, rhs, (k, n), inner, panel, cols, depth);
-            for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
-                let col = panel + j * g;
-                let live = (cols - j * g).min(g);
-                if inner == 0 {
-                    acc.fill(0);
-                } else {
-                    m31_pack_strip(acc, out, n, col, live);
-                }
-                plan.apply_slab(fns, &left[inner..], k, strip, acc);
-                m31_scatter_strip(out, acc, n, col, live);
+            let shape = (k, n, inner);
+            let span = (panel, cols, strip_words);
+            if PARALLEL {
+                m31_rows(grain, n, out, acc, |start, out, acc| {
+                    m31_apply_panel(
+                        plan,
+                        fns,
+                        &left[start * k..],
+                        packed,
+                        shape,
+                        span,
+                        (out, acc),
+                    );
+                });
+            } else {
+                m31_apply_panel(plan, fns, left, packed, shape, span, (out, acc));
             }
         }
+    }
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
+#[inline(always)]
+fn m31_apply_panel<const P: u64>(
+    plan: &M31GemmPlan,
+    fns: &gf2_kernels_simd::mersenne::MersenneFns,
+    left: &[u32],
+    packed: &[u32],
+    (k, n, inner): (usize, usize, usize),
+    (panel, cols, strip_words): (usize, usize, usize),
+    (out, acc): (&mut [Fp<P>], &mut [u32]),
+) {
+    let g = M31_GEMM_STRIP;
+    for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
+        let col = panel + j * g;
+        let live = (cols - j * g).min(g);
+        if inner == 0 {
+            acc.fill(0);
+        } else {
+            m31_pack_strip(acc, out, n, col, live);
+        }
+        plan.apply_slab(fns, &left[inner..], k, strip, acc);
+        m31_scatter_strip(out, acc, n, col, live);
     }
 }
 
@@ -623,14 +814,34 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
             *dst = src.raw_storage() as u32;
         }
 
-        for i in 0..m {
-            let a_row = &a_u32[i * k..(i + 1) * k];
-            for j in 0..n {
-                let bt_row = &bt_u32[j * k..(j + 1) * k];
-                let dot = (fns.m31_batch_dot_fn)(a_row, bt_row);
-                out[i * n + j] = Fp::<P>::from_raw_storage(dot as u64);
+        let apply = |start: usize, rows: &mut [Fp<P>]| {
+            for (row, a_row) in rows
+                .chunks_exact_mut(n)
+                .zip(a_u32[start * k..].chunks_exact(k))
+            {
+                for (cell, bt_row) in row.iter_mut().zip(bt_u32.chunks_exact(k)) {
+                    let dot = (fns.m31_batch_dot_fn)(a_row, bt_row);
+                    *cell = Fp::<P>::from_raw_storage(dot as u64);
+                }
+            }
+        };
+        #[cfg(all(feature = "parallel", not(verify_lean)))]
+        {
+            use rayon::prelude::*;
+            let grain = m31_row_grain(
+                (m, k, n),
+                crate::field::matrix::forced_gemm_task_rows(),
+                tuning::host_caches().l2,
+            );
+            if grain < m {
+                return crate::field::matrix::exclude_pool_waits(|| {
+                    out.par_chunks_mut(grain * n)
+                        .enumerate()
+                        .for_each(|(i, part)| apply(i * grain, part));
+                });
             }
         }
+        apply(0, out);
     });
     #[cfg(any(test, feature = "test-support"))]
     record_executed_prime_gemm_route(PrimeGemmRoute::Mersenne31Dot);
@@ -799,32 +1010,12 @@ fn fp_small_try_dot_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Fp<P
     None
 }
 
-/// Conservative default for the tuning profile's `prime_route.f32_min_prime`
-/// field: the minimum prime for which Candidate F (f32-FMA cascade) is
-/// preferred over Candidate C (AVX2 16-bit Barrett). With the default
-/// column threshold [`F32_MIN_COLS`], it admits only the cell
-/// `P == 251 && n >= 512`.
-///
-/// [`select_f32_path`] compares `P` with this compile-time value rather than
-/// one resolved through `crate::tuning::active()`, because the predicate is a
-/// `const fn` over a const-generic prime and the whole comparison folds at
-/// monomorphisation. Installing a runtime profile does not move this boundary,
-/// nor [`F32_MIN_COLS`] or [`F64_MIN_COLS`].
-pub(crate) const N_THRESH_PRIME: u64 = 251;
-
-/// Conservative default for the tuning profile's `prime_route.f32_min_cols`
-/// field: the minimum output width, in columns, at which `select_f32_path`
-/// prefers the f32-FMA cascade.
-pub(crate) const F32_MIN_COLS: usize = 512;
-
-/// Automatic f32 cascade window for the selected product layout. The prime
-/// bound is `prime_route.f32_min_prime` through [`N_THRESH_PRIME`]; the
-/// caller supplies the column bound, ordinarily [`F32_MIN_COLS`].
-#[cfg(feature = "simd")]
-#[inline]
-const fn select_f32_path<const P: u64>(n: usize, min_cols: usize) -> bool {
-    P >= N_THRESH_PRIME && P <= 251 && n >= min_cols
-}
+/// Output columns from which a short-row GF(251) Schur update takes the
+/// f32 tile kernel. A fixed value under the owner's exception to the
+/// structural and caller-override clauses of
+/// `@/inv/structural-performance-defaults`.
+#[cfg(all(feature = "simd", not(verify_lean)))]
+pub(crate) const SCHUR_F32_MIN_COLS: usize = 512;
 
 #[derive(Clone, Copy)]
 pub(super) enum RightOperand<'a, T> {
@@ -876,8 +1067,10 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
 
 /// Whether the fused Schur update takes an `m × k` by `k × n` update,
 /// before kernel detection. A byte-lane Schur update can consume row-major
-/// B even when ordinary GEMM prefers its integer dot, and one full column
-/// tile qualifies once two complete row tiles reuse the packed right panel.
+/// B even when ordinary GEMM prefers its integer dot. GF(251) takes the
+/// update from [`SCHUR_F32_MIN_COLS`] columns, or from one full column tile once
+/// two complete row tiles reuse the packed right panel, wherever ordinary
+/// GEMM runs a vector byte kernel and skinny outputs are not forced.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(crate) fn schur_route_admits<const P: u64>(
     choice: crate::reference::Routes,
@@ -886,17 +1079,29 @@ pub(crate) fn schur_route_admits<const P: u64>(
     n: usize,
 ) -> bool {
     use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
+    use crate::tuning::SkinnyOutputRoute;
     use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
 
-    let min_cols = if m >= 2 * M_R {
-        F32_MIN_COLS.min(N_R)
+    let route = prime_gemm_select::<P>(choice, m, k, n);
+    let admitted = if P == 251 {
+        let min_cols = if m >= 2 * M_R {
+            SCHUR_F32_MIN_COLS.min(N_R)
+        } else {
+            SCHUR_F32_MIN_COLS
+        };
+        forced_gf251_gemm_route().is_none()
+            && matches!(
+                route,
+                PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::U8Panel
+            )
+            && n >= min_cols
+            && crate::tuning::active().gemm().skinny_output().route
+                != SkinnyOutputRoute::ForceSkinny
     } else {
-        F32_MIN_COLS
+        (P < 251 && route == PrimeGemmRoute::ByteLaneBaseline)
+            || route == PrimeGemmRoute::F64Cascade
     };
-    let route = prime_gemm_select_with_f32_width::<P>(choice, m, k, n, min_cols);
-    let byte_lane = P < 251 && route == PrimeGemmRoute::ByteLaneBaseline;
-    (byte_lane || route.is_f32_cascade() || route == PrimeGemmRoute::F64Cascade)
-        && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
+    admitted && gemm_axpy_route(m, k, n) == GemmAxpyRoute::WholeGemm
 }
 
 /// Pack the two factors directly into the register kernel's k-major panels.
@@ -975,6 +1180,8 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         let mut tile_cells = [[0u64; N_R]; M_R];
         for start in (0..k).step_by(depth) {
             let live_k = depth.min(k - start);
+            #[cfg(any(test, feature = "test-support"))]
+            record_prime_depth(live_k.min(exact), Some(live_k));
             let right = &mut right[..panels * live_k];
             for (j, panel) in right.chunks_exact_mut(live_k).enumerate() {
                 let col = j * N_R;
@@ -1275,60 +1482,7 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
         return false;
     }
     #[cfg(feature = "simd")]
-    let p_u8 = P as u8;
-    #[cfg(feature = "simd")]
     match prime_gemm_select::<P>(choice, m, k, n) {
-        PrimeGemmRoute::F32CascadeTabled => {
-            let RightOperand::Transposed(b_t) = right else {
-                return false;
-            };
-            #[cfg(any(test, feature = "test-support"))]
-            record_executed_prime_gemm_route(PrimeGemmRoute::F32CascadeTabled);
-            let Some(fns_f32) = crate::simd::maybe_fp_small_f32() else {
-                return false;
-            };
-            let tables = build_small_prime_tables::<P>();
-            let from_mont_f32 = tables.from_mont_f32.as_slice();
-            let to_mont = tables.to_mont.as_slice();
-            let k_chunk_cap = f32_k_chunk_cap();
-            return with_gemm_buffers::<P, _>(scratch, |s| {
-                let [a_f32_scratch, bt_f32_scratch] = &mut s.f32;
-                let [_, _, out_u8_scratch] = &mut s.bytes;
-                a_f32_scratch.resize(m * k, 0.0);
-                bt_f32_scratch.resize(n * k, 0.0);
-                out_u8_scratch.resize(m * n, 0u8);
-
-                for (dst, src) in a_f32_scratch.iter_mut().zip(a.iter()) {
-                    let raw = src.raw_storage() as usize;
-                    debug_assert!(raw < from_mont_f32.len());
-                    *dst = from_mont_f32[raw];
-                }
-                for (dst, src) in bt_f32_scratch.iter_mut().zip(b_t.iter()) {
-                    let raw = src.raw_storage() as usize;
-                    debug_assert!(raw < from_mont_f32.len());
-                    *dst = from_mont_f32[raw];
-                }
-
-                (fns_f32.batch_gemm_route_a_fn)(
-                    a_f32_scratch,
-                    bt_f32_scratch,
-                    m,
-                    k,
-                    n,
-                    p_u8,
-                    k_chunk_cap,
-                    out_u8_scratch,
-                );
-
-                for (slot, &byte) in out.iter_mut().zip(out_u8_scratch.iter()) {
-                    let canon = byte as usize;
-                    debug_assert!(canon < to_mont.len());
-                    *slot = Fp::<P>::from_raw_storage(to_mont[canon]);
-                }
-                true
-            });
-        }
-
         PrimeGemmRoute::U8Panel => {
             #[cfg(any(test, feature = "test-support"))]
             record_executed_prime_gemm_route(PrimeGemmRoute::U8Panel);
@@ -1336,26 +1490,6 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
                 return false;
             };
             skinny_panel::gemm(a, right, (m, k, n), out, fns_panel.packed_tile_fn);
-            return true;
-        }
-
-        PrimeGemmRoute::F32CascadeDirect => {
-            let RightOperand::Transposed(b_t) = right else {
-                return false;
-            };
-            #[cfg(any(test, feature = "test-support"))]
-            record_executed_prime_gemm_route(PrimeGemmRoute::F32CascadeDirect);
-            let Some(fns_f32) = crate::simd::maybe_fp_small_f32() else {
-                return false;
-            };
-            let mut out_u8 = vec![0u8; m * n];
-            let a_f32: Vec<f32> = a.iter().map(|x| x.value() as f32).collect();
-            let bt_f32: Vec<f32> = b_t.iter().map(|x| x.value() as f32).collect();
-            let k_chunk_cap = f32_k_chunk_cap();
-            (fns_f32.batch_gemm_fn)(&a_f32, &bt_f32, m, k, n, p_u8, k_chunk_cap, &mut out_u8);
-            for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-                *slot = Fp::<P>::new(byte as u64);
-            }
             return true;
         }
 
@@ -2197,17 +2331,17 @@ pub(crate) fn fp_medium_try_dot_packed<const P: u64>(
     None
 }
 
-/// Conservative default for the tuning profile's `prime_route.f64_min_cols`
-/// field: the minimum output width, in columns, at which `select_f64_path`
-/// prefers the f64-FMA cascade. Four u16 pivot-panel widths give resident
-/// elimination two levels of binary splits above the leaf.
+/// Minimum output width, in columns, at which `select_f64_path` prefers the
+/// f64-FMA cascade for medium-prime products and Schur updates. A fixed
+/// value under the owner's exception to the structural and caller-override
+/// clauses of `@/inv/structural-performance-defaults` (`@/issue/767f5dda`).
+#[cfg(feature = "simd")]
 pub(crate) const F64_MIN_COLS: usize = 4 * gf2_kernels_simd::fp_medium_ple::KC_U16;
 
 /// Per-(P, m, k, n) f64-cascade selector for medium primes.
 ///
 /// Returns `true` when the f64-FMA cascade is the default arm for this
-/// size: `n` reaches the tuning profile's `prime_route.f64_min_cols` field,
-/// [`F64_MIN_COLS`].
+/// size: `n` reaches [`F64_MIN_COLS`].
 #[cfg(feature = "simd")]
 #[inline]
 const fn select_f64_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
@@ -2218,18 +2352,9 @@ const fn select_f64_path<const P: u64>(_m: usize, _k: usize, n: usize) -> bool {
 #[cfg(feature = "simd")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrimeGemmRoute {
-    /// The f32-FMA cascade through route A's `batch_gemm_route_a_fn`: lookup-
-    /// table pack and unpack around a vectorized Barrett output reduction.
-    F32CascadeTabled,
-    /// The f32-FMA cascade through Candidate F's `batch_gemm_fn`, which
-    /// converts each element directly and allocates its own scratch.
-    /// Reachable when the window predicate admits a prime other than 251,
-    /// which a `prime_route.f32_min_prime` below 251 does.
-    F32CascadeDirect,
     /// The f64-FMA cascade in `fp_medium_f64_try_gemm`.
     F64Cascade,
-    /// GF(251) integer panel for admitted skinny outputs or an explicit
-    /// [`Gf251GemmRoute::IntegerPanel`] preference.
+    /// GF(251) integer panel for admitted skinny outputs.
     U8Panel,
     /// Candidate C's byte-lane row-panel kernel, the small-prime baseline.
     ByteLaneBaseline,
@@ -2251,29 +2376,19 @@ pub enum PrimeGemmRoute {
 
 #[cfg(feature = "simd")]
 impl PrimeGemmRoute {
-    /// Elements per 32-byte AVX2 vector in the arm's inner kernel: `f32`
-    /// for the f32 cascades, `f64` for the f64 cascade, bytes for the
+    /// Elements per 32-byte AVX2 vector in the arm's inner kernel: `f64`
+    /// for the f64 cascade, bytes for the
     /// vector byte-lane arms, `u16` for the u16 panel, `u32` for Mersenne31,
     /// and one lane for scalar work.
     #[must_use]
     pub const fn lane_width(self) -> usize {
         match self {
-            Self::F32CascadeTabled | Self::F32CascadeDirect => 32 / 4,
             Self::F64Cascade | Self::Digits(_) => 32 / 8,
             Self::U8Panel | Self::ByteLaneBaseline => 32,
             Self::U16Panel => 32 / 2,
             Self::Mersenne31RowMajor | Self::Mersenne31Dot => M31_GEMM_STRIP,
             Self::Deferred | Self::ScalarByte => 1,
         }
-    }
-
-    /// Returns `true` for either f32-FMA cascade arm.
-    #[must_use]
-    pub fn is_f32_cascade(self) -> bool {
-        matches!(
-            self,
-            PrimeGemmRoute::F32CascadeTabled | PrimeGemmRoute::F32CascadeDirect
-        )
     }
 }
 
@@ -2301,6 +2416,50 @@ fn byte_gemm_vectors_enabled() -> bool {
     }
 }
 
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+static FORCED_GF251_GEMM_ROUTE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Forces the ordinary GF(251) GEMM route for the whole process; `None`
+/// restores automatic selection.
+///
+/// Route tests use it. Runtime tuning profiles carry no GF(251) route. A
+/// forced route applies to nonempty products whose kernel is available and
+/// otherwise falls back to the byte-lane baseline. It also declines the fused
+/// GF(251) f32 Schur update, which then subtracts an ordinary product.
+///
+/// # Panics
+///
+/// Panics unless `route` is `None`, [`PrimeGemmRoute::U8Panel`] or
+/// [`PrimeGemmRoute::ByteLaneBaseline`].
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+pub fn force_gf251_gemm_route(route: Option<PrimeGemmRoute>) {
+    let code = match route {
+        None => 0,
+        Some(PrimeGemmRoute::U8Panel) => 1,
+        Some(PrimeGemmRoute::ByteLaneBaseline) => 2,
+        Some(route) => panic!("GF(251) GEMM cannot force {route:?}"),
+    };
+    FORCED_GF251_GEMM_ROUTE.store(code, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The route `force_gf251_gemm_route` set, or `None` without `test-support`.
+#[cfg(feature = "simd")]
+#[inline]
+fn forced_gf251_gemm_route() -> Option<PrimeGemmRoute> {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        match FORCED_GF251_GEMM_ROUTE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Some(PrimeGemmRoute::U8Panel),
+            2 => Some(PrimeGemmRoute::ByteLaneBaseline),
+            _ => None,
+        }
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        None
+    }
+}
+
 #[cfg(feature = "simd")]
 #[inline]
 fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
@@ -2314,9 +2473,9 @@ fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
 /// Selects the prime-field GEMM arm for `Fp<P>` at output shape `m × n` with
 /// inner dimension `k`.
 ///
-/// For GF(251), resolve the installed [`Gf251GemmRoute`] preference after the
-/// nonempty shape check. The automatic f32 and f64 cascade windows use the
-/// compile-time `prime_route` bounds. An unavailable kernel falls through to the
+/// Automatic GF(251) products take byte lanes, or the integer panel on
+/// admitted skinny outputs. The f64 cascade window uses a
+/// compile-time bound. An unavailable kernel falls through to the
 /// corresponding integer baseline. Byte primes without a vector byte kernel
 /// follow [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
 #[cfg(feature = "simd")]
@@ -2327,17 +2486,6 @@ pub(crate) fn prime_gemm_select<const P: u64>(
     k: usize,
     n: usize,
 ) -> PrimeGemmRoute {
-    prime_gemm_select_with_f32_width::<P>(choice, m, k, n, F32_MIN_COLS)
-}
-
-#[cfg(feature = "simd")]
-fn prime_gemm_select_with_f32_width<const P: u64>(
-    choice: crate::reference::Routes,
-    m: usize,
-    k: usize,
-    n: usize,
-    min_cols: usize,
-) -> PrimeGemmRoute {
     if m == 0 || k == 0 || n == 0 {
         return PrimeGemmRoute::Deferred;
     }
@@ -2346,29 +2494,17 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
         if !byte_gemm_vectors_enabled() {
             return scalar_byte_gemm_route(choice);
         }
-        let f32_selected = select_f32_path::<P>(n, min_cols);
         if P == 251 {
-            let active = crate::tuning::active();
-            let gemm = active.gemm();
-            let route = gemm.gf251_route();
-            let skinny = gemm.skinny_output();
-            let use_f32 = match route {
-                Gf251GemmRoute::Auto => {
-                    f32_selected && skinny.route != crate::tuning::SkinnyOutputRoute::ForceSkinny
-                }
-                Gf251GemmRoute::F32Cascade => true,
-                Gf251GemmRoute::IntegerPanel | Gf251GemmRoute::ByteLaneBaseline => false,
+            let panel = match forced_gf251_gemm_route() {
+                Some(route) => route == PrimeGemmRoute::U8Panel,
+                None => skinny_panel::admitted(
+                    (m, k, n),
+                    crate::tuning::active().gemm().skinny_output(),
+                ),
             };
-            if use_f32 && crate::simd::maybe_fp_small_f32().is_some() {
-                return PrimeGemmRoute::F32CascadeTabled;
-            }
-            let panel = route == Gf251GemmRoute::IntegerPanel
-                || (route == Gf251GemmRoute::Auto && skinny_panel::admitted((m, k, n), skinny));
             if panel && skinny_panel::fits(k, n) && crate::simd::maybe_fp_small_panel().is_some() {
                 return PrimeGemmRoute::U8Panel;
             }
-        } else if f32_selected && crate::simd::maybe_fp_small_f32().is_some() {
-            return PrimeGemmRoute::F32CascadeDirect;
         }
         return if crate::simd::maybe_fp_small().is_some() {
             PrimeGemmRoute::ByteLaneBaseline
@@ -2397,7 +2533,7 @@ fn prime_gemm_select_with_f32_width<const P: u64>(
 /// | Prime band | Default route on a supported host |
 /// |---|---|
 /// | 2 | Bitwise field arithmetic (deferred) |
-/// | 3 through 251 | Byte lanes, integer panels on skinny outputs and f32 on wide outputs at 251, packed byte dots without vector kernels |
+/// | 3 through 251 | Byte lanes, integer panels on skinny outputs at 251, packed byte dots without vector kernels |
 /// | 252 through 65535 | u16 panel, f64 cascade on wide outputs |
 /// | Mersenne31 | Row-major strips or transposed dots |
 /// | Other canonical Mersenne and Proth primes | Canonical field arithmetic (deferred) |
@@ -2443,31 +2579,75 @@ pub(crate) fn prime_gemm_route_dispatch<const P: u64>(
     route
 }
 
-#[cfg(feature = "simd")]
+/// The f32 depth: the k-axis chunk of one packed f32 Schur pass for byte
+/// primes. It is fixed at [`gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP`]
+/// under the owner's exception to the structural and caller-override clauses
+/// of `@/inv/structural-performance-defaults` (`@/issue/767f5dda`).
+#[cfg(all(feature = "simd", not(verify_lean)))]
+const F32_DEPTH: usize = gf2_kernels_simd::fp_small_f32::K_CHUNK_CAP;
+
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+static FORCED_F32_DEPTH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Forces the f32 depth of byte-prime Schur updates for the whole process;
+/// `None` restores the fixed depth. Each pass still stops at the f32
+/// exactness bound.
+///
+/// Depth tests use it. Runtime tuning profiles carry no f32 depth.
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+pub fn force_f32_depth(depth: Option<std::num::NonZeroUsize>) {
+    FORCED_F32_DEPTH.store(
+        depth.map_or(0, std::num::NonZeroUsize::get),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+#[cfg(all(feature = "simd", not(verify_lean)))]
 fn f32_k_chunk_cap() -> usize {
-    crate::tuning::active().prime_route().f32_k_chunk_cap()
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        match FORCED_F32_DEPTH.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => F32_DEPTH,
+            forced => forced,
+        }
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        F32_DEPTH
+    }
 }
 
 #[cfg(feature = "simd")]
-fn f64_k_chunk_cap() -> usize {
+pub(crate) fn f64_k_chunk_cap() -> usize {
     crate::tuning::active().prime_route().f64_k_chunk_cap()
 }
 
+/// Records the k-axis steps one kernel pass of a prime-field cascade
+/// accumulates and, for a consumer that packs per depth, the steps it packed
+/// together. [`crate::field::matrix::GemmObservation::prime_depth`] and
+/// [`crate::field::matrix::GemmObservation::prime_packed_depth`] report the
+/// maxima.
+#[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+#[inline]
+pub(crate) fn record_prime_depth(executed: usize, packed: Option<usize>) {
+    crate::field::matrix::record_gemm_observation(|observation| {
+        observation.prime_depth = observation.prime_depth.max(Some(executed));
+        observation.prime_packed_depth = observation.prime_packed_depth.max(packed);
+    });
+}
+
 /// Reports the k-axis chunk cap the dispatchers pass to the kernel of
-/// `route`: `prime_route.f32_k_chunk_cap` or `prime_route.f64_k_chunk_cap` of
-/// the active [`crate::tuning::CoreTuning`] for a cascade arm, `None` for an
-/// arm whose kernel takes no cap.
+/// `route`: `prime_route.f64_k_chunk_cap` of the active
+/// [`crate::tuning::CoreTuning`] for the f64 cascade, `None` for an arm whose
+/// kernel takes no cap.
 ///
-/// The dispatchers read the same two accessors, so the reported cap is the
-/// one the kernel receives.
+/// The dispatcher reads the same selector, so the reported cap is the one the
+/// kernel receives.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
     match route {
-        PrimeGemmRoute::F32CascadeTabled | PrimeGemmRoute::F32CascadeDirect => {
-            Some(f32_k_chunk_cap())
-        }
-        PrimeGemmRoute::F64Cascade => Some(f64_k_chunk_cap()),
+        PrimeGemmRoute::F64Cascade => Some(crate::tuning::active().prime_route().f64_k_chunk_cap()),
         PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::ScalarByte
@@ -2555,9 +2735,7 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
             })
         }
 
-        PrimeGemmRoute::F32CascadeTabled
-        | PrimeGemmRoute::F32CascadeDirect
-        | PrimeGemmRoute::U8Panel
+        PrimeGemmRoute::U8Panel
         | PrimeGemmRoute::ByteLaneBaseline
         | PrimeGemmRoute::ScalarByte
         | PrimeGemmRoute::Digits(_)
@@ -2603,6 +2781,9 @@ fn fp_medium_f64_try_gemm<const P: u64>(
         }
 
         (fns_f64.batch_gemm_fn)(a_f64, bt_f64, m, k, n, P as u16, k_chunk_cap, out_u16);
+        // The kernel reduces after every min(k, cap) steps.
+        #[cfg(any(test, feature = "test-support"))]
+        record_prime_depth(k_chunk_cap.min(k), None);
 
         for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
             *slot = Fp::<P>::new(word as u64);
@@ -2810,6 +2991,9 @@ impl MediumBlockProduct {
             f64_k_chunk_cap(),
             out,
         );
+        // The kernel reduces after every min(k, cap) steps.
+        #[cfg(any(test, feature = "test-support"))]
+        record_prime_depth(f64_k_chunk_cap().min(self.inner), None);
     }
 }
 
@@ -4283,7 +4467,29 @@ mod tests {
 
         check::<7>(63);
         check::<251>(8);
-        check::<251>(tuning::active().prime_route().f32_min_cols());
+        check::<251>(512);
+    }
+
+    #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
+    #[test]
+    fn mersenne31_grain_respects_product_share() {
+        use crate::field::panel_gemm::with_base_batch;
+
+        let l2 = tuning::host_caches().l2;
+        let requested = None;
+        let rows = 17 * M31_GEMM_ROWS;
+        with_base_batch(false, 1, || {
+            assert_eq!(m31_row_grain((rows, l2, 1), requested, l2), rows);
+        });
+        with_base_batch(false, 3, || {
+            let grain = m31_row_grain((rows, l2, 1), requested, l2);
+            assert_eq!(rows.div_ceil(grain), 3);
+            assert_eq!(grain % M31_GEMM_ROWS, 0);
+            assert_eq!(
+                m31_row_grain((M31_GEMM_ROWS, 1, 1), requested, l2),
+                M31_GEMM_ROWS
+            );
+        });
     }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]

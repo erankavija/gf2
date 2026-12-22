@@ -335,6 +335,32 @@ impl<'a, F: FiniteField> PairProducts<F> for NativePairs<'a, F> {
     }
 }
 
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+static FORCE_GENERAL_SPARSE_DECODE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Forces the general decoder for forward sparse table products in this process.
+///
+/// Tests that set this hook run in a fresh process.
+#[doc(hidden)]
+#[cfg(all(not(verify_lean), any(test, feature = "test-support")))]
+pub fn force_general_sparse_decode(force: bool) {
+    FORCE_GENERAL_SPARSE_DECODE.store(force, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(not(verify_lean))]
+#[inline]
+fn general_sparse_decode_forced() -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        FORCE_GENERAL_SPARSE_DECODE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        false
+    }
+}
+
 pub(crate) mod log_products {
     use super::*;
     #[cfg(not(verify_lean))]
@@ -589,24 +615,20 @@ pub(crate) mod log_products {
             let tables = &matrix.tables;
             let rhs = codec.logs(tables, x.as_slice())?;
             if !transpose
-                && crate::tuning::active()
-                    .extension_field()
-                    .fixed_sparse_matvec_coordinates()
+                && !general_sparse_decode_forced()
+                && (F::zero_hint().is_some()
+                    || codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient)
             {
                 let witness = &self.values[0];
                 let lanes = PackedLanes::new(witness.extension_degree());
-                if F::zero_hint().is_some()
-                    || codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient
-                {
-                    let decode = |sum| codec.fixed_element(sum, lanes);
-                    #[cfg(test)]
-                    MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
-                    return Some(
-                        self.log_rows(matrix)
-                            .map(|(cols, values)| decode(tables.row_sum(cols, values, &rhs)))
-                            .collect(),
-                    );
-                }
+                let decode = |sum| codec.fixed_element(sum, lanes);
+                #[cfg(test)]
+                MATVEC_COORDINATES.set(Some(MatvecCoordinates::Fixed));
+                return Some(
+                    self.log_rows(matrix)
+                        .map(|(cols, values)| decode(tables.row_sum(cols, values, &rhs)))
+                        .collect(),
+                );
             }
             let unpack = |sum| codec.element(tables, sum, tables.lanes);
             let rows = self.log_rows(matrix);
@@ -802,17 +824,13 @@ pub(crate) mod log_products {
             let witness = &self.values[0];
             // A static carrier degree makes packed-lane extraction constant shifts.
             let lanes = PackedLanes::new(witness.extension_degree());
-            if crate::tuning::active()
-                .extension_field()
-                .fixed_sparse_matmat_decode()
+            if !general_sparse_decode_forced()
+                && codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient
             {
-                let presentation = codec.presentation();
-                if presentation.layout() == CoordinateLayout::FixedPrimeQuotient {
-                    let decode = |sum| codec.fixed_element(sum, lanes);
-                    #[cfg(test)]
-                    MATMAT_DECODER.set(Some(MatmatDecoder::Fixed));
-                    return Some(self.table_matmat_with_decoder(matrix, &rhs, width, decode));
-                }
+                let decode = |sum| codec.fixed_element(sum, lanes);
+                #[cfg(test)]
+                MATMAT_DECODER.set(Some(MatmatDecoder::Fixed));
+                return Some(self.table_matmat_with_decoder(matrix, &rhs, width, decode));
             }
             #[cfg(test)]
             MATMAT_DECODER.set(Some(MatmatDecoder::General));
@@ -916,19 +934,6 @@ pub(crate) mod log_products {
             assert_eq!(MATVEC_COORDINATES.take(), coordinates);
             assert_eq!(matrix.matvec_transpose(&x), expected);
             assert_eq!(MATVEC_COORDINATES.take(), None);
-        }
-
-        fn install_selectors(budget: usize, fixed_matvec: bool, fixed_matmat: bool) {
-            let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.extension_field = selectors
-                .extension_field
-                .with_log_table_bytes(budget)
-                .with_fixed_sparse_matvec_coordinates(fixed_matvec)
-                .with_fixed_sparse_matmat_decode(fixed_matmat);
-            tuning::install(support::prepared_core(CoreTuning::from_selectors(
-                selectors,
-            )))
-            .unwrap();
         }
 
         fn install_table_budget(budget: usize) {
@@ -1084,7 +1089,7 @@ pub(crate) mod log_products {
         support::fresh_tuning_test!(
             forward_matvec_fixed_coordinates,
             {
-                install_selectors(usize::MAX, true, true);
+                install_table_budget(usize::MAX);
                 assert_route(ConstGf125::one(), Some(Fixed));
                 assert_route(ConstGf81::one(), Some(Fixed));
                 assert_route(Gf9::one(), Some(Fixed));
@@ -1095,6 +1100,11 @@ pub(crate) mod log_products {
                 assert_route(Fp::<7>::one(), None);
                 assert_matmat_route(ConstGf125::one(), Some(FixedMatmat));
                 assert_matmat_route(ConstGf81::one(), Some(GeneralMatmat));
+
+                let runtime = ConstGf125::runtime_field().unwrap();
+                let one = runtime.element(vec![Fp::one()]).unwrap();
+                assert_route(one.clone(), Some(General));
+                assert_matmat_route(one, Some(GeneralMatmat));
 
                 struct Linear;
                 impl ConstQuotientConfig<1> for Linear {
@@ -1121,15 +1131,29 @@ pub(crate) mod log_products {
                     .admits_packed_powers());
                 assert_route(one, None);
             },
-            forward_matvec_general_coordinates,
+            forward_table_decoders_can_be_forced_general,
             {
-                install_selectors(usize::MAX, false, false);
-                assert_route(ConstGf125::one(), Some(General));
-                assert_matmat_route(ConstGf125::one(), Some(GeneralMatmat));
+                install_table_budget(usize::MAX);
+                let one = ConstGf125::one();
+                let z = ConstGf125::indeterminate();
+                let matrix = SparseFieldMatrix::from_triplets(2, 2, [(0, 0, z), (0, 1, one)]);
+                let x = FieldVec::from(vec![z, one]);
+                let b = FieldMatrix::from_rows(vec![x.clone(), vec![one, z].into()]);
+                let fixed = (matrix.matvec(&x), matrix.matmat(&b));
+                assert_eq!(
+                    (MATVEC_COORDINATES.take(), MATMAT_DECODER.take()),
+                    (Some(Fixed), Some(FixedMatmat))
+                );
+                force_general_sparse_decode(true);
+                assert_eq!((matrix.matvec(&x), matrix.matmat(&b)), fixed);
+                assert_eq!(
+                    (MATVEC_COORDINATES.take(), MATMAT_DECODER.take()),
+                    (Some(General), Some(GeneralMatmat))
+                );
             },
             forward_matvec_without_tables,
             {
-                install_selectors(1, true, true);
+                install_table_budget(1);
                 assert_route(ConstGf125::one(), None);
                 assert_matmat_route(ConstGf125::one(), None);
             },
@@ -1715,8 +1739,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// O(nnz) multiply-adds. Eligible small extensions cache one log per
     /// stored entry on the first product and encode the input on each call.
-    /// Fields whose type fixes their presentation can use fixed coordinates, controlled by
-    /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matvec_coordinates).
+    /// With an admitted table, forward matvec uses fixed decoding when
+    /// [`FiniteField::zero_hint`] supplies zero or the coordinate layout is
+    /// [`FixedPrimeQuotient`](crate::field::CoordinateLayout::FixedPrimeQuotient).
+    /// Other presentations and transpose products use general decoding.
     /// The cache holds one `u16` per stored entry (2·nnz bytes) and shares,
     /// per field of order q, a `u16` log table and a doubled `u64` power
     /// table, about 18q bytes.
@@ -1857,10 +1883,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// and per column of `B`. Eligible small extensions share the CSR and field
     /// tables described by [`Self::matvec`]. Each call encodes all `B.rows · B.cols`
     /// entries once (four bytes each), accumulates one packed `u64` per column
-    /// in the current block, and decodes `self.rows · B.cols` results. Static
-    /// prime-base quotients may fuse lane reduction with stored-coefficient
-    /// construction, controlled by
-    /// [the extension-field selector](crate::tuning::ExtensionFieldSelectors::with_fixed_sparse_matmat_decode).
+    /// in the current block, and decodes `self.rows · B.cols` results. With an
+    /// admitted table, a [`FixedPrimeQuotient`](crate::field::CoordinateLayout::FixedPrimeQuotient)
+    /// layout fuses lane reduction with coefficient construction. Other
+    /// layouts use general decoding.
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         self.matmat_dispatch(Routes::AUTOMATIC, b)

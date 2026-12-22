@@ -13,14 +13,14 @@ pub mod partition;
 /// [`crate::tuning::CoreTuning::CONSERVATIVE`]: extension elements per rayon
 /// task.
 ///
+/// The value is an owner-named exception to the structural-default rule: no
+/// reading establishes a better chunk length, and a per-core L2 derivation
+/// would halve it for cubic elements without evidence. Callers override it
+/// through `soa_batch.parallel_chunk_len`.
+///
 /// Declared outside `field`, which the `parallel` feature gates, so that the
 /// conservative table names it in every configuration.
 pub const SOA_PARALLEL_CHUNK_LEN: usize = 16 * 1024;
-
-/// Value of `soa_batch.parallel_min_len()` in
-/// [`crate::tuning::CoreTuning::CONSERVATIVE`]: minimum batch length that
-/// fans out across rayon tasks.
-pub const SOA_PARALLEL_MIN_LEN: usize = 2 * SOA_PARALLEL_CHUNK_LEN;
 
 #[cfg(test)]
 mod batch_tests;

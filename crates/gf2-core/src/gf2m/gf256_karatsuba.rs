@@ -49,6 +49,11 @@ fn schedule(shape: &GemmShape, blocking: Gf256GemmBlocking) -> Option<Schedule> 
     Some(Schedule::Serial)
 }
 
+/// Whether [`try_multiply`] takes the bit-sliced product at `shape`.
+pub(super) fn takes_bit_sliced_route(shape: &GemmShape, blocking: Gf256GemmBlocking) -> bool {
+    schedule(shape, blocking).is_some()
+}
+
 pub(super) fn try_multiply(
     shape: &GemmShape,
     blocking: Gf256GemmBlocking,
@@ -175,7 +180,7 @@ mod tests {
             assert_eq!(square(boundary + 1), None);
             assert_eq!(square(boundary + 64), Some(Schedule::Serial));
             #[cfg(all(feature = "parallel", not(verify_lean)))]
-            crate::field::panel_gemm::with_base_batch(false, || {
+            crate::field::panel_gemm::with_base_batch(false, 1, || {
                 assert_eq!(square(boundary + 64), None);
             });
         };
@@ -183,6 +188,99 @@ mod tests {
         crate::compute::field::run_in_dedicated_parallel_pool(1, check);
         #[cfg(any(not(feature = "parallel"), verify_lean))]
         check();
+    }
+
+    #[test]
+    fn byte_capability_reports_the_bit_sliced_route() {
+        use crate::field::FiniteField;
+        use crate::reference::Routes;
+        type Byte = crate::gf2m::Gf256<crate::gf2m::Poly11d>;
+        let blocking = Gf256GemmBlocking::structural();
+        let width = blocking.width() / 64 * 64;
+        let shapes = [
+            (width, width, width),
+            (width + 64, width + 64, width + 64),
+            (2 * width, 2 * width, 2 * width),
+            (2 * width, 2 * width, 2 * width - 8),
+            (2 * width - 1, 2 * width - 1, 2 * width - 1),
+            (0, 0, 0),
+        ];
+        let scalar = crate::gf2m::wide_config::scalar_dispatch::<1, crate::gf2m::Poly11d>();
+        let check = || {
+            for (m, k, n) in shapes {
+                let shape = GemmShape { m, k, n };
+                let expected = !scalar && schedule(&shape, blocking).is_some();
+                assert_eq!(
+                    Byte::gemm_capability(Routes::AUTOMATIC, m, k, n).subcubic,
+                    expected,
+                    "{m}x{k}x{n}"
+                );
+                assert_eq!(
+                    Byte::zero()
+                        .gemm_capability_for(Routes::AUTOMATIC, m, k, n)
+                        .subcubic,
+                    expected,
+                    "{m}x{k}x{n}"
+                );
+            }
+            #[cfg(all(feature = "parallel", not(verify_lean)))]
+            crate::field::panel_gemm::with_base_batch(false, rayon::current_num_threads(), || {
+                assert!(
+                    !Byte::gemm_capability(Routes::AUTOMATIC, 2 * width, 2 * width, 2 * width)
+                        .subcubic
+                );
+            });
+        };
+        #[cfg(all(feature = "parallel", not(verify_lean)))]
+        for workers in [1, 4] {
+            crate::compute::field::run_in_dedicated_parallel_pool(workers, check);
+        }
+        #[cfg(any(not(feature = "parallel"), verify_lean))]
+        check();
+        #[cfg(feature = "simd")]
+        if !scalar {
+            let n = 2 * width;
+            let serial = || assert!(Byte::gemm_capability(Routes::AUTOMATIC, n, n, n).subcubic);
+            #[cfg(all(feature = "parallel", not(verify_lean)))]
+            crate::compute::field::run_in_dedicated_parallel_pool(1, serial);
+            #[cfg(any(not(feature = "parallel"), verify_lean))]
+            serial();
+        }
+    }
+
+    #[test]
+    fn other_carriers_report_no_subcubic_product() {
+        use crate::field::FiniteField;
+        use crate::reference::Routes;
+        let n = 2 * Gf256GemmBlocking::structural().width() / 64 * 64;
+        assert!(!crate::gfp::Fp::<7>::gemm_capability(Routes::AUTOMATIC, n, n, n).subcubic);
+        assert!(
+            !crate::gfp::Fp::<2_147_483_647>::gemm_capability(Routes::AUTOMATIC, n, n, n).subcubic
+        );
+        assert!(
+            !crate::gf2m::Gf2mWide::<1, crate::gf2m::Poly11b>::gemm_capability(
+                Routes::AUTOMATIC,
+                n,
+                n,
+                n
+            )
+            .subcubic
+        );
+        let runtime = crate::gf2m::Gf2mField::gf256().element(0u64);
+        assert!(
+            !runtime
+                .gemm_capability_for(Routes::AUTOMATIC, n, n, n)
+                .subcubic
+        );
+        struct Fp7Quadratic;
+        impl crate::gfpn::ExtConfig for Fp7Quadratic {
+            type BaseField = crate::gfp::Fp<7>;
+            const NON_RESIDUE: crate::gfp::Fp<7> = crate::gfp::Fp::<7>::new(6);
+        }
+        assert!(
+            !crate::gfpn::QuadraticExt::<Fp7Quadratic>::gemm_capability(Routes::AUTOMATIC, n, n, n)
+                .subcubic
+        );
     }
 
     #[cfg(all(feature = "parallel", not(verify_lean)))]
@@ -209,7 +307,7 @@ mod tests {
                 assert_eq!(square(shape.k, 64), None);
                 assert_eq!(square(1, 64), Some(Schedule::Parallel));
                 for multi_wave in [false, true] {
-                    crate::field::panel_gemm::with_base_batch(multi_wave, || {
+                    crate::field::panel_gemm::with_base_batch(multi_wave, workers, || {
                         assert_eq!(square(1, 64), None);
                     });
                 }

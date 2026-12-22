@@ -138,6 +138,7 @@ observation_cells! {
         #[cfg(all(test, feature = "parallel"))]
         last(None) crate::alg::m4rm::USED_PARALLEL_ROW_STRIPS;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
+        last(None) crate::compute::field::LAST_EFFECTIVE_SOA_PARTITIONS;
         last(0) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;
         #[cfg(test)]
         sum crate::field::packed_powers::TABLE_REQUESTS;
@@ -199,6 +200,7 @@ mod tests {
         "BASE_BATCH",              // Scoped input to base product dispatch.
         "PRIME_GEMM_SCRATCH",      // Reusable base-prime GEMM and matvec buffers.
         "RETAINED_WORKSPACE",      // Retained panel buffers and packed-power cache.
+        "RETENTION_DISABLED",      // Scoped input for a zero workspace retention limit.
         "SCRATCH",                 // Reusable wide Karatsuba workspace.
         "UNLENT_PRIME_GEMM_CALLS", // Monotone tally of prime products without a lent part.
     ];
