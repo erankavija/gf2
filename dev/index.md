@@ -240,17 +240,17 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   target directory at `align-all-functions` 6 and 7, and runs the external
   assembly comparison on those binaries. Every arm links gf2-core and
   gf2-kernels-simd without `test-support`: on both revisions the tool replaces
-  that feature by `bench-seed` in the manifests of `gf2-core` and `gfpn-compare`
-  and, where the revision lacks `bench-seed`, adds the feature and gates the
-  input generator with it. A build in which Cargo still resolves `test-support`
-  for a unit of either crate is refused. The build record holds the revisions,
-  flags, digests, resolved features of both crates for each arm and the
-  comparison script's path and SHA-256 (D-58). It is written before the
-  comparison and gains `comparison_status` after it; the count and timed passes
-  refuse arms whose record lacks that member. The same build command on such a
-  directory builds nothing: it checks the driver, revisions, inputs and witness
-  digests against the record, runs only the comparison and records the script
-  then given.
+  that feature by `bench-seed` in the manifests of `gf2-core`, `gf2-coding` and
+  `gfpn-compare` and, where the revision lacks `bench-seed`, adds the feature
+  and gates the input generator with it. A build in which Cargo still resolves
+  `test-support` for a gf2-core or gf2-kernels-simd unit is refused. The build
+  record holds the revisions, flags, digests, resolved features of these two
+  crates for each arm and the comparison script's path and SHA-256 (D-58). It
+  is written before the comparison and gains `comparison_status` after it; the
+  count and timed passes refuse arms whose record lacks that member. The same
+  build command on such a directory builds nothing: it checks the driver,
+  revisions, inputs and witness digests against the record, runs only the
+  comparison and records the script then given.
 - `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
   With `--paired-callgrind PAIRS`, a baseline null spread above the D-37
   bound marks the instruction count `noisy` and requires native timing.

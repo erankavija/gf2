@@ -36,6 +36,7 @@ DENSE_SOURCES = (
     "crates/gf2-core/benches/fieldmatrix_gemm.rs",
     "crates/gf2-core/benches/common/d37.rs",
     "crates/gf2-core/benches/common/seed.rs",
+    "crates/gf2-coding/benches/linear_codes.rs",
     "benchmarks/reference/comparison-primes.inc",
 )
 
@@ -46,6 +47,7 @@ TIMED_SOURCES = (
     "crates/gf2-core/Cargo.toml",
     "crates/gf2-core/src/lib.rs",
     "experiments/gfpn-compare/Cargo.toml",
+    "crates/gf2-coding/Cargo.toml",
 )
 
 
@@ -56,13 +58,14 @@ def drop_test_support(checkout):
     examples, and revisions without `bench-seed` give it to gfpn-compare and to
     the input generator. The edits replace it by `bench-seed`, adding that
     feature where it is missing, and take `test-support` from the kernel
-    dev-dependency. `timed_build` checks what Cargo then resolves.
+    dev-dependencies and from that of gf2-coding on itself. `timed_build`
+    checks what Cargo then resolves.
     """
-    core, library, gfpn = (checkout / name for name in TIMED_SOURCES)
-    for manifest in (core, gfpn):
+    core, library, gfpn, coding = (checkout / name for name in TIMED_SOURCES)
+    for manifest in (core, gfpn, coding):
         text = re.sub(r'^gf2-core = .*', lambda line: line[0].replace('"test-support"', '"bench-seed"'),
                       manifest.read_text(), flags=re.M)
-        text = re.sub(r'^(gf2-kernels-simd = .*), features = \["test-support"\]', r"\1", text, flags=re.M)
+        text = re.sub(r'^(gf2-(?:kernels-simd|coding) = .*), features = \["test-support"\]', r"\1", text, flags=re.M)
         if manifest == core and not re.search(r"^bench-seed = ", text, re.M):
             text = text.replace("\n[features]\n", '\n[features]\nbench-seed = ["rand"]\n')
         manifest.write_text(text)

@@ -275,9 +275,9 @@ class Dense(NamedTuple):
     calling_thread: str = "main"
 
     header = "harness\targuments\tcarrier\tseed_a\tseed_b\tbudget\tfixture"
-    binaries = ("fieldmatrix_dense", "fieldmatrix_gemm")
-    cargo = ("-p", "gf2-core", "--features", "parallel",
-             "--bench", binaries[0], "--bench", binaries[1])
+    binaries = ("fieldmatrix_dense", "fieldmatrix_gemm", "linear_codes")
+    cargo = ("-p", "gf2-core", "-p", "gf2-coding", "--features", "parallel",
+             "--bench", binaries[0], "--bench", binaries[1], "--bench", binaries[2])
     windows = ((1, 3),)
     sample_ms = 500
     count_config = dict(setup_calls=0, short_calls=windows[0][0], long_calls=windows[0][1],
@@ -294,12 +294,12 @@ class Dense(NamedTuple):
         if (unit.key != line or budget not in ("one-core", "core-set") or not carrier
                 or any(not 0 <= seed < 2**64 for seed in (unit.seed_a, unit.seed_b or 0))):
             raise ValueError(f"invalid dense selection: {line}")
-        if harness == cls.binaries[0]:
+        if harness in (cls.binaries[0], cls.binaries[2]):
             # The witness refuses an operation it does not offer over the field,
             # and `sample` compares the carrier and the seeds.
             match = re.fullmatch(r"--dense-cell [a-z-]+ (?:[a-z0-9-]*0x[0-9a-f]+[a-z-]*|[1-9][0-9]*) "
-                                 r"([1-9][0-9]*) --seed ([0-9]+)", arguments)
-            if not match or match[2] != a or int(match[1]) > 4096:
+                                 r"([1-9][0-9]*(?:x[1-9][0-9]*x[1-9][0-9]*)?) --seed ([0-9]+)", arguments)
+            if not match or match[2] != a or max(map(int, match[1].split("x"))) > 4096:
                 raise ValueError(f"invalid dense cell: {line}")
         elif harness == cls.binaries[1]:
             if unit.seed_b is None or not re.fullmatch(
