@@ -4,8 +4,9 @@
 #
 # Usage:
 #   run.sh stage
-#   run.sh check  charpoly|minpoly ORDER [driver options]
-#   run.sh window charpoly|minpoly ORDER [driver options]
+#   run.sh check    charpoly|minpoly ORDER [driver options]
+#   run.sh indicate charpoly|minpoly ORDER [driver options]
+#   run.sh window   charpoly|minpoly ORDER [driver options]
 #
 # `stage` builds the native arms into BINPOLY_STAGE (default
 # $GF2_EXT_ROOT/8398f25e/stage). It links them against the system FLINT, NTL
@@ -16,9 +17,10 @@
 # Every compile and configure command goes to build-options.txt, and the
 # executables' digests go to SHA256SUMS.
 # `check` runs the qualification orders and one call per arm at ORDER and logs
-# no time; the caller pins it. `window` builds the driver, then runs the
-# timed unit under ccx1-bench-flock.sh inside a benchmark window, pinned to
-# GF2_CCX1_CPUS, and as a labelled indication outside one.
+# no time; the caller pins it. `window` and `indicate` build the driver, then
+# run the timed unit. `window` pins it to GF2_CCX1_CPUS; its result is a stated
+# one and needs a quiet host, which the caller arranges. `indicate` pins it to
+# the indication CPUs and labels it an indication.
 # Each unit appends to
 # ${BINPOLY_COMPARE_OUT:-$GF2_EXT_ROOT/8398f25e/runs}/<mode>/<op>-<order>/execution.jsonl;
 # a rerun with the same identity resumes it.
@@ -27,14 +29,16 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 ext_root=${GF2_EXT_ROOT:-$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")/.agents/ext}
 stage=${BINPOLY_STAGE:-$ext_root/8398f25e/stage}
-action=${1:?usage: run.sh stage | check OP ORDER | window OP ORDER}
+action=${1:?usage: run.sh stage | check OP ORDER | indicate OP ORDER | window OP ORDER}
 
 # Runs a command and appends it to the build record `record`.
 logged() {
     local file=${record:-$stage/build-options.txt}
-    printf 'cd %q && ' "$PWD" >>"$file"
-    printf '%q ' "$@" >>"$file"
-    printf '\n' >>"$file"
+    {
+        printf 'cd %q && ' "$PWD"
+        printf '%q ' "$@"
+        printf '\n'
+    } >>"$file"
     "$@"
 }
 
@@ -98,20 +102,25 @@ stage)
     (cd "$stage" && sha256sum -- flint-* ntl-* ffpack-* "$ntl_lto"/prefix/lib/libntl.so.* >SHA256SUMS)
     cat "$stage/versions.txt" "$stage/SHA256SUMS"
     ;;
-check | window)
+check | indicate | window)
     operation=${2:?operation}
     order=${3:?order}
     shift 3
-    source "$root/experiments/common/comparison.sh" auto
-    label=$mode
-    [[ $action == check ]] && label=check
+    label=check
+    mode_args=()
+    if [[ $action != check ]]; then
+        # shellcheck source=experiments/common/comparison.sh
+        source "$root/experiments/common/comparison.sh" "$action"
+        label=$mode
+        mode_args=(--mode "$mode")
+    fi
     out=${BINPOLY_COMPARE_OUT:-$ext_root/8398f25e/runs}/$label/$operation-$order
     (cd "$root" && cargo build --locked --release -p binpoly-compare --quiet)
     target=$(cd "$root" && cargo metadata --format-version 1 --no-deps |
         python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
     driver=(
         "$target/release/binpoly-compare" run --operation "$operation" --order "$order"
-        --stage "$stage" --experiment "$here" --out "$out" "$@"
+        --stage "$stage" --experiment "$here" --out "$out" "${mode_args[@]}" "$@"
     )
     if [[ $action == check ]]; then
         exec "${driver[@]}" --check
@@ -119,7 +128,7 @@ check | window)
     comparison_exec "$root" group "${driver[@]}"
     ;;
 *)
-    echo "usage: run.sh stage | check OP ORDER | window OP ORDER" >&2
+    echo "usage: run.sh stage | check OP ORDER | indicate OP ORDER | window OP ORDER" >&2
     exit 2
     ;;
 esac

@@ -1,8 +1,9 @@
 //! `binpoly-compare fixture <n> [<seed>]` writes a fixture to stdout.
 //! `binpoly-compare arm <operation> <fixture>` is the gf2 arm.
 //! `binpoly-compare run --operation OP --order N --stage DIR --experiment DIR
-//! --out DIR [--bound-s S] [--qualify-bound-s S] [--rounds R] [--repeat-within F] [--qualify LIST]
-//! [--seed S] [--check]` qualifies and times one unit; see the README.
+//! --out DIR [--mode window|indication] [--bound-s S] [--qualify-bound-s S] [--rounds R]
+//! [--repeat-within F] [--qualify LIST] [--seed S] [--check]` qualifies and times one unit; see the
+//! README.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::error::Error;
@@ -97,6 +98,8 @@ struct Options {
     qualify: Vec<usize>,
     seed: u64,
     check: bool,
+    /// The label of the run event: `window` or `indication`.
+    mode: String,
 }
 
 fn options(args: &[String]) -> Result<Options> {
@@ -120,6 +123,7 @@ fn options(args: &[String]) -> Result<Options> {
             "--repeat-within",
             "--qualify",
             "--seed",
+            "--mode",
         ];
         let key = allowed
             .iter()
@@ -147,6 +151,13 @@ fn options(args: &[String]) -> Result<Options> {
     if rounds == 0 || qualify.contains(&0) {
         return Err("rounds and qualification orders must be positive".into());
     }
+    let mode = match values.get("--mode").copied() {
+        Some(mode @ ("window" | "indication")) => mode,
+        Some(other) => return Err(format!("unknown mode {other}").into()),
+        // A check logs no time.
+        None if check => "indication",
+        None => return Err("a timed run needs --mode window|indication".into()),
+    };
     Ok(Options {
         operation: required("--operation")?.parse()?,
         order: required("--order")?.parse()?,
@@ -160,6 +171,7 @@ fn options(args: &[String]) -> Result<Options> {
         qualify,
         seed: get("--seed", "12345").parse()?,
         check,
+        mode: mode.to_owned(),
     })
 }
 
@@ -630,18 +642,14 @@ fn run(args: &[String]) -> Result<()> {
             _ => {}
         }
     }
-    let mode = if std::env::var("GF2_BENCH_WINDOW").as_deref() == Ok("1") {
-        "window"
-    } else {
-        "indication"
-    };
     eprintln!(
-        "host {} {mode} log {}",
+        "host {} {} log {}",
         fs::read_to_string("/proc/sys/kernel/hostname")?.trim(),
+        options.mode,
         log_path.display()
     );
     log.append(&Event::Run {
-        mode: mode.into(),
+        mode: options.mode.clone(),
         record: Box::new(record),
         configuration,
     })?;

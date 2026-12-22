@@ -73,14 +73,15 @@ A unit fails when gf2 fails at any order. It also fails when no reference
 matches gf2 but two references agree with each other.
 
 `--check` runs one round, logs no times and prints outcomes only. Use it to
-check correctness outside a benchmark window.
+check correctness. A timed run needs `--mode window` or `--mode indication`.
 
 ## Execution log
 
 Each unit appends JSON events to `<out>/execution.jsonl` through
 `experiments_common::ExecutionLog`. The output directory also keeps the
 fixtures, under `work/`. A `run` event carries the mode (`window` or
-`indication`) and the `RunRecord`. It also carries the configuration: every
+`indication`, and `indication` for a check without `--mode`) and the
+`RunRecord`. It also carries the configuration: every
 option, the digests of `arms.tsv`, the GAP sources, each staged executable and
 the FLINT, NTL, Givaro, OpenBLAS, GMP and gf2x libraries it loads, plus the GAP
 version text and the stage's `build-options.txt`. A `call` event records the phase, order, arm, round, outcome,
@@ -94,7 +95,7 @@ run identity.
 ```sh
 bash experiments/binpoly-compare/run.sh stage
 bash experiments/binpoly-compare/run.sh check charpoly 1024 --qualify 1,63,64,65
-bash experiments/binpoly-compare/run.sh window minpoly 4096
+bash experiments/binpoly-compare/run.sh indicate minpoly 1024
 ```
 
 `stage` builds the native arms into `$GF2_EXT_ROOT/8398f25e/stage`. It writes
@@ -105,7 +106,26 @@ FFLAS-FFPACK, and against the native and native-LTO prefixes that
 @/issue/47c1538f. That script builds no LTO NTL. When it is missing, `stage`
 builds one into `$GF2_EXT_ROOT/8398f25e/ntl-native-lto`. The source is the same
 NTL 11.6.0, configured like the native build, compiled with
-`-O3 -march=native -flto` and linked with `-flto`. `window` runs the
-timed unit under `ccx1-bench-flock.sh` inside a benchmark window, pinned to
-`GF2_CCX1_CPUS`; outside one, the output is a labelled indication. Output goes
-to `${BINPOLY_COMPARE_OUT:-$GF2_EXT_ROOT/8398f25e/runs}/<mode>/<op>-<order>/`.
+`-O3 -march=native -flto` and linked with `-flto`.
+
+`window` and `indicate` build the driver and run the timed unit. `window` pins
+it to `GF2_CCX1_CPUS`, by default one thread per core of one L3 group. Its
+result is a stated one and needs a quiet host, which the caller arranges.
+`indicate` pins it to `GF2_INDICATION_CPUS` and labels it an indication. Output
+goes to
+`${BINPOLY_COMPARE_OUT:-$GF2_EXT_ROOT/8398f25e/runs}/<dir>/<op>-<order>/`,
+where `<dir>` is `window`, `indication` or `check`.
+
+The stated result takes these eight runs. Each comment gives the cost observed
+on the host fraktaali, as an example.
+
+```sh
+bash experiments/binpoly-compare/run.sh window charpoly 1024  # 1 minute
+bash experiments/binpoly-compare/run.sh window charpoly 2048  # 4 minutes
+bash experiments/binpoly-compare/run.sh window charpoly 4096  # 39 minutes
+bash experiments/binpoly-compare/run.sh window charpoly 8192  # 132 minutes
+bash experiments/binpoly-compare/run.sh window minpoly 1024   # under 1 minute
+bash experiments/binpoly-compare/run.sh window minpoly 2048   # 1 minute
+bash experiments/binpoly-compare/run.sh window minpoly 4096   # 7 minutes
+bash experiments/binpoly-compare/run.sh window minpoly 8192   # 13 minutes
+```

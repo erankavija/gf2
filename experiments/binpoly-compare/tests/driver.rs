@@ -1,5 +1,5 @@
 //! The driver against stand-in arms: outcome classification, admission,
-//! resume and identity refusal.
+//! the run mode, resume and identity refusal.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -52,18 +52,21 @@ fn run(experiment: &Path, out: &Path, extra: &[&str]) -> Output {
         .arg("--out")
         .arg(out)
         .args(extra)
-        .env_remove("GF2_BENCH_WINDOW")
         .output()
         .unwrap()
 }
 
 fn calls(out: &Path) -> Vec<Value> {
+    events(out, "call")
+}
+
+fn events(out: &Path, kind: &str) -> Vec<Value> {
     fs::read_to_string(out.join("execution.jsonl"))
         .unwrap()
         .lines()
         .filter(|l| !l.is_empty())
         .map(|l| serde_json::from_str::<Value>(l).unwrap())
-        .filter(|e| e["event"] == "call")
+        .filter(|e| e["event"] == kind)
         .collect()
 }
 
@@ -99,8 +102,19 @@ fn outcomes_admission_and_resume() {
     ];
     fs::write(experiment.join("arms.tsv"), arms.join("\n") + "\n").unwrap();
     let out = experiment.join("out");
+    let timed_mode = ["--mode", "window"];
 
-    let first = run(experiment, &out, &[]);
+    for (extra, message) in [
+        (&[][..], "a timed run needs --mode window|indication"),
+        (&["--mode", "auto"][..], "unknown mode auto"),
+    ] {
+        let refused = run(experiment, &out, extra);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(message));
+        assert!(!out.exists());
+    }
+
+    let first = run(experiment, &out, &timed_mode);
     let stdout = String::from_utf8_lossy(&first.stdout);
     assert!(
         first.status.success(),
@@ -136,11 +150,17 @@ fn outcomes_admission_and_resume() {
         .filter(|c| c["phase"] == "timed")
         .all(|c| c["ns"].is_u64()));
 
-    let again = run(experiment, &out, &[]);
+    assert_eq!(events(&out, "run")[0]["mode"], "window");
+
+    let again = run(experiment, &out, &timed_mode);
     assert!(again.status.success());
     assert_eq!(calls(&out).len(), logged.len());
 
-    let other = run(experiment, &out, &["--repeat-within", "3"]);
+    let other = run(
+        experiment,
+        &out,
+        &["--mode", "window", "--repeat-within", "3"],
+    );
     assert!(!other.status.success());
     assert!(String::from_utf8_lossy(&other.stderr).contains("another identity"));
 
@@ -148,4 +168,5 @@ fn outcomes_admission_and_resume() {
     let check = run(experiment, &check_out, &["--check"]);
     assert!(check.status.success());
     assert!(calls(&check_out).iter().all(|c| c["ns"].is_null()));
+    assert_eq!(events(&check_out, "run")[0]["mode"], "indication");
 }
