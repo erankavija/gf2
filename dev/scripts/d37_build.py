@@ -106,9 +106,11 @@ def compare(script, arms, alignment, driver=d37.DEFAULT_DRIVER):
 def compare_binary(script, arms, alignment, name, suffix):
     env = dict(os.environ, PYTHONPATH=str(Path(repository_files.__file__).parent))
     binaries = [d37.arm_path(arms, s, alignment) / name for s in d37.SIDES]
-    with (arms / f"comparison-a{alignment}{suffix}.txt").open("w") as out:
+    report = arms / f"comparison-a{alignment}{suffix}.txt"
+    with report.open("w") as out:
         run = subprocess.run([sys.executable, script, *binaries], stdout=out, env=env)
-    if run.returncode not in (0, 1, 3):
+    # A crashed Python script also exits 1, without a report.
+    if run.returncode not in (0, 1, 3) or (run.returncode and not report.stat().st_size):
         run.check_returncode()
     return run.returncode
 

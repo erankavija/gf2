@@ -624,6 +624,10 @@ class WitnessRun(unittest.TestCase):
             paths = (self.arms / f"comparison-a{alignment}.txt").read_text().split()
             self.assertEqual([Path(p).read_text() for p in paths],
                              [f"base-{alignment}", f"tip-{alignment}"])
+        # A comparator that crashes in Python also exits 1, without a report.
+        script.write_text("raise SystemExit(1)\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            build.compare(script, self.arms, 6)
 
     def test_paths_units_and_digest_mismatch(self):
         with self.assertRaises(ValueError):
