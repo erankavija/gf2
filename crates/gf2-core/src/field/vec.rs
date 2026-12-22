@@ -592,7 +592,8 @@ impl FieldVec<Gf2mElement> {
     ///
     /// # Panics
     ///
-    /// Panics if the vectors have different lengths or are empty.
+    /// Panics if the vectors have different lengths or are empty, or if an
+    /// element belongs to a field other than the first element's.
     pub fn simd_dot_product(&self, rhs: &Self) -> Gf2mElement {
         self.simd_dot_product_chunked::<DOT_CHUNK_LEN>(rhs)
     }
@@ -1519,6 +1520,71 @@ mod tests {
     fn simd_dot_product_empty_panics() {
         let empty = FieldVec::<Gf2mElement>::new();
         empty.simd_dot_product(&empty);
+    }
+
+    /// Runs `dot` on vectors of GF(2^8) elements with one element of another
+    /// degree-8 field planted at `index` of the left or right operand, and
+    /// returns its panic message, `None` if it returned a value.
+    fn mixed_field_dot_panic(
+        n: usize,
+        index: usize,
+        in_rhs: bool,
+        dot: fn(&FieldVec<Gf2mElement>, &FieldVec<Gf2mElement>) -> Gf2mElement,
+    ) -> Option<String> {
+        let f = Gf2mField::new(8, crate::gf2m::POLY_11D);
+        let other = Gf2mField::new(8, 0x11B);
+        let build = |plant: bool| -> FieldVec<Gf2mElement> {
+            (0..n)
+                .map(|i| {
+                    if plant && i == index {
+                        other.element(0x53)
+                    } else {
+                        f.element((i as u64 * 37 + 13) % 256)
+                    }
+                })
+                .collect()
+        };
+        let (a, b) = (build(!in_rhs), build(in_rhs));
+        let payload =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dot(&a, &b))).err()?;
+        Some(
+            payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .expect("panic message"),
+        )
+    }
+
+    /// The length 257 places elements past the first `DOT_CHUNK_LEN` chunk.
+    #[test]
+    fn mixed_field_dot_product_rejected_at_every_position() {
+        let mismatch = Some("Cannot multiply elements from different fields");
+        for n in [1usize, 63, 64, 65, 257] {
+            for index in [0, n / 2, n - 1] {
+                for in_rhs in [false, true] {
+                    let ctx = format!("n={n} index={index} in_rhs={in_rhs}");
+                    let scalar = mixed_field_dot_panic(n, index, in_rhs, |a, b| a.dot_product(b));
+                    assert_eq!(scalar.as_deref(), mismatch, "dot_product: {ctx}");
+                    let simd =
+                        mixed_field_dot_panic(n, index, in_rhs, |a, b| a.simd_dot_product(b));
+                    assert_eq!(simd.as_deref(), mismatch, "simd_dot_product: {ctx}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equal_fields_from_separate_descriptors_are_compatible() {
+        let f = Gf2mField::new(8, crate::gf2m::POLY_11D);
+        let g = Gf2mField::new(8, crate::gf2m::POLY_11D);
+        for n in [1usize, 63, 64, 65] {
+            let a: FieldVec<Gf2mElement> = (0..n).map(|i| f.element(i as u64 * 7 % 256)).collect();
+            let b: FieldVec<Gf2mElement> = (0..n)
+                .map(|i| g.element((i as u64 * 11 + 3) % 256))
+                .collect();
+            assert_eq!(a.simd_dot_product(&b), a.dot_product(&b), "n={n}");
+        }
     }
 
     /// The lengths cover 1, 2, odd tails, the 63/64/65 word boundary and the
