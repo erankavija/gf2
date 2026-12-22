@@ -17,15 +17,18 @@ use proptest::strategy::Strategy;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use TableKind::{ByteBinding, ByteDecode, ByteRegistry, MediumInverse, QuarticSplit, SmallPrime};
+use TableKind::{
+    ByteBinding, ByteDecode, ByteRegistry, MediumInverse, PackedPowers, QuarticSplit, SmallPrime,
+};
 
-const KINDS: [TableKind; 6] = [
+const KINDS: [TableKind; 7] = [
     ByteRegistry,
     ByteBinding,
     QuarticSplit,
     ByteDecode,
     SmallPrime,
     MediumInverse,
+    PackedPowers,
 ];
 
 /// The table that preparation builds for `P`.
@@ -692,6 +695,7 @@ fn absent_witness_rejects_every_table_access() {
     assert!(!planted!(ByteDecode, slow));
     assert!(!planted!(SmallPrime, lock));
     assert!(!planted!(MediumInverse, published));
+    assert!(!planted!(PackedPowers, build));
 }
 
 // Every case asserts the first publication in a process-wide registry.

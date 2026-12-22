@@ -367,7 +367,9 @@ small extensions. It prefers a fused panel update when the shape admits
 panels and the number of base products is within the configured limit.
 Without an admitted table, the fused update selects panels or per-cell
 arithmetic. Table admission requires the field order to fit the coordinate
-encoding and the tables to fit the byte budget, which defaults to private L2.
+encoding, a [resource policy](../../crates/gf2-core/src/field/resources.rs)
+other than `Prohibit`, and the tables to fit the byte budget. The default
+budget is private L2 under `Ordinary` and unlimited under `Prepare`.
 [`field::matrix`](../../crates/gf2-core/src/field/matrix.rs),
 [`field::packed_powers`](../../crates/gf2-core/src/field/packed_powers.rs)
 

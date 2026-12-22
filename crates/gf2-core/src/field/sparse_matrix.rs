@@ -795,7 +795,7 @@ pub(crate) mod log_products {
                         .matrix_logs(&right_codec))?
                 }
             };
-            if !Arc::ptr_eq(&left.tables, &right.tables) {
+            if !left.tables.encodes_like(&right.tables) {
                 return None;
             }
             Some((left, right))

@@ -126,6 +126,17 @@ pub trait PresentationCoordinates<F> {
         index_from_digits(self, value)
     }
 
+    /// The storage of the packed powers of a runtime presentation, normally in
+    /// the parameters its elements share. The table then lives as long as the
+    /// slot. A presentation fixed by its type needs none, since the process
+    /// retains one table per such presentation. A runtime carrier, one whose
+    /// [`zero_hint`](super::FiniteField::zero_hint) is `None`, that supplies
+    /// no slot rebuilds the table for each operation that uses it.
+    #[doc(hidden)]
+    fn packed_powers_slot(&self) -> Option<&super::resources::PackedPowersSlot> {
+        None
+    }
+
     /// Whether this carrier uses packed powers for an admitted small product.
     fn admits_packed_powers(&self) -> bool {
         matches!(
@@ -183,6 +194,14 @@ impl<F> PresentationCoordinates<F> for std::convert::Infallible {
 #[cfg(not(verify_lean))]
 pub(crate) trait ExtensionIdentity<F: PanelCarrier> {
     fn field_id(&self, witness: &F, base: &impl PresentationCoordinates<F::Base>) -> FieldId;
+
+    /// See [`PresentationCoordinates::packed_powers_slot`].
+    fn packed_powers_slot<'a>(
+        &self,
+        _witness: &'a F,
+    ) -> Option<&'a super::resources::PackedPowersSlot> {
+        None
+    }
 }
 
 #[cfg(not(verify_lean))]
@@ -273,6 +292,11 @@ where
     }
     fn layout(&self) -> CoordinateLayout {
         self.geometry.layout
+    }
+    fn packed_powers_slot(&self) -> Option<&super::resources::PackedPowersSlot> {
+        self.geometry
+            .identity
+            .packed_powers_slot(self.geometry.witness)
     }
 
     fn encode(&self, value: &F, digits: &mut [u64]) -> Option<()> {

@@ -2961,11 +2961,7 @@ fn packed_sub_product_with<F: FiniteField>(
     let (tables, logs) = match buffers {
         Some(buffers) if F::zero_hint().is_some() => {
             if buffers.powers.is_none() {
-                buffers.powers = super::packed_powers::PackedPowers::for_field(
-                    codec.presentation(),
-                    sample,
-                    crate::tuning::active().extension_field().log_table_bytes(),
-                );
+                buffers.powers = codec.tables();
             }
             (buffers.powers.as_deref()?, &mut buffers.logs)
         }

@@ -1236,7 +1236,7 @@ pub(crate) fn with_retained_workspace<R>(
     })
 }
 
-#[cfg(not(verify_lean))]
+#[cfg(test)]
 pub(crate) fn with_retained_panels<W: RetainedWorkspace + Default, R>(
     bound: usize,
     product: impl FnOnce(&mut W) -> R,

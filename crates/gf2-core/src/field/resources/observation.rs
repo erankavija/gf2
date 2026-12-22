@@ -18,6 +18,8 @@ pub enum TableKind {
     SmallPrime,
     /// Shared inverse table of a prime between 251 and 2^16.
     MediumInverse,
+    /// Packed powers of an extension presentation.
+    PackedPowers,
 }
 
 /// Observations for one kind of optional table.
@@ -35,7 +37,7 @@ pub struct TableCounts {
     pub lock: usize,
 }
 
-const KINDS: usize = TableKind::MediumInverse as usize + 1;
+const KINDS: usize = TableKind::PackedPowers as usize + 1;
 
 /// Per-kind observations, summed across participating tasks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

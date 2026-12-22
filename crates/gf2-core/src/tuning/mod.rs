@@ -1662,21 +1662,34 @@ impl ExtensionFieldSelectors {
         self.sparse_convolution
     }
 
-    /// Sets the packed log-table budget in bytes. Zero selects the private L2
-    /// cache capacity. One byte disables table admission.
+    /// Sets the packed log-table budget in bytes. Zero selects structural
+    /// admission: fields under
+    /// [`Ordinary`](crate::field::resources::ResourcePolicy::Ordinary) resources
+    /// use the private L2 cache capacity and fields under
+    /// [`Prepare`](crate::field::resources::ResourcePolicy::Prepare) admit
+    /// every eligible table. A nonzero budget caps both, and one byte disables
+    /// table admission.
     pub fn with_log_table_bytes(mut self, bytes: usize) -> Self {
         self.log_table_bytes = bytes;
         self
     }
 
-    /// Returns the effective log table budget in bytes, resolving the private
-    /// L2 capacity through cached host detection for the structural default.
+    /// Returns the effective log table budget in bytes for a field under
+    /// [`Ordinary`](crate::field::resources::ResourcePolicy::Ordinary) resources,
+    /// resolving the private L2 capacity through cached host detection for the
+    /// structural default.
     pub fn log_table_bytes(&self) -> usize {
         if self.log_table_bytes == 0 {
             host_caches().l2
         } else {
             self.log_table_bytes
         }
+    }
+
+    /// The log table budget as set. Zero selects structural admission, which
+    /// reads the resource policy.
+    pub(crate) fn raw_log_table_bytes(&self) -> usize {
+        self.log_table_bytes
     }
 
     /// Sets the maximum base-product count for preferring admitted panels to

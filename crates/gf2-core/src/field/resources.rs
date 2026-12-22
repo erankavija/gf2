@@ -9,11 +9,14 @@ mod byte;
 mod conformance;
 #[cfg(test)]
 mod observation;
+mod powers;
 mod prime;
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use observation::TABLE_OBSERVATIONS;
 #[cfg(test)]
-pub(crate) use observation::{take_table_observations, TableKind, TableObservations};
+pub(crate) use observation::{take_table_observations, TableCounts, TableKind, TableObservations};
+pub(crate) use powers::PackedPowersHome;
+pub use powers::PackedPowersSlot;
 pub(crate) use prime::SmallPrimeTables;
 
 /// The optional precomputation allowed for operations on a field element.
@@ -100,6 +103,36 @@ pub(crate) use prime::SmallPrimeTables;
 /// up to 251 leave the byte lanes, and a batch of them runs one task per
 /// product. This includes 3, 5 and 17, whose byte products need no lookup.
 /// Other primes have no optional tables.
+///
+/// # Extension fields
+///
+/// [`QuadraticExt`](crate::gfpn::QuadraticExt),
+/// [`CubicExt`](crate::gfpn::CubicExt) and
+/// [`ConstQuotient`](crate::gfpn::ConstQuotient) take the policy of their
+/// base recursively. [`QuotientElement`](crate::gfpn::QuotientElement) takes
+/// the policy of the base witness that constructed its field, and mixed
+/// arithmetic takes the more restrictive descriptor, left on ties. Explicit
+/// preparation covers each level down to the prime or binary base.
+///
+/// A field of order `q` up to 65536 and absolute degree 2 through 16 has one
+/// table of logarithms and packed powers with `18q - 16` bytes of entries.
+/// Small matrix products, sparse products, eliminations and basis reductions
+/// can read it. With an automatic
+/// [log table budget](crate::tuning::ExtensionFieldSelectors::with_log_table_bytes),
+/// Ordinary admits a table that fits the private L2 cache and Prepare admits
+/// each of these fields. An explicit budget caps both.
+///
+/// The table of a type-fixed field is published once per presentation and
+/// lives as long as the process, so a program retains one table for each
+/// distinct presentation that it uses. With `n` published presentations an
+/// operation finds its table without a lock in at most `n + 1` probes. The
+/// table of a `QuotientElement` field lives with the descriptor that its
+/// elements share, and descriptors constructed separately build their own.
+/// Concurrent first requests for one table wait for a single construction.
+///
+/// Prohibit skips a table that another value published. Forward sparse
+/// products still retain a convolution packing of the matrix
+/// (@/issue/66ba4861).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResourcePolicy {
     /// Build the tables selected by the default route on first use.

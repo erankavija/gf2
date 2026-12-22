@@ -72,6 +72,32 @@ struct QuotientParams<F: FieldIdentity> {
     absolute_degree: usize,
     field_id: FieldId,
     certificate: ExtensionCertificate,
+    #[cfg(not(verify_lean))]
+    powers: crate::field::resources::PackedPowersSlot,
+}
+
+/// The identity and the packed-power slot that a runtime handle carries.
+#[cfg(not(verify_lean))]
+struct HandlePresentation;
+
+#[cfg(not(verify_lean))]
+impl<F: FieldIdentity> crate::field::coordinates::ExtensionIdentity<QuotientElement<F>>
+    for HandlePresentation
+{
+    fn field_id(
+        &self,
+        witness: &QuotientElement<F>,
+        _: &impl crate::field::PresentationCoordinates<F>,
+    ) -> FieldId {
+        witness.params.field_id.clone()
+    }
+
+    fn packed_powers_slot<'a>(
+        &self,
+        witness: &'a QuotientElement<F>,
+    ) -> Option<&'a crate::field::resources::PackedPowersSlot> {
+        Some(&witness.params.powers)
+    }
 }
 
 impl<F: FieldIdentity> QuotientParams<F> {
@@ -561,6 +587,8 @@ fn build_field<F: FieldIdentity>(
             absolute_degree,
             field_id: certificate.ext_id().clone(),
             certificate,
+            #[cfg(not(verify_lean))]
+            powers: Default::default(),
         }),
     })
 }
@@ -601,9 +629,11 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 /// base witness that the field was constructed with. Arithmetic over two
 /// descriptors of one field resolves the policies before its first
 /// coefficient operation and returns the more restrictive descriptor, the
-/// left one on a tie. Matrix products, eliminations and basis reductions of
-/// a value under [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit)
-/// still build and read packed-power tables and convolution packings
+/// left one on a tie. The packed-power table of the field belongs to its
+/// descriptor. Matrix operations over entries of several descriptors still
+/// admit that table by the first entry they read, and forward sparse products
+/// retain a convolution packing of the matrix under
+/// [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit)
 /// (@/issue/66ba4861).
 pub struct QuotientElement<F: FieldIdentity> {
     coefficients: Vec<F>,
@@ -999,6 +1029,12 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         Arc::ptr_eq(&self.params, &other.params)
     }
 
+    #[cfg(not(verify_lean))]
+    fn prepare_resources(&self) {
+        crate::field::packed_powers::prepare(self);
+        self.params.base_zero.prepare_resources();
+    }
+
     fn rebind_like(&self, witness: &Self) -> Self {
         let (params, target) = (&self.params, &witness.params);
         if Arc::ptr_eq(params, target) || params.field_id != target.field_id {
@@ -1019,7 +1055,7 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
         Some(crate::field::coordinates::extension(
             self,
             base,
-            FieldIdentity::field_id,
+            HandlePresentation,
             |v, i| &mut v.coefficients[i],
             |a, b| Arc::ptr_eq(&a.params, &b.params) || a.params.field_id == b.params.field_id,
             crate::field::CoordinateLayout::Extension,
@@ -1322,12 +1358,8 @@ pub trait ConstQuotientConfig<const R: usize>: 'static {
 /// that quotient is zero, products are fully reduced and the budget is one.
 ///
 /// [`resource_policy`](FiniteField::resource_policy) reports the policy of the
-/// base field. A value over a base under
-/// [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit) reports
-/// Prohibit while its packed-power tables are still built and read
-/// (@/issue/66ba4861).
-/// [`prepare_resources`](FiniteField::prepare_resources) has no effect on this
-/// type until @/issue/66ba4861; prepare a base-field value instead.
+/// base field, which also governs the tables of this extension.
+/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy) lists them.
 pub struct ConstQuotient<const R: usize, C: ConstQuotientConfig<R>> {
     coefficients: [C::BaseField; R],
 }
@@ -1878,6 +1910,14 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
             .first()
             .map(FiniteField::resource_policy)
             .unwrap_or_default()
+    }
+
+    #[cfg(not(verify_lean))]
+    fn prepare_resources(&self) {
+        crate::field::packed_powers::prepare(self);
+        if let Some(coefficient) = self.coefficients.first() {
+            coefficient.prepare_resources();
+        }
     }
 
     #[cfg(not(verify_lean))]
