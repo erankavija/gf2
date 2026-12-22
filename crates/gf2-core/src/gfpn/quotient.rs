@@ -630,11 +630,8 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 /// descriptors of one field resolves the policies before its first
 /// coefficient operation and returns the more restrictive descriptor, the
 /// left one on a tie. The packed-power table of the field belongs to its
-/// descriptor. Matrix operations over entries of several descriptors still
-/// admit that table by the first entry they read, and forward sparse products
-/// retain a convolution packing of the matrix under
-/// [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit)
-/// (@/issue/66ba4861).
+/// descriptor. A matrix operation resolves the entries that take part before
+/// it reads a table.
 pub struct QuotientElement<F: FieldIdentity> {
     coefficients: Vec<F>,
     params: Arc<QuotientParams<F>>,

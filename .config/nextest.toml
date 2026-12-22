@@ -97,7 +97,7 @@ threads-required = 4
 [[profile.default.overrides]]
 filter = '''
     package(gf2-core) and kind(lib)
-    and test(/^field::resources::conformance::(wide_degree_|extension::extension_|prime::prime_|runtime::(runtime_|standalone_regions$))/)
+    and test(/^field::resources::conformance::(wide_degree_|extension::extension_|extension_matrix::matrix_|prime::prime_|runtime::(runtime_|standalone_regions$))/)
 '''
 threads-required = 2
 

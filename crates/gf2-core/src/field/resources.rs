@@ -130,10 +130,21 @@ pub(crate) use prime::SmallPrimeTables;
 /// elements share, and descriptors constructed separately build their own.
 /// Concurrent first requests for one table wait for a single construction.
 ///
-/// Prohibit skips a table that another value published. Forward sparse
-/// products can also retain a convolution packing of the matrix. Prohibit
-/// declines it on a [compiled flat carrier](crate::gfpn::ConstQuotient::for_tower),
-/// and other presentations still retain it (@/issue/66ba4861).
+/// A dense elimination obtains the admitted table at its start and inverts
+/// its pivots through it. Its workspace keeps two buffers of `u32`
+/// logarithms per operand entry of the largest packed update within the
+/// [thread scratch limit](super::panel_gemm::release_thread_scratch).
+///
+/// A [`SparseFieldMatrix`](super::sparse_matrix::SparseFieldMatrix) retains
+/// what its products derive from it: one `u16` logarithm per stored entry, or
+/// 16 bytes per stored entry for forward products by polynomial convolution.
+/// [Preparing the matrix](super::sparse_matrix::SparseFieldMatrix::prepare_resources)
+/// builds them ahead and lets sparse products disregard their cost, as they
+/// do for every matrix over a Prepare field. Tables retained by earlier calls
+/// change the cost of an operation and never its route.
+///
+/// Prohibit skips a table that another value published, declines these
+/// packings and leaves arithmetic of the carrier or of its base.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResourcePolicy {
     /// Build the tables selected by the default route on first use.

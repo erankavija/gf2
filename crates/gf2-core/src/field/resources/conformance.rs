@@ -2,6 +2,7 @@
 
 mod byte;
 mod extension;
+mod extension_matrix;
 mod operations;
 mod prime;
 mod runtime;

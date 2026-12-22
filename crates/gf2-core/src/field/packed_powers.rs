@@ -6,12 +6,6 @@ use crate::field::ResolvedCoordinates;
 use crate::field::{FieldId, FiniteField, PresentationCoordinates};
 use std::sync::Arc;
 
-#[cfg(test)]
-thread_local! {
-    // Restored by field::matrix::observation_cells.
-    pub(crate) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// The permit for packed powers of `witness`'s field beside `extra` bytes the
 /// operation derives from them. Declines an ineligible presentation.
 pub(super) fn powers_permit<F: FiniteField>(
@@ -92,8 +86,14 @@ impl PackedPowers {
         budget: usize,
     ) -> Option<Arc<Self>> {
         let permit = powers_permit(coordinates, witness, 0, budget)?;
-        #[cfg(test)]
-        TABLE_REQUESTS.set(TABLE_REQUESTS.get() + 1);
+        Self::permitted(coordinates, witness, &permit)
+    }
+
+    fn permitted<F: FiniteField>(
+        coordinates: &impl PresentationCoordinates<F>,
+        witness: &F,
+        permit: &TablePermit,
+    ) -> Option<Arc<Self>> {
         let home = match coordinates.packed_powers_slot() {
             Some(slot) => PackedPowersHome::Handle(slot),
             None if F::zero_hint().is_some() => PackedPowersHome::Type,
@@ -291,7 +291,13 @@ impl PackedPowers {
 
 pub(super) trait PowerCoordinates<F> {
     fn presentation(&self) -> &impl PresentationCoordinates<F>;
-    fn tables(&self) -> Option<Arc<PackedPowers>>;
+    /// Admits the packed powers beside `extra` derived bytes under the active
+    /// log-table budget. Precedes every read of a table or of its logarithms.
+    fn permit(&self, extra: usize) -> Option<TablePermit>;
+    fn permitted_tables(&self, permit: &TablePermit) -> Option<Arc<PackedPowers>>;
+    fn tables(&self) -> Option<Arc<PackedPowers>> {
+        self.permitted_tables(&self.permit(0)?)
+    }
     fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32>;
     #[cfg(not(verify_lean))]
     fn logs(&self, tables: &PackedPowers, values: &[F]) -> Option<Vec<u32>> {
@@ -377,20 +383,6 @@ macro_rules! with_coordinates {
 #[cfg(not(verify_lean))]
 pub(super) use with_coordinates;
 
-#[cfg(not(verify_lean))]
-impl crate::field::panel_gemm::RetainedWorkspace for Option<Arc<PackedPowers>> {
-    fn idle_buffer_bytes(&mut self) -> usize {
-        self.as_ref().map_or(0, |tables| {
-            // The `Arc` allocation holds two counters beside the table.
-            2 * size_of::<usize>()
-                + size_of::<PackedPowers>()
-                + tables.logs.capacity() * size_of::<u16>()
-                + tables.powers.capacity() * size_of::<u64>()
-                + tables.id.heap_bytes()
-        })
-    }
-}
-
 struct Coordinates<'a, F, C> {
     witness: &'a F,
     presentation: C,
@@ -401,14 +393,19 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
         &self.presentation
     }
 
-    fn tables(&self) -> Option<Arc<PackedPowers>> {
-        PackedPowers::for_field(
+    fn permit(&self, extra: usize) -> Option<TablePermit> {
+        powers_permit(
             &self.presentation,
             self.witness,
+            extra,
             crate::tuning::active()
                 .extension_field()
                 .raw_log_table_bytes(),
         )
+    }
+
+    fn permitted_tables(&self, permit: &TablePermit) -> Option<Arc<PackedPowers>> {
+        PackedPowers::permitted(&self.presentation, self.witness, permit)
     }
 
     fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32> {
@@ -712,18 +709,17 @@ mod tests {
     fn dense_handles_use_the_shared_table() {
         use crate::gfpn::quotient::Gf9;
         let one = Gf9::one();
-        let before = TABLE_REQUESTS.get();
+        drain();
         let mut basis =
             Gf9::try_make_basis_reducer(crate::reference::Routes::AUTOMATIC, 2).unwrap();
         basis.push_col(&[one, one]);
-        let basis_used = TABLE_REQUESTS.get() > before;
-        let before = TABLE_REQUESTS.get();
+        let basis_used = drain().published;
         let mut chain = Gf9::try_make_chain_poly_arith(2).unwrap();
         chain.push_one();
         let mut buf = chain.alloc_buf(1);
         chain.shift_x_last_into(&mut buf);
         chain.sub_scaled_into(&mut buf, &one, 0);
         chain.push_buf(&buf);
-        assert_eq!((basis_used, TABLE_REQUESTS.get() > before), (true, true));
+        assert_eq!((basis_used, drain().published), (1, 1));
     }
 }

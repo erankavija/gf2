@@ -116,7 +116,7 @@ impl<F: FiniteField> FiniteField for Plain<F> {
 }
 
 /// One presentation with a table, constructible under each policy.
-trait Carrier {
+pub(super) trait Carrier {
     type Element<M: ResourceMarker>: FiniteField;
     /// Presentations with packed powers, this field included, down to the base.
     const LEVELS: usize;
@@ -132,7 +132,7 @@ trait Carrier {
 
 macro_rules! type_fixed {
     ($name:ident, $levels:literal, $element:ty) => {
-        struct $name;
+        pub(super) struct $name;
         impl Carrier for $name {
             type Element<M: ResourceMarker> = $element;
             const LEVELS: usize = $levels;
@@ -144,26 +144,26 @@ macro_rules! type_fixed {
 }
 
 // i² = 2 over GF(3).
-struct Nine<M>(PhantomData<M>);
+pub(super) struct Nine<M>(PhantomData<M>);
 impl<M: ResourceMarker> ExtConfig for Nine<M> {
     type BaseField = Fp<3, M>;
     const NON_RESIDUE: Fp<3, M> = Fp::new(2);
 }
 // 1 + i generates the multiplicative group of GF(9), so it has no root there.
-struct EightyOne<M>(PhantomData<M>);
+pub(super) struct EightyOne<M>(PhantomData<M>);
 impl<M: ResourceMarker> ExtConfig for EightyOne<M> {
     type BaseField = QuadraticExt<Nine<M>>;
     const NON_RESIDUE: Self::BaseField = QuadraticExt::new(Fp::new(1), Fp::new(1));
 }
 // x³ + 2x + 1 has no root in GF(3).
-struct TwentySeven<M>(PhantomData<M>);
+pub(super) struct TwentySeven<M>(PhantomData<M>);
 impl<M: ResourceMarker> ConstQuotientConfig<3> for TwentySeven<M> {
     type BaseField = Fp<3, M>;
     const MODULUS: [Fp<3, M>; 3] = [Fp::new(1), Fp::new(2), Fp::new(0)];
 }
 // GF(16) by x⁴ + x + 1, then y² + y + x³: x³ has absolute trace one.
 type Sixteen<M> = Wide<WordConfig<4, 3>, M>;
-struct TwoFiftySix<M>(PhantomData<M>);
+pub(super) struct TwoFiftySix<M>(PhantomData<M>);
 impl<M: ResourceMarker> ConstQuotientConfig<2> for TwoFiftySix<M> {
     type BaseField = Sixteen<M>;
     const MODULUS: [Sixteen<M>; 2] = [Wide::from_words([8]), Wide::from_words([1])];
@@ -181,7 +181,7 @@ fn runtime<F: FieldIdentity>(zero: F, modulus: Vec<F>) -> QuotientElement<F> {
         .one_like()
 }
 
-struct RuntimeQuotient;
+pub(super) struct RuntimeQuotient;
 impl Carrier for RuntimeQuotient {
     type Element<M: ResourceMarker> = QuotientElement<Fp<3, M>>;
     const LEVELS: usize = 1;
@@ -209,7 +209,7 @@ impl Carrier for RuntimeNested {
     }
 }
 
-struct RuntimeBinary;
+pub(super) struct RuntimeBinary;
 impl Carrier for RuntimeBinary {
     type Element<M: ResourceMarker> = QuotientElement<Gf2mElement>;
     const LEVELS: usize = 1;
@@ -221,7 +221,7 @@ impl Carrier for RuntimeBinary {
 }
 
 /// The element whose canonical base-`p` index is `index`, in the field of `one`.
-fn element<F: FiniteField>(one: &F, mut index: u64) -> F {
+pub(super) fn element<F: FiniteField>(one: &F, mut index: u64) -> F {
     let codec = one.presentation_coordinates().unwrap();
     let digits: Vec<_> = (0..codec.degree())
         .map(|_| {
@@ -235,7 +235,7 @@ fn element<F: FiniteField>(one: &F, mut index: u64) -> F {
     value
 }
 
-fn code<F: FiniteField>(value: &F) -> u64 {
+pub(super) fn code<F: FiniteField>(value: &F) -> u64 {
     let codec = value.presentation_coordinates().unwrap();
     codec.encode_u16_unchecked(value).unwrap().into()
 }

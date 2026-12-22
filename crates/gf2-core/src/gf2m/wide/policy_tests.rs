@@ -118,7 +118,6 @@ mod support {
 }
 
 support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
-    use crate::field::packed_powers::TABLE_REQUESTS;
     use crate::field::ConstField;
     use crate::gfpn::quotient::ConstGf125;
     use crate::reference::SparseProduct;
@@ -134,16 +133,16 @@ support::fresh_tuning_test!(forced_sparse_tables_respect_opt_out, {
 
     // One product is below automatic table amortization, even for an eligible field.
     let control = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, ConstGf125::one())]);
-    TABLE_REQUESTS.take();
+    take_table_observations();
     assert_eq!(routes.on(&control).matmul(&control), control);
-    assert!(TABLE_REQUESTS.take() > 0);
+    let counts = take_table_observations();
+    assert!(counts[TableKind::PackedPowers].published > 0);
 
     DefaultWide::<Poly11b>::one().prepare_resources();
     take_table_observations();
     let x = Plain::<Poly11b>::from_u64(0x80);
     let a = SparseFieldMatrix::from_triplets(1, 1, [(0, 0, x)]);
     assert_eq!(routes.on(&a).matmul(&a).get(0, 0), x * x);
-    assert_eq!(TABLE_REQUESTS.take(), 0);
     assert_no_tables();
 });
 

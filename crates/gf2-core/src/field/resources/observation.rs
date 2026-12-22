@@ -18,8 +18,19 @@ pub enum TableKind {
     SmallPrime,
     /// Shared inverse table of a prime between 251 and 2^16.
     MediumInverse,
-    /// Packed powers of an extension presentation.
+    /// Packed powers of an extension presentation. A local request reads the
+    /// reference an elimination workspace holds.
     PackedPowers,
+    /// Logarithms of a sparse matrix's entries.
+    MatrixLogs,
+    /// Split polynomials of a sparse matrix's entries.
+    Convolution,
+    /// Split polynomials of a tower matrix in flat coordinates.
+    TowerConvolution,
+    /// Decoded generator powers of one sparse product.
+    DecodedPowers,
+    /// Operand logarithms of a dense packed update.
+    UpdateLogs,
 }
 
 /// Observations for one kind of optional table.
@@ -37,7 +48,7 @@ pub struct TableCounts {
     pub lock: usize,
 }
 
-const KINDS: usize = TableKind::PackedPowers as usize + 1;
+const KINDS: usize = TableKind::UpdateLogs as usize + 1;
 
 /// Per-kind observations, summed across participating tasks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

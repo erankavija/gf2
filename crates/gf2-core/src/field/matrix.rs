@@ -9,6 +9,8 @@ use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
 use std::slice::from_ref;
 
+#[cfg(test)]
+use crate::field::resources::TableKind;
 use crate::field::resources::{
     mixed_slices, rebind_all, representatives, resolved_get, PolicyWitness,
 };
@@ -2955,13 +2957,16 @@ fn packed_sub_product_with<F: FiniteField>(
     codec: impl super::packed_powers::PowerCoordinates<F>,
 ) -> Option<()> {
     let sample = &a.row_slice(0)[0];
-    // A type-keyed workspace identifies the presentation only for static fields.
+    // The type names one presentation only for static fields.
     let mut local_logs = Default::default();
     let local_tables;
     let (tables, logs) = match buffers {
         Some(buffers) if F::zero_hint().is_some() => {
             if buffers.powers.is_none() {
                 buffers.powers = codec.tables();
+            } else {
+                #[cfg(test)]
+                TableKind::PackedPowers.record(|counts| counts.local += 1);
             }
             (buffers.powers.as_deref()?, &mut buffers.logs)
         }
@@ -2983,6 +2988,12 @@ fn packed_sub_product_with<F: FiniteField>(
     }
     // Local vectors keep their lengths in registers across the pushes.
     let [mut left, mut right] = std::mem::take(logs);
+    #[cfg(test)]
+    TableKind::UpdateLogs.record(|counts| {
+        let fits = left.capacity() >= a.rows() * k && right.capacity() >= b.cols() * k;
+        counts.local += usize::from(fits);
+        counts.build += usize::from(!fits);
+    });
     let logged = (|| {
         left.clear();
         left.reserve(a.rows() * k);
@@ -3039,6 +3050,8 @@ pub(super) struct UpdateBuffers<F: FiniteField> {
     packed: [Vec<u16>; 2],
     #[cfg(not(verify_lean))]
     logs: [Vec<u32>; 2],
+    /// The admitted table of the running elimination's field, read by its
+    /// pivots and packed updates. Kept between calls for static fields.
     #[cfg(not(verify_lean))]
     pub(super) powers: Option<std::sync::Arc<super::packed_powers::PackedPowers>>,
 }
@@ -3059,9 +3072,31 @@ impl<F: FiniteField> Default for UpdateBuffers<F> {
 }
 
 impl<F: FiniteField> UpdateBuffers<F> {
+    /// Obtains the packed powers of `sample`'s field where its policy admits
+    /// them, so that admission alone selects the pivot inversion of the
+    /// elimination about to run.
+    #[cfg(not(verify_lean))]
+    pub(super) fn bind_powers(&mut self, sample: &F) {
+        use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
+
+        if F::zero_hint().is_some() && self.powers.is_some() {
+            return;
+        }
+        self.powers = coordinates(sample)
+            .and_then(|choice| with_coordinates!(choice, |codec| codec.tables()));
+    }
+
+    /// Releases what only the finished call's field identifies.
+    #[cfg(not(verify_lean))]
+    pub(super) fn unbind_powers(&mut self) {
+        if F::zero_hint().is_none() {
+            self.powers = None;
+        }
+    }
+
+    /// Retained buffer capacity. The powers belong to their field.
     #[cfg(not(verify_lean))]
     pub(super) fn idle_bytes(&mut self) -> usize {
-        use super::panel_gemm::RetainedWorkspace;
         self.left.clear();
         self.product.clear();
         self.transpose.idle_bytes()
@@ -3069,7 +3104,6 @@ impl<F: FiniteField> UpdateBuffers<F> {
             + self.product.capacity() * size_of::<F>()
             + self.packed.iter().map(Vec::capacity).sum::<usize>() * size_of::<u16>()
             + self.logs.iter().map(Vec::capacity).sum::<usize>() * size_of::<u32>()
-            + self.powers.idle_buffer_bytes()
     }
 }
 
