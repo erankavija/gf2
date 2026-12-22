@@ -174,11 +174,12 @@ whose rows name their log lines, with 95% Wilson score intervals.
 
 ### Fixed-wave diagnostics
 
-`fixed-wave-cost.sh` runs the diagnostics for @/issue/f768c925 under
-`dev/scripts/ccx1-bench-flock.sh`. It reads recorded bundles from
-`GF2_LDPC_INPUT_ROOT` and writes `execution.jsonl` under
-`target/aff3ct-ldpc-gaps/fixed-wave-cost/`. `fixed-wave-cost --indication OUT_DIR`
-selects the shorter indication settings and a separate output directory.
+`fixed-wave-cost.sh` runs the diagnostics for @/issue/f768c925, pinned through
+`dev/scripts/bench-pin.sh`; a stated result needs a quiet host, which the caller
+arranges. It reads recorded bundles from `GF2_LDPC_INPUT_ROOT` and writes
+`execution.jsonl` under `target/aff3ct-ldpc-gaps/fixed-wave-cost/`. The binary
+takes `--window OUT_DIR` for the stated configuration, as the script passes, or
+`--indication OUT_DIR` for the shorter indication settings.
 
 One pinned worker times three arms in rotating order on the same recorded
 frames. The arms use recorded order, a retrospective grouping by observed
@@ -199,12 +200,12 @@ refuses a different run identity or configuration.
 ### Fixed waves against immediate refill
 
 `refill-cost.sh OUT_DIR` runs the complete-call comparison for
-@/issue/f768c925 under `dev/scripts/ccx1-bench-flock.sh`. It reads the
-recorded bundle directories from `GF2_LDPC_BUNDLES` and writes
-`execution.jsonl` to `OUT_DIR`. `refill-cost --indication OUT_DIR` runs fewer
-pairs outside a window and labels every line an indication; without the flag
-the binary refuses to time unless `GF2_BENCH_WINDOW=1` and the benchmark lock
-is inherited.
+@/issue/f768c925, pinned through `dev/scripts/bench-pin.sh`; a stated result
+needs a quiet host, which the caller arranges. It reads the recorded bundle
+directories from `GF2_LDPC_BUNDLES` and writes `execution.jsonl` to `OUT_DIR`.
+The binary takes `--window OUT_DIR` for the stated configuration, as the script
+passes, or `--indication OUT_DIR`, which runs fewer pairs and labels every line
+an indication.
 
 One pinned worker times complete calls over each bundle's frames: the
 production lane batch decoder, and a packed worker with the same kernels that

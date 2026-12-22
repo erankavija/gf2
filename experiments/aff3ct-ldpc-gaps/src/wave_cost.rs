@@ -133,12 +133,12 @@ pub struct WaveCostConfig {
     /// Two-sided error rate of the bootstrap intervals.
     pub alpha: f64,
     pub seed: u64,
-    /// An indication runs outside the benchmark window and states no result.
+    /// An indication states no result.
     pub indication: bool,
 }
 
 impl WaveCostConfig {
-    /// The benchmark-window configuration: the story's recorded operating
+    /// The stated-result configuration: the story's recorded operating
     /// points of DVB-T2 normal rate 1/2 and NR BG1 lifting 384, flooding
     /// normalized min-sum 0.75 with syndrome stopping at cap 50.
     #[must_use]

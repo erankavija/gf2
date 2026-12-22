@@ -72,12 +72,12 @@ pub struct RefillCostConfig {
     /// Root of the order and resampling seeds; the recorded inputs keep
     /// their own seed.
     pub seed: u64,
-    /// An indication runs outside the benchmark window and states no result.
+    /// An indication states no result.
     pub indication: bool,
 }
 
 impl RefillCostConfig {
-    /// The benchmark-window configuration on the recorded operating points of
+    /// The stated-result configuration on the recorded operating points of
     /// `@/issue/c077a88b`: DVB-T2 normal rate 1/2 at $E_s/N_0 = -1.2$ dB and
     /// NR BG1 lifting 384 at $-4.3$ dB, flooding normalized min-sum 0.75,
     /// syndrome stopping, cap 50.
