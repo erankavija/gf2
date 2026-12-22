@@ -7,6 +7,8 @@
 //! input, so each of the first `N/2` pivots of first-nonzero elimination
 //! swaps a row from the top half below. Its rows read `swap-heavy` in place
 //! of `uniform`.
+//! A smoke run of `trtri-upper` or `trtri-lower` prints the operand and exits
+//! with status 4 if the result is wrong.
 
 #[path = "common/d37.rs"]
 mod d37;
@@ -19,8 +21,10 @@ use gf2_core::bench_seed::{
     fp_matrix_from_seed, fp_vec_from_seed, gf2m_wide_1_matrix_from_seed, gf2m_wide_1_vec_from_seed,
     splitmix64,
 };
+use gf2_core::field::expr::Evaluate;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
-use gf2_core::field::{FieldVec, FiniteField};
+use gf2_core::field::triangular::{trmm_upper, trsm_upper, trtri_lower, trtri_upper, trtrm};
+use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
 use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
@@ -28,8 +32,13 @@ use gf2_core::matrix::BitMatrix;
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 /// The native drivers draw the second product operand from this seed salt.
 const PRODUCT_SALT: u64 = 0x1111_1111_1111_1111;
+/// Element operations per call of a vector cell, which repeats its operation
+/// to keep the timer cost negligible.
+const VECTOR_WORK: usize = 1 << 16;
+/// Exit status of a smoke run whose triangular inverse is wrong.
+const WRONG_INVERSE: u8 = 4;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
     Pluq,
     Ref,
@@ -42,6 +51,24 @@ enum Operation {
     Fgemm,
     /// Builds and drops the input matrix; valid only with `GF2_DENSE_COMPARE_GF256=1`.
     Construct,
+    TrtriUpper,
+    TrtriLower,
+    TrsmUpper,
+    TrmmUpper,
+    Trtrm,
+    Dot,
+    Axpy,
+    /// Inverts each entry of a vector.
+    Inverse,
+    PolyMul,
+    /// Divides `2n` coefficients by `n`.
+    PolyDivrem,
+    /// The lazy expression `A * B + A`.
+    MulAdd,
+    /// The lazy expression `A + A * B`.
+    AddMul,
+    /// The lazy expression `A * alpha + B * beta`.
+    Combine,
 }
 
 impl Operation {
@@ -57,6 +84,99 @@ impl Operation {
             "minpoly" => Some(Self::Minpoly),
             "fgemm" => Some(Self::Fgemm),
             "construct" => Some(Self::Construct),
+            "trtri-upper" => Some(Self::TrtriUpper),
+            "trtri-lower" => Some(Self::TrtriLower),
+            "trsm-upper" => Some(Self::TrsmUpper),
+            "trmm-upper" => Some(Self::TrmmUpper),
+            "trtrm" => Some(Self::Trtrm),
+            "dot" => Some(Self::Dot),
+            "axpy" => Some(Self::Axpy),
+            "inverse" => Some(Self::Inverse),
+            "poly-mul" => Some(Self::PolyMul),
+            "poly-divrem" => Some(Self::PolyDivrem),
+            "mul-add" => Some(Self::MulAdd),
+            "add-mul" => Some(Self::AddMul),
+            "combine" => Some(Self::Combine),
+            _ => None,
+        }
+    }
+
+    fn is_triangular_inverse(self) -> bool {
+        matches!(self, Self::TrtriUpper | Self::TrtriLower)
+    }
+
+    /// Whether a cell exists only under `--d37`, apart from the smoke run of
+    /// a triangular inverse.
+    fn guard_only(self) -> bool {
+        !matches!(
+            self,
+            Self::Pluq
+                | Self::Ref
+                | Self::Rref
+                | Self::RrefWithTransform
+                | Self::Invert
+                | Self::Solve
+                | Self::Charpoly
+                | Self::Minpoly
+                | Self::Fgemm
+                | Self::Construct
+        )
+    }
+
+    fn guard_accepts(self, field: &str) -> bool {
+        match field {
+            "runtime-0x11d" => matches!(
+                self,
+                Self::TrsmUpper
+                    | Self::TrmmUpper
+                    | Self::Trtrm
+                    | Self::Dot
+                    | Self::Axpy
+                    | Self::PolyMul
+                    | Self::PolyDivrem
+                    | Self::MulAdd
+                    | Self::AddMul
+                    | Self::Combine
+            ),
+            "byte-0x11d" => matches!(
+                self,
+                Self::Pluq | Self::Rref | Self::Solve | Self::PolyMul | Self::Inverse
+            ),
+            "0x11d" => matches!(
+                self,
+                Self::Pluq | Self::Rref | Self::Invert | Self::TrtriUpper | Self::TrtriLower
+            ),
+            _ if field.parse::<u64>().is_err() => false,
+            _ => matches!(
+                self,
+                Self::Pluq
+                    | Self::Rref
+                    | Self::Invert
+                    | Self::Fgemm
+                    | Self::TrtriUpper
+                    | Self::TrtriLower
+                    | Self::MulAdd
+                    | Self::AddMul
+                    | Self::Combine
+            ),
+        }
+    }
+
+    /// The salt of the second operand's seed.
+    fn second_operand(self) -> Option<u64> {
+        match self {
+            Self::Solve => Some(RHS_SALT),
+            Self::Fgemm
+            | Self::TrsmUpper
+            | Self::TrmmUpper
+            | Self::Trtrm
+            | Self::Dot
+            | Self::Axpy
+            | Self::PolyMul
+            | Self::PolyDivrem
+            | Self::MulAdd
+            | Self::AddMul
+            | Self::Combine => Some(PRODUCT_SALT),
             _ => None,
         }
     }
@@ -92,7 +212,87 @@ fn dump_matrix<F: FiniteField>(matrix: &FieldMatrix<F>, residue: impl Fn(F) -> u
     }));
 }
 
+fn zeros_to_one<F: FiniteField>(
+    matrix: &mut FieldMatrix<F>,
+    selected: impl Fn(usize, usize) -> bool,
+) {
+    let one = matrix.get(0, 0).one_like();
+    for row in 0..matrix.rows() {
+        for (col, value) in matrix.row_mut(row).iter_mut().enumerate() {
+            if selected(row, col) && value.is_zero() {
+                *value = one.clone();
+            }
+        }
+    }
+}
+
+/// The first entry that is neither zero nor one.
+fn scalar<F: FiniteField>(entries: &[F]) -> F {
+    let nontrivial = entries.iter().find(|x| !x.is_zero() && !x.is_one());
+    nontrivial.expect("a nontrivial entry").clone()
+}
+
 impl Cell<'_> {
+    /// Fills every zero on the diagonal and opposite the inverted triangle, so
+    /// that an inverse reading those opposite entries gives a wrong result.
+    fn triangular_inverse_operand<F: FiniteField>(&self, matrix: &mut FieldMatrix<F>) {
+        match self.operation {
+            Operation::TrtriUpper => zeros_to_one(matrix, |row, col| row >= col),
+            _ => zeros_to_one(matrix, |row, col| row <= col),
+        }
+    }
+
+    /// Clones the operand now and inverts the clone when called.
+    fn triangular_inverse<F: FiniteField>(
+        &self,
+        source: &FieldMatrix<F>,
+    ) -> impl FnOnce() -> Option<FieldMatrix<F>> {
+        let mut inverse = source.clone();
+        let upper = self.operation == Operation::TrtriUpper;
+        move || {
+            if upper {
+                trtri_upper(inverse.submat_mut(.., ..));
+            } else {
+                trtri_lower(inverse.submat_mut(.., ..));
+            }
+            Some(inverse)
+        }
+    }
+
+    /// Checks two consecutive calls against the inverse of the clean triangle.
+    fn check_triangular_inverse<F: FiniteField>(&self, source: &FieldMatrix<F>) -> ExitCode {
+        let upper = self.operation == Operation::TrtriUpper;
+        let inside = |row: usize, col: usize| if upper { row <= col } else { row >= col };
+        let (zero, one) = (source.get(0, 0).zero_like(), source.get(0, 0).one_like());
+        let cells = || (0..self.order).flat_map(|row| (0..self.order).map(move |col| (row, col)));
+        let clean = |matrix: &FieldMatrix<F>| {
+            let mut triangle = matrix.clone();
+            for (row, col) in cells().filter(|&(row, col)| !inside(row, col)) {
+                triangle.set(row, col, zero.clone());
+            }
+            triangle
+        };
+        let correct = (0..2).all(|_| {
+            let inverse = self.triangular_inverse(source)().expect("inverse");
+            let product = gemm(&clean(source), &clean(&inverse));
+            cells().all(|(row, col)| {
+                product.get(row, col)
+                    == if row == col {
+                        one.clone()
+                    } else {
+                        zero.clone()
+                    }
+                    && (inside(row, col) || inverse.get(row, col) == source.get(row, col))
+            })
+        });
+        if correct {
+            ExitCode::SUCCESS
+        } else {
+            eprintln!("result differs from the inverse of the clean triangle");
+            ExitCode::from(WRONG_INVERSE)
+        }
+    }
+
     fn measure<T>(
         &self,
         label: &str,
@@ -157,10 +357,15 @@ impl Cell<'_> {
     fn field<F: FiniteField>(
         &self,
         label: &str,
-        matrix: FieldMatrix<F>,
+        mut matrix: FieldMatrix<F>,
         fill_vector: impl Fn(usize, u64) -> FieldVec<F>,
         residue: impl Fn(F) -> u64 + Copy,
     ) -> ExitCode {
+        if self.operation.is_triangular_inverse() {
+            self.triangular_inverse_operand(&mut matrix);
+            dump_matrix(&matrix, residue);
+            return self.check_triangular_inverse(&matrix);
+        }
         if self.smoke {
             dump_matrix(&matrix, residue);
         }
@@ -247,7 +452,7 @@ impl Cell<'_> {
                 },
                 |poly, _| dump(poly.iter().cloned().map(residue)),
             ),
-            Operation::Fgemm | Operation::Construct => usage(),
+            _ => usage(),
         }
     }
 
@@ -269,38 +474,156 @@ impl Cell<'_> {
         )
     }
 
+    /// `fill` takes the rows, the columns and the seed. In-place operations
+    /// consume a clone made before the timer starts.
     fn guard<F: FiniteField>(
         &self,
         request: d37::Request,
         carrier: &str,
-        fill: impl Fn(u64) -> FieldMatrix<F>,
+        fill: impl Fn(usize, usize, u64) -> FieldMatrix<F>,
     ) -> ExitCode {
-        let seed_b = matches!(self.operation, Operation::Fgemm).then_some(self.seed ^ PRODUCT_SALT);
+        let n = self.order;
+        let seed_b = self.operation.second_operand().map(|salt| self.seed ^ salt);
         let inputs = serde_json::json!({
-            "selector": self.token, "carrier": carrier, "shape": ([self.order; 3]),
+            "selector": self.token, "carrier": carrier, "shape": ([n; 3]),
             "seed_a": self.seed, "seed_b": seed_b,
         });
-        request.run(
-            inputs,
-            || (fill(self.seed), seed_b.map(fill)),
-            |(a, b)| match self.operation {
-                Operation::Pluq => {
-                    let input = a.clone();
-                    d37::timed(|| Some(input.ple()))
-                }
-                Operation::Rref => d37::timed(|| Some(a.rref())),
-                Operation::Invert => d37::timed(|| a.inv()),
-                Operation::Fgemm => d37::timed(|| Some(gemm(a, b.as_ref().unwrap()))),
-                _ => unreachable!(),
-            },
-        )
+        let vector = |len, seed| FieldVec::from(fill(1, len, seed).row(0).to_vec());
+        match self.operation {
+            Operation::Solve => request.run(
+                inputs,
+                || (fill(n, n, self.seed), vector(n, seed_b.unwrap())),
+                |(a, rhs)| d37::timed(|| a.solve(rhs)),
+            ),
+            Operation::Dot | Operation::Axpy => request.run(
+                inputs,
+                || (vector(n, self.seed), vector(n, seed_b.unwrap())),
+                |(x, y)| {
+                    let repeats = VECTOR_WORK / n;
+                    if self.operation == Operation::Dot {
+                        return d37::timed(|| {
+                            for _ in 0..repeats {
+                                black_box(black_box(x).dot_product(black_box(y)));
+                            }
+                            Some(())
+                        });
+                    }
+                    let factor = scalar(x.as_slice());
+                    let mut sum = y.clone();
+                    d37::timed(|| {
+                        for _ in 0..repeats {
+                            black_box(&mut sum).axpy(&factor, black_box(x));
+                        }
+                        Some(sum)
+                    })
+                },
+            ),
+            Operation::Inverse => request.run(
+                inputs,
+                || {
+                    let mut entries = fill(1, n, self.seed);
+                    zeros_to_one(&mut entries, |_, _| true);
+                    entries
+                },
+                |entries| {
+                    d37::timed(|| {
+                        for _ in 0..VECTOR_WORK / n {
+                            for value in entries.row(0).iter() {
+                                black_box(black_box(value).inv());
+                            }
+                        }
+                        Some(())
+                    })
+                },
+            ),
+            Operation::PolyMul | Operation::PolyDivrem => request.run(
+                inputs,
+                || {
+                    let poly = |len, seed| {
+                        let mut coefficients = fill(1, len, seed);
+                        zeros_to_one(&mut coefficients, |_, col| col + 1 == len);
+                        FieldPoly::new(coefficients.row(0).to_vec())
+                    };
+                    let len = match self.operation {
+                        Operation::PolyDivrem => 2 * n,
+                        _ => n,
+                    };
+                    (poly(len, self.seed), poly(n, seed_b.unwrap()))
+                },
+                |(a, b)| match self.operation {
+                    Operation::PolyDivrem => d37::timed(|| Some(a.div_rem(b))),
+                    _ => d37::timed(|| Some(a * b)),
+                },
+            ),
+            _ => request.run(
+                inputs,
+                || {
+                    let mut a = fill(n, n, self.seed);
+                    let mut b = seed_b.map(|seed| fill(n, n, seed));
+                    match self.operation {
+                        Operation::TrtriUpper | Operation::TrtriLower => {
+                            self.triangular_inverse_operand(&mut a);
+                        }
+                        Operation::TrsmUpper | Operation::TrmmUpper => {
+                            zeros_to_one(&mut a, |row, col| row == col);
+                        }
+                        Operation::Trtrm => {
+                            // `trtrm` requires zeros above the diagonal of L.
+                            let lower = b.as_mut().unwrap();
+                            let zero = lower.get(0, 0).zero_like();
+                            for row in 0..n {
+                                lower.row_mut(row)[row + 1..].fill(zero.clone());
+                            }
+                        }
+                        _ => {}
+                    }
+                    (a, b)
+                },
+                |(a, b)| match self.operation {
+                    Operation::Pluq => {
+                        let input = a.clone();
+                        d37::timed(|| Some(input.ple()))
+                    }
+                    Operation::Rref => d37::timed(|| Some(a.rref())),
+                    Operation::Invert => d37::timed(|| a.inv()),
+                    Operation::Fgemm => d37::timed(|| Some(gemm(a, b.as_ref().unwrap()))),
+                    Operation::TrtriUpper | Operation::TrtriLower => {
+                        d37::timed(self.triangular_inverse(a))
+                    }
+                    Operation::TrsmUpper | Operation::TrmmUpper | Operation::Trtrm => {
+                        let mut out = b.as_ref().unwrap().clone();
+                        d37::timed(|| {
+                            let (a, view) = (a.submat(.., ..), out.submat_mut(.., ..));
+                            match self.operation {
+                                Operation::TrsmUpper => trsm_upper(a, view),
+                                Operation::TrmmUpper => trmm_upper(a, view),
+                                _ => trtrm(view, a),
+                            }
+                            Some(out)
+                        })
+                    }
+                    Operation::MulAdd | Operation::AddMul | Operation::Combine => {
+                        let b = b.as_ref().unwrap();
+                        let (alpha, beta) = (scalar(a.row(0)), scalar(b.row(0)));
+                        let mut out = a.clone();
+                        d37::timed(|| {
+                            match self.operation {
+                                Operation::MulAdd => (a * b + a).evaluate_into(&mut out),
+                                Operation::AddMul => (a + a * b).evaluate_into(&mut out),
+                                _ => (a * alpha + b * beta).evaluate_into(&mut out),
+                            }
+                            Some(out)
+                        })
+                    }
+                    _ => unreachable!(),
+                },
+            ),
+        }
     }
 
     fn prime<const P: u64>(&self, label: &str) -> ExitCode {
         if let Some(request) = self.guard {
-            return self.guard(request, &format!("Fp<{P}>"), |seed| {
-                fp_matrix_from_seed::<P>(self.order, self.order, seed)
-            });
+            return self.guard(request, &format!("Fp<{P}>"), fp_matrix_from_seed::<P>);
         }
         if matches!(self.operation, Operation::Fgemm) {
             return self.product(
@@ -326,9 +649,12 @@ impl Cell<'_> {
                 .map(|_| Gf2mByte::<C>::new(splitmix64(&mut seed) as u8))
                 .collect()
         };
-        let matrix = |seed| {
-            FieldMatrix::from_row_major(self.order, self.order, fill(self.order * self.order, seed))
-        };
+        let matrix =
+            |rows, cols, seed| FieldMatrix::from_row_major(rows, cols, fill(rows * cols, seed));
+        if let Some(request) = self.guard {
+            return self.guard(request, "Gf2mByte<Poly11d>", matrix);
+        }
+        let matrix = |seed| matrix(self.order, self.order, seed);
         let residue = |v: Gf2mByte<C>| u64::from(v.value());
         let a = matrix(self.seed);
         if matches!(self.operation, Operation::Fgemm) {
@@ -339,9 +665,11 @@ impl Cell<'_> {
 
     fn extension<C: Gf2mWideConfig<1>>(&self, label: &str) -> ExitCode {
         if let Some(request) = self.guard {
-            return self.guard(request, "Gf2mWide<1,Poly11d>", |seed| {
-                gf2m_wide_1_matrix_from_seed::<C>(self.order, self.order, seed)
-            });
+            return self.guard(
+                request,
+                "Gf2mWide<1,Poly11d>",
+                gf2m_wide_1_matrix_from_seed::<C>,
+            );
         }
         self.field(
             label,
@@ -349,6 +677,16 @@ impl Cell<'_> {
             gf2m_wide_1_vec_from_seed::<C>,
             |value| value.words()[0],
         )
+    }
+
+    fn runtime_extension(&self, request: d37::Request) -> ExitCode {
+        let field = Gf2mField::new(8, 0x11d);
+        self.guard(request, "Gf2mField<0x11d>", |rows, cols, mut seed| {
+            let entries = (0..rows * cols)
+                .map(|_| field.element(u64::from(splitmix64(&mut seed) as u8)))
+                .collect();
+            FieldMatrix::from_row_major(rows, cols, entries)
+        })
     }
 
     fn compare_gf256(&self) -> ExitCode {
@@ -509,35 +847,44 @@ fn main() -> ExitCode {
     if !matches!(mode.as_str(), "--dense-cell" | "--dense-smoke") || flag != "--seed" {
         return usage();
     }
-    if guard.is_some()
-        && (mode != "--dense-cell"
-            || !matches!(token.as_str(), "pluq" | "rref" | "invert" | "fgemm")
-            || (field.starts_with("0x") && (field != "0x11d" || token == "fgemm")))
-    {
-        return usage();
-    }
-    let binary = field.strip_prefix("0x");
-    let (Some(operation), Ok(field), Ok(order @ 1..=4096), Ok(seed)) = (
+    let carrier = field.split_once('-');
+    let modulus = carrier.map_or(field.as_str(), |(_, modulus)| modulus);
+    let binary = modulus.strip_prefix("0x");
+    let smoke = mode == "--dense-smoke";
+    let (Some(operation), Ok(modulus), Ok(order @ 1..=4096), Ok(seed)) = (
         Operation::parse(token),
-        binary.map_or_else(|| field.parse::<u64>(), |hex| u64::from_str_radix(hex, 16)),
+        binary.map_or_else(
+            || modulus.parse::<u64>(),
+            |hex| u64::from_str_radix(hex, 16),
+        ),
         order.parse(),
         seed.parse(),
     ) else {
         return usage();
     };
+    let accepted = match guard {
+        Some(_) => !smoke && operation.guard_accepts(field),
+        None => {
+            carrier.is_none()
+                && (!operation.guard_only() || (smoke && operation.is_triangular_inverse()))
+        }
+    };
+    if !accepted {
+        return usage();
+    }
     let cell = Cell {
         operation,
         token,
         order,
         seed,
-        smoke: mode == "--dense-smoke",
+        smoke,
         timed_drops: false,
         swap_heavy: std::env::var("GF2_DENSE_SWAP_HEAVY").as_deref() == Ok("1"),
         guard,
     };
     macro_rules! comparison_primes {
         ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
-            $(if field == $p { return cell.prime::<$p>($label); })*
+            $(if modulus == $p { return cell.prime::<$p>($label); })*
         }};
     }
     if binary.is_none() {
@@ -546,7 +893,14 @@ fn main() -> ExitCode {
             return usage();
         }
     }
-    match field {
+    if let (Some(request), Some((carrier, _))) = (guard, carrier) {
+        return if carrier == "runtime" {
+            cell.runtime_extension(request)
+        } else {
+            cell.byte_extension::<Poly11d>("GF(2^8)")
+        };
+    }
+    match modulus {
         2 => cell.binary(),
         0x13 => cell.byte_extension::<BinaryModulus<4, 0x3>>("GF(2^4)"),
         0x11d

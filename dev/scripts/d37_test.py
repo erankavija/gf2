@@ -427,6 +427,37 @@ DENSE_INVERSE = ("fieldmatrix_dense\t--dense-cell invert 0x11d 64 --seed 1264843
                  "Gf2mWide<1,Poly11d>\t12648430\t-\tone-core\tuniform")
 DENSE_M31 = ("fieldmatrix_gemm\t--test ^gemm/Fp_M31/Fp_M31/16$\tFp_M31\t"
              "14998965907096525217\t13522574482209246213\tcore-set\tsquare")
+TRTRI_OPERATIONS = ("trtri-upper", "trtri-lower")
+TRTRI_FIELDS = {"7": "Fp<7>", "2147483647": "Fp<2147483647>", "0x11d": "Gf2mWide<1,Poly11d>"}
+PRODUCT_SALT = 0x1111_1111_1111_1111
+RHS_SALT = 0xDEAD_BEEF_CAFE_BABE
+
+
+def dense_row(operation, field, carrier, order, seed=1, salt=None):
+    second = "-" if salt is None else seed ^ salt
+    return (f"fieldmatrix_dense\t--dense-cell {operation} {field} {order} --seed {seed}\t"
+            f"{carrier}\t{seed}\t{second}\tone-core\tuniform")
+
+
+RUNTIME = "runtime-0x11d", "Gf2mField<0x11d>"
+BYTE = "byte-0x11d", "Gf2mByte<Poly11d>"
+# Triangular, runtime, byte and lazy-expression cells of the integrated guard.
+DENSE_OPERATIONS = [
+    *(dense_row(op, field, carrier, n) for op in TRTRI_OPERATIONS
+      for field, carrier in TRTRI_FIELDS.items() for n in (64, 256)),
+    dense_row("invert", "7", "Fp<7>", 12),
+    dense_row("invert", "0x11d", TRTRI_FIELDS["0x11d"], 12),
+    *(dense_row(op, *RUNTIME, n, salt=PRODUCT_SALT)
+      for op in ("trsm-upper", "trmm-upper", "trtrm") for n in (16, 64)),
+    *(dense_row(op, *RUNTIME, n, salt=PRODUCT_SALT) for op in ("dot", "axpy") for n in (64, 4096)),
+    *(dense_row(op, *RUNTIME, 256, salt=PRODUCT_SALT) for op in ("poly-mul", "poly-divrem")),
+    dense_row("poly-mul", *BYTE, 256, salt=PRODUCT_SALT),
+    dense_row("inverse", *BYTE, 4096),
+    *(dense_row(op, *BYTE, n) for op in ("pluq", "rref") for n in (64, 256)),
+    *(dense_row("solve", *BYTE, n, salt=RHS_SALT) for n in (64, 256)),
+    *(dense_row(op, field, carrier, 64, salt=PRODUCT_SALT)
+      for op in ("mul-add", "add-mul", "combine") for field, carrier in (("7", "Fp<7>"), RUNTIME)),
+]
 
 
 class WitnessRun(unittest.TestCase):
@@ -487,10 +518,28 @@ class WitnessRun(unittest.TestCase):
         a, b = d37.units(self.units)
         self.assertEqual(a, a.twin)
         self.assertEqual(b.twin.key, "b one-core-tower")
+        self.units.write_text("a core-set-runtime\na one-core-runtime")
+        core, one = d37.units(self.units)
+        self.assertEqual(core.twin, one)
+        for unit in (core, one):
+            self.assertEqual(unit.command(Path("arm"), "fx", "out", 1, 1)[-2:],
+                             ["--carrier", "runtime"])
+        self.assertNotIn("--carrier", a.command(Path("arm"), "fx", "out", 1, 1))
+        for budget in ("runtime", "one-core-flat", "core-set-", "one-core-runtime-tower"):
+            with self.subTest(budget=budget), self.assertRaises(ValueError):
+                d37.GfpnCompare.parse(f"a {budget}")
         self.witnesses()
         (d37.arm_path(self.arms, "tip", 6) / d37.ARM).write_text("replacement")
         with self.assertRaisesRegex(ValueError, "digests"):
             self.run_count()
+
+    def test_guard_offgrid_list_extends_the_default(self):
+        folder = d37.ROOT / "experiments/gfpn-compare"
+        default, guard = (json.loads((folder / name).read_text())
+                          for name in ("offgrid.json", "offgrid-guard.json"))
+        self.assertEqual(guard[:len(default)], default)
+        self.assertEqual([(field["p"], len(field["modulus"]) - 1) for field in guard[len(default):]],
+                         [(2, 4), (2, 7), (2, 8)])
 
     def test_timed_logs_sample_times(self):
         class FakeClock:
@@ -574,6 +623,22 @@ class WitnessRun(unittest.TestCase):
             self.units.write_text(bad)
             with self.subTest(row=bad), self.assertRaises(ValueError):
                 d37.units(self.units, "dense")
+
+    def test_dense_operation_field_pairs(self):
+        self.units.write_text("\n".join(DENSE_OPERATIONS))
+        self.assertEqual([u.key for u in d37.units(self.units, "dense")], DENSE_OPERATIONS)
+        for operation, field, salted in (
+                ("trtri-upper", "0x11d", True), ("trtri-lower", "byte-0x11d", False),
+                ("trsm-upper", "7", True), ("trsm-upper", "runtime-0x11d", False),
+                ("dot", "byte-0x11d", True), ("poly-divrem", "byte-0x11d", True),
+                ("inverse", "0x11d", False), ("inverse", "byte-0x11d", True),
+                ("solve", "byte-0x11d", False), ("solve", "7", True),
+                ("pluq", "runtime-0x11d", False), ("fgemm", "0x11d", True),
+                ("combine", "0x11d", True), ("mul-add", "7", False),
+                ("pluq", "byte-0x13", False), ("pluq", "0x13", False)):
+            row = dense_row(operation, field, "carrier", 64, salt=PRODUCT_SALT if salted else None)
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                d37.Dense.parse(row)
 
     def test_dense_layout_and_dump_cardinality(self):
         base = d37.exec_record([Path("/arm/witness"), "--d37", "1"], {})
@@ -1494,7 +1559,11 @@ class WitnessRun(unittest.TestCase):
 
 
 def dense_release(source):
-    """Use a retained arm directory or a focused release build's Cargo JSON output."""
+    """Use a retained arm directory or a focused release build's Cargo JSON output.
+
+    Prints each triangular inverse's comparison with the inverse of the clean
+    triangle. A base arm may differ, any other build must be equal.
+    """
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
                 else build.bench_artifacts(source))
     dense, gemm = (binaries[name] for name in d37.Dense.binaries)
@@ -1516,11 +1585,27 @@ def dense_release(source):
     test.assertEqual(len(field_ids), len(set(field_ids)))
     for row in (DENSE_M31, DENSE_INVERSE,
                 "fieldmatrix_gemm\t--test ^gemm_rect/Gf2m4_0x13/Gf2m4_0x13/64x64x64$\t"
-                "Gf2mByte Gf2m4_0x13\t13428542715040001011\t12207273274375569134\tone-core\tsquare"):
+                "Gf2mByte Gf2m4_0x13\t13428542715040001011\t12207273274375569134\tone-core\tsquare",
+                *DENSE_OPERATIONS):
         unit = d37.Dense.parse(row)
         for calls in ("describe", 0, 3):
             output = run(binaries[unit.harness], "--d37", str(calls), *unit.arguments.split())
             unit.sample(output, 1, calls)
+    for operation in TRTRI_OPERATIONS:
+        for field in TRTRI_FIELDS:
+            for order in (64, 256):
+                cell = f"{operation} {field} {order}"
+                result = subprocess.run([dense, "--dense-smoke", *cell.split(), "--seed", "1"],
+                                        env=env, text=True, capture_output=True)
+                test.assertIn(result.returncode, (0, 4), (cell, result.stderr))
+                operand = list(map(int, result.stdout.split()))
+                test.assertEqual(len(operand), order * order)
+                for row in range(order):
+                    cols = range(row + 1) if operation == "trtri-upper" else range(row, order)
+                    test.assertTrue(all(operand[row * order + col] for col in cols), cell)
+                print(cell, "differs" if result.returncode else "equal")
+                if source.parent.name != d37.SIDE_DIRS["base"]:
+                    test.assertEqual(result.returncode, 0, cell)
     product = d37.Dense.parse(DENSE_M31)
     run(gemm, *product.arguments.split())
     for bad in ("^gemm/Fp_M31/Fp_M31/1", "^gemm/Fp_M31/Fp_M31/1$", ".*"):
@@ -1532,6 +1617,12 @@ def dense_release(source):
     run(dense, "--d37", "1", *args, status=3)
     run(dense, "--d37", "1", *args, "--seed", "2", status=2)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
+    for operation, field in (("trsm-upper", "7"), ("inverse", "0x11d"), ("solve", "7"),
+                             ("fgemm", "0x11d"), ("pluq", "runtime-0x11d"), ("dot", "byte-0x11d"),
+                             ("pluq", "0x13"), ("pluq", "x-7")):
+        run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
+    for mode, operation in (("--dense-cell", "trtri-upper"), ("--dense-smoke", "combine")):
+        run(dense, mode, operation, "7", "4", "--seed", "1", status=2)
     with patch.dict(env, {"GF2_DENSE_COMPARE_GF256": "1"}):
         run(dense, "--d37", "describe", *args, status=2)
         run(gemm, "--d37", "describe", *product.arguments.split(), status=2)

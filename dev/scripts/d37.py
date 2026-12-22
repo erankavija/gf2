@@ -70,6 +70,7 @@ class GfpnCompare(NamedTuple):
     cell: str
     budget: str
 
+    carriers = ("tower", "runtime")
     cargo = ("-p", "gfpn-compare", "--bins")
     binaries = (ARM, FIXTURE, "gfpn-compare")
     release_dir = Path(".")
@@ -83,7 +84,7 @@ class GfpnCompare(NamedTuple):
     def parse(cls, line):
         cell, budget = line.split()
         unit = cls(cell, budget)
-        if unit.twin.budget not in ("one-core", "one-core-tower"):
+        if unit.twin.budget not in ("one-core", *(f"one-core-{c}" for c in cls.carriers)):
             raise ValueError(f"invalid budget: {budget}")
         return unit
 
@@ -112,8 +113,9 @@ class GfpnCompare(NamedTuple):
     def command(self, arm, fx, out, workers, ms):
         cmd = [arm / ARM, "--cell", self.cell, "--fixture", fx, "--out", out,
                "--workers", str(workers), "--min-sample-ms", str(ms)]
-        if self.budget.endswith("-tower"):
-            cmd.extend(["--carrier", "tower"])
+        carrier = self.budget.rpartition("-")[2]
+        if carrier in self.carriers:
+            cmd.extend(["--carrier", carrier])
         return cmd
 
     def sample(self, text, workers, size):
@@ -249,10 +251,20 @@ class Dense(NamedTuple):
     windows = ((1, 3),)
     sample_ms = 500
     count_config = dict(setup_calls=0, short_calls=windows[0][0], long_calls=windows[0][1],
-                        count_scope="process slopes include PLE clone and result drop",
+                        count_scope="process slopes include in-place operand clone and result drop",
                         sample_ms=sample_ms)
     timed_config = dict(sample_ms=sample_ms,
-                        timed_scope="operation excluding setup, PLE clone and result drop")
+                        timed_scope="operation excluding setup, in-place operand clone and result drop")
+    # Operations of the dense driver by field; `prime` stands for a decimal modulus.
+    cells = {
+        "prime": {"pluq", "rref", "invert", "fgemm", "trtri-upper", "trtri-lower",
+                  "mul-add", "add-mul", "combine"},
+        "0x11d": {"pluq", "rref", "invert", "trtri-upper", "trtri-lower"},
+        "runtime-0x11d": {"trsm-upper", "trmm-upper", "trtrm", "dot", "axpy", "poly-mul",
+                          "poly-divrem", "mul-add", "add-mul", "combine"},
+        "byte-0x11d": {"pluq", "rref", "solve", "poly-mul", "inverse"},
+    }
+    one_operand = {"pluq", "rref", "invert", "trtri-upper", "trtri-lower", "inverse"}
 
     @classmethod
     def parse(cls, line):
@@ -263,10 +275,11 @@ class Dense(NamedTuple):
                 or any(not 0 <= seed < 2**64 for seed in (unit.seed_a, unit.seed_b or 0))):
             raise ValueError(f"invalid dense selection: {line}")
         if harness == cls.binaries[0]:
-            match = re.fullmatch(r"--dense-cell (pluq|rref|invert|fgemm) "
-                                 r"(0x11d|[1-9][0-9]*) ([1-9][0-9]*) --seed ([0-9]+)", arguments)
+            match = re.fullmatch(r"--dense-cell ([a-z-]+) ((?:runtime-|byte-)?0x11d|[1-9][0-9]*) "
+                                 r"([1-9][0-9]*) --seed ([0-9]+)", arguments)
             if (not match or match[4] != a or int(match[3]) > 4096
-                    or (match[1] == "fgemm") != (unit.seed_b is not None)):
+                    or match[1] not in cls.cells["prime" if match[2].isdigit() else match[2]]
+                    or (match[1] in cls.one_operand) != (unit.seed_b is None)):
                 raise ValueError(f"invalid dense cell: {line}")
         elif harness == cls.binaries[1]:
             if unit.seed_b is None or not re.fullmatch(
