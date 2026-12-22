@@ -586,8 +586,9 @@ impl FieldVec<Gf2mElement> {
     /// kernel: all 128-bit products are XORed into one accumulator, which is
     /// Barrett-reduced once.
     ///
-    /// Falls back to [`dot_product`](FieldVec::dot_product) without the
-    /// `simd` feature or when the kernel is unavailable at runtime.
+    /// Falls back to a portable product sum without the `simd` feature or when
+    /// the kernel is unavailable at runtime. Allocates nothing under any
+    /// combination of [resource policies](crate::field::resources::ResourcePolicy).
     ///
     /// # Panics
     ///
@@ -620,10 +621,7 @@ impl FieldVec<Gf2mElement> {
             };
             return witness.with_raw_value(value);
         }
-        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
-            return self.rebind_like(w).dot_resolved(&rhs.rebind_like(w));
-        }
-        self.dot_resolved(rhs)
+        Gf2mElement::portable_dot_product(&self.data, &rhs.data)
     }
 
     /// The reduced sum and whether each operand carries one handle, or `None`

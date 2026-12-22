@@ -2015,6 +2015,28 @@ impl<V: UintExt> Gf2mElement_<V> {
         true
     }
 
+    /// The dot product of nonempty `a` and `b` on the caller's stack, with the
+    /// policy resolved over all entries before the first table access.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the entries belong to different fields.
+    pub(crate) fn portable_dot_product(a: &[Self], b: &[Self]) -> Self {
+        use crate::field::FiniteField;
+        if let Some(sum) = Self::try_one_policy_dot_product(&a[0], &b[0], a, b) {
+            return sum;
+        }
+        let winner = a[0].resolved_operands(a[1..].iter().chain(b));
+        if let Some(dot) = winner.word_dot() {
+            return winner.with_word(dot.dot(a, b, |_, x| x.value.as_u64_truncated()));
+        }
+        let scalar_only = winner.params.scalar_dispatch();
+        a.iter().zip(b).fold(winner.zero_like(), |mut sum, (x, y)| {
+            sum.value ^= winner.product(x.value, y.value, scalar_only).value;
+            sum
+        })
+    }
+
     /// Zeros under this handle the cells of `out` that carry another one.
     fn bind_cells(&self, out: &mut [Self]) {
         for cell in out {
