@@ -329,12 +329,12 @@ mod tests {
         }
     }
 
-    /// The operator control shows that a binary leaf of this shape splits into
+    /// The control shows that a binary leaf of this shape splits into
     /// row strips on the same pool when it may.
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     #[test]
     fn leaves_run_serially_in_parallel_products_and_base_batches() {
-        use crate::alg::m4rm::tests::count_strips;
+        use crate::alg::m4rm::{multiply_automatic, tests::count_strips};
         use crate::field::panel_gemm::with_base_batch;
         use crate::gf2m::newton_john::TypeWitness;
 
@@ -344,7 +344,7 @@ mod tests {
             BitMatrix::random_seeded(m, k, 1),
             BitMatrix::random_seeded(k, n, 2),
         );
-        assert!(count_strips(2, || drop(&x * &y)) > 1);
+        assert!(count_strips(2, || drop(multiply_automatic(&x, &y))) > 1);
         let elements = |len: usize| -> Vec<F> { (0..len as u64).map(F::from_u64).collect() };
         let (a, b) = (elements(m * k), elements(k * n));
         let mut out = vec![F::one(); m * n];
