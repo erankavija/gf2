@@ -647,7 +647,7 @@ class WitnessRun(unittest.TestCase):
     def test_wrong_inverse_passes_only_at_the_faulty_base(self):
         base, tip = (d37.arm_path(self.arms, side, 6) for side in d37.SIDES)
         self.arms.mkdir()
-        for revision in (None, "6819991c5" + "0" * 31, FAULTY_INVERSE_BASE):
+        for revision in (None, "0" * 40, FAULTY_INVERSE_BASE):
             if revision:
                 (self.arms / "build.json").write_text(json.dumps(
                     dict(revisions=dict(base=revision, tip=FAULTY_INVERSE_BASE))))
