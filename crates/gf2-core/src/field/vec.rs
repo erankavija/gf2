@@ -746,6 +746,7 @@ fn simd_dot_candidate<const CHUNK: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::resources::ResourcePolicy;
     use crate::gf2m::{Gf2mElement, Gf2mField};
 
     #[test]
@@ -1526,13 +1527,14 @@ mod tests {
     /// degree-8 field planted at `index` of the left or right operand, and
     /// returns its panic message, `None` if it returned a value.
     fn mixed_field_dot_panic(
+        [policy, foreign]: [ResourcePolicy; 2],
         n: usize,
         index: usize,
         in_rhs: bool,
         dot: fn(&FieldVec<Gf2mElement>, &FieldVec<Gf2mElement>) -> Gf2mElement,
     ) -> Option<String> {
-        let f = Gf2mField::new(8, crate::gf2m::POLY_11D);
-        let other = Gf2mField::new(8, 0x11B);
+        let f = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
+        let other = Gf2mField::new(8, 0x11B).with_resources(foreign);
         let build = |plant: bool| -> FieldVec<Gf2mElement> {
             (0..n)
                 .map(|i| {
@@ -1559,16 +1561,25 @@ mod tests {
     /// The length 257 places elements past the first `DOT_CHUNK_LEN` chunk.
     #[test]
     fn mixed_field_dot_product_rejected_at_every_position() {
+        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
         let mismatch = Some("Cannot multiply elements from different fields");
-        for n in [1usize, 63, 64, 65, 257] {
-            for index in [0, n / 2, n - 1] {
-                for in_rhs in [false, true] {
-                    let ctx = format!("n={n} index={index} in_rhs={in_rhs}");
-                    let scalar = mixed_field_dot_panic(n, index, in_rhs, |a, b| a.dot_product(b));
-                    assert_eq!(scalar.as_deref(), mismatch, "dot_product: {ctx}");
-                    let simd =
-                        mixed_field_dot_panic(n, index, in_rhs, |a, b| a.simd_dot_product(b));
-                    assert_eq!(simd.as_deref(), mismatch, "simd_dot_product: {ctx}");
+        for policies in [
+            [Ordinary, Ordinary],
+            [Prepare, Prepare],
+            [Prohibit, Prohibit],
+            [Ordinary, Prohibit],
+            [Prohibit, Ordinary],
+        ] {
+            for n in [1usize, 63, 64, 65, 257] {
+                for index in [0, n / 2, n - 1] {
+                    for in_rhs in [false, true] {
+                        let ctx = format!("{policies:?} n={n} index={index} in_rhs={in_rhs}");
+                        let panic = |dot| mixed_field_dot_panic(policies, n, index, in_rhs, dot);
+                        let scalar = panic(|a, b| a.dot_product(b));
+                        assert_eq!(scalar.as_deref(), mismatch, "dot_product: {ctx}");
+                        let simd = panic(|a, b| a.simd_dot_product(b));
+                        assert_eq!(simd.as_deref(), mismatch, "simd_dot_product: {ctx}");
+                    }
                 }
             }
         }
