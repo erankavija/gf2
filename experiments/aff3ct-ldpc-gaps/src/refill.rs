@@ -589,7 +589,8 @@ mod tests {
     use super::*;
     use crate::batch::{config, ArmPolicy};
     use crate::refill_cost::{check_schedule, Reference};
-    use gf2_coding::ldpc::{BatchRoute, LaneBackend};
+    use gf2_coding::ldpc::{BatchRoute, LaneBackend, LdpcDecoder};
+    use gf2_coding::test_support::{ldpc_batch_code, ldpc_batch_frames};
 
     const CAP: usize = 50;
 
@@ -710,6 +711,50 @@ mod tests {
         }
     }
 
+    /// Compares every schedule's words, outcomes and posteriors on `llrs` at
+    /// `cap` with the production lane decoder, and runs [`check_schedule`] on
+    /// the schedules that emit on retirement.
+    fn assert_matches_production(
+        code: &LdpcCode,
+        llrs: &[f32],
+        cap: usize,
+    ) -> (Vec<DecodeOutcome>, [(Schedule, Trace); 3]) {
+        let route = BatchRoute::Lane(LaneBackend::Avx2);
+        let frames = Llr::from_f32_slice(llrs)
+            .chunks_exact(code.n())
+            .collect::<Vec<_>>();
+        let count = frames.len();
+        let mut batch = route
+            .build_decoder(code, config(0.75, true), cap, count)
+            .unwrap();
+        let mut production = Output::new(count, code.n());
+        batch.decode_batch_with_posteriors(
+            &frames,
+            &mut production.words,
+            &mut production.outcomes,
+            &mut production.post,
+        );
+        assert_eq!(batch.last_wave_route(), Some(route));
+        let reference = Reference::decode(code, llrs, cap, 0.75);
+        assert_eq!(production.outcomes, reference.outcomes);
+        let traces = [Schedule::FixedEnd, Schedule::FixedRetire, Schedule::Fifo].map(|schedule| {
+            let context = format!("{schedule:?}, cap {cap}, {count} frames");
+            let mut out = Output::new(count, code.n());
+            let mut trace = Trace::new(Span::Kernels, count);
+            Lanes::new(code, cap, 0.75)
+                .unwrap()
+                .decode(&frames, &mut out, schedule, &mut trace);
+            assert_eq!(out.mismatch(&production), None, "{context}");
+            if schedule != Schedule::FixedEnd {
+                let mut worker = PackedWorker::new(code, count, cap, 0.75).unwrap();
+                check_schedule(&mut worker, llrs, schedule, &reference).expect(&context);
+                assert_eq!(worker.decisions(), reference.decisions, "{context}");
+            }
+            (schedule, trace)
+        });
+        (production.outcomes, traces)
+    }
+
     #[test]
     fn a_zero_cap_matches_the_production_decoder_without_a_step() {
         if !avx2() {
@@ -717,41 +762,53 @@ mod tests {
         }
         // Odd frames pass the channel syndrome test and even frames fail it.
         let code = LdpcCode::from_edges(1, 2, &[(0, 0)]);
-        let route = BatchRoute::Lane(LaneBackend::Avx2);
         for count in [1, LANES - 1, LANES, 2 * LANES + 1] {
             let llrs = (0..count)
                 .flat_map(|i| [if i % 2 == 0 { -1.0 } else { 1.0 }, -2.0])
                 .collect::<Vec<_>>();
-            let frames = Llr::from_f32_slice(&llrs)
-                .chunks_exact(code.n())
-                .collect::<Vec<_>>();
-            let mut production = Output::new(count, code.n());
-            route
-                .build_decoder(&code, config(0.75, true), 0, count)
-                .unwrap()
-                .decode_batch_with_posteriors(
-                    &frames,
-                    &mut production.words,
-                    &mut production.outcomes,
-                    &mut production.post,
-                );
-            assert!(production.outcomes.iter().all(|o| o.iterations == 0));
-            let reference = Reference::decode(&code, &llrs, 0, 0.75);
-            assert_eq!(production.outcomes, reference.outcomes);
-            for schedule in [Schedule::FixedEnd, Schedule::FixedRetire, Schedule::Fifo] {
-                let mut out = Output::new(count, code.n());
-                let mut trace = Trace::new(Span::Kernels, count);
-                Lanes::new(&code, 0, 0.75)
-                    .unwrap()
-                    .decode(&frames, &mut out, schedule, &mut trace);
-                assert_eq!(out.mismatch(&production), None, "{schedule:?} {count}");
+            let (outcomes, traces) = assert_matches_production(&code, &llrs, 0);
+            assert!(outcomes.iter().all(|o| o.iterations == 0));
+            for (schedule, trace) in traces {
                 assert!(trace.history.is_empty(), "{schedule:?} issues a step");
                 assert!(trace.emitted_at.iter().all(|&tick| tick == Some(0)));
-                if schedule != Schedule::FixedEnd {
-                    let mut worker = PackedWorker::new(&code, count, 0, 0.75).unwrap();
-                    check_schedule(&mut worker, &llrs, schedule, &reference).unwrap();
-                    assert_eq!(worker.decisions(), reference.decisions);
+            }
+        }
+    }
+
+    #[test]
+    fn caps_one_and_two_match_the_production_decoder() {
+        if !avx2() {
+            return;
+        }
+        let code = ldpc_batch_code();
+        let pool = ldpc_batch_frames();
+        for cap in [1, 2] {
+            let mut single = LdpcDecoder::with_config(code.clone(), config(0.75, true));
+            let (converging, capped): (Vec<_>, Vec<_>) = pool
+                .iter()
+                .partition(|frame| single.decode_to_codeword(frame, cap).converged);
+            assert!(!converging.is_empty() && !capped.is_empty(), "cap {cap}");
+            for count in [1, LANES - 1, LANES, 2 * LANES + 1] {
+                // Alternate the kinds; a single frame takes each kind in turn.
+                let mut kinds = [0; 2];
+                for first in 0..if count == 1 { 2 } else { 1 } {
+                    let llrs = (first..first + count)
+                        .flat_map(|i| {
+                            let kind = if i % 2 == 0 { &converging } else { &capped };
+                            kind[i / 2 % kind.len()].iter().map(|llr| llr.value())
+                        })
+                        .collect::<Vec<_>>();
+                    let (outcomes, _) = assert_matches_production(&code, &llrs, cap);
+                    for outcome in outcomes {
+                        assert!(outcome.converged || outcome.iterations == cap);
+                        kinds[usize::from(!outcome.converged)] += 1;
+                    }
                 }
+                assert!(kinds[0] > 0 && kinds[1] > 0, "cap {cap}, {count} frames");
+                println!(
+                    "cap {cap}, {count} frames: {} converged, {} stopped unconverged",
+                    kinds[0], kinds[1]
+                );
             }
         }
     }
