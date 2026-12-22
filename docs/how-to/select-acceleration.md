@@ -138,6 +138,7 @@ field names.
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
 
 A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
+The compiled flat carrier's prime base carries the tower's resource marker.
 Tower matrix operations weigh the basis change against panel work at the
 prime kernel’s lane width or sparse products at the available table budget.
 

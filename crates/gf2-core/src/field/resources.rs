@@ -131,8 +131,9 @@ pub(crate) use prime::SmallPrimeTables;
 /// Concurrent first requests for one table wait for a single construction.
 ///
 /// Prohibit skips a table that another value published. Forward sparse
-/// products still retain a convolution packing of the matrix
-/// (@/issue/66ba4861).
+/// products can also retain a convolution packing of the matrix. Prohibit
+/// declines it on a [compiled flat carrier](crate::gfpn::ConstQuotient::for_tower),
+/// and other presentations still retain it (@/issue/66ba4861).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResourcePolicy {
     /// Build the tables selected by the default route on first use.

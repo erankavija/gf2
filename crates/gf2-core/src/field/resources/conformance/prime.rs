@@ -8,6 +8,7 @@ use crate::field::axiom_tests::{fp_strategy, test_const_field_axioms};
 use crate::field::matrix::{gemm, gemm_with_panel_threshold, observe_gemm, FieldMatrix};
 use crate::field::panel_gemm::{PanelThreshold, ProductParts};
 use crate::field::runtime_prime::RuntimePrime;
+use crate::field::sparse_matrix::SparseFieldMatrix;
 use crate::field::{ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PlePanelLane};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
@@ -557,14 +558,15 @@ impl<M: ResourceMarker> ExtConfig for Sextic<M> {
         shape: FlatShape,
     ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
         let generator = QuadraticExt::new(CubicExt::zero(), CubicExt::one());
-        ConstQuotient::<6, Flat>::for_tower(shape, generator)
+        ConstQuotient::<6, Flat<M>>::for_tower(shape, generator)
     }
 }
 
-struct Flat;
-impl ConstQuotientConfig<6> for Flat {
-    type BaseField = Fp<7>;
-    const MODULUS: [Fp<7>; 6] = {
+// The compiled carrier takes the marker of the tower's prime.
+struct Flat<M>(PhantomData<M>);
+impl<M: ResourceMarker> ConstQuotientConfig<6> for Flat<M> {
+    type BaseField = Fp<7, M>;
+    const MODULUS: [Fp<7, M>; 6] = {
         let mut modulus = [Fp::new(0); 6];
         modulus[0] = Fp::new(4);
         modulus
@@ -631,7 +633,7 @@ fn tower_product<M: ResourceMarker>(pool: &ThreadPool) -> Vec<u64> {
             (reference::gemm(routes, &a, &b), flat)
         });
         assert_eq!(product, expected, "{:?} {routes:?}", M::POLICY);
-        assert_eq!(flat, admitted, "{:?} {routes:?}", M::POLICY);
+        assert!(flat, "{:?} {routes:?}", M::POLICY);
         assert_warm(counts, admitted.then_some(SmallPrime), (M::POLICY, routes));
     }
     expected
@@ -643,7 +645,47 @@ fn tower_product<M: ResourceMarker>(pool: &ThreadPool) -> Vec<u64> {
         .collect()
 }
 
-/// A prohibited prime under two extension levels keeps the native route.
+/// Sparse products through the flat carrier agree with the generic dense
+/// product. Only an admitted policy retains a packing of the matrix.
+fn tower_sparse<M: ResourceMarker>(pool: &ThreadPool) {
+    type Tower<M> = QuadraticExt<Sextic<M>>;
+    let n = 65;
+    let value = |seed: usize| {
+        let digit = |i: usize| Fp::new((seed * (i + 2) + i) as u64);
+        Tower::<M>::new(
+            CubicExt::new(digit(0), digit(1), digit(2)),
+            CubicExt::new(digit(3), digit(4), digit(5)),
+        )
+    };
+    let entries = (0..4 * n).map(|k| (k / 4, (k / 4 + 7 * (k % 4)) % n, value(k)));
+    let a = SparseFieldMatrix::from_triplets(n, n, entries.collect::<Vec<_>>());
+    let b = FieldMatrix::from_row_major(n, 2, (3..2 * n + 3).map(value).collect::<Vec<_>>().into());
+    let expected = gemm_with_panel_threshold(&a.to_dense(), &b, PanelThreshold::Generic);
+    let admitted = M::POLICY != ResourcePolicy::Prohibit;
+    for tower in [
+        TowerPresentation::Flat,
+        TowerPresentation::Automatic,
+        TowerPresentation::Native,
+    ] {
+        let routes = Routes::AUTOMATIC.with_tower(tower);
+        let (product, counts) = operations::observe(pool, || a.matmat_dispatch(routes, &b));
+        assert_eq!(product, expected, "{:?} {tower:?}", M::POLICY);
+        if !admitted {
+            assert_eq!(counts, TableObservations::default(), "{tower:?}");
+        }
+    }
+    let flat = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
+    let FlatPresentation(plan) =
+        Tower::<M>::flat_presentation(FlatShape::sparse(flat, a.nnz(), n)).unwrap();
+    let packed = plan.packed_csr_product(&a, b.as_data_slice(), 2);
+    assert_eq!(packed.is_some(), admitted, "{:?}", M::POLICY);
+    if let Some(packed) = packed {
+        assert_eq!(packed.as_slice(), expected.as_data_slice());
+    }
+}
+
+/// Every policy of a prime under two extension levels selects the flat
+/// carrier, which reads the tables of the prime only when admitted.
 fn nested_tower() {
     composite_policy::<Prohibit>();
     composite_policy::<Ordinary>();
@@ -655,6 +697,9 @@ fn nested_tower() {
     let expected = tower_product::<Prohibit>(&pool);
     assert_eq!(tower_product::<Ordinary>(&pool), expected);
     assert_eq!(tower_product::<Prepare>(&pool), expected);
+    tower_sparse::<Prohibit>(&pool);
+    tower_sparse::<Ordinary>(&pool);
+    tower_sparse::<Prepare>(&pool);
 }
 
 /// `None` accepts a family without tables and rejects each kind of table

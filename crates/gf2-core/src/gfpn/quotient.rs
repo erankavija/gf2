@@ -1307,6 +1307,9 @@ pub trait ConstQuotientConfig<const R: usize>: 'static {
 
     /// Supply a compiled presentation by passing the shape unchanged to
     /// [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    /// It panics when the flat carrier's prime base names a different
+    /// [resource marker](crate::field::resources::ResourceMarker) from this
+    /// tower's, so a configuration generic over the marker passes it to both.
     #[cfg(not(verify_lean))]
     fn quotient_flat(
         _: FlatShape,

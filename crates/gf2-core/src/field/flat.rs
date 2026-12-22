@@ -1,12 +1,13 @@
 //! Whole-operation change of basis for compile-time towers.
 
 use super::matrix::FieldMatrix;
-use super::packed_powers::{PackedLanes, PackedPowers};
+use super::packed_powers::{powers_permit, PackedLanes};
 use super::panel_gemm::{
     base_product_count, panel_route_with_policy, PanelCarrier, PanelRoute, PanelThreshold,
 };
-use super::resources::ResourcePolicy;
+use super::resources::{Ordinary, Rebound, Resolution, ResourceMarker};
 use super::sparse_matrix::{csr_matvec, SparseFieldMatrix};
+use super::vec::clone_slice;
 use super::FieldVec;
 use super::{ConstField, FiniteField, PresentationCoordinates};
 use crate::gfp::Fp;
@@ -27,13 +28,13 @@ enum ProductWork {
     SparseElimination { entries: usize, width: usize },
 }
 
+/// Whether sparse products over `field` can use packed powers, decided by the
+/// admission that the products themselves apply.
 fn sparse_table_fits<F: FiniteField>(field: &F) -> bool {
-    field
-        .presentation_coordinates()
-        .and_then(|c| c.small_order())
-        .is_some_and(|q| {
-            PackedPowers::bytes(q as usize) <= tuning::active().extension_field().log_table_bytes()
-        })
+    field.presentation_coordinates().is_some_and(|codec| {
+        let budget = tuning::active().extension_field().raw_log_table_bytes();
+        powers_permit(&codec, field, 0, budget).is_some()
+    })
 }
 
 impl FlatShape {
@@ -172,14 +173,14 @@ pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
     fn csr_product(&self, matrix: &SparseFieldMatrix<T>, rhs: &[F], zero: &F) -> FieldVec<F>;
 }
 
-enum LinearMap<const P: u64, const D: usize> {
+enum LinearMap<const P: u64, const D: usize, R: ResourceMarker = Ordinary> {
     Permutation([usize; D]),
     Packed([u64; D]),
-    Dense(FieldMatrix<Fp<P>>),
+    Dense(FieldMatrix<Fp<P, R>>),
 }
 
-impl<const P: u64, const D: usize> LinearMap<P, D> {
-    fn new(matrix: FieldMatrix<Fp<P>>) -> Self {
+impl<const P: u64, const D: usize, R: ResourceMarker> LinearMap<P, D, R> {
+    fn new(matrix: FieldMatrix<Fp<P, R>>) -> Self {
         let indices = std::array::from_fn(|r| {
             matrix
                 .row(r)
@@ -205,7 +206,7 @@ impl<const P: u64, const D: usize> LinearMap<P, D> {
         }
     }
 
-    fn packed(cols: &[u64; D], digits: &[Fp<P>; D]) -> [Fp<P>; D] {
+    fn packed(cols: &[u64; D], digits: &[Fp<P, R>; D]) -> [Fp<P, R>; D] {
         // Canonical column weights preserve the digits' Montgomery scale.
         // The construction bound keeps each row sum in its own lane.
         let sum: u64 = cols
@@ -220,8 +221,8 @@ impl<const P: u64, const D: usize> LinearMap<P, D> {
     fn collect<A, B>(
         &self,
         values: impl Iterator<Item = A>,
-        read: impl Fn(A) -> [Fp<P>; D],
-        write: impl Fn([Fp<P>; D]) -> B,
+        read: impl Fn(A) -> [Fp<P, R>; D],
+        write: impl Fn([Fp<P, R>; D]) -> B,
     ) -> Vec<B> {
         match self {
             Self::Permutation(order) => values
@@ -237,7 +238,7 @@ impl<const P: u64, const D: usize> LinearMap<P, D> {
         }
     }
 
-    fn dense(rows: &FieldMatrix<Fp<P>>, digits: &[Fp<P>; D]) -> [Fp<P>; D] {
+    fn dense(rows: &FieldMatrix<Fp<P, R>>, digits: &[Fp<P, R>; D]) -> [Fp<P, R>; D] {
         std::array::from_fn(|i| {
             rows.row(i)
                 .iter()
@@ -247,13 +248,13 @@ impl<const P: u64, const D: usize> LinearMap<P, D> {
     }
 }
 
-struct Basis<const P: u64, const D: usize> {
-    enter: LinearMap<P, D>,
-    leave: LinearMap<P, D>,
-    modulus: [Fp<P>; D],
+struct Basis<const P: u64, const D: usize, R: ResourceMarker = Ordinary> {
+    enter: LinearMap<P, D, R>,
+    leave: LinearMap<P, D, R>,
+    modulus: [Fp<P, R>; D],
 }
 
-impl<const P: u64, const D: usize> Basis<P, D> {
+impl<const P: u64, const D: usize, R: ResourceMarker> Basis<P, D, R> {
     // In B[z]/(z^r - y), with B = Fp[y]/f, the polynomial for z is
     // f(z^r) and z^(ri+j) is the tower coordinate y^i z^j.
     fn interleaved<T: ConstField + PanelCarrier>(generator: T) -> Option<Self> {
@@ -282,6 +283,7 @@ impl<const P: u64, const D: usize> Basis<P, D> {
         }
         let mut relation = [Fp::<P>::zero(); D];
         codec.encode_prime::<P, D>(&power, &mut relation[..n])?;
+        let relation = relation.map(Rebound::<R>::rebound);
         Some(Self {
             enter: LinearMap::Permutation(std::array::from_fn(|k| k % r * n + k / r)),
             leave: LinearMap::Permutation(std::array::from_fn(|k| k % n * r + k / n)),
@@ -302,12 +304,15 @@ impl<const P: u64, const D: usize> Basis<P, D> {
     ) -> Self {
         let mut powers = FieldMatrix::new(D, D, Fp::zero());
         let mut power = T::one();
-        let mut digits = [Fp::zero(); D];
-        for col in 0..D {
+        let digits = |power: &T| {
+            let mut digits = [Fp::<P>::zero(); D];
             codec
-                .encode_prime::<P, D>(&power, &mut digits)
+                .encode_prime::<P, D>(power, &mut digits)
                 .expect("same presentation");
-            for (row, value) in digits.into_iter().enumerate() {
+            digits.map(Rebound::<R>::rebound)
+        };
+        for col in 0..D {
+            for (row, value) in digits(&power).into_iter().enumerate() {
                 powers.set(row, col, value);
             }
             power = power * generator;
@@ -315,10 +320,7 @@ impl<const P: u64, const D: usize> Basis<P, D> {
         let inverse = powers
             .inv_dispatch(choice)
             .expect("flat generator must span the tower");
-        codec
-            .encode_prime::<P, D>(&power, &mut digits)
-            .expect("same presentation");
-        let relation = inverse.matvec(&digits.to_vec().into());
+        let relation = inverse.matvec(&clone_slice(&digits(&power), 0).into());
         Self {
             enter: LinearMap::new(inverse),
             leave: LinearMap::new(powers),
@@ -326,20 +328,23 @@ impl<const P: u64, const D: usize> Basis<P, D> {
         }
     }
 
-    fn digits<T: ConstField>(witness: &T) -> impl Fn(&T) -> [Fp<P>; D] + '_ {
+    fn digits<T: ConstField>(witness: &T) -> impl Fn(&T) -> [Fp<P, R>; D] + '_ {
         let codec = witness.presentation_coordinates().expect("eligible tower");
         move |v| {
-            let mut digits = [Fp::zero(); D];
+            let mut digits = [Fp::<P>::zero(); D];
             codec
                 .encode_prime::<P, D>(v, &mut digits)
                 .expect("same presentation");
-            digits
+            digits.map(Rebound::<R>::rebound)
         }
     }
 }
 
-impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, const D: usize>
-    BasisConversion<T, ConstQuotient<D, C>> for Basis<P, D>
+impl<T, C, const P: u64, const D: usize, R: ResourceMarker> BasisConversion<T, ConstQuotient<D, C>>
+    for Basis<P, D, R>
+where
+    T: ConstField,
+    C: ConstQuotientConfig<D, BaseField = Fp<P, R>>,
 {
     fn enter(&self, values: &[T]) -> Vec<ConstQuotient<D, C>> {
         self.enter
@@ -354,7 +359,7 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
             |v| *v.coefficients(),
             |digits| {
                 let mut tower = T::zero();
-                writer.decode_prime(&mut tower, &digits);
+                writer.decode_prime(&mut tower, &digits.map(Rebound::<Ordinary>::rebound));
                 tower
             },
         )
@@ -373,7 +378,7 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                 let witness = T::zero();
                 let digits = Self::digits(&witness);
                 let writer = witness.presentation_coordinates().expect("eligible tower");
-                let gather = |matrix: &FieldMatrix<T>, panels: &mut [FieldMatrix<Fp<P>>]| {
+                let gather = |matrix: &FieldMatrix<T>, panels: &mut [FieldMatrix<Fp<P, R>>]| {
                     let mut destinations: [_; D] = std::array::from_fn(|_| &mut [][..]);
                     for (&coordinate, plane) in enter.iter().zip(panels) {
                         destinations[coordinate] = plane.as_data_mut_slice();
@@ -386,7 +391,7 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                 };
                 let len = m.checked_mul(n).expect("matrix size overflow");
                 let mut result = Vec::with_capacity(len);
-                super::panel_gemm::with_panel_parts::<Fp<P>, _>(|workspace| {
+                super::panel_gemm::with_panel_parts::<Fp<P, R>, _>(|workspace| {
                     workspace.set_algorithm(Some(algorithm));
                     super::panel_gemm::panel_product(
                         choice,
@@ -403,7 +408,10 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
                             let planes = leave.map(|i| planes[i].as_data_slice());
                             result.extend((0..len).map(|i| {
                                 let mut value = T::zero();
-                                writer.decode_prime(&mut value, &planes.map(|p| p[i]));
+                                writer.decode_prime(
+                                    &mut value,
+                                    &planes.map(|p| Rebound::<Ordinary>::rebound(p[i])),
+                                );
                                 value
                             }));
                         },
@@ -433,7 +441,10 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
         if sparse_table_fits(&ConstQuotient::<D, C>::zero()) {
             return None;
         }
-        matrix.permuted_convolution(rhs, width, enter, leave, &self.modulus)
+        // The matrix retains its packing, which Prohibit excludes.
+        Resolution::of(R::POLICY).admit(true)?;
+        let modulus = self.modulus.map(Rebound::<Ordinary>::rebound);
+        matrix.permuted_convolution(rhs, width, enter, leave, &modulus)
     }
 
     fn csr_product(
@@ -460,31 +471,35 @@ impl<T: ConstField, C: ConstQuotientConfig<D, BaseField = Fp<P>>, const P: u64, 
     }
 }
 
-impl<C, const P: u64, const D: usize> ConstQuotient<D, C>
+impl<C, const P: u64, const D: usize, R: ResourceMarker> ConstQuotient<D, C>
 where
-    C: ConstQuotientConfig<D, BaseField = Fp<P>>,
+    C: ConstQuotientConfig<D, BaseField = Fp<P, R>>,
 {
     /// Selects this compiled flat carrier in a tower configuration's presentation hook.
     /// `generator` is the tower element corresponding to the flat indeterminate.
     /// The selected operation owns its power basis and inverse. An unavailable
     /// coordinate map declines even when [`TowerPresentation::Flat`] skips the
-    /// shape and budget checks. A `generator` under
-    /// [`Prohibit`](super::resources::ResourcePolicy::Prohibit) always declines,
-    /// since this carrier's base admits optional tables. Preparation takes O(d³) field operations
+    /// shape and budget checks. Preparation takes O(d³) field operations
     /// and O(d²) space at degree d.
     ///
+    /// The tower and this carrier follow one
+    /// [resource policy](super::resources::ResourcePolicy). A configuration
+    /// that is generic over its base marker `R` names a flat configuration
+    /// with `BaseField = Fp<P, R>`.
+    ///
     /// # Panics
-    /// When preparation is attempted, panics for mismatched characteristic
-    /// or degree, a generator that fails to span the tower, or a minimal
-    /// polynomial different from this carrier's modulus.
+    /// When preparation is attempted, panics for a `generator` of a different
+    /// resource policy, such as a tower over a
+    /// [`Prohibit`](super::resources::Prohibit) prime whose configuration
+    /// names a flat carrier over an [`Ordinary`](super::resources::Ordinary)
+    /// one. Also panics for mismatched characteristic or degree, a generator
+    /// that fails to span the tower, or a minimal polynomial different from
+    /// this carrier's modulus.
     #[inline(always)]
     pub fn for_tower<T: ConstField + PanelCarrier>(
         shape: FlatShape,
         generator: T,
     ) -> Option<FlatPresentation<T, Self>> {
-        if generator.resource_policy() == ResourcePolicy::Prohibit {
-            return None;
-        }
         let policy = shape.1.tower;
         let square = D.saturating_mul(D);
         if policy == TowerPresentation::Native {
@@ -514,6 +529,11 @@ where
         generator: T,
         policy: TowerPresentation,
     ) -> Option<FlatPresentation<T, Self>> {
+        assert_eq!(
+            generator.resource_policy(),
+            R::POLICY,
+            "the tower and its compiled flat carrier differ in resource policy"
+        );
         let budget = if policy == TowerPresentation::Automatic {
             shape.conversion_budget(&generator, &Self::zero())
         } else {
@@ -524,7 +544,7 @@ where
         }
         let codec = generator.presentation_coordinates()?;
         assert_eq!((codec.characteristic(), codec.degree()), (P, D));
-        let basis = Basis::<P, D>::interleaved(generator)
+        let basis = Basis::<P, D, R>::interleaved(generator)
             .unwrap_or_else(|| Basis::build(shape.1, generator, &codec));
         assert_eq!(
             basis.modulus,
@@ -645,6 +665,82 @@ mod tests {
             QuadraticExt::<Quadratic<6>>::one()
         )
         .is_none());
+    }
+
+    /// Sparse pricing counts one product per entry exactly when the products
+    /// read packed powers.
+    #[test]
+    fn sparse_pricing_reads_the_policy() {
+        use super::super::resources::{take_table_observations, Prepare, Prohibit, TableKind};
+        struct Quadratic<R>(std::marker::PhantomData<R>);
+        impl<R: ResourceMarker> ConstQuotientConfig<2> for Quadratic<R> {
+            type BaseField = Fp<7, R>;
+            const MODULUS: [Fp<7, R>; 2] = [Fp::new(1), Fp::new(0)];
+        }
+        fn check<R: ResourceMarker>() {
+            let one = ConstQuotient::<2, Quadratic<R>>::one();
+            let matrix = SparseFieldMatrix::from_triplets(1, 1, vec![(0, 0, one)]);
+            let table = R::POLICY != super::super::resources::ResourcePolicy::Prohibit;
+            take_table_observations();
+            assert_eq!(sparse_table_fits(&one), table);
+            // Pricing decides without a request for the table.
+            assert_eq!(take_table_observations(), Default::default());
+            assert_eq!(matrix.matvec(&vec![one].into()).as_slice(), [one]);
+            let read = take_table_observations()[TableKind::PackedPowers].published > 0;
+            assert_eq!(read, table);
+        }
+        check::<Prohibit>();
+        check::<Ordinary>();
+        check::<Prepare>();
+        check::<Prohibit>();
+    }
+
+    #[test]
+    fn policies_of_tower_and_flat_carrier_agree_before_pricing() {
+        use super::super::resources::{Prepare, Prohibit};
+        use std::marker::PhantomData;
+
+        struct Root<R>(PhantomData<R>);
+        impl<R: ResourceMarker> ExtConfig for Root<R> {
+            type BaseField = Fp<7, R>;
+            const NON_RESIDUE: Fp<7, R> = Fp::new(6);
+        }
+        struct Flat<R>(PhantomData<R>);
+        impl<R: ResourceMarker> ConstQuotientConfig<2> for Flat<R> {
+            type BaseField = Fp<7, R>;
+            const MODULUS: [Fp<7, R>; 2] = [Fp::new(1), Fp::new(0)];
+        }
+
+        fn check<R: ResourceMarker, S: ResourceMarker>() {
+            let generator = QuadraticExt::<Root<R>>::new(Fp::zero(), Fp::one());
+            let plan = |shape| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ConstQuotient::<2, Flat<S>>::for_tower(shape, generator).is_some()
+                }))
+                .ok()
+            };
+            let agree = R::POLICY == S::POLICY;
+            let flat = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
+            assert_eq!(plan(FlatShape::gemm(flat, 1, 1, 1)), agree.then_some(true));
+            // An admitted shape that pricing alone would decline.
+            let priced = FlatShape::gemm(Routes::AUTOMATIC, 6, 1, 1);
+            assert_eq!(plan(priced), agree.then_some(false));
+            // Routes that prepare nothing validate nothing.
+            let native = Routes::AUTOMATIC.with_tower(TowerPresentation::Native);
+            assert_eq!(plan(FlatShape::gemm(native, 64, 64, 64)), Some(false));
+            assert_eq!(
+                plan(FlatShape::gemm(Routes::AUTOMATIC, 1, 1, 1)),
+                Some(false)
+            );
+        }
+        fn against<R: ResourceMarker>() {
+            check::<R, Ordinary>();
+            check::<R, Prepare>();
+            check::<R, Prohibit>();
+        }
+        against::<Ordinary>();
+        against::<Prepare>();
+        against::<Prohibit>();
     }
 
     #[test]
