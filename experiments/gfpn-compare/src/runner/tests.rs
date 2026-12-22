@@ -405,10 +405,10 @@ fn fixture_reproducibility_digests_and_repetition() -> Result<()> {
         assert!(timing.calls >= 1);
         assert!(timing.total_ns >= 2_000_000);
     }
-    assert_eq!(
-        run_cell(cell, &second, &out, Some(2), Duration::ZERO)?.workers,
-        2
-    );
+    let pooled = run_cell(cell, &second, &out, Some(2), Duration::ZERO)?;
+    assert_eq!((pooled.workers, pooled.calling_thread), (2, "pool-worker"));
+    let direct = run_cell(cell, &second, &out, None, Duration::ZERO)?;
+    assert_eq!(direct.calling_thread, "main");
     fs::write(first.join("A.bin"), [0; 256])?;
     assert!(run_cell(cell, &first, &out, Some(1), Duration::ZERO)
         .unwrap_err()

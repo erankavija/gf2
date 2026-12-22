@@ -21,6 +21,11 @@ Dense samples use a fixed call count per unit calibrated from the base count
 pass. Each sample records the witness's `timed_scope`, which states what its
 timer covers.
 
+The run header states the resolved gf2-core features of each arm, and an arm
+built with `test-support` or without that record is not timed. Every sample
+and reading states its `calling_thread`, `main` or `pool-worker`.
+--calling-thread selects it for the run; the count pass uses the same one.
+
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
 each reading records all three. For split timed readings under D-61, D-43
@@ -145,10 +150,11 @@ def measure(args, launcher, unit, fx, inputs, alignment, order, log, *, clock=ti
                 status = "accepted"
             finally:
                 d37.append(log, event="sample", started_at=started_at, ended_at=timestamp(clock),
-                           status=status, unit=unit.key, alignment=alignment, side=side, **operation)
+                           status=status, unit=unit.key, alignment=alignment, side=side,
+                           calling_thread=unit.calling_thread, **operation)
     if sizes["base"] != sizes["tip"]:
         raise ValueError(f"unequal witness exec strings: {sizes}")
-    return dict(reading(**values),
+    return dict(reading(**values), calling_thread=unit.calling_thread,
                 exec=[json.loads(r) for r in sorted(sizes["base"])])
 
 
@@ -273,6 +279,11 @@ def main():
     args.units = select_units(d37.units(args.units, args.driver, allow_empty=True), by_key, args.driver)
     if any(u.key not in by_key for u in args.units):
         cli.error("timed selection absent from count pass")
+    d37.choose_thread(args)
+    counted = header.get("calling_thread", d37.default_thread(args.driver))
+    if counted != args.calling_thread:
+        cli.error(f"counted from {counted}, timed from {args.calling_thread}: "
+                  "count and time with one --calling-thread")
     locations = json.loads(args.locations.read_text()) if args.locations else {}
     resumed_counts = {}
 
@@ -296,9 +307,12 @@ def main():
                           **d37.DRIVERS[args.driver].timed_config)
     profiles = {r["unit"]: r for r in rows if r.get("event") == "callgrind"}
     rows = [row for row in rows if row.get("event") is None]
-    if args.resolve_splits and (missing := unread(args.units, rows)):
+    missing = unread(args.units, rows)
+    if args.resolve_splits and missing:
         cli.error(f"--resolve-splits requires completed timings: {len(missing)} units lack a "
                   f"completed reading, first {missing[0]}")
+    if missing:
+        d37.check_features(args.arms)
     if resumed_counts:
         d37.append(log, event="count-resume", **resumed_counts)
     args.view = d37.Views(arm=args.arms, out=args.out, cnt=args.counts)

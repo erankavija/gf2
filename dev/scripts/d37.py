@@ -11,12 +11,16 @@ from pathlib import Path
 import platform
 import re
 import subprocess
+import sys
 import tempfile
 from typing import NamedTuple
 
 import repository_files
 
 ROOT = repository_files.repository_root(Path(__file__).resolve())
+sys.path.insert(0, str(ROOT / "experiments/common"))
+import timed_build  # noqa: E402
+
 SIDES = ("base", "tip")
 # Equal-length directory names: the witness's per-call count depends on the
 # byte lengths of its argument strings (allocator state), so both arms run
@@ -30,6 +34,8 @@ ALIGNMENTS = (6, 7)
 ARM = "gfpn-gf2-arm"
 FIXTURE = "gfpn-fixture"
 DEFAULT_DRIVER = "gfpn-compare"
+# Where a witness makes its timed calls: its main thread or a Rayon pool worker.
+CALLING_THREADS = ("main", "pool-worker")
 
 
 def digest(path):
@@ -66,9 +72,20 @@ def worker_lane(one_core, args):
     return args.core_set, len(cores)
 
 
+def called_from(unit, sample):
+    """Whether the calling thread that a witness reports, if it does, is the unit's.
+
+    A gfpn-compare source without the field follows `--workers`: a count makes
+    its calls inside a pool of that size and its absence makes them from main.
+    A dense witness without it knows no `--from-pool`.
+    """
+    return sample.get("calling_thread", unit.calling_thread) == unit.calling_thread
+
+
 class GfpnCompare(NamedTuple):
     cell: str
     budget: str
+    calling_thread: str = "pool-worker"
 
     carriers = ("tower", "runtime")
     cargo = ("-p", "gfpn-compare", "--bins")
@@ -90,7 +107,7 @@ class GfpnCompare(NamedTuple):
 
     @property
     def key(self):
-        return " ".join(self)
+        return f"{self.cell} {self.budget}"
 
     @property
     def twin(self):
@@ -111,8 +128,11 @@ class GfpnCompare(NamedTuple):
         return fx
 
     def command(self, arm, fx, out, workers, ms):
+        # Without a worker count the calls use the global pool, whose size
+        # RAYON_NUM_THREADS sets.
+        pool = ["--workers", str(workers)] if self.calling_thread == "pool-worker" else []
         cmd = [arm / ARM, "--cell", self.cell, "--fixture", fx, "--out", out,
-               "--workers", str(workers), "--min-sample-ms", str(ms)]
+               *pool, "--min-sample-ms", str(ms)]
         carrier = self.budget.rpartition("-")[2]
         if carrier in self.carriers:
             cmd.extend(["--carrier", carrier])
@@ -122,7 +142,7 @@ class GfpnCompare(NamedTuple):
         line, = [line for line in text.splitlines() if line.startswith("{")]
         sample = json.loads(line)
         if (sample["cell"] != self.fixture_cell or sample["workers"] != workers
-                or sample["calls"] < 1):
+                or sample["calls"] < 1 or not called_from(self, sample)):
             raise ValueError(f"unexpected witness output for {self.key}: {sample}")
         return sample
 
@@ -138,6 +158,7 @@ class EliminationPerfstat(NamedTuple):
     order: int
     calls: int
     schedule: tuple[int, ...]
+    calling_thread: str = "main"
 
     cargo = ("-p", "gf2-core", "--example", "elimination_perfstat")
     binaries = ("elimination_perfstat",)
@@ -243,6 +264,7 @@ class Dense(NamedTuple):
     fixture_name: str
     pin: int | None = None
     timed_calls: int | None = None
+    calling_thread: str = "main"
 
     header = "harness\targuments\tcarrier\tseed_a\tseed_b\tbudget\tfixture"
     binaries = ("fieldmatrix_dense", "fieldmatrix_gemm")
@@ -310,14 +332,16 @@ class Dense(NamedTuple):
         arguments = self.arguments.split()
         if self.pin is not None:
             arguments[-1] = str(self.pin)
-        return [arm / self.harness, "--d37", str(size), *arguments]
+        pool = ["--from-pool"] if self.calling_thread == "pool-worker" else []
+        return [arm / self.harness, "--d37", str(size), *pool, *arguments]
 
     def sample(self, text, workers, size):
         line, = [line for line in text.splitlines() if line.startswith("{")]
         sample = json.loads(line)
         calls = 0 if size == "describe" else size
         if (sample["inputs"] != self.inputs or not sample["timed_scope"] or sample["workers"] != workers
-                or sample["calls"] != calls or not isinstance(sample["elapsed_ns"], int)
+                or sample["calls"] != calls or not called_from(self, sample)
+                or not isinstance(sample["elapsed_ns"], int)
                 or (sample["elapsed_ns"] <= 0 if calls else sample["elapsed_ns"] != 0)
                 or not isinstance(sample["after_first_ns"], int)
                 or (not 0 < sample["after_first_ns"] <= sample["elapsed_ns"] if calls > 1
@@ -377,19 +401,39 @@ def units(path, driver=DEFAULT_DRIVER, *, allow_empty=False):
     return result
 
 
+def default_thread(driver):
+    return DRIVERS[driver]._field_defaults["calling_thread"]
+
+
+def choose_thread(args):
+    """Give every unit the run's calling thread, by default the driver's."""
+    args.calling_thread = args.calling_thread or default_thread(args.driver)
+    if DRIVERS[args.driver] is EliminationPerfstat and args.calling_thread != "main":
+        raise ValueError("elimination_perfstat links no thread pool")
+    args.units = [unit._replace(calling_thread=args.calling_thread) for unit in args.units]
+
+
 def parser(doc):
     cli = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
     cli.add_argument("arms", type=Path, help="directory produced by d37_build.py")
     add_driver(cli)
     cli.add_argument("units", type=Path, help="one unit per line, tab or space separated")
     cli.add_argument("out", type=external)
+    cli.add_argument("--calling-thread", choices=CALLING_THREADS,
+                     help="thread that makes the measured calls; by default main for dense and "
+                          "elimination_perfstat, which offers no other, and pool-worker for "
+                          "gfpn-compare")
     cli.add_argument("--core-set", default=os.environ.get("GF2_CCX1_CPUS", "6-11"),
                      help="comma-separated CPUs or ranges, one worker per CPU")
     return cli
 
 
+def arm_name(side, alignment):
+    return f"{SIDE_DIRS[side]}/a{alignment}"
+
+
 def arm_path(arms, side, alignment):
-    return arms / SIDE_DIRS[side] / f"a{alignment}"
+    return arms / arm_name(side, alignment)
 
 
 class Views:
@@ -467,7 +511,21 @@ def append(path, **record):
         print(json.dumps(record, allow_nan=False, default=float), file=out)
 
 
+def check_features(arms):
+    """Refuse arms whose build record does not show gf2-core without `test-support`."""
+    features = json.loads((arms / "build.json").read_text()).get("gf2_core_features", {})
+    for side in SIDES:
+        for alignment in ALIGNMENTS:
+            name = arm_name(side, alignment)
+            if name not in features:
+                raise timed_build.RefusedBuild(
+                    f"{arms}: build.json states no gf2-core features for {name}: "
+                    "build the arms with d37_build.py")
+            timed_build.check(features[name])
+
+
 def start(args, *, log_name="run.jsonl", resume=None, **configuration):
+    """Open a run log. A new one needs checked arms; an existing one stays readable."""
     args.arms = args.arms.resolve()
     build = json.loads((args.arms / "build.json").read_text())
     if build["driver"] != args.driver:
@@ -477,14 +535,19 @@ def start(args, *, log_name="run.jsonl", resume=None, **configuration):
         raise ValueError("witness digests differ from build")
     header = dict(driver=args.driver, sha256=arms, host=host(), units=[u.key for u in args.units],
                   cpu=args.cpu, core_set=args.core_set, arms=str(args.arms), side_dirs=SIDE_DIRS,
-                  **configuration)
+                  calling_thread=args.calling_thread, **configuration)
+    if "gf2_core_features" in build:
+        header["gf2_core_features"] = build["gf2_core_features"]
     log = args.out / log_name
     if log.exists():
         first, *rows = map(json.loads, log.read_text().splitlines())
+        # A log without the field comes from the driver's default thread.
+        first.setdefault("calling_thread", default_thread(args.driver))
         matches = first == header if resume is None else resume(first, header, rows)
         if not matches:
             raise ValueError(f"{log}: configuration, host or binaries changed")
         return log, rows
+    check_features(args.arms)
     if DRIVERS[args.driver] is EliminationPerfstat:
         EliminationPerfstat.check_modes(args.arms, args.units)
     args.out.mkdir(parents=True, exist_ok=True)

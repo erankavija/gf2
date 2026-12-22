@@ -238,8 +238,14 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
 
 - `dev/scripts/d37_build.py` builds both arms from one private checkout and
   one target directory at `align-all-functions` 6 and 7, and runs the external
-  assembly comparison on those binaries. Its build record holds the revisions,
-  flags, digests and the comparison script's path and SHA-256 (D-58).
+  assembly comparison on those binaries. Every arm links gf2-core without
+  `test-support`: on both revisions the tool replaces that feature by
+  `bench-seed` in the manifests of `gf2-core` and `gfpn-compare` and, where the
+  revision lacks `bench-seed`, adds the feature and gates the input generator
+  with it. A build in which Cargo still resolves `test-support` for a gf2-core
+  unit is refused. The build record holds the revisions, flags, digests,
+  resolved gf2-core features of each arm and the comparison script's path and
+  SHA-256 (D-58).
 - `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
   With `--paired-callgrind PAIRS`, a baseline null spread above the D-37
   bound marks the instruction count `noisy` and requires native timing.
@@ -337,8 +343,21 @@ measured pairs and their exec records to the count log. A
 non-dense timed pass can resume from an append-only count log and reuse its
 recorded timings when the selection grows.
 
+`--calling-thread main|pool-worker` selects the thread that makes the measured
+calls of a count or timed run. The dense witnesses call from the main thread by
+default and take `--from-pool` for a pool worker. `gfpn-compare` calls from a
+worker of the pool that `--workers` builds by default and, without
+`--workers`, from the main thread. `elimination_perfstat` links no thread pool
+and calls from the main thread only. Unit names are the same in both contexts,
+so each context has its own count and timed directories. Every timed sample and
+reading states its `calling_thread`; a log without the field used the driver's
+default.
+
 Every output directory lies outside the tracked tree, and each run log opens
-with the arm digests, configuration and host. The self-test runs by hand with
+with the arm digests, resolved gf2-core features, calling thread, configuration
+and host. The tools start no log on arms whose build record states no features
+or states `test-support`. An existing log on such arms can be decided again
+from its readings, and the timed pass refuses to add one. The self-test runs by hand with
 `python3 dev/scripts/d37_test.py`. Check the release witnesses with
 `python3 dev/scripts/d37_test.py --dense-release SOURCE [SOURCE]`. Supply a
 retained dense arm's alignment directory or the Cargo JSON log of a focused

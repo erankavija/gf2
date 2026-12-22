@@ -4,7 +4,9 @@ Supply base and tip Git revisions.
 Each side contains a6 and a7 directories. An optional harness patch applies
 to both revisions. Both elimination builds use the tip's example source
 before patching. Dense builds use the guard checkout's committed benchmark
-sources in both arms. The comparator runs on the exact binaries used by the
+sources in both arms. Every arm builds without gf2-core's `test-support`: an
+overlay replaces it in the manifests, and the build is refused if a gf2-core
+unit still resolves it. The comparator runs on the exact binaries used by the
 passes. Status 1 means differences and 3 means unresolved differences only.
 
 Self-test: python3 dev/scripts/d37_test.py, from the repository root.
@@ -14,12 +16,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 
 import d37
 import repository_files
+import timed_build
 
 
 DENSE_SOURCES = (
@@ -31,44 +35,64 @@ DENSE_SOURCES = (
 )
 
 
-def bench_artifacts(log):
-    """Use only the executable records emitted by this build, even on cache hits."""
+# The sources that `drop_test_support` edits. The library file holds the module
+# gate of the input generator.
+TIMED_SOURCES = (
+    "crates/gf2-core/Cargo.toml",
+    "crates/gf2-core/src/lib.rs",
+    "experiments/gfpn-compare/Cargo.toml",
+)
+
+
+def drop_test_support(checkout):
+    """Let the witnesses of a revision build without gf2-core's `test-support`.
+
+    The crate's dev-dependency on itself gives the feature to its benches and
+    examples, and revisions without `bench-seed` give it to gfpn-compare and to
+    the input generator. The edits replace it by `bench-seed`, adding that
+    feature where it is missing, and take `test-support` from the kernel
+    dev-dependency. `timed_build` checks what Cargo then resolves.
+    """
+    core, library, gfpn = (checkout / name for name in TIMED_SOURCES)
+    for manifest in (core, gfpn):
+        text = re.sub(r'^gf2-core = .*', lambda line: line[0].replace('"test-support"', '"bench-seed"'),
+                      manifest.read_text(), flags=re.M)
+        text = re.sub(r'^(gf2-kernels-simd = .*), features = \["test-support"\]', r"\1", text, flags=re.M)
+        if manifest == core and not re.search(r"^bench-seed = ", text, re.M):
+            text = text.replace("\n[features]\n", '\n[features]\nbench-seed = ["rand"]\n')
+        manifest.write_text(text)
+    library.write_text(library.read_text().replace(
+        '#[cfg(any(test, feature = "test-support"))]\npub mod bench_seed;',
+        '#[cfg(any(test, feature = "bench-seed"))]\npub mod bench_seed;'))
+
+
+def locate(witness, executables):
+    """Match each witness binary to its executable; Cargo appends a hash to a bench's name."""
     paths = {}
-    with log.open() as stream:
-        for line in stream:
-            if not line.startswith("{"):
-                continue
-            message = json.loads(line)
-            if message.get("reason") != "compiler-artifact" or not message.get("executable"):
-                continue
-            target = message["target"]
-            name = target["name"]
-            if name in d37.Dense.binaries and "bench" in target["kind"]:
-                if name in paths:
-                    raise ValueError(f"duplicate bench artifact: {name}")
-                paths[name] = Path(message["executable"])
-    if paths.keys() != set(d37.Dense.binaries):
-        raise ValueError(f"missing dense bench artifact in {log}")
+    for name in witness.binaries:
+        matches = [path for path in executables
+                   if re.fullmatch(re.escape(name) + "(-[0-9a-f]{16})?", path.name)]
+        if len(matches) != 1:
+            raise ValueError(f"expected one executable {name}, found {matches}")
+        paths[name], = matches
     return paths
 
 
 def build(arms, side, checkout, target, alignment, env, driver=d37.DEFAULT_DRIVER):
+    """Build and retain one arm. Return its flags and resolved gf2-core features."""
     witness = d37.DRIVERS[driver]
     dest = d37.arm_path(arms, side, alignment)
     dest.mkdir(parents=True)
     flags = (f"-C llvm-args=-align-all-functions={alignment} -C llvm-args=-align-loops=64 "
              f"--remap-path-prefix={checkout}=/gf2-d37")
-    output = dest / "build.log"
-    messages = ["--message-format=json-render-diagnostics"] if witness is d37.Dense else []
-    with output.open("w") as log:
-        subprocess.run(["cargo", "build", "--locked", "--release", *messages, *witness.cargo],
-                       cwd=checkout, env=dict(env, RUSTFLAGS=flags, CARGO_TARGET_DIR=str(target)),
-                       stdout=log, stderr=subprocess.STDOUT, check=True)
-    paths = bench_artifacts(output) if messages else {
-        name: target / "release" / witness.release_dir / name for name in witness.binaries}
+    with (dest / "build.log").open("w") as log:
+        executables = timed_build.build(
+            witness.cargo, cwd=checkout, stderr=log,
+            env=dict(env, RUSTFLAGS=flags, CARGO_TARGET_DIR=str(target)))
+    paths = locate(witness, executables)
     for name, path in paths.items():
         shutil.copy2(path, dest / name)
-    return flags
+    return flags, timed_build.accepted_build(paths[witness.binaries[0]])["gf2_core_features"]
 
 
 def compare(script, arms, alignment, driver=d37.DEFAULT_DRIVER):
@@ -119,6 +143,7 @@ def main():
     if args.offgrid:
         env["GFPN_OFFGRID_CONFIG"] = str(args.offgrid.resolve(strict=True))
     record = dict(driver=args.driver, host=d37.host(), revisions=revisions, target=str(target), flags={},
+                  gf2_core_features={},
                   inputs={str(p.resolve()): d37.digest(p) for p in (args.patch, args.offgrid) if p},
                   comparator=str(script), comparator_sha256=d37.digest(script))
     # A private local checkout keeps both crate identities stable without
@@ -143,15 +168,18 @@ def main():
         if args.driver == "elimination_perfstat":
             example = "crates/gf2-core/examples/elimination_perfstat.rs"
             subprocess.run([*git, "restore", "--source", revisions["tip"], "--", example], check=True)
+        drop_test_support(checkout)
         if args.patch:
             subprocess.run([*git, "apply", args.patch.resolve()], check=True)
         for alignment in d37.ALIGNMENTS:
-            record["flags"][alignment] = build(arms, side, checkout, target, alignment, env, args.driver)
+            record["flags"][alignment], record["gf2_core_features"][d37.arm_name(side, alignment)] = (
+                build(arms, side, checkout, target, alignment, env, args.driver))
         if dense:
             subprocess.run([*git, "restore", "--source", "HEAD", "--staged",
                             "--worktree", "--", *DENSE_SOURCES], check=True)
         if args.patch:
             subprocess.run([*git, "apply", "--reverse", args.patch.resolve()], check=True)
+        subprocess.run([*git, "restore", "--", *TIMED_SOURCES], check=True)
         if args.driver == "elimination_perfstat":
             subprocess.run([*git, "restore", "--", example], check=True)
     record["sha256"] = d37.fingerprints(arms, args.driver)

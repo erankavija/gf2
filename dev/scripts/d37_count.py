@@ -524,6 +524,7 @@ def main():
             or args.cpu < 0):
         cli.error("need at least two repetitions and pairs and a valid CPU")
     args.units = d37.units(args.units, args.driver)
+    d37.choose_thread(args)
     configuration = dict(d37.DRIVERS[args.driver].count_config)
     if args.fill_missing_faults and (args.driver == "dense" or args.preflight_only
                                     or not (args.out / "run.jsonl").is_file()):
