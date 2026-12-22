@@ -1851,6 +1851,8 @@ pub struct GemmObservation {
     pub(crate) prime_packed_depth: Option<usize>,
     #[cfg(feature = "simd")]
     pub(crate) base_row_tasks: Option<usize>,
+    #[cfg(feature = "simd")]
+    pub(crate) base_task_rows: Option<usize>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -1911,6 +1913,15 @@ impl GemmObservation {
         self.base_row_tasks
     }
 
+    /// The output rows per task of the batch [`Self::base_row_tasks`] counts,
+    /// taken through the concatenated rows of its products; the last task can
+    /// hold fewer.
+    #[cfg(feature = "simd")]
+    #[must_use]
+    pub fn base_task_rows(&self) -> Option<usize> {
+        self.base_task_rows
+    }
+
     /// Folds `later`, observed after `self`, into `self`.
     #[cfg(feature = "parallel")]
     fn merge(&mut self, later: Self) {
@@ -1936,6 +1947,7 @@ impl GemmObservation {
         #[cfg(feature = "simd")]
         if later.base_row_tasks.is_some() {
             self.base_row_tasks = later.base_row_tasks;
+            self.base_task_rows = later.base_task_rows;
         }
     }
 }

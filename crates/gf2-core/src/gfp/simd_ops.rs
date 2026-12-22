@@ -1641,6 +1641,7 @@ pub(super) fn fp_base_products<const P: u64>(
                     observation.byte_register_block = Some(false);
                 }
                 observation.base_row_tasks = Some(_tasks);
+                observation.base_task_rows = Some(grain);
             });
         }
         return products;
@@ -4721,6 +4722,7 @@ mod tests {
                 let (products, observed) = run(Routes::AUTOMATIC);
                 assert_eq!(products, expected);
                 assert_eq!(observed.base_row_tasks(), Some(2));
+                assert_eq!(observed.base_task_rows(), Some((3 * m).div_ceil(2)));
                 assert_eq!(observed.prime_route(), Some(PrimeGemmRoute::ScalarByte));
                 assert_eq!(observed.byte_register_block, Some(false));
                 let (products, observed) = run(Routes::AUTOMATIC

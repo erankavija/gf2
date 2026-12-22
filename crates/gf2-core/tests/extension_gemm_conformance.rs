@@ -1295,6 +1295,12 @@ mod small_prime_rows {
                         tasks.filter(|_| record),
                         "{shapes:?}, {workers} workers, recorded {record}"
                     );
+                    #[cfg(feature = "simd")]
+                    if let Some(tasks) = tasks.filter(|_| record) {
+                        let rows: usize = shapes.iter().map(|s| s.0).sum();
+                        let expected = grain.unwrap_or(rows.div_ceil(tasks));
+                        assert_eq!(_observed.base_task_rows(), Some(expected), "{shapes:?}");
+                    }
                 }
             }
         }
