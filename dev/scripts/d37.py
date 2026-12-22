@@ -260,11 +260,13 @@ class Dense(NamedTuple):
         "prime": {"pluq", "rref", "invert", "fgemm", "trtri-upper", "trtri-lower",
                   "mul-add", "add-mul", "combine"},
         "0x11d": {"pluq", "rref", "invert", "trtri-upper", "trtri-lower"},
-        "runtime-0x11d": {"trsm-upper", "trmm-upper", "trtrm", "dot", "axpy", "poly-mul",
-                          "poly-divrem", "mul-add", "add-mul", "combine"},
+        **dict.fromkeys(("runtime-0x11d", "runtime-0x1002d"), {
+            "trsm-upper", "trmm-upper", "trtrm", "dot", "axpy", "poly-mul", "poly-divrem",
+            "mul-add", "add-mul", "combine", "fgemm", "scale", "simd-dot", "sparse-matvec",
+            "sparse-tmatvec", "sparse-matmul", "mat-add", "mat-add-assign", "poly-add"}),
         "byte-0x11d": {"pluq", "rref", "solve", "poly-mul", "inverse"},
     }
-    one_operand = {"pluq", "rref", "invert", "trtri-upper", "trtri-lower", "inverse"}
+    one_operand = {"pluq", "rref", "invert", "trtri-upper", "trtri-lower", "inverse", "scale"}
 
     @classmethod
     def parse(cls, line):
@@ -275,7 +277,8 @@ class Dense(NamedTuple):
                 or any(not 0 <= seed < 2**64 for seed in (unit.seed_a, unit.seed_b or 0))):
             raise ValueError(f"invalid dense selection: {line}")
         if harness == cls.binaries[0]:
-            match = re.fullmatch(r"--dense-cell ([a-z-]+) ((?:runtime-|byte-)?0x11d|[1-9][0-9]*) "
+            match = re.fullmatch(r"--dense-cell ([a-z-]+) ((?:runtime-|byte-)?0x11d|"
+                                 r"runtime-0x1002d|[1-9][0-9]*) "
                                  r"([1-9][0-9]*) --seed ([0-9]+)", arguments)
             if (not match or match[4] != a or int(match[3]) > 4096
                     or match[1] not in cls.cells["prime" if match[2].isdigit() else match[2]]

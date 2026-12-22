@@ -8,7 +8,8 @@
 //! swaps a row from the top half below. Its rows read `swap-heavy` in place
 //! of `uniform`.
 //! A smoke run of `trtri-upper` or `trtri-lower` prints the operand and exits
-//! with status 4 if the result is wrong.
+//! with status 4 if the result is wrong. A smoke run of a repeated operation
+//! over a `runtime-` field prints the result of one call.
 
 #[path = "common/d37.rs"]
 mod d37;
@@ -23,18 +24,26 @@ use gf2_core::bench_seed::{
 };
 use gf2_core::field::expr::Evaluate;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::triangular::{trmm_upper, trsm_upper, trtri_lower, trtri_upper, trtrm};
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
-use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
+use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 /// The native drivers draw the second product operand from this seed salt.
 const PRODUCT_SALT: u64 = 0x1111_1111_1111_1111;
-/// Element operations per call of a vector cell, which repeats its operation
-/// to keep the timer cost negligible.
-const VECTOR_WORK: usize = 1 << 16;
+/// Element operations per timed call of a repeated operation, which keep the
+/// timer cost negligible. An operation above this work runs once.
+const REPEATED_WORK: usize = 1 << 16;
+/// Entries per row of a sparse operand.
+const ROW_WEIGHT: usize = 4;
+/// The columns of a sparse operand come from this seed salt.
+const COLUMN_SALT: u64 = 0x2222_2222_2222_2222;
+/// Vectors and polynomials up to this length hold no zero, which would
+/// otherwise decide what the cell measures.
+const SHORT: usize = 8;
 /// Exit status of a smoke run whose triangular inverse is wrong.
 const WRONG_INVERSE: u8 = 4;
 
@@ -69,6 +78,16 @@ enum Operation {
     AddMul,
     /// The lazy expression `A * alpha + B * beta`.
     Combine,
+    Scale,
+    /// `FieldVec::simd_dot_product`.
+    SimdDot,
+    SparseMatvec,
+    SparseTmatvec,
+    SparseMatmul,
+    /// The lazy expression `A + B`.
+    MatAdd,
+    MatAddAssign,
+    PolyAdd,
 }
 
 impl Operation {
@@ -97,6 +116,14 @@ impl Operation {
             "mul-add" => Some(Self::MulAdd),
             "add-mul" => Some(Self::AddMul),
             "combine" => Some(Self::Combine),
+            "scale" => Some(Self::Scale),
+            "simd-dot" => Some(Self::SimdDot),
+            "sparse-matvec" => Some(Self::SparseMatvec),
+            "sparse-tmatvec" => Some(Self::SparseTmatvec),
+            "sparse-matmul" => Some(Self::SparseMatmul),
+            "mat-add" => Some(Self::MatAdd),
+            "mat-add-assign" => Some(Self::MatAddAssign),
+            "poly-add" => Some(Self::PolyAdd),
             _ => None,
         }
     }
@@ -105,8 +132,20 @@ impl Operation {
         matches!(self, Self::TrtriUpper | Self::TrtriLower)
     }
 
-    /// Whether a cell exists only under `--d37`, apart from the smoke run of
-    /// a triangular inverse.
+    /// The element operations of one call at order `n`, for the operations
+    /// that `Cell::repeated` runs.
+    fn repeated_work(self, n: usize) -> Option<usize> {
+        match self {
+            Self::Dot | Self::Axpy | Self::Scale | Self::SimdDot | Self::PolyAdd => Some(n),
+            Self::SparseMatvec | Self::SparseTmatvec => Some(ROW_WEIGHT * n),
+            Self::SparseMatmul => Some(ROW_WEIGHT * ROW_WEIGHT * n),
+            Self::MatAdd | Self::MatAddAssign | Self::PolyMul => Some(n * n),
+            Self::Fgemm => Some(n * n * n),
+            _ => None,
+        }
+    }
+
+    /// Whether a cell exists only under `--d37`, apart from smoke runs.
     fn guard_only(self) -> bool {
         !matches!(
             self,
@@ -125,9 +164,18 @@ impl Operation {
 
     fn guard_accepts(self, field: &str) -> bool {
         match field {
-            "runtime-0x11d" => matches!(
+            "runtime-0x11d" | "runtime-0x1002d" => matches!(
                 self,
-                Self::TrsmUpper
+                Self::Fgemm
+                    | Self::Scale
+                    | Self::SimdDot
+                    | Self::SparseMatvec
+                    | Self::SparseTmatvec
+                    | Self::SparseMatmul
+                    | Self::MatAdd
+                    | Self::MatAddAssign
+                    | Self::PolyAdd
+                    | Self::TrsmUpper
                     | Self::TrmmUpper
                     | Self::Trtrm
                     | Self::Dot
@@ -176,7 +224,14 @@ impl Operation {
             | Self::PolyDivrem
             | Self::MulAdd
             | Self::AddMul
-            | Self::Combine => Some(PRODUCT_SALT),
+            | Self::Combine
+            | Self::SimdDot
+            | Self::SparseMatvec
+            | Self::SparseTmatvec
+            | Self::SparseMatmul
+            | Self::MatAdd
+            | Self::MatAddAssign
+            | Self::PolyAdd => Some(PRODUCT_SALT),
             _ => None,
         }
     }
@@ -226,10 +281,57 @@ fn zeros_to_one<F: FiniteField>(
     }
 }
 
+fn short_filled<F: FiniteField>(
+    fill: impl Fn(usize, usize, u64) -> FieldMatrix<F>,
+    len: usize,
+    seed: u64,
+) -> FieldVec<F> {
+    let mut entries = fill(1, len, seed);
+    if len <= SHORT {
+        zeros_to_one(&mut entries, |_, _| true);
+    }
+    entries.row(0).to_vec().into()
+}
+
+fn entries<F: FiniteField>(matrix: &FieldMatrix<F>) -> Vec<F> {
+    (0..matrix.rows())
+        .flat_map(|row| matrix.row(row).to_vec())
+        .collect()
+}
+
 /// The first entry that is neither zero nor one.
 fn scalar<F: FiniteField>(entries: &[F]) -> F {
     let nontrivial = entries.iter().find(|x| !x.is_zero() && !x.is_one());
     nontrivial.expect("a nontrivial entry").clone()
+}
+
+/// Runs `Cell::repeated` with the operation written into the timing loop.
+///
+/// The loop body holds the only call of the library operation, so an operation
+/// the library lets inline is inlined there as in a caller's loop, and the cell
+/// times it in that form. A smoke run takes its result from the same loop.
+/// The operands, the state and the result are opaque in every repetition, so
+/// no length is known at compile time and no work leaves the loop. The result
+/// is dropped in the timed interval.
+macro_rules! repeated {
+    ($cell:expr, $inputs:expr, $setup:expr, $state:expr,
+     |$operands:pat_param, $slot:pat_param| $call:expr, $values:expr, $residue:expr $(,)?) => {
+        $cell.repeated(
+            $inputs,
+            $setup,
+            $state,
+            |operands, state, mut repeats| loop {
+                let ($operands, $slot) = (black_box(operands), black_box(&mut *state));
+                let result = black_box($call);
+                repeats -= 1;
+                if repeats == 0 {
+                    break result;
+                }
+            },
+            $values,
+            $residue,
+        )
+    };
 }
 
 impl Cell<'_> {
@@ -474,49 +576,211 @@ impl Cell<'_> {
         )
     }
 
+    fn inputs(&self, carrier: &str) -> serde_json::Value {
+        serde_json::json!({
+            "selector": self.token, "carrier": carrier, "shape": ([self.order; 3]),
+            "seed_a": self.seed, "seed_b": self.seed_b(),
+        })
+    }
+
+    fn seed_b(&self) -> Option<u64> {
+        self.operation.second_operand().map(|salt| self.seed ^ salt)
+    }
+
+    /// Times enough repetitions in `calls` to reach `REPEATED_WORK`, or prints
+    /// the `values` of one repetition in a smoke run. `calls` returns the last
+    /// result; `repeated!` supplies it.
+    #[allow(clippy::too_many_arguments)]
+    fn repeated<P, S, T, F>(
+        &self,
+        inputs: serde_json::Value,
+        setup: impl FnOnce() -> P,
+        state: impl Fn(&P) -> S,
+        calls: impl Fn(&P, &mut S, usize) -> T,
+        values: impl FnOnce(T, S) -> Vec<F>,
+        residue: impl Fn(F) -> u64,
+    ) -> ExitCode {
+        let Some(request) = self.guard else {
+            let operands = setup();
+            let mut state = state(&operands);
+            let result = calls(&operands, &mut state, 1);
+            dump(values(result, state).into_iter().map(residue));
+            return ExitCode::SUCCESS;
+        };
+        let work = self.operation.repeated_work(self.order).unwrap();
+        let repeats = (REPEATED_WORK / work).max(1);
+        request.run(inputs, setup, |operands| {
+            let mut state = state(operands);
+            d37::timed(|| {
+                drop(calls(operands, &mut state, repeats));
+                Some(state)
+            })
+        })
+    }
+
     /// `fill` takes the rows, the columns and the seed. In-place operations
     /// consume a clone made before the timer starts.
     fn guard<F: FiniteField>(
         &self,
-        request: d37::Request,
         carrier: &str,
         fill: impl Fn(usize, usize, u64) -> FieldMatrix<F>,
+        residue: impl Fn(F) -> u64,
     ) -> ExitCode {
         let n = self.order;
-        let seed_b = self.operation.second_operand().map(|salt| self.seed ^ salt);
-        let inputs = serde_json::json!({
-            "selector": self.token, "carrier": carrier, "shape": ([n; 3]),
-            "seed_a": self.seed, "seed_b": seed_b,
-        });
-        let vector = |len, seed| FieldVec::from(fill(1, len, seed).row(0).to_vec());
+        let seed_b = self.seed_b();
+        let inputs = self.inputs(carrier);
+        let vector = |len, seed| short_filled(&fill, len, seed);
+        let vectors = || (vector(n, self.seed), vector(n, seed_b.unwrap()));
+        let matrices = || (fill(n, n, self.seed), fill(n, n, seed_b.unwrap()));
+        // The same entry at every length.
+        let factor = || scalar(fill(1, n.max(64), self.seed).row(0));
+        let poly = |len, seed| {
+            let mut coefficients: Vec<F> = vector(len, seed).into();
+            let leading = coefficients.last_mut().unwrap();
+            if leading.is_zero() {
+                *leading = leading.one_like();
+            }
+            FieldPoly::new(coefficients)
+        };
+        let polys = || (poly(n, self.seed), poly(n, seed_b.unwrap()));
+        let coefficients = |sum: FieldPoly<F>, ()| sum.iter().cloned().collect();
+        let sparse = |seed: u64| {
+            let mut values = fill(n, ROW_WEIGHT, seed);
+            zeros_to_one(&mut values, |_, _| true);
+            let mut state = seed ^ COLUMN_SALT;
+            let mut entries = Vec::with_capacity(n * ROW_WEIGHT);
+            for row in 0..n {
+                let mut columns = Vec::with_capacity(ROW_WEIGHT);
+                while columns.len() < ROW_WEIGHT.min(n) {
+                    let col = splitmix64(&mut state) as usize % n;
+                    if !columns.contains(&col) {
+                        entries.push((row, col, values.get(row, columns.len())));
+                        columns.push(col);
+                    }
+                }
+            }
+            SparseFieldMatrix::from_triplets(n, n, entries)
+        };
+        let applied = || (sparse(self.seed), vector(n, seed_b.unwrap()));
+        match self.operation {
+            Operation::Dot => repeated!(
+                self,
+                inputs,
+                vectors,
+                |_| (),
+                |(x, y), _| x.dot_product(y),
+                |dot, ()| vec![dot],
+                residue,
+            ),
+            Operation::Axpy => repeated!(
+                self,
+                inputs,
+                || (vectors(), factor()),
+                |((_, y), _)| y.clone(),
+                |((x, _), factor), sum| sum.axpy(factor, x),
+                |(), sum| sum.into(),
+                residue,
+            ),
+            Operation::Scale => repeated!(
+                self,
+                inputs,
+                || (vector(n, self.seed), factor()),
+                |_| (),
+                |(x, factor), _| x.scale(factor),
+                |scaled, ()| scaled.into(),
+                residue,
+            ),
+            Operation::SparseMatvec => repeated!(
+                self,
+                inputs,
+                applied,
+                |_| (),
+                |(a, x), _| a.matvec(x),
+                |y, ()| y.into(),
+                residue,
+            ),
+            Operation::SparseTmatvec => repeated!(
+                self,
+                inputs,
+                applied,
+                |_| (),
+                |(a, x), _| a.matvec_transpose(x),
+                |y, ()| y.into(),
+                residue,
+            ),
+            Operation::SparseMatmul => repeated!(
+                self,
+                inputs,
+                || (sparse(self.seed), sparse(seed_b.unwrap())),
+                |_| (),
+                |(a, b), _| a.matmul(b),
+                |product, ()| entries(&product.to_dense()),
+                residue,
+            ),
+            Operation::Fgemm => repeated!(
+                self,
+                inputs,
+                matrices,
+                |_| (),
+                |(a, b), _| gemm(a, b),
+                |product, ()| entries(&product),
+                residue,
+            ),
+            Operation::MatAdd => repeated!(
+                self,
+                inputs,
+                matrices,
+                |(a, _)| a.clone(),
+                |(a, b), sum| (a + b).evaluate_into(sum),
+                |(), sum| entries(&sum),
+                residue,
+            ),
+            Operation::MatAddAssign => repeated!(
+                self,
+                inputs,
+                matrices,
+                |(a, _)| a.clone(),
+                |(_, b), sum| *sum += b,
+                |(), sum| entries(&sum),
+                residue,
+            ),
+            Operation::PolyAdd => repeated!(
+                self,
+                inputs,
+                polys,
+                |_| (),
+                |(a, b), _| a + b,
+                coefficients,
+                residue,
+            ),
+            Operation::PolyMul => repeated!(
+                self,
+                inputs,
+                polys,
+                |_| (),
+                |(a, b), _| a * b,
+                coefficients,
+                residue,
+            ),
+            _ => self.guard_single(inputs, &fill, vector, poly),
+        }
+    }
+
+    /// The operations that run once per timed call.
+    fn guard_single<F: FiniteField>(
+        &self,
+        inputs: serde_json::Value,
+        fill: impl Fn(usize, usize, u64) -> FieldMatrix<F>,
+        vector: impl Fn(usize, u64) -> FieldVec<F>,
+        poly: impl Fn(usize, u64) -> FieldPoly<F>,
+    ) -> ExitCode {
+        let (n, seed_b) = (self.order, self.seed_b());
+        let request = self.guard.expect("guard request");
         match self.operation {
             Operation::Solve => request.run(
                 inputs,
                 || (fill(n, n, self.seed), vector(n, seed_b.unwrap())),
                 |(a, rhs)| d37::timed(|| a.solve(rhs)),
-            ),
-            Operation::Dot | Operation::Axpy => request.run(
-                inputs,
-                || (vector(n, self.seed), vector(n, seed_b.unwrap())),
-                |(x, y)| {
-                    let repeats = VECTOR_WORK / n;
-                    if self.operation == Operation::Dot {
-                        return d37::timed(|| {
-                            for _ in 0..repeats {
-                                black_box(black_box(x).dot_product(black_box(y)));
-                            }
-                            Some(())
-                        });
-                    }
-                    let factor = scalar(x.as_slice());
-                    let mut sum = y.clone();
-                    d37::timed(|| {
-                        for _ in 0..repeats {
-                            black_box(&mut sum).axpy(&factor, black_box(x));
-                        }
-                        Some(sum)
-                    })
-                },
             ),
             Operation::Inverse => request.run(
                 inputs,
@@ -527,7 +791,7 @@ impl Cell<'_> {
                 },
                 |entries| {
                     d37::timed(|| {
-                        for _ in 0..VECTOR_WORK / n {
+                        for _ in 0..REPEATED_WORK / n {
                             for value in entries.row(0).iter() {
                                 black_box(black_box(value).inv());
                             }
@@ -536,24 +800,10 @@ impl Cell<'_> {
                     })
                 },
             ),
-            Operation::PolyMul | Operation::PolyDivrem => request.run(
+            Operation::PolyDivrem => request.run(
                 inputs,
-                || {
-                    let poly = |len, seed| {
-                        let mut coefficients = fill(1, len, seed);
-                        zeros_to_one(&mut coefficients, |_, col| col + 1 == len);
-                        FieldPoly::new(coefficients.row(0).to_vec())
-                    };
-                    let len = match self.operation {
-                        Operation::PolyDivrem => 2 * n,
-                        _ => n,
-                    };
-                    (poly(len, self.seed), poly(n, seed_b.unwrap()))
-                },
-                |(a, b)| match self.operation {
-                    Operation::PolyDivrem => d37::timed(|| Some(a.div_rem(b))),
-                    _ => d37::timed(|| Some(a * b)),
-                },
+                || (poly(2 * n, self.seed), poly(n, seed_b.unwrap())),
+                |(a, b)| d37::timed(|| Some(a.div_rem(b))),
             ),
             _ => request.run(
                 inputs,
@@ -586,7 +836,6 @@ impl Cell<'_> {
                     }
                     Operation::Rref => d37::timed(|| Some(a.rref())),
                     Operation::Invert => d37::timed(|| a.inv()),
-                    Operation::Fgemm => d37::timed(|| Some(gemm(a, b.as_ref().unwrap()))),
                     Operation::TrtriUpper | Operation::TrtriLower => {
                         d37::timed(self.triangular_inverse(a))
                     }
@@ -629,8 +878,8 @@ impl Cell<'_> {
     }
 
     fn prime<const P: u64>(&self, label: &str) -> ExitCode {
-        if let Some(request) = self.guard {
-            return self.guard(request, &format!("Fp<{P}>"), fp_matrix_from_seed::<P>);
+        if self.guard.is_some() {
+            return self.guard(&format!("Fp<{P}>"), fp_matrix_from_seed::<P>, Fp::value);
         }
         if matches!(self.operation, Operation::Fgemm) {
             return self.product(
@@ -658,11 +907,11 @@ impl Cell<'_> {
         };
         let matrix =
             |rows, cols, seed| FieldMatrix::from_row_major(rows, cols, fill(rows * cols, seed));
-        if let Some(request) = self.guard {
-            return self.guard(request, "Gf2mByte<Poly11d>", matrix);
+        let residue = |v: Gf2mByte<C>| u64::from(v.value());
+        if self.guard.is_some() {
+            return self.guard("Gf2mByte<Poly11d>", matrix, residue);
         }
         let matrix = |seed| matrix(self.order, self.order, seed);
-        let residue = |v: Gf2mByte<C>| u64::from(v.value());
         let a = matrix(self.seed);
         if matches!(self.operation, Operation::Fgemm) {
             return self.product(label, a, matrix(self.seed ^ PRODUCT_SALT), residue);
@@ -671,11 +920,11 @@ impl Cell<'_> {
     }
 
     fn extension<C: Gf2mWideConfig<1>>(&self, label: &str) -> ExitCode {
-        if let Some(request) = self.guard {
+        if self.guard.is_some() {
             return self.guard(
-                request,
                 "Gf2mWide<1,Poly11d>",
                 gf2m_wide_1_matrix_from_seed::<C>,
+                |value| value.words()[0],
             );
         }
         self.field(
@@ -686,14 +935,31 @@ impl Cell<'_> {
         )
     }
 
-    fn runtime_extension(&self, request: d37::Request) -> ExitCode {
-        let field = Gf2mField::new(8, 0x11d);
-        self.guard(request, "Gf2mField<0x11d>", |rows, cols, mut seed| {
+    fn runtime_extension(&self, modulus: u64) -> ExitCode {
+        let degree = modulus.ilog2();
+        let field = Gf2mField::new(degree as usize, modulus);
+        let mask = (1 << degree) - 1;
+        let fill = |rows, cols, mut seed| {
             let entries = (0..rows * cols)
-                .map(|_| field.element(u64::from(splitmix64(&mut seed) as u8)))
+                .map(|_| field.element(splitmix64(&mut seed) & mask))
                 .collect();
             FieldMatrix::from_row_major(rows, cols, entries)
-        })
+        };
+        let carrier = format!("Gf2mField<{modulus:#x}>");
+        let residue = |v: Gf2mElement| v.value();
+        if self.operation == Operation::SimdDot {
+            let vector = |seed| short_filled(fill, self.order, seed);
+            return repeated!(
+                self,
+                self.inputs(&carrier),
+                || (vector(self.seed), vector(self.seed_b().unwrap())),
+                |_| (),
+                |(x, y), _| x.simd_dot_product(y),
+                |dot, ()| vec![dot],
+                residue,
+            );
+        }
+        self.guard(&carrier, fill, residue)
     }
 
     fn compare_gf256(&self) -> ExitCode {
@@ -871,10 +1137,13 @@ fn main() -> ExitCode {
     };
     let accepted = match guard {
         Some(_) => !smoke && operation.guard_accepts(field),
-        None => {
-            carrier.is_none()
-                && (!operation.guard_only() || (smoke && operation.is_triangular_inverse()))
+        None if carrier.is_some() => {
+            smoke
+                && field.starts_with("runtime-")
+                && operation.repeated_work(order).is_some()
+                && operation.guard_accepts(field)
         }
+        None => !operation.guard_only() || (smoke && operation.is_triangular_inverse()),
     };
     if !accepted {
         return usage();
@@ -900,9 +1169,9 @@ fn main() -> ExitCode {
             return usage();
         }
     }
-    if let (Some(request), Some((carrier, _))) = (guard, carrier) {
+    if let Some((carrier, _)) = carrier {
         return if carrier == "runtime" {
-            cell.runtime_extension(request)
+            cell.runtime_extension(modulus)
         } else {
             cell.byte_extension::<Poly11d>("GF(2^8)")
         };

@@ -1,6 +1,7 @@
 """Self-test of the D-37 guard tools: python3 dev/scripts/d37_test.py, from the repository root."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -444,6 +445,7 @@ def dense_row(operation, field, carrier, order, seed=1, salt=None):
 
 
 RUNTIME = "runtime-0x11d", "Gf2mField<0x11d>"
+RUNTIME_16 = "runtime-0x1002d", "Gf2mField<0x1002d>"
 BYTE = "byte-0x11d", "Gf2mByte<Poly11d>"
 # Triangular, runtime, byte and lazy-expression cells of the integrated guard.
 DENSE_OPERATIONS = [
@@ -462,6 +464,16 @@ DENSE_OPERATIONS = [
     *(dense_row(op, field, carrier, 64, salt=PRODUCT_SALT)
       for op in ("mul-add", "add-mul", "combine") for field, carrier in (("7", "Fp<7>"), RUNTIME)),
 ]
+# Short operations on runtime fields, where the operand policy checks weigh
+# most. None runs in parallel, so each has a one-core unit only.
+SHORT_OPERATIONS = [
+    dense_row(op, *field, n, salt=None if op == "scale" else PRODUCT_SALT)
+    for ops, orders in ((("scale", "simd-dot"), (1, 4, 256)), (("axpy", "dot"), (1, 256)),
+                        (("fgemm",), (8,)),
+                        (("sparse-tmatvec", "sparse-matvec", "sparse-matmul", "mat-add",
+                          "mat-add-assign"), (8, 64)),
+                        (("poly-add", "poly-mul"), (4, 8)))
+    for op in ops for field in (RUNTIME, RUNTIME_16) for n in orders]
 
 
 class WitnessRun(unittest.TestCase):
@@ -629,8 +641,9 @@ class WitnessRun(unittest.TestCase):
                 d37.units(self.units, "dense")
 
     def test_dense_operation_field_pairs(self):
-        self.units.write_text("\n".join(DENSE_OPERATIONS))
-        self.assertEqual([u.key for u in d37.units(self.units, "dense")], DENSE_OPERATIONS)
+        rows = DENSE_OPERATIONS + SHORT_OPERATIONS
+        self.units.write_text("\n".join(rows))
+        self.assertEqual([u.key for u in d37.units(self.units, "dense")], rows)
         for operation, field, salted in (
                 ("trtri-upper", "0x11d", True), ("trtri-lower", "byte-0x11d", False),
                 ("trsm-upper", "7", True), ("trsm-upper", "runtime-0x11d", False),
@@ -639,6 +652,8 @@ class WitnessRun(unittest.TestCase):
                 ("solve", "byte-0x11d", False), ("solve", "7", True),
                 ("pluq", "runtime-0x11d", False), ("fgemm", "0x11d", True),
                 ("combine", "0x11d", True), ("mul-add", "7", False),
+                ("scale", "runtime-0x11d", True), ("simd-dot", "0x11d", True),
+                ("dot", "0x1002d", True), ("poly-mul", "byte-0x1002d", True),
                 ("pluq", "byte-0x13", False), ("pluq", "0x13", False)):
             row = dense_row(operation, field, "carrier", 64, salt=PRODUCT_SALT if salted else None)
             with self.subTest(row=row), self.assertRaises(ValueError):
@@ -1593,7 +1608,8 @@ def dense_release(source):
     """Use a retained arm directory or a focused release build's Cargo JSON output.
 
     Prints each triangular inverse's comparison with the inverse of the clean
-    triangle, which `check_inverse` judges.
+    triangle, which `check_inverse` judges, and a digest of each short runtime
+    result, which must agree between arms.
     """
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
                 else build.bench_artifacts(source))
@@ -1617,7 +1633,7 @@ def dense_release(source):
     for row in (DENSE_M31, DENSE_INVERSE,
                 "fieldmatrix_gemm\t--test ^gemm_rect/Gf2m4_0x13/Gf2m4_0x13/64x64x64$\t"
                 "Gf2mByte Gf2m4_0x13\t13428542715040001011\t12207273274375569134\tone-core\tsquare",
-                *DENSE_OPERATIONS):
+                *DENSE_OPERATIONS, *SHORT_OPERATIONS):
         unit = d37.Dense.parse(row)
         for calls in ("describe", 0, 3):
             output = run(binaries[unit.harness], "--d37", str(calls), *unit.arguments.split())
@@ -1635,6 +1651,11 @@ def dense_release(source):
                     cols = range(row + 1) if operation == "trtri-upper" else range(row, order)
                     test.assertTrue(all(operand[row * order + col] for col in cols), cell)
                 print(cell, "differs" if result.returncode else "equal")
+    for row in SHORT_OPERATIONS:
+        cell = row.split("\t")[1].removeprefix("--dense-cell ")
+        output = run(dense, "--dense-smoke", *cell.split())
+        test.assertTrue(any(map(int, output.split())), cell)
+        print(cell, hashlib.sha256(output.encode()).hexdigest()[:16])
     driver = (d37.ROOT / build.DENSE_SOURCES[0]).read_text()
     operations = set(re.findall(r'"([a-z-]+)" => Some\(Self::', driver))
     test.assertLessEqual(set().union(*d37.Dense.cells.values()), operations)

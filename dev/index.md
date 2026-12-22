@@ -294,7 +294,8 @@ advances the seed by one. Every other run uses the first accepted seed.
 The zero-call reading includes process startup, fixture generation and
 teardown. The short-to-long counter slope and Callgrind pairs include the
 in-place operand clone and result drop. Timed samples exclude those costs
-and fixture generation. Both timed arms use the same call count for a unit,
+and fixture generation, except that a cell which repeats a short operation
+within one call also times the drop of each repetition's result. Both timed arms use the same call count for a unit,
 calibrated from the baseline long batch after its first call.
 
 The witness's per-call count depends on the byte lengths of its argument
