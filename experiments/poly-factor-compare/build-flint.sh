@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
+# Builds the nine FLINT clients into a directory it creates. An execution log
+# names its clients by path and digest, so a rebuild takes a new directory.
 set -euo pipefail
 
 if [[ $# != 2 ]]; then
-    echo "usage: $0 <staged-reference-root> <external-client-dir>" >&2
+    echo "usage: $0 <staged-reference-root> <new-client-dir>" >&2
     exit 2
 fi
 root=$(realpath "$1")
+if [[ -e $2 ]]; then
+    echo "$2 exists, name a new client directory" >&2
+    exit 2
+fi
 mkdir -p "$2"
 out=$(realpath "$2")
+trap 'rm -rf "$out"' ERR
 src=$(dirname "$(realpath "$0")")/flint.c
 cc=${CC:-cc}
 for build in system native native-lto; do
