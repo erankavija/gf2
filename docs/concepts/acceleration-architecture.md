@@ -242,15 +242,28 @@ The `m4rm` selectors `table_width`, `table_count` and `row_block` override
 the inner columns per table, tables per group and output rows per block.
 
 With the `parallel` feature, `CpuBackend::matmul` partitions output rows into
-independent strips on the current Rayon pool. It takes the most strips, up to one per worker, for which
-the estimated output reads and writes of each strip across all groups cover
-its own table builds. Workers beyond that count stay idle, so a larger pool
-never returns an admitted product to the serial route. A single inner column
-uses direct row XOR and builds no tables, and each strip initializes at least
-the L2 capacity. The `m4rm.parallel_min_worker_bytes` selector replaces the
-minimum per strip. The product runs serially when two strips do not fit or the
-pool has one worker. The `BitMatrix` multiplication operator and
-`alg::m4rm::multiply` always run on the calling thread.
+independent strips on the current Rayon pool. The candidate is the most
+strips, up to one per worker, for which the estimated output reads and writes
+of each strip across all groups cover its own table builds. A single inner
+column uses direct row XOR and builds no tables, and each strip initializes at
+least the L2 capacity.
+
+The product is split into those $n$ strips only if the lookup work that leaves
+the caller exceeds the cost of the hand-over:
+
+$$W \cdot \frac{n - 1}{n} > h \cdot \text{workers} \cdot \text{L1d}$$
+
+$W$ is the output rows times the tables times the cache lines of an output
+row, in bytes. The right side is a model of waking the pool, one L1 data cache
+of reads per worker and hand-over. A caller on a worker of the current pool
+pays one hand-over, $h = 1$. A caller outside the pool sleeps and is woken
+again, $h = 2$. The cost grows with the pool, so a small product can run in
+parallel on a small pool and serially on a larger one.
+
+The `m4rm.parallel_min_worker_bytes` selector replaces the strip minimum and
+the hand-over condition. A pool of one worker runs serially. The `BitMatrix`
+multiplication operator and `alg::m4rm::multiply` always run on the calling
+thread.
 
 Results do not depend on worker count or scheduling
 (`@/inv/deterministic-seeded-execution`):

@@ -788,8 +788,10 @@ impl M4rmSelectors {
     /// multiplication, which takes the most strips that meet it, up to one per
     /// worker.
     ///
-    /// `None` takes the table bytes the strip builds. A single inner column
-    /// builds no tables and takes the L2 capacity.
+    /// `None` takes the table bytes the strip builds, or the L2 capacity for a
+    /// single inner column, which builds no tables. It also keeps a product
+    /// serial unless the table lookups that leave the caller exceed a modelled
+    /// cost of waking the pool. An explicit minimum replaces both conditions.
     #[must_use]
     pub fn with_parallel_min_worker_bytes(mut self, minimum: Option<NonZeroUsize>) -> Self {
         self.parallel_min_worker_bytes = minimum;

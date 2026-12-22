@@ -196,8 +196,7 @@ fn structural_macro_tile_blocks(caches: crate::compute::HostCaches) -> usize {
 ///
 /// `&a * &b` is the M4RM product on the calling thread. With the `parallel`
 /// feature, `CpuBackend::matmul` can split the output into row strips on the
-/// current Rayon pool: at most one per worker and as many as cover their own
-/// table builds.
+/// current Rayon pool.
 ///
 /// # Examples
 ///
