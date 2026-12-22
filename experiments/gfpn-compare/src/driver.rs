@@ -1645,11 +1645,14 @@ impl Engine<'_> {
 struct AcceptedBuild {
     sha256: Sha256Digest,
     gf2_core_features: Vec<Vec<String>>,
+    /// Absent from a record whose build did not check the kernel crate.
+    gf2_kernels_simd_features: Option<Vec<Vec<String>>>,
 }
 
 /// Returns the gf2-core features of the timed arm's build. Refuses an arm of
-/// digest `sha256` without a matching record and one that carries `test-support`,
-/// whose observation stores the timed calls would run.
+/// digest `sha256` without a matching record, one whose record lacks the kernel
+/// features and one that carries `test-support` of gf2-core, whose observation
+/// stores the timed calls would run, or of gf2-kernels-simd.
 fn timed_features(arm: &Path, sha256: &Sha256Digest) -> Result<Vec<Vec<String>>> {
     let mut path = arm.as_os_str().to_owned();
     path.push(".build.json");
@@ -1664,13 +1667,20 @@ fn timed_features(arm: &Path, sha256: &Sha256Digest) -> Result<Vec<Vec<String>>>
     if build.sha256 != *sha256 {
         return Err(refused("it changed after its checked build".into()).into());
     }
-    if build
-        .gf2_core_features
-        .iter()
-        .flatten()
-        .any(|feature| feature == "test-support")
-    {
-        return Err(refused("gf2-core was built with test-support".into()).into());
+    let Some(kernels) = &build.gf2_kernels_simd_features else {
+        return Err(refused("its record states no gf2-kernels-simd features".into()).into());
+    };
+    for (name, units) in [
+        ("gf2-core", &build.gf2_core_features),
+        ("gf2-kernels-simd", kernels),
+    ] {
+        if units
+            .iter()
+            .flatten()
+            .any(|feature| feature == "test-support")
+        {
+            return Err(refused(format!("{name} was built with test-support")).into());
+        }
     }
     Ok(build.gf2_core_features)
 }

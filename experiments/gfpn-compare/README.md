@@ -169,7 +169,8 @@ generation and reference-library installation are unnecessary for those tests.
 ### Timed executables
 
 gf2-core's `test-support` feature adds observation stores and route overrides
-to library paths, so a timed gf2 executable is built without it:
+to library paths, and that of gf2-kernels-simd adds entry points, so a timed gf2
+executable is built without either:
 
 ```sh
 experiments/gfpn-compare/run.sh build
@@ -177,8 +178,8 @@ experiments/gfpn-compare/run.sh build
 
 The command builds the binaries and the `scaling-cell` example through
 [`timed_build.py`](../common/timed_build.py). It reads the resolved features of
-every gf2-core unit from Cargo's build messages, fails if any unit has
-`test-support`, and otherwise writes `<executable>.build.json` with the
+every gf2-core and gf2-kernels-simd unit from Cargo's build messages, fails if
+any unit has `test-support`, and otherwise writes `<executable>.build.json` with the
 executable's SHA-256 and those features. `indicate`, `window` and
 `scaling-curves.py` refuse an executable without a matching record, as after
 a workspace build that unifies the feature into it. The diagnostic probes need

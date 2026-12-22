@@ -46,14 +46,32 @@ fn an_arm_without_a_checked_build_is_refused_before_a_run_record() {
     for (record, reason) in [
         (None, "no build record"),
         (
-            Some(json!({"sha256": other, "gf2_core_features": [["parallel"]]})),
+            Some(json!({
+                "sha256": other,
+                "gf2_core_features": [["parallel"]],
+                "gf2_kernels_simd_features": [[]],
+            })),
             "changed after its checked build",
         ),
         (
-            Some(
-                json!({"sha256": digest, "gf2_core_features": [[], ["parallel", "test-support"]]}),
-            ),
-            "built with test-support",
+            Some(json!({
+                "sha256": digest,
+                "gf2_core_features": [[], ["parallel", "test-support"]],
+                "gf2_kernels_simd_features": [[]],
+            })),
+            "gf2-core was built with test-support",
+        ),
+        (
+            Some(json!({
+                "sha256": digest,
+                "gf2_core_features": [["parallel"]],
+                "gf2_kernels_simd_features": [["test-support"]],
+            })),
+            "gf2-kernels-simd was built with test-support",
+        ),
+        (
+            Some(json!({"sha256": digest, "gf2_core_features": [["parallel"]]})),
+            "no gf2-kernels-simd features",
         ),
     ] {
         let root = tempfile::tempdir().unwrap();
@@ -70,6 +88,7 @@ fn a_run_record_states_the_features_of_the_timed_arm() {
     let record = json!({
         "sha256": Sha256Digest::of(b"gfpn-gf2-arm"),
         "gf2_core_features": features,
+        "gf2_kernels_simd_features": [[]],
     });
     let (diagnostic, records) = indicate(root.path(), Some(record));
     assert!(diagnostic.contains("deadline exceeded"), "{diagnostic}");

@@ -19,14 +19,20 @@ class TimedBuildTest(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.write("Cargo.toml", '[workspace]\nmembers = ["core", "timed", "observing"]\nresolver = "2"\n')
+        self.write("Cargo.toml", '[workspace]\nmembers = ["kernels", "core", "timed", "observing"]\nresolver = "2"\n')
+        self.write("kernels/Cargo.toml", MANIFEST.format(name="gf2-kernels-simd")
+                   + "[features]\ntest-support = []\n")
+        self.write("kernels/src/lib.rs", "")
         self.write("core/Cargo.toml", MANIFEST.format(name="gf2-core")
-                   + "[features]\nbench-seed = []\ntest-support = ['bench-seed']\n")
+                   + '[dependencies]\ngf2-kernels-simd = { path = "../kernels" }\n'
+                   + "[features]\nbench-seed = []\ntest-support = ['bench-seed']\n"
+                   + "kernel-support = ['gf2-kernels-simd/test-support']\n")
         self.write("core/src/lib.rs", "")
         dependency = '[{table}]\ngf2-core = {{ path = "../core", features = ["{feature}"] }}\n'
         self.write("timed/Cargo.toml", MANIFEST.format(name="timed")
                    + dependency.format(table="dependencies", feature="bench-seed")
-                   + "[features]\ntest-support = ['gf2-core/test-support']\n")
+                   + "[features]\ntest-support = ['gf2-core/test-support']\n"
+                   + "kernel-support = ['gf2-core/kernel-support']\n")
         self.write("timed/src/main.rs", "fn main() {}")
         self.write("timed/examples/cell.rs", "fn main() {}")
         self.write("observing/Cargo.toml", MANIFEST.format(name="observing")
@@ -50,7 +56,8 @@ class TimedBuildTest(unittest.TestCase):
         self.assertEqual({path.name for path in executables}, {"timed", "cell"})
         for path in executables:
             self.assertEqual(timed_build.accepted_build(path), dict(
-                sha256=timed_build.digest(path), gf2_core_features=[["bench-seed"]]))
+                sha256=timed_build.digest(path), gf2_core_features=[["bench-seed"]],
+                gf2_kernels_simd_features=[[]]))
         self.assertEqual(self.build("-p", "timed"), [self.timed])
         timed_build.accepted_build(self.timed)
 
@@ -68,6 +75,23 @@ class TimedBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(timed_build.RefusedBuild, "built with test-support"):
             self.build("-p", "timed", "--example", "cell")
 
+    def test_the_kernel_crate_is_held_to_the_same_refusal(self):
+        self.build("-p", "timed")
+        with self.assertRaisesRegex(timed_build.RefusedBuild,
+                                    "gf2-kernels-simd was built with test-support"):
+            self.build("-p", "timed", "--features", "kernel-support")
+        with self.assertRaisesRegex(timed_build.RefusedBuild, "missing"):
+            timed_build.accepted_build(self.timed)
+
+    def test_a_record_without_the_kernel_features_is_refused(self):
+        self.build("-p", "timed")
+        path = timed_build.record_path(self.timed)
+        record = json.loads(path.read_text())
+        del record["gf2_kernels_simd_features"]
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(timed_build.RefusedBuild, "no gf2-kernels-simd features"):
+            timed_build.accepted_build(self.timed)
+
     def test_an_executable_replaced_by_another_cargo_command_is_refused(self):
         self.build("-p", "timed")
         shutil.copy2(shutil.which("true"), self.timed)
@@ -76,25 +100,26 @@ class TimedBuildTest(unittest.TestCase):
 
     def test_a_build_without_gf2_core_is_refused(self):
         with self.assertRaisesRegex(timed_build.RefusedBuild, "no gf2-core unit"):
-            timed_build.check([])
+            timed_build.check(dict(gf2_core_features=[], gf2_kernels_simd_features=[]))
 
 
 class GfpnCompareFeatures(unittest.TestCase):
     """Resolves the workspace's own manifests without compiling them."""
 
-    def core_features(self, *arguments):
+    def features(self, crate, *arguments):
         tree = subprocess.run(
             ["cargo", "tree", "--locked", "-p", "gfpn-compare", "-e", "normal,dev",
              "--prefix", "none", "--format", "{p}\t{f}", *arguments],
             cwd=ROOT, check=True, capture_output=True, text=True).stdout
-        return {feature for line in tree.splitlines() if line.startswith("gf2-core ")
+        return {feature for line in tree.splitlines() if line.startswith(f"{crate} ")
                 for feature in line.split("\t")[1].removesuffix(" (*)").split(",")}
 
     def test_only_the_probe_feature_brings_test_support(self):
-        timed = self.core_features()
+        self.assertNotIn("test-support", self.features("gf2-kernels-simd"))
+        timed = self.features("gf2-core")
         self.assertIn("bench-seed", timed)
         self.assertNotIn("test-support", timed)
-        self.assertIn("test-support", self.core_features("--features", "test-support"))
+        self.assertIn("test-support", self.features("gf2-core", "--features", "test-support"))
 
 
 if __name__ == "__main__":

@@ -4,10 +4,15 @@ Supply base and tip Git revisions.
 Each side contains a6 and a7 directories. An optional harness patch applies
 to both revisions. Both elimination builds use the tip's example source
 before patching. Dense builds use the guard checkout's committed benchmark
-sources in both arms. Every arm builds without gf2-core's `test-support`: an
-overlay replaces it in the manifests, and the build is refused if a gf2-core
-unit still resolves it. The comparator runs on the exact binaries used by the
-passes. Status 1 means differences and 3 means unresolved differences only.
+sources in both arms. Every arm builds without `test-support`: an overlay
+replaces it in the manifests, and the build is refused if a gf2-core or
+gf2-kernels-simd unit still resolves it. The comparator runs on the exact
+binaries used by the passes. Status 1 means differences and 3 means unresolved
+differences only. build.json is written before the comparison and gains
+`comparison_status` after it; the count and timed passes refuse arms whose
+record lacks it. The same command on such an ARMS directory builds nothing: it
+checks the driver, revisions, inputs and witness digests against the record and
+runs only the comparison, with the script then given.
 
 Self-test: python3 dev/scripts/d37_test.py, from the repository root.
 """
@@ -45,7 +50,7 @@ TIMED_SOURCES = (
 
 
 def drop_test_support(checkout):
-    """Let the witnesses of a revision build without gf2-core's `test-support`.
+    """Let the witnesses of a revision build without `test-support`.
 
     The crate's dev-dependency on itself gives the feature to its benches and
     examples, and revisions without `bench-seed` give it to gfpn-compare and to
@@ -79,7 +84,7 @@ def locate(witness, executables):
 
 
 def build(arms, side, checkout, target, alignment, env, driver=d37.DEFAULT_DRIVER):
-    """Build and retain one arm. Return its flags and resolved gf2-core features."""
+    """Build and retain one arm. Return its flags and resolved feature fields."""
     witness = d37.DRIVERS[driver]
     dest = d37.arm_path(arms, side, alignment)
     dest.mkdir(parents=True)
@@ -92,7 +97,8 @@ def build(arms, side, checkout, target, alignment, env, driver=d37.DEFAULT_DRIVE
     paths = locate(witness, executables)
     for name, path in paths.items():
         shutil.copy2(path, dest / name)
-    return flags, timed_build.accepted_build(paths[witness.binaries[0]])["gf2_core_features"]
+    accepted = timed_build.accepted_build(paths[witness.binaries[0]])
+    return flags, {field: accepted[field] for field in timed_build.FEATURE_FIELDS.values()}
 
 
 def compare(script, arms, alignment, driver=d37.DEFAULT_DRIVER):
@@ -113,6 +119,31 @@ def compare_binary(script, arms, alignment, name, suffix):
     if run.returncode not in (0, 1, 3) or (run.returncode and not report.stat().st_size):
         run.check_returncode()
     return run.returncode
+
+
+def write_record(arms, record):
+    (arms / "build.json").write_text(json.dumps(record, indent=2) + "\n")
+
+
+def unfinished_record(arms):
+    """The record of retained arms that lack their comparison, or None."""
+    path = arms / "build.json"
+    if path.is_file():
+        record = json.loads(path.read_text())
+        if "comparison_status" not in record:
+            return record
+    return None
+
+
+def complete(arms, record, script):
+    """Compare the recorded arms and add the status to their record."""
+    record.update(comparator=str(script), comparator_sha256=d37.digest(script))
+    status = {a: compare(script, arms, a, record["driver"]) for a in d37.ALIGNMENTS}
+    if d37.fingerprints(arms, record["driver"]) != record["sha256"]:
+        raise ValueError(f"{arms}: witnesses changed during the comparison")
+    record["comparison_status"] = status
+    write_record(arms, record)
+    print(json.dumps(status))
 
 
 def main():
@@ -138,6 +169,16 @@ def main():
     revisions = {side: subprocess.check_output(
         ["git", "-C", d37.ROOT, "rev-parse", "--verify", "--end-of-options",
          getattr(args, side) + "^{commit}"], text=True).strip() for side in d37.SIDES}
+    inputs = {str(p.resolve()): d37.digest(p) for p in (args.patch, args.offgrid) if p}
+    record = unfinished_record(arms)
+    if record:
+        found = dict(driver=args.driver, revisions=revisions, inputs=inputs,
+                     sha256=d37.fingerprints(arms, args.driver))
+        differing = [key for key, value in found.items() if record[key] != value]
+        if differing:
+            cli.error(f"{arms} holds an uncompared build with another {', '.join(differing)}")
+        complete(arms, record, script)
+        return
     arms.mkdir(parents=True)
     env = dict(os.environ, CARGO_NET_OFFLINE="true")
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
@@ -145,9 +186,8 @@ def main():
     if args.offgrid:
         env["GFPN_OFFGRID_CONFIG"] = str(args.offgrid.resolve(strict=True))
     record = dict(driver=args.driver, host=d37.host(), revisions=revisions, target=str(target), flags={},
-                  gf2_core_features={},
-                  inputs={str(p.resolve()): d37.digest(p) for p in (args.patch, args.offgrid) if p},
-                  comparator=str(script), comparator_sha256=d37.digest(script))
+                  **{field: {} for field in timed_build.FEATURE_FIELDS.values()},
+                  inputs=inputs, comparator=str(script), comparator_sha256=d37.digest(script))
     # A private local checkout keeps both crate identities stable without
     # switching the caller's branch or maintaining a second target per use.
     # Copied objects let the output lie on another filesystem.
@@ -174,8 +214,10 @@ def main():
         if args.patch:
             subprocess.run([*git, "apply", args.patch.resolve()], check=True)
         for alignment in d37.ALIGNMENTS:
-            record["flags"][alignment], record["gf2_core_features"][d37.arm_name(side, alignment)] = (
-                build(arms, side, checkout, target, alignment, env, args.driver))
+            record["flags"][alignment], features = build(
+                arms, side, checkout, target, alignment, env, args.driver)
+            for field, units in features.items():
+                record[field][d37.arm_name(side, alignment)] = units
         if dense:
             subprocess.run([*git, "restore", "--source", "HEAD", "--staged",
                             "--worktree", "--", *DENSE_SOURCES], check=True)
@@ -185,9 +227,8 @@ def main():
         if args.driver == "elimination_perfstat":
             subprocess.run([*git, "restore", "--", example], check=True)
     record["sha256"] = d37.fingerprints(arms, args.driver)
-    record["comparison_status"] = {a: compare(script, arms, a, args.driver) for a in d37.ALIGNMENTS}
-    (arms / "build.json").write_text(json.dumps(record, indent=2) + "\n")
-    print(json.dumps(record["comparison_status"]))
+    write_record(arms, record)  # A refused comparison keeps the record of the builds.
+    complete(arms, record, script)
 
 
 if __name__ == "__main__":

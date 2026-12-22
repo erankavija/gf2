@@ -24,9 +24,10 @@ class ScalingBuildTests(unittest.TestCase):
         self.helper.write_text("#!/bin/sh\necho '{\"ns_per_call\": 5, \"workers\": 1}'\n")
         self.helper.chmod(0o755)
 
-    def record(self, features):
+    def record(self, features, **kernels):
+        kernels = kernels or dict(gf2_kernels_simd_features=[[]])
         timed_build.record_path(self.helper).write_text(json.dumps(
-            dict(sha256=timed_build.digest(self.helper), gf2_core_features=features)))
+            dict(sha256=timed_build.digest(self.helper), gf2_core_features=features, **kernels)))
 
     def curves(self):
         return subprocess.run(
@@ -44,6 +45,16 @@ class ScalingBuildTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 2, run.stderr)
                 self.assertIn(reason, run.stderr)
                 self.assertFalse((self.root / "out").exists())
+
+    def test_a_helper_without_checked_kernel_features_is_refused(self):
+        for kernels, reason in ((dict(unrelated=None), "no gf2-kernels-simd features"),
+                                (dict(gf2_kernels_simd_features=[["test-support"]]),
+                                 "gf2-kernels-simd was built with test-support")):
+            with self.subTest(reason):
+                self.record(FEATURES, **kernels)
+                run = self.curves()
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertIn(reason, run.stderr)
 
     @unittest.skipUnless(Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").exists(),
                          "the harness samples cpufreq")

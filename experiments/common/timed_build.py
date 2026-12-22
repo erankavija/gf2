@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Build timed gf2 executables and refuse gf2-core's `test-support` feature.
+"""Build timed gf2 executables and refuse the `test-support` feature.
 
     timed_build.py CARGO_BUILD_ARGUMENTS...
 
 runs `cargo build --locked --release` with the arguments. Cargo reports the
-resolved features of every gf2-core unit of the build, cached units included,
-so a feature that arrives by unification or through a dev-dependency counts.
-An accepted build leaves `<executable>.build.json` beside each executable with
-its SHA-256 and those features. A harness reads it with `accepted_build` before
-timing, which refuses an executable that another cargo command has replaced.
+resolved features of every gf2-core and gf2-kernels-simd unit of the build,
+cached units included, so a feature that arrives by unification or through a
+dev-dependency counts. An accepted build leaves `<executable>.build.json`
+beside each executable with its SHA-256 and those features. A harness reads it
+with `accepted_build` before timing, which refuses an executable that another
+cargo command has replaced.
 """
 
 import hashlib
@@ -18,6 +19,8 @@ import subprocess
 import sys
 
 CORE = "gf2-core"
+# Each checked crate and the record field that holds the features of its units.
+FEATURE_FIELDS = {CORE: "gf2_core_features", "gf2-kernels-simd": "gf2_kernels_simd_features"}
 REFUSED_FEATURE = "test-support"
 
 
@@ -35,12 +38,13 @@ def record_path(executable):
 
 
 def artifacts(lines):
-    """Return the executables and the distinct gf2-core feature lists of a Cargo JSON log.
+    """Return the executables and each checked crate's distinct feature lists of a Cargo JSON log.
 
-    One build can hold several gf2-core units, such as a build script's. Cargo
+    One build can hold several units of a crate, such as a build script's. Cargo
     does not say which unit an executable links, so every unit counts.
     """
-    executables, features = [], set()
+    executables = []
+    units = {crate.replace("-", "_"): set() for crate in FEATURE_FIELDS}
     for line in lines:
         if not line.startswith("{"):
             continue
@@ -49,18 +53,26 @@ def artifacts(lines):
             continue
         if message.get("executable"):
             executables.append(Path(message["executable"]))
-        if message["target"]["name"] == CORE.replace("-", "_"):
-            features.add(tuple(sorted(message["features"])))
-    return executables, sorted(map(list, features))
+        if message["target"]["name"] in units:
+            units[message["target"]["name"]].add(tuple(sorted(message["features"])))
+    return executables, {field: sorted(map(list, units[crate.replace("-", "_")]))
+                         for crate, field in FEATURE_FIELDS.items()}
 
 
-def check(features):
-    """Refuse a build whose gf2-core units are absent or carry the feature."""
-    if not features:
+def check(record):
+    """Refuse a record that lacks a crate's features or gf2-core units, or states the feature.
+
+    A build without the kernels has an empty list for them.
+    """
+    for crate, field in FEATURE_FIELDS.items():
+        units = record.get(field)
+        if units is None:
+            raise RefusedBuild(f"the record states no {crate} features")
+        if any(REFUSED_FEATURE in unit for unit in units):
+            raise RefusedBuild(f"{crate} was built with {REFUSED_FEATURE}, whose bookkeeping "
+                               f"would be timed: {units}")
+    if not record[FEATURE_FIELDS[CORE]]:
         raise RefusedBuild(f"the build reports no {CORE} unit")
-    if any(REFUSED_FEATURE in unit for unit in features):
-        raise RefusedBuild(f"{CORE} was built with {REFUSED_FEATURE}, whose bookkeeping "
-                           f"would be timed: {features}")
 
 
 def build(arguments, **options):
@@ -74,7 +86,7 @@ def build(arguments, **options):
     check(features)
     for executable in executables:
         record_path(executable).write_text(json.dumps(
-            dict(sha256=digest(executable), gf2_core_features=features)) + "\n")
+            dict(sha256=digest(executable), **features)) + "\n")
     return executables
 
 
@@ -86,7 +98,7 @@ def accepted_build(executable):
     record = json.loads(path.read_text())
     if record["sha256"] != digest(executable):
         raise RefusedBuild(f"{executable} changed after its accepted build: rebuild it with timed_build.py")
-    check(record["gf2_core_features"])
+    check(record)
     return record
 
 

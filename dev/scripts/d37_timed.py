@@ -21,10 +21,14 @@ Dense samples use a fixed call count per unit calibrated from the base count
 pass. Each sample records the witness's `timed_scope`, which states what its
 timer covers.
 
-The run header states the resolved gf2-core features of each arm, and an arm
-built with `test-support` or without that record is not timed. Every sample
-and reading states its `calling_thread`, `main` or `pool-worker`.
---calling-thread selects it for the run; the count pass uses the same one.
+The run header states the resolved gf2-core and gf2-kernels-simd features of
+each arm, and an arm built with `test-support` or without that record is not
+timed or profiled. Every sample and reading states its `calling_thread`,
+`main` or `pool-worker`, and `elimination_perfstat` adds
+`calling_thread_reason`. --calling-thread selects the thread for the run; the
+count pass uses the same one. Each result in timed.json states the features and
+the calling thread of its log's header, or `unrecorded`, with a warning, where
+an old log lacks them.
 
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
@@ -52,12 +56,14 @@ import os
 from pathlib import Path
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
 import d37
 import d37_count
 import repository_files
+import timed_build
 
 ROUNDS = 5
 BOUND = 1.01
@@ -151,10 +157,10 @@ def measure(args, launcher, unit, fx, inputs, alignment, order, log, *, clock=ti
             finally:
                 d37.append(log, event="sample", started_at=started_at, ended_at=timestamp(clock),
                            status=status, unit=unit.key, alignment=alignment, side=side,
-                           calling_thread=unit.calling_thread, **operation)
+                           **d37.thread_record(unit), **operation)
     if sizes["base"] != sizes["tip"]:
         raise ValueError(f"unequal witness exec strings: {sizes}")
-    return dict(reading(**values), calling_thread=unit.calling_thread,
+    return dict(reading(**values), **d37.thread_record(unit),
                 exec=[json.loads(r) for r in sorted(sizes["base"])])
 
 
@@ -311,7 +317,7 @@ def main():
     if args.resolve_splits and missing:
         cli.error(f"--resolve-splits requires completed timings: {len(missing)} units lack a "
                   f"completed reading, first {missing[0]}")
-    if missing:
+    if missing or args.resolve_splits:
         d37.check_features(args.arms)
     if resumed_counts:
         d37.append(log, event="count-resume", **resumed_counts)
@@ -323,6 +329,11 @@ def main():
             if unit.twin.key in profiles:
                 by_key[unit.key]["instructions"] = profiles[unit.twin.key]["instructions"]
         results = time_units(args, launcher, by_key, locations, log, rows)
+        context = recorded_context(log)
+        for unit in args.units:
+            if context["calling_thread"] != "unrecorded":
+                results[unit.key].update(d37.thread_record(unit))
+            results[unit.key].update(context)
     finally:
         args.view.close()
     name = "timed-dry.json" if args.dry else "timed.json"
@@ -358,6 +369,18 @@ def resolve_splits(args, header, by_key, rows, log, profiles):
                       exec=execs, instructions=d37_count.layout_count(short, padded))
         d37.append(log, **record)
         profiles[twin.key] = record
+
+
+def recorded_context(log):
+    """The features and calling thread that the log's header states, for each result."""
+    with log.open() as stream:
+        header = json.loads(stream.readline())
+    fields = ("calling_thread", *timed_build.FEATURE_FIELDS.values())
+    missing = [field for field in fields if field not in header]
+    if missing:
+        print(f"warning: {log} records no {', '.join(missing)}; "
+              "its results state them as unrecorded", file=sys.stderr)
+    return {field: header.get(field, "unrecorded") for field in fields}
 
 
 def time_units(args, launcher, by_key, locations, log, rows):

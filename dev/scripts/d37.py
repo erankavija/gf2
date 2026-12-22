@@ -38,6 +38,13 @@ DEFAULT_DRIVER = "gfpn-compare"
 CALLING_THREADS = ("main", "pool-worker")
 
 
+def thread_record(unit):
+    """The calling thread of a unit's measured calls, with the reason where its driver has no other."""
+    reason = getattr(unit, "thread_reason", None)
+    return dict(calling_thread=unit.calling_thread,
+                **(dict(calling_thread_reason=reason) if reason else {}))
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -160,6 +167,7 @@ class EliminationPerfstat(NamedTuple):
     schedule: tuple[int, ...]
     calling_thread: str = "main"
 
+    thread_reason = "built without `parallel`, so it has no pool"
     cargo = ("-p", "gf2-core", "--example", "elimination_perfstat")
     binaries = ("elimination_perfstat",)
     release_dir = Path("examples")
@@ -512,16 +520,17 @@ def append(path, **record):
 
 
 def check_features(arms):
-    """Refuse arms whose build record does not show gf2-core without `test-support`."""
-    features = json.loads((arms / "build.json").read_text()).get("gf2_core_features", {})
+    """Refuse arms whose build record does not show the checked crates without `test-support`."""
+    build = json.loads((arms / "build.json").read_text())
     for side in SIDES:
         for alignment in ALIGNMENTS:
             name = arm_name(side, alignment)
-            if name not in features:
+            try:
+                timed_build.check({field: build.get(field, {}).get(name)
+                                   for field in timed_build.FEATURE_FIELDS.values()})
+            except timed_build.RefusedBuild as refusal:
                 raise timed_build.RefusedBuild(
-                    f"{arms}: build.json states no gf2-core features for {name}: "
-                    "build the arms with d37_build.py")
-            timed_build.check(features[name])
+                    f"{arms}: {name}: {refusal}; build the arms with d37_build.py") from None
 
 
 def start(args, *, log_name="run.jsonl", resume=None, **configuration):
@@ -530,14 +539,17 @@ def start(args, *, log_name="run.jsonl", resume=None, **configuration):
     build = json.loads((args.arms / "build.json").read_text())
     if build["driver"] != args.driver:
         raise ValueError("driver differs from build")
+    if "comparison_status" not in build:
+        raise ValueError(f"{args.arms}: build.json records no assembly comparison: "
+                         "the build did not complete")
     arms = fingerprints(args.arms, args.driver)
     if arms != build["sha256"]:
         raise ValueError("witness digests differ from build")
     header = dict(driver=args.driver, sha256=arms, host=host(), units=[u.key for u in args.units],
                   cpu=args.cpu, core_set=args.core_set, arms=str(args.arms), side_dirs=SIDE_DIRS,
                   calling_thread=args.calling_thread, **configuration)
-    if "gf2_core_features" in build:
-        header["gf2_core_features"] = build["gf2_core_features"]
+    header.update({field: build[field] for field in timed_build.FEATURE_FIELDS.values()
+                   if field in build})
     log = args.out / log_name
     if log.exists():
         first, *rows = map(json.loads, log.read_text().splitlines())

@@ -260,8 +260,8 @@ of the CPU set. The client and native library options are defined by the
   configurations are in [`arms.json`](../../experiments/gfpn-compare/arms.json).
 - **gf2 path:** `gfpn-gf2-arm` certifies each `ConstQuotient` presentation and
   calls the shipped dense and sparse matrix APIs with default settings on
-  pre-imported operands. gf2-core is built with `parallel` and without
-  `test-support`, which the driver checks.
+  pre-imported operands. gf2-core is built with `parallel`, and neither it nor
+  gf2-kernels-simd with `test-support`, which the driver checks.
 - **Harness:** [`experiments/gfpn-compare/`](../../experiments/gfpn-compare/README.md)
   defines the workload grid, worker budgets and reference selection. Set
   `GF2_EXT_ROOT` to the reference staging root.

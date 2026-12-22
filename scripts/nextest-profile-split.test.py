@@ -3,8 +3,6 @@
 
 Timing settings come from both production configurations; unrelated package
 filters and device wrappers are excluded from the dependency-free fixture.
-The fixture uses a private host-shim pool, so its intentional timeout cannot
-lose a token belonging to another build.
 """
 
 import concurrent.futures
