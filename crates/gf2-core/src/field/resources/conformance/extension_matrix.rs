@@ -485,7 +485,7 @@ fn uniform_operands() {
             triangular.set(i, i, left.clone());
         }
         let b = block(right, N, N);
-        let x: FieldVec<_> = b.row(0).iter().cloned().collect::<Vec<_>>().into();
+        let x: FieldVec<_> = b.row(0).to_vec().into();
         let list = |m: FieldMatrix<Element>| m.as_data_slice().to_vec();
         let operations: Vec<Operation<'_, Element>> = vec![
             (

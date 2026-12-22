@@ -17,6 +17,7 @@ pub enum TableKind {
     /// Shared conversion and inverse tables of a prime up to 251.
     SmallPrime,
     /// Shared inverse table of a prime between 251 and 2^16.
+    #[cfg(any(feature = "simd", feature = "parallel"))]
     MediumInverse,
     /// Packed powers of an extension presentation. A local request reads the
     /// reference an elimination workspace holds.
