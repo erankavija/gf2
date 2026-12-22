@@ -14,6 +14,10 @@
 //! `--from-pool` after the call count makes the calls from a pool worker.
 //! In a `runtime-…-pair` cell the second operand belongs to a separately
 //! constructed equal field.
+//! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N.
+//! A `gemm-axpy` cell takes the per-cell route: every run checks the volume
+//! rule, and `--d37 result` with gf2-core's `test-support` checks the route
+//! that ran.
 
 #[path = "common/d37.rs"]
 mod d37;
@@ -27,7 +31,8 @@ use gf2_core::bench_seed::{
 };
 use gf2_core::field::expr::Evaluate;
 use gf2_core::field::matrix::{
-    gemm, gemm_axpy_into_view_diag_with_panel_threshold, FieldMatrix, UnitDiag,
+    gemm, gemm_axpy_into_view_diag_with_panel_threshold, gemm_axpy_into_view_with_panel_threshold,
+    gemm_axpy_route, gemm_into_view_with_panel_threshold, FieldMatrix, GemmAxpyRoute, UnitDiag,
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
@@ -39,6 +44,10 @@ use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWide
 use gf2_core::gfp::Fp;
 use gf2_core::matrix::BitMatrix;
 use gf2_core::rng::splitmix64;
+use gf2_core::tuning::{
+    self, CompiledProfileProvenance, CoreSelectors, CoreTuning, GemmSelectors, PreparedEnvelope,
+    ProfileError, ProfileId,
+};
 
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 /// The native drivers draw the second product operand from this seed salt.
@@ -55,6 +64,8 @@ const ROW_WEIGHT: usize = 4;
 const LOW_DEGREE_BLOCKS: usize = 4;
 /// The columns of a sparse operand come from this seed salt.
 const COLUMN_SALT: u64 = 0x2222_2222_2222_2222;
+/// The matrix that an in-place product updates comes from this seed salt.
+const OUTPUT_SALT: u64 = 0x3333_3333_3333_3333;
 /// Vectors and polynomials up to this length hold no zero, which would
 /// otherwise decide what the cell measures.
 const SHORT: usize = 8;
@@ -112,11 +123,18 @@ enum Operation {
     /// The minimal polynomial of a matrix of [`LOW_DEGREE_BLOCKS`] equal
     /// diagonal blocks, conjugated by a dense matrix.
     MinpolyLow,
+    /// `C -= A * B` through the per-cell route of the AXPY update.
+    GemmAxpy,
+    /// Writes `A * B` over `C`.
+    GemmIntoView,
+    /// `&a * &b` over `BitMatrix`.
+    BitOperator,
 }
 
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
 const RUNTIME: &[&str] = &["runtime-0x11d", "runtime-0x1002d"];
 const RUNTIME_PAIR: &[&str] = &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"];
+const BINARY: &[&str] = &["2"];
 const COMPILED: &[&str] = &["prime", "0x11d"];
 const COMPILED_BYTE: &[&str] = &["prime", "0x11d", "byte-0x11d"];
 const PRIME_RUNTIME: &[&str] = &["prime", "runtime-0x11d", "runtime-0x1002d"];
@@ -139,8 +157,8 @@ const OPERATIONS: &[Entry] = &[
     (Operation::RrefWithTransform, "rref-with-transform", None, &[]),
     (Operation::Invert, "invert", None, COMPILED),
     (Operation::Solve, "solve", Some(RHS_SALT), &["prime", "byte-0x11d"]),
-    (Operation::Charpoly, "charpoly", None, &["prime"]),
-    (Operation::Minpoly, "minpoly", None, &["prime"]),
+    (Operation::Charpoly, "charpoly", None, &["prime", "2"]),
+    (Operation::Minpoly, "minpoly", None, &["prime", "2"]),
     (Operation::Fgemm, "fgemm", Some(PRODUCT_SALT),
         &["prime", "runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"]),
     (Operation::Construct, "construct", None, &[]),
@@ -176,6 +194,9 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::TrsmLowerVec, "trsm-lower-vec", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Matvec, "matvec", Some(PRODUCT_SALT), &["prime"]),
     (Operation::MinpolyLow, "minpoly-low", Some(PRODUCT_SALT), &["prime"]),
+    (Operation::GemmAxpy, "gemm-axpy", Some(PRODUCT_SALT), &["prime"]),
+    (Operation::GemmIntoView, "gemm-into-view", Some(PRODUCT_SALT), &["prime"]),
+    (Operation::BitOperator, "operator", Some(PRODUCT_SALT), BINARY),
 ];
 
 fn operations() -> impl Iterator<Item = &'static Entry> {
@@ -229,10 +250,17 @@ impl Operation {
     }
 
     fn guard_accepts(self, field: &str) -> bool {
-        let prime = field.parse::<u64>().is_ok();
+        let prime = field != "2" && field.parse::<u64>().is_ok();
         self.entry()
             .3
             .contains(&if prime { "prime" } else { field })
+    }
+
+    fn takes_shape(self) -> bool {
+        matches!(
+            self,
+            Self::GemmAxpy | Self::GemmIntoView | Self::BitOperator
+        )
     }
 
     /// The salt of the second operand's seed.
@@ -245,6 +273,8 @@ struct Cell<'a> {
     operation: Operation,
     token: &'a str,
     order: usize,
+    /// The product shape, `[order; 3]` unless the operation takes another.
+    shape: [usize; 3],
     seed: u64,
     smoke: bool,
     guard: Option<d37::Request>,
@@ -321,6 +351,52 @@ fn entries<F: FiniteField>(matrix: &FieldMatrix<F>) -> Vec<F> {
 fn scalar<F: FiniteField>(entries: &[F]) -> F {
     let nontrivial = entries.iter().find(|x| !x.is_zero() && !x.is_one());
     nontrivial.expect("a nontrivial entry").clone()
+}
+
+/// `GemmSelectors::try_new`, which takes the AXPY volume alone or, at the guard
+/// bases 6b1486aa9 and eeb14fc95, also the Winograd order, which the AXPY
+/// update does not read. The second form goes when neither is a base any more.
+trait AxpyMinVolume<Arguments> {
+    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError>;
+}
+
+impl<F: Fn(usize) -> Result<GemmSelectors, ProfileError>> AxpyMinVolume<(usize,)> for F {
+    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError> {
+        self(min_volume)
+    }
+}
+
+impl<F: Fn(usize, usize) -> Result<GemmSelectors, ProfileError>> AxpyMinVolume<(usize, usize)>
+    for F
+{
+    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError> {
+        self(min_volume, usize::MAX)
+    }
+}
+
+/// Sends every AXPY update of this process to the per-cell route.
+fn install_per_cell_axpy([m, k, n]: [usize; 3]) {
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = GemmSelectors::try_new.selectors(usize::MAX).unwrap();
+    let id = ProfileId::parse("d37-per-cell-axpy").unwrap();
+    let prepared =
+        PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
+            .insert(CoreTuning::from_selectors(selectors))
+            .unwrap()
+            .build()
+            .unwrap();
+    tuning::install(prepared).expect("no tuning is resolved before the operands");
+    assert_eq!(gemm_axpy_route(m, k, n), GemmAxpyRoute::PerCell);
+}
+
+fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
+    let mut matrix = BitMatrix::zeros(rows, cols);
+    for row in 0..rows {
+        for col in 0..cols {
+            matrix.set(row, col, splitmix64(&mut seed) & 1 != 0);
+        }
+    }
+    matrix
 }
 
 /// Runs `Cell::repeated` with the operation written into the timing loop.
@@ -596,7 +672,7 @@ impl Cell<'_> {
 
     fn inputs(&self, carrier: &str) -> serde_json::Value {
         serde_json::json!({
-            "selector": self.token, "carrier": carrier, "shape": ([self.order; 3]),
+            "selector": self.token, "carrier": carrier, "shape": self.shape,
             "seed_a": self.seed, "seed_b": self.seed_b(),
         })
     }
@@ -1048,6 +1124,91 @@ impl Cell<'_> {
                 |out| entries(&out),
                 residue,
             ),
+            Operation::GemmAxpy | Operation::GemmIntoView => {
+                let [m, k, n] = self.shape;
+                let axpy = self.operation == Operation::GemmAxpy;
+                self.single(
+                    inputs,
+                    || {
+                        if axpy {
+                            install_per_cell_axpy(self.shape);
+                        }
+                        let (a, b) = (fill(m, k, self.seed), fill(k, n, seed_b.unwrap()));
+                        (a, b, fill(m, n, self.seed ^ OUTPUT_SALT))
+                    },
+                    |(_, _, c)| c.clone(),
+                    |(a, b, _), mut out| {
+                        let (a, b) = (a.submat(.., ..), b.submat(.., ..));
+                        let view = out.submat_mut(.., ..);
+                        if axpy {
+                            let one = a.get(0, 0).one_like();
+                            gemm_axpy_into_view_with_panel_threshold(
+                                -one.clone(),
+                                &a,
+                                &b,
+                                one,
+                                view,
+                                PanelThreshold::Structural,
+                            );
+                        } else {
+                            gemm_into_view_with_panel_threshold(
+                                &a,
+                                &b,
+                                view,
+                                PanelThreshold::Structural,
+                            );
+                        }
+                        Some(out)
+                    },
+                    |out| {
+                        #[cfg(feature = "test-support")]
+                        if axpy {
+                            assert_eq!(
+                                gf2_core::field::matrix::last_gemm_axpy_dispatch_route(),
+                                Some(GemmAxpyRoute::PerCell)
+                            );
+                        }
+                        entries(&out)
+                    },
+                    residue,
+                )
+            }
+            _ => usage(),
+        }
+    }
+
+    /// Runs the `BitMatrix` operation once per timed call.
+    fn guard_binary(&self) -> ExitCode {
+        let inputs = self.inputs("BitMatrix");
+        let [m, k, n] = self.shape;
+        let matrix = || splitmix_bits(m, k, self.seed);
+        let bits = |a: BitMatrix| {
+            (0..a.rows())
+                .flat_map(|row| a.row_words(row).to_vec())
+                .collect()
+        };
+        match self.operation {
+            Operation::BitOperator => self.single(
+                inputs,
+                || (matrix(), splitmix_bits(k, n, self.seed_b().unwrap())),
+                |_| (),
+                |(a, b), ()| Some(a * b),
+                bits,
+                |word: u64| word,
+            ),
+            Operation::Charpoly | Operation::Minpoly => self.single(
+                inputs,
+                matrix,
+                |_| (),
+                |a, ()| {
+                    Some(match self.operation {
+                        Operation::Charpoly => a.charpoly(),
+                        _ => a.minpoly(),
+                    })
+                },
+                |poly| poly.words().to_vec(),
+                |word: u64| word,
+            ),
             _ => usage(),
         }
     }
@@ -1206,13 +1367,10 @@ impl Cell<'_> {
     }
 
     fn binary(&self) -> ExitCode {
-        let mut matrix = BitMatrix::zeros(self.order, self.order);
-        let mut state = self.seed;
-        for row in 0..self.order {
-            for col in 0..self.order {
-                matrix.set(row, col, splitmix64(&mut state) & 1 != 0);
-            }
+        if self.guard.is_some() {
+            return self.guard_binary();
         }
+        let matrix = splitmix_bits(self.order, self.order, self.seed);
         let dump_bits = |a: &BitMatrix| {
             dump(
                 (0..self.order)
@@ -1317,30 +1475,40 @@ fn run(args: Vec<String>) -> ExitCode {
     };
     let binary = modulus.strip_prefix("0x");
     let smoke = mode == "--dense-smoke";
-    let (Some(operation), Ok(modulus), Ok(order @ 1..=4096), Ok(seed)) = (
+    let shape: Option<Vec<usize>> = order.split('x').map(|side| side.parse().ok()).collect();
+    let (Some(operation), Ok(modulus), Some(shape), Ok(seed)) = (
         Operation::parse(token),
         binary.map_or_else(
             || modulus.parse::<u64>(),
             |hex| u64::from_str_radix(hex, 16),
         ),
-        order.parse(),
+        shape,
         seed.parse(),
     ) else {
         return usage();
     };
+    let shape = match shape[..] {
+        [order] => [order; 3],
+        [m, k, n] if operation.takes_shape() => [m, k, n],
+        _ => return usage(),
+    };
+    if shape.iter().any(|side| !(1..=4096).contains(side)) {
+        return usage();
+    }
     let accepted = match guard {
         Some(_) => !smoke && operation.guard_accepts(field),
         None if carrier.is_some() => false,
         None => !operation.guard_only() || (smoke && operation.is_triangular_inverse()),
     };
-    let divides = operation != Operation::MinpolyLow || order % LOW_DEGREE_BLOCKS == 0;
+    let divides = operation != Operation::MinpolyLow || shape[0] % LOW_DEGREE_BLOCKS == 0;
     if !accepted || !divides {
         return usage();
     }
     let cell = Cell {
         operation,
         token,
-        order,
+        order: shape[0],
+        shape,
         seed,
         smoke,
         timed_drops: false,
@@ -1354,7 +1522,7 @@ fn run(args: Vec<String>) -> ExitCode {
     }
     if binary.is_none() {
         include!("../../../benchmarks/reference/comparison-primes.inc");
-        if guard.is_some() {
+        if guard.is_some() && modulus != 2 {
             return usage();
         }
     }
