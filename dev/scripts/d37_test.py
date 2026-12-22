@@ -1580,7 +1580,7 @@ def dense_release(source):
     listing = [json.loads(line)["inputs"]
                for line in run(gemm, "--d37", "describe", "--list").splitlines()]
     field_ids = [line.split(":")[0] for line in run(gemm, "--list").splitlines()
-                 if line and not line.startswith("gemm_rect/Gf2/")]
+                 if line]
     test.assertEqual([x["selector"] for x in listing], [f"^{name}$" for name in field_ids])
     test.assertEqual(len(field_ids), len(set(field_ids)))
     for row in (DENSE_M31, DENSE_INVERSE,
