@@ -1,12 +1,12 @@
-//! Zen 3 benchmark protocol runner: paired, interleaved A/B cells under the
-//! canonical quiet-host lock, with the shared append-only execution log and
-//! checkpoint/resume primitives.
+//! Zen 3 benchmark protocol runner: paired, interleaved A/B cells with the
+//! shared append-only execution log and checkpoint/resume primitives. The
+//! caller arranges the quiet host a stated result needs.
 //!
 //! # Usage
 //!
-//! `run <stage> <plan.json>` executes unfinished cells inside the lock wrapper
-//! and pauses or completes; `finalize <stage> <out-dir>` assembles the receipt
-//! directory from the stage after the wrapper returns. The first session
+//! `run <stage> <plan.json>` executes unfinished cells and pauses or
+//! completes; `finalize <stage> <out-dir>` assembles the receipt directory
+//! from the stage after the run returns. The first session
 //! freezes the campaign's configuration and records the producing digests in
 //! the stage; later sessions and finalize read them from there, so a commit
 //! during an interruption leaves resume unaffected. Every arm is a fresh
@@ -30,10 +30,8 @@ use tuning_campaign_support::arm::{
     dispatch_arm, validate_cell, ArmRequest, CellValidation, JournalObserver, PairPosition,
     SmokeRecord,
 };
-use tuning_campaign_support::campaign::{LockEvidence, Token};
-use tuning_campaign_support::host::{
-    inherited_lock, resolve_core_arm, CpuAffinity, HostObservation,
-};
+use tuning_campaign_support::campaign::HolderEvidence;
+use tuning_campaign_support::host::{resolve_core_arm, CpuAffinity, HostObservation};
 use tuning_campaign_support::journal::{
     atomic_replace, remove_stale_temporaries, CheckpointStore, ExecutionLog, JournalEvent,
     JournalRecord, ResumeIdentity, TerminalState,
@@ -47,8 +45,8 @@ use tuning_campaign_support::provenance::{ProducingInputs, ProducingSnapshot};
 use tuning_campaign_support::receipt::{
     validate_decoder_quality, validate_decoder_settings, validate_timed_execution, ArmRecord,
     BenchmarkReceipt, CampaignFacts, CellAbandonment, CellAttempts, CellRecord, CellStatus,
-    CheckpointRecord, ExecutionRecord, LockRecord, LogRecord, PairRecord, SourceIdentity,
-    WorkerReport, CHECKPOINT_DIR, LOG_FILE, PLAN_FILE, RECEIPT_FILE,
+    CheckpointRecord, ExecutionRecord, LogRecord, PairRecord, SourceIdentity, WorkerReport,
+    CHECKPOINT_DIR, LOG_FILE, PLAN_FILE, RECEIPT_FILE,
 };
 use tuning_campaign_support::repository::{repository_root, CONFIGURATION_DIRECTORY};
 
@@ -286,7 +284,7 @@ fn campaign_start(log_path: &Path, campaign_id: &str) -> io::Result<(CampaignFac
 ///
 /// The session loop, the execution log and the checkpoint store are the same
 /// in both; the dispatch decides what each cell sends its arms and, with it,
-/// whether the session holds the host lock and reserves a ledger attempt.
+/// whether the session records its holder and reserves a ledger attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SessionDispatch {
     /// The counterbalanced timed pairs of a campaign cell.
@@ -376,9 +374,6 @@ fn open_session(
             "protocol document version differs from frozen addendum",
         ));
     }
-    let holder = timed
-        .then(|| inherited_lock(Path::new(&plan.lock_path)))
-        .transpose()?;
     if addendum.protocol.version >= tuning_campaign_support::protocol::FROZEN_PROTOCOL_VERSION {
         if !tuning_campaign_support::protocol::freeze_precedes(
             &addendum.frozen,
@@ -474,13 +469,11 @@ fn open_session(
         None,
         json!({"kind": "host-observation", "observation": host}),
     )?;
-    if let Some(holder) = holder {
-        let evidence = LockEvidence {
-            lock_path: fs::canonicalize(&plan.lock_path)?,
-            holder_pid: holder,
-            observation: Token::new("inherited-fd-and-independent-flock-conflict")?,
+    if timed {
+        let evidence = HolderEvidence {
+            holder_pid: std::process::id(),
         };
-        log.append(JournalEvent::LockHold, None, json!({"evidence": evidence}))?;
+        log.append(JournalEvent::RunStart, None, json!({"evidence": evidence}))?;
     }
     log.append(
         JournalEvent::DriverDiagnostic,
@@ -1129,13 +1122,13 @@ fn finalize(stage: &Path, out_dir: &Path) -> io::Result<()> {
         })
         .and_then(|record| serde_json::from_value(record.details["observation"].clone()).ok())
         .ok_or_else(|| invalid("log lacks a host observation"))?;
-    let lock = records
+    let run_start = records
         .iter()
         .rev()
-        .find(|record| record.event == JournalEvent::LockHold)
-        .ok_or_else(|| invalid("log lacks lock-hold evidence"))?;
-    let evidence: LockEvidence = serde_json::from_value(lock.details["evidence"].clone())
-        .map_err(|error| invalid(format!("lock evidence does not decode: {error}")))?;
+        .find(|record| record.event == JournalEvent::RunStart)
+        .ok_or_else(|| invalid("log lacks run-start evidence"))?;
+    let evidence: HolderEvidence = serde_json::from_value(run_start.details["evidence"].clone())
+        .map_err(|error| invalid(format!("run-start evidence does not decode: {error}")))?;
     let workers = records
         .iter()
         .rev()
@@ -1215,12 +1208,7 @@ fn finalize(stage: &Path, out_dir: &Path) -> io::Result<()> {
         source: facts.source,
         toolchain: facts.toolchain,
         host,
-        lock: LockRecord {
-            lock_path: evidence.lock_path.to_string_lossy().into_owned(),
-            holder_pid: evidence.holder_pid,
-            observation: evidence.observation.as_str().to_owned(),
-            wrapper: String::new(),
-        },
+        holder_pid: evidence.holder_pid,
         workers: WorkerReport {
             environment_rayon_threads: workers.details["environment_rayon_threads"]
                 .as_str()
@@ -1265,7 +1253,7 @@ fn finalize(stage: &Path, out_dir: &Path) -> io::Result<()> {
 /// Decodes a plan and the addendum it names and validates both, measuring
 /// nothing and writing nothing.
 ///
-/// Checks typed configuration and cell semantics before a benchmark window.
+/// Checks typed configuration and cell semantics before a timed run.
 fn check(plan_path: &Path) -> io::Result<i32> {
     invocation_root()?;
     let (plan, _) = read_plan(plan_path)?;
@@ -1373,7 +1361,7 @@ fn usage() -> ! {
          launch <plan.json> <cell-id> <arm> | \
          smoke <plan.json> [--record <path>] [--stage <dir>]\n\
          smoke drives every arm of every declared cell once in the untimed \
-         validation position: it takes no lock, opens no ledger, writes no \
+         validation position: it opens no ledger, writes no \
          receipt, and fails an arm that reports a timing window. --stage \
          drives those dispatches through the session loop, execution log and \
          checkpoints, pausing at the plan\'s cells-per-session budget and \

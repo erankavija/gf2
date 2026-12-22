@@ -14,12 +14,11 @@
 # laps of the binary's bank count). The CPU is BIT_SIMD_CPU, one core number
 # (default 8). Rounds and iterations are positive integers.
 #
-# Inside a benchmark window (GF2_BENCH_WINDOW=1) the measurement runs under
-# ccx1-bench-flock.sh and is labelled a window result; `--measure` is that
-# wrapper's inner entry and refuses elsewhere. Outside a window the script
-# measures unlocked and labels the output an indication. --dry-run is two
-# rounds of 100000 calls per cell, an indication of the harness only, and
-# refuses inside a window; its default output directory is its own.
+# `compare.sh --window` labels the output a window result, which needs a
+# quiet host the caller arranges. Without an argument the output is labelled
+# an indication. `compare.sh --dry-run` is two rounds of 100000 calls per
+# cell, an indication of the harness only; its default output directory is
+# its own.
 #
 # Output goes to $BIT_SIMD_OUT (default target/bit-simd-threshold), which
 # resolves outside the tracked tree or to an ignored path. cells.csv there is
@@ -38,16 +37,20 @@ cpu="${BIT_SIMD_CPU:-8}"
 rounds="${BIT_SIMD_ROUNDS:-8}"
 iterations="${BIT_SIMD_ITERATIONS:-20000000}"
 default_out="$repo/target/bit-simd-threshold"
-if [[ "${1:-}" == --dry-run ]]; then
-    if [[ "${GF2_BENCH_WINDOW:-}" == 1 ]]; then
-        echo "bit-simd-threshold: --dry-run refuses inside a benchmark window" >&2
+mode=indication
+case "${1:-}" in
+    '') ;;
+    --window) mode=window ;;
+    --dry-run)
+        default_out="$repo/target/bit-simd-threshold-dry-run"
+        rounds=2
+        iterations=100000
+        ;;
+    *)
+        echo "usage: compare.sh [--window|--dry-run]" >&2
         exit 64
-    fi
-    default_out="$repo/target/bit-simd-threshold-dry-run"
-    rounds=2
-    iterations=100000
-    shift
-fi
+        ;;
+esac
 if [[ ! "$cpu" =~ ^(0|[1-9][0-9]*)$ ]]; then
     echo "bit-simd-threshold: cpu must be one core number, got '$cpu'" >&2
     exit 64
@@ -67,29 +70,15 @@ if [[ "$out" == "$repo" || "$out" == "$repo"/* ]] && ! git check-ignore -q -- "$
     echo "bit-simd-threshold: output $out lies in the tracked tree and is not ignored" >&2
     exit 64
 fi
-mode=indication
-[[ "${GF2_BENCH_WINDOW:-}" == 1 ]] && mode=window
 
-if [[ "${1:-}" == --measure ]]; then
-    if [[ "${BIT_SIMD_UNDER_FLOCK:-}" != 1 || $mode != window ]]; then
-        echo "bit-simd-threshold: --measure runs only under ccx1-bench-flock.sh in a benchmark window" >&2
-        exit 3
-    fi
-else
-    mkdir -p "$out"
-    CARGO_TARGET_DIR="$out/target" cargo build --locked --release --quiet -p bit-simd-threshold
-    for arm in scalar simd; do
-        "$out/target/release/bit-simd-threshold" check "$arm" >/dev/null || {
-            echo "bit-simd-threshold: arm $arm does not run its own kernel on every cell" >&2
-            exit 1
-        }
-    done
-    if [[ $mode == window ]]; then
-        flock="$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
-        exec "$flock" env BIT_SIMD_UNDER_FLOCK=1 BIT_SIMD_CPU="$cpu" BIT_SIMD_ROUNDS="$rounds" \
-            BIT_SIMD_ITERATIONS="$iterations" BIT_SIMD_OUT="$out" bash "$here/compare.sh" --measure
-    fi
-fi
+mkdir -p "$out"
+CARGO_TARGET_DIR="$out/target" cargo build --locked --release --quiet -p bit-simd-threshold
+for arm in scalar simd; do
+    "$out/target/release/bit-simd-threshold" check "$arm" >/dev/null || {
+        echo "bit-simd-threshold: arm $arm does not run its own kernel on every cell" >&2
+        exit 1
+    }
+done
 
 bin="$out/target/release/bit-simd-threshold"
 seeds=$("$bin" seeds) || { echo "bit-simd-threshold: the seeds subcommand failed" >&2; exit 1; }

@@ -5,7 +5,7 @@ use gf2_kernels_hip::{host::HipStream, GpuChaChaAwgn};
 use std::time::Instant;
 
 #[test]
-#[ignore = "slow: set GF2_BENCH=1 for GPU timing under the host GPU lock"]
+#[ignore = "slow: set GF2_BENCH=1 for GPU timing"]
 fn awgn_healthy_path_indication() {
     if !matches!(std::env::var("GF2_BENCH"), Ok(value) if value != "0") {
         return;

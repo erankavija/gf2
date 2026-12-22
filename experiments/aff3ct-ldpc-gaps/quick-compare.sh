@@ -8,7 +8,8 @@
 # in arms.json. QUICK_COMPARE_CALLS sets the timed calls per run (default 30).
 #
 # The script builds both fast-bench executables with target-cpu=native, then
-# measures on a few CPUs or under the full-host window lock. Below the host line it prints the
+# measures on the indication CPUs, or on the full host with `--window`, the
+# form of a stated result. Below the host line it prints the
 # SHA-256 of both executables, AFF3CT's static library included in its arm's.
 # Each run prints one JSON line; a run
 # whose batch is not whole native waves of its decoder is skipped. Each code's
@@ -22,7 +23,9 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo=$(git -C "$here" rev-parse --show-toplevel)
 cd "$repo"
-source "$repo/experiments/common/comparison.sh" auto
+kind=indicate window=()
+if [[ "${1:-}" == --window ]]; then kind=window window=(--window); shift; fi
+source "$repo/experiments/common/comparison.sh" "$kind"
 : "${GF2_AFF3CT_ROOT:?GF2_AFF3CT_ROOT must name the staged AFF3CT tree}"
 : "${GF2_LDPC_BUNDLES:?GF2_LDPC_BUNDLES must name the directory of bundle directories}"
 export GF2_AFF3CT_ROOT GF2_LDPC_BUNDLES
@@ -43,7 +46,7 @@ if [[ "${1:-}" != --measure ]]; then
     SCCACHE_RECACHE=1 cargo build --locked --release \
         --manifest-path "$aff3ct_manifest" --bin aff3ct-fast-bench
     comparison_exec "$repo" full \
-        bash "$here/quick-compare.sh" --measure
+        bash "$here/quick-compare.sh" "${window[@]}" --measure
 fi
 
 calls="${QUICK_COMPARE_CALLS:-30}"

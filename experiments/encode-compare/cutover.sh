@@ -12,10 +12,12 @@
 # Both revisions are extracted with `git archive` under target/ and built
 # with their own adapter: cutover/pre.rs over the legacy encoder API and
 # src/cutover/current.rs over the current one. All builds use
-# target-cpu=native. Benchmark windows use the host lock; other runs pin
-# CUTOVER_CORES (default indication group) and report an indication. `--build` builds
+# target-cpu=native. `cutover.sh --window [--build|--measure]` pins every arm
+# through bench-pin.sh and reports a window result, which needs a quiet host
+# the caller arranges; without `--window` a run pins CUTOVER_CORES (default
+# indication group) and reports an indication. `--build` builds
 # every arm, prints the binary digests and exits; `--measure` runs a prior
-# build without building, so a window line starts no compiler. Rounds rotate the
+# build without building, so a measurement starts no compiler. Rounds rotate the
 # pre, current and external arms. Tables, raw rounds and binary digests go
 # under target/encode-compare/cutover/<UTC>/. The script exits 1 when an
 # arm's output differs from the current revision's on a cell.
@@ -23,7 +25,12 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo=$(git -C "$here" rev-parse --show-toplevel)
-source "$repo/experiments/common/comparison.sh" auto
+kind=indicate
+if [[ "${1:-}" == --window ]]; then
+    kind=window
+    shift
+fi
+source "$repo/experiments/common/comparison.sh" "$kind"
 cd "$repo"
 : "${GF2_SRSRAN_ROOT:?GF2_SRSRAN_ROOT must name the staged srsRAN tree}"
 : "${GF2_AFF3CT_ROOT:?GF2_AFF3CT_ROOT must name the staged AFF3CT tree}"
@@ -70,17 +77,14 @@ if [[ "${1:-}" != --measure ]]; then
             "$GF2_AFF3CT_ROOT/build/lib/libaff3ct-4.7.0.a" "$GF2_M4RI_ROOT/lib/libm4ri.so"
         exit 0
     fi
-    if [[ $mode == window ]]; then
-        comparison_exec "$repo" self bash "$here/cutover.sh" --measure
-    fi
 fi
 
-pin=()
 if [[ $mode == indication ]]; then
     cores=${CUTOVER_CORES:-$(python3 "$repo/experiments/common/bench_topology.py" indication)}
     pin=(taskset -c "$cores")
 else
-    cores=$GF2_CCX1_CPUS
+    pin=("$repo/$(python3 "$repo/$(git ls-files -- ':(glob)**/repository_files.py')" file bench-pin.sh)")
+    cores=$("${pin[@]}" printenv GF2_CCX1_CPUS)
 fi
 run="$work/$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$run"

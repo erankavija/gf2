@@ -10,8 +10,8 @@ through files (paths to measurement inputs). Review the inventory for
 completeness before deciding. Each command must deliver a fresh histogram
 per repetition. Place the append-only log outside the checkout. Use --limit
 to bound each invocation and repeat with identical inputs to finish.
-Use --indication only for short pinned checks. For a result, run under
-the repository benchmark-window lock with at least 100 blocks. The lower
+Use --indication only for short pinned checks. A result needs a quiet
+host, which the caller arranges, and at least 100 blocks. The lower
 bound uses 10000 paired bootstrap draws with seed 17 and a lower empirical
 fifth percentile of the minimum speed ratio across all cells.
 """
@@ -202,7 +202,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.limit < 1:
         parser.error('positive limit required')
-    if not args.indication and os.getenv('GF2_BENCH_WINDOW') != '1':
-        parser.error('run through the benchmark window')
     with contextlib.ExitStack() as stack:
         run(args, stack)

@@ -98,7 +98,6 @@
     "crates/gf2-kernels-simd/src/x86/gf2m_gemm.rs",
     "crates/gf2-kernels-simd/src/x86/mod.rs",
     "crates/gf2-kernels-simd/src/x86/transpose.rs",
-    "dev/scripts/ccx1-bench-flock.sh",
     "dev/scripts/tuning-extent-campaign.sh",
     "dev/tools/tuning-campaign-support/src/bin/tuning-extent-campaign-driver.rs",
     "dev/tools/tuning-campaign-support/src/campaign.rs",
@@ -116,7 +115,6 @@
     "experiments/tuning-calibration/benches/core.rs"
   ],
   "lifecycle_sources": [
-    "dev/scripts/ccx1-bench-flock.sh",
     "dev/scripts/tuning-extent-campaign.sh",
     "dev/tools/tuning-campaign-support/src/bin/tuning-extent-campaign-driver.rs",
     "dev/tools/tuning-campaign-support/src/campaign.rs",
@@ -287,7 +285,6 @@
     "crates/gf2-kernels-simd/src/x86/mersenne.rs",
     "crates/gf2-kernels-simd/src/x86/mod.rs",
     "crates/gf2-kernels-simd/src/x86/transpose.rs",
-    "dev/scripts/ccx1-bench-flock.sh",
     "dev/scripts/tuning-extent-campaign.sh",
     "dev/tools/tuning-campaign-support/Cargo.toml",
     "dev/tools/tuning-campaign-support/src/abtest.rs",

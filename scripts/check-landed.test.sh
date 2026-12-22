@@ -251,42 +251,25 @@ for key in ("cargo-ci", "cargo-ci-all"):
     print(gates_toml({key: dict(ci, key=key, inputs=inputs, checker=checker)}))
 ') >>"$CODE/.jit/gates.toml"
 
-  window=dev/scripts/bench-window
   source=crates/gf2-core/src/lib.rs
-  mkdir -p "$CODE/$window" "$CODE/$(dirname "$source")"
+  mkdir -p "$CODE/dev" "$CODE/$(dirname "$source")"
   echo 'test -f "$(cat dev/index.md)"' >"$CODE/check-index"
-  : >"$CODE/$window/run-window.sh"
-  : >"$CODE/$window/queue.tsv"
   : >"$CODE/$source"
   for gate in cargo-ci cargo-ci-all; do
-    echo "$window/run-window.sh" >"$CODE/dev/index.md"
+    echo check-index >"$CODE/dev/index.md"
     git -C "$CODE" add check-index dev crates
     git -C "$CODE" commit -qm 'valid index'
     issue=$(new_issue "$gate inputs" --gate "$gate" --gate landed)
     two issue claim "$issue" agent:lead-two -q
     two gate evaluate "$issue" "$gate" -q
 
-    echo "$window/missing" >"$CODE/dev/index.md"
+    echo check-index.missing >"$CODE/dev/index.md"
     ci_change 'broken reference' executed dev/index.md 4
     echo scripts/check-landing >"$CODE/dev/index.md"
     ci_change 'repaired reference' executed dev/index.md
-    queue_changes
+    echo change >>"$CODE/$source"
+    ci_change 'source edit' executed "$source"
   done
-}
-
-queue_changes() {
-  echo row >>"$CODE/$window/queue.tsv"
-  ci_change 'queue append' reused
-  : >"$CODE/$window/queue.tsv"
-  ci_change 'queue removal' reused
-  echo change >>"$CODE/$window/run-window.sh"
-  if [ "$gate" = cargo-ci ]; then
-    ci_change 'runner edit' reused
-  else
-    ci_change 'runner edit' executed "$window/run-window.sh"
-  fi
-  echo change >>"$CODE/$source"
-  ci_change 'source edit' executed "$source"
 }
 
 # Check the previous verdict before evaluating the new tree. A failed

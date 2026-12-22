@@ -49,19 +49,17 @@ results. Optimization never relaxes mathematical or standards conformance.
 Tests, examples, simulations, and benchmarks that do substantial work must use
 release mode.
 
-- The host is never locked during a working session. An indication is a short
-  run on a few pinned cores, allowed at any time and labelled as an indication.
-  A stated result is a queue line for the benchmark window (`GF2_BENCH_WINDOW=1`,
-  exported by the window runner); outside it `dev/scripts/ccx1-bench-flock.sh`
-  refuses to run.
+- The repository takes no host lock and manages no host resource. A command
+  runs directly; admitting heavy work, serializing device use and keeping the
+  host quiet belong to the host and its operator.
+- An indication is a short run on a few pinned cores, allowed at any time and
+  labelled as an indication. A stated result needs a quiet host, which the
+  caller arranges.
 - `CARGO_CI_STEPS=<pcre>` makes `./scripts/cargo-ci.sh` run the matching steps
   of the invoked tier only, no CI verdict; `^$` with `--all` lists every step.
 - `RAYON_NUM_THREADS` in `.cargo/config.toml` pairs with `threads-required` in
   `.config/nextest.toml`; change one and change the other. A binary run directly
   from `target/` inherits neither.
-- With the cargo token pool, each `cargo nextest run` holds one token grant and
-  nextest weights tests by `threads-required` within it; `.config/nextest.toml`
-  states the resulting bound and its exceptions.
 
 ## Architecture boundaries
 
@@ -101,19 +99,17 @@ The slow tier uses
 and has a 600-second budget. Tests too heavy for that tier must self-gate on
 required host data or benchmark mode, or use the configured `slow-serial` group.
 Every nextest profile in the workspace and standalone `gf2-kernels-hip` crate
-inherits the `gpu-serial` group and its `scripts/nextest-gpu-lock.sh` wrapper.
+inherits the `gpu-serial` group, which runs the device-opening tests of one run in turn.
 Device-opening workspace tests, ignored tests included, join that group; all standalone HIP crate tests join it.
-Each holds a host-wide lock while running: the wrapper runs flock `/tmp/gf2-gpu.lock` unless `GF2_GPU_LOCK` names another file.
-`cargo test` takes no lock. A test asserts no real-clock duration and the runner's limits end a hang (`@/inv/no-clock-assertions`).
+Concurrent runs that open the device are the host's to serialize. A test asserts no real-clock duration and the runner's limits end a hang (`@/inv/no-clock-assertions`).
 
 ## Performance and research evidence
 
 Profile and read the assembly before optimizing; check each change with an
-indication and state results from the benchmark window, under
+indication and state results from a quiet host, under
 `@/inv/benchmark-backed-performance`. Compare against the reference's fastest
 configuration, under `@/inv/performance-deliverable`. Machine-dependent
-assertions are benchmark gates, not ordinary tests; `GF2_BENCH=1` runs use the
-lock wrapper under `dev/scripts/`.
+assertions are benchmark gates, not ordinary tests; `GF2_BENCH=1` runs them.
 
 Permanent documentation lives in `README.md`, crate-level rustdoc, or `docs/`.
 Prose and Rustdoc reference a JIT issue as `@/issue/<short-id>`, the form the
@@ -161,7 +157,7 @@ mechanical documentation check resolves.
 - **unsafe-kernel-isolation** — Production unsafe code is isolated to gf2-kernels-simd and gf2-kernels-hip, with explicit safety contracts at every unsafe boundary. The exceptions are `crates/gf2-core/src/gf2m/gf256_bytes.rs`, the byte views of `Gf256` slices, and `crates/gf2-coding/src/llr/f32_view.rs`, the `f32` views of `Llr` slices.
 - **crate-dependency-direction** — Crate dependencies point from domain orchestration toward mathematical primitives and isolated kernels; mathematical, coding-domain, simulation, and kernel layers do not acquire reverse production dependencies.
 - **deterministic-seeded-execution** — A fixed seed and configuration produce identical observable results across supported worker counts, scheduling paths, checkpoint/resume boundaries, and accelerator fallbacks.
-- **benchmark-backed-performance** — Measurements have two tiers. An indication is a short run on a few pinned cores at any time; it guides the next change, is labelled an indication, and supports no stated result. A result comes from the benchmark window and names the harness, configuration and host that reproduce it. Estimates are identified as estimates.
+- **benchmark-backed-performance** — Measurements have two tiers. An indication is a short run on a few pinned cores at any time; it guides the next change, is labelled an indication, and supports no stated result. A result comes from a run on a quiet host and names the harness, configuration and host that reproduce it. Estimates are identified as estimates.
 - **performance-deliverable** — Throughput of field arithmetic, kernels and decoders is a deliverable beside correctness. A comparison against another implementation uses that implementation's fastest configuration at matched error rate; a result against a weaker configuration is labelled as such.
 - **structural-performance-defaults** — Default routes, thresholds and block sizes derive from the code's structure and the selected backend's vector width and cache sizes. A host measurement motivates a default and is cited as an example; a default that names a host, a benchmark cell or a measured constant without its structural form is a defect. Every such default is caller-overridable.
 - **test-tier-budgets** — Fast-tier task runs report slow tests without killing them; the quiet-host epic gate enforces their per-test and suite budgets through the budget profile. Ignored slow and simulation tests respect the nightly budget or an explicitly serialized or host-gated execution path; slower work carries a descriptive ignore tier.
@@ -172,7 +168,7 @@ mechanical documentation check resolves.
 - **no-deferred-defects** — Quality defects surfaced while implementing a change are fixed in that change or filed as a tracked issue before completion; a TODO or FIXME marker without a tracked issue is a defect.
 - **resolvable-references** — Tracked text names only what a fresh clone resolves, alone or with the tracker checkout mounted at `.jit/`: no host-local path and no repository path that does not exist. `scripts/check-references.py` enforces this.
 - **falsification-preserved** — Data that contradicts a criterion, hypothesis, or cited claim is recorded together with the contradiction; silent rework of the falsified statement is a defect.
-- **campaign-evidence** — A campaign is a measurement whose result a decision record or publication cites, or that spans several benchmark windows. It is a resumable sequence of bounded runs with one append-only execution log, and its record pins the executable digest, the configuration, the seed and the host facts the tool observes. Evidence is invalidated only by a change to those or to the tool's measurement behavior; a digest change that comes only from a comment-only or documentation-only source edit, Git commit IDs and clean/dirty status decide nothing. A ledger, schema, checker or protocol version beyond this is a defect unless a success criterion names it. Any other measurement carries a harness, a configuration and a host name.
+- **campaign-evidence** — A campaign is a measurement whose result a decision record or publication cites, or that spans several runs. It is a resumable sequence of bounded runs with one append-only execution log, and its record pins the executable digest, the configuration, the seed and the host facts the tool observes. Evidence is invalidated only by a change to those or to the tool's measurement behavior; a digest change that comes only from a comment-only or documentation-only source edit, Git commit IDs and clean/dirty status decide nothing. A ledger, schema, checker or protocol version beyond this is a defect unless a success criterion names it. Any other measurement carries a harness, a configuration and a host name.
 - **caller-trusted-fast-paths** — API contracts trust the caller: validation exists to catch mistakes and to amortize cost, never to defend against an adversary. A path that skips validation for performance is a distinct method under the _unchecked naming convention with its precondition documented, and violating that precondition is caller error with unspecified mathematical results — never grounds for sealing types, policing evidence provenance, or other adversarial hardening in a library that does HPC, not security.
 - **predictable-core-defaults** — gf2-core uses consistent APIs across runtime and compile-time fields, polynomials and matrices. Default dispatch selects the fastest justified conforming route from the field, input shape and backend, independent of call history, counters or warm-up. Explicit resource control is a fundamental API capability. A common policy lets callers request or prohibit precomputation across applicable representations and generic operations without separate workload justification per implementation. Independent algorithm tuning still requires workload evidence. Avoid redundant controls. Lazy initialization has a documented, bounded first-use cost and adds no recurring synchronization to arithmetic kernels. Assess each representation against the fastest applicable reference and explain and address material gaps.
 - **ergonomic-defaults** — Constructing a standard's code and decoding with defaults selects the fastest conforming path the host supports. Defaults follow the field's standard conventions, deviations are optional parameters, and where the algorithm permits the library adapts to its input instead of asking the caller.

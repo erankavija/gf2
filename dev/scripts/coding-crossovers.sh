@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Compare warmed encoding and decoding calls on the queue runner's pinned CPUs.
+# Compare warmed encoding and decoding calls on pinned CPUs. --check qualifies
+# without timing; a timed run needs a quiet host, which the caller arranges.
 set -euo pipefail
 case "$#:${1-}" in
     1:--check) mode=--check ;;
-    0:)
-        [[ ${GF2_BENCH_WINDOW:-} == 1 ]] || { echo "use --check, or run in the benchmark window" >&2; exit 2; }
-        mode=--measure ;;
-    *) echo "use --check, or run in the benchmark window" >&2; exit 2 ;;
+    0:) mode=--measure ;;
+    *) echo "usage: $0 [--check]" >&2; exit 2 ;;
 esac
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -39,5 +38,5 @@ printf '# host=%s cpus=%s executable_sha256=%s mode=%s rayon_threads=%s\n' \
 if [[ $mode == --check ]]; then
     "$executable" "$mode"
 else
-    "$script_dir/ccx1-bench-flock.sh" "$executable" "$mode"
+    "$script_dir/bench-pin.sh" "$executable" "$mode"
 fi

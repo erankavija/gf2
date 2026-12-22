@@ -1,23 +1,30 @@
 #!/usr/bin/env bash
-# Source from a comparison entry point before building or measuring.
-mode=indication
-if [[ ${GF2_BENCH_WINDOW:-} == 1 && ${1:-} != indicate ]]; then
-    mode=window
-fi
+# Source from a comparison entry point before building or measuring:
+#   source comparison.sh window|indicate
+# `window` labels the run a stated result, which needs a quiet host the caller
+# arranges; `indicate` labels it an indication. An entry point takes the word
+# from its own command line.
+case ${1:-} in
+    window) mode=window ;;
+    indicate) mode=indication ;;
+    *)
+        echo "comparison.sh: expected window or indicate, got '${1:-}'" >&2
+        exit 2
+        ;;
+esac
 
-# Full-host and group runs need a smaller affinity mask for indications.
-# A self-pinned command already selects its measurement CPUs.
+# Scope `full` uses the whole host in a window and `group` one L3 group; both
+# take the indication CPUs otherwise. Scope `self` selects its measurement
+# CPUs itself, inside one L3 group in a window.
 comparison_exec() {
     local root=$1 scope=$2 lookup wrapper cpus
-    local -a options=()
     shift 2
-    if [[ $mode == window ]]; then
-        lookup=$(git -C "$root" ls-files -- ':(glob)**/repository_files.py')
-        wrapper=$(python3 "$root/$lookup" file ccx1-bench-flock.sh)
-        if [[ $scope == full ]]; then options+=(--full-host); fi
-        exec "$root/$wrapper" "${options[@]}" "$@"
-    elif [[ $scope == self ]]; then
+    if [[ $mode == window && $scope == full ]] || [[ $mode == indication && $scope == self ]]; then
         exec "$@"
+    elif [[ $mode == window ]]; then
+        lookup=$(git -C "$root" ls-files -- ':(glob)**/repository_files.py')
+        wrapper=$(python3 "$root/$lookup" file bench-pin.sh)
+        exec "$root/$wrapper" "$@"
     else
         cpus=$(python3 "$root/experiments/common/bench_topology.py" indication)
         exec taskset -c "$cpus" "$@"

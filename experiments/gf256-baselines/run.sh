@@ -5,14 +5,14 @@ set -euo pipefail
 # and the generic API over one-byte Gf256 elements, against ISA-L and M4RIE on
 # identical inputs, and prints one row per cell with the host name.
 #
-# Usage: GF256_BASELINE_PREFIX=<install prefix> experiments/gf256-baselines/run.sh
+# Usage: GF256_BASELINE_PREFIX=<install prefix> experiments/gf256-baselines/run.sh [--window]
 #
 # The prefix holds include/ and lib/ of ISA-L (libisal) and M4RIE (libm4rie,
 # libm4ri). GF256_BASELINE_CORE is the core both arms run pinned
-# to. The script builds both arms, then measures: inside a benchmark window
-# (GF2_BENCH_WINDOW=1) it re-runs itself under ccx1-bench-flock.sh,
-# which pins to one shared L3 group, and labels the table a window measurement; outside
-# one it measures unlocked and labels the table an indication. Beside the host
+# to. The script builds both arms, then measures: with `--window` it re-runs
+# itself pinned to one shared L3 group and labels the table a window
+# measurement, which needs a quiet host the caller arranges; without the flag
+# it labels the table an indication. Beside the host
 # line it prints the SHA-256 of both measured executables and of the ISA-L
 # and M4RIE libraries the reference arm loads. It exits 1 when
 # the arms' outputs differ on a cell.
@@ -21,7 +21,12 @@ set -euo pipefail
 export GF256_BASELINE_PREFIX
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
-source "$root/experiments/common/comparison.sh" auto
+kind=indicate window=()
+if [[ "${1:-}" == --window ]]; then
+  kind=window window=(--window)
+  shift
+fi
+source "$root/experiments/common/comparison.sh" "$kind"
 out="$root/target/gf256-baselines"
 
 if [[ "${1:-}" != --measure ]]; then
@@ -30,7 +35,7 @@ if [[ "${1:-}" != --measure ]]; then
   cc -O2 -Wall -I"$GF256_BASELINE_PREFIX/include" -o "$out/arm" "$here/ext/arm.c" \
     -L"$GF256_BASELINE_PREFIX/lib" -lisal -lm4rie -lm4ri -Wl,-rpath,"$GF256_BASELINE_PREFIX/lib"
   cd "$root"
-  comparison_exec "$root" self bash "$here/run.sh" --measure
+  comparison_exec "$root" self bash "$here/run.sh" "${window[@]}" --measure
 fi
 
 core=${GF256_BASELINE_CORE:-$(python3 "$root/experiments/common/bench_topology.py" core)}

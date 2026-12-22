@@ -1405,9 +1405,6 @@ def main():
         candidates.update((Library.GF2, op, field)
                           for field, operations in grid.gf2_dense.items() for op in operations)
 
-    if args.mode in (Mode.WINDOW, Mode.DENSE_WINDOW, Mode.ALL_WINDOW):
-        if os.environ.get("GF2_BENCH_WINDOW") != "1":
-            parser.error("measurements require the benchmark window")
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, shutdown)
 

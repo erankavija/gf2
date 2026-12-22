@@ -5,9 +5,8 @@
 # Environment: GF2_LDPC_BUNDLES names the directory holding the bundle
 # directories named in arms.json; QUICK_COMPARE_CALLS sets the timed calls per
 # run (default 30). The script builds gf2-fast-bench with target-cpu=native and
-# debug line tables, then re-runs itself under
-# `ccx1-bench-flock.sh --full-host`, which refuses outside a
-# benchmark window. Each profile writes perf.data, the fast-bench JSON line and
+# debug line tables, then profiles on the full host; the caller arranges the
+# quiet host a stated result needs. Each profile writes perf.data, the fast-bench JSON line and
 # a `perf report` of the top self-time symbols under
 # target/aff3ct-ldpc-gaps/profile-routes/<UTC>/, beside a summary that opens
 # with the host and the executable's SHA-256.
@@ -16,7 +15,6 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo=$(git -C "$here" rev-parse --show-toplevel)
 cd "$repo"
-flock="$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
 : "${GF2_LDPC_BUNDLES:?GF2_LDPC_BUNDLES must name the directory of bundle directories}"
 export GF2_LDPC_BUNDLES
 
@@ -24,13 +22,9 @@ target=$(cargo metadata --format-version 1 --no-deps --offline |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 gf2_bin="$target/release/gf2-fast-bench"
 
-if [[ "${1:-}" != --measure ]]; then
-    export RUSTFLAGS="-C target-cpu=native -C force-frame-pointers=yes" CARGO_INCREMENTAL=0
-    export CARGO_PROFILE_RELEASE_DEBUG=line-tables-only
+RUSTFLAGS="-C target-cpu=native -C force-frame-pointers=yes" CARGO_INCREMENTAL=0 \
+    CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
     cargo build --locked --release -p aff3ct-ldpc-gaps --bin gf2-fast-bench
-    exec "$flock" --full-host \
-        bash "$here/profile-routes.sh" --measure
-fi
 
 calls="${QUICK_COMPARE_CALLS:-30}"
 out="$repo/target/aff3ct-ldpc-gaps/profile-routes/$(date -u +%Y%m%dT%H%M%SZ)"

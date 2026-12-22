@@ -3,9 +3,14 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 cd "$root"
-source "$root/experiments/common/comparison.sh" auto
+kind=indicate window=()
+if [[ "${1:-}" == --window ]]; then
+    kind=window window=(--window)
+    shift
+fi
+source "$root/experiments/common/comparison.sh" "$kind"
 if [[ ${1:-} != --measure ]]; then
-    comparison_exec "$root" group bash "$here/run.sh" --measure "$@"
+    comparison_exec "$root" group bash "$here/run.sh" "${window[@]}" --measure "$@"
 fi
 shift
 args=("$@")

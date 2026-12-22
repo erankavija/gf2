@@ -174,8 +174,6 @@ def main():
     parser.add_argument('--finalists', type=Path, help='paired log from a completed screen')
     parser.add_argument('--indication', action='store_true')
     args = parser.parse_args()
-    if not args.indication and os.getenv('GF2_BENCH_WINDOW') != '1':
-        parser.error('run through the benchmark window')
     if args.devices < 1:
         parser.error('include the OpenCL devices')
     root = Path(os.environ['GF2_EXT_ROOT']).resolve() / '3378e9fc'

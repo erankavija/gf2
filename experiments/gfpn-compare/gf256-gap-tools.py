@@ -129,8 +129,6 @@ def screen(lines):
 def req01(path):
     lines = open(path).read().splitlines()
     sel = {int(n): (b, c) for _, n, b, c, _ in (l.split() for l in lines if l.startswith("select "))}
-    held = [l for l in lines if re.match(r"clock: (cpus=|NOT held)", l)]
-    unheld = [l for l in held if "held=yes" not in l]
     r = collections.defaultdict(dict)
     bad = []
     for rnd, kind, n, label, f in calls(lines):
@@ -152,10 +150,6 @@ def req01(path):
     rounds = sorted({k[0] for k in r})
     if rounds != list(range(1, ROUNDS + 1)):
         bad.append(f"rounds {rounds}, expected 1..{ROUNDS}")
-    if not held or unheld:
-        print(f"clock: {len(held) - len(unheld)}/{len(held)} calls held; INDICATION, not a stated result")
-    else:
-        print(f"clock: held on all {len(held)} calls")
     print("selection: " + "; ".join(f"{n} {b} {c}" for n, (b, c) in sorted(sel.items())))
     med = statistics.median
     print("round | n | reference ms | prototype ms | ratio | M4RI auto ms | BitMatrix ms | gf2/M4RI")

@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Queue line for @/issue/c62356d2: builds the route sweep, then runs or resumes
-# it on the full host inside a benchmark window.
+# Route sweep of @/issue/c62356d2: builds the sweep, then runs or resumes it on
+# the full host. A stated result needs a quiet host, which the caller arranges.
 set -euo pipefail
 repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 cd "$repo"
-flock="$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
 output=target/aff3ct-ldpc-gaps/qc-route-sweep
 cargo build --release -p aff3ct-ldpc-gaps --bin qc-route-sweep
-exec "$flock" --full-host target/release/qc-route-sweep "$output"
+exec target/release/qc-route-sweep "$output"

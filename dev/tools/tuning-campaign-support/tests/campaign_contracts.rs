@@ -106,11 +106,7 @@ fn clean_lifecycle_cannot_publish_before_observed_release() {
         })
         .is_err());
     state
-        .lock_held(LockEvidence {
-            lock_path: "/tmp/campaign.lock".into(),
-            holder_pid: 123,
-            observation: token("inherited-descriptor"),
-        })
+        .run_started(HolderEvidence { holder_pid: 123 })
         .unwrap();
     state
         .work_finished(WorkEvidence {
@@ -120,7 +116,7 @@ fn clean_lifecycle_cannot_publish_before_observed_release() {
         })
         .unwrap();
     state
-        .wrapper_returned(WrapperEvidence {
+        .run_returned(RunExitEvidence {
             exit_code: Some(0),
             signal: None,
         })
@@ -548,16 +544,13 @@ fn configured_timing_emits_outside_intervals_and_stops_on_callback_error() {
 }
 
 #[test]
-fn unclean_wrapper_needs_dead_tree_and_independent_lock_observation() {
+fn unclean_run_needs_independently_observed_dead_tree() {
     let mut state = SessionLifecycle::prepared();
-    let lock = LockEvidence {
-        lock_path: "/tmp/campaign.lock".into(),
-        holder_pid: 123,
-        observation: token("flock"),
-    };
-    state.lock_held(lock.clone()).unwrap();
     state
-        .wrapper_returned(WrapperEvidence {
+        .run_started(HolderEvidence { holder_pid: 123 })
+        .unwrap();
+    state
+        .run_returned(RunExitEvidence {
             exit_code: Some(1),
             signal: None,
         })
@@ -568,9 +561,7 @@ fn unclean_wrapper_needs_dead_tree_and_independent_lock_observation() {
     let proof = IndependentReleaseEvidence {
         holder_dead: true,
         descendants_dead: false,
-        lock_path: lock.lock_path,
         observed_utc: "2026-09-05T00:00:00Z".into(),
-        lock_available: true,
     };
     assert!(state
         .observe_release(ReleaseEvidence::Independent {
@@ -579,13 +570,6 @@ fn unclean_wrapper_needs_dead_tree_and_independent_lock_observation() {
         .is_err());
     let mut proof = proof;
     proof.descendants_dead = true;
-    proof.lock_available = false;
-    assert!(state
-        .observe_release(ReleaseEvidence::Independent {
-            evidence: proof.clone()
-        })
-        .is_err());
-    proof.lock_available = true;
     state
         .observe_release(ReleaseEvidence::Independent { evidence: proof })
         .unwrap();
@@ -594,10 +578,10 @@ fn unclean_wrapper_needs_dead_tree_and_independent_lock_observation() {
 }
 
 #[test]
-fn prelock_failure_does_not_invent_release_and_timeout_never_accepts() {
+fn prerun_failure_does_not_invent_release_and_timeout_never_accepts() {
     let mut state = SessionLifecycle::prepared();
     state
-        .wrapper_returned(WrapperEvidence {
+        .run_returned(RunExitEvidence {
             exit_code: Some(1),
             signal: None,
         })
@@ -635,12 +619,11 @@ fn descriptor(stage: &Path) -> SessionDescriptor {
         channels: SessionChannels::for_stage(stage).unwrap(),
         identity: resume_identity(),
         counts: DeclaredCounts::for_cells(2).unwrap(),
-        lock_path: "/tmp/campaign.lock".into(),
     }
 }
 
-fn prelock_evidence(store: &SessionStore) -> PrelockInterruptionEvidence {
-    PrelockInterruptionEvidence {
+fn prerun_evidence(store: &SessionStore) -> PrerunInterruptionEvidence {
+    PrerunInterruptionEvidence {
         writers: store
             .writer_identities()
             .unwrap()
@@ -650,46 +633,40 @@ fn prelock_evidence(store: &SessionStore) -> PrelockInterruptionEvidence {
                 writer_dead: true,
             })
             .collect(),
-        lock_path: store.descriptor().lock_path.clone(),
-        lock_available: true,
         observed_utc: "2026-09-05T00:00:00Z".into(),
         active_elapsed_censored: true,
     }
 }
 
 #[test]
-fn prepared_writer_death_closes_without_fictitious_wrapper_or_release() {
+fn prepared_writer_death_closes_without_fictitious_run_return_or_release() {
     let tmp = scratch("campaign-layer");
     let first = descriptor(tmp.path());
     let mut log = log(tmp.path());
     let mut store = SessionStore::prepare(first.clone()).unwrap();
     store.announce_prepared(&mut log, &mut Vec::new()).unwrap();
     store.consume_mode(SessionMode::RunSession).unwrap();
-    let proof = prelock_evidence(&store);
+    let proof = prerun_evidence(&store);
     drop(store);
     drop(log);
     let mut store = SessionStore::reopen(first.clone()).unwrap();
     let mut log = store.repair_log().unwrap();
     for evidence in [
-        PrelockInterruptionEvidence {
+        PrerunInterruptionEvidence {
             writers: vec![],
             ..proof.clone()
         },
-        PrelockInterruptionEvidence {
-            lock_available: false,
-            ..proof.clone()
-        },
-        PrelockInterruptionEvidence {
+        PrerunInterruptionEvidence {
             active_elapsed_censored: false,
             ..proof.clone()
         },
-        PrelockInterruptionEvidence {
+        PrerunInterruptionEvidence {
             observed_utc: String::new(),
             ..proof.clone()
         },
     ] {
         assert!(store
-            .recover_transition(&mut log, SessionTransition::PrelockInterrupted { evidence })
+            .recover_transition(&mut log, SessionTransition::PrerunInterrupted { evidence })
             .is_err());
     }
     let mut live = proof.clone();
@@ -697,7 +674,7 @@ fn prepared_writer_death_closes_without_fictitious_wrapper_or_release() {
     assert!(store
         .recover_transition(
             &mut log,
-            SessionTransition::PrelockInterrupted { evidence: live }
+            SessionTransition::PrerunInterrupted { evidence: live }
         )
         .is_err());
     let mut other = proof.clone();
@@ -705,14 +682,14 @@ fn prepared_writer_death_closes_without_fictitious_wrapper_or_release() {
     assert!(store
         .recover_transition(
             &mut log,
-            SessionTransition::PrelockInterrupted { evidence: other }
+            SessionTransition::PrerunInterrupted { evidence: other }
         )
         .is_err());
     assert!(store
         .recover_transition(
             &mut log,
-            SessionTransition::WrapperReturned {
-                evidence: WrapperEvidence {
+            SessionTransition::RunReturned {
+                evidence: RunExitEvidence {
                     exit_code: Some(1),
                     signal: None
                 }
@@ -722,14 +699,12 @@ fn prepared_writer_death_closes_without_fictitious_wrapper_or_release() {
     assert!(store
         .recover_transition(
             &mut log,
-            SessionTransition::LockRelease {
+            SessionTransition::Release {
                 evidence: ReleaseEvidence::Independent {
                     evidence: IndependentReleaseEvidence {
                         holder_dead: true,
                         descendants_dead: true,
-                        lock_path: first.lock_path.clone(),
                         observed_utc: proof.observed_utc.clone(),
-                        lock_available: true,
                     }
                 }
             }
@@ -738,7 +713,7 @@ fn prepared_writer_death_closes_without_fictitious_wrapper_or_release() {
     store
         .recover_transition(
             &mut log,
-            SessionTransition::PrelockInterrupted { evidence: proof },
+            SessionTransition::PrerunInterrupted { evidence: proof },
         )
         .unwrap();
     assert_eq!(store.lifecycle().state(), SessionState::Interrupted);
@@ -747,7 +722,7 @@ fn prepared_writer_death_closes_without_fictitious_wrapper_or_release() {
     assert_eq!(records.last().unwrap().event, JournalEvent::Interrupted);
     assert!(records.iter().all(|record| !matches!(
         record.event,
-        JournalEvent::LockHold | JournalEvent::LockRelease | JournalEvent::WrapperReturned
+        JournalEvent::RunStart | JournalEvent::Release | JournalEvent::RunReturned
     )));
     let pin = store.write_checksum(&mut log, vec![]).unwrap();
     assert_eq!(pin, store.write_checksum(&mut log, vec![]).unwrap());
@@ -762,11 +737,11 @@ fn prepared_writer_death_closes_without_fictitious_wrapper_or_release() {
 }
 
 #[test]
-fn prelock_abort_rejects_any_held_or_fabricated_wrapper_evidence() {
+fn prerun_abort_rejects_any_started_or_fabricated_run_evidence() {
     for event in [
-        JournalEvent::LockHold,
-        JournalEvent::WrapperReturned,
-        JournalEvent::LockRelease,
+        JournalEvent::RunStart,
+        JournalEvent::RunReturned,
+        JournalEvent::Release,
         JournalEvent::ChildSpawn,
     ] {
         let tmp = scratch("campaign-layer");
@@ -774,13 +749,13 @@ fn prelock_abort_rejects_any_held_or_fabricated_wrapper_evidence() {
         let mut log = log(tmp.path());
         let mut store = SessionStore::prepare(first).unwrap();
         store.announce_prepared(&mut log, &mut Vec::new()).unwrap();
-        let proof = prelock_evidence(&store);
+        let proof = prerun_evidence(&store);
         log.append(event, None, json!({"unbound":"observation"}))
             .unwrap();
         assert!(store
             .recover_transition(
                 &mut log,
-                SessionTransition::PrelockInterrupted { evidence: proof }
+                SessionTransition::PrerunInterrupted { evidence: proof }
             )
             .is_err());
         assert_eq!(store.lifecycle().state(), SessionState::Prepared);
@@ -793,27 +768,23 @@ fn prelock_abort_rejects_any_held_or_fabricated_wrapper_evidence() {
     let first = descriptor(tmp.path());
     let mut log = log(tmp.path());
     let mut store = SessionStore::prepare(first.clone()).unwrap();
-    let proof = prelock_evidence(&store);
+    let proof = prerun_evidence(&store);
     store.consume_mode(SessionMode::RunSession).unwrap();
     store
         .transition(
             &mut log,
-            SessionTransition::LockHeld {
-                evidence: LockEvidence {
-                    lock_path: first.lock_path,
-                    holder_pid: 123,
-                    observation: token("inherited"),
-                },
+            SessionTransition::RunStarted {
+                evidence: HolderEvidence { holder_pid: 123 },
             },
         )
         .unwrap();
     assert!(store
         .recover_transition(
             &mut log,
-            SessionTransition::PrelockInterrupted { evidence: proof }
+            SessionTransition::PrerunInterrupted { evidence: proof }
         )
         .is_err());
-    assert_eq!(store.lifecycle().state(), SessionState::LockHeld);
+    assert_eq!(store.lifecycle().state(), SessionState::RunStarted);
 }
 
 #[test]
@@ -843,12 +814,8 @@ fn transition_projection_recovers_once_after_durable_state_commit() {
     store
         .transition(
             &mut log,
-            SessionTransition::LockHeld {
-                evidence: LockEvidence {
-                    lock_path: descriptor.lock_path.clone(),
-                    holder_pid: 123,
-                    observation: token("inherited"),
-                },
+            SessionTransition::RunStarted {
+                evidence: HolderEvidence { holder_pid: 123 },
             },
         )
         .unwrap();
@@ -1032,12 +999,8 @@ fn budget_terminal_checksum_gap_and_same_identity_resume_preserve_the_prefix() {
     assert!(store
         .transition(
             &mut log,
-            SessionTransition::LockHeld {
-                evidence: LockEvidence {
-                    lock_path: first.lock_path.clone(),
-                    holder_pid: 123,
-                    observation: token("inherited")
-                }
+            SessionTransition::RunStarted {
+                evidence: HolderEvidence { holder_pid: 123 }
             }
         )
         .is_err());
@@ -1045,12 +1008,8 @@ fn budget_terminal_checksum_gap_and_same_identity_resume_preserve_the_prefix() {
     store
         .transition(
             &mut log,
-            SessionTransition::LockHeld {
-                evidence: LockEvidence {
-                    lock_path: first.lock_path.clone(),
-                    holder_pid: 123,
-                    observation: token("inherited"),
-                },
+            SessionTransition::RunStarted {
+                evidence: HolderEvidence { holder_pid: 123 },
             },
         )
         .unwrap();
@@ -1072,8 +1031,8 @@ fn budget_terminal_checksum_gap_and_same_identity_resume_preserve_the_prefix() {
     store
         .transition(
             &mut log,
-            SessionTransition::WrapperReturned {
-                evidence: WrapperEvidence {
+            SessionTransition::RunReturned {
+                evidence: RunExitEvidence {
                     exit_code: Some(0),
                     signal: None,
                 },
@@ -1083,7 +1042,7 @@ fn budget_terminal_checksum_gap_and_same_identity_resume_preserve_the_prefix() {
     store
         .transition(
             &mut log,
-            SessionTransition::LockRelease {
+            SessionTransition::Release {
                 evidence: ReleaseEvidence::CleanReaped,
             },
         )
@@ -1130,12 +1089,8 @@ fn only_a_retired_complete_terminal_makes_a_campaign_publishable() {
     store
         .transition(
             &mut log,
-            SessionTransition::LockHeld {
-                evidence: LockEvidence {
-                    lock_path: first.lock_path.clone(),
-                    holder_pid: 123,
-                    observation: token("inherited"),
-                },
+            SessionTransition::RunStarted {
+                evidence: HolderEvidence { holder_pid: 123 },
             },
         )
         .unwrap();
@@ -1155,13 +1110,13 @@ fn only_a_retired_complete_terminal_makes_a_campaign_publishable() {
     let mut store = SessionStore::reopen(first.clone()).unwrap();
     store.consume_mode(SessionMode::FinalizeSession).unwrap();
     for transition in [
-        SessionTransition::WrapperReturned {
-            evidence: WrapperEvidence {
+        SessionTransition::RunReturned {
+            evidence: RunExitEvidence {
                 exit_code: Some(0),
                 signal: None,
             },
         },
-        SessionTransition::LockRelease {
+        SessionTransition::Release {
             evidence: ReleaseEvidence::CleanReaped,
         },
         SessionTransition::Terminal {
@@ -1207,12 +1162,8 @@ fn recovery_requires_release_then_censored_interruption_and_allows_resume() {
     store
         .transition(
             &mut log,
-            SessionTransition::LockHeld {
-                evidence: LockEvidence {
-                    lock_path: first.lock_path.clone(),
-                    holder_pid: 123,
-                    observation: token("inherited"),
-                },
+            SessionTransition::RunStarted {
+                evidence: HolderEvidence { holder_pid: 123 },
             },
         )
         .unwrap();
@@ -1233,14 +1184,12 @@ fn recovery_requires_release_then_censored_interruption_and_allows_resume() {
     store
         .recover_transition(
             &mut log,
-            SessionTransition::LockRelease {
+            SessionTransition::Release {
                 evidence: ReleaseEvidence::Independent {
                     evidence: IndependentReleaseEvidence {
                         holder_dead: true,
                         descendants_dead: true,
-                        lock_path: first.lock_path.clone(),
                         observed_utc: "2026-09-05T00:00:00Z".into(),
-                        lock_available: true,
                     },
                 },
             },
@@ -1373,12 +1322,8 @@ fn completion_intent_recovers_every_raw_exit_validation_and_checkpoint_boundary(
         store
             .transition(
                 &mut log,
-                SessionTransition::LockHeld {
-                    evidence: LockEvidence {
-                        lock_path: first.lock_path.clone(),
-                        holder_pid: 123,
-                        observation: token("inherited"),
-                    },
+                SessionTransition::RunStarted {
+                    evidence: HolderEvidence { holder_pid: 123 },
                 },
             )
             .unwrap();
@@ -1427,14 +1372,12 @@ fn completion_intent_recovers_every_raw_exit_validation_and_checkpoint_boundary(
         store
             .recover_transition(
                 &mut log,
-                SessionTransition::LockRelease {
+                SessionTransition::Release {
                     evidence: ReleaseEvidence::Independent {
                         evidence: IndependentReleaseEvidence {
                             holder_dead: true,
                             descendants_dead: true,
-                            lock_path: first.lock_path.clone(),
                             observed_utc: "2026-09-05T00:00:00Z".into(),
-                            lock_available: true,
                         },
                     },
                 },
@@ -1898,12 +1841,8 @@ fn clean_exit_recovery_reuses_timing_before_and_after_owner_validation() {
         store
             .transition(
                 &mut log,
-                SessionTransition::LockHeld {
-                    evidence: LockEvidence {
-                        lock_path: first.lock_path.clone(),
-                        holder_pid: 123,
-                        observation: token("inherited"),
-                    },
+                SessionTransition::RunStarted {
+                    evidence: HolderEvidence { holder_pid: 123 },
                 },
             )
             .unwrap();
@@ -1920,14 +1859,12 @@ fn clean_exit_recovery_reuses_timing_before_and_after_owner_validation() {
         store
             .recover_transition(
                 &mut log,
-                SessionTransition::LockRelease {
+                SessionTransition::Release {
                     evidence: ReleaseEvidence::Independent {
                         evidence: IndependentReleaseEvidence {
                             holder_dead: true,
                             descendants_dead: true,
-                            lock_path: first.lock_path.clone(),
                             observed_utc: "2026-09-05T00:00:00Z".into(),
-                            lock_available: true,
                         },
                     },
                 },
@@ -2237,12 +2174,8 @@ fn active_claim_and_torn_log_recover_in_place_before_release_and_replacement() {
     store
         .transition(
             &mut log,
-            SessionTransition::LockHeld {
-                evidence: LockEvidence {
-                    lock_path: first.lock_path.clone(),
-                    holder_pid: 123,
-                    observation: token("inherited"),
-                },
+            SessionTransition::RunStarted {
+                evidence: HolderEvidence { holder_pid: 123 },
             },
         )
         .unwrap();
@@ -2266,7 +2199,7 @@ fn active_claim_and_torn_log_recover_in_place_before_release_and_replacement() {
     assert_eq!(log.session_id(), "s1");
     assert!(repaired.iter().all(|record| !matches!(
         record.event,
-        JournalEvent::Interrupted | JournalEvent::SessionStart | JournalEvent::LockRelease
+        JournalEvent::Interrupted | JournalEvent::SessionStart | JournalEvent::Release
     )));
     let diagnostic = repaired.last().unwrap().details["diagnostic_path"]
         .as_str()
@@ -2290,14 +2223,12 @@ fn active_claim_and_torn_log_recover_in_place_before_release_and_replacement() {
     store
         .recover_transition(
             &mut log,
-            SessionTransition::LockRelease {
+            SessionTransition::Release {
                 evidence: ReleaseEvidence::Independent {
                     evidence: IndependentReleaseEvidence {
                         holder_dead: true,
                         descendants_dead: true,
-                        lock_path: first.lock_path.clone(),
                         observed_utc: "2026-09-05T00:00:00Z".into(),
-                        lock_available: true,
                     },
                 },
             },

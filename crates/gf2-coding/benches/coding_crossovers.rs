@@ -199,10 +199,6 @@ fn ldpc(check: bool) {
 
 fn main() {
     let check = !std::env::args().any(|arg| arg == "--measure");
-    assert!(
-        check || std::env::var("GF2_BENCH_WINDOW").as_deref() == Ok("1"),
-        "timings require a benchmark window"
-    );
     if let Some(name) = std::env::args()
         .skip_while(|arg| arg != "--bch-family")
         .nth(1)

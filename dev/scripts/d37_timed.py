@@ -1,19 +1,20 @@
 """D-37 timed pass.
 
-Queue python3 d37_timed.py ARMS SAMPLE OUT --counts COUNT_OUT directly.
+Run python3 d37_timed.py ARMS SAMPLE OUT --counts COUNT_OUT.
 The schedule includes the fixed sample, every instruction rise whose larger relative delta
 reaches 0.1 % (D-68), every noisy null, and every rise or instability in either fault
 layout of a unit.
-Each sample takes the benchmark lock and held clock via the CCX1 wrapper.
+Each sample runs pinned to its lane through bench-pin.sh. A result needs
+a quiet host, which the caller arranges.
 The command exits successfully for any completed measurement, including
-a block, so the window cannot give a final unit another draw. run.jsonl
-retains every five-round reading. timed.json reports the final decisions.
+a block, so a retry on failure cannot give a final unit another draw.
+run.jsonl retains every five-round reading. timed.json reports the final
+decisions.
 --locations takes a JSON object mapping the unit key to the code location
 of a count rise. Supply it on resume to complete D-59 without retiming.
-For a noisy split, --resolve-splits runs paired Callgrind outside the window
-on the count CPU under its original lock. Both budgets reuse that evidence.
-Outside the window, either option reruns decisions over the readings a
-window run recorded, and is refused if any selected unit lacks one.
+For a noisy split, --resolve-splits runs paired Callgrind on the count CPU
+over completed timings, and is refused if any selected unit lacks a
+reading. Both budgets reuse that evidence.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
 Dense samples use a fixed call count per unit calibrated from the base count
@@ -28,9 +29,8 @@ fall when paired page faults on both layouts of that budget are within
 or fall. Results report instability. A count log with a missing fault
 layout is refused until d37_count.py --fill-missing-faults completes it.
 
---dry runs the same schedule outside the window, pinned by taskset to the
-lane, without the lock, the held clock or the quiet-host wait. It writes
-timed-dry.json in place of timed.json; nothing it measures is a result.
+--dry runs the same schedule as a rehearsal. It writes timed-dry.json in
+place of timed.json; nothing it measures is a result.
 
 Self-test: python3 dev/scripts/d37_test.py, from the repository root.
 """
@@ -46,7 +46,6 @@ import os
 from pathlib import Path
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -58,7 +57,6 @@ ROUNDS = 5
 BOUND = 1.01
 # D-68: a count rise times a unit only when its larger relative delta reaches 0.1 %.
 RISE_FLOOR = Fraction(1, 1000)
-BUILD = {"cargo", "rustc", "cc1", "cc1plus", "make", "ld", "lto1", "perf"}
 
 
 def schedule():
@@ -110,59 +108,17 @@ def decide(a6, a7, verdict, relative, location, fault_layouts=None):
     return "block"
 
 
-def quiet():
-    """Return the blocking reason, or None when the host is quiet."""
-    load = os.getloadavg()[0]
-    if load >= 4:
-        return {"load_1m": load}
-    processes = subprocess.check_output(["ps", "-eo", "stat=,pid=,comm="], text=True)
-    blocked = []
-    for line in processes.splitlines():
-        status, pid, name = line.split(None, 2)
-        if name in BUILD and status[0] not in {"T", "t"}:
-            blocked.append(dict(name=name, pid=int(pid)))
-    return {"processes": blocked} if blocked else None
-
-
 def timestamp(clock):
     return datetime.fromtimestamp(clock.time(), timezone.utc).isoformat(timespec="milliseconds").replace(
         "+00:00", "Z")
 
 
-def wait_quiet(log, reason, sample, sleep, clock):
-    while reason is not None:
-        started_at = timestamp(clock)
-        started = clock.monotonic()
-        try:
-            sleep(20)
-        finally:
-            record = dict(event="quiet-wait", time=started_at, reason=reason,
-                          duration_seconds=clock.monotonic() - started, **sample)
-            d37.append(log, **record)
-            print(json.dumps(record), file=sys.stderr, flush=True)
-        reason = quiet()
-
-
-def report_wait_summary(log):
-    with log.open() as records:
-        durations = [row["duration_seconds"] for row in map(json.loads, records)
-                     if row.get("event") == "quiet-wait"]
-    summary = dict(event="summary", quiet_wait_seconds=sum(durations, 0.0),
-                   quiet_waits=len(durations))
-    print(json.dumps(summary), file=sys.stderr, flush=True)
-
-
-def measure(args, wrapper, unit, fx, inputs, alignment, order, log,
-            *, sleep=None, clock=time):
+def measure(args, launcher, unit, fx, inputs, alignment, order, log, *, clock=time):
     cpus, workers = unit.lane(args)
-    launcher = ["taskset", "-c", cpus] if args.dry else [wrapper]
-    sleep = time.sleep if sleep is None else sleep
     env = dict(os.environ, GF2_CCX1_CPUS=cpus, GF2_BENCH="1", LC_ALL="C",
                RAYON_NUM_THREADS=str(workers))
     values = {s: [] for s in d37.SIDES}
     sizes = {s: set() for s in d37.SIDES}
-    clocks = []
-    void = 0
     with tempfile.TemporaryDirectory(dir=args.out) as temp:
         out = Path(temp)
 
@@ -170,11 +126,7 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order, log,
             witness = unit.command(args.view(arm), fx and args.view(fx), args.view(out),
                                    workers, size)
             sizes[side].add(json.dumps(d37.exec_record(witness, env), sort_keys=True))
-            output = subprocess.check_output([*launcher, *prefix, *witness], env=env, text=True)
-            clock = [line for line in output.splitlines() if line.startswith("clock:")]
-            if not args.dry and (not clock or not all("held=yes" in line for line in clock)):
-                raise ValueError(f"missing held-clock report: {clock}")
-            reports.extend(clock)
+            output = subprocess.check_output([launcher, *prefix, *witness], env=env, text=True)
             sample = unit.sample(output, workers, size)
             if sample.get("inputs", inputs) != inputs:
                 raise ValueError(f"{unit.key}: seed or checksum differs from count")
@@ -184,35 +136,22 @@ def measure(args, wrapper, unit, fx, inputs, alignment, order, log,
 
         for side in order:
             arm = d37.arm_path(args.arms, side, alignment)
-            sample = dict(unit=unit.key, alignment=alignment, side=side)
-            reason = None if args.dry else quiet()
-            while True:
-                wait_quiet(log, reason, sample, sleep, clock)
-                reports = []
-                operation = {}
-                started_at = timestamp(clock)
-                ended_at = None
-                status = "failed"
-                try:
-                    ns = unit.timed(run, out)
-                    ended_at = timestamp(clock)
-                    reason = None if args.dry else quiet()
-                    status = "accepted" if reason is None else "void"
-                finally:
-                    d37.append(log, event="sample", started_at=started_at,
-                               ended_at=ended_at or timestamp(clock), status=status, **sample, **operation)
-                if reason is None:
-                    values[side].append(ns)
-                    clocks.append(reports)
-                    break
-                void += 1
+            operation = {}
+            started_at = timestamp(clock)
+            status = "failed"
+            try:
+                values[side].append(unit.timed(run, out))
+                status = "accepted"
+            finally:
+                d37.append(log, event="sample", started_at=started_at, ended_at=timestamp(clock),
+                           status=status, unit=unit.key, alignment=alignment, side=side, **operation)
     if sizes["base"] != sizes["tip"]:
         raise ValueError(f"unequal witness exec strings: {sizes}")
-    return dict(reading(**values), clocks=clocks, void=void,
+    return dict(reading(**values),
                 exec=[json.loads(r) for r in sorted(sizes["base"])])
 
 
-def run_unit(args, wrapper, unit, count, log, rows):
+def run_unit(args, launcher, unit, count, log, rows):
     fx = args.counts / count["fixture"] if count["fixture"] else None
     inputs = count["inputs"]
     if isinstance(unit, d37.Dense):
@@ -230,7 +169,7 @@ def run_unit(args, wrapper, unit, count, log, rows):
             if attempt < len(previous):
                 result = previous[attempt]
             else:
-                result = measure(args, wrapper, unit, fx, inputs, alignment, order, log)
+                result = measure(args, launcher, unit, fx, inputs, alignment, order, log)
                 if attempt:
                     result["undecided"] = False
                 d37.append(log, unit=unit.key, alignment=alignment, inputs=inputs,
@@ -305,18 +244,14 @@ def main():
     cli.add_argument("--counts", type=Path, required=True, help="count pass output directory")
     cli.add_argument("--locations", type=Path)
     cli.add_argument("--resolve-splits", action="store_true",
-                     help="profile noisy splits using completed window timings")
+                     help="profile noisy splits using completed timings")
     cli.add_argument("--cpu", type=int, default=7)
     cli.add_argument("--dry", action="store_true",
-                     help="rehearse the schedule outside the window; measures nothing citable")
+                     help="rehearse the schedule into timed-dry.json; measures nothing citable")
     args = cli.parse_args()
-    held = os.environ.get("GF2_BENCH_WINDOW") == "1" and os.environ.get("GF2_CLOCK_UNHELD") != "1"
-    decide_only = not (held or args.dry)
-    if args.resolve_splits and not decide_only:
-        cli.error("--resolve-splits requires completed timings outside the window")
-    if decide_only and not ((args.locations or args.resolve_splits) and (args.out / "run.jsonl").exists()):
-        cli.error("requires a held-clock benchmark window or --dry")
-    wrapper = None if args.dry else d37.ROOT / repository_files.live_file(d37.ROOT, "ccx1-bench-flock.sh")
+    if args.resolve_splits and (args.dry or not (args.out / "run.jsonl").exists()):
+        cli.error("--resolve-splits requires completed timings")
+    launcher = d37.ROOT / repository_files.live_file(d37.ROOT, "bench-pin.sh")
     args.counts = args.counts.resolve()
     counts = args.counts / "run.jsonl"
     contents = counts.read_bytes()
@@ -360,8 +295,8 @@ def main():
                           **d37.DRIVERS[args.driver].timed_config)
     profiles = {r["unit"]: r for r in rows if r.get("event") == "callgrind"}
     rows = [row for row in rows if row.get("event") is None]
-    if decide_only and (missing := unread(args.units, rows)):
-        cli.error(f"requires a held-clock benchmark window: {len(missing)} units lack a "
+    if args.resolve_splits and (missing := unread(args.units, rows)):
+        cli.error(f"--resolve-splits requires completed timings: {len(missing)} units lack a "
                   f"completed reading, first {missing[0]}")
     if resumed_counts:
         d37.append(log, event="count-resume", **resumed_counts)
@@ -372,10 +307,9 @@ def main():
         for unit in args.units:
             if unit.twin.key in profiles:
                 by_key[unit.key]["instructions"] = profiles[unit.twin.key]["instructions"]
-        results = time_units(args, wrapper, by_key, locations, log, rows)
+        results = time_units(args, launcher, by_key, locations, log, rows)
     finally:
         args.view.close()
-        report_wait_summary(log)
     name = "timed-dry.json" if args.dry else "timed.json"
     output = args.out / name
     if output.exists():
@@ -386,7 +320,7 @@ def main():
 
 
 def resolve_splits(args, header, by_key, rows, log, profiles):
-    """Reuse the count fixture, CPU, lane lock and pilot for both budgets."""
+    """Reuse the count fixture, CPU and pilot for both budgets."""
     for unit in args.units:
         twin = unit.twin
         if twin.key in profiles or by_key[unit.key]["instructions"]["verdict"] != "noisy":
@@ -401,7 +335,6 @@ def resolve_splits(args, header, by_key, rows, log, profiles):
         bounds = [count[key]["bound"] for key in ("perf", "padded")]
         profile = argparse.Namespace(**vars(args))
         profile.cpu = header["cpu"]
-        profile.lock = Path(header["lock"])
         profile.paired_callgrind = header["pairs"]
         with tempfile.TemporaryDirectory(dir=args.counts) as temp:
             (short, padded), execs = d37_count.paired_layouts(
@@ -412,11 +345,11 @@ def resolve_splits(args, header, by_key, rows, log, profiles):
         profiles[twin.key] = record
 
 
-def time_units(args, wrapper, by_key, locations, log, rows):
+def time_units(args, launcher, by_key, locations, log, rows):
     results = {}
     for unit in args.units:
         count = by_key[unit.key]
-        a6, a7 = run_unit(args, wrapper, unit, count, log, rows)
+        a6, a7 = run_unit(args, launcher, unit, count, log, rows)
         ir = count["instructions"]
         relative = float(ir["relative"][ir["length"]])
         location = locations.get(unit.key, locations.get(unit.twin.key))

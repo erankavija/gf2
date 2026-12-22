@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import sys
 
@@ -59,15 +58,7 @@ def stage_complete(path):
         return False
 
 
-def session_command(plan, runner, stage, plan_path):
-    wrapper, *flags = shlex.split(plan["wrapper"])
-    return [str(ROOT / wrapper), *dict.fromkeys([*flags, "--full-host"]), str(runner),
-            "run", str(stage), str(plan_path)]
-
-
 def run(plan_path, identities, untimed=False):
-    if not untimed and os.environ.get("GF2_BENCH_WINDOW") != "1":
-        raise ValueError("GF2_BENCH_WINDOW is unset: timed campaigns require the benchmark window")
     plan_path = output_path(plan_path)
     plan = read(plan_path)
     ledger = preflight(plan, [read(path) for path in identities])
@@ -88,11 +79,10 @@ def run(plan_path, identities, untimed=False):
     ledger.parent.mkdir(parents=True, exist_ok=True)
     ledger.touch(exist_ok=True)
     out = output_path(ledger.parent / plan["campaign_id"])
-    environment = {**os.environ, "GF2_BENCH": "1",
-                   "GF2_CCX1_LOCK": plan["lock_path"]}
+    environment = {**os.environ, "GF2_BENCH": "1"}
     if not (out / "receipt.json").exists():
         while not stage_complete(stage / "execution.log"):
-            status = subprocess.run(session_command(plan, runner, stage, plan_path),
+            status = subprocess.run([str(runner), "run", str(stage), str(plan_path)],
                                     cwd=ROOT, env=environment).returncode
             if status not in (0, 3):
                 raise ValueError(f"session exited {status}; rerun to resume {stage}")

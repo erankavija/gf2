@@ -47,7 +47,7 @@ printf 'host=%s base=%s candidate=%s checked_cells=%s\n' \
 if "$check"; then exit 0; fi
 
 rounds=4
-wrapper=$(git ls-files -- ':(glob)**/ccx1-bench-flock.sh')
+wrapper=$(git ls-files -- ':(glob)**/bench-pin.sh')
 "$wrapper" bash -eu -c '
     cd "$1"
     for ((round=0; round < $2; round++)); do

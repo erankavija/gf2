@@ -7,7 +7,9 @@
 # CLMUL_COMPARE_CPU names the one core the measurements run on.
 #
 # The script builds the comparison binary once per gf2x prefix with
-# target-cpu=native, then measures on one CPU, locked in a window. The table goes to stdout and to
+# target-cpu=native, then measures on one CPU. `compare.sh --window` labels
+# the table a window result, which needs a quiet host the caller arranges;
+# without the flag the table is an indication. The table goes to stdout and to
 # target/clmul-compare/<UTC>.md, below the host and the SHA-256 of each
 # measured binary and of the gf2x library it loads.
 set -euo pipefail
@@ -15,7 +17,12 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo=$(git -C "$here" rev-parse --show-toplevel)
 cd "$repo"
-source "$repo/experiments/common/comparison.sh" auto
+kind=indicate window=()
+if [[ "${1:-}" == --window ]]; then
+    kind=window window=(--window)
+    shift
+fi
+source "$repo/experiments/common/comparison.sh" "$kind"
 : "${GF2_GF2X_ROOT:?GF2_GF2X_ROOT must name the directory of gf2x prefixes}"
 export GF2_GF2X_ROOT
 manifest="$here/external/Cargo.toml"
@@ -31,7 +38,7 @@ if [[ "${1:-}" != --measure ]]; then
             CARGO_TARGET_DIR="$build/$(basename "$prefix")" \
             cargo build --locked --release --manifest-path "$manifest"
     done
-    comparison_exec "$repo" self bash "$here/compare.sh" --measure
+    comparison_exec "$repo" self bash "$here/compare.sh" "${window[@]}" --measure
 fi
 
 cpu=${CLMUL_COMPARE_CPU:-$(python3 "$repo/experiments/common/bench_topology.py" core)}

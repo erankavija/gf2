@@ -5,8 +5,8 @@ Stage the Rust executable from cargo build --release -p gf2-coding --features
 bench-csv --example sparse_smoke_emit_expected and the linbox_sparse_rref target
 from benchmarks/reference/Makefile. For the native image, build that target in
 the pinned image and pass its local ID with --image. Use --check for untimed
-full-output qualification. In the benchmark window run this command through
-dev/scripts/ccx1-bench-flock.sh. Both drivers time canonical nonzero coordinate
+full-output qualification. A timed run takes the caller's CPU affinity and
+needs a quiet host, which the caller arranges. Both drivers time canonical nonzero coordinate
 extraction. LinBox also times allocating and populating its dense matrix.
 """
 import argparse
@@ -53,8 +53,6 @@ def main():
     parser.add_argument("--weight", type=int, default=8)
     parser.add_argument("--seed", type=lambda s: int(s, 0), help="default benchmarks/seeds/seed.txt")
     args = parser.parse_args()
-    if not args.check and os.environ.get("GF2_BENCH_WINDOW") != "1":
-        parser.error("timing requires the benchmark window")
     row_counts = args.rows or [64, 256]
     if min(row_counts) <= 0 or not 0 < args.weight <= 2 * min(row_counts):
         parser.error("row weight must be between 1 and every requested column count")

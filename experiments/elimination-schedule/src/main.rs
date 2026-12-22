@@ -585,6 +585,8 @@ struct Args {
     order: Option<usize>,
     sizes: Option<Vec<Size>>,
     widths: Option<Widths>,
+    /// Labels the run a window result; an indication otherwise.
+    window: bool,
     dry_run: bool,
     budget_minutes: Option<u64>,
     last_part: Part,
@@ -614,12 +616,12 @@ fn parse_args() -> io::Result<Args> {
         io::Error::other(
             "usage: elimination-schedule --output DIR \
              [--mode original|ple|ordered|ple-fused|ordered-layout] \
-             [--order 64|128|256|512|1024|2048|4096] [--dry-run] [--budget-minutes N] \
+             [--order 64|128|256|512|1024|2048|4096] [--window] [--dry-run] [--budget-minutes N] \
              [--last-part a|b] \
              [--sizes ROWSxCOLS[,ROWSxCOLS...] --widths FIRST-LAST (ordered-layout only)]",
         )
     };
-    let (mut output, mut dry_run, mut budget_minutes) = (None, false, None);
+    let (mut output, mut window, mut dry_run, mut budget_minutes) = (None, false, false, None);
     let (mut mode, mut order, mut last_part) = (Mode::default(), None, Part::B);
     let (mut sizes, mut widths) = (None, None);
     let mut args = env::args_os().skip(1);
@@ -671,6 +673,7 @@ fn parse_args() -> io::Result<Args> {
                         .ok_or_else(usage)?,
                 );
             }
+            Some("--window") => window = true,
             Some("--dry-run") => dry_run = true,
             Some("--budget-minutes") => {
                 let value = args.next().ok_or_else(usage)?;
@@ -693,6 +696,7 @@ fn parse_args() -> io::Result<Args> {
         order,
         sizes,
         widths,
+        window,
         dry_run,
         budget_minutes,
         last_part,
@@ -1149,6 +1153,7 @@ fn run() -> io::Result<()> {
         order,
         sizes,
         widths,
+        window,
         dry_run,
         budget_minutes,
         last_part,
@@ -1173,7 +1178,7 @@ fn run() -> io::Result<()> {
         l2: caches.l2,
         l3_share: l3_share(&cpus)?,
         cpus_allowed: cpus,
-        window: env::var_os("GF2_BENCH_WINDOW").is_some_and(|value| value == "1"),
+        window,
     };
     let plan = plan(mode, &configuration.sizes, configuration.widths, rounds);
     let record = RunRecord::observe(

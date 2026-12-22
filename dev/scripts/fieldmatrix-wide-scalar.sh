@@ -1,15 +1,10 @@
 #!/usr/bin/env bash
-# Time matched scalar FieldMatrix cells for @/issue/f258468e.
+# Time matched scalar FieldMatrix cells for @/issue/f258468e. --smoke runs the
+# cells untimed; a timed run needs a quiet host, which the caller arranges.
 set -euo pipefail
 
 case "${1-}" in
-    "")
-        if [[ -z "${GF2_BENCH_WINDOW:-}" ]]; then
-            echo "Run fieldmatrix-wide-scalar.sh in the benchmark window, or use --smoke." >&2
-            exit 3
-        fi
-        ;;
-    --smoke) ;;
+    "" | --smoke) ;;
     *)
         echo "Usage: $0 [--smoke]" >&2
         exit 2
@@ -41,9 +36,9 @@ if [[ "${1-}" == --smoke ]]; then
     mode=(--test)
     run_kind=smoke
 else
-    runner=(env GF2_BENCH=1 "$script_dir/ccx1-bench-flock.sh")
+    runner=(env GF2_BENCH=1 "$script_dir/bench-pin.sh")
     mode=(--bench --discard-baseline)
-    run_kind=window
+    run_kind=timed
 fi
 
 printf 'host=%s cpus=%s mode=%s backend=scalar fields=Fp_251,Gf2m8 dimensions=64,256 regime=uniform\n' \

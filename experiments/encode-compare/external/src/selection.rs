@@ -226,7 +226,7 @@ fn mapped_libraries() -> Result<BTreeMap<PathBuf, Sha256Digest>> {
     Ok(libraries)
 }
 
-fn configuration() -> Result<Configuration> {
+fn configuration(mode: RunMode) -> Result<Configuration> {
     if !cfg!(gf2_m4ri) || !cfg!(gf2_itpp) {
         return Err("selection requires a build with GF2_M4RI_ROOT and GF2_ITPP_ROOT".into());
     }
@@ -240,11 +240,6 @@ fn configuration() -> Result<Configuration> {
             return Err(format!("{variable} must be 1; use selection.sh").into());
         }
     }
-    let mode = if std::env::var("GF2_BENCH_WINDOW").as_deref() == Ok("1") {
-        RunMode::Window
-    } else {
-        RunMode::Indication
-    };
     let filters = std::env::var("SELECTION_CELLS").unwrap_or_default();
     if mode == RunMode::Window && !filters.is_empty() {
         return Err("window selection measures the full contract; unset SELECTION_CELLS".into());
@@ -344,13 +339,15 @@ fn replay(events: Vec<Event>, record: &RunRecord) -> Result<BTreeMap<Unit, Vec<S
 }
 
 fn run() -> Result<bool> {
-    let directory = PathBuf::from(
-        std::env::args()
-            .nth(2)
-            .ok_or("usage: selection <run-directory>")?,
-    );
+    let usage = "usage: selection window|indication <run-directory>";
+    let mode = match std::env::args().nth(2).as_deref() {
+        Some("window") => RunMode::Window,
+        Some("indication") => RunMode::Indication,
+        _ => return Err(usage.into()),
+    };
+    let directory = PathBuf::from(std::env::args().nth(3).ok_or(usage)?);
     let root = RepositoryRoot::containing(&std::env::current_dir()?)?;
-    let configuration = configuration()?;
+    let configuration = configuration(mode)?;
     let configuration_bytes = serde_json::to_vec_pretty(&configuration)?;
     let record = RunRecord::observe(
         &root,

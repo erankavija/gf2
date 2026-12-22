@@ -3,13 +3,11 @@
 #
 # Usage: square-gap.sh PART [ARGS...]. CPUS (taskset list) is required for
 # every timed part; output goes to stdout. `square-gap.sh --list` prints the
-# parts. Parts that time take one held-clock wrapper per process.
+# parts.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
 probe="$root/target/release/examples/square-gap-probe"
-lookup=$(git -C "$root" ls-files -- ':(glob)**/repository_files.py')
-held="$root/$(cd "$root" && python3 "$root/$lookup" file with-held-clock.sh)"
 
 # Square-product seeds (A, B) per order, shared by both sides at every degree.
 SEEDS='64 13428542715040001011 12207273274375569134
@@ -24,7 +22,7 @@ SKIP_256='naive add-naive'
 SKIP_1024='naive add-naive strassen-17 add-strassen-17'
 
 probe_run() {
-  RAYON_NUM_THREADS=1 timeout 110s "$held" --cpus "${mask:-$CPUS}" taskset -c "${mask:-$CPUS}" "$probe" "$@"
+  RAYON_NUM_THREADS=1 timeout 110s taskset -c "${mask:-$CPUS}" "$probe" "$@"
 }
 logged() { echo "args=$*"; probe_run "$@"; }
 
@@ -35,7 +33,7 @@ m4rie() {
   dir=$(cd "$(dirname "$driver")" && pwd)
   name=$(basename "$driver")
   # shellcheck disable=SC2016 # the inner script expands its own arguments
-  "$held" --cpus "$CPUS" podman run --rm --pull=never --network=none --read-only --timeout 290 \
+  podman run --rm --pull=never --network=none --read-only --timeout 290 \
     --mount "type=bind,src=$dir,target=/qualified,ro" --env OMP_NUM_THREADS=1 \
     --entrypoint /usr/bin/taskset "$image" -c "$CPUS" /bin/sh -c '
       driver=/qualified/$1 build=$2 samples=$3 moduli=$4 seeds=$5 skip256=$6 skip1024=$7
@@ -128,7 +126,7 @@ CELLS
   criterion)
     bench=$(find "$root/target/release/deps" -type f -executable -name 'fieldmatrix_gemm-*' -print -quit)
     for shape in 64x64x64 256x256x256 1024x1024x1024 1024x1024x32; do
-      RAYON_NUM_THREADS=1 timeout 110s "$held" --cpus "$CPUS" taskset -c "$CPUS" "$bench" \
+      RAYON_NUM_THREADS=1 timeout 110s taskset -c "$CPUS" "$bench" \
         --bench "^gemm_rect/Gf2m4_0x13/Gf2m4_0x13/${shape}$" --noplot \
         --warm-up-time 0.15 --measurement-time 0.3 --sample-size 10
     done ;;

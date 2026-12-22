@@ -327,12 +327,8 @@ fn check_probe_consumers<F: FiniteField>(
 fn main() {
     let host = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
         [check] if check == "--check" => None,
-        [window, host]
-            if window == "--window" && std::env::var("GF2_BENCH_WINDOW").as_deref() == Ok("1") =>
-        {
-            Some(host.clone())
-        }
-        _ => panic!("expected --check or a benchmark-window invocation with --window HOST"),
+        [window, host] if window == "--window" => Some(host.clone()),
+        _ => panic!("expected --check or --window HOST"),
     };
     // Send the check order through a recursive split with a classical Schur update.
     let mut selectors = CoreSelectors::CONSERVATIVE;

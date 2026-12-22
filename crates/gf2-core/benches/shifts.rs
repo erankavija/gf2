@@ -287,7 +287,7 @@ fn fixture_banks(cache_state: CacheState, case: &ShiftCase) -> Result<Vec<BitVec
 }
 
 /// Request role that asks for one untimed dispatch and no timing window, so a
-/// non-timed smoke can drive the arm end to end outside a benchmark window.
+/// non-timed smoke can drive the arm end to end.
 const VALIDATION_ROLE: &str = "validation";
 
 fn observed_cpus() -> Result<Vec<u32>, String> {

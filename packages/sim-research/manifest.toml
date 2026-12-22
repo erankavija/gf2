@@ -324,7 +324,6 @@ roots = [
     "scripts/cargo-ci-failure.sh",
     "scripts/cargo-ci.sh",
     "scripts/cargo-features.sh",
-    "scripts/nextest-gpu-lock.sh",
     "scripts/sccache-system-tmp.sh",
     "tests",
 ]
@@ -335,7 +334,6 @@ exclude = [
     "proofs/build",
     "proofs/scratch",
     "crates/gf2-core/benchmarks-cpp/build",
-    "dev/scripts/bench-window",
 ]
 
 [[contribution]]
@@ -395,7 +393,6 @@ exclude = [
     "proofs/build",
     "proofs/scratch",
     "crates/gf2-core/benchmarks-cpp/build",
-    "dev/scripts/bench-window/queue.tsv",
 ]
 
 [[contribution]]
@@ -777,7 +774,7 @@ identity = "benchmark-backed-performance"
 
 [contribution.value]
 id = "benchmark-backed-performance"
-statement = "Measurements have two tiers. An indication is a short run on a few pinned cores at any time; it guides the next change, is labelled an indication, and supports no stated result. A result comes from the benchmark window and names the harness, configuration and host that reproduce it. Estimates are identified as estimates."
+statement = "Measurements have two tiers. An indication is a short run on a few pinned cores at any time; it guides the next change, is labelled an indication, and supports no stated result. A result comes from a run on a quiet host and names the harness, configuration and host that reproduce it. Estimates are identified as estimates."
 kind = "enforced"
 enforced-by = "@/gate/code-review"
 

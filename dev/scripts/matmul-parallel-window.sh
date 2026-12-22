@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
-# Run from the repository root during the benchmark window.
+# Run from the repository root on a quiet host; the benchmark uses every CPU.
 set -euo pipefail
-wrapper=$(git ls-files -- ':(glob)**/ccx1-bench-flock.sh')
 estimates=$(mktemp -d)
 trap 'rm -rf -- "$estimates"' EXIT
 export CRITERION_HOME="$estimates"
 bench=(cargo bench -p gf2-core --bench matmul_parallel --features parallel,test-support --)
 "${bench[@]}" --list > "$estimates/cases"
-"$wrapper" --full-host "${bench[@]}" --noplot
+"${bench[@]}" --noplot
 python3 - "$estimates" <<'PY'
 import json
 import math

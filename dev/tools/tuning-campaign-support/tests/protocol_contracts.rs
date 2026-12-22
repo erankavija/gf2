@@ -608,8 +608,6 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
             "fixture",
         ],
     );
-    let lock = root.join("bench.lock");
-    fs::write(&lock, b"").unwrap();
     let workload = env!("CARGO_BIN_EXE_ab-smoke-workload");
     let arm = |passes: &str| {
         json!({
@@ -630,8 +628,6 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
         "label": "pilot",
         "campaign_seed": 5,
         "addendum": ADDENDUM_DOC,
-        "lock_path": lock,
-        "wrapper": "flock",
         "timing_override": {"windows_per_execution": 2, "window_target_ms": 3},
         "arms": {"baseline": arm("2"), "candidate": arm("1")},
         "cells": [
@@ -646,10 +642,8 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
     let stage = root.join("stage");
     let runner = env!("CARGO_BIN_EXE_benchmark-ab-runner");
     let run = || {
-        Command::new("flock")
-            .arg("-x")
-            .arg(&lock)
-            .args(["taskset", "-c", "0-2", runner, "run"])
+        Command::new("taskset")
+            .args(["-c", "0-2", runner, "run"])
             .arg(&stage)
             .arg(&plan_path)
             .current_dir(&repo)
@@ -685,14 +679,6 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
             "unrelated JIT metadata",
         ],
     );
-    let unlocked = Command::new(runner)
-        .args(["run"])
-        .arg(&stage)
-        .arg(&plan_path)
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(!unlocked.status.success());
     let second = run();
     assert_eq!(
         second.status.code(),
@@ -775,7 +761,7 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
         .behavior_sha256
         .contains_key("producer.rs"));
     assert!(receipt.settings_deviation);
-    assert!(receipt.lock.holder_pid > 0);
+    assert!(receipt.holder_pid > 0);
     assert_eq!(receipt.workers.runner_threads, 1);
     assert!(!receipt.host.topology.cpus.is_empty());
     assert_eq!(receipt.host.affinity.cpus(), &[0, 1, 2]);
@@ -801,7 +787,7 @@ fn runner_announces_the_log_before_work_and_resumes_without_repeating() {
     assert_eq!(omissions, 3);
     assert!(records
         .iter()
-        .any(|record| record.event == JournalEvent::LockHold));
+        .any(|record| record.event == JournalEvent::RunStart));
 }
 
 /// One single-session timed pilot of `family`'s only cell, followed by
@@ -827,8 +813,6 @@ fn fault_pilot(
     fs::write(repo.join("family-ledger.jsonl"), b"").unwrap();
     write_addendum(&repo, &family);
     git(&repo, &["init", "-q"]);
-    let lock = root.join("bench.lock");
-    fs::write(&lock, b"").unwrap();
     let workload = env!("CARGO_BIN_EXE_ab-smoke-workload");
     let arm = |passes: &str, fault: &str| {
         let mut environment = BTreeMap::from([("GF2_SMOKE_PASSES", passes)]);
@@ -853,8 +837,6 @@ fn fault_pilot(
         "label": "pilot",
         "campaign_seed": 5,
         "addendum": ADDENDUM_DOC,
-        "lock_path": lock,
-        "wrapper": "flock",
         "timing_override": {"windows_per_execution": 2, "window_target_ms": 1},
         "arms": {"baseline": arm("2", faults[0]), "candidate": arm("1", faults[1])},
         "cells": [{"cell_id": family.cells[0].cell_id, "baseline_arm": "baseline",
@@ -865,10 +847,8 @@ fn fault_pilot(
     fs::write(&plan_path, serde_json::to_vec_pretty(&plan).unwrap()).unwrap();
     let stage = root.join("stage");
     let runner = env!("CARGO_BIN_EXE_benchmark-ab-runner");
-    let run = Command::new("flock")
-        .arg("-x")
-        .arg(&lock)
-        .args(["taskset", "-c", "0", runner, "run"])
+    let run = Command::new("taskset")
+        .args(["-c", "0", runner, "run"])
         .arg(&stage)
         .arg(&plan_path)
         .current_dir(&repo)
@@ -1323,8 +1303,6 @@ fn check_plan() -> Value {
         "label": "pilot",
         "campaign_seed": 11,
         "addendum": ADDENDUM_DOC,
-        "lock_path": "/tmp/unused.lock",
-        "wrapper": "flock",
         "timing_override": null,
         "arms": {"baseline": arm, "candidate": arm},
         "cells": [{
@@ -1373,7 +1351,6 @@ struct TimedCampaign {
     /// Owns the tree the paths point into.
     _root: Scratch,
     repo: PathBuf,
-    lock: PathBuf,
     arm: PathBuf,
     plan: PathBuf,
     stage: PathBuf,
@@ -1423,8 +1400,6 @@ impl TimedCampaign {
                 "fixture",
             ],
         );
-        let lock = root.join("bench.lock");
-        fs::write(&lock, b"").unwrap();
         let arm = root.join("arm");
         fs::copy(env!("CARGO_BIN_EXE_ab-smoke-workload"), &arm).unwrap();
         let declared_arm = |passes: &str| {
@@ -1449,8 +1424,6 @@ impl TimedCampaign {
                 "label": "pilot",
                 "campaign_seed": 5,
                 "addendum": ADDENDUM_DOC,
-                "lock_path": lock,
-                "wrapper": "flock",
                 "timing_override": {"windows_per_execution": 2, "window_target_ms": 3},
                 "arms": {"baseline": declared_arm("2"), "candidate": declared_arm("1")},
                 "cells": [
@@ -1466,7 +1439,6 @@ impl TimedCampaign {
         Self {
             _root: root,
             repo,
-            lock,
             arm,
             plan,
             stage,
@@ -1474,10 +1446,8 @@ impl TimedCampaign {
     }
 
     fn run(&self) -> std::process::Output {
-        Command::new("flock")
-            .arg("-x")
-            .arg(&self.lock)
-            .args(["taskset", "-c", "0-2"])
+        Command::new("taskset")
+            .args(["-c", "0-2"])
             .arg(env!("CARGO_BIN_EXE_benchmark-ab-runner"))
             .arg("run")
             .arg(&self.stage)
@@ -1657,8 +1627,6 @@ fn interrupted_campaign(name: &str) -> InterruptedCampaign {
     fs::write(repo.join("family-ledger.jsonl"), b"").unwrap();
     write_addendum(&repo, &family);
     git(&repo, &["init", "-q"]);
-    let lock = root.join("bench.lock");
-    fs::write(&lock, b"").unwrap();
     let stall = root.join("stall");
     let stalled = root.join("stalled");
     fs::write(&stall, b"").unwrap();
@@ -1671,8 +1639,6 @@ fn interrupted_campaign(name: &str) -> InterruptedCampaign {
         "label": "pilot",
         "campaign_seed": 11,
         "addendum": ADDENDUM_DOC,
-        "lock_path": lock,
-        "wrapper": "flock",
         "timing_override": {"windows_per_execution": 2, "window_target_ms": 3},
         "arms": {
             "baseline": {
@@ -1714,18 +1680,16 @@ fn interrupted_campaign(name: &str) -> InterruptedCampaign {
     let stage = root.join("stage");
     let runner = env!("CARGO_BIN_EXE_benchmark-ab-runner");
     let session = || {
-        let mut command = Command::new("flock");
+        let mut command = Command::new("taskset");
         command
-            .arg("-x")
-            .arg(&lock)
-            .args(["taskset", "-c", "0-2", runner, "run"])
+            .args(["-c", "0-2", runner, "run"])
             .arg(&stage)
             .arg(&plan_path)
             .current_dir(&repo);
         command
     };
     // The first session gets its own process group, so killing that group
-    // stops the lock wrapper and the runner together, mid-cell.
+    // stops the runner and its arm together, mid-cell.
     let mut first = session()
         .process_group(0)
         .stdout(Stdio::null())
@@ -2130,7 +2094,6 @@ fn staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage() {
     stage_current(&repo);
     write_addendum(&repo, &family);
     git(&repo, &["init", "-q"]);
-    let lock = root.join("absent.lock");
     let workload = env!("CARGO_BIN_EXE_ab-smoke-workload");
     let arm = |passes: &str| {
         json!({
@@ -2151,8 +2114,6 @@ fn staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage() {
         "label": "smoke",
         "campaign_seed": 11,
         "addendum": ADDENDUM_DOC,
-        "lock_path": lock,
-        "wrapper": "flock",
         "timing_override": null,
         "arms": {"baseline": arm("2"), "candidate": arm("1")},
         "cells": [
@@ -2243,7 +2204,7 @@ fn staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage() {
                 entry.event,
                 JournalEvent::ExecutionProgress
                     | JournalEvent::WindowProgress
-                    | JournalEvent::LockHold
+                    | JournalEvent::RunStart
             ),
             "{entry:?}"
         );
@@ -2252,7 +2213,6 @@ fn staged_smoke_pauses_resumes_reexports_and_finalize_refuses_the_stage() {
             assert_eq!(windows, &json!(0), "{entry:?}");
         }
     }
-    assert!(!lock.exists(), "the staged smoke created the plan's lock");
     assert!(
         fs::read(repo.join("family-ledger.jsonl"))
             .unwrap()
@@ -2371,7 +2331,6 @@ mod arm_smoke {
         repo: PathBuf,
         plan: PathBuf,
         record: PathBuf,
-        lock: PathBuf,
     }
 
     fn fixture(name: &str, candidate: Value, cell_ids: [&str; 2]) -> Fixture {
@@ -2397,7 +2356,6 @@ mod arm_smoke {
         fs::write(repo.join("family-ledger.jsonl"), b"").unwrap();
         write_addendum(&repo, &family);
         git(&repo, &["init", "-q"]);
-        let lock = root.join("absent.lock");
         let plan = json!({
             "schema": "zen3-benchmark-plan-v1",
             "campaign_id": "smoke-contract",
@@ -2406,8 +2364,6 @@ mod arm_smoke {
             "label": "smoke",
             "campaign_seed": 13,
             "addendum": ADDENDUM,
-            "lock_path": lock,
-            "wrapper": "flock",
             "timing_override": null,
             "arms": {"baseline": conforming("2"), "candidate": candidate},
             "cells": cell_ids.iter().enumerate().map(|(index, id)| json!({
@@ -2425,7 +2381,6 @@ mod arm_smoke {
             repo,
             plan: plan_path,
             record: root.join("record.json"),
-            lock,
             _root: root,
         }
     }
@@ -2537,7 +2492,6 @@ mod arm_smoke {
             before,
             "the smoke wrote inside the repository"
         );
-        assert!(!fixture.lock.exists(), "the smoke created the plan's lock");
         assert!(fs::read(fixture.repo.join("family-ledger.jsonl"))
             .unwrap()
             .is_empty());

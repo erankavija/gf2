@@ -112,8 +112,7 @@ class SquareComparison(unittest.TestCase):
               patch.dict(namespace, load_images=Mock(return_value=images), qualify=Mock(),
                          builds=lambda: ["default"], compare=compare, measure=measure),
               patch.dict(sweep["ref"], describe_worker=Mock()),
-              patch("signal.signal"), patch("os.sched_getaffinity", return_value={0}),
-              patch.dict("os.environ", GF2_BENCH_WINDOW="1")):
+              patch("signal.signal"), patch("os.sched_getaffinity", return_value={0})):
             root = Path(tmp)
             (root / "default").mkdir()
             (root / "default/m4ri_bench").write_bytes(b"ref")

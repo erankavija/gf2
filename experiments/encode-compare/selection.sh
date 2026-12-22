@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# Pinned BCH baseline selection (@/issue/9b8ba003). Build outside the lock;
-# window measurement uses the same host wrapper as cutover.sh. Other runs
-# are indications on a few pinned cores. SELECTION_RUN_DIR resumes a run.
+# Pinned BCH baseline selection (@/issue/9b8ba003).
+#   selection.sh [--window] [--measure]
+# `--window` measures the full contract pinned through bench-pin.sh, as
+# cutover.sh does, and records a window result, which needs a quiet host the
+# caller arranges. Other runs are indications on a few pinned cores.
+# `--measure` runs an already built binary. SELECTION_RUN_DIR resumes a run.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -16,19 +19,21 @@ export GF2_SRSRAN_ROOT GF2_AFF3CT_ROOT GF2_BCHLIB_ROOT GF2_M4RI_ROOT GF2_ITPP_RO
 export RAYON_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 mode=indication
-[[ "${GF2_BENCH_WINDOW:-}" == 1 ]] && mode=window
+if [[ "${1:-}" == --window ]]; then
+    mode=window
+    shift
+fi
 export SELECTION_RUN_DIR="${SELECTION_RUN_DIR:-$repo/target/encode-compare/selection/$mode}"
 binary="$here/external/target/release/encode-compare"
 
 if [[ "${1:-}" != --measure ]]; then
     RUSTFLAGS="-C target-cpu=native" CARGO_INCREMENTAL=0 \
         cargo build --release --manifest-path "$here/external/Cargo.toml" --bin encode-compare
-    if [[ $mode == window ]]; then
-        flock="$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)"
-        exec "$flock" bash "$here/selection.sh" --measure
-    fi
 fi
 
-pin=()
-[[ $mode == indication ]] && pin=(taskset -c "${SELECTION_CORES:-2-5}")
-exec "${pin[@]}" "$binary" selection "$SELECTION_RUN_DIR"
+if [[ $mode == window ]]; then
+    pin=("$repo/$(python3 "$repo/$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')" file bench-pin.sh)")
+else
+    pin=(taskset -c "${SELECTION_CORES:-2-5}")
+fi
+exec "${pin[@]}" "$binary" selection "$mode" "$SELECTION_RUN_DIR"

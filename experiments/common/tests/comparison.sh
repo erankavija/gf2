@@ -11,13 +11,12 @@ cp "$root"/experiments/common/comparison.sh experiments/common/
 for name in gfpn-compare permanent-benchmarks; do
     cp "$root/experiments/$name/run.sh" "experiments/$name/"
 done
-echo 'print("ccx1-bench-flock.sh")' >repository_files.py
+echo 'print("bench-pin.sh")' >repository_files.py
 git add repository_files.py
 echo 'print("2,3")' >experiments/common/bench_topology.py
-cat >ccx1-bench-flock.sh <<'STUB'
+cat >bench-pin.sh <<'STUB'
 #!/usr/bin/env bash
-echo "window $1" >>trace
-if [[ $1 == --full-host ]]; then shift; fi
+echo "group $1" >>trace
 exec "$@"
 STUB
 cat >taskset <<'STUB'
@@ -43,9 +42,9 @@ echo '{}' | tee -a "$dir/execution.jsonl"
 exit "${STUB_STATUS:-0}"
 STUB
 touch target/release/{gfpn-fixture,gfpn-gf2-arm}
-chmod +x taskset cargo ccx1-bench-flock.sh target/release/*
+chmod +x taskset cargo bench-pin.sh target/release/*
 export PATH="$tmp:$PATH" GF2_GFPN_COMPARE_OUT="$tmp/results"
-unset GF2_GFPN_UNDER_LOCK GF2_BENCH_WINDOW
+unset GF2_GFPN_PINNED
 encode=experiments/encode-compare
 mkdir -p "$encode/external/target/release"
 cp "$root/$encode/compare.sh" "$encode/"
@@ -62,21 +61,22 @@ chmod +x "$encode/external/target/release/encode-compare"
 export GF2_SRSRAN_ROOT=$tmp GF2_AFF3CT_ROOT=$tmp GF2_BCHLIB_ROOT=$tmp
 perm=experiments/permanent-benchmarks/run.sh
 field=experiments/gfpn-compare/run.sh
-if bash "$field" window snapshot 2>err; then exit 1; fi
+if bash "$field" auto snapshot 2>err; then exit 1; fi
 for mode in indication window; do
     snapshot=indication
     stage=(indicate cell)
+    flag=()
     if [[ $mode == window ]]; then
-        export GF2_BENCH_WINDOW=1
         snapshot=snapshot
         stage=(window snapshot)
+        flag=(--window)
     fi
-    bash "$encode/compare.sh" nr >out
+    bash "$encode/compare.sh" nr "${flag[@]}" >out
     grep -Fxq "# host: stub $mode" out
     grep -Fxq "nr row" out
     cmp out target/encode-compare/nr-*.md
     mv target/encode-compare/nr-*.md "$mode.md"
-    bash "$perm" --output 'raw results.csv' --append 2>err
+    bash "$perm" "${flag[@]}" --output 'raw results.csv' --append 2>err
     grep -q "^host .* $mode " err
     grep -Fxq "$(grep '^host ' err)" 'raw results.csv.report'
     bash "$field" "${stage[@]}" >out 2>err
@@ -87,7 +87,7 @@ done
 [[ $(cat 'raw results.csv') == $'csv\ncsv' ]]
 grep -q 'bytes 0..4 ' 'raw results.csv.report'
 grep -q 'bytes 4..8 ' 'raw results.csv.report'
-[[ $(cat trace) == $'pin -c 2,3\npin -c 2,3\nwindow --full-host\nwindow bash\nwindow bash' ]]
+[[ $(cat trace) == $'pin -c 2,3\npin -c 2,3\ngroup bash\ngroup bash' ]]
 status=0
 STUB_STATUS=42 bash "$field" window snapshot >out 2>err || status=$?
 [[ $status == 42 ]]

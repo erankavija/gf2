@@ -30,7 +30,7 @@ pub enum JournalEvent {
     SessionPrepared,
     SessionRecovery,
     WorkFinished,
-    WrapperReturned,
+    RunReturned,
     ReleaseUnobserved,
     ResultValidated,
     PendingRecovery,
@@ -62,8 +62,8 @@ pub enum JournalEvent {
     OwnerReopen,
     Composition,
     CompositionReopen,
-    LockHold,
-    LockRelease,
+    RunStart,
+    Release,
     Recovery,
     Interrupted,
     Complete,
@@ -84,9 +84,9 @@ impl JournalEvent {
                 | Self::ChildTimeout
                 | Self::ChildExit
                 | Self::WorkFinished
-                | Self::WrapperReturned
-                | Self::LockHold
-                | Self::LockRelease
+                | Self::RunReturned
+                | Self::RunStart
+                | Self::Release
                 | Self::ReleaseUnobserved
                 | Self::ResultValidated
                 | Self::PendingRecovery
@@ -329,7 +329,7 @@ impl ExecutionLog {
     /// their original/prefix hashes are synced before truncation. Repair adds
     /// only a synced Recovery record: it never invents release, interruption,
     /// or a replacement session. The campaign layer obtains independent release
-    /// proof, projects LockRelease and Interrupted, then retires the old claim.
+    /// proof, projects Release and Interrupted, then retires the old claim.
     pub fn repair_active(
         path: impl AsRef<Path>,
         campaign_id: impl Into<String>,
@@ -509,7 +509,7 @@ impl ExecutionLog {
                     JournalEvent::SessionRecovery | JournalEvent::Recovery
                 )
             })
-            .is_none_or(|record| record.event != JournalEvent::LockRelease)
+            .is_none_or(|record| record.event != JournalEvent::Release)
         {
             return Err(invalid(
                 "interruption requires immediately preceding observed release",
@@ -527,20 +527,20 @@ impl ExecutionLog {
 
     /// Closes a prepared session after the campaign layer has durably bound
     /// independent writer-death evidence. The journal independently rejects
-    /// any prior held-lock, wrapper, work, or child evidence in this session.
-    pub fn interrupted_before_lock(&mut self, transition: Value) -> io::Result<JournalRecord> {
+    /// any prior run-start, run-return, work, or child evidence in this session.
+    pub fn interrupted_before_run(&mut self, transition: Value) -> io::Result<JournalRecord> {
         if self.terminal {
             return Err(invalid("session is already closed"));
         }
         let bytes = self.validated_synced_prefix()?;
         let records = Self::validate_prefix(&bytes, &self.campaign_id)?;
-        validate_prelock_prefix(&records, &self.session_id)?;
+        validate_prerun_prefix(&records, &self.session_id)?;
         let record = self.append_inner(
             JournalEvent::Interrupted,
             None,
             serde_json::json!({
                 "session": self.session_id,
-                "cause": "prelock-writer-dead",
+                "cause": "prerun-writer-dead",
                 "session_transition": transition,
             }),
         )?;
@@ -1207,12 +1207,12 @@ fn replay_journal(contents: &str, campaign_id: &str) -> io::Result<JournalReplay
                                     JournalEvent::SessionRecovery | JournalEvent::Recovery
                                 )
                             })
-                            .is_some_and(|prior| prior.event == JournalEvent::LockRelease)
+                            .is_some_and(|prior| prior.event == JournalEvent::Release)
                 }
-                ("prelock-writer-dead", None) => {
+                ("prerun-writer-dead", None) => {
                     pending_recovery.is_none()
                         && details.session_transition.is_some()
-                        && validate_prelock_prefix(&records, &record.session_id).is_ok()
+                        && validate_prerun_prefix(&records, &record.session_id).is_ok()
                 }
                 ("torn-journal-tail", Some(recovery_id)) => {
                     pending_recovery.as_ref() == Some(recovery_id)
@@ -1243,16 +1243,16 @@ fn replay_journal(contents: &str, campaign_id: &str) -> io::Result<JournalReplay
     })
 }
 
-pub(crate) fn validate_prelock_prefix(records: &[JournalRecord], session: &str) -> io::Result<()> {
+pub(crate) fn validate_prerun_prefix(records: &[JournalRecord], session: &str) -> io::Result<()> {
     let mut prepared = false;
     for record in records.iter().filter(|record| record.session_id == session) {
         prepared |= record.event == JournalEvent::SessionPrepared;
         if record.event.is_terminal()
             || matches!(
                 record.event,
-                JournalEvent::LockHold
-                    | JournalEvent::LockRelease
-                    | JournalEvent::WrapperReturned
+                JournalEvent::RunStart
+                    | JournalEvent::Release
+                    | JournalEvent::RunReturned
                     | JournalEvent::ReleaseUnobserved
                     | JournalEvent::WorkFinished
                     | JournalEvent::ChildSpawn
@@ -1264,12 +1264,12 @@ pub(crate) fn validate_prelock_prefix(records: &[JournalRecord], session: &str) 
             )
         {
             return Err(invalid(
-                "prelock interruption conflicts with session execution evidence",
+                "prerun interruption conflicts with session execution evidence",
             ));
         }
     }
     if !prepared {
-        return Err(invalid("prelock interruption lacks session preparation"));
+        return Err(invalid("prerun interruption lacks session preparation"));
     }
     Ok(())
 }
@@ -2358,7 +2358,7 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
 mod active_repair_tests {
     use super::*;
     use crate::campaign::{
-        DeclaredCounts, LockEvidence, SessionChannels, SessionDescriptor, SessionMode,
+        DeclaredCounts, HolderEvidence, SessionChannels, SessionDescriptor, SessionMode,
         SessionState, SessionStore, SessionTransition, Token, FEATURE_CONTRACT, LIFECYCLE_SCHEMA,
         THREAD_CONTRACT,
     };
@@ -2387,7 +2387,6 @@ mod active_repair_tests {
                 host_identity: "host".into(),
             },
             counts: DeclaredCounts::for_cells(1).unwrap(),
-            lock_path: "/tmp/campaign.lock".into(),
         }
     }
     fn held_session(stage: &Path) -> SessionDescriptor {
@@ -2400,12 +2399,8 @@ mod active_repair_tests {
         session
             .transition(
                 &mut log,
-                SessionTransition::LockHeld {
-                    evidence: LockEvidence {
-                        lock_path: expected.lock_path.clone(),
-                        holder_pid: 123,
-                        observation: Token::new("inherited").unwrap(),
-                    },
+                SessionTransition::RunStarted {
+                    evidence: HolderEvidence { holder_pid: 123 },
                 },
             )
             .unwrap();
@@ -2460,7 +2455,7 @@ mod active_repair_tests {
             }
             let session = SessionStore::reopen(expected.clone()).unwrap();
             let log = session.repair_log().unwrap();
-            assert_eq!(session.lifecycle().state(), SessionState::LockHeld);
+            assert_eq!(session.lifecycle().state(), SessionState::RunStarted);
             assert_eq!(log.session_id(), "session");
             assert!(scratch.path().join("active-session.json").exists());
             assert!(!intent_path.exists());
@@ -2475,7 +2470,7 @@ mod active_repair_tests {
             );
             assert!(records.iter().all(|record| !matches!(
                 record.event,
-                JournalEvent::LockRelease | JournalEvent::Interrupted | JournalEvent::SessionStart
+                JournalEvent::Release | JournalEvent::Interrupted | JournalEvent::SessionStart
             )));
             assert_eq!(fs::read(&intent.diagnostic_path).unwrap(), suffix);
             let sequence = log.next_sequence();

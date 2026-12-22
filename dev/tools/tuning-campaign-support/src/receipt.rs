@@ -67,18 +67,6 @@ pub struct CampaignFacts {
     pub arms: BTreeMap<String, ArmRecord>,
 }
 
-/// Lock evidence observed inside the wrapper.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct LockRecord {
-    pub lock_path: String,
-    pub holder_pid: u32,
-    pub observation: String,
-    /// Launcher label; protocol versions 1 and 2 require it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub wrapper: String,
-}
-
 /// Worker report of the runner process.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -331,7 +319,8 @@ pub struct BenchmarkReceipt {
     pub source: SourceIdentity,
     pub toolchain: String,
     pub host: HostObservation,
-    pub lock: LockRecord,
+    /// Process that ran the last timed session.
+    pub holder_pid: u32,
     pub workers: WorkerReport,
     pub execution_log: LogRecord,
     pub checkpoints: CheckpointRecord,

@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Compare the scalar and AVX2 LLR batch arms for @/issue/e1ff915f.
+# Compare the scalar and AVX2 LLR batch arms for @/issue/e1ff915f. The timed
+# run needs a quiet host, which the caller arranges.
 set -euo pipefail
-
-if [[ -z "${GF2_BENCH_WINDOW:-}" ]]; then
-    echo "Run llr-batch-window.sh in the benchmark window." >&2
-    exit 3
-fi
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 cd "$(git -C "$script_dir" rev-parse --show-toplevel)"
@@ -32,6 +28,6 @@ done
 
 printf 'host=%s cpus=%s criterion_samples=20 warmup_s=1 measurement_s=2\n' \
     "$(hostname)" "${GF2_CCX1_CPUS:-6-11}"
-GF2_BENCH=1 "$script_dir/ccx1-bench-flock.sh" "$executable" "$filter" \
+GF2_BENCH=1 "$script_dir/bench-pin.sh" "$executable" "$filter" \
     --bench --discard-baseline --noplot --color never \
     --sample-size 20 --warm-up-time 1 --measurement-time 2

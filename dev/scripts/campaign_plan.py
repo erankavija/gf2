@@ -11,7 +11,6 @@ declaration, so a plan cannot disagree with it about what a cell measures.
 import argparse
 import json
 import os
-import subprocess
 
 # A conservative-portable build sets no target feature: the kernels a declining
 # lane reaches are dispatched at run time and are present in such a build, and a
@@ -27,20 +26,10 @@ LANE_VAR = "GF2_GF256_LANE"
 REPR_VAR = "GF2_GF256_REPR"
 
 
-def lock_wrapper():
-    """The host lock wrapper beside this file, repository-relative as a plan names it."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    root = subprocess.run(
-        ["git", "-C", here, "rev-parse", "--show-toplevel"], check=True, capture_output=True,
-        text=True,
-    ).stdout.strip()
-    return os.path.relpath(os.path.join(here, "ccx1-bench-flock.sh"), root)
-
-
 def parse_arguments():
     """The argument surface every family's plan projection carries."""
     parser = argparse.ArgumentParser()
-    for flag in ("addendum", "label", "campaign-id", "campaign-seed", "lock", "executable",
+    for flag in ("addendum", "label", "campaign-id", "campaign-seed", "executable",
                  "producing-manifest", "max-cells-per-session", "output"):
         parser.add_argument(f"--{flag}", required=True)
     parser.add_argument("--pilot-pairs", type=int)
@@ -131,8 +120,6 @@ def project(arms_for, case_for):
         "campaign_seed": int(args.campaign_seed),
         "addendum": args.addendum,
         "producing_manifest": args.producing_manifest,
-        "lock_path": args.lock,
-        "wrapper": f"{lock_wrapper()} --full-host",
         "timing_override": None,
         "arms": plan_arms,
         "cells": cells,

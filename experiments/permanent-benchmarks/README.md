@@ -8,7 +8,9 @@ bash experiments/permanent-benchmarks/run.sh --repetitions 1 --target-ms 10 \
     --output target/benchmarks/f3-indication.csv
 ```
 
-The same wrapper takes the host lock in a benchmark window. Each invocation
+`run.sh --window` before the other arguments pins the run to one L3 group
+and labels it a window result, which needs a quiet host the caller arranges.
+Each invocation
 that adds rows reports the host, mode, CSV path, half-open byte range, command
 and exit status on stderr and in `<output>.report`. This diagnostic keeps
 repeated appends identifiable. Keep indications and window runs in separate

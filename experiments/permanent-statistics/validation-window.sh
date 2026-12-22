@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Queue line for @/issue/67194d70: builds the validator, then runs the preregistered
-# validation. Run from the repository root inside a benchmark window.
+# Entry point for @/issue/67194d70: builds the validator, then runs the preregistered
+# validation. Run from the repository root on a quiet host, which the caller arranges.
 #
 # The validation is one-shot with no redraw, so its record lives outside every
 # target/ directory and outside the tracked tree: under the main checkout's

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Compare the seeded forced KG and cubic Criterion arms in the benchmark window."""
+"""Compare the seeded forced KG and cubic Criterion arms, pinned through bench-pin.sh.
+
+A stated result needs a quiet host, which the caller arranges.
+"""
 
 import argparse
 import json
@@ -35,10 +38,10 @@ def build():
 
 
 def measure(exe, bench, seconds):
-    lock = Path(__file__).resolve().with_name("ccx1-bench-flock.sh")
+    pin = Path(__file__).resolve().with_name("bench-pin.sh")
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run(
-            [lock, "timeout", "-k", "2", str(seconds), exe, "--bench", "--exact", bench,
+            [pin, "timeout", "-k", "2", str(seconds), exe, "--bench", "--exact", bench,
              "--quick", "--measurement-time", "1", "--noplot"],
             env=dict(os.environ, CRITERION_HOME=directory, RAYON_NUM_THREADS="1"),
             check=True, stdout=sys.stderr,
@@ -57,8 +60,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list", action="store_true", help="list cells without building or timing")
     args = parser.parse_args()
-    if not args.list and os.environ.get("GF2_BENCH_WINDOW") != "1":
-        sys.exit("charpoly crossover requires the benchmark window")
     exe = None if args.list else build()
     print("host\tprime\tn\tkg_cardinality_gate\tforced_route\tstatus\tmedian_ns\tcriterion_id", flush=True)
     failed = False

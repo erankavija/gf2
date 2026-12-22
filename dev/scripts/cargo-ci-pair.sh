@@ -2,8 +2,8 @@
 # Runs a cold and a warm `./scripts/cargo-ci.sh` at each given commit, in a
 # fresh detached worktree per commit, and logs wall time, start load and exit
 # status per run. A pair before and after a build-profile change measures the
-# change's effect on the CI contract's wall time; in the benchmark window the
-# host is otherwise idle.
+# change's effect on the CI contract's wall time on a host the caller keeps
+# otherwise idle.
 #
 #   cargo-ci-pair.sh <output-dir> <commit>...
 #
@@ -85,7 +85,7 @@ for tool in cargo rustc; do
 done
 say "host kernel=$(uname -srmo) cpus=$(nproc) affinity=$(awk '/Cpus_allowed_list:/ {print $2}' /proc/self/status)"
 say "host cpu=$(awk -F ': ' '/model name/ {print $2; exit}' /proc/cpuinfo) memory_kb=$(awk '/MemTotal:/ {print $2}' /proc/meminfo)"
-say "configuration command=./scripts/cargo-ci.sh seed=none window=${GF2_BENCH_WINDOW:-0} term_grace_s=$term_grace"
+say "configuration command=./scripts/cargo-ci.sh seed=none term_grace_s=$term_grace"
 say "configuration CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-} CARGO_CI_STEPS=unset RUSTFLAGS=${RUSTFLAGS:-} RUSTC_WRAPPER=${RUSTC_WRAPPER:-}"
 index=0
 for commit in "$@"; do

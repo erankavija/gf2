@@ -1,7 +1,7 @@
 //! Neutral, resumable owner-campaign process driver. The launcher builds and
 //! stages every executable before preparation. Each handoff names one immutable
-//! session; only run-session executes measurement or composition, under the
-//! inherited full-host flock. Finalization observes wrapper return and release
+//! session; only run-session executes measurement or composition, on the
+//! quiet host its caller arranges. Finalization observes run return and release
 //! before publishing terminal evidence. Completed profiles and records export
 //! under target/; the run stage retains its authoritative journal.
 #![deny(unsafe_code)]
@@ -15,9 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 use tuning_campaign_support::campaign::*;
-use tuning_campaign_support::host::{
-    command_text, inherited_lock, lock_available, require_affinity, CpuAffinity, HostObservation,
-};
+use tuning_campaign_support::host::{command_text, require_affinity, CpuAffinity, HostObservation};
 use tuning_campaign_support::journal::{
     CheckpointStore, ExecutionLog, JournalEvent, ResumeIdentity,
 };
@@ -129,33 +127,25 @@ fn record_budget(
     Ok(())
 }
 
-/// What admits a session to the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum HostAdmission {
-    /// The single `ccx1-bench-flock.sh --full-host` outer lock.
-    FullHostOuterLock,
-}
-/// The role of the journaled held-lock `HostObservation`.
+/// The role of the `HostObservation` a run journals at its start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 enum HostObservationRole {
-    /// Retained data that gates neither admission nor resume.
+    /// Retained data that gates neither the run nor resume.
     Descriptive,
 }
-/// Host admission. The driver requires this exact declaration.
+/// What a run records about its host. The driver requires this exact
+/// declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HostAdmissionPolicy {
-    admission: HostAdmission,
+struct HostObservationPolicy {
     host_observation: HostObservationRole,
     /// The serialized `HostObservation` fields, sorted.
     recorded_observations: Vec<String>,
 }
-impl HostAdmissionPolicy {
+impl HostObservationPolicy {
     fn declared() -> Self {
         Self {
-            admission: HostAdmission::FullHostOuterLock,
             host_observation: HostObservationRole::Descriptive,
             recorded_observations: [
                 "affinity",
@@ -469,7 +459,7 @@ struct CampaignConfig {
     producing_manifest: ArtifactIdentity,
     build_inputs: BTreeMap<String, String>,
     preflight_reports: BTreeMap<String, ArtifactIdentity>,
-    host_admission_policy: HostAdmissionPolicy,
+    host_observation_policy: HostObservationPolicy,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     imported_owners: Vec<ImportedOwnerEvidence>,
     /// The fixture generator each measured owner's capability report states.
@@ -768,9 +758,9 @@ fn verify_config(config: &CampaignConfig) -> io::Result<()> {
             "campaign immutable identity disagrees with manifests/processes",
         ));
     }
-    if config.host_admission_policy != HostAdmissionPolicy::declared() {
+    if config.host_observation_policy != HostObservationPolicy::declared() {
         return Err(invalid(
-            "host admission policy differs from the declaration",
+            "host observation policy differs from the declaration",
         ));
     }
     validate_preflight_identities(
@@ -964,11 +954,7 @@ fn import_owner(
     })
 }
 
-fn session_descriptor(
-    config: &CampaignConfig,
-    session_id: &str,
-    lock: &Path,
-) -> io::Result<SessionDescriptor> {
+fn session_descriptor(config: &CampaignConfig, session_id: &str) -> io::Result<SessionDescriptor> {
     let declaration =
         CampaignDeclaration::for_campaign(Path::new("."), config.campaign_id.as_str())?;
     Ok(SessionDescriptor {
@@ -979,7 +965,6 @@ fn session_descriptor(
         channels: config.channels.clone(),
         identity: config.identity.clone(),
         counts: DeclaredCounts::for_cells(declaration.total_cells())?,
-        lock_path: fs::canonicalize(lock)?,
     })
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -1122,7 +1107,7 @@ struct BootstrapInputs {
     staging: ArtifactIdentity,
     producing_manifest: ArtifactIdentity,
     build_inputs: BTreeMap<String, String>,
-    host_admission_policy: HostAdmissionPolicy,
+    host_observation_policy: HostObservationPolicy,
 }
 impl BootstrapInputs {
     /// The inputs of a retry of `recorded`, the interrupted preparation this
@@ -1200,7 +1185,7 @@ fn bootstrap_inputs(
         staging: artifact(&channels.stage.join("staging-manifest.json"))?,
         producing_manifest: artifact(Path::new(&declaration.producing_manifest))?,
         build_inputs: ProducingInputs::hashes_at(Path::new("."), &producing.build_inputs)?,
-        host_admission_policy: HostAdmissionPolicy::declared(),
+        host_observation_policy: HostObservationPolicy::declared(),
     })
 }
 
@@ -1242,7 +1227,6 @@ fn prepare(
     stage: &Path,
     campaign_id: &str,
     session_id: &str,
-    lock: &Path,
     staging: Option<&Path>,
 ) -> io::Result<()> {
     let declaration = CampaignDeclaration::for_campaign(Path::new("."), campaign_id)?;
@@ -1297,7 +1281,6 @@ fn prepare(
         channels.clone(),
         campaign_id.clone(),
         session_id,
-        fs::canonicalize(lock)?,
         CanonicalJson::from_serializable(&inputs)?,
     )?;
     let mut log = preparation.open_log()?;
@@ -1429,7 +1412,7 @@ fn prepare(
             build_inputs,
             preflight_reports,
             fixture_generators,
-            host_admission_policy: HostAdmissionPolicy::declared(),
+            host_observation_policy: HostObservationPolicy::declared(),
             imported_owners,
         };
 
@@ -1438,7 +1421,7 @@ fn prepare(
         config
     };
     require_affinity(&config.affinity, &affinity)?;
-    let mut descriptor = session_descriptor(&config, preparation.session_id().as_str(), lock)?;
+    let mut descriptor = session_descriptor(&config, preparation.session_id().as_str())?;
     descriptor.preparer = preparation.preparer().clone();
     let (store, mut checkpoints) =
         preparation.finish(descriptor, artifact(&config_path)?, &mut log)?;
@@ -1952,7 +1935,7 @@ fn render_receipt(
     receipt.push_str("## Cited evidence\n\nPaths are relative to this run stage.\n\n| Evidence | Path | SHA-256 |\n|---|---|---|\n");
     receipt.push_str(&cited_rows(stage, &facts.cited)?);
     receipt.push_str("\n## Raw result index\n\n");
-    receipt.push_str(&format!("Preparation CPU affinity: `{}`. Held-lock observations are recorded in each session journal and must equal this set.\n\n",facts.affinity));
+    receipt.push_str(&format!("Preparation CPU affinity: `{}`. Each run's observed affinity is recorded in its session journal and must equal this set.\n\n",facts.affinity));
     for ([owner, behavior, executable], response) in facts.owners.iter().zip(responses) {
         receipt.push_str(&format!(
             "Owner `{owner}` uses behavior `{behavior}`; executable `{executable}`.\n\n"
@@ -2451,14 +2434,11 @@ fn run_session(stage: &Path, session_id: &str) -> io::Result<SessionOutcome> {
     store.consume_mode(SessionMode::RunSession)?;
     let mut log = store.repair_log()?;
     store.reconcile_journal(&mut log)?;
-    let holder = inherited_lock(&descriptor.lock_path)?;
     store.transition(
         &mut log,
-        SessionTransition::LockHeld {
-            evidence: LockEvidence {
-                lock_path: descriptor.lock_path,
-                holder_pid: holder,
-                observation: Token::new("inherited-fd-and-independent-flock-conflict")?,
+        SessionTransition::RunStarted {
+            evidence: HolderEvidence {
+                holder_pid: std::process::id(),
             },
         },
     )?;
@@ -2467,8 +2447,8 @@ fn run_session(stage: &Path, session_id: &str) -> io::Result<SessionOutcome> {
         .map_err(|_| invalid("duplicate run mode in one process"))?;
     let result = match (|| {
         let observed = CpuAffinity::observe()?;
-        log.append(JournalEvent::DriverDiagnostic,None,json!({"kind":"cpu-affinity","phase":"held-lock","observed":observed,"expected":config.affinity}))?;
-        log.append(JournalEvent::DriverDiagnostic,None,json!({"kind":"host-observation","phase":"held-lock","observed":HostObservation::observe()?}))?;
+        log.append(JournalEvent::DriverDiagnostic,None,json!({"kind":"cpu-affinity","phase":"run-start","observed":observed,"expected":config.affinity}))?;
+        log.append(JournalEvent::DriverDiagnostic,None,json!({"kind":"host-observation","phase":"run-start","observed":HostObservation::observe()?}))?;
         require_affinity(&config.affinity, &observed)?;
         verify_config(&config)?;
         work(&config, &mut log, start)
@@ -2526,7 +2506,7 @@ fn proof(
     let mut holder = None;
     let mut groups = Vec::new();
     for record in records {
-        if record.event == JournalEvent::LockHold {
+        if record.event == JournalEvent::RunStart {
             if let Some(pid) = record
                 .details
                 .pointer("/session_transition/transition/evidence/holder_pid")
@@ -2550,9 +2530,7 @@ fn proof(
             .collect::<io::Result<Vec<_>>>()?
             .iter()
             .all(|live| !*live),
-        lock_path: descriptor.lock_path.clone(),
         observed_utc: utc()?,
-        lock_available: lock_available(&descriptor.lock_path)?,
     })
 }
 /// Regular files below `directory`, skipping entries named in `skip` at any
@@ -2687,8 +2665,8 @@ fn finalize(stage: &Path, session_id: &str, exit_code: i32) -> io::Result<Sessio
         .unwrap_or(SessionOutcome::Failed);
     store.transition(
         &mut log,
-        SessionTransition::WrapperReturned {
-            evidence: WrapperEvidence {
+        SessionTransition::RunReturned {
+            evidence: RunExitEvidence {
                 exit_code: Some(exit_code),
                 signal: None,
             },
@@ -2696,20 +2674,20 @@ fn finalize(stage: &Path, session_id: &str, exit_code: i32) -> io::Result<Sessio
     )?;
     if before != SessionState::Prepared {
         let evidence = proof(&descriptor, &mut log)?;
-        if !evidence.holder_dead || !evidence.descendants_dead || !evidence.lock_available {
+        if !evidence.holder_dead || !evidence.descendants_dead {
             store.transition(&mut log, SessionTransition::ReleaseUnobserved)?;
             return Err(invalid(
-                "lock release remains unobserved; active session retained",
+                "release remains unobserved; active session retained",
             ));
         }
         store.transition(
             &mut log,
-            SessionTransition::LockRelease {
+            SessionTransition::Release {
                 evidence: ReleaseEvidence::Independent { evidence },
             },
         )?;
     }
-    if before == SessionState::LockHeld && !observed_failure(&records) {
+    if before == SessionState::RunStarted && !observed_failure(&records) {
         store.recover_transition(
             &mut log,
             SessionTransition::Interrupted {
@@ -2786,29 +2764,25 @@ fn recover(stage: &Path) -> io::Result<()> {
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let evidence = PrelockInterruptionEvidence {
+        let evidence = PrerunInterruptionEvidence {
             writers,
-            lock_path: descriptor.lock_path.clone(),
-            lock_available: lock_available(&descriptor.lock_path)?,
             observed_utc: utc()?,
             active_elapsed_censored: true,
         };
-        store.recover_transition(&mut log, SessionTransition::PrelockInterrupted { evidence })?;
+        store.recover_transition(&mut log, SessionTransition::PrerunInterrupted { evidence })?;
         return finish_checksum(store, &mut log);
     }
     let evidence = proof(&descriptor, &mut log)?;
-    if !evidence.holder_dead || !evidence.descendants_dead || !evidence.lock_available {
+    if !evidence.holder_dead || !evidence.descendants_dead {
         if state != SessionState::ReleaseUnobserved {
             store.recover_transition(&mut log, SessionTransition::ReleaseUnobserved)?;
         }
-        return Err(invalid(
-            "prior process/lock remains live or release unobserved",
-        ));
+        return Err(invalid("prior process remains live or release unobserved"));
     }
-    if state != SessionState::LockReleased {
+    if state != SessionState::Released {
         store.recover_transition(
             &mut log,
-            SessionTransition::LockRelease {
+            SessionTransition::Release {
                 evidence: ReleaseEvidence::Independent { evidence },
             },
         )?;
@@ -2860,11 +2834,11 @@ fn main() {
     }
     let result=match args.as_slice(){
         [mode,stage] if mode=="discover-preparation"=>discover_preparation(Path::new(stage)).map(|_|SessionOutcome::Paused),
-        [mode,stage,campaign,session,lock,staging] if mode=="prepare-session"=>prepare(Path::new(stage),campaign,session,Path::new(lock),Some(Path::new(staging))).map(|_|SessionOutcome::Paused),
-        [mode,stage,campaign,session,lock] if mode=="prepare-session"=>prepare(Path::new(stage),campaign,session,Path::new(lock),None).map(|_|SessionOutcome::Paused),
+        [mode,stage,campaign,session,staging] if mode=="prepare-session"=>prepare(Path::new(stage),campaign,session,Some(Path::new(staging))).map(|_|SessionOutcome::Paused),
+        [mode,stage,campaign,session] if mode=="prepare-session"=>prepare(Path::new(stage),campaign,session,None).map(|_|SessionOutcome::Paused),
         [mode,stage,session] if mode=="run-session"=>run_session(Path::new(stage),session),
         [mode,stage,session,status] if mode=="finalize-session"=>status.parse::<i32>().map_err(invalid).and_then(|status|finalize(Path::new(stage),session,status)),
-        _=>Err(invalid("usage: driver export-run STAGE | discover-preparation STAGE | prepare-session STAGE CAMPAIGN SESSION LOCK [STAGING_INPUT] | run-session STAGE SESSION | finalize-session STAGE SESSION WRAPPER_EXIT"))
+        _=>Err(invalid("usage: driver export-run STAGE | discover-preparation STAGE | prepare-session STAGE CAMPAIGN SESSION [STAGING_INPUT] | run-session STAGE SESSION | finalize-session STAGE SESSION RUN_EXIT"))
     };
     match result {
         Ok(SessionOutcome::Failed) => std::process::exit(1),
@@ -3199,7 +3173,7 @@ mod tests {
                     staging: identity("staging"),
                     producing_manifest: identity(revision),
                     build_inputs: digests("support.rs", support),
-                    host_admission_policy: HostAdmissionPolicy::declared(),
+                    host_observation_policy: HostObservationPolicy::declared(),
                 }
             };
         let frozen = |revision, source_dirty, support: &[u8]| {
@@ -3404,7 +3378,7 @@ mod tests {
             producing_manifest: executable.clone(),
             build_inputs: BTreeMap::new(),
             preflight_reports: BTreeMap::new(),
-            host_admission_policy: HostAdmissionPolicy::declared(),
+            host_observation_policy: HostObservationPolicy::declared(),
             imported_owners: vec![],
             fixture_generators: BTreeMap::new(),
         };
@@ -3737,26 +3711,14 @@ mod tests {
         assert!(writer_dead(&writer).unwrap());
     }
     #[test]
-    fn held_lock_requires_an_inherited_descriptor() {
-        let stage = scratch("gf2-driver-lock");
-        let path = stage.join("host.lock");
-        let lock = File::create(&path).unwrap();
-        assert!(lock_available(&path).unwrap());
-        lock.lock().unwrap();
-        assert!(!lock_available(&path).unwrap());
-        assert_eq!(inherited_lock(&path).unwrap(), std::process::id());
-        lock.unlock().unwrap();
-        assert!(inherited_lock(&path).is_err());
-    }
-    #[test]
-    fn host_admission_policy_names_exactly_the_recorded_host_observation() {
+    fn host_observation_policy_names_exactly_the_recorded_host_observation() {
         let recorded =
             serde_json::to_value(tuning_campaign_support::test_host::fixed_observation()).unwrap();
         let mut fields: Vec<String> = recorded.as_object().unwrap().keys().cloned().collect();
         fields.sort_unstable();
         assert_eq!(
             fields,
-            HostAdmissionPolicy::declared().recorded_observations
+            HostObservationPolicy::declared().recorded_observations
         );
     }
     #[test]

@@ -60,7 +60,8 @@ iteration cap. It attaches the corpus block description after
 an exact parity-check comparison. Both executables share the argument parsing,
 call loop and JSON line of `src/fast.rs`.
 For an indication, run `QUICK_COMPARE_CALLS=1 bash experiments/aff3ct-ldpc-gaps/quick-compare.sh`
-outside a window with the staged bundle and library paths set.
+with the staged bundle and library paths set; a stated result passes `--window`
+on a quiet host, which the caller arranges.
 [quick-compare.sh](quick-compare.sh) builds both, runs every gf2 route and
 AFF3CT configuration whose wave divides the batch over both bundles and a fixed
 worker, batch and pinning grid, and writes a table per code of
@@ -68,7 +69,7 @@ frames per second, information throughput, frame errors and the best-gf2 to
 best-AFF3CT ratio, overall and over flooding decoders only, under `target/`; its
 header names the environment it reads.
 [profile-routes.sh](profile-routes.sh) records user-space perf profiles of
-gf2's QC and layered routes in `gf2-fast-bench` inside a benchmark window and
+gf2's QC and layered routes in `gf2-fast-bench` on the full host and
 writes each profile's top self-time symbols under `target/`.
 
 Generate portable configuration from a declaration:
@@ -94,9 +95,8 @@ a cell where a worker decodes off the route `decide_batch_route` gives it
 under the installed selectors, and state each worker's executed route in
 `selected_path` and their diagnostics.
 
-`qc-route-sweep.sh` is the benchmark-window queue line of @/issue/c62356d2.
-It builds `qc-route-sweep` and runs it under
-`dev/scripts/ccx1-bench-flock.sh --full-host`, writing its execution log to
+`qc-route-sweep.sh` is the route sweep of @/issue/c62356d2.
+It builds `qc-route-sweep` and runs it on the full host, writing its execution log to
 `target/aff3ct-ldpc-gaps/qc-route-sweep/`. For each code, worker count and
 frames per call of `SweepConfig::issue_grid` in
 [src/route_sweep.rs](src/route_sweep.rs), the QC, lane and single-frame routes
@@ -115,8 +115,8 @@ ledger. The adoption and comparator contracts are in
 
 `smoke-family.py PLAN BUILD_RECORD...` runs the materialized plan through the
 canonical staged untimed lifecycle. `run-family-campaign.py` uses the same
-arguments for bounded timed sessions and refuses them outside the benchmark
-window. Both resume interrupted work. The shared Rust runner owns checkpoint,
+arguments for bounded timed sessions; a stated result needs a quiet host, which
+the caller arranges. Both resume interrupted work. The shared Rust runner owns checkpoint,
 execution-log and finalization checks. Finalization writes `run-summary.json`
 from the statistics computed during that run.
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build/stage outside the mutex; the Rust driver owns all campaign mechanics.
+# Builds and stages before the timed run; the Rust driver owns all campaign
+# mechanics. The caller arranges the quiet host the run needs.
 # Usage: tuning-extent-campaign.sh <issue> | <campaign-id>
 # An issue (eight lowercase hex digits) selects the one campaign-declaration.json
 # in this checkout whose issue field names it and creates a fresh run ID
@@ -64,10 +65,6 @@ if [[ $(realpath "$stage") != "$stage" ]]; then
   echo 'campaign stage must be the exact non-symlink /tmp/<campaign-id> path' >&2
   exit 2
 fi
-lock=${GF2_CCX1_LOCK:-/tmp/gf2-ccx1.lock}
-touch "$lock"
-lock=$(realpath "$lock")
-export GF2_CCX1_LOCK="$lock"
 export RUSTUP_TOOLCHAIN=1.95.0
 export RAYON_NUM_THREADS=4
 # A build takes its flags, wrapper, profile and target from this script alone.
@@ -107,7 +104,7 @@ if [[ -n $requested_campaign && $requested_campaign != "$campaign" ]]; then
   exit 2
 fi
 if [[ ${identity_lines[2]} == staged ]]; then
-  "$stage/bin/driver" prepare-session "$stage" "$campaign" "$session" "$lock"
+  "$stage/bin/driver" prepare-session "$stage" "$campaign" "$session"
 else
   mkdir -p "$stage/build"
   echo "GF2_CAMPAIGN_BUILD_LOG=$stage/build/build.log"
@@ -156,14 +153,14 @@ with open(stage/'build'/'staging-input.json','w') as output:
 print(executables['driver']['path'])
 PY_BUILD
 )
-  "$driver_executable" prepare-session "$stage" "$campaign" "$session" "$lock" "$stage/build/staging-input.json"
+  "$driver_executable" prepare-session "$stage" "$campaign" "$session" "$stage/build/staging-input.json"
 fi
-# The wrapper is the sole full-host mutex. Its child performs no builds.
+# The run performs no builds.
 trap ' : ' INT TERM
 set +e
-GF2_BENCH=1 "$repo/dev/scripts/ccx1-bench-flock.sh" --full-host "$stage/bin/driver" run-session "$stage" "$session"
-wrapper_exit=$?
+GF2_BENCH=1 "$stage/bin/driver" run-session "$stage" "$session"
+run_exit=$?
 trap - INT TERM
 set -e
-"$stage/bin/driver" finalize-session "$stage" "$session" "$wrapper_exit"
+"$stage/bin/driver" finalize-session "$stage" "$session" "$run_exit"
 printf "GF2_CAMPAIGN_STAGE=%s\n" "$stage"

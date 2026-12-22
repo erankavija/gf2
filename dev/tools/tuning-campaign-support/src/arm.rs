@@ -602,7 +602,7 @@ pub fn validate_cell(
 /// fresh-child sentinel, child environment, child dispatch and result parser.
 ///
 /// It is non-timed by construction: the request carries no timing window, the
-/// smoke takes no host lock, opens no family ledger, writes no receipt, and
+/// smoke opens no family ledger, writes no receipt, and
 /// emits no timing sample. It fails on every defect [`validate_cell`] names.
 ///
 /// This entry point writes nothing.

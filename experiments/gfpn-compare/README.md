@@ -80,8 +80,8 @@ The default `--min-sample-ms 0` runs exactly once. Otherwise the first output
 is written, and calls repeat until their accumulated measured duration reaches
 the requested minimum. `--workers N` builds a Rayon pool with N positive
 workers; absent that option, gf2 uses its global default pool. CPU affinity is
-the invoking driver's responsibility. A run outside the benchmark window is
-an indication, not a stated performance result.
+the invoking driver's responsibility. A stated performance result needs a
+quiet host, which the caller arranges; any other run is an indication.
 
 Each workload has a fixture directory. `fixture.json` records its identifier,
 master seed, field characteristic, degree, monic modulus, and an ordered
@@ -174,36 +174,34 @@ experiments/gfpn-compare/run.sh indicate '7^2/ple/n64-full-rank'
 ```
 
 These are fast indication cells; installed reference arms join gf2. Arm
-commands in `arms.json` expand `${GF2_EXT_ROOT}`, so set it
-(the window runner's default is `<repo>/.agents/ext`) before any `indicate`,
-`window` or `verify` run; an unset variable is an error. An indication always
+commands in `arms.json` expand `${GF2_EXT_ROOT}`, so set it before any
+`indicate`, `window` or `verify` run; an unset variable is an error. An indication always
 measures a fresh unit, labels its printed ratio `indication`, prints its
 completed paired-round count, and has a 60 s wall deadline, including fixture
 generation and checking; `--deadline-s N` sets another. If timing reaches the deadline after at least one
 complete round, the indication reports the median ratio over completed rounds
 and writes an incomplete unit that a window will not reuse. Before one complete
 round of timing, it prints `ratio=none` and exits nonzero. With no installed
-reference, the ratio is `none`. It requires prebuilt release binaries, takes no
-host lock, and pins to `GF2_GFPN_INDICATION_CPUS` (default: the first four CPUs
+reference, the ratio is `none`. It requires prebuilt release binaries and
+pins to `GF2_GFPN_INDICATION_CPUS` (default: the first four CPUs
 in the process affinity, or all available CPUs when fewer than four).
 `--budget one-core` is the default; `--budget core-set` selects the other budget.
 A failed unit exits nonzero with a diagnostic.
 
-Queue this line in a benchmark window for a complete named snapshot:
+A complete named snapshot is a stated result and needs a quiet host, which
+the caller arranges:
 
 ```sh
 experiments/gfpn-compare/run.sh window baseline --deadline-s 28800
 ```
 
-`window` refuses outside `GF2_BENCH_WINDOW=1`. It builds release binaries, then
-re-executes under `dev/scripts/ccx1-bench-flock.sh`, located through
-`dev/scripts/repository_files.py`.
-The wrapper holds the benchmark lock and sets affinity. The driver reads its
+`window` builds release binaries, then re-executes under
+`dev/scripts/bench-pin.sh`, located through `dev/scripts/repository_files.py`.
+The wrapper sets affinity. The driver reads its
 own `Cpus_allowed_list` from `/proc/self/status`, inheriting the wrapper's
 actual CPU set (including a `GF2_CCX1_CPUS` override supplied to the wrapper).
 The frozen window runs every workload in both budgets. The default overall
-measurement deadline is eight hours, beginning after the build and lock
-acquisition. At the deadline, the active fixture, arm or validation child
+measurement deadline is eight hours, beginning after the build. At the deadline, the active fixture, arm or validation child
 is terminated, the log remains resumable, and the command exits nonzero.
 The internal `__check` worker performs validation under the same affinity and
 deadline. Linux `taskset`, GNU `timeout`, Git and Python 3 are required.
@@ -304,7 +302,7 @@ target/release/gfpn-compare verify --grid offgrid --order 16
 ```
 
 For the held-out window (@/issue/8cbfdb8f), set `TOWER_FIELD` to the field
-name from the tower stratum of the draw. Queue the window with the same
+name from the tower stratum of the draw. Run the window with the same
 configuration file used for verification.
 
 ```sh

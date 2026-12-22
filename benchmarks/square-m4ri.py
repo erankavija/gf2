@@ -106,8 +106,8 @@ def compare(sample):
 def run(stage, manifest, check_only):
     rust = str(stage / "fieldmatrix_gemm")
     images = load_images(stage, manifest)
-    if not check_only and (os.environ.get("GF2_BENCH_WINDOW") != "1" or len(os.sched_getaffinity(0)) != 1):
-        raise ValueError("use the benchmark-window row on one pinned core")
+    if not check_only and len(os.sched_getaffinity(0)) != 1:
+        raise ValueError("pin the measurement to one core")
     for signum in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, ref["shutdown"])
     qualify(candidates(max(ORDERS)), rust, stage, images)

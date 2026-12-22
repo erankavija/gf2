@@ -1822,8 +1822,8 @@ impl Request {
 /// or log records. `draw --seed SEED [--list]` prints a held-out configuration or
 /// each arm's stratum capability and sampled-field eligibility. `draw --grid offgrid --list`
 /// lists capability and eligibility on the configured fields. Indications use prebuilt
-/// sibling binaries. Window mode requires
-/// `GF2_BENCH_WINDOW=1` and the shell entry point to acquire the benchmark lock.
+/// sibling binaries. Window mode measures on the inherited affinity, which the
+/// shell entry point sets.
 /// `window SNAPSHOT --held-out TOWER_FIELD` runs the off-grid cells on one
 /// core, using the tower carrier for that field and the flat carrier elsewhere.
 /// `window SNAPSHOT --units FILE` runs the listed `CELL BUDGET` units in file order.
@@ -1856,9 +1856,6 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         units_sha256,
         deadline_s,
     } = Request::parse(&args)?;
-    if matches!(mode, Mode::Window) && std::env::var("GF2_BENCH_WINDOW").as_deref() != Ok("1") {
-        return Err("window requires GF2_BENCH_WINDOW=1".into());
-    }
     let deadline = started
         .checked_add(Duration::from_secs(deadline_s))
         .ok_or("deadline out of range")?;

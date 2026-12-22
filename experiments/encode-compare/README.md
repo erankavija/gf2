@@ -21,7 +21,9 @@ repetitions [`src/lib.rs`](src/lib.rs) states, every worker running its own
 encoder over the shared messages.
 
 For an indication with the staged trees, run `bash experiments/encode-compare/compare.sh nr`
-or `bash experiments/encode-compare/compare.sh bch` outside a window.
+or `bash experiments/encode-compare/compare.sh bch`. A stated result adds
+`--window` after the suite, runs on the full host and needs a quiet host,
+which the caller arranges.
 For the cutover comparison, use
 `CUTOVER_CELLS=W1/B1/B=16 bash experiments/encode-compare/cutover.sh`.
 
@@ -65,8 +67,9 @@ both `bch_cutover` executables, the comparison binary and the AFF3CT and M4RI
 libraries. A window configuration is `CUTOVER_ROUNDS=3` and
 `CUTOVER_CALL_BUDGET_S=2000`; `CUTOVER_CELLS` limits cells by ID prefix, for
 example `W1/B1/B=16,W2/B1`. `cutover.sh --build` builds every arm and prints
-the digests; a later `--measure` run under the host lock times that build
-without compiling.
+the digests; a later `--measure` run times that build without compiling.
+`--window` before either selects the window result, pinned through
+`bench-pin.sh`.
 The external arms
 are bchlib (`@/citation/Bchlib2026`; runtime and const-parameter builds) and
 AFF3CT (`@/citation/Cassagne2019`) `Encoder_BCH` and `Encoder_BCH_inter` at
@@ -129,8 +132,8 @@ configurations; a timed-out unit is an explicit failure, never a projected
 measurement. `SELECTION_MAX_UNITS` bounds the number of new units in one
 invocation. Exit 75 means the invocation reached this bound with units
 pending; resume with the same settings and run directory. Failed units
-also remain pending. Exit 0 means the campaign is complete. The window
-runner therefore cannot mistake a bounded partial run for completion.
+also remain pending. Exit 0 means the campaign is complete, so a caller
+cannot mistake a bounded partial run for completion.
 
 `SELECTION_RUN_DIR` defaults to
 `target/encode-compare/selection/indication` or
@@ -161,15 +164,13 @@ SELECTION_CORES=2-5 SELECTION_ROUNDS=1 \
   bash experiments/encode-compare/selection.sh
 ```
 
-Indications are unlocked and labelled as such. `SELECTION_CORES` defaults
+Indications are labelled as such. `SELECTION_CORES` defaults
 to `2-5`; `SELECTION_CELLS` optionally limits indications by comma-separated
 cell-ID prefixes. A full-round indication's logged unit wall times provide
 the measurement part of a window estimate: scale their sum by the window's
 round count, convert to minutes, then add build and orchestration margin.
 A partial indication cannot estimate unmeasured cells without an explicitly
-labelled extrapolation. The queue entry for @/issue/9b8ba003 in
-[`queue.tsv`](../../dev/scripts/bench-window/queue.tsv) records the indication
-and window estimate.
-Window mode uses the same host lock wrapper as `cutover.sh` and requires
-the full cell inventory. `--measure` uses an already built binary; in window
-mode this internal entry point is called by the lock wrapper.
+labelled extrapolation.
+`selection.sh --window` selects window mode, which pins through `bench-pin.sh`
+as `cutover.sh` does, requires the full cell inventory and needs a quiet
+host, which the caller arranges. `--measure` uses an already built binary.

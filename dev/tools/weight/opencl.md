@@ -15,13 +15,13 @@ curl -fsSL -A 'Mozilla/5.0 (X11; Linux x86_64)' -H 'Accept: application/octet-st
 7z x -so "$work/blcutil_1.1.7z" blcutil_1.1/opencl/weightDistribution.cl > "$work/kernel"
 c++ -std=c++17 -O3 -march=native -isystem "$rocm/include" "$tool/blcutil_opencl.cpp" \
     -lOpenCL -ljsoncpp -lcrypto -o "$work/blcutil-opencl"
-taskset -c "$core" scripts/nextest-gpu-lock.sh python "$tool/check_opencl.py" \
+taskset -c "$core" python "$tool/check_opencl.py" \
     "$work/blcutil-opencl" "$work/kernel" 0 8 4 16 0
 ```
 
 For the [campaign](campaign.py) use the last line's worker command as
-an arm for binary weights. Hold the GPU lock around the entire campaign
-so all resident workers share the reservation. The positional arguments
+an arm for binary weights. The campaign's resident workers share
+the GPU for its entire run; the caller arranges that the campaign is its only holder. The positional arguments
 after the kernel are the GPU ordinal across OpenCL platforms, low and
 middle lookup widths, global work-item count and local work-group size.
 GPU numbering starts at zero. The example uses the upstream rank-16

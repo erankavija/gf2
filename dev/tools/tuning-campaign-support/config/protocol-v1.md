@@ -19,7 +19,7 @@ reproducibility. Git metadata is informational.
 
 `benchmark-ab-runner check PLAN` checks the typed plan and addendum without
 executing an arm. `smoke PLAN` exercises the same child interface without timing.
-`run STAGE PLAN` performs bounded timing under the benchmark wrapper, and
+`run STAGE PLAN` performs bounded timing on the quiet host its caller arranges, and
 `finalize STAGE OUT` writes the fresh receipt and `run-summary.json`. The summary
 projects the run's computed intervals and decisions. Records remain outside the
 tracked tree under `target/` or `.agents/`.

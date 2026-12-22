@@ -8,15 +8,16 @@ entry cites, under `@/inv/committed-evidence-budget`.
 A comparison uses the reference's fastest configuration at matched output
 (`@/inv/performance-deliverable`).
 
-A result is a run inside the benchmark window, which exports
-`GF2_BENCH_WINDOW=1`. Each entry's **Output** line states what its harness
-prints, where it writes, and its behavior outside a window.
+A result is a run on a quiet host, which the caller arranges. Each harness
+takes the result mode from its command line, `--window` or the `window`
+subcommand, and labels any other run an indication. Each entry's **Output**
+line states what its harness prints and where it writes.
 Each harness's README states its timing method and statistic.
 The LDPC, encoder, cutover and permanent wrappers select up to four cores
-of one shared L3 group for unlocked indications. `GF2_INDICATION_CPUS`
+of one shared L3 group for indications. `GF2_INDICATION_CPUS`
 overrides that list within the current affinity. `CUTOVER_CORES` takes
 precedence for the cutover harness.
-Each command is a queue line's command, run from the root of a worktree at the
+Each command produces a result and runs from the root of a worktree at the
 revision under test. Comparator trees and input bundles are staged outside the
 repository and named by the environment variables shown; `GF2_EXT_ROOT` is the
 staging directory of the host. [Reproduce a performance
@@ -93,14 +94,13 @@ of the CPU set. The client and native library options are defined by the
   static library, then per code a table of frames per second, information
   throughput, frame errors and iteration cap per decoder, and the ratio of best
   gf2 to best AFF3CT frames per second overall and over flooding decoders only,
-  at `target/aff3ct-ldpc-gaps/quick-compare/<UTC>.txt`. Outside a window it runs an
-  unlocked indication.
+  at `target/aff3ct-ldpc-gaps/quick-compare/<UTC>.txt`.
 - **Command:**
 
   ```sh
   GF2_AFF3CT_ROOT="$GF2_EXT_ROOT/c077a88b/aff3ct" \
   GF2_LDPC_BUNDLES="$GF2_EXT_ROOT/c077a88b/inputs" \
-      bash experiments/aff3ct-ldpc-gaps/quick-compare.sh
+      bash experiments/aff3ct-ldpc-gaps/quick-compare.sh --window
   ```
 
 
@@ -137,11 +137,10 @@ of the CPU set. The client and native library options are defined by the
   timing, and builds use `-C target-cpu=native`.
 - **Harness:** [`experiments/encode-compare`](../../experiments/encode-compare/README.md).
 - **Output:** `../../experiments/encode-compare/compare.sh` prints the SHA-256 of the binary and of AFF3CT's static
-  library and writes `target/encode-compare/<suite>-<UTC>.md`; outside a window
-  it runs an unlocked indication. `cutover.sh` prints the host and the SHA-256 of each
+  library and writes `target/encode-compare/<suite>-<UTC>.md`. `cutover.sh` prints the host and the SHA-256 of each
   measured binary and of the AFF3CT and M4RI libraries, writes the table and the
-  raw rounds to `target/encode-compare/cutover/<UTC>/`, and labels a run outside
-  a window an indication measured on `CUTOVER_CORES`. A row gives the median and
+  raw rounds to `target/encode-compare/cutover/<UTC>/`, and labels a run without
+  `--window` an indication measured on `CUTOVER_CORES`. A row gives the median and
   range over rounds; a configuration whose projected call exceeds
   `CUTOVER_CALL_BUDGET_S` is reported as a projection and not run.
 - **Command:**
@@ -150,7 +149,7 @@ of the CPU set. The client and native library options are defined by the
   GF2_SRSRAN_ROOT="$GF2_EXT_ROOT/c077a88b/srsran" \
   GF2_AFF3CT_ROOT="$GF2_EXT_ROOT/c077a88b/aff3ct" \
   GF2_BCHLIB_ROOT="$GF2_EXT_ROOT/040bc2b8/bchlib" \
-      bash experiments/encode-compare/compare.sh bch
+      bash experiments/encode-compare/compare.sh bch --window
   ```
 
   The cutover comparison runs `../../experiments/encode-compare/cutover.sh` with `GF2_M4RI_ROOT` naming the M4RI
@@ -162,7 +161,7 @@ of the CPU set. The client and native library options are defined by the
   GF2_AFF3CT_ROOT="$GF2_EXT_ROOT/c077a88b/aff3ct" \
   GF2_BCHLIB_ROOT="$GF2_EXT_ROOT/040bc2b8/bchlib" \
   GF2_M4RI_ROOT="$GF2_EXT_ROOT/6c6b09b1/prefix" \
-      bash experiments/encode-compare/cutover.sh
+      bash experiments/encode-compare/cutover.sh --window
   ```
 
 <a id="nr-ldpc-encode"></a>
@@ -186,15 +185,14 @@ of the CPU set. The client and native library options are defined by the
   base graph or lifting size is reported and skipped; whole consumer, warm.
 - **Harness:** [`experiments/encode-compare`](../../experiments/encode-compare/README.md).
 - **Output:** the SHA-256 of the binary and of AFF3CT's static library, then the
-  table at `target/encode-compare/nr-<UTC>.md`; outside a window it runs an unlocked
-  indication.
+  table at `target/encode-compare/nr-<UTC>.md`.
 - **Command:**
 
   ```sh
   GF2_SRSRAN_ROOT="$GF2_EXT_ROOT/c077a88b/srsran" \
   GF2_AFF3CT_ROOT="$GF2_EXT_ROOT/c077a88b/aff3ct" \
   GF2_BCHLIB_ROOT="$GF2_EXT_ROOT/040bc2b8/bchlib" \
-      bash experiments/encode-compare/compare.sh nr
+      bash experiments/encode-compare/compare.sh nr --window
   ```
 
 <a id="gf2x-long-product"></a>
@@ -217,12 +215,12 @@ of the CPU set. The client and native library options are defined by the
 - **Output:** the host and the SHA-256 of each measured binary and of the gf2x
   library it loads, then a table of products per second, gf2's median over the
   per-prefix builds, gf2x's fastest prefix and their ratio, at
-  `target/clmul-compare/<UTC>.md`; outside a window it runs an unlocked indication.
+  `target/clmul-compare/<UTC>.md`.
 - **Command:**
 
   ```sh
   GF2_GF2X_ROOT="$GF2_EXT_ROOT/c7113c5a" \
-      bash experiments/clmul-compare/compare.sh
+      bash experiments/clmul-compare/compare.sh --window
   ```
 
 <a id="gf256-region"></a>
@@ -243,13 +241,12 @@ of the CPU set. The client and native library options are defined by the
 - **Harness:** [`experiments/gf256-baselines`](../../experiments/gf256-baselines/README.md).
 - **Output:** the host line labelled `window` or `indication`, the SHA-256 of
   both measured executables and of the ISA-L and M4RIE libraries, and a row per
-  cell in `target/gf256-baselines/table.txt`. The run measures unlocked and labels the table an indication outside a
-  window.
+  cell in `target/gf256-baselines/table.txt`.
 - **Command:**
 
   ```sh
   GF256_BASELINE_PREFIX="$GF2_EXT_ROOT/6c6b09b1/prefix" \
-      bash experiments/gf256-baselines/run.sh
+      bash experiments/gf256-baselines/run.sh --window
   ```
 
 <a id="gfpn-matrix-operations"></a>
@@ -270,8 +267,7 @@ of the CPU set. The client and native library options are defined by the
   defines the workload grid, worker budgets and reference selection. Set
   `GF2_EXT_ROOT` to the reference staging root.
 - **Output:** Each snapshot appends to `<snapshot>/execution.jsonl` under
-  `GF2_GFPN_COMPARE_OUT`. The runner refuses `window` without
-  `GF2_BENCH_WINDOW=1`. Outside a window, `indicate` runs one cell with
+  `GF2_GFPN_COMPARE_OUT`. `indicate` runs one cell with
   prebuilt release binaries. The host line goes to stderr and
   `execution.jsonl.report` beside the journal.
 - **Command:**
@@ -301,22 +297,22 @@ of the CPU set. The client and native library options are defined by the
   host name, CPU model, kernel, governor, source revision, a dirty-source flag
   and the compiler version. The harness prints no executable digest and
   computes no ratio, dispersion or interval. The wrapper prints the labelled
-  host line to stderr and `<output>.report`. It pins to the selected shared L3
-  group in a window. Outside a window it runs an unlocked indication.
+  host line to stderr and `<output>.report`. With `--window` it pins to the selected
+  shared L3 group.
 - **Procedure:** a fresh process per execution, five executions
   (`--execution 1` to `--execution 5`) appended to one CSV, each recording a
   different fixture start. A backend's pooled rate at a size is its matrices
   summed over all rows divided by its elapsed time summed over all rows; a
   speedup is the ratio of two pooled rates. Dispersion across executions is
   computed from the per-execution pooled rates of the CSV.
-- **Command:** the queue command of
-  [Reproduce a performance measurement](../how-to/reproduce-performance-evidence.md#schedule-a-measurement),
+- **Command:** the command of
+  [Reproduce a performance measurement](../how-to/reproduce-performance-evidence.md#run-a-measurement),
   run once for each `--execution` value with `--append` and a common
   `--output`:
 
   ```sh
   for execution in 1 2 3 4 5; do
-      bash experiments/permanent-benchmarks/run.sh \
+      bash experiments/permanent-benchmarks/run.sh --window \
           --execution "$execution" --repetitions 5 --target-ms 250 \
           --append --output target/benchmarks/f3-repro.csv
   done

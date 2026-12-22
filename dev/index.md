@@ -61,11 +61,7 @@ the gate declares inputs, for every commit at which `git diff` reports
 nothing over the input roots less the exclusions.
 
 Both `cargo-ci` and `cargo-ci-all` check references in `dev/index.md`. An edit
-to that file invalidates both verdicts. A change confined to
-`dev/scripts/bench-window/queue.tsv` permits reuse at evaluation and landing
-for both tiers. Task CI excludes the whole benchmark-window directory.
-Full CI runs the window runner's self-test, so a runner edit invalidates
-the full verdict.
+to that file invalidates both verdicts.
 
 A gate whose registry entry declares `reserved.counts_by = "issue-commits"`,
 such as `code-review` or `doc-review`, also counts by patch identity. The
@@ -213,14 +209,12 @@ it. The stale window is the same, from the store edit to the merge.
 ## Test budgets
 
 Task-level `scripts/cargo-ci.sh` runs nextest's `ci` profile, which reports slow
-fast-tier tests without killing them. `scripts/test-budgets-gate.sh` waits for
-a quiet host and runs the nextest steps of `scripts/cargo-ci.sh --all` with
-`CARGO_CI_BUDGET=1`, selecting
+fast-tier tests without killing them. `scripts/test-budgets-gate.sh` runs the
+nextest steps of `scripts/cargo-ci.sh --all` with `CARGO_CI_BUDGET=1`, selecting
 `budget`: a default fifteen-second per-test kill and a sixty-second suite
-limit per invocation, with the configured per-binary exceptions. If foreign
-work makes the host busy during a run, the gate retries after it becomes quiet.
-The gate runner bounds the wait; a sustained busy host produces an error, not
-a test-budget verdict. GPU locking and thread reservations apply in both profiles.
+limit per invocation, with the configured per-binary exceptions. The budgets
+assume a quiet host, which the caller arranges. The `gpu-serial` group and
+thread reservations apply in both profiles.
 
 ## No-regression guard
 
@@ -238,7 +232,7 @@ unit list must exist in both arms' witness.
 
 ```sh
 python3 dev/scripts/d37_build.py --driver DRIVER BASE TIP ARMS --asm-compare SCRIPT
-python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU --lock LOCK [--paired-callgrind PAIRS] [--fill-missing-faults]
+python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU [--paired-callgrind PAIRS] [--fill-missing-faults]
 python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS [--resolve-splits] [--locations JSON]
 ```
 
@@ -251,35 +245,33 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   bound marks the instruction count `noisy` and requires native timing.
   The pilot fixes PAIRS before counting. Core-set units inherit their
   one-core twin’s instruction verdict (D-44, D-65). Each budget
-  records its own paired page faults on both layouts under the per-repetition
-  load gate. The worse layout determines the fault verdict. Either layout
+  records its own paired page faults on both layouts. The worse layout determines the fault verdict. Either layout
   flags instability when an arm averages at least 100 faults per call and its
   spread exceeds 1%.
   For `gfpn-compare`, each unit tries the journal's `windows_ms` pairs in
   order. The first pair with more calls at the long endpoint on every arm,
-  requested null, repetition and layout wins. The load gate retries an
-  overloaded repetition at the same pair. A non-increasing call count under
-  the gate discards the entire candidate and restarts the unit at the next
+  requested null, repetition and layout wins. A non-increasing call count
+  discards the entire candidate and restarts the unit at the next
   pair. Keep stderr for the rejected readings. Deltas and verdicts play no
   part in selection. An execution metadata mismatch or exhaustion of the
   windows stops the pass without accepting the unit.
-- `dev/scripts/d37_timed.py` is a benchmark-window queue line for the fixed
+- `dev/scripts/d37_timed.py` times, on a quiet host the caller arranges, the fixed
   sample, every instruction rise whose larger relative delta at the two D-61
   argument lengths is at least 0.1 % (D-68), every noisy count, and every
   rise or instability on either fault layout. A smaller rise keeps its
   recorded verdict and deltas and is not timed. Resuming includes noisy nulls from
   prior count records and reuses their exact counts and completed timings.
   If a noisy unit passes at one alignment and fails at the other, the
-  verdict is `needs-callgrind`. After the window, repeat the timed command
+  verdict is `needs-callgrind`. After the timed run, repeat the command
   with `--resolve-splits`. It profiles only unresolved splits on the original
-  count CPU under its lane lock. The timed journal records paired counts
+  count CPU. The timed journal records paired counts
   once per one-core twin and reuses the measured rounds for both budgets.
   A split remains open until the tool resolves it.
   It applies the single rerun and placement test of D-43, the bimodality test
   of D-60, and D-59 for a split reading with a count rise. Supply the location
-  of the rise with `--locations`; outside the window it re-decides the
-  readings a window run recorded, without timing. `--dry` rehearses the line
-  outside the window and measures nothing citable.
+  of the rise with `--locations`, which re-decides recorded readings and times
+  only units that lack one. `--dry` rehearses the run under a
+  separate output name and measures nothing citable.
 
 For `--driver dense`, build from the checkout containing the committed guard
 harness. Both library revisions use those benchmark sources and the parallel
@@ -337,14 +329,9 @@ count log. Add `--fill-missing-faults` to an existing non-dense count pass to
 collect missing padded pairs for units with recorded short pairs. A
 `gfpn-compare` fill requires one declared window across all retained pairs
 and the same environment and working directory. The supplement appends the
-measured pairs, their load readings and exec records to the count log. A
+measured pairs and their exec records to the count log. A
 non-dense timed pass can resume from an append-only count log and reuse its
 recorded timings when the selection grows.
-
-Before each window launch, the lead checks with `ps` that no process of its
-workers runs (cargo, rustc, nextest, perf, valgrind, the witness binaries, or
-anything under the workers' target and output directories) and states the
-check in the launch notice.
 
 Every output directory lies outside the tracked tree, and each run log opens
 with the arm digests, configuration and host. The self-test runs by hand with
@@ -353,11 +340,7 @@ with the arm digests, configuration and host. The self-test runs by hand with
 dense arm's alignment directory or the Cargo JSON log of a focused release
 build.
 
-The timed pass appends quiet waits and sample timestamps to the run log.
-Each quiet wait records its start time, the load or blocking process names and
-PIDs, and the wait duration. Stderr reports each wait and summarizes the total
-quiet-gate wait time and count for the run, including completed waits from
-earlier invocations on resume. Dry runs skip the gate and report zero waits.
+The timed pass appends sample timestamps to the run log.
 
 A pass that starts on copied scripts before a tool change lands finishes on
 the copies. A pass that starts after the change lands uses the tracked tools.
@@ -396,7 +379,7 @@ writes the directory.
 | `sim_runner` campaign definitions | `campaigns/` | `crates/gf2-coding/src/bin/sim_runner.rs`, `crates/gf2-coding/tests/grand_phase1_smoke.rs` |
 | Reference curves, their comparison scripts, complete tuning profiles | `reference_data/` | `crates/gf2-coding/tests/ebch_128_64_reference.rs`, `crates/gf2-algebra/tests/tuning_repository_envelopes.rs`, `dev/tools/tuning-profile-compose/src/main.rs`, `dev/scripts/gen_fig7_report.sh` |
 | Standalone prototype crates | `research/` | `crates/gf2-kernels-simd/Cargo.toml` (dev-dependency), `.jit/gates.toml`, `experiments/permanent-benchmarks/scripts/permanent-repro.sh` |
-| Benchmark lock wrapper, benchmark window and its queue, campaign launchers | `scripts/` | `scripts/cargo-ci.sh`, [`AGENTS.md`](../AGENTS.md) |
+| Benchmark pin wrapper, campaign launchers | `scripts/` | `scripts/cargo-ci.sh`, [`AGENTS.md`](../AGENTS.md) |
 | Tuning-campaign crates | `tools/` | Root `Cargo.toml` (workspace member), dev-dependency of `crates/gf2-core` and `crates/gf2-algebra`, `scripts/cargo-ci.sh` step `tuning-composer` |
 
 Harness output is written below the gitignored `target/` directory.

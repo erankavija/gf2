@@ -33,7 +33,7 @@ def test_generation_locates_shared_files_by_content_not_directory(tmp_path):
         Path(path).is_relative_to(support.relative_to(ROOT)) and "src" not in Path(path).parts
         and "tests" not in Path(path).parts
         or path.startswith(str(HERE.relative_to(ROOT)) + "/") and Path(path).parent.name in ("aff3ct-ldpc-gaps", "families", "plans")
-        or Path(path).name in ("repository_files.py", "campaign_plan.py", "ccx1-bench-flock.sh"))]
+        or Path(path).name in ("repository_files.py", "campaign_plan.py"))]
     checkout = tmp_path / "checkout"
     moved = str(support.relative_to(ROOT))
     for path in wanted:
@@ -139,12 +139,6 @@ def test_missing_aff3ct_is_refused_before_cargo(monkeypatch):
         recorder.record("aff3ct-flooding-nms-f32-iterations")
 
 
-def test_timed_launcher_refuses_outside_the_window(monkeypatch):
-    monkeypatch.delenv("GF2_BENCH_WINDOW", raising=False)
-    with pytest.raises(ValueError, match="GF2_BENCH_WINDOW is unset"):
-        runner.run("absent-plan.json", [])
-
-
 def test_resume_recognizes_only_a_complete_terminal_record(tmp_path):
     log = tmp_path / "events"
     assert not runner.stage_complete(log)
@@ -153,13 +147,6 @@ def test_resume_recognizes_only_a_complete_terminal_record(tmp_path):
         assert not runner.stage_complete(log)
     log.write_text('{"event":"cell-complete"}\n{"event":"complete"}\n')
     assert runner.stage_complete(log)
-
-
-def test_sessions_hold_the_full_host_without_duplicating_flags():
-    command = runner.session_command({"wrapper": "tools/lock.sh --full-host"},
-                                     "runner", Path("stage"), Path("plan"))
-    assert command.count("--full-host") == 1
-    assert command[-4:] == ["runner", "run", "stage", "plan"]
 
 
 @pytest.mark.parametrize("dropped_width,supplied,accepted", [(0.01, None, True), (0.3, 0.02, False)])

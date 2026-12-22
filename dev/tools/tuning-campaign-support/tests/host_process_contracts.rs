@@ -1,21 +1,14 @@
 mod support;
 
-use std::fs::File;
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tuning_campaign_support::campaign::ProcessOutcome;
 use tuning_campaign_support::host::{
-    inherited_lock, lock_available, resolve_core_arm, CoreArm, CpuAffinity, CpuTopology,
-    HostObservation, LogicalCpu,
+    resolve_core_arm, CoreArm, CpuAffinity, CpuTopology, HostObservation, LogicalCpu,
 };
 use tuning_campaign_support::process::run_process;
-use tuning_campaign_support::scratch::ScratchPath;
-
-fn unique_path(label: &str) -> ScratchPath {
-    ScratchPath::reserved(&format!("tuning-campaign-support-{label}"))
-}
 
 #[test]
 fn topology_and_host_observation_report_runtime_facts() {
@@ -120,19 +113,6 @@ fn affinity_round_trips_serde_and_rejects_unordered_sets() {
     assert!(serde_json::from_str::<CpuAffinity>("[2,1]").is_err());
     assert!(serde_json::from_str::<CpuAffinity>("[]").is_err());
     assert_eq!(CpuAffinity::parse("0-2,5").unwrap().cpus(), &[0, 1, 2, 5]);
-}
-
-#[test]
-fn lock_observation_requires_a_held_inherited_descriptor() {
-    let path = unique_path("lock");
-    let lock = File::create(&path).unwrap();
-    assert!(lock_available(&path).unwrap());
-    lock.lock().unwrap();
-    assert!(!lock_available(&path).unwrap());
-    assert_eq!(inherited_lock(&path).unwrap(), std::process::id());
-    lock.unlock().unwrap();
-    assert!(inherited_lock(&path).is_err());
-    std::fs::remove_file(path).unwrap();
 }
 
 #[test]

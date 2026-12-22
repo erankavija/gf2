@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run prebuilt reference drivers in the pinned image under the benchmark-window lock.
+# Run prebuilt reference drivers in the pinned image, pinned to the benchmark CPU set.
 set -euo pipefail
 
 repo="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
@@ -9,10 +9,10 @@ case "${1:-}" in
         ;;
 esac
 lookup="$(git -C "$repo" ls-files -- ':(glob)**/repository_files.py')"
-lock="$(cd "$repo" && python3 "$lookup" file ccx1-bench-flock.sh)"
+pin="$(cd "$repo" && python3 "$lookup" file bench-pin.sh)"
 if [[ ${1:-} == --square-m4ri ]]; then
     shift
     export GF2_CCX1_CPUS=${GF2_CCX1_CPUS:-8}
-    exec "$repo/$lock" python3 "$repo/benchmarks/square-m4ri.py" "$@"
+    exec "$repo/$pin" python3 "$repo/benchmarks/square-m4ri.py" "$@"
 fi
-exec "$repo/$lock" python3 "$repo/benchmarks/reference-window.py" "$@"
+exec "$repo/$pin" python3 "$repo/benchmarks/reference-window.py" "$@"

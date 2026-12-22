@@ -492,24 +492,7 @@ class WitnessRun(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "digests"):
             self.run_count()
 
-    def test_gate_discards_both_sides_on_load_change(self):
-        args = SimpleNamespace(lock=self.root / "lock", reps=2, load_max=4)
-        with (patch.object(os, "getloadavg", side_effect=[(v,) for v in [4, 1, 4, 1, 1, 1, 1]]),
-              patch.object(count.time, "sleep"), patch.object(count, "check_exec"),
-              patch.object(count, "slope", side_effect=range(12))):
-            rows = count.repetitions(args, d37.EliminationPerfstat.parse("rref 8 2"), None, None, False)
-        self.assertEqual([(r["base"], r["tip"], r["layout"], r["layout_tip"]) for r in rows],
-                         [(4, 5, 6, 7), (9, 8, 11, 10)])
-
-    def test_timed_gate_logs_wait_sample_times_and_summary(self):
-        blocked = "R 4321 cargo\nR 777 cc1plus\nT 555 make\n"
-        clear = "T 4321 cargo\nT 777 cc1plus\nt 555 make\n"
-        expected_reason = {"processes": [{"name": "cargo", "pid": 4321},
-                                         {"name": "cc1plus", "pid": 777}]}
-        with (patch.object(os, "getloadavg", return_value=(0, 0, 0)),
-              patch.object(subprocess, "check_output", return_value=blocked)):
-            self.assertEqual(timed.quiet(), expected_reason)
-
+    def test_timed_logs_sample_times(self):
         class FakeClock:
             epoch = 1_700_000_000
             elapsed = 0
@@ -517,27 +500,13 @@ class WitnessRun(unittest.TestCase):
             def time(self):
                 return self.epoch + self.elapsed
 
-            def monotonic(self):
-                return self.elapsed
-
         log = self.results / "run.jsonl"
         clock = FakeClock()
-        ps_checks = 0
         calls = []
 
         def check_output(cmd, **kwargs):
-            nonlocal ps_checks
-            if cmd[0] == "ps":
-                self.assertEqual(cmd, ["ps", "-eo", "stat=,pid=,comm="])
-                ps_checks += 1
-                clock.elapsed += 0.125
-                return blocked if ps_checks == 1 else clear
-            if not calls:
-                wait, load_wait = map(json.loads, log.read_text().splitlines())
-                self.assertEqual(wait["reason"], expected_reason)
-                self.assertEqual(load_wait["reason"], {"load_1m": 4.25})
             calls.append(cmd)
-            return "clock: held=yes\n{}\n"
+            return "{}\n"
 
         class Unit:
             key = "stub/unit"
@@ -552,56 +521,30 @@ class WitnessRun(unittest.TestCase):
                 return {"ns_per_call": 100, "inputs": {}}
 
             def timed(self, run, out):
+                clock.elapsed += 0.25
                 result = run(1, [])
                 clock.elapsed += 0.25
                 return result["ns_per_call"]
 
         self.results.mkdir()
-        stderr = io.StringIO()
         args = SimpleNamespace(dry=False, cpu=3, arms=self.arms, out=self.results,
                                view=lambda path: path)
+        with patch.object(subprocess, "check_output", side_effect=check_output):
+            result = timed.measure(args, Path("/launcher"), Unit(), None, {}, 6,
+                                   ["base", "tip"] * 5, log, clock=clock)
 
-        def sleep(seconds):
-            clock.elapsed += seconds
-
-        loads = [(0, 0, 0), (4.25, 0, 0)] + [(0, 0, 0)] * 20
-        with (patch.object(os, "getloadavg", side_effect=loads),
-              patch.object(subprocess, "check_output", side_effect=check_output),
-              contextlib.redirect_stderr(stderr)):
-            result = timed.measure(args, Path("/wrapper"), Unit(), None, {}, 6,
-                                   ["base", "tip"] * 5, log, sleep=sleep, clock=clock)
-            timed.report_wait_summary(log)
-
-        wait, load_wait, *samples = map(json.loads, log.read_text().splitlines())
-        self.assertEqual(wait["event"], "quiet-wait")
-        self.assertEqual(wait["reason"], expected_reason)
-        self.assertEqual(wait["time"], "2023-11-14T22:13:20.125Z")
-        self.assertEqual(wait["duration_seconds"], 20)
-        self.assertEqual(load_wait["duration_seconds"], 20)
-        self.assertEqual(samples[0]["started_at"], "2023-11-14T22:14:00.250Z")
-        self.assertEqual(samples[0]["ended_at"], "2023-11-14T22:14:00.500Z")
+        samples = list(map(json.loads, log.read_text().splitlines()))
+        self.assertEqual(samples[0]["started_at"], "2023-11-14T22:13:20.000Z")
+        self.assertEqual(samples[0]["ended_at"], "2023-11-14T22:13:20.500Z")
+        self.assertEqual([sample["side"] for sample in samples], ["base", "tip"] * 5)
         self.assertTrue(all(sample["event"] == "sample" for sample in samples))
         self.assertTrue(all(sample["status"] == "accepted" for sample in samples))
         self.assertEqual(result["base_ns"], [100] * 5)
-        self.assertEqual(len(samples), 10)
-        self.assertEqual(calls, [[Path("/wrapper"), "witness"]] * 10)
-        *logged_waits, summary = map(json.loads, stderr.getvalue().splitlines())
-        self.assertEqual(logged_waits, [wait, load_wait])
-        self.assertEqual((summary["quiet_wait_seconds"], summary["quiet_waits"]), (40, 2))
-
-    def test_requires_window_and_held_clock(self):
-        argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts]
-        for window, unheld in [("", "0"), ("1", "1")]:
-            error = io.StringIO()
-            with (patch.object(sys, "argv", list(map(str, argv))),
-                  patch.dict(os.environ, GF2_BENCH_WINDOW=window, GF2_CLOCK_UNHELD=unheld),
-                  contextlib.redirect_stderr(error), self.assertRaises(SystemExit)):
-                timed.main()
-            self.assertIn("requires a held-clock benchmark window", error.getvalue())
+        self.assertEqual(calls, [[Path("/launcher"), "witness"]] * 10)
 
     def run_count(self, driver="gfpn-compare", *extra):
-        argv = ["count", self.arms, self.units, self.counts, "--cpu", "3", "--lock",
-                self.root / "lock", "--paired-callgrind", "2", "--driver", driver, *extra]
+        argv = ["count", self.arms, self.units, self.counts, "--cpu", "3",
+                "--paired-callgrind", "2", "--driver", driver, *extra]
         with patch.object(sys, "argv", list(map(str, argv))):
             count.main()
 
@@ -612,12 +555,9 @@ class WitnessRun(unittest.TestCase):
             argv.append("--resolve-splits")
         if locations is not None:
             argv.extend(["--locations", locations])
-        window = dict(GF2_BENCH_WINDOW="", GF2_CLOCK_UNHELD="1") if dry or resolve else dict(
-            GF2_BENCH_WINDOW="1", GF2_CLOCK_UNHELD="0")
-        with (patch.object(sys, "argv", list(map(str, argv))), patch.dict(os.environ, window),
-              contextlib.redirect_stderr(io.StringIO()) as stderr):
+        with (patch.object(sys, "argv", list(map(str, argv))),
+              contextlib.redirect_stderr(io.StringIO())):
             timed.main()
-        return json.loads(stderr.getvalue().splitlines()[-1])
 
     def test_dense_exact_units(self):
         self.units.write_text(DENSE_HEADER + "\n" + DENSE_INVERSE + "\n" + DENSE_M31)
@@ -736,7 +676,6 @@ class WitnessRun(unittest.TestCase):
             seed = int(arguments[-1])
             elapsed = calls * 100_000_000
             after_first = max(0, calls - 1) * 100_000_000
-            prefix = ""
             if "perf" in cmd:
                 self.assertEqual(cmd[2], "3" if workers == 1 else "6-11")
                 self.assertIn(calls, (0, 1, 3))
@@ -765,19 +704,16 @@ class WitnessRun(unittest.TestCase):
                 if seed == singular:
                     raise subprocess.CalledProcessError(3, cmd)
             else:
-                self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
+                self.assertEqual(cmd[0].name, "bench-pin.sh")
                 self.assertEqual(calls, 5)
                 timings.append((exe.parent.name, tip, workers))
-                prefix = "clock: held=yes\n"
                 elapsed *= 2 if tip and exe.parent.name == "a6" else 1
             self.assertEqual(seed, singular + 1)
-            return prefix + json.dumps(dict(workers=workers, inputs=inputs, calls=calls,
+            return json.dumps(dict(workers=workers, inputs=inputs, calls=calls,
                                             elapsed_ns=elapsed, after_first_ns=after_first))
 
         with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
-              patch.object(subprocess, "check_output", witness),
-              patch.object(os, "getloadavg", return_value=(0, 0, 0)),
-              patch.object(timed, "quiet", return_value=None)):
+              patch.object(subprocess, "check_output", witness)):
             self.run_count("dense", "--preflight-only")
             self.assertEqual(len(probes), 9)
             header, rejected, accepted, other = map(
@@ -789,9 +725,7 @@ class WitnessRun(unittest.TestCase):
             self.run_count("dense")
             self.run_count("dense")
             self.assertFalse(profiles)
-            with (patch.object(timed, "quiet", side_effect=[None, {"load_1m": 10}] + [None]*100),
-                  patch.object(timed.time, "sleep")):
-                self.run_timed("dense")
+            self.run_timed("dense")
             self.run_timed("dense")
             unresolved = json.loads((self.results / "timed.json").read_text())
             self.assertEqual({r["verdict"] for r in unresolved.values()}, {"needs-callgrind"})
@@ -799,12 +733,12 @@ class WitnessRun(unittest.TestCase):
             self.run_timed("dense", resolve=True)
             self.run_timed("dense", resolve=True)
             rows = list(map(json.loads, (self.results / "run.jsonl").read_text().splitlines()))
-            self.assertEqual(len([r for r in rows if r.get("event") == "quiet-wait"]), 1)
-            void, = [r for r in rows if r.get("status") == "void"]
-            self.assertEqual((void["calls"], void["elapsed_ns"]), (5, 500_000_000))
+            sample = next(r for r in rows if r.get("event") == "sample")
+            self.assertEqual((sample["status"], sample["calls"], sample["elapsed_ns"]),
+                             ("accepted", 5, 500_000_000))
             self.assertEqual(len(probes), 9)
             self.assertEqual(profiles, [(False, False), (True, False), (False, True), (True, True)])
-            self.assertEqual(len(timings), 41)
+            self.assertEqual(len(timings), 40)
             self.assertEqual({(a, w) for a, _, w in timings},
                              {(a, w) for a in ("a6", "a7") for w in (1, 6)})
             preflight = self.counts / "preflight.jsonl"
@@ -957,27 +891,21 @@ class WitnessRun(unittest.TestCase):
                 # The bare spelling is perf's form at lower paranoid levels.
                 event = "task-clock:u" if k == 1 else "task-clock"
                 stats.write_text(task_clock_text(ms, event))
-                if cmd[0] == "taskset":
-                    self.assertEqual(cmd[1:4], ["-c", "3", "perf"])
-                    return output
-                self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
-                return "clock: held=yes\n" + output
+                self.assertEqual(cmd[0].name, "bench-pin.sh")
+                self.assertEqual(cmd[1], "perf")
+                return output
             padded = "-" * d37.LAYOUT_PAD in str(argv[0])
             tip = d37.SIDE_DIRS["tip"] in argv[0].parts
             ir = 1600 if padded and tip and argv[1] == "ordered" else 1500
             stats.write_text(perf_count_text(500 + k * ir, 100 + 2 * k))
             return output
 
-        with (patch.object(subprocess, "check_output", run),
-              patch.object(os, "getloadavg", return_value=(0, 0, 0)),
-              patch.object(timed, "quiet", return_value=None)):
+        with patch.object(subprocess, "check_output", run):
             self.run_count(driver)
             self.run_timed(driver)
             timed_result = self.results
             self.results = self.root / "dry"
-            with patch.object(timed, "quiet", side_effect=AssertionError("dry run checked the gate")):
-                dry_summary = self.run_timed(driver, dry=True)
-        self.assertEqual((dry_summary["quiet_wait_seconds"], dry_summary["quiet_waits"]), (0, 0))
+            self.run_timed(driver, dry=True)
         self.assertTrue(json.loads((self.results / "run.jsonl").read_text().splitlines()[0])["dry"])
         self.assertFalse((self.results / "timed.json").exists())
         self.assertEqual(json.loads((self.results / "timed-dry.json").read_text()),
@@ -998,10 +926,10 @@ class WitnessRun(unittest.TestCase):
             result = json.loads((self.results / "timed.json").read_text())[row["unit"]]
             self.assertEqual((result["a6"], result["a7"], result["verdict"]), (2, 2, "block"))
 
-        # Outside the window, --locations re-decides the readings a window run recorded.
+        # --locations re-decides recorded readings without retiming.
         self.results = self.root / "split"
 
-        def split(args, wrapper, unit, fx, inputs, alignment, *rest):
+        def split(args, launcher, unit, fx, inputs, alignment, *rest):
             return dict(ratio=1.2 if alignment == 6 else 1.0, undecided=False)
 
         with (patch.object(timed, "measure", side_effect=split),
@@ -1015,11 +943,10 @@ class WitnessRun(unittest.TestCase):
         argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts,
                 "--driver", driver, "--locations", locations]
 
-        def decide_only(results=self.results):
+        def decide_only(*extra, results=self.results):
             argv[3] = results
             with (patch.object(timed, "measure", side_effect=AssertionError("retimed")),
-                  patch.object(sys, "argv", list(map(str, argv))),
-                  patch.dict(os.environ, GF2_BENCH_WINDOW="", GF2_CLOCK_UNHELD="1"),
+                  patch.object(sys, "argv", list(map(str, [*argv, *extra]))),
                   contextlib.redirect_stderr(io.StringIO()) as error):
                 try:
                     timed.main()
@@ -1034,9 +961,10 @@ class WitnessRun(unittest.TestCase):
         self.assertEqual((result["location"], result["verdict"]), ("kernel", "D-59"))
         appended = log.read_text().splitlines()[len(recorded):]
         self.assertEqual([json.loads(row)["event"] for row in appended], ["decision"])
-        self.assertIn("requires a held-clock benchmark window", decide_only(self.root / "none"))
+        self.assertIn("requires completed timings",
+                      decide_only("--resolve-splits", results=self.root / "none"))
         log.write_text("\n".join(recorded[:-1]) + "\n")
-        self.assertIn("lack a completed reading", decide_only())
+        self.assertIn("lack a completed reading", decide_only("--resolve-splits"))
 
     @contextlib.contextmanager
     def gfpn_fault_witness(self, fault_rate, invoked, *, faults_only=False, sample_calls=None):
@@ -1071,14 +999,13 @@ class WitnessRun(unittest.TestCase):
 
         with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
               patch.object(subprocess, "run", fixture),
-              patch.object(subprocess, "check_output", witness),
-              patch.object(os, "getloadavg", return_value=(0, 0, 0))):
+              patch.object(subprocess, "check_output", witness)):
             yield
 
     def assert_window(self, record, window):
         for rep in record["repetitions"]:
             for side, slope in rep.items():
-                if side not in ("load", "repetition"):
+                if side != "repetition":
                     self.assertEqual([slope[end]["size"] for end in ("short", "long")], window)
                     self.assertGreater(slope["long"]["calls"], slope["short"]["calls"])
 
@@ -1112,9 +1039,8 @@ class WitnessRun(unittest.TestCase):
                 self.assertEqual(refusal["unit"], affected["unit"])
                 self.assertEqual(refusal["window"], first)
                 last = refusal["repetitions"][-1]
-                self.assertEqual(last["load"], [0, 0])
                 self.assertTrue(any(pair["long"]["calls"] == pair["short"]["calls"]
-                                    for side, pair in last.items() if side != "load"))
+                                    for pair in last.values()))
 
     def test_common_window_distinguishes_equal_length_endpoints(self):
         self.witnesses()
@@ -1168,22 +1094,6 @@ class WitnessRun(unittest.TestCase):
         self.assertEqual(many["fixture"], one["fixture"])
         self.assert_window(many, windows[1])
 
-    def test_common_window_ignores_overloaded_repetition(self):
-        self.witnesses()
-        self.units.write_text("field/op/n1 one-core\n")
-        first = d37.GfpnCompare.windows[0]
-
-        def calls(workers, padded, side, rep, size):
-            return 1 if padded and rep == 0 else size
-
-        with (self.gfpn_fault_witness(lambda *args: 10, [], sample_calls=calls),
-              patch.object(os, "getloadavg", side_effect=[(v,) for v in (1, 24, 2, 3, 4, 5)]),
-              patch.object(count.time, "sleep")):
-            self.run_count()
-        _, one = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
-        self.assert_window(one, first)
-        self.assertEqual([rep["load"] for rep in one["repetitions"]], [[2, 3], [4, 5]])
-
     def test_common_window_keeps_metadata_errors_fatal(self):
         self.witnesses()
         original = d37.exec_record
@@ -1203,14 +1113,17 @@ class WitnessRun(unittest.TestCase):
     def test_common_window_rejects_environment_change_between_repetitions(self):
         self.witnesses()
         self.units.write_text("field/op/n1 one-core\n")
-        environments = iter(("first", "first", "other", "other"))
+        slope = count.slope
+        readings = []
 
-        def load():
-            os.environ["D37_TEST_CHANGE"] = next(environments)
-            return (0,)
+        def changing(*args, **kwargs):
+            # The first repetition takes five readings: both arms, the null and both padded arms.
+            os.environ["D37_TEST_CHANGE"] = "first" if len(readings) < 5 else "other"
+            readings.append(args)
+            return slope(*args, **kwargs)
 
         with (self.gfpn_fault_witness(lambda *args: 10, []),
-              patch.object(os, "getloadavg", load),
+              patch.object(count, "slope", changing),
               self.assertRaisesRegex(ValueError, "unequal witness exec")):
             self.run_count()
 
@@ -1337,7 +1250,7 @@ class WitnessRun(unittest.TestCase):
         log.write_text("".join(json.dumps(row, default=float) + "\n" for row in (header, one, many)))
         original = log.read_bytes()
 
-        def split(args, wrapper, unit, fx, inputs, alignment, *rest):
+        def split(args, launcher, unit, fx, inputs, alignment, *rest):
             return dict(ratio=1 if alignment == 6 else 1.02, undecided=False)
 
         with (patch.object(timed, "select_units", side_effect=lambda sample, *_: sample),
@@ -1370,7 +1283,6 @@ class WitnessRun(unittest.TestCase):
         supplement, = map(json.loads, log.read_bytes()[len(original):].splitlines())
         self.assertEqual(supplement["unit"], many["unit"])
         for rep in supplement["repetitions"]:
-            self.assertEqual(rep["load"], [0, 0])
             left = rep["layout"]["short"]["exec"]
             self.assertEqual(left, rep["layout_tip"]["short"]["exec"])
             short = many["repetitions"][0]["base"]["short"]["exec"]
@@ -1426,14 +1338,14 @@ class WitnessRun(unittest.TestCase):
                 stats.write_text(perf_count_text(ir * calls, faults * calls))
                 sample["calls"] = calls
                 return json.dumps(sample)
-            self.assertEqual(cmd[0].name, "ccx1-bench-flock.sh")
+            self.assertEqual(cmd[0].name, "bench-pin.sh")
             self.assertEqual(kwargs["env"]["GF2_CCX1_CPUS"], "7" if workers == 1 else "6-11")
             sample["ns_per_call"] = 100
             if alignment == "a6" and side == tip:
                 sample["ns_per_call"] = 102 if len(invoked) <= 10 else 104
                 if len(invoked) in (2, 12):
                     sample["ns_per_call"] = 130
-            return "clock: cpus=6-11 held=yes\n" + json.dumps(sample)
+            return json.dumps(sample)
 
         def profile(args, unit, fx, side, out, pad):
             return dict(calls=[50, 60, 700, 800], exec=dict(argv_bytes=100 + pad, path_bytes=[30 + pad]))
@@ -1441,7 +1353,6 @@ class WitnessRun(unittest.TestCase):
         with (patch.dict(os.environ, GF2_CCX1_CPUS="6-11"),
               patch.object(subprocess, "run", fixture),
               patch.object(subprocess, "check_output", witness),
-              patch.object(os, "getloadavg", return_value=(0, 0, 0)),
               patch.object(count, "callgrind", side_effect=profile) as cg):
             self.run_count()
             cg.assert_not_called()
@@ -1454,9 +1365,8 @@ class WitnessRun(unittest.TestCase):
             self.assertEqual(core["faults"]["verdict"], "rise")
             self.units.write_text("")
             invoked.clear()
-            with patch.object(timed, "quiet", return_value=None):
-                self.run_timed()
-                self.run_timed()
+            self.run_timed()
+            self.run_timed()
             cg.assert_not_called()
             results = json.loads((self.results / "timed.json").read_text())
             self.assertEqual(set(results), {twin["unit"], core["unit"]})
@@ -1502,7 +1412,6 @@ class WitnessRun(unittest.TestCase):
             self.counts = self.root / name
             with (patch.object(subprocess, "run", fixture),
                   patch.object(subprocess, "check_output", witness),
-                  patch.object(os, "getloadavg", return_value=(0, 0, 0)),
                   patch.object(count, "callgrind") as cg):
                 self.run_count()
             self.assertEqual(cg.call_count, 0)
@@ -1541,8 +1450,6 @@ class WitnessRun(unittest.TestCase):
                 for end in ("short", "long"):
                     window = str(row["base"][end]["size"])
                     for side, record in row.items():
-                        if side == "load":
-                            continue
                         padded = side in ("layout", "layout_tip")
                         self.assertEqual(record[end]["exec"]["argv_bytes"],
                                          min(lengths[padded, window]))

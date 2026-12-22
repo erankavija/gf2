@@ -26,7 +26,7 @@ procedural defect under the protocol does not count.
 
 Configurations are `w1-b1`, `w1-b8`, `p6-b8`, `p12-b8` and `l24-b8`, resolved
 by the `physical-cores-6`, `physical-cores-12` and `logical-cpus-24` sets,
-which need `--full-host`. Workload, NMS factor 0.75, cap 50, stopping, timed
+which need the full host. Workload, NMS factor 0.75, cap 50, stopping, timed
 prefix and timing boundary are those of `1362381c-ldpc-aff3ct-integration`.
 
 Cells pair the single-frame arm with QC and with AFF3CT at each configuration,
@@ -69,7 +69,7 @@ calibrated selector and needs no holdout.
 `55c3e433-adopted-vs-aff3ct` measures the gap of the named adopted route
 against AFF3CT, using the six cells, tuned arm, ratio direction and margins of
 `1362381c-ldpc-aff3ct-integration`, through a same-family pilot and freeze, and
-one confirmation only in an owner-armed window. The family has its own ledger:
+one owner-armed confirmation on a quiet host. The family has its own ledger:
 the earlier family's AFF3CT candidate holds that ledger's confirmation
 reservation. Tables project the runner summary of the
 `tuning-campaign-support` package.

@@ -2,8 +2,8 @@
 //! supply ordered manifests and validate the mathematical meaning of opaque
 //! case/result payloads. This layer validates identities, progress and
 //! durability. The binary owns OS process launch, concurrent pipe draining,
-//! process-tree reaping and independent flock observations: those observations
-//! are explicit inputs here, never inferred from a wrapper's exit alone.
+//! process-tree reaping and process-death observations: those observations
+//! are explicit inputs here, never inferred from a run's exit alone.
 
 use crate::journal::{
     atomic_write_new, CheckpointStore, CompletedUnit, ExecutionLog, JournalEvent, JournalRecord,
@@ -55,7 +55,7 @@ pub fn measurement_environment() -> BTreeMap<String, String> {
 pub const CHILD_TIMEOUT_SECONDS: u64 = 120;
 /// Maximum additional termination/reaping grace.
 pub const CHILD_KILL_GRACE_SECONDS: u64 = 5;
-/// Active budget of each independently locked session.
+/// Active budget of each session.
 pub const SESSION_BUDGET_SECONDS: u64 = 10_800;
 
 /// File name of every committed campaign declaration.
@@ -1208,7 +1208,7 @@ pub fn execution_with_progress(
     })
 }
 
-/// Proposed outcome, finalized only after truthful wrapper/release evidence.
+/// Proposed outcome, finalized only after truthful run-exit/release evidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionOutcome {
@@ -1227,13 +1227,11 @@ impl From<SessionOutcome> for TerminalState {
         }
     }
 }
-/// Actual inherited full-host lock observation supplied by the runner.
+/// The process that runs the session, as that process observes itself.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct LockEvidence {
-    pub lock_path: PathBuf,
+pub struct HolderEvidence {
     pub holder_pid: u32,
-    pub observation: Token,
 }
 /// Linux process identity that remains unambiguous after PID reuse or reboot.
 /// Mode claims persist this identity before work. Liveness observation belongs
@@ -1294,35 +1292,29 @@ pub struct WriterDeathEvidence {
     pub writer: ProcessIdentity,
     pub writer_dead: bool,
 }
-/// Recovery evidence for a prepared session that never recorded a lock hold.
+/// Recovery evidence for a prepared session that never recorded a run start.
 /// Writers must exactly match `SessionStore::writer_identities`, in that order.
-/// The caller independently observes every death and the canonical lock's
-/// availability. The immutable transition durably retains those observations.
+/// The caller independently observes every death. The immutable transition
+/// durably retains those observations.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct PrelockInterruptionEvidence {
+pub struct PrerunInterruptionEvidence {
     pub writers: Vec<WriterDeathEvidence>,
-    pub lock_path: PathBuf,
-    pub lock_available: bool,
     pub observed_utc: String,
     pub active_elapsed_censored: bool,
 }
-impl PrelockInterruptionEvidence {
+impl PrerunInterruptionEvidence {
     fn validate(&self) -> io::Result<()> {
-        absolute_path(&self.lock_path)?;
         if self.writers.is_empty()
-            || !self.lock_available
             || !self.active_elapsed_censored
             || self.observed_utc.trim().is_empty()
         {
-            return Err(invalid(
-                "prelock interruption lacks censored death/lock evidence",
-            ));
+            return Err(invalid("prerun interruption lacks censored death evidence"));
         }
         for writer in &self.writers {
             writer.writer.validate()?;
             if !writer.writer_dead {
-                return Err(invalid("prelock writer death is unobserved"));
+                return Err(invalid("prerun writer death is unobserved"));
             }
         }
         if self
@@ -1330,27 +1322,20 @@ impl PrelockInterruptionEvidence {
             .windows(2)
             .any(|pair| pair[0].writer >= pair[1].writer)
         {
-            return Err(invalid(
-                "prelock writer evidence is duplicated or unordered",
-            ));
+            return Err(invalid("prerun writer evidence is duplicated or unordered"));
         }
         Ok(())
     }
-    fn validate_claims(
-        &self,
-        descriptor: &SessionDescriptor,
-        writers: &[ProcessIdentity],
-    ) -> io::Result<()> {
+    fn validate_claims(&self, writers: &[ProcessIdentity]) -> io::Result<()> {
         self.validate()?;
-        if self.lock_path != descriptor.lock_path
-            || !self
-                .writers
-                .iter()
-                .map(|entry| &entry.writer)
-                .eq(writers.iter())
+        if !self
+            .writers
+            .iter()
+            .map(|entry| &entry.writer)
+            .eq(writers.iter())
         {
             return Err(invalid(
-                "prelock evidence differs from durable writer/lock claims",
+                "prerun evidence differs from durable writer claims",
             ));
         }
         Ok(())
@@ -1364,54 +1349,44 @@ pub struct WorkEvidence {
     pub all_descendants_reaped: bool,
     pub active_elapsed_ns: u64,
 }
-/// Observed wrapper termination. Exactly one of exit code or signal is present.
+/// Observed termination of the run process. Exactly one of exit code or signal is present.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct WrapperEvidence {
+pub struct RunExitEvidence {
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
 }
-impl WrapperEvidence {
+impl RunExitEvidence {
     fn validate(&self) -> io::Result<()> {
         if self.exit_code.is_some() == self.signal.is_some()
             || self.exit_code.is_some_and(|v| !(0..=255).contains(&v))
             || self.signal.is_some_and(|v| v <= 0)
         {
-            Err(invalid("invalid wrapper termination evidence"))
+            Err(invalid("invalid run termination evidence"))
         } else {
             Ok(())
         }
     }
 }
-/// Independent observation proving the prior hold has ended. PID death alone
-/// is insufficient; the finalizer must observe lock availability as well.
+/// Independent observation proving the prior run has ended: its holder and
+/// every descendant are dead.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct IndependentReleaseEvidence {
     pub holder_dead: bool,
     pub descendants_dead: bool,
-    pub lock_path: PathBuf,
     pub observed_utc: String,
-    pub lock_available: bool,
 }
 impl IndependentReleaseEvidence {
-    fn validate(&self, lock: &LockEvidence) -> io::Result<()> {
-        absolute_path(&self.lock_path)?;
-        if !self.holder_dead
-            || !self.descendants_dead
-            || !self.lock_available
-            || self.lock_path != lock.lock_path
-            || self.observed_utc.is_empty()
-        {
-            Err(invalid(
-                "release lacks independent lock and process-tree proof",
-            ))
+    fn validate(&self) -> io::Result<()> {
+        if !self.holder_dead || !self.descendants_dead || self.observed_utc.is_empty() {
+            Err(invalid("release lacks independent process-tree proof"))
         } else {
             Ok(())
         }
     }
 }
-/// Clean wrapper return or independent observation after an unclean return.
+/// Clean run return or independent observation after an unclean return.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum ReleaseEvidence {
@@ -1425,11 +1400,11 @@ pub enum ReleaseEvidence {
 #[serde(rename_all = "kebab-case")]
 pub enum SessionState {
     Prepared,
-    LockHeld,
+    RunStarted,
     WorkFinished,
-    WrapperReturned,
+    RunReturned,
     ReleaseUnobserved,
-    LockReleased,
+    Released,
     Interrupted,
     Terminal,
 }
@@ -1439,20 +1414,20 @@ pub enum SessionState {
 #[serde(deny_unknown_fields)]
 pub struct SessionLifecycle {
     state: SessionState,
-    lock: Option<LockEvidence>,
+    holder: Option<HolderEvidence>,
     work: Option<WorkEvidence>,
-    wrapper: Option<WrapperEvidence>,
+    run_exit: Option<RunExitEvidence>,
     release: Option<ReleaseEvidence>,
     outcome: Option<SessionOutcome>,
 }
 impl SessionLifecycle {
-    /// Initial state before a lock wrapper is invoked.
+    /// Initial state before the run process starts.
     pub fn prepared() -> Self {
         Self {
             state: SessionState::Prepared,
-            lock: None,
+            holder: None,
             work: None,
-            wrapper: None,
+            run_exit: None,
             release: None,
             outcome: None,
         }
@@ -1461,50 +1436,49 @@ impl SessionLifecycle {
     pub fn state(&self) -> SessionState {
         self.state
     }
-    /// Records inherited held-lock evidence once.
-    pub fn lock_held(&mut self, evidence: LockEvidence) -> io::Result<()> {
+    /// Records the run's holder once.
+    pub fn run_started(&mut self, evidence: HolderEvidence) -> io::Result<()> {
         if self.state != SessionState::Prepared || evidence.holder_pid == 0 {
-            return Err(invalid("illegal LockHeld transition"));
+            return Err(invalid("illegal RunStarted transition"));
         }
-        absolute_path(&evidence.lock_path)?;
-        self.lock = Some(evidence);
-        self.state = SessionState::LockHeld;
+        self.holder = Some(evidence);
+        self.state = SessionState::RunStarted;
         Ok(())
     }
-    /// Ends work while still inside the wrapper; cannot publish a terminal.
+    /// Ends work inside the run process; cannot publish a terminal.
     pub fn work_finished(&mut self, evidence: WorkEvidence) -> io::Result<()> {
-        if self.state != SessionState::LockHeld
+        if self.state != SessionState::RunStarted
             || !evidence.all_descendants_reaped
             || evidence.active_elapsed_ns == 0
         {
             return Err(invalid(
-                "WorkFinished requires held lock and reaped descendants",
+                "WorkFinished requires a started run and reaped descendants",
             ));
         }
         self.work = Some(evidence);
         self.state = SessionState::WorkFinished;
         Ok(())
     }
-    /// Records observed wrapper return, including failures before LockHeld.
-    pub fn wrapper_returned(&mut self, evidence: WrapperEvidence) -> io::Result<()> {
+    /// Records the run's observed return, including failures before RunStarted.
+    pub fn run_returned(&mut self, evidence: RunExitEvidence) -> io::Result<()> {
         if !matches!(
             self.state,
-            SessionState::Prepared | SessionState::LockHeld | SessionState::WorkFinished
+            SessionState::Prepared | SessionState::RunStarted | SessionState::WorkFinished
         ) {
-            return Err(invalid("illegal WrapperReturned transition"));
+            return Err(invalid("illegal RunReturned transition"));
         }
         evidence.validate()?;
-        self.wrapper = Some(evidence);
-        self.state = SessionState::WrapperReturned;
+        self.run_exit = Some(evidence);
+        self.state = SessionState::RunReturned;
         Ok(())
     }
     /// Preserves a nonterminal unproven release. No resume or publication is
-    /// legal until an independent observation establishes that hold's end.
+    /// legal until an independent observation establishes that run's end.
     pub fn release_unobserved(&mut self) -> io::Result<()> {
         if !matches!(
             self.state,
-            SessionState::WrapperReturned | SessionState::LockHeld | SessionState::WorkFinished
-        ) || self.lock.is_none()
+            SessionState::RunReturned | SessionState::RunStarted | SessionState::WorkFinished
+        ) || self.holder.is_none()
         {
             return Err(invalid("illegal release-unobserved transition"));
         }
@@ -1512,39 +1486,38 @@ impl SessionLifecycle {
         Ok(())
     }
     /// Records actual release. Independent proof also permits recovery after
-    /// process death without fabricating a historical wrapper-return event.
+    /// process death without fabricating a historical run-return event.
     pub fn observe_release(&mut self, evidence: ReleaseEvidence) -> io::Result<()> {
         if !matches!(
             self.state,
-            SessionState::WrapperReturned
+            SessionState::RunReturned
                 | SessionState::ReleaseUnobserved
-                | SessionState::LockHeld
+                | SessionState::RunStarted
                 | SessionState::WorkFinished
         ) {
-            return Err(invalid("illegal LockRelease transition"));
+            return Err(invalid("illegal Release transition"));
         }
-        let lock = self
-            .lock
-            .as_ref()
-            .ok_or_else(|| invalid("cannot release a hold that never started"))?;
+        if self.holder.is_none() {
+            return Err(invalid("cannot release a run that never started"));
+        }
         match &evidence {
             ReleaseEvidence::CleanReaped => {
-                if self.wrapper.is_none()
+                if self.run_exit.is_none()
                     || self.work.as_ref().is_none_or(|w| !w.all_descendants_reaped)
                 {
-                    return Err(invalid("clean release requires work and wrapper return"));
+                    return Err(invalid("clean release requires work and run return"));
                 }
             }
-            ReleaseEvidence::Independent { evidence } => evidence.validate(lock)?,
+            ReleaseEvidence::Independent { evidence } => evidence.validate()?,
         }
         self.release = Some(evidence);
-        self.state = SessionState::LockReleased;
+        self.state = SessionState::Released;
         Ok(())
     }
     /// Closes an interrupted session after independently observed release,
     /// retaining a censored active duration instead of fabricating an end time.
     pub fn interrupted(&mut self, active_elapsed_censored: bool) -> io::Result<()> {
-        if self.state != SessionState::LockReleased
+        if self.state != SessionState::Released
             || !active_elapsed_censored
             || !matches!(self.release, Some(ReleaseEvidence::Independent { .. }))
         {
@@ -1557,20 +1530,17 @@ impl SessionLifecycle {
     }
 
     /// Closes only an unstarted prepared session after independent writer-death
-    /// and lock-availability observations. No wrapper return or release is made.
+    /// observations. No run return or release is made.
     /// The store additionally binds all writers to its immutable mode claims.
-    pub fn prelock_interrupted(
-        &mut self,
-        evidence: &PrelockInterruptionEvidence,
-    ) -> io::Result<()> {
+    pub fn prerun_interrupted(&mut self, evidence: &PrerunInterruptionEvidence) -> io::Result<()> {
         if self.state != SessionState::Prepared
-            || self.lock.is_some()
+            || self.holder.is_some()
             || self.work.is_some()
-            || self.wrapper.is_some()
+            || self.run_exit.is_some()
             || self.release.is_some()
         {
             return Err(invalid(
-                "prelock interruption requires an untouched Prepared state",
+                "prerun interruption requires an untouched Prepared state",
             ));
         }
         evidence.validate()?;
@@ -1578,18 +1548,18 @@ impl SessionLifecycle {
         Ok(())
     }
 
-    /// Finalizes only a release-observed session, or a failed wrapper that
-    /// never acquired the lock. Complete requires matching successful work
-    /// and wrapper exit, so an interrupted run cannot manufacture success.
+    /// Finalizes only a release-observed session, or a failed run that never
+    /// recorded its start. Complete requires matching successful work and
+    /// run exit, so an interrupted run cannot manufacture success.
     pub fn terminal(&mut self, outcome: SessionOutcome) -> io::Result<()> {
-        let prelock_failure = self.state == SessionState::WrapperReturned
-            && self.lock.is_none()
+        let prerun_failure = self.state == SessionState::RunReturned
+            && self.holder.is_none()
             && outcome == SessionOutcome::Failed
             && self
-                .wrapper
+                .run_exit
                 .as_ref()
                 .is_some_and(|w| w.exit_code != Some(0));
-        if self.state != SessionState::LockReleased && !prelock_failure {
+        if self.state != SessionState::Released && !prerun_failure {
             return Err(invalid("terminal before observed release"));
         }
         if let Some(work) = &self.work {
@@ -1601,9 +1571,12 @@ impl SessionLifecycle {
             return Err(invalid("unclean run cannot claim clean terminal"));
         }
         if outcome == SessionOutcome::Complete
-            && self.wrapper.as_ref().is_none_or(|w| w.exit_code != Some(0))
+            && self
+                .run_exit
+                .as_ref()
+                .is_none_or(|w| w.exit_code != Some(0))
         {
-            return Err(invalid("complete contradicts wrapper exit"));
+            return Err(invalid("complete contradicts run exit"));
         }
         self.outcome = Some(outcome);
         self.state = SessionState::Terminal;
@@ -1631,14 +1604,12 @@ pub struct SessionDescriptor {
     pub channels: SessionChannels,
     pub identity: ResumeIdentity,
     pub counts: DeclaredCounts,
-    pub lock_path: PathBuf,
 }
 impl SessionDescriptor {
     /// Validates immutable identity and the fixed active budget contract.
     pub fn validate(&self) -> io::Result<()> {
         self.preparer.validate()?;
         self.channels.validate()?;
-        absolute_path(&self.lock_path)?;
         if self.schema != LIFECYCLE_SCHEMA
             || self.identity.lifecycle_schema != LIFECYCLE_SCHEMA
             || self.identity.feature_contract != FEATURE_CONTRACT
@@ -1699,17 +1670,17 @@ fn session_writer_identities(
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "transition", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum SessionTransition {
-    LockHeld {
-        evidence: LockEvidence,
+    RunStarted {
+        evidence: HolderEvidence,
     },
     WorkFinished {
         evidence: WorkEvidence,
     },
-    WrapperReturned {
-        evidence: WrapperEvidence,
+    RunReturned {
+        evidence: RunExitEvidence,
     },
     ReleaseUnobserved,
-    LockRelease {
+    Release {
         evidence: ReleaseEvidence,
     },
     Terminal {
@@ -1718,34 +1689,34 @@ pub enum SessionTransition {
     Interrupted {
         active_elapsed_censored: bool,
     },
-    PrelockInterrupted {
-        evidence: PrelockInterruptionEvidence,
+    PrerunInterrupted {
+        evidence: PrerunInterruptionEvidence,
     },
 }
 impl SessionTransition {
     fn apply(&self, lifecycle: &mut SessionLifecycle) -> io::Result<()> {
         match self {
-            Self::LockHeld { evidence } => lifecycle.lock_held(evidence.clone()),
+            Self::RunStarted { evidence } => lifecycle.run_started(evidence.clone()),
             Self::WorkFinished { evidence } => lifecycle.work_finished(evidence.clone()),
-            Self::WrapperReturned { evidence } => lifecycle.wrapper_returned(evidence.clone()),
+            Self::RunReturned { evidence } => lifecycle.run_returned(evidence.clone()),
             Self::ReleaseUnobserved => lifecycle.release_unobserved(),
-            Self::LockRelease { evidence } => lifecycle.observe_release(evidence.clone()),
+            Self::Release { evidence } => lifecycle.observe_release(evidence.clone()),
             Self::Terminal { outcome } => lifecycle.terminal(*outcome),
             Self::Interrupted {
                 active_elapsed_censored,
             } => lifecycle.interrupted(*active_elapsed_censored),
-            Self::PrelockInterrupted { evidence } => lifecycle.prelock_interrupted(evidence),
+            Self::PrerunInterrupted { evidence } => lifecycle.prerun_interrupted(evidence),
         }
     }
     fn event(&self) -> JournalEvent {
         match self {
-            Self::LockHeld { .. } => JournalEvent::LockHold,
+            Self::RunStarted { .. } => JournalEvent::RunStart,
             Self::WorkFinished { .. } => JournalEvent::WorkFinished,
-            Self::WrapperReturned { .. } => JournalEvent::WrapperReturned,
+            Self::RunReturned { .. } => JournalEvent::RunReturned,
             Self::ReleaseUnobserved => JournalEvent::ReleaseUnobserved,
-            Self::LockRelease { .. } => JournalEvent::LockRelease,
+            Self::Release { .. } => JournalEvent::Release,
             Self::Terminal { outcome } => TerminalState::from(*outcome).into(),
-            Self::Interrupted { .. } | Self::PrelockInterrupted { .. } => JournalEvent::Interrupted,
+            Self::Interrupted { .. } | Self::PrerunInterrupted { .. } => JournalEvent::Interrupted,
         }
     }
 }
@@ -1761,7 +1732,7 @@ struct TransitionRecord {
 /// The OS lock is held for this value's lifetime; a durable active-session
 /// claim remains between modes and after process death. Recovery must reopen
 /// that exact descriptor and establish release, or independently prove a
-/// prepared session's writer deaths and lock availability, before retirement.
+/// prepared session's writer deaths, before retirement.
 pub struct SessionStore {
     _writer: File,
     stage: PathBuf,
@@ -1792,7 +1763,6 @@ struct PreparationIntent {
     session_id: Token,
     preparer: ProcessIdentity,
     channels: SessionChannels,
-    lock_path: PathBuf,
     identity_inputs: CanonicalJson,
     journal: PreparationJournal,
 }
@@ -1800,7 +1770,6 @@ impl PreparationIntent {
     fn validate(&self) -> io::Result<()> {
         self.channels.validate()?;
         self.preparer.validate()?;
-        absolute_path(&self.lock_path)?;
         if self.schema != "tuning-campaign-preparation-v1" {
             return Err(invalid("preparation schema mismatch"));
         }
@@ -1824,7 +1793,6 @@ impl PreparationIntent {
                 if previous.campaign_id != self.campaign_id
                     || previous.session_id == self.session_id
                     || previous.channels != self.channels
-                    || previous.lock_path != self.lock_path
                 {
                     return Err(invalid("preparation prior-session identity mismatch"));
                 }
@@ -1976,11 +1944,9 @@ impl PreparationStore {
         channels: SessionChannels,
         campaign_id: Token,
         session_id: Token,
-        lock_path: PathBuf,
         identity_inputs: CanonicalJson,
     ) -> io::Result<Self> {
         channels.validate()?;
-        absolute_path(&lock_path)?;
         let writer = SessionStore::writer(&channels.stage)?;
         let root = channels
             .stage
@@ -1991,7 +1957,6 @@ impl PreparationStore {
             if intent.channels != channels
                 || intent.campaign_id != campaign_id
                 || intent.session_id != session_id
-                || intent.lock_path != lock_path
                 || intent.identity_inputs != identity_inputs
             {
                 return Err(invalid("preparation retry identity changed"));
@@ -2042,7 +2007,6 @@ impl PreparationStore {
                 session_id,
                 preparer: ProcessIdentity::current()?,
                 channels,
-                lock_path,
                 identity_inputs,
                 journal,
             }
@@ -2131,7 +2095,6 @@ impl PreparationStore {
         if descriptor.campaign_id != self.intent.campaign_id
             || descriptor.session_id != self.intent.session_id
             || descriptor.channels != self.intent.channels
-            || descriptor.lock_path != self.intent.lock_path
             || descriptor.preparer != self.intent.preparer
             || log.campaign_id() != self.campaign_id().as_str()
             || log.session_id() != self.session_id().as_str()
@@ -2508,7 +2471,7 @@ impl SessionStore {
                 if !matches!(
                     record.transition,
                     SessionTransition::ReleaseUnobserved
-                        | SessionTransition::LockRelease {
+                        | SessionTransition::Release {
                             evidence: ReleaseEvidence::Independent { .. }
                         }
                         | SessionTransition::Terminal {
@@ -2517,32 +2480,25 @@ impl SessionStore {
                         | SessionTransition::Interrupted {
                             active_elapsed_censored: true
                         }
-                        | SessionTransition::PrelockInterrupted { .. }
+                        | SessionTransition::PrerunInterrupted { .. }
                 ) {
                     return Err(invalid("invalid persisted recovery transition"));
                 }
             } else {
                 let claim = match record.transition {
-                    SessionTransition::LockHeld { .. } | SessionTransition::WorkFinished { .. } => {
-                        "run-session.json"
-                    }
+                    SessionTransition::RunStarted { .. }
+                    | SessionTransition::WorkFinished { .. } => "run-session.json",
                     _ => "finalize-session.json",
                 };
                 if !root.join(claim).try_exists()? {
                     return Err(invalid("transition lacks consumed mode descriptor"));
                 }
             }
-            if let SessionTransition::LockHeld { evidence } = &record.transition {
-                if evidence.lock_path != expected.lock_path {
-                    return Err(invalid("persisted held-lock path mismatch"));
-                }
-            }
-            if let SessionTransition::PrelockInterrupted { evidence } = &record.transition {
+            if let SessionTransition::PrerunInterrupted { evidence } = &record.transition {
                 if !record.recovery {
-                    return Err(invalid("prelock interruption must be recovery"));
+                    return Err(invalid("prerun interruption must be recovery"));
                 }
-                evidence
-                    .validate_claims(&expected, &session_writer_identities(&root, &expected)?)?;
+                evidence.validate_claims(&session_writer_identities(&root, &expected)?)?;
             }
             record.transition.apply(&mut lifecycle)?;
             transitions.push(record);
@@ -2560,7 +2516,7 @@ impl SessionStore {
     }
     /// Repairs a torn journal in this same claimed session, then projects
     /// immutable transitions. Recovery closure requires independently observed
-    /// release or a proven prelock interruption; no replacement session opens.
+    /// release or a proven prerun interruption; no replacement session opens.
     pub fn repair_log(&self) -> io::Result<ExecutionLog> {
         let mut log = ExecutionLog::repair_active(
             &self.descriptor.channels.execution_log,
@@ -2580,14 +2536,14 @@ impl SessionStore {
         &self.descriptor
     }
     /// Distinct durably declared preparer/mode writers, in canonical order.
-    /// The recovery driver must observe death for each before a prelock abort;
+    /// The recovery driver must observe death for each before a prerun abort;
     /// successful exclusive writer locking alone does not establish death.
     pub fn writer_identities(&self) -> io::Result<Vec<ProcessIdentity>> {
         session_writer_identities(&self.root, &self.descriptor)
     }
     /// Prints and flushes the canonical path, then durably records preparation.
     /// The prepare-mode caller invokes this before handing the descriptor to
-    /// the lock wrapper; repeated calls never duplicate prepared evidence.
+    /// the run process; repeated calls never duplicate prepared evidence.
     pub fn announce_prepared(
         &self,
         log: &mut ExecutionLog,
@@ -2613,7 +2569,7 @@ impl SessionStore {
                 "finalize-session.json",
                 matches!(
                     self.lifecycle.state,
-                    SessionState::Prepared | SessionState::LockHeld | SessionState::WorkFinished
+                    SessionState::Prepared | SessionState::RunStarted | SessionState::WorkFinished
                 ),
             ),
         };
@@ -2644,13 +2600,11 @@ impl SessionStore {
         log: &mut ExecutionLog,
         transition: SessionTransition,
     ) -> io::Result<()> {
-        if matches!(transition, SessionTransition::PrelockInterrupted { .. }) {
-            return Err(invalid(
-                "prelock interruption requires independent recovery",
-            ));
+        if matches!(transition, SessionTransition::PrerunInterrupted { .. }) {
+            return Err(invalid("prerun interruption requires independent recovery"));
         }
         let expected = match transition {
-            SessionTransition::LockHeld { .. } | SessionTransition::WorkFinished { .. } => {
+            SessionTransition::RunStarted { .. } | SessionTransition::WorkFinished { .. } => {
                 SessionMode::RunSession
             }
             _ => SessionMode::FinalizeSession,
@@ -2664,8 +2618,8 @@ impl SessionStore {
     }
 
     /// Records independently observed recovery after a killed mode. This
-    /// never repeats a run or fabricates WorkFinished/WrapperReturned. Only
-    /// unobserved release, independently proven release, censored prelock
+    /// never repeats a run or fabricates WorkFinished/RunReturned. Only
+    /// unobserved release, independently proven release, censored prerun
     /// interruption and failed closure are allowed; mode claims stay consumed.
     pub fn recover_transition(
         &mut self,
@@ -2675,7 +2629,7 @@ impl SessionStore {
         if !matches!(
             transition,
             SessionTransition::ReleaseUnobserved
-                | SessionTransition::LockRelease {
+                | SessionTransition::Release {
                     evidence: ReleaseEvidence::Independent { .. }
                 }
                 | SessionTransition::Terminal {
@@ -2684,7 +2638,7 @@ impl SessionStore {
                 | SessionTransition::Interrupted {
                     active_elapsed_censored: true
                 }
-                | SessionTransition::PrelockInterrupted { .. }
+                | SessionTransition::PrerunInterrupted { .. }
         ) {
             return Err(invalid("illegal recovery transition"));
         }
@@ -2700,18 +2654,13 @@ impl SessionStore {
         self.reconcile_journal(log)?;
         let mut next = self.lifecycle.clone();
         transition.apply(&mut next)?;
-        if let SessionTransition::PrelockInterrupted { evidence } = &transition {
-            evidence.validate_claims(&self.descriptor, &self.writer_identities()?)?;
+        if let SessionTransition::PrerunInterrupted { evidence } = &transition {
+            evidence.validate_claims(&self.writer_identities()?)?;
             let records = ExecutionLog::validate_prefix(
                 &log.validated_synced_prefix()?,
                 self.descriptor.campaign_id.as_str(),
             )?;
-            crate::journal::validate_prelock_prefix(&records, self.descriptor.session_id.as_str())?;
-        }
-        if let SessionTransition::LockHeld { evidence } = &transition {
-            if evidence.lock_path != self.descriptor.lock_path {
-                return Err(invalid("held lock path differs from descriptor"));
-            }
+            crate::journal::validate_prerun_prefix(&records, self.descriptor.session_id.as_str())?;
         }
         let record = TransitionRecord {
             descriptor_sha256: self.digest.clone(),
@@ -2834,8 +2783,8 @@ impl SessionStore {
                         serde_json::to_value(transition).map_err(wire_error)?,
                     )?;
                 }
-                SessionTransition::PrelockInterrupted { .. } => {
-                    log.interrupted_before_lock(
+                SessionTransition::PrerunInterrupted { .. } => {
+                    log.interrupted_before_run(
                         serde_json::to_value(transition).map_err(wire_error)?,
                     )?;
                 }
@@ -4947,7 +4896,6 @@ mod publication_tests {
                 host_identity: "host".into(),
             },
             counts: DeclaredCounts::for_cells(1).unwrap(),
-            lock_path: "/tmp/campaign.lock".into(),
         }
     }
     fn intent(
@@ -4984,8 +4932,8 @@ mod publication_tests {
         )
     }
 
-    fn prelock_evidence(store: &SessionStore) -> PrelockInterruptionEvidence {
-        PrelockInterruptionEvidence {
+    fn prerun_evidence(store: &SessionStore) -> PrerunInterruptionEvidence {
+        PrerunInterruptionEvidence {
             writers: store
                 .writer_identities()
                 .unwrap()
@@ -4995,8 +4943,6 @@ mod publication_tests {
                     writer_dead: true,
                 })
                 .collect(),
-            lock_path: store.descriptor.lock_path.clone(),
-            lock_available: true,
             observed_utc: "2026-09-05T00:00:00Z".into(),
             active_elapsed_censored: true,
         }
@@ -5007,7 +4953,6 @@ mod publication_tests {
             SessionChannels::for_stage(stage).unwrap(),
             Token::new("campaign").unwrap(),
             Token::new(session).unwrap(),
-            "/tmp/campaign.lock".into(),
             CanonicalJson::new("{\"source\":\"fixed\"}").unwrap(),
         )
         .unwrap()
@@ -5029,9 +4974,9 @@ mod publication_tests {
         let (mut store, _) = preparation
             .finish(expected, preparation_config(stage), &mut log)
             .unwrap();
-        let evidence = prelock_evidence(&store);
+        let evidence = prerun_evidence(&store);
         store
-            .recover_transition(&mut log, SessionTransition::PrelockInterrupted { evidence })
+            .recover_transition(&mut log, SessionTransition::PrerunInterrupted { evidence })
             .unwrap();
         let checksum = store.write_checksum(&mut log, vec![]).unwrap();
         (store, log, checksum)
@@ -5060,7 +5005,6 @@ mod publication_tests {
                 channels.clone(),
                 Token::new("campaign").unwrap(),
                 session.clone(),
-                "/tmp/campaign.lock".into(),
                 inputs,
             )
         };
@@ -5339,9 +5283,7 @@ mod publication_tests {
             );
             assert!(records.iter().all(|record| !matches!(
                 record.event,
-                JournalEvent::Interrupted
-                    | JournalEvent::WrapperReturned
-                    | JournalEvent::LockRelease
+                JournalEvent::Interrupted | JournalEvent::RunReturned | JournalEvent::Release
             )));
             assert!(!tmp.path().join("active-preparation.json").exists());
             drop(store);
@@ -5363,9 +5305,9 @@ mod publication_tests {
             let (mut store, _) = preparation
                 .finish(expected, config.clone(), &mut log)
                 .unwrap();
-            let evidence = prelock_evidence(&store);
+            let evidence = prerun_evidence(&store);
             store
-                .recover_transition(&mut log, SessionTransition::PrelockInterrupted { evidence })
+                .recover_transition(&mut log, SessionTransition::PrerunInterrupted { evidence })
                 .unwrap();
             let checksum = store.write_checksum(&mut log, vec![]).unwrap();
             store.retire(&mut log, &checksum).unwrap();
@@ -5468,7 +5410,6 @@ mod publication_tests {
                 SessionChannels::for_stage(tmp.path()).unwrap(),
                 Token::new("campaign").unwrap(),
                 Token::new("session").unwrap(),
-                "/tmp/campaign.lock".into(),
                 CanonicalJson::new("{\"source\":\"changed\"}").unwrap()
             )
             .is_err());
@@ -5556,7 +5497,7 @@ mod publication_tests {
     }
 
     #[test]
-    fn prelock_interruption_checksum_and_retirement_recover_every_publication_gap() {
+    fn prerun_interruption_checksum_and_retirement_recover_every_publication_gap() {
         for boundary in 0..11 {
             let tmp = scratch("session-publication");
             let expected = descriptor(tmp.path());
@@ -5567,8 +5508,8 @@ mod publication_tests {
             let mut store = SessionStore::prepare(expected.clone()).unwrap();
             store.announce_prepared(&mut log, &mut Vec::new()).unwrap();
             store.consume_mode(SessionMode::RunSession).unwrap();
-            let transition = SessionTransition::PrelockInterrupted {
-                evidence: prelock_evidence(&store),
+            let transition = SessionTransition::PrerunInterrupted {
+                evidence: prerun_evidence(&store),
             };
             if boundary >= 5 {
                 store
@@ -5666,7 +5607,7 @@ mod publication_tests {
             );
             assert!(records.iter().all(|record| !matches!(
                 record.event,
-                JournalEvent::LockHold | JournalEvent::LockRelease | JournalEvent::WrapperReturned
+                JournalEvent::RunStart | JournalEvent::Release | JournalEvent::RunReturned
             )));
             let checksum = store.write_checksum(&mut log, vec![]).unwrap();
             assert_eq!(checksum, store.write_checksum(&mut log, vec![]).unwrap());
@@ -5693,7 +5634,7 @@ mod publication_tests {
     }
 
     #[test]
-    fn prelock_evidence_binds_every_distinct_mode_writer_and_replay_checks_mutation() {
+    fn prerun_evidence_binds_every_distinct_mode_writer_and_replay_checks_mutation() {
         let tmp = scratch("session-publication");
         let expected = descriptor(tmp.path());
         let root = root(&expected);
@@ -5711,20 +5652,20 @@ mod publication_tests {
         };
         fs::write(root.join("run-session.json"), bytes(&claim).unwrap()).unwrap();
         let mut store = SessionStore::reopen(expected.clone()).unwrap();
-        let proof = prelock_evidence(&store);
+        let proof = prerun_evidence(&store);
         assert_eq!(proof.writers.len(), 2);
         let mut missing = proof.clone();
         missing.writers.pop();
         assert!(store
             .recover_transition(
                 &mut log,
-                SessionTransition::PrelockInterrupted { evidence: missing }
+                SessionTransition::PrerunInterrupted { evidence: missing }
             )
             .is_err());
         store
             .recover_transition(
                 &mut log,
-                SessionTransition::PrelockInterrupted { evidence: proof },
+                SessionTransition::PrerunInterrupted { evidence: proof },
             )
             .unwrap();
         drop(store);
@@ -5865,12 +5806,8 @@ mod publication_tests {
         store
             .transition(
                 &mut log,
-                SessionTransition::LockHeld {
-                    evidence: LockEvidence {
-                        lock_path: expected.lock_path.clone(),
-                        holder_pid: 123,
-                        observation: Token::new("inherited").unwrap(),
-                    },
+                SessionTransition::RunStarted {
+                    evidence: HolderEvidence { holder_pid: 123 },
                 },
             )
             .unwrap();
@@ -5985,26 +5922,20 @@ mod publication_tests {
         store
             .transition(
                 &mut log,
-                SessionTransition::LockHeld {
-                    evidence: LockEvidence {
-                        lock_path: expected.lock_path.clone(),
-                        holder_pid: 123,
-                        observation: Token::new("inherited").unwrap(),
-                    },
+                SessionTransition::RunStarted {
+                    evidence: HolderEvidence { holder_pid: 123 },
                 },
             )
             .unwrap();
         store
             .recover_transition(
                 &mut log,
-                SessionTransition::LockRelease {
+                SessionTransition::Release {
                     evidence: ReleaseEvidence::Independent {
                         evidence: IndependentReleaseEvidence {
                             holder_dead: true,
                             descendants_dead: true,
-                            lock_path: expected.lock_path.clone(),
                             observed_utc: "2026-09-05T00:00:00Z".into(),
-                            lock_available: true,
                         },
                     },
                 },
@@ -6041,9 +5972,11 @@ mod publication_tests {
                 .count(),
             1
         );
-        assert!(records
-            .iter()
-            .all(|r| r.event != JournalEvent::WorkFinished
-                && r.event != JournalEvent::WrapperReturned));
+        assert!(
+            records
+                .iter()
+                .all(|r| r.event != JournalEvent::WorkFinished
+                    && r.event != JournalEvent::RunReturned)
+        );
     }
 }

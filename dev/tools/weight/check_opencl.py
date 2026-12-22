@@ -1,4 +1,4 @@
-"""Run a binary fixture indication under the GPU lock, passing the full worker command."""
+"""Run a binary fixture indication, passing the full worker command."""
 
 import json
 import subprocess

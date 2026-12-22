@@ -22,8 +22,8 @@ The direct calls omit the routing compare of `kernels::ops`, so a cell
 measures the kernel the routing chooses between. [`compare.sh`](compare.sh)
 builds one binary, checks through `check <arm>` that every cell of each arm
 runs that arm's kernel, and times the cells on one pinned core with the arms
-alternating over eight rounds in ABBA order. Inside a benchmark window it
-runs under `dev/scripts/ccx1-bench-flock.sh`; `--dry-run` is a two-round
-harness check. It writes a CSV of cells and a Markdown summary, with harness,
+alternating over eight rounds in ABBA order. `--window` labels the output a
+window result, which needs a quiet host the caller arranges; `--dry-run` is a
+two-round harness check. It writes a CSV of cells and a Markdown summary, with harness,
 configuration, fixture seeds, host, per-cell kernels and commit, outside the
 tracked tree.

@@ -1,6 +1,3 @@
-# A wrapper script holds the host-wide GPU lock (scripts/nextest-gpu-lock.sh).
-experimental = ["wrapper-scripts"]
-
 [profile.default]
 slow-timeout = { period = "10s", terminate-after = 1 }
 
@@ -53,9 +50,10 @@ slow-timeout = { period = "20s", terminate-after = 1 }
 # Device-opening workspace tests, ignored tests included, join `gpu-serial`.
 # Scheduling only — no per-test timeout changes.
 #
-# Every workspace profile inherits the group and `gpu-lock` wrapper below.
+# Every workspace profile inherits the group below, which orders the tests of
+# one run. Two runs that open the device at once are the host's to prevent.
 # The standalone gf2-kernels-hip workspace has its own .config/nextest.toml
-# using the same wrapper and host-wide flock. `cargo test` takes no lock.
+# with the same group.
 #
 # `slow-serial` is the nightly analogue for CPU-bound heavy tests (see
 # [profile.slow] below): each wants the whole machine, and nextest's default
@@ -64,40 +62,6 @@ slow-timeout = { period = "20s", terminate-after = 1 }
 [test-groups]
 gpu-serial = { max-threads = 1 }
 slow-serial = { max-threads = 1 }
-
-[scripts.wrapper.gpu-lock]
-command = { command-line = "scripts/nextest-gpu-lock.sh", relative-to = "workspace-root" }
-# The lock is taken before a target runner, such as a jobserver token pool, runs.
-target-runner = "within-wrapper"
-
-# Script filters reject `group()`, so this filter repeats the `gpu-serial`
-# override's filter below verbatim; scripts/check-gpu-lock-filter.py fails when
-# they differ.
-[[profile.default.scripts]]
-filter = '''
-    (package(gf2-sim) and (
-        binary(hybrid_resume) or binary(executor_oom_fallback_run) or binary(hybrid_scheduler)
-        or binary(stage_driven_byte_identity) or binary(gpu_byte_identity)
-        or binary(gpu_ldpc_byte_identity) or binary(gpu_demap_byte_identity)
-        or binary(gpu_nr_5g_byte_identity) or binary(dvb_t2_regression)
-        or binary(gpu_bch_syndrome_byte_identity)
-    ))
-    or (package(gf2-algebra) and (
-        binary(gpu_dispatcher) or binary(gpu_hidden_device) or binary(permanent_f3)
-        or binary(permanent_f5) or binary(permanent_f7) or binary(permanent_f7_no_device)
-    ))
-    or (package(gf2-coding) and (
-        binary(gpu_cpu_crosscheck) or binary(gpu_gray_qam_demapper) or binary(gpu_ldpc_min_sum)
-        or binary(throughput_bench)
-    ))
-    or (package(gf2-sim) and kind(lib) and test(/^gpu::/))
-    or (package(gf2-sim) and binary(dag_topology) and test(/^gpu::/))
-    or (package(gf2-coding) and kind(lib) and test(/::gpu::/))
-    or (package(permanent-statistics) and (
-        binary(campaign_bins) or binary(campaign_determinism) or binary(campaign_validation)
-    ))
-'''
-run-wrapper = 'gpu-lock'
 
 # Thread budget for the fast tier. `.cargo/config.toml` sets RAYON_NUM_THREADS
 # to 4 to bound each test process's pool, and the override below reserves the
@@ -111,18 +75,6 @@ run-wrapper = 'gpu-lock'
 # nproc test binaries each opening an nproc-wide rayon pool, which is what the
 # gpu-serial group and the 20 s CPU-smoke overrides above were sized against.
 # Those two remain in force; re-measure before narrowing either.
-#
-# On a host whose cargo wrapper provides a jobserver token pool, `cargo nextest
-# run` builds its tests under the pool, then holds one grant of tokens for the
-# whole test run, up to its test-thread count (`-j`, else
-# `NEXTEST_TEST_THREADS`, else the CPUs available to it). Unless `-j` names the
-# count, a smaller grant becomes the test-thread count, within which nextest
-# weights each test by its `threads-required`; a run started while the pool is
-# busy keeps its smaller grant to the end. Host-wide runnable workers are thus
-# bounded by C + R: C the pool size and R the number of concurrent Cargo roots,
-# each holding one implicit slot. Threads a test starts beyond its declaration,
-# linker threads and a run whose `-j` exceeds its grant fall outside that
-# bound.
 [[profile.ci.overrides]]
 filter = '''
     (package(gf2-sim) and (
@@ -142,9 +94,7 @@ threads-required = 4
 filter = 'package(gf2-core) and kind(lib) and test(/^field::resources::conformance::wide_degree_/)'
 threads-required = 2
 
-# Defined on `default` so every profile, `slow` included, inherits it. The
-# `gpu-lock` script entry above repeats this filter verbatim;
-# scripts/check-gpu-lock-filter.py fails when they differ.
+# Defined on `default` so every profile, `slow` included, inherits it.
 [[profile.default.overrides]]
 filter = '''
     (package(gf2-sim) and (
@@ -181,8 +131,8 @@ fail-fast = false
 # CPU-bound slow tests that each drive their own rayon pool want the whole
 # machine for the duration of one test: running several at once oversubscribes
 # the runner several times over and pushes them past the slow-timeout.
-# GPU legs stay in the inherited `gpu-serial` group, which holds the host-wide
-# GPU lock; a GPU leg can run beside one of these sweeps.
+# GPU legs stay in the inherited `gpu-serial` group; a GPU leg can run beside
+# one of these sweeps.
 [[profile.slow.overrides]]
 filter = '''
     (package(gf2-sim) and (

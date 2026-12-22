@@ -1,4 +1,4 @@
-"""Outcomes of build-triples.py run with scripted driver calls and host load."""
+"""Outcomes of build-triples.py run with scripted driver calls."""
 import importlib.util
 import json
 import subprocess
@@ -15,15 +15,13 @@ _SPEC = importlib.util.spec_from_file_location(
 triples = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(triples)
 
-QUIET = (0.5, [])
-LOADED = (9.0, [])
 EVEN = [100.0] * 5
 
 
 class Run(unittest.TestCase):
-    def run_jobs(self, calls, loads, *, jobs="cand\tflint\tcell-1\tdriver\t--n 8\n", prior=()):
-        """Runs one job; `calls` and `loads` are scripted in call order."""
-        calls, loads = iter(calls), iter(loads)
+    def run_jobs(self, calls, *, jobs="cand\tflint\tcell-1\tdriver\t--n 8\n", prior=()):
+        """Runs one job; `calls` are scripted in call order."""
+        calls = iter(calls)
 
         def call(*_, **_options):
             result = next(calls)
@@ -38,9 +36,6 @@ class Run(unittest.TestCase):
             out = tmp / "out.jsonl"
             out.write_text("".join(json.dumps(record) + "\n" for record in prior))
             with mock.patch.object(triples, "calls", call), \
-                    mock.patch.object(triples, "quiet", lambda: next(loads)), \
-                    mock.patch.object(triples, "CELL_WAIT", 0), \
-                    mock.patch.object(time, "sleep"), \
                     mock.patch.object(time, "time", lambda: 0), \
                     mock.patch("builtins.print") as printed:
                 rc = triples.run(tmp, tmp / "images.txt", 10, tmp / "jobs.tsv", out, 3600)
@@ -49,7 +44,7 @@ class Run(unittest.TestCase):
         return rc, records, lines
 
     def test_valid_triple_exits_zero(self):
-        rc, records, _ = self.run_jobs([EVEN, EVEN, EVEN], [QUIET, QUIET])
+        rc, records, _ = self.run_jobs([EVEN, EVEN, EVEN])
         self.assertEqual(rc, 0)
         self.assertEqual(records[0]["ratio"], 1.0)
         self.assertNotIn("void", records[0])
@@ -58,53 +53,31 @@ class Run(unittest.TestCase):
         jobs = "cand\tflint\tcell-1\tdriver\t--n 8\ncand\tflint\tcell-2\tdriver\t--n 8\n"
         prior = [{"candidate": "cand", "cell": "cell-1", "attempt": 1, "ratio": 1.0},
                  {"candidate": "cand", "cell": "cell-2", "attempt": 1, "void": "pinned gap"}]
-        rc, records, _ = self.run_jobs([EVEN, EVEN, EVEN], [QUIET, QUIET], jobs=jobs, prior=prior)
+        rc, records, _ = self.run_jobs([EVEN, EVEN, EVEN], jobs=jobs, prior=prior)
         self.assertEqual(rc, 0)
         self.assertEqual([(r["cell"], r["attempt"]) for r in records[2:]], [("cell-2", 2)])
 
     def test_driver_error_exits_one_and_lists_the_cell(self):
-        rc, records, lines = self.run_jobs([RuntimeError("rc=1")], [QUIET])
+        rc, records, lines = self.run_jobs([RuntimeError("rc=1")])
         self.assertEqual(rc, 1)
         self.assertIn("error", records[0])
         self.assertTrue(any("unresolved cand cell-1: driver error" in line for line in lines))
 
     def test_every_attempt_void_exits_one(self):
         slow = [110.0] * 5
-        rc, records, lines = self.run_jobs([EVEN, EVEN, slow] * 3, [QUIET, QUIET] * 3)
+        rc, records, lines = self.run_jobs([EVEN, EVEN, slow] * 3)
         self.assertEqual(rc, 1)
         self.assertEqual([r["void"] for r in records], ["pinned gap"] * 3)
         self.assertTrue(any("all 3 attempts void" in line for line in lines))
 
-    def test_budget_exceeded_after_a_loaded_start_is_void_and_retried(self):
-        exceeded = triples.Exceeded("a call exceeded the cell budget")
-        rc, records, _ = self.run_jobs([exceeded, EVEN, EVEN, EVEN], [LOADED, QUIET, QUIET])
-        self.assertEqual(rc, 0)
-        self.assertEqual(records[0]["void"], "load or build at start")
-        self.assertNotIn("excluded", records[0])
-        self.assertNotIn("void", records[1])
-
-    def test_budget_exceeded_on_a_quiet_host_excludes_the_cell(self):
-        rc, records, _ = self.run_jobs([triples.Exceeded("over budget")], [QUIET, QUIET])
+    def test_budget_exceeded_excludes_the_cell(self):
+        rc, records, _ = self.run_jobs([triples.Exceeded("over budget")])
         self.assertEqual(rc, 0)
         self.assertEqual(records[0]["excluded"], "over budget")
 
-    def test_budget_exceeded_with_load_at_the_end_is_void_and_retried(self):
-        exceeded = triples.Exceeded("over budget")
-        rc, records, _ = self.run_jobs([exceeded, EVEN, EVEN, EVEN], [QUIET, LOADED, QUIET, QUIET])
-        self.assertEqual(rc, 0)
-        self.assertEqual(records[0]["void"], "load or build at end")
-        self.assertNotIn("excluded", records[0])
-        self.assertNotIn("void", records[1])
-
-    def test_loaded_host_on_every_attempt_lists_the_current_cell(self):
-        rc, _, lines = self.run_jobs([EVEN] * 9, [LOADED, LOADED] * 3)
-        self.assertEqual(rc, 3)
-        self.assertTrue(any("1 cells remain" in line for line in lines))
-        self.assertTrue(any("remaining cand cell-1" in line for line in lines))
-
     def test_dec02_records_an_expiry_and_a_median_on_the_same_cell(self):
         rc, records, _ = self.run_jobs(
-            [[None], [10, 50, 20, 40, 30]], [QUIET, QUIET],
+            [[None], [10, 50, 20, 40, 30]],
             jobs="default cand\tflint\tcell-1\tdriver\t--n 8\tdec-02\n",
         )
         self.assertEqual(rc, 0)
@@ -116,16 +89,6 @@ class Run(unittest.TestCase):
         self.assertNotIn("void", record)
         self.assertNotIn("error", record)
 
-    def test_loaded_expiry_is_void_and_retries_the_entire_cell(self):
-        rc, records, _ = self.run_jobs(
-            [[None], EVEN, EVEN, [None]], [QUIET, LOADED, QUIET, QUIET],
-            jobs="default cand\tflint\tcell-1\tdriver\t--n 8\tdec-02\n",
-        )
-        self.assertEqual(rc, 0)
-        self.assertEqual(records[0]["void"], "load or build at end")
-        self.assertNotIn("void", records[1])
-        self.assertEqual(records[1]["builds"]["default"]["median_ns"], 100)
-
     def test_deadline_then_resume_skips_the_completed_expiry(self):
         with TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -135,13 +98,14 @@ class Run(unittest.TestCase):
                             "default\tntl\tcell-2\tdriver\t--n 8\tfive\n")
             now = 0
 
-            def quiet():
-                nonlocal now
-                now += 1
-                return QUIET
+            results = iter([[None], EVEN])
 
-            with mock.patch.object(triples, "calls", side_effect=[[None], EVEN]) as calls, \
-                    mock.patch.object(triples, "quiet", quiet), \
+            def call(*_, **_options):
+                nonlocal now
+                now += 2
+                return next(results)
+
+            with mock.patch.object(triples, "calls", side_effect=call) as calls, \
                     mock.patch.object(time, "time", lambda: now), redirect_stdout(StringIO()) as output:
                 self.assertEqual(triples.run(tmp, images, 10, jobs, out, 1), 3)
                 self.assertIn("remaining default cell-2", output.getvalue())

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# One window row of triples of candidate reference builds (@/issue/3d593744).
+# One row of triples of candidate reference builds (@/issue/3d593744).
 #
 # Usage: build-triples-row.sh [--check] ROW   (ROW names rows of build-triples.tsv)
 #
 # Inputs live in "$GF2_EXT_ROOT/3d593744": the staged driver directories stage/LABEL, the
 # image IDs in images.txt, the rectangle listing plan/rect-list.txt, and SHA256SUMS over them.
-# A dry check validates the pinned inputs and Rust fixtures without containers.
-# Inside the window the row runs under the lock wrapper:
+# --check validates the pinned inputs and Rust fixtures without containers.
+# Without it the row runs pinned through bench-pin.sh:
 #   1. reference-window.py --check on the pinned image and each candidate of the row (a failing
 #      candidate is excluded; LinBox has no rectangular cells and is left out of the selection);
 #   2. the dense seed probes, through --dense-list limited to the row's cells;
@@ -14,9 +14,8 @@
 # Each row keeps one campaign folder, "$GF2_EXT_ROOT/3d593744/rows/ROW": a rerun of the row
 # resumes its remaining cells there and refuses changed inputs. GF2_TRIPLES_ROW_MAX_MIN (default 115)
 # stops the triples before a new attempt once that many minutes have passed since the row began.
-# Each attempt waits at most 10 min for a quiet host; one started on a loaded host is void, and a
-# cell whose every attempt met a loaded host ends the row. A stopped row exits 3 and lists the
-# cells that remain.
+# A stopped row exits 3 and lists the cells that remain. A result needs a quiet host, which the
+# caller arranges.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(git -C "$here" rev-parse --show-toplevel)
@@ -40,7 +39,7 @@ image_for() { awk -v l="$1" '$1 == l {print $2}' "$inputs/images.txt"; }
 
 if [[ ${1:-} != --measure ]]; then
   (cd "$inputs" && sha256sum --quiet -c SHA256SUMS)
-  if [[ ${1:-} == --check || ${GF2_BENCH_WINDOW:-} != 1 ]]; then
+  if [[ ${1:-} == --check ]]; then
     for label in "${labels[@]}"; do
       echo "Checking staged grid and fixtures for $row/$label"
       python3 "$harness" --check-fixtures --staged "$inputs/stage/$label" --rect-plan "$rect_plan"
@@ -54,12 +53,7 @@ if [[ ${1:-} != --measure ]]; then
       exit 2
     fi
   done
-  exec "$root/$(lookup ccx1-bench-flock.sh)" bash "${BASH_SOURCE[0]}" --measure "$row"
-fi
-
-if [[ ${GF2_BENCH_WINDOW:-} != 1 ]]; then
-  echo "build-triples-row: measurements require the benchmark window" >&2
-  exit 3
+  exec "$root/$(lookup bench-pin.sh)" bash "${BASH_SOURCE[0]}" --measure "$row"
 fi
 
 stop=$(( $(date +%s) + ${GF2_TRIPLES_ROW_MAX_MIN:-115} * 60 ))
@@ -84,7 +78,7 @@ fi
 if [[ $mode == extended ]]; then
   listing_options=(--include-expired --budget 600)
 fi
-log() { echo "$(date -u +%FT%TZ) $* load=$(cut -d' ' -f1-3 /proc/loadavg)" | tee -a "$out/row.log"; }
+log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$out/row.log"; }
 log "row $row start cpus=$(taskset -pc $$ | sed 's/.*: //')"
 if [[ ! -f $out/jobs.tsv ]]; then
   read -r -a sel <<<"$(python3 -I "$triples" selectors "$spec" "$row" | tr '\n' ' ')"

@@ -159,7 +159,6 @@ def generate(declaration, out=None, *, configuration=False, confirmation=False, 
     plan = {"schema": "zen3-benchmark-plan-v1", "campaign_id": campaign["id"],
             "issue": declaration["family"]["issue"], "label": label, "campaign_seed": campaign["seed"],
             "addendum": str(relative / "addendum.json") if configuration else repository_relative(out / "addendum.json"),
-            "lock_path": "/tmp/gf2-ccx1.lock", "wrapper": files.live_file(ROOT, "ccx1-bench-flock.sh") + " --full-host",
             "timing_override": None, "arms": dict(sorted(arms.items())), "cells": planned,
             "max_cells_per_session": campaign["max_cells_per_session"]}
     if not confirmation:

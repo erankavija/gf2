@@ -7,7 +7,6 @@ use std::fmt;
 use std::fs;
 use std::hint::black_box;
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -211,13 +210,6 @@ const SEED_PREFIX: &str = "GF2_TUNING_SEEDS=";
 const RAW_SAMPLE_SCHEMA: &str = "raw-timing-samples-v3";
 const SEED_SCHEMA: &str = "fixture-seeds-v2";
 const SEED_DERIVATION: &str = "gf2-calibration-seed-v1";
-/// Wrapper-overridable mutex path, read only to explain a failed lock probe.
-#[cfg(test)]
-#[allow(dead_code)]
-const LOCK_PATH_VAR: &str = "GF2_CCX1_LOCK";
-#[cfg(test)]
-#[allow(dead_code)]
-const DEFAULT_LOCK_PATH: &str = "/tmp/gf2-ccx1.lock";
 const REQUIRED_RUSTUP_TOOLCHAIN: &str = "1.95.0";
 const DEFAULT_EXECUTIONS: u64 = tuning_campaign_support::timing::EXECUTIONS;
 const DEFAULT_REPETITIONS: u64 = tuning_campaign_support::timing::WINDOWS;
@@ -886,7 +878,6 @@ struct HostFacts {
     cpu_features: Vec<String>,
     os_kernel: String,
     governor: String,
-    lock_file: String,
     cpu_affinity: String,
 }
 
@@ -1039,63 +1030,6 @@ fn governor(affinity: &str) -> io::Result<String> {
     .to_owned())
 }
 
-/// Whether this process inherited the exclusive `flock` on the expected mutex.
-///
-/// `dev/scripts/ccx1-bench-flock.sh` takes the lock with `flock -x` and does
-/// not pass `-o`, so the locked descriptor stays open across the exec chain and
-/// is inherited by every descendant, this binary included. Matching an open
-/// descriptor of ours against the expected path's exact device and inode in
-/// the kernel lock table therefore establishes that this run is serialised by
-/// the repository mutex, rather than by some unrelated inherited lock. The
-/// lock's owning PID is the wrapper's, not ours, so the match is on device and
-/// inode rather than PID.
-#[cfg(test)]
-#[allow(dead_code)]
-fn observed_lock_file(expected_path: &Path) -> io::Result<Option<String>> {
-    let mut locked: Vec<(u64, u64)> = Vec::new();
-    for line in fs::read_to_string("/proc/locks")?.lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        // `1: FLOCK  ADVISORY  WRITE 4711 00:2d:112936 0 EOF`
-        if fields.len() < 6 || fields[1] != "FLOCK" || fields[3] != "WRITE" {
-            continue;
-        }
-        let mut parts = fields[5].split(':');
-        let major = parts.next().and_then(|v| u64::from_str_radix(v, 16).ok());
-        let minor = parts.next().and_then(|v| u64::from_str_radix(v, 16).ok());
-        let inode = parts.next().and_then(|v| v.parse::<u64>().ok());
-        if let (Some(major), Some(minor), Some(inode)) = (major, minor, inode) {
-            locked.push((makedev(major, minor), inode));
-        }
-    }
-    let expected = fs::metadata(expected_path)?;
-    let expected_identity = (expected.dev(), expected.ino());
-    if !expected.is_file() || !locked.contains(&expected_identity) {
-        return Ok(None);
-    }
-    for entry in fs::read_dir("/proc/self/fd")? {
-        let entry = entry?;
-        let Ok(metadata) = fs::metadata(entry.path()) else {
-            continue;
-        };
-        if metadata.is_file() && (metadata.dev(), metadata.ino()) == expected_identity {
-            return Ok(Some(
-                fs::canonicalize(expected_path)?
-                    .to_string_lossy()
-                    .into_owned(),
-            ));
-        }
-    }
-    Ok(None)
-}
-
-/// Linux `makedev` encoding, matching the `MAJOR:MINOR` pair `/proc/locks`
-/// prints against the device id `stat` reports.
-#[cfg(test)]
-#[allow(dead_code)]
-fn makedev(major: u64, minor: u64) -> u64 {
-    ((major & 0xfff) << 8) | (minor & 0xff) | ((major & !0xfff) << 32) | ((minor & !0xff) << 12)
-}
-
 #[cfg(test)]
 #[allow(dead_code)]
 fn collect_host_facts() -> io::Result<HostFacts> {
@@ -1109,15 +1043,6 @@ fn collect_host_facts() -> io::Result<HostFacts> {
         .ok_or_else(|| io::Error::other("sha256sum printed no digest"))?;
     let affinity = cpu_affinity()?;
     let cpuinfo = fs::read_to_string("/proc/cpuinfo")?;
-    let expected_lock =
-        PathBuf::from(env::var(LOCK_PATH_VAR).unwrap_or_else(|_| DEFAULT_LOCK_PATH.to_owned()));
-    let lock_file = observed_lock_file(&expected_lock)?.ok_or_else(|| {
-        io::Error::other(format!(
-            "no inherited exclusive flock: run this action through the repository lock wrapper, \
-             which holds {} for the whole run",
-            expected_lock.display()
-        ))
-    })?;
     let selected_toolchain = env::var("RUSTUP_TOOLCHAIN").map_err(|_| {
         io::Error::other(format!(
             "RUSTUP_TOOLCHAIN must be set to {REQUIRED_RUSTUP_TOOLCHAIN} for calibration"
@@ -1149,7 +1074,6 @@ fn collect_host_facts() -> io::Result<HostFacts> {
         cpu_features: cpu_features(),
         os_kernel: command_output("uname", &["-srvmo"])?,
         governor: governor(&affinity)?,
-        lock_file,
         cpu_affinity: affinity,
     })
 }
@@ -4655,10 +4579,6 @@ fn print_host_facts(facts: &HostFacts) {
     println!("governor: {}", facts.governor);
     println!("cpu_affinity: {}", facts.cpu_affinity);
     println!(
-        "lock_file: {} (observed on an inherited descriptor)",
-        facts.lock_file
-    );
-    println!(
         "source_revision: {} source_dirty={}",
         facts.source_revision.as_str(),
         facts.source_dirty
@@ -6553,16 +6473,9 @@ mod tests {
     #[test]
     fn calibration_requires_the_neutral_owner_operation() {
         assert!(parse_args(
-            [
-                "--out",
-                "/tmp/x.json",
-                "--lock-wrapper",
-                "w",
-                "--receipt",
-                "r"
-            ]
-            .map(str::to_owned)
-            .into_iter()
+            ["--out", "/tmp/x.json", "--receipt", "r"]
+                .map(str::to_owned)
+                .into_iter()
         )
         .is_err());
         assert_eq!(
@@ -7385,12 +7298,6 @@ mod tests {
         let leap_day = rfc3339_utc(UNIX_EPOCH + Duration::from_secs(1_772_323_200)).unwrap();
         assert_eq!(leap_day, "2026-03-01T00:00:00Z");
         assert!(Rfc3339Utc::parse(&rfc3339_utc(SystemTime::now()).unwrap()).is_ok());
-    }
-
-    #[test]
-    fn the_device_encoding_matches_the_kernel_lock_table() {
-        assert_eq!(makedev(0x00, 0x2d), 45);
-        assert_eq!(makedev(0x08, 0x02), 2050);
     }
 
     #[test]

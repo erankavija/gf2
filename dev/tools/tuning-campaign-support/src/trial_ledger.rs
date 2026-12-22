@@ -82,8 +82,7 @@ pub fn comparisons(entries: &[Reservation]) -> io::Result<u32> {
         .map(|n| n.max(1))
 }
 
-/// Reserves this campaign under the caller's exclusive timing lock and records
-/// the ledger prefix digest. A start interrupted before its execution log opens
+/// Reserves this campaign and records the ledger prefix digest. A start interrupted before its execution log opens
 /// reuses its reservation; a campaign with a log uses [`resume_reservation`].
 /// The family ledger must already exist (even at genesis); a missing ledger is
 /// an error so deleting a family history cannot silently restart accounting.

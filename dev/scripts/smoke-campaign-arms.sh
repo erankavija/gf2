@@ -8,9 +8,9 @@
 #       --producing JSON --record PATH --campaign-id ID --seed N
 #       --max-cells N [--pilot-pairs N]
 #
-# A campaign that reaches the benchmark window and dies on its first arm spends
-# the window and measures nothing, and reading the runner and the arm side by
-# side does not establish the wire between two processes. Three untimed steps
+# A campaign that reaches its quiet host and dies on its first arm measures
+# nothing, and reading the runner and the arm side by side does not establish
+# the wire between two processes. Three untimed steps
 # establish it. The arm workspace's tests pin the request mirror against
 # `benchmark-ab-runner`'s own `ArmRequest` declaration, so the record can only be
 # regenerated while the two agree; `benchmark-ab-runner check` applies the decode
@@ -23,9 +23,9 @@
 # `confirmation` when a cell is confirmatory, `pilot` when every cell is
 # exploratory.
 #
-# Nothing here is timed: the throwaway plan and its unused lock live under
-# `target/`, the family ledger is never opened, no receipt is finalized and no
-# record line carries a clock reading.
+# Nothing here is timed: the throwaway plan lives under `target/`, the family
+# ledger is never opened, no receipt is finalized and no record line carries a
+# clock reading.
 set -euo pipefail
 
 REPO=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
@@ -75,9 +75,6 @@ cargo build --release --locked -p tuning-campaign-support \
 
 rm -rf "${SCRATCH}"
 mkdir -p "${SCRATCH}"
-# The plan declares an absolute lock path. This one is a throwaway file nothing
-# ever locks: the smoke spawns no timed execution, so it needs no host mutex.
-touch "${SCRATCH}/unused.lock"
 
 LABEL=$(python3 -B - "${ADDENDUM}" <<'PY'
 import json, sys
@@ -91,15 +88,14 @@ else:
 PY
 )
 
-# The plan the campaign measures, differing only in the campaign identity, the
-# seed and the unused lock, so every arm, cell and case reaching the smoke is the
-# one the window will measure.
+# The plan the campaign measures, differing only in the campaign identity and
+# the seed, so every arm, cell and case reaching the smoke is the one the
+# campaign measures.
 python3 -B "${PLAN_TOOL}" \
     --addendum "${ADDENDUM}" \
     --label "${LABEL}" \
     --campaign-id "${CAMPAIGN_ID}" \
     --campaign-seed "${SEED}" \
-    --lock "$(realpath "${SCRATCH}/unused.lock")" \
     --executable "${ARM_TARGET}/release/${ARM_BIN}" \
     --producing-manifest "${PRODUCING}" \
     --max-cells-per-session "${MAX_CELLS}" \

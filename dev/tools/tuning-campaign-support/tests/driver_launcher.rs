@@ -216,7 +216,6 @@ fn launcher_replays_preparation(complete_temporary: bool) {
             SessionChannels::for_stage(&stage).unwrap(),
             Token::new(&campaign).unwrap(),
             Token::new(session).unwrap(),
-            root.join("host.lock"),
             CanonicalJson::new("{}".to_owned()).unwrap(),
         )
         .unwrap(),
@@ -260,7 +259,6 @@ fn launcher_replays_preparation(complete_temporary: bool) {
         .arg(&launcher)
         .arg(&campaign)
         .current_dir(&repo)
-        .env("GF2_CCX1_LOCK", root.join("host.lock"))
         .env(
             "TEST_REAL_DRIVER",
             env!("CARGO_BIN_EXE_tuning-extent-campaign-driver"),
@@ -314,7 +312,6 @@ fn launcher_requires_the_named_issue_declaration_before_creating_a_stage() {
             .arg(&launcher)
             .arg(argument)
             .current_dir(&repo)
-            .env("GF2_CCX1_LOCK", root.join("host.lock"))
             .env("PATH", &path)
             .env("TEST_BUILD_CAPTURE", &build_capture)
             .output()

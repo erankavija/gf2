@@ -1133,10 +1133,6 @@ pub struct RunnerPlan {
     /// Family producing-input closure; [`SHARED_PRODUCING_MANIFEST`] when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub producing_manifest: Option<crate::provenance::ProducingManifestPath>,
-    /// Absolute canonical lock path the wrapper holds.
-    pub lock_path: String,
-    /// Repository-relative wrapper script.
-    pub wrapper: String,
     pub timing_override: Option<TimingOverride>,
     pub arms: BTreeMap<String, PlanArm>,
     pub cells: Vec<PlanCell>,
@@ -1183,9 +1179,6 @@ impl RunnerPlan {
                 "plan issue {} differs from the addendum family issue {}",
                 self.issue, addendum.family.issue
             ));
-        }
-        if !self.lock_path.starts_with('/') {
-            errors.push("lock path must be absolute".into());
         }
         if self.arms.is_empty() {
             errors.push("plan declares no arms".into());

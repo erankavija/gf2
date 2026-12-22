@@ -1,8 +1,8 @@
-//! Runtime host observation, CPU affinity, topology, and admission helpers.
+//! Runtime host observation, CPU affinity and topology.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -114,47 +114,6 @@ pub fn require_affinity(expected: &CpuAffinity, observed: &CpuAffinity) -> io::R
         ));
     }
     Ok(())
-}
-
-/// Reports whether a path's advisory lock can be acquired immediately.
-///
-/// Returns an error when the lock file cannot be opened or probed.
-pub fn lock_available(path: &Path) -> io::Result<bool> {
-    let file = File::options().read(true).write(true).open(path)?;
-    match file.try_lock() {
-        Ok(()) => {
-            file.unlock()?;
-            Ok(true)
-        }
-        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
-        Err(std::fs::TryLockError::Error(e)) => Err(e),
-    }
-}
-
-/// Verifies that the current process inherited a descriptor for a held lock.
-///
-/// Returns the current process ID, or an error if the lock is available or no
-/// inherited descriptor resolves to the canonical lock path.
-pub fn inherited_lock(path: &Path) -> io::Result<u32> {
-    if lock_available(path)? {
-        return Err(invalid("benchmark lock is not held"));
-    }
-    let expected = fs::canonicalize(path)?;
-    let pid = std::process::id();
-    let mut inherited = false;
-    for fd in fs::read_dir(format!("/proc/{pid}/fd"))? {
-        let fd = fd?;
-        if fs::read_link(fd.path()).ok().as_ref() == Some(&expected) {
-            inherited = true;
-            break;
-        }
-    }
-    if !inherited {
-        return Err(invalid(
-            "driver has no inherited descriptor for the held lock",
-        ));
-    }
-    Ok(pid)
 }
 
 fn parse_cpu_list(list: &str) -> io::Result<Vec<u32>> {

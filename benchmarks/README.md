@@ -172,7 +172,7 @@ Each operand takes one SplitMix64 draw per row-major entry, starting at
 its own seed. Prime fields reduce the draw modulo their characteristic.
 Binary fields take the low degree bits as polynomial coefficients.
 `--rect-smoke` and `--rect-binary-smoke` dump A, B and C for comparison
-with the Rust fixtures and an independent scalar product. The window
+with the Rust fixtures and an independent scalar product. The reference
 launcher repeats this check for every selected entry point in the pinned
 image. It also checks reduced shapes that exercise forced recursion and
 the multi-table Newton–John entry.
@@ -197,10 +197,11 @@ matrix type and accounts for its private packing inside that call.
 Paired native product rows use the `uniform_rect_owned` regime. The
 standalone native square sweeps reuse their output buffers.
 
-## Benchmark window
+## Reference launcher
 
 `bash benchmarks/reference-window.sh --staged STAGE` qualifies and times
-paired GEMM cells under the benchmark-window lock. `--dense` or `--dense-window`
+paired GEMM cells pinned through `dev/scripts/bench-pin.sh`. A stated result needs a
+quiet host, which the caller arranges. `--dense` or `--dense-window`
 runs dense cells and `--all` or `--all-window` runs both grids. Individual driver paths can also be supplied
 with `--fflas`, `--flint`, `--linbox`, `--m4ri`, `--m4rie` and `--ntl`.
 The launcher accepts `--list` and `--dense-list` for the command plan
@@ -229,7 +230,7 @@ Plans and timing tables begin with the image ID and the pinned library
 versions, compiler flags, BLAS and configure options from the Containerfile.
 Lines beginning with `#` precede the timing CSV header.
 Native commands run with networking disabled and a read-only driver
-mount. The launcher inherits the lock wrapper's CPU affinity, sets
+mount. The launcher runs under the CPU affinity `dev/scripts/bench-pin.sh` gives it, sets
 one worker, and logs the affinity and observed frequency governor.
 
 Each paired native configuration has three interleaved samples
@@ -343,28 +344,27 @@ supply the Rust dense driver outside the staging directory.
 
 Build arguments of the `Containerfile` select candidate configurations
 of the references; each image records its arguments, and the tables
-name them. `build-triples-row.sh ROW` runs one window row of
+name them. `build-triples-row.sh ROW` runs one row of
 indication triples against the pinned build: the pinned build, the
 candidate and the pinned build again, with five driver calls each, on
 the cells `build-triples.tsv` lists for that row. It reads the staged
 driver directories, image IDs and rectangle listing from
 `$GF2_EXT_ROOT/3d593744`, checked against `SHA256SUMS` there. The
 pinned listing supplies the expected paired rectangles and the shared
-prime fields for dense driver validation. Outside the window, or with
+prime fields for dense driver validation. With
 `build-triples-row.sh --check ROW`, the launcher verifies the checksums
 and checks every staged Rust rectangle grid and reduced fixture without
-containers. Inside the window it takes the host lock, qualifies the
+containers. Without `--check` it pins itself through `dev/scripts/bench-pin.sh`, qualifies the
 selected reference routes against those fixtures, and checks that each
 selected dense cell appears in its driver's `--dense-list` before running
 the triples. Cells the driver lists beyond the selection are ignored; a
 selected cell the driver does not list stops the row with an error naming
 the driver and the cell. Each driver call is capped at the
 harness's 30 s cell budget; a cell beyond it is recorded as excluded.
-Each attempt waits at most 10 min for load1
-below 4.0 with no build process, then starts; an attempt started on a
-loaded host is recorded with its load and void. The row stops, listing
-the cells that remain, when every attempt of a cell met a loaded host
-or at `GF2_TRIPLES_ROW_MAX_MIN`.
+A triple whose two pinned medians differ by more than 3 % is void and
+the cell is attempted again, up to three attempts per invocation. The
+row stops, listing the cells that remain, at `GF2_TRIPLES_ROW_MAX_MIN`.
+A result needs a quiet host, which the caller arranges.
 
 Every row, triple or extended, keeps one campaign folder under `$GF2_EXT_ROOT/3d593744/rows`.
 The input manifest pins the host, runner and row selection, plus the
@@ -376,7 +376,7 @@ append-only JSON Lines log.
 
 #### One-core square BitMatrix product
 
-The `--square-m4ri` window row compares the public owned product of two
+The `--square-m4ri` row compares the public owned product of two
 `BitMatrix` operands with M4RI on identical SplitMix bits. Stage the release
 `fieldmatrix_gemm` executable at `$GF2_EXT_ROOT/035f0b79/fieldmatrix_gemm`.
 Build it with `cargo bench -p gf2-core --features parallel --bench fieldmatrix_gemm --no-run`.
@@ -419,20 +419,16 @@ run all five calls at 600 s per call. All calls of a build on a cell
 run in one container.
 
 Each cell attempt runs the pinned build once, then its candidates in
-row order. All builds share the triple runner's quiet-host wait and
-start and end load checks. A load void retries the entire cell, up to
-three attempts per window invocation. The extended rows use one pinned
-arm, so their validity uses the host checks alone. A quiet-host expiry
-counts as a completed outcome for that build, and the runner continues
-to the next build or cell.
+row order. The extended rows use one pinned arm, so the pinned-gap check
+of the triples does not apply to them. An expiry counts as a completed
+outcome for that build, and the runner continues to the next build or cell.
 
 The log records `library`, `cell`, `cpu`, `rule`, the per-call
 `budget_s`, and the `attempt` number. It records `start` and `end`
-timestamps, the `load1_start` and `load1_end` readings, and any build
-processes at those checks. The `builds` map gives each build's
+timestamps. The `builds` map gives each build's
 `status` (`timed` or `expired`) and `times_ns` in call order,
 with `null` for an expiry. A build has a `median_ns` when all five
-calls complete. The attempt's `void` or `error` field, when
+calls complete. The attempt's `error` field, when
 present, makes its outcomes ineligible for the result table.
 
 ## Gate coverage

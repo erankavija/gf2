@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run in the benchmark window, or pass --check for untimed qualification.
+# Times on a quiet host, which the caller arranges; --check qualifies untimed.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 target=(-p gf2-kernels-simd --example compare_packed7 --features test-support --release --locked)
@@ -17,5 +17,5 @@ import json, sys
              if item.get("executable") and item["target"]["name"] == "compare_packed7")
 print(binary)
 ')
-wrapper=$(git ls-files -- ':(glob)**/ccx1-bench-flock.sh')
+wrapper=$(git ls-files -- ':(glob)**/bench-pin.sh')
 exec "$wrapper" "$executable" --measure

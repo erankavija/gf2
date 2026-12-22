@@ -31,14 +31,11 @@ set -euo pipefail
 # `*-nextest` steps) also prints its cause: failing tests and nextest error
 # blocks, else the log tail.
 
-# Every step runs its command directly. The only host lock a step takes is the
-# GPU lock that nextest holds for each `gpu-serial` test
-# (`scripts/nextest-gpu-lock.sh`). Compile
-# parallelism is cargo's own: its default job count, or the jobserver it
-# inherits. `RAYON_NUM_THREADS` from `.cargo/config.toml` bounds each test
-# process's pool and pairs with `threads-required` in `.config/nextest.toml`.
-# Benchmark runs serialize among themselves under
-# `dev/scripts/ccx1-bench-flock.sh`, which this script never takes.
+# Every step runs its command directly and takes no host lock; admission of
+# the run is the host's. Compile parallelism is cargo's own: its default job
+# count, or the jobserver it inherits. `RAYON_NUM_THREADS` from
+# `.cargo/config.toml` bounds each test process's pool and pairs with
+# `threads-required` in `.config/nextest.toml`.
 SCALAR_LANE="$(dirname "$0")/scalar-lane-tests.sh"
 
 # Task gates report slow tests; the quiet-host epic gate selects the kill budget.
@@ -304,9 +301,7 @@ run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-t
 run_step review-parallel-self-test bash contrib/gates/tests/ai-review-parallel-test.sh
 run_step tracker-lifecycle-self-test sh scripts/tracker-lifecycle.test.sh
 run_step tuning-campaign-launcher-syntax bash -n dev/scripts/tuning-extent-campaign.sh
-run_step gpu-lock-wrapper bash scripts/nextest-gpu-lock.test.sh
 run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
-run_step test-budgets-gate bash scripts/test-budgets-gate.test.sh
 run_step failure-report-self-test bash scripts/cargo-ci-failure.test.sh
 run_step fixture-leak-self-test bash scripts/cargo-ci-fixture-leak.test.sh
 run_step cargo-features-self-test sh scripts/cargo-features.test.sh
@@ -315,18 +310,12 @@ run_step cargo-target-collision-self-test bash scripts/cargo-target-collision.te
 run_step cargo-ci-listing-self-test bash scripts/cargo-ci-listing.test.sh
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
-run_step gpu-lock-filter python3 -B scripts/check-gpu-lock-filter.py .config/nextest.toml crates/gf2-kernels-hip/.config/nextest.toml
-# These fixtures exercise benchmark wrappers and the window runner without
-# touching the host clock, host lock, or benchmark state.
+# These fixtures exercise benchmark wrappers without touching benchmark state.
 run_step bench-topology-self-test python3 -B experiments/common/test_bench_topology.py
 run_step comparison-mode-self-test bash experiments/common/tests/comparison.sh
-run_step bench-ccx1-flock-self-test bash dev/scripts/ccx1-bench-flock.test.sh
-run_step bench-window-runner-self-test bash dev/scripts/bench-window/run-window.test.sh
 run_step bench-criterion-wrapper-self-test bash dev/scripts/criterion-1.5x.test.sh
 run_step bench-ppc-compare-self-test bash dev/scripts/ppc-compare.test.sh
 run_step bench-smoke-campaign-self-test bash dev/scripts/smoke-campaign-arms.test.sh
-run_step bench-with-held-clock-self-test bash dev/scripts/with-held-clock.test.sh
-run_step bench-core-clock-self-test bash dev/scripts/gf2-core-clock.test.sh
 # Both build their fixture repositories under a temporary directory.
 run_step cargo-ci-pair-self-test python3 -B dev/scripts/cargo-ci-pair.test.py
 run_step content-anchor-self-test python3 -B dev/scripts/content_anchor_test.py

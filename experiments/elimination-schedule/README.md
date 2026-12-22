@@ -116,14 +116,15 @@ cp "${CARGO_TARGET_DIR:-target}/release/elimination-schedule" "$STAGE/"
 ```
 
 Run it from the checkout, pinned to one CPU. The executable refuses a wider
-affinity. In the benchmark window the host lock wrapper pins it.
+affinity. `--window` labels the summary a benchmark-window result, which
+needs a quiet host the caller arranges.
 
 ```sh
-GF2_CCX1_CPUS=8 "$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file ccx1-bench-flock.sh)" \
-    "$STAGE/elimination-schedule" --output "$OUT"
+GF2_CCX1_CPUS=8 "$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file bench-pin.sh)" \
+    "$STAGE/elimination-schedule" --window --output "$OUT"
 ```
 
-Outside the window, `taskset -c <cpu>` gives an indication. `--dry-run` times
+Without `--window`, the same pinned command gives an indication. `--dry-run` times
 one call per available arm and prints the arm counts and full-run estimates
 per part, route and size. Add `--order 64` to select only the 64 × 64 square.
 Use a separate output directory for each mode and for dry runs.
@@ -136,7 +137,7 @@ number of arms, plus a warm-up call. At a budget stop it appends the elapsed
 time, budget and next pending unit, publishes the partial summary and exits 0.
 A dry run adds estimated unit durations in place of elapsed time.
 
-A chunked queue line repeats the window command with `--budget-minutes 25`
+A chunked run repeats the window command with `--budget-minutes 25`
 and the same `$OUT` until the summary reports completion. The `ple` and
 `ordered` modes each fit one chunk, as do part A of `ple-fused` and the whole
 of `ordered-layout`. Part B of `ple-fused` takes many chunks.

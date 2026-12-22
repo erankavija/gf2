@@ -115,7 +115,7 @@ impl Sha256Digest {
 
 /// Writes `sha256 <digest> <path>` for the running executable and for each of
 /// `others`, the files it loads: the identity a harness prints beside its host
-/// line for a measurement that spans benchmark windows.
+/// line for a measurement that spans several runs.
 ///
 /// # Errors
 ///

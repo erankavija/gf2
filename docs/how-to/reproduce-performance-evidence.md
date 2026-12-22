@@ -24,40 +24,17 @@ return equal permanents on the same fixture.
 
 ## Prepare the host
 
-Measurements hold the core clock with the cpufreq `performance` policy. The
-runner records the governor, energy-performance preference, and configured
-frequency range for the measured CPUs before executing the command. The final
-holder restores the original policy.
+A stated result needs a quiet host with a fixed core clock. Both belong to the
+host: run the measurement with nothing else on the machine, and set the cpufreq
+policy of the measured CPUs, for example to the `performance` governor, before
+timing. Record the policy with the result.
 
-The host owner installs the reviewed helper as `root:root` with mode `0755`.
+## Run a measurement
 
-```sh
-install -o root -g root -m 0755 dev/scripts/gf2-core-clock /usr/local/sbin/gf2-core-clock
-```
-
-The owner uses `visudo -f /etc/sudoers.d/gf2-core-clock` to add the following
-rule, replacing `USER` with the benchmark account, then checks the configuration
-with `visudo -c`.
-
-```sudoers
-USER ALL=(root) NOPASSWD: /usr/local/sbin/gf2-core-clock hold, /usr/local/sbin/gf2-core-clock release
-```
-
-The wrappers refuse to measure if the helper or permission is missing or a
-measured CPU fails the policy read-back. Set `GF2_CLOCK_UNHELD=1` to run with
-the policy as found. The record explicitly identifies such a run as unheld.
-
-## Schedule a measurement
-
-Runs for stated results use the benchmark window and `dev/scripts/ccx1-bench-flock.sh`.
-The window runner exports `GF2_BENCH_WINDOW=1`; the wrapper requires it.
-A queue line contains a job label, worktree path relative to the clone root,
-estimated minutes, and command, separated by tabs.
-
-Use the following command as a queue entry's command, from the repository root:
+Run the following command from the repository root:
 
 ```sh
-bash experiments/permanent-benchmarks/run.sh --execution 1 --repetitions 5 \
+bash experiments/permanent-benchmarks/run.sh --window --execution 1 --repetitions 5 \
     --target-ms 250 --output target/benchmarks/f3-repro.csv
 ```
 
@@ -65,14 +42,14 @@ The wrapper pins the command to the `taskset -c` CPU list in `GF2_CCX1_CPUS`,
 which defaults to one thread per physical core in the largest available L3
 group within the inherited affinity. Equal groups favor the highest starting
 CPU. With no L3 information the wrapper selects one core. To choose another
-group, set the list in the queue command, for example
-`GF2_CCX1_CPUS=0-5 bash experiments/permanent-benchmarks/run.sh ...`.
+group, set the list in the command, for example
+`GF2_CCX1_CPUS=0-5 bash experiments/permanent-benchmarks/run.sh --window ...`.
 The output records the execution identity, fixture seeds, backends, matrix
 counts, and elapsed times. The source revision is a pointer for rebuilding.
 Compare pooled rates for each size by dividing each backend's total matrix
 count by its total elapsed time. Ratios depend on the measured host and build.
 
-For a short unlocked indication outside a window, use the
+For a short indication, omit `--window`; see the
 [permanent harness](../../experiments/permanent-benchmarks/README.md).
 Keep the labelled report beside the CSV.
 

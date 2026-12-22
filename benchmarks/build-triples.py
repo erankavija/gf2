@@ -18,17 +18,15 @@ A build label names the image whose ID the IMAGES file (label and
 image ID per line) pins, and the staged driver directory STAGE/LABEL; the pinned build is the
 label 'default'.
 `run` writes one JSON line per attempt to OUT and skips the cells OUT already completed.
-Before each attempt it waits at most
-CELL_WAIT for load1 below LOAD_MAX and no build process, then starts; an attempt started on a
-loaded host is recorded with its load and void, also when a call exceeds the cell budget; a
-call over the budget excludes the cell only when the host is quiet at its start and end. It
-exits 3, listing the cells that remain, at STOP or when every attempt of a cell started on a
-loaded host. Otherwise it exits 1 when a cell ended without a valid or excluded attempt (a
-driver error, or every attempt void), listing those cells, and 0 when none did.
+A triple whose two pinned medians differ by more than PINNED_GAP is void and the cell is
+attempted again, up to ATTEMPTS times; a call over the budget excludes the cell. A result
+needs a quiet host, which the caller arranges. It
+exits 3, listing the cells that remain, at STOP. Otherwise it exits 1 when a cell ended
+without a valid or excluded attempt (a driver error, or every attempt void), listing those
+cells, and 0 when none did.
 """
 from enum import Enum
 import json
-import os
 import shlex
 import statistics
 import subprocess
@@ -41,15 +39,11 @@ PINNED = "default"
 ROUNDS = 5
 ATTEMPTS = 3
 PINNED_GAP = 0.03
-LOAD_MAX = 4.0
-# Longest wait for a quiet host before an attempt; an attempt started past it is void.
-CELL_WAIT = 600
 # The reference harness's default cell budget; a cell beyond it is timed only at a larger
-# budget in the window line of the result, and is excluded from the triples.
+# budget in the result row, and is excluded from the triples.
 CALL_BUDGET = 30
 EXTENDED_BUDGET = 600
 EXCEEDED = 124
-BUILD_PROCS = {"cc1", "cc1plus", "rustc", "ld", "ld.bfd", "ld.gold", "lto1", "make", "cargo", "buildah"}
 
 
 class CallRule(Enum):
@@ -132,11 +126,6 @@ def jobs(path, row, listings):
 
 def utc():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-
-
-def quiet():
-    names = subprocess.run(["ps", "-eo", "comm="], capture_output=True, text=True).stdout.split()
-    return os.getloadavg()[0], sorted(BUILD_PROCS.intersection(names))
 
 
 class Exceeded(Exception):
@@ -222,27 +211,13 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
         for index, (candidate, library, cell, driver, args, *rule_value) in enumerate(rows):
             rule = CallRule(*rule_value) if rule_value else CallRule.TRIPLE
             driver_args = args.split()
-            loaded_attempts = 0
             resolved = False
             for attempt in range(1, ATTEMPTS + 1):
                 if time.time() > stop:
                     return remaining(index, "at the row deadline")
-                load0, builds0 = quiet()
-                waited_until = time.time() + CELL_WAIT
-                while (load0 >= LOAD_MAX or builds0) and time.time() < min(waited_until, stop):
-                    print(f"{utc()} wait load1={load0:.2f} builds={builds0}", flush=True)
-                    time.sleep(30)
-                    load0, builds0 = quiet()
-                if time.time() > stop:
-                    return remaining(index, "at the row deadline")
                 record = {"candidate": candidate, "library": library, "cell": cell,
                           "attempt": last_attempt.get((candidate, cell), 0) + attempt,
-                          "cpu": cpu, "start": utc(), "load1_start": load0}
-                loaded_start = load0 >= LOAD_MAX or bool(builds0)
-                if loaded_start:
-                    # Past the wait bound the attempt runs and is void: its load is on record.
-                    record["builds_start"] = builds0
-                    loaded_attempts += 1
+                          "cpu": cpu, "start": utc()}
                 try:
                     if rule is CallRule.TRIPLE:
                         p1 = calls(stage, images, PINNED, cpu, driver, driver_args)
@@ -257,20 +232,7 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
                                 result.update(status="timed", median_ns=statistics.median(samples))
                             record["builds"][label] = result
                 except Exceeded as error:
-                    if loaded_start:
-                        record.update(end=utc(), exceeded=str(error), void="load or build at start")
-                        write(record)
-                        print(f"{record['end']} {candidate} {cell} VOID exceeded after a loaded start",
-                              flush=True)
-                        continue
-                    load1, builds1 = quiet()
-                    if load1 >= LOAD_MAX or builds1:
-                        record.update(end=utc(), load1_end=load1, builds_end=builds1, exceeded=str(error),
-                                      void="load or build at end")
-                        write(record)
-                        print(f"{record['end']} {candidate} {cell} VOID exceeded with load at end", flush=True)
-                        continue
-                    record.update(end=utc(), load1_end=load1, builds_end=builds1, excluded=str(error))
+                    record.update(end=utc(), excluded=str(error))
                     write(record)
                     print(f"{record['end']} {candidate} {cell} EXCLUDED {error}", flush=True)
                     resolved = True
@@ -281,8 +243,7 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
                     print(f"{record['end']} {candidate} {cell} ERROR {error}", flush=True)
                     unresolved.append((candidate, cell, "driver error"))
                     break
-                load1, builds1 = quiet()
-                record.update(end=utc(), load1_end=load1, builds_end=builds1)
+                record["end"] = utc()
                 gap = 0
                 if rule is CallRule.TRIPLE:
                     m1, mc, m2 = map(statistics.median, (p1, c, p2))
@@ -292,18 +253,14 @@ def run(stage, images_path, cpu, jobs_path, out, stop):
                     summary = f"ratio={record['ratio']} gap={record['pinned_gap']}"
                 else:
                     summary = " ".join(f"{label}={result['status']}" for label, result in record["builds"].items())
-                if loaded_start:
-                    record["void"] = "load or build at start"
-                elif gap > PINNED_GAP or load1 >= LOAD_MAX or builds1:
-                    record["void"] = "pinned gap" if gap > PINNED_GAP else "load or build at end"
+                if gap > PINNED_GAP:
+                    record["void"] = "pinned gap"
                 write(record)
                 print(f"{record['end']} {candidate} {cell} {summary}"
                       f"{' VOID ' + record['void'] if 'void' in record else ''}", flush=True)
                 if "void" not in record:
                     resolved = True
                     break
-            if loaded_attempts == ATTEMPTS:
-                return remaining(index, f"after {ATTEMPTS} attempts of {candidate} {cell} met a loaded host")
             if not resolved and not (unresolved and unresolved[-1][:2] == (candidate, cell)):
                 unresolved.append((candidate, cell, f"all {ATTEMPTS} attempts void"))
         for candidate, cell, reason in unresolved:

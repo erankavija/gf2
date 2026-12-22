@@ -54,9 +54,8 @@ silently waive a separate hard delivery criterion.
 
 ## Host and execution
 
-Measure optimized release/bench builds on the prepared Ryzen 9 5900X under the
-existing exclusive benchmark lock in `dev/scripts/`. Finish builds before timed
-work. Observe topology, affinity, actual worker counts and nested pools, SMT,
+Measure optimized release/bench builds on the prepared Ryzen 9 5900X while it
+is quiet; the caller arranges that. Finish builds before timed work. Observe topology, affinity, actual worker counts and nested pools, SMT,
 clocks/governor and selected capabilities at runtime; do not infer them from build
 configuration. Compare isolated one-core latency separately from sustained and
 multicore throughput. Include 1, 6 and 12 physical-core arms and 24 logical CPUs
@@ -66,8 +65,7 @@ reason, not fabricated samples.
 Use bounded resumable runs. Open and print the authoritative append-only execution
 log before the first bounded run, flush cell progress and terminal state, and
 checkpoint completed cells without repeating them on resume. Follow the existing
-CPU-budget and lock conventions, including the full-host wrapper's cargo-lock
-exception. Never add a parallel private campaign framework.
+CPU-budget conventions. Never add a parallel private campaign framework.
 
 ## Comparable operations and costs
 

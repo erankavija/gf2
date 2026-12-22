@@ -24,7 +24,7 @@ and operations from the reference registry. Add separate commands for
 standalone competitors. Pin the scripts and dynamically linked arithmetic
 libraries in the configuration's `files`. Keep both configurations and logs
 outside the checkout. Restrict short indications to a few pinned cores.
-Use the benchmark window for results.
+A result needs a quiet host, which the caller arranges.
 
 ## Native workers
 
@@ -149,7 +149,7 @@ revision `1c709505457033eba1621d4fd48eba810ddc81d0` [PyLinearCode2026] under
 `$GF2_EXT_ROOT/e44ed89d/pylinearcode`. Its MacWilliams routine receives
 a sparse histogram and its enumerator constructs a fresh code per call.
 
-Build the resident gf2 runner before the window. The calling thread joins
+Build the resident gf2 runner before the comparison. The calling thread joins
 the Rayon pool and counts toward its size.
 
 ```sh
@@ -159,9 +159,10 @@ cp target/release/examples/weight_benchmark "$out/"
 taskset -c 0,1 python dev/tools/weight/window.py "$out/weight_benchmark" "$out/indication" --devices 2 --indication
 ```
 
-The indication uses a subset of the CPU references. The window queue
-runs the same driver without `--indication`, with the CPU and GPU locks
-and a separate output directory. Set `--devices` to the number of OpenCL
+The indication uses a subset of the CPU references. A result run
+uses the same driver without `--indication` and a separate output
+directory, on a quiet host as the only holder of the GPUs, which the
+caller arranges. Set `--devices` to the number of OpenCL
 GPUs. The screen makes one warmup and seven single calls per configuration
 and input. It selects the lowest median gf2 configuration and retains
 every reference whose minimum is at most the smallest reference maximum.
