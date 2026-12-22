@@ -2713,20 +2713,6 @@ pub fn gemm_into_view_with_panel_threshold<F, A, B>(
     A: MatrixLike<F> + ?Sized,
     B: MatrixLike<F> + ?Sized,
 {
-    gemm_view_entry::<F, A, B, RecordObservations>(a, b, out, threshold);
-}
-
-fn gemm_view_entry<
-    F: FiniteField,
-    A: MatrixLike<F> + ?Sized,
-    B: MatrixLike<F> + ?Sized,
-    O: ObservationPolicy,
->(
-    a: &A,
-    b: &B,
-    out: MatViewMut<'_, F>,
-    threshold: PanelThreshold,
-) {
     if F::zero_hint().is_none()
         && a.rows() != 0
         && b.cols() != 0
@@ -2737,7 +2723,7 @@ fn gemm_view_entry<
         inputs.observe_matrix(a);
         inputs.observe_matrix(b);
         if let Some(w) = inputs.mixed() {
-            return gemm_into_view_threshold_tiled::<F, _, _, O>(
+            return gemm_into_view_threshold_tiled::<F, _, _, RecordObservations>(
                 Routes::AUTOMATIC,
                 &rebound_view(a, UnitDiag::Stored, &w),
                 &rebound_view(b, UnitDiag::Stored, &w),
@@ -2747,7 +2733,14 @@ fn gemm_view_entry<
             );
         }
     }
-    gemm_into_view_threshold_tiled::<F, _, _, O>(Routes::AUTOMATIC, a, b, out, threshold, None);
+    gemm_into_view_threshold_tiled::<F, _, _, RecordObservations>(
+        Routes::AUTOMATIC,
+        a,
+        b,
+        out,
+        threshold,
+        None,
+    );
 }
 
 fn gemm_into_view_threshold_tiled<F, A, B, O: ObservationPolicy>(
@@ -3574,31 +3567,6 @@ pub(super) fn gemm_axpy_into_view_diag<F, A, B>(
 #[allow(clippy::too_many_arguments)]
 pub fn gemm_axpy_into_view_diag_with_panel_threshold<F, A, B>(
     diag_a: UnitDiag,
-    alpha: F,
-    a: &A,
-    diag_b: UnitDiag,
-    b: &B,
-    beta: F,
-    out: MatViewMut<'_, F>,
-    threshold: PanelThreshold,
-) where
-    F: FiniteField,
-    A: MatrixLike<F> + ?Sized,
-    B: MatrixLike<F> + ?Sized,
-{
-    gemm_diag_entry::<F, A, B, RecordObservations>(
-        diag_a, alpha, a, diag_b, b, beta, out, threshold,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn gemm_diag_entry<
-    F: FiniteField,
-    A: MatrixLike<F> + ?Sized,
-    B: MatrixLike<F> + ?Sized,
-    O: ObservationPolicy,
->(
-    diag_a: UnitDiag,
     mut alpha: F,
     a: &A,
     diag_b: UnitDiag,
@@ -3606,10 +3574,14 @@ fn gemm_diag_entry<
     mut beta: F,
     mut out: MatViewMut<'_, F>,
     threshold: PanelThreshold,
-) {
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ?Sized,
+    B: MatrixLike<F> + ?Sized,
+{
     if let Some((a, b)) = resolve_update((diag_a, a), (diag_b, b), &mut alpha, &mut beta, &mut out)
     {
-        return gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, O>(
+        return gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, RecordObservations>(
             Routes::AUTOMATIC,
             diag_a,
             alpha,
@@ -3622,7 +3594,7 @@ fn gemm_diag_entry<
             None,
         );
     }
-    gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, O>(
+    gemm_axpy_into_view_diag_threshold_tiled::<F, _, _, RecordObservations>(
         Routes::AUTOMATIC,
         diag_a,
         alpha,

@@ -57,8 +57,10 @@ polynomial. Sharing a handle avoids the parameter comparison.
 multiplication and inversion through degree 16. The default `Ordinary`
 leaves these tables absent even after multiplication. Mixed arithmetic
 uses the more restrictive handle, including in-place updates and zero
-results. `Prohibit` wins over `Ordinary`, then `Prepare`, with the left
-operand winning ties. Conversions take the destination handle.
+results. `Prohibit` wins over `Ordinary`, then `Prepare`. Between equal
+policies a scalar result keeps the left operand's handle; an entry of a
+matrix or vector result carries the handle of one operand, unspecified
+which. Conversions take the destination handle.
 
 `Gf2mField::gf256()` uses $x^8 + x^4 + x^3 + x^2 + 1$ (0x11D) and
 `Gf2mField::gf65536()` the DVB-T2 polynomial

@@ -266,8 +266,9 @@ pub fn interpolate<F: FiniteField>(points: &[(F, F)]) -> Result<FieldPoly<F>, In
 ///    product rule, `M'(x_i) = Π_{j ≠ i} (x_i − x_j)`.
 /// 4. Compute barycentric weights `w_i = y_i / M'(x_i)` using
 ///    [`crate::field::batch_ops::batch_inverse`].
-/// 5. Upward merge over the [`build_subproduct_tree`](super::poly::build_subproduct_tree) nodes from the leaves
-///    `[w_0, …, w_{n-1}]` with
+/// 5. Upward merge over the
+///    [`build_subproduct_tree`](super::poly::build_subproduct_tree) nodes
+///    from the leaves `[w_0, …, w_{n-1}]` with
 ///    `L_{left+right}(x) = L_left(x) · M_right(x) + L_right(x) · M_left(x)`.
 ///
 /// # Errors
