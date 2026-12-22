@@ -478,10 +478,15 @@ pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
     (m, k, n): (usize, usize, usize),
     workers: usize,
 ) -> bool {
-    // The characteristic and degree admit the field under every resource marker.
+    use crate::field::{CoordinateLayout, PresentationCoordinates};
+
+    // The characteristic and layout admit the field under every resource marker
+    // and exclude a quotient of degree one.
     let is_m31 = B::zero_hint().is_some_and(|v| {
         let p = v.characteristic();
-        v.extension_degree() == 1 && (&p as &dyn std::any::Any).downcast_ref() == Some(&M31)
+        (&p as &dyn std::any::Any).downcast_ref() == Some(&M31)
+            && v.presentation_coordinates()
+                .is_some_and(|c| c.layout() == CoordinateLayout::Prime)
     });
     if !is_m31 || !fp_m31_gemm_classical_available::<M31>() {
         return false;

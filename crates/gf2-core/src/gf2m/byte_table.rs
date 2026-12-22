@@ -793,6 +793,13 @@ mod tests {
                     assert!(fills::<M31>(15));
                     assert!(!fills::<M31<Prohibit>>(14));
                     assert!(fills::<M31<Prohibit>>(15));
+                    // A degree-one quotient has no Mersenne31 row kernel.
+                    struct Linear;
+                    impl crate::gfpn::ConstQuotientConfig<1> for Linear {
+                        type BaseField = M31;
+                        const MODULUS: [M31; 1] = [M31::new(1)];
+                    }
+                    assert!(!fills::<crate::gfpn::ConstQuotient<1, Linear>>(15));
                 }
                 crate::field::panel_gemm::with_base_batch(false, 2, || {
                     assert_eq!(plan().grain, shape.m);
