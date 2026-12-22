@@ -265,6 +265,7 @@ class Dense(NamedTuple):
             "mul-add", "add-mul", "combine", "fgemm", "scale", "simd-dot", "sparse-matvec",
             "sparse-tmatvec", "sparse-matmul", "mat-add", "mat-add-assign", "poly-add",
             "diag-update"}),
+        "runtime-0x11d-pair": {"dot", "simd-dot", "axpy", "mat-add-assign", "sparse-matvec", "fgemm"},
         "byte-0x11d": {"pluq", "rref", "solve", "poly-mul", "inverse"},
     }
     one_operand = {"pluq", "rref", "invert", "trtri-upper", "trtri-lower", "inverse", "scale"}
@@ -279,7 +280,7 @@ class Dense(NamedTuple):
             raise ValueError(f"invalid dense selection: {line}")
         if harness == cls.binaries[0]:
             match = re.fullmatch(r"--dense-cell ([a-z-]+) ((?:runtime-|byte-)?0x11d|"
-                                 r"runtime-0x1002d|[1-9][0-9]*) "
+                                 r"runtime-0x11d-pair|runtime-0x1002d|[1-9][0-9]*) "
                                  r"([1-9][0-9]*) --seed ([0-9]+)", arguments)
             if (not match or match[4] != a or int(match[3]) > 4096
                     or match[1] not in cls.cells["prime" if match[2].isdigit() else match[2]]

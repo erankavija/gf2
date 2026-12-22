@@ -446,6 +446,7 @@ def dense_row(operation, field, carrier, order, seed=1, salt=None):
 
 RUNTIME = "runtime-0x11d", "Gf2mField<0x11d>"
 RUNTIME_16 = "runtime-0x1002d", "Gf2mField<0x1002d>"
+RUNTIME_PAIR = "runtime-0x11d-pair", "Gf2mField<0x11d> pair"
 BYTE = "byte-0x11d", "Gf2mByte<Poly11d>"
 # Triangular, runtime, byte and lazy-expression cells of the integrated guard.
 DENSE_OPERATIONS = [
@@ -475,6 +476,12 @@ SHORT_OPERATIONS = [
                         (("poly-add", "poly-mul"), (4, 8)), (("poly-add", "poly-mul"), (1, 2)),
                         (("diag-update",), (8, 64)))
     for op in ops for field in (RUNTIME, RUNTIME_16) for n in orders]
+# The operands come from two separately constructed equal fields.
+PAIR_OPERATIONS = [
+    dense_row(op, *RUNTIME_PAIR, n, salt=PRODUCT_SALT)
+    for ops, orders in ((("dot", "simd-dot", "axpy"), (4, 256)),
+                        (("mat-add-assign", "sparse-matvec"), (64,)), (("fgemm",), (8,)))
+    for op in ops for n in orders]
 
 
 class WitnessRun(unittest.TestCase):
@@ -642,7 +649,7 @@ class WitnessRun(unittest.TestCase):
                 d37.units(self.units, "dense")
 
     def test_dense_operation_field_pairs(self):
-        rows = DENSE_OPERATIONS + SHORT_OPERATIONS
+        rows = DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS
         self.units.write_text("\n".join(rows))
         self.assertEqual([u.key for u in d37.units(self.units, "dense")], rows)
         for operation, field, salted in (
@@ -655,7 +662,8 @@ class WitnessRun(unittest.TestCase):
                 ("combine", "0x11d", True), ("mul-add", "7", False),
                 ("scale", "runtime-0x11d", True), ("simd-dot", "0x11d", True),
                 ("dot", "0x1002d", True), ("diag-update", "7", True),
-                ("poly-mul", "byte-0x1002d", True),
+                ("poly-mul", "byte-0x1002d", True), ("poly-mul", "runtime-0x11d-pair", True),
+                ("dot", "runtime-0x1002d-pair", True), ("dot", "0x11d-pair", True),
                 ("pluq", "byte-0x13", False), ("pluq", "0x13", False)):
             row = dense_row(operation, field, "carrier", 64, salt=PRODUCT_SALT if salted else None)
             with self.subTest(row=row), self.assertRaises(ValueError):
@@ -1611,7 +1619,8 @@ def dense_release(source):
 
     Prints each triangular inverse's comparison with the inverse of the clean
     triangle, which `check_inverse` judges, and a digest of each short runtime
-    result, which must agree between arms.
+    result, which must agree between arms. A pair cell must give the result of
+    the cell whose operands share one field handle.
     """
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
                 else build.bench_artifacts(source))
@@ -1635,7 +1644,7 @@ def dense_release(source):
     for row in (DENSE_M31, DENSE_INVERSE,
                 "fieldmatrix_gemm\t--test ^gemm_rect/Gf2m4_0x13/Gf2m4_0x13/64x64x64$\t"
                 "Gf2mByte Gf2m4_0x13\t13428542715040001011\t12207273274375569134\tone-core\tsquare",
-                *DENSE_OPERATIONS, *SHORT_OPERATIONS):
+                *DENSE_OPERATIONS, *SHORT_OPERATIONS, *PAIR_OPERATIONS):
         unit = d37.Dense.parse(row)
         for calls in ("describe", 0, 3):
             output = run(binaries[unit.harness], "--d37", str(calls), *unit.arguments.split())
@@ -1653,10 +1662,13 @@ def dense_release(source):
                     cols = range(row + 1) if operation == "trtri-upper" else range(row, order)
                     test.assertTrue(all(operand[row * order + col] for col in cols), cell)
                 print(cell, "differs" if result.returncode else "equal")
-    for row in SHORT_OPERATIONS:
+    for row in SHORT_OPERATIONS + PAIR_OPERATIONS:
         cell = row.split("\t")[1].removeprefix("--dense-cell ")
         output = run(dense, "--dense-smoke", *cell.split())
         test.assertTrue(any(map(int, output.split())), cell)
+        if row in PAIR_OPERATIONS:
+            shared = run(dense, "--dense-smoke", *cell.replace("-pair", "").split())
+            test.assertEqual(output, shared, cell)
         print(cell, hashlib.sha256(output.encode()).hexdigest()[:16])
     driver = (d37.ROOT / build.DENSE_SOURCES[0]).read_text()
     operations = set(re.findall(r'"([a-z-]+)" => Some\(Self::', driver))
@@ -1679,7 +1691,8 @@ def dense_release(source):
     run(dense, "--d37", "1", *args, status=3)
     run(dense, "--d37", "1", *args, "--seed", "2", status=2)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
-    for operation, field in (("pluq", "0x13"), ("pluq", "x-7")):
+    for operation, field in (("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
+                             ("dot", "runtime-0x1002d-pair")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
     for mode, operation in (("--dense-cell", "trtri-upper"), ("--dense-smoke", "combine")):
         run(dense, mode, operation, "7", "4", "--seed", "1", status=2)

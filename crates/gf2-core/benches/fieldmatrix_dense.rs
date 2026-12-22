@@ -10,6 +10,8 @@
 //! A smoke run of `trtri-upper` or `trtri-lower` prints the operand and exits
 //! with status 4 if the result is wrong. A smoke run of a repeated operation
 //! over a `runtime-` field prints the result of one call.
+//! In a `runtime-…-pair` cell the second operand belongs to a separately
+//! constructed equal field.
 
 #[path = "common/d37.rs"]
 mod d37;
@@ -192,6 +194,15 @@ impl Operation {
                     | Self::MulAdd
                     | Self::AddMul
                     | Self::Combine
+            ),
+            "runtime-0x11d-pair" => matches!(
+                self,
+                Self::Dot
+                    | Self::SimdDot
+                    | Self::Axpy
+                    | Self::MatAddAssign
+                    | Self::SparseMatvec
+                    | Self::Fgemm
             ),
             "byte-0x11d" => matches!(
                 self,
@@ -965,17 +976,25 @@ impl Cell<'_> {
         )
     }
 
-    fn runtime_extension(&self, modulus: u64) -> ExitCode {
+    fn runtime_extension(&self, modulus: u64, pair: bool) -> ExitCode {
         let degree = modulus.ilog2();
-        let field = Gf2mField::new(degree as usize, modulus);
+        let first = Gf2mField::new(degree as usize, modulus);
+        let second = if pair {
+            Gf2mField::new(degree as usize, modulus)
+        } else {
+            first.clone()
+        };
         let mask = (1 << degree) - 1;
         let fill = |rows, cols, mut seed| {
+            // The seed tells the operands apart.
+            let field = if seed == self.seed { &first } else { &second };
             let entries = (0..rows * cols)
                 .map(|_| field.element(splitmix64(&mut seed) & mask))
                 .collect();
             FieldMatrix::from_row_major(rows, cols, entries)
         };
-        let carrier = format!("Gf2mField<{modulus:#x}>");
+        let suffix = if pair { " pair" } else { "" };
+        let carrier = format!("Gf2mField<{modulus:#x}>{suffix}");
         let residue = |v: Gf2mElement| v.value();
         if self.operation == Operation::SimdDot {
             let vector = |seed| short_filled(fill, self.order, seed);
@@ -1152,6 +1171,10 @@ fn main() -> ExitCode {
     }
     let carrier = field.split_once('-');
     let modulus = carrier.map_or(field.as_str(), |(_, modulus)| modulus);
+    let (modulus, pair) = match modulus.strip_suffix("-pair") {
+        Some(modulus) => (modulus, true),
+        None => (modulus, false),
+    };
     let binary = modulus.strip_prefix("0x");
     let smoke = mode == "--dense-smoke";
     let (Some(operation), Ok(modulus), Ok(order @ 1..=4096), Ok(seed)) = (
@@ -1201,7 +1224,7 @@ fn main() -> ExitCode {
     }
     if let Some((carrier, _)) = carrier {
         return if carrier == "runtime" {
-            cell.runtime_extension(modulus)
+            cell.runtime_extension(modulus, pair)
         } else {
             cell.byte_extension::<Poly11d>("GF(2^8)")
         };
