@@ -13,8 +13,9 @@ use tuning_campaign_support::statistics::empirical_summary;
 use tuning_campaign_support::timing::TARGET;
 
 use crate::flint::Arm;
-use crate::rounds::ROUNDS;
 use crate::{Cell, Result, SEEDS};
+
+pub const ROUNDS: usize = 9;
 
 pub fn batch<F: FieldIdentity>(inputs: &[FieldPoly<F>]) -> Result<Vec<u8>> {
     let cycle = |min_cycles| -> Result<_> {
@@ -80,30 +81,6 @@ pub fn invoke(cell: Cell, arm: &Arm, data: &[u8], timed: bool) -> Result<Vec<u8>
         return Err(error.into());
     }
     Ok(output.stdout)
-}
-
-/// Untimed-mode worker output: the canonical results, then the total time of
-/// their factorization calls, one per input, as read by the worker itself.
-pub struct Checked {
-    pub canonical: Vec<u8>,
-    pub elapsed_ns: u64,
-}
-
-impl Checked {
-    pub fn parse(mut bytes: Vec<u8>) -> Result<Self> {
-        let elapsed_ns = match bytes.split_last_chunk::<8>() {
-            Some((canonical, &time)) if !canonical.is_empty() => u64::from_le_bytes(time),
-            _ => return Err("missing canonical result".into()),
-        };
-        if elapsed_ns == 0 {
-            return Err("verified calls have no duration".into());
-        }
-        bytes.truncate(bytes.len() - 8);
-        Ok(Self {
-            canonical: bytes,
-            elapsed_ns,
-        })
-    }
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]

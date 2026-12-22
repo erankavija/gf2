@@ -3,7 +3,6 @@
 mod corpus;
 mod flint;
 mod measure;
-mod rounds;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
@@ -20,8 +19,7 @@ use tuning_campaign_support::timing::TARGET;
 
 use corpus::{Carrier, Cell, SEEDS};
 use flint::{Arm, Arms};
-use measure::{Checked, Sample};
-use rounds::{Decision, Exemption, Plan, REDUCED_ROUNDS, REDUCTION_RATIO, ROUNDS};
+use measure::{Sample, ROUNDS};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Samples = BTreeMap<String, [Slot; ROUNDS]>;
@@ -44,10 +42,6 @@ enum Entry {
         arm: String,
         result: std::result::Result<Sha256Digest, String>,
     },
-    Rounds {
-        arm: String,
-        decision: Decision,
-    },
     Batch {
         arm: String,
         round: usize,
@@ -66,18 +60,12 @@ fn timing_cpu(cell: Cell) -> Result<u32> {
     Ok(cpu)
 }
 
-/// Samples and required rounds logged under the identity of `run`.
-fn resume(entries: &[Entry], run: &RunRecord) -> (Samples, BTreeMap<String, usize>) {
+fn resume(entries: &[Entry], run: &RunRecord) -> Samples {
     let mut samples = Samples::new();
-    let mut rounds = BTreeMap::new();
     let mut matching = false;
     for (position, entry) in entries.iter().enumerate() {
         match entry {
             Entry::Start { run: old, .. } => matching = run.identity == old.identity,
-            Entry::Rounds { arm, decision } if matching => {
-                let most = rounds.entry(arm.clone()).or_default();
-                *most = decision.rounds.max(*most);
-            }
             Entry::Batch { arm, round, result } if matching => {
                 let slot = &mut samples.entry(arm.clone()).or_default()[*round];
                 if !matches!(slot, Slot::Complete(_)) {
@@ -90,15 +78,10 @@ fn resume(entries: &[Entry], run: &RunRecord) -> (Samples, BTreeMap<String, usiz
             _ => {}
         }
     }
-    (samples, rounds)
+    samples
 }
 
-fn start(
-    cell: Cell,
-    data: &[u8],
-    arms: &Arms,
-    path: &Path,
-) -> Result<(ExecutionLog, Samples, BTreeMap<String, usize>)> {
+fn start(cell: Cell, data: &[u8], arms: &Arms, path: &Path) -> Result<(ExecutionLog, Samples)> {
     let cpu = timing_cpu(cell)?;
     let policy = fs::read_to_string(format!(
         "/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_governor"
@@ -109,9 +92,7 @@ fn start(
         "arms":arms.keys().collect::<Vec<_>>(), "references":flint::provenance(arms)?,
         "threads":1, "cpu":cpu, "governor":policy.trim(),
         "host":fs::read_to_string("/proc/sys/kernel/hostname")?.trim(),
-        "rounds":ROUNDS, "reduced_rounds":REDUCED_ROUNDS,
-        "reduction_ratio":REDUCTION_RATIO, "default_route":cell.default_route(),
-        "warm_cycles":2, "minimum_ns":TARGET.as_nanos(),
+        "rounds":ROUNDS, "warm_cycles":2, "minimum_ns":TARGET.as_nanos(),
         "timeout_seconds":tuning_campaign_support::campaign::CHILD_TIMEOUT_SECONDS,
     });
     let run = RunRecord::observe(
@@ -127,12 +108,12 @@ fn start(
         return Err("measurement requires a release build".into());
     }
     let mut log = ExecutionLog::open(path)?;
-    let (samples, rounds) = resume(&ExecutionLog::read(path)?, &run);
+    let samples = resume(&ExecutionLog::read(path)?, &run);
     log.append(&Entry::Start {
         run: Box::new(run),
         configuration,
     })?;
-    Ok((log, samples, rounds))
+    Ok((log, samples))
 }
 
 fn validate(
@@ -140,8 +121,8 @@ fn validate(
     data: &[u8],
     arms: &Arms,
     mut log: Option<&mut ExecutionLog>,
-) -> Result<BTreeMap<String, u64>> {
-    let mut valid = BTreeMap::new();
+) -> Result<BTreeSet<String>> {
+    let mut valid = BTreeSet::new();
     let mut expected = None;
     // The Rust worker certifies each factor and reconstructs every input.
     // Equality of the complete canonical bytes transfers that check to FLINT.
@@ -151,9 +132,7 @@ fn validate(
                 continue;
             }
             let result = measure::invoke(cell, arm, data, false)
-                .and_then(Checked::parse)
-                .and_then(|checked| {
-                    let bytes = checked.canonical;
+                .and_then(|bytes| {
                     if let Some(reference) = &expected {
                         if reference != &bytes {
                             return Err(format!(
@@ -167,21 +146,20 @@ fn validate(
                     } else {
                         return Err("no validated gf2 result".into());
                     }
-                    let hash = Sha256Digest::of(expected.as_ref().unwrap());
-                    Ok((hash, checked.elapsed_ns))
+                    Ok(Sha256Digest::of(expected.as_ref().unwrap()))
                 })
                 .map_err(|e| e.to_string());
             match &result {
-                Ok((hash, elapsed_ns)) => {
+                Ok(hash) => {
                     println!("verified {name} {hash}");
-                    valid.insert(name.clone(), *elapsed_ns);
+                    valid.insert(name.clone());
                 }
                 Err(reason) => eprintln!("{name} {reason}"),
             }
             if let Some(writer) = log.as_deref_mut() {
                 writer.append(&Entry::Check {
                     arm: name.clone(),
-                    result: result.map(|(hash, _)| hash),
+                    result,
                 })?;
             }
         }
@@ -189,64 +167,48 @@ fn validate(
     Ok(valid)
 }
 
-fn complete_series(series: &[Slot; ROUNDS], rounds: usize) -> Option<Vec<f64>> {
-    series[..rounds]
-        .iter()
-        .map(|slot| match slot {
-            Slot::Complete(sample) => Some(sample.ns()),
-            _ => None,
-        })
-        .collect()
+fn complete_series(series: &[Slot; ROUNDS]) -> Option<[f64; ROUNDS]> {
+    let mut times = [0.; ROUNDS];
+    for (time, slot) in times.iter_mut().zip(series) {
+        let Slot::Complete(sample) = slot else {
+            return None;
+        };
+        *time = sample.ns();
+    }
+    Some(times)
 }
 
-/// Writes one line or more per arm and returns whether the comparison is complete.
-fn report(out: &mut impl Write, arms: &Arms, samples: &Samples, plan: &Plan) -> Result<bool> {
+/// Writes a line for every arm and returns whether the comparison is complete.
+fn report(
+    out: &mut impl Write,
+    arms: &Arms,
+    samples: &Samples,
+    valid: &BTreeSet<String>,
+) -> Result<bool> {
     let mut fastest = [None, None];
-    let mut reduced = Vec::new();
     let mut complete = 0;
     for (name, arm) in arms {
-        let Some(decision) = plan.get(name) else {
+        if !valid.contains(name) {
             writeln!(out, "{name} incomplete, not verified")?;
             continue;
-        };
-        let rounds = decision.rounds;
-        if let Some(exemption) = decision.exemption {
-            let role = match exemption {
-                Exemption::FastestReference => "fastest reference",
-                Exemption::DefaultRoute => "gf2 default route",
-            };
-            writeln!(
-                out,
-                "finding {name} rounds={rounds} as {role}, single call {:.2} times the fastest",
-                decision.ratio
-            )?;
         }
         let series = samples.get(name).copied().unwrap_or_default();
-        let Some(times) = complete_series(&series, rounds) else {
-            let done = series[..rounds]
+        let Some(times) = complete_series(&series) else {
+            let done = series
                 .iter()
                 .filter(|slot| matches!(slot, Slot::Complete(_)))
                 .count();
-            writeln!(out, "{name} incomplete, rounds={done}/{rounds}")?;
+            writeln!(out, "{name} incomplete, rounds={done}/{ROUNDS}")?;
             continue;
         };
         complete += 1;
-        let side = usize::from(matches!(arm, Arm::Flint { .. }));
-        let Ok(times) = <[f64; ROUNDS]>::try_from(times.as_slice()) else {
-            writeln!(
-                out,
-                "{name} rounds={rounds} ns={} one-round arm, no quartiles",
-                times[0]
-            )?;
-            reduced.push((name, side, times[0]));
-            continue;
-        };
         let [q1, median, q3] = measure::quartiles(times)?;
         writeln!(
             out,
-            "{name} rounds={rounds} median_ns={median} q1_ns={q1} q3_ns={q3} iqr_ns={}",
+            "{name} median_ns={median} q1_ns={q1} q3_ns={q3} iqr_ns={}",
             q3 - q1
         )?;
+        let side = usize::from(matches!(arm, Arm::Flint { .. }));
         if fastest[side].is_none_or(|(_, best)| median < best) {
             fastest[side] = Some((name, median));
         }
@@ -263,26 +225,15 @@ fn report(out: &mut impl Write, arms: &Arms, samples: &Samples, plan: &Plan) -> 
         return Ok(false);
     };
     writeln!(out, "fastest verified {gf2} {flint} FLINT/gf2={}", f / g)?;
-    // The rule presumes that a reduced arm cannot lead its side.
-    let mut consistent = true;
-    for (name, side, time) in reduced {
-        if time < [g, f][side] {
-            writeln!(out, "contradiction {name} leads its side after one round")?;
-            consistent = false;
-        }
-    }
-    Ok(consistent && complete == arms.len())
+    Ok(complete == arms.len())
 }
 
-fn pending(plan: &Plan, samples: &Samples) -> Vec<(String, usize)> {
-    let mut order: Vec<_> = plan.iter().collect();
+fn pending(valid: &BTreeSet<String>, samples: &Samples) -> Vec<(String, usize)> {
+    let mut order: Vec<_> = valid.iter().collect();
     let mut batches = Vec::new();
     let mut retries = BTreeMap::new();
     for round in 0..ROUNDS {
-        for &(name, decision) in &order {
-            if round >= decision.rounds {
-                continue;
-            }
+        for &name in &order {
             match samples
                 .get(name)
                 .map_or(Slot::Unseen, |series| series[round])
@@ -320,26 +271,19 @@ fn compare(cell: Cell, dir: &Path, args: &[String]) -> Result<()> {
     if flag != "--window" || budget == 0 {
         return Err("expected --window LOG MAX_BATCHES with positive batch limit".into());
     }
-    let (mut log, mut samples, logged) = start(cell, &data, &arms, Path::new(path))?;
+    let (mut log, mut samples) = start(cell, &data, &arms, Path::new(path))?;
     let valid = validate(cell, &data, &arms, Some(&mut log))?;
     if valid.is_empty() {
         return Err("no valid configurations".into());
     }
-    let plan = rounds::plan(&arms, &cell.default_route(), &valid, &logged);
-    for (arm, decision) in &plan {
-        log.append(&Entry::Rounds {
-            arm: arm.clone(),
-            decision: decision.clone(),
-        })?;
-    }
     let mut out = std::io::stdout();
     let mut failed = BTreeSet::new();
-    for (name, round) in pending(&plan, &samples) {
+    for (name, round) in pending(&valid, &samples) {
         if failed.contains(&name) {
             continue;
         }
         if budget == 0 {
-            report(&mut out, &arms, &samples, &plan)?;
+            report(&mut out, &arms, &samples, &valid)?;
             println!("batch limit reached, resume with the same command");
             return Ok(());
         }
@@ -360,7 +304,7 @@ fn compare(cell: Cell, dir: &Path, args: &[String]) -> Result<()> {
             result,
         })?;
     }
-    if !report(&mut out, &arms, &samples, &plan)? {
+    if !report(&mut out, &arms, &samples, &valid)? {
         return Err("incomplete comparison, see execution log".into());
     }
     Ok(())
@@ -416,27 +360,9 @@ mod tests {
         }
     }
 
-    /// Every named arm at the full number of rounds.
-    fn full_plan<'a>(names: impl IntoIterator<Item = &'a str>) -> Plan {
-        names
-            .into_iter()
-            .map(|name| (name.to_owned(), decision(ROUNDS)))
-            .collect()
-    }
-
-    fn decision(rounds: usize) -> Decision {
-        Decision {
-            single_call_ns: 1.,
-            ratio: 1.,
-            exemption: None,
-            selected: rounds,
-            rounds,
-        }
-    }
-
-    fn report_text(arms: &Arms, samples: &Samples, plan: &Plan) -> (String, bool) {
+    fn report_text(arms: &Arms, samples: &Samples, valid: &BTreeSet<String>) -> (String, bool) {
         let mut out = Vec::new();
-        let complete = report(&mut out, arms, samples, plan).unwrap();
+        let complete = report(&mut out, arms, samples, valid).unwrap();
         (String::from_utf8(out).unwrap(), complete)
     }
 
@@ -448,7 +374,7 @@ mod tests {
     #[test]
     fn resume_one_batch_rotates_through_unseen_slots_then_retries() {
         let run = run_record();
-        let plan = full_plan(["a", "b"]);
+        let valid = BTreeSet::from(["a".into(), "b".into()]);
         let mut entries = Vec::new();
         for _ in 0..3 {
             for round in 0..ROUNDS {
@@ -459,8 +385,8 @@ mod tests {
                 };
                 for name in expected {
                     entries.push(start_entry(&run));
-                    let (samples, _) = resume(&entries, &run);
-                    let (arm, selected) = pending(&plan, &samples).into_iter().next().unwrap();
+                    let samples = resume(&entries, &run);
+                    let (arm, selected) = pending(&valid, &samples).into_iter().next().unwrap();
                     assert_eq!((arm.as_str(), selected), (name, round));
                     entries.push(Entry::Batch {
                         arm,
@@ -494,14 +420,14 @@ mod tests {
             batch("b", Ok(sample(8))),
             batch("b", Err("timeout".into())),
         ];
-        let (samples, _) = resume(&entries, &run);
+        let samples = resume(&entries, &run);
         let Slot::Complete(first) = samples["b"][0] else {
             panic!("success was lost");
         };
         assert_eq!(first.ns(), sample(4).ns());
-        let plan = full_plan(["a", "b", "c"]);
-        let work = pending(&plan, &samples);
-        assert_eq!(work.len(), ROUNDS * plan.len() - 1);
+        let valid = BTreeSet::from(["a".into(), "b".into(), "c".into()]);
+        let work = pending(&valid, &samples);
+        assert_eq!(work.len(), ROUNDS * valid.len() - 1);
         assert_eq!(work[0], ("c".into(), 0));
         assert_eq!(work.last().unwrap(), &("a".into(), 0));
     }
@@ -510,11 +436,11 @@ mod tests {
     fn resume_requires_complete_verified_series_to_finish() {
         let cell = Cell::parse("7", "16", "dense").unwrap();
         let arms = flint::configurations(cell, Path::new("."));
-        let mut plan = full_plan(arms.keys().map(String::as_str));
+        let mut valid: BTreeSet<_> = arms.keys().cloned().collect();
         let run = run_record();
         let mut entries = vec![start_entry(&run)];
         let sample = Sample::parse(&sample_bytes(4)).unwrap();
-        let mut work = pending(&plan, &Samples::new());
+        let mut work = pending(&valid, &Samples::new());
         let (name, round) = work.pop().unwrap();
         for (arm, round) in work {
             entries.push(Entry::Batch {
@@ -528,125 +454,59 @@ mod tests {
             round,
             result: Err("timeout".into()),
         });
-        let (partial, _) = resume(&entries, &run);
-        assert!(complete_series(&partial[&name], ROUNDS).is_none());
-        assert!(!report_text(&arms, &partial, &plan).1);
-        assert_eq!(pending(&plan, &partial), [(name.clone(), round)]);
+        let partial = resume(&entries, &run);
+        assert!(complete_series(&partial[&name]).is_none());
+        assert!(!report_text(&arms, &partial, &valid).1);
+        assert_eq!(pending(&valid, &partial), [(name.clone(), round)]);
         entries.push(start_entry(&run));
         entries.push(Entry::Batch {
             arm: name.clone(),
             round,
             result: Ok(sample),
         });
-        let (complete, _) = resume(&entries, &run);
-        assert!(pending(&plan, &complete).is_empty());
-        assert!(report_text(&arms, &complete, &plan).1);
-        plan.remove(&name);
-        assert!(!report_text(&arms, &complete, &plan).1);
+        let complete = resume(&entries, &run);
+        assert!(pending(&valid, &complete).is_empty());
+        assert!(report_text(&arms, &complete, &valid).1);
+        valid.remove(&name);
+        assert!(!report_text(&arms, &complete, &valid).1);
     }
 
     #[test]
-    fn resume_with_a_changed_decision_keeps_samples_and_adds_rounds() {
-        let run = run_record();
-        let cell = Cell::parse("2^16", "16", "dense").unwrap();
+    fn report_names_every_arm_and_its_completed_rounds() {
+        let cell = Cell::parse("7", "16", "dense").unwrap();
         let arms = flint::configurations(cell, Path::new("."));
-        let slow = "flint-system-fq_nmod-berlekamp";
-        let decide = |slow_time, logged: &BTreeMap<String, usize>| {
-            let mut verified: BTreeMap<_, _> = arms.keys().map(|n| (n.clone(), 100)).collect();
-            verified.insert(slow.into(), slow_time);
-            rounds::plan(&arms, &cell.default_route(), &verified, logged)
-        };
-        let entry = |plan: &Plan| Entry::Rounds {
-            arm: slow.into(),
-            decision: plan[slow].clone(),
-        };
-        let batch = |round| Entry::Batch {
-            arm: slow.into(),
-            round,
-            result: Ok(Sample::parse(&sample_bytes(4)).unwrap()),
-        };
-        let slow_work = |plan: &Plan, samples: &Samples| -> Vec<usize> {
-            let work = pending(plan, samples).into_iter();
-            work.filter(|(n, _)| n == slow).map(|(_, r)| r).collect()
-        };
-
-        let reduced = decide(2001, &BTreeMap::new());
-        assert_eq!(slow_work(&reduced, &Samples::new()), [0]);
-        let mut entries = vec![start_entry(&run), entry(&reduced), batch(0)];
-        let (samples, logged) = resume(&entries, &run);
-        assert!(slow_work(&decide(2001, &logged), &samples).is_empty());
-
-        let full = decide(2000, &logged);
-        assert_eq!(slow_work(&full, &samples), [1, 2, 3, 4, 5, 6, 7, 8]);
-        entries.extend([start_entry(&run), entry(&full), batch(1)]);
-        let (samples, logged) = resume(&entries, &run);
-        let again = decide(2001, &logged);
-        assert_eq!((again[slow].selected, again[slow].rounds), (1, 9));
-        assert_eq!(slow_work(&again, &samples), [2, 3, 4, 5, 6, 7, 8]);
-
-        let mut other = run.clone();
-        other.identity.seed += 1;
-        assert!(resume(&entries, &other).1.is_empty());
-    }
-
-    #[test]
-    fn report_shows_rounds_and_labels_for_every_arm() {
-        let cell = Cell::parse("2^16", "16", "dense").unwrap();
-        let arms = flint::configurations(cell, Path::new("."));
-        let slow = "flint-system-fq_nmod-berlekamp";
-        let default = cell.default_route();
-        let mut verified: BTreeMap<_, _> = arms.keys().map(|n| (n.clone(), 100)).collect();
-        verified.insert(slow.into(), 5000);
-        verified.insert(default.clone(), 5000);
-        let mut plan = rounds::plan(&arms, &default, &verified, &BTreeMap::new());
-        let sample = |calls| Slot::Complete(Sample::parse(&sample_bytes(calls)).unwrap());
-        let mut samples: Samples = arms
-            .keys()
-            .map(|n| (n.clone(), [sample(400); ROUNDS]))
-            .collect();
-        let mut single = [Slot::Unseen; ROUNDS];
-        single[0] = sample(4);
-        samples.insert(slow.into(), single);
-
-        let (text, complete) = report_text(&arms, &samples, &plan);
-        assert!(complete, "{text}");
-        let line = |start: &str| {
-            let mut lines = text.lines().filter(|line| line.starts_with(start));
-            let line = lines.next().unwrap_or_else(|| panic!("{start}: {text}"));
-            assert!(lines.next().is_none());
-            line
-        };
-        assert_eq!(
-            line(slow),
-            format!("{slow} rounds=1 ns=62500000 one-round arm, no quartiles")
+        let sample = Slot::Complete(Sample::parse(&sample_bytes(4)).unwrap());
+        let mut samples: Samples = arms.keys().map(|n| (n.clone(), [sample; ROUNDS])).collect();
+        let mut valid: BTreeSet<_> = arms.keys().cloned().collect();
+        let (partial, unseen, unverified) = (
+            "flint-native-nmod-berlekamp",
+            "flint-native-lto-nmod-berlekamp",
+            "flint-system-nmod-berlekamp",
         );
-        assert!(line(&format!("{default} rounds=9 median_ns=")).contains(" q1_ns="));
-        assert!(line("finding").contains(&format!("{default} rounds=9 as gf2 default route")));
+        let series = samples.get_mut(partial).unwrap();
+        series[2..].fill(Slot::Unseen);
+        series[2] = Slot::Failed(0);
+        samples.remove(unseen);
+        valid.remove(unverified);
 
-        // A single round faster than its side's median contradicts the rule.
-        let mut leading = samples.clone();
-        leading.get_mut(slow).unwrap()[0] = sample(800);
-        let (text, complete) = report_text(&arms, &leading, &plan);
-        assert!(!complete && text.contains(&format!("contradiction {slow}")));
-
-        samples.get_mut(slow).unwrap()[0] = Slot::Failed(0);
-        plan.remove("gf2-U128");
-        let (text, complete) = report_text(&arms, &samples, &plan);
+        let (text, complete) = report_text(&arms, &samples, &valid);
         assert!(!complete);
-        assert!(text.contains(&format!("{slow} incomplete, rounds=0/1\n")));
-        assert!(text.contains("gf2-U128 incomplete, not verified\n"));
-        assert!(text.contains("partial comparison, 29/31 configurations complete\n"));
-        for name in arms.keys() {
-            assert!(text.lines().any(|line| line.starts_with(name.as_str())));
+        for line in [
+            format!("{partial} incomplete, rounds=2/9"),
+            format!("{unseen} incomplete, rounds=0/9"),
+            format!("{unverified} incomplete, not verified"),
+            format!(
+                "partial comparison, {}/{} configurations complete",
+                arms.len() - 3,
+                arms.len()
+            ),
+        ] {
+            assert!(text.lines().any(|found| found == line), "{line}: {text}");
         }
-    }
-
-    #[test]
-    fn verified_output_separates_the_call_time_from_the_result() {
-        let checked = Checked::parse([&[1, 2][..], &7u64.to_le_bytes()].concat()).unwrap();
-        assert_eq!((checked.canonical, checked.elapsed_ns), (vec![1, 2], 7));
-        assert!(Checked::parse([&[1, 2][..], &0u64.to_le_bytes()].concat()).is_err());
-        assert!(Checked::parse(7u64.to_le_bytes().to_vec()).is_err());
+        for name in arms.keys() {
+            let prefix = format!("{name} ");
+            assert_eq!(text.lines().filter(|l| l.starts_with(&prefix)).count(), 1);
+        }
     }
 
     #[test]
@@ -667,18 +527,13 @@ mod tests {
         }
     }
 
-    fn canonical(cell: Cell, carrier: Carrier, inputs: &[u8]) -> Vec<u8> {
-        let output = cell.run(carrier, inputs, false).unwrap();
-        Checked::parse(output).unwrap().canonical
-    }
-
     #[test]
     fn equal_degree_compares_the_full_ordered_result_across_carriers() {
         let cell = Cell::parse("2^8", "16", "equal").unwrap();
         let inputs = cell.inputs();
-        let expected = canonical(cell, Carrier::Byte, &inputs);
+        let expected = cell.run(Carrier::Byte, &inputs, false).unwrap();
         for carrier in cell.carriers() {
-            assert_eq!(canonical(cell, carrier, &inputs), expected);
+            assert_eq!(cell.run(carrier, &inputs, false).unwrap(), expected);
         }
     }
 
@@ -687,9 +542,9 @@ mod tests {
         for field in ["2^8", "2^16", "2^32"] {
             let cell = Cell::parse(field, "16", "repeated").unwrap();
             let inputs = cell.inputs();
-            let reference = canonical(cell, Carrier::U64, &inputs);
+            let reference = cell.run(Carrier::U64, &inputs, false).unwrap();
             for carrier in cell.carriers() {
-                assert_eq!(canonical(cell, carrier, &inputs), reference);
+                assert_eq!(cell.run(carrier, &inputs, false).unwrap(), reference);
             }
         }
     }

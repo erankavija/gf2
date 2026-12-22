@@ -83,15 +83,7 @@ static int compare(const void *left, const void *right) {
     return 0;
 }
 
-static uint64_t now(void) {
-    struct timespec t;
-    if (clock_gettime(CLOCK_MONOTONIC, &t)) exit(2);
-    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
-
-// Checks return the call's time without output or destruction.
-static uint64_t complete(const F(poly_t) input, int check) {
-    uint64_t start = check ? now() : 0, elapsed = 0;
+static void complete(const F(poly_t) input, int check) {
     F(poly_factor_t) result;
     F(poly_factor_init)(result CTX);
 #ifdef PRIME
@@ -108,7 +100,6 @@ static uint64_t complete(const F(poly_t) input, int check) {
     qsort(ordered, result->num, sizeof(term), compare);
     __asm__ volatile("" : : "r"(&unit), "r"(ordered) : "memory");
     if (check) {
-        elapsed = now() - start;
         for (ulong i = 0; i < m; i++) emit(coordinate(&unit, i));
         emit(result->num);
         for (slong j = 0; j < result->num; j++) {
@@ -123,7 +114,6 @@ static uint64_t complete(const F(poly_t) input, int check) {
     F(clear)(&unit, ctx);
 #endif
     F(poly_factor_clear)(result CTX);
-    return elapsed;
 }
 
 static void import(void) {
@@ -169,6 +159,12 @@ static void import(void) {
 #endif
 }
 
+static uint64_t now(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) exit(2);
+    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
 int main(int argc, char **argv) {
     if (argc != 3 || strcmp(flint_version, "3.6.0") || strcmp(FLINT_VERSION, flint_version))
         return 2;
@@ -182,9 +178,7 @@ int main(int argc, char **argv) {
     import();
     uint64_t target = strtoull(argv[2], NULL, 10);
     if (target == 0) {
-        uint64_t elapsed = 0;
-        for (int i = 0; i < 4; i++) elapsed += complete(inputs[i], 1);
-        emit(elapsed);
+        for (int i = 0; i < 4; i++) complete(inputs[i], 1);
     } else {
         for (int warm = 1; warm >= 0; warm--) {
             uint64_t count = 0, elapsed, start = now();

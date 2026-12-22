@@ -114,59 +114,67 @@ import, context creation, checks and output serialization.
 
 Each batch uses a fresh process. Warm it for at least two full cycles and
 250 ms before starting the timer. A batch consists of complete cycles lasting
-at least 250 ms in total. Measure nine batches, one per round, for each
-configuration outside the [one-round rule](#one-round-rule).
-Order configurations by their recorded name, rotating
+at least 250 ms in total. Measure nine batches, one per round, for every
+configuration. Order configurations by their recorded name, rotating
 the first position forward one per round. Divide elapsed time by completed
 factorizations within each batch. Report the median and interquartile range
-(third and seventh sorted samples) per nine-round configuration. For each cell
-report the fastest conforming nine-round configuration on each side and the
-ratio `FLINT median / gf2 median`. A value above one favors gf2.
-
-### One-round rule
-
-A configuration whose verified single call exceeds 20 times the cell's fastest
-verified single call runs one round. A ratio of exactly 20 keeps nine.
-The single call is the mean over the verification calls of the same invocation,
-one per input. The worker times each call from the prepared input to the sorted
-result, excluding process start, import, result destruction and output.
-
-Two configurations run nine rounds at any ratio: the cell's fastest FLINT
-configuration by single call, and gf2's default route. The default route is
-the representation a caller gets without selecting one, `Fp` for prime fields
-and `Gf2mField` for binary fields, which stores `u64` words without tables.
-The report lists an exempted configuration above the ratio as a finding.
-
-The log records for every verified configuration the single-call time, the
-ratio, the exemption that applied, the rounds this invocation's test selected
-and the rounds required. The rounds required are the most that any invocation
-with the same run identity selected. A resumed run whose test differs therefore
-keeps every logged sample and only adds rounds. The report prints the rounds
-of each configuration and labels a one-round configuration, which has a single
-time and no quartiles. If that time is below the fastest median of its side,
-the report states the contradiction and the comparison is incomplete. Repeating
-the invocation applies the test again.
+(third and seventh sorted samples) per configuration. For each cell report
+the fastest conforming configuration on each side and the ratio
+`FLINT median / gf2 median`. A value above one favors gf2.
 
 ### Run cells
 
 Append `--window "$LOG" "$MAX_BATCHES"` to the driver arguments to time one
-cell. Field, degree and family select it, so the loop lists select the cells
-of a campaign. This command covers the timed grid on CPU 8:
+cell, selected by field, degree and family. A rebuilt executable has a new
+digest and accepts no earlier samples, so list only the cells to measure.
+
+The first run covers degrees 16 and 64 except the cells with a result in
+@/issue/12a3c312, which are all of GF(2^8) and the dense and equal cells of
+GF(2^16) at degree 16. Set `CLIENT_DIR` to the built clients and `LOG` to an
+external file. This command runs on CPU 8:
 
 ```sh
 export GF2_CCX1_CPUS=8
 PIN=$(python3 "$(git ls-files -- ':(glob)**/repository_files.py')" file bench-pin.sh)
 MAX_BATCHES=1000
-for field in '2^8' '2^16' '2^32' 7 65537 2147483647; do
-    for degree in 16 64 256 512; do
-        for family in dense equal repeated; do
-            "$PIN" target/release/poly-factor-compare "$field" "$degree" "$family" \
-                "$CLIENT_DIR" --window "$LOG" "$MAX_BATCHES" ||
-                echo "incomplete: $field $degree $family" >&2
-        done
-    done
-done
+while read -r field degree family; do
+    "$PIN" target/release/poly-factor-compare "$field" "$degree" "$family" \
+        "$CLIENT_DIR" --window "$LOG" "$MAX_BATCHES" </dev/null ||
+        echo "incomplete: $field $degree $family" >&2
+done <<'CELLS'
+2^16 16 repeated
+2^16 64 dense
+2^16 64 equal
+2^16 64 repeated
+2^32 16 dense
+2^32 16 equal
+2^32 16 repeated
+2^32 64 dense
+2^32 64 equal
+2^32 64 repeated
+7 16 dense
+7 16 equal
+7 16 repeated
+7 64 dense
+7 64 equal
+7 64 repeated
+65537 16 dense
+65537 16 equal
+65537 16 repeated
+65537 64 dense
+65537 64 equal
+65537 64 repeated
+2147483647 16 dense
+2147483647 16 equal
+2147483647 16 repeated
+2147483647 64 dense
+2147483647 64 equal
+2147483647 64 repeated
+CELLS
 ```
+
+Degrees 256 and 512 are unmeasured outside GF(2^8). They belong to a second
+run after the optimization in @/issue/11692f07.
 
 Use one external append-only
 log across cells. Each invocation verifies the inputs again and attempts
@@ -177,8 +185,8 @@ Reuse the first successful sample per configuration and round with the same
 run identity, which includes the executable digest. Attempt untried batches
 before retrying failed batches in order of their last failure, oldest first.
 A failed configuration waits until the next invocation. Only complete,
-verified series enter the comparison, and the report names every other
-configuration as incomplete. The log retains
+verified series enter the comparison. The report names every other
+configuration as incomplete, with its completed rounds if it was verified. The log retains
 timeouts and failures, executable and linked library digests, compiler
 details, configuration, seeds and observed host facts under
 `@/inv/campaign-evidence`. A partial comparison identifies only the fastest

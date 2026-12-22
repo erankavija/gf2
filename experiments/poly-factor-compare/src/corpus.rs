@@ -1,6 +1,3 @@
-use std::hint::black_box;
-use std::time::{Duration, Instant};
-
 use gf2_core::field::{factor, prove_irreducible, FieldIdentity, FieldPoly};
 use gf2_core::gf2m::{Gf256, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
@@ -44,12 +41,6 @@ pub enum Carrier {
     U16Tables,
     U32,
     U32Tables,
-}
-
-impl Carrier {
-    pub fn arm(self) -> String {
-        format!("gf2-{self:?}")
-    }
 }
 
 // Wide carriers require a const modulus. Check the presentation against the
@@ -103,18 +94,6 @@ impl Cell {
             32 => vec![U64, U128, Wide],
             _ => unreachable!(),
         }
-    }
-
-    /// The arm a caller gets without selecting a representation: `Fp` is the
-    /// only `u64`-characteristic prime carrier, and `Gf2mField`, `Gf2mPoly` and
-    /// the `gf256`/`gf65536` constructors name `u64` storage without tables.
-    pub fn default_route(self) -> String {
-        let carrier = if self.m == 1 {
-            Carrier::Fp
-        } else {
-            Carrier::U64
-        };
-        carrier.arm()
     }
 
     fn header(self) -> Vec<u8> {
@@ -226,11 +205,8 @@ impl Cell {
         }
 
         let mut out = Vec::new();
-        let mut elapsed = Duration::ZERO;
         for input in inputs {
-            let start = Instant::now();
-            let result = black_box(factor(black_box(&input))?);
-            elapsed += start.elapsed();
+            let result = factor(&input)?;
             if input.leading_coeff() != Some(&result.unit) {
                 return Err("wrong leading unit".into());
             }
@@ -259,7 +235,6 @@ impl Cell {
                 return Err("failed reconstruction".into());
             }
         }
-        out.push(elapsed.as_nanos() as u64);
         Ok(out.into_iter().flat_map(u64::to_le_bytes).collect())
     }
 }
@@ -333,31 +308,6 @@ pub fn generate<F: FieldIdentity>(cell: Cell, witness: F, mut seed: u64) -> Fiel
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gf2_core::gf2m::{Gf2mField, Gf2mPoly};
-
-    #[test]
-    fn the_default_route_is_the_unselected_library_representation() {
-        for (field, library) in [("2^8", Gf2mField::gf256()), ("2^16", Gf2mField::gf65536())] {
-            let cell = Cell::parse(field, "16", "dense").unwrap();
-            assert!(!library.has_tables());
-            let polynomial: Gf2mPoly = FieldPoly::constant(library.zero());
-            assert_eq!(polynomial.len(), 0);
-            let runtime = Gf2mField_::<u64>::new(cell.m, cell.modulus);
-            assert_eq!(library, runtime);
-        }
-        for (field, name) in [
-            ("2^8", "gf2-U64"),
-            ("2^16", "gf2-U64"),
-            ("2^32", "gf2-U64"),
-            ("7", "gf2-Fp"),
-            ("65537", "gf2-Fp"),
-            ("2147483647", "gf2-Fp"),
-        ] {
-            let cell = Cell::parse(field, "16", "dense").unwrap();
-            assert_eq!(cell.default_route(), name);
-            assert!(cell.carriers().iter().any(|c| c.arm() == name));
-        }
-    }
 
     #[test]
     fn narrow_runtime_carriers_follow_supported_degrees() {
