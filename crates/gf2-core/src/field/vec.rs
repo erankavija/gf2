@@ -44,6 +44,9 @@ pub fn max_effective_dot_chunk_len() -> usize {
 }
 
 /// A dense vector of finite field elements.
+///
+/// Over a runtime field, results carry the handle described at
+/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FieldVec<F: FiniteField> {
     data: Vec<F>,

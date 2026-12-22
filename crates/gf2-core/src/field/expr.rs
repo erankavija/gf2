@@ -128,8 +128,10 @@ pub fn reset_kernel_counts() {
 /// For runtime fields the built-in expressions visit all participating
 /// leaves before arithmetic, including scalar factors, in written order
 /// (see [`MatrixLike::visit_leaves`]). This linear scan selects the most
-/// restrictive handle, the first one on ties. A mixed product can also use
-/// linear temporary storage for its operands. Overwritten entries of
+/// restrictive handle, the first one on ties, when policies differ. Equal
+/// policies leave the operand that supplies each result handle
+/// [unspecified](crate::field::resources::ResourcePolicy). A mixed product can
+/// also use linear temporary storage for its operands. Overwritten entries of
 /// `out` do not participate. For a product with no inputs, `out` supplies
 /// the zero witness.
 pub trait Evaluate<F: FiniteField> {
@@ -553,8 +555,9 @@ pub struct Sum<A, B>(pub A, pub B);
 ///
 /// Built by `alpha * &a` or `&a * alpha`; a scaled [`Product`] is also a
 /// `Scale`. Over a runtime field, `&a * alpha` binds `alpha` to the first
-/// most restrictive handle among the entries of `a` and `alpha`, so the
-/// result carries the handle of the written order.
+/// most restrictive handle among the entries of `a` and `alpha`, so a mixed
+/// expression resolves in written order. Equal policies leave the result
+/// handle [unspecified](crate::field::resources::ResourcePolicy).
 ///
 /// # Panics
 ///
@@ -1487,7 +1490,8 @@ impl<'a, 'b, F: FiniteField> Mul<Scale<F, &'b FieldMatrix<F>>> for &'a FieldMatr
 
 /// [`Scale`] visits its factor first. A factor written after a matrix is
 /// bound to the first most restrictive handle among its entries and itself,
-/// which keeps the written-order winner. Compile-time carriers skip the scan.
+/// which keeps the written-order winner of mixed policies. Compile-time
+/// carriers skip the scan.
 fn trailing_scalar<F: FiniteField>(scalar: F, before: &FieldMatrix<F>) -> F {
     if F::zero_hint().is_some() {
         return scalar;

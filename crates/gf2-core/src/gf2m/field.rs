@@ -2475,11 +2475,9 @@ mod tests {
         include!("../../tests/support/core_tuning.rs");
     }
 
-    support::fresh_tuning_test!(expression_sliced_product_overwrites_stale_handles, {
-        use crate::field::expr::Evaluate;
-        use crate::field::matrix::FieldMatrix;
+    /// Tunes this process to run the sliced product at every order.
+    fn admit_every_sliced_product() {
         use crate::tuning::{self, CoreSelectors, CoreTuning};
-        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
         let mut selectors = CoreSelectors::CONSERVATIVE;
         selectors.gemm = selectors
             .gemm
@@ -2488,32 +2486,144 @@ mod tests {
             selectors,
         )))
         .unwrap();
+    }
 
-        for (policy, other) in [
-            (Prohibit, Prepare),
-            (Ordinary, Ordinary),
-            (Prepare, Prepare),
-            (Prohibit, Prohibit),
-        ] {
-            let p = Gf2mField::gf65536().with_resources(other);
-            let first = Gf2mField::gf65536().with_resources(policy);
-            let stale = Gf2mField::gf65536().with_resources(policy);
-            let a = FieldMatrix::new(1, 1, p.element(2));
-            let b = FieldMatrix::new(1, 1, p.element(3));
-            let c = FieldMatrix::new(1, 1, first.one());
-            let mut out = FieldMatrix::new(1, 1, stale.one());
-            let check = |out: &mut FieldMatrix<Gf2mElement>, expected: &Gf2mField| {
-                let v = &out.as_data_slice()[0];
-                assert_eq!(v.value(), 7);
-                assert!(Arc::ptr_eq(&v.params, &expected.params));
-                out.set(0, 0, stale.one());
-            };
-            (&a * &b + &c).evaluate_into(&mut out);
-            check(&mut out, if policy == other { &p } else { &first });
-            (&c + &a * &b).evaluate_into(&mut out);
-            check(&mut out, &first);
+    support::fresh_tuning_test!(
+        expression_sliced_product_overwrites_stale_handles,
+        {
+            use crate::field::expr::Evaluate;
+            use crate::field::matrix::FieldMatrix;
+            use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+            admit_every_sliced_product();
+
+            for (policy, other) in [
+                (Prohibit, Prepare),
+                (Ordinary, Ordinary),
+                (Prepare, Prepare),
+                (Prohibit, Prohibit),
+            ] {
+                let p = Gf2mField::gf65536().with_resources(other);
+                let first = Gf2mField::gf65536().with_resources(policy);
+                let stale = Gf2mField::gf65536().with_resources(policy);
+                let a = FieldMatrix::new(1, 1, p.element(2));
+                let b = FieldMatrix::new(1, 1, p.element(3));
+                let c = FieldMatrix::new(1, 1, first.one());
+                let mut out = FieldMatrix::new(1, 1, stale.one());
+                let check = |out: &mut FieldMatrix<Gf2mElement>, expected: &Gf2mField| {
+                    let v = &out.as_data_slice()[0];
+                    assert_eq!(v.value(), 7);
+                    assert!(Arc::ptr_eq(&v.params, &expected.params));
+                    out.set(0, 0, stale.one());
+                };
+                (&a * &b + &c).evaluate_into(&mut out);
+                check(&mut out, if policy == other { &p } else { &first });
+                (&c + &a * &b).evaluate_into(&mut out);
+                check(&mut out, &first);
+            }
+        },
+        equal_policy_products_keep_values_and_admission,
+        {
+            use crate::field::expr::Evaluate;
+            use crate::field::matrix::{gemm, FieldMatrix};
+            use crate::field::resources::take_table_observations;
+            use crate::field::FiniteField;
+            use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+            type M = FieldMatrix<Gf2mElement>;
+
+            admit_every_sliced_product();
+            const N: usize = 3;
+
+            for (degree, modulus) in [(8, 0x11d), (16, 0x1002d)] {
+                for policy in [Ordinary, Prepare, Prohibit] {
+                    let fields =
+                        [(); 5].map(|()| Gf2mField::new(degree, modulus).with_resources(policy));
+                    // Neighbouring entries of one matrix carry different handles.
+                    let matrix = |from: usize| {
+                        let entry =
+                            |i: usize| fields[from + i % 2].element((7 * i + from + 2) as u64);
+                        M::from_row_major(N, N, (0..N * N).map(entry).collect())
+                    };
+                    let (a, b, alpha) = (matrix(0), matrix(2), fields[4].element(29));
+                    // The first request in the process builds the shared record.
+                    alpha.prepare_resources();
+                    let check = |out: &M, expected: &M, operands: &[Gf2mField]| {
+                        assert_eq!(out, expected);
+                        for (v, e) in out.as_data_slice().iter().zip(expected.as_data_slice()) {
+                            assert!(operands.iter().any(|f| Arc::ptr_eq(&v.params, &f.params)));
+                            let admitted = [v, e].map(|x| {
+                                take_table_observations();
+                                x.prepare_resources();
+                                assert!((x * x).inverse().is_some());
+                                (x.resource_policy(), take_table_observations())
+                            });
+                            assert_eq!(admitted[0], admitted[1]);
+                        }
+                    };
+                    let same_handles = |x: &M, y: &M| {
+                        let mut pairs = x.as_data_slice().iter().zip(y.as_data_slice());
+                        pairs.all(|(x, y)| Arc::ptr_eq(&x.params, &y.params))
+                    };
+
+                    let scale = || {
+                        let mut out = b.clone();
+                        take_table_observations();
+                        (&a * alpha.clone()).evaluate_into(&mut out);
+                        (out, take_table_observations())
+                    };
+                    take_table_observations();
+                    let expected = M::from_row_major(
+                        N,
+                        N,
+                        a.as_data_slice().iter().map(|x| x * &alpha).collect(),
+                    );
+                    let reads = take_table_observations();
+                    let (out, counts) = scale();
+                    assert_eq!(counts, reads);
+                    let operands = [&fields[..2], &fields[4..]].concat();
+                    check(&out, &expected, &operands);
+                    assert!(same_handles(&out, &scale().0));
+
+                    let entry = |i: usize| {
+                        let term = |t| a.get(i / N, t) * b.get(t, i % N);
+                        term(0) + term(1) + term(2)
+                    };
+                    let expected = M::from_row_major(N, N, (0..N * N).map(entry).collect());
+                    assert_eq!(
+                        Gf2mElement::try_simd_gemm_row_major(
+                            crate::reference::Routes::AUTOMATIC,
+                            a.as_data_slice(),
+                            b.as_data_slice(),
+                            N,
+                            N,
+                            N,
+                            &mut a.as_data_slice().to_vec(),
+                            None
+                        ),
+                        degree == 16
+                    );
+                    let product = || {
+                        take_table_observations();
+                        let out = gemm(&a, &b);
+                        let counts = take_table_observations();
+                        if degree == 16 || policy == Prohibit {
+                            assert_eq!(counts, Default::default());
+                        }
+                        out
+                    };
+                    let out = product();
+                    check(&out, &expected, &fields[..4]);
+                    #[cfg(feature = "parallel")]
+                    for workers in [1, 4] {
+                        use crate::compute::field::run_in_dedicated_parallel_pool;
+                        let other = run_in_dedicated_parallel_pool(workers, product);
+                        assert_eq!(other, out);
+                        assert!(same_handles(&other, &out));
+                    }
+                    assert!(same_handles(&product(), &out));
+                }
+            }
         }
-    });
+    );
 
     #[test]
     fn forced_execution_preserves_the_resource_winner() {

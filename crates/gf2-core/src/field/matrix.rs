@@ -182,6 +182,9 @@ impl<F: FiniteField> Transposed<&FieldMatrix<F>> {
 ///
 /// Entries are stored row-major in a single [`FieldVec<F>`] of length
 /// `rows * cols`. Element `(r, c)` lives at linear index `r * cols + c`.
+///
+/// Over a runtime field, results carry the handle described at
+/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldMatrix<F: FiniteField> {
     rows: usize,

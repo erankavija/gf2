@@ -98,6 +98,9 @@ pub enum SparseProductPacking {
 ///
 /// All stored values are non-zero (constructors canonicalise) and per-row
 /// column indices are sorted ascending.
+///
+/// Over a runtime field, results carry the handle described at
+/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
 #[derive(Clone)]
 pub struct SparseFieldMatrix<F: FiniteField> {
     rows: usize,

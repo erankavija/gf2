@@ -31,6 +31,9 @@ pub(crate) use observation::{take_table_observations, TableKind};
 /// Bulk operations scan the participating runtime handles before the
 /// first optional access. Mixed inputs can require a temporary copy
 /// linear in the number of entries to carry the resolved handle.
+/// When all entries and scalars of a matrix or vector operation carry equal
+/// policies, each result entry carries the handle of one of them. Which one
+/// is unspecified, and it depends only on the expression and its inputs.
 ///
 /// At degree eight with `u64` storage, Ordinary and Prepare also admit the
 /// shared split product record described below. Explicit preparation or
