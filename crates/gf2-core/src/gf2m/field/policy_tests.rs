@@ -173,33 +173,78 @@ fn empty_operands_need_no_witness() {
     }
 }
 
+/// An operand of another field panics as a scalar operation on it does, with
+/// equal policies as with differing ones.
 #[test]
 fn a_foreign_entry_reaches_the_arithmetic() {
-    let field = Gf2mField::new(8, 0x11d);
-    for policy in [Ordinary, Prohibit] {
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(policy);
+    let rejects = |run: &dyn Fn()| {
+        let Err(payload) = catch_unwind(AssertUnwindSafe(run)) else {
+            return false;
+        };
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied());
+        assert!(message.unwrap().contains("different fields"), "{message:?}");
+        true
+    };
+    for (policy, other) in [
+        (Ordinary, Ordinary),
+        (Prepare, Prepare),
+        (Prohibit, Prohibit),
+        (Ordinary, Prohibit),
+        (Prohibit, Ordinary),
+    ] {
+        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        let c = field.element(6);
         for n in LENGTHS {
             for place in places(n) {
                 let (a, b) = operands(&field, &foreign, n, Some(place));
-                let c = field.element(6);
-                let rejects = |run: &dyn Fn()| catch_unwind(AssertUnwindSafe(run)).is_err();
-                assert!(rejects(&|| drop(a.dot_product(&b))), "dot {n} {place}");
-                assert!(rejects(&|| drop(a.add_vec(&b))), "add {n} {place}");
-                assert!(rejects(&|| drop(a.mul_vec(&b))), "mul {n} {place}");
-                assert!(rejects(&|| a.clone().axpy(&c, &b)), "axpy {n} {place}");
-                let row = FieldMatrix::from_row_major(1, n, a.clone());
-                assert!(rejects(&|| drop(row.matvec(&b))), "matvec {n} {place}");
-                let sum = || {
-                    row.clone()
-                        .add_assign(&FieldMatrix::from_row_major(1, n, b.clone()))
-                };
-                assert!(rejects(&sum), "matrix += {n} {place}");
-                let sparse = SparseFieldMatrix::from_dense(&row);
-                assert!(rejects(&|| drop(sparse.matvec(&b))), "spmv {n} {place}");
-                let rhs = two_columns(&b);
-                assert!(rejects(&|| drop(sparse.matmat(&rhs))), "spmm {n} {place}");
+                let row = |v: &Vector| FieldMatrix::from_row_major(1, n, v.clone());
+                let column = |v: &Vector| FieldMatrix::from_row_major(n, 1, v.clone());
+                let sparse = |m: FieldMatrix<Gf2mElement>| SparseFieldMatrix::from_dense(&m);
+                let poly = |v: &Vector| FieldPoly::new(v.as_slice().to_vec());
+                let cases: [(&str, &dyn Fn()); 19] = [
+                    ("dot", &|| drop(a.dot_product(&b))),
+                    ("add", &|| drop(a.add_vec(&b))),
+                    ("sub", &|| drop(a.sub_vec(&b))),
+                    ("mul", &|| drop(a.mul_vec(&b))),
+                    ("axpy", &|| a.clone().axpy(&c, &b)),
+                    ("matvec", &|| drop(row(&a).matvec(&b))),
+                    ("transposed matvec", &|| {
+                        drop(column(&a).matvec_transpose(&b))
+                    }),
+                    ("matrix +", &|| {
+                        (&row(&a) + &row(&b)).evaluate_into(&mut row(&a))
+                    }),
+                    ("eager matrix +", &|| drop(row(&a) + row(&b))),
+                    ("matrix -", &|| drop(&row(&a) - &row(&b))),
+                    ("matrix +=", &|| row(&a).add_assign(&row(&b))),
+                    ("matrix -=", &|| row(&a).sub_assign(&row(&b))),
+                    ("sparse matvec", &|| drop(sparse(row(&a)).matvec(&b))),
+                    ("sparse transposed matvec", &|| {
+                        drop(sparse(column(&a)).matvec_transpose(&b))
+                    }),
+                    ("sparse matmat", &|| {
+                        drop(sparse(row(&a)).matmat(&two_columns(&b)))
+                    }),
+                    ("sparse matmul", &|| {
+                        drop(sparse(row(&a)).matmul(&sparse(column(&b))))
+                    }),
+                    ("poly +", &|| drop(&poly(&a) + &poly(&b))),
+                    ("poly -", &|| drop(&poly(&a) - &poly(&b))),
+                    ("poly *", &|| drop(&poly(&a) * &poly(&b))),
+                ];
+                for (name, run) in cases {
+                    assert!(rejects(run), "{name} {policy:?} {other:?} {n} {place}");
+                }
                 assert_eq!(rejects(&|| drop(a.scale(&c))), place < n);
             }
+            let (a, b) = operands(&field, &field, n, None);
+            let c = foreign.element(6);
+            assert!(rejects(&|| drop(a.scale(&c))), "foreign factor {n}");
+            assert!(rejects(&|| a.clone().axpy(&c, &b)), "foreign factor {n}");
         }
     }
 }

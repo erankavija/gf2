@@ -8,6 +8,8 @@ use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{BasisReducer, ChainPolyArith, FieldMatrix, PackedMatvec};
 use crate::field::poly::FieldPoly;
 use crate::field::resources::mixed_slices;
+#[cfg(any(test, feature = "test-support"))]
+use crate::field::resources::mixed_witness;
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
 use crate::reference::Routes;
@@ -2202,9 +2204,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             "minpoly_annihilation_check: p must be monic of degree below {n}"
         );
         let rebound;
-        let (a, p) = if let Some(w) =
-            crate::field::resources::mixed_witness(self.as_data_slice().iter().chain(p.iter()))
-        {
+        let (a, p) = if let Some(w) = mixed_witness(self.as_data_slice().iter().chain(p.iter())) {
             rebound = (self.rebind_like(w), p.rebind_like(w));
             (&rebound.0, &rebound.1)
         } else {

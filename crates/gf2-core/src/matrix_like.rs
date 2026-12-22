@@ -97,11 +97,12 @@ pub trait MatrixLike<Elem> {
     ///
     /// Inputs arrive in runs of consecutive entries, in written order: all
     /// of one operand before the next, each participating matrix in
-    /// row-major order and a scalar factor at its written position. The default visits each entry in row-major
-    /// order through [`get_with`](Self::get_with), so a leaf matrix needs no
-    /// override; one that stores its entries contiguously can pass whole
-    /// rows without copying them. Lazy expressions override it to visit
-    /// whole operands in turn. Like `get_with`, a visit must not access optional tables.
+    /// row-major order and a scalar factor at its written position. The
+    /// default visits each entry in row-major order through
+    /// [`get_with`](Self::get_with), so a leaf matrix needs no override; one
+    /// that stores its entries contiguously can pass whole rows without
+    /// copying them. Lazy expressions override it to visit whole operands in
+    /// turn. Like `get_with`, a visit must not access optional tables.
     ///
     /// # Complexity
     ///

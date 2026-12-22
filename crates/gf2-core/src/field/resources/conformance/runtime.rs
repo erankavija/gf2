@@ -359,6 +359,25 @@ fn mixed_operations_resolve_before_prefixes_and_pivots() {
             PanelThreshold::Generic,
         );
         check(updated.as_data_slice());
+        // Only a scalar factor carries the winning handle.
+        for (alpha, beta) in [(y.clone(), x.clone()), (x.clone(), y.clone())] {
+            let mut scaled = a.clone();
+            gemm_axpy_into_view_with_panel_threshold(
+                alpha.clone(),
+                &a.submat(.., ..),
+                &a.submat(.., ..),
+                beta.clone(),
+                scaled.submat_mut(.., ..),
+                PanelThreshold::Generic,
+            );
+            assert_eq!(take_table_observations()[BinaryLogs], Default::default());
+            check(scaled.as_data_slice());
+            let [alpha, beta, v] = [&alpha, &beta, &x].map(|v| other.element(v.value()));
+            let cell = alpha * &v * &v + beta * &v;
+            let expected = carrier_families::diagonal(3, &other.zero(), |_| cell.clone());
+            assert_eq!(scaled, expected);
+            take_table_observations();
+        }
         let empty_lhs = FieldMatrix::new(3, 0, x.clone());
         let empty_rhs = FieldMatrix::new(0, 3, x.clone());
         let mut scaled = b.clone();
