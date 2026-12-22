@@ -128,6 +128,8 @@ fn prime_fields() {
     contract(Fp::<5>::new(0));
     contract(Fp::<7>::new(0));
     contract(Fp::<65537>::new(0));
+    // The least prime above 2^32.
+    contract(Fp::<4294967311>::new(0));
 }
 
 #[test]
