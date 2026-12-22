@@ -312,8 +312,6 @@ pub enum ProfileField {
     TrsmBlockedMinDim,
     /// The blocked triangular-solve panel-row extent.
     TrsmPanelRows,
-    /// The minimum dimension for the Winograd GEMM path.
-    WinogradMinDim,
     /// The minimum number of simultaneously runnable panel products.
     PanelParallelMinProducts,
     /// Extra L2 lines per aligned GF(2^8) right operand row.
@@ -399,7 +397,6 @@ impl ProfileField {
             Self::BlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
             Self::TrsmPanelRows => "trsm_panel_rows",
-            Self::WinogradMinDim => "winograd_min_dim",
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
             Self::Gf256GemmPaddingLines => "gf256_gemm_padding_lines",
             Self::SlicedKaratsubaMinOrder => "sliced_karatsuba_min_order",
@@ -1394,7 +1391,6 @@ fn skinny_output_admission_checks_shape_budget_and_overflow() {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GemmSelectors {
     axpy_fast_path_min_volume: usize,
-    winograd_min_dim: usize,
     panel_parallel_min_products: usize,
     montgomery: MontgomeryGemm,
     gf251_route: Gf251GemmRoute,
@@ -1412,15 +1408,11 @@ pub struct GemmSelectors {
 }
 
 impl GemmSelectors {
-    /// Sets the AXPY and Winograd thresholds. Both admit every `usize` value.
-    pub fn try_new(
-        axpy_fast_path_min_volume: usize,
-        winograd_min_dim: usize,
-    ) -> Result<Self, ProfileError> {
+    /// Sets the AXPY threshold, which admits every `usize` value.
+    pub fn try_new(axpy_fast_path_min_volume: usize) -> Result<Self, ProfileError> {
         Ok(Self {
             montgomery: MontgomeryGemm::STRUCTURAL,
             axpy_fast_path_min_volume,
-            winograd_min_dim,
             ..CoreSelectors::CONSERVATIVE.gemm
         })
     }
@@ -1653,11 +1645,6 @@ impl GemmSelectors {
     /// Returns the minimum volume for the GEMM AXPY fast path.
     pub fn axpy_fast_path_min_volume(&self) -> usize {
         self.axpy_fast_path_min_volume
-    }
-
-    /// Returns the minimum dimension for the Winograd GEMM path.
-    pub fn winograd_min_dim(&self) -> usize {
-        self.winograd_min_dim
     }
 }
 
@@ -2061,7 +2048,6 @@ impl CoreSelectors {
         },
         gemm: GemmSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
-            winograd_min_dim: crate::field::winograd::WINOGRAD_MIN_DIM_DEFAULT,
             panel_parallel_min_products: 2,
             montgomery: MontgomeryGemm::STRUCTURAL,
             gf251_route: Gf251GemmRoute::Auto,
@@ -2308,7 +2294,7 @@ impl CorePresence {
         fields: (Self::FIXED_SPARSE_MATVEC_COORDINATES - 1)
             & !(Self::SIMD_MIN_WORDS | Self::PANEL_BASE_MAX_COLS)
             & !((1 << 13) - Self::M4RM_TABLE_WIDTH)
-            & !((1 << 1) | (1 << 23) | (1 << 24) | (1 << 27) | (1 << 39)),
+            & !((1 << 1) | (1 << 23) | (1 << 24) | (1 << 26) | (1 << 27) | (1 << 39)),
     };
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields
@@ -2685,8 +2671,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     .gemm
                     .axpy_fast_path_min_volume,
             ),
-            section_optional(gemm.winograd_min_dim)?
-                .unwrap_or(CoreTuning::CONSERVATIVE.selectors.gemm.winograd_min_dim),
         )
         .map_err(core_section_error)?
         .with_panel_parallel_min_products(
@@ -3083,7 +3067,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         1 << 7,
         [
             axpy_fast_path_min_volume => 1 << 25,
-            winograd_min_dim => 1 << 26,
             panel_parallel_min_products => 1 << 44,
             montgomery_route => 1 << 46,
             montgomery_tile => 1 << 47,
@@ -3250,7 +3233,6 @@ fn encode_core_body(
         1 << 7,
         [
             "axpy_fast_path_min_volume" => 1 << 25 => selectors.gemm.axpy_fast_path_min_volume,
-            "winograd_min_dim" => 1 << 26 => selectors.gemm.winograd_min_dim,
             "panel_parallel_min_products" => 1 << 44 => selectors.gemm.panel_parallel_min_products,
             "montgomery_route" => 1 << 46 => selectors.gemm.montgomery.route as usize,
             "montgomery_tile" => 1 << 47 => selectors.gemm.montgomery.tile as usize,
@@ -3543,7 +3525,6 @@ struct JsonPle {
 #[serde(default, deny_unknown_fields)]
 struct JsonGemm {
     axpy_fast_path_min_volume: Present<usize>,
-    winograd_min_dim: Present<usize>,
     panel_parallel_min_products: Present<usize>,
     montgomery_route: Present<usize>,
     montgomery_tile: Present<usize>,

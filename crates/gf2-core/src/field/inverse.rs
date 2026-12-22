@@ -680,7 +680,7 @@ mod tests {
         }
         let expected: FieldVec<_> = (1..=n).map(|i| Fp::new(i as u64)).collect();
         let rhs = a.matvec(&expected);
-        let product = SchurProduct::Winograd { min_dim: 4 };
+        let product = SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(4));
         assert_eq!(
             a.solve_with_product(Routes::AUTOMATIC, &rhs, product),
             Some(expected.clone())

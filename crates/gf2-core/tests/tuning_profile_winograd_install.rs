@@ -2,8 +2,6 @@
 //! split, so an installed `gemm.sliced_karatsuba_min_order` moves it. Each
 //! case runs in a fresh process, because `tuning::install` is one-shot.
 
-#![cfg(all(feature = "test-support", feature = "simd"))]
-
 #[path = "support/core_tuning.rs"]
 mod support;
 

@@ -1,5 +1,5 @@
 //! Benchmarks classical `gemm` against `gemm_winograd` over `Fp<MERSENNE_31>`
-//! and GF(2^8), and sweeps the Winograd recursion threshold at `n = 2048`
+//! and GF(2^8), and sweeps an explicit Winograd peel dimension at `n = 2048`
 //! through [`gemm_winograd_with_threshold`].
 
 use criterion::{
@@ -20,8 +20,8 @@ const MERSENNE_31: u64 = 2_147_483_647;
 
 type Gf2m8 = Gf2mWide<1, Poly11b>;
 
-// Every size exceeds the conservative `gemm.winograd_min_dim` of 128, so the
-// Winograd recursion runs.
+// `gemm_winograd` peels where the half-L2 rule admits a size and the field's
+// own product is cubic; smaller sizes measure its classical base case.
 const COMPARE_SIZES: &[usize] = &[256, 512, 1024, 2048, 4096];
 
 fn random_fp_matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {

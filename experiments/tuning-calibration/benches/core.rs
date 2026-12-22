@@ -42,9 +42,6 @@ use gf2_core::field::triangular::{
     last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
 };
 use gf2_core::field::triangular::{trsm_route, TrsmRoute};
-use gf2_core::field::winograd::{
-    gemm_winograd, gemm_winograd_observed, winograd_route, WinogradRoute,
-};
 use gf2_core::field::{FiniteField, PlePanelLane};
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{BatchExtField, ExtConfig};
@@ -218,13 +215,13 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 43;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 42;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 306;
+const EXPECTED_GRID_ARM_CELLS: usize = 288;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_PROBE_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS;
@@ -295,10 +292,6 @@ const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
         &[("coefficients", 0xa00), ("point_offset", 0xa01)],
     ),
     (
-        CalibratedField::WinogradMinDim,
-        &[("lhs", 0xd00), ("rhs", 0xd01)],
-    ),
-    (
         CalibratedField::TriangularBaseCaseMaxDim,
         &[("unit_lower", 0xe00), ("unit_upper", 0xe01), ("rhs", 0xe02)],
     ),
@@ -360,13 +353,12 @@ enum CalibratedField {
     PleBlockedBackSubMinDim,
     GemmAxpyFastPathMinVolume,
     InterpolateFastMinPoints,
-    WinogradMinDim,
     TriangularBaseCaseMaxDim,
     PleScalarBaseMaxCols,
 }
 
 impl CalibratedField {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 15] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
@@ -380,7 +372,6 @@ impl CalibratedField {
         Self::PleBlockedBackSubMinDim,
         Self::GemmAxpyFastPathMinVolume,
         Self::InterpolateFastMinPoints,
-        Self::WinogradMinDim,
         Self::TriangularBaseCaseMaxDim,
         Self::PleScalarBaseMaxCols,
     ];
@@ -402,7 +393,6 @@ impl CalibratedField {
             Self::PleBlockedBackSubMinDim => 13,
             Self::GemmAxpyFastPathMinVolume => 14,
             Self::InterpolateFastMinPoints => 15,
-            Self::WinogradMinDim => 28,
             Self::TriangularBaseCaseMaxDim => 29,
             Self::PleScalarBaseMaxCols => 30,
         }
@@ -422,7 +412,7 @@ impl CalibratedField {
             Self::PlePanelBaseMaxCols
             | Self::PleBlockedBackSubMinDim
             | Self::PleScalarBaseMaxCols => "ple",
-            Self::GemmAxpyFastPathMinVolume | Self::WinogradMinDim => "gemm",
+            Self::GemmAxpyFastPathMinVolume => "gemm",
         }
     }
 
@@ -481,7 +471,6 @@ impl CalibratedField {
             Self::PleBlockedBackSubMinDim => profile.ple().blocked_back_sub_min_dim(),
             Self::GemmAxpyFastPathMinVolume => profile.gemm().axpy_fast_path_min_volume(),
             Self::InterpolateFastMinPoints => profile.polynomial().interpolate_fast_min_points(),
-            Self::WinogradMinDim => profile.gemm().winograd_min_dim(),
             Self::TriangularBaseCaseMaxDim => profile.triangular().base_case_max_dim(),
             Self::PleScalarBaseMaxCols => profile.ple().scalar_base_max_cols(),
         }
@@ -502,7 +491,6 @@ impl CalibratedField {
             Self::PleBlockedBackSubMinDim => "scalar",
             Self::GemmAxpyFastPathMinVolume => "per_cell",
             Self::InterpolateFastMinPoints => "barycentric",
-            Self::WinogradMinDim => "classical",
             Self::TriangularBaseCaseMaxDim => "base_case",
             Self::PleScalarBaseMaxCols => "scalar_base",
         }
@@ -523,7 +511,6 @@ impl CalibratedField {
             Self::PleBlockedBackSubMinDim => "blocked",
             Self::GemmAxpyFastPathMinVolume => "whole_gemm",
             Self::InterpolateFastMinPoints => "subproduct_tree",
-            Self::WinogradMinDim => "winograd",
             Self::TriangularBaseCaseMaxDim => "recursive",
             Self::PleScalarBaseMaxCols => "block_recursive",
         }
@@ -564,7 +551,6 @@ impl CalibratedField {
             | Self::TrsmBlockedMinDim
             | Self::PlePanelBaseMaxCols
             | Self::PleBlockedBackSubMinDim
-            | Self::WinogradMinDim
             | Self::TriangularBaseCaseMaxDim => "matrix dimension",
             Self::PleScalarBaseMaxCols => "matrix columns",
             Self::GemmAxpyFastPathMinVolume => "matrix volume",
@@ -614,7 +600,6 @@ impl CalibratedField {
             Self::GemmAxpyFastPathMinVolume => {
                 vec![64, 512, 1728, 3375, 4096, 4913, 8000, 13_824, 32_768]
             }
-            Self::WinogradMinDim => vec![32, 64, 96, 127, 128, 129, 192, 256, 512],
             Self::TriangularBaseCaseMaxDim => vec![2, 4, 6, 7, 8, 9, 12, 16, 32],
             Self::PleScalarBaseMaxCols => vec![2, 3, 4, 6, 8, 12, 16, 24, 32],
         }
@@ -648,7 +633,6 @@ impl fmt::Display for CalibratedField {
             Self::PleBlockedBackSubMinDim => "blocked_back_sub_min_dim",
             Self::GemmAxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::InterpolateFastMinPoints => "interpolate_fast_min_points",
-            Self::WinogradMinDim => "winograd_min_dim",
             Self::TriangularBaseCaseMaxDim => "base_case_max_dim",
             Self::PleScalarBaseMaxCols => "scalar_base_max_cols",
         })
@@ -1300,8 +1284,6 @@ enum FollowOnFixture {
     PleBackSub(Vec<FieldMatrix<Fp251>>),
     Gemm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
     Interpolation(Vec<Vec<(F, F)>>),
-    /// Square Mersenne-31 left and right GEMM operands.
-    Winograd(Vec<(FieldMatrix<M31>, FieldMatrix<M31>)>),
     /// An invertible Mersenne-31 coefficient matrix `L * U` and a dense
     /// right-hand side.
     TriangularBase(Vec<(FieldMatrix<M31>, FieldMatrix<M31>)>),
@@ -1649,24 +1631,6 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
                 .map(|bank| interpolation_fixture(size, field, bank))
                 .collect(),
         ),
-        CalibratedField::WinogradMinDim => FollowOnFixture::Winograd(
-            banks
-                .map(|bank| {
-                    (
-                        filled_fp_matrix::<MERSENNE_31>(
-                            size,
-                            size,
-                            bank_seed(field, size, 0xd00, bank),
-                        ),
-                        filled_fp_matrix::<MERSENNE_31>(
-                            size,
-                            size,
-                            bank_seed(field, size, 0xd01, bank),
-                        ),
-                    )
-                })
-                .collect(),
-        ),
         CalibratedField::TriangularBaseCaseMaxDim => FollowOnFixture::TriangularBase(
             banks
                 .map(|bank| {
@@ -1831,12 +1795,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
             b"gf2-calibration-interpolation-banks-v1",
             banks.iter().map(|points| digest_points(points)),
         ),
-        FollowOnFixture::Winograd(banks) => digest_tuple(
-            b"gf2-calibration-winograd-m31-banks-v1",
-            banks
-                .iter()
-                .flat_map(|(lhs, rhs)| [digest_m31_matrix(lhs), digest_m31_matrix(rhs)]),
-        ),
         FollowOnFixture::TriangularBase(banks) => digest_tuple(
             b"gf2-calibration-solve-m31-banks-v1",
             banks
@@ -1859,9 +1817,9 @@ fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String
         | CalibratedField::PlePanelBaseMaxCols
         | CalibratedField::PleBlockedBackSubMinDim
         | CalibratedField::PleScalarBaseMaxCols => format!("{size}x{size}"),
-        CalibratedField::TrsmBlockedMinDim
-        | CalibratedField::WinogradMinDim
-        | CalibratedField::TriangularBaseCaseMaxDim => format!("{size}x{size} * {size}x{size}"),
+        CalibratedField::TrsmBlockedMinDim | CalibratedField::TriangularBaseCaseMaxDim => {
+            format!("{size}x{size} * {size}x{size}")
+        }
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let d = cube_dim(size)?;
             format!("{d}x{d} * {d}x{d}")
@@ -1940,16 +1898,6 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
         CalibratedField::InterpolateFastMinPoints => {
             (spec.variant.to_string(), "not_required".to_owned())
         }
-        CalibratedField::WinogradMinDim => (
-            format!(
-                "dispatch={:?} base=whole_gemm",
-                match spec.arm {
-                    Arm::Conservative => WinogradRoute::Classical,
-                    Arm::Asymptotic => WinogradRoute::Winograd,
-                }
-            ),
-            "m31_whole_gemm_available=true".to_owned(),
-        ),
         CalibratedField::TriangularBaseCaseMaxDim => (
             format!(
                 "triangular_route=({}, {:?}) trsm_panel_rows=None",
@@ -2454,52 +2402,6 @@ fn execute_follow_on(
             observation.effective_observation = spec.variant.to_string();
             digest_poly(&result)
         }
-        (CalibratedField::WinogradMinDim, FollowOnFixture::Winograd(banks)) => {
-            if !<M31 as FiniteField>::gemm_capability(
-                gf2_core::reference::Routes::AUTOMATIC,
-                0,
-                0,
-                0,
-            )
-            .classical
-            {
-                observation.observed_route = "unavailable_before_dispatch".to_owned();
-                observation.effective_observation = "unavailable".to_owned();
-                observation.capability_observation = "m31_whole_gemm_available=false".to_owned();
-                observation.availability = ChildAvailability::Unavailable {
-                    omission: CapabilityOmission::M31WholeGemmUnavailable,
-                };
-                return Ok(observation);
-            }
-            let d = spec.size;
-            observation.observed_route = match winograd_route(d, d, d) {
-                WinogradRoute::Classical => "classical",
-                WinogradRoute::Winograd => "winograd",
-            }
-            .to_owned();
-            let (lhs, rhs) = (&banks[bank].0, &banks[paired_bank(bank)].1);
-            let ((result, dispatch), gemm) =
-                gf2_core::field::matrix::observe_gemm(|| gemm_winograd_observed(lhs, rhs));
-            let dispatch = Some(dispatch);
-            let tiles = gemm.tiles();
-            if result != scalar_field_matmul(lhs, rhs) {
-                return Err("Winograd result differs from the scalar product".to_owned());
-            }
-            let expected = match spec.arm {
-                Arm::Conservative => WinogradRoute::Classical,
-                Arm::Asymptotic => WinogradRoute::Winograd,
-            };
-            // Every classical leaf takes the whole-GEMM kernel; a per-cell
-            // leaf would publish its blocked-loop tile site.
-            if dispatch != Some(expected) || !tiles.is_empty() {
-                return Err(format!(
-                    "Winograd dispatch/leaf observation {dispatch:?}/{tiles:?}, expected {expected:?} with whole-GEMM leaves"
-                ));
-            }
-            observation.effective_observation = format!("dispatch={expected:?} base=whole_gemm");
-            observation.capability_observation = "m31_whole_gemm_available=true".to_owned();
-            digest_m31_matrix(&result)
-        }
         (CalibratedField::TriangularBaseCaseMaxDim, FollowOnFixture::TriangularBase(banks)) => {
             observation.observed_route = match triangular_route(spec.size) {
                 TriangularRoute::BaseCase => "base_case",
@@ -2694,9 +2596,6 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
             .expect("preflight proved interpolation fixture valid");
             black_box(result);
         }
-        (CalibratedField::WinogradMinDim, FollowOnFixture::Winograd(banks)) => {
-            black_box(gemm_winograd(&banks[bank].0, &banks[paired_bank(bank)].1));
-        }
         (CalibratedField::TriangularBaseCaseMaxDim, FollowOnFixture::TriangularBase(banks)) => {
             black_box(
                 banks[bank]
@@ -2854,7 +2753,6 @@ enum CapabilityOmission {
     Fp251WholeGemmUnavailable,
     TrsmBlockedCalleeDeclined,
     GemmWholeKernelDeclined,
-    M31WholeGemmUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3143,18 +3041,8 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
         }
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let value = forced(spec.size + 1, spec.size);
-            let p = &selectors.gemm;
-            selectors.gemm = GemmSelectors::try_new(value, p.winograd_min_dim())
-                .map_err(|error| error.to_string())?;
+            selectors.gemm = GemmSelectors::try_new(value).map_err(|error| error.to_string())?;
             values.push(ForcedValue::new("gemm", "axpy_fast_path_min_volume", value));
-        }
-        CalibratedField::WinogradMinDim => {
-            let value = forced(spec.size + 1, spec.size);
-            let axpy = selectors.gemm.axpy_fast_path_min_volume();
-            selectors.gemm =
-                GemmSelectors::try_new(axpy, value).map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new("gemm", "winograd_min_dim", value));
-            values.push(ForcedValue::new("gemm", "axpy_fast_path_min_volume", axpy));
         }
         CalibratedField::TriangularBaseCaseMaxDim => {
             let value = forced(spec.size, spec.size - 1);
@@ -3804,8 +3692,7 @@ fn expected_omission_effective(omission: &CapabilityOmission) -> &'static str {
         CapabilityOmission::GemmWholeKernelDeclined => "PerCell",
         CapabilityOmission::SoaPoolWidth { .. }
         | CapabilityOmission::PleByteLaneUnavailable
-        | CapabilityOmission::Fp251WholeGemmUnavailable
-        | CapabilityOmission::M31WholeGemmUnavailable => "unavailable",
+        | CapabilityOmission::Fp251WholeGemmUnavailable => "unavailable",
     }
 }
 
@@ -3822,8 +3709,7 @@ fn verify_unavailable_routes(
         CapabilityOmission::GemmWholeKernelDeclined => "per_cell",
         CapabilityOmission::SoaPoolWidth { .. }
         | CapabilityOmission::PleByteLaneUnavailable
-        | CapabilityOmission::Fp251WholeGemmUnavailable
-        | CapabilityOmission::M31WholeGemmUnavailable => "unavailable_before_dispatch",
+        | CapabilityOmission::Fp251WholeGemmUnavailable => "unavailable_before_dispatch",
     };
     if requested != expected || observed != expected_observed {
         return Err(format!(
@@ -3899,10 +3785,6 @@ fn verify_capability_omission(
             spec.field == CalibratedField::TrsmBlockedMinDim
                 && spec.arm == Arm::Asymptotic
                 && capability == "fp251_whole_gemm_available=true"
-        }
-        CapabilityOmission::M31WholeGemmUnavailable => {
-            spec.field == CalibratedField::WinogradMinDim
-                && capability == "m31_whole_gemm_available=false"
         }
     };
     if !valid {
@@ -4308,7 +4190,6 @@ struct SelectedValues {
     ple_blocked_back_sub_min_dim: usize,
     gemm_axpy_fast_path_min_volume: usize,
     interpolate_fast_min_points: usize,
-    winograd_min_dim: usize,
     triangular_base_case_max_dim: usize,
     ple_scalar_base_max_cols: usize,
 }
@@ -4338,7 +4219,6 @@ impl SelectedValues {
             ple_blocked_back_sub_min_dim: value_of(CalibratedField::PleBlockedBackSubMinDim),
             gemm_axpy_fast_path_min_volume: value_of(CalibratedField::GemmAxpyFastPathMinVolume),
             interpolate_fast_min_points: value_of(CalibratedField::InterpolateFastMinPoints),
-            winograd_min_dim: value_of(CalibratedField::WinogradMinDim),
             triangular_base_case_max_dim: value_of(CalibratedField::TriangularBaseCaseMaxDim),
             ple_scalar_base_max_cols: value_of(CalibratedField::PleScalarBaseMaxCols),
         }
@@ -4404,11 +4284,8 @@ fn build_profile(
         conservative.ple().panel_u16_lane_max_cols(),
     )
     .map_err(|error| error.to_string())?;
-    let gemm = GemmSelectors::try_new(
-        selected.gemm_axpy_fast_path_min_volume,
-        selected.winograd_min_dim,
-    )
-    .map_err(|error| error.to_string())?;
+    let gemm = GemmSelectors::try_new(selected.gemm_axpy_fast_path_min_volume)
+        .map_err(|error| error.to_string())?;
     let assembly = match &measurement {
         MeasurementProvenance::Calibrated {
             source_revision,
@@ -5025,7 +4902,6 @@ mod tests {
         ple_blocked_back_sub_min_dim: 128,
         gemm_axpy_fast_path_min_volume: 4096,
         interpolate_fast_min_points: 16,
-        winograd_min_dim: 96,
         triangular_base_case_max_dim: 6,
         ple_scalar_base_max_cols: 3,
     };
@@ -5643,11 +5519,6 @@ mod tests {
             &[2, 4, 8, 15, 16, 17, 32, 64, 128],
         ),
         (
-            CalibratedField::WinogradMinDim,
-            SweepVariant::Standard,
-            &[32, 64, 96, 127, 128, 129, 192, 256, 512],
-        ),
-        (
             CalibratedField::TriangularBaseCaseMaxDim,
             SweepVariant::Standard,
             &[2, 4, 6, 7, 8, 9, 12, 16, 32],
@@ -5701,7 +5572,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_912_500);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_800_000);
     }
 
     #[allow(dead_code)]
@@ -5770,10 +5641,6 @@ mod tests {
             CalibratedField::GemmAxpyFastPathMinVolume => {
                 vec![ForcedValue::new("gemm", "axpy_fast_path_min_volume", lower)]
             }
-            CalibratedField::WinogradMinDim => vec![
-                ForcedValue::new("gemm", "winograd_min_dim", lower),
-                ForcedValue::new("gemm", "axpy_fast_path_min_volume", 4096),
-            ],
             CalibratedField::TriangularBaseCaseMaxDim => vec![
                 ForcedValue::new("triangular", "base_case_max_dim", upper),
                 ForcedValue::new("triangular", "trsm_blocked_min_dim", usize::MAX),
@@ -5875,7 +5742,6 @@ mod tests {
     #[test]
     fn seam_forcing_and_codec_are_exact_at_every_grid_arm() {
         assert_forcing_and_codec(&[
-            CalibratedField::WinogradMinDim,
             CalibratedField::TriangularBaseCaseMaxDim,
             CalibratedField::PleScalarBaseMaxCols,
         ]);
@@ -6242,7 +6108,6 @@ mod tests {
                     .conservative_default(),
                 interpolate_fast_min_points: CalibratedField::InterpolateFastMinPoints
                     .conservative_default(),
-                winograd_min_dim: CalibratedField::WinogradMinDim.conservative_default(),
                 triangular_base_case_max_dim: CalibratedField::TriangularBaseCaseMaxDim
                     .conservative_default(),
                 ple_scalar_base_max_cols: CalibratedField::PleScalarBaseMaxCols
@@ -6339,7 +6204,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 28, 29, 30]
+            [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 29, 30]
         );
         for (field, size, role, expected) in [
             (
@@ -6419,7 +6284,6 @@ mod tests {
             CalibratedField::InterpolateFastMinPoints => {
                 &[("coefficients", 0xa00), ("point_offset", 0xa01)]
             }
-            CalibratedField::WinogradMinDim => &[("lhs", 0xd00), ("rhs", 0xd01)],
             CalibratedField::TriangularBaseCaseMaxDim => {
                 &[("unit_lower", 0xe00), ("unit_upper", 0xe01), ("rhs", 0xe02)]
             }
@@ -7171,7 +7035,6 @@ mod tests {
         fresh_pair_back_sub: PleBlockedBackSubMinDim,
         fresh_pair_gemm: GemmAxpyFastPathMinVolume,
         fresh_pair_interpolation_variants: InterpolateFastMinPoints,
-        fresh_pair_winograd: WinogradMinDim,
         fresh_pair_triangular_base: TriangularBaseCaseMaxDim,
         fresh_pair_ple_scalar_base: PleScalarBaseMaxCols,
     }
@@ -7250,7 +7113,7 @@ mod tests {
             .map(|field| expected_operand_digest(field, field.grid()[0]).unwrap());
         assert_eq!(
             digest_tuple(b"retained-fixtures", digests),
-            "b37eca2b93e71b24c5f3e0358cf4792d73b0a5c5e316c1801ab477365865f3ac"
+            "e73610ed72f0f15d39055b637062f46c751d218be6b6090d453710614b026701"
         );
     }
 
@@ -7315,8 +7178,8 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 435;
-    const CORE_FIELDS: usize = 22;
+    const CORE_CELLS: usize = 417;
+    const CORE_FIELDS: usize = 21;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize =
@@ -9577,8 +9440,6 @@ mod campaign_owner {
         full_grid_probes: bool,
         timed_children: u64,
         fp251_whole_gemm: bool,
-        /// The whole-GEMM kernel every Winograd classical leaf takes.
-        m31_whole_gemm: bool,
         /// Mersenne-31's PLE panel lane; absent, so the panel selectors stay
         /// unreachable in the scalar-base experiment.
         m31_ple_panel_lane: Option<String>,
@@ -9604,9 +9465,6 @@ mod campaign_owner {
         fn validate(&self) -> Result<(), String> {
             if !self.fp251_whole_gemm {
                 return Err("required Fp251 whole-GEMM capability unavailable".to_owned());
-            }
-            if !self.m31_whole_gemm {
-                return Err("required Mersenne-31 whole-GEMM capability unavailable".to_owned());
             }
             if self.m31_ple_panel_lane.is_some() {
                 return Err("Mersenne-31 must register no PLE panel lane".to_owned());
@@ -9677,13 +9535,6 @@ mod campaign_owner {
             full_grid_probes: false,
             timed_children: 0,
             fp251_whole_gemm: <Fp251 as FiniteField>::gemm_capability(
-                gf2_core::reference::Routes::AUTOMATIC,
-                0,
-                0,
-                0,
-            )
-            .classical,
-            m31_whole_gemm: <M31 as FiniteField>::gemm_capability(
                 gf2_core::reference::Routes::AUTOMATIC,
                 0,
                 0,
@@ -10332,7 +10183,6 @@ mod campaign_owner {
             let original = serde_json::to_value(&report).unwrap();
             for (pointer, value) in [
                 ("/fp251_whole_gemm", serde_json::json!(false)),
-                ("/m31_whole_gemm", serde_json::json!(false)),
                 ("/m31_ple_panel_lane", serde_json::json!("Byte")),
                 ("/simd_backend", serde_json::Value::Null),
                 ("/dedicated_pool_width", serde_json::json!(1)),

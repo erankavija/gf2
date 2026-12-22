@@ -2017,8 +2017,8 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// # Complexity
     ///
     /// Each attempt doubles the Krylov basis, factors it with pivoted PLE and
-    /// solves for a single right-hand side. Wide trailing updates use the
-    /// active Winograd threshold. The exact annihilation check applies
+    /// solves for a single right-hand side. Wide trailing updates peel
+    /// Winograd levels under the rule of [`gemm_winograd`](super::winograd::gemm_winograd). The exact annihilation check applies
     /// [`FieldPoly::eval_at_matrix`] with `n` dense products.
     pub fn charpoly_keller_gehrig(&self, seed: u64) -> Option<FieldPoly<F>> {
         self.charpoly_keller_gehrig_dispatch(Routes::AUTOMATIC, seed)
@@ -2029,8 +2029,8 @@ impl<F: FiniteField> FieldMatrix<F> {
         choice: Routes,
         seed: u64,
     ) -> Option<FieldPoly<F>> {
-        keller_gehrig_charpoly(choice, self, seed, || SchurProduct::Winograd {
-            min_dim: tuning::active().gemm().winograd_min_dim(),
+        keller_gehrig_charpoly(choice, self, seed, || {
+            SchurProduct::Winograd(super::winograd::WinogradAdmission::Structural)
         })
     }
 
@@ -3206,7 +3206,12 @@ mod tests {
                 for seed in 0..3u64 {
                     let a = random_fp::<P>(n, n, seed.wrapping_mul(0xABCD));
                     let cubic = a.charpoly_cubic();
-                    for product in [SchurProduct::Fused, SchurProduct::Winograd { min_dim: 4 }] {
+                    for product in [
+                        SchurProduct::Fused,
+                        SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(
+                            4,
+                        )),
+                    ] {
                         let kg =
                             keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x100 + seed, || product);
                         assert_eq!(kg.as_ref(), Some(&cubic), "p={P} n={n} seed={seed}");
@@ -3230,8 +3235,8 @@ mod tests {
             Some(&cubic)
         );
         assert_eq!(WINOGRAD_SPLITS.get(), 0);
-        let kg = keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x100, || SchurProduct::Winograd {
-            min_dim: 4,
+        let kg = keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x100, || {
+            SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(4))
         });
         assert_eq!(kg, Some(cubic));
         assert!(
@@ -3247,8 +3252,8 @@ mod tests {
         const MERSENNE_61: u64 = (1 << 61) - 1;
         let a = random_fp::<MERSENNE_61>(80, 80, 0x4b61);
         let cubic = a.charpoly_cubic();
-        let kg = keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x161, || SchurProduct::Winograd {
-            min_dim: 4,
+        let kg = keller_gehrig_charpoly(Routes::AUTOMATIC, &a, 0x161, || {
+            SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(4))
         });
         assert_eq!(kg, Some(cubic));
     }
@@ -3259,7 +3264,10 @@ mod tests {
         a.set(0, 0, Fp::new(2));
         a.set(1, 1, Fp::new(3));
         // Seed zero falls back to e_0; seed one supplies two nonzero coordinates.
-        for product in [SchurProduct::Fused, SchurProduct::Winograd { min_dim: 2 }] {
+        for product in [
+            SchurProduct::Fused,
+            SchurProduct::Winograd(crate::field::winograd::WinogradAdmission::MinDim(2)),
+        ] {
             assert!(keller_gehrig_attempt(Routes::AUTOMATIC, &a, 0, product).is_none());
             let expected = Some(a.charpoly_cubic());
             assert_eq!(

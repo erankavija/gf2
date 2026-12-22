@@ -20,11 +20,11 @@ support::fresh_tuning_test!(compiled_choices_survive_threshold_overrides, {
     };
     let before = choices();
     let profile = support::prepared_core_json(
-        r#"{"gemm":{"winograd_min_dim":19},"bit_matrix":{"transpose_simple_max_blocks":3}}"#,
+        r#"{"gemm":{"panel_parallel_min_products":19},"bit_matrix":{"transpose_simple_max_blocks":3}}"#,
     )
     .unwrap();
     tuning::install(profile).unwrap();
-    assert_eq!(tuning::active().gemm().winograd_min_dim(), 19);
+    assert_eq!(tuning::active().gemm().panel_parallel_min_products(), 19);
     assert_eq!(
         tuning::active().bit_matrix().transpose_simple_max_blocks(),
         3

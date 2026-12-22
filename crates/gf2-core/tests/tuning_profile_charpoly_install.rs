@@ -14,7 +14,7 @@ support::fresh_tuning_test!(
     {
         let profile = support::prepared_core_json(
             r#"
-        {"charpoly": {"keller_gehrig_min_dim": 2}, "gemm": {"winograd_min_dim": 4}, "ple": {"panel_base_max_cols": 4}}"#,
+        {"charpoly": {"keller_gehrig_min_dim": 2}, "ple": {"panel_base_max_cols": 4}}"#,
         )
         .expect("test profile is valid");
         // Only a nontrivial KG attempt consumes the solve's tuning profile.

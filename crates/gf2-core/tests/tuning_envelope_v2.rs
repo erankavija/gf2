@@ -930,7 +930,7 @@ fn montgomery_overrides_round_trip_and_older_profiles_use_structural_defaults() 
     use gf2_core::tuning::{ExactTile, MontgomeryGemm, MontgomeryGemmRoute};
     for (json, expected) in [
         (
-            r#"{"gemm":{"winograd_min_dim":32}}"#,
+            r#"{"gemm":{"panel_parallel_min_products":3}}"#,
             MontgomeryGemm::default(),
         ),
         (
@@ -980,9 +980,9 @@ fn skinny_output_overrides_round_trip_and_omission_uses_structural_defaults() {
     const ALL_ZERO: &str = r#"{"gemm":{"skinny_output_route":0,"skinny_output_min_rows":0,"skinny_output_min_inner":0,"skinny_output_min_cols":0,"skinny_output_max_cols":0,"skinny_output_max_bytes":0,"skinny_output_slab_bytes":0}}"#;
     for (json, expected, canonical) in [
         (
-            r#"{"gemm":{"winograd_min_dim":32}}"#,
+            r#"{"gemm":{"panel_parallel_min_products":3}}"#,
             SkinnyOutputGemm::default(),
-            r#"{"gemm":{"winograd_min_dim":32}}"#,
+            r#"{"gemm":{"panel_parallel_min_products":3}}"#,
         ),
         (ALL_ZERO, SkinnyOutputGemm::default(), ALL_ZERO),
         (
@@ -1065,7 +1065,10 @@ fn gf251_gemm_route_round_trips_as_an_optional_selector() {
     use gf2_core::tuning::Gf251GemmRoute;
 
     for (json, route) in [
-        (r#"{"gemm":{"winograd_min_dim":32}}"#, Gf251GemmRoute::Auto),
+        (
+            r#"{"gemm":{"panel_parallel_min_products":3}}"#,
+            Gf251GemmRoute::Auto,
+        ),
         (r#"{"gemm":{"gf251_route":0}}"#, Gf251GemmRoute::Auto),
         (r#"{"gemm":{"gf251_route":1}}"#, Gf251GemmRoute::F32Cascade),
         (

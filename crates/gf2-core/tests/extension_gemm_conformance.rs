@@ -970,7 +970,8 @@ fn f64_cascade_crosses_maximum_chunk_cap() {
 #[cfg(feature = "tuning-profile")]
 #[test]
 fn mersenne31_profile_without_skinny_output_uses_auto() {
-    let profile = support::prepared_core_json(r#"{"gemm":{"winograd_min_dim":128}}"#).unwrap();
+    let profile =
+        support::prepared_core_json(r#"{"gemm":{"panel_parallel_min_products":3}}"#).unwrap();
     assert_eq!(
         profile
             .section::<CoreTuning>()

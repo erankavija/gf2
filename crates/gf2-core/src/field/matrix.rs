@@ -2696,7 +2696,7 @@ pub(super) struct UpdateWorkspace<'a, F: FiniteField> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SchurProduct {
     Fused,
-    Winograd { min_dim: usize },
+    Winograd(super::winograd::WinogradAdmission),
 }
 
 impl SchurProduct {
@@ -2708,17 +2708,20 @@ impl SchurProduct {
         mut out: MatViewMut<'_, F>,
         work: Option<&mut UpdateWorkspace<'_, F>>,
     ) {
-        use super::winograd::{gemm_winograd_with_workspace, winograd_takes_base_case};
-        let min_dim = match self {
-            Self::Winograd { min_dim }
-                if !winograd_takes_base_case(min_dim, a.rows(), a.cols(), b.cols()) =>
+        use super::winograd::gemm_winograd_with_workspace;
+        let admission = match self {
+            Self::Winograd(admission)
+                if a.rows() > 0
+                    && a.cols() > 0
+                    && b.cols() > 0
+                    && admission.peels(choice, &a.get(0, 0), (a.rows(), a.cols(), b.cols())) =>
             {
-                min_dim
+                admission
             }
             _ => return gemm_sub_with_workspace::<F, O>(choice, a, b, out, work),
         };
         let product =
-            gemm_winograd_with_workspace(choice, &a.to_owned(), &b.to_owned(), min_dim, work);
+            gemm_winograd_with_workspace(choice, &a.to_owned(), &b.to_owned(), admission, work);
         for i in 0..out.rows() {
             for j in 0..out.cols() {
                 out.set(i, j, out.get(i, j) - product.get(i, j));

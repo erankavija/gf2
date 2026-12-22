@@ -55,7 +55,7 @@ fn install_axpy_arm() -> Option<GemmAxpyRoute> {
         GemmAxpyRoute::PerCell => usize::MAX,
     };
     let mut selectors = CoreSelectors::CONSERVATIVE;
-    selectors.gemm = GemmSelectors::try_new(threshold, selectors.gemm.winograd_min_dim()).unwrap();
+    selectors.gemm = GemmSelectors::try_new(threshold).unwrap();
     let id = ProfileId::parse("gemm-structural-choices").unwrap();
     let prepared =
         PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })

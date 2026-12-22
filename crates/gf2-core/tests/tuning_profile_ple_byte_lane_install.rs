@@ -148,7 +148,7 @@ support::fresh_tuning_test!(
         } else {
             CoreTuning::CONSERVATIVE.ple().panel_base_max_cols()
         };
-        check_byte_walk(r#"{"gemm":{"winograd_min_dim":32}}"#, width);
+        check_byte_walk(r#"{"gemm":{"panel_parallel_min_products":3}}"#, width);
     },
     explicit_panel_base_overrides_the_byte_walk,
     {

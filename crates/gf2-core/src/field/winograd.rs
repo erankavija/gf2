@@ -8,11 +8,6 @@ use crate::field::{FieldVec, FiniteField};
 use crate::reference::Routes;
 use crate::tuning;
 
-/// Conservative default for `gemm.winograd_min_dim`, consumed by
-/// [`crate::tuning::CoreTuning::CONSERVATIVE`]: the dimension below which
-/// [`gemm_winograd`] falls back to the classical blocked [`gemm`](crate::field::matrix::gemm).
-pub(crate) const WINOGRAD_MIN_DIM_DEFAULT: usize = 128;
-
 /// The selected arm of the [`gemm_winograd`] dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WinogradRoute {
@@ -22,26 +17,70 @@ pub enum WinogradRoute {
     Winograd,
 }
 
-/// Reports the [`gemm_winograd`] arm for an `m × k` by `k × n` product.
+/// The rule that decides, at every recursion level, whether a product
+/// peels a Winograd level.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum WinogradAdmission {
+    /// The rule of [`gemm_winograd`]: peel when the half dimension `h`
+    /// meets `h²·s ≥ L2/2` and the field's own product is not subcubic.
+    Structural,
+    /// Peel when `min(m, k, n) ≥ max(threshold, 2)`.
+    MinDim(usize),
+}
+
+impl WinogradAdmission {
+    /// Whether an `m × k` by `k × n` product with entries like `sample`
+    /// peels a level.
+    pub(crate) fn peels<F: FiniteField>(
+        self,
+        choice: Routes,
+        sample: &F,
+        (m, k, n): (usize, usize, usize),
+    ) -> bool {
+        let dim = m.min(k).min(n);
+        match self {
+            Self::MinDim(threshold) => dim >= threshold.max(2),
+            Self::Structural => {
+                let half = dim / 2;
+                let quarter_bytes = half
+                    .saturating_mul(half)
+                    .saturating_mul(size_of::<F>())
+                    .saturating_mul(2);
+                half > 0
+                    && quarter_bytes >= tuning::host_caches().l2
+                    && !sample.gemm_capability_for(choice, m, k, n).subcubic
+            }
+        }
+    }
+}
+
+/// Reports the arm the top level of [`gemm_winograd`] takes for `a · b`.
 ///
-/// The comparison uses the active `gemm.winograd_min_dim` profile field,
-/// floored at two.
+/// # Panics
+///
+/// Panics if `a.cols != b.rows`.
 #[must_use]
-pub fn winograd_route(m: usize, k: usize, n: usize) -> WinogradRoute {
-    winograd_route_resolved(tuning::active().gemm().winograd_min_dim(), m, k, n)
+pub fn winograd_route<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> WinogradRoute {
+    route_at(Routes::AUTOMATIC, WinogradAdmission::Structural, a, b)
 }
 
-/// The base-case comparison shared by the route reporter and every
-/// dispatch site: `true` when the classical base case fires for the given
-/// shape at the given threshold. The floor at 2 keeps the half-dimension
-/// of a peel non-zero.
-#[inline]
-pub(crate) fn winograd_takes_base_case(threshold: usize, m: usize, k: usize, n: usize) -> bool {
-    m.min(k).min(n) < threshold.max(2)
-}
-
-fn winograd_route_resolved(winograd_min_dim: usize, m: usize, k: usize, n: usize) -> WinogradRoute {
-    if winograd_takes_base_case(winograd_min_dim, m, k, n) {
+fn route_at<F: FiniteField>(
+    choice: Routes,
+    admission: WinogradAdmission,
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+) -> WinogradRoute {
+    assert_eq!(
+        a.cols(),
+        b.rows(),
+        "gemm_winograd: inner dimensions must match ({} vs {})",
+        a.cols(),
+        b.rows()
+    );
+    let (m, k) = a.shape();
+    let n = b.cols();
+    // `gemm` handles the zero witness of empty shapes.
+    if m == 0 || k == 0 || n == 0 || !admission.peels(choice, &a.get(0, 0), (m, k, n)) {
         WinogradRoute::Classical
     } else {
         WinogradRoute::Winograd
@@ -52,13 +91,18 @@ fn winograd_route_resolved(winograd_min_dim: usize, m: usize, k: usize, n: usize
 /// [`FiniteField`]: the `m × n` product of `a` (`m × k`) and `b`
 /// (`k × n`).
 ///
-/// A product with any dimension below the active `gemm.winograd_min_dim`
-/// profile field goes to the classical blocked [`gemm`](crate::field::matrix::gemm). Otherwise one
-/// level of the 7-multiply split is peeled and the seven half-size
-/// products recurse for every field size: block sums are reduced field
+/// Each recursion level peels one 7-multiply split when the half
+/// dimension `h = min(m, k, n) / 2` meets `h²·s ≥ L2/2`, with `s` the
+/// element size and `L2` the per-core L2 of
+/// [`host_caches`](crate::tuning::host_caches), and the field's own whole
+/// product takes no subcubic route at that shape
+/// ([`GemmCapability::subcubic`](crate::field::panel_gemm::GemmCapability::subcubic)).
+/// Otherwise the level goes to the classical blocked
+/// [`gemm`](crate::field::matrix::gemm). Block sums are reduced field
 /// elements, and the base case chunks its own delayed reduction. Odd
 /// dimensions are padded with zeros to the next even value and the output
-/// is sliced back.
+/// is sliced back. [`gemm_winograd_with_threshold`] sets the peel
+/// dimension per call.
 ///
 /// # Panics
 ///
@@ -69,15 +113,15 @@ fn winograd_route_resolved(winograd_min_dim: usize, m: usize, k: usize, n: usize
 ///
 /// # Complexity
 ///
-/// `O(n^log₂ 7) ≈ O(n^2.807)` field multiplications above the threshold,
+/// `O(n^log₂ 7) ≈ O(n^2.807)` field multiplications while levels peel,
 /// classical `O(n³)` at the base case. The scratch held along one
 /// recursion path is `O(n²)`.
 pub fn gemm_winograd<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F> {
-    gemm_winograd_with_threshold(a, b, tuning::active().gemm().winograd_min_dim())
+    gemm_winograd_inner(Routes::AUTOMATIC, a, b, WinogradAdmission::Structural, None).0
 }
 
 /// [`gemm_winograd`] that also returns the route its top level executed:
-/// [`WinogradRoute::Classical`] when the threshold sent the product to
+/// [`WinogradRoute::Classical`] when the product went to
 /// [`gemm`](crate::field::matrix::gemm), [`WinogradRoute::Winograd`] when it
 /// peeled a level.
 ///
@@ -89,19 +133,12 @@ pub fn gemm_winograd_observed<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
 ) -> (FieldMatrix<F>, WinogradRoute) {
-    gemm_winograd_inner(
-        Routes::AUTOMATIC,
-        a,
-        b,
-        tuning::active().gemm().winograd_min_dim(),
-        None,
-    )
+    gemm_winograd_inner(Routes::AUTOMATIC, a, b, WinogradAdmission::Structural, None)
 }
 
-/// [`gemm_winograd`] with an explicit base-case threshold in place of the
-/// active `gemm.winograd_min_dim` profile field: the base case fires at
-/// `min(m, k, n) < max(threshold, 2)`, and `usize::MAX` forces the
-/// classical path.
+/// [`gemm_winograd`] with an explicit peel dimension in place of the
+/// structural rule: every level peels while `min(m, k, n) ≥ max(threshold, 2)`,
+/// and `usize::MAX` forces the classical path.
 ///
 /// # Panics
 ///
@@ -110,23 +147,29 @@ pub fn gemm_winograd_observed<F: FiniteField>(
 /// # Complexity
 ///
 /// Same as [`gemm_winograd`].
-#[doc(hidden)]
 pub fn gemm_winograd_with_threshold<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     threshold: usize,
 ) -> FieldMatrix<F> {
-    gemm_winograd_with_workspace(Routes::AUTOMATIC, a, b, threshold, None)
+    gemm_winograd_inner(
+        Routes::AUTOMATIC,
+        a,
+        b,
+        WinogradAdmission::MinDim(threshold),
+        None,
+    )
+    .0
 }
 
 pub(super) fn gemm_winograd_with_workspace<F: FiniteField>(
     choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
-    threshold: usize,
+    admission: WinogradAdmission,
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> FieldMatrix<F> {
-    gemm_winograd_inner(choice, a, b, threshold, work).0
+    gemm_winograd_inner(choice, a, b, admission, work).0
 }
 
 /// Recursive Winograd kernel and the route it took at this level.
@@ -134,27 +177,17 @@ fn gemm_winograd_inner<F: FiniteField>(
     choice: Routes,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
-    threshold: usize,
+    admission: WinogradAdmission,
     work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> (FieldMatrix<F>, WinogradRoute) {
-    assert_eq!(
-        a.cols(),
-        b.rows(),
-        "gemm_winograd: inner dimensions must match ({} vs {})",
-        a.cols(),
-        b.rows()
-    );
-
-    let (m, k) = a.shape();
-    let n = b.cols();
-
-    // `gemm` handles the zero witness of empty shapes.
-    if m == 0 || k == 0 || n == 0 || winograd_takes_base_case(threshold, m, k, n) {
+    if route_at(choice, admission, a, b) == WinogradRoute::Classical {
         return (
             super::matrix::gemm_native_with_workspace(choice, a, b, work),
             WinogradRoute::Classical,
         );
     }
+    let (m, k) = a.shape();
+    let n = b.cols();
 
     debug_assert!(!a.is_empty() && !b.is_empty());
     let zero: F = a.get(0, 0).zero_like();
@@ -167,7 +200,7 @@ fn gemm_winograd_inner<F: FiniteField>(
     let a_padded = pad_to(a, m_even, k_even, &zero);
     let b_padded = pad_to(b, k_even, n_even, &zero);
 
-    let c_padded = winograd_step(choice, &a_padded, &b_padded, &zero, threshold, work);
+    let c_padded = winograd_step(choice, &a_padded, &b_padded, &zero, admission, work);
 
     let c = if (m_even, n_even) == (m, n) {
         c_padded
@@ -190,7 +223,7 @@ fn winograd_step<F: FiniteField>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     zero: &F,
-    threshold: usize,
+    admission: WinogradAdmission,
     mut work: Option<&mut UpdateWorkspace<'_, F>>,
 ) -> FieldMatrix<F> {
     #[cfg(test)]
@@ -226,13 +259,13 @@ fn winograd_step<F: FiniteField>(
     let t3 = sub_mats(&b22, &b12);
     let t4 = sub_mats(&t2, &b21);
 
-    let m1 = gemm_winograd_inner(choice, &a11, &b11, threshold, work.as_deref_mut()).0;
-    let m2 = gemm_winograd_inner(choice, &a12, &b21, threshold, work.as_deref_mut()).0;
-    let m3 = gemm_winograd_inner(choice, &s4, &b22, threshold, work.as_deref_mut()).0;
-    let m4 = gemm_winograd_inner(choice, &a22, &t4, threshold, work.as_deref_mut()).0;
-    let m5 = gemm_winograd_inner(choice, &s1, &t1, threshold, work.as_deref_mut()).0;
-    let m6 = gemm_winograd_inner(choice, &s2, &t2, threshold, work.as_deref_mut()).0;
-    let m7 = gemm_winograd_inner(choice, &s3, &t3, threshold, work).0;
+    let m1 = gemm_winograd_inner(choice, &a11, &b11, admission, work.as_deref_mut()).0;
+    let m2 = gemm_winograd_inner(choice, &a12, &b21, admission, work.as_deref_mut()).0;
+    let m3 = gemm_winograd_inner(choice, &s4, &b22, admission, work.as_deref_mut()).0;
+    let m4 = gemm_winograd_inner(choice, &a22, &t4, admission, work.as_deref_mut()).0;
+    let m5 = gemm_winograd_inner(choice, &s1, &t1, admission, work.as_deref_mut()).0;
+    let m6 = gemm_winograd_inner(choice, &s2, &t2, admission, work.as_deref_mut()).0;
+    let m7 = gemm_winograd_inner(choice, &s3, &t3, admission, work).0;
 
     let c11 = add_mats(&m1, &m2);
     let u2 = add_mats(&m1, &m6);
@@ -378,7 +411,7 @@ mod tests {
 
     type WinoGf2m8 = Gf2mWide<1, Poly11b>;
 
-    const TEST_THRESHOLD: usize = WINOGRAD_MIN_DIM_DEFAULT;
+    const TEST_THRESHOLD: usize = 128;
 
     fn random_fp<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
         let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
@@ -407,7 +440,7 @@ mod tests {
         let a = random_fp::<7>(10, 12, 0x01);
         let b = random_fp::<7>(12, 8, 0x02);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected);
     }
 
@@ -417,7 +450,7 @@ mod tests {
         let a = random_fp::<65_521>(n, n, 0xA1);
         let b = random_fp::<65_521>(n, n, 0xA2);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected);
     }
 
@@ -427,7 +460,7 @@ mod tests {
         let a = random_fp::<65_521>(n, n, 0xB1);
         let b = random_fp::<65_521>(n, n, 0xB2);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected);
     }
 
@@ -437,7 +470,7 @@ mod tests {
         let a = random_fp::<65_521>(n, n, 0xC1);
         let b = random_fp::<65_521>(n, n, 0xC2);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected);
     }
 
@@ -449,7 +482,7 @@ mod tests {
         let a = random_fp::<65_521>(n, k, 0xD1);
         let b = random_fp::<65_521>(k, nn, 0xD2);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected, "odd m");
     }
 
@@ -461,7 +494,7 @@ mod tests {
         let a = random_fp::<65_521>(m, k, 0xE1);
         let b = random_fp::<65_521>(k, n, 0xE2);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected, "odd k");
     }
 
@@ -473,7 +506,7 @@ mod tests {
         let a = random_fp::<65_521>(m, k, 0xF1);
         let b = random_fp::<65_521>(k, n, 0xF2);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected, "odd n");
     }
 
@@ -485,7 +518,7 @@ mod tests {
         let a = random_fp::<65_521>(m, k, 0x11);
         let b = random_fp::<65_521>(k, n, 0x12);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected, "all three odd");
     }
 
@@ -497,7 +530,7 @@ mod tests {
         let a = random_gf2m8(m, k, 0x21);
         let b = random_gf2m8(k, n, 0x22);
         let expected = gemm(&a, &b);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected, "gf2m8 all odd");
     }
 
@@ -505,7 +538,7 @@ mod tests {
     fn test_winograd_empty_outer() {
         let a = FieldMatrix::<Fp<7>>::zeros(0, 5);
         let b = FieldMatrix::<Fp<7>>::zeros(5, 3);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got.shape(), (0, 3));
     }
 
@@ -513,7 +546,7 @@ mod tests {
     fn test_winograd_empty_inner_const_field() {
         let a = FieldMatrix::<Fp<7>>::zeros(3, 0);
         let b = FieldMatrix::<Fp<7>>::zeros(0, 4);
-        let got = gemm_winograd(&a, &b);
+        let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got.shape(), (3, 4));
         for r in 0..3 {
             for c in 0..4 {
@@ -556,7 +589,7 @@ mod tests {
         ) {
             let a = random_fp::<7>(m, k, seed_a);
             let b = random_fp::<7>(k, n, seed_b);
-            let got = gemm_winograd(&a, &b);
+            let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
             let expected = gemm(&a, &b);
             proptest::prop_assert_eq!(got, expected);
         }
@@ -584,7 +617,13 @@ mod tests {
         let a = random_fp::<MERSENNE_61>(n, n, 0x61A);
         let b = random_fp::<MERSENNE_61>(n, n, 0x61B);
         WINOGRAD_SPLITS.set(0);
-        let (got, route) = gemm_winograd_inner(Routes::AUTOMATIC, &a, &b, threshold, None);
+        let (got, route) = gemm_winograd_inner(
+            Routes::AUTOMATIC,
+            &a,
+            &b,
+            WinogradAdmission::MinDim(threshold),
+            None,
+        );
         assert_eq!(route, WinogradRoute::Winograd);
         assert_eq!(WINOGRAD_SPLITS.get(), predicted_splits(n, threshold));
         assert_eq!(got, crate::field::matrix::tests::naive_gemm(&a, &b));
@@ -776,8 +815,9 @@ mod tests {
         crate::field::ple::EliminationWorkspace::with_local(|_, updates| {
             for threshold in [1usize, 2, 3, 4, 5, 6, 7, 8, usize::MAX] {
                 for work in [None, Some(&mut *updates)] {
+                    let admission = WinogradAdmission::MinDim(threshold);
                     let got =
-                        gemm_winograd_with_workspace(Routes::AUTOMATIC, &a, &b, threshold, work);
+                        gemm_winograd_with_workspace(Routes::AUTOMATIC, &a, &b, admission, work);
                     assert_eq!(got, expected, "threshold = {threshold}");
                 }
             }
