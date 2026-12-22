@@ -2302,7 +2302,7 @@ fn takes_route<const R: usize, C: ConstQuotientConfig<R>>(
 }
 
 #[test]
-fn byte_register_block_override_matches_schoolbook() {
+fn forced_byte_register_block_matches_schoolbook() {
     let kernel = BytePrimeKernel::PortableRegisterBlock;
     let routes = Routes::AUTOMATIC.with_byte_prime_kernel(kernel);
     let capability = Fp::<7>::gemm_capability(routes, 64, 64, 64);
@@ -3302,7 +3302,7 @@ support::fresh_tuning_test!(
         .unwrap();
         scoped_general_fold_matches_signed_product();
         characteristic_two_supplies_exactly_two_finite_points();
-        byte_register_block_override_matches_schoolbook();
+        forced_byte_register_block_matches_schoolbook();
     },
     zero_retention_matches_generic,
     {
