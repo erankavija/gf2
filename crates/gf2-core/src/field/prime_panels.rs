@@ -299,8 +299,9 @@ pub(super) fn factor<F: FiniteField>(
         pivots: Vec::new(),
         pivot_inv: Vec::new(),
         p,
-        panel_inv: (lane == Some(PlePanelLane::U16))
-            .then(|| crate::gfp::simd_ops::build_medium_prime_inv_table(p)),
+        panel_inv: super::resources::Resolution::of(witness.resource_policy())
+            .admit(lane == Some(PlePanelLane::U16))
+            .map(|permit| permit.medium_prime_inverses(p)),
         widths: PleWidths::resolve(SchurProduct::Fused, || lane),
         base_case_max_dim: profile.triangular().base_case_max_dim(),
         update,

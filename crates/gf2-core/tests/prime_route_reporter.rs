@@ -4,7 +4,9 @@
 //! asserts against that arm.
 #![cfg(feature = "simd")]
 
-use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+use gf2_core::gfp::simd_ops::PrimeGemmRoute;
+use gf2_core::gfp::Fp;
+use gf2_core::reference::{self, Routes};
 
 /// The fixed medium output width from which ordinary GEMM takes the f64 cascade.
 const MEDIUM_F64_WIDTH: usize = 512;
@@ -23,11 +25,11 @@ fn byte_primes_report_byte_lanes_at_wide_outputs() {
     };
     for n in [511, 512, 513, 2048] {
         for route in [
-            prime_gemm_route::<7>(M, K, n),
-            prime_gemm_route::<31>(M, K, n),
-            prime_gemm_route::<127>(M, K, n),
-            prime_gemm_route::<241>(M, K, n),
-            prime_gemm_route::<251>(M, K, n),
+            reference::prime_gemm_route::<Fp<7>>(Routes::AUTOMATIC, M, K, n),
+            reference::prime_gemm_route::<Fp<31>>(Routes::AUTOMATIC, M, K, n),
+            reference::prime_gemm_route::<Fp<127>>(Routes::AUTOMATIC, M, K, n),
+            reference::prime_gemm_route::<Fp<241>>(Routes::AUTOMATIC, M, K, n),
+            reference::prime_gemm_route::<Fp<251>>(Routes::AUTOMATIC, M, K, n),
         ] {
             assert_eq!(route, baseline, "{n} columns");
         }
@@ -41,20 +43,20 @@ fn medium_primes_take_the_f64_cascade_from_the_conservative_column_bound() {
         .checked_sub(1)
         .expect("the bound admits a cell below it");
 
-    match prime_gemm_route::<65521>(M, K, cols) {
+    match reference::prime_gemm_route::<Fp<65521>>(Routes::AUTOMATIC, M, K, cols) {
         PrimeGemmRoute::F64Cascade => {
             assert_eq!(
-                prime_gemm_route::<257>(M, K, cols),
+                reference::prime_gemm_route::<Fp<257>>(Routes::AUTOMATIC, M, K, cols),
                 PrimeGemmRoute::F64Cascade
             );
             assert_ne!(
-                prime_gemm_route::<65521>(M, K, below),
+                reference::prime_gemm_route::<Fp<65521>>(Routes::AUTOMATIC, M, K, below),
                 PrimeGemmRoute::F64Cascade,
                 "the column bound must exclude the cell below it"
             );
         }
         arm => assert_eq!(
-            prime_gemm_route::<65521>(M, K, below),
+            reference::prime_gemm_route::<Fp<65521>>(Routes::AUTOMATIC, M, K, below),
             arm,
             "this host registers no f64 cascade kernel, so the dispatcher \
              takes the same arm on both sides of the column bound"
@@ -67,10 +69,13 @@ fn a_single_row_outside_the_packed_prime_windows_defers() {
     let wide = MEDIUM_F64_WIDTH + 512;
 
     assert_eq!(
-        prime_gemm_route::<65537>(1, K, wide),
+        reference::prime_gemm_route::<Fp<65537>>(Routes::AUTOMATIC, 1, K, wide),
         PrimeGemmRoute::Deferred
     );
-    assert_eq!(prime_gemm_route::<2>(M, K, wide), PrimeGemmRoute::Deferred);
+    assert_eq!(
+        reference::prime_gemm_route::<Fp<2>>(Routes::AUTOMATIC, M, K, wide),
+        PrimeGemmRoute::Deferred
+    );
 }
 
 #[test]
@@ -79,14 +84,17 @@ fn a_degenerate_shape_reaches_no_dispatcher_arm() {
 
     // Both dispatchers reject `m == 0 || k == 0 || n == 0` before selecting.
     assert_eq!(
-        prime_gemm_route::<251>(0, K, cols),
+        reference::prime_gemm_route::<Fp<251>>(Routes::AUTOMATIC, 0, K, cols),
         PrimeGemmRoute::Deferred
     );
     assert_eq!(
-        prime_gemm_route::<251>(M, 0, cols),
+        reference::prime_gemm_route::<Fp<251>>(Routes::AUTOMATIC, M, 0, cols),
         PrimeGemmRoute::Deferred
     );
-    assert_eq!(prime_gemm_route::<251>(M, K, 0), PrimeGemmRoute::Deferred);
+    assert_eq!(
+        reference::prime_gemm_route::<Fp<251>>(Routes::AUTOMATIC, M, K, 0),
+        PrimeGemmRoute::Deferred
+    );
 }
 
 #[test]
@@ -95,7 +103,7 @@ fn wide_montgomery_dispatch_obeys_l2_and_exactness() {
         let (mr, nr) = gf2_core::tuning::MontgomeryGemm::default().tile.shape();
         let rows = gf2_core::tuning::host_caches().l2.div_ceil(8 * k).max(mr);
         let cols = rows.max(nr);
-        let route = prime_gemm_route::<P>(rows, k, cols);
+        let route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, rows, k, cols);
         assert_eq!(
             route,
             if gf2_kernels_simd::fp_medium_f64::detect().is_some() {
@@ -106,11 +114,11 @@ fn wide_montgomery_dispatch_obeys_l2_and_exactness() {
             "Fp<{P}> at {rows}×{k}×{cols}"
         );
         assert_eq!(
-            prime_gemm_route::<P>(rows - 1, k, cols),
+            reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, rows - 1, k, cols),
             PrimeGemmRoute::Deferred
         );
         assert_eq!(
-            prime_gemm_route::<P>(rows, k, cols - 1),
+            reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, rows, k, cols - 1),
             PrimeGemmRoute::Deferred
         );
     }

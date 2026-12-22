@@ -161,7 +161,7 @@ impl<V: UintExt> FieldParams_<V> {
 
     #[inline]
     fn byte_permit(&self) -> Option<crate::field::resources::TablePermit> {
-        Resolution::of(self.policy).byte_tables(V::IS_U64 && self.m == 8 && !self.scalar_dispatch())
+        Resolution::of(self.policy).admit(V::IS_U64 && self.m == 8 && !self.scalar_dispatch())
     }
 
     fn fmt_named(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
@@ -412,7 +412,7 @@ impl<V: UintExt> Gf2mField_<V> {
 
     /// Whether this field keeps its calls off the accelerated kernels; see
     /// [`Self::with_scalar_dispatch`].
-    pub(super) fn scalar_dispatch(&self) -> bool {
+    pub(crate) fn scalar_dispatch(&self) -> bool {
         self.params.scalar_dispatch()
     }
 

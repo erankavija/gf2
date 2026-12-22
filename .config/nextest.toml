@@ -92,8 +92,13 @@ filter = '''
 '''
 threads-required = 4
 
+# Resource-policy conformance opens explicit pools of at most two workers.
+# The remaining cases of the suite run on one thread.
 [[profile.default.overrides]]
-filter = 'package(gf2-core) and kind(lib) and test(/^field::resources::conformance::(wide_degree_|runtime::)/)'
+filter = '''
+    package(gf2-core) and kind(lib)
+    and test(/^field::resources::conformance::(wide_degree_|prime::prime_|runtime::(runtime_|standalone_regions$))/)
+'''
 threads-required = 2
 
 # Defined on `default` so every profile, `slow` included, inherits it.

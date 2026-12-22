@@ -17,8 +17,13 @@ impl<V: UintExt> Family for Gf2mField_<V> {
         for policy in [Prohibit, Ordinary, Prepare] {
             let field = self.clone().with_resources(policy);
             let inputs = [2, 3].map(|v| field.element(V::from_u64(v)));
-            let logs = policy == Prepare && field.degree() <= 16;
-            check.run(policy, inputs, encode, logs.then_some(BinaryLogs));
+            let witness = if policy == Prepare && field.degree() <= 16 {
+                Some(BinaryLogs)
+            } else {
+                (V::IS_U64 && field.degree() == 8 && !field.scalar_dispatch())
+                    .then_some(ByteRegistry)
+            };
+            check.run(policy, inputs, encode, witness);
         }
     }
 }
@@ -34,7 +39,9 @@ fn runtime<V: UintExt>() {
             PrimitivePolynomialDatabase::standard(degree).unwrap()
         };
         let portable = Gf2mField::new(degree, modulus).with_scalar_dispatch(true);
-        let reference = operations::exercise([portable.element(2), portable.element(3)], encode);
+        let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let reference = pool
+            .install(|| operations::exercise([portable.element(2), portable.element(3)], encode));
         let field = Gf2mField_::<V>::new(degree, V::from_u64(modulus));
         let prepared = std::thread::spawn({
             let field = field.clone();
@@ -54,7 +61,6 @@ fn runtime<V: UintExt>() {
         .join()
         .unwrap();
 
-        let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
         for policy in [Prohibit, Ordinary, Prepare] {
             take_table_observations();
             let current = prepared.clone().with_resources(policy);
@@ -247,6 +253,12 @@ support::fresh_tuning_test!(standalone_regions, {
 
 #[test]
 fn mixed_operations_resolve_before_prefixes_and_pivots() {
+    // Outside a pool, matrix products open the default one.
+    let serial = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+    serial.install(mixed_operations);
+}
+
+fn mixed_operations() {
     use crate::field::matrix::{
         gemm, gemm_axpy_into_view_diag_with_panel_threshold,
         gemm_axpy_into_view_with_panel_threshold, gemm_into_view_with_panel_threshold, UnitDiag,

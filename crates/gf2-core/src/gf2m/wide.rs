@@ -554,7 +554,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg,
     }
 
     pub(super) const BYTE_PERMIT: Option<TablePermit> = Resolution::of(R::POLICY)
-        .byte_tables(N == 1 && Cfg::M >= 2 && Cfg::M <= 8 && !scalar_dispatch::<N, Cfg>());
+        .admit(N == 1 && Cfg::M >= 2 && Cfg::M <= 8 && !scalar_dispatch::<N, Cfg>());
     pub(super) const BYTE_TABLES: bool = Self::BYTE_PERMIT.is_some();
 
     /// Returns the multiplicative inverse, or `None` for zero.

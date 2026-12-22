@@ -49,6 +49,7 @@ use gf2_kernels_simd::fp_medium_f64::ExactGemm;
 
 use super::montgomery::{redc, MontConsts};
 use super::{simd_ops, use_specialized_storage, Fp};
+use crate::field::resources::ResourceMarker;
 
 /// Output cells of one register block: the accumulators of one row of `a`
 /// against this many packed rows of `b_t` (columns of `b`) live in
@@ -77,11 +78,11 @@ pub(crate) const fn chunk_len<const P: u64>() -> usize {
 /// chunk supplies at least one product per output cell in a register block
 /// before flushing its high and low words; no chunk-length decline is needed.
 #[inline]
-pub(crate) fn serves<const P: u64>(choice: crate::reference::Routes) -> bool {
+pub(crate) fn serves<const P: u64, M: ResourceMarker>(choice: crate::reference::Routes) -> bool {
     P != 2
         && !use_specialized_storage(P)
         && !simd_ops::fp_m31_gemm_classical_available::<P>()
-        && !simd_ops::fp_small_gemm_classical_available::<P>(choice)
+        && !simd_ops::fp_small_gemm_classical_available::<P, M>(choice)
 }
 
 #[cfg(test)]
@@ -126,15 +127,15 @@ fn forced_scalar() -> bool {
 /// products, using O(D²mkn) work and O(mk + kn + mn + D) scratch.
 /// Centered words use O(mkn) work and O((m+n)h + mn) scratch at depth h.
 /// Splitting only B uses O(mkn) work and O(k(m+n)) packing space.
-pub(crate) fn try_gemm<const P: u64>(
+pub(crate) fn try_gemm<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    a: &[Fp<P>],
-    b_t: &[Fp<P>],
+    a: &[Fp<P, M>],
+    b_t: &[Fp<P, M>],
     (m, k, n): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
-    if !serves::<P>(choice) || m == 0 || k == 0 || n == 0 || forced_scalar() {
+    if !serves::<P, M>(choice) || m == 0 || k == 0 || n == 0 || forced_scalar() {
         return false;
     }
     assert_eq!(Some(a.len()), m.checked_mul(k), "block_gemm: a shape");
@@ -142,13 +143,13 @@ pub(crate) fn try_gemm<const P: u64>(
     assert_eq!(Some(out.len()), m.checked_mul(n), "block_gemm: out shape");
 
     #[cfg(feature = "simd")]
-    if let Some(plan) = digit_plan::<P>(choice, m, k, n) {
+    if let Some(plan) = digit_plan::<P, M>(choice, m, k, n) {
         digit_product(plan, k, a, b_t, out);
         #[cfg(any(test, feature = "test-support"))]
         simd_ops::record_executed_prime_gemm_route(plan.route());
         return true;
     }
-    simd_ops::with_gemm_buffers::<P, _>(scratch, |buffers| {
+    simd_ops::with_gemm_buffers::<P, M, _>(scratch, |buffers| {
         integer_product(a, b_t, m, k, n, out, &mut buffers.block);
         #[cfg(test)]
         if P <= 251 {
@@ -158,13 +159,13 @@ pub(crate) fn try_gemm<const P: u64>(
     true
 }
 
-fn integer_product<const P: u64>(
-    a: &[Fp<P>],
-    b_t: &[Fp<P>],
+fn integer_product<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b_t: &[Fp<P, M>],
     m: usize,
     k: usize,
     n: usize,
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     panel: &mut Vec<u64>,
 ) {
     panel.resize(k * BLOCK_COLS.min(n), 0);
@@ -173,10 +174,10 @@ fn integer_product<const P: u64>(
         let panel = &mut panel[..k * width];
         pack_panel(&b_t[j0 * k..(j0 + width) * k], k, width, panel);
         match width {
-            BLOCK_COLS => rows::<P, BLOCK_COLS>(a, panel, m, k, n, j0, out),
-            3 => rows::<P, 3>(a, panel, m, k, n, j0, out),
-            2 => rows::<P, 2>(a, panel, m, k, n, j0, out),
-            _ => rows::<P, 1>(a, panel, m, k, n, j0, out),
+            BLOCK_COLS => rows::<P, BLOCK_COLS, M>(a, panel, m, k, n, j0, out),
+            3 => rows::<P, 3, M>(a, panel, m, k, n, j0, out),
+            2 => rows::<P, 2, M>(a, panel, m, k, n, j0, out),
+            _ => rows::<P, 1, M>(a, panel, m, k, n, j0, out),
         }
     }
 }
@@ -209,13 +210,13 @@ impl DigitPlan {
 /// D(D+1)/2 full-length products. Auto can also admit centered words or
 /// split only B under the chunk rules in [`crate::tuning::MontgomeryGemm`].
 #[cfg(feature = "simd")]
-pub(super) fn digit_plan<const P: u64>(
+pub(super) fn digit_plan<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
     m: usize,
     k: usize,
     n: usize,
 ) -> Option<DigitPlan> {
-    if P < (1 << 16) || !serves::<P>(choice) || forced_scalar() || m == 0 || k == 0 || n == 0 {
+    if P < (1 << 16) || !serves::<P, M>(choice) || forced_scalar() || m == 0 || k == 0 || n == 0 {
         return None;
     }
     let options = crate::tuning::active().gemm().montgomery();
@@ -320,7 +321,7 @@ impl BalancedRadix {
         Self { width, count, bias }
     }
 
-    fn biased<const P: u64>(&self, x: Fp<P>) -> i64 {
+    fn biased<const P: u64, M: ResourceMarker>(&self, x: Fp<P, M>) -> i64 {
         centered_word(x) + self.bias
     }
 
@@ -336,7 +337,7 @@ impl BalancedRadix {
 }
 
 #[cfg(feature = "simd")]
-fn centered_word<const P: u64>(x: Fp<P>) -> i64 {
+fn centered_word<const P: u64, M: ResourceMarker>(x: Fp<P, M>) -> i64 {
     let raw = x.raw_storage() as i64;
     if raw > (P / 2) as i64 {
         raw - P as i64
@@ -358,12 +359,12 @@ fn lift_signed_dot<const P: u64>(dot: i64) -> u64 {
 }
 
 #[cfg(feature = "simd")]
-fn digit_product<const P: u64>(
+fn digit_product<const P: u64, M: ResourceMarker>(
     plan: DigitPlan,
     k: usize,
-    a: &[Fp<P>],
-    bt: &[Fp<P>],
-    out: &mut [Fp<P>],
+    a: &[Fp<P, M>],
+    bt: &[Fp<P, M>],
+    out: &mut [Fp<P, M>],
 ) {
     use super::montgomery::{mont_add, mont_sub};
     let (kernel, depth, count) = match plan {
@@ -440,13 +441,13 @@ fn digit_product<const P: u64>(
 /// The kernel consumes contiguous rows. Stage one inner slice of each
 /// operand at a time, padding only the last slice with zeroes.
 #[cfg(feature = "simd")]
-fn centered_product<const P: u64>(
+fn centered_product<const P: u64, M: ResourceMarker>(
     kernel: ExactGemm,
     h: usize,
     k: usize,
-    a: &[Fp<P>],
-    bt: &[Fp<P>],
-    out: &mut [Fp<P>],
+    a: &[Fp<P, M>],
+    bt: &[Fp<P, M>],
+    out: &mut [Fp<P, M>],
 ) {
     let mut left = vec![0i32; a.len() / k * h];
     let mut right = vec![0i32; bt.len() / k * h];
@@ -454,7 +455,7 @@ fn centered_product<const P: u64>(
     let mut sums = vec![0i64; out.len()];
     for start in (0..k).step_by(h) {
         let live = h.min(k - start);
-        let stage = |source: &[Fp<P>], dst: &mut [i32]| {
+        let stage = |source: &[Fp<P, M>], dst: &mut [i32]| {
             for (row, chunk) in source.chunks_exact(k).zip(dst.chunks_exact_mut(h)) {
                 for (slot, &x) in chunk.iter_mut().zip(&row[start..start + live]) {
                     *slot = centered_word(x) as i32;
@@ -483,7 +484,12 @@ fn centered_product<const P: u64>(
 
 /// Interleaves `width` rows of length `k` so that step `l` of row `c` lands
 /// at `panel[l * width + c]`.
-fn pack_panel<const P: u64>(rows: &[Fp<P>], k: usize, width: usize, panel: &mut [u64]) {
+fn pack_panel<const P: u64, M: ResourceMarker>(
+    rows: &[Fp<P, M>],
+    k: usize,
+    width: usize,
+    panel: &mut [u64],
+) {
     for (c, row) in rows.chunks_exact(k).enumerate() {
         for (slot, x) in panel[c..].iter_mut().step_by(width).zip(row) {
             *slot = x.raw_storage();
@@ -492,17 +498,17 @@ fn pack_panel<const P: u64>(rows: &[Fp<P>], k: usize, width: usize, panel: &mut 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn rows<const P: u64, const W: usize>(
-    a: &[Fp<P>],
+fn rows<const P: u64, const W: usize, M: ResourceMarker>(
+    a: &[Fp<P, M>],
     panel: &[u64],
     m: usize,
     k: usize,
     n: usize,
     j0: usize,
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
 ) {
     for i in 0..m {
-        let cells = block::<P, W>(&a[i * k..(i + 1) * k], panel);
+        let cells = block::<P, W, M>(&a[i * k..(i + 1) * k], panel);
         for (slot, raw) in out[i * n + j0..i * n + j0 + W].iter_mut().zip(cells) {
             *slot = Fp::from_raw_storage(raw);
         }
@@ -514,15 +520,18 @@ fn rows<const P: u64, const W: usize>(
 /// Kept out of line so that its register allocation does not depend on the
 /// caller it would otherwise be inlined into.
 #[inline(never)]
-fn block<const P: u64, const W: usize>(a_row: &[Fp<P>], panel: &[u64]) -> [u64; W] {
-    block_chunked::<P, W>(a_row, panel, const { chunk_len::<P>() })
+fn block<const P: u64, const W: usize, M: ResourceMarker>(
+    a_row: &[Fp<P, M>],
+    panel: &[u64],
+) -> [u64; W] {
+    block_chunked::<P, W, M>(a_row, panel, const { chunk_len::<P>() })
 }
 
 /// [`block`] with an explicit chunk length; inlined so that `block`'s
 /// constant chunk length folds into the loops.
 #[inline(always)]
-fn block_chunked<const P: u64, const W: usize>(
-    a_row: &[Fp<P>],
+fn block_chunked<const P: u64, const W: usize, M: ResourceMarker>(
+    a_row: &[Fp<P, M>],
     panel: &[u64],
     chunk: usize,
 ) -> [u64; W] {
@@ -571,6 +580,7 @@ fn below_p_r<const P: u64>(t: u128) -> u128 {
 mod tests {
     use super::*;
     use crate::field::matrix::{gemm, FieldMatrix};
+    use crate::field::resources::Ordinary;
     use crate::field::ConstField;
     use crate::field::FiniteField;
 
@@ -654,7 +664,7 @@ mod tests {
     }
 
     fn check_word_boundaries<const P: u64>() {
-        assert!(serves::<P>(crate::reference::Routes::AUTOMATIC));
+        assert!(serves::<P, Ordinary>(crate::reference::Routes::AUTOMATIC));
         for m in SHAPES {
             for k in SHAPES {
                 for n in SHAPES {
@@ -999,7 +1009,7 @@ mod tests {
             let b = matrix::<P>(BLOCK_COLS, k, 19);
             let mut panel = vec![0; k * BLOCK_COLS];
             pack_panel(b.as_data_slice(), k, BLOCK_COLS, &mut panel);
-            let got = block_chunked::<P, BLOCK_COLS>(&a, &panel, BLOCK_COLS);
+            let got = block_chunked::<P, BLOCK_COLS, _>(&a, &panel, BLOCK_COLS);
             for (j, raw) in got.into_iter().enumerate() {
                 let expected = (0..k).fold(Fp::<P>::zero(), |sum, l| sum + a[l] * b.get(j, l));
                 assert_eq!(Fp::<P>::from_raw_storage(raw), expected);
@@ -1056,14 +1066,14 @@ mod tests {
     fn existing_whole_product_kernels_keep_precedence() {
         fn check<const P: u64>() {
             let available = simd_ops::fp_m31_gemm_classical_available::<P>()
-                || simd_ops::fp_small_gemm_classical_available::<P>(
+                || simd_ops::fp_small_gemm_classical_available::<P, Ordinary>(
                     crate::reference::Routes::AUTOMATIC,
                 );
             let a = vec![Fp::<P>::one(); 3 * 65];
             let b_t = vec![Fp::<P>::one(); 5 * 65];
             let mut out = vec![Fp::<P>::zero(); 3 * 5];
             if available {
-                assert!(!serves::<P>(crate::reference::Routes::AUTOMATIC));
+                assert!(!serves::<P, Ordinary>(crate::reference::Routes::AUTOMATIC));
                 assert!(!try_gemm(
                     crate::reference::Routes::AUTOMATIC,
                     &a,
@@ -1078,7 +1088,7 @@ mod tests {
                 assert!(capability.classical);
                 assert_eq!(
                     capability.lane_width,
-                    simd_ops::fp_gemm_lane_width::<P>(
+                    simd_ops::fp_gemm_lane_width::<P, Ordinary>(
                         crate::reference::Routes::AUTOMATIC,
                         3,
                         65,
@@ -1087,7 +1097,7 @@ mod tests {
                 );
             } else {
                 assert_eq!(
-                    serves::<P>(crate::reference::Routes::AUTOMATIC),
+                    serves::<P, Ordinary>(crate::reference::Routes::AUTOMATIC),
                     !use_specialized_storage(P)
                 );
             }
@@ -1125,7 +1135,7 @@ mod tests {
             let a = vec![Fp::<P>::one(); m * k];
             let b_t = vec![Fp::<P>::one(); n * k];
             let mut out = vec![Fp::<P>::zero(); m * n];
-            try_gemm::<P>(
+            try_gemm::<P, _>(
                 crate::reference::Routes::AUTOMATIC,
                 &a,
                 &b_t,
@@ -1151,7 +1161,7 @@ mod tests {
         assert!(!runs::<2_305_843_009_213_693_951>(2, 3, 5));
         assert_eq!(
             runs::<65_521>(2, 3, 5),
-            !simd_ops::fp_small_gemm_classical_available::<65_521>(
+            !simd_ops::fp_small_gemm_classical_available::<65_521, Ordinary>(
                 crate::reference::Routes::AUTOMATIC,
             )
         );

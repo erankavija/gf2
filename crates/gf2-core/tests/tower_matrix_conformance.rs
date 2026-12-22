@@ -547,7 +547,8 @@ fn flat_owned_panels_preserve_scoped_kernel_and_fold() {
         #[cfg(feature = "simd")]
         {
             use gf2_core::gfp::simd_ops::PrimeGemmRoute;
-            let predicted = reference::prime_gemm_route::<3>(routes, a.rows(), a.cols(), b.cols());
+            let predicted =
+                reference::prime_gemm_route::<Fp<3>>(routes, a.rows(), a.cols(), b.cols());
             assert_eq!(
                 _observed.prime_route(),
                 (predicted != PrimeGemmRoute::Deferred).then_some(predicted)

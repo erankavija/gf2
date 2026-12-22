@@ -14,6 +14,10 @@ pub enum TableKind {
     QuarticSplit,
     /// Element decoding table in a triangular solve's workspace.
     ByteDecode,
+    /// Shared conversion and inverse tables of a prime up to 251.
+    SmallPrime,
+    /// Shared inverse table of a prime between 251 and 2^16.
+    MediumInverse,
 }
 
 /// Observations for one kind of optional table.
@@ -31,7 +35,7 @@ pub struct TableCounts {
     pub lock: usize,
 }
 
-const KINDS: usize = TableKind::ByteDecode as usize + 1;
+const KINDS: usize = TableKind::MediumInverse as usize + 1;
 
 /// Per-kind observations, summed across participating tasks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

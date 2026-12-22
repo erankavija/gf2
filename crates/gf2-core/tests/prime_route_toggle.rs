@@ -2,8 +2,9 @@
 #![cfg(feature = "simd")]
 
 use gf2_core::field::{matrix::FieldMatrix, FiniteField};
-use gf2_core::gfp::simd_ops::{force_gf251_gemm_route, prime_gemm_route, PrimeGemmRoute};
+use gf2_core::gfp::simd_ops::{force_gf251_gemm_route, PrimeGemmRoute};
 use gf2_core::gfp::Fp;
+use gf2_core::reference::{self, Routes};
 use gf2_core::tuning::CoreTuning;
 
 #[path = "support/fresh_case.rs"]
@@ -26,8 +27,15 @@ fn check_route(forced: Option<PrimeGemmRoute>) {
             Some(PrimeGemmRoute::U8Panel) if panel_available => PrimeGemmRoute::U8Panel,
             _ => baseline,
         };
-        assert_eq!(prime_gemm_route::<251>(64, 64, n), expected, "{n} columns");
-        assert_eq!(prime_gemm_route::<241>(64, 64, n), baseline);
+        assert_eq!(
+            reference::prime_gemm_route::<Fp<251>>(Routes::AUTOMATIC, 64, 64, n),
+            expected,
+            "{n} columns"
+        );
+        assert_eq!(
+            reference::prime_gemm_route::<Fp<241>>(Routes::AUTOMATIC, 64, 64, n),
+            baseline
+        );
     }
     let m = 2 * gf2_kernels_simd::fp_small_f32::M_R;
     let k = CoreTuning::CONSERVATIVE
@@ -52,7 +60,7 @@ fn check_route(forced: Option<PrimeGemmRoute>) {
         );
     }
     assert_eq!(
-        prime_gemm_route::<251>(64, 0, 512),
+        reference::prime_gemm_route::<Fp<251>>(Routes::AUTOMATIC, 64, 0, 512),
         PrimeGemmRoute::Deferred
     );
 }

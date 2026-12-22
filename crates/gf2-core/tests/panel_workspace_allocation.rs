@@ -120,9 +120,10 @@ fn classical_gemm_pack_belongs_to_each_loan() {
 fn m31_lent_route(n: usize) -> bool {
     #[cfg(feature = "simd")]
     {
-        use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+        use gf2_core::gfp::simd_ops::PrimeGemmRoute;
+        use gf2_core::reference::{self, Routes};
         matches!(
-            prime_gemm_route::<2_147_483_647>(n, n, n),
+            reference::prime_gemm_route::<Fp<2_147_483_647>>(Routes::AUTOMATIC, n, n, n),
             PrimeGemmRoute::Mersenne31RowMajor | PrimeGemmRoute::Mersenne31Dot
         )
     }

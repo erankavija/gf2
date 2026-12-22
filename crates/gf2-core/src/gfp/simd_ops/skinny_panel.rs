@@ -1,6 +1,7 @@
 //! Pair packing for the GF(251) integer panel.
 
-use super::{build_small_prime_tables, Fp, RightOperand};
+use super::{Fp, RightOperand};
+use crate::field::resources::{ResourceMarker, SmallPrimeTables};
 use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams};
 use gf2_kernels_simd::fp_small_panel::{pack_pairs, PackedTileFn, LANES, MR, NR};
 
@@ -35,11 +36,12 @@ pub(super) fn admitted(shape: (usize, usize, usize), options: SkinnyOutputGemm) 
     )
 }
 
-pub(super) fn gemm<const P: u64>(
-    a: &[Fp<P>],
-    right: RightOperand<'_, Fp<P>>,
+pub(super) fn gemm<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    right: RightOperand<'_, Fp<P, M>>,
     (m, k, n): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
+    tables: &SmallPrimeTables,
     kernel: PackedTileFn,
 ) {
     let depth = k.div_ceil(2);
@@ -49,7 +51,7 @@ pub(super) fn gemm<const P: u64>(
     let tile_groups = groups.div_ceil(tiles);
     let tile_cols = tile_groups * LANES;
     let panel_len = tile_groups * depth;
-    let from_mont = &build_small_prime_tables::<P>().from_mont;
+    let from_mont = &tables.from_mont;
     let (b, stride_t, stride_j) = match right {
         RightOperand::RowMajor(b) => (b, n, 1),
         RightOperand::Transposed(bt) => (bt, 1, k),

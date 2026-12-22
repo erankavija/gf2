@@ -88,7 +88,8 @@ prevents both construction and reads, even after another worker prepares
 the same field.
 
 For example, at degrees 2 through 8 use `Prepared<Gf2mWide<1, Cfg>>` or
-`Prohibited<Gf2mWide<1, Cfg>>` to carry the choice through generic operations.
+`Prohibited<Gf2mWide<1, Cfg>>` to carry the choice through generic operations;
+for a prime below 2^16 use `Prepared<Fp<P>>` or `Prohibited<Fp<P>>`.
 The unmarked type uses `Ordinary`. The marker leaves the polynomial basis and
 field identity unchanged. `Rebound::rebound` changes the marker explicitly,
 and `convert_element` uses the destination's policy.
@@ -331,7 +332,8 @@ a full register tile must fit the output and the smaller operand must fill
 at least private L2 at eight bytes per packed coefficient. Equality requires
 that concurrent work fit in one wave. `MontgomeryGemm` exposes the route,
 footprint cutoff, tile, panel group and digit width.
-[`gfp::simd_ops::prime_gemm_route`](../../crates/gf2-core/src/gfp/simd_ops.rs)
+[`reference::prime_gemm_route`](../../crates/gf2-core/src/reference.rs)
+reports the route for `Fp<P, M>` under the marker's dispatch.
 
 With `parallel` and a base kernel that supports concurrent panel
 products, independent products can use the calling Rayon pool. Compact

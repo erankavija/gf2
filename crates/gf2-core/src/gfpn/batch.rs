@@ -6,6 +6,7 @@
 
 use std::array;
 
+use crate::field::resources::ResourceMarker;
 use crate::field::{ConstField, FiniteField};
 use crate::gfp::{Fp, SimdVecOps};
 use crate::gfpn::{CubicExt, ExtConfig, QuadraticExt};
@@ -596,7 +597,7 @@ pub trait SimdKaratsubaHook: ConstField {
 /// with a specialised impl for `Fp<65537>` without the `specialization`
 /// feature, so the hook is implemented for every `Fp<P>` and branches on
 /// `P`.
-impl<const P: u64> SimdKaratsubaHook for Fp<P> {
+impl<const P: u64, M: ResourceMarker> SimdKaratsubaHook for Fp<P, M> {
     #[inline]
     fn try_simd_karatsuba<C: ExtConfig<BaseField = Self>>(
         a0: &[Self],
@@ -605,9 +606,9 @@ impl<const P: u64> SimdKaratsubaHook for Fp<P> {
         b1: &[Self],
     ) -> Option<(Vec<Self>, Vec<Self>)> {
         if P == 65537 {
-            return fp65537_simd_impl::<P, C>(a0, a1, b0, b1);
+            return fp65537_simd_impl::<P, C, M>(a0, a1, b0, b1);
         }
-        fp_simd_composed_impl::<P, C>(a0, a1, b0, b1)
+        fp_simd_composed_impl::<P, C, M>(a0, a1, b0, b1)
     }
 
     #[inline]
@@ -621,7 +622,7 @@ impl<const P: u64> SimdKaratsubaHook for Fp<P> {
         b2: &[Self],
     ) -> Option<[Vec<Self>; 3]> {
         if P == 65537 {
-            return fp65537_simd_cubic_impl::<P, C>(a0, a1, a2, b0, b1, b2);
+            return fp65537_simd_cubic_impl::<P, C, M>(a0, a1, a2, b0, b1, b2);
         }
         None
     }
@@ -642,37 +643,40 @@ impl<const P: u64> SimdKaratsubaHook for Fp<P> {
     }
 }
 
+/// The two coefficient vectors of a quadratic Karatsuba product.
+type CoefficientPair<F> = (Vec<F>, Vec<F>);
+
 /// Generic `Fp<P>` Karatsuba composition over the shared base-field SIMD hooks.
 ///
 /// Returns `None` if any base-field add/sub/mul hook declines.
 #[inline]
-fn fp_simd_composed_impl<const P: u64, C: ExtConfig<BaseField = Fp<P>>>(
-    a0: &[Fp<P>],
-    a1: &[Fp<P>],
-    b0: &[Fp<P>],
-    b1: &[Fp<P>],
-) -> Option<(Vec<Fp<P>>, Vec<Fp<P>>)> {
+fn fp_simd_composed_impl<const P: u64, C: ExtConfig<BaseField = Fp<P, M>>, M: ResourceMarker>(
+    a0: &[Fp<P, M>],
+    a1: &[Fp<P, M>],
+    b0: &[Fp<P, M>],
+    b1: &[Fp<P, M>],
+) -> Option<CoefficientPair<Fp<P, M>>> {
     let n = a0.len();
-    let sum_a = <Fp<P> as SimdVecOps>::try_simd_add_vec(a0, a1)?;
-    let sum_b = <Fp<P> as SimdVecOps>::try_simd_add_vec(b0, b1)?;
+    let sum_a = <Fp<P, M> as SimdVecOps>::try_simd_add_vec(a0, a1)?;
+    let sum_b = <Fp<P, M> as SimdVecOps>::try_simd_add_vec(b0, b1)?;
 
-    let v0 = <Fp<P> as SimdVecOps>::try_simd_mul_vec(a0, b0)?;
-    let v1 = <Fp<P> as SimdVecOps>::try_simd_mul_vec(a1, b1)?;
-    let cross = <Fp<P> as SimdVecOps>::try_simd_mul_vec(&sum_a, &sum_b)?;
+    let v0 = <Fp<P, M> as SimdVecOps>::try_simd_mul_vec(a0, b0)?;
+    let v1 = <Fp<P, M> as SimdVecOps>::try_simd_mul_vec(a1, b1)?;
+    let cross = <Fp<P, M> as SimdVecOps>::try_simd_mul_vec(&sum_a, &sum_b)?;
 
     let beta = ext_non_residue::<C>();
     let beta_v1 = if beta.is_zero() {
-        vec![Fp::<P>::zero(); n]
+        vec![Fp::<P, M>::zero(); n]
     } else if beta.is_one() {
         v1.clone()
     } else {
         let beta_vec = vec![beta; n];
-        <Fp<P> as SimdVecOps>::try_simd_mul_vec(&v1, &beta_vec)?
+        <Fp<P, M> as SimdVecOps>::try_simd_mul_vec(&v1, &beta_vec)?
     };
 
-    let out_c0 = <Fp<P> as SimdVecOps>::try_simd_add_vec(&v0, &beta_v1)?;
-    let tmp = <Fp<P> as SimdVecOps>::try_simd_sub_vec(&cross, &v0)?;
-    let out_c1 = <Fp<P> as SimdVecOps>::try_simd_sub_vec(&tmp, &v1)?;
+    let out_c0 = <Fp<P, M> as SimdVecOps>::try_simd_add_vec(&v0, &beta_v1)?;
+    let tmp = <Fp<P, M> as SimdVecOps>::try_simd_sub_vec(&cross, &v0)?;
+    let out_c1 = <Fp<P, M> as SimdVecOps>::try_simd_sub_vec(&tmp, &v1)?;
 
     Some((out_c0, out_c1))
 }
@@ -685,22 +689,22 @@ fn fp_simd_composed_impl<const P: u64, C: ExtConfig<BaseField = Fp<P>>>(
 ///
 /// Returns `None` on non-AVX2 hardware.
 #[cfg(feature = "simd")]
-fn fp65537_simd_impl<const P: u64, C: ExtConfig<BaseField = Fp<P>>>(
-    a0: &[Fp<P>],
-    a1: &[Fp<P>],
-    b0: &[Fp<P>],
-    b1: &[Fp<P>],
-) -> Option<(Vec<Fp<P>>, Vec<Fp<P>>)> {
+fn fp65537_simd_impl<const P: u64, C: ExtConfig<BaseField = Fp<P, M>>, M: ResourceMarker>(
+    a0: &[Fp<P, M>],
+    a1: &[Fp<P, M>],
+    b0: &[Fp<P, M>],
+    b1: &[Fp<P, M>],
+) -> Option<CoefficientPair<Fp<P, M>>> {
     use crate::gfp::simd_ops::{fp65537_pack, fp65537_unpack};
     debug_assert_eq!(P, 65537, "fp65537_simd_impl requires P = 65537");
 
     let fns = crate::simd::maybe_fp65537()?;
     let n = a0.len();
 
-    let a0_u32 = fp65537_pack::<P>(a0);
-    let a1_u32 = fp65537_pack::<P>(a1);
-    let b0_u32 = fp65537_pack::<P>(b0);
-    let b1_u32 = fp65537_pack::<P>(b1);
+    let a0_u32 = fp65537_pack::<P, _>(a0);
+    let a1_u32 = fp65537_pack::<P, _>(a1);
+    let b0_u32 = fp65537_pack::<P, _>(b0);
+    let b1_u32 = fp65537_pack::<P, _>(b1);
 
     // One fused SIMD pass: the Karatsuba intermediates stay in AVX2
     // registers.
@@ -717,31 +721,34 @@ fn fp65537_simd_impl<const P: u64, C: ExtConfig<BaseField = Fp<P>>>(
         &mut out_c1,
     );
 
-    Some((fp65537_unpack::<P>(&out_c0), fp65537_unpack::<P>(&out_c1)))
+    Some((
+        fp65537_unpack::<P, _>(&out_c0),
+        fp65537_unpack::<P, _>(&out_c1),
+    ))
 }
 
 #[cfg(feature = "simd")]
 #[allow(clippy::too_many_arguments)]
-fn fp65537_simd_cubic_impl<const P: u64, C: ExtConfig<BaseField = Fp<P>>>(
-    a0: &[Fp<P>],
-    a1: &[Fp<P>],
-    a2: &[Fp<P>],
-    b0: &[Fp<P>],
-    b1: &[Fp<P>],
-    b2: &[Fp<P>],
-) -> Option<[Vec<Fp<P>>; 3]> {
+fn fp65537_simd_cubic_impl<const P: u64, C: ExtConfig<BaseField = Fp<P, M>>, M: ResourceMarker>(
+    a0: &[Fp<P, M>],
+    a1: &[Fp<P, M>],
+    a2: &[Fp<P, M>],
+    b0: &[Fp<P, M>],
+    b1: &[Fp<P, M>],
+    b2: &[Fp<P, M>],
+) -> Option<[Vec<Fp<P, M>>; 3]> {
     use crate::gfp::simd_ops::{fp65537_pack, fp65537_unpack};
     debug_assert_eq!(P, 65537, "fp65537_simd_cubic_impl requires P = 65537");
 
     let fns = crate::simd::maybe_fp65537()?;
     let n = a0.len();
 
-    let a0_u32 = fp65537_pack::<P>(a0);
-    let a1_u32 = fp65537_pack::<P>(a1);
-    let a2_u32 = fp65537_pack::<P>(a2);
-    let b0_u32 = fp65537_pack::<P>(b0);
-    let b1_u32 = fp65537_pack::<P>(b1);
-    let b2_u32 = fp65537_pack::<P>(b2);
+    let a0_u32 = fp65537_pack::<P, _>(a0);
+    let a1_u32 = fp65537_pack::<P, _>(a1);
+    let a2_u32 = fp65537_pack::<P, _>(a2);
+    let b0_u32 = fp65537_pack::<P, _>(b0);
+    let b1_u32 = fp65537_pack::<P, _>(b1);
+    let b2_u32 = fp65537_pack::<P, _>(b2);
 
     let beta_u32 = ext_non_residue::<C>().raw_storage() as u32;
     let mut out_c0 = vec![0u32; n];
@@ -761,35 +768,35 @@ fn fp65537_simd_cubic_impl<const P: u64, C: ExtConfig<BaseField = Fp<P>>>(
     );
 
     Some([
-        fp65537_unpack::<P>(&out_c0),
-        fp65537_unpack::<P>(&out_c1),
-        fp65537_unpack::<P>(&out_c2),
+        fp65537_unpack::<P, _>(&out_c0),
+        fp65537_unpack::<P, _>(&out_c1),
+        fp65537_unpack::<P, _>(&out_c2),
     ])
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
 #[allow(clippy::extra_unused_type_parameters, clippy::too_many_arguments)]
-fn fp65537_simd_cubic_impl<const P: u64, C: ExtConfig<BaseField = Fp<P>>>(
-    _a0: &[Fp<P>],
-    _a1: &[Fp<P>],
-    _a2: &[Fp<P>],
-    _b0: &[Fp<P>],
-    _b1: &[Fp<P>],
-    _b2: &[Fp<P>],
-) -> Option<[Vec<Fp<P>>; 3]> {
+fn fp65537_simd_cubic_impl<const P: u64, C: ExtConfig<BaseField = Fp<P, M>>, M: ResourceMarker>(
+    _a0: &[Fp<P, M>],
+    _a1: &[Fp<P, M>],
+    _a2: &[Fp<P, M>],
+    _b0: &[Fp<P, M>],
+    _b1: &[Fp<P, M>],
+    _b2: &[Fp<P, M>],
+) -> Option<[Vec<Fp<P, M>>; 3]> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
 #[allow(clippy::extra_unused_type_parameters)]
-fn fp65537_simd_impl<const P: u64, C: ExtConfig<BaseField = Fp<P>>>(
-    _a0: &[Fp<P>],
-    _a1: &[Fp<P>],
-    _b0: &[Fp<P>],
-    _b1: &[Fp<P>],
-) -> Option<(Vec<Fp<P>>, Vec<Fp<P>>)> {
+fn fp65537_simd_impl<const P: u64, C: ExtConfig<BaseField = Fp<P, M>>, M: ResourceMarker>(
+    _a0: &[Fp<P, M>],
+    _a1: &[Fp<P, M>],
+    _b0: &[Fp<P, M>],
+    _b1: &[Fp<P, M>],
+) -> Option<CoefficientPair<Fp<P, M>>> {
     // `C` stays in this stub's signature so callers use the same generic
     // parameters with and without the `simd` feature.
     None

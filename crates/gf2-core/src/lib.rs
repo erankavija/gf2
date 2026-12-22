@@ -277,8 +277,7 @@ pub(crate) mod simd {
     /// kernel, if any.
     ///
     /// A register-blocked GEMM micro-kernel for `Fp<P>` with `P ≤ 251`.
-    /// [`crate::gfp::simd_ops::prime_gemm_route`] reports the cells that
-    /// dispatch routes to it.
+    /// Dispatch runs its tile kernel in fused Schur updates.
     ///
     /// Returns `None` on hosts without AVX2 + FMA3.
     #[inline]
