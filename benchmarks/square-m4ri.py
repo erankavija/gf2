@@ -28,11 +28,15 @@ PAIR_ROUNDS = 5
 GF2 = "gf2"
 # Every gf2 arm runs this build of the driver.
 GF2_BUILD = "cargo bench -p gf2-core --features parallel --bench fieldmatrix_gemm --no-run"
+# gf2-core's dev-dependency on itself enables `test-support`, which records the strip count.
+GF2_FEATURES = "parallel,test-support"
+# A parallel product from there includes the hand-over to the pool and the wait for it.
+GF2_CALLER = "main thread, outside the Rayon pool"
 
 
 class Claim(Enum):
-    """A parallel arm's cell is refused when fewer than k threads ran; an observed
-    arm's label gains the route its threads show."""
+    """A parallel arm's cell is refused when a sample ran on one row strip at k > 1; an
+    observed arm's label gains the route its strips show."""
     PARALLEL = "parallel"
     OBSERVED = "observed"
 
@@ -72,8 +76,13 @@ MP_BUSY_SECTIONS = 4
 
 
 def observed_route(threads):
-    """The route a recorded arm's paired samples show: serial when only the caller ran."""
-    return "serial route" if all(sample["active"] == 1 for sample in threads) else "pool route"
+    """The route an arm's paired samples took: serial on one row strip."""
+    return "serial route" if all(sample["strips"] == 1 for sample in threads) else "pool route"
+
+
+def partly_used(strips, workers):
+    """The label of a gf2 product with fewer row strips than its pool has workers."""
+    return f"{strips} strips on {workers} workers" if strips < workers else None
 
 
 def builds(workers=1):
@@ -93,9 +102,10 @@ def candidates(order, workers=1):
 def observed_threads(route, workers, line, arms=ARMS):
     """Parse a driver's thread line and refuse a count that differs from the configured one.
 
-    Every gf2 arm must run the `parallel` build with a Rayon pool of k; its
-    active count, which includes the caller waiting outside the pool, is
-    recorded and never refused. M4RI is held to the threads that ran: k for
+    Every gf2 arm must run the `parallel` build with a Rayon pool of k and
+    report the row strips the product ran on, between one and k. Its active
+    count, which includes the caller waiting outside the pool, is recorded and
+    never refused. M4RI is held to the threads that ran: k for
     the OpenMP build, so a smaller team fails, and one for every other build.
     """
     label, config = route
@@ -108,7 +118,8 @@ def observed_threads(route, workers, line, arms=ARMS):
     if label == GF2:
         if config not in {arm.route for arm in arms}:
             raise ValueError(f"{label}/{config}: not a configured gf2 arm")
-        refused = values.get("parallel") != 1 or values.get("pool") != workers
+        refused = values.get("parallel") != 1 or values.get("pool") != workers \
+            or not 1 <= values.get("strips", 0) <= workers
     else:
         refused = values.get("active") != (workers if label == OPENMP_BUILD else 1)
     if refused:
@@ -225,7 +236,11 @@ def measure(n, route, workers, rust, stage, images):
 
 
 def compare(sample, sets, verify):
-    """Per order and CPU set: verify, sweep M4RI, then pair the winner with every gf2 arm."""
+    """Per order and CPU set: verify, sweep M4RI, then pair the winner with every gf2 arm.
+
+    Prints one JSON row per cell and returns the rows.
+    """
+    rows = []
     for n in ORDERS:
         for cpu_set in sets:
             verify(n, cpu_set)
@@ -245,12 +260,13 @@ def compare(sample, sets, verify):
             for arm, route in zip(ARMS, gf2_routes()):
                 numerator = median(ns for ns, _ in paired[route])
                 threads = [threads for _, threads in paired[route]]
-                if arm.claim is Claim.OBSERVED:
-                    arms[arm.route] = {"label": f"{arm.label}, {observed_route(threads)}"}
-                else:
-                    arms[arm.route] = {"label": arm.label}
-                arms[arm.route] |= {"features": "parallel", "paired_ns": numerator, "threads": threads}
-                if arm.claim is Claim.PARALLEL and any(t["active"] < cpu_set["workers"] for t in threads):
+                fewest = min(t["strips"] for t in threads)
+                label = [arm.label,
+                         observed_route(threads) if arm.claim is Claim.OBSERVED else None,
+                         partly_used(fewest, cpu_set["workers"])]
+                arms[arm.route] = {"label": ", ".join(filter(None, label)), "features": GF2_FEATURES,
+                                   "paired_ns": numerator, "threads": threads}
+                if arm.claim is Claim.PARALLEL and fewest == 1 < cpu_set["workers"]:
                     # The cell is refused for this arm only; the other arms and cells go on.
                     arms[arm.route]["refused"] = SERIAL_AT_POOL
                 else:
@@ -258,11 +274,30 @@ def compare(sample, sets, verify):
             m4ri_threads = {"observed": [threads for _, threads in paired[selected]], "meaning": M4RI_THREADS}
             if selected[1].startswith("mp"):
                 m4ri_threads["busy_sections_max"] = MP_BUSY_SECTIONS
-            print(json.dumps({"order": n, "workers": cpu_set["workers"], "cpus": cpu_set["cpus"],
-                              "placement": cpu_set["placement"], "build": selected[0], "config": selected[1],
-                              "sweep_median_ns": median(timings[selected]), "paired_m4ri_ns": denominator,
-                              "m4ri_threads": m4ri_threads,
-                              "gf2": arms}), flush=True)
+            rows.append({"order": n, "workers": cpu_set["workers"], "cpus": cpu_set["cpus"],
+                         "placement": cpu_set["placement"], "build": selected[0], "config": selected[1],
+                         "sweep_median_ns": median(timings[selected]), "paired_m4ri_ns": denominator,
+                         "m4ri_threads": m4ri_threads,
+                         "gf2": arms})
+            print(json.dumps(rows[-1]), flush=True)
+    return rows
+
+
+def report_table(rows):
+    """Markdown table of the cells; each gf2 time carries its arm's record label."""
+    head = ["n", "k", "placement", "M4RI fastest", "M4RI ns"]
+    for arm in ARMS:
+        head += [f"{arm.route} ns", f"{arm.route} / M4RI"]
+    lines = [head, ["---"] * len(head)]
+    for row in rows:
+        line = [row["order"], row["workers"], row["placement"], f"{row['build']}, {row['config']}",
+                f"{row['paired_m4ri_ns']:.0f}"]
+        for arm in ARMS:
+            cell = row["gf2"][arm.route]
+            line += [f"{cell['paired_ns']:.0f} ({cell['label']})",
+                     f"refused: {cell['refused']}" if "refused" in cell else f"{cell['gf2_over_m4ri']:.3f}"]
+        lines.append(line)
+    return "\n".join("| " + " | ".join(map(str, line)) + " |" for line in lines)
 
 
 def quick_sets(workers, allowed):
@@ -306,7 +341,7 @@ def run(stage, manifest, check_only, lists=None, quick=None):
                                    for p in (SYSFS / f"cpu{cpu}/cpufreq").glob("scaling_*")
                                    if p.name in ("scaling_governor", "scaling_min_freq", "scaling_max_freq")}
                         for cpu in union},
-            "gf2_build": GF2_BUILD,
+            "gf2_build": GF2_BUILD, "gf2_features": GF2_FEATURES, "gf2_caller": GF2_CALLER,
             "gf2_arms": [{"route": arm.route, "claim": arm.claim.value, "label": arm.label}
                          for arm in ARMS],
             "m4ri_threads": M4RI_THREADS, "mp_busy_sections_max": MP_BUSY_SECTIONS,
@@ -328,10 +363,12 @@ def run(stage, manifest, check_only, lists=None, quick=None):
             with pinned(cpu_set["cpus"]):
                 ns, threads = measure(order, route, cpu_set["workers"], rust, stage, images)
             key = (phase, order, topology["taskset"](cpu_set["cpus"]), rep, *route)
-            print(json.dumps({"key": key, "ns": ns, "threads": threads}), file=log, flush=True)
+            label = partly_used(threads["strips"], cpu_set["workers"]) if route[0] == GF2 else None
+            record = {"key": key, "ns": ns, "threads": threads} | ({"label": label} if label else {})
+            print(json.dumps(record), file=log, flush=True)
             return ns, threads
 
-        compare(sample, sets, verify)
+        print(report_table(compare(sample, sets, verify)))
 
 
 if __name__ == "__main__":

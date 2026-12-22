@@ -135,8 +135,7 @@ observation_cells! {
         // The `None` variants and route 0 are written only by resets.
         last(crate::alg::m4rm::M4rmEffectiveScheduleObservation::None)
             crate::alg::m4rm::M4RM_EFFECTIVE_SCHEDULE_OBSERVATION;
-        #[cfg(all(test, feature = "parallel"))]
-        last(None) crate::alg::m4rm::USED_PARALLEL_ROW_STRIPS;
+        last(None) crate::alg::m4rm::M4RM_ROW_STRIPS;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_PARTITIONS;
         last(0) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;

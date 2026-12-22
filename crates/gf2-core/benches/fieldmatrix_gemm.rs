@@ -524,10 +524,29 @@ fn pool_size() -> usize {
     return 1;
 }
 
+/// Clears the row-strip observation, which `test-support` builds record.
+fn reset_row_strips() {
+    #[cfg(feature = "test-support")]
+    gf2_core::alg::m4rm::reset_m4rm_effective_schedule_observation();
+}
+
+/// The ` strips=N` field of the thread line. Without `test-support` it is
+/// empty, and `square-m4ri.py` refuses the line.
+fn row_strips_field() -> std::io::Result<String> {
+    #[cfg(feature = "test-support")]
+    return gf2_core::alg::m4rm::m4rm_row_strips_observation()
+        .map(|strips| format!(" strips={strips}"))
+        .ok_or_else(|| std::io::Error::other("no M4RM product was observed"));
+    #[cfg(not(feature = "test-support"))]
+    Ok(String::new())
+}
+
 /// Prints the number of threads, the caller included, whose run time advanced
-/// since `before`, as the M4RI driver reports it, with the Rayon pool size and
-/// whether the `parallel` feature is built.
+/// since `before`, as the M4RI driver reports it, with the Rayon pool size,
+/// whether the `parallel` feature is built and, with `test-support`, the row
+/// strips the last product since [`reset_row_strips`] ran on.
 fn report_threads(before: &[(u64, u64)]) -> std::io::Result<()> {
+    let strips = row_strips_field()?;
     let ran = thread_times()?
         .into_iter()
         .filter(|&(tid, ns)| {
@@ -540,7 +559,7 @@ fn report_threads(before: &[(u64, u64)]) -> std::io::Result<()> {
         .count();
     let parallel = u8::from(cfg!(feature = "parallel"));
     println!(
-        "threads active={ran} pool={} parallel={parallel}",
+        "threads active={ran} pool={} parallel={parallel}{strips}",
         pool_size()
     );
     Ok(())
@@ -564,6 +583,7 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(50);
 
 // Match the M4RI owned-result timer, including allocation and destruction of the output.
 // `operator` is the `&a * &b` product, `cpu-backend` the `CpuBackend` matmul.
+// `square-m4ri.py` records that the products are called from the main thread.
 fn bit_square(args: &[String]) -> Option<ExitCode> {
     let [route, order, seed_a, seed_b, mode] = args else {
         return None;
@@ -599,6 +619,7 @@ fn bit_square(args: &[String]) -> Option<ExitCode> {
             // The pool's start is not part of the product.
             pool_size();
             let before = thread_times();
+            reset_row_strips();
             let c = product();
             println!(
                 "digest {:016x} {:016x} {:016x}",
@@ -614,6 +635,7 @@ fn bit_square(args: &[String]) -> Option<ExitCode> {
             pool_size();
             drop(black_box(product()));
             let before = thread_times();
+            reset_row_strips();
             let mut elapsed = std::time::Duration::ZERO;
             for _ in 0..calls {
                 let start = std::time::Instant::now();
@@ -631,7 +653,7 @@ fn bit_square(args: &[String]) -> Option<ExitCode> {
     match threads.and_then(|before| report_threads(&before)) {
         Ok(()) => Some(ExitCode::SUCCESS),
         Err(error) => {
-            eprintln!("cannot read the scheduler run time of this process's threads: {error}");
+            eprintln!("cannot report the threads and row strips of the product: {error}");
             Some(ExitCode::FAILURE)
         }
     }

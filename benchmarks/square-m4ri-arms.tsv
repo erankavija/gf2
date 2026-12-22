@@ -2,7 +2,8 @@
 # The driver is fieldmatrix_gemm built with the gf2-core `parallel` feature; the route
 # selects its product (see bit_square in crates/gf2-core/benches/fieldmatrix_gemm.rs).
 # Every arm runs with a Rayon pool of k, and a run that observes another pool size is refused.
-# parallel: a cell where fewer than k threads ran is refused for this arm, with the reason recorded.
-# observed: the active count is recorded only, and the label gains the route the threads show.
+# parallel: a cell with a sample on one row strip at k > 1 is refused for this arm, with the reason recorded.
+# observed: the strip count is never refused, and the label gains the route it shows.
+# The label of either gains "n strips on k workers" when the product ran on fewer than k strips.
 cpu-backend	parallel	CpuBackend product
 operator	observed	default operator
