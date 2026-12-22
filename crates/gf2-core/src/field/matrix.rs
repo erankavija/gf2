@@ -2694,7 +2694,7 @@ fn resolve_update<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + 
     {
         return None;
     }
-    let participants = |leaf: &mut dyn FnMut(&[F])| {
+    let participants = |[diag_a, diag_b]: [UnitDiag; 2], leaf: &mut dyn FnMut(&[F])| {
         if a.cols() != 0 {
             leaf(from_ref(alpha));
             visit_entries(a, diag_a, leaf);
@@ -2704,10 +2704,12 @@ fn resolve_update<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + 
         out.visit_leaves(leaf);
     };
     // An owned witness allocates over a quotient field, so take one only
-    // when some policy differs.
+    // when some policy differs. The check includes the entries under an
+    // implicit diagonal, which lets it read stored runs; the witness decides
+    // without them.
     let policy = beta.resource_policy();
     let mut mixed = false;
-    participants(&mut |run| {
+    participants([UnitDiag::Stored; 2], &mut |run| {
         mixed = mixed
             || representatives(run)
                 .iter()
@@ -2717,7 +2719,7 @@ fn resolve_update<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + 
         return None;
     }
     let mut inputs = PolicyWitness::new();
-    participants(&mut |run| inputs.observe_slice(run));
+    participants([diag_a, diag_b], &mut |run| inputs.observe_slice(run));
     let w = inputs.mixed()?;
     *alpha = alpha.rebind_like(&w);
     *beta = beta.rebind_like(&w);
@@ -3790,8 +3792,8 @@ fn gemm_axpy_into_view_diag_threshold_tiled<F, A, B, O: ObservationPolicy>(
                         };
                         acc += a_val * b_val;
                     }
-                    let c_old = out.get(i, j);
-                    out.set(i, j, alpha.clone() * acc + beta.clone() * c_old);
+                    let cell = &mut out.row_slice_mut(i)[j];
+                    *cell = alpha.clone() * acc + beta.clone() * &*cell;
                 }
             }
         }
