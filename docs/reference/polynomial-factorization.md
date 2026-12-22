@@ -128,10 +128,11 @@ Append `--window "$LOG" "$MAX_BATCHES"` to the driver arguments to time one
 cell, selected by field, degree and family. A rebuilt executable has a new
 digest and accepts no earlier samples, so list only the cells to measure.
 
-The first run covers degrees 16 and 64 except the cells with a result in
-@/issue/12a3c312, which are all of GF(2^8) and the dense and equal cells of
-GF(2^16) at degree 16. Set `CLIENT_DIR` to the built clients and `LOG` to an
-external file. This command runs on CPU 8:
+The fields are `2^8`, `2^16`, `2^32`, `7`, `65537` and `2147483647`, the
+degrees 16, 64, 256 and 512, and the families `dense`, `equal` and `repeated`.
+Write one `field degree family` triple per line to the file `CELLS`. Set
+`CLIENT_DIR` to the built clients and `LOG` to an external file. This command
+runs on CPU 8:
 
 ```sh
 export GF2_CCX1_CPUS=8
@@ -141,40 +142,10 @@ while read -r field degree family; do
     "$PIN" target/release/poly-factor-compare "$field" "$degree" "$family" \
         "$CLIENT_DIR" --window "$LOG" "$MAX_BATCHES" </dev/null ||
         echo "incomplete: $field $degree $family" >&2
-done <<'CELLS'
-2^16 16 repeated
-2^16 64 dense
-2^16 64 equal
-2^16 64 repeated
-2^32 16 dense
-2^32 16 equal
-2^32 16 repeated
-2^32 64 dense
-2^32 64 equal
-2^32 64 repeated
-7 16 dense
-7 16 equal
-7 16 repeated
-7 64 dense
-7 64 equal
-7 64 repeated
-65537 16 dense
-65537 16 equal
-65537 16 repeated
-65537 64 dense
-65537 64 equal
-65537 64 repeated
-2147483647 16 dense
-2147483647 16 equal
-2147483647 16 repeated
-2147483647 64 dense
-2147483647 64 equal
-2147483647 64 repeated
-CELLS
+done <"$CELLS"
 ```
 
-Degrees 256 and 512 are unmeasured outside GF(2^8). They belong to a second
-run after the optimization in @/issue/11692f07.
+Degrees 256 and 512 are unmeasured outside GF(2^8).
 
 Use one external append-only
 log across cells. Each invocation verifies the inputs again and attempts
@@ -186,8 +157,8 @@ run identity, which includes the executable digest. Attempt untried batches
 before retrying failed batches in order of their last failure, oldest first.
 A failed configuration waits until the next invocation. Only complete,
 verified series enter the comparison. The report names every other
-configuration as incomplete, with its completed rounds if it was verified. The log retains
-timeouts and failures, executable and linked library digests, compiler
-details, configuration, seeds and observed host facts under
+configuration as incomplete, with its completed rounds if it was verified.
+The log retains timeouts and failures, executable and linked library digests,
+compiler details, configuration, seeds and observed host facts under
 `@/inv/campaign-evidence`. A partial comparison identifies only the fastest
 verified configurations. Retain all comparisons including losses.
