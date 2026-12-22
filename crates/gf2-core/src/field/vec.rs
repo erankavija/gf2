@@ -323,6 +323,9 @@ pub(crate) fn dot_product_slices<F: FiniteField>(a: &[F], b: &[F], zero: &F) -> 
 
 impl<F: FiniteField> FieldVec<F> {
     /// Returns a new `FieldVec` with each element multiplied by scalar `a`.
+    // `#[inline]` alone leaves a call, which costs about as much as the
+    // handle scan of a short vector.
+    #[inline(always)]
     pub fn scale(&self, a: &F) -> Self {
         if F::zero_hint().is_none() && !one_handle(a, &self.data) {
             if let Some(scaled) = self.scale_mixed(a) {

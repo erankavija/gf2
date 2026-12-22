@@ -792,9 +792,9 @@ impl<F: FiniteField> FieldPoly<F> {
             let merged = match (a, b) {
                 (Some(a), Some(b)) => {
                     if rhs_is_neg {
-                        a.clone() - b.clone()
+                        a.clone() - b
                     } else {
-                        a.clone() + b.clone()
+                        a.clone() + b
                     }
                 }
                 (Some(a), None) => a.clone(),
@@ -1216,7 +1216,7 @@ fn mul_schoolbook_impl<F: FiniteField>(lhs: &[F], rhs: &[F]) -> FieldPoly<F> {
             if b.is_zero() {
                 continue;
             }
-            let prod = a.clone() * b.clone();
+            let prod = a.clone() * b;
             coeffs[i + j] += prod;
         }
     }
