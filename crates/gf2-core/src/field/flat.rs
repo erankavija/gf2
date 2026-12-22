@@ -11,7 +11,7 @@ use super::{ConstField, FiniteField, PresentationCoordinates};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
 use crate::reference::{Routes, TowerPresentation};
-use crate::tuning::{self, TowerFlatRoute};
+use crate::tuning;
 use std::sync::Arc;
 
 /// Work, conversion volume and route choices at a tower operation's outer boundary.
@@ -479,16 +479,12 @@ where
         shape: FlatShape,
         generator: T,
     ) -> Option<FlatPresentation<T, Self>> {
-        let policy = match shape.1.tower {
-            TowerPresentation::Automatic => TowerFlatRoute::active(),
-            TowerPresentation::Flat => TowerFlatRoute::Flat,
-            TowerPresentation::Native => TowerFlatRoute::Native,
-        };
+        let policy = shape.1.tower;
         let square = D.saturating_mul(D);
-        if policy == TowerFlatRoute::Native {
+        if policy == TowerPresentation::Native {
             return None;
         }
-        if policy == TowerFlatRoute::Auto {
+        if policy == TowerPresentation::Automatic {
             let admitted = match shape.0 {
                 // The product-to-converted-entry ratio is at most the longest side / 3.
                 ProductWork::Gemm(m, k, n) => m.max(k).max(n) >= D.saturating_mul(3),
@@ -510,9 +506,9 @@ where
     fn prepare<T: ConstField + PanelCarrier>(
         shape: FlatShape,
         generator: T,
-        policy: TowerFlatRoute,
+        policy: TowerPresentation,
     ) -> Option<FlatPresentation<T, Self>> {
-        let budget = if policy == TowerFlatRoute::Auto {
+        let budget = if policy == TowerPresentation::Automatic {
             shape.conversion_budget(&generator, &Self::zero())
         } else {
             usize::MAX

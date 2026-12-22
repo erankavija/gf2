@@ -149,52 +149,6 @@ impl<'d, 'a, F: FiniteField> Projection<'d, 'a, F> {
     }
 }
 
-/// Conservative default for `charpoly.keller_gehrig_min_dim()`, consumed
-/// by [`crate::tuning::CoreTuning::CONSERVATIVE`]: the minimum matrix
-/// dimension at which [`FieldMatrix::charpoly`] considers the
-/// Keller–Gehrig path. [`charpoly_route`] reads the live value.
-///
-/// Both `usize` endpoints are admissible and no value is reserved as a
-/// sentinel: `0` engages Keller–Gehrig at every dimension and
-/// [`usize::MAX`], this constant's value, disables it.
-pub const KG_DISPATCH_MIN_N: usize = usize::MAX;
-
-/// The arm of the [`FieldMatrix::charpoly`] size gate at a given matrix
-/// dimension. The gate applies after the full-degree Wiedemann projection
-/// declines.
-///
-/// [`CharpolyRoute::KellerGehrig`] still passes through the
-/// field-cardinality gate and the Las-Vegas retry loop, both of which
-/// can fall back to the cubic path.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CharpolyRoute {
-    /// `n` is below the active threshold: the dispatcher returns
-    /// [`FieldMatrix::charpoly_cubic`].
-    Cubic,
-    /// `n` clears the size gate: the dispatcher proceeds to the
-    /// field-cardinality gate and, on success, the Las-Vegas
-    /// Keller-Gehrig path.
-    KellerGehrig,
-}
-
-/// Reports the [`FieldMatrix::charpoly`] size-gate arm for a matrix
-/// dimension `n`.
-///
-/// The comparison uses the active `charpoly.keller_gehrig_min_dim()`
-/// profile value (conservative default [`KG_DISPATCH_MIN_N`]).
-#[must_use]
-pub fn charpoly_route(n: usize) -> CharpolyRoute {
-    charpoly_route_resolved(tuning::active().charpoly().keller_gehrig_min_dim(), n)
-}
-
-fn charpoly_route_resolved(keller_gehrig_min_dim: usize, n: usize) -> CharpolyRoute {
-    if n < keller_gehrig_min_dim {
-        CharpolyRoute::Cubic
-    } else {
-        CharpolyRoute::KellerGehrig
-    }
-}
-
 /// Las-Vegas attempts [`FieldMatrix::charpoly_keller_gehrig`] makes, each
 /// with a fresh deterministic seed, before returning `None`.
 pub const KG_MAX_RETRIES: usize = 8;
@@ -864,31 +818,8 @@ fn charpoly_dispatch<F: FiniteField>(choice: Routes, a: &FieldMatrix<F>) -> Fiel
     if let Some(p) = wiedemann_full_degree_charpoly(choice, a) {
         return p;
     }
-    let keller_gehrig_min_dim = tuning::active().charpoly().keller_gehrig_min_dim();
-    if charpoly_route_resolved(keller_gehrig_min_dim, n) == CharpolyRoute::Cubic {
-        return a.charpoly_cubic_dispatch(choice);
-    }
-    let log_q = match F::cardinality_log2_hint() {
-        Some(v) => v,
-        None => return a.charpoly_cubic_dispatch(choice),
-    };
-    // Gate `q > 2n²`. A hint above 127 bits passes: `2n² ≤ 2^127` for
-    // any `usize`-indexed matrix.
-    if log_q <= 127 {
-        let q = 1u128 << log_q;
-        let two_n_sq = 2u128 * (n as u128) * (n as u128);
-        if q <= two_n_sq {
-            return a.charpoly_cubic_dispatch(choice);
-        }
-    }
-    if let Some(p) = a.charpoly_keller_gehrig_dispatch(choice, KG_DEFAULT_SEED) {
-        return p;
-    }
     a.charpoly_cubic_dispatch(choice)
 }
-
-/// Seed [`charpoly_dispatch`] passes to the Keller–Gehrig path.
-const KG_DEFAULT_SEED: u64 = 0x4B65_6C6C_6572_4768; // ASCII "KellerGh"
 
 /// Runs the Keller–Gehrig Las-Vegas worker up to [`KG_MAX_RETRIES`]
 /// times with seeds derived from `base_seed`. Returns the first
@@ -940,6 +871,11 @@ pub(crate) fn splitmix64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static KELLER_GEHRIG_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// One Keller–Gehrig attempt with the given seed.
 ///
 /// Returns `None` when the seeded vector `v` is not cyclic for `A`, and
@@ -950,6 +886,8 @@ fn keller_gehrig_attempt<F: FiniteField>(
     seed: u64,
     product: SchurProduct,
 ) -> Option<FieldPoly<F>> {
+    #[cfg(test)]
+    KELLER_GEHRIG_ATTEMPTS.with(|attempts| attempts.set(attempts.get() + 1));
     let n = a.rows();
     debug_assert!(n >= 2, "n ∈ {{0, 1}} should have been short-circuited");
     let zero: F = a.get(0, 0).zero_like();
@@ -1888,16 +1826,13 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// balances matrix packing against companion projections, in whole
     /// binary64 register tiles when they fit the per-core cache budget.
     /// [`charpoly.block_krylov_width`](crate::tuning::CharpolySelectors::block_krylov_width)
-    /// controls this width independently of the Keller–Gehrig size gate.
+    /// controls this width.
     /// A spanning basis gives a matrix recurrence for the projected sequence.
     /// A scalar generator of degree `n` equals the characteristic polynomial.
     /// If the block projection declines, the scalar projection runs on the
     /// original matrix.
     ///
     /// If neither projection reaches full degree, runs
-    /// [`charpoly_keller_gehrig`](Self::charpoly_keller_gehrig) when
-    /// [`charpoly_route`] reports [`CharpolyRoute::KellerGehrig`] and
-    /// `2^h > 2n²`. Otherwise, and when that path returns `None`, runs
     /// [`charpoly_cubic`](Self::charpoly_cubic).
     ///
     /// # Panics
@@ -3434,8 +3369,8 @@ mod tests {
         ]);
         assert_eq!(cubic, expected);
         // The minimal polynomial has degree 2 < 6, so no vector is cyclic
-        // and every Krylov matrix is singular: KG returns None. At n = 6 the
-        // dispatching `charpoly` routes to the cubic implementation directly.
+        // and every Krylov matrix is singular: KG returns None. The projection
+        // declines for the same reason, so `charpoly` runs the cubic route.
         assert!(a.charpoly_keller_gehrig(0x333).is_none());
         assert_eq!(a.charpoly(), expected);
         let pa = cubic.eval_at_matrix(&a);
@@ -3447,14 +3382,52 @@ mod tests {
     }
 
     #[test]
-    fn test_dispatch_routes_below_threshold() {
+    fn declined_projection_runs_the_cubic_route_without_keller_gehrig() {
+        let a = FieldMatrix::<Fp<MERSENNE_31>>::identity(2);
+        // (x − 1)² = x² − 2x + 1; the minimal polynomial x − 1 has degree one.
+        let expected = FieldPoly::new([1, MERSENNE_31 - 2, 1].map(Fp::new).to_vec());
+        assert!(wiedemann_full_degree_charpoly(Routes::AUTOMATIC, &a).is_none());
+
+        KELLER_GEHRIG_ATTEMPTS.set(0);
+        assert_eq!(a.charpoly(), expected);
+        assert_eq!(KELLER_GEHRIG_ATTEMPTS.get(), 0);
+        assert_eq!(a.charpoly_cubic(), expected);
+
+        assert!(a.charpoly_keller_gehrig(0).is_none());
+        assert_eq!(KELLER_GEHRIG_ATTEMPTS.get(), KG_MAX_RETRIES);
+    }
+
+    #[test]
+    fn keller_gehrig_matches_charpoly_on_an_order_65_companion_matrix() {
+        const N: usize = 65;
+        // A companion matrix is nonderogatory and has its generator as charpoly.
+        let mut coeffs = random_fp::<MERSENNE_31>(1, N, 0x65)
+            .as_data_slice()
+            .to_vec();
+        let mut a = FieldMatrix::<Fp<MERSENNE_31>>::zeros(N, N);
+        for (i, c) in coeffs.iter().enumerate() {
+            a.set(i, N - 1, -*c);
+            if i > 0 {
+                a.set(i, i - 1, Fp::new(1));
+            }
+        }
+        coeffs.push(Fp::new(1));
+        let expected = FieldPoly::new(coeffs);
+        assert_eq!(a.charpoly(), expected);
+        assert_eq!(
+            a.charpoly_keller_gehrig(0x4B65_6C6C_6572_4768),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn test_dispatch_matches_cubic_m31() {
         let a = random_fp::<MERSENNE_31>(8, 8, 0x4444);
         assert_eq!(a.charpoly(), a.charpoly_cubic());
     }
 
-    /// GF(2^8): the cardinality gate `q > 2 n²` fails for any `n ≥ 12`.
     #[test]
-    fn test_dispatch_routes_gf2m8() {
+    fn test_dispatch_matches_cubic_gf2m8() {
         let a = random_gf2m8(16, 16, 0x5555);
         assert_eq!(a.charpoly(), a.charpoly_cubic());
     }

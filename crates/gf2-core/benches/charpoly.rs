@@ -189,8 +189,7 @@ fn bench_dispatch_crossover(c: &mut Criterion) {
     );
 }
 
-/// The forced KG arm also covers `n = 128`, where the dispatcher's strict
-/// cardinality gate `2^floor(log2(65521)) > 2n²` fails at equality.
+/// Forced arms only: [`bench_charpoly`] times the automatic route over this prime.
 fn bench_dispatch_crossover_fp65521(c: &mut Criterion) {
     bench_dispatch_arms::<PRIME_65521>(
         c,

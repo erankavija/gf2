@@ -61,11 +61,9 @@ def main():
     parser.add_argument("--list", action="store_true", help="list cells without building or timing")
     args = parser.parse_args()
     exe = None if args.list else build()
-    print("host\tprime\tn\tkg_cardinality_gate\tforced_route\tstatus\tmedian_ns\tcriterion_id", flush=True)
+    print("host\tprime\tn\tforced_route\tstatus\tmedian_ns\tcriterion_id", flush=True)
     failed = False
     for prime, n, route, bench in cells():
-        # Fp's hint h is floor(log2(prime)); dispatch requires strictly 2^h > 2n².
-        gate = (1 << (prime.bit_length() - 1)) > 2 * n * n
         status, ns = "planned", "-"
         if n > 256:
             status = "unavailable:outside-slot"
@@ -76,7 +74,7 @@ def main():
             except (OSError, subprocess.CalledProcessError, KeyError, ValueError) as error:
                 print(f"{bench}: {error}", file=sys.stderr)
                 failed, status = True, "unavailable:failed"
-        print(socket.gethostname(), prime, n, str(gate).lower(), route, status, ns, bench,
+        print(socket.gethostname(), prime, n, route, status, ns, bench,
               sep="\t", flush=True)
     return int(failed)
 

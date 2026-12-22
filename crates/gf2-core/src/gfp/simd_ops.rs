@@ -2608,9 +2608,8 @@ pub enum PrimeGemmRoute {
     U8Panel,
     /// Candidate C's byte-lane row-panel kernel, the small-prime baseline.
     ByteLaneBaseline,
-    /// Portable bounded dot products on the byte-lane packing, the default
-    /// without a vector byte kernel. See
-    /// [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
+    /// Portable bounded dot products on the byte-lane packing, the automatic
+    /// route without a vector byte kernel.
     ScalarByte,
     /// The u16 panel kernel, the medium-prime baseline.
     U16Panel,
@@ -2645,7 +2644,6 @@ impl PrimeGemmRoute {
 #[inline]
 fn packed_scalar_byte_gemm(choice: crate::reference::Routes) -> bool {
     choice.byte_prime_kernel == crate::reference::BytePrimeKernel::Automatic
-        && !crate::tuning::active().gemm().byte_prime_register_block()
 }
 
 #[cfg(all(feature = "simd", test))]
@@ -2727,7 +2725,7 @@ fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
 /// admitted skinny outputs. The f64 cascade window uses a
 /// compile-time bound. An unavailable kernel falls through to the
 /// corresponding integer baseline. Byte primes without a vector byte kernel
-/// follow [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
+/// use packed scalar dots unless `choice` forces the register block.
 #[cfg(feature = "simd")]
 #[must_use]
 pub(crate) fn prime_gemm_select<const P: u64>(

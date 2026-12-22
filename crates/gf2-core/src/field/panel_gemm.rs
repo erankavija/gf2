@@ -1703,8 +1703,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
         .filter(|_| compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2));
     let use_signed_fold = owned
         && algorithm == PanelAlgorithm::Karatsuba
-        && choice.karatsuba_fold == crate::reference::KaratsubaFold::Automatic
-        && gemm.panel_signed_owned_finish();
+        && choice.karatsuba_fold == crate::reference::KaratsubaFold::Automatic;
     let signed = if use_signed_fold {
         signed_modulus(template, d, &base_zero)
     } else {

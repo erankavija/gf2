@@ -2166,9 +2166,8 @@ pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
 /// residues and is also selected wherever the base products it saves over
 /// Karatsuba outweigh its transforms; [`crate::field::panel_gemm::panel_gemm`]
 /// states the rule. Both algorithms write
-/// reconstructed elements directly. Owned Karatsuba products reduce signed moduli with
-/// base-field sums and differences when
-/// [`crate::tuning::GemmSelectors::panel_signed_owned_finish`] is enabled.
+/// reconstructed elements directly. Owned Karatsuba products reduce by moduli whose
+/// lower coefficients lie in `{0, ±1}` with base-field sums and differences.
 /// [`gemm_with_panel_threshold`] overrides that threshold or forces the
 /// per-cell route. Automatic panel products obtain their scratch through
 /// [`FiniteField::with_panel_workspace`], which bounds idle storage per thread.

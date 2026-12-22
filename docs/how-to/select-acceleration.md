@@ -131,36 +131,34 @@ field names.
 | Minimum order for bit-sliced Karatsuba over $\mathbb{F}_{2^8}$ and minimum shortest dimension over one-word binary fields of degree 9 through 64 | `GemmSelectors::with_sliced_karatsuba_min_order` | `gemm.sliced_karatsuba_min_order` |
 | Minimum independent products for a parallel panel batch | `GemmSelectors::with_panel_parallel_min_products` | `gemm.panel_parallel_min_products` |
 | Product cap and minimum vector chunks for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap`, `with_panel_parallel_min_vector_chunks` | `gemm.panel_parallel_batch_cap`, `gemm.panel_parallel_min_vector_chunks` |
-| Signed modulus fold for owned Karatsuba products | `GemmSelectors::with_panel_signed_owned_finish` | `gemm.panel_signed_owned_finish` |
 | Tile width in destination bytes for matrix transposes and prime-field byte packing | `GemmSelectors::with_transpose_tile_bytes` | `gemm.transpose_tile_bytes` |
 | Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
 | Packed log-table capacity and the panel product limit for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes`, `with_max_panel_base_products` | `extension_field.log_table_bytes`, `extension_field.max_panel_base_products` |
 | Packed polynomial convolution for forward sparse matvec, matmat and automatic matmul | `ExtensionFieldSelectors::with_sparse_convolution` | `extension_field.sparse_convolution` |
-| Tower matrix presentation | `ExtensionFieldSelectors::with_tower_flat_route` | `extension_field.tower_flat_route` |
-| Sparse-times-sparse product route | `ExtensionFieldSelectors::with_sparse_matmul_route` | `extension_field.sparse_matmul_route` |
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
 
 A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
-`TowerFlatRoute::Auto` (0) weighs the basis change against panel work at the
-prime kernel’s lane width or sparse products at the available table budget.
-`Native` (1) and `Flat` (2) override that choice for configured towers.
+Tower matrix operations weigh the basis change against panel work or the
+number of sparse products.
 
 Set `log_table_bytes` to one byte to disable log-table admission, or to
 zero to use private L2. Set `max_panel_base_products` to zero to prefer a
-table dot whenever one is admitted. For sparse-times-sparse products,
-`SparseMatmulRoute::Auto` (profile value `0`) tries packed powers and then
-bounded convolution for odd prime-base quotients within the digit and fold
-bounds. Set `sparse_convolution`
+table dot whenever one is admitted. Sparse-times-sparse products try packed
+powers and then bounded convolution for odd prime-base quotients within the
+digit and fold bounds. Set `sparse_convolution`
 to false to start selection at the decoded power table. Carrier arithmetic
 is the final fallback.
-`SparseMatmulRoute::Generic` (profile value `1`) forces arithmetic on
-carrier elements. `SparseMatmulRoute::Table` (profile value `2`) bypasses
-the pair-count threshold for eligible fields within the table budget.
 [`gf2_core::tuning`](../../crates/gf2-core/src/tuning/mod.rs)
 
 Regenerate any profile that specifies a decoder for forward sparse products.
 The field presentation determines the decoder for an admitted table.
 [`SparseFieldMatrix`](../../crates/gf2-core/src/field/sparse_matrix.rs)
+
+For tests and comparisons, [`gf2_core::reference`](../../crates/gf2-core/src/reference.rs)
+forces a single call onto a named algorithm: the native or flat tower
+presentation, the general Karatsuba fold, the integer register block for byte
+primes, decoded-table or carrier sparse products, and a finite sparse RREF
+pivot window. Results equal those of the automatic route.
 
 ### Admit the BCH encode families
 

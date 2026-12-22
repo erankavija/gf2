@@ -42,7 +42,7 @@ pub enum TowerPresentation {
 /// per output entry at relative degree d.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KaratsubaFold {
-    /// Follow ordinary dispatch, using signed additions when eligible by default.
+    /// Follow ordinary dispatch, using signed additions when eligible.
     #[default]
     Automatic,
     /// Reduce by general multiply-adds, even for signed moduli. This
@@ -80,7 +80,7 @@ pub enum SparseProduct {
 /// Leading columns eligible for the shortest pivot row in sparse RREF.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PivotWindow {
-    /// Follow ordinary dispatch, which admits all columns by default.
+    /// Follow ordinary dispatch, which admits all columns.
     #[default]
     Automatic,
     /// Search from the leftmost lead through that column plus the given

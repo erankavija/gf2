@@ -15,7 +15,6 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use gf2_core::field::charpoly::{charpoly_route, CharpolyRoute};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::panel_gemm::PanelCarrier;
 use gf2_core::field::vec::FieldVec;
@@ -400,7 +399,6 @@ fn conformance<F: PanelCarrier>(
     chain_poly_arith_matches(&zero, &element);
     interleaved_chain_buffers_match(&zero, &element);
     for &n in orders {
-        assert_eq!(charpoly_route(n), CharpolyRoute::Cubic, "order {n}");
         if n == 0 && !const_empty {
             let a = FieldMatrix::new(0, 0, zero.clone());
             assert!(catch_unwind(AssertUnwindSafe(|| a.charpoly())).is_err());

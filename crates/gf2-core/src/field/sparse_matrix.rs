@@ -2165,9 +2165,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// powers per multiplication. The CSR logs and field tables described
     /// by [`Self::matvec`] have a footprint of about q·(18 + `size_of::<F>()`) bytes, which
     /// must fit [the log-table budget](crate::tuning::ExtensionFieldSelectors::log_table_bytes).
-    /// [`SparseMatmulRoute::Auto`](crate::tuning::SparseMatmulRoute::Auto)
-    /// also requires at least as many visited pairs as uncached operand
-    /// logs plus q − 1. Carrier arithmetic is the final fallback.
+    /// This route also requires at least as many visited pairs as uncached
+    /// operand logs plus q − 1. Carrier arithmetic is the final fallback.
     /// A runtime field resolves its resource policy over the rows of `other`
     /// that `self` indexes, marking them in a scratch bitset of one bit per
     /// row of `other`.
@@ -2220,17 +2219,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let _ = choice.sparse_product;
         #[cfg(not(verify_lean))]
         {
-            use crate::tuning::SparseMatmulRoute;
             let tuning = crate::tuning::active();
             let selectors = tuning.extension_field();
-            let route = match choice.sparse_product {
-                SparseProduct::Automatic => match selectors.sparse_matmul_route() {
-                    SparseMatmulRoute::Auto => SparseProduct::Automatic,
-                    SparseMatmulRoute::Generic => SparseProduct::Carrier,
-                    SparseMatmulRoute::Table => SparseProduct::Table,
-                },
-                forced => forced,
-            };
+            let route = choice.sparse_product;
             if route == SparseProduct::Automatic && selectors.sparse_convolution() {
                 if let Some(product) = self.packed_matmul(other) {
                     return product;
@@ -2353,15 +2344,14 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     ///
     /// # Algorithm
     ///
-    /// Each pivot window begins at the leftmost leading column and extends by
-    /// [`crate::tuning::SparseSelectors::rref_pivot_lookahead`] columns.
-    /// The shortest row leading in the window supplies the pivot, with ties
-    /// favoring the leftmost column. A pivot of weight `w` introduces at most
-    /// `w - 1` columns per merge. Pivots clear unused rows first, then clear
-    /// earlier pivot rows in reverse order to avoid propagating intermediate
-    /// entries. Each selected pivot remains its row's leading entry, so
-    /// sorting by that column yields canonical RREF. Pivot scaling and merges
-    /// use direct products through the configured
+    /// The shortest remaining row supplies the pivot, with ties favoring the
+    /// leftmost leading column, so that even a distant singleton can avoid
+    /// fill. A pivot of weight `w` introduces at most `w - 1` columns per
+    /// merge. Pivots clear unused rows first, then clear earlier pivot rows in
+    /// reverse order to avoid propagating intermediate entries. Each selected
+    /// pivot remains its row's leading entry, so sorting by that column yields
+    /// canonical RREF. Pivot scaling and merges use direct products through the
+    /// configured
     /// [extension degree](crate::tuning::SparseSelectors::rref_direct_max_degree).
     ///
     /// # Panics
@@ -2661,7 +2651,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             };
 
         let lookahead = match choice.pivot_window {
-            PivotWindow::Automatic => sparse.rref_pivot_lookahead(),
+            PivotWindow::Automatic => usize::MAX,
             PivotWindow::Within(offset) => offset,
         };
         let mut dense_panel = None;

@@ -334,8 +334,6 @@ pub enum ProfileField {
     ByteRowPanelCols,
     /// The GEMM AXPY fast-path volume threshold.
     AxpyFastPathMinVolume,
-    /// The Keller-Gehrig dimension threshold.
-    KellerGehrigMinDim,
     /// The minimal-polynomial early-stop confidence margin.
     MinpolyEarlyStopBits,
     /// The minimum order of resident prime factorization.
@@ -344,12 +342,6 @@ pub enum ProfileField {
     F64KChunkCap,
     /// The forward sparse polynomial-convolution switch.
     SparseConvolution,
-    /// The whole-operation compiled tower presentation.
-    TowerFlatRoute,
-    /// The product route of sparse-times-sparse matmul.
-    SparseMatmulRoute,
-    /// The sparse RREF pivot-column lookahead.
-    RrefPivotLookahead,
     /// The maximum extension degree for direct sparse RREF products.
     RrefDirectMaxDegree,
 }
@@ -390,15 +382,11 @@ impl ProfileField {
             Self::BlockedBackSubMinDim => "blocked_back_sub_min_dim",
             Self::ByteRowPanelCols => "byte_row_panel_cols",
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
-            Self::KellerGehrigMinDim => "keller_gehrig_min_dim",
             Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
             Self::ResidentMinOrder => "resident_min_order",
             Self::F64KChunkCap => "f64_k_chunk_cap",
             Self::SparseConvolution => "sparse_convolution",
-            Self::TowerFlatRoute => "tower_flat_route",
-            Self::SparseMatmulRoute => "sparse_matmul_route",
             Self::RrefDirectMaxDegree => "rref_direct_max_degree",
-            Self::RrefPivotLookahead => "rref_pivot_lookahead",
         }
     }
 }
@@ -1314,7 +1302,6 @@ pub struct GemmSelectors {
     axpy_fast_path_min_volume: usize,
     panel_parallel_min_products: usize,
     montgomery: MontgomeryGemm,
-    byte_prime_register_block: bool,
     skinny_output: SkinnyOutputGemm,
     gf256_gemm_padding_lines: Option<NonZeroUsize>,
     sliced_karatsuba_min_order: Option<NonZeroUsize>,
@@ -1324,7 +1311,6 @@ pub struct GemmSelectors {
     panel_workspace_retention_bytes: Option<usize>,
     transpose_tile_bytes: Option<usize>,
     byte_row_panel_cols: Option<NonZeroUsize>,
-    panel_signed_owned_finish: bool,
 }
 
 impl GemmSelectors {
@@ -1361,29 +1347,6 @@ impl GemmSelectors {
     /// Returns the wide Montgomery product's backend and packing parameters.
     pub fn montgomery(&self) -> MontgomeryGemm {
         self.montgomery
-    }
-
-    /// Selects the Montgomery register block for byte primes when no vector
-    /// byte GEMM kernel is available. Format-2 profiles use the boolean
-    /// `gemm.byte_prime_register_block`, which defaults to false.
-    ///
-    /// The default packs both operands and computes one output per dot
-    /// (lane width 1). The integer block shares each left load across its
-    /// four register columns and packs one four-column right panel in
-    /// 64-bit words. Byte packing fits eight times as many coefficients
-    /// per L1d or L2 cache and accumulates the products in 32-bit sums.
-    /// An indication on fraktaali (32 KiB L1d, 512 KiB L2) favoured the
-    /// packed route for primes 7 and 251 at orders 64 and 256 in a
-    /// one-worker release build without SIMD dispatch (@/issue/d0c9e195).
-    #[must_use]
-    pub fn with_byte_prime_register_block(mut self, enabled: bool) -> Self {
-        self.byte_prime_register_block = enabled;
-        self
-    }
-
-    /// Returns whether byte primes use the register block without a vector byte kernel.
-    pub fn byte_prime_register_block(&self) -> bool {
-        self.byte_prime_register_block
     }
 
     /// Sets the route, admission, and slab overrides for skinny-output products.
@@ -1551,19 +1514,6 @@ impl GemmSelectors {
             .max(1)
     }
 
-    /// Enables reduction by sums and differences for owned Karatsuba products
-    /// whose modulus has lower coefficients in `{0, ±1}`.
-    #[must_use]
-    pub fn with_panel_signed_owned_finish(mut self, enabled: bool) -> Self {
-        self.panel_signed_owned_finish = enabled;
-        self
-    }
-
-    /// Returns whether eligible owned Karatsuba products use the signed modulus fold.
-    pub fn panel_signed_owned_finish(&self) -> bool {
-        self.panel_signed_owned_finish
-    }
-
     /// Returns the minimum volume for the GEMM AXPY fast path.
     pub fn axpy_fast_path_min_volume(&self) -> usize {
         self.axpy_fast_path_min_volume
@@ -1573,7 +1523,6 @@ impl GemmSelectors {
 /// Selector values for characteristic- and minimal-polynomial algorithms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CharpolySelectors {
-    keller_gehrig_min_dim: usize,
     minpoly_early_stop_bits: usize,
     block_krylov_width: usize,
 }
@@ -1581,16 +1530,10 @@ pub struct CharpolySelectors {
 impl CharpolySelectors {
     /// Builds a validated characteristic-polynomial selector family.
     ///
-    /// Every `usize` dimension is admissible: zero takes the Keller-Gehrig arm
-    /// at every dimension and `usize::MAX` disables it, which is the value the
-    /// conservative table carries. Every early-stop margin is admissible; see
+    /// Every early-stop margin is admissible; see
     /// [`crate::field::charpoly::MINPOLY_EARLY_STOP_BITS`].
-    pub fn try_new(
-        keller_gehrig_min_dim: usize,
-        minpoly_early_stop_bits: usize,
-    ) -> Result<Self, ProfileError> {
+    pub fn try_new(minpoly_early_stop_bits: usize) -> Result<Self, ProfileError> {
         Ok(Self {
-            keller_gehrig_min_dim,
             minpoly_early_stop_bits,
             block_krylov_width: CoreSelectors::CONSERVATIVE.charpoly.block_krylov_width,
         })
@@ -1611,11 +1554,6 @@ impl CharpolySelectors {
     /// and use automatic sizing otherwise.
     pub fn block_krylov_width(&self) -> usize {
         self.block_krylov_width
-    }
-
-    /// Returns the minimum dimension for Keller-Gehrig dispatch.
-    pub fn keller_gehrig_min_dim(&self) -> usize {
-        self.keller_gehrig_min_dim
     }
 
     /// Returns the confidence margin, in bits, from which
@@ -1693,52 +1631,15 @@ impl PrimeRouteSelectors {
     }
 }
 
-/// Product route of [`SparseFieldMatrix::matmul`](crate::field::sparse_matrix::SparseFieldMatrix::matmul).
-/// Profiles encode it by its discriminant.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SparseMatmulRoute {
-    /// Use bounded packed convolution for odd prime-base quotients when enabled.
-    /// For other cases use the decoded power table when the pair count is at least the
-    /// number of operand logs to encode plus the multiplicative period.
-    #[default]
-    Auto = 0,
-    /// Multiply every pair in the field's own arithmetic.
-    Generic = 1,
-    /// Use the decoded power table whenever the field and the table budget
-    /// admit it, regardless of the pair count.
-    Table = 2,
-}
-
-/// Presentation for whole matrix operations on a tower with a compiled flat carrier.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TowerFlatRoute {
-    /// Compare operation work and the cost of mapping operands and results.
-    #[default]
-    Auto = 0,
-    /// Use the native tower algorithms.
-    Native = 1,
-    /// Use the compiled power basis whenever the tower supplies one.
-    Flat = 2,
-}
-
 /// Selector values for extension-field arithmetic.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionFieldSelectors {
     log_table_bytes: usize,
     max_panel_base_products: usize,
     sparse_convolution: bool,
-    pub(crate) tower_flat_route: TowerFlatRoute,
-    sparse_matmul_route: SparseMatmulRoute,
 }
 
 impl ExtensionFieldSelectors {
-    /// Selects the presentation used at the matrix operation boundary.
-    #[must_use]
-    pub fn with_tower_flat_route(mut self, route: TowerFlatRoute) -> Self {
-        self.tower_flat_route = route;
-        self
-    }
-
     /// Enables packed polynomial convolution for eligible CSR rows in forward
     /// matvec, matmat and automatic sparse matmul. Small-field power tables
     /// take precedence for matvec and matmat.
@@ -1751,20 +1652,6 @@ impl ExtensionFieldSelectors {
     /// Whether forward sparse products may pack polynomial coefficients.
     pub(crate) fn sparse_convolution(&self) -> bool {
         self.sparse_convolution
-    }
-
-    /// Sets the sparse-times-sparse product route. Every table route also
-    /// requires an eligible field and a decoded power table within
-    /// [`Self::log_table_bytes`]. A forced table falls back to generic arithmetic.
-    #[must_use]
-    pub fn with_sparse_matmul_route(mut self, route: SparseMatmulRoute) -> Self {
-        self.sparse_matmul_route = route;
-        self
-    }
-
-    /// Returns the sparse-times-sparse product route.
-    pub fn sparse_matmul_route(&self) -> SparseMatmulRoute {
-        self.sparse_matmul_route
     }
 
     /// Sets the packed log-table budget in bytes. Zero selects the private L2
@@ -1808,24 +1695,10 @@ impl ExtensionFieldSelectors {
 /// Selector values for sparse matrices.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SparseSelectors {
-    rref_pivot_lookahead: usize,
     rref_direct_max_degree: usize,
 }
 
 impl SparseSelectors {
-    /// Sets how far beyond the leftmost leading column sparse RREF searches.
-    pub fn with_rref_pivot_lookahead(mut self, columns: usize) -> Self {
-        self.rref_pivot_lookahead = columns;
-        self
-    }
-
-    /// Returns the pivot-column lookahead for sparse RREF. The default admits
-    /// every leading column so that even a distant singleton can avoid fill.
-    /// Zero forms single-column windows and immediately clears each pivot.
-    pub fn rref_pivot_lookahead(&self) -> usize {
-        self.rref_pivot_lookahead
-    }
-
     /// Sets the largest extension degree for direct sparse RREF products.
     /// Zero offers the batch hook at every degree.
     pub fn with_rref_direct_max_degree(mut self, degree: usize) -> Self {
@@ -1911,7 +1784,6 @@ impl CoreSelectors {
             axpy_fast_path_min_volume: crate::field::matrix::GEMM_AXPY_FAST_PATH_THRESHOLD,
             panel_parallel_min_products: 2,
             montgomery: MontgomeryGemm::STRUCTURAL,
-            byte_prime_register_block: false,
             skinny_output: SkinnyOutputGemm::STRUCTURAL,
             gf256_gemm_padding_lines: None,
             sliced_karatsuba_min_order: None,
@@ -1921,10 +1793,8 @@ impl CoreSelectors {
             panel_workspace_retention_bytes: None,
             transpose_tile_bytes: None,
             byte_row_panel_cols: None,
-            panel_signed_owned_finish: true,
         },
         charpoly: CharpolySelectors {
-            keller_gehrig_min_dim: crate::field::charpoly::KG_DISPATCH_MIN_N,
             minpoly_early_stop_bits: crate::field::charpoly::MINPOLY_EARLY_STOP_BITS,
             block_krylov_width: 0,
         },
@@ -1942,11 +1812,8 @@ impl CoreSelectors {
             log_table_bytes: 0,
             max_panel_base_products: 3,
             sparse_convolution: true,
-            tower_flat_route: TowerFlatRoute::Auto,
-            sparse_matmul_route: SparseMatmulRoute::Auto,
         },
         sparse: SparseSelectors {
-            rref_pivot_lookahead: usize::MAX,
             rref_direct_max_degree: 2,
         },
     };
@@ -2123,8 +1990,6 @@ struct CorePresence {
 
 #[cfg(feature = "tuning-profile")]
 impl CorePresence {
-    const TOWER_FLAT_ROUTE: u128 = 1 << 66;
-    const SPARSE_MATMUL_ROUTE: u128 = 1 << 56;
     const M4RM_TABLE_WIDTH: u128 = 1 << 6;
     const M4RM_TABLE_COUNT: u128 = 1 << 7;
     const M4RM_ROW_BLOCK: u128 = 1 << 8;
@@ -2132,7 +1997,6 @@ impl CorePresence {
     const SKINNY_OUTPUT: u128 = 1 << 59;
     const PANEL_WORKSPACE_RETENTION_BYTES: u128 = 1 << 61;
     const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
-    const BYTE_PRIME_REGISTER_BLOCK: u128 = 1 << 63;
     const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
     const BYTE_ROW_PANEL_COLS: u128 = 1 << 67;
     const TRI_BASE_MAX_DIM: u128 = 1 << 17;
@@ -2155,17 +2019,16 @@ impl CorePresence {
                 | (1 << 24)
                 | (1 << 26)
                 | (1 << 27)
+                | (1 << 28)
                 | (1 << 33)
                 | (1 << 34)
                 | (1 << 35)
                 | (1 << 37)
-                | (1 << 39)),
+                | (1 << 39)
+                | (1 << 41)),
     };
     const COMPLETE: Self = Self {
-        fields: Self::CONSERVATIVE.fields
-            | Self::SPARSE_MATMUL_ROUTE
-            | Self::SPARSE_CONVOLUTION
-            | Self::TOWER_FLAT_ROUTE,
+        fields: Self::CONSERVATIVE.fields | Self::SPARSE_CONVOLUTION,
         ..Self::CONSERVATIVE
     };
 
@@ -2173,7 +2036,6 @@ impl CorePresence {
     const SLICED_KARATSUBA_MIN_ORDER: u128 = 1 << 70;
     const PANEL_PARALLEL_BATCH_CAP: u128 = 1 << 53;
     const PANEL_PARALLEL_MIN_VECTOR_CHUNKS: u128 = 1 << 54;
-    const PANEL_SIGNED_OWNED_FINISH: u128 = 1 << 55;
     const PANEL_EVALUATION_MIN_OPERAND_BYTES: u128 = 1 << 57;
 
     const fn programmatic(selectors: &CoreSelectors) -> Self {
@@ -2201,9 +2063,6 @@ impl CorePresence {
         if gemm.panel_parallel_min_vector_chunks.is_some() {
             presence.fields |= Self::PANEL_PARALLEL_MIN_VECTOR_CHUNKS;
         }
-        if !gemm.panel_signed_owned_finish {
-            presence.fields |= Self::PANEL_SIGNED_OWNED_FINISH;
-        }
         if gemm.panel_evaluation_min_operand_bytes.is_some() {
             presence.fields |= Self::PANEL_EVALUATION_MIN_OPERAND_BYTES;
         }
@@ -2218,9 +2077,6 @@ impl CorePresence {
         }
         if !gemm.skinny_output.is_structural() {
             presence.fields |= Self::SKINNY_OUTPUT;
-        }
-        if gemm.byte_prime_register_block {
-            presence.fields |= Self::BYTE_PRIME_REGISTER_BLOCK;
         }
         if selectors.m4rm.table_width.is_some() {
             presence.fields |= Self::M4RM_TABLE_WIDTH;
@@ -2545,10 +2401,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             digit_width: section_optional(gemm.montgomery_digit_width)?
                 .and_then(std::num::NonZeroU32::new),
         })
-        .with_byte_prime_register_block(
-            section_optional(gemm.byte_prime_register_block)?
-                .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.byte_prime_register_block),
-        )
         .with_skinny_output(SkinnyOutputGemm {
             route: match section_optional(gemm.skinny_output_route)?.unwrap_or(0) {
                 0 => SkinnyOutputRoute::Auto,
@@ -2589,18 +2441,8 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             gemm.panel_workspace_retention_bytes,
         )?)
         .with_transpose_tile_bytes(section_optional(gemm.transpose_tile_bytes)?)
-        .with_byte_row_panel_cols(byte_row_panel_cols)
-        .with_panel_signed_owned_finish(
-            section_optional(gemm.panel_signed_owned_finish)?
-                .unwrap_or(CoreSelectors::CONSERVATIVE.gemm.panel_signed_owned_finish),
-        );
+        .with_byte_row_panel_cols(byte_row_panel_cols);
         let charpoly = CharpolySelectors::try_new(
-            section_optional(charpoly.keller_gehrig_min_dim)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .charpoly
-                    .keller_gehrig_min_dim,
-            ),
             section_optional(charpoly.minpoly_early_stop_bits)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
@@ -2680,42 +2522,11 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                     )));
                 }
             },
-            tower_flat_route: match section_optional(extension_field.tower_flat_route)? {
-                None | Some(0) => TowerFlatRoute::Auto,
-                Some(1) => TowerFlatRoute::Native,
-                Some(2) => TowerFlatRoute::Flat,
-                Some(value) => {
-                    return Err(core_section_error(out_of_range(
-                        ProfileFamily::ExtensionField,
-                        ProfileField::TowerFlatRoute,
-                        value,
-                    )))
-                }
-            },
-            sparse_matmul_route: match section_optional(extension_field.sparse_matmul_route)? {
-                None => {
-                    CoreSelectors::CONSERVATIVE
-                        .extension_field
-                        .sparse_matmul_route
-                }
-                Some(0) => SparseMatmulRoute::Auto,
-                Some(1) => SparseMatmulRoute::Generic,
-                Some(2) => SparseMatmulRoute::Table,
-                Some(value) => {
-                    return Err(core_section_error(out_of_range(
-                        ProfileFamily::ExtensionField,
-                        ProfileField::SparseMatmulRoute,
-                        value,
-                    )));
-                }
-            },
         };
         let defaults = CoreSelectors::CONSERVATIVE.sparse;
         let sparse = SparseSelectors {
             rref_direct_max_degree: section_optional(sparse.rref_direct_max_degree)?
                 .unwrap_or(defaults.rref_direct_max_degree),
-            rref_pivot_lookahead: section_optional(sparse.rref_pivot_lookahead)?
-                .unwrap_or(defaults.rref_pivot_lookahead),
         };
         let selectors = CoreSelectors {
             bit_backend,
@@ -2862,8 +2673,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             panel_workspace_retention_bytes => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES,
             transpose_tile_bytes => CorePresence::TRANSPOSE_TILE_BYTES,
             byte_row_panel_cols => CorePresence::BYTE_ROW_PANEL_COLS,
-            panel_signed_owned_finish => CorePresence::PANEL_SIGNED_OWNED_FINISH,
-            byte_prime_register_block => CorePresence::BYTE_PRIME_REGISTER_BLOCK,
             skinny_output_route => CorePresence::SKINNY_OUTPUT,
             skinny_output_min_rows => CorePresence::SKINNY_OUTPUT,
             skinny_output_min_inner => CorePresence::SKINNY_OUTPUT,
@@ -2877,7 +2686,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         charpoly,
         1 << 9,
         [
-            keller_gehrig_min_dim => 1 << 28,
             minpoly_early_stop_bits => 1 << 40,
             block_krylov_width => CorePresence::BLOCK_KRYLOV_WIDTH,
         ]
@@ -2907,13 +2715,10 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             log_table_bytes => 1 << 43,
             max_panel_base_products => 1 << 45,
             sparse_convolution => CorePresence::SPARSE_CONVOLUTION,
-            tower_flat_route => CorePresence::TOWER_FLAT_ROUTE,
-            sparse_matmul_route => CorePresence::SPARSE_MATMUL_ROUTE,
         ]
     );
     family!(
         sparse, 1 << 12, [
-            rref_pivot_lookahead => 1 << 41,
             rref_direct_max_degree => 1 << 42,
         ]
     );
@@ -3019,8 +2824,6 @@ fn encode_core_body(
             "panel_workspace_retention_bytes" => CorePresence::PANEL_WORKSPACE_RETENTION_BYTES => selectors.gemm.panel_workspace_retention_bytes.expect("declared retention limit"),
             "transpose_tile_bytes" => CorePresence::TRANSPOSE_TILE_BYTES => selectors.gemm.transpose_tile_bytes.expect("declared transpose tile width"),
             "byte_row_panel_cols" => CorePresence::BYTE_ROW_PANEL_COLS => selectors.gemm.byte_row_panel_cols.expect("declared byte row-panel width").get(),
-            "panel_signed_owned_finish" => CorePresence::PANEL_SIGNED_OWNED_FINISH => selectors.gemm.panel_signed_owned_finish,
-            "byte_prime_register_block" => CorePresence::BYTE_PRIME_REGISTER_BLOCK => selectors.gemm.byte_prime_register_block,
             "skinny_output_route" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.route as usize,
             "skinny_output_min_rows" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_rows.map_or(0, NonZeroUsize::get),
             "skinny_output_min_inner" => CorePresence::SKINNY_OUTPUT => selectors.gemm.skinny_output.min_inner.map_or(0, NonZeroUsize::get),
@@ -3034,7 +2837,6 @@ fn encode_core_body(
         "charpoly",
         1 << 9,
         [
-            "keller_gehrig_min_dim" => 1 << 28 => selectors.charpoly.keller_gehrig_min_dim,
             "minpoly_early_stop_bits" => 1 << 40 => selectors.charpoly.minpoly_early_stop_bits,
             "block_krylov_width" => CorePresence::BLOCK_KRYLOV_WIDTH => selectors.charpoly.block_krylov_width,
         ]
@@ -3064,9 +2866,6 @@ fn encode_core_body(
             "log_table_bytes" => 1 << 43 => selectors.extension_field.log_table_bytes,
             "max_panel_base_products" => 1 << 45 => selectors.extension_field.max_panel_base_products,
             "sparse_convolution" => CorePresence::SPARSE_CONVOLUTION => usize::from(selectors.extension_field.sparse_convolution),
-            "tower_flat_route" => CorePresence::TOWER_FLAT_ROUTE => selectors.extension_field.tower_flat_route as usize,
-            "sparse_matmul_route" => CorePresence::SPARSE_MATMUL_ROUTE
-                => selectors.extension_field.sparse_matmul_route as usize,
         ]
     );
     family!(
@@ -3074,7 +2873,6 @@ fn encode_core_body(
         1 << 12,
         [
             "rref_direct_max_degree" => 1 << 42 => selectors.sparse.rref_direct_max_degree,
-            "rref_pivot_lookahead" => 1 << 41 => selectors.sparse.rref_pivot_lookahead,
         ]
     );
     Ok(())
@@ -3301,8 +3099,6 @@ struct JsonGemm {
     panel_workspace_retention_bytes: Present<usize>,
     transpose_tile_bytes: Present<usize>,
     byte_row_panel_cols: Present<usize>,
-    panel_signed_owned_finish: Present<bool>,
-    byte_prime_register_block: Present<bool>,
     skinny_output_route: Present<u64>,
     skinny_output_min_rows: Present<usize>,
     skinny_output_min_inner: Present<usize>,
@@ -3316,7 +3112,6 @@ struct JsonGemm {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonCharpoly {
-    keller_gehrig_min_dim: Present<usize>,
     minpoly_early_stop_bits: Present<usize>,
     block_krylov_width: Present<usize>,
 }
@@ -3346,14 +3141,11 @@ struct JsonExtensionField {
     log_table_bytes: Present<usize>,
     max_panel_base_products: Present<usize>,
     sparse_convolution: Present<u64>,
-    tower_flat_route: Present<u64>,
-    sparse_matmul_route: Present<u64>,
 }
 
 #[cfg(feature = "tuning-profile")]
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct JsonSparse {
-    rref_pivot_lookahead: Present<usize>,
     rref_direct_max_degree: Present<usize>,
 }

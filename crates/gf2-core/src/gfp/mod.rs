@@ -700,8 +700,8 @@ impl<const P: u64> FiniteField for Fp<P> {
     }
 
     /// Dispatches to the Mersenne31, byte-lane or medium-prime kernels first.
-    /// Byte primes without vector byte kernels use packed scalar dots by
-    /// default. [`crate::tuning::GemmSelectors::with_byte_prime_register_block`]
+    /// Byte primes without vector byte kernels use packed scalar dots.
+    /// [`crate::reference::BytePrimeKernel::PortableRegisterBlock`]
     /// selects the portable integer block for these products.
     /// Other Montgomery products use exact binary64 digit products on
     /// eligible AVX2/FMA shapes, or the portable blocked integer product.

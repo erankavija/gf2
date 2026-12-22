@@ -6,7 +6,7 @@ mod support;
 use gf2_core::sparse::{
     deterministic_sparse_bitvec_fixture, deterministic_sparse_fixture, SpBitMatrix,
 };
-use gf2_core::tuning::{self, CoreTuning};
+use gf2_core::tuning;
 
 #[test]
 fn profiles_reject_a_global_block_size() {
@@ -25,16 +25,13 @@ support::fresh_tuning_test!(partial_rref_profile_leaves_block_partition_local, {
     // A conversion by itself must leave process tuning open for installation.
     let identity = SpBitMatrix::identity(65);
     let before = identity.to_default_block_csr();
-    let profile = support::prepared_core_json(r#"{"sparse":{"rref_pivot_lookahead":3}}"#).unwrap();
+    let profile =
+        support::prepared_core_json(r#"{"sparse":{"rref_direct_max_degree":3}}"#).unwrap();
     assert_eq!(tuning::install(profile), Ok(()));
     assert_eq!(identity.to_default_block_csr(), before);
     let active = tuning::active();
     let sparse = active.sparse();
-    assert_eq!(sparse.rref_pivot_lookahead(), 3);
-    assert_eq!(
-        sparse.rref_direct_max_degree(),
-        CoreTuning::CONSERVATIVE.sparse().rref_direct_max_degree()
-    );
+    assert_eq!(sparse.rref_direct_max_degree(), 3);
 
     let word = u64::BITS as usize;
     for rows in [0, 1, word - 1, word, word + 1, 3 * word + 1] {
