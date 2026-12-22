@@ -1,0 +1,16 @@
+[package]
+name = "binpoly-compare"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+description = "Packed GF(2) characteristic and minimal polynomials against GAP, FFPACK, FLINT and NTL"
+
+[dependencies]
+experiments-common = { path = "../common" }
+gf2-core = { path = "../../crates/gf2-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

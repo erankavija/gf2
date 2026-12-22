@@ -1,0 +1,37 @@
+# Reference configurations of the packed GF(2) characteristic and minimal
+# polynomial comparison. Columns, tab-separated: name, operations, admission
+# (eligible or excluded), command before `<operation> <fixture>`, and the
+# failure the qualification of @/issue/ffe41d39 observed for an excluded
+# configuration. ${STAGE} is the staged executable directory, ${EXPERIMENT}
+# this directory.
+gap	charpoly,minpoly	eligible	bash ${EXPERIMENT}/ext/gap-arm.sh	
+flint-system	charpoly,minpoly	eligible	${STAGE}/flint-system	
+flint-native	charpoly,minpoly	eligible	${STAGE}/flint-native	
+flint-native-lto	charpoly,minpoly	eligible	${STAGE}/flint-native-lto	
+ntl-system	charpoly	eligible	${STAGE}/ntl-system	
+ntl-native	charpoly	eligible	${STAGE}/ntl-native	
+ntl-native-lto	charpoly	eligible	${STAGE}/ntl-native-lto	
+ffpack-float-auto	charpoly	eligible	${STAGE}/ffpack-float --route auto	
+ffpack-double-auto	charpoly	eligible	${STAGE}/ffpack-double --route auto	
+ffpack-int64_t-auto	charpoly	eligible	${STAGE}/ffpack-int64_t --route auto	
+ffpack-float-kg	charpoly	eligible	${STAGE}/ffpack-float --route kg	
+ffpack-double-kg	charpoly	eligible	${STAGE}/ffpack-double --route kg	
+ffpack-int32_t-kg	charpoly	eligible	${STAGE}/ffpack-int32_t --route kg	
+ffpack-float-danilevski	charpoly	eligible	${STAGE}/ffpack-float --route danilevski	
+ffpack-double-danilevski	charpoly	eligible	${STAGE}/ffpack-double --route danilevski	
+ffpack-int64_t-danilevski	charpoly	eligible	${STAGE}/ffpack-int64_t --route danilevski	
+ffpack-int32_t-auto	charpoly	excluded	${STAGE}/ffpack-int32_t --route auto	invalid ConvertTo mode in fgemv; coefficients differ at orders 63, 64 and 65
+ffpack-int64_t-kg	charpoly	excluded	${STAGE}/ffpack-int64_t --route kg	coefficients differ at order 63
+ffpack-float-kgfastg	charpoly	excluded	${STAGE}/ffpack-float --route kgfastg	exit 255 at order 63
+ffpack-double-kgfastg	charpoly	excluded	${STAGE}/ffpack-double --route kgfastg	exit 255 at order 63
+ffpack-int64_t-kgfastg	charpoly	excluded	${STAGE}/ffpack-int64_t --route kgfastg	exit 255 at order 63
+ffpack-int32_t-kgfastg	charpoly	excluded	${STAGE}/ffpack-int32_t --route kgfastg	exit 255 at order 63
+ffpack-int32_t-hybrid	charpoly	excluded	${STAGE}/ffpack-int32_t --route hybrid	coefficients differ at order 63
+ffpack-float-hybrid	charpoly	excluded	${STAGE}/ffpack-float --route hybrid	abnormal termination at order 64
+ffpack-double-hybrid	charpoly	excluded	${STAGE}/ffpack-double --route hybrid	abnormal termination at order 64
+ffpack-int64_t-hybrid	charpoly	excluded	${STAGE}/ffpack-int64_t --route hybrid	abnormal termination at order 64
+ffpack-int32_t-danilevski	charpoly	excluded	${STAGE}/ffpack-int32_t --route danilevski	abnormal termination at order 63
+ffpack-float-arithprog	charpoly	excluded	${STAGE}/ffpack-float --route arithprog	abnormal termination at order 63
+ffpack-double-arithprog	charpoly	excluded	${STAGE}/ffpack-double --route arithprog	abnormal termination at order 63
+ffpack-int64_t-arithprog	charpoly	excluded	${STAGE}/ffpack-int64_t --route arithprog	abnormal termination at order 63
+ffpack-int32_t-arithprog	charpoly	excluded	${STAGE}/ffpack-int32_t --route arithprog	abnormal termination at order 63
