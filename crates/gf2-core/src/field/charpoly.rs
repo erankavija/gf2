@@ -872,7 +872,8 @@ pub(crate) fn splitmix64(state: &mut u64) -> u64 {
 
 #[cfg(test)]
 std::thread_local! {
-    static KELLER_GEHRIG_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static KELLER_GEHRIG_ATTEMPTS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// One Keller–Gehrig attempt with the given seed.
