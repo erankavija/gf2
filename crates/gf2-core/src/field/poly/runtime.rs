@@ -267,6 +267,43 @@ fn unused_foreign_entries_keep_their_context() {
 }
 
 #[test]
+fn a_product_of_one_polynomial_resolves_like_the_product_tree() {
+    let field = primed();
+    let own: Vec<_> = (1..=4).map(|v| field.element(v)).collect();
+    let foreign = Gf2mField::new(8, 0x11b).with_resources(Prohibit).element(7);
+    let general = |p: &Poly| Poly::product_tree(Poly::resolved_batch(from_ref(p)).collect());
+    let agrees = |p: &Poly| {
+        let (got, expected) = (Poly::batch_mul(from_ref(p)), general(p));
+        assert_eq!(got.len(), expected.len());
+        for (g, e) in got.iter().zip(expected.iter()) {
+            check(g, e);
+            assert_eq!(g, e);
+        }
+        got
+    };
+    for policy in [Ordinary, Prohibit] {
+        let winner = field.clone().with_resources(policy).element(5);
+        for place in 0..own.len() {
+            let mut stricter = own.clone();
+            stricter[place] = stricter[place].rebind_like(&winner);
+            for c in agrees(&Poly::new(stricter.clone())).iter() {
+                check(c, &winner);
+            }
+            let mut mixed = own.clone();
+            mixed[place] = foreign.clone();
+            let got = agrees(&Poly::new(mixed));
+            check(got.try_coeff(place).unwrap(), &foreign);
+            for other in (0..own.len()).filter(|&other| other != place) {
+                let mut both = stricter.clone();
+                both[other] = foreign.clone();
+                let got = agrees(&Poly::new(both));
+                check(got.try_coeff(other).unwrap(), &foreign);
+            }
+        }
+    }
+}
+
+#[test]
 #[should_panic(expected = "different fields")]
 fn foreign_coefficients_are_never_relabelled() {
     let f = primed();
