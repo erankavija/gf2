@@ -979,6 +979,9 @@ pub(crate) mod log_products {
                 .table_matmat_with(b, shared, codec))
         }
 
+        // Outlined at one call per product, so that the caller of the product does
+        // not decide the register allocation of the row loop.
+        #[inline(never)]
         fn table_matmat_with(
             &self,
             b: &FieldMatrix<F>,
