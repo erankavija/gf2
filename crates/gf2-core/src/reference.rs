@@ -96,6 +96,18 @@ pub enum PivotWindow {
     Within(usize),
 }
 
+/// Matrix inversion from the factors of one elimination. For tests and
+/// comparisons, bypass automatic selection with the same result and O(n³) work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DenseInverse {
+    /// Follow ordinary dispatch: solve on the identity, or keep the factors
+    /// of an admitted prime field in f64 panels.
+    #[default]
+    Automatic,
+    /// Invert both triangular factors and multiply the inverses.
+    TriangularFactors,
+}
+
 /// Per-call algorithm choices for tests and comparisons.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,6 +117,7 @@ pub struct Routes {
     pub(crate) byte_prime_kernel: BytePrimeKernel,
     pub(crate) sparse_product: SparseProduct,
     pub(crate) pivot_window: PivotWindow,
+    pub(crate) dense_inverse: DenseInverse,
 }
 
 impl Routes {
@@ -115,6 +128,7 @@ impl Routes {
         byte_prime_kernel: BytePrimeKernel::Automatic,
         sparse_product: SparseProduct::Automatic,
         pivot_window: PivotWindow::Automatic,
+        dense_inverse: DenseInverse::Automatic,
     };
 
     /// Select the tower presentation, including nested products.
@@ -149,6 +163,13 @@ impl Routes {
     #[must_use]
     pub const fn with_pivot_window(mut self, window: PivotWindow) -> Self {
         self.pivot_window = window;
+        self
+    }
+
+    /// Select how a dense inverse is formed from its factors.
+    #[must_use]
+    pub const fn with_dense_inverse(mut self, route: DenseInverse) -> Self {
+        self.dense_inverse = route;
         self
     }
 

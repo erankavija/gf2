@@ -12,9 +12,9 @@ use gf2_core::field::{
     test_random_matrix::direct_rref_oracle_fp,
 };
 use gf2_core::gfp::Fp;
+use gf2_core::reference::{DenseInverse, Routes};
 use gf2_core::tuning::{
-    self, CoreSelectors, CoreTuning, DenseInverseSelectors, PleSelectors, PrimeRouteSelectors,
-    TriangularSelectors,
+    self, CoreSelectors, CoreTuning, PleSelectors, PrimeRouteSelectors, TriangularSelectors,
 };
 
 #[path = "support/core_tuning.rs"]
@@ -44,6 +44,8 @@ fn check<const P: u64>(a: FieldMatrix<Fp<P>>) {
         let inverse = a.inv();
         assert_eq!(inverse, a.solve_batch(&identity));
         assert_eq!(inverse, held.inv());
+        let factors = Routes::AUTOMATIC.with_dense_inverse(DenseInverse::TriangularFactors);
+        assert_eq!(inverse, factors.on(&a).inv());
         if let Some(inverse) = inverse {
             assert_eq!(gemm(&a, &inverse), identity);
         }
@@ -246,16 +248,6 @@ support::fresh_tuning_test!(
         let tri = &selectors.triangular;
         selectors.triangular =
             TriangularSelectors::try_new(tri.trsm_blocked_min_dim(), 13, 5).unwrap();
-        selectors.dense_inverse =
-            DenseInverseSelectors::try_new(selectors.dense_inverse.m4ri_min_dim(), 1).unwrap();
-        check_route(selectors);
-    },
-    word_scalar_inverse,
-    {
-        let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, usize::MAX);
-        selectors.dense_inverse =
-            DenseInverseSelectors::try_new(selectors.dense_inverse.m4ri_min_dim(), usize::MAX)
-                .unwrap();
         check_route(selectors);
     },
     resident_when_available,

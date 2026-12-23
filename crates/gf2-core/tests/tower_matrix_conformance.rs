@@ -12,7 +12,9 @@ use gf2_core::field::{
 use gf2_core::gfp::specialized::GoldilocksFp;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
-use gf2_core::reference::{self, PivotWindow, Routes, SparseProduct, TowerPresentation};
+use gf2_core::reference::{
+    self, DenseInverse, PivotWindow, Routes, SparseProduct, TowerPresentation,
+};
 
 mod common;
 #[path = "common/tower_presentations.rs"]
@@ -116,6 +118,8 @@ fn compare<F: ConstField + FieldIdentity, T: ConstField>(routes: Routes, embed: 
             a.solve_batch(&rhs).as_ref().map(&mapped)
         );
         assert_eq!(routes.on(&ta).inv(), a.inv().as_ref().map(&mapped));
+        let factors = routes.with_dense_inverse(DenseInverse::TriangularFactors);
+        assert_eq!(factors.on(&ta).inv(), a.inv().as_ref().map(&mapped));
         assert_eq!(
             routes.on(&ta).solve(&x.map(|&v| embed(v))),
             a.solve(&x).map(|y| y.map(|&v| embed(v)))

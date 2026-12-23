@@ -5335,6 +5335,7 @@ mod tests {
             take_table_observations,
             ResourcePolicy::{self, Ordinary, Prepare, Prohibit},
         };
+        use crate::reference::DenseInverse;
         use std::panic::{catch_unwind, AssertUnwindSafe};
 
         type Matrix = FieldMatrix<Gf2mElement>;
@@ -5507,8 +5508,12 @@ mod tests {
 
         /// The flag tells whether the solver reads the right-hand side beyond
         /// its first column; `None`, that it takes none.
-        const SOLVES: [(&str, Option<bool>, Solve); 4] = [
+        const SOLVES: [(&str, Option<bool>, Solve); 5] = [
             ("inv", None, |a, _| vec![a.inv().unwrap()]),
+            ("inv from triangular factors", None, |a, _| {
+                let choice = Routes::AUTOMATIC.with_dense_inverse(DenseInverse::TriangularFactors);
+                vec![choice.on(a).inv().unwrap()]
+            }),
             ("det", None, |a, _| vec![FieldMatrix::new(1, 1, a.det())]),
             ("solve", Some(false), |a, b| {
                 vec![as_matrix(a.solve(&column(b)).unwrap())]
@@ -5518,8 +5523,8 @@ mod tests {
             }),
         ];
 
-        /// Orders on both sides of the blocked inverse, and one wider than a
-        /// panel; the right-hand sides end in a partial block.
+        /// Orders within a panel and one wider; the right-hand sides end in a
+        /// partial block.
         const SYSTEMS: [(usize, usize); 3] = [(9, 5), (33, 11), (130, 3)];
 
         fn system(own: &Gf2mField, n: usize, k: usize) -> (Matrix, Matrix) {

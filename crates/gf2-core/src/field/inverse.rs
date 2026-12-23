@@ -26,7 +26,7 @@ use crate::field::triangular::{
 use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::field::Ple;
-use crate::reference::Routes;
+use crate::reference::{DenseInverse, Routes};
 use crate::tuning;
 
 /// Conservative default for `dense_inverse.blocked_min_dim()`, consumed
@@ -44,20 +44,14 @@ pub enum InvRoute {
 
 /// Reports the [`FieldMatrix::inv`] arm for a matrix of dimension `n`.
 ///
-/// The comparison uses the active `dense_inverse.blocked_min_dim()` profile
-/// value: matrices with `n` at or above it take the panelized blocked path,
-/// below it the scalar-pivot path.
+/// Every order takes the blocked path. Both paths factor once and need the
+/// same leading number of products. The blocked path inverts one pivot per row
+/// and updates whole rows, while the triangular inverses of the scalar path
+/// invert a pivot for every cell of a leaf and sum down columns.
+/// [`DenseInverse::TriangularFactors`] forces the scalar path for one call.
 #[must_use]
-pub fn inv_route(n: usize) -> InvRoute {
-    inv_route_resolved(tuning::active().dense_inverse().blocked_min_dim(), n)
-}
-
-fn inv_route_resolved(blocked_min_dim: usize, n: usize) -> InvRoute {
-    if n >= blocked_min_dim {
-        InvRoute::BlockedPanelized
-    } else {
-        InvRoute::ScalarPle
-    }
+pub fn inv_route(_n: usize) -> InvRoute {
+    InvRoute::BlockedPanelized
 }
 
 /// Solves the two triangular systems after full-rank PLE and RHS permutation.
@@ -142,11 +136,10 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
 
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns the inverse, or `None` if singular, using one PLE and its
-    /// triangular factors in `O(n³)` field operations. On the blocked
-    /// [`inv_route`], the unit-lower solve skips the zero prefix of the
-    /// identity in groups of columns. Primes admitted as for
-    /// [`rref`](Self::rref) can instead keep the factors in f64 panels while
-    /// `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
+    /// triangular factors in `O(n³)` field operations. The unit-lower solve
+    /// skips the zero prefix of the identity in groups of columns. Primes
+    /// admitted as for [`rref`](Self::rref) can instead keep the factors in
+    /// f64 panels while `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
     /// [resident order threshold](crate::tuning::PrimeRouteSelectors::resident_min_order).
     ///
     /// # Panics
@@ -171,7 +164,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
     fn inv_native(&self, choice: Routes) -> Option<Self> {
         #[cfg(all(feature = "simd", not(verify_lean)))]
-        if self.rows() == self.cols() && inv_route(self.rows()) == InvRoute::BlockedPanelized {
+        if self.rows() == self.cols() && choice.dense_inverse == DenseInverse::Automatic {
             if let Some(factors) = super::prime_panels::factor(self) {
                 return factors.inverse();
             }
@@ -510,8 +503,8 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         let zero = self.matrix.get(0, 0).zero_like();
         let one = zero.one_like();
         let mut out = FieldMatrix::new(n, n, zero);
-        match inv_route(n) {
-            InvRoute::BlockedPanelized => {
+        match choice.dense_inverse {
+            DenseInverse::Automatic => {
                 for i in 0..n {
                     out.set(i, i, one.clone());
                 }
@@ -539,7 +532,7 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
                     }
                 }
             }
-            InvRoute::ScalarPle => {
+            DenseInverse::TriangularFactors => {
                 let (_, mut l, mut e) = self.clone().into_factors();
                 trtri_lower_with_scratch(choice, l.submat_mut(.., ..), block, Some(updates));
                 trtri_upper_with_scratch(choice, e.submat_mut(.., ..), block, Some(updates));
@@ -1294,7 +1287,7 @@ mod tests {
     }
 
     // Cold matrix construction and growth counts at the default selectors.
-    const EXPECTED_INV_N4: u64 = 8;
+    const EXPECTED_INV_N4: u64 = 6;
     const EXPECTED_INV_N64: u64 = 17;
     const MAX_INV_N1024: u64 = 5246;
     const EXPECTED_SOLVE_N64: u64 = 15;
@@ -1396,7 +1389,7 @@ mod tests {
         }
     }
 
-    /// Sizes on both sides of `BLOCKED_INVERT_THRESHOLD` and of 64.
+    /// Sizes around twice the triangular leaf and around 64.
     const INV_BOUNDARY_LENS: &[usize] = &[1, 15, 16, 17, 63, 64, 65];
 
     proptest::proptest! {
@@ -1566,61 +1559,21 @@ mod tests {
     }
 
     #[test]
-    fn test_blocked_inv_dispatch_boundary_fp7() {
-        let threshold = super::BLOCKED_INVERT_THRESHOLD;
-        let n_below = threshold - 1;
-        if n_below >= 1 {
-            for seed in 0..3u64 {
-                let a = random_fp_invertible::<7>(n_below, seed * 37 + n_below as u64);
-                let new_inv = a.inv().expect("invertible");
-                let ref_inv = inv_reference_dumas_pernet(&a).expect("invertible");
-                assert_eq!(
-                    new_inv, ref_inv,
-                    "dispatch-boundary: inv differs from reference at n={} (below threshold)",
-                    n_below
-                );
+    fn every_order_takes_the_blocked_inverse_and_matches_the_factor_product() {
+        fn check<F: FiniteField>(matrix: impl Fn(usize) -> FieldMatrix<F>) {
+            for n in [1, 2, 7, 8, 9, 12, 15, 16, 17, 40, 63, 64, 65] {
+                assert_eq!(inv_route(n), InvRoute::BlockedPanelized);
+                let a = matrix(n);
+                let inverse = a.inv();
+                assert_eq!(inverse, inv_reference_dumas_pernet(&a), "order {n}");
+                let forced = Routes::AUTOMATIC.with_dense_inverse(DenseInverse::TriangularFactors);
+                assert_eq!(forced.on(&a).inv(), inverse, "order {n}");
             }
         }
-        let n_above = threshold + 1;
-        for seed in 0..3u64 {
-            let a = random_fp_invertible::<7>(n_above, seed * 41 + n_above as u64);
-            let new_inv = a.inv().expect("invertible");
-            let ref_inv = inv_reference_dumas_pernet(&a).expect("invertible");
-            assert_eq!(
-                new_inv, ref_inv,
-                "dispatch-boundary: inv differs from reference at n={} (above threshold)",
-                n_above
-            );
-        }
-    }
-
-    #[test]
-    fn test_blocked_inv_dispatch_boundary_fp251() {
-        let threshold = super::BLOCKED_INVERT_THRESHOLD;
-        let n_below = threshold - 1;
-        if n_below >= 1 {
-            for seed in 0..3u64 {
-                let a = random_fp_invertible::<251>(n_below, seed * 43 + n_below as u64);
-                let new_inv = a.inv().expect("invertible");
-                let ref_inv = inv_reference_dumas_pernet(&a).expect("invertible");
-                assert_eq!(
-                    new_inv, ref_inv,
-                    "dispatch-boundary fp251: at n={} (below threshold)",
-                    n_below
-                );
-            }
-        }
-        let n_above = threshold + 1;
-        for seed in 0..3u64 {
-            let a = random_fp_invertible::<251>(n_above, seed * 47 + n_above as u64);
-            let new_inv = a.inv().expect("invertible");
-            let ref_inv = inv_reference_dumas_pernet(&a).expect("invertible");
-            assert_eq!(
-                new_inv, ref_inv,
-                "dispatch-boundary fp251: at n={} (above threshold)",
-                n_above
-            );
-        }
+        check(|n| random_fp_invertible::<7>(n, 0x0744 + n as u64));
+        check(|n| random_fp_invertible::<251>(n, 0x0251 + n as u64));
+        check(|n| random_fp_invertible::<65521>(n, 0x0926 + n as u64));
+        check(|n| random_gf2m8_invertible(n, 0x0c06 + n as u64));
     }
 
     #[test]
