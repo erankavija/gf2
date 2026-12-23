@@ -1910,14 +1910,17 @@ mod tests {
     }
 
     /// One stricter entry decides the policy wherever it lies in a row: in a
-    /// block of the handle comparison, in its tail, or on the diagonal.
+    /// block of the handle comparison, in its tail, or on the diagonal. An
+    /// operand that is stricter as a whole decides it too. Under Prepare,
+    /// one-column solves take word sums with unit pivots only.
     #[test]
     fn a_single_stricter_entry_decides_triangular_operations() {
         let (field, prohibited, _) = runtime_fields();
         let n = 17;
+        let strict = |v: &Gf2mElement| prohibited.element(v.value());
         for (upper, run) in RUNS {
-            for cols in [1, 9] {
-                let [a, b] = runtime_operands(&field, n, cols, false);
+            for (cols, unit) in [(1, false), (1, true), (9, false), (9, true)] {
+                let [a, b] = runtime_operands(&field, n, cols, unit);
                 let mut expected = b.clone();
                 run(a.submat(.., ..), expected.submat_mut(.., ..));
                 let check = |a: &FieldMatrix<_>, mut b: FieldMatrix<_>, at: &str| {
@@ -1931,14 +1934,17 @@ mod tests {
                 for (i, j) in [(0, 0), (8, 3), (12, 8), (16, 0), (16, 15), (16, 16)] {
                     let (i, j) = if upper { (j, i) } else { (i, j) };
                     let mut a = a.clone();
-                    a.set(i, j, prohibited.element(a.get(i, j).value()));
-                    check(&a, b.clone(), &format!("a {i} {j}"));
+                    a.set(i, j, strict(&a.get(i, j)));
+                    check(&a, b.clone(), &format!("a {i} {j}, unit {unit}"));
                 }
                 for (i, j) in [(0, 0), (8, cols / 2), (16, cols - 1)] {
                     let mut b = b.clone();
-                    b.set(i, j, prohibited.element(b.get(i, j).value()));
-                    check(&a, b, &format!("b {i} {j}"));
+                    b.set(i, j, strict(&b.get(i, j)));
+                    check(&a, b, &format!("b {i} {j}, unit {unit}"));
                 }
+                let all = |m: &FieldMatrix<_>| m.map_entries(|m| m.iter().map(strict).collect());
+                check(&a, all(&b), &format!("all of b, unit {unit}"));
+                check(&all(&a), b, &format!("all of a, unit {unit}"));
             }
         }
     }
