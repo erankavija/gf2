@@ -116,6 +116,8 @@ enum Operation {
     AddMul,
     /// The lazy expression `A * alpha + B * beta`.
     Combine,
+    /// The lazy expression `A^T * B`.
+    TransMul,
     Scale,
     /// `FieldVec::simd_dot_product`.
     SimdDot,
@@ -212,6 +214,7 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::MulAdd, "mul-add", Some(PRODUCT_SALT), PRIME_RUNTIME),
     (Operation::AddMul, "add-mul", Some(PRODUCT_SALT), PRIME_RUNTIME),
     (Operation::Combine, "combine", Some(PRODUCT_SALT), PRIME_RUNTIME),
+    (Operation::TransMul, "trans-mul", Some(PRODUCT_SALT), &["byte-0x11d"]),
     (Operation::Scale, "scale", None, RUNTIME),
     (Operation::SimdDot, "simd-dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
     (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT),
@@ -277,6 +280,9 @@ impl Operation {
             Self::MatAdd | Self::MatAddAssign | Self::PolyMul | Self::Matvec | Self::PleSolve => {
                 Some(n * n)
             }
+            // Counts output entries, so that the products of one timed call
+            // write into the same matrix.
+            Self::TransMul => Some(n * n),
             // The dense elimination bounds the fill-in.
             Self::SparseRref(_) => Some(n * n * n),
             // Makes the repeat count odd at orders 8 and 64. A unit triangle
@@ -1239,6 +1245,15 @@ impl Cell<'_> {
                     Some(out)
                 },
                 |out| entries(&out),
+                residue,
+            ),
+            Operation::TransMul => repeated!(
+                self,
+                inputs,
+                matrices,
+                |(a, _)| a.clone(),
+                |(a, b), out| (a.t() * b).evaluate_into(out),
+                |(), out| entries(&out),
                 residue,
             ),
             Operation::Combine => self.single(

@@ -547,6 +547,7 @@ SINGLE_CELLS = [
         ("trsm-upper", ("65521", "Fp<65521>"), (64, "128x128x64", "1024x1024x64"), ("one-core",)),
         ("sparse-matmat", RUNTIME, ("64x64x64", "256x256x256"), ("one-core",)),
         ("sparse-matmat", BYTE, ("64x64x64",), ("one-core",)),
+        ("trans-mul", BYTE, (64,), ("one-core",)),
         ("sparse-matvec", RUNTIME_MIXED, (64, 256), ("one-core", "core-set")))
     for shape in shapes for budget in budgets]
 UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
