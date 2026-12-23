@@ -2378,10 +2378,27 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             self.matmat_rows(rhs, out_cols, winner.zero_like(), out, |v| {
                 v.rebind_like(winner)
             })
+        } else if F::zero_hint().is_some() && zero.extension_degree() > 1 {
+            // An element of a compile-time field is plain data. Its own copy keeps
+            // several coefficients in registers while the accumulator is written.
+            self.matmat_rows_by_value(rhs, out_cols, zero, out)
         } else {
             self.matmat_rows(rhs, out_cols, zero, out, |v| v)
         };
         FieldMatrix::from_raw_parts(self.rows, out_cols, data)
+    }
+
+    /// Outlined at one call per product, so that the caller of the product does
+    /// not decide the register allocation of the row loops.
+    #[inline(never)]
+    fn matmat_rows_by_value(
+        &self,
+        rhs: &[F],
+        out_cols: usize,
+        zero: F,
+        out_data: Vec<F>,
+    ) -> FieldVec<F> {
+        self.matmat_rows(rhs, out_cols, zero, out_data, F::clone)
     }
 
     fn matmat_rows<'a, B: Borrow<F>>(
