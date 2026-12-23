@@ -309,11 +309,12 @@ fn mixed_parts<'a, F: FiniteField, const N: usize>(
 /// shapes fit and the field has table-free word sums, which compare the handles
 /// of their operands while reading them. Such a pass over all entries needs no
 /// policy scan, provided `solve` reads no table and declines entries of several
-/// handles.
+/// handles. `admits` declines before any entry of `b` is read.
 #[inline]
 fn try_column<F: FiniteField>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
+    admits: impl FnOnce(&F) -> bool,
     solve: impl FnOnce(&F, &mut [F]) -> bool,
 ) -> bool {
     let m = a.rows();
@@ -321,7 +322,7 @@ fn try_column<F: FiniteField>(
         return false;
     }
     let first = &a.row_slice(0)[0];
-    if !first.product_resolves_policy() {
+    if !first.product_resolves_policy() || !admits(first) {
         return false;
     }
     super::ple::EliminationWorkspace::<F>::with(|w, _| {
@@ -344,9 +345,15 @@ fn try_solve_column<F: FiniteField, const UPPER: bool>(
     b: &mut MatViewMut<'_, F>,
 ) -> bool {
     let m = a.rows();
+    // An inverse under Prepare reads a table. Later pivots share the handle of
+    // the first, or the solve declines.
+    let table_free = |first: &F| {
+        first.resource_policy() != ResourcePolicy::Prepare
+            || (0..m).all(|i| a.row_slice(i)[i].is_one())
+    };
     // The sums compare the field of `a` with that of `b` from order two.
     let solved = m > 1
-        && try_column(a, b, |first, x| {
+        && try_column(a, b, table_free, |first, x| {
             (0..m).all(|step| {
                 let i = if UPPER { m - 1 - step } else { step };
                 let known = if UPPER { i + 1..m } else { 0..i };
@@ -363,10 +370,6 @@ fn try_solve_column<F: FiniteField, const UPPER: bool>(
                     x[i] -= &sum;
                 }
                 if !pivot.is_one() {
-                    // An inverse under Prepare reads a table.
-                    if pivot.resource_policy() == ResourcePolicy::Prepare {
-                        return false;
-                    }
                     let Some(inv) = pivot.inv() else {
                         return false;
                     };
@@ -388,19 +391,24 @@ fn try_multiply_column<F: FiniteField, const UPPER: bool>(
     b: &mut MatViewMut<'_, F>,
 ) -> bool {
     let m = a.rows();
-    try_column(a, b, |first, x| {
-        let right = x[0].clone();
-        (0..m).all(|step| {
-            let i = if UPPER { step } else { m - 1 - step };
-            let read = if UPPER { i..m } else { 0..i + 1 };
-            let row = &a.row_slice(i)[read.clone()];
-            match F::try_one_policy_dot_product(first, &right, row, &x[read]) {
-                Some(sum) => x[i] = sum,
-                None => return false,
-            }
-            true
-        })
-    })
+    try_column(
+        a,
+        b,
+        |_| true,
+        |first, x| {
+            let right = x[0].clone();
+            (0..m).all(|step| {
+                let i = if UPPER { step } else { m - 1 - step };
+                let read = if UPPER { i..m } else { 0..i + 1 };
+                let row = &a.row_slice(i)[read.clone()];
+                match F::try_one_policy_dot_product(first, &right, row, &x[read]) {
+                    Some(sum) => x[i] = sum,
+                    None => return false,
+                }
+                true
+            })
+        },
+    )
 }
 
 /// `dst[row] -= a[k, i] · src`. Each clone of a runtime element counts a
@@ -2188,6 +2196,56 @@ mod tests {
                 .as_data_slice()
                 .iter()
                 .all(|v| v.resource_policy() == Prohibit));
+        }
+    }
+
+    /// The strict lower operand and the upper one come whole from two handles.
+    /// At order one the lower operand is an implicit diagonal, which is not read.
+    #[test]
+    fn trtrm_resolves_operands_of_two_policies() {
+        use crate::field::resources::ResourcePolicy::Ordinary;
+        let policies = [Prohibit, Ordinary, Prepare];
+        for (upper, lower) in policies.iter().flat_map(|u| policies.map(|l| (*u, l))) {
+            let [left, right] = [lower, upper].map(|p| Gf2mField::gf256().with_resources(p));
+            for n in [1, 2, 9, 17] {
+                let run = |left: &Gf2mField| {
+                    let [u, _] = runtime_operands(&right, n, 1, false);
+                    let [mut l, _] = runtime_operands(left, n, 1, false);
+                    take_table_observations();
+                    trtrm(l.submat_mut(.., ..), u.submat(.., ..));
+                    (l, take_table_observations())
+                };
+                let (got, tables) = run(&left);
+                let at = format!("upper {upper:?}, lower {lower:?}, order {n}");
+                assert_eq!(got, run(&right).0, "{at}");
+                let policy = if n == 1 { upper } else { upper.meet(lower) };
+                if policy == Prohibit {
+                    assert_eq!(tables, Default::default(), "{at}");
+                }
+                let carried = |v: &Gf2mElement| v.resource_policy() == policy;
+                assert!(got.as_data_slice().iter().all(carried), "{at}");
+            }
+        }
+    }
+
+    /// A stored pivot that needs a table declines the word sums of a column
+    /// before the first of them runs.
+    #[test]
+    fn one_column_declines_table_pivots_before_its_sums() {
+        use crate::gf2m::WORD_DOT_RUNS;
+        let field = Gf2mField::new(16, 0x1100b).with_resources(Prepare);
+        let n = 8;
+        for (solve, last) in [(trsm_lower as Run, n - 1), (trsm_upper, 0)] {
+            let [mut a, b] = runtime_operands(&field, n, 1, true);
+            let runs = |a: &FieldMatrix<_>| {
+                let mut b = b.clone();
+                WORD_DOT_RUNS.set(0);
+                solve(a.submat(.., ..), b.submat_mut(.., ..));
+                WORD_DOT_RUNS.get()
+            };
+            assert_eq!(runs(&a), n - 1);
+            a.set(last, last, field.element(2));
+            assert_eq!(runs(&a), 0);
         }
     }
 
