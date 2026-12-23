@@ -3,12 +3,11 @@
 //! A table is built under a lock that the first requests for it may wait on.
 //! The cases observe that lock at construction and none in steady state, where
 //! a lookup reads a published pointer with an atomic load and writes no shared
-//! state. Holders that can outlive a runtime handle clone its reference to
-//! packed powers, which [`TableCounts::clones`] counts: a matrix once with the
-//! logarithms it builds, and an elimination once. Tables fixed by a type are
-//! borrowed for good and have no count to increment. Cells that hold no table,
-//! such as a field's identity or the installed tuning, are not counted,
-//! because each is set once and no resource policy governs it.
+//! state. A sparse matrix can outlive a runtime handle, so it clones the
+//! handle's reference to packed powers once, with the logarithms it builds.
+//! [`TableCounts::clones`] counts that. Cells that hold no table, such as a
+//! field's identity or the installed tuning, are not counted, because each is
+//! set once and no resource policy governs it.
 
 mod byte;
 mod extension;

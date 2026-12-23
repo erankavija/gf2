@@ -2975,12 +2975,12 @@ fn packed_sub_product_with<F: FiniteField>(
     let (tables, logs) = match buffers {
         Some(buffers) if F::zero_hint().is_some() => {
             if buffers.powers.is_none() {
-                buffers.powers = codec.tables().map(PackedTable::retain);
+                buffers.powers = codec.tables().and_then(PackedTable::fixed);
             } else {
                 #[cfg(test)]
                 TableKind::PackedPowers.record(|counts| counts.local += 1);
             }
-            (buffers.powers.as_deref()?, &mut buffers.logs)
+            (buffers.powers?, &mut buffers.logs)
         }
         other => {
             local_tables = codec.tables()?;
@@ -3062,10 +3062,11 @@ pub(super) struct UpdateBuffers<F: FiniteField> {
     packed: [Vec<u16>; 2],
     #[cfg(not(verify_lean))]
     logs: [Vec<u32>; 2],
-    /// The admitted table of the running elimination's field, read by its
-    /// pivots and packed updates. Kept between calls for static fields.
+    /// The admitted table of a field fixed by its type, read by pivots and
+    /// packed updates and kept between calls. Entries of a runtime field can
+    /// have several handles, so each reads the table of its own.
     #[cfg(not(verify_lean))]
-    pub(super) powers: Option<PackedTable<'static>>,
+    pub(super) powers: Option<&'static super::packed_powers::PackedPowers>,
 }
 
 impl<F: FiniteField> Default for UpdateBuffers<F> {
@@ -3084,27 +3085,39 @@ impl<F: FiniteField> Default for UpdateBuffers<F> {
 }
 
 impl<F: FiniteField> UpdateBuffers<F> {
-    /// Obtains the packed powers of `sample`'s field where its policy admits
-    /// them, so that admission alone selects the pivot inversion of the
-    /// elimination about to run.
+    /// Obtains the packed powers of a type-fixed field where its policy admits
+    /// them.
     #[cfg(not(verify_lean))]
     pub(super) fn bind_powers(&mut self, sample: &F) {
         use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
 
-        if F::zero_hint().is_some() && self.powers.is_some() {
-            return;
+        if F::zero_hint().is_some() && self.powers.is_none() {
+            self.powers = coordinates(sample).and_then(|choice| {
+                with_coordinates!(choice, |codec| codec.tables().and_then(PackedTable::fixed))
+            });
         }
-        self.powers = coordinates(sample).and_then(|choice| {
-            with_coordinates!(choice, |codec| codec.tables().map(PackedTable::retain))
-        });
     }
 
-    /// Releases what only the finished call's field identifies.
+    /// The inverse of `pivot` through the packed powers, or `None` where they
+    /// are not admitted. Admission alone selects this route: a runtime pivot
+    /// whose handle has no table yet builds it. A runtime carrier without a
+    /// slot would build one per pivot and declines.
     #[cfg(not(verify_lean))]
-    pub(super) fn unbind_powers(&mut self) {
-        if F::zero_hint().is_none() {
-            self.powers = None;
-        }
+    pub(super) fn pivot_inverse(&self, pivot: &F) -> Option<F> {
+        use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
+        use super::PresentationCoordinates;
+
+        with_coordinates!(coordinates(pivot)?, |codec| {
+            if F::zero_hint().is_some() {
+                let powers = self.powers?;
+                #[cfg(test)]
+                TableKind::PackedPowers.record(|counts| counts.local += 1);
+                return powers.pivot_inverse(pivot, &codec);
+            }
+            codec.presentation().packed_powers_slot()?;
+            let powers = codec.tables()?;
+            powers.pivot_inverse(pivot, &codec)
+        })
     }
 
     /// Retained buffer capacity. The powers belong to their field.

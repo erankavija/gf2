@@ -38,6 +38,8 @@ pub(crate) enum PackedTable<'a> {
     Fixed(&'static PackedPowers),
     /// Published in the slot of a runtime handle.
     Handle(&'a Arc<PackedPowers>),
+    /// Built by one operation of a runtime carrier without a slot, for that
+    /// operation alone.
     Owned(Arc<PackedPowers>),
 }
 
@@ -54,6 +56,15 @@ impl PackedTable<'_> {
                 PackedTable::Owned(Arc::clone(table))
             }
             Self::Owned(table) => PackedTable::Owned(table),
+        }
+    }
+
+    /// The table of a presentation fixed by its type.
+    #[cfg(not(verify_lean))]
+    pub(crate) fn fixed(self) -> Option<&'static PackedPowers> {
+        match self {
+            Self::Fixed(table) => Some(table),
+            _ => None,
         }
     }
 
@@ -75,6 +86,8 @@ pub(crate) enum StoredTable {
     Fixed(&'static PackedPowers),
     /// Published in the slot of the handle that the element shares.
     OfHandle,
+    /// Built by the operation that runs the holder; see
+    /// [`PackedTable::Owned`].
     Owned(Arc<PackedPowers>),
 }
 

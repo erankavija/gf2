@@ -258,17 +258,14 @@ impl<F: FiniteField> EliminationWorkspace<F> {
         fields: &mut WorkspacePart,
         f: impl FnOnce(&mut PleWorkspace<F>, &mut UpdateWorkspace<'_, F>) -> R,
     ) -> R {
-        let result = f(
+        f(
             &mut self.ple,
             &mut UpdateWorkspace {
                 buffers: &mut self.updates,
                 panels,
                 fields,
             },
-        );
-        #[cfg(not(verify_lean))]
-        self.updates.unbind_powers();
-        result
+        )
     }
 }
 
@@ -341,13 +338,7 @@ fn ple_base_direct<F: FiniteField>(
         // L's multipliers.
         let pivot = a.get(rank, col);
         #[cfg(not(verify_lean))]
-        let inverse = buffers
-            .and_then(|b| b.powers.as_deref())
-            .and_then(|powers| {
-                #[cfg(test)]
-                TableKind::PackedPowers.record(|counts| counts.local += 1);
-                powers.pivot_inverse(&pivot)
-            });
+        let inverse = buffers.and_then(|b| b.pivot_inverse(&pivot));
         #[cfg(verify_lean)]
         let inverse = None;
         let inv = inverse.or_else(|| pivot.inv()).unwrap_or_else(|| {

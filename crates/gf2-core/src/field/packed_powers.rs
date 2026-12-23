@@ -238,11 +238,11 @@ impl PackedPowers {
 
     /// The nonzero pivot belongs to the field whose Schur updates hold this table.
     #[cfg(not(verify_lean))]
-    pub(super) fn pivot_inverse<F: FiniteField>(&self, pivot: &F) -> Option<F> {
-        let codec = Coordinates {
-            witness: pivot,
-            presentation: pivot.presentation_coordinates()?,
-        };
+    pub(super) fn pivot_inverse<F: FiniteField>(
+        &self,
+        pivot: &F,
+        codec: &impl PowerCoordinates<F>,
+    ) -> Option<F> {
         let log = codec.log(self, pivot)?;
         Some(codec.element(self, self.power(self.period() - log), self.lanes))
     }

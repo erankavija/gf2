@@ -317,15 +317,20 @@ fn elimination<C: Carrier>() {
                 }
                 let ((reduced, rank), counts) = observe(pool, || a.rref());
                 let (powers, logs) = (counts[PackedPowers], counts[UpdateLogs]);
+                // The workspace keeps the table of a fixed type. A runtime
+                // pivot asks its own handle.
+                let reads = if C::TYPE_FIXED {
+                    powers.local
+                } else {
+                    powers.published
+                };
                 if admitted {
-                    assert!(powers.local >= rank, "{:?} {m}×{n}", M::POLICY);
+                    assert!(reads >= rank, "{:?} {m}×{n}", M::POLICY);
                     assert_eq!(logs != TableCounts::default(), n > 1, "{m}×{n}");
                     // One worker takes a lock only to build. Repetition of an
                     // elimination builds nothing.
                     assert_eq!((powers.lock, logs.lock), (powers.build, 0));
-                    // The workspace holds the table of a runtime field for
-                    // one elimination.
-                    assert_eq!(powers.clones, usize::from(!C::TYPE_FIXED));
+                    assert_eq!(powers.clones, 0);
                     let steady = !history.is_empty();
                     assert!(!steady || powers.build == 0, "{m}×{n}");
                     built |= powers.build > 0;
@@ -334,7 +339,7 @@ fn elimination<C: Carrier>() {
                 }
                 history.push((
                     digits(reduced.as_data_slice()),
-                    powers.local,
+                    reads,
                     logs.local + logs.build,
                 ));
                 // Only a type that fixes its field may keep the reference.
@@ -361,6 +366,59 @@ fn elimination<C: Carrier>() {
     assert_eq!(run::<C, Ordinary>(&pool), expected);
     assert_eq!(run::<C, Prepare>(&pool), expected);
     assert_eq!(run::<C, Prohibit>(&pool), expected);
+}
+
+/// A matrix over one field and policy whose last pivot has a descriptor of its
+/// own, without a table. Each descriptor builds its table once.
+fn second_descriptor_pivot() {
+    const N: usize = 5;
+    fn run<M: ResourceMarker>() -> Vec<u64> {
+        let [first, last] = [0; 2].map(|_| RuntimeQuotient::one::<M>());
+        assert!(!first.shares_handle(&last));
+        // Upper triangular, so that the last entry stays the last pivot.
+        let entries = (0..N * N).map(|k| {
+            let (i, j) = (k / N, k % N);
+            let one = if k + 1 == N * N { &last } else { &first };
+            element(
+                one,
+                if i > j {
+                    0
+                } else {
+                    (3 * i + 5 * j) as u64 % 26 + 1
+                },
+            )
+        });
+        let a = FieldMatrix::from_row_major(N, N, entries.collect::<Vec<_>>().into());
+        take_table_observations();
+        for builds in [2, 0] {
+            assert_eq!(a.rref().1, N);
+            let counts = take_table_observations();
+            if M::POLICY == ResourcePolicy::Prohibit {
+                assert_eq!(counts, TableObservations::default());
+                continue;
+            }
+            let expected = TableCounts {
+                published: counts[PackedPowers].published,
+                slow: builds,
+                build: builds,
+                lock: builds,
+                ..Default::default()
+            };
+            assert_eq!(counts[PackedPowers], expected, "{:?}", M::POLICY);
+            assert!(expected.published >= N);
+        }
+        let x: FieldVec<_> = (1..=N as u64).map(|i| element(&first, i)).collect();
+        [
+            digits(a.rref().0.as_data_slice()),
+            digits(a.inv().unwrap().as_data_slice()),
+            digits(a.solve(&x).unwrap().as_slice()),
+        ]
+        .concat()
+    }
+    let expected = run::<Prohibit>();
+    assert_eq!(run::<Ordinary>(), expected);
+    assert_eq!(run::<Prepare>(), expected);
+    assert_eq!(run::<Prohibit>(), expected);
 }
 
 /// Basis reducers and chains of polynomials read a published table through
@@ -1063,6 +1121,8 @@ support::fresh_tuning_test!(
     { elimination::<Quotient>() },
     matrix_elimination_runtime,
     { elimination::<RuntimeQuotient>() },
+    matrix_second_descriptor_pivot,
+    { second_descriptor_pivot() },
     matrix_reducers_static,
     { reducers::<Quotient>() },
     matrix_reducers_runtime,

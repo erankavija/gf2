@@ -132,9 +132,9 @@ pub(crate) use prime::SmallPrimeTables;
 /// elements share, and descriptors constructed separately build their own.
 /// Concurrent first requests for one table wait for a single construction.
 ///
-/// A dense elimination obtains the admitted table at its start and inverts
-/// its pivots through it. Its workspace keeps two buffers of `u32`
-/// logarithms per operand entry of the largest packed update within the
+/// A dense elimination inverts its pivots through the admitted table. Its
+/// workspace keeps two buffers of `u32` logarithms per operand entry of the
+/// largest packed update within the
 /// [thread scratch limit](super::panel_gemm::release_thread_scratch).
 ///
 /// A [`SparseFieldMatrix`](super::sparse_matrix::SparseFieldMatrix) retains
