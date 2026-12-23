@@ -18,7 +18,9 @@ use crate::field::matrix::{
     RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
 };
 use crate::field::panel_gemm::WorkspacePart;
-use crate::field::resources::{assert_one_field, mixed_witness, rebind_all};
+use crate::field::resources::{
+    assert_one_field, mixed_witness, one_handle, rebind_all, PolicyWitness, ResourcePolicy,
+};
 use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
 use crate::matrix_like::MatrixLike;
@@ -108,6 +110,8 @@ pub enum TriangularRoute {
 /// dimensions recurse. The conservative default is
 /// `TRI_BASE_MAX_DIM_DEFAULT`. Quartic binary solves with a byte kernel resolve
 /// their default leaf from the matrix shape and host caches at the solve entry.
+/// A solve or product with one right-hand side over a runtime binary field of
+/// one-word elements is direct at every dimension.
 #[must_use]
 pub fn triangular_route(m: usize) -> TriangularRoute {
     triangular_route_resolved(tuning::active().triangular().base_case_max_dim(), m)
@@ -194,6 +198,21 @@ impl Part {
         (0..a.rows()).flat_map(move |i| &a.row_slice(i)[self.columns(i, a.cols())])
     }
 
+    /// Whether every entry shares the handle of `first`, compared per row run.
+    #[inline]
+    fn one_handle<F: FiniteField>(self, a: &MatView<'_, F>, first: &F) -> bool {
+        // One loop per shape keeps the choice out of the rows.
+        match self {
+            Self::Upper => (0..a.rows()).all(|i| one_handle(first, &a.row_slice(i)[i..])),
+            Self::Lower => (0..a.rows()).all(|i| one_handle(first, &a.row_slice(i)[..i + 1])),
+            Self::StrictLower => (0..a.rows()).all(|i| one_handle(first, &a.row_slice(i)[..i])),
+            Self::Full if a.cols() == 1 => {
+                (0..a.rows()).all(|i| first.shares_handle(&a.row_slice(i)[0]))
+            }
+            Self::Full => (0..a.rows()).all(|i| one_handle(first, a.row_slice(i))),
+        }
+    }
+
     fn rebind<F: FiniteField>(self, a: &mut MatViewMut<'_, F>, witness: &F) {
         for i in 0..a.rows() {
             let cols = self.columns(i, a.cols());
@@ -204,7 +223,7 @@ impl Part {
     #[inline]
     fn resolve<F: FiniteField>(self, a: &mut MatViewMut<'_, F>) {
         if F::zero_hint().is_none() && a.rows() == a.cols() {
-            if let Some(w) = mixed_witness(self.entries(&a.as_view())).cloned() {
+            if let Some(w) = mixed_parts([(self, &a.as_view())]).cloned() {
                 self.rebind(a, &w);
             }
         }
@@ -227,7 +246,7 @@ impl Part {
         {
             return run(a, b);
         }
-        let w = mixed_witness(self.entries(&a).chain(rhs.entries(&b.as_view()))).cloned();
+        let w = mixed_parts([(self, &a), (rhs, &b.as_view())]).cloned();
         if matches!(rhs, Part::StrictLower)
             && triangular_route(a.rows()) == TriangularRoute::Recursive
         {
@@ -252,6 +271,157 @@ impl Part {
             run(resolved.submat(.., ..), b);
         } else {
             run(a, b);
+        }
+    }
+}
+
+/// [`mixed_witness`] over the entries of `parts` in order. Operands of one
+/// handle each are settled by their first entries.
+#[inline(always)]
+fn mixed_parts<'a, F: FiniteField, const N: usize>(
+    parts: [(Part, &'a MatView<'_, F>); N],
+) -> Option<&'a F> {
+    #[cold]
+    #[inline(never)]
+    fn scan<'a, F: FiniteField, const N: usize>(
+        parts: [(Part, &'a MatView<'_, F>); N],
+    ) -> Option<&'a F> {
+        mixed_witness(parts.into_iter().flat_map(|(part, a)| part.entries(a)))
+    }
+
+    let mut witness = PolicyWitness::new();
+    for (part, a) in parts {
+        let row = usize::from(matches!(part, Part::StrictLower));
+        if row >= a.rows() || a.cols() == 0 {
+            continue;
+        }
+        let first = &a.row_slice(row)[0];
+        if !part.one_handle(a, first) {
+            return scan(parts);
+        }
+        witness.push::<F>(first);
+    }
+    witness.mixed()
+}
+
+/// Runs `solve` on a contiguous copy of the only column of `b`, and stores the
+/// copy when `solve` returns true. Declines, leaving `b` as it was, unless the
+/// shapes fit and the field has table-free word sums, which compare the handles
+/// of their operands while reading them. Such a pass over all entries needs no
+/// policy scan, provided `solve` reads no table and declines entries of several
+/// handles.
+#[inline]
+fn try_column<F: FiniteField>(
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    solve: impl FnOnce(&F, &mut [F]) -> bool,
+) -> bool {
+    let m = a.rows();
+    if F::zero_hint().is_some() || b.cols() != 1 || m == 0 || a.cols() != m || b.rows() != m {
+        return false;
+    }
+    let first = &a.row_slice(0)[0];
+    if !first.product_resolves_policy() {
+        return false;
+    }
+    super::ple::EliminationWorkspace::<F>::with(|w, _| {
+        let x = w.block.scratch_cells(1, m);
+        x.extend((0..m).map(|i| b.as_view().row_slice(i)[0].clone()));
+        let solved = solve(first, x);
+        if solved {
+            for (i, x) in x.iter_mut().enumerate() {
+                std::mem::swap(&mut b.row_slice_mut(i)[0], x);
+            }
+        }
+        solved
+    })
+}
+
+/// Solves for one right-hand side with one word sum per row, as
+/// [`try_column`] describes.
+fn try_solve_column<F: FiniteField, const UPPER: bool>(
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+) -> bool {
+    let m = a.rows();
+    // The sums compare the field of `a` with that of `b` from order two.
+    let solved = m > 1
+        && try_column(a, b, |first, x| {
+            (0..m).all(|step| {
+                let i = if UPPER { m - 1 - step } else { step };
+                let known = if UPPER { i + 1..m } else { 0..i };
+                let row = a.row_slice(i);
+                let pivot = &row[i];
+                if !(first.shares_handle(pivot) && x[0].shares_handle(&x[i])) {
+                    return false;
+                }
+                if step > 0 {
+                    let (row, known) = (&row[known.clone()], &x[known]);
+                    let Some(sum) = F::try_one_policy_dot_product(first, &x[0], row, known) else {
+                        return false;
+                    };
+                    x[i] -= &sum;
+                }
+                if !pivot.is_one() {
+                    // An inverse under Prepare reads a table.
+                    if pivot.resource_policy() == ResourcePolicy::Prepare {
+                        return false;
+                    }
+                    let Some(inv) = pivot.inv() else {
+                        return false;
+                    };
+                    x[i] *= &inv;
+                }
+                true
+            })
+        });
+    if solved {
+        RecordObservations::triangular_route(trsm_base_max_dim(a, 1), TriangularRoute::BaseCase);
+    }
+    solved
+}
+
+/// Multiplies one column with one word sum per row, as [`try_column`]
+/// describes.
+fn try_multiply_column<F: FiniteField, const UPPER: bool>(
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+) -> bool {
+    let m = a.rows();
+    try_column(a, b, |first, x| {
+        let right = x[0].clone();
+        (0..m).all(|step| {
+            let i = if UPPER { step } else { m - 1 - step };
+            let read = if UPPER { i..m } else { 0..i + 1 };
+            let row = &a.row_slice(i)[read.clone()];
+            match F::try_one_policy_dot_product(first, &right, row, &x[read]) {
+                Some(sum) => x[i] = sum,
+                None => return false,
+            }
+            true
+        })
+    })
+}
+
+/// `dst[row] -= a[k, i] · src`. Each clone of a runtime element counts a
+/// handle, so a runtime product takes one.
+#[inline(always)]
+fn subtract_multiple<F: FiniteField>(
+    dst: &mut MatViewMut<'_, F>,
+    row: usize,
+    a: &MatView<'_, F>,
+    (k, i): (usize, usize),
+    src: &[F],
+) {
+    if F::zero_hint().is_some() {
+        let aki = a.get(k, i);
+        for (dst, x) in dst.row_slice_mut(row).iter_mut().zip(src) {
+            *dst = dst.clone() - aki.clone() * x.clone();
+        }
+    } else {
+        let aki = &a.row_slice(k)[i];
+        for (dst, x) in dst.row_slice_mut(row).iter_mut().zip(src) {
+            *dst -= &(aki.clone() * x);
         }
     }
 }
@@ -281,8 +451,11 @@ pub fn trsm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
 pub(crate) fn trsm_upper_dispatch<F: FiniteField>(
     choice: Routes,
     a: MatView<'_, F>,
-    b: MatViewMut<'_, F>,
+    mut b: MatViewMut<'_, F>,
 ) {
+    if try_solve_column::<F, true>(&a, &mut b) {
+        return;
+    }
     Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
         super::ple::EliminationWorkspace::<F>::with(|_, u| {
             trsm_upper_with_policy::<F, RecordObservations>(choice, a, b, Some(u))
@@ -341,8 +514,11 @@ pub fn trsm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
 pub(crate) fn trsm_lower_dispatch<F: FiniteField>(
     choice: Routes,
     a: MatView<'_, F>,
-    b: MatViewMut<'_, F>,
+    mut b: MatViewMut<'_, F>,
 ) {
+    if try_solve_column::<F, false>(&a, &mut b) {
+        return;
+    }
     Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
         super::ple::EliminationWorkspace::<F>::with(|_, u| {
             trsm_lower_with_policy::<F, RecordObservations>(choice, a, b, Some(u))
@@ -586,7 +762,7 @@ pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolic
 /// # Complexity
 ///
 /// `O(m² · n)` field operations.
-pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
+pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
     assert_eq!(
         a.rows(),
         a.cols(),
@@ -602,12 +778,17 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
         b.rows()
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
-    let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
-        super::ple::EliminationWorkspace::<F>::with(|_, u| {
-            trmm_upper_inner(Routes::AUTOMATIC, a, b, base_case_max_dim, Some(u))
+    let route = if try_multiply_column::<F, true>(&a, &mut b) {
+        TriangularRoute::BaseCase
+    } else {
+        let route = triangular_route_resolved(base_case_max_dim, a.rows());
+        Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
+            super::ple::EliminationWorkspace::<F>::with(|_, u| {
+                trmm_upper_inner(Routes::AUTOMATIC, a, b, base_case_max_dim, Some(u))
+            });
         });
-    });
+        route
+    };
     RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
@@ -627,7 +808,7 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
 /// # Complexity
 ///
 /// `O(m² · n)` field operations.
-pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
+pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
     assert_eq!(
         a.rows(),
         a.cols(),
@@ -643,12 +824,17 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
         b.rows()
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
-    let route = triangular_route_resolved(base_case_max_dim, a.rows());
-    Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
-        super::ple::EliminationWorkspace::<F>::with(|_, u| {
-            trmm_lower_inner(a, b, base_case_max_dim, u)
+    let route = if try_multiply_column::<F, false>(&a, &mut b) {
+        TriangularRoute::BaseCase
+    } else {
+        let route = triangular_route_resolved(base_case_max_dim, a.rows());
+        Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
+            super::ple::EliminationWorkspace::<F>::with(|_, u| {
+                trmm_lower_inner(a, b, base_case_max_dim, u)
+            });
         });
-    });
+        route
+    };
     RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
@@ -901,10 +1087,7 @@ fn trsm_upper_cells<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F
         let src = solved.as_view();
         let src = src.row_slice(0);
         for k in 0..i {
-            let aki = a.get(k, i);
-            for (dst, x) in above.row_slice_mut(k).iter_mut().zip(src) {
-                *dst = dst.clone() - aki.clone() * x.clone();
-            }
+            subtract_multiple(&mut above, k, a, (k, i), src);
         }
     }
 }
@@ -991,13 +1174,16 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
     let _ = scratch;
     let m = a.rows();
     for i in 0..m {
+        let mut runtime_unit = None;
         if diagonal == UnitDiag::Stored {
-            let pivot = a.get(i, i);
-            if pivot.is_one() {
-                if F::zero_hint().is_none() {
-                    assert_one_field(&pivot, b.as_view().row_slice(i));
-                }
+            let fixed;
+            let pivot = if F::zero_hint().is_some() {
+                fixed = a.get(i, i);
+                &fixed
             } else {
+                &a.row_slice(i)[i]
+            };
+            if !pivot.is_one() {
                 let inv = pivot.inv().unwrap_or_else(|| {
                     panic!(
                         "trsm_lower: zero pivot at A[{}, {}] = 0 — matrix is singular",
@@ -1005,16 +1191,22 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
                     )
                 });
                 scale_slice(b.row_slice_mut(i), &inv);
+            } else if F::zero_hint().is_none() {
+                runtime_unit = Some(&a.row_slice(i)[i]);
             }
         }
         let (solved, mut below) = b.reborrow().split_rows_mut(i + 1);
         let src = solved.as_view();
         let src = src.row_slice(i);
-        for k in (i + 1)..m {
-            let aki = a.get(k, i);
-            for (dst, x) in below.row_slice_mut(k - i - 1).iter_mut().zip(src) {
-                *dst = dst.clone() - aki.clone() * x.clone();
+        if let Some(pivot) = runtime_unit {
+            // Scaling would have checked the row against the pivot's field.
+            match src {
+                [x] if pivot.shares_handle(x) => {}
+                _ => assert_one_field(pivot, src),
             }
+        }
+        for k in (i + 1)..m {
+            subtract_multiple(&mut below, k - i - 1, a, (k, i), src);
         }
     }
 }
@@ -1713,6 +1905,178 @@ mod tests {
                 check(3, trsm_lower);
                 check(3, |a, b| trsm_lower_blocked(a, b, 1));
                 check(12, trmm_lower);
+            }
+        }
+    }
+
+    /// One stricter entry decides the policy wherever it lies in a row: in a
+    /// block of the handle comparison, in its tail, or on the diagonal.
+    #[test]
+    fn a_single_stricter_entry_decides_triangular_operations() {
+        let (field, prohibited, _) = runtime_fields();
+        let n = 17;
+        for (upper, run) in RUNS {
+            for cols in [1, 9] {
+                let [a, b] = runtime_operands(&field, n, cols, false);
+                let mut expected = b.clone();
+                run(a.submat(.., ..), expected.submat_mut(.., ..));
+                let check = |a: &FieldMatrix<_>, mut b: FieldMatrix<_>, at: &str| {
+                    take_table_observations();
+                    run(a.submat(.., ..), b.submat_mut(.., ..));
+                    assert_eq!(take_table_observations(), Default::default(), "{at}");
+                    assert_eq!(b, expected, "{at}");
+                    let strict = |v: &Gf2mElement| v.resource_policy() == Prohibit;
+                    assert!(b.as_data_slice().iter().all(strict), "{at}");
+                };
+                for (i, j) in [(0, 0), (8, 3), (12, 8), (16, 0), (16, 15), (16, 16)] {
+                    let (i, j) = if upper { (j, i) } else { (i, j) };
+                    let mut a = a.clone();
+                    a.set(i, j, prohibited.element(a.get(i, j).value()));
+                    check(&a, b.clone(), &format!("a {i} {j}"));
+                }
+                for (i, j) in [(0, 0), (8, cols / 2), (16, cols - 1)] {
+                    let mut b = b.clone();
+                    b.set(i, j, prohibited.element(b.get(i, j).value()));
+                    check(&a, b, &format!("b {i} {j}"));
+                }
+            }
+        }
+    }
+
+    /// The solves and products, each with whether it reads the upper triangle.
+    const RUNS: [(
+        bool,
+        fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>),
+    ); 4] = [
+        (true, trsm_upper),
+        (true, trmm_upper),
+        (false, trsm_lower),
+        (false, trmm_lower),
+    ];
+
+    /// An `n × n` matrix and an `n × cols` one without zero entries.
+    fn runtime_operands(
+        field: &Gf2mField,
+        n: usize,
+        cols: usize,
+        unit: bool,
+    ) -> [FieldMatrix<Gf2mElement>; 2] {
+        let fill = |rows: usize, cols: usize, salt: usize| {
+            let mut m = FieldMatrix::new(rows, cols, field.zero());
+            for i in 0..rows {
+                for j in 0..cols {
+                    let value = (i * 31 + j * 17 + salt) % 254 + 2;
+                    m.set(i, j, field.element(value as u64));
+                }
+            }
+            m
+        };
+        let mut a = fill(n, n, 0);
+        for i in (0..n).filter(|_| unit) {
+            a.set(i, i, field.one());
+        }
+        [a, fill(n, cols, 5)]
+    }
+
+    /// One right-hand side takes word sums, two take the blocked recursion.
+    #[test]
+    fn one_column_agrees_with_a_column_of_two() {
+        use crate::field::resources::ResourcePolicy::Ordinary;
+        for (m, p) in [(8, 0x11d), (16, 0x1002d)] {
+            for policy in [Prohibit, Ordinary, Prepare] {
+                let field = Gf2mField::new(m, p).with_resources(policy);
+                for n in [1, 2, 9, 63, 64, 65] {
+                    for unit in [false, true] {
+                        let [a, two] = runtime_operands(&field, n, 2, unit);
+                        for (r, (_, run)) in RUNS.into_iter().enumerate() {
+                            let mut one = two.submat(.., 0..1).to_owned();
+                            let mut two = two.clone();
+                            // The column lies in a wider matrix, whose cells stay.
+                            let mut wide = FieldMatrix::new(n, 3, field.element(9));
+                            for i in 0..n {
+                                wide.set(i, 1, one.get(i, 0));
+                            }
+                            run(a.submat(.., ..), one.submat_mut(.., ..));
+                            run(a.submat(.., ..), two.submat_mut(.., ..));
+                            run(a.submat(.., ..), wide.submat_mut(.., 1..2));
+                            let at = format!("run {r}, degree {m}, {policy:?}, order {n}");
+                            assert_eq!(one, two.submat(.., 0..1).to_owned(), "{at}");
+                            assert_eq!(one, wide.submat(.., 1..2).to_owned(), "{at}");
+                            for i in 0..n {
+                                assert_eq!(wide.get(i, 0), field.element(9), "{at}");
+                                assert_eq!(wide.get(i, 2), field.element(9), "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_column_rejects_foreign_entries_and_zero_pivots() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let (field, foreign) = (Gf2mField::gf256(), Gf2mField::new(8, 0x11b));
+        let n = 11;
+        for unit in [false, true] {
+            let [a, b] = runtime_operands(&field, n, 1, unit);
+            for (r, (upper, run)) in RUNS.into_iter().enumerate() {
+                let rejects = |a: &FieldMatrix<_>, b: &FieldMatrix<_>, at: &str| {
+                    let mut b = b.clone();
+                    let call = || run(a.submat(.., ..), b.submat_mut(.., ..));
+                    let result = catch_unwind(AssertUnwindSafe(call));
+                    assert!(result.is_err(), "run {r}, unit {unit}: {at} accepted");
+                };
+                for value in [foreign.zero(), foreign.element(3)] {
+                    for (i, j) in [(1, 0), (6, 6), (10, 4), (10, 9)] {
+                        let (i, j) = if upper { (j, i) } else { (i, j) };
+                        let mut a = a.clone();
+                        a.set(i, j, value.clone());
+                        rejects(&a, &b, &format!("entry {i} {j}"));
+                    }
+                    for i in [0, 5, 10] {
+                        let mut b = b.clone();
+                        b.set(i, 0, value.clone());
+                        rejects(&a, &b, &format!("right-hand side {i}"));
+                    }
+                }
+                if r % 2 == 0 {
+                    for i in [0, 5, 10] {
+                        let mut a = a.clone();
+                        a.set(i, i, field.zero());
+                        rejects(&a, &b, &format!("zero pivot {i}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Separately built equal fields under one policy need no rebinding, and
+    /// each solution entry carries the handle of an operand.
+    #[test]
+    fn solves_over_equal_fields_carry_an_operand_handle() {
+        for (m, p) in [(8, 0x11d), (16, 0x1100b)] {
+            let [field, twin] = [0, 1].map(|_| Gf2mField::new(m, p));
+            for n in [1, 8, 17] {
+                for cols in [1, 9] {
+                    let mut a = FieldMatrix::new(n, n, field.one());
+                    for i in 0..n {
+                        for j in (0..n).filter(|&j| j != i) {
+                            a.set(i, j, field.element((i * 7 + j * 5) as u64 % 254 + 1));
+                        }
+                    }
+                    for solve in [trsm_lower, trsm_upper] {
+                        let mut expected = FieldMatrix::new(n, cols, field.element(6));
+                        let mut b = FieldMatrix::new(n, cols, twin.element(6));
+                        solve(a.submat(.., ..), expected.submat_mut(.., ..));
+                        solve(a.submat(.., ..), b.submat_mut(.., ..));
+                        assert_eq!(b, expected, "{n}x{cols}");
+                        let known = |v: &Gf2mElement| {
+                            [&field, &twin].iter().any(|f| v.shares_handle(&f.one()))
+                        };
+                        assert!(b.as_data_slice().iter().all(known), "{n}x{cols}");
+                    }
+                }
             }
         }
     }
