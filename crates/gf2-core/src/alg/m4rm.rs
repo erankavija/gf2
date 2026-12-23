@@ -1,6 +1,9 @@
 //! GF(2) matrix multiplication with transposed-right batched parity for skinny
 //! outputs and grouped M4RM (Method of the Four Russians) tables otherwise.
 
+#[cfg(feature = "parallel")]
+use crate::compute::Caller;
+use crate::compute::RowStrips;
 use crate::kernels::ops;
 use crate::matrix::BitMatrix;
 use crate::tuning::M4rmSelectors;
@@ -263,44 +266,6 @@ pub(crate) fn multiply_automatic(a: &BitMatrix, b: &BitMatrix) -> BitMatrix {
     multiply_with_row_strips(a, b, RowStrips::Automatic)
 }
 
-enum RowStrips {
-    Serial,
-    #[cfg(feature = "parallel")]
-    Automatic,
-    #[cfg(all(feature = "parallel", any(test, feature = "test-support")))]
-    Rayon,
-}
-
-/// Where a product is called from.
-#[cfg(feature = "parallel")]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Caller {
-    /// A worker of the current pool, which runs strips itself.
-    PoolWorker,
-    /// A thread outside the pool, which sleeps until the strips are done.
-    OutsidePool,
-}
-
-#[cfg(feature = "parallel")]
-impl Caller {
-    fn current() -> Self {
-        match rayon::current_thread_index() {
-            Some(_) => Self::PoolWorker,
-            None => Self::OutsidePool,
-        }
-    }
-
-    /// Hand-overs a split product pays before it gains, as the cost model counts
-    /// them: waking the workers and waiting for the last strip, and outside the
-    /// pool also the caller's own wake-up.
-    fn hand_overs(self) -> u128 {
-        match self {
-            Self::PoolWorker => 2,
-            Self::OutsidePool => 3,
-        }
-    }
-}
-
 /// Row strips for an M4RM product on a pool of `workers`. One strip means the
 /// serial route.
 ///
@@ -312,12 +277,11 @@ impl Caller {
 /// as well.
 ///
 /// The product takes those strips if the lookup work that leaves the caller
-/// exceeds the hand-over, `W * (n - 1) / n > h * workers * L1d`. `W` is one read
-/// of an output row's cache lines per row and table. The right side is a model
-/// of the cost of using the pool: one L1d of reads per worker for each of the
-/// `h` hand-overs the call pays, see [`Caller::hand_overs`]. It grows with the
-/// pool, so a small product can be parallel on a small pool and serial on a
-/// larger one.
+/// exceeds the hand-over of [`Caller::split_pays`],
+/// `W * (n - 1) / n > h * workers * L1d`. `W` is one read of an output row's
+/// cache lines per row and table. The strips count as equal, although their
+/// heights can differ by one row. The hand-over grows with the pool, so a small
+/// product can be parallel on a small pool and serial on a larger one.
 ///
 /// [`M4rmSelectors::with_parallel_min_worker_bytes`] replaces the strip minimum
 /// and the hand-over condition.
@@ -360,13 +324,10 @@ fn select_row_strips(
     if m4rm.parallel_min_worker_bytes().is_some() {
         return strips;
     }
-    // Both sides are scaled by the strips. The operands fit in memory, which
-    // bounds the products far below u128.
     let line = caches.line as u128;
     let lookups = rows as u128 * inner.div_ceil(route.table_width) as u128;
     let work = lookups * row_bytes.div_ceil(line) * line;
-    let hand_over = caller.hand_overs() * workers as u128 * caches.l1d as u128;
-    if work * (strips as u128 - 1) > hand_over * strips as u128 {
+    if caller.split_pays(work, strips as u128, 1, workers, caches.l1d) {
         strips
     } else {
         1
@@ -788,6 +749,64 @@ pub(crate) mod tests {
                 .with_parallel_min_worker_bytes(NonZeroUsize::new(1));
             assert_eq!(strips(&explicit, 2), 2, "{caller:?}");
         }
+    }
+
+    /// The gate counts the strips as equal: `n` strips are taken exactly if
+    /// `W * (n - 1) > h * workers * L1d * n`.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn gate_counts_the_strips_as_equal() {
+        let rows = [
+            2, 64, 65, 127, 128, 205, 256, 257, 384, 385, 512, 1000, 2049, 4097,
+        ];
+        let inner = [1, 2, 8, 64, 80, 333, 1024];
+        let cols = [1_usize, 64, 128, 445, 1025, 8192];
+        let m4rm = conservative_m4rm();
+        let work = |(m, k, n): (usize, usize, usize), route: M4rmScheduleRoute| {
+            let lines = (n.div_ceil(64) * 8).div_ceil(64);
+            (m * k.div_ceil(route.table_width()) * lines * 64) as u128
+        };
+        let shapes: Vec<_> = rows
+            .iter()
+            .flat_map(|&m| inner.iter().map(move |&k| (m, k)))
+            .flat_map(|(m, k)| cols.iter().map(move |&n| (m, k, n)))
+            .collect();
+        for (l1d, l2, vector_words) in GEOMETRIES {
+            let caches = crate::compute::HostCaches { l1d, l2, line: 64 };
+            for workers in [1, 2, 3, 4, 6, 12, 24, 64] {
+                for (caller, hand_overs) in CALLERS.into_iter().zip([2, 3]) {
+                    let (mut split, mut kept_serial) = (0, 0);
+                    let context = format!("{workers} workers, {caller:?}, {l1d}");
+                    for &shape in &shapes {
+                        let (_, k, n) = shape;
+                        let route = schedule(m4rm, k, n.div_ceil(64), vector_words, caches);
+                        let select =
+                            |caches| select_row_strips(m4rm, shape, route, workers, caller, caches);
+                        // A hand-over of no bytes leaves the strips that fit.
+                        let strips = select(crate::compute::HostCaches { l1d: 0, ..caches });
+                        let left = work(shape, route) * (strips as u128 - 1);
+                        let limit = hand_overs * workers as u128 * l1d as u128 * strips as u128;
+                        let expected = if left > limit { strips } else { 1 };
+                        assert_eq!(select(caches), expected, "{shape:?}, {context}");
+                        split += usize::from(expected > 1);
+                        kept_serial += usize::from(expected < strips);
+                    }
+                    let both_sides = split > 0 && kept_serial > 0;
+                    assert_eq!(both_sides, workers > 1, "{context}");
+                }
+            }
+        }
+
+        // 205 rows make strips of 103 and 102. Equal shares are just above the
+        // hand-over of a worker, the share of the taller strip is below it.
+        let (shape, geometry) = ((205, 80, 445), GEOMETRIES[0]);
+        let selected = CALLERS.map(|caller| strips_on(geometry, m4rm, shape, 2, caller));
+        assert_eq!(selected, [2, 1]);
+        let (l1d, l2, vector_words) = geometry;
+        let caches = crate::compute::HostCaches { l1d, l2, line: 64 };
+        let work = work(shape, schedule(m4rm, 80, 7, vector_words, caches));
+        assert!(Caller::PoolWorker.split_pays(work, 2, 1, 2, l1d));
+        assert!(!Caller::PoolWorker.split_pays(work, 205, 103, 2, l1d));
     }
 
     /// Among the pools that split a product the strips never decrease, and a
