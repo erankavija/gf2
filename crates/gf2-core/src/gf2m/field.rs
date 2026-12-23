@@ -1874,6 +1874,10 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         };
         let handles = OperandHandles::of(left, right);
         let width = b_t.len() / k;
+        let read = [
+            &a[rows.start * k..rows.end * k],
+            &b_t[cols.start * k..cols.end * k],
+        ];
         for i in rows {
             let a_row = &a[i * k..][..k];
             let columns = b_t[cols.start * k..cols.end * k].chunks_exact(k);
@@ -1882,7 +1886,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                 cell.value = V::from_u64(value);
             }
         }
-        handles.matched()
+        handles.matched() || left.interchangeable_with_all(read)
     }
 
     /// The word sum reads no table, so it runs while the handles are compared.

@@ -100,9 +100,10 @@ pub(crate) fn ymm_batch_lane_supported() -> bool {
 ///
 /// # Safety
 ///
-/// The host supports PCLMULQDQ and SSE4.1. Every slice access is
-/// bounds-checked; the references carry pointer validity and exclusive access
-/// to `out`.
+/// The host supports PCLMULQDQ and SSE4.1. Each unaligned load reads a
+/// bounds-checked slice of two words, and each store writes one `u128`, which
+/// has the alignment of the vector. The references carry pointer validity and
+/// exclusive access to `out`.
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 unsafe fn clmul_batch_sequential(a: &[u64], b: &[u64], out: &mut [u128]) {

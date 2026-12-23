@@ -319,6 +319,67 @@ fn equal_policies_run_each_product_sum_once() {
     }
 }
 
+/// The word sums of a dense product stand when its operands hold several
+/// handles of one policy.
+#[test]
+fn equal_policies_run_each_dense_product_once() {
+    use crate::gf2m::WORD_DOT_RUNS;
+
+    for (degree, modulus, _) in PRODUCT_FIELDS {
+        let [field, other] = [(); 2].map(|()| Gf2mField::new(degree, modulus));
+        let n = 9;
+        let product = |[left, right]: [Option<(usize, &Gf2mField)>; 2]| {
+            let (a, b) = (square(n, 1, &field, left), square(n, 2, &field, right));
+            WORD_DOT_RUNS.set(0);
+            (gemm(&a, &b), WORD_DOT_RUNS.get())
+        };
+        let (expected, runs) = product([None; 2]);
+        assert!(runs <= 1, "{modulus:#x}");
+        for place in [0, n * n / 2, n * n - 1].map(|i| Some((i, &other))) {
+            for plant in [[place, None], [None, place], [place; 2]] {
+                let (got, runs) = product(plant);
+                assert_eq!(got, expected, "{modulus:#x} {plant:?}");
+                assert_eq!(runs, 1, "{modulus:#x} {plant:?}");
+            }
+        }
+    }
+}
+
+/// A stricter entry decides a product whichever column tile reads it.
+#[test]
+fn a_stricter_entry_in_any_column_tile_decides_the_product() {
+    let (rows, cols) = (3, 9);
+    // Tiles of at most four columns.
+    let inner = crate::tuning::host_caches().l2 / (16 * size_of::<Gf2mElement>());
+    let (_, tile) = crate::field::matrix::gemm_tiles::<Gf2mElement>(rows, inner, cols);
+    assert!(tile <= 4);
+    for (degree, modulus, _) in PRODUCT_FIELDS {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        let [field, strict] = [Ordinary, Prohibit].map(make);
+        let fill = |rows: usize, cols: usize| {
+            let entry = |i: usize| field.element((i % 250 + 1) as u64);
+            FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect())
+        };
+        let (a, b) = (fill(rows, inner), fill(inner, cols));
+        let expected = gemm(&a, &b);
+        for col in 0..cols {
+            let mut b = b.clone();
+            b.set(
+                inner / 2,
+                col,
+                strict.element(b.get(inner / 2, col).value()),
+            );
+            let got = gemm(&a, &b);
+            assert_eq!(got, expected, "{modulus:#x} {col}");
+            let carried = |v: &Gf2mElement| same(v, &strict.zero());
+            assert!(
+                got.as_data_slice().iter().all(carried),
+                "{modulus:#x} {col}"
+            );
+        }
+    }
+}
+
 #[test]
 fn empty_operands_need_no_witness() {
     let field = Gf2mField::gf256();
@@ -985,6 +1046,58 @@ fn entries_under_an_implicit_diagonal_change_nothing() {
                             );
                             assert!(identical(&got, &expected), "{at}");
                             assert_eq!(used, expected_used, "{at}: tables, route or lane");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An update reads a stored diagonal, so one stricter entry there decides it.
+#[test]
+fn a_stricter_entry_on_a_stored_diagonal_decides_an_update() {
+    use crate::field::matrix::{gemm_axpy_into_view_diag_with_panel_threshold as update, UnitDiag};
+    use crate::field::panel_gemm::PanelThreshold::Structural;
+    use UnitDiag::{Implicit, Stored};
+
+    for (degree, modulus, _) in PRODUCT_FIELDS {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        let strict = make(Prohibit);
+        for policy in [Ordinary, Prepare] {
+            let field = make(policy);
+            for n in [2, 9, 17, 33] {
+                for diagonals in [[Stored; 2], [Implicit, Stored], [Stored, Implicit]] {
+                    let run = |plant: [Option<_>; 2]| {
+                        let a = square(n, 1, &field, plant[0]);
+                        let b = square(n, 2, &field, plant[1]);
+                        let mut out = square(n, 3, &field, None);
+                        let ((), used) = observed(|| {
+                            update(
+                                diagonals[0],
+                                field.element(6),
+                                &a,
+                                diagonals[1],
+                                &b,
+                                field.element(7),
+                                out.submat_mut(.., ..),
+                                Structural,
+                            )
+                        });
+                        (out, used)
+                    };
+                    let (expected, _) = run([None; 2]);
+                    for d in [0, n / 2, n - 1] {
+                        for operand in (0..2).filter(|&i| diagonals[i] == Stored) {
+                            let mut plant = [None; 2];
+                            plant[operand] = Some((d * n + d, &strict));
+                            let (got, used) = run(plant);
+                            let at =
+                                format!("{modulus:#x} {policy:?} {n} {diagonals:?} {operand} {d}");
+                            assert_eq!(got, expected, "{at}");
+                            assert_eq!(used.0, Default::default(), "{at}: tables");
+                            let carried = |v| same(v, &strict.zero());
+                            assert!(got.as_data_slice().iter().all(carried), "{at}: handle");
                         }
                     }
                 }
