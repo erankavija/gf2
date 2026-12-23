@@ -5269,4 +5269,228 @@ mod tests {
         panel_base_hook_cells(Fp::<251>::new);
         panel_base_hook_cells(Fp::<65521>::new);
     }
+
+    /// Handles of runtime fields in the public eliminations. One entry on
+    /// another handle decides alike wherever it lies.
+    mod runtime_handles {
+        use super::*;
+        use crate::field::resources::{
+            take_table_observations,
+            ResourcePolicy::{self, Ordinary, Prepare, Prohibit},
+        };
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        type Matrix = FieldMatrix<Gf2mElement>;
+
+        type Run = fn(&Matrix) -> Vec<Matrix>;
+
+        const RUNS: [(&str, Run); 6] = [
+            ("ple", |a| {
+                let (_, l, e) = a.clone().ple().into_factors();
+                vec![l, e]
+            }),
+            ("echelon_form", |a| vec![a.echelon_form().0]),
+            ("rref", |a| vec![a.rref().0]),
+            ("rref_with_metadata", |a| {
+                vec![a.rref_with_metadata().matrix]
+            }),
+            ("row_echelon", |a| {
+                let (x, e) = a.row_echelon();
+                vec![x, e]
+            }),
+            ("rref_with_transform", |a| {
+                let (x, r) = a.rref_with_transform();
+                vec![x, r]
+            }),
+        ];
+
+        /// A field and another of its degree, both fresh descriptors.
+        const FIELDS: [(usize, u64, u64); 2] = [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)];
+
+        fn field(degree: usize, modulus: u64, policy: ResourcePolicy) -> Gf2mField {
+            Gf2mField::new(degree, modulus).with_resources(policy)
+        }
+
+        fn dense(field: &Gf2mField, m: usize, n: usize) -> Matrix {
+            let mut state = 1u64;
+            let mut a = FieldMatrix::new(m, n, field.zero());
+            for i in 0..m {
+                for j in 0..n {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    // Nonzero, so that every entry takes part in arithmetic.
+                    a.set(i, j, field.element((state >> 57) + 1));
+                }
+            }
+            a
+        }
+
+        /// Entries first, last and between, in blocks of the handle
+        /// comparison and in their tails.
+        fn positions(m: usize, n: usize) -> [(usize, usize); 6] {
+            let last = (m - 1, n - 1);
+            [
+                (0, 0),
+                (0, n - 1),
+                (m / 2, n / 2),
+                (m / 2, 3),
+                (m - 1, 0),
+                last,
+            ]
+        }
+
+        /// Square, wide enough for blocked back substitution, and tall.
+        const SHAPES: [(usize, usize); 4] = [(9, 9), (33, 41), (17, 128), (65, 20)];
+
+        #[test]
+        fn one_stricter_entry_decides_before_any_table_access() {
+            for (degree, modulus, _) in FIELDS {
+                for own in [Ordinary, Prepare] {
+                    let own = field(degree, modulus, own);
+                    own.one().prepare_resources();
+                    let strict = field(degree, modulus, Prohibit);
+                    for (m, n) in SHAPES {
+                        let a = dense(&own, m, n);
+                        for (name, run) in RUNS {
+                            let expected = run(&a);
+                            for (i, j) in positions(m, n) {
+                                let mut mixed = a.clone();
+                                mixed.set(i, j, strict.element(a.get(i, j).value()));
+                                take_table_observations();
+                                let result = run(&mixed);
+                                let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
+                                assert_eq!(take_table_observations(), Default::default(), "{at}");
+                                assert_eq!(result, expected, "{at}");
+                                for part in &result {
+                                    let strict = |v: &Gf2mElement| v.resource_policy() == Prohibit;
+                                    assert!(part.as_data_slice().iter().all(strict), "{at}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn equal_fields_built_twice_give_the_same_factors() {
+            for (degree, modulus, _) in FIELDS {
+                for policy in [Prohibit, Ordinary, Prepare] {
+                    let own = field(degree, modulus, policy);
+                    let twin = field(degree, modulus, policy);
+                    for (m, n) in SHAPES {
+                        let a = dense(&own, m, n);
+                        for (name, run) in RUNS {
+                            let expected = run(&a);
+                            for (i, j) in positions(m, n) {
+                                let mut mixed = a.clone();
+                                mixed.set(i, j, twin.element(a.get(i, j).value()));
+                                let result = run(&mixed);
+                                let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
+                                assert_eq!(result, expected, "{at}");
+                                for part in &result {
+                                    let same = |v: &Gf2mElement| v.resource_policy() == policy;
+                                    assert!(part.as_data_slice().iter().all(same), "{at}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn a_foreign_entry_panics_as_scalar_arithmetic_does() {
+            for (degree, modulus, other) in FIELDS {
+                let own = field(degree, modulus, Ordinary);
+                for policy in [Prohibit, Ordinary] {
+                    let foreign = field(degree, other, policy);
+                    for (m, n) in SHAPES {
+                        let a = dense(&own, m, n);
+                        for (name, run) in RUNS {
+                            for (i, j) in positions(m, n) {
+                                let mut mixed = a.clone();
+                                mixed.set(i, j, foreign.element(a.get(i, j).value()));
+                                let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
+                                let panic =
+                                    catch_unwind(AssertUnwindSafe(|| run(&mixed))).expect_err(&at);
+                                let text = panic
+                                    .downcast_ref::<String>()
+                                    .map(String::as_str)
+                                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                                    .unwrap();
+                                let scalar = ["add", "multiply"].map(|op| {
+                                    format!("Cannot {op} elements from different fields")
+                                });
+                                assert!(scalar.iter().any(|s| s == text), "{at}: {text}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The panel hook reads the handles of its window alone, and writes
+        /// nothing when one of them differs in field or policy.
+        #[test]
+        fn the_panel_hook_checks_each_entry_of_its_window() {
+            let own = field(8, 0x11d, Ordinary);
+            let (m, stride) = (19, 29);
+            let a = dense(&own, m, stride);
+            let run = |a: &Matrix, cols: &std::ops::Range<usize>| {
+                let mut data = a.as_data_slice().to_vec();
+                let mut perm: Vec<_> = (0..m).collect();
+                let mut pivots = Vec::new();
+                let rank = Gf2mElement::try_simd_ple_panel_base(
+                    &mut data,
+                    stride,
+                    m,
+                    cols.start,
+                    cols.end,
+                    &mut perm,
+                    &mut pivots,
+                    None,
+                );
+                (rank, data, perm, pivots)
+            };
+            for cols in [0..8, 3..4, 5..12, 2..19] {
+                let expected = run(&a, &cols);
+                if expected.0.is_none() {
+                    // The build or host lacks the byte kernels.
+                    return;
+                }
+                for (field, admitted) in [
+                    (field(8, 0x11d, Ordinary), true),
+                    (field(8, 0x11d, Prohibit), false),
+                    (field(8, 0x11b, Ordinary), false),
+                ] {
+                    for i in [0, 1, m - 1] {
+                        for j in 0..stride {
+                            let mut mixed = a.clone();
+                            mixed.set(i, j, field.element(a.get(i, j).value()));
+                            let before = mixed.as_data_slice().to_vec();
+                            // The hook takes its admission from the sample.
+                            if !admitted && (i, j) == (0, cols.start) {
+                                continue;
+                            }
+                            let (rank, data, perm, pivots) = run(&mixed, &cols);
+                            let at = format!("window {cols:?}, ({i}, {j})");
+                            if admitted {
+                                let result = (rank, data, perm, pivots);
+                                assert_eq!(result, expected, "{at}");
+                            } else if cols.contains(&j) {
+                                assert_eq!(rank, None, "{at}");
+                                assert_eq!(data, before, "{at}");
+                                let handles =
+                                    |(x, y): (&Gf2mElement, &Gf2mElement)| x.shares_handle(y);
+                                assert!(data.iter().zip(&before).all(handles), "{at}");
+                                assert!(perm.into_iter().eq(0..m) && pivots.is_empty(), "{at}");
+                            } else {
+                                assert_eq!(rank, expected.0, "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
