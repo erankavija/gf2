@@ -548,8 +548,9 @@ pub(crate) mod log_products {
 
     #[cfg(not(verify_lean))]
     struct PowerSums<'a, C> {
-        left: &'a MatrixLogs,
-        right: &'a MatrixLogs,
+        left: &'a [u16],
+        right: &'a [u16],
+        powers: &'a [u64],
         sums: Vec<u64>,
         lanes: PackedLanes,
         codec: C,
@@ -561,15 +562,13 @@ pub(crate) mod log_products {
 
         #[inline]
         fn left(&self, a: usize) -> u32 {
-            u32::from(self.left.values[a])
+            u32::from(self.left[a])
         }
 
         #[inline]
         fn add(&mut self, &left: &u32, b: usize, column: usize) {
-            self.sums[column] += self
-                .left
-                .tables
-                .product(left, u32::from(self.right.values[b]));
+            self.sums[column] +=
+                PackedPowers::product_in(self.powers, left, u32::from(self.right[b]));
         }
 
         #[inline]
@@ -806,6 +805,7 @@ pub(crate) mod log_products {
             } else {
                 Vec::new()
             };
+            let powers = tables.powers();
             for ((cols, values), b) in rows.zip(rhs) {
                 for (&col, &a) in cols.iter().zip(values) {
                     if let Some(count) = counts.get_mut(col) {
@@ -815,7 +815,7 @@ pub(crate) mod log_products {
                         }
                         *count += 1;
                     }
-                    sums[col] += tables.product(u32::from(a), b);
+                    sums[col] += PackedPowers::product_in(powers, u32::from(a), b);
                 }
             }
             Some(sums.into_iter().map(unpack).collect())
@@ -895,8 +895,9 @@ pub(crate) mod log_products {
                 other,
                 0..self.rows,
                 PowerSums {
-                    left,
-                    right,
+                    left: &left.values,
+                    right: &right.values,
+                    powers: left.tables.powers(),
                     sums: vec![0; other.cols],
                     lanes,
                     codec,
