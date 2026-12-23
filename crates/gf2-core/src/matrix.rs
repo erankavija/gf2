@@ -305,11 +305,15 @@ impl BitMatrix {
                         update(strip * rows, output);
                     });
             });
+            #[cfg(any(test, feature = "test-support"))]
+            crate::alg::m4rm::M4RM_ROW_STRIPS.set(Some(self.data.len().div_ceil(words)));
             return;
         }
         #[cfg(not(feature = "parallel"))]
         let _ = tile_rows;
         update(0, &mut self.data);
+        #[cfg(any(test, feature = "test-support"))]
+        crate::alg::m4rm::M4RM_ROW_STRIPS.set(Some(1));
     }
 
     /// Test-support hook for exercising the non-M4RM row-XOR multiplier.

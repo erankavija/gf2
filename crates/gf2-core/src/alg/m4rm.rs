@@ -107,6 +107,8 @@ std::thread_local! {
     // Restored by field::matrix::observation_cells.
     pub(crate) static M4RM_EFFECTIVE_SCHEDULE_OBSERVATION: std::cell::Cell<M4rmEffectiveScheduleObservation> =
         const { std::cell::Cell::new(M4rmEffectiveScheduleObservation::None) };
+    pub(crate) static M4RM_ROW_STRIPS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// Test-only observation of a fully completed production M4RM schedule.
@@ -121,10 +123,11 @@ pub enum M4rmEffectiveScheduleObservation {
     Parity,
 }
 
-/// Clears the calling thread's completed product observation.
+/// Clears the calling thread's completed product observation and its row strips.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_m4rm_effective_schedule_observation() {
     M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::None);
+    M4RM_ROW_STRIPS.set(None);
 }
 
 /// Reads the effective schedule of the most recent completed multiplication.
@@ -136,6 +139,17 @@ pub fn reset_m4rm_effective_schedule_observation() {
 #[must_use]
 pub fn m4rm_effective_schedule_observation() -> M4rmEffectiveScheduleObservation {
     M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.with(std::cell::Cell::get)
+}
+
+/// Row strips of the most recent product the calling thread completed since
+/// [`reset_m4rm_effective_schedule_observation`]. One strip is the serial
+/// route. Strips have equal heights except the last, so few rows can make fewer
+/// strips than the pool has workers.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[must_use]
+pub fn m4rm_row_strips_observation() -> Option<usize> {
+    M4RM_ROW_STRIPS.get()
 }
 
 /// Reference Gray-table builder: `table[i]` is the XOR of the rows of `b`,
@@ -259,12 +273,6 @@ enum RowStrips {
     Rayon,
 }
 
-#[cfg(all(test, feature = "parallel"))]
-thread_local! {
-    // Restored by field::matrix::observation_cells.
-    pub(crate) static USED_PARALLEL_ROW_STRIPS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
 #[cfg(feature = "parallel")]
 fn should_use_parallel(
     m4rm: &M4rmSelectors,
@@ -358,11 +366,11 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
         .is_some_and(|words| words <= isize::MAX as usize / size_of::<u64>());
     if transpose_fits && crate::tuning::admit_skinny_output((m, k, n), options, params) {
         let result = a.mul_batched_parity(b, kernel, tuning.bit_matrix());
-        #[cfg(all(test, feature = "parallel"))]
-        USED_PARALLEL_ROW_STRIPS.set(Some(false));
         #[cfg(any(test, feature = "test-support"))]
-        M4RM_EFFECTIVE_SCHEDULE_OBSERVATION
-            .with(|cell| cell.set(M4rmEffectiveScheduleObservation::Parity));
+        {
+            M4RM_ROW_STRIPS.set(Some(1));
+            M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::Parity);
+        }
         return result;
     }
 
@@ -382,8 +390,6 @@ fn multiply_with_row_strips(a: &BitMatrix, b: &BitMatrix, row_strips: RowStrips)
     } else {
         multiply_groups::<false>(a, b, route)
     };
-    #[cfg(all(test, feature = "parallel"))]
-    USED_PARALLEL_ROW_STRIPS.set(Some(parallel));
     #[cfg(any(test, feature = "test-support"))]
     M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::Completed(route));
     result
@@ -476,16 +482,16 @@ pub(crate) mod tests {
         crate::field::matrix::tests::assert_library_wait_preserves(
             || {
                 M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::Parity);
-                USED_PARALLEL_ROW_STRIPS.set(Some(true));
+                M4RM_ROW_STRIPS.set(Some(4));
             },
             || {
                 M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.set(M4rmEffectiveScheduleObservation::None);
-                USED_PARALLEL_ROW_STRIPS.set(Some(false));
+                M4RM_ROW_STRIPS.set(Some(1));
             },
             || {
                 (
                     M4RM_EFFECTIVE_SCHEDULE_OBSERVATION.get(),
-                    USED_PARALLEL_ROW_STRIPS.get(),
+                    M4RM_ROW_STRIPS.get(),
                 )
             },
         );
@@ -650,9 +656,9 @@ pub(crate) mod tests {
             .build()
             .unwrap();
         let product = pool.install(|| {
-            USED_PARALLEL_ROW_STRIPS.set(None);
+            M4RM_ROW_STRIPS.set(None);
             let product = CpuBackend::new().matmul(&a, &b);
-            assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(true));
+            assert_eq!(M4RM_ROW_STRIPS.get(), Some(4));
             product
         });
         assert_eq!(product, multiply(&a, &b));
@@ -668,9 +674,9 @@ pub(crate) mod tests {
         for (m, k, n) in [(128, 8, 64), (512, 8, 128), (1024, 8, 64), (1024, 32, 256)] {
             let a = BitMatrix::random_seeded(m, k, 653);
             let b = BitMatrix::random_seeded(k, n, 654);
-            USED_PARALLEL_ROW_STRIPS.set(None);
+            M4RM_ROW_STRIPS.set(None);
             let product = &a * &b;
-            assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(false), "{m}x{k}x{n}");
+            assert_eq!(M4RM_ROW_STRIPS.get(), Some(1), "{m}x{k}x{n}");
             assert_eq!(product, multiply(&a, &b));
         }
     }
@@ -719,13 +725,14 @@ pub(crate) mod tests {
                 let mut admitted = 0;
                 for (a, b, serial) in &cases {
                     let shape = (a.rows(), a.cols(), b.cols());
-                    USED_PARALLEL_ROW_STRIPS.set(None);
+                    M4RM_ROW_STRIPS.set(None);
                     assert_eq!(&CpuBackend::new().matmul(a, b), serial, "{shape:?}");
-                    let backend = USED_PARALLEL_ROW_STRIPS.replace(None);
+                    let backend = M4RM_ROW_STRIPS.replace(None);
                     assert_eq!(&(a * b), serial, "{shape:?}, {workers} workers");
-                    let operator = USED_PARALLEL_ROW_STRIPS.get();
-                    assert_ne!(operator, Some(true), "{shape:?}, {workers} workers");
-                    admitted += usize::from(backend == Some(true));
+                    let operator = M4RM_ROW_STRIPS.get();
+                    // An empty product starts no strips and records none.
+                    assert!(operator.unwrap_or(1) == 1, "{shape:?}, {workers} workers");
+                    admitted += usize::from(backend > Some(1));
                 }
                 admitted
             });
@@ -740,13 +747,13 @@ pub(crate) mod tests {
         use crate::compute::{ComputeBackend, CpuBackend};
 
         let rhs = BitMatrix::identity(65);
-        for (workers, rows, expected_parallel) in [(1, 65, false), (4, 8, false), (4, 512, true)] {
+        for (workers, rows, strips) in [(1, 65, 1), (4, 8, 1), (4, 512, 4)] {
             let lhs = BitMatrix::random_seeded(rows, 65, 653);
             run_in_dedicated_parallel_pool(workers, || {
                 assert_eq!(CpuBackend::new().matmul(&lhs, &rhs), lhs);
                 assert_eq!(
-                    USED_PARALLEL_ROW_STRIPS.get(),
-                    Some(expected_parallel),
+                    M4RM_ROW_STRIPS.get(),
+                    Some(strips),
                     "{workers} workers, {rows} rows"
                 );
             });
@@ -771,11 +778,36 @@ pub(crate) mod tests {
         let a = BitMatrix::random_seeded(m, k, 653);
         let b = BitMatrix::identity(n);
         crate::compute::field::run_in_dedicated_parallel_pool(4, || {
-            USED_PARALLEL_ROW_STRIPS.set(Some(true));
+            M4RM_ROW_STRIPS.set(None);
             assert_eq!(CpuBackend::new().matmul(&a, &b), a);
-            assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(false));
+            assert_eq!(M4RM_ROW_STRIPS.get(), Some(1));
             assert_eq!(multiply_parallel_for_test(&a, &b), a);
-            assert_eq!(USED_PARALLEL_ROW_STRIPS.get(), Some(true));
+            assert_eq!(M4RM_ROW_STRIPS.get(), Some(4));
+        });
+    }
+
+    /// The observed count is the number of strips made, which equal strip
+    /// heights can keep below the pool size.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn row_strip_observation_counts_the_strips_made() {
+        crate::compute::field::run_in_dedicated_parallel_pool(4, || {
+            for inner in [1, 65] {
+                let b = BitMatrix::random_seeded(inner, 65, 654);
+                for (rows, strips) in [(1, 1), (3, 3), (5, 3), (6, 3), (7, 4), (64, 4)] {
+                    let a = BitMatrix::random_seeded(rows, inner, 653);
+                    reset_m4rm_effective_schedule_observation();
+                    assert_eq!(m4rm_row_strips_observation(), None);
+                    let product = multiply_parallel_for_test(&a, &b);
+                    assert_eq!(
+                        m4rm_row_strips_observation(),
+                        Some(strips),
+                        "{rows}x{inner}"
+                    );
+                    assert_eq!(product, multiply(&a, &b));
+                    assert_eq!(m4rm_row_strips_observation(), Some(1));
+                }
+            }
         });
     }
 

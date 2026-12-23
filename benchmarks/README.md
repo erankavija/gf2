@@ -432,16 +432,39 @@ owned products including output destruction. The ratio divides the two paired
 medians.
 
 Each driver reports the threads whose scheduler run time advanced during the
-timed calls, read from `/proc/self/task/*/schedstat`; gf2 also reports its
-Rayon pool size and whether it was built with `parallel`. The row refuses a gf2
-driver built without `parallel`, a gf2 arm with a pool other than k, an
-`m4ri-openmp` route on other than k threads and any other build on other than
-one. A `parallel` arm whose paired samples ran on fewer than k threads has that
-cell refused with the reason `missing evidence: serial route at pool k`; the
-other arms and cells are still measured. An `observed` arm's active count is
-recorded only, and its label gains the route its paired samples show, serial
-when only the caller ran. The M4RI count is threads started, not threads busy: an OpenMP team
-keeps k threads while `mzd_mul_mp` keeps at most four of them busy.
+timed calls, read from `/proc/self/task/*/schedstat`. gf2 also reports its
+Rayon pool size, whether it was built with `parallel`, and the number of row
+strips the last timed call ran on. The library stores that number in a
+thread-local cell when the strips are done, in builds with `test-support`,
+which every gf2-core benchmark has and the log header and rows name in the gf2
+features. The store is inside the timed call, once per product, and the driver
+reads the cell after the timer stops. An indication put its cost at 0.1 to
+0.4 µs on products of 6 to 12 µs, on weak evidence: few rounds passed the
+control, and code layout may explain it. Orders below 256 would take the count
+from an untimed call.
+
+The gf2 driver calls every product from its main thread, outside the Rayon pool,
+and the log header states this as `gf2_caller`. The time of a parallel product
+therefore includes handing the work to the pool and waiting for it, which a call
+from a pool worker does not pay.
+
+The row refuses a gf2 driver built without `parallel`, a gf2 arm with a pool
+other than k, an `m4ri-openmp` route on other than k threads and any other build
+on other than one. A `parallel` arm with a paired sample on one strip at k above
+one has that cell refused with the reason
+`missing evidence: serial route at pool k`; the other arms and cells are still
+measured. An `observed` arm's strip count is never refused, and its label gains
+the route its paired samples show, serial on one strip.
+
+A gf2 arm on more than one but fewer than k strips is measured like any other.
+Whenever a product ran on n strips with n below k, the sample in the log
+carries the label `n strips on k workers`, and so does the arm's label in the
+cell's JSON row and in the Markdown table that ends the run, with the fewest
+strips of its paired samples. The gf2 active count is recorded only: it covers
+every thread that ran, including a caller waiting outside the pool and pool
+workers that woke without finding work. The M4RI count is threads started, not
+threads busy: an OpenMP team keeps k threads while `mzd_mul_mp` keeps at most
+four of them busy.
 
 One invocation measures every cell, the one-worker cells included. It writes a new append-only log in the stage, headed by the
 host, configuration, executable digests and invocation, and never resumes an
