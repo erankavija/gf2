@@ -1055,6 +1055,11 @@ impl<F: FiniteField> MatrixLike<F> for FieldMatrix<F> {
     }
 
     #[inline]
+    fn stored_row(&self, row: usize) -> Option<&[F]> {
+        Some(&self.as_data_slice()[row * self.cols..][..self.cols])
+    }
+
+    #[inline]
     fn transpose(&self) -> Self {
         FieldMatrix::transpose(self)
     }
@@ -1203,6 +1208,11 @@ impl<F: FiniteField> MatrixLike<F> for MatView<'_, F> {
 
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         (0..self.rows).for_each(|row| leaf(self.row_slice(row)));
+    }
+
+    #[inline]
+    fn stored_row(&self, row: usize) -> Option<&[F]> {
+        Some(self.row_slice(row))
     }
 
     fn transpose(&self) -> FieldMatrix<F> {

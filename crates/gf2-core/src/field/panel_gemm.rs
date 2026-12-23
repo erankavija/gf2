@@ -2225,13 +2225,19 @@ fn gather<F: PanelCarrier, A: MatrixLike<F> + ?Sized>(
     panels: &mut [FieldMatrix<F::Base>],
 ) {
     let (rows, cols) = (view.rows(), view.cols());
+    let mut take = |cell: usize, element: &F| {
+        template.assert_same_field(element);
+        for (i, panel) in panels.iter_mut().enumerate() {
+            panel.as_data_mut_slice()[cell].clone_from(element.coefficient(i));
+        }
+    };
     for r in 0..rows {
-        for c in 0..cols {
-            let element = view.get(r, c);
-            template.assert_same_field(&element);
-            for (i, panel) in panels.iter_mut().enumerate() {
-                panel.as_data_mut_slice()[r * cols + c].clone_from(element.coefficient(i));
+        if let Some(row) = view.stored_row(r) {
+            for (c, element) in row.iter().enumerate() {
+                take(r * cols + c, element);
             }
+        } else {
+            (0..cols).for_each(|c| take(r * cols + c, &view.get(r, c)));
         }
     }
 }
