@@ -319,9 +319,8 @@ fn ple_base_direct<F: FiniteField>(
         let mut pivot_row: Option<usize> = None;
         // Full equality, not `is_zero`: a zero of another field becomes the
         // pivot and panics below.
-        let view = a.as_view();
         for i in rank..m {
-            if view.row_slice(i)[col] != zero {
+            if *a.entry(i, col) != zero {
                 pivot_row = Some(i);
                 break;
             }

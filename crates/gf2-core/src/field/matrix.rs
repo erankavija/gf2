@@ -1288,6 +1288,16 @@ impl<'a, F: FiniteField> MatViewMut<'a, F> {
         self.data[(self.row_offset + r) * self.parent_cols + self.col_offset + c].clone()
     }
 
+    /// The entry that [`get`](Self::get) clones.
+    #[inline]
+    pub(crate) fn entry(&self, r: usize, c: usize) -> &F {
+        assert!(
+            r < self.rows && c < self.cols,
+            "MatViewMut::entry out of bounds"
+        );
+        &self.data[(self.row_offset + r) * self.parent_cols + self.col_offset + c]
+    }
+
     /// Writes `v` at `(r, c)`.
     ///
     /// # Panics
