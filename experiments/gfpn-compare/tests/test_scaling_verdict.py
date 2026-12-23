@@ -68,8 +68,14 @@ SCRATCH = tempfile.TemporaryDirectory()
 JOURNALS = write_journals(Path(SCRATCH.name), synthetic())
 
 
-def reduce(selection=FIXTURE / "selection.json", causes=FIXTURE / "causes.json", journals=JOURNALS):
-    run = subprocess.run([sys.executable, "-B", SCRIPT, "--selection", selection, "--causes", causes,
+UNLISTED = Path(SCRATCH.name) / "unlisted.json"
+UNLISTED.write_text(json.dumps({"scaling": []}))
+
+
+def reduce(selection=FIXTURE / "selection.json", causes=FIXTURE / "causes.json", journals=JOURNALS,
+           both_threads=UNLISTED):
+    listed = ["--both-threads", both_threads] if both_threads else []
+    run = subprocess.run([sys.executable, "-B", SCRIPT, "--selection", selection, "--causes", causes, *listed,
                           *journals], capture_output=True, text=True)
     if run.returncode:
         raise AssertionError(run.stderr)
@@ -215,6 +221,44 @@ class CallingThreads(unittest.TestCase):
 
     def test_older_journals_are_unrecorded(self):
         self.assertEqual({f[1] for f in reduce()["calling-thread"]}, {"unrecorded"})
+
+
+class ListedCells(unittest.TestCase):
+    """A cell listed for both calling threads passes only on two passing readings."""
+
+    CELL = ("7^2", "ple", 1024)
+
+    def verdict(self, pooled, both_threads=None):
+        """The verdict line and counts for a passing main thread and pool-worker ratios by worker count."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, skew in (("held", 0.01), ("repeat", -0.01)):
+                (root / name).mkdir()
+                rows = [(w, arm, ratio * RT[w], sha) for w in RT for arm, ratio, sha in (
+                    ("gf2", 0.5, "gf2"), ("flint", 1.0, "flint"),
+                    *((("gf2-pool-worker", pooled[w], "gf2"),) if w in pooled else ()))]
+                (root / name / "timings.jsonl").write_text("".join(json.dumps(dict(
+                    key=[*self.CELL, w, arm], ns=ns * math.exp(skew * (1 if w == 1 else -1)), sha256=SHA[sha]))
+                    + "\n" for w, arm, ns, sha in rows))
+            selection, causes = root / "selection.json", root / "causes.json"
+            selection.write_text(json.dumps({"digests": {"gf2": "aaaaaaaaaaaa", "flint": "bbbbbbbbbbbb"}}))
+            causes.write_text(json.dumps({"causes": []}))
+            rows = reduce(selection=selection, causes=causes, journals=[root / "held", root / "repeat"],
+                          both_threads=both_threads)
+        return rows["cell"][0][6], {f[0]: int(f[1]) for f in rows["count"] if f[1] != "0"}
+
+    def test_two_passing_readings_pass(self):
+        self.assertEqual(self.verdict({1: 0.5, 2: 0.5, 4: 0.5}), ("pass", {"pass": 1}))
+
+    def test_a_missing_reading_is_incomplete(self):
+        self.assertEqual(self.verdict({}), ("incomplete", {"incomplete": 1}))
+        self.assertEqual(self.verdict({1: 0.5, 2: 0.5}), ("incomplete", {"incomplete": 1}))
+
+    def test_a_failing_pool_worker_decides(self):
+        self.assertEqual(self.verdict({1: 0.5, 2: 2.0, 4: 2.0}), ("fail (time)", {"fail (time)": 1}))
+
+    def test_an_unlisted_cell_needs_one_reading(self):
+        self.assertEqual(self.verdict({}, UNLISTED), ("pass", {"pass": 1}))
 
 
 class Contract(unittest.TestCase):

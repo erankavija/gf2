@@ -295,7 +295,10 @@ adds the arm `gf2-pool-worker` on the cells under `scaling` in the same file.
 Each row of `timings.jsonl` states `calling_thread`. `scaling-verdict.py` reduces the two
 contexts separately against the same references, prefixes the lines of the
 second with `pool-worker-`, and names each cell whose verdicts differ in a
-`threads-disagree` line.
+`threads-disagree` line. A cell under `scaling` counts as `pass` only when both
+contexts pass, and as `incomplete` where a pool-worker reading is absent at one of
+its worker counts. For journals older than the member, `--both-threads` takes a
+file whose `scaling` list is empty.
 
 ### Off-grid fields
 

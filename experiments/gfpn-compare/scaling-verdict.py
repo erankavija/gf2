@@ -23,7 +23,9 @@ reading it replaces). A speedup uses min(n at 1, n at w). The 95 % interval is x
 
 "gf2" calls from the main thread. Where the journals hold "gf2-pool-worker" too, the same reduction
 runs on those readings against the same references, and its lines carry the prefix "pool-worker-". A
-"threads-disagree" line names a cell whose two verdicts differ; the reducer combines neither. The arm
+"threads-disagree" line names a cell whose two verdicts differ. A cell that --both-threads lists passes
+only when both contexts pass: its verdict and count are those of the pool worker where the main thread
+passes, and "incomplete" where a pool-worker reading is absent at one of the worker counts. The arm
 takes the digest of "gf2" unless the selection declares its own. "calling-thread" lines count the
 observations of each arm by recorded thread, "unrecorded" where a journal row does not state it.
 """
@@ -34,10 +36,13 @@ import math
 import sys
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
 EVIDENCE = ("none", "estimate", "evidenced")
 REMEDY = ("none", "filed", "landed")
 Z = 1.96
 POOL_WORKER = "gf2-pool-worker"
+INCOMPLETE = "incomplete"
+VERDICTS = ("pass", "fail (time)", "milestone work", "open", "within")
 
 
 def fail(message):
@@ -239,7 +244,10 @@ def main(argv=None):
     parser.add_argument("journals", nargs="+", type=Path, help="journal directories, held first")
     parser.add_argument("--selection", type=Path, required=True)
     parser.add_argument("--causes", type=Path, required=True)
+    parser.add_argument("--both-threads", type=Path, default=HERE / "both-threads.json",
+                        help="cells that need a passing reading from both calling threads")
     args = parser.parse_args(argv)
+    listed = {listed_cell(name) for name in json.loads(args.both_threads.read_text())["scaling"]}
     selection = json.loads(args.selection.read_text())
     causes = parse_causes(json.loads(args.causes.read_text()))
     _, observations = load_journals(args.journals)
@@ -251,14 +259,30 @@ def main(argv=None):
     threads = collections.Counter((index[-1][4], obs["thread"]) for index, obs in observations.items())
     for (arm, thread), count in sorted(threads.items()):
         print("calling-thread", arm, thread, count, sep="\t")
-    result = report(from_thread(observations, "gf2"), causes, "")
+    main_thread = reduce(from_thread(observations, "gf2"))
+    result = verdicts(*main_thread, causes)
+    pooled = None
+    if any(index[-1][4] == POOL_WORKER for index in observations):
+        pooled = reduce(from_thread(observations, POOL_WORKER))
+    pooled_result = verdicts(*pooled, causes) if pooled else []
+    pooled_verdict = {row[0]: row[4] for row in pooled_result}
+
+    def joint(cell, verdict):
+        if cell not in listed or verdict != "pass":
+            return verdict
+        if cell not in pooled_verdict or main_thread[3][cell, "gf2"] - pooled[3][cell, "gf2"]:
+            return INCOMPLETE
+        return pooled_verdict[cell]
+
+    show(main_thread, [(*row[:4], joint(row[0], row[4]), *row[5:]) for row in result], "")
     for cell in sorted({entry[:3] for entry in causes} - {row[0] for row in result}):
         print(f"scaling-verdict: cause entry for unreduced cell {cell}", file=sys.stderr)
-    if any(index[-1][4] == POOL_WORKER for index in observations):
+    if pooled:
+        show(pooled, pooled_result, "pool-worker-")
         verdict = {row[0]: row[4] for row in result}
-        for cell, _, _, _, pooled, _, _ in report(from_thread(observations, POOL_WORKER), causes, "pool-worker-"):
-            if verdict.get(cell) != pooled:
-                print("threads-disagree", *cell, verdict.get(cell, "-"), pooled, sep="\t")
+        for cell, found in pooled_verdict.items():
+            if verdict.get(cell) != found:
+                print("threads-disagree", *cell, verdict.get(cell, "-"), found, sep="\t")
     for journal, key, reason, replacement in excluded:
         print("excluded", journal, *key, reason, replacement, sep="\t")
     for journal, key, found, declared in mismatched:
@@ -266,10 +290,14 @@ def main(argv=None):
     return 0
 
 
-def report(observations, causes, prefix):
-    """Reduce one calling thread's readings and print them with `prefix` on each tag."""
-    points, mean, reference, workers, spreads = reduce(observations)
-    result = verdicts(points, mean, reference, workers, spreads, causes)
+def listed_cell(name):
+    field, op, shape = name.split("/")
+    return field, op, int(shape.split("-")[0].removeprefix("n"))
+
+
+def show(reduction, result, prefix):
+    """Print one calling thread's result with `prefix` on each tag."""
+    spreads = reduction[4]
     for group, (sl, ss, nl, ns) in sorted(spreads.items()):
         print(f"{prefix}spread", "/".join(group), nl, fmt(sl), ns, fmt(ss), sep="\t")
     for cell, ref, _, _, _, _, rows in result:
@@ -283,9 +311,8 @@ def report(observations, causes, prefix):
         print(f"{prefix}cell", *cell, ref, time, points_below, verdict,
               "transferred" if transferred else "-", sep="\t")
     counts = collections.Counter(v[4].split(";")[0] for v in result)
-    for verdict in ("pass", "fail (time)", "milestone work", "open", "within"):
+    for verdict in (*VERDICTS, *((INCOMPLETE,) if counts[INCOMPLETE] else ())):
         print(f"{prefix}count", verdict, counts.get(verdict, 0), sep="\t")
-    return result
 
 
 if __name__ == "__main__":
