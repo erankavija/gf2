@@ -299,8 +299,14 @@ pub(super) trait PowerCoordinates<F> {
         self.permitted_tables(&self.permit(0)?)
     }
     fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32>;
+    /// The logarithms of `values`, or `None` when one belongs to another
+    /// field. The caller states in `shared` that all values share a handle,
+    /// and the first then decides for all.
     #[cfg(not(verify_lean))]
-    fn logs(&self, tables: &PackedPowers, values: &[F]) -> Option<Vec<u32>> {
+    fn logs(&self, tables: &PackedPowers, values: &[F], shared: bool) -> Option<Vec<u32>>
+    where
+        F: FiniteField,
+    {
         fn collect<F>(values: &[F], log: impl Fn(&F) -> Option<u32>) -> Option<Vec<u32>> {
             // Mapping the exact-length slice fills the allocation in a single pass.
             let mut compatible = true;
@@ -316,6 +322,17 @@ pub(super) trait PowerCoordinates<F> {
             compatible.then_some(logs)
         }
         let codec = self.presentation();
+        if F::zero_hint().is_none() && shared {
+            codec.encode_u16_unchecked(values.first()?)?;
+            let codes = values
+                .iter()
+                .map(|v| codec.encode_u16_same_field_unchecked(v));
+            return Some(if let Some(direct) = tables.direct_logs() {
+                codes.map(|c| u32::from(direct[usize::from(c)])).collect()
+            } else {
+                codes.map(|c| tables.log(c)).collect()
+            });
+        }
         if let Some(direct) = tables.direct_logs() {
             collect(values, |v| {
                 Some(u32::from(
@@ -478,7 +495,7 @@ mod tests {
                 assert_eq!(tables.direct_logs().is_some(), direct);
                 let zero = one.zero_like();
                 let values = [zero, one, zero, one + one];
-                let batch = codec.logs(&tables, &values).unwrap();
+                let batch = codec.logs(&tables, &values, false).unwrap();
                 for (value, log) in values.iter().zip(batch) {
                     assert_eq!(codec.log(&tables, value), Some(log));
                 }

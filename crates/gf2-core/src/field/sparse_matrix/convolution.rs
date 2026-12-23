@@ -138,10 +138,16 @@ impl FlatPacking {
 }
 
 impl<F: FiniteField> SparseFieldMatrix<F> {
-    pub(super) fn convolution_product(&self, rhs: &[F], width: usize) -> Option<FieldVec<F>> {
+    /// The caller states in `shared` that all of `rhs` shares a handle.
+    pub(super) fn convolution_product(
+        &self,
+        rhs: &[F],
+        width: usize,
+        shared: bool,
+    ) -> Option<FieldVec<F>> {
         let (codec, permit) = self.convolution_permit()?;
         crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| self
-            .convolve(codec, permit, rhs, width))
+            .convolve(codec, permit, rhs, width, shared))
     }
 
     /// Packs the entries where forward products convolve.
@@ -206,6 +212,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         permit: TablePermit,
         rhs: &[F],
         width: usize,
+        shared: bool,
     ) -> Option<FieldVec<F>> {
         let retained = self.products.get().and_then(|p| p.convolution.get());
         if matches!(retained, Some(None)) {
@@ -214,7 +221,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         // An operand holding another field's entry declines here, before the
         // matrix retains a packing that its product cannot use.
         let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
-        let packed_rhs = geometry.pack(rhs, |v, digits| codec.encode(v, digits))?;
+        let packed_rhs = if F::zero_hint().is_none() && shared {
+            codec.encode(rhs.first()?, &mut [0; WORD_BITS][..codec.degree()])?;
+            geometry.pack(rhs, |v, digits| {
+                codec.encode_same_field_unchecked(v, digits);
+                Some(())
+            })?
+        } else {
+            geometry.pack(rhs, |v, digits| codec.encode(v, digits))?
+        };
         let packing = self.convolution_packing(&codec, geometry, permit)?;
         let witness = &self.values[0];
         let decode = |digits: &[u64]| {

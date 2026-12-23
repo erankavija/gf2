@@ -117,6 +117,9 @@ pub struct SparseFieldMatrix<F: FiniteField> {
     /// Declared preparation, which route selection reads in place of the
     /// state of `products`.
     prepared: bool,
+    /// Whether all `values` share a handle, determined by the first product
+    /// over a runtime field.
+    one_handle: std::sync::OnceLock<bool>,
     products: std::sync::OnceLock<std::sync::Arc<MatrixProducts>>,
 }
 
@@ -129,6 +132,7 @@ impl<F: FiniteField> Clone for SparseFieldMatrix<F> {
             col_idx: self.col_idx.clone(),
             values: clone_slice(&self.values, 0),
             prepared: self.prepared,
+            one_handle: self.one_handle.clone(),
             products: self.products.clone(),
         }
     }
@@ -271,29 +275,12 @@ pub(crate) fn visit_csr_dense_participants<'a, F>(
 }
 
 /// Resolves all left entries and precisely the dense right rows used by the CSR.
-pub(crate) fn csr_dense_witness<'a, F: FiniteField>(
+fn csr_dense_witness<'a, F: FiniteField>(
     values: &'a [F],
     columns: &[usize],
     rhs: &'a [F],
     width: usize,
 ) -> Option<&'a F> {
-    if F::zero_hint().is_some() {
-        return None;
-    }
-    let (&first, true) = (columns.first()?, width != 0) else {
-        return mixed_slices([values]);
-    };
-    // Operands of one handle each are settled by one entry of either.
-    let right = &rhs[first * width];
-    let mut uniform = one_handle(&values[0], values);
-    if uniform {
-        visit_csr_dense_participants(&[], columns, rhs, width, |v| {
-            uniform &= right.shares_handle(v);
-        });
-    }
-    if uniform {
-        return mixed_witness([&values[0], right]);
-    }
     let mut witness = PolicyWitness::new();
     // A run of entries that share a handle reads its policy once.
     let mut last: Option<&F> = None;
@@ -306,29 +293,21 @@ pub(crate) fn csr_dense_witness<'a, F: FiniteField>(
     witness.mixed()
 }
 
-/// [`mixed_witness`] over two operands, each settled by its first entry when
-/// it carries one handle.
-fn mixed_operands<'a, F: FiniteField, L, R>(
-    left: impl Fn() -> L,
-    right: impl Fn() -> R,
-) -> Option<&'a F>
-where
-    L: Iterator<Item = &'a F>,
-    R: Iterator<Item = &'a F>,
-{
-    fn uniform<'a, F: FiniteField>(mut entries: impl Iterator<Item = &'a F>) -> Option<&'a F> {
-        let first = entries.next()?;
-        entries.all(|v| first.shares_handle(v)).then_some(first)
-    }
-    if F::zero_hint().is_some() {
-        return None;
-    }
-    if let Some(left) = uniform(left()) {
-        if let Some(right) = uniform(right()) {
-            return mixed_witness([left, right]);
-        }
-    }
-    mixed_witness(left().chain(right()))
+/// The policies of a sparse matrix and a dense right operand.
+struct Resolved<'a, F> {
+    /// The witness to rebind the participating entries to, when they differ.
+    winner: Option<&'a F>,
+    /// Whether the right operand carries one handle, so that its first entry
+    /// decides the field of all.
+    shared: bool,
+}
+
+impl<F> Resolved<'_, F> {
+    /// Nothing to resolve, as over a compile-time field.
+    const UNIFORM: Self = Self {
+        winner: None,
+        shared: false,
+    };
 }
 
 /// Returns a field zero from the first element of `from_values`, else from
@@ -777,21 +756,23 @@ pub(crate) mod log_products {
             &self,
             x: &FieldVec<F>,
             transpose: bool,
+            shared: bool,
         ) -> Option<FieldVec<F>> {
             let witness = self.log_witness()?;
             with_coordinates!(coordinates(witness)?, |codec| self
-                .table_product_with(x, transpose, codec))
+                .table_product_with(x, transpose, shared, codec))
         }
 
         fn table_product_with(
             &self,
             x: &FieldVec<F>,
             transpose: bool,
+            shared: bool,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldVec<F>> {
             let matrix = self.matrix_logs(&codec, &codec.permit(0)?)?;
             let tables = &matrix.tables;
-            let rhs = codec.logs(tables, x.as_slice())?;
+            let rhs = codec.logs(tables, x.as_slice(), shared)?;
             if !transpose
                 && !general_sparse_decode_forced()
                 && (F::zero_hint().is_some()
@@ -974,19 +955,24 @@ pub(crate) mod log_products {
             ))
         }
 
-        pub(super) fn table_matmat(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
+        pub(super) fn table_matmat(
+            &self,
+            b: &FieldMatrix<F>,
+            shared: bool,
+        ) -> Option<FieldMatrix<F>> {
             with_coordinates!(coordinates(self.log_witness()?)?, |codec| self
-                .table_matmat_with(b, codec))
+                .table_matmat_with(b, shared, codec))
         }
 
         fn table_matmat_with(
             &self,
             b: &FieldMatrix<F>,
+            shared: bool,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldMatrix<F>> {
             let matrix = self.matrix_logs(&codec, &codec.permit(0)?)?;
             let tables = &matrix.tables;
-            let rhs = codec.logs(tables, b.as_data_slice())?;
+            let rhs = codec.logs(tables, b.as_data_slice(), shared)?;
             let width = b.cols();
             let witness = &self.values[0];
             // A static carrier degree makes packed-lane extraction constant shifts.
@@ -1051,7 +1037,7 @@ pub(crate) mod log_products {
         let matrix = SparseFieldMatrix::<Fp<3>>::identity(2);
         assert!(Fp::<3>::zero().presentation_coordinates().is_some());
         assert!(matrix
-            .table_product(&FieldVec::from(vec![Fp::<3>::one(); 2]), false)
+            .table_product(&FieldVec::from(vec![Fp::<3>::one(); 2]), false, false)
             .is_none());
     }
 
@@ -1523,8 +1509,8 @@ pub(crate) mod log_products {
                     let [mut a, mut b] = column_times_row(&one, rows);
                     assert!(!table_taken(routes, &a, &b), "cold logs");
                     let _ = (
-                        a.table_product(&FieldVec::from(vec![one]), false),
-                        b.table_product(&FieldVec::from(vec![one, one]), false),
+                        a.table_product(&FieldVec::from(vec![one]), false, false),
+                        b.table_product(&FieldVec::from(vec![one, one]), false, false),
                     );
                     assert!([&a, &b].iter().all(|m| m.cached_logs().is_some()));
                     assert!(!table_taken(routes, &a, &b), "warm logs");
@@ -1573,6 +1559,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     pub fn zeros(rows: usize, cols: usize) -> Self {
         Self {
             prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows,
             cols,
@@ -1728,6 +1715,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         Self {
             prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows,
             cols,
@@ -1763,6 +1751,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
         Self {
             prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows,
             cols,
@@ -1864,6 +1853,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let values: Vec<F> = (0..n).map(|_| F::one()).collect();
         Self {
             prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows: n,
             cols: n,
@@ -1897,6 +1887,36 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return flat.packing.report();
         }
         (SparseProductPacking::Native, 0)
+    }
+
+    /// Whether all stored entries share a handle. The entries never change, so
+    /// one scan serves every product of this matrix.
+    fn values_share_handle(&self) -> bool {
+        *self.one_handle.get_or_init(|| {
+            let first = self.values.first();
+            first.is_none_or(|first| one_handle(first, &self.values))
+        })
+    }
+
+    /// Resolves this matrix with the dense entries `rhs`. Operands of one
+    /// handle each are settled by one entry of either. Others are settled by
+    /// `participants`, the [`mixed_witness`] of the entries that take part.
+    fn resolve_dense<'a>(
+        &'a self,
+        rhs: &'a [F],
+        participants: impl FnOnce() -> Option<&'a F>,
+    ) -> Resolved<'a, F> {
+        let (None, Some(left), Some(right)) = (F::zero_hint(), self.values.first(), rhs.first())
+        else {
+            return Resolved::UNIFORM;
+        };
+        let shared = one_handle(right, rhs);
+        let winner = if shared && self.values_share_handle() {
+            mixed_witness([left, right])
+        } else {
+            participants()
+        };
+        Resolved { winner, shared }
     }
 
     /// Whether sparse products may treat the logarithms as already paid for.
@@ -1968,6 +1988,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             col_idx: self.col_idx.clone(),
             values: map(&self.values),
             prepared: self.prepared,
+            one_handle: Default::default(),
             products: Default::default(),
         }
     }
@@ -1984,6 +2005,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             col_idx: self.col_idx,
             values: map(self.values),
             prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
         }
     }
@@ -2053,15 +2075,20 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let tabled = false;
         #[cfg(not(verify_lean))]
         let tabled = F::zero_hint().is_none() && self.has_table_presentation();
+        let resolve = || {
+            self.resolve_dense(rhs, || {
+                csr_dense_witness(&self.values, &self.col_idx, rhs, 1)
+            })
+        };
         // The policies of all participating entries precede any table access.
-        let mut winner = tabled
-            .then(|| csr_dense_witness(&self.values, &self.col_idx, rhs, 1))
-            .flatten();
+        let Resolved { mut winner, shared } = if tabled { resolve() } else { Resolved::UNIFORM };
+        #[cfg(verify_lean)]
+        let _ = shared;
         #[cfg(not(verify_lean))]
         if winner.is_none() {
             let product = self
-                .table_product(x, false)
-                .or_else(|| self.convolution_product(rhs, 1));
+                .table_product(x, false, shared)
+                .or_else(|| self.convolution_product(rhs, 1, shared));
             if let Some(product) = product {
                 return product;
             }
@@ -2072,7 +2099,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             || !F::try_simd_spmv(&self.row_ptr, &self.col_idx, &self.values, rhs, &mut y)
         {
             if !tabled {
-                winner = csr_dense_witness(&self.values, &self.col_idx, rhs, 1);
+                winner = resolve().winner;
             }
             if let Some(winner) = winner {
                 let zero = winner.zero_like();
@@ -2132,14 +2159,14 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             let rows = self.row_ptr.windows(2).zip(x.as_slice());
             rows.filter_map(|(bounds, xr)| (bounds[0] != bounds[1]).then_some(xr))
         };
-        // Whole operands of one policy need no pass over the participants.
-        let winner = mixed_slices([self.values.as_slice(), x.as_slice()])
-            .and_then(|_| mixed_operands(|| self.values.iter(), participating_rhs));
-        if let Some(winner) = winner {
+        let resolved = self.resolve_dense(x.as_slice(), || {
+            mixed_witness(self.values.iter().chain(participating_rhs()))
+        });
+        if let Some(winner) = resolved.winner {
             return self.transpose_product(x, winner, |v| v.rebind_like(winner));
         }
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.table_product(x, true) {
+        if let Some(product) = self.table_product(x, true, resolved.shared) {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
@@ -2188,8 +2215,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// layout fuses lane reduction with coefficient construction. Other
     /// layouts use general decoding.
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
-    /// A runtime field resolves its resource policy over the rows of `B` that
-    /// `A` indexes. For two or more columns it marks them in a scratch bitset
+    /// A runtime field settles its resource policy by one entry of each operand
+    /// when each operand shares one handle: `A` is scanned by its first product
+    /// and `B` by every product. Otherwise it resolves the rows of `B` that `A`
+    /// indexes, and for two or more columns it marks them in a scratch bitset
     /// of one bit per row of `B`.
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         self.matmat_dispatch(Routes::AUTOMATIC, b)
@@ -2233,15 +2262,21 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let tabled = false;
         #[cfg(not(verify_lean))]
         let tabled = F::zero_hint().is_none() && self.has_table_presentation();
-        let resolve = || csr_dense_witness(&self.values, &self.col_idx, rhs, out_cols);
+        let resolve = || {
+            self.resolve_dense(rhs, || {
+                csr_dense_witness(&self.values, &self.col_idx, rhs, out_cols)
+            })
+        };
         // The policies of all participating entries precede any table access.
-        let winner = tabled.then(resolve).flatten();
+        let Resolved { winner, shared } = if tabled { resolve() } else { Resolved::UNIFORM };
+        #[cfg(verify_lean)]
+        let _ = shared;
         #[cfg(not(verify_lean))]
         if winner.is_none() {
-            if let Some(product) = self.table_matmat(b) {
+            if let Some(product) = self.table_matmat(b, shared) {
                 return product;
             }
-            if let Some(product) = self.convolution_product(rhs, out_cols) {
+            if let Some(product) = self.convolution_product(rhs, out_cols, shared) {
                 return FieldMatrix::from_raw_parts(self.rows, out_cols, product);
             }
         }
@@ -2269,7 +2304,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 &mut out,
             ) {
             out.into()
-        } else if let Some(winner) = winner.or_else(|| (!tabled).then(resolve).flatten()) {
+        } else if let Some(winner) = winner.or_else(|| (!tabled).then(resolve)?.winner) {
             self.matmat_rows(rhs, out_cols, winner.zero_like(), out, |v| {
                 v.rebind_like(winner)
             })
@@ -2377,9 +2412,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// stored entries of the distinct operands plus q − 1, disregarding
     /// [prepared](Self::prepare_resources) operands. Carrier arithmetic is
     /// the final fallback.
-    /// A runtime field resolves its resource policy over the rows of `other`
-    /// that `self` indexes, marking them in a scratch bitset of one bit per
-    /// row of `other`.
+    /// A runtime field settles its resource policy by one entry of each operand
+    /// when each operand shares one handle, which its first product determines.
+    /// Otherwise it resolves the rows of `other` that `self` indexes, marking
+    /// them in a scratch bitset of one bit per row of `other`.
     pub fn matmul(&self, other: &Self) -> Self {
         self.matmul_dispatch(other, Routes::AUTOMATIC)
     }
@@ -2456,7 +2492,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             indexed_rows(&self.col_idx, other.rows)
                 .flat_map(|k| &other.values[other.row_ptr[k]..other.row_ptr[k + 1]])
         };
-        mixed_operands(left, right)
+        if self.values_share_handle() && other.values_share_handle() {
+            // Without a participating pair the product is empty either way.
+            return mixed_witness([&self.values[0], &other.values[0]]);
+        }
+        mixed_witness(left().chain(right()))
     }
 
     fn matmul_generic(&self, other: &Self) -> Self {
@@ -2601,6 +2641,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if m == 0 || n == 0 {
             return Self {
                 prepared: false,
+                one_handle: Default::default(),
                 products: Default::default(),
                 rows: m,
                 cols: n,
@@ -2937,6 +2978,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
         Self {
             prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows: m,
             cols: n,
@@ -3080,6 +3122,7 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
         }
         SparseFieldMatrix {
             prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows: self.rows,
             cols: self.cols,

@@ -126,6 +126,29 @@ pub trait PresentationCoordinates<F> {
         index_from_digits(self, value)
     }
 
+    /// [`encode_u16_unchecked`](Self::encode_u16_unchecked) for a value that
+    /// the caller knows to belong to this presentation, normally because it
+    /// shares the handle of a value that encoded.
+    ///
+    /// # Panics
+    /// May panic or produce an unspecified index for a foreign value or when
+    /// the order exceeds 2¹⁶.
+    #[doc(hidden)]
+    #[inline]
+    fn encode_u16_same_field_unchecked(&self, value: &F) -> u16 {
+        self.encode_u16_unchecked(value)
+            .expect("the value belongs to this presentation")
+    }
+
+    /// [`encode`](Self::encode) under the contract of
+    /// [`encode_u16_same_field_unchecked`](Self::encode_u16_same_field_unchecked).
+    #[doc(hidden)]
+    #[inline]
+    fn encode_same_field_unchecked(&self, value: &F, digits: &mut [u64]) {
+        self.encode(value, digits)
+            .expect("the value belongs to this presentation");
+    }
+
     /// The storage of the packed powers of a runtime presentation, normally in
     /// the parameters its elements share. The table then lives as long as the
     /// slot. A presentation fixed by its type needs none, since the process
@@ -348,6 +371,25 @@ where
     }
 
     #[inline]
+    fn encode_u16_same_field_unchecked(&self, value: &F) -> u16 {
+        (0..value.relative_degree()).rev().fold(0, |code, i| {
+            let digit = self
+                .base
+                .encode_u16_same_field_unchecked(value.coefficient(i));
+            code * self.base_radix + u32::from(digit)
+        }) as u16
+    }
+
+    #[inline]
+    fn encode_same_field_unchecked(&self, value: &F, digits: &mut [u64]) {
+        assert_eq!(digits.len(), self.degree());
+        for (i, chunk) in digits.chunks_exact_mut(self.base.degree()).enumerate() {
+            self.base
+                .encode_same_field_unchecked(value.coefficient(i), chunk);
+        }
+    }
+
+    #[inline]
     fn decode(&self, value: &mut F, digits: &[u64]) {
         assert_eq!(digits.len(), self.degree());
         for (i, chunk) in digits.chunks_exact(self.base.degree()).enumerate() {
@@ -479,6 +521,18 @@ impl<F: super::FieldIdentity, C: PresentationCoordinates<F>> PresentationCoordin
             return codec.encode_u16_unchecked(value);
         }
         index_from_digits(self, value)
+    }
+    fn encode_u16_same_field_unchecked(&self, value: &F) -> u16 {
+        if let Some(codec) = &self.direct {
+            return codec.encode_u16_same_field_unchecked(value);
+        }
+        index_from_digits(self, value).expect("the value belongs to this presentation")
+    }
+    fn encode_same_field_unchecked(&self, value: &F, digits: &mut [u64]) {
+        if let Some(codec) = &self.direct {
+            return codec.encode_same_field_unchecked(value, digits);
+        }
+        write_identity_digits(value, digits);
     }
     fn decode(&self, value: &mut F, digits: &[u64]) {
         if let Some(codec) = &self.direct {
