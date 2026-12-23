@@ -539,9 +539,10 @@ PRIME_ELIMINATIONS = [
     for n in orders for budget in ("one-core", "core-set")]
 # Single cells over fields that the lists above do not pair with the operation.
 SINGLE_CELLS = [
-    dense_row(op, *field, shape, salt=PRODUCT_SALT).replace("one-core", budget)
+    dense_row(op, *field, shape, salt=RHS_SALT if op == "solve" else PRODUCT_SALT).replace("one-core", budget)
     for op, field, shapes, budgets in (
         ("trtrm", M31, (64,), ("one-core",)),
+        ("solve", M31, (64, 256), ("one-core",)),
         ("trsm-upper", M31, (64, "128x128x64", "1024x1024x64"), ("one-core",)),
         ("trsm-upper", ("65521", "Fp<65521>"), (64, "128x128x64", "1024x1024x64"), ("one-core",)),
         ("sparse-matmat", RUNTIME, ("64x64x64", "256x256x256"), ("one-core",)),
