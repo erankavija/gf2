@@ -390,11 +390,12 @@ impl<const P: u64, M: crate::field::resources::ResourceMarker> PrimeGemmField
 /// for tests and comparisons, bypassing automatic scalar selection as in
 /// [`gemm`]. `F` is [`Fp<P, M>`](crate::gfp::Fp): the report follows the
 /// dispatch of the field's resource marker, so a
-/// [`Prohibited`](crate::field::resources::Prohibited) field reports the route
-/// without table kernels and [`Prepared`](crate::field::resources::Prepared)
-/// agrees with the ordinary field. The portable integer block is reported as
-/// deferred. [`crate::field::matrix::observe_gemm`] under `test-support`
-/// records the executed route of a product for comparison.
+/// [`Prohibited`](crate::field::resources::Prohibited) field of a prime up to
+/// 251 reports no byte-lane or byte-panel route and
+/// [`Prepared`](crate::field::resources::Prepared) agrees with the ordinary
+/// field. The portable integer block is reported as deferred.
+/// [`crate::field::matrix::observe_gemm`] under `test-support` records the
+/// executed route of a product for comparison.
 ///
 /// | Prime band | Default route on a supported host |
 /// |---|---|

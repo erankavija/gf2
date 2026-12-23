@@ -96,8 +96,10 @@ pub(crate) use prime::SmallPrimeTables;
 /// for publication; later reads take no lock.
 ///
 /// Prohibit declines these routes even after another value published the
-/// table, taking the routes that need none and inverting pivots by
-/// exponentiation. Other primes have no optional tables.
+/// table and inverts pivots by exponentiation. Matrix products over a prime
+/// up to 251 leave the byte lanes, and a batch of them runs one task per
+/// product. This includes 3, 5 and 17, whose byte products need no lookup.
+/// Other primes have no optional tables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResourcePolicy {
     /// Build the tables selected by the default route on first use.
