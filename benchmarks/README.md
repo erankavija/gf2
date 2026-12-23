@@ -323,7 +323,8 @@ PYTHONPATH="$tools" python3 -B -c 'import sys; from pathlib import Path; from d3
 drop_test_support(Path(sys.argv[1]))' "$dense_tree"
 (cd "$dense_tree" && CARGO_TARGET_DIR="$dense_tree/target" python3 -B experiments/common/timed_build.py \
     -p gf2-core --bench fieldmatrix_dense)
-dense_exe=$(find "$dense_tree/target/release/deps" -name 'fieldmatrix_dense-*' -type f -executable)
+dense_record=$(find "$dense_tree/target" -name 'fieldmatrix_dense-*.build.json')
+dense_exe=${dense_record%.build.json}
 bash benchmarks/stage-reference-window.sh "$GF2_RECT_STAGE" "$rust_exe" "$dense_exe"
 rm -rf "$dense_tree"
 image=$(cat "$GF2_RECT_STAGE/image-id.txt")
