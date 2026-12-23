@@ -692,16 +692,27 @@ fn nested_tower() {
     composite_policy::<Prohibit>();
     composite_policy::<Ordinary>();
     composite_policy::<Prepare>();
-    let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
     std::thread::spawn(|| Fp::<7>::one().prepare_resources())
         .join()
         .unwrap();
-    let expected = tower_product::<Prohibit>(&pool);
-    assert_eq!(tower_product::<Ordinary>(&pool), expected);
-    assert_eq!(tower_product::<Prepare>(&pool), expected);
-    tower_sparse::<Prohibit>(&pool);
-    tower_sparse::<Ordinary>(&pool);
-    tower_sparse::<Prepare>(&pool);
+    let mut expected = None;
+    for threads in [1, 2, 4] {
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        for product in [
+            tower_product::<Prohibit>,
+            tower_product::<Ordinary>,
+            tower_product::<Prepare>,
+        ] {
+            let product = product(&pool);
+            assert_eq!(&product, expected.get_or_insert_with(|| product.clone()));
+        }
+        tower_sparse::<Prohibit>(&pool);
+        tower_sparse::<Ordinary>(&pool);
+        tower_sparse::<Prepare>(&pool);
+    }
 }
 
 /// `None` accepts a family without tables and rejects each kind of table
