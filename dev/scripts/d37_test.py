@@ -2106,8 +2106,8 @@ def dense_release(source):
     Returns and prints a digest of each guard cell's result: every unit row,
     and every operation and field the witness lists. `check_inverse` judges
     each triangular inverse against the clean triangle; a wrong one it
-    tolerates has the digest None. A pair cell must give the result of the
-    cell whose operands share one field handle.
+    tolerates has the digest None. A pair or mixed cell must give the result of
+    the cell whose operands share one field handle.
     """
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
                 else build.locate(d37.Dense, timed_build.artifacts(
@@ -2171,8 +2171,9 @@ def dense_release(source):
         test.assertTrue(any(map(int, output.split())), cell)
         test.assertEqual(output, run(binary, "--d37", "result", "--from-pool", "--dense-cell",
                                      *cell.split()), cell)
-        if "-pair" in cell:
-            test.assertEqual(output, result(cell.replace("-pair", "")), cell)
+        shared = cell.replace("-pair", "").replace("-mixed", "")
+        if shared != cell:
+            test.assertEqual(output, result(shared), cell)
         digests[cell] = None if cell in wrong else hashlib.sha256(output.encode()).hexdigest()[:16]
         print(cell, digests[cell] or "wrong inverse")
     operations = {op for op, _ in kinds}
@@ -2195,7 +2196,8 @@ def dense_release(source):
             run(dense, "--d37", mode, "--dense-cell", "minpoly-low", "7", order, "--seed", seed, status=status)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
     for operation, field in (("sparse-matvec", "quotient-7"), ("sparse-rref", "runtime-7"), ("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
-                             ("dot", "runtime-0x1002d-pair")):
+                             ("dot", "runtime-0x1002d-pair"), ("dot", "runtime-0x11d-mixed"),
+                             ("sparse-matvec", "runtime-0x1002d-mixed")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
     for operation, field, shape in (("fgemm", "7", "4x5x6"), ("charpoly", "2", "4x5x6"), ("pluq", "2", "4"),
                                     ("sparse-matmat", "quotient-49", "4x5x6"), ("trsm-upper", "byte-0x11d", "4x5x6"), ("operator", "2", "4x5"), ("operator", "2", "4x5x4097")):

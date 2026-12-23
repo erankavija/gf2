@@ -13,7 +13,9 @@
 //! `--d37 result` in place of a call count prints the result of one call.
 //! `--from-pool` after the call count makes the calls from a pool worker.
 //! In a `runtime-…-pair` cell the second operand belongs to a separately
-//! constructed equal field.
+//! constructed equal field. In a `runtime-…-mixed` cell the entries of the
+//! second operand alternate between the handle of the first operand and that of
+//! a separately constructed equal field.
 //! `quotient-49` and `quotient-961` are GF(7^2) and GF(31^2) as compile-time
 //! quotients, in the presentations of `experiments/gfpn-compare`.
 //! `runtime-49` and `runtime-961` are the same fields as runtime quotients by
@@ -214,7 +216,8 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::Scale, "scale", None, RUNTIME),
     (Operation::SimdDot, "simd-dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
     (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT),
-        &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "quotient-49", "quotient-961"]),
+        &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "runtime-0x11d-mixed",
+            "quotient-49", "quotient-961"]),
     (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT), QUOTIENT),
     (Operation::SparseRref(3), "sparse-rref", None, &["prime", "runtime-49", "runtime-961"]),
     (Operation::SparseRref(6), "sparse-rref-six", None, &["prime"]),
@@ -309,6 +312,17 @@ impl Operation {
     fn second_operand(self) -> Option<u64> {
         self.entry().2
     }
+}
+
+/// Which handles of one runtime field the operands of a cell carry.
+#[derive(Clone, Copy, PartialEq)]
+enum Handles {
+    /// All entries share one handle.
+    Shared,
+    /// The second operand carries a separately constructed handle.
+    Pair,
+    /// Neighbouring entries of the second operand carry different handles.
+    Mixed,
 }
 
 struct Cell<'a> {
@@ -1430,24 +1444,34 @@ impl Cell<'_> {
         )
     }
 
-    fn runtime_extension(&self, modulus: u64, pair: bool) -> ExitCode {
+    fn runtime_extension(&self, modulus: u64, handles: Handles) -> ExitCode {
         let degree = modulus.ilog2();
         let first = Gf2mField::new(degree as usize, modulus);
-        let second = if pair {
-            Gf2mField::new(degree as usize, modulus)
-        } else {
+        let second = if handles == Handles::Shared {
             first.clone()
+        } else {
+            Gf2mField::new(degree as usize, modulus)
         };
         let mask = (1 << degree) - 1;
         let fill = |rows, cols, mut seed| {
             // The seed tells the operands apart.
-            let field = if seed == self.seed { &first } else { &second };
+            let fields = if seed == self.seed {
+                [&first, &first]
+            } else if handles == Handles::Mixed {
+                [&first, &second]
+            } else {
+                [&second, &second]
+            };
             let entries = (0..rows * cols)
-                .map(|_| field.element(splitmix64(&mut seed) & mask))
+                .map(|i| fields[i % 2].element(splitmix64(&mut seed) & mask))
                 .collect();
             FieldMatrix::from_row_major(rows, cols, entries)
         };
-        let suffix = if pair { " pair" } else { "" };
+        let suffix = match handles {
+            Handles::Shared => "",
+            Handles::Pair => " pair",
+            Handles::Mixed => " mixed",
+        };
         let carrier = format!("Gf2mField<{modulus:#x}>{suffix}");
         let residue = |v: Gf2mElement| v.value();
         if self.operation == Operation::SimdDot {
@@ -1640,9 +1664,10 @@ fn run(args: Vec<String>) -> ExitCode {
     }
     let carrier = field.split_once('-');
     let modulus = carrier.map_or(field.as_str(), |(_, modulus)| modulus);
-    let (modulus, pair) = match modulus.strip_suffix("-pair") {
-        Some(modulus) => (modulus, true),
-        None => (modulus, false),
+    let (modulus, handles) = match modulus.rsplit_once('-') {
+        Some((modulus, "pair")) => (modulus, Handles::Pair),
+        Some((modulus, "mixed")) => (modulus, Handles::Mixed),
+        _ => (modulus, Handles::Shared),
     };
     let binary = modulus.strip_prefix("0x");
     let smoke = mode == "--dense-smoke";
@@ -1708,7 +1733,7 @@ fn run(args: Vec<String>) -> ExitCode {
     }
     if let Some((carrier, _)) = carrier {
         return match (carrier, modulus) {
-            ("runtime", _) => cell.runtime_extension(modulus, pair),
+            ("runtime", _) => cell.runtime_extension(modulus, handles),
             (_, 0x25) => cell.byte_extension::<BinaryModulus<5, 0x5>>("GF(2^5)"),
             _ => cell.byte_extension::<Poly11d>("GF(2^8)"),
         };
