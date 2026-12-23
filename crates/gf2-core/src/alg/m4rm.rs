@@ -307,8 +307,9 @@ impl Caller {
 /// The candidate is the most strips `n`, up to one per worker, that each cover
 /// their own table builds: a strip's output traffic, a read and a write of each
 /// row per table group, is at least the bytes of the tables it builds. Direct
-/// row XOR builds no tables, and each strip initializes at least an L2 of
-/// output.
+/// row XOR, the route of a single inner column, builds no tables, and each strip
+/// initializes at least an L2 of output. The hand-over condition applies to it
+/// as well.
 ///
 /// The product takes those strips if the lookup work that leaves the caller
 /// exceeds the hand-over, `W * (n - 1) / n > h * workers * L1d`. `W` is one read
