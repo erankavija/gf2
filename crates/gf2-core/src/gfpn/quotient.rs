@@ -612,6 +612,8 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 thread_local! {
     // Restored by field::matrix::observation_cells.
     pub(crate) static POLICY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static HANDLE_COMPARISONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// An element of a runtime polynomial quotient field.
@@ -1031,6 +1033,8 @@ impl<F: FieldIdentity> FiniteField for QuotientElement<F> {
 
     #[inline]
     fn shares_handle(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        HANDLE_COMPARISONS.set(HANDLE_COMPARISONS.get() + 1);
         Arc::ptr_eq(&self.params, &other.params)
     }
 

@@ -21,7 +21,7 @@ use crate::field::{
 };
 use crate::gf2m::Gf2mElement;
 use crate::gfp::Fp;
-use crate::gfpn::quotient::POLICY_READS;
+use crate::gfpn::quotient::{HANDLE_COMPARISONS, POLICY_READS};
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement};
 use crate::reference::{Routes, SparseProduct, TowerPresentation};
 use crate::tuning::{self, CoreSelectors, CoreTuning};
@@ -538,6 +538,48 @@ fn uniform_operands() {
     }
 }
 
+/// One stored entry of a stricter descriptor, last in written order, resolves
+/// a product with a dense operand of one descriptor. The entries are scanned
+/// by the first product only, so a second product is observed as well.
+fn mixed_stored_entry() {
+    const N: usize = 27;
+    let [prohibit, ordinary] = [
+        RuntimeBinary::one::<Prohibit>(),
+        RuntimeBinary::one::<Ordinary>(),
+    ];
+    ordinary.prepare_resources();
+    let uniform = sparse(&ordinary, N);
+    let mut entries: Vec<_> = (0..N)
+        .flat_map(|r| uniform.row_iter(r).map(move |(c, v)| (r, c, v.clone())))
+        .collect();
+    let last = entries.last_mut().unwrap();
+    last.2 = last.2.rebind_like(&prohibit);
+    let a = SparseFieldMatrix::from_triplets(N, N, entries);
+    let b = block(&ordinary, N, 3);
+    let x: FieldVec<_> = b.as_data_slice()[..N].to_vec().into();
+    let expected = [
+        uniform.matvec(&x),
+        uniform.matvec_transpose(&x),
+        uniform.matmat(&b).as_data_slice().to_vec().into(),
+    ];
+    for call in ["first", "second"] {
+        take_table_observations();
+        let products = [
+            a.matvec(&x),
+            a.matvec_transpose(&x),
+            a.matmat(&b).as_data_slice().to_vec().into(),
+        ];
+        let counts = take_table_observations();
+        assert_eq!(counts, TableObservations::default(), "{call}");
+        assert_eq!(products, expected, "{call}");
+        let mut values = products.iter().flat_map(|p| p.as_slice());
+        assert!(
+            values.all(|v| v.resource_policy() == ResourcePolicy::Prohibit),
+            "{call}"
+        );
+    }
+}
+
 /// Stored entries that take no part in a product neither admit nor exclude a
 /// table, and the result carries the descriptor of those that do.
 fn idle_entries() {
@@ -817,6 +859,21 @@ fn foreign_operands() {
                 assert!(std::panic::catch_unwind(product).is_err(), "{context}");
                 assert_eq!(take_table_observations()[Convolution].build, 0, "{context}");
             }
+            // An operand of one foreign handle is refused by its first entry.
+            for width in [1, 3] {
+                let b = block(&foreign, 28, width);
+                let x: FieldVec<_> = b.as_data_slice()[..28].to_vec().into();
+                let y: FieldVec<_> = b.as_data_slice()[..27].to_vec().into();
+                let products: [&dyn Fn(); 3] =
+                    [&|| drop(a.matmat(&b)), &|| drop(a.matvec(&x)), &|| {
+                        drop(a.matvec_transpose(&y))
+                    }];
+                for (i, product) in products.into_iter().enumerate() {
+                    let product = std::panic::AssertUnwindSafe(product);
+                    assert!(std::panic::catch_unwind(product).is_err(), "product {i}");
+                }
+                assert_eq!(take_table_observations()[Convolution].build, 0);
+            }
             // The first operand that can be encoded packs the matrix once.
             for first in [true, false] {
                 let _ = a.matmat(&block(&one, 28, 3));
@@ -836,49 +893,93 @@ fn foreign_operands() {
 
 type Twin = QuotientElement<Fp<3>>;
 
-/// The policies that `operation` reads for operands of order `n` over two
-/// separately constructed descriptors of one field.
-fn policy_reads(
-    operation: impl Fn(&SparseFieldMatrix<Twin>, &FieldMatrix<Twin>, &SparseFieldMatrix<Twin>),
-    n: usize,
-) -> usize {
-    let [left, right] = [0; 2].map(|_| {
-        let mut a = sparse(&runtime_quintic::<Ordinary>(), n);
+type TwinProduct = fn(&SparseFieldMatrix<Twin>, &FieldMatrix<Twin>, &SparseFieldMatrix<Twin>);
+
+/// The policy reads and handle comparisons of a repeated `product` with
+/// operands of order `n` over the descriptors of `ones`.
+fn scans(product: TwinProduct, ones: [&Twin; 2], n: usize) -> [usize; 2] {
+    let [left, right] = ones.map(|one| {
+        let mut a = sparse(one, n);
         a.prepare_resources();
         a
     });
     let dense = right.to_dense();
+    product(&left, &dense, &right);
     POLICY_READS.take();
-    operation(&left, &dense, &right);
-    POLICY_READS.take()
+    HANDLE_COMPARISONS.take();
+    product(&left, &dense, &right);
+    [POLICY_READS.take(), HANDLE_COMPARISONS.take()]
 }
 
-/// Equal descriptors settle each operand by handle and the pair by one
-/// policy comparison, so the policy reads are independent of the size.
-fn sparse_scan_cost() {
-    type Product = fn(&SparseFieldMatrix<Twin>, &FieldMatrix<Twin>, &SparseFieldMatrix<Twin>);
-    let products: [(&str, Product); 4] = [
-        ("matvec", |a, b, _| {
-            drop(a.matvec(&b.row(0).to_vec().into()))
-        }),
-        ("transpose", |a, b, _| {
-            drop(a.matvec_transpose(&b.row(0).to_vec().into()))
-        }),
-        ("matmat", |a, b, _| drop(a.matmat(b))),
-        ("matmul", |a, _, b| drop(a.matmul(b))),
-    ];
-    for (name, product) in products {
+/// A product of order `n` compares the handle of each of its `scanned(n)`
+/// entries once. Beside that, the number of comparisons and of policy reads
+/// is independent of `n`, for operands of one descriptor and of two.
+/// `arithmetic(n)` elementwise products read both policies themselves when
+/// their operands carry two descriptors.
+fn assert_scan_cost(
+    name: &str,
+    scanned: fn(usize) -> usize,
+    arithmetic: fn(usize) -> usize,
+    product: TwinProduct,
+) {
+    let twins = [0; 2].map(|_| runtime_quintic::<Ordinary>());
+    for right in 0..2 {
+        let [small, large] = [27, 81].map(|n| {
+            let [policies, handles] = scans(product, [&twins[0], &twins[right]], n);
+            let policies = policies as isize - (2 * right * arithmetic(n)) as isize;
+            [policies, handles as isize - scanned(n) as isize]
+        });
+        let context = format!("{name}, {} descriptors", right + 1);
         assert_eq!(
-            policy_reads(product, 27),
-            policy_reads(product, 81),
-            "{name}"
+            small, large,
+            "{context}: policy reads and extra comparisons"
+        );
+        assert!(
+            small.iter().all(|c| (0..=4).contains(c)),
+            "{context}: {small:?}"
         );
     }
+}
+
+/// The stored entries of a sparse operand are compared by its first product
+/// only, so a repeated one scans the dense operand alone.
+fn sparse_scan_cost() {
+    let check = |name: &str, scanned, product| assert_scan_cost(name, scanned, |_| 0, product);
+    check(
+        "matvec",
+        |n| n,
+        |a, b, _| drop(a.matvec(&b.row(0).to_vec().into())),
+    );
+    check(
+        "transpose",
+        |n| n,
+        |a, b, _| drop(a.matvec_transpose(&b.row(0).to_vec().into())),
+    );
+    check("matmat", |n| n * n, |a, b, _| drop(a.matmat(b)));
+    check("matmul", |_| 0, |a, _, b| drop(a.matmul(b)));
+}
+
+/// A dense product scans each operand once.
+fn dense_scan_cost() {
+    assert_scan_cost(
+        "matvec",
+        |n| n * n + n,
+        |n| n * n,
+        |a, b, _| drop(a.to_dense().matvec(&b.row(0).to_vec().into())),
+    );
+    assert_scan_cost(
+        "gemm",
+        |n| 2 * n * n,
+        |_| 0,
+        |a, b, _| drop(gemm(&a.to_dense(), b)),
+    );
 }
 
 support::fresh_tuning_test!(
     matrix_sparse_scan_cost,
     { sparse_scan_cost() },
+    matrix_dense_scan_cost,
+    { dense_scan_cost() },
     matrix_logs_static,
     { forward_policies::<Quotient>() },
     matrix_logs_runtime,
@@ -901,6 +1002,8 @@ support::fresh_tuning_test!(
     { mixed_descriptors() },
     matrix_uniform_operands,
     { uniform_operands() },
+    matrix_mixed_stored_entry,
+    { mixed_stored_entry() },
     matrix_idle_entries,
     { idle_entries() },
     matrix_logs_nested,
