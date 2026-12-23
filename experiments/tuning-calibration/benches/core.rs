@@ -18,7 +18,6 @@ use gf2_core::compute::field::{
     last_effective_soa_chunk, reset_last_effective_soa_chunk, run_in_dedicated_parallel_pool,
 };
 use gf2_core::compute::field::{soa_parallel_route, SoaParallelRoute};
-use gf2_core::field::inverse::{inv_route, InvRoute};
 use gf2_core::field::matrix::{
     gemm_axpy_route, run_gemm_axpy_dispatch_for_test, FieldMatrix, GemmAxpyRoute,
 };
@@ -208,13 +207,13 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 29;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 28;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 216;
+const EXPECTED_GRID_ARM_CELLS: usize = 198;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_PROBE_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS;
@@ -242,10 +241,6 @@ const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
     (
         CalibratedField::DenseInverseM4riMinDim,
         &[("unit_lower", 0x400), ("unit_upper", 0x401)],
-    ),
-    (
-        CalibratedField::DenseInverseBlockedMinDim,
-        &[("unit_lower", 0x500), ("unit_upper", 0x501)],
     ),
     (
         CalibratedField::TrsmBlockedMinDim,
@@ -321,7 +316,6 @@ enum CalibratedField {
     DivRemFastMinLen,
     SubproductMinLen,
     DenseInverseM4riMinDim,
-    DenseInverseBlockedMinDim,
     TrsmBlockedMinDim,
     PlePanelBaseMaxCols,
     PleBlockedBackSubMinDim,
@@ -331,13 +325,12 @@ enum CalibratedField {
 }
 
 impl CalibratedField {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 11] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
         Self::SubproductMinLen,
         Self::DenseInverseM4riMinDim,
-        Self::DenseInverseBlockedMinDim,
         Self::TrsmBlockedMinDim,
         Self::PlePanelBaseMaxCols,
         Self::PleBlockedBackSubMinDim,
@@ -355,7 +348,6 @@ impl CalibratedField {
             Self::DivRemFastMinLen => 3,
             Self::SubproductMinLen => 4,
             Self::DenseInverseM4riMinDim => 9,
-            Self::DenseInverseBlockedMinDim => 10,
             Self::TrsmBlockedMinDim => 11,
             Self::PlePanelBaseMaxCols => 12,
             Self::PleBlockedBackSubMinDim => 13,
@@ -371,7 +363,7 @@ impl CalibratedField {
             | Self::KaratsubaMaxOutLen
             | Self::DivRemFastMinLen
             | Self::SubproductMinLen => "polynomial",
-            Self::DenseInverseM4riMinDim | Self::DenseInverseBlockedMinDim => "dense_inverse",
+            Self::DenseInverseM4riMinDim => "dense_inverse",
             Self::TrsmBlockedMinDim | Self::TriangularBaseCaseMaxDim => "triangular",
             Self::PlePanelBaseMaxCols
             | Self::PleBlockedBackSubMinDim
@@ -426,7 +418,6 @@ impl CalibratedField {
             Self::DivRemFastMinLen => profile.polynomial().div_rem_fast_min_len(),
             Self::SubproductMinLen => profile.polynomial().subproduct_min_len(),
             Self::DenseInverseM4riMinDim => profile.dense_inverse().m4ri_min_dim(),
-            Self::DenseInverseBlockedMinDim => profile.dense_inverse().blocked_min_dim(),
             Self::TrsmBlockedMinDim => profile.triangular().trsm_blocked_min_dim(),
             Self::PlePanelBaseMaxCols => profile.ple().panel_base_max_cols(),
             Self::PleBlockedBackSubMinDim => profile.ple().blocked_back_sub_min_dim(),
@@ -443,7 +434,6 @@ impl CalibratedField {
             Self::DivRemFastMinLen => "div_rem",
             Self::SubproductMinLen => "eval_batch",
             Self::DenseInverseM4riMinDim => "scalar",
-            Self::DenseInverseBlockedMinDim => "scalar_ple",
             Self::TrsmBlockedMinDim => "recursive",
             Self::PlePanelBaseMaxCols => "panel_base",
             Self::PleBlockedBackSubMinDim => "scalar",
@@ -460,7 +450,6 @@ impl CalibratedField {
             Self::DivRemFastMinLen => "div_rem_fast",
             Self::SubproductMinLen => "subproduct_auto",
             Self::DenseInverseM4riMinDim => "m4ri",
-            Self::DenseInverseBlockedMinDim => "blocked_panelized",
             Self::TrsmBlockedMinDim => "blocked",
             Self::PlePanelBaseMaxCols => "sub_panel_recursion",
             Self::PleBlockedBackSubMinDim => "blocked",
@@ -499,7 +488,6 @@ impl CalibratedField {
             Self::DivRemFastMinLen => "divisor length",
             Self::SubproductMinLen => "coefficients = points",
             Self::DenseInverseM4riMinDim
-            | Self::DenseInverseBlockedMinDim
             | Self::TrsmBlockedMinDim
             | Self::PlePanelBaseMaxCols
             | Self::PleBlockedBackSubMinDim
@@ -537,7 +525,6 @@ impl CalibratedField {
             Self::SubproductMinLen => {
                 vec![128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192]
             }
-            Self::DenseInverseBlockedMinDim => vec![2, 4, 8, 15, 16, 17, 32, 64, 128],
             Self::TrsmBlockedMinDim => vec![8, 16, 32, 63, 64, 65, 96, 128, 256],
             Self::PlePanelBaseMaxCols => vec![16, 32, 64, 96, 127, 128, 129, 160, 256],
             Self::PleBlockedBackSubMinDim => {
@@ -564,7 +551,6 @@ impl fmt::Display for CalibratedField {
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
             Self::DenseInverseM4riMinDim => "m4ri_min_dim",
-            Self::DenseInverseBlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
             Self::PlePanelBaseMaxCols => "panel_base_max_cols",
             Self::PleBlockedBackSubMinDim => "blocked_back_sub_min_dim",
@@ -1203,7 +1189,6 @@ impl ExtConfig for CubicBeta3 {
 /// Exact eight-bank fixture for one fresh child.
 enum FollowOnFixture {
     BitInverse(Vec<BitMatrix>),
-    FieldInverse(Vec<FieldMatrix<Fp251>>),
     Trsm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
     PlePanel(Vec<FieldMatrix<Fp251>>),
     PleBackSub(Vec<FieldMatrix<Fp251>>),
@@ -1441,18 +1426,6 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
                 .map(|bank| bit_lu_fixture(size, field, bank))
                 .collect(),
         ),
-        CalibratedField::DenseInverseBlockedMinDim => FollowOnFixture::FieldInverse(
-            banks
-                .map(|bank| {
-                    let (l, u) = field_lu_parts(
-                        size,
-                        bank_seed(field, size, 0x500, bank),
-                        bank_seed(field, size, 0x501, bank),
-                    );
-                    scalar_field_matmul(&l, &u)
-                })
-                .collect(),
-        ),
         CalibratedField::TrsmBlockedMinDim => FollowOnFixture::Trsm(
             banks
                 .map(|bank| {
@@ -1626,9 +1599,7 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
             b"gf2-calibration-unary-bit-banks-v1",
             banks.iter().map(digest_bit_matrix),
         ),
-        FollowOnFixture::FieldInverse(banks)
-        | FollowOnFixture::PlePanel(banks)
-        | FollowOnFixture::PleBackSub(banks) => digest_tuple(
+        FollowOnFixture::PlePanel(banks) | FollowOnFixture::PleBackSub(banks) => digest_tuple(
             b"gf2-calibration-unary-fp251-banks-v1",
             banks.iter().map(digest_field_matrix),
         ),
@@ -1654,7 +1625,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
 fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String> {
     Ok(match field {
         CalibratedField::DenseInverseM4riMinDim
-        | CalibratedField::DenseInverseBlockedMinDim
         | CalibratedField::PlePanelBaseMaxCols
         | CalibratedField::PleBlockedBackSubMinDim
         | CalibratedField::PleScalarBaseMaxCols => format!("{size}x{size}"),
@@ -1689,7 +1659,7 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
         | CalibratedField::SubproductMinLen => {
             ("production_dispatch".to_owned(), "not_required".to_owned())
         }
-        CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
+        CalibratedField::DenseInverseM4riMinDim => {
             ("not_required".to_owned(), "not_required".to_owned())
         }
         CalibratedField::TrsmBlockedMinDim => (
@@ -1876,20 +1846,6 @@ fn execute_follow_on(
                 return Err("GF(2) inverse failed A*A^-1=I".to_owned());
             }
             digest_bit_matrix(&result)
-        }
-        (CalibratedField::DenseInverseBlockedMinDim, FollowOnFixture::FieldInverse(banks)) => {
-            observation.observed_route = match inv_route(spec.size) {
-                InvRoute::ScalarPle => "scalar_ple",
-                InvRoute::BlockedPanelized => "blocked_panelized",
-            }
-            .to_owned();
-            let result = banks[bank]
-                .inv()
-                .ok_or("generated Fp251 matrix is singular")?;
-            if scalar_field_matmul(&banks[bank], &result) != FieldMatrix::identity(spec.size) {
-                return Err("Fp251 inverse failed A*A^-1=I".to_owned());
-            }
-            digest_field_matrix(&result)
         }
         (CalibratedField::TrsmBlockedMinDim, FollowOnFixture::Trsm(banks)) => {
             let whole_gemm_available = <Fp251 as FiniteField>::gemm_capability(
@@ -2236,13 +2192,6 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
                 banks[bank]
                     .inv()
                     .expect("preflight proved GF(2) fixture invertible"),
-            );
-        }
-        (CalibratedField::DenseInverseBlockedMinDim, FollowOnFixture::FieldInverse(banks)) => {
-            black_box(
-                banks[bank]
-                    .inv()
-                    .expect("preflight proved Fp251 fixture invertible"),
             );
         }
         (CalibratedField::TrsmBlockedMinDim, FollowOnFixture::Trsm(banks)) => {
@@ -2599,21 +2548,10 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
             .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new("polynomial", "subproduct_min_len", value));
         }
-        CalibratedField::DenseInverseM4riMinDim | CalibratedField::DenseInverseBlockedMinDim => {
+        CalibratedField::DenseInverseM4riMinDim => {
             let value = forced(spec.size + 1, spec.size);
-            let p = &selectors.dense_inverse;
-            let (m4ri, blocked) = if spec.field == CalibratedField::DenseInverseM4riMinDim {
-                (value, p.blocked_min_dim())
-            } else {
-                (p.m4ri_min_dim(), value)
-            };
-            selectors.dense_inverse =
-                DenseInverseSelectors::try_new(m4ri, blocked).map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new(
-                "dense_inverse",
-                &spec.field.to_string(),
-                value,
-            ));
+            selectors.dense_inverse = DenseInverseSelectors::new(value);
+            values.push(ForcedValue::new("dense_inverse", "m4ri_min_dim", value));
         }
         CalibratedField::TrsmBlockedMinDim => {
             let value = forced(spec.size + 1, spec.size);
@@ -3732,7 +3670,6 @@ struct SelectedValues {
     div_rem_fast_min_len: usize,
     subproduct_min_len: usize,
     dense_inverse_m4ri_min_dim: usize,
-    dense_inverse_blocked_min_dim: usize,
     trsm_blocked_min_dim: usize,
     ple_panel_base_max_cols: usize,
     ple_blocked_back_sub_min_dim: usize,
@@ -3758,7 +3695,6 @@ impl SelectedValues {
             div_rem_fast_min_len: value_of(CalibratedField::DivRemFastMinLen),
             subproduct_min_len: value_of(CalibratedField::SubproductMinLen),
             dense_inverse_m4ri_min_dim: value_of(CalibratedField::DenseInverseM4riMinDim),
-            dense_inverse_blocked_min_dim: value_of(CalibratedField::DenseInverseBlockedMinDim),
             trsm_blocked_min_dim: value_of(CalibratedField::TrsmBlockedMinDim),
             ple_panel_base_max_cols: value_of(CalibratedField::PlePanelBaseMaxCols),
             ple_blocked_back_sub_min_dim: value_of(CalibratedField::PleBlockedBackSubMinDim),
@@ -3802,11 +3738,7 @@ fn build_profile(
     let soa_batch = SoaBatchSelectors::try_new(conservative.soa_batch().parallel_chunk_len())
         .map_err(|error| error.to_string())?;
 
-    let dense_inverse = DenseInverseSelectors::try_new(
-        selected.dense_inverse_m4ri_min_dim,
-        selected.dense_inverse_blocked_min_dim,
-    )
-    .map_err(|error| error.to_string())?;
+    let dense_inverse = DenseInverseSelectors::new(selected.dense_inverse_m4ri_min_dim);
     let triangular = TriangularSelectors::try_new(
         selected.trsm_blocked_min_dim,
         conservative.triangular().trsm_panel_rows(),
@@ -4431,7 +4363,6 @@ mod tests {
         div_rem_fast_min_len: 44,
         subproduct_min_len: 55,
         dense_inverse_m4ri_min_dim: 8,
-        dense_inverse_blocked_min_dim: 16,
         trsm_blocked_min_dim: 64,
         ple_panel_base_max_cols: 128,
         ple_blocked_back_sub_min_dim: 128,
@@ -4867,19 +4798,6 @@ mod tests {
     }
 
     #[test]
-    fn a_family_scoped_removal_leaves_a_similarly_named_field_of_another_family() {
-        let profile = profile_from(&DISTINCT);
-        let document = calibrated_document(
-            &profile,
-            &[CalibratedField::DenseInverseBlockedMinDim.schema_field()],
-        )
-        .unwrap();
-        let stated = schema_fields(&document).unwrap();
-        assert!(!stated.contains(&CalibratedField::DenseInverseBlockedMinDim.schema_field()));
-        assert!(stated.contains(&CalibratedField::TrsmBlockedMinDim.schema_field()));
-    }
-
-    #[test]
     fn a_measured_field_is_never_omitted() {
         let points = vec![point(16, 100.0, 50.0, 0.01)];
         let sweep = FieldSweep {
@@ -5006,11 +4924,6 @@ mod tests {
             &[1, 2, 4, 7, 8, 9, 16, 32, 64],
         ),
         (
-            CalibratedField::DenseInverseBlockedMinDim,
-            SweepVariant::Standard,
-            &[2, 4, 8, 15, 16, 17, 32, 64, 128],
-        ),
-        (
             CalibratedField::TrsmBlockedMinDim,
             SweepVariant::Standard,
             &[8, 16, 32, 63, 64, 65, 96, 128, 256],
@@ -5084,7 +4997,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_350_000);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_237_500);
     }
 
     #[allow(dead_code)]
@@ -5121,9 +5034,6 @@ mod tests {
             }
             CalibratedField::DenseInverseM4riMinDim => {
                 vec![ForcedValue::new("dense_inverse", "m4ri_min_dim", lower)]
-            }
-            CalibratedField::DenseInverseBlockedMinDim => {
-                vec![ForcedValue::new("dense_inverse", "blocked_min_dim", lower)]
             }
             CalibratedField::TrsmBlockedMinDim => vec![
                 ForcedValue::new("triangular", "trsm_blocked_min_dim", lower),
@@ -5218,7 +5128,6 @@ mod tests {
     #[test]
     fn field_matrix_forcing_and_codec_are_exact_at_every_grid_arm() {
         assert_forcing_and_codec(&[
-            CalibratedField::DenseInverseBlockedMinDim,
             CalibratedField::TrsmBlockedMinDim,
             CalibratedField::PlePanelBaseMaxCols,
             CalibratedField::PleBlockedBackSubMinDim,
@@ -5453,8 +5362,6 @@ mod tests {
 
                 dense_inverse_m4ri_min_dim: CalibratedField::DenseInverseM4riMinDim
                     .conservative_default(),
-                dense_inverse_blocked_min_dim: CalibratedField::DenseInverseBlockedMinDim
-                    .conservative_default(),
                 trsm_blocked_min_dim: CalibratedField::TrsmBlockedMinDim.conservative_default(),
                 ple_panel_base_max_cols: CalibratedField::PlePanelBaseMaxCols
                     .conservative_default(),
@@ -5558,7 +5465,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 9, 10, 11, 12, 13, 14, 29, 30]
+            [1, 2, 3, 4, 9, 11, 12, 13, 14, 29, 30]
         );
         for (field, size, role, expected) in [
             (
@@ -5614,9 +5521,6 @@ mod tests {
         match field {
             CalibratedField::DenseInverseM4riMinDim => {
                 &[("unit_lower", 0x400), ("unit_upper", 0x401)]
-            }
-            CalibratedField::DenseInverseBlockedMinDim => {
-                &[("unit_lower", 0x500), ("unit_upper", 0x501)]
             }
             CalibratedField::TrsmBlockedMinDim => {
                 &[("unit_lower", 0x600), ("unit_upper", 0x601), ("rhs", 0x602)]
@@ -6362,7 +6266,6 @@ mod tests {
         fresh_pair_division: DivRemFastMinLen,
         fresh_pair_evaluation: SubproductMinLen,
         fresh_pair_bit_inverse: DenseInverseM4riMinDim,
-        fresh_pair_field_inverse: DenseInverseBlockedMinDim,
         fresh_pair_trsm: TrsmBlockedMinDim,
         fresh_pair_ple_panel: PlePanelBaseMaxCols,
         fresh_pair_back_sub: PleBlockedBackSubMinDim,
@@ -6510,8 +6413,8 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 345;
-    const CORE_FIELDS: usize = 18;
+    const CORE_CELLS: usize = 327;
+    const CORE_FIELDS: usize = 17;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize =

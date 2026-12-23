@@ -101,7 +101,9 @@ pub enum PivotWindow {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DenseInverse {
     /// Follow ordinary dispatch: solve on the identity, or keep the factors
-    /// of an admitted prime field in f64 panels.
+    /// of an admitted prime field in f64 panels. Against the other route it
+    /// needs the same leading number of products and inverts one pivot per
+    /// row instead of one per cell of a leaf.
     #[default]
     Automatic,
     /// Invert both triangular factors and multiply the inverses.

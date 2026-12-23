@@ -300,8 +300,6 @@ pub enum ProfileField {
     ParallelMinWorkerBytes,
     /// The M4RI inversion dimension threshold.
     M4riMinDim,
-    /// The blocked inversion dimension threshold.
-    BlockedMinDim,
     /// The blocked triangular-solve dimension threshold.
     TrsmBlockedMinDim,
     /// The blocked triangular-solve panel-row extent.
@@ -367,7 +365,6 @@ impl ProfileField {
             Self::RowBlock => "row_block",
             Self::ParallelMinWorkerBytes => "parallel_min_worker_bytes",
             Self::M4riMinDim => "m4ri_min_dim",
-            Self::BlockedMinDim => "blocked_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
             Self::TrsmPanelRows => "trsm_panel_rows",
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
@@ -808,38 +805,17 @@ impl M4rmSelectors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DenseInverseSelectors {
     m4ri_min_dim: usize,
-    blocked_min_dim: usize,
 }
 
 impl DenseInverseSelectors {
-    /// Builds a validated dense-inverse selector family.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when `blocked_min_dim` is
-    /// zero because blocked inversion requires a positive dimension.
-    pub fn try_new(m4ri_min_dim: usize, blocked_min_dim: usize) -> Result<Self, ProfileError> {
-        if blocked_min_dim == 0 {
-            return Err(out_of_range(
-                ProfileFamily::DenseInverse,
-                ProfileField::BlockedMinDim,
-                blocked_min_dim as u64,
-            ));
-        }
-        Ok(Self {
-            m4ri_min_dim,
-            blocked_min_dim,
-        })
+    /// Builds a dense-inverse selector family.
+    pub const fn new(m4ri_min_dim: usize) -> Self {
+        Self { m4ri_min_dim }
     }
 
     /// Returns the minimum dimension for M4RI inversion.
     pub fn m4ri_min_dim(&self) -> usize {
         self.m4ri_min_dim
-    }
-
-    /// Returns the minimum dimension for blocked inversion.
-    pub fn blocked_min_dim(&self) -> usize {
-        self.blocked_min_dim
     }
 }
 
@@ -1787,7 +1763,6 @@ impl CoreSelectors {
         },
         dense_inverse: DenseInverseSelectors {
             m4ri_min_dim: crate::alg::gauss::INVERT_M4RI_THRESHOLD,
-            blocked_min_dim: crate::field::inverse::BLOCKED_INVERT_THRESHOLD,
         },
         triangular: TriangularSelectors {
             trsm_blocked_min_dim: crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE,
@@ -2036,6 +2011,7 @@ impl CorePresence {
             & !((1 << 1)
                 | (1 << 2)
                 | (1 << 4)
+                | (1 << 14)
                 | (1 << 23)
                 | (1 << 24)
                 | (1 << 26)
@@ -2311,21 +2287,14 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         )
         .map_err(core_section_error)?
         .with_parallel_min_worker_bytes(parallel_min_worker_bytes);
-        let dense_inverse = DenseInverseSelectors::try_new(
+        let dense_inverse = DenseInverseSelectors::new(
             section_optional(dense_inverse.m4ri_min_dim)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
                     .selectors
                     .dense_inverse
                     .m4ri_min_dim,
             ),
-            section_optional(dense_inverse.blocked_min_dim)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .dense_inverse
-                    .blocked_min_dim,
-            ),
-        )
-        .map_err(core_section_error)?;
+        );
         let triangular = TriangularSelectors::try_new(
             section_optional(triangular.trsm_blocked_min_dim)?.unwrap_or(
                 CoreTuning::CONSERVATIVE
@@ -2653,7 +2622,7 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
     family!(
         dense_inverse,
         1 << 4,
-        [m4ri_min_dim => 1 << 13, blocked_min_dim => 1 << 14]
+        [m4ri_min_dim => 1 << 13]
     );
     family!(
         triangular,
@@ -2803,7 +2772,6 @@ fn encode_core_body(
         1 << 4,
         [
             "m4ri_min_dim" => 1 << 13 => selectors.dense_inverse.m4ri_min_dim,
-            "blocked_min_dim" => 1 << 14 => selectors.dense_inverse.blocked_min_dim,
         ]
     );
     family!(
@@ -3077,7 +3045,6 @@ struct JsonM4rm {
 #[serde(default, deny_unknown_fields)]
 struct JsonDenseInverse {
     m4ri_min_dim: Present<usize>,
-    blocked_min_dim: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

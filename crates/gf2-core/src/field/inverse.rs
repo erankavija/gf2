@@ -29,31 +29,6 @@ use crate::field::Ple;
 use crate::reference::{DenseInverse, Routes};
 use crate::tuning;
 
-/// Conservative default for `dense_inverse.blocked_min_dim()`, consumed
-/// by [`crate::tuning::CoreTuning::CONSERVATIVE`].
-pub(crate) const BLOCKED_INVERT_THRESHOLD: usize = 16;
-
-/// The selected arm of the [`FieldMatrix::inv`] dispatcher.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InvRoute {
-    /// Use the scalar-pivot PLE + `trtri` + `trtrm` driver.
-    ScalarPle,
-    /// Solve the triangular factors against the identity.
-    BlockedPanelized,
-}
-
-/// Reports the [`FieldMatrix::inv`] arm for a matrix of dimension `n`.
-///
-/// Every order takes the blocked path. Both paths factor once and need the
-/// same leading number of products. The blocked path inverts one pivot per row
-/// and updates whole rows, while the triangular inverses of the scalar path
-/// invert a pivot for every cell of a leaf and sum down columns.
-/// [`DenseInverse::TriangularFactors`] forces the scalar path for one call.
-#[must_use]
-pub fn inv_route(_n: usize) -> InvRoute {
-    InvRoute::BlockedPanelized
-}
-
 /// Solves the two triangular systems after full-rank PLE and RHS permutation.
 fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     choice: Routes,
@@ -1559,10 +1534,9 @@ mod tests {
     }
 
     #[test]
-    fn every_order_takes_the_blocked_inverse_and_matches_the_factor_product() {
+    fn inverse_matches_the_factor_product_at_small_orders() {
         fn check<F: FiniteField>(matrix: impl Fn(usize) -> FieldMatrix<F>) {
             for n in [1, 2, 7, 8, 9, 12, 15, 16, 17, 40, 63, 64, 65] {
-                assert_eq!(inv_route(n), InvRoute::BlockedPanelized);
                 let a = matrix(n);
                 let inverse = a.inv();
                 assert_eq!(inverse, inv_reference_dumas_pernet(&a), "order {n}");
