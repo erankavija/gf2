@@ -4,7 +4,9 @@
 //! [`crate::field::matrix`]. A dimension at or below the active
 //! `triangular.base_case_max_dim()` takes the field's triangular-leaf hook,
 //! or a direct loop where the field declines. Quartic binary byte solves
-//! size the default leaf from the private caches and byte kernel width. The blocked solves
+//! size the default leaf from the private caches and byte kernel width. With one
+//! right-hand side over a runtime binary field, the default loop is direct at
+//! every dimension. An installed base size overrides both. The blocked solves
 //! [`trsm_upper_blocked`] and [`trsm_lower_blocked`] follow
 //! `@/citation/Higham2002` §14.1.
 //!
@@ -111,7 +113,8 @@ pub enum TriangularRoute {
 /// `TRI_BASE_MAX_DIM_DEFAULT`. Quartic binary solves with a byte kernel resolve
 /// their default leaf from the matrix shape and host caches at the solve entry.
 /// A solve or product with one right-hand side over a runtime binary field of
-/// one-word elements is direct at every dimension.
+/// one-word elements is direct at every dimension unless an installed profile
+/// sets the field.
 #[must_use]
 pub fn triangular_route(m: usize) -> TriangularRoute {
     triangular_route_resolved(tuning::active().triangular().base_case_max_dim(), m)
@@ -309,7 +312,8 @@ fn mixed_parts<'a, F: FiniteField, const N: usize>(
 /// shapes fit and the field has table-free word sums, which compare the handles
 /// of their operands while reading them. Such a pass over all entries needs no
 /// policy scan, provided `solve` reads no table and declines entries of several
-/// handles. `admits` declines before any entry of `b` is read.
+/// handles. `admits` declines before any entry of `b` is read. An installed base
+/// size below the order declines as well, which leaves the recursion to it.
 #[inline]
 fn try_column<F: FiniteField>(
     a: &MatView<'_, F>,
@@ -323,6 +327,10 @@ fn try_column<F: FiniteField>(
     }
     let first = &a.row_slice(0)[0];
     if !first.product_resolves_policy() || !admits(first) {
+        return false;
+    }
+    let section = tuning::active();
+    if m > section.triangular().base_case_max_dim() && section.has_triangular_base_override() {
         return false;
     }
     super::ple::EliminationWorkspace::<F>::with(|w, _| {
