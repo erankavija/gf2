@@ -160,7 +160,7 @@ const OPERATIONS: &[Entry] = &[
     (Operation::Charpoly, "charpoly", None, &["prime", "2"]),
     (Operation::Minpoly, "minpoly", None, &["prime", "2"]),
     (Operation::Fgemm, "fgemm", Some(PRODUCT_SALT),
-        &["prime", "runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"]),
+        &["prime", "runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "byte-0x11d", "byte-0x25"]),
     (Operation::Construct, "construct", None, &[]),
 ];
 
@@ -1245,7 +1245,12 @@ impl Cell<'_> {
             |rows, cols, seed| FieldMatrix::from_row_major(rows, cols, fill(rows * cols, seed));
         let residue = |v: Gf2mByte<C>| u64::from(v.value());
         if self.guard.is_some() {
-            return self.guard("Gf2mByte<Poly11d>", matrix, residue);
+            let carrier = if C::M == 8 {
+                "Gf2mByte<Poly11d>".to_owned()
+            } else {
+                format!("Gf2mByte<{:#x}>", (1 << C::M) | C::MODULUS[0])
+            };
+            return self.guard(&carrier, matrix, residue);
         }
         let matrix = |seed| matrix(self.order, self.order, seed);
         let a = matrix(self.seed);
@@ -1527,10 +1532,10 @@ fn run(args: Vec<String>) -> ExitCode {
         }
     }
     if let Some((carrier, _)) = carrier {
-        return if carrier == "runtime" {
-            cell.runtime_extension(modulus, pair)
-        } else {
-            cell.byte_extension::<Poly11d>("GF(2^8)")
+        return match (carrier, modulus) {
+            ("runtime", _) => cell.runtime_extension(modulus, pair),
+            (_, 0x25) => cell.byte_extension::<BinaryModulus<5, 0x5>>("GF(2^5)"),
+            _ => cell.byte_extension::<Poly11d>("GF(2^8)"),
         };
     }
     match modulus {

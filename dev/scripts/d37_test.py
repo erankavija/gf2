@@ -500,6 +500,10 @@ TILE_OPERATIONS = [
     for shape in shapes]
 # A pool hand-over exceeds the serial time of the thin operator shapes.
 BIT_OPERATIONS = [
+    # Byte squares that multiply binary matrices in their bit-sliced (degree 8,
+    # beyond half the L2 cache per block) and CRT (degree 5) leaves.
+    dense_row("fgemm", *BYTE, 2048, salt=PRODUCT_SALT),
+    dense_row("fgemm", "byte-0x25", "Gf2mByte<0x25>", 1024, salt=PRODUCT_SALT),
     *(dense_row("operator", "2", "BitMatrix", shape, salt=PRODUCT_SALT)
       for shape in ("128x8x64", "1024x8x64", "1024x64x1024", 256, 1024, 2048)),
     *(dense_row(op, "2", "BitMatrix", n) for op in ("charpoly", "minpoly") for n in (256, 1024)),
