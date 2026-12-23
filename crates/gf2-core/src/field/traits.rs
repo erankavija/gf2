@@ -239,9 +239,9 @@ pub trait FiniteField:
     /// all of length `k > 0`, written into the cells `rows × cols` of `out`,
     /// whose rows are as long as `b_t` has rows. A table-free kernel compares
     /// the entries it reads with the first entries of `a` and `b_t`. It returns
-    /// `false`, with those cells unspecified, unless each operand has one
-    /// handle there, both handles have one field and policy, and `out` starts
-    /// with the handle of `a`, which all its cells must carry.
+    /// `false`, with those cells unspecified, unless the entries read there
+    /// have one field, policy and scalar request, and `out` starts with the
+    /// handle of `a`, which all its cells must carry.
     #[doc(hidden)]
     fn try_one_policy_products(
         a: &[Self],
