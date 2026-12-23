@@ -47,4 +47,10 @@ sparse_libs=(-llinbox -lfflas -lffpack -lgivaro -lopenblas -lgmpxx -lgmp -lpthre
 "${CXX:-c++}" -std=c++17 "${flags[@]}" "${sparse_flags[@]}" "$source_dir/linbox_sparse_arm.cpp" "${sparse_libs[@]}" -lntl -o "$out/linbox_sparse_arm"
 "${CXX:-c++}" -std=c++17 "${flags[@]}" "${sparse_flags[@]}" "$source_dir/fflas_sparse_arm.cpp" "${sparse_libs[@]}" -o "$out/fflas_sparse_arm"
 "${CC:-cc}" -std=c11 "${flags[@]}" "$source_dir/flint_sparse_fallback.c" -lflint -lmpfr -lgmp -lpthread -o "$out/flint_sparse_fallback"
+# The same clients over the libraries' own parallel entries.
+if [[ "$prefix" == "$system_prefix" ]]; then
+    parallel=("${CXX:-c++}" -std=c++17 "${flags[@]}" "${sparse_flags[@]}" -DGFPN_PARALLEL_ENTRY)
+    "${parallel[@]}" "$source_dir/linbox_sparse_arm.cpp" "${sparse_libs[@]}" -lntl -o "$out/linbox_sparse_arm-parallel"
+    "${parallel[@]}" "$source_dir/fflas_sparse_arm.cpp" "${sparse_libs[@]}" -o "$out/fflas_sparse_arm-parallel"
+fi
 # End sparse reference arms.

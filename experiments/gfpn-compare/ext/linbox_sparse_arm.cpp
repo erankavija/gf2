@@ -52,16 +52,25 @@ template<class F, class M> static void export_sparse(const M &matrix, const F &f
 }
 template<class F> static int run(const arm_args &a, const F &field, int workers) {
     using Sparse = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::SparseSeq>;
+#ifdef GFPN_PARALLEL_ENTRY
+    using Triples = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::TPL_omp>;
+#else
     using Triples = LinBox::SparseMatrix<F, LinBox::SparseMatrixFormat::TPL>;
+#endif
     using Dense = LinBox::DenseMatrix<F>;
     auto raw = read_csr(&a, "A", a.rows, a.cols);
     Sparse A(field, a.rows, a.cols);
     Triples block(field, a.rows, a.cols);
+#ifdef GFPN_PARALLEL_ENTRY
+    import_sparse(block, field, raw, a);
+    block.finalize();
+#else
     if (operation_is(&a, ARM_SPARSE_MATMAT)) {
         import_sparse(block, field, raw, a);
         block.finalize(Triples::cacheOpt);
     } else
         import_sparse(A, field, raw, a);
+#endif
     free_csr(&raw);
     size_t width = operation_is(&a, ARM_SPARSE_MATVEC) ? 1 : 16;
     LinBox::DenseVector<F> x(field, a.cols), y(field, a.rows);
@@ -86,8 +95,13 @@ template<class F> static int run(const arm_args &a, const F &field, int workers)
         // axpyin adds into a fresh zero SparseSeq; never accumulate prior calls.
         Sparse product(field, a.rows, a.cols);
         uint64_t start = now_ns();
+#ifdef GFPN_PARALLEL_ENTRY
+        if (operation_is(&a, ARM_SPARSE_MATVEC))
+            block.apply(y, x);
+#else
         if (operation_is(&a, ARM_SPARSE_MATVEC))
             A.apply(y, x);
+#endif
         else if (operation_is(&a, ARM_SPARSE_MATMAT))
             block.applyLeft(C, B);
         else
@@ -115,6 +129,10 @@ int main(int argc, char **argv) {
     if (!operation_is(&a, ARM_SPARSE_MATVEC) && !operation_is(&a, ARM_SPARSE_MATMAT) &&
         !operation_is(&a, ARM_SPARSE_MATMUL))
         return ineligible(&a, "LinBox sparse arm provides apply, applyLeft and axpyin only");
+#ifdef GFPN_PARALLEL_ENTRY
+    if (operation_is(&a, ARM_SPARSE_MATMUL))
+        return ineligible(&a, "LinBox TPL_omp provides apply and applyLeft only");
+#endif
     int workers = sparse_workers(a);
     if (a.repr && !strcmp(a.repr, "ntl-gf2e")) {
         if (a.p != 2)
@@ -126,6 +144,13 @@ int main(int argc, char **argv) {
         for (size_t k = 0; k <= a.degree; ++k)
             NTL::SetCoeff(modulus, k, a.modulus[k]);
         NTL::GF2E::init(modulus);
+#ifdef GFPN_PARALLEL_ENTRY
+        // NTL keeps the modulus per thread; each team member installs it.
+        NTL::GF2EContext context;
+        context.save();
+#pragma omp parallel
+        context.restore();
+#endif
         return run(a, field, workers);
     }
     return sparse_field(a, [&](const auto &field) { return run(a, field, workers); }, true);

@@ -410,6 +410,7 @@ Their `pairs` lists apply to the frozen grid.
 | LinBox Toom-Cook | `gemm`, subject to the modular base, presentation and evaluation-point limits. |
 | LinBox sparse | `sparse-matvec`, `sparse-matmat`, `sparse-matmul` over GFqDom, Extension or NTL GF2E. |
 | FFLAS sparse | `sparse-matvec`, `sparse-matmat` over GFqDom. |
+| Threaded LinBox and FFLAS sparse | `sparse-matvec`, `sparse-matmat` over GFqDom, and LinBox also over Extension or NTL GF2E. |
 | FLINT sparse fallback | `sparse-rref` through dense FLINT. |
 
 The clients report `ineligible` with a reason when the operation or field
@@ -445,7 +446,7 @@ and records its elapsed check time, the fastest check time, the bound, and
 `output_verified: false`. A failing check retains its `failed` status. An
 available arm that the unit deadline prevents from starting is `not-reached`.
 When no reference passes its check, the driver prints
-`reference-checks=none-completed` and `ratio=none`.
+`eligible-references=none` and `ratio=none`.
 
 The driver records the elapsed wall time of each started reference check,
 including the arm invocation and coefficient validation. Every verified
@@ -487,7 +488,7 @@ and, for GEMM, the algorithm and base-product count from `panel_route`.
 ## Reference arm protocol
 
 [`arms.json`](arms.json) is the authoritative JSON array of reference configurations.
-Each object has exactly these members:
+Each object has only these members:
 
 | Member | Meaning |
 |---|---|
@@ -495,11 +496,17 @@ Each object has exactly these members:
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
 | `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on in the frozen grid. Omission selects every pair and an empty array selects none. |
+| `budgets` | Optional nonempty array of `one-core` and `core-set`, the budgets the arm runs in on both grids. Omission selects both. |
+| `rules` | Optional capability rules. `draw` and `verify` apply them before launching a client, and a `window` does not need an arm they exclude. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;
-a bare executable name resolves through `PATH`. Missing executables are logged
-`ineligible` with reason `absent`; pairs outside an arm's selection are logged
+a bare executable name resolves through `PATH`. A `window` needs the client of every
+arm that `pairs`, `budgets` and `rules` leave on one of its units, with all libraries
+the client loads. It names every arm that lacks one and exits nonzero before it opens
+the log. An indication goes on, names those arms on its first line and marks each ratio with
+the ones its unit lacks, `missing-arms=<name>,<name>`. Their checks are logged
+`ineligible` with reason `absent` or `absent library`; pairs and budgets outside an arm's selection are logged
 `ineligible` with reason `not-selected`. Worker variants are derived by the driver,
 never separate configuration entries.
 
@@ -539,10 +546,18 @@ for gf2 and every reference, rank must agree with gf2, P must be a permutation,
 L must be m×r unit lower-trapezoidal, E must be r×n echelon with strictly
 increasing pivots, and public `gemm` must reconstruct A = P L E.
 
-An ineligible, failed or mismatching reference is excluded. If none matches gf2
-and two distinct reference configurations produce the same valid canonical
-output, the unit fails: agreement between worker variants of one configuration
-does not establish that consensus. A failing gf2 check also fails the unit.
+An ineligible, failed or mismatching reference is excluded. In a `window`, a failed or
+mismatching check of an arm that `pairs`, `budgets` and `rules` leave on the unit also fails
+the unit before timing, and its line names the arm. A window unit with a mismatching
+reference and none that matches gf2 fails too. A unit whose references are all `ineligible`
+is timed, with `ratio=none` and `eligible-references=none` on its line. An indication times
+the other arms and marks each ratio with `failed-arms=<name>,<name>` and
+`mismatching-arms=<name>,<name>`. A check that the end of the run's time interrupts counts
+as unfinished: its arm is not named, and a later window checks every arm of the unit again.
+In both modes the unit fails if no reference matches gf2 and two distinct reference
+configurations produce the same valid canonical output: agreement between worker variants of
+one configuration does not establish that consensus. A failing gf2 check also fails the
+unit.
 Other units continue until the deadline; any failed unit makes the run exit
 nonzero. A failure during timing leaves the unit incomplete for a later rerun.
 
@@ -834,7 +849,8 @@ The sparse clients serve @/issue/47c1538f. System configurations are
 `linbox-sparse-{gfq32,gfq64,extension}-system`,
 `fflas-sparse-{gfq32,gfq64}-system`, and
 `flint-sparse-rref-fallback-system`. The build command above also builds
-`linbox_sparse_arm`, `fflas_sparse_arm`, and `flint_sparse_fallback`.
+`linbox_sparse_arm`, `fflas_sparse_arm`, and `flint_sparse_fallback`, and for the system
+configuration the two `-parallel` clients of [threaded entries](#threaded-entries).
 LinBox also offers `linbox-sparse-ntl-gf2e-{system,native}` for binary fields
 through `--repr ntl-gf2e`. The Givaro representations use
 `--repr gfq32|gfq64|extension`. GFqDom uses signed
@@ -873,6 +889,35 @@ rows and sorted nonzero output. Their `source` labels are
 `<field>/rectangular-dense-block` and `<field>/constructed-cancellation`.
 They are check inputs only; the frozen grid is unchanged. A rectangular
 sparse-times-sparse cell is outside the grid's square-product shape contract.
+
+### Threaded entries
+
+The arms above call entries that run on one thread at either worker count. The
+libraries' own OpenMP entries are separate arms, from the same sources compiled
+with `GFPN_PARALLEL_ENTRY`:
+
+| Arms | Timed call | Client |
+|---|---|---|
+| `linbox-sparse-tpl-omp-{gfq32,gfq64,extension,ntl-gf2e}-system` | `SparseMatrix<F, TPL_omp>::apply` and `applyLeft` | `linbox_sparse_arm-parallel` |
+| `fflas-sparse-parallel-{gfq32,gfq64}-system` | CSR `pfspmv` and `pfspmm` | `fflas_sparse_arm-parallel` |
+
+They serve `sparse-matvec` and `sparse-matmat`; LinBox's sparse-times-sparse
+`axpyin` has no parallel form. The fastest arm of a unit is its reference, whether
+it is threaded or not.
+
+Like every reference, each arm runs with one worker and with the set size under
+`core-set`, and with one worker under `one-core`. The exception is
+`fflas-sparse-parallel-gfq32-system`, which `budgets` limits to `core-set`: on one
+thread it runs the row loops of `fflas-sparse-gfq32-system` over the same CSR arrays,
+and that arm serves the same cells. The worker count is the size of the
+OpenMP team, with dynamic teams off. OpenBLAS keeps one thread, so the two
+levels do not multiply, and the client checks both counts. The main thread makes the
+timed call, as for the other references, and is a member of the team.
+`TPL_omp` and `pfspmv` open the team inside the call. `pfspmm` creates tasks for an
+enclosing team, which the client opens with the library's `PAR_BLOCK` inside the timer.
+Opening and joining a team is therefore part of every timed call. The runtime keeps the
+threads between the calls of one sample. NTL keeps its modulus per thread, so the GF2E
+client installs it in every team member before the timer.
 <!-- sparse-references:end -->
 
 ## Deterministic comparison figures

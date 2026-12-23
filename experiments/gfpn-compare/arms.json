@@ -1673,6 +1673,134 @@
     ]
   },
   {
+    "name": "fflas-sparse-parallel-gfq32-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/fflas_sparse_arm-parallel",
+      "--repr",
+      "gfq32"
+    ],
+    "denominator": "native",
+    "budgets": ["core-set"],
+    "rules": [
+      {"rule": "operations", "allowed": ["sparse-matvec", "sparse-matmat"]},
+      {"rule": "field-tables", "max_order": 65536, "bytes_per_entry": 12, "max_bytes": 1073741824}
+    ],
+    "pairs": [
+      "sparse-matmat/31^2",
+      "sparse-matmat/3^5",
+      "sparse-matmat/7^2",
+      "sparse-matmat/7^3",
+      "sparse-matvec/31^2",
+      "sparse-matvec/3^5",
+      "sparse-matvec/7^2",
+      "sparse-matvec/7^3"
+    ]
+  },
+  {
+    "name": "fflas-sparse-parallel-gfq64-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/fflas_sparse_arm-parallel",
+      "--repr",
+      "gfq64"
+    ],
+    "denominator": "native",
+    "rules": [
+      {"rule": "operations", "allowed": ["sparse-matvec", "sparse-matmat"]},
+      {"rule": "field-tables", "max_order": 4294967296, "bytes_per_entry": 24, "max_bytes": 1073741824}
+    ],
+    "pairs": [
+      "sparse-matmat/31^2",
+      "sparse-matmat/3^5",
+      "sparse-matmat/7^2",
+      "sparse-matmat/7^3",
+      "sparse-matvec/31^2",
+      "sparse-matvec/3^5",
+      "sparse-matvec/7^2",
+      "sparse-matvec/7^3"
+    ]
+  },
+  {
+    "name": "linbox-sparse-tpl-omp-gfq32-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm-parallel",
+      "--repr",
+      "gfq32"
+    ],
+    "denominator": "native",
+    "rules": [
+      {"rule": "operations", "allowed": ["sparse-matvec", "sparse-matmat"]},
+      {"rule": "field-tables", "max_order": 65536, "bytes_per_entry": 12, "max_bytes": 1073741824}
+    ],
+    "pairs": [
+      "sparse-matmat/31^2",
+      "sparse-matmat/3^5",
+      "sparse-matmat/7^2",
+      "sparse-matmat/7^3",
+      "sparse-matvec/31^2",
+      "sparse-matvec/3^5",
+      "sparse-matvec/7^2",
+      "sparse-matvec/7^3"
+    ]
+  },
+  {
+    "name": "linbox-sparse-tpl-omp-gfq64-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm-parallel",
+      "--repr",
+      "gfq64"
+    ],
+    "denominator": "native",
+    "rules": [
+      {"rule": "operations", "allowed": ["sparse-matvec", "sparse-matmat"]},
+      {"rule": "field-tables", "max_order": 4294967296, "bytes_per_entry": 24, "max_bytes": 1073741824}
+    ],
+    "pairs": [
+      "sparse-matmat/31^2",
+      "sparse-matmat/3^5",
+      "sparse-matmat/7^2",
+      "sparse-matmat/7^3",
+      "sparse-matvec/31^2",
+      "sparse-matvec/3^5",
+      "sparse-matvec/7^2",
+      "sparse-matvec/7^3"
+    ]
+  },
+  {
+    "name": "linbox-sparse-tpl-omp-extension-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm-parallel",
+      "--repr",
+      "extension"
+    ],
+    "denominator": "native",
+    "rules": [
+      {"rule": "operations", "allowed": ["sparse-matvec", "sparse-matmat"]},
+      {"rule": "max-characteristic", "max": 9223372036854775807}
+    ],
+    "pairs": [
+      "sparse-matmat/(2^31-1)^2",
+      "sparse-matmat/p62^2",
+      "sparse-matmat/p62^4",
+      "sparse-matvec/(2^31-1)^2",
+      "sparse-matvec/p62^2",
+      "sparse-matvec/p62^4"
+    ]
+  },
+  {
+    "name": "linbox-sparse-tpl-omp-ntl-gf2e-system",
+    "command": [
+      "${GF2_EXT_ROOT}/47c1538f/system/bin/linbox_sparse_arm-parallel",
+      "--repr",
+      "ntl-gf2e"
+    ],
+    "denominator": "native",
+    "rules": [
+      {"rule": "operations", "allowed": ["sparse-matvec", "sparse-matmat"]},
+      {"rule": "max-characteristic", "max": 2}
+    ],
+    "pairs": []
+  },
+  {
     "name": "flint-sparse-rref-fallback-system",
     "command": [
       "${GF2_EXT_ROOT}/47c1538f/system/bin/flint_sparse_fallback"

@@ -22,6 +22,8 @@ pub(super) struct Harness {
     identity: Identity,
     log: ExecutionLog,
     pub(super) cpus: CpuSet,
+    /// A failed reference fails the unit of a window only.
+    mode: Mode,
 }
 impl Harness {
     pub(super) fn new(operation: Operation) -> Self {
@@ -74,6 +76,7 @@ impl Harness {
             identity,
             log,
             cpus,
+            mode: Mode::Window,
         }
     }
     pub(super) fn stub(&self, name: &str, behavior: &str, times: &[u64]) -> Variant {
@@ -146,6 +149,7 @@ print(json.dumps(reply))
             workers: Some(1),
             denominator: DenominatorKind::Native,
             unavailable: None,
+            needed: name != "gf2",
         }
     }
     fn configured_variants(
@@ -169,6 +173,7 @@ print(json.dumps(reply))
             command: reference.command,
             denominator: reference.denominator,
             pairs,
+            budgets: None,
             rules: Vec::new(),
         };
         let mut result = variants(
@@ -200,7 +205,7 @@ print(json.dumps(reply))
             identity: &self.identity,
             variants,
             affinity: self.cpus.affinity(affinity_budget),
-            mode: Mode::Window,
+            mode: self.mode,
             deadline,
             minimum_ms: 0,
         }
@@ -248,6 +253,235 @@ fn arm_without_pairs_remains_eligible() {
     let unit = h.measure(variants);
     assert!(matches!(unit.checks[1].outcome, Check::Eligible));
     assert!(count.exists());
+}
+
+#[test]
+fn arm_budgets_limit_an_arm_to_the_listed_budgets_on_both_grids() {
+    let config = |budgets: &str| {
+        let text = format!(
+            r#"[{{"name":"reference","command":["true"],"denominator":"native"{budgets}}}]"#
+        );
+        arm_configs(text.as_bytes())
+    };
+    let core_set = config(r#","budgets":["core-set"]"#).unwrap();
+    let every = config("").unwrap();
+    for field in [Field::F7D2, tower_field()] {
+        let mut h = Harness::for_field(Operation::Gemm, field);
+        h.identity.references.insert(
+            every[0].name.clone(),
+            ReferenceIdentity {
+                executable: BinaryIdentity {
+                    sha256: Some(Sha256Digest::of(b"present")),
+                },
+                libraries: vec![],
+            },
+        );
+        for (arms, budget, expected) in [
+            (&core_set, Budget::OneCore, Some("not-selected")),
+            (&core_set, Budget::CoreSet, None),
+            (&every, Budget::OneCore, None),
+            (&every, Budget::CoreSet, None),
+        ] {
+            let variants = variants(
+                Path::new("gf2"),
+                arms,
+                &h.identity,
+                budget,
+                &h.cpus,
+                h.cell,
+                Carrier::for_cell(h.cell),
+            );
+            let mut references = variants.iter().filter(|v| v.reference.is_some()).peekable();
+            assert!(references.peek().is_some());
+            assert!(references.all(|v| v.unavailable.as_deref() == expected));
+        }
+    }
+    assert!(config(r#","budgets":[]"#).is_err());
+    assert!(config(r#","budgets":["two-cores"]"#).is_err());
+}
+
+#[test]
+fn missing_arms_are_those_a_selected_unit_needs() {
+    let arms = arm_configs(
+        br#"[
+            {"name":"present","command":["true"],"denominator":"native"},
+            {"name":"no-client","command":["true"],"denominator":"native"},
+            {"name":"no-library","command":["true"],"denominator":"native"},
+            {"name":"other-pair","command":["true"],"denominator":"native","pairs":["ple/7^2"]},
+            {"name":"other-budget","command":["true"],"denominator":"native","budgets":["core-set"]},
+            {"name":"other-operation","command":["true"],"denominator":"native",
+             "rules":[{"rule":"operations","allowed":["rref"]}]}
+        ]"#,
+    )
+    .unwrap();
+    let found = BinaryIdentity {
+        sha256: Some(Sha256Digest::of(b"present")),
+    };
+    let lost = BinaryIdentity { sha256: None };
+    let references = arms
+        .iter()
+        .map(|arm| {
+            let (executable, libraries) = match arm.name.0.as_str() {
+                "present" => (found.clone(), vec![found.clone()]),
+                "no-library" => (found.clone(), vec![found.clone(), lost.clone()]),
+                _ => (lost.clone(), vec![]),
+            };
+            (
+                arm.name.clone(),
+                ReferenceIdentity {
+                    executable,
+                    libraries,
+                },
+            )
+        })
+        .collect();
+    let missing = |field: Field, budget| {
+        let cell = Harness::for_field(Operation::Gemm, field).cell;
+        missing_arms(&arms, &references, &[(cell, budget)])
+    };
+    assert_eq!(
+        missing(Field::F7D2, Budget::OneCore),
+        ["no-client", "no-library"]
+    );
+    assert_eq!(
+        missing(Field::F7D2, Budget::CoreSet),
+        ["no-client", "no-library", "other-budget"]
+    );
+    // `pairs` does not apply off-grid.
+    assert_eq!(
+        missing(tower_field(), Budget::OneCore),
+        ["no-client", "no-library", "other-pair"]
+    );
+}
+
+#[test]
+fn a_client_that_exits_with_an_error_fails_a_window_and_is_named_in_an_indication() {
+    for field in [Field::F7D2, tower_field()] {
+        let mut h = Harness::for_field(Operation::Gemm, field);
+        let mut excluded = h.stub("excluded", "fail", &[1]);
+        excluded.needed = false;
+        let arms = vec![
+            h.stub("gf2", "good", &[2]),
+            h.stub("good", "good", &[1]),
+            h.stub("old-client", "fail", &[1]),
+            excluded,
+        ];
+        let unit = h.measure(arms.clone());
+        assert_eq!(
+            unit.failure.as_deref(),
+            Some("reference arms failed their check: old-client")
+        );
+        assert_eq!(unit.ratio, None);
+        // A later window measures the unit again.
+        assert!(!unit.complete);
+
+        h.mode = Mode::Indication;
+        let unit = h.measure(arms.clone());
+        assert_eq!(unit.failure, None);
+        assert_eq!(unit.ratio, Some(2.));
+        assert_eq!(failed_arms(&arms, &unit), ["old-client"]);
+    }
+}
+
+#[test]
+fn a_mismatching_arm_fails_a_window_and_is_named_in_an_indication() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "good", &[2]),
+        h.stub("good", "good", &[1]),
+        h.stub("wrong", "corrupt", &[1]),
+    ];
+    let unit = h.measure(arms.clone());
+    assert_eq!(
+        unit.failure.as_deref(),
+        Some("reference arms mismatch gf2: wrong")
+    );
+    assert!(unit.samples.is_empty());
+    assert!(!unit.complete);
+
+    h.mode = Mode::Indication;
+    let unit = h.measure(arms.clone());
+    assert_eq!(unit.failure, None);
+    assert_eq!(unit.ratio, Some(2.));
+    assert_eq!(mismatching_arms(&arms, &unit), ["wrong"]);
+    assert!(failed_arms(&arms, &unit).is_empty());
+}
+
+#[test]
+fn a_window_unit_without_an_eligible_reference_is_timed_and_says_so() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("unsupported", "ineligible", &[1]),
+    ];
+    let unit = h.measure(arms.clone());
+    assert_eq!(unit.failure, None);
+    assert_eq!(unit.ratio, None);
+    assert!(unit.complete);
+    assert_eq!(eligibility_note(&arms, &unit), " eligible-references=none");
+
+    let arms = vec![h.stub("gf2", "good", &[1]), h.stub("ref", "good", &[1])];
+    let unit = h.measure(arms.clone());
+    assert_eq!(eligibility_note(&arms, &unit), "");
+}
+
+#[test]
+fn an_arm_interrupted_by_the_deadline_is_checked_again_and_not_named_as_failed() {
+    let mut h = Harness::for_field(Operation::Gemm, tower_field());
+    let arms = vec![
+        h.stub("gf2", "good", &[1]),
+        h.stub("good", "good", &[1]),
+        h.stub("old-client", "fail", &[1]),
+        h.stub("interrupted", "good", &[1]),
+    ];
+    let unit = off_grid_unit_within(&mut h, arms.clone(), Duration::from_secs(1), |arm, _| {
+        if arm == "interrupted" {
+            0
+        } else {
+            10_000
+        }
+    });
+    assert!(
+        matches!(&unit.checks[3].outcome, Check::Failed { reason } if reason == DEADLINE_EXCEEDED)
+    );
+    assert_eq!(unit.failure.as_deref(), Some(DEADLINE_EXCEEDED));
+    assert_eq!(failed_arms(&arms, &unit), ["old-client"]);
+    assert!(reusable(&h.events(), h.cell, Budget::OneCore, &h.identity).is_none());
+
+    let unit = off_grid_unit_within(&mut h, arms, Duration::from_secs(15), |_, _| 10_000);
+    assert_eq!(unit.checks[3].outcome, Check::Eligible);
+    assert_eq!(
+        unit.failure.as_deref(),
+        Some("reference arms failed their check: old-client")
+    );
+}
+
+#[test]
+fn a_failed_gf2_check_does_not_name_its_references_as_failed() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "fail", &[1]),
+        h.stub("reference", "good", &[1]),
+    ];
+    let unit = h.measure(arms.clone());
+    assert_eq!(unit.failure.as_deref(), Some("gf2 failed its check"));
+    assert!(failed_arms(&arms, &unit).is_empty());
+}
+
+#[test]
+fn a_library_the_loader_does_not_find_is_missing() {
+    let listing = "\tlinux-vdso.so.1 (0x00007ffd)\n\
+                   \tlibntl.so.44 => not found\n\
+                   \tlibc.so.6 => /usr/lib/libc.so.6 (0x00007f00)\n\
+                   \t/lib64/ld-linux-x86-64.so.2 => /usr/lib64/ld-linux-x86-64.so.2 (0x00007f01)\n";
+    assert_eq!(
+        library_paths(listing),
+        [
+            None,
+            Some(PathBuf::from("/usr/lib/libc.so.6")),
+            Some(PathBuf::from("/usr/lib64/ld-linux-x86-64.so.2")),
+        ]
+    );
 }
 
 #[test]
@@ -305,7 +539,7 @@ fn window_configuration_encoding_is_pinned() {
     let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
     assert_eq!(
         digest,
-        "\"107d14582da3ccd773d75e3e46bdc588423e9e2ca56c92cad422f625c1eeb54d\""
+        "\"1489067f8b5c4c8f94462a61f0c0924fcdfc9139d16f800b8ef6d475a3b4ef9f\""
     );
 }
 
@@ -560,6 +794,10 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
         )
     }));
     let cpus = CpuSet::parse("2-5").unwrap();
+    let outside = |arm: &ArmConfig, budget| {
+        let listed = arm.budgets.as_ref().is_none_or(|b| b.contains(&budget));
+        (!listed).then_some("not-selected")
+    };
     for cell in Grid::OffGrid.cells() {
         let held = variants(
             Path::new("gf2"),
@@ -571,9 +809,8 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
             selected_carriers(cell, Some(h.cell.field)),
         );
         assert_eq!(held.len(), 1 + arms.len());
-        assert!(held
-            .iter()
-            .all(|v| v.workers == Some(1) && v.unavailable.is_none()));
+        assert!(held.iter().all(|v| v.workers == Some(1)));
+        assert_eq!(held[0].unavailable, None);
         assert!(held[0].reference.is_none());
         if cell.field == h.cell.field {
             assert_eq!(held[0].command, ["gf2", "--carrier", "tower"]);
@@ -583,7 +820,8 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
         assert!(held[1..]
             .iter()
             .zip(&arms)
-            .all(|(v, a)| v.reference.as_ref() == Some(&a.name)));
+            .all(|(v, a)| v.reference.as_ref() == Some(&a.name)
+                && v.unavailable.as_deref() == outside(a, Budget::OneCore)));
         for &budget in Budget::ALL {
             let variants = variants(
                 Path::new("gf2"),
@@ -624,7 +862,13 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
                 for (variant, &workers) in variants.iter().zip(workers) {
                     assert_eq!(variant.reference.as_ref(), Some(&arm.name));
                     assert_eq!(variant.workers, Some(workers));
-                    assert_eq!(variant.unavailable, None, "{} on {}", arm.name.0, cell.id());
+                    assert_eq!(
+                        variant.unavailable.as_deref(),
+                        outside(arm, budget),
+                        "{} on {}",
+                        arm.name.0,
+                        cell.id()
+                    );
                 }
             }
         }
@@ -893,6 +1137,7 @@ fn off_grid_deadline_preserves_deferral_without_a_completed_reference() {
 #[test]
 fn off_grid_stops_dominated_checks_and_preserves_failures() {
     let mut h = Harness::for_field(Operation::Gemm, Field::OFF_GRID[0]);
+    h.mode = Mode::Indication;
     let arms = vec![
         h.stub("gf2", "good", &[1]),
         h.stub("first-failure", "fail", &[1]),
@@ -1134,7 +1379,7 @@ fn off_grid_with_prior(
         identity: &h.identity,
         variants,
         affinity: h.cpus.affinity(Budget::OneCore),
-        mode: Mode::Window,
+        mode: h.mode,
         deadline: ChildDeadline::Wall(clock.get() + unit),
         minimum_ms: 0,
     }
@@ -1275,6 +1520,7 @@ fn off_grid_measures_the_margin_for_a_singleton_window() {
 #[test]
 fn off_grid_reference_failing_a_repeated_check_is_not_timed() {
     let mut h = Harness::for_field(Operation::Gemm, tower_field());
+    h.mode = Mode::Indication;
     let mut arms = tie_arms(&h, &["next"]);
     arms.insert(1, h.stub("fast", "corrupt-second", &[1]));
     // `fast` has the fastest first check, then returns a wrong result.
@@ -1364,6 +1610,7 @@ fn off_grid_identical_repeats_leave_the_floor_as_the_recorded_guard() {
 #[test]
 fn off_grid_window_failing_its_repeats_times_the_survivors_unpruned() {
     let mut h = Harness::for_field(Operation::Gemm, tower_field());
+    h.mode = Mode::Indication;
     let mut arms = tie_arms(&h, &["c", "d"]);
     arms.insert(1, h.stub("a", "corrupt-second", &[1]));
     arms.insert(2, h.stub("b", "corrupt-second", &[1]));
@@ -1574,6 +1821,7 @@ fn unit_records_without_pruning_parse_and_reuse_requires_equal_identity() {
 #[test]
 fn stubs_exclude_bad_arms_and_select_fastest_median_in_rotating_rounds() {
     let mut h = Harness::new(Operation::Gemm);
+    h.mode = Mode::Indication;
     let arms = vec![
         h.stub("gf2", "good", &[1, 18, 2, 8, 14, 6]),
         h.stub("slow", "good", &[1, 900, 10, 40, 70, 30]),
@@ -1713,6 +1961,7 @@ fn window_deadline_after_one_round_remains_incomplete() {
 #[test]
 fn factor_checks_apply_to_gf2_and_all_references() {
     let mut h = Harness::new(Operation::Ple);
+    h.mode = Mode::Indication;
     let behaviors = [
         "good",
         "broken-L",
@@ -1758,6 +2007,12 @@ fn consensus_failure_requires_distinct_references_and_no_matching_reference() {
         h.stub("variant2", "corrupt", &[1]),
     ];
     arms[2].reference = arms[1].reference.clone();
+    let unit = h.measure(arms.clone());
+    assert_eq!(
+        unit.failure.as_deref(),
+        Some("reference arms mismatch gf2: variant1; no reference matches gf2")
+    );
+    h.mode = Mode::Indication;
     let unit = h.measure(arms);
     assert!(unit.complete, "{unit:?}");
     assert_eq!(unit.denominator_kind, DenominatorKind::None);
@@ -1779,6 +2034,7 @@ fn fallback_denominator_and_budget_variants() {
         command: vec!["absent".into()],
         denominator: DenominatorKind::Fallback,
         pairs: None,
+        budgets: None,
         rules: Vec::new(),
     };
     h.identity.references.insert(

@@ -27,10 +27,21 @@ template<class F> static int run(const arm_args &a, const F &field, int workers)
     uint64_t total = 0, calls = 0;
     do {
         uint64_t start = now_ns();
+#ifdef GFPN_PARALLEL_ENTRY
+        // pfspmv opens its own team. pfspmm creates one task block per thread of
+        // the team that encloses it, so the call opens that team inside the timer.
+        if (width == 1)
+            FFLAS::pfspmv(field, A, B.data(), field.zero, C);
+        else
+            PAR_BLOCK {
+                FFLAS::pfspmm(field, A, width, B.data(), width, field.zero, C, width);
+            }
+#else
         if (width == 1)
             FFLAS::fspmv(field, A, B.data(), field.zero, C);
         else
             FFLAS::fspmm(field, A, width, B.data(), width, field.zero, C, width);
+#endif
         uint64_t elapsed = now_ns() - start;
         total += elapsed ? elapsed : 1;
         if (++calls == 1) {
