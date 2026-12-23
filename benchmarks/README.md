@@ -45,8 +45,9 @@ root (override with `GF2_BENCH_OUT`): `host.txt`, `results/`, and
 `image-id.txt`, the local content-addressable id of the built image. The
 bitpoly comparison writes its expected coefficient words to a per-run
 `bitpoly-expected.*` directory there, and its NTL clients, with
-`configurations.txt` recording each client's digest and resolved NTL, gf2x and
-GMP libraries, to a per-run `bitpoly-clients.*` directory.
+`configurations.txt` recording the resolved features of the gf2 client and each
+NTL client's digest and resolved NTL, gf2x and GMP libraries, to a per-run
+`bitpoly-clients.*` directory.
 `run.sh --skip-build` warns when the image id differs from the recorded one.
 
 ## CSV schema
@@ -536,7 +537,10 @@ the harnesses with `--warmup 0 --iters 1`, without a full timing run.
 GF2_RUNTIME=docker ./benchmarks/run.sh
 ```
 
-The bitpoly comparison measures every NTL configuration it is given.
+The bitpoly comparison times gf2 through the `bitpoly-ntl` binary of
+[`experiments/bitpoly-ntl`](../experiments/bitpoly-ntl/src/main.rs), which
+[`timed_build.py`](../experiments/common/timed_build.py) builds and checks.
+It measures every NTL configuration it is given.
 `--ntl-image LABEL=IMAGE:PREFIX` names an NTL install inside an image, and by
 default the pinned image's `/opt/ntl-gf2x` and `/usr/local` builds.
 `--ntl-prefix LABEL=DIR` names a host install. `--gf2x-prefix LABEL=DIR` adds
@@ -567,5 +571,4 @@ words and result, and for a trinomial the verdict of `trinomials.tsv`.
 4. **A host CPU that satisfies `-march=native`**. The `host.txt` file
    at run time captures the microarchitecture.
 5. **The workspace Rust toolchain and Python 3** on the host for the bitpoly
-   comparison. Cargo builds the release benchmark, and Python reads the
-   executable path from Cargo's build messages.
+   comparison. Python drives Cargo and checks the features of the build.

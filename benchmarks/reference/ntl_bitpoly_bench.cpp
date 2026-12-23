@@ -1,4 +1,4 @@
-// Paired with the Rust bitpoly benchmark for @/issue/17981ce0 and @/issue/9a8426f9.
+// Paired with experiments/bitpoly-ntl for @/issue/17981ce0 and @/issue/9a8426f9.
 // It builds against any NTL installation; run.sh labels each build's rows.
 
 #include "cell_args.h"

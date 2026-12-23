@@ -1,0 +1,17 @@
+[package]
+name = "bitpoly-ntl"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+publish = false
+description = "gf2's binary polynomial gcd, extended gcd and irreducibility test against NTL"
+
+[dependencies]
+gf2-core = { path = "../../crates/gf2-core" }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[bench]]
+name = "bitpoly"
+harness = false

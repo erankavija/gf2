@@ -464,14 +464,18 @@ fi
 # Bézout identity. Rows of an NTL configuration name it as `ntl:<label>`;
 # analyze.py takes the fastest as the cell's denominator.
 if [[ "${RUN_BITPOLY}" -eq 1 ]]; then
-    echo "[run.sh] building the host bitpoly benchmark" >&2
+    # timed_build.py refuses a gf2 client that carries `test-support`.
+    echo "[run.sh] building the host gf2 bitpoly client" >&2
     bitpoly_exe="$(
         cd "${REPO_ROOT}"
-        cargo bench --locked -p gf2-core --bench bitpoly --no-run --message-format=json \
-            | python3 -c 'import json, sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "bitpoly"][-1])'
-    )"
+        python3 -B experiments/common/timed_build.py -p bitpoly-ntl --bin bitpoly-ntl >&2
+        cargo metadata --format-version 1 --no-deps \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])'
+    )/release/bitpoly-ntl"
     cpus="$(taskset -pc $$ | sed 's/.*: //')"
     clients="$(mktemp -d "${OUT_DIR}/bitpoly-clients.XXXXXX")"
+    python3 -B "${REPO_ROOT}/experiments/common/accepted_builds.py" "${bitpoly_exe}" \
+        | sed 's/^/## gf2: /' > "${clients}/configurations.txt"
     labels=()
     declare -A client_image=()
 
