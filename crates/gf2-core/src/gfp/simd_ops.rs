@@ -3,7 +3,8 @@
 //! [`crate::gfpn::BatchExtField`], and `Fp<P>` overrides its default-`None`
 //! hooks to route through AVX2 kernels in `gf2-kernels-simd`. When the `simd`
 //! feature is disabled or AVX2 is unavailable at runtime, byte GEMM defaults
-//! to packed scalar dots. The caller can select the Montgomery register block.
+//! to packed scalar dots. [`crate::reference::BytePrimeKernel`] can force the
+//! Montgomery register block.
 
 #[cfg(feature = "simd")]
 mod skinny_panel;
@@ -2608,9 +2609,8 @@ pub enum PrimeGemmRoute {
     U8Panel,
     /// Candidate C's byte-lane row-panel kernel, the small-prime baseline.
     ByteLaneBaseline,
-    /// Portable bounded dot products on the byte-lane packing, the default
-    /// without a vector byte kernel. See
-    /// [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
+    /// Portable bounded dot products on the byte-lane packing, the automatic
+    /// route without a vector byte kernel.
     ScalarByte,
     /// The u16 panel kernel, the medium-prime baseline.
     U16Panel,
@@ -2645,7 +2645,6 @@ impl PrimeGemmRoute {
 #[inline]
 fn packed_scalar_byte_gemm(choice: crate::reference::Routes) -> bool {
     choice.byte_prime_kernel == crate::reference::BytePrimeKernel::Automatic
-        && !crate::tuning::active().gemm().byte_prime_register_block()
 }
 
 #[cfg(all(feature = "simd", test))]
@@ -2727,7 +2726,7 @@ fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
 /// admitted skinny outputs. The f64 cascade window uses a
 /// compile-time bound. An unavailable kernel falls through to the
 /// corresponding integer baseline. Byte primes without a vector byte kernel
-/// follow [`crate::tuning::GemmSelectors::with_byte_prime_register_block`].
+/// use packed scalar dots unless `choice` forces the register block.
 #[cfg(feature = "simd")]
 #[must_use]
 pub(crate) fn prime_gemm_select<const P: u64>(
@@ -2796,8 +2795,9 @@ pub(crate) fn prime_gemm_select<const P: u64>(
 /// the right operand reports `Digits(2)` for its two channels.
 /// AVX2/FMA, a full register tile and the private
 /// L2 footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
-/// Without a vector byte kernel, the register-block override defers to the
-/// portable integer block.
+/// Without a vector byte kernel, odd byte primes report
+/// [`PrimeGemmRoute::ScalarByte`] at nonempty shapes.
+/// [`crate::reference::prime_gemm_route`] reports forced kernels.
 #[cfg(feature = "simd")]
 #[must_use]
 pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {

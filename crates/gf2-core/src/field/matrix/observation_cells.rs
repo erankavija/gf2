@@ -136,6 +136,8 @@ observation_cells! {
         last(crate::alg::m4rm::M4rmEffectiveScheduleObservation::None)
             crate::alg::m4rm::M4RM_EFFECTIVE_SCHEDULE_OBSERVATION;
         last(None) crate::alg::m4rm::M4RM_ROW_STRIPS;
+        #[cfg(test)]
+        sum crate::field::charpoly::KELLER_GEHRIG_ATTEMPTS;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_CHUNK;
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_PARTITIONS;
         last(0) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;

@@ -6,17 +6,13 @@ use gf2_core::field::poly::{
 #[path = "support/core_tuning.rs"]
 mod support;
 
-use gf2_core::tuning::{self, CoreTuning, SparseMatmulRoute};
+use gf2_core::tuning::{self, CoreTuning};
 
 support::fresh_tuning_test!(
     conservative_profile_resolves_once_and_rejects_late_install,
     {
         assert_eq!(tuning::active().section, &CoreTuning::CONSERVATIVE);
         let active_tuning = tuning::active();
-        assert_eq!(
-            active_tuning.extension_field().sparse_matmul_route(),
-            SparseMatmulRoute::Auto
-        );
         let polynomial = active_tuning.polynomial();
         assert_eq!(
             polynomial.karatsuba_min_degree(),

@@ -1703,8 +1703,7 @@ pub(super) fn panel_product<F: PanelCarrier, R>(
         .filter(|_| compact.is_none() || pooled_evaluation::<F::Base>(gemm, (m, k, n), l2));
     let use_signed_fold = owned
         && algorithm == PanelAlgorithm::Karatsuba
-        && choice.karatsuba_fold == crate::reference::KaratsubaFold::Automatic
-        && gemm.panel_signed_owned_finish();
+        && choice.karatsuba_fold == crate::reference::KaratsubaFold::Automatic;
     let signed = if use_signed_fold {
         signed_modulus(template, d, &base_zero)
     } else {
@@ -3566,8 +3565,9 @@ impl<F: PanelCarrier> TableBasis<F> {
                 coeffs.push(codec.element(t, t.power(factor), t.lanes));
                 let negative = t.negate_log(factor);
                 let first = col.first_nonzero;
+                let powers = t.powers();
                 for (sum, &a) in sums[first..].iter_mut().zip(&col.logs[first..]) {
-                    *sum += t.product(a, negative);
+                    *sum += PackedPowers::product_in(powers, a, negative);
                 }
             }
         }

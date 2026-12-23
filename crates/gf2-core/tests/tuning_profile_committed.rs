@@ -28,12 +28,10 @@ fn committed_core_owner_envelope_is_strict_canonical_and_complete() {
         &CoreTuning::CONSERVATIVE
     );
     let section = prepared.section::<CoreTuning>().unwrap().unwrap().section;
-    assert!(!section.gemm().byte_prime_register_block());
     assert_eq!(section.gemm().gf256_gemm_padding_lines(), None);
     assert_eq!(section.gemm().sliced_karatsuba_min_order(), None);
     assert_eq!(section.gemm().panel_parallel_batch_cap(), None);
     assert_eq!(section.gemm().panel_parallel_min_vector_chunks(), None);
-    assert!(section.gemm().panel_signed_owned_finish());
     assert_eq!(section.gemm().skinny_output(), SkinnyOutputGemm::default());
     assert_eq!(section.m4rm().parallel_min_worker_bytes(), None);
 

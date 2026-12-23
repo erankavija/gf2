@@ -173,8 +173,21 @@ impl PackedPowers {
 
     #[inline]
     pub(super) fn product(&self, a: u32, b: u32) -> u64 {
+        Self::product_in(&self.powers, a, b)
+    }
+
+    /// The table [`Self::product_in`] reads. A loop that stores its sums
+    /// borrows it once, so that no store forces a reload of the table length.
+    #[cfg(not(verify_lean))]
+    #[inline]
+    pub(super) fn powers(&self) -> &[u64] {
+        &self.powers
+    }
+
+    #[inline]
+    pub(super) fn product_in(powers: &[u64], a: u32, b: u32) -> u64 {
         // Zero has an out-of-range exponent. Clamp its sum to the zero slot.
-        self.powers[(a as usize + b as usize).min(self.powers.len() - 1)]
+        powers[(a as usize + b as usize).min(powers.len() - 1)]
     }
 
     fn unpack(&self, mut packed: u64, lanes: PackedLanes, digits: &mut [u64]) {

@@ -42,7 +42,7 @@ pub enum TowerPresentation {
 /// per output entry at relative degree d.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KaratsubaFold {
-    /// Follow ordinary dispatch, using signed additions when eligible by default.
+    /// Follow ordinary dispatch, using signed additions when eligible.
     #[default]
     Automatic,
     /// Reduce by general multiply-adds, even for signed moduli. This
@@ -55,7 +55,15 @@ pub enum KaratsubaFold {
 /// Vector kernels retain priority.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BytePrimeKernel {
-    /// Follow ordinary dispatch.
+    /// Follow ordinary dispatch: without a vector byte kernel, pack both
+    /// operands to bytes and compute one output per dot (lane width 1).
+    ///
+    /// The register block shares each left load across its four block columns
+    /// but reads both operands as 64-bit words. Bytes fit eight times as many
+    /// coefficients in L1d and L2, and their products accumulate in 32-bit
+    /// sums. An indication on fraktaali (32 KiB L1d, 512 KiB L2) favours
+    /// packed bytes for primes 7 and 251 at orders 64 and 256, with one worker
+    /// in a release build without `simd` (@/issue/d0c9e195).
     #[default]
     Automatic,
     /// Use the integer register block in place of packed scalar dots.
@@ -80,7 +88,7 @@ pub enum SparseProduct {
 /// Leading columns eligible for the shortest pivot row in sparse RREF.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PivotWindow {
-    /// Follow ordinary dispatch, which admits all columns by default.
+    /// Follow ordinary dispatch, which admits all columns.
     #[default]
     Automatic,
     /// Search from the leftmost lead through that column plus the given

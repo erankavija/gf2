@@ -712,16 +712,6 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         .as_object_mut()
         .unwrap()
         .remove("sparse_convolution");
-    assert_eq!(selectors["extension_field"]["tower_flat_route"], 0);
-    canonical["extension_field"]
-        .as_object_mut()
-        .unwrap()
-        .remove("tower_flat_route");
-    assert_eq!(selectors["extension_field"]["sparse_matmul_route"], 0);
-    canonical["extension_field"]
-        .as_object_mut()
-        .unwrap()
-        .remove("sparse_matmul_route");
     assert_eq!(
         &canonical,
         owner["sections"]["gf2-core/selectors"]["selectors"]
@@ -797,71 +787,6 @@ fn sparse_convolution_presence_round_trips() {
             family: "extension_field",
             field: "sparse_convolution",
             value: 2,
-        })
-    ));
-}
-
-#[test]
-fn tower_presentation_profile_round_trip() {
-    use gf2_core::tuning::TowerFlatRoute;
-    for route in [
-        TowerFlatRoute::Auto,
-        TowerFlatRoute::Native,
-        TowerFlatRoute::Flat,
-    ] {
-        let json = serde_json::json!({"extension_field":{"tower_flat_route":route as u64}});
-        let body: CanonicalValue = serde_json::from_value(json).unwrap();
-        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-        assert_eq!(
-            section.extension_field(),
-            &CoreSelectors::CONSERVATIVE
-                .extension_field
-                .with_tower_flat_route(route)
-        );
-        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
-    }
-    let invalid = serde_json::json!({"extension_field":{"tower_flat_route":3}});
-    assert!(matches!(
-        CoreTuningCodec::decode_body(serde_json::from_value(invalid).unwrap()),
-        Err(SectionError::SelectorOutOfRange {
-            field: "tower_flat_route",
-            ..
-        })
-    ));
-}
-
-#[test]
-fn sparse_matmul_route_round_trips_by_discriminant() {
-    use gf2_core::tuning::SparseMatmulRoute;
-    let budget = CoreTuning::CONSERVATIVE.extension_field().log_table_bytes();
-    for (json, route) in [
-        (
-            r#"{"extension_field":{"sparse_matmul_route":0}}"#,
-            SparseMatmulRoute::Auto,
-        ),
-        (
-            r#"{"extension_field":{"sparse_matmul_route":1}}"#,
-            SparseMatmulRoute::Generic,
-        ),
-        (
-            r#"{"extension_field":{"sparse_matmul_route":2}}"#,
-            SparseMatmulRoute::Table,
-        ),
-    ] {
-        let body: CanonicalValue = serde_json::from_str(json).unwrap();
-        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-        assert_eq!(section.extension_field().sparse_matmul_route(), route);
-        assert_eq!(section.extension_field().log_table_bytes(), budget);
-        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
-    }
-    let invalid: CanonicalValue =
-        serde_json::from_str(r#"{"extension_field":{"sparse_matmul_route":3}}"#).unwrap();
-    assert!(matches!(
-        CoreTuningCodec::decode_body(invalid),
-        Err(SectionError::SelectorOutOfRange {
-            family: "extension_field",
-            field: "sparse_matmul_route",
-            value: 3,
         })
     ));
 }
@@ -1025,22 +950,6 @@ fn core_codec_rejects_removed_prime_gemm_keys() {
 }
 
 #[test]
-fn byte_prime_register_block_preserves_explicit_and_omitted_values() {
-    for (json, enabled) in [
-        (r#"{"gemm":{}}"#, false),
-        (r#"{"gemm":{"byte_prime_register_block":false}}"#, false),
-        (r#"{"gemm":{"byte_prime_register_block":true}}"#, true),
-    ] {
-        let body: CanonicalValue = serde_json::from_str(json).unwrap();
-        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-        let mut expected = CoreSelectors::CONSERVATIVE;
-        expected.gemm = expected.gemm.with_byte_prime_register_block(enabled);
-        assert_eq!(section.selectors(), &expected);
-        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
-    }
-}
-
-#[test]
 fn core_codec_rejects_compiled_choices_as_profile_keys() {
     for body in [
         r#"{"bit_matrix":{"matvec_simd_min_words":8}}"#,
@@ -1096,6 +1005,29 @@ fn core_codec_rejects_the_removed_transpose_entry_key() {
 }
 
 #[test]
+fn core_codec_rejects_diagnostic_routes_as_profile_keys() {
+    let accepted: Vec<_> = [
+        ("charpoly", "keller_gehrig_min_dim", "0"),
+        ("gemm", "panel_signed_owned_finish", "true"),
+        ("gemm", "byte_prime_register_block", "false"),
+        ("extension_field", "tower_flat_route", "0"),
+        ("extension_field", "sparse_matmul_route", "0"),
+        ("sparse", "rref_pivot_lookahead", "0"),
+    ]
+    .into_iter()
+    .filter(|(family, key, value)| {
+        let body = format!(r#"{{"{family}":{{"{key}":{value}}}}}"#);
+        let unknown = format!("unknown field `{key}`");
+        !matches!(
+            CoreTuningCodec::decode_body(serde_json::from_str(&body).unwrap()),
+            Err(SectionError::InvalidBody(message)) if message.contains(&unknown)
+        )
+    })
+    .collect();
+    assert_eq!(accepted, []);
+}
+
+#[test]
 fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
     use std::num::NonZeroUsize;
 
@@ -1136,8 +1068,8 @@ fn gf256_gemm_overrides_preserve_partial_profiles_and_reject_zero() {
 fn panel_gemm_selectors_round_trip_independently() {
     use std::num::NonZeroUsize;
 
-    for (json, cap, grain, operand_bytes, retention, transpose, signed) in [
-        (r#"{"gemm":{}}"#, None, None, None, None, None, true),
+    for (json, cap, grain, operand_bytes, retention, transpose) in [
+        (r#"{"gemm":{}}"#, None, None, None, None, None),
         (
             r#"{"gemm":{"panel_parallel_batch_cap":1}}"#,
             Some(1),
@@ -1145,7 +1077,6 @@ fn panel_gemm_selectors_round_trip_independently() {
             None,
             None,
             None,
-            true,
         ),
         (
             r#"{"gemm":{"panel_parallel_min_vector_chunks":0}}"#,
@@ -1154,7 +1085,6 @@ fn panel_gemm_selectors_round_trip_independently() {
             None,
             None,
             None,
-            true,
         ),
         (
             r#"{"gemm":{"panel_evaluation_min_operand_bytes":0}}"#,
@@ -1163,7 +1093,6 @@ fn panel_gemm_selectors_round_trip_independently() {
             Some(0),
             None,
             None,
-            true,
         ),
         (
             r#"{"gemm":{"panel_workspace_retention_bytes":0}}"#,
@@ -1172,7 +1101,6 @@ fn panel_gemm_selectors_round_trip_independently() {
             None,
             Some(0),
             None,
-            true,
         ),
         (
             r#"{"gemm":{"transpose_tile_bytes":0}}"#,
@@ -1181,25 +1109,6 @@ fn panel_gemm_selectors_round_trip_independently() {
             None,
             None,
             Some(0),
-            true,
-        ),
-        (
-            r#"{"gemm":{"panel_signed_owned_finish":false}}"#,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
-        ),
-        (
-            r#"{"gemm":{"panel_signed_owned_finish":true}}"#,
-            None,
-            None,
-            None,
-            None,
-            None,
-            true,
         ),
     ] {
         let body: CanonicalValue = serde_json::from_str(json).unwrap();
@@ -1216,7 +1125,6 @@ fn panel_gemm_selectors_round_trip_independently() {
         );
         assert_eq!(selectors.panel_workspace_retention_bytes(), retention);
         assert_eq!(selectors.transpose_tile_bytes(), transpose);
-        assert_eq!(selectors.panel_signed_owned_finish(), signed);
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
 
@@ -1229,8 +1137,7 @@ fn panel_gemm_selectors_round_trip_independently() {
             .with_panel_parallel_min_vector_chunks(Some(0))
             .with_panel_evaluation_min_operand_bytes(Some(65))
             .with_panel_workspace_retention_bytes(Some(4096))
-            .with_transpose_tile_bytes(Some(bytes))
-            .with_panel_signed_owned_finish(false);
+            .with_transpose_tile_bytes(Some(bytes));
         let section = CoreTuning::from_selectors(selectors);
         let body = CoreTuningCodec::encode_body(&section).unwrap();
         assert_eq!(CoreTuningCodec::decode_body(body).unwrap(), section);
@@ -1332,34 +1239,28 @@ fn tuning_m4rm_parallel_threshold_round_trips_independently() {
 
 #[test]
 fn tuning_block_krylov_width_round_trips_independently() {
-    let conservative = CoreTuning::CONSERVATIVE.charpoly();
-    for (json, width, kg_min_dim) in [
-        (r#"{"charpoly":{"keller_gehrig_min_dim":2}}"#, 0, 2),
+    let stop_bits = CoreTuning::CONSERVATIVE
+        .charpoly()
+        .minpoly_early_stop_bits();
+    for (json, width, bits) in [
+        (r#"{"charpoly":{"minpoly_early_stop_bits":2}}"#, 0, 2),
+        (r#"{"charpoly":{"block_krylov_width":0}}"#, 0, stop_bits),
         (
-            r#"{"charpoly":{"block_krylov_width":0}}"#,
-            0,
-            conservative.keller_gehrig_min_dim(),
-        ),
-        (
-            r#"{"charpoly":{"block_krylov_width":1,"keller_gehrig_min_dim":2}}"#,
+            r#"{"charpoly":{"block_krylov_width":1,"minpoly_early_stop_bits":2}}"#,
             1,
             2,
         ),
         (
             r#"{"charpoly":{"block_krylov_width":24},"gemm":{}}"#,
             24,
-            conservative.keller_gehrig_min_dim(),
+            stop_bits,
         ),
     ] {
         let body: CanonicalValue = serde_json::from_str(json).unwrap();
         let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
         let charpoly = section.charpoly();
         assert_eq!(charpoly.block_krylov_width(), width);
-        assert_eq!(charpoly.keller_gehrig_min_dim(), kg_min_dim);
-        assert_eq!(
-            charpoly.minpoly_early_stop_bits(),
-            conservative.minpoly_early_stop_bits()
-        );
+        assert_eq!(charpoly.minpoly_early_stop_bits(), bits);
         assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
     }
 }
@@ -1368,7 +1269,6 @@ fn tuning_block_krylov_width_round_trips_independently() {
 fn core_codec_rejects_null_instead_of_treating_it_as_omission() {
     for malformed in [
         r#"{"charpoly":{"block_krylov_width":null}}"#,
-        r#"{"extension_field":{"sparse_matmul_route":null}}"#,
         r#"{"m4rm":{"parallel_min_worker_bytes":null}}"#,
         r#"{"bit_backend":null}"#,
         r#"{"bit_backend":{"simd_min_words":null}}"#,
