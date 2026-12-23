@@ -241,14 +241,29 @@ row blocks from the output stride, selected vector width and per-core caches.
 The `m4rm` selectors `table_width`, `table_count` and `row_block` override
 the inner columns per table, tables per group and output rows per block.
 
-With the `parallel` feature, `CpuBackend::matmul` partitions output rows into
-independent strips over the current Rayon pool when each worker has at least
-one row and the estimated output reads and writes across all groups cover that
-worker's table builds. A single inner column uses direct row XOR and compares
-initialized output bytes with L2 capacity. The `m4rm.parallel_min_worker_bytes`
-selector replaces either minimum. A single worker runs serially. The
-`BitMatrix` multiplication operator and `alg::m4rm::multiply` always run on the
-calling thread.
+With the `parallel` feature, the `BitMatrix` multiplication operator and
+`CpuBackend::matmul` partition output rows into independent strips on the
+current Rayon pool. The candidate is the most strips, up to one per worker, for
+which the estimated output reads and writes of each strip across all groups
+cover its own table builds. A single inner column uses direct row XOR and
+builds no tables, and each strip initializes at least the L2 capacity.
+
+The product is split into those $n$ strips only if the lookup work that leaves
+the caller exceeds the cost of the hand-over:
+
+$$W \cdot \frac{n - 1}{n} > h \cdot \text{workers} \cdot \text{L1d}$$
+
+$W$ is the output rows times the tables times the cache lines of an output
+row, in bytes. The right side is a model of using the pool, one L1 data cache of
+reads per worker for each hand-over the call pays before it gains. A caller on
+a worker of the current pool pays for waking the workers and for waiting for the
+last strip, $h = 2$. A caller outside the pool also pays for its own wake-up,
+$h = 3$. The cost grows with the pool, so a small product can run in
+parallel on a small pool and serially on a larger one.
+
+The `m4rm.parallel_min_worker_bytes` selector replaces the strip minimum and
+the hand-over condition. A pool of one worker runs serially, and
+`alg::m4rm::multiply` always runs on the calling thread.
 
 Results do not depend on worker count or scheduling
 (`@/inv/deterministic-seeded-execution`):

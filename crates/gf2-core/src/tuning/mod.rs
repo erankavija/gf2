@@ -296,7 +296,7 @@ pub enum ProfileField {
     TableCount,
     /// Output rows per M4RM block.
     RowBlock,
-    /// The per-worker output work threshold for the Rayon M4RM product.
+    /// The output work threshold per row strip for the Rayon M4RM product.
     ParallelMinWorkerBytes,
     /// The M4RI inversion dimension threshold.
     M4riMinDim,
@@ -784,8 +784,14 @@ impl M4rmSelectors {
         self.row_block
     }
 
-    /// Overrides the minimum estimated output bytes per worker for Rayon
-    /// multiplication. `None` derives the minimum from the M4RM schedule.
+    /// Overrides the minimum estimated output bytes per row strip for Rayon
+    /// multiplication, which takes the most strips that meet it, up to one per
+    /// worker.
+    ///
+    /// `None` takes the table bytes the strip builds, or the L2 capacity for a
+    /// single inner column, which builds no tables. It also keeps a product
+    /// serial unless the table lookups that leave the caller exceed a modelled
+    /// cost of using the pool. An explicit minimum replaces both conditions.
     #[must_use]
     pub fn with_parallel_min_worker_bytes(mut self, minimum: Option<NonZeroUsize>) -> Self {
         self.parallel_min_worker_bytes = minimum;
