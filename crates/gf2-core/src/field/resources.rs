@@ -16,6 +16,8 @@ pub(crate) use observation::TABLE_OBSERVATIONS;
 #[cfg(test)]
 pub(crate) use observation::{take_table_observations, TableCounts, TableKind, TableObservations};
 pub use powers::PackedPowersSlot;
+#[cfg(not(verify_lean))]
+pub(crate) use powers::StoredTable;
 pub(crate) use powers::{PackedPowersHome, PackedTable};
 pub(crate) use prime::SmallPrimeTables;
 

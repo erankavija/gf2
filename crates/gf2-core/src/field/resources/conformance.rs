@@ -5,11 +5,10 @@
 //! a lookup reads a published pointer with an atomic load and writes no shared
 //! state. Holders that can outlive a runtime handle clone its reference to
 //! packed powers, which [`TableCounts::clones`] counts: a matrix once with the
-//! logarithms it builds, and an elimination, a basis reducer and a chain of
-//! polynomials once each. Tables fixed by a type are borrowed for good and
-//! have no count to increment. Cells that hold no table, such as a field's
-//! identity or the installed tuning, are not counted, because each is set once
-//! and no resource policy governs it.
+//! logarithms it builds, and an elimination once. Tables fixed by a type are
+//! borrowed for good and have no count to increment. Cells that hold no table,
+//! such as a field's identity or the installed tuning, are not counted,
+//! because each is set once and no resource policy governs it.
 
 mod byte;
 mod extension;

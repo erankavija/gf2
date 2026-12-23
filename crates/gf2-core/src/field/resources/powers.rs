@@ -6,6 +6,8 @@ use super::TableKind;
 use super::{Resolution, ResourcePolicy, TablePermit};
 use crate::field::packed_powers::PackedPowers;
 use crate::field::FieldId;
+#[cfg(not(verify_lean))]
+use crate::field::{FiniteField, PresentationCoordinates};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, OnceLock};
 
@@ -52,6 +54,51 @@ impl PackedTable<'_> {
                 PackedTable::Owned(Arc::clone(table))
             }
             Self::Owned(table) => PackedTable::Owned(table),
+        }
+    }
+
+    /// The form for a holder that keeps an element of the handle this table
+    /// came from. It increments no reference count.
+    #[cfg(not(verify_lean))]
+    pub(crate) fn stored(self) -> StoredTable {
+        match self {
+            Self::Fixed(table) => StoredTable::Fixed(table),
+            Self::Handle(_) => StoredTable::OfHandle,
+            Self::Owned(table) => StoredTable::Owned(table),
+        }
+    }
+}
+
+/// What a holder of an element keeps of that element's table.
+#[cfg(not(verify_lean))]
+pub(crate) enum StoredTable {
+    Fixed(&'static PackedPowers),
+    /// Published in the slot of the handle that the element shares.
+    OfHandle,
+    Owned(Arc<PackedPowers>),
+}
+
+#[cfg(not(verify_lean))]
+impl StoredTable {
+    /// The table, given the coordinates of the element kept beside it.
+    ///
+    /// # Panics
+    /// Panics if that element's handle has no published table.
+    pub(crate) fn table<'a, F: FiniteField>(
+        &'a self,
+        coordinates: &'a impl PresentationCoordinates<F>,
+    ) -> &'a PackedPowers {
+        match self {
+            Self::Fixed(table) => table,
+            Self::Owned(table) => table,
+            Self::OfHandle => {
+                #[cfg(test)]
+                TableKind::PackedPowers.record(|counts| counts.published += 1);
+                coordinates
+                    .packed_powers_slot()
+                    .and_then(|slot| slot.0.get()?.as_deref())
+                    .expect("admission published the table of this handle")
+            }
         }
     }
 }

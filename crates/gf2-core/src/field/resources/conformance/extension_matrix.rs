@@ -363,6 +363,49 @@ fn elimination<C: Carrier>() {
     assert_eq!(run::<C, Prohibit>(&pool), expected);
 }
 
+/// Basis reducers and chains of polynomials read a published table through
+/// the element they keep, without a lock or a clone of its reference.
+fn reducers<C: Carrier>() {
+    fn run<F: FiniteField>(one: &F) -> Vec<u64> {
+        one.prepare_resources();
+        take_table_observations();
+        let value = |i| element(one, i);
+        let mut basis = F::try_make_basis_reducer(Routes::AUTOMATIC, 3).unwrap();
+        basis.push_col(&[5, 7, 0].map(value));
+        basis.push_col(&[0, 11, 2].map(value));
+        let (residual, coefficients) = basis.reduce(&[1, 13, 4].map(value), &[0, 1]);
+        let mut chain = F::try_make_chain_poly_arith(3).unwrap();
+        chain.push_one();
+        let mut buf = chain.alloc_buf(2);
+        chain.shift_x_last_into(&mut buf);
+        chain.sub_scaled_into(&mut buf, &value(5), 0);
+        chain.push_buf(&buf);
+        chain.shift_x_last_into(&mut buf);
+        chain.sub_scaled_into(&mut buf, &value(7), 0);
+        chain.sub_scaled_into(&mut buf, &value(11), 1);
+        let polynomial = chain.finish_buf(&buf, &one.zero_like());
+        let counts = take_table_observations();
+        if one.resource_policy() == ResourcePolicy::Prohibit {
+            assert_eq!(counts, TableObservations::default());
+        } else {
+            let expected = TableCounts {
+                published: counts[PackedPowers].published,
+                ..Default::default()
+            };
+            assert_eq!(counts[PackedPowers], expected);
+            assert!(expected.published > 0);
+        }
+        let polynomial: Vec<_> = polynomial.iter().cloned().collect();
+        [residual, coefficients, polynomial]
+            .map(|v| digits(&v))
+            .concat()
+    }
+    let expected = run(&C::one::<Prohibit>());
+    assert_eq!(run(&C::one::<Ordinary>()), expected);
+    assert_eq!(run(&C::one::<Prepare>()), expected);
+    assert_eq!(run(&C::one::<Prohibit>()), expected);
+}
+
 type Operation<'a, F> = (&'static str, Box<dyn Fn() -> Vec<F> + Send + Sync + 'a>);
 
 /// Operations that can read packed powers, over one sparse matrix, one dense
@@ -1020,6 +1063,12 @@ support::fresh_tuning_test!(
     { elimination::<Quotient>() },
     matrix_elimination_runtime,
     { elimination::<RuntimeQuotient>() },
+    matrix_reducers_static,
+    { reducers::<Quotient>() },
+    matrix_reducers_runtime,
+    { reducers::<RuntimeQuotient>() },
+    matrix_reducers_nested,
+    { reducers::<RuntimeNested>() },
     matrix_mixed_descriptors,
     { mixed_descriptors() },
     matrix_uniform_operands,
