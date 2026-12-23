@@ -95,7 +95,7 @@ fn prime_gemm_boundaries<const P: u64>() {
 fn prime_gemm_boundaries_with<const P: u64>(kernel: BytePrimeKernel) {
     let routes = Routes::AUTOMATIC.with_byte_prime_kernel(kernel);
     #[cfg(feature = "simd")]
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+    use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 
     for [a, b] in carriers::prime_products::<P>() {
         let (m, k, n) = (a.rows(), a.cols(), b.cols());
@@ -106,15 +106,11 @@ fn prime_gemm_boundaries_with<const P: u64>(kernel: BytePrimeKernel) {
         assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
         #[cfg(feature = "simd")]
         {
-            let route = reference::prime_gemm_route::<P>(routes, m, k, n);
-            let ordinary_route = prime_gemm_route::<P>(m, k, n);
+            let route = reference::prime_gemm_route::<Fp<P>>(routes, m, k, n);
+            let ordinary_route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, m, k, n);
             assert_eq!(
                 _ordinary_observed.prime_route(),
                 (ordinary_route != PrimeGemmRoute::Deferred).then_some(ordinary_route)
-            );
-            assert_eq!(
-                reference::prime_gemm_route::<P>(Routes::AUTOMATIC, m, k, n),
-                ordinary_route
             );
             assert_eq!(
                 _observed.prime_route(),
@@ -172,7 +168,7 @@ fn prime_routes_agree_with_and_without_a_loan() {
         gemm_hooks::check(cases, &Fp::<P>::one());
         #[cfg(feature = "simd")]
         {
-            use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+            use gf2_core::gfp::simd_ops::PrimeGemmRoute;
             let mut part = Default::default();
             for (m, k, n) in shapes {
                 let a = vec![Fp::<P>::one(); m * k];
@@ -190,7 +186,7 @@ fn prime_routes_agree_with_and_without_a_loan() {
                         Some(&mut part),
                     )
                 });
-                let route = prime_gemm_route::<P>(m, k, n);
+                let route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, m, k, n);
                 if accepted
                     && !matches!(route, PrimeGemmRoute::Digits(_) | PrimeGemmRoute::Deferred)
                 {
@@ -256,7 +252,7 @@ const BYTE_PRODUCT_WIDTHS: [usize; 6] = [1, 8, 32, 63, 64, 65];
 fn prime_byte_lane_products<const P: u64>() {
     use gf2_core::gfp::simd_ops::try_canonical_byte_lane_gemm;
     #[cfg(feature = "simd")]
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+    use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 
     let byte_lane = gf2_kernels_simd::fp_small::detect().is_some();
     let zero = Fp::<P>::zero();
@@ -285,7 +281,7 @@ fn prime_byte_lane_products<const P: u64>() {
                 }
                 #[cfg(feature = "simd")]
                 {
-                    let route = prime_gemm_route::<P>(m, k, n);
+                    let route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, m, k, n);
                     let expected_route = if P == 251 {
                         (route != PrimeGemmRoute::Deferred).then_some(route)
                     } else {
@@ -333,7 +329,7 @@ fn byte_lane_montgomery_product_matches_canonical_and_schoolbook() {
 
 #[cfg(feature = "simd")]
 fn gf251_rectangular_products() {
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+    use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 
     let zero = Fp::<251>::zero();
     for (m, k, n) in [(1024, 1024, 8), (4, 64, 511), (4, 64, 512), (9, 65, 1025)] {
@@ -343,7 +339,7 @@ fn gf251_rectangular_products() {
 
         let (product, observed) = observe_gemm(|| gemm(&a, &b));
         assert_eq!(product, expected, "shape {m}×{k}×{n}");
-        let route = prime_gemm_route::<251>(m, k, n);
+        let route = reference::prime_gemm_route::<Fp<251>>(Routes::AUTOMATIC, m, k, n);
         assert_eq!(
             observed.prime_route(),
             (route != PrimeGemmRoute::Deferred).then_some(route),
@@ -389,7 +385,7 @@ fn byte_lane_inner_dimensions<const P: u64>() -> [usize; 3] {
 
 fn prime_gemm_long_boundaries<const P: u64>() {
     #[cfg(feature = "simd")]
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+    use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 
     let minus_one = Fp::<P>::new(P - 1);
     let m = 4;
@@ -402,7 +398,7 @@ fn prime_gemm_long_boundaries<const P: u64>() {
             assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
             #[cfg(feature = "simd")]
             {
-                let route = prime_gemm_route::<P>(m, k, n);
+                let route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, m, k, n);
                 assert_eq!(
                     _observed.prime_route(),
                     (route != PrimeGemmRoute::Deferred).then_some(route)
@@ -416,7 +412,7 @@ fn prime_gemm_long_boundaries<const P: u64>() {
 /// bound, 68719 · 250² < 2³² ≤ 68720 · 250², with every residue maximal.
 fn prime_gemm_long_rectangles<const P: u64>() {
     #[cfg(feature = "simd")]
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+    use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 
     let minus_one = Fp::<P>::new(P - 1);
     let (m, n) = (5, 65);
@@ -428,7 +424,7 @@ fn prime_gemm_long_rectangles<const P: u64>() {
         assert_eq!(product, expected, "Fp<{P}>, shape {m}×{k}×{n}");
         #[cfg(feature = "simd")]
         {
-            let route = prime_gemm_route::<P>(m, k, n);
+            let route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, m, k, n);
             assert_eq!(
                 _observed.prime_route(),
                 (route != PrimeGemmRoute::Deferred).then_some(route)
@@ -664,7 +660,7 @@ fn check_byte_row_panel_gemm_override(cols: usize, avx2_cols: usize) {
 
 fn gf251_gemm_ones_by_minus_ones() {
     #[cfg(feature = "simd")]
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+    use gf2_core::gfp::simd_ops::PrimeGemmRoute;
 
     let k = 262_144;
     let a = FieldMatrix::new(1, k, Fp::<251>::new(1));
@@ -674,7 +670,7 @@ fn gf251_gemm_ones_by_minus_ones() {
     assert_eq!(product, expected);
     #[cfg(feature = "simd")]
     {
-        let route = prime_gemm_route::<251>(1, k, 1);
+        let route = reference::prime_gemm_route::<Fp<251>>(Routes::AUTOMATIC, 1, k, 1);
         assert_eq!(
             _observed.prime_route(),
             (route != PrimeGemmRoute::Deferred).then_some(route)
@@ -1219,11 +1215,11 @@ mod small_prime_rows {
     ) -> Option<usize> {
         #[cfg(feature = "simd")]
         {
-            use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+            use gf2_core::gfp::simd_ops::PrimeGemmRoute;
             let &(_, k, n) = shapes.first()?;
             let byte = |&(m, k, n): &Shape| {
                 matches!(
-                    prime_gemm_route::<P>(m, k, n),
+                    reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, m, k, n),
                     PrimeGemmRoute::ByteLaneBaseline | PrimeGemmRoute::ScalarByte
                 )
             };
@@ -1468,7 +1464,7 @@ mod small_prime_rows {
 
 fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     #[cfg(all(feature = "simd", not(verify_lean)))]
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+    use gf2_core::gfp::simd_ops::PrimeGemmRoute;
     use gf2_kernels_simd::mersenne::{M31_GEMM_FOLD_GROUP, M31_GEMM_ROWS, M31_GEMM_STRIP};
 
     type F = Fp<M31>;
@@ -1544,7 +1540,10 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
         #[cfg(all(feature = "simd", not(verify_lean)))]
         {
             let route = expected_route(m, k, n);
-            assert_eq!(prime_gemm_route::<M31>(m, k, n), route);
+            assert_eq!(
+                reference::prime_gemm_route::<Fp<M31>>(Routes::AUTOMATIC, m, k, n),
+                route
+            );
             let executed = (route != PrimeGemmRoute::Deferred).then_some(route);
             assert_eq!(
                 _observed.prime_route(),
@@ -1644,7 +1643,7 @@ fn mersenne31_gemm_boundaries(options: SkinnyOutputGemm) {
     #[cfg(all(feature = "simd", not(verify_lean)))]
     for n in [8, 32, 1024] {
         assert_eq!(
-            prime_gemm_route::<M31>(1024, 1024, n),
+            reference::prime_gemm_route::<Fp<M31>>(Routes::AUTOMATIC, 1024, 1024, n),
             expected_route(1024, 1024, n)
         );
     }
@@ -3095,8 +3094,8 @@ fn wide_extension_cases() {
         });
         #[cfg(feature = "simd")]
         {
-            use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
-            let route = prime_gemm_route::<P62>(3, 7, 5);
+            use gf2_core::gfp::simd_ops::PrimeGemmRoute;
+            let route = reference::prime_gemm_route::<Fp<P62>>(Routes::AUTOMATIC, 3, 7, 5);
             assert_eq!(
                 _observed.prime_route(),
                 (route == PrimeGemmRoute::Digits(3)).then_some(route)
@@ -3165,11 +3164,11 @@ fn wide_base_dispatch(force_digits: bool) {
         );
         #[cfg(feature = "simd")]
         {
-            use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+            use gf2_core::gfp::simd_ops::PrimeGemmRoute;
             let route = PrimeGemmRoute::Digits(if k > 2048 { 4 } else { 3 });
             assert_eq!(_observed.prime_route(), accelerated.then_some(route));
             assert_eq!(
-                prime_gemm_route::<P62>(1, k, b.cols()) == route,
+                reference::prime_gemm_route::<Fp<P62>>(Routes::AUTOMATIC, 1, k, b.cols()) == route,
                 accelerated
             );
         }
@@ -3219,7 +3218,7 @@ fn observation_excludes_a_sibling_run_while_waiting() {
 #[cfg(all(feature = "simd", feature = "parallel"))]
 fn wide_batch_dispatch(explicit_cutoff: bool) {
     use gf2_core::field::panel_gemm::parallel_base_products;
-    use gf2_core::gfp::simd_ops::{prime_gemm_route, PrimeGemmRoute};
+    use gf2_core::gfp::simd_ops::PrimeGemmRoute;
     use gf2_core::tuning::{self, CoreSelectors, CoreTuning, MontgomeryGemm};
 
     type F = Fp<P62>;
@@ -3264,7 +3263,8 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
                 standalone_exact.then_some(PrimeGemmRoute::Digits(3))
             );
             assert_eq!(
-                prime_gemm_route::<P62>(a.rows(), k, n) == PrimeGemmRoute::Digits(3),
+                reference::prime_gemm_route::<Fp<P62>>(Routes::AUTOMATIC, a.rows(), k, n)
+                    == PrimeGemmRoute::Digits(3),
                 standalone_exact
             );
             assert_eq!(
@@ -3285,7 +3285,8 @@ fn wide_batch_dispatch(explicit_cutoff: bool) {
             );
             pool.broadcast(|_| {
                 assert_eq!(
-                    prime_gemm_route::<P62>(a.rows(), k, n) == PrimeGemmRoute::Digits(3),
+                    reference::prime_gemm_route::<Fp<P62>>(Routes::AUTOMATIC, a.rows(), k, n)
+                        == PrimeGemmRoute::Digits(3),
                     standalone_exact
                 );
             });

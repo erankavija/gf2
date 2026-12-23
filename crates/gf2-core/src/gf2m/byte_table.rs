@@ -758,7 +758,7 @@ mod tests {
     use crate::gf2m::Gf2mField;
 
     fn permit(enabled: bool) -> Option<TablePermit> {
-        Resolution::of(ResourcePolicy::Ordinary).byte_tables(enabled)
+        Resolution::of(ResourcePolicy::Ordinary).admit(enabled)
     }
 
     fn split_tables(key: u8) -> &'static Gf256SplitTables {
@@ -781,18 +781,25 @@ mod tests {
                 assert_eq!(plan().grain, 7);
                 #[cfg(feature = "simd")]
                 if gf2_kernels_simd::mersenne::detect().is_some() {
+                    use crate::field::resources::{Ordinary, Prohibit};
                     use crate::gfp::{simd_ops::m31_rows_fill_pool, Fp};
                     // Seven rows give a third task only after the fourteenth row.
-                    let active = crate::tuning::active();
-                    let fills = |m| {
-                        m31_rows_fill_pool::<Fp<2147483647>>(
-                            active.gemm(),
-                            (m, shape.k, shape.n),
-                            3,
-                        )
-                    };
-                    assert!(!fills(14));
-                    assert!(fills(15));
+                    fn fills<B: crate::field::FiniteField>(m: usize) -> bool {
+                        let active = crate::tuning::active();
+                        m31_rows_fill_pool::<B>(active.gemm(), (m, 3, 5), 3)
+                    }
+                    type M31<M = Ordinary> = Fp<2147483647, M>;
+                    assert!(!fills::<M31>(14));
+                    assert!(fills::<M31>(15));
+                    assert!(!fills::<M31<Prohibit>>(14));
+                    assert!(fills::<M31<Prohibit>>(15));
+                    // A degree-one quotient has no Mersenne31 row kernel.
+                    struct Linear;
+                    impl crate::gfpn::ConstQuotientConfig<1> for Linear {
+                        type BaseField = M31;
+                        const MODULUS: [M31; 1] = [M31::new(1)];
+                    }
+                    assert!(!fills::<crate::gfpn::ConstQuotient<1, Linear>>(15));
                 }
                 crate::field::panel_gemm::with_base_batch(false, 2, || {
                     assert_eq!(plan().grain, shape.m);

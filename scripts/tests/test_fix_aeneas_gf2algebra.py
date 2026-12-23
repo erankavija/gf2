@@ -32,22 +32,35 @@ TRANSPARENT_WRAPPER = "CoreOpsArithNegFp"
 
 FINITE_FIELD_DICTIONARY = """\
 @[reducible, rust_trait_impl
-  "gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>"]
-def gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 (P :
-  Std.U64) : gf2_core.field.traits.FiniteField (gf2_core.gfp.Fp P) Std.U64
-  Std.U128 := {
+  "gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>"]
+def gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128 {M : Type _} (P
+  : Std.U64) (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.field.traits.FiniteField (gf2_core.gfp.Fp M P) Std.U64 Std.U128 := {
   characteristic := gf2_core.gfp.Fp.Insts.characteristic
+    fieldresourcesResourceMarkerInst
 }
 """
 
+# The binders as Aeneas wraps them, and as the axioms restate them.
+WRAPPED_BINDERS = """{M : Type _} (P : Std.U64)
+  (fieldresourcesResourceMarkerInst : gf2_core.field.resources.ResourceMarker
+  M)"""
+BINDERS = (
+    "{M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst : "
+    "gf2_core.field.resources.ResourceMarker M)"
+)
+SIGNATURE = """core.ops.arith.Add (gf2_core.gfp.Fp M P) (gf2_core.gfp.Fp M P)
+  (gf2_core.gfp.Fp M P)"""
 
-def wrapper(name: str) -> str:
+
+def wrapper(name: str, binders: str = WRAPPED_BINDERS) -> str:
     return f"""\
-@[reducible, rust_trait_impl "fixture::{name}"]
-def {PREFIX}{name} (P : Std.U64) :
-  core.ops.arith.Add (gf2_core.gfp.Fp P) (gf2_core.gfp.Fp P)
-  (gf2_core.gfp.Fp P) := {{
+@[reducible, rust_trait_impl
+  "fixture::{name}"]
+def {PREFIX}{name} {binders} : {SIGNATURE} := {{
   add := {PREFIX}{name}.add
+    fieldresourcesResourceMarkerInst
 }}
 """
 
@@ -64,8 +77,8 @@ class OpaqueFpWrapperTests(unittest.TestCase):
         self.assertEqual(replaced, len(OPAQUE_WRAPPERS))
         for name in OPAQUE_WRAPPERS:
             self.assertIn(
-                f"axiom {PREFIX}{name} (P : Std.U64) :\n"
-                "  core.ops.arith.Add",
+                f'@[rust_trait_impl "fixture::{name}"]\n'
+                f"axiom {PREFIX}{name} {BINDERS} :\n  {SIGNATURE}\n",
                 actual,
             )
             self.assertNotIn(f"def {PREFIX}{name}", actual)
@@ -79,11 +92,76 @@ class OpaqueFpWrapperTests(unittest.TestCase):
         self.assertIn(f"def {PREFIX}{TRANSPARENT_WRAPPER}", actual)
         self.assertNotIn(f"axiom {PREFIX}{TRANSPARENT_WRAPPER}", actual)
 
-    def test_missing_allowlisted_wrapper_fails(self) -> None:
-        source = valid_source().replace(wrapper(OPAQUE_WRAPPERS[-1]), "", 1)
+    def test_transparent_wrapper_is_unchanged(self) -> None:
+        actual, _ = MODULE.axiomatize_opaque_fp_wrappers(valid_source())
 
-        with self.assertRaisesRegex(SystemExit, "missing.*CoreOpsArithDivShared0FpFp"):
+        self.assertIn(wrapper(TRANSPARENT_WRAPPER), actual)
+        self.assertIn(FINITE_FIELD_DICTIONARY, actual)
+
+    def test_other_binders_are_rejected(self) -> None:
+        for binders in (
+            "(P : Std.U64)",
+            "{R : Type _} (P : Std.U64) (ResourceMarkerInst : "
+            "gf2_core.gfp.ResourceMarker R)",
+            "{M : Type _} (P : Std.U64)",
+            BINDERS.replace("gf2_core.field.resources.", "gf2_core.gfp."),
+            BINDERS + " (extra : Std.U64)",
+            "(P : Std.U64) {M : Type _} (fieldresourcesResourceMarkerInst : "
+            "gf2_core.field.resources.ResourceMarker M)",
+        ):
+            with self.subTest(binders=binders):
+                source = valid_source().replace(
+                    wrapper(OPAQUE_WRAPPERS[0]),
+                    wrapper(OPAQUE_WRAPPERS[0], binders),
+                    1,
+                )
+                with self.assertRaisesRegex(
+                    SystemExit, "unsupported.*shape: .*CoreOpsArithAddFpFp$"
+                ):
+                    MODULE.axiomatize_opaque_fp_wrappers(source)
+
+    def test_binders_wrapped_at_any_space_are_preserved(self) -> None:
+        name = OPAQUE_WRAPPERS[0]
+        words = BINDERS.split(" ")
+        for i in range(1, len(words)):
+            wrapped = " ".join(words[:i]) + "\n  " + " ".join(words[i:])
+            with self.subTest(binders=wrapped):
+                source = valid_source().replace(
+                    wrapper(name), wrapper(name, wrapped), 1
+                )
+                actual, _ = MODULE.axiomatize_opaque_fp_wrappers(source)
+                self.assertIn(f"axiom {PREFIX}{name} {BINDERS} :\n", actual)
+
+    def test_malformed_trait_annotation_is_rejected(self) -> None:
+        name = OPAQUE_WRAPPERS[0]
+        annotation = f'@[reducible, rust_trait_impl\n  "fixture::{name}"]\n'
+        for malformed in (
+            "",
+            "@[reducible]\n",
+            f'@[rust_trait_impl "fixture::{name}"]\n',
+        ):
+            with self.subTest(annotation=malformed):
+                source = valid_source().replace(annotation, malformed, 1)
+                with self.assertRaisesRegex(SystemExit, f"shape: .*{name}$"):
+                    MODULE.axiomatize_opaque_fp_wrappers(source)
+
+    def test_malformed_body_is_rejected(self) -> None:
+        name = OPAQUE_WRAPPERS[0]
+        source = valid_source().replace(
+            f"{SIGNATURE} := {{\n  add := {PREFIX}{name}.add",
+            f"{SIGNATURE} {{\n  add := {PREFIX}{name}.add",
+            1,
+        )
+
+        with self.assertRaisesRegex(SystemExit, f"shape: .*{name}"):
             MODULE.axiomatize_opaque_fp_wrappers(source)
+
+    def test_missing_allowlisted_wrapper_fails(self) -> None:
+        for name in (OPAQUE_WRAPPERS[-1], TRANSPARENT_WRAPPER):
+            with self.subTest(name=name):
+                source = valid_source().replace(wrapper(name), "", 1)
+                with self.assertRaisesRegex(SystemExit, f"missing.*{name}"):
+                    MODULE.axiomatize_opaque_fp_wrappers(source)
 
     def test_duplicate_allowlisted_wrapper_fails(self) -> None:
         source = valid_source() + wrapper(OPAQUE_WRAPPERS[0])

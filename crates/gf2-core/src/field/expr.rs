@@ -1682,7 +1682,11 @@ macro_rules! impl_left_scalar_mul_proxy {
     };
 }
 
-impl_left_scalar_mul_proxy!(crate::gfp::Fp<P>, const P: u64);
+impl_left_scalar_mul_proxy!(
+    crate::gfp::Fp<P, M>,
+    const P: u64,
+    M: crate::field::resources::ResourceMarker
+);
 impl_left_scalar_mul_proxy!(crate::gfp::specialized::GoldilocksFp);
 impl_left_scalar_mul_proxy!(
     crate::gfpn::QuadraticExt<C>,

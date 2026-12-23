@@ -60,6 +60,7 @@ use crate::field::extension::{
     FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
+use crate::field::vec::clone_slice;
 #[cfg(not(verify_lean))]
 use crate::field::{panel_gemm::PanelCarrier, FlatPresentation, FlatShape};
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
@@ -595,6 +596,11 @@ fn shift_coordinate_index(error: FieldError, offset: usize) -> FieldError {
 /// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
 /// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
 /// overrides that threshold or forces the per-cell route.
+///
+/// [`resource_policy`](FiniteField::resource_policy) reports
+/// [`Ordinary`](crate::field::resources::ResourcePolicy::Ordinary) whatever the
+/// policy of the base field, which its base-field products honour
+/// (@/issue/66ba4861).
 pub struct QuotientElement<F: FieldIdentity> {
     coefficients: Vec<F>,
     params: Arc<QuotientParams<F>>,
@@ -602,10 +608,8 @@ pub struct QuotientElement<F: FieldIdentity> {
 
 impl<F: FieldIdentity> Clone for QuotientElement<F> {
     fn clone(&self) -> Self {
-        let mut coefficients = Vec::with_capacity(self.params.product_len());
-        coefficients.extend_from_slice(&self.coefficients);
         Self {
-            coefficients,
+            coefficients: clone_slice(&self.coefficients, self.params.product_len()),
             params: Arc::clone(&self.params),
         }
     }
@@ -728,7 +732,7 @@ impl<F: FieldIdentity> QuotientElement<F> {
     fn inverse_euclid(&self) -> Option<Self> {
         let reduced = euclid_inverse(
             &self.params.modulus,
-            &FieldPoly::new(self.coefficients.clone()),
+            &FieldPoly::new(clone_slice(&self.coefficients, 0)),
         )?;
         Some(self.field().element_from_remainder(&reduced))
     }
@@ -1258,6 +1262,14 @@ pub trait ConstQuotientConfig<const R: usize>: 'static {
 /// [`max_unreduced_additions`](FiniteField::max_unreduced_additions) divided
 /// by `R`, since one coefficient contains at most `R` base products. When
 /// that quotient is zero, products are fully reduced and the budget is one.
+///
+/// [`resource_policy`](FiniteField::resource_policy) reports the policy of the
+/// base field. A value over a base under
+/// [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit) reports
+/// Prohibit while its packed-power tables are still built and read
+/// (@/issue/66ba4861).
+/// [`prepare_resources`](FiniteField::prepare_resources) has no effect on this
+/// type until @/issue/66ba4861; prepare a base-field value instead.
 pub struct ConstQuotient<const R: usize, C: ConstQuotientConfig<R>> {
     coefficients: [C::BaseField; R],
 }
@@ -1402,7 +1414,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstQuotient<R, C> {
     ///
     /// `O(n R)` base-field operations for `n` input coefficients.
     pub fn reduce(coefficients: &[C::BaseField]) -> Self {
-        let (_, remainder) = FieldPoly::new(coefficients.to_vec()).div_rem(&Self::modulus());
+        let (_, remainder) = FieldPoly::new(clone_slice(coefficients, 0)).div_rem(&Self::modulus());
         Self::from_remainder(&remainder)
     }
 
@@ -1418,7 +1430,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstQuotient<R, C> {
     ///
     /// `O(R)`; the polynomial is materialized from the associated constant.
     pub fn modulus() -> FieldPoly<C::BaseField> {
-        let mut coefficients = C::MODULUS.to_vec();
+        let mut coefficients = clone_slice(&C::MODULUS, R + 1);
         coefficients.push(<C::BaseField as ConstField>::one());
         FieldPoly::new(coefficients)
     }
@@ -1599,7 +1611,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstQuotient<R, C> {
     fn inverse(&self) -> Option<Self> {
         let reduced = euclid_inverse(
             &Self::modulus(),
-            &FieldPoly::new(self.coefficients.to_vec()),
+            &FieldPoly::new(clone_slice(&self.coefficients, 0)),
         )?;
         Some(Self::from_remainder(&reduced))
     }
@@ -1800,6 +1812,15 @@ impl<const R: usize, C: ConstQuotientConfig<R>> Neg for &ConstQuotient<R, C> {
 impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R, C> {
     type Characteristic = u64;
     type Wide = ConstQuotientWide<<C::BaseField as FiniteField>::Wide, R>;
+
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn resource_policy(&self) -> crate::field::resources::ResourcePolicy {
+        self.coefficients
+            .first()
+            .map(FiniteField::resource_policy)
+            .unwrap_or_default()
+    }
 
     #[cfg(not(verify_lean))]
     #[inline(always)]

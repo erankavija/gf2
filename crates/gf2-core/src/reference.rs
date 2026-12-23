@@ -359,20 +359,73 @@ pub fn parallel_base_products<B: FiniteField>(
     )
 }
 
-/// Predict the prime GEMM route for tests and comparisons, bypassing automatic
-/// scalar selection as in [`gemm`]. As in [`crate::gfp::simd_ops::prime_gemm_route`],
-/// the portable integer block is reported as deferred. Constant work.
-/// Both inspectors are available with `simd`. The kernel choice itself
-/// also applies to builds without `simd`.
+/// A prime field type whose GEMM route [`prime_gemm_route`] can predict:
+/// [`Fp<P, M>`](crate::gfp::Fp) for every resource marker `M`.
+#[cfg(feature = "simd")]
+pub trait PrimeGemmField {
+    #[doc(hidden)]
+    fn gemm_route(
+        routes: Routes,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> crate::gfp::simd_ops::PrimeGemmRoute;
+}
+
+#[cfg(feature = "simd")]
+impl<const P: u64, M: crate::field::resources::ResourceMarker> PrimeGemmField
+    for crate::gfp::Fp<P, M>
+{
+    fn gemm_route(
+        routes: Routes,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> crate::gfp::simd_ops::PrimeGemmRoute {
+        crate::gfp::simd_ops::prime_gemm_route_dispatch::<P, M>(routes, m, k, n)
+    }
+}
+
+/// Predict the route a prime-field GEMM of `m × k` by `k × n` takes over `F`
+/// for tests and comparisons, bypassing automatic scalar selection as in
+/// [`gemm`]. `F` is [`Fp<P, M>`](crate::gfp::Fp): the report follows the
+/// dispatch of the field's resource marker, so a
+/// [`Prohibited`](crate::field::resources::Prohibited) field of a prime up to
+/// 251 reports no byte-lane or byte-panel route and
+/// [`Prepared`](crate::field::resources::Prepared) agrees with the ordinary
+/// field. The portable integer block is reported as deferred.
+/// [`crate::field::matrix::observe_gemm`] under `test-support` records the
+/// executed route of a product for comparison.
+///
+/// | Prime band | Default route on a supported host |
+/// |---|---|
+/// | 2 | Bitwise field arithmetic (deferred) |
+/// | 3 through 251 | Byte lanes, integer panels on skinny outputs at 251, packed byte dots without vector kernels |
+/// | 252 through 65535 | u16 panel, f64 cascade on wide outputs |
+/// | Mersenne31 | Row-major strips or transposed dots |
+/// | Other canonical Mersenne and Proth primes | Canonical field arithmetic (deferred) |
+/// | Other Montgomery primes above 65536 | `Digits(D)` on admitted shapes, otherwise the portable integer block (deferred) |
+///
+/// `GoldilocksFp` has its own canonical carrier. The small and medium windows
+/// use compile-time bounds. For full-length Montgomery digit products,
+/// `D = ceil(bit_length(P−1)/s)` and `k · 2^(2s) ≤ 2^53`. One through four
+/// digits take one, three, six and ten exact products. Centered inner chunks
+/// report `Digits(1)`. Splitting only the right operand reports `Digits(2)`
+/// for its two channels. AVX2/FMA, a full register tile and the private L2
+/// footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
+/// Without a vector byte kernel, odd byte primes with admitted tables report
+/// `ScalarByte` at nonempty shapes, and a forced register block defers to the
+/// portable integer block. Constant work. Available with `simd`; the kernel
+/// choice itself also applies to builds without `simd`.
 #[cfg(feature = "simd")]
 #[must_use]
-pub fn prime_gemm_route<const P: u64>(
+pub fn prime_gemm_route<F: PrimeGemmField>(
     routes: Routes,
     m: usize,
     k: usize,
     n: usize,
 ) -> crate::gfp::simd_ops::PrimeGemmRoute {
-    crate::gfp::simd_ops::prime_gemm_route_dispatch::<P>(routes, m, k, n)
+    F::gemm_route(routes, m, k, n)
 }
 
 /// Predict the structural panel threshold for tests and comparisons under

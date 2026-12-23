@@ -2,6 +2,7 @@
 
 mod byte;
 mod operations;
+mod prime;
 mod runtime;
 
 use super::byte::byte_table_bound;

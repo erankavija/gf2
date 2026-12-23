@@ -142,6 +142,14 @@ impl<W: AddAssign> AddAssign for QuadraticExtWide<W> {
 /// [`structural_min_volume`](crate::field::panel_gemm::structural_min_volume);
 /// [`gemm_with_panel_threshold`](crate::field::matrix::gemm_with_panel_threshold)
 /// overrides that threshold or forces the per-cell route.
+///
+/// [`resource_policy`](FiniteField::resource_policy) reports the policy of the
+/// base field. A value over a base under
+/// [`Prohibit`](crate::field::resources::ResourcePolicy::Prohibit) reports
+/// Prohibit while its packed-power tables are still built and read
+/// (@/issue/66ba4861).
+/// [`prepare_resources`](FiniteField::prepare_resources) has no effect on this
+/// type until @/issue/66ba4861; prepare a base-field value instead.
 pub struct QuadraticExt<C: ExtConfig> {
     c0: C::BaseField,
     c1: C::BaseField,
@@ -406,6 +414,12 @@ impl<C: ExtConfig> Neg for &QuadraticExt<C> {
 impl<C: ExtConfig> FiniteField for QuadraticExt<C> {
     type Characteristic = <C::BaseField as FiniteField>::Characteristic;
     type Wide = QuadraticExtWide<<C::BaseField as FiniteField>::Wide>;
+
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn resource_policy(&self) -> crate::field::resources::ResourcePolicy {
+        self.c0.resource_policy()
+    }
 
     #[cfg(not(verify_lean))]
     #[inline(always)]

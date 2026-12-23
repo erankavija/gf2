@@ -160,297 +160,423 @@ axiom SharedAVec.Insts.CoreIterTraitsCollectIntoIteratorSharedATIter.into_iter
   {T : Type _} (A : Type _) :
   alloc.vec.Vec T → Result (core.slice.iter.Iter T)
 
-/-- [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<P>}::clone]:
-    Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::clone::Clone<gf2_core::gfp::Fp<@P>>}::clone]
+/-- [gf2_core::field::resources::{impl core::clone::Clone for gf2_core::field::resources::Ordinary}::clone]:
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::{core::clone::Clone<gf2_core::field::resources::Ordinary>}::clone]
     Visibility: public -/
-@[rust_fun "gf2_core::gfp::{core::clone::Clone<gf2_core::gfp::Fp<@P>>}::clone"]
+@[rust_fun
+  "gf2_core::field::resources::{core::clone::Clone<gf2_core::field::resources::Ordinary>}::clone"]
+axiom gf2_core.field.resources.Ordinary.Insts.CoreCloneClone.clone
+  :
+  gf2_core.field.resources.Ordinary → Result
+    gf2_core.field.resources.Ordinary
+
+/-- [gf2_core::field::resources::{impl core::fmt::Debug for gf2_core::field::resources::Ordinary}::fmt]:
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::{core::fmt::Debug<gf2_core::field::resources::Ordinary>}::fmt]
+    Visibility: public -/
+@[rust_fun
+  "gf2_core::field::resources::{core::fmt::Debug<gf2_core::field::resources::Ordinary>}::fmt"]
+axiom gf2_core.field.resources.Ordinary.Insts.CoreFmtDebug.fmt
+  :
+  gf2_core.field.resources.Ordinary → core.fmt.Formatter → Result
+    ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+
+/-- [gf2_core::field::resources::{impl core::default::Default for gf2_core::field::resources::Ordinary}::default]:
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::{core::default::Default<gf2_core::field::resources::Ordinary>}::default]
+    Visibility: public -/
+@[rust_fun
+  "gf2_core::field::resources::{core::default::Default<gf2_core::field::resources::Ordinary>}::default"]
+axiom gf2_core.field.resources.Ordinary.Insts.CoreDefaultDefault.default
+  : Result gf2_core.field.resources.Ordinary
+
+/-- [gf2_core::field::resources::{impl core::cmp::PartialEq<gf2_core::field::resources::Ordinary> for gf2_core::field::resources::Ordinary}::eq]:
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::{core::cmp::PartialEq<gf2_core::field::resources::Ordinary, gf2_core::field::resources::Ordinary>}::eq]
+    Visibility: public -/
+@[rust_fun
+  "gf2_core::field::resources::{core::cmp::PartialEq<gf2_core::field::resources::Ordinary, gf2_core::field::resources::Ordinary>}::eq"]
+axiom gf2_core.field.resources.Ordinary.Insts.CoreCmpPartialEqOrdinary.eq
+  :
+  gf2_core.field.resources.Ordinary → gf2_core.field.resources.Ordinary →
+    Result Bool
+
+/-- [gf2_core::field::resources::{impl core::cmp::Eq for gf2_core::field::resources::Ordinary}::assert_fields_are_eq]:
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::{core::cmp::Eq<gf2_core::field::resources::Ordinary>}::assert_fields_are_eq]
+    Visibility: public -/
+@[rust_fun
+  "gf2_core::field::resources::{core::cmp::Eq<gf2_core::field::resources::Ordinary>}::assert_fields_are_eq"]
+axiom gf2_core.field.resources.Ordinary.Insts.CoreCmpEq.assert_fields_are_eq
+  : gf2_core.field.resources.Ordinary → Result Unit
+
+/-- [gf2_core::field::resources::{impl core::hash::Hash for gf2_core::field::resources::Ordinary}::hash]:
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::{core::hash::Hash<gf2_core::field::resources::Ordinary>}::hash]
+    Visibility: public -/
+@[rust_fun
+  "gf2_core::field::resources::{core::hash::Hash<gf2_core::field::resources::Ordinary>}::hash"]
+axiom gf2_core.field.resources.Ordinary.Insts.CoreHashHash.hash
+  {__H : Type _} (corehashHasherInst : core.hash.Hasher __H) :
+  gf2_core.field.resources.Ordinary → __H → Result __H
+
+/-- [gf2_core::field::resources::{impl gf2_core::field::resources::ResourceMarker for gf2_core::field::resources::Ordinary}::POLICY]
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::{gf2_core::field::resources::ResourceMarker<gf2_core::field::resources::Ordinary>}::POLICY]
+    Visibility: public -/
+@[rust_const
+  "gf2_core::field::resources::{gf2_core::field::resources::ResourceMarker<gf2_core::field::resources::Ordinary>}::POLICY"]
+axiom
+  gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker.POLICY
+  : Result gf2_core.field.resources.ResourcePolicy
+
+/-- [gf2_core::gfp::{impl core::clone::Clone for gf2_core::gfp::Fp<M, P>}::clone]:
+    Source: 'crates/gf2-core/src/gfp/mod.rs'
+    Name pattern: [gf2_core::gfp::{core::clone::Clone<gf2_core::gfp::Fp<@M, @P>>}::clone]
+    Visibility: public -/
+@[rust_fun
+  "gf2_core::gfp::{core::clone::Clone<gf2_core::gfp::Fp<@M, @P>>}::clone"]
 axiom gf2_core.gfp.Fp.Insts.CoreCloneClone.clone
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (corecloneCloneInst : core.clone.Clone M)
+  (fieldresourcesResourceMarkerInst : gf2_core.field.resources.ResourceMarker
+  M) :
+  gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::eq]:
+/-- [gf2_core::gfp::{impl core::cmp::PartialEq<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::eq]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::cmp::PartialEq<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::eq]
+    Name pattern: [gf2_core::gfp::{core::cmp::PartialEq<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::eq]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::cmp::PartialEq<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::eq"]
+  "gf2_core::gfp::{core::cmp::PartialEq<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::eq"]
 axiom gf2_core.gfp.Fp.Insts.CoreCmpPartialEqFp.eq
-  {P : Std.U64} : gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result Bool
+  {M : Type _} {P : Std.U64} (corecmpPartialEqInst : core.cmp.PartialEq M M)
+  (fieldresourcesResourceMarkerInst : gf2_core.field.resources.ResourceMarker
+  M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result Bool
 
-/-- [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<P>}::assert_fields_are_eq]:
+/-- [gf2_core::gfp::{impl core::cmp::Eq for gf2_core::gfp::Fp<M, P>}::assert_fields_are_eq]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::cmp::Eq<gf2_core::gfp::Fp<@P>>}::assert_fields_are_eq]
+    Name pattern: [gf2_core::gfp::{core::cmp::Eq<gf2_core::gfp::Fp<@M, @P>>}::assert_fields_are_eq]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::cmp::Eq<gf2_core::gfp::Fp<@P>>}::assert_fields_are_eq"]
+  "gf2_core::gfp::{core::cmp::Eq<gf2_core::gfp::Fp<@M, @P>>}::assert_fields_are_eq"]
 axiom gf2_core.gfp.Fp.Insts.CoreCmpEq.assert_fields_are_eq
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result Unit
+  {M : Type _} {P : Std.U64} (corecmpEqInst : core.cmp.Eq M)
+  (fieldresourcesResourceMarkerInst : gf2_core.field.resources.ResourceMarker
+  M) :
+  gf2_core.gfp.Fp M P → Result Unit
 
-/-- [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<P>}::hash]:
+/-- [gf2_core::gfp::{impl core::hash::Hash for gf2_core::gfp::Fp<M, P>}::hash]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::hash::Hash<gf2_core::gfp::Fp<@P>>}::hash]
+    Name pattern: [gf2_core::gfp::{core::hash::Hash<gf2_core::gfp::Fp<@M, @P>>}::hash]
     Visibility: public -/
-@[rust_fun "gf2_core::gfp::{core::hash::Hash<gf2_core::gfp::Fp<@P>>}::hash"]
+@[rust_fun
+  "gf2_core::gfp::{core::hash::Hash<gf2_core::gfp::Fp<@M, @P>>}::hash"]
 axiom gf2_core.gfp.Fp.Insts.CoreHashHash.hash
-  {__H : Type _} {P : Std.U64} (corehashHasherInst : core.hash.Hasher __H) :
-  gf2_core.gfp.Fp P → __H → Result __H
+  {M : Type _} {__H : Type _} {P : Std.U64} (corehashHashInst : core.hash.Hash
+  M) (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) (corehashHasherInst :
+  core.hash.Hasher __H) :
+  gf2_core.gfp.Fp M P → __H → Result __H
 
-/-- [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<P>}::fmt]:
+/-- [gf2_core::gfp::{impl core::fmt::Debug for gf2_core::gfp::Fp<M, P>}::fmt]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::fmt::Debug<gf2_core::gfp::Fp<@P>>}::fmt]
+    Name pattern: [gf2_core::gfp::{core::fmt::Debug<gf2_core::gfp::Fp<@M, @P>>}::fmt]
     Visibility: public -/
-@[rust_fun "gf2_core::gfp::{core::fmt::Debug<gf2_core::gfp::Fp<@P>>}::fmt"]
+@[rust_fun "gf2_core::gfp::{core::fmt::Debug<gf2_core::gfp::Fp<@M, @P>>}::fmt"]
 axiom gf2_core.gfp.Fp.Insts.CoreFmtDebug.fmt
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → core.fmt.Formatter → Result ((core.result.Result Unit
-    core.fmt.Error) × core.fmt.Formatter)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → core.fmt.Formatter → Result ((core.result.Result
+    Unit core.fmt.Error) × core.fmt.Formatter)
 
-/-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::new]:
+/-- [gf2_core::gfp::{gf2_core::gfp::Fp<M, P>}::new]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::gfp::Fp<@P>}::new]
+    Name pattern: [gf2_core::gfp::{gf2_core::gfp::Fp<@M, @P>}::new]
     Visibility: public -/
-@[rust_fun "gf2_core::gfp::{gf2_core::gfp::Fp<@P>}::new"]
+@[rust_fun "gf2_core::gfp::{gf2_core::gfp::Fp<@M, @P>}::new"]
 axiom gf2_core.gfp.Fp.new
-  (P : Std.U64) : Std.U64 → Result (gf2_core.gfp.Fp P)
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  Std.U64 → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{gf2_core::gfp::Fp<P>}::value]:
+/-- [gf2_core::gfp::{gf2_core::gfp::Fp<M, P>}::value]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::gfp::Fp<@P>}::value]
+    Name pattern: [gf2_core::gfp::{gf2_core::gfp::Fp<@M, @P>}::value]
     Visibility: public -/
-@[rust_fun "gf2_core::gfp::{gf2_core::gfp::Fp<@P>}::value"]
+@[rust_fun "gf2_core::gfp::{gf2_core::gfp::Fp<@M, @P>}::value"]
 axiom gf2_core.gfp.Fp.value
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result Std.U64
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result Std.U64
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Add<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::add]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::add]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add"]
+  "gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::add"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddFpFp.add
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Sub<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::sub]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::sub]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::sub]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::sub"]
+  "gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::sub"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithSubFpFp.sub
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Mul<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::mul]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::mul]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::mul]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::mul"]
+  "gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::mul"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::neg]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Neg<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::neg]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Neg<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::neg]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Neg<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::neg]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Neg<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::neg"]
+  "gf2_core::gfp::{core::ops::arith::Neg<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::neg"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithNegFp.neg
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::div]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Div<gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::div]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::div]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::div]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::div"]
+  "gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::div"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithDivFpFp.div
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add_assign]:
+/-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::add_assign]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add_assign]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::add_assign]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add_assign"]
+  "gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::add_assign"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignFp.add_assign
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add_assign]:
+/-- [gf2_core::gfp::{impl core::ops::arith::AddAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::add_assign]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::add_assign]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>>}::add_assign]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::add_assign"]
+  "gf2_core::gfp::{core::ops::arith::AddAssign<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>>}::add_assign"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddAssignShared0Fp.add_assign
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub_assign]:
+/-- [gf2_core::gfp::{impl core::ops::arith::SubAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::sub_assign]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::SubAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::sub_assign]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::SubAssign<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>>}::sub_assign]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::SubAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::sub_assign"]
+  "gf2_core::gfp::{core::ops::arith::SubAssign<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>>}::sub_assign"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithSubAssignShared0Fp.sub_assign
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul_assign]:
+/-- [gf2_core::gfp::{impl core::ops::arith::MulAssign<&'_0 gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::mul_assign]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::MulAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::mul_assign]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::MulAssign<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>>}::mul_assign]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::MulAssign<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>>}::mul_assign"]
+  "gf2_core::gfp::{core::ops::arith::MulAssign<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>>}::mul_assign"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithMulAssignShared0Fp.mul_assign
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::add]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Add<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::add]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::add]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::add"]
+  "gf2_core::gfp::{core::ops::arith::Add<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::add"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithAddShared0FpFp.add
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::sub]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Sub<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::sub]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::sub]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::sub]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::sub"]
+  "gf2_core::gfp::{core::ops::arith::Sub<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::sub"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithSubShared0FpFp.sub
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::mul]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Mul<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::mul]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::mul]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::mul]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::mul"]
+  "gf2_core::gfp::{core::ops::arith::Mul<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::mul"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithMulShared0FpFp.mul
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<P>, gf2_core::gfp::Fp<P>> for gf2_core::gfp::Fp<P>}::div]:
+/-- [gf2_core::gfp::{impl core::ops::arith::Div<&'_0 gf2_core::gfp::Fp<M, P>, gf2_core::gfp::Fp<M, P>> for gf2_core::gfp::Fp<M, P>}::div]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::div]
+    Name pattern: [gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::div]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@P>, &'0 gf2_core::gfp::Fp<@P>, gf2_core::gfp::Fp<@P>>}::div"]
+  "gf2_core::gfp::{core::ops::arith::Div<gf2_core::gfp::Fp<@M, @P>, &'0 gf2_core::gfp::Fp<@M, @P>, gf2_core::gfp::Fp<@M, @P>>}::div"]
 axiom gf2_core.gfp.Fp.Insts.CoreOpsArithDivShared0FpFp.div
-  {P : Std.U64} :
-  gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::max_unreduced_additions]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::max_unreduced_additions]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::max_unreduced_additions]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::max_unreduced_additions]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::max_unreduced_additions"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::max_unreduced_additions"]
 axiom
   gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
-  (P : Std.U64) : Result Std.Usize
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  Result Std.Usize
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::reduce_wide]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::reduce_wide]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::reduce_wide]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::reduce_wide]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::reduce_wide"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::reduce_wide"]
 axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_wide
-  (P : Std.U64) : Std.U128 → Result (gf2_core.gfp.Fp P)
+  {M : Type _} (P : Std.U64) (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  Std.U128 → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::mul_to_wide]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::mul_to_wide]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::mul_to_wide]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::mul_to_wide]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::mul_to_wide"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::mul_to_wide"]
 axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.mul_to_wide
-  {P : Std.U64} : gf2_core.gfp.Fp P → gf2_core.gfp.Fp P → Result Std.U128
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → gf2_core.gfp.Fp M P → Result Std.U128
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::to_wide]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::to_wide]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::to_wide]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::to_wide]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::to_wide"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::to_wide"]
 axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.to_wide
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result Std.U128
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result Std.U128
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::one_like]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::one_like]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::one_like]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::one_like]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::one_like"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::one_like"]
 axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.one_like
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::zero_like]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::zero_like]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::zero_like]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::zero_like]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::zero_like"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::zero_like"]
 axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.zero_like
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result (gf2_core.gfp.Fp P)
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result (gf2_core.gfp.Fp M P)
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::inv]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::inv]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::inv]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::inv]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::inv"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::inv"]
 axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result (Option (gf2_core.gfp.Fp P))
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result (Option (gf2_core.gfp.Fp M P))
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_one]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::is_one]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::is_one]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::is_one]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::is_one"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::is_one"]
 axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_one
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result Bool
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result Bool
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::is_zero]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::is_zero]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::is_zero]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::is_zero]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::is_zero"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::is_zero"]
 axiom gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.is_zero
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result Bool
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result Bool
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::extension_degree]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::extension_degree]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::extension_degree]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::extension_degree]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::extension_degree"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::extension_degree"]
 axiom
   gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.extension_degree
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result Std.Usize
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result Std.Usize
 
-/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<P>}::characteristic]:
+/-- [gf2_core::gfp::{impl gf2_core::field::traits::FiniteField<u64, u128> for gf2_core::gfp::Fp<M, P>}::characteristic]:
     Source: 'crates/gf2-core/src/gfp/mod.rs'
-    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::characteristic]
+    Name pattern: [gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::characteristic]
     Visibility: public -/
 @[rust_fun
-  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@P>, u64, u128>}::characteristic"]
+  "gf2_core::gfp::{gf2_core::field::traits::FiniteField<gf2_core::gfp::Fp<@M, @P>, u64, u128>}::characteristic"]
 axiom
   gf2_core.gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.characteristic
-  {P : Std.U64} : gf2_core.gfp.Fp P → Result Std.U64
+  {M : Type _} {P : Std.U64} (fieldresourcesResourceMarkerInst :
+  gf2_core.field.resources.ResourceMarker M) :
+  gf2_core.gfp.Fp M P → Result Std.U64
 
 /-- [gf2_algebra::packed::bipedal3::{impl core::fmt::Debug for gf2_algebra::packed::bipedal3::Bipedal3}::fmt]:
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs'

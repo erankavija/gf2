@@ -32,9 +32,8 @@ with the `FpEquivZMod` bijection at `P = 3` is inherited from
 
 /-- Total Rust-side `Fp 3` decoder to `ZMod 3`.
 
-Reads the underlying `Std.U64`-storage value (Montgomery-encoded;
-`gf2_core.gfp.Fp P` is reducible to `Std.U64` in the extraction)
-and maps to the canonical representative in `ZMod 3` via
+Reads a `Std.U64` storage word (Montgomery-encoded) and maps it to
+the canonical representative in `ZMod 3` via
 `Nat.cast`.  For the canonical embedding `Fp 3 ≃+* ZMod 3`
 defined in `Gf2Core/Proofs/FpField.lean` at `P = 3`, this decoder
 is the forward direction of the `RingEquiv` (modulo Montgomery
@@ -48,10 +47,9 @@ so the canonical lift is `gfp.Fp.value` followed by mod-3 cast.
 This is the form `Gf2Core.Proofs.MontgomeryRoundtrip.fp_new_value_roundtrip`
 already uses. -/
 def decodeFp3 (x : Std.U64) : ZMod 3 :=
-  -- We accept the `Std.U64` directly (rather than the `@[reducible]`
-  -- type alias `gf2_core.gfp.Fp 3#u64`).  Callers must pass the
-  -- underlying U64; the reducibility ensures `Fp 3` arguments coerce
-  -- without an explicit cast.
+  -- We accept the storage word directly: in this environment
+  -- `gf2_core.gfp.Fp Ordinary 3#u64` is an opaque type, so callers
+  -- obtain the word through `gfp.Fp.value`.
   --
   -- The *intended* canonical decode routes through `gfp.Fp.value`
   -- (= `from_mont` in Montgomery storage mode).  In THIS Lean
@@ -855,11 +853,11 @@ to extracted-Rust output is descoped per Option 3 (file header / §3.5);
 the abstract identity it feeds (`ryser_permanent_bounded`) is V2's
 final deliverable. -/
 noncomputable def matrixOfSlice (n : ℕ)
-    (matrix : Slice (gf2_core.gfp.Fp 3#u64)) :
+    (matrix : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)) :
     Matrix (Fin n) (Fin n) (ZMod 3) :=
-  -- In THIS environment `gf2_core.gfp.Fp 3#u64` is itself an opaque
-  -- `axiom`-`Type` (`Gf2Algebra/TypesExternal.lean`: `axiom
-  -- gf2_core.gfp.Fp (P : Std.U64) : Type`), so a slice element is *not*
+  -- In THIS environment `gf2_core.gfp.Fp Ordinary 3#u64` is itself an
+  -- opaque `axiom`-`Type` (`Gf2Algebra/TypesExternal.lean`: `axiom
+  -- gf2_core.gfp.Fp (M : Type _) (P : Std.U64) : Type`), so a slice element is *not*
   -- a `Std.U64` and the only `Fp 3 → Result U64` map is the
   -- uninterpreted `gfp.Fp.value` axiom.  The decode therefore routes
   -- through `gfp.Fp.value` (the intended canonical reader) composed
@@ -867,14 +865,18 @@ noncomputable def matrixOfSlice (n : ℕ)
   -- see §3.5 blocker), but it is the *correct intended definition* and
   -- it is well-typed.  At `n = 0` (`Fin 0` empty) the entry function is
   -- never evaluated, so the `n = 0` corner below is still fully proved.
-  -- `matrix.val[idx]?` (not `[idx]!`) because `gfp.Fp 3#u64` is an
-  -- opaque axiom-`Type` with no `Inhabited` instance.
+  -- `matrix.val[idx]?` (not `[idx]!`) because `gfp.Fp Ordinary 3#u64` is an
+  -- opaque axiom-`Type` with no `Inhabited` instance. `Result` is
+  -- coinductive, so a successful read is selected by choice rather than
+  -- by matching on `.ok`.
   Matrix.of (fun i j =>
     match matrix.val[i.val * n + j.val]? with
     | some e =>
-      (match gf2_core.gfp.Fp.value (P := 3#u64) e with
-       | .ok v => decodeFp3 v
-       | _ => 0)
+      open Classical in
+      if h : ∃ v, gf2_core.gfp.Fp.value (P := 3#u64)
+          gf2_core.field.resources.Ordinary.Insts.Gf2_coreFieldResourcesResourceMarker e = ok v
+      then decodeFp3 (Classical.choose h)
+      else 0
     | none => 0)
 
 /-- L7 applied to the decoded matrix: the Ryser RHS of `matrixOfSlice`
@@ -882,7 +884,7 @@ equals its permanent, over `ZMod 3`.  Pure specialisation of the
 session-3 `ryser_eq_permanent_zmod` at `R := ZMod 3`; fully proved,
 independent of the opaque `Fp<3>` axioms. -/
 theorem ryserRHS_matrixOfSlice_eq_permanent (n : ℕ)
-    (matrix : Slice (gf2_core.gfp.Fp 3#u64)) :
+    (matrix : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)) :
     ryserRHS (matrixOfSlice n matrix) = (matrixOfSlice n matrix).permanent :=
   ryser_eq_permanent_zmod (matrixOfSlice n matrix)
 
@@ -897,7 +899,7 @@ identity itself (`decodeFp3 (permanent_ryser_fp3 matrix 0) = …`) needs
 isolates and discharges the half that does NOT touch the opaque
 arithmetic. -/
 theorem permanent_matrixOfSlice_n_zero
-    (matrix : Slice (gf2_core.gfp.Fp 3#u64)) :
+    (matrix : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)) :
     (matrixOfSlice 0 matrix).permanent = (1 : ZMod 3) :=
   Matrix.permanent_isEmpty
 
@@ -910,7 +912,7 @@ restriction is purely about the single-`u64` Gray register on the
 records, as an explicit-`n ≤ 63`-hypothesis statement, the abstract
 half of the headline contract that IS provable in this environment. -/
 theorem ryser_permanent_bounded {n : ℕ} (h_n : n ≤ 63)
-    (matrix : Slice (gf2_core.gfp.Fp 3#u64)) :
+    (matrix : Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)) :
     ryserRHS (matrixOfSlice n matrix) = (matrixOfSlice n matrix).permanent := by
   -- `h_n` is carried to match the issue's "explicit `n ≤ 63`" criterion
   -- on the provable abstract side; the identity itself is `n`-uniform.

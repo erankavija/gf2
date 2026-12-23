@@ -1028,7 +1028,7 @@ fn binomial_modulus_from_constant(
 ///
 /// [`field_id`](FieldIdentity::field_id) panics when `P` is outside
 /// $1 < P \le 2^{63}$, the range [`Fp`] asserts at construction.
-impl<const P: u64> FieldIdentity for Fp<P> {
+impl<const P: u64, M: crate::field::resources::ResourceMarker> FieldIdentity for Fp<P, M> {
     fn field_id(&self) -> FieldId {
         Self::field_id_hint().expect("Fp<P> asserts 1 < P <= 2^63 at construction")
     }

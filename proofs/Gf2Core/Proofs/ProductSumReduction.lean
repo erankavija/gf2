@@ -144,10 +144,11 @@ same claim on the compiled code:
 `test_montgomery_product_sum_reduction_bounds` and
 `test_montgomery_dot_product_chunk_boundaries` in the test module of
 `crates/gf2-core/src/gfp/mod.rs`. -/
-theorem reduce_product_sum_wide_spec {P : Std.U64} (hP : ValidPrime P) (hP2 : P.val ≠ 2)
+theorem reduce_product_sum_wide_spec {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) (hP : ValidPrime P) (hP2 : P.val ≠ 2)
     (hmont : gfp.use_specialized_storage P = ok false) (wide : Std.U128) :
-    ∃ r, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P wide = ok r
-      ∧ r.val < P.val ∧ r.val * 2 ^ 64 % P.val = wide.val % P.val := by
+    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P d wide
+      = ok z ∧ z.1.val < P.val ∧ z.1.val * 2 ^ 64 % P.val = wide.val % P.val := by
   have hP0 : 0 < P.val := by have := hP.2.1; omega
   have hP63 : P.val ≤ 2 ^ 63 := hP.2.2
   have hne : P ≠ 2#u64 := by
@@ -190,8 +191,9 @@ theorem reduce_product_sum_wide_spec {P : Std.U64} (hP : ValidPrime P) (hP2 : P.
     have : wide.val % 2 ^ 64 < 2 ^ 64 := Nat.mod_lt _ (by norm_num)
     nlinarith
   obtain ⟨r, hr_eq, hr_lt, hr_val⟩ := MontRoundtrip.redc_value_spec hP hP2 hi6_lt
-  rw [hr_eq, bind_ok, spec_ok]
-  refine ⟨hr_lt, ?_⟩
+  rw [hr_eq, bind_ok]
+  refine (spec_ok _).mpr ⟨hr_lt, ?_⟩
+  show r.val * 2 ^ 64 % P.val = wide.val % P.val
   rw [hr_val, hi6_val, hhigh, hi1_val]
   have := ProductSumReduction.belowPR_modEq P.val wide.val
   exact this
@@ -201,38 +203,37 @@ extracted `reduce_product_sum_wide` is the residue `wide mod P`. Its link to
 `gfp.Fp.value` under specialized storage is gap G-05 of the sketch.
 
 Refinement anchors: those of `reduce_product_sum_wide_spec`. -/
-theorem reduce_product_sum_wide_canonical {P : Std.U64} (hP : ValidPrime P)
+theorem reduce_product_sum_wide_canonical {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) (hP : ValidPrime P)
     (hcanon : P.val = 2 ∨ gfp.use_specialized_storage P = ok true) (wide : Std.U128) :
-    ∃ r, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P wide = ok r
-      ∧ r.val = wide.val % P.val := by
+    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P d wide
+      = ok z ∧ z.1.val = wide.val % P.val := by
   have hP0 : 0 < P.val := by have := hP.2.1; omega
   have hP64 : P.val ≤ 2 ^ 63 := hP.2.2
-  have tail : (do
-        let i ← lift (UScalar.cast .U128 P)
-        let i1 ← wide % i
-        let i2 ← lift (UScalar.cast .U64 i1)
-        ok i2 : Result Std.U64) ⦃ r => r.val = wide.val % P.val ⦄ := by
+  apply result_spec_exists
+  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
+  have hspec : ¬P = 2#u64 → gfp.use_specialized_storage P = ok true := by
+    intro h2
+    rcases hcanon with h | h
+    · exact absurd (by apply UScalar.eq_of_val_eq; rw [h]; rfl) h2
+    · exact h
+  by_cases h2 : P = 2#u64
+  all_goals
+    first
+      | rw [if_pos h2]
+      | rw [if_neg h2, hspec h2, bind_ok, if_pos rfl]
     step as ⟨i, hi⟩
     have hi_val : i.val = P.val := by rw [hi]; exact U64.cast_U128_val_eq P
     step as ⟨i1, hi1⟩
     step as ⟨i2, hi2⟩
     have hi1_val : i1.val = wide.val % P.val := by rw [hi1, hi_val]
+    refine (spec_ok _).mpr ?_
+    show i2.val = wide.val % P.val
     rw [hi2, UScalar.cast_val_mod_pow_of_inBounds_eq .U64 i1 (by
       have : UScalarTy.U64.numBits = 64 := by decide
       rw [this, hi1_val]
       have := Nat.mod_lt wide.val hP0
       omega), hi1_val]
-  apply result_spec_exists
-  unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide
-  by_cases h2 : P = 2#u64
-  · simp only [h2, ite_true]
-    simpa [h2] using tail
-  · have hspec : gfp.use_specialized_storage P = ok true := by
-      rcases hcanon with h | h
-      · exact absurd (by apply UScalar.eq_of_val_eq; rw [h]; rfl) h2
-      · exact h
-    simp only [h2, ite_false, hspec, bind_ok, ite_true]
-    exact tail
 
 /-- **L-P1 (storage to value).** If the wide sum is a sum of raw products of
 storage words `aₖ·R mod P` and `bₖ·R mod P`, the reduced word represents
@@ -241,27 +242,28 @@ storage words `aₖ·R mod P` and `bₖ·R mod P`, the reduced word represents
 Refinement anchors: `test_storage_domain_product_sum_matches_canonical_dot` and
 `test_montgomery_dot_product_chunk_boundaries` in the test module of
 `crates/gf2-core/src/gfp/mod.rs`. -/
-theorem reduce_product_sum_wide_value {P : Std.U64} (hP : ValidPrime P) (hP2 : P.val ≠ 2)
+theorem reduce_product_sum_wide_value {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) (hP : ValidPrime P) (hP2 : P.val ≠ 2)
     (hmont : gfp.use_specialized_storage P = ok false) {n : ℕ} (a b : Fin n → ℕ)
     (x y : Fin n → Std.U64) (hx : ∀ k, (x k).val = a k * 2 ^ 64 % P.val)
     (hy : ∀ k, (y k).val = b k * 2 ^ 64 % P.val) (wide : Std.U128)
     (hwide : wide.val = ∑ k, (x k).val * (y k).val) :
-    ∃ r v, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P wide = ok r
-      ∧ gfp.Fp.value r = ok v ∧ v.val = (∑ k, a k * b k) % P.val := by
-  obtain ⟨r, hr_eq, hr_lt, hr_val⟩ := reduce_product_sum_wide_spec hP hP2 hmont wide
+    ∃ z v, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.reduce_product_sum_wide P d wide
+      = ok z ∧ gfp.Fp.value d z = ok v ∧ v.val = (∑ k, a k * b k) % P.val := by
+  obtain ⟨r, hr_eq, hr_lt, hr_val⟩ := reduce_product_sum_wide_spec d hP hP2 hmont wide
   obtain ⟨v, hv_eq, hv_lt, hv_val⟩ := MontRoundtrip.from_mont_value hP hP2 hr_lt
   have hne : P ≠ 2#u64 := by
     intro h; apply hP2; rw [h]; rfl
   refine ⟨r, v, hr_eq, ?_, ?_⟩
   · unfold gfp.Fp.value
-    simp only [hne, ite_false, hmont, bind_ok, Bool.false_eq_true]
+    simp only [gfp.Fp.uncurry_fst, hne, ite_false, hmont, bind_ok, Bool.false_eq_true]
     exact hv_eq
   · have hcop : Nat.Coprime (2 ^ 64 * 2 ^ 64) P.val :=
       Nat.coprime_mul_iff_left.mpr ⟨MontArith.R_coprime_P hP hP2, MontArith.R_coprime_P hP hP2⟩
     have hmod : v.val * (2 ^ 64 * 2 ^ 64) ≡ (∑ k, a k * b k) * (2 ^ 64 * 2 ^ 64) [MOD P.val] := by
-      have e1 : v.val * 2 ^ 64 ≡ r.val [MOD P.val] := by
+      have e1 : v.val * 2 ^ 64 ≡ r.1.val [MOD P.val] := by
         unfold Nat.ModEq; rw [hv_val, Nat.mod_eq_of_lt hr_lt]
-      have e2 : r.val * 2 ^ 64 ≡ wide.val [MOD P.val] := hr_val
+      have e2 : r.1.val * 2 ^ 64 ≡ wide.val [MOD P.val] := hr_val
       have e3 : wide.val ≡ (∑ k, a k * b k) * (2 ^ 64 * 2 ^ 64) [MOD P.val] := by
         rw [hwide, ← ZMod.natCast_eq_natCast_iff]
         push_cast
@@ -271,7 +273,7 @@ theorem reduce_product_sum_wide_value {P : Std.U64} (hP : ValidPrime P) (hP2 : P
         push_cast
         ring
       calc v.val * (2 ^ 64 * 2 ^ 64) = (v.val * 2 ^ 64) * 2 ^ 64 := by ring
-        _ ≡ r.val * 2 ^ 64 [MOD P.val] := Nat.ModEq.mul_right _ e1
+        _ ≡ r.1.val * 2 ^ 64 [MOD P.val] := Nat.ModEq.mul_right _ e1
         _ ≡ wide.val [MOD P.val] := e2
         _ ≡ _ [MOD P.val] := e3
     have hc := Nat.ModEq.cancel_right_of_coprime (by

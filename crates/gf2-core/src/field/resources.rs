@@ -9,10 +9,12 @@ mod byte;
 mod conformance;
 #[cfg(test)]
 mod observation;
+mod prime;
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use observation::TABLE_OBSERVATIONS;
 #[cfg(test)]
 pub(crate) use observation::{take_table_observations, TableKind, TableObservations};
+pub(crate) use prime::SmallPrimeTables;
 
 /// The optional precomputation allowed for operations on a field element.
 ///
@@ -76,6 +78,28 @@ pub(crate) use observation::{take_table_observations, TableKind, TableObservatio
 /// tables derived from the operands as scratch. The tower basis maps,
 /// CRT projections, weights and binary expansion tables, and bit-sliced
 /// Karatsuba spread table are compile-time constants.
+///
+/// # [`Fp`](crate::gfp::Fp), primes 3 through 65535
+///
+/// Ordinary and Prepare use the same routes. Primes up to 251 share one
+/// record per prime for the routes that convert between storage words and
+/// canonical bytes or `f32` values by lookup, or look up pivot inverses. The
+/// record holds these conversions and inverses in `1280 + 9P` payload bytes
+/// for the lifetime of the process. With `simd` on a host with the `u16`
+/// panel kernel, larger primes below 2^16 share a pivot inverse table of `2P`
+/// payload bytes for elimination with `u16` panels, in a registry of 65,536
+/// reserved slots. On 64-bit targets the registry occupies about 1.5 MiB of
+/// initialized static data in a binary that links it, even when no table is
+/// built, because an empty [`OnceLock`](std::sync::OnceLock) is not all zero
+/// bytes. The first request per prime or explicit preparation builds its table
+/// with up to `P − 1` exponentiations. Concurrent requests for that prime wait
+/// for publication; later reads take no lock.
+///
+/// Prohibit declines these routes even after another value published the
+/// table and inverts pivots by exponentiation. Matrix products over a prime
+/// up to 251 leave the byte lanes, and a batch of them runs one task per
+/// product. This includes 3, 5 and 17, whose byte products need no lookup.
+/// Other primes have no optional tables.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResourcePolicy {
     /// Build the tables selected by the default route on first use.
@@ -157,7 +181,7 @@ impl Resolution {
         Self(policy)
     }
 
-    pub(crate) const fn byte_tables(self, eligible: bool) -> Option<TablePermit> {
+    pub(crate) const fn admit(self, eligible: bool) -> Option<TablePermit> {
         if eligible && !matches!(self.0, ResourcePolicy::Prohibit) {
             Some(TablePermit(()))
         } else {

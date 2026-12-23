@@ -6,6 +6,7 @@
 use crate::field::charpoly::{berlekamp_massey, poly_annihilates_a_lasvegas, poly_lcm, splitmix64};
 use crate::field::matrix::FieldMatrix;
 use crate::field::poly::FieldPoly;
+use crate::field::resources::ResourceMarker;
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
 use crate::gfp::Fp;
@@ -274,16 +275,16 @@ fn gen_cubic_random_vec<F: FiniteField>(n: usize, zero: &F, one: &F, seed: u64) 
 /// # Panics
 ///
 /// May panic if the matrix is not square.
-pub fn try_extension_wiedemann_fp<const P: u64>(
-    a: &FieldMatrix<Fp<P>>,
-) -> Option<FieldPoly<Fp<P>>> {
+pub fn try_extension_wiedemann_fp<const P: u64, M: ResourceMarker>(
+    a: &FieldMatrix<Fp<P, M>>,
+) -> Option<FieldPoly<Fp<P, M>>> {
     try_extension_wiedemann_fp_dispatch(Routes::AUTOMATIC, a)
 }
 
-pub(crate) fn try_extension_wiedemann_fp_dispatch<const P: u64>(
+pub(crate) fn try_extension_wiedemann_fp_dispatch<const P: u64, M: ResourceMarker>(
     choice: Routes,
-    a: &FieldMatrix<Fp<P>>,
-) -> Option<FieldPoly<Fp<P>>> {
+    a: &FieldMatrix<Fp<P, M>>,
+) -> Option<FieldPoly<Fp<P, M>>> {
     match (P, a.rows()) {
         (7, 7..=48) | (251, 251..=63_000) => run_quadratic(choice, a),
         (7, 49..=342) => run_cubic(choice, a),
@@ -291,7 +292,10 @@ pub(crate) fn try_extension_wiedemann_fp_dispatch<const P: u64>(
     }
 }
 
-fn run_quadratic<const P: u64>(choice: Routes, a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>> {
+fn run_quadratic<const P: u64, M: ResourceMarker>(
+    choice: Routes,
+    a: &FieldMatrix<Fp<P, M>>,
+) -> Option<FieldPoly<Fp<P, M>>> {
     run_attempts(
         choice,
         a,
@@ -300,7 +304,10 @@ fn run_quadratic<const P: u64>(choice: Routes, a: &FieldMatrix<Fp<P>>) -> Option
     )
 }
 
-fn run_cubic<const P: u64>(choice: Routes, a: &FieldMatrix<Fp<P>>) -> Option<FieldPoly<Fp<P>>> {
+fn run_cubic<const P: u64, M: ResourceMarker>(
+    choice: Routes,
+    a: &FieldMatrix<Fp<P, M>>,
+) -> Option<FieldPoly<Fp<P, M>>> {
     run_attempts(choice, a, 0x6C92_6DE0_E3DA_DDA2, wiedemann_attempt_cubic)
 }
 
@@ -338,7 +345,8 @@ mod tests {
     fn test_extension_wiedemann_engages_fp7_large_n() {
         let n = 128;
         let a = make_random_fp::<7>(n, 0xC0FF_EE07);
-        let mp = try_extension_wiedemann_fp::<7>(&a).expect("extension Wiedemann should succeed");
+        let mp =
+            try_extension_wiedemann_fp::<7, _>(&a).expect("extension Wiedemann should succeed");
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n, "minpoly degree {} exceeds n={}", d, n);
         assert!(
@@ -356,7 +364,8 @@ mod tests {
     fn test_extension_wiedemann_engages_fp251_at_q_threshold() {
         let n = 251;
         let a = make_random_fp::<251>(n, 0xC0FF_EEFB);
-        let mp = try_extension_wiedemann_fp::<251>(&a).expect("extension Wiedemann should succeed");
+        let mp =
+            try_extension_wiedemann_fp::<251, _>(&a).expect("extension Wiedemann should succeed");
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n);
         assert!(mp.leading_coeff().unwrap().is_one());
@@ -373,7 +382,7 @@ mod tests {
         for n in [2usize, 3, 6] {
             let a7 = make_random_fp::<7>(n, 0xAAAA);
             assert!(
-                try_extension_wiedemann_fp::<7>(&a7).is_none(),
+                try_extension_wiedemann_fp::<7, _>(&a7).is_none(),
                 "Fp<7> n={} should be below gate (n < q = 7)",
                 n
             );
@@ -381,7 +390,7 @@ mod tests {
         for n in [2usize, 16, 64, 128, 250] {
             let a251 = make_random_fp::<251>(n, 0xBBBB);
             assert!(
-                try_extension_wiedemann_fp::<251>(&a251).is_none(),
+                try_extension_wiedemann_fp::<251, _>(&a251).is_none(),
                 "Fp<251> n={} should be below gate (n < q = 251)",
                 n
             );
@@ -394,7 +403,7 @@ mod tests {
         let n = 64;
         let a = make_random_fp::<7>(n, 0xCAFEBABE);
         let mp =
-            try_extension_wiedemann_fp::<7>(&a).expect("Fp<7> n=64 must engage extension path");
+            try_extension_wiedemann_fp::<7, _>(&a).expect("Fp<7> n=64 must engage extension path");
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n, "minpoly degree {} exceeds n={}", d, n);
         assert!(poly_annihilates_a_lasvegas(
@@ -411,7 +420,7 @@ mod tests {
     fn test_extension_wiedemann_engages_fp7_n10_quadratic() {
         let n = 10;
         let a = make_random_fp::<7>(n, 0xC0FFEE);
-        let mp = try_extension_wiedemann_fp::<7>(&a)
+        let mp = try_extension_wiedemann_fp::<7, _>(&a)
             .expect("Fp<7> n=10 must engage extension quadratic path");
         let d = mp.degree().expect("non-zero polynomial");
         assert!(d <= n, "minpoly degree {} exceeds n={}", d, n);

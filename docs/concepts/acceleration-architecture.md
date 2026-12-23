@@ -145,7 +145,7 @@ conditions are in
 Route reporters run the dispatcher's own selector and report its decision
 without executing it: `gf2_core::matrix::matvec_route`,
 `gf2_core::alg::m4rm::m4rm_schedule_route` and
-`gf2_core::gfp::simd_ops::prime_gemm_route`, and
+`gf2_core::reference::prime_gemm_route::<Fp<P, M>>`, and
 `LdpcBatchDecoder::batch_route` for a wave of LDPC frames.
 `gf2_core::field::panel_gemm::panel_route` reports the owned extension-field
 product's per-cell or panel route for a field sample, shape and

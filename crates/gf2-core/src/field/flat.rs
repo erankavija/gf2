@@ -5,6 +5,7 @@ use super::packed_powers::{PackedLanes, PackedPowers};
 use super::panel_gemm::{
     base_product_count, panel_route_with_policy, PanelCarrier, PanelRoute, PanelThreshold,
 };
+use super::resources::ResourcePolicy;
 use super::sparse_matrix::{csr_matvec, SparseFieldMatrix};
 use super::FieldVec;
 use super::{ConstField, FiniteField, PresentationCoordinates};
@@ -467,7 +468,9 @@ where
     /// `generator` is the tower element corresponding to the flat indeterminate.
     /// The selected operation owns its power basis and inverse. An unavailable
     /// coordinate map declines even when [`TowerPresentation::Flat`] skips the
-    /// shape and budget checks. Preparation takes O(d³) field operations
+    /// shape and budget checks. A `generator` under
+    /// [`Prohibit`](super::resources::ResourcePolicy::Prohibit) always declines,
+    /// since this carrier's base admits optional tables. Preparation takes O(d³) field operations
     /// and O(d²) space at degree d.
     ///
     /// # Panics
@@ -479,6 +482,9 @@ where
         shape: FlatShape,
         generator: T,
     ) -> Option<FlatPresentation<T, Self>> {
+        if generator.resource_policy() == ResourcePolicy::Prohibit {
+            return None;
+        }
         let policy = shape.1.tower;
         let square = D.saturating_mul(D);
         if policy == TowerPresentation::Native {

@@ -89,6 +89,21 @@ structure core.ops.arith.SubAssign (Self : Type _) (Rhs : Type _) where
 structure core.ops.arith.MulAssign (Self : Type _) (Rhs : Type _) where
   mul_assign : Self → Rhs → Result Self
 
+/-- Trait declaration: [gf2_core::field::resources::ResourceMarker]
+    Source: 'crates/gf2-core/src/field/resources.rs'
+    Name pattern: [gf2_core::field::resources::ResourceMarker]
+    Visibility: public -/
+@[rust_trait "gf2_core::field::resources::ResourceMarker"
+  (parentClauses := ["coremarkerCopyInst", "corecmpEqInst", "corehashHashInst", "corefmtDebugInst", "coredefaultDefaultInst"])
+  (consts := ["POLICY"])]
+structure gf2_core.field.resources.ResourceMarker (Self : Type _) where
+  POLICY : Result gf2_core.field.resources.ResourcePolicy
+  coremarkerCopyInst : core.marker.Copy Self
+  corecmpEqInst : core.cmp.Eq Self
+  corehashHashInst : core.hash.Hash Self
+  corefmtDebugInst : core.fmt.Debug Self
+  coredefaultDefaultInst : core.default.Default Self
+
 /-- Trait declaration: [gf2_core::field::traits::FiniteField]
     Source: 'crates/gf2-core/src/field/traits.rs'
     Name pattern: [gf2_core::field::traits::FiniteField]
@@ -211,10 +226,10 @@ structure packed.PackedFieldVec (Self : Type _) (F : Type _) (Self_Element :
   mul_assign : Self → Self → Result Self
   all_zero : Self → Result Bool
 
-/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}]
+/-- [gf2_algebra::packed::bipedal3::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 3u64>, gf2_algebra::packed::bipedal3::Bipedal3, u64, u128, u64, u128> for gf2_algebra::packed::bipedal3::Bipedal3Vec}::all_zero::{closure}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 @[reducible]
-def packed.bipedal3.PackedFieldVecBipedal3VecFp3Bipedal3U64U128U64U128.all_zero.closure
+def packed.bipedal3.PackedFieldVecBipedal3VecFpOrdinary3Bipedal3U64U128U64U128.all_zero.closure
   :=
 Unit
 
@@ -240,12 +255,14 @@ def packed.bipedal3.DebugBipedal3Matrix.fmt.closure :=
 /-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}::{closure}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def packed.bipedal3.Bipedal3Matrix.from_row_major.closure.closure :=
-  Slice (gf2_core.gfp.Fp 3#u64) × Std.Usize × Std.Usize
+  Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64) × Std.Usize
+  × Std.Usize
 
 /-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::from_row_major::{closure}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
 def packed.bipedal3.Bipedal3Matrix.from_row_major.closure :=
-  Std.Usize × Slice (gf2_core.gfp.Fp 3#u64) × Std.Usize
+  Std.Usize × Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 3#u64)
+  × Std.Usize
 
 /-- [gf2_algebra::packed::bipedal3::{gf2_algebra::packed::bipedal3::Bipedal3Matrix}::row::{closure}]
     Source: 'crates/gf2-algebra/src/packed/bipedal3.rs' -/
@@ -279,10 +296,10 @@ structure packed.packed5.Packed5Vec where
 @[reducible]
 def packed.packed5.DebugPacked5Vec.fmt.closure := packed.packed5.Packed5Vec
 
-/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}]
+/-- [gf2_algebra::packed::packed5::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 5u64>, gf2_algebra::packed::packed5::Packed5, u64, u128, u64, u128> for gf2_algebra::packed::packed5::Packed5Vec}::all_zero::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 @[reducible]
-def packed.packed5.PackedFieldVecPacked5VecFp5Packed5U64U128U64U128.all_zero.closure
+def packed.packed5.PackedFieldVecPacked5VecFpOrdinary5Packed5U64U128U64U128.all_zero.closure
   :=
 Unit
 
@@ -308,12 +325,14 @@ def packed.packed5.DebugPacked5Matrix.fmt.closure :=
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 def packed.packed5.Packed5Matrix.from_row_major.closure.closure :=
-  Slice (gf2_core.gfp.Fp 5#u64) × Std.Usize × Std.Usize
+  Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64) × Std.Usize
+  × Std.Usize
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::from_row_major::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
 def packed.packed5.Packed5Matrix.from_row_major.closure :=
-  Std.Usize × Slice (gf2_core.gfp.Fp 5#u64) × Std.Usize
+  Std.Usize × Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 5#u64)
+  × Std.Usize
 
 /-- [gf2_algebra::packed::packed5::{gf2_algebra::packed::packed5::Packed5Matrix}::row::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed5.rs' -/
@@ -349,10 +368,10 @@ structure packed.packed7.Packed7Vec where
 @[reducible]
 def packed.packed7.DebugPacked7Vec.fmt.closure := packed.packed7.Packed7Vec
 
-/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}]
+/-- [gf2_algebra::packed::packed7::{impl gf2_algebra::packed::PackedFieldVec<gf2_core::gfp::Fp<gf2_core::field::resources::Ordinary, 7u64>, gf2_algebra::packed::packed7::Packed7, u64, u128, u64, u128> for gf2_algebra::packed::packed7::Packed7Vec}::all_zero::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 @[reducible]
-def packed.packed7.PackedFieldVecPacked7VecFp7Packed7U64U128U64U128.all_zero.closure
+def packed.packed7.PackedFieldVecPacked7VecFpOrdinary7Packed7U64U128U64U128.all_zero.closure
   :=
 Unit
 
@@ -378,12 +397,14 @@ def packed.packed7.DebugPacked7Matrix.fmt.closure :=
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def packed.packed7.Packed7Matrix.from_row_major.closure.closure :=
-  Slice (gf2_core.gfp.Fp 7#u64) × Std.Usize × Std.Usize
+  Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64) × Std.Usize
+  × Std.Usize
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::from_row_major::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/
 def packed.packed7.Packed7Matrix.from_row_major.closure :=
-  Std.Usize × Slice (gf2_core.gfp.Fp 7#u64) × Std.Usize
+  Std.Usize × Slice (gf2_core.gfp.Fp gf2_core.field.resources.Ordinary 7#u64)
+  × Std.Usize
 
 /-- [gf2_algebra::packed::packed7::{gf2_algebra::packed::packed7::Packed7Matrix}::row::{closure}]
     Source: 'crates/gf2-algebra/src/packed/packed7.rs' -/

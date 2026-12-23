@@ -47,9 +47,31 @@ pub fn max_effective_dot_chunk_len() -> usize {
 ///
 /// Over a runtime field, results carry the handle described at
 /// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(PartialEq, Eq, Debug)]
 pub struct FieldVec<F: FiniteField> {
     data: Vec<F>,
+}
+
+impl<F: FiniteField> Clone for FieldVec<F> {
+    fn clone(&self) -> Self {
+        Self {
+            data: clone_slice(&self.data, 0),
+        }
+    }
+}
+
+/// Clones `source` into a vector with room for at least `capacity` elements.
+///
+/// The standard library's `to_vec` and `Vec::clone` copy in bulk only when the
+/// `Clone` of the element is known to be trivial. With Rust 1.95.0 and 1.100.1,
+/// a derived `Clone` on a type with a type parameter, such as
+/// [`Fp`](crate::gfp::Fp), is not. Cloning into an allocation that already fits
+/// compiles to one bulk copy for such a type with both.
+#[inline]
+pub(crate) fn clone_slice<T: Clone>(source: &[T], capacity: usize) -> Vec<T> {
+    let mut copy = Vec::with_capacity(capacity.max(source.len()));
+    source.clone_into(&mut copy);
+    copy
 }
 
 impl<F: FiniteField> FieldVec<F> {
@@ -757,6 +779,20 @@ mod tests {
         let v = FieldVec::<Gf2mElement>::new();
         assert_eq!(v.len(), 0);
         assert!(v.is_empty());
+    }
+
+    #[test]
+    fn clone_slice_copies_every_length_and_leaves_the_asked_room() {
+        use crate::gfp::Fp;
+        for len in [0, 1, 63, 64, 65] {
+            let source: Vec<Fp<251>> = (0..len).map(|i| Fp::new(i as u64 + 1)).collect();
+            for capacity in [0, len, 2 * len + 1] {
+                let copy = clone_slice(&source, capacity);
+                assert_eq!(copy, source);
+                assert!(copy.capacity() >= capacity);
+            }
+            assert_eq!(FieldVec::from(source.clone()).clone().as_slice(), source);
+        }
     }
 
     #[test]

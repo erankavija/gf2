@@ -17,8 +17,12 @@ use specialized::{
 };
 
 use std::fmt;
+use std::marker::PhantomData;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
+use crate::field::resources::{Ordinary, ResourceMarker};
+#[cfg(not(verify_lean))]
+use crate::field::resources::{Rebound, ResourcePolicy};
 use crate::field::{ConstField, FiniteField, PlePanelLane};
 
 /// Compile-time flag indicating whether `Fp<P>` uses canonical storage
@@ -53,21 +57,24 @@ const fn use_specialized_storage(p: u64) -> bool {
 ///   Montgomery form requires an odd modulus.
 ///
 /// The type parameter `P` must be prime with `1 < P <= 2^63`; primality is not
-/// checked at compile time but is required for correctness.
+/// checked at compile time but is required for correctness. The trailing
+/// [`ResourceMarker`] selects the [`ResourcePolicy`] of the optional tables
+/// of primes below 2^16, for example
+/// [`Prohibited<Fp<251>>`](crate::field::resources::Prohibited).
 ///
 /// # Panics
 ///
 /// Construction panics (via const assertion) if `P < 2` or `P > 2^63`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Fp<const P: u64>(u64);
+pub struct Fp<const P: u64, M: ResourceMarker = Ordinary>(u64, PhantomData<M>);
 
-impl<const P: u64> fmt::Debug for Fp<P> {
+impl<const P: u64, M: ResourceMarker> fmt::Debug for Fp<P, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Fp<{}>({})", P, self.value())
     }
 }
 
-impl<const P: u64> Fp<P> {
+impl<const P: u64, M: ResourceMarker> Fp<P, M> {
     const VALIDATED: () = {
         assert!(P > 1, "Fp<P>: P must be > 1");
         assert!(
@@ -83,9 +90,9 @@ impl<const P: u64> Fp<P> {
         let _ = Self::VALIDATED;
         let reduced = value % P;
         if P == 2 || use_specialized_storage(P) {
-            Self(reduced)
+            Self(reduced, PhantomData)
         } else {
-            Self(to_mont::<P>(reduced))
+            Self(to_mont::<P>(reduced), PhantomData)
         }
     }
 
@@ -121,7 +128,16 @@ impl<const P: u64> Fp<P> {
     #[inline]
     #[allow(dead_code)]
     pub(crate) const fn from_raw_storage(raw: u64) -> Self {
-        Self(raw)
+        Self(raw, PhantomData)
+    }
+}
+
+#[cfg(not(verify_lean))]
+impl<const P: u64, From: ResourceMarker, To: ResourceMarker> Rebound<To> for Fp<P, From> {
+    type Field = Fp<P, To>;
+
+    fn rebound(self) -> Self::Field {
+        Fp(self.0, PhantomData)
     }
 }
 
@@ -178,57 +194,57 @@ fn dispatch_proth_mul(k: u64, n: u32, a: u64, b: u64) -> u64 {
     }
 }
 
-impl<const P: u64> fmt::Display for Fp<P> {
+impl<const P: u64, M: ResourceMarker> fmt::Display for Fp<P, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.value())
     }
 }
 
-impl<const P: u64> Add for Fp<P> {
+impl<const P: u64, M: ResourceMarker> Add for Fp<P, M> {
     type Output = Self;
 
     /// Branchless modular addition.
     #[inline]
     fn add(self, rhs: Self) -> Self {
         if use_specialized_storage(P) {
-            Self(canonical_add::<P>(self.0, rhs.0))
+            Self(canonical_add::<P>(self.0, rhs.0), PhantomData)
         } else {
-            Self(mont_add::<P>(self.0, rhs.0))
+            Self(mont_add::<P>(self.0, rhs.0), PhantomData)
         }
     }
 }
 
-impl<const P: u64> Sub for Fp<P> {
+impl<const P: u64, M: ResourceMarker> Sub for Fp<P, M> {
     type Output = Self;
 
     /// Branchless modular subtraction.
     #[inline]
     fn sub(self, rhs: Self) -> Self {
         if use_specialized_storage(P) {
-            Self(canonical_sub::<P>(self.0, rhs.0))
+            Self(canonical_sub::<P>(self.0, rhs.0), PhantomData)
         } else {
-            Self(mont_sub::<P>(self.0, rhs.0))
+            Self(mont_sub::<P>(self.0, rhs.0), PhantomData)
         }
     }
 }
 
-impl<const P: u64> Mul for Fp<P> {
+impl<const P: u64, M: ResourceMarker> Mul for Fp<P, M> {
     type Output = Self;
 
     /// Modular multiplication in the storage form of `P`.
     #[inline]
     fn mul(self, rhs: Self) -> Self {
         if P == 2 {
-            Self(self.0 & rhs.0)
+            Self(self.0 & rhs.0, PhantomData)
         } else if use_specialized_storage(P) {
-            Self(specialized_mul::<P>(self.0, rhs.0))
+            Self(specialized_mul::<P>(self.0, rhs.0), PhantomData)
         } else {
-            Self(redc::<P>(self.0 as u128 * rhs.0 as u128))
+            Self(redc::<P>(self.0 as u128 * rhs.0 as u128), PhantomData)
         }
     }
 }
 
-impl<const P: u64> Neg for Fp<P> {
+impl<const P: u64, M: ResourceMarker> Neg for Fp<P, M> {
     type Output = Self;
 
     /// Additive inverse; `P - self.0` holds in both the Montgomery and
@@ -238,12 +254,12 @@ impl<const P: u64> Neg for Fp<P> {
         if self.0 == 0 {
             self
         } else {
-            Self(P - self.0)
+            Self(P - self.0, PhantomData)
         }
     }
 }
 
-impl<const P: u64> Div for Fp<P> {
+impl<const P: u64, M: ResourceMarker> Div for Fp<P, M> {
     type Output = Self;
 
     /// Division via multiplicative inverse.
@@ -262,102 +278,102 @@ impl<const P: u64> Div for Fp<P> {
     }
 }
 
-impl<const P: u64> AddAssign for Fp<P> {
+impl<const P: u64, M: ResourceMarker> AddAssign for Fp<P, M> {
     #[inline]
     fn add_assign(&mut self, rhs: Self) {
         *self = *self + rhs;
     }
 }
 
-impl<const P: u64> AddAssign<&Self> for Fp<P> {
+impl<const P: u64, M: ResourceMarker> AddAssign<&Self> for Fp<P, M> {
     #[inline]
     fn add_assign(&mut self, rhs: &Self) {
         *self = *self + *rhs;
     }
 }
 
-impl<const P: u64> SubAssign<&Self> for Fp<P> {
+impl<const P: u64, M: ResourceMarker> SubAssign<&Self> for Fp<P, M> {
     #[inline]
     fn sub_assign(&mut self, rhs: &Self) {
         *self = *self - *rhs;
     }
 }
 
-impl<const P: u64> MulAssign<&Self> for Fp<P> {
+impl<const P: u64, M: ResourceMarker> MulAssign<&Self> for Fp<P, M> {
     #[inline]
     fn mul_assign(&mut self, rhs: &Self) {
         *self = *self * *rhs;
     }
 }
 
-impl<const P: u64> Add<&Fp<P>> for Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Add<&Fp<P, M>> for Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn add(self, rhs: &Fp<P>) -> Fp<P> {
+    fn add(self, rhs: &Fp<P, M>) -> Fp<P, M> {
         self + *rhs
     }
 }
 
-impl<const P: u64> Add for &Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Add for &Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn add(self, rhs: Self) -> Fp<P> {
+    fn add(self, rhs: Self) -> Fp<P, M> {
         *self + *rhs
     }
 }
 
-impl<const P: u64> Sub<&Fp<P>> for Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Sub<&Fp<P, M>> for Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn sub(self, rhs: &Fp<P>) -> Fp<P> {
+    fn sub(self, rhs: &Fp<P, M>) -> Fp<P, M> {
         self - *rhs
     }
 }
 
-impl<const P: u64> Sub for &Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Sub for &Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn sub(self, rhs: Self) -> Fp<P> {
+    fn sub(self, rhs: Self) -> Fp<P, M> {
         *self - *rhs
     }
 }
 
-impl<const P: u64> Mul<&Fp<P>> for Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Mul<&Fp<P, M>> for Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn mul(self, rhs: &Fp<P>) -> Fp<P> {
+    fn mul(self, rhs: &Fp<P, M>) -> Fp<P, M> {
         self * *rhs
     }
 }
 
-impl<const P: u64> Mul for &Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Mul for &Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn mul(self, rhs: Self) -> Fp<P> {
+    fn mul(self, rhs: Self) -> Fp<P, M> {
         *self * *rhs
     }
 }
 
-impl<const P: u64> Div<&Fp<P>> for Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Div<&Fp<P, M>> for Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn div(self, rhs: &Fp<P>) -> Fp<P> {
+    fn div(self, rhs: &Fp<P, M>) -> Fp<P, M> {
         self / *rhs
     }
 }
 
-impl<const P: u64> Div for &Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Div for &Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn div(self, rhs: Self) -> Fp<P> {
+    fn div(self, rhs: Self) -> Fp<P, M> {
         *self / *rhs
     }
 }
 
-impl<const P: u64> Neg for &Fp<P> {
-    type Output = Fp<P>;
+impl<const P: u64, M: ResourceMarker> Neg for &Fp<P, M> {
+    type Output = Fp<P, M>;
     #[inline]
-    fn neg(self) -> Fp<P> {
+    fn neg(self) -> Fp<P, M> {
         -(*self)
     }
 }
@@ -366,7 +382,9 @@ impl<const P: u64> Neg for &Fp<P> {
 struct PrimeCoordinates<const P: u64>;
 
 #[cfg(not(verify_lean))]
-impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordinates<P> {
+impl<const P: u64, M: ResourceMarker> crate::field::PresentationCoordinates<Fp<P, M>>
+    for PrimeCoordinates<P>
+{
     fn field_id(&self) -> crate::field::FieldId {
         crate::field::FieldId::prime(P).expect("valid Fp characteristic")
     }
@@ -379,14 +397,14 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
     fn layout(&self) -> crate::field::CoordinateLayout {
         crate::field::CoordinateLayout::Prime
     }
-    fn encode(&self, value: &Fp<P>, digits: &mut [u64]) -> Option<()> {
+    fn encode(&self, value: &Fp<P, M>, digits: &mut [u64]) -> Option<()> {
         digits[0] = value.value();
         Some(())
     }
     #[inline]
     fn encode_prime<const Q: u64, const D: usize>(
         &self,
-        value: &Fp<P>,
+        value: &Fp<P, M>,
         out: &mut [Fp<Q>],
     ) -> Option<()> {
         assert_eq!(P, Q);
@@ -395,14 +413,14 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
     }
 
     #[inline]
-    fn decode_prime<const Q: u64>(&self, value: &mut Fp<P>, digits: &[Fp<Q>]) {
+    fn decode_prime<const Q: u64>(&self, value: &mut Fp<P, M>, digits: &[Fp<Q>]) {
         assert_eq!(P, Q);
         *value = Fp::from_raw_storage(digits[0].raw_storage());
     }
 
     #[inline]
-    fn encode_u16_unchecked(&self, value: &Fp<P>) -> Option<u16> {
-        let scale = const { Fp::<P>::new(1).raw_storage() };
+    fn encode_u16_unchecked(&self, value: &Fp<P, M>) -> Option<u16> {
+        let scale = const { Fp::<P, M>::new(1).raw_storage() };
         if scale == 1 {
             return Some(value.raw_storage() as u16);
         }
@@ -413,12 +431,12 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
         Some(value.value() as u16)
     }
     #[inline]
-    fn decode(&self, value: &mut Fp<P>, digits: &[u64]) {
+    fn decode(&self, value: &mut Fp<P, M>, digits: &[u64]) {
         let [digit] = digits else {
             panic!("a prime element takes one coordinate")
         };
         assert!(*digit < P, "noncanonical prime coordinate");
-        *value = if const { Fp::<P>::new(1).raw_storage() == 1 } {
+        *value = if const { Fp::<P, M>::new(1).raw_storage() == 1 } {
             Fp::from_raw_storage(*digit)
         } else {
             Fp::new(*digit)
@@ -426,9 +444,9 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
     }
 
     #[inline]
-    fn decode_residues(&self, value: &mut Fp<P>, digit: impl Fn(usize) -> u64) {
+    fn decode_residues(&self, value: &mut Fp<P, M>, digit: impl Fn(usize) -> u64) {
         let sum = digit(0);
-        let scale = const { Fp::<P>::new(1).raw_storage() };
+        let scale = const { Fp::<P, M>::new(1).raw_storage() };
         if P <= 256 && sum <= u64::from(u32::MAX) {
             *value = Fp::from_raw_storage(sum * scale % P);
         } else {
@@ -437,10 +455,10 @@ impl<const P: u64> crate::field::PresentationCoordinates<Fp<P>> for PrimeCoordin
     }
 }
 
-impl<const P: u64> FiniteField for Fp<P> {
+impl<const P: u64, M: ResourceMarker> FiniteField for Fp<P, M> {
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_PRODUCTS: Option<crate::field::panel_gemm::PanelProductBatch<Self>> =
-        Some(simd_ops::fp_base_products::<P>);
+        Some(simd_ops::fp_base_products::<P, M>);
 
     #[cfg(all(feature = "parallel", not(verify_lean)))]
     const CONCURRENT_PANEL_EVALUATION: Option<
@@ -449,6 +467,17 @@ impl<const P: u64> FiniteField for Fp<P> {
 
     type Characteristic = u64;
     type Wide = u128;
+
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn resource_policy(&self) -> ResourcePolicy {
+        M::POLICY
+    }
+
+    #[cfg(not(verify_lean))]
+    fn prepare_resources(&self) {
+        simd_ops::prepare_prime_tables::<P, M>();
+    }
 
     #[cfg(not(verify_lean))]
     fn presentation_coordinates(
@@ -490,7 +519,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         if self.0 == 0 {
             None
         } else if P == 2 {
-            Some(Self(1))
+            Some(Self(1, PhantomData))
         } else if use_specialized_storage(P) {
             let mut result: u64 = 1;
             let mut base: u64 = self.0;
@@ -504,29 +533,29 @@ impl<const P: u64> FiniteField for Fp<P> {
                     base = specialized_mul::<P>(base, base);
                 }
             }
-            Some(Self(result))
+            Some(Self(result, PhantomData))
         } else {
-            Some(Self(mod_pow_mont::<P>(self.0, P - 2)))
+            Some(Self(mod_pow_mont::<P>(self.0, P - 2), PhantomData))
         }
     }
 
     #[inline]
     fn zero_like(&self) -> Self {
-        Self(0)
+        Self(0, PhantomData)
     }
 
     #[inline]
     fn one_like(&self) -> Self {
         if P == 2 || use_specialized_storage(P) {
-            Self(1)
+            Self(1, PhantomData)
         } else {
-            Self(MontConsts::<P>::R_MOD_P)
+            Self(MontConsts::<P>::R_MOD_P, PhantomData)
         }
     }
 
     #[inline]
     fn zero_hint() -> Option<Self> {
-        Some(Self(0))
+        Some(Self(0, PhantomData))
     }
 
     /// Static cardinality hint: `floor(log2(P))`. See
@@ -576,13 +605,16 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[inline]
     fn reduce_product_sum_wide(wide: &u128) -> Self {
         if P == 2 || use_specialized_storage(P) {
-            Self((*wide % P as u128) as u64)
+            Self((*wide % P as u128) as u64, PhantomData)
         } else {
             // `hi mod P` keeps the residue and brings the input below
             // `P · 2^64`, which REDC accepts without overflow because a prime
             // `P <= 2^63` is below `2^63`; this avoids a 128-bit remainder.
             let high = ((*wide >> 64) as u64) % P;
-            Self(redc::<P>(((high as u128) << 64) | (*wide as u64 as u128)))
+            Self(
+                redc::<P>(((high as u128) << 64) | (*wide as u64 as u128)),
+                PhantomData,
+            )
         }
     }
 
@@ -598,19 +630,19 @@ impl<const P: u64> FiniteField for Fp<P> {
         scratch_a: &mut Vec<u16>,
         scratch_b: &mut Vec<u16>,
     ) -> Option<Self> {
-        crate::gfp::simd_ops::fp_medium_try_dot_product::<P>(a, b, scratch_a, scratch_b)
+        crate::gfp::simd_ops::fp_medium_try_dot_product::<P, M>(a, b, scratch_a, scratch_b)
     }
 
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_pack_fp_medium_u16(xs: &[Self], out: &mut Vec<u16>) -> Option<()> {
-        crate::gfp::simd_ops::fp_medium_try_pack_u16::<P>(xs, out)
+        crate::gfp::simd_ops::fp_medium_try_pack_u16::<P, M>(xs, out)
     }
 
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_fp_simd_dot_packed_u16(a_packed: &[u16], b_packed: &[u16]) -> Option<Self> {
-        crate::gfp::simd_ops::fp_medium_try_dot_packed::<P>(a_packed, b_packed)
+        crate::gfp::simd_ops::fp_medium_try_dot_packed::<P, M>(a_packed, b_packed)
     }
 
     fn max_unreduced_additions() -> usize {
@@ -729,10 +761,11 @@ impl<const P: u64> FiniteField for Fp<P> {
         ) {
             return true;
         }
-        if simd_ops::fp_m31_try_gemm_classical::<P>(a, b_t, m, k, n, out, scratch.as_deref_mut()) {
+        if simd_ops::fp_m31_try_gemm_classical::<P, M>(a, b_t, m, k, n, out, scratch.as_deref_mut())
+        {
             return true;
         }
-        if simd_ops::fp_small_try_gemm_classical::<P>(
+        if simd_ops::fp_small_try_gemm_classical::<P, M>(
             choice,
             a,
             b_t,
@@ -742,7 +775,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         ) {
             return true;
         }
-        if simd_ops::fp_medium_try_gemm_panel::<P>(
+        if simd_ops::fp_medium_try_gemm_panel::<P, M>(
             choice,
             a,
             b_t,
@@ -752,7 +785,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         ) {
             return true;
         }
-        block_gemm::try_gemm::<P>(choice, a, b_t, (m, k, n), out, scratch)
+        block_gemm::try_gemm::<P, M>(choice, a, b_t, (m, k, n), out, scratch)
     }
 
     /// Reports the whole-product arm of
@@ -772,7 +805,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
         #[cfg(feature = "simd")]
-        if let Some(plan) = block_gemm::digit_plan::<P>(choice, m, k, n) {
+        if let Some(plan) = block_gemm::digit_plan::<P, M>(choice, m, k, n) {
             return crate::field::panel_gemm::GemmCapability {
                 classical: true,
                 lane_width: plan.route().lane_width(),
@@ -781,12 +814,12 @@ impl<const P: u64> FiniteField for Fp<P> {
         }
         crate::field::panel_gemm::GemmCapability {
             classical: simd_ops::fp_m31_gemm_classical_available::<P>()
-                || simd_ops::fp_small_gemm_classical_available::<P>(choice),
+                || simd_ops::fp_small_gemm_classical_available::<P, M>(choice),
             panels: false,
-            lane_width: if m > 0 && k > 0 && n > 0 && block_gemm::serves::<P>(choice) {
+            lane_width: if m > 0 && k > 0 && n > 0 && block_gemm::serves::<P, M>(choice) {
                 block_gemm::BLOCK_COLS
             } else {
-                simd_ops::fp_gemm_lane_width::<P>(choice, m, k, n)
+                simd_ops::fp_gemm_lane_width::<P, M>(choice, m, k, n)
             },
             ..crate::field::panel_gemm::GemmCapability::PER_CELL
         }
@@ -800,7 +833,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         k: usize,
         n: usize,
     ) -> Option<crate::field::panel_gemm::CompactResidues<Self>> {
-        simd_ops::fp_compact_residues::<P>(choice, m, k, n)
+        simd_ops::fp_compact_residues::<P, M>(choice, m, k, n)
     }
 
     /// Constructs a packed basis reducer for the cyclic-decomposition
@@ -814,13 +847,14 @@ impl<const P: u64> FiniteField for Fp<P> {
     where
         Self: 'a,
     {
-        simd_ops::fp_try_make_basis_reducer::<P>(n)
+        simd_ops::fp_try_make_basis_reducer::<P, M>(n)
     }
 
     /// Constructs a packed chain-polynomial arithmetic handle for the
     /// `cyclic_decomposition` Krylov-step polynomial bookkeeping.
-    /// Returns `None` when `P > 251` or when AVX2 is unavailable; the
-    /// caller falls back to the scalar `FieldPoly` path.
+    /// Returns `None` when `P > 251`, when AVX2 is unavailable or when `M`
+    /// prohibits the prime's tables; the caller falls back to the scalar
+    /// `FieldPoly` path.
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_make_chain_poly_arith<'a>(
@@ -829,14 +863,14 @@ impl<const P: u64> FiniteField for Fp<P> {
     where
         Self: 'a,
     {
-        simd_ops::fp_try_make_chain_poly_arith::<P>(n)
+        simd_ops::fp_try_make_chain_poly_arith::<P, M>(n)
     }
 
     /// Non-allocating availability probe for `try_make_chain_poly_arith`.
     #[cfg(not(verify_lean))]
     #[inline]
     fn chain_poly_arith_available() -> bool {
-        simd_ops::fp_chain_poly_arith_available::<P>()
+        simd_ops::fp_chain_poly_arith_available::<P, M>()
     }
 
     /// SIMD-accelerated `axpy` (`y[i] += a · x[i]`) for `Fp<P>` with
@@ -847,7 +881,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
-        simd_ops::fp_try_axpy::<P>(y, a, x)
+        simd_ops::fp_try_axpy::<P, M>(y, a, x)
     }
 
     /// Whole-matvec fast path for `Fp<P>` with `P ≤ 65521`. Routes
@@ -861,7 +895,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_matvec(a: &[Self], x: &[Self], m: usize, k: usize, out: &mut [Self]) -> bool {
-        simd_ops::fp_try_matvec::<P>(a, x, m, k, out)
+        simd_ops::fp_try_matvec::<P, M>(a, x, m, k, out)
     }
 
     /// Pre-packs an `m × k` matrix into the AVX2 Montgomery-storage byte
@@ -881,7 +915,7 @@ impl<const P: u64> FiniteField for Fp<P> {
     where
         Self: 'a,
     {
-        simd_ops::fp_try_prepack_matvec::<P>(a, m, k)
+        simd_ops::fp_try_prepack_matvec::<P, M>(a, m, k)
     }
 
     /// Sparse-times-dense whole-matmat hook. Routes to the AVX2
@@ -902,7 +936,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         n: usize,
         out: &mut [Self],
     ) -> bool {
-        simd_ops::fp_try_spmm::<P>(a_row_ptr, a_col_idx, a_values, b, b_rows, n, out)
+        simd_ops::fp_try_spmm::<P, M>(a_row_ptr, a_col_idx, a_values, b, b_rows, n, out)
     }
 
     /// Routes to the extension-field scalar Wiedemann minimal-polynomial
@@ -914,7 +948,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         choice: crate::reference::Routes,
         a: &crate::field::matrix::FieldMatrix<Self>,
     ) -> Option<crate::field::poly::FieldPoly<Self>> {
-        crate::field::extension_wiedemann::try_extension_wiedemann_fp_dispatch::<P>(choice, a)
+        crate::field::extension_wiedemann::try_extension_wiedemann_fp_dispatch::<P, M>(choice, a)
     }
 
     /// Panelized PLE base-case fast path for `Fp<P>`.
@@ -926,8 +960,8 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// * `252 <= P < 65536` — AVX2 u16-lane panel kernel via
     ///   [`crate::simd::maybe_fp_medium_ple`], row-major axpy Schur
     ///   update over canonical u16 panel rows.
-    /// * Otherwise: returns `None` and the caller falls back to scalar
-    ///   `ple_base_direct`.
+    /// * Otherwise, or when `M` prohibits the prime's tables: returns `None`
+    ///   and the caller falls back to scalar `ple_base_direct`.
     #[cfg(not(verify_lean))]
     #[inline]
     fn try_simd_ple_panel_base(
@@ -940,7 +974,7 @@ impl<const P: u64> FiniteField for Fp<P> {
         pivot_cols: &mut Vec<usize>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> Option<usize> {
-        simd_ops::fp_try_ple_panel_base::<P>(
+        simd_ops::fp_try_ple_panel_base::<P, M>(
             matrix,
             parent_cols,
             m,
@@ -958,21 +992,21 @@ impl<const P: u64> FiniteField for Fp<P> {
     /// small-prime PLE panel kernel is registered, or
     /// `Some(PlePanelLane::U16)` when `252 <= P < 65536` and the
     /// medium-prime PLE panel kernel is registered.
-    /// Both require the `simd` feature and runtime-detected AVX2.
-    /// Returns `None` otherwise.
+    /// Both require the `simd` feature, runtime-detected AVX2 and a marker
+    /// that admits the prime's tables. Returns `None` otherwise.
     #[cfg(not(verify_lean))]
     #[inline]
     fn simd_ple_panel_lane(_sample: Option<&Self>) -> Option<PlePanelLane> {
-        simd_ops::fp_ple_panel_lane::<P>()
+        simd_ops::fp_ple_panel_lane::<P, M>()
     }
 }
 
-impl<const P: u64> ConstField for Fp<P> {
+impl<const P: u64, M: ResourceMarker> ConstField for Fp<P, M> {
     #[inline]
     fn zero() -> Self {
         #[allow(clippy::let_unit_value)]
         let _ = Self::VALIDATED;
-        Self(0)
+        Self(0, PhantomData)
     }
 
     #[inline]
@@ -980,9 +1014,9 @@ impl<const P: u64> ConstField for Fp<P> {
         #[allow(clippy::let_unit_value)]
         let _ = Self::VALIDATED;
         if P == 2 || use_specialized_storage(P) {
-            Self(1)
+            Self(1, PhantomData)
         } else {
-            Self(MontConsts::<P>::R_MOD_P)
+            Self(MontConsts::<P>::R_MOD_P, PhantomData)
         }
     }
 

@@ -48,6 +48,11 @@ const PRODUCT_SALT: u64 = 0x1111_1111_1111_1111;
 const REPEATED_WORK: usize = 1 << 16;
 /// Entries per row of a sparse operand.
 const ROW_WEIGHT: usize = 4;
+/// Equal diagonal blocks of the `minpoly-low` operand, which bound the degree
+/// of its minimal polynomial by `n / LOW_DEGREE_BLOCKS`. The order `n` is a
+/// multiple of it. A degree below `n` makes `minpoly` certify its candidate
+/// against a basis of the whole space.
+const LOW_DEGREE_BLOCKS: usize = 4;
 /// The columns of a sparse operand come from this seed salt.
 const COLUMN_SALT: u64 = 0x2222_2222_2222_2222;
 /// Vectors and polynomials up to this length hold no zero, which would
@@ -102,6 +107,11 @@ enum Operation {
     /// `trsm_lower` with a stored unit diagonal and one right-hand side. Each
     /// solve in one timed call takes the solution of the one before.
     TrsmLowerVec,
+    /// The product of a dense matrix and a vector.
+    Matvec,
+    /// The minimal polynomial of a matrix of [`LOW_DEGREE_BLOCKS`] equal
+    /// diagonal blocks, conjugated by a dense matrix.
+    MinpolyLow,
 }
 
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
@@ -128,9 +138,9 @@ const OPERATIONS: &[Entry] = &[
     (Operation::Rref, "rref", None, COMPILED_BYTE),
     (Operation::RrefWithTransform, "rref-with-transform", None, &[]),
     (Operation::Invert, "invert", None, COMPILED),
-    (Operation::Solve, "solve", Some(RHS_SALT), &["byte-0x11d"]),
-    (Operation::Charpoly, "charpoly", None, &[]),
-    (Operation::Minpoly, "minpoly", None, &[]),
+    (Operation::Solve, "solve", Some(RHS_SALT), &["prime", "byte-0x11d"]),
+    (Operation::Charpoly, "charpoly", None, &["prime"]),
+    (Operation::Minpoly, "minpoly", None, &["prime"]),
     (Operation::Fgemm, "fgemm", Some(PRODUCT_SALT),
         &["prime", "runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"]),
     (Operation::Construct, "construct", None, &[]),
@@ -142,7 +152,7 @@ const OPERATIONS: &[Entry] = &[
 const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::TrtriUpper, "trtri-upper", None, COMPILED),
     (Operation::TrtriLower, "trtri-lower", None, COMPILED),
-    (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT), RUNTIME),
+    (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT), PRIME_RUNTIME),
     (Operation::TrmmUpper, "trmm-upper", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Trtrm, "trtrm", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Dot, "dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
@@ -164,6 +174,8 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::PolyAdd, "poly-add", Some(PRODUCT_SALT), RUNTIME),
     (Operation::DiagUpdate, "diag-update", Some(PRODUCT_SALT), RUNTIME),
     (Operation::TrsmLowerVec, "trsm-lower-vec", Some(PRODUCT_SALT), RUNTIME),
+    (Operation::Matvec, "matvec", Some(PRODUCT_SALT), &["prime"]),
+    (Operation::MinpolyLow, "minpoly-low", Some(PRODUCT_SALT), &["prime"]),
 ];
 
 fn operations() -> impl Iterator<Item = &'static Entry> {
@@ -196,13 +208,13 @@ impl Operation {
     }
 
     /// The element operations of one call at order `n`, for the operations
-    /// that `Cell::repeated` runs over a runtime field.
+    /// that `Cell::repeated` runs.
     fn repeated_work(self, n: usize) -> Option<usize> {
         match self {
             Self::Dot | Self::Axpy | Self::Scale | Self::SimdDot | Self::PolyAdd => Some(n),
             Self::SparseMatvec | Self::SparseTmatvec => Some(ROW_WEIGHT * n),
             Self::SparseMatmul => Some(ROW_WEIGHT * ROW_WEIGHT * n),
-            Self::MatAdd | Self::MatAddAssign | Self::PolyMul => Some(n * n),
+            Self::MatAdd | Self::MatAddAssign | Self::PolyMul | Self::Matvec => Some(n * n),
             // Makes the repeat count odd at orders 8 and 64. A unit triangle
             // over GF(2^m) has a power of two as its multiplicative order, so
             // an even chain of solves could return its input.
@@ -617,7 +629,7 @@ impl Cell<'_> {
         let work = self.operation.repeated_work(self.order).unwrap();
         let repeats = (REPEATED_WORK / work).max(1);
         let scope = format!(
-            "{repeats} runs of the operation, each with its result drop, \
+            "the operation {repeats} times, each with its result drop, \
              without setup and operand clones"
         );
         request.run_scoped(&scope, inputs, setup, |operands| {
@@ -838,7 +850,8 @@ impl Cell<'_> {
         }
     }
 
-    /// Runs the operation once per timed call.
+    /// Runs the operation once per timed call, except for `matvec`, which
+    /// repeats when short.
     fn guard<F: FiniteField>(
         &self,
         carrier: &str,
@@ -892,6 +905,49 @@ impl Cell<'_> {
                 |_| (),
                 |(a, rhs), ()| a.solve(rhs),
                 |x| x.into(),
+                residue,
+            ),
+            Operation::Charpoly | Operation::Minpoly => self.single(
+                inputs,
+                matrix,
+                |_| (),
+                |a, ()| {
+                    Some(match self.operation {
+                        Operation::Charpoly => a.charpoly(),
+                        _ => a.minpoly(),
+                    })
+                },
+                |polynomial| polynomial.iter().cloned().collect(),
+                residue,
+            ),
+            Operation::MinpolyLow => self.single(
+                inputs,
+                || {
+                    let side = n / LOW_DEGREE_BLOCKS;
+                    let block = fill(side, side, self.seed);
+                    let mut blocks = FieldMatrix::new(n, n, block.get(0, 0).zero_like());
+                    for i in 0..n {
+                        for j in (0..n).filter(|j| i / side == j / side) {
+                            blocks.set(i, j, block.get(i % side, j % side));
+                        }
+                    }
+                    let basis = fill(n, n, seed_b.unwrap());
+                    let inverse = basis.inv()?;
+                    Some(gemm(&gemm(&basis, &blocks), &inverse))
+                },
+                |_| (),
+                // A singular basis leaves no operand.
+                |a, ()| a.as_ref().map(FieldMatrix::minpoly),
+                |polynomial| polynomial.iter().cloned().collect(),
+                residue,
+            ),
+            Operation::Matvec => repeated!(
+                self,
+                inputs,
+                || (matrix(), short_filled(&fill, n, seed_b.unwrap())),
+                |_| (),
+                |(a, x), _| a.matvec(x),
+                |y, ()| y.into(),
                 residue,
             ),
             Operation::Inverse => self.single(
@@ -1277,7 +1333,8 @@ fn run(args: Vec<String>) -> ExitCode {
         None if carrier.is_some() => false,
         None => !operation.guard_only() || (smoke && operation.is_triangular_inverse()),
     };
-    if !accepted {
+    let divides = operation != Operation::MinpolyLow || order % LOW_DEGREE_BLOCKS == 0;
+    if !accepted || !divides {
         return usage();
     }
     let cell = Cell {

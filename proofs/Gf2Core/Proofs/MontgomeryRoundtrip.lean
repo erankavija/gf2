@@ -576,17 +576,60 @@ theorem montgomery_roundtrip {P : Std.U64} {a : Std.U64}
 
 /-! ## Fp.new / Fp.value roundtrip -/
 
+/-- `gfp.Fp.value` mode reduction: in specialized-storage mode it returns the
+    stored word; in Montgomery mode it is `from_mont P` of the stored word. -/
+private theorem fp_value_mode {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) {x : gfp.Fp M P}
+    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hx : x.1.val < P.val) :
+    (gfp.use_specialized_storage P = ok true ∧ gfp.Fp.value d x = ok x.1)
+    ∨ (gfp.use_specialized_storage P = ok false ∧
+        gfp.Fp.value d x = gfp.montgomery.from_mont P x.1) := by
+  have hP_ne2 : ¬(P = 2#u64) := fun h => hP2 (congrArg UScalar.val h ▸ rfl)
+  obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
+  by_cases hspec : b_spec = true
+  · subst hspec
+    refine Or.inl ⟨hb_spec, ?_⟩
+    unfold gfp.Fp.value
+    simp only [gfp.Fp.uncurry_fst, hP_ne2, ite_false, hb_spec, bind_ok, if_true]
+  · have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
+    subst hbf
+    refine Or.inr ⟨hb_spec, ?_⟩
+    unfold gfp.Fp.value
+    simp only [gfp.Fp.uncurry_fst, hP_ne2, ite_false, hb_spec, bind_ok, Bool.false_eq_true,
+               if_false]
+
+/-- In specialized-storage mode `value` returns the stored word. -/
+private theorem fp_value_specialized {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) {x : gfp.Fp M P}
+    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hx : x.1.val < P.val)
+    (hb : gfp.use_specialized_storage P = ok true) :
+    gfp.Fp.value d x = ok x.1 := by
+  rcases fp_value_mode d hP hP2 hx with ⟨_, h⟩ | ⟨hb', _⟩
+  · exact h
+  · exact absurd (Result.ok_injective (hb.symm.trans hb')) (by decide)
+
+/-- In Montgomery-storage mode `value` is `from_mont P` of the stored word. -/
+private theorem fp_value_montgomery {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) {x : gfp.Fp M P}
+    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hx : x.1.val < P.val)
+    (hb : gfp.use_specialized_storage P = ok false) :
+    gfp.Fp.value d x = gfp.montgomery.from_mont P x.1 := by
+  rcases fp_value_mode d hP hP2 hx with ⟨hb', _⟩ | ⟨_, h⟩
+  · exact absurd (Result.ok_injective (hb.symm.trans hb')) (by decide)
+  · exact h
+
 /-- Constructing an Fp value and reading it back gives the reduced input.
     Works for both specialized and Montgomery storage modes. -/
-theorem fp_new_value_roundtrip {P : Std.U64}
+theorem fp_new_value_roundtrip {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M)
     (hP : ValidPrime P) (hP2 : P.val ≠ 2) (v : Std.U64) :
     ∃ r, (do
-      let fp ← gfp.Fp.new P v
-      gfp.Fp.value fp) = ok r ∧ r.val = v.val % P.val := by
+      let x ← gfp.Fp.new P d v
+      gfp.Fp.value d x) = ok r ∧ r.val = v.val % P.val := by
   have hP_pos : 0 < P.val := by have := hP.2.1; omega
   have hP_ne2 : ¬(P = 2#u64) := fun h => hP2 (congrArg UScalar.val h ▸ rfl)
-  -- Step 1: compute fp = Fp.new P v and its structure
-  obtain ⟨_, hval_eq⟩ := result_spec_exists (FpVal.validated_progress hP)
+  -- Step 1: compute x = Fp.new P d v and its structure
+  obtain ⟨_, hval_eq⟩ := result_spec_exists (FpVal.validated_progress d hP)
   have hmod_spec : v % P ⦃ r => r.val = v.val % P.val ⦄ := by
     step as ⟨r, hr⟩; exact hr
   obtain ⟨reduced, hred_eq, hred_val⟩ := result_spec_exists hmod_spec
@@ -594,32 +637,34 @@ theorem fp_new_value_roundtrip {P : Std.U64}
   obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
   -- Step 2: case split on storage mode
   by_cases hspec : b_spec = true
-  · -- Specialized storage: Fp.new stores reduced, Fp.value returns reduced
-    have hfp_new : gfp.Fp.new P v = ok reduced := by
+  · -- Specialized storage: Fp.new packs reduced, Fp.value returns it
+    subst hspec
+    have hfp_new : gfp.Fp.new P d v = ok (gfp.Fp.ofWord reduced) := by
       unfold gfp.Fp.new
-      simp only [hval_eq, bind_ok, hred_eq, bind_ok, hP_ne2, ite_false,
-                 hb_spec, bind_ok, hspec, ite_true]
-    have hfp_val : gfp.Fp.value (P := P) reduced = ok reduced := by
-      unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, hspec, ite_true]
-    exact ⟨reduced, by simp only [hfp_new, bind_ok, hfp_val], hred_val⟩
-  · -- Montgomery storage: Fp.new converts to_mont, Fp.value applies from_mont
+      simp only [hval_eq, bind_ok, hred_eq, hP_ne2, ite_false, hb_spec, ite_true]
+      exact congrArg ok (gfp.Fp.ext (gfp.Fp.ofWord_fst reduced).symm)
+    have hx : (gfp.Fp.ofWord (M := M) (P := P) reduced).1.val < P.val := by
+      rw [gfp.Fp.ofWord_fst]; exact hred_lt
+    have hfp_val := fp_value_specialized d hP hP2 hx hb_spec
+    rw [gfp.Fp.ofWord_fst] at hfp_val
+    exact ⟨reduced, by rw [hfp_new, bind_ok, hfp_val], hred_val⟩
+  · -- Montgomery storage: Fp.new packs to_mont, Fp.value applies from_mont
     have hb_false : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
     subst hb_false
     obtain ⟨m, hm_eq, hm_lt, _⟩ := to_mont_value hP hP2 hred_lt
-    have hfp_new : gfp.Fp.new P v = ok m := by
+    have hfp_new : gfp.Fp.new P d v = ok (gfp.Fp.ofWord m) := by
       unfold gfp.Fp.new
-      simp only [hval_eq, bind_ok, hred_eq, bind_ok, hP_ne2, ite_false,
-                 hb_spec, bind_ok]
+      simp only [hval_eq, bind_ok, hred_eq, hP_ne2, ite_false, hb_spec]
       rw [if_neg (by decide), hm_eq, bind_ok]
-    have hfp_val : gfp.Fp.value (P := P) m = gfp.montgomery.from_mont P m := by
-      unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok]
-      rw [if_neg (by decide)]
+      exact congrArg ok (gfp.Fp.ext (gfp.Fp.ofWord_fst m).symm)
+    have hx : (gfp.Fp.ofWord (M := M) (P := P) m).1.val < P.val := by
+      rw [gfp.Fp.ofWord_fst]; exact hm_lt
+    have hfp_val := fp_value_montgomery d hP hP2 hx hb_spec
+    rw [gfp.Fp.ofWord_fst] at hfp_val
     -- montgomery_roundtrip: from_mont(to_mont(reduced)).val = reduced.val
     obtain ⟨r, hr_eq, hr_val⟩ := montgomery_roundtrip hP hP2 hred_lt
     simp only [hm_eq, bind_ok] at hr_eq
-    exact ⟨r, by simp only [hfp_new, bind_ok, hfp_val, hr_eq],
+    exact ⟨r, by rw [hfp_new, bind_ok, hfp_val, hr_eq],
            by rw [hr_val, hred_val]⟩
 /-- mont_add preserves value modulo P: result ≡ a + b (mod P). -/
 private theorem mont_add_value_spec {P : Std.U64} {a b : Std.U64}
@@ -702,106 +747,125 @@ theorem fp_add_correct {P : Std.U64} {a b : Std.U64}
       Nat.ModEq.cancel_right_of_coprime hcop.symm h_lhs
     rw [Nat.ModEq, Nat.mod_eq_of_lt hr_lt] at hmod
     exact hmod
-/-- `gfp.Fp.value` mode reduction: in specialized-storage mode it is the
-    identity (`ok x`); in Montgomery mode it is `from_mont P x`. Both modes
-    return a canonical value `< P`. -/
-private theorem fp_value_mode {P : Std.U64} {x : Std.U64}
-    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hx : x.val < P.val) :
-    (gfp.use_specialized_storage P = ok true ∧ gfp.Fp.value (P := P) x = ok x)
-    ∨ (gfp.use_specialized_storage P = ok false ∧
-        gfp.Fp.value (P := P) x = gfp.montgomery.from_mont P x) := by
-  have hP_ne2 : ¬(P = 2#u64) := fun h => hP2 (congrArg UScalar.val h ▸ rfl)
+/-- **fp_add_op_correct**: the extracted `Add::add` on bounded operands
+    returns a bounded result whose decoded value is the sum of the decoded
+    operands modulo P, in both storage modes. -/
+theorem fp_add_op_correct {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) {x y : gfp.Fp M P}
+    (hP : ValidPrime P) (hP2 : P.val ≠ 2)
+    (hx : x.1.val < P.val) (hy : y.1.val < P.val) :
+    ∃ z, gfp.Fp.Insts.CoreOpsArithAddFpFp.add d x y = ok z ∧ z.1.val < P.val ∧
+      ∃ c a b, gfp.Fp.value d z = ok c ∧
+        gfp.Fp.value d x = ok a ∧
+        gfp.Fp.value d y = ok b ∧
+        c.val = (a.val + b.val) % P.val := by
   obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
+  -- `canonical_add` has the extracted word body of `mont_add`.
+  have hcanon : gfp.specialized.canonical_add P x.1 y.1 =
+      gfp.montgomery.mont_add P x.1 y.1 := by
+    unfold gfp.specialized.canonical_add gfp.montgomery.mont_add; rfl
+  obtain ⟨s, hs_eq, hs_lt, hs_mod⟩ := mont_add_value_spec hP hx hy
+  have hadd : gfp.Fp.Insts.CoreOpsArithAddFpFp.add d x y = ok (gfp.Fp.ofWord s) := by
+    unfold gfp.Fp.Insts.CoreOpsArithAddFpFp.add
+    simp only [gfp.Fp.uncurry_fst, hb_spec, bind_ok]
+    split
+    · rw [hcanon, hs_eq, bind_ok]
+      exact congrArg ok (gfp.Fp.ext (gfp.Fp.ofWord_fst s).symm)
+    · rw [hs_eq, bind_ok]
+      exact congrArg ok (gfp.Fp.ext (gfp.Fp.ofWord_fst s).symm)
+  have hz : (gfp.Fp.ofWord (M := M) (P := P) s).1.val < P.val := by
+    rw [gfp.Fp.ofWord_fst]; exact hs_lt
+  refine ⟨_, hadd, hz, ?_⟩
   by_cases hspec : b_spec = true
-  · subst hspec
-    refine Or.inl ⟨hb_spec, ?_⟩
-    unfold gfp.Fp.value
-    simp only [hP_ne2, ite_false, hb_spec, bind_ok, if_true]
-  · have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
+  · -- Specialized storage: value is the stored word
+    subst hspec
+    have hvz := fp_value_specialized d hP hP2 hz hb_spec
+    rw [gfp.Fp.ofWord_fst] at hvz
+    refine ⟨s, x.1, y.1, hvz, fp_value_specialized d hP hP2 hx hb_spec,
+      fp_value_specialized d hP hP2 hy hb_spec, ?_⟩
+    rw [← hs_mod, Nat.mod_eq_of_lt hs_lt]
+  · -- Montgomery storage: value is from_mont of the stored word
+    have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
     subst hbf
-    refine Or.inr ⟨hb_spec, ?_⟩
-    unfold gfp.Fp.value
-    simp only [hP_ne2, ite_false, hb_spec, bind_ok, Bool.false_eq_true,
-               if_false]
+    have hvz := fp_value_montgomery d hP hP2 hz hb_spec
+    rw [gfp.Fp.ofWord_fst] at hvz
+    obtain ⟨r, hr_eq, va, vb, hva_eq, hvb_eq, hr_val⟩ := fp_add_correct hP hP2 hx hy
+    rw [hs_eq, bind_ok] at hr_eq
+    refine ⟨r, va, vb, by rw [hvz, hr_eq], ?_, ?_, hr_val⟩
+    · rw [fp_value_montgomery d hP hP2 hx hb_spec]; exact hva_eq
+    · rw [fp_value_montgomery d hP hP2 hy hb_spec]; exact hvb_eq
 
 /-- The Fp mul function, in storage-aware `value` form: it succeeds with a
     canonical result `< P`, and reading it back via `gfp.Fp.value` matches
     the modular product of the operands' `value`s. Holds for ALL valid
     primes (specialized OR Montgomery storage). -/
-private theorem mul_value_spec {P : Std.U64} {a b : Std.U64}
+private theorem mul_value_spec {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) {x y : gfp.Fp M P}
     (hP : ValidPrime P) (hP2 : P.val ≠ 2)
-    (ha : a.val < P.val) (hb : b.val < P.val) :
-    ∃ r, gfp.Fp.Insts.CoreOpsArithMulFpFp.mul (P := P) a b = ok r ∧
-      r.val < P.val ∧
-      ∃ vr va vb,
-        gfp.Fp.value (P := P) r = ok vr ∧
-        gfp.Fp.value (P := P) a = ok va ∧
-        gfp.Fp.value (P := P) b = ok vb ∧
-        vr.val = (va.val * vb.val) % P.val := by
-  have hP_pos : 0 < P.val := by have := hP.2.1; omega
+    (hx : x.1.val < P.val) (hy : y.1.val < P.val) :
+    ∃ z, gfp.Fp.Insts.CoreOpsArithMulFpFp.mul d x y = ok z ∧
+      z.1.val < P.val ∧
+      ∃ c a b,
+        gfp.Fp.value d z = ok c ∧
+        gfp.Fp.value d x = ok a ∧
+        gfp.Fp.value d y = ok b ∧
+        c.val = (a.val * b.val) % P.val := by
   have hP_ne2 : ¬(P = 2#u64) := fun h => hP2 (congrArg UScalar.val h ▸ rfl)
   obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
   by_cases hspec : b_spec = true
-  · -- Specialized mode: mul = specialized_mul, value = identity
+  · -- Specialized mode: mul = specialized_mul, value = stored word
     subst hspec
     obtain ⟨prod, hprod_eq, hprod_lt, hprod_val⟩ :=
-      Specialized.specialized_mul_correct hP ha hb
-    have hmul : gfp.Fp.Insts.CoreOpsArithMulFpFp.mul (P := P) a b = ok prod := by
+      Specialized.specialized_mul_correct hP hx hy
+    have hmul : gfp.Fp.Insts.CoreOpsArithMulFpFp.mul d x y = ok (gfp.Fp.ofWord prod) := by
       unfold gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, if_true, hprod_eq]
-    refine ⟨prod, hmul, hprod_lt, prod, a, b, ?_, ?_, ?_, ?_⟩
-    · unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, if_true]
-    · unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, if_true]
-    · unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, if_true]
-    · exact hprod_val
+      simp only [gfp.Fp.uncurry_fst, hP_ne2, ite_false, hb_spec, bind_ok, if_true, hprod_eq]
+      exact congrArg ok (gfp.Fp.ext (gfp.Fp.ofWord_fst prod).symm)
+    have hz : (gfp.Fp.ofWord (M := M) (P := P) prod).1.val < P.val := by
+      rw [gfp.Fp.ofWord_fst]; exact hprod_lt
+    have hvz := fp_value_specialized d hP hP2 hz hb_spec
+    rw [gfp.Fp.ofWord_fst] at hvz
+    exact ⟨_, hmul, hz, prod, x.1, y.1, hvz, fp_value_specialized d hP hP2 hx hb_spec,
+      fp_value_specialized d hP hP2 hy hb_spec, hprod_val⟩
   · -- Montgomery mode: mul = redc(a*b), value = from_mont
     have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
     subst hbf
-    -- mul a b = ok prod with prod·R ≡ a·b (mod P)
-    have hmul_spec : gfp.Fp.Insts.CoreOpsArithMulFpFp.mul (P := P) a b
-        ⦃ r => r.val < P.val ∧ r.val * 2 ^ 64 % P.val = (a.val * b.val) % P.val ⦄ := by
+    -- mul x y = ok z with z·R ≡ x·y (mod P)
+    have hmul_spec : gfp.Fp.Insts.CoreOpsArithMulFpFp.mul d x y
+        ⦃ z => z.1.val < P.val ∧
+          z.1.val * 2 ^ 64 % P.val = (x.1.val * y.1.val) % P.val ⦄ := by
       unfold gfp.Fp.Insts.CoreOpsArithMulFpFp.mul
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, Bool.false_eq_true,
+      simp only [gfp.Fp.uncurry_fst, hP_ne2, ite_false, hb_spec, bind_ok, Bool.false_eq_true,
                  if_false]
       step as ⟨i, hi⟩
       step as ⟨i1, hi1⟩
       step as ⟨i2, hi2⟩
-      have hi_val : i.val = a.val := by rw [hi]; exact U64.cast_U128_val_eq a
-      have hi1_val : i1.val = b.val := by rw [hi1]; exact U64.cast_U128_val_eq b
-      have hi2_val : i2.val = a.val * b.val := by rw [hi2, hi_val, hi1_val]
+      have hi_val : i.val = x.1.val := by rw [hi]; exact U64.cast_U128_val_eq x.1
+      have hi1_val : i1.val = y.1.val := by rw [hi1]; exact U64.cast_U128_val_eq y.1
+      have hi2_val : i2.val = x.1.val * y.1.val := by rw [hi2, hi_val, hi1_val]
       have hbound : i2.val < P.val * 2 ^ 64 :=
-        FpProgress.redc_precond hP ha hb hi2_val
+        FpProgress.redc_precond hP hx hy hi2_val
       obtain ⟨r, hr_eq, hr_lt, hr_val⟩ := redc_value_spec hP hP2 hbound
-      rw [hr_eq]
-      simp only [bind_ok, spec_ok]
-      exact ⟨hr_lt, by rw [hr_val, hi2_val]⟩
+      rw [hr_eq, bind_ok]
+      exact (spec_ok _).mpr ⟨hr_lt, hr_val.trans (by rw [hi2_val])⟩
     obtain ⟨prod, hprod_eq, hprod_lt, hprod_val⟩ := result_spec_exists hmul_spec
-    -- value a/b/prod = from_mont (Montgomery mode)
-    obtain ⟨va, hva_eq, hva_lt, hva_val⟩ := from_mont_value hP hP2 ha
-    obtain ⟨vb, hvb_eq, hvb_lt, hvb_val⟩ := from_mont_value hP hP2 hb
+    -- value x/y/prod = from_mont (Montgomery mode)
+    obtain ⟨va, hva_eq, hva_lt, hva_val⟩ := from_mont_value hP hP2 hx
+    obtain ⟨vb, hvb_eq, hvb_lt, hvb_val⟩ := from_mont_value hP hP2 hy
     obtain ⟨vr, hvr_eq, hvr_lt, hvr_val⟩ := from_mont_value hP hP2 hprod_lt
-    have hval : ∀ y : Std.U64, y.val < P.val →
-        gfp.Fp.value (P := P) y = gfp.montgomery.from_mont P y := by
-      intro y _
-      unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, Bool.false_eq_true,
-                 if_false]
     refine ⟨prod, hprod_eq, hprod_lt, vr, va, vb, ?_, ?_, ?_, ?_⟩
-    · rw [hval prod hprod_lt]; exact hvr_eq
-    · rw [hval a ha]; exact hva_eq
-    · rw [hval b hb]; exact hvb_eq
-    · -- vr·R² ≡ prod·R ≡ a·b ≡ va·vb·R² ⇒ vr ≡ va·vb (mod P)
-      have h1 : vr.val * 2 ^ 64 * 2 ^ 64 % P.val = prod.val * 2 ^ 64 % P.val := by
+    · rw [fp_value_montgomery d hP hP2 hprod_lt hb_spec]; exact hvr_eq
+    · rw [fp_value_montgomery d hP hP2 hx hb_spec]; exact hva_eq
+    · rw [fp_value_montgomery d hP hP2 hy hb_spec]; exact hvb_eq
+    · -- vr·R² ≡ prod·R ≡ x·y ≡ va·vb·R² ⇒ vr ≡ va·vb (mod P)
+      have h1 : vr.val * 2 ^ 64 * 2 ^ 64 % P.val = prod.1.val * 2 ^ 64 % P.val := by
         conv_lhs => rw [Nat.mul_mod (vr.val * 2 ^ 64) (2 ^ 64) P.val, hvr_val]
-        exact mul_mod_mod_right prod.val (2 ^ 64) P.val
-      have h2 : vr.val * (2 ^ 64) ^ 2 % P.val = (a.val * b.val) % P.val := by
+        exact mul_mod_mod_right prod.1.val (2 ^ 64) P.val
+      have h2 : vr.val * (2 ^ 64) ^ 2 % P.val = (x.1.val * y.1.val) % P.val := by
         have : vr.val * (2 ^ 64) ^ 2 = vr.val * 2 ^ 64 * 2 ^ 64 := by ring
         rw [this, h1, hprod_val]
       have h3 : (va.val * vb.val) * (2 ^ 64) ^ 2 % P.val =
-          (a.val * b.val) % P.val := by
+          (x.1.val * y.1.val) % P.val := by
         have : (va.val * vb.val) * (2 ^ 64) ^ 2 =
             (va.val * 2 ^ 64) * (vb.val * 2 ^ 64) := by ring
         rw [this, Nat.mul_mod, hva_val, hvb_val]
@@ -817,19 +881,20 @@ private theorem mul_value_spec {P : Std.U64} {a b : Std.U64}
 /-- Multiplication in Fp matches modular multiplication of the operands'
     storage-aware `value`s. Holds for ALL valid primes (specialized or
     Montgomery storage); no `use_specialized_storage` hypothesis. -/
-theorem fp_mul_correct {P : Std.U64} {a b : Std.U64}
+theorem fp_mul_correct {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) {x y : gfp.Fp M P}
     (hP : ValidPrime P) (hP2 : P.val ≠ 2)
-    (ha : a.val < P.val) (hb : b.val < P.val) :
-    ∃ r, (do
-      let prod ← gfp.Fp.Insts.CoreOpsArithMulFpFp.mul (P := P) a b
-      gfp.Fp.value (P := P) prod) = ok r ∧
-    ∃ va vb, gfp.Fp.value (P := P) a = ok va ∧
-             gfp.Fp.value (P := P) b = ok vb ∧
-             r.val = (va.val * vb.val) % P.val := by
-  obtain ⟨prod, hprod_eq, _, vr, va, vb, hvr_eq, hva_eq, hvb_eq, hvr_val⟩ :=
-    mul_value_spec hP hP2 ha hb
-  refine ⟨vr, ?_, va, vb, hva_eq, hvb_eq, hvr_val⟩
-  simp only [hprod_eq, bind_ok]; exact hvr_eq
+    (hx : x.1.val < P.val) (hy : y.1.val < P.val) :
+    ∃ c, (do
+      let z ← gfp.Fp.Insts.CoreOpsArithMulFpFp.mul d x y
+      gfp.Fp.value d z) = ok c ∧
+    ∃ a b, gfp.Fp.value d x = ok a ∧
+           gfp.Fp.value d y = ok b ∧
+           c.val = (a.val * b.val) % P.val := by
+  obtain ⟨z, hz_eq, _, c, a, b, hc_eq, ha_eq, hb_eq, hc_val⟩ :=
+    mul_value_spec d hP hP2 hx hy
+  refine ⟨c, ?_, a, b, ha_eq, hb_eq, hc_val⟩
+  rw [hz_eq, bind_ok]; exact hc_eq
 
 /-! ## max_unreduced_additions overflow safety -/
 
@@ -840,11 +905,12 @@ theorem fp_mul_correct {P : Std.U64} {a b : Std.U64}
     The function computes `k = u128::MAX / (P-1)²` (integer division),
     clamped to `usize::MAX`. The overflow safety follows from
     `Nat.div_mul_le_self`: `(a / b) * b ≤ a`. -/
-theorem max_unreduced_additions_spec {P : Std.U64} (hP : ValidPrime P) :
-    ∃ k, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P = ok k
+theorem max_unreduced_additions_spec {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) (hP : ValidPrime P) :
+    ∃ k, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d = ok k
     ∧ k.val * (P.val - 1) * (P.val - 1) ≤ core.num.U128.MAX.val := by
   have hspec :
-      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P
+      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d
       ⦃ k => k.val * (P.val - 1) * (P.val - 1) ≤ core.num.U128.MAX.val ⦄ := by
     unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
     step as ⟨i, hi⟩          -- cast U128 P
@@ -924,12 +990,13 @@ theorem max_unreduced_additions_spec {P : Std.U64} (hP : ValidPrime P) :
     Together with `max_unreduced_additions_spec`, this gives the full
     correctness specification: the returned value equals the mathematical
     formula AND satisfies the overflow safety bound. -/
-theorem max_unreduced_additions_value {P : Std.U64} (hP : ValidPrime P) :
-    ∃ k, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P = ok k
+theorem max_unreduced_additions_value {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) (hP : ValidPrime P) :
+    ∃ k, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d = ok k
     ∧ k.val = min (core.num.U128.MAX.val / ((P.val - 1) * (P.val - 1)))
                   core.num.Usize.MAX.val := by
   have hspec :
-      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P
+      gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions P d
       ⦃ k => k.val = min (core.num.U128.MAX.val / ((P.val - 1) * (P.val - 1)))
                          core.num.Usize.MAX.val ⦄ := by
     unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.max_unreduced_additions
@@ -1482,20 +1549,21 @@ private lemma from_mont_val_nonzero {P : Std.U64} {a : Std.U64}
 /-! ## fp_inv_correct -/
 
 /-- **fp_inv_correct**: `inv` computes the multiplicative inverse (Fermat's
-    little theorem). For any valid prime P > 2 and nonzero `self < P`:
-    `inv(self)` returns `some r` where `value(r) · value(self) ≡ 1 (mod P)`.
+    little theorem). For any valid prime P > 2 and bounded `x` with nonzero
+    word: `inv(x)` returns `some z` where `value(z) · value(x) ≡ 1 (mod P)`.
     Holds for ALL valid primes (specialized OR Montgomery storage); no
     `use_specialized_storage` hypothesis. -/
-theorem fp_inv_correct {P : Std.U64} {self : Std.U64}
-    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hself : self.val < P.val) (hne : self.val ≠ 0) :
-    ∃ inv_r, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv (P := P) self
-      = ok (some inv_r) ∧ inv_r.val < P.val ∧
-    ∃ vi vs, gfp.Fp.value (P := P) inv_r = ok vi ∧
-             gfp.Fp.value (P := P) self = ok vs ∧
-             vi.val * vs.val % P.val = 1 := by
+theorem fp_inv_correct {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) {x : gfp.Fp M P}
+    (hP : ValidPrime P) (hP2 : P.val ≠ 2) (hx : x.1.val < P.val) (hne : x.1.val ≠ 0) :
+    ∃ z, gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv d x
+      = ok (some z) ∧ z.1.val < P.val ∧
+    ∃ c a, gfp.Fp.value d z = ok c ∧
+           gfp.Fp.value d x = ok a ∧
+           c.val * a.val % P.val = 1 := by
   have hP_pos : 0 < P.val := by have := hP.2.1; omega
   have hP_ge3 : P.val ≥ 3 := by have h1 := hP.2.1; omega
-  have hself_ne0 : ¬(self = 0#u64) := fun h => hne (congrArg UScalar.val h ▸ rfl)
+  have hself_ne0 : ¬(x.1 = 0#u64) := fun h => hne (congrArg UScalar.val h ▸ rfl)
   have hP_ne2 : ¬(P = 2#u64) := fun h => hP2 (congrArg UScalar.val h ▸ rfl)
   -- e = P - 2
   have he : ∃ e : Std.U64, P - 2#u64 = ok e ∧ e.val = P.val - 2 := by
@@ -1503,54 +1571,60 @@ theorem fp_inv_correct {P : Std.U64} {self : Std.U64}
     obtain ⟨e, he_eq, he_val⟩ := result_spec_exists hspec
     exact ⟨e, he_eq, he_val⟩
   obtain ⟨e, he_eq, he_val⟩ := he
-  have hfermat : self.val ^ (P.val - 2) * self.val % P.val = 1 :=
-    fermat_inv_nat hP.1 self.val (by omega) hself
+  have hfermat : x.1.val ^ (P.val - 2) * x.1.val % P.val = 1 :=
+    fermat_inv_nat hP.1 x.1.val (by omega) hx
   unfold gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv
-  simp only [hself_ne0, ite_false, hP_ne2, ite_false]
+  simp only [gfp.Fp.uncurry_fst, hself_ne0, ite_false, hP_ne2]
   obtain ⟨b_spec, hb_spec⟩ := Specialized.use_specialized_storage_total P hP.2.1
   simp only [hb_spec, bind_ok]
   by_cases hspec : b_spec = true
-  · -- Specialized: inv = some (inv_loop P 1 self (P-2)); value = identity
+  · -- Specialized: inv = some (inv_loop P 1 x.1 (P-2)); value = stored word
     subst hspec
     simp only [if_true, he_eq, bind_ok]
     obtain ⟨inv_r, hil_eq, hil_lt, hil_val⟩ :=
-      Specialized.inv_loop_value hP 1#u64 self e (by
+      Specialized.inv_loop_value hP 1#u64 x.1 e (by
         have : (1#u64 : Std.U64).val = 1 := by native_decide
-        omega) hself
+        omega) hx
     have h1v : (1#u64 : Std.U64).val = 1 := by native_decide
-    have hil_val' : inv_r.val = self.val ^ (P.val - 2) % P.val := by
+    have hil_val' : inv_r.val = x.1.val ^ (P.val - 2) % P.val := by
       rw [hil_val, h1v, Nat.one_mul, he_val]
-    refine ⟨inv_r, by simp only [hil_eq, bind_ok], hil_lt, inv_r, self, ?_, ?_, ?_⟩
-    · unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, if_true]
-    · unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, if_true]
+    have hz : (gfp.Fp.ofWord (M := M) (P := P) inv_r).1.val < P.val := by
+      rw [gfp.Fp.ofWord_fst]; exact hil_lt
+    have hvz := fp_value_specialized d hP hP2 hz hb_spec
+    rw [gfp.Fp.ofWord_fst] at hvz
+    refine ⟨gfp.Fp.ofWord inv_r, ?_, hz, inv_r, x.1, hvz,
+      fp_value_specialized d hP hP2 hx hb_spec, ?_⟩
+    · rw [hil_eq, bind_ok]
+      exact congrArg (fun w => ok (some w)) (gfp.Fp.ext (gfp.Fp.ofWord_fst inv_r).symm)
     · rw [hil_val']
-      rw [Nat.mul_mod (self.val ^ (P.val - 2) % P.val) self.val P.val,
+      rw [Nat.mul_mod (x.1.val ^ (P.val - 2) % P.val) x.1.val P.val,
           Nat.mod_mod_of_dvd _ (dvd_refl P.val), ← Nat.mul_mod]
       exact hfermat
-  · -- Montgomery: inv = some (mod_pow_mont P self (P-2)); value = from_mont
+  · -- Montgomery: inv = some (mod_pow_mont P x.1 (P-2)); value = from_mont
     have hbf : b_spec = false := Bool.not_eq_true b_spec |>.mp hspec
     subst hbf
     rw [if_neg (by decide)]
     simp only [he_eq, bind_ok]
     obtain ⟨inv_r, hinv_eq, hinv_lt⟩ :=
-      FpProgress.mod_pow_mont_progress hP self e hself
-    refine ⟨inv_r, by simp [hinv_eq], hinv_lt, ?_⟩
-    obtain ⟨vs, hvs_eq, hvs_lt, hvs_val⟩ := from_mont_value hP hP2 hself
+      FpProgress.mod_pow_mont_progress hP x.1 e hx
+    have hz : (gfp.Fp.ofWord (M := M) (P := P) inv_r).1.val < P.val := by
+      rw [gfp.Fp.ofWord_fst]; exact hinv_lt
+    refine ⟨gfp.Fp.ofWord inv_r, ?_, hz, ?_⟩
+    · rw [hinv_eq, bind_ok]
+      exact congrArg (fun w => ok (some w)) (gfp.Fp.ext (gfp.Fp.ofWord_fst inv_r).symm)
+    obtain ⟨vs, hvs_eq, hvs_lt, hvs_val⟩ := from_mont_value hP hP2 hx
     obtain ⟨r_pow, hr_pow_eq, vs', hvs'_eq, hr_pow_val⟩ :=
-      fp_pow_correct hP hP2 self e hself
-    have hvs'_eq2 : vs' = vs := by rw [hvs_eq] at hvs'_eq; exact (Result.ok_injective hvs'_eq).symm
+      fp_pow_correct hP hP2 x.1 e hx
+    have hvs'_eq2 : vs' = vs := by
+      rw [hvs_eq] at hvs'_eq; exact (Result.ok_injective hvs'_eq).symm
     rw [hvs'_eq2] at hr_pow_val
     have hr_pow_is_vi : gfp.montgomery.from_mont P inv_r = ok r_pow := by
       simp only [hinv_eq, bind_ok] at hr_pow_eq; exact hr_pow_eq
-    have hval : ∀ y : Std.U64, gfp.Fp.value (P := P) y = gfp.montgomery.from_mont P y := by
-      intro y
-      unfold gfp.Fp.value
-      simp only [hP_ne2, ite_false, hb_spec, bind_ok, Bool.false_eq_true, if_false]
+    have hvz := fp_value_montgomery d hP hP2 hz hb_spec
+    rw [gfp.Fp.ofWord_fst] at hvz
     refine ⟨r_pow, vs, ?_, ?_, ?_⟩
-    · rw [hval inv_r]; exact hr_pow_is_vi
-    · rw [hval self]; exact hvs_eq
+    · rw [hvz]; exact hr_pow_is_vi
+    · rw [fp_value_montgomery d hP hP2 hx hb_spec]; exact hvs_eq
     · have hvs_ne : vs.val ≠ 0 := by
         intro h0; rw [h0, Nat.zero_mul, Nat.zero_mod] at hvs_val; exact hne hvs_val.symm
       have hfermat_vs : vs.val ^ (P.val - 2) * vs.val % P.val = 1 :=
@@ -1560,61 +1634,50 @@ theorem fp_inv_correct {P : Std.U64} {self : Std.U64}
           Nat.mod_mod_of_dvd _ (dvd_refl P.val), ← Nat.mul_mod]
       exact hfermat_vs
 
-/-- **fp_div_correct**: `div(a, b)` computes `a · b⁻¹`. For any valid prime
-    P > 2, `a, b < P` with `b ≠ 0`: reading the result back via
-    `gfp.Fp.value` satisfies `r · value(b) ≡ value(a) (mod P)`. Holds for
-    ALL valid primes (specialized or Montgomery); no
+/-- **fp_div_correct**: `div(x, y)` computes `x · y⁻¹`. For any valid prime
+    P > 2 and bounded `x, y` with nonzero word in `y`: reading the result
+    back via `gfp.Fp.value` satisfies `c · value(y) ≡ value(x) (mod P)`.
+    Holds for ALL valid primes (specialized or Montgomery); no
     `use_specialized_storage` hypothesis. -/
-theorem fp_div_correct {P : Std.U64} {a b : Std.U64}
+theorem fp_div_correct {M : Type _} {P : Std.U64}
+    (d : field.resources.ResourceMarker M) {x y : gfp.Fp M P}
     (hP : ValidPrime P) (hP2 : P.val ≠ 2)
-    (ha : a.val < P.val) (hb : b.val < P.val) (hbne : b.val ≠ 0) :
-    ∃ r, (do
-      let d ← gfp.Fp.Insts.CoreOpsArithDivFpFp.div (P := P) a b
-      gfp.Fp.value (P := P) d) = ok r ∧
-    ∃ va vb, gfp.Fp.value (P := P) a = ok va ∧
-             gfp.Fp.value (P := P) b = ok vb ∧
-             vb.val ≠ 0 ∧
-             r.val * vb.val % P.val = va.val % P.val := by
-  have hP_pos : 0 < P.val := by have := hP.2.1; omega
-  -- inv(b): some inv_r with value(inv_r)·value(b) ≡ 1
-  obtain ⟨inv_r, hinv_eq, hinv_lt, vi, vs, hvi_eq, hvs_eq, hvi_vs⟩ :=
-    fp_inv_correct hP hP2 hb hbne
-  -- mul(a, inv_r) then value: r = value(a)·value(inv_r) mod P
-  obtain ⟨r, hr_eq, va, va_inv, hva_eq, hva_inv_eq, hr_val⟩ :=
-    fp_mul_correct hP hP2 ha hinv_lt
-  have hva_inv_vi : va_inv = vi := by rw [hva_inv_eq] at hvi_eq; exact Result.ok_injective hvi_eq
-  rw [hva_inv_vi] at hr_val
-  -- value b
-  have hvb_vs : ∀ vb', gfp.Fp.value (P := P) b = ok vb' → vb' = vs := by
-    intro vb' h; rw [h] at hvs_eq; exact Result.ok_injective hvs_eq
-  obtain ⟨vb, hvb_eq⟩ : ∃ vb, gfp.Fp.value (P := P) b = ok vb := ⟨vs, hvs_eq⟩
-  have hvb_eq_vs : vb = vs := hvb_vs vb hvb_eq
-  -- vs nonzero: value b ≠ 0 since b ≠ 0
+    (hx : x.1.val < P.val) (hy : y.1.val < P.val) (hne : y.1.val ≠ 0) :
+    ∃ c, (do
+      let z ← gfp.Fp.Insts.CoreOpsArithDivFpFp.div d x y
+      gfp.Fp.value d z) = ok c ∧
+    ∃ a b, gfp.Fp.value d x = ok a ∧
+           gfp.Fp.value d y = ok b ∧
+           b.val ≠ 0 ∧
+           c.val * b.val % P.val = a.val % P.val := by
+  -- inv(y): some w with value(w)·value(y) ≡ 1
+  obtain ⟨w, hinv_eq, hw_lt, vi, vs, hvi_eq, hvs_eq, hvi_vs⟩ :=
+    fp_inv_correct d hP hP2 hy hne
+  -- mul(x, w) then value: c = value(x)·value(w) mod P
+  obtain ⟨c, hc_eq, va, va_inv, hva_eq, hva_inv_eq, hc_val⟩ :=
+    fp_mul_correct d hP hP2 hx hw_lt
+  have hva_inv_vi : va_inv = vi := by
+    rw [hva_inv_eq] at hvi_eq; exact Result.ok_injective hvi_eq
+  rw [hva_inv_vi] at hc_val
+  -- value(y) is nonzero: vi·vs ≡ 1
   have hvs_ne : vs.val ≠ 0 := by
-    -- vi·vs ≡ 1 ⇒ vs ≠ 0
     intro h0
     rw [h0, Nat.mul_zero, Nat.zero_mod] at hvi_vs
     exact absurd hvi_vs (by norm_num)
-  -- Assemble div = inv then mul
+  -- Assemble div = inv, expect, then mul with the same dictionary
   have hdiv_eq : (do
-      let d ← gfp.Fp.Insts.CoreOpsArithDivFpFp.div (P := P) a b
-      gfp.Fp.value (P := P) d) = ok r := by
-    show (do
-      let d ← (do
-        let o ← gfp.Fp.Insts.Gf2_coreFieldTraitsFiniteFieldU64U128.inv b
-        let f ← core.option.Option.expect o (toStr "division by zero in Fp")
-        gfp.Fp.Insts.CoreOpsArithMulFpFp.mul a f)
-      gfp.Fp.value (P := P) d) = ok r
-    simp only [hinv_eq, bind_ok, core.option.Option.expect, Result.ofOption, bind_ok]
-    exact hr_eq
-  refine ⟨r, hdiv_eq, va, vb, hva_eq, hvb_eq, ?_, ?_⟩
-  · rw [hvb_eq_vs]; exact hvs_ne
-  · rw [hvb_eq_vs, hr_val]
-    rw [Nat.mul_mod ((va.val * vi.val) % P.val) vs.val P.val,
-        Nat.mod_mod_of_dvd _ (dvd_refl _), ← Nat.mul_mod]
-    have : va.val * vi.val * vs.val = va.val * (vi.val * vs.val) := by ring
-    rw [this, Nat.mul_mod va.val (vi.val * vs.val) P.val, hvi_vs, mul_one,
-        Nat.mod_mod_of_dvd _ (dvd_refl _)]
+      let z ← gfp.Fp.Insts.CoreOpsArithDivFpFp.div d x y
+      gfp.Fp.value d z) = ok c := by
+    unfold gfp.Fp.Insts.CoreOpsArithDivFpFp.div
+    simp only [hinv_eq, bind_ok, core.option.Option.expect, Result.ofOption]
+    exact hc_eq
+  refine ⟨c, hdiv_eq, va, vs, hva_eq, hvs_eq, hvs_ne, ?_⟩
+  rw [hc_val]
+  rw [Nat.mul_mod ((va.val * vi.val) % P.val) vs.val P.val,
+      Nat.mod_mod_of_dvd _ (dvd_refl _), ← Nat.mul_mod]
+  have : va.val * vi.val * vs.val = va.val * (vi.val * vs.val) := by ring
+  rw [this, Nat.mul_mod va.val (vi.val * vs.val) P.val, hvi_vs, mul_one,
+      Nat.mod_mod_of_dvd _ (dvd_refl _)]
 
 end MontRoundtrip
 

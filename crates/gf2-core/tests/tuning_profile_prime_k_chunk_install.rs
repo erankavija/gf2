@@ -101,12 +101,12 @@ support::fresh_tuning_test!(
         #[cfg(feature = "simd")]
         {
             use gf2_core::field::matrix::observe_gemm;
-            use gf2_core::gfp::simd_ops::{
-                prime_gemm_k_chunk_cap, prime_gemm_route, PrimeGemmRoute,
-            };
+            use gf2_core::gfp::simd_ops::{prime_gemm_k_chunk_cap, PrimeGemmRoute};
+            use gf2_core::reference::{self, Routes};
 
             let cascade = gf2_kernels_simd::fp_medium_f64::detect().is_some();
-            let medium = prime_gemm_route::<65521>(5, 64, F64_WIDTH);
+            let medium =
+                reference::prime_gemm_route::<Fp<65521>>(Routes::AUTOMATIC, 5, 64, F64_WIDTH);
             assert_eq!(cascade, medium == PrimeGemmRoute::F64Cascade);
             assert_eq!(
                 prime_gemm_k_chunk_cap(PrimeGemmRoute::F64Cascade),

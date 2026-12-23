@@ -17,13 +17,15 @@ pub trait Family {
 
 /// Each family supplies two nonzero elements and the same encoding as its
 /// portable oracle. A runtime family can supply distinct handles of one type.
+/// `witness` names a table the ordinary routes must read. `None` requires
+/// that they neither construct nor read any optional table.
 pub trait Check {
     fn run<F: FiniteField>(
         &self,
         policy: ResourcePolicy,
         inputs: [F; 2],
         encode: fn(&F) -> u64,
-        inverse: Option<TableKind>,
+        witness: Option<TableKind>,
     );
 }
 
@@ -52,16 +54,15 @@ impl Check for Operations<'_> {
         policy: ResourcePolicy,
         inputs: [F; 2],
         encode: fn(&F) -> u64,
-        inverse: Option<TableKind>,
+        witness: Option<TableKind>,
     ) {
         let (actual, counts) = observe(self.pool, || {
             assert_eq!(inputs[0].resource_policy(), policy);
             exercise(inputs, encode)
         });
-        if policy == ResourcePolicy::Prohibit {
-            assert_eq!(counts, TableObservations::default());
-        } else if let Some(inverse) = inverse {
-            assert!(counts[inverse].local + counts[inverse].published > 0);
+        match witness.filter(|_| policy != ResourcePolicy::Prohibit) {
+            Some(kind) => assert!(counts[kind].local + counts[kind].published > 0),
+            None => assert_eq!(counts, TableObservations::default()),
         }
         assert_eq!(actual.len(), self.expected.len());
         for (i, (result, reference)) in actual.iter().zip(self.expected).enumerate() {

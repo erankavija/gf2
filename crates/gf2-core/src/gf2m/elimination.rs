@@ -285,7 +285,7 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     let small;
     let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {
         small = Resolution::of(matrix[cols.start].resource_policy())
-            .byte_tables(true)?
+            .admit(true)?
             .quartic_split(reduction);
         &small
     } else {
@@ -358,7 +358,7 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
     {
         return None;
     }
-    let permit = Resolution::of(a.row_slice(0)[0].resource_policy()).byte_tables(true)?;
+    let permit = Resolution::of(a.row_slice(0)[0].resource_policy()).admit(true)?;
     let codec = a.row_slice(0)[0].presentation_coordinates()?;
     if codec.layout() != CoordinateLayout::Binary
         || codec.degree() != degree

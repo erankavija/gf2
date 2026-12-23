@@ -4,6 +4,7 @@
 //! cover Proth primes, whose exponent [`ProthTwoAdicity`] reads from
 //! [`classify`] at compile time.
 
+use crate::field::resources::ResourceMarker;
 use crate::field::{FiniteField, FiniteFieldExt};
 use crate::gfp::specialized::{classify, PrimeShape};
 use crate::gfp::Fp;
@@ -73,11 +74,11 @@ impl<const P: u64> ProthTwoAdicity<P> {
 /// `P − 1 = 2^16` and `3` is a primitive root mod 65537
 /// (`@/citation/HardyWright2008` §7.3), so `3` itself is the primitive
 /// 2^16-th root of unity.
-impl TwoAdicField for Fp<65537> {
+impl<M: ResourceMarker> TwoAdicField for Fp<65537, M> {
     const TWO_ADICITY: u32 = ProthTwoAdicity::<65537>::TWO_ADICITY;
 
     fn two_adic_generator() -> Self {
-        Fp::<65537>::new(3)
+        Self::new(3)
     }
 }
 
@@ -86,11 +87,11 @@ impl TwoAdicField for Fp<65537> {
 /// `TWO_ADICITY = 27`. The `@/citation/Plonky2026` generator `g_mult = 31` is
 /// a multiplicative generator of `F^*`; the 2^27-th primitive root of
 /// unity is then `31^15 mod P = 440_564_289 = 0x1a42_7a41`.
-impl TwoAdicField for Fp<{ BABYBEAR_P }> {
+impl<M: ResourceMarker> TwoAdicField for Fp<{ BABYBEAR_P }, M> {
     const TWO_ADICITY: u32 = ProthTwoAdicity::<{ BABYBEAR_P }>::TWO_ADICITY;
 
     fn two_adic_generator() -> Self {
-        Fp::<{ BABYBEAR_P }>::new(0x1a42_7a41)
+        Self::new(0x1a42_7a41)
     }
 }
 
@@ -99,11 +100,11 @@ impl TwoAdicField for Fp<{ BABYBEAR_P }> {
 /// `TWO_ADICITY = 24`. The `@/citation/Plonky2026` generator `g_mult = 3` is
 /// a multiplicative generator of `F^*`; the 2^24-th primitive root of
 /// unity is then `3^127 mod P = 1_791_270_792 = 0x6ac4_9f88`.
-impl TwoAdicField for Fp<{ KOALABEAR_P }> {
+impl<M: ResourceMarker> TwoAdicField for Fp<{ KOALABEAR_P }, M> {
     const TWO_ADICITY: u32 = ProthTwoAdicity::<{ KOALABEAR_P }>::TWO_ADICITY;
 
     fn two_adic_generator() -> Self {
-        Fp::<{ KOALABEAR_P }>::new(0x6ac4_9f88)
+        Self::new(0x6ac4_9f88)
     }
 }
 

@@ -435,11 +435,11 @@ impl<F: ConstField> FieldMatrix<F> {
 /// Lets `rng.gen::<Fp<P>>()` draw field elements, which
 /// [`FieldMatrix::random`] requires.
 #[cfg(feature = "rand")]
-impl<const P: u64> rand::distributions::Distribution<crate::gfp::Fp<P>>
-    for rand::distributions::Standard
+impl<const P: u64, M: crate::field::resources::ResourceMarker>
+    rand::distributions::Distribution<crate::gfp::Fp<P, M>> for rand::distributions::Standard
 {
-    fn sample<R: rand::Rng + ?Sized>(&self, rng: &mut R) -> crate::gfp::Fp<P> {
-        crate::gfp::Fp::<P>::new(rng.gen::<u64>())
+    fn sample<R: rand::Rng + ?Sized>(&self, rng: &mut R) -> crate::gfp::Fp<P, M> {
+        crate::gfp::Fp::new(rng.gen::<u64>())
     }
 }
 
@@ -5790,7 +5790,10 @@ pub(crate) mod tests {
             assert_eq!(
                 used,
                 available
-                    && crate::gfp::simd_ops::schur_route_admits::<P>(Routes::AUTOMATIC, m, k, n)
+                    && crate::gfp::simd_ops::schur_route_admits::<
+                        P,
+                        crate::field::resources::Ordinary,
+                    >(Routes::AUTOMATIC, m, k, n,)
             );
         }
         #[cfg(not(feature = "simd"))]

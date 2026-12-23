@@ -19,6 +19,7 @@ use crate::field::matrix::FieldMatrix;
 use crate::field::matrix::PackedMatvecRoute;
 #[cfg(feature = "simd")]
 use crate::field::panel_gemm::{with_thread_buffers, ThreadBuffers};
+use crate::field::resources::{Resolution, ResourceMarker, SmallPrimeTables, TablePermit};
 #[cfg(feature = "simd")]
 use crate::field::FiniteField;
 use crate::field::PlePanelLane;
@@ -100,56 +101,56 @@ impl<C: crate::gfpn::ExtConfig> SimdVecOps for crate::gfpn::CubicExt<C> {}
 // and `fp_generic_enabled` excludes every prime an earlier branch owns. The
 // tests `m31_simd_mul_matches_scalar_across_boundary_lens` and
 // `specialized_primes_do_not_use_generic_montgomery_path` guard it.
-impl<const P: u64> SimdVecOps for Fp<P> {
+impl<const P: u64, M: ResourceMarker> SimdVecOps for Fp<P, M> {
     #[inline]
     fn try_simd_mul_vec(a: &[Self], b: &[Self]) -> Option<Vec<Self>> {
         if P == 65537 {
-            return fp65537_try_mul_vec::<P>(a, b);
+            return fp65537_try_mul_vec::<P, M>(a, b);
         }
         if P == M31 {
-            return fpm31_try_mul_vec::<P>(a, b);
+            return fpm31_try_mul_vec::<P, M>(a, b);
         }
         if P <= 251 {
-            return fp_small_try_mul_vec::<P>(a, b);
+            return fp_small_try_mul_vec::<P, M>(a, b);
         }
         if P >= 252 && P < 65536 {
-            return fp_medium_try_mul_vec::<P>(a, b);
+            return fp_medium_try_mul_vec::<P, M>(a, b);
         }
-        fp_generic_try_mul_vec::<P>(a, b)
+        fp_generic_try_mul_vec::<P, M>(a, b)
     }
 
     #[inline]
     fn try_simd_add_vec(a: &[Self], b: &[Self]) -> Option<Vec<Self>> {
         if P == 65537 {
-            return fp65537_try_add_vec::<P>(a, b);
+            return fp65537_try_add_vec::<P, M>(a, b);
         }
         if P <= 251 {
-            return fp_small_try_add_vec::<P>(a, b);
+            return fp_small_try_add_vec::<P, M>(a, b);
         }
         if P >= 252 && P < 65536 {
-            return fp_medium_try_add_vec::<P>(a, b);
+            return fp_medium_try_add_vec::<P, M>(a, b);
         }
-        fp_generic_try_add_vec::<P>(a, b)
+        fp_generic_try_add_vec::<P, M>(a, b)
     }
 
     #[inline]
     fn try_simd_sub_vec(a: &[Self], b: &[Self]) -> Option<Vec<Self>> {
         if P == 65537 {
-            return fp65537_try_sub_vec::<P>(a, b);
+            return fp65537_try_sub_vec::<P, M>(a, b);
         }
         if P <= 251 {
-            return fp_small_try_sub_vec::<P>(a, b);
+            return fp_small_try_sub_vec::<P, M>(a, b);
         }
         if P >= 252 && P < 65536 {
-            return fp_medium_try_sub_vec::<P>(a, b);
+            return fp_medium_try_sub_vec::<P, M>(a, b);
         }
-        fp_generic_try_sub_vec::<P>(a, b)
+        fp_generic_try_sub_vec::<P, M>(a, b)
     }
 
     #[inline]
     fn try_simd_dot_vec(a: &[Self], b: &[Self]) -> Option<Self> {
         if P <= 251 && P >= 3 {
-            return fp_small_try_dot_vec::<P>(a, b);
+            return fp_small_try_dot_vec::<P, M>(a, b);
         }
         None
     }
@@ -159,35 +160,41 @@ const M31: u64 = (1u64 << 31) - 1;
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fpm31_pack<const P: u64>(xs: &[Fp<P>]) -> Vec<u32> {
+fn fpm31_pack<const P: u64, M: ResourceMarker>(xs: &[Fp<P, M>]) -> Vec<u32> {
     debug_assert_eq!(P, M31, "fpm31_pack: P must be 2^31 - 1");
     xs.iter().map(|x| x.raw_storage() as u32).collect()
 }
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fpm31_unpack<const P: u64>(xs: &[u32]) -> Vec<Fp<P>> {
+fn fpm31_unpack<const P: u64, M: ResourceMarker>(xs: &[u32]) -> Vec<Fp<P, M>> {
     debug_assert_eq!(P, M31, "fpm31_unpack: P must be 2^31 - 1");
     xs.iter()
-        .map(|&x| Fp::<P>::from_raw_storage(x as u64))
+        .map(|&x| Fp::<P, M>::from_raw_storage(x as u64))
         .collect()
 }
 
 #[cfg(feature = "simd")]
-fn fpm31_try_mul_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fpm31_try_mul_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     debug_assert_eq!(P, M31, "fpm31_try_mul_vec: P must be 2^31 - 1");
     let fns = crate::simd::maybe_mersenne()?;
     let n = a.len();
-    let a_u32 = fpm31_pack::<P>(a);
-    let b_u32 = fpm31_pack::<P>(b);
+    let a_u32 = fpm31_pack::<P, M>(a);
+    let b_u32 = fpm31_pack::<P, M>(b);
     let mut out = vec![0u32; n];
     (fns.m31_batch_mul_fn)(&a_u32, &b_u32, &mut out);
-    Some(fpm31_unpack::<P>(&out))
+    Some(fpm31_unpack::<P, M>(&out))
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fpm31_try_mul_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fpm31_try_mul_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
@@ -377,9 +384,9 @@ impl M31GemmPlan {
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline(always)]
-fn m31_pack_strip<const P: u64>(
+fn m31_pack_strip<const P: u64, M: ResourceMarker>(
     packed: &mut [u32],
-    source: &[Fp<P>],
+    source: &[Fp<P, M>],
     stride: usize,
     col: usize,
     live: usize,
@@ -395,8 +402,8 @@ fn m31_pack_strip<const P: u64>(
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
-fn m31_scatter_strip<const P: u64>(
-    out: &mut [Fp<P>],
+fn m31_scatter_strip<const P: u64, M: ResourceMarker>(
+    out: &mut [Fp<P, M>],
     acc: &[u32],
     stride: usize,
     col: usize,
@@ -411,9 +418,9 @@ fn m31_scatter_strip<const P: u64>(
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
-fn m31_pack_panel<const P: u64>(
+fn m31_pack_panel<const P: u64, M: ResourceMarker>(
     packed: &mut [u32],
-    right: RightOperand<'_, Fp<P>>,
+    right: RightOperand<'_, Fp<P, M>>,
     (k, n): (usize, usize),
     inner: usize,
     col: usize,
@@ -471,8 +478,17 @@ pub(crate) fn m31_rows_fill_pool<B: FiniteField>(
     (m, k, n): (usize, usize, usize),
     workers: usize,
 ) -> bool {
-    use std::any::TypeId;
-    if TypeId::of::<B>() != TypeId::of::<Fp<M31>>() || !fp_m31_gemm_classical_available::<M31>() {
+    use crate::field::{CoordinateLayout, PresentationCoordinates};
+
+    // The characteristic and layout admit the field under every resource marker
+    // and exclude a quotient of degree one.
+    let is_m31 = B::zero_hint().is_some_and(|v| {
+        let p = v.characteristic();
+        (&p as &dyn std::any::Any).downcast_ref() == Some(&M31)
+            && v.presentation_coordinates()
+                .is_some_and(|c| c.layout() == CoordinateLayout::Prime)
+    });
+    if !is_m31 || !fp_m31_gemm_classical_available::<M31>() {
         return false;
     }
     let caches = tuning::host_caches();
@@ -592,12 +608,12 @@ fn gemm_row_tasks<T: Send, U: Send>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline]
-fn m31_rows<const P: u64>(
+fn m31_rows<const P: u64, M: ResourceMarker>(
     grain: usize,
     n: usize,
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     acc: &mut [u32],
-    apply: impl Fn(usize, &mut [Fp<P>], &mut [u32]) + Sync,
+    apply: impl Fn(usize, &mut [Fp<P, M>], &mut [u32]) + Sync,
 ) {
     let rows = out.len() / n;
     gemm_row_tasks(
@@ -612,11 +628,11 @@ fn m31_rows<const P: u64>(
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
-pub(super) fn fp_m31_try_gemm<const P: u64>(
-    a: &[Fp<P>],
-    rhs: RightOperand<'_, Fp<P>>,
+pub(super) fn fp_m31_try_gemm<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    rhs: RightOperand<'_, Fp<P, M>>,
     shape: (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     scratch: Loan<'_>,
 ) -> bool {
     let (RightOperand::RowMajor(b) | RightOperand::Transposed(b)) = rhs;
@@ -639,7 +655,7 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
     };
     let requested = crate::field::matrix::forced_gemm_task_rows();
 
-    with_gemm_buffers::<P, _>(scratch, |scratch| {
+    with_gemm_buffers::<P, M, _>(scratch, |scratch| {
         let [left, right, acc] = &mut scratch.m31;
         if left
             .try_reserve(a.len().saturating_sub(left.len()))
@@ -668,7 +684,7 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
         match plan.traversal {
             M31GemmTraversal::Strips { slab_depth } => {
                 if grain < m {
-                    m31_gemm_strips::<P, true>(
+                    m31_gemm_strips::<P, true, M>(
                         &plan,
                         slab_depth,
                         scratch,
@@ -678,7 +694,7 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
                         fns,
                     );
                 } else {
-                    m31_gemm_strips::<P, false>(
+                    m31_gemm_strips::<P, false, M>(
                         &plan,
                         slab_depth,
                         scratch,
@@ -692,9 +708,25 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
             M31GemmTraversal::Panels { fringe_depth } => {
                 let shape = (k, n, grain);
                 if grain < m {
-                    m31_gemm_panels::<P, true>(&plan, fringe_depth, scratch, rhs, shape, out, fns);
+                    m31_gemm_panels::<P, true, M>(
+                        &plan,
+                        fringe_depth,
+                        scratch,
+                        rhs,
+                        shape,
+                        out,
+                        fns,
+                    );
                 } else {
-                    m31_gemm_panels::<P, false>(&plan, fringe_depth, scratch, rhs, shape, out, fns);
+                    m31_gemm_panels::<P, false, M>(
+                        &plan,
+                        fringe_depth,
+                        scratch,
+                        rhs,
+                        shape,
+                        out,
+                        fns,
+                    );
                 }
             }
         }
@@ -706,13 +738,13 @@ pub(super) fn fp_m31_try_gemm<const P: u64>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline(never)]
-fn m31_gemm_strips<const P: u64, const PARALLEL: bool>(
+fn m31_gemm_strips<const P: u64, const PARALLEL: bool, M: ResourceMarker>(
     plan: &M31GemmPlan,
     slab_depth: usize,
     (left, right, acc): (&[u32], &mut [u32], &mut [u32]),
-    rhs: RightOperand<'_, Fp<P>>,
+    rhs: RightOperand<'_, Fp<P, M>>,
     (k, n, grain): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     fns: &gf2_kernels_simd::mersenne::MersenneFns,
 ) {
     let g = M31_GEMM_STRIP;
@@ -747,14 +779,14 @@ fn m31_gemm_strips<const P: u64, const PARALLEL: bool>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline(always)]
-fn m31_apply_strip<const P: u64>(
+fn m31_apply_strip<const P: u64, M: ResourceMarker>(
     plan: &M31GemmPlan,
     fns: &gf2_kernels_simd::mersenne::MersenneFns,
     slab_depth: usize,
     left: &[u32],
     right: &[u32],
     (k, n, col, live): (usize, usize, usize, usize),
-    (out, acc): (&mut [Fp<P>], &mut [u32]),
+    (out, acc): (&mut [Fp<P, M>], &mut [u32]),
 ) {
     acc.fill(0);
     for (slab, rhs) in right.chunks(slab_depth * M31_GEMM_STRIP).enumerate() {
@@ -765,13 +797,13 @@ fn m31_apply_strip<const P: u64>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline(never)]
-fn m31_gemm_panels<const P: u64, const PARALLEL: bool>(
+fn m31_gemm_panels<const P: u64, const PARALLEL: bool, M: ResourceMarker>(
     plan: &M31GemmPlan,
     fringe_depth: usize,
     scratch: (&[u32], &mut [u32], &mut [u32]),
-    rhs: RightOperand<'_, Fp<P>>,
+    rhs: RightOperand<'_, Fp<P, M>>,
     (k, n, grain): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     fns: &gf2_kernels_simd::mersenne::MersenneFns,
 ) {
     let (left, right, acc) = scratch;
@@ -811,14 +843,14 @@ fn m31_gemm_panels<const P: u64, const PARALLEL: bool>(
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[inline(always)]
-fn m31_apply_panel<const P: u64>(
+fn m31_apply_panel<const P: u64, M: ResourceMarker>(
     plan: &M31GemmPlan,
     fns: &gf2_kernels_simd::mersenne::MersenneFns,
     left: &[u32],
     packed: &[u32],
     (k, n, inner): (usize, usize, usize),
     (panel, cols, strip_words): (usize, usize, usize),
-    (out, acc): (&mut [Fp<P>], &mut [u32]),
+    (out, acc): (&mut [Fp<P, M>], &mut [u32]),
 ) {
     let g = M31_GEMM_STRIP;
     for (j, strip) in packed.chunks_exact(strip_words).enumerate() {
@@ -846,13 +878,13 @@ fn m31_apply_panel<const P: u64>(
 /// field is not M31, a dimension is zero, the `simd` feature is disabled,
 /// or AVX2 is unavailable at runtime.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
-    a: &[Fp<P>],
-    b_t: &[Fp<P>],
+pub(crate) fn fp_m31_try_gemm_classical<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b_t: &[Fp<P, M>],
     m: usize,
     k: usize,
     n: usize,
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     scratch: Loan<'_>,
 ) -> bool {
     if P != M31 {
@@ -869,7 +901,7 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
         return false;
     };
 
-    with_gemm_buffers::<P, _>(scratch, |scratch| {
+    with_gemm_buffers::<P, M, _>(scratch, |scratch| {
         let [a_u32, bt_u32, _] = &mut scratch.m31;
         a_u32.resize(m * k, 0u32);
         bt_u32.resize(n * k, 0u32);
@@ -880,14 +912,14 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
             *dst = src.raw_storage() as u32;
         }
 
-        let apply = |start: usize, rows: &mut [Fp<P>]| {
+        let apply = |start: usize, rows: &mut [Fp<P, M>]| {
             for (row, a_row) in rows
                 .chunks_exact_mut(n)
                 .zip(a_u32[start * k..].chunks_exact(k))
             {
                 for (cell, bt_row) in row.iter_mut().zip(bt_u32.chunks_exact(k)) {
                     let dot = (fns.m31_batch_dot_fn)(a_row, bt_row);
-                    *cell = Fp::<P>::from_raw_storage(dot as u64);
+                    *cell = Fp::<P, M>::from_raw_storage(dot as u64);
                 }
             }
         };
@@ -916,13 +948,13 @@ pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_m31_try_gemm_classical<const P: u64>(
-    _a: &[Fp<P>],
-    _b_t: &[Fp<P>],
+pub(crate) fn fp_m31_try_gemm_classical<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b_t: &[Fp<P, M>],
     _m: usize,
     _k: usize,
     _n: usize,
-    _out: &mut [Fp<P>],
+    _out: &mut [Fp<P, M>],
     _scratch: Loan<'_>,
 ) -> bool {
     false
@@ -947,7 +979,7 @@ pub(crate) fn fp_m31_gemm_classical_available<const P: u64>() -> bool {
 /// [`PrimeGemmRoute::lane_width`] of [`prime_gemm_select`].
 #[cfg(feature = "simd")]
 #[inline]
-pub(crate) fn fp_gemm_lane_width<const P: u64>(
+pub(crate) fn fp_gemm_lane_width<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
     m: usize,
     k: usize,
@@ -956,12 +988,13 @@ pub(crate) fn fp_gemm_lane_width<const P: u64>(
     if m > 0 && k > 0 && n > 0 && fp_m31_gemm_classical_available::<P>() {
         return M31_GEMM_STRIP;
     }
-    prime_gemm_select::<P>(choice, m, k, n).lane_width()
+    prime_gemm_select::<P, M>(choice, m, k, n).lane_width()
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_gemm_lane_width<const P: u64>(
+#[allow(clippy::extra_unused_type_parameters)] // The marker of the `simd` signature.
+pub(crate) fn fp_gemm_lane_width<const P: u64, M: ResourceMarker>(
     _: crate::reference::Routes,
     _m: usize,
     _k: usize,
@@ -983,96 +1016,120 @@ fn fp_small_enabled<const P: u64>() -> bool {
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fp_small_pack<const P: u64>(xs: &[Fp<P>]) -> Vec<u8> {
+fn fp_small_pack<const P: u64, M: ResourceMarker>(xs: &[Fp<P, M>]) -> Vec<u8> {
     debug_assert!(fp_small_enabled::<P>());
     xs.iter().map(|x| x.value() as u8).collect()
 }
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fp_small_unpack<const P: u64>(xs: &[u8]) -> Vec<Fp<P>> {
+fn fp_small_unpack<const P: u64, M: ResourceMarker>(xs: &[u8]) -> Vec<Fp<P, M>> {
     debug_assert!(fp_small_enabled::<P>());
-    xs.iter().map(|&x| Fp::<P>::new(x as u64)).collect()
+    xs.iter().map(|&x| Fp::<P, M>::new(x as u64)).collect()
 }
 
 #[cfg(feature = "simd")]
-fn fp_small_try_mul_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_small_try_mul_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_small_enabled::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_small()?;
     let n = a.len();
-    let a_u8 = fp_small_pack::<P>(a);
-    let b_u8 = fp_small_pack::<P>(b);
+    let a_u8 = fp_small_pack::<P, M>(a);
+    let b_u8 = fp_small_pack::<P, M>(b);
     let mut out = vec![0u8; n];
     (fns.batch_mul_fn)(&a_u8, &b_u8, P as u8, &mut out);
-    Some(fp_small_unpack::<P>(&out))
+    Some(fp_small_unpack::<P, M>(&out))
 }
 
 #[cfg(feature = "simd")]
-fn fp_small_try_add_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_small_try_add_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_small_enabled::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_small()?;
     let n = a.len();
-    let a_u8 = fp_small_pack::<P>(a);
-    let b_u8 = fp_small_pack::<P>(b);
+    let a_u8 = fp_small_pack::<P, M>(a);
+    let b_u8 = fp_small_pack::<P, M>(b);
     let mut out = vec![0u8; n];
     (fns.batch_add_fn)(&a_u8, &b_u8, P as u8, &mut out);
-    Some(fp_small_unpack::<P>(&out))
+    Some(fp_small_unpack::<P, M>(&out))
 }
 
 #[cfg(feature = "simd")]
-fn fp_small_try_sub_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_small_try_sub_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_small_enabled::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_small()?;
     let n = a.len();
-    let a_u8 = fp_small_pack::<P>(a);
-    let b_u8 = fp_small_pack::<P>(b);
+    let a_u8 = fp_small_pack::<P, M>(a);
+    let b_u8 = fp_small_pack::<P, M>(b);
     let mut out = vec![0u8; n];
     (fns.batch_sub_fn)(&a_u8, &b_u8, P as u8, &mut out);
-    Some(fp_small_unpack::<P>(&out))
+    Some(fp_small_unpack::<P, M>(&out))
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_small_try_mul_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_small_try_mul_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_small_try_add_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_small_try_add_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_small_try_sub_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_small_try_sub_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(feature = "simd")]
-fn fp_small_try_dot_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Fp<P>> {
+fn fp_small_try_dot_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Fp<P, M>> {
     if !fp_small_enabled::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_small()?;
     if a.is_empty() {
-        return Some(Fp::<P>::new(0));
+        return Some(Fp::<P, M>::new(0));
     }
-    let a_u8 = fp_small_pack::<P>(a);
-    let b_u8 = fp_small_pack::<P>(b);
+    let a_u8 = fp_small_pack::<P, M>(a);
+    let b_u8 = fp_small_pack::<P, M>(b);
     let canonical = (fns.batch_dot_fn)(&a_u8, &b_u8, P as u8);
-    Some(Fp::<P>::new(canonical as u64))
+    Some(Fp::<P, M>::new(canonical as u64))
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_small_try_dot_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Fp<P>> {
+fn fp_small_try_dot_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Fp<P, M>> {
     None
 }
 
@@ -1089,7 +1146,7 @@ pub(super) enum RightOperand<'a, T> {
     Transposed(&'a [T]),
 }
 
-impl<const P: u64> RightOperand<'_, Fp<P>> {
+impl<const P: u64, M: ResourceMarker> RightOperand<'_, Fp<P, M>> {
     fn pack(
         self,
         dest: &mut [u8],
@@ -1108,7 +1165,7 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
                     Some(bytes) => bytes.max(1),
                     None => {
                         let cells = crate::tuning::host_caches().l1d
-                            / (size_of::<Fp<P>>() + size_of::<u8>());
+                            / (size_of::<Fp<P, M>>() + size_of::<u8>());
                         let side = cells.isqrt().max(1);
                         let lanes = lanes.min(side);
                         side / lanes * lanes
@@ -1138,7 +1195,7 @@ impl<const P: u64> RightOperand<'_, Fp<P>> {
 /// two complete row tiles reuse the packed right panel, wherever ordinary
 /// GEMM runs a vector byte kernel and skinny outputs are not forced.
 #[cfg(all(feature = "simd", not(verify_lean)))]
-pub(crate) fn schur_route_admits<const P: u64>(
+pub(crate) fn schur_route_admits<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
     m: usize,
     k: usize,
@@ -1148,7 +1205,7 @@ pub(crate) fn schur_route_admits<const P: u64>(
     use crate::tuning::SkinnyOutputRoute;
     use gf2_kernels_simd::fp_small_f32::{M_R, N_R};
 
-    let route = prime_gemm_select::<P>(choice, m, k, n);
+    let route = prime_gemm_select::<P, M>(choice, m, k, n);
     let admitted = if P == 251 {
         let min_cols = if m >= 2 * M_R {
             SCHUR_F32_MIN_COLS.min(N_R)
@@ -1177,11 +1234,11 @@ pub(crate) fn schur_route_admits<const P: u64>(
 /// two complete row tiles reuse its packed right panel. The ordinary width
 /// threshold applies to shorter updates. Explicit GF(251) routes take precedence.
 #[cfg(all(feature = "simd", not(verify_lean)))]
-pub(super) fn fp_try_schur_update<const P: u64>(
+pub(super) fn fp_try_schur_update<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    a: &crate::field::matrix::MatView<'_, Fp<P>>,
-    b: &crate::field::matrix::MatView<'_, Fp<P>>,
-    out: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
+    a: &crate::field::matrix::MatView<'_, Fp<P, M>>,
+    b: &crate::field::matrix::MatView<'_, Fp<P, M>>,
+    out: &mut crate::field::matrix::MatViewMut<'_, Fp<P, M>>,
     scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
     use gf2_kernels_simd::fp_small_f32::{max_schur_depth, M_R, N_R};
@@ -1190,7 +1247,7 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         return false;
     }
     let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    if !schur_route_admits::<P>(choice, m, k, n) {
+    if !schur_route_admits::<P, M>(choice, m, k, n) {
         return false;
     }
     let Some(kernel) = crate::simd::maybe_fp_small_f32() else {
@@ -1219,9 +1276,15 @@ pub(super) fn fp_try_schur_update<const P: u64>(
     let Some(right_words) = panels.checked_mul(depth).and_then(|v| v.checked_mul(N_R)) else {
         return false;
     };
-    let neg_scale = const { (P - Fp::<P>::from_raw_storage(1).value()) as u32 };
-    let byte_table: Option<&[f32; 256]> =
-        (P <= 251).then(|| &*build_small_prime_tables::<P>().from_mont_f32);
+    let neg_scale = const { (P - Fp::<P, M>::from_raw_storage(1).value()) as u32 };
+    let byte_table: Option<&[f32; 256]> = if P <= 251 {
+        let Some(tables) = small_prime_tables::<P, M>() else {
+            return false;
+        };
+        Some(&tables.from_mont_f32)
+    } else {
+        None
+    };
 
     let mut tiles = |left: &mut Vec<f32>, right: &mut Vec<f32>| {
         if left
@@ -1309,7 +1372,7 @@ pub(super) fn fp_try_schur_update<const P: u64>(
         true
     };
     // One call site keeps the tile loop in a single copy.
-    with_gemm_buffers::<P, _>(scratch, |s| {
+    with_gemm_buffers::<P, M, _>(scratch, |s| {
         let [left, right] = &mut s.f32;
         tiles(left, right)
     })
@@ -1320,9 +1383,9 @@ pub(super) fn fp_try_schur_update<const P: u64>(
 /// negated multiples of the solved rows in `u32` and reduces once per cell.
 /// Declines a stored non-unit diagonal and wider primes.
 #[cfg(all(feature = "simd", not(verify_lean)))]
-pub(super) fn fp_try_lower_leaf<const P: u64>(
-    a: &crate::field::matrix::MatView<'_, Fp<P>>,
-    b: &mut crate::field::matrix::MatViewMut<'_, Fp<P>>,
+pub(super) fn fp_try_lower_leaf<const P: u64, M: ResourceMarker>(
+    a: &crate::field::matrix::MatView<'_, Fp<P, M>>,
+    b: &mut crate::field::matrix::MatViewMut<'_, Fp<P, M>>,
     diagonal: crate::field::matrix::UnitDiag,
 ) -> bool {
     const CELLS: usize = 64;
@@ -1364,13 +1427,13 @@ pub(super) fn fp_try_lower_leaf<const P: u64>(
 /// The buffers of [`fp_try_schur_update`], of the whole-product routes and of
 /// [`fp_try_ple_panel_base`], kept in a caller's elimination workspace.
 #[derive(Default)]
-struct FpScratch<const P: u64> {
+struct FpScratch<const P: u64, M: ResourceMarker> {
     gemm: PrimeGemmScratch,
     #[cfg(all(feature = "simd", not(verify_lean)))]
-    panel: PanelScratch<P>,
+    panel: PanelScratch<P, M>,
     // Keeps `P` in use on the scalar lane, where only `gemm` remains.
     #[cfg(any(not(feature = "simd"), verify_lean))]
-    prime: std::marker::PhantomData<Fp<P>>,
+    prime: std::marker::PhantomData<Fp<P, M>>,
 }
 
 /// The pack and output buffers of the whole-product and Schur routes and of
@@ -1403,7 +1466,7 @@ pub(crate) struct PrimeGemmScratch {
 /// The canonical window and the permutation buffers of one panel base.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[derive(Default)]
-struct PanelScratch<const P: u64> {
+struct PanelScratch<const P: u64, M: ResourceMarker> {
     bytes: Vec<u8>,
     words: Vec<u16>,
     row_perm: Vec<usize>,
@@ -1411,7 +1474,7 @@ struct PanelScratch<const P: u64> {
     indices: Vec<usize>,
     cycle: Vec<usize>,
     visited: Vec<bool>,
-    cells: Vec<Fp<P>>,
+    cells: Vec<Fp<P, M>>,
 }
 
 #[cfg(not(verify_lean))]
@@ -1436,7 +1499,9 @@ impl crate::field::panel_gemm::RetainedWorkspace for PrimeGemmScratch {
 }
 
 #[cfg(not(verify_lean))]
-impl<const P: u64> crate::field::panel_gemm::RetainedWorkspace for FpScratch<P> {
+impl<const P: u64, M: ResourceMarker> crate::field::panel_gemm::RetainedWorkspace
+    for FpScratch<P, M>
+{
     fn idle_buffer_bytes(&mut self) -> usize {
         let gemm = self.gemm.idle_buffer_bytes();
         #[cfg(not(feature = "simd"))]
@@ -1452,7 +1517,7 @@ impl<const P: u64> crate::field::panel_gemm::RetainedWorkspace for FpScratch<P> 
                     + panel.cycle.capacity())
                     * size_of::<usize>()
                 + panel.visited.capacity()
-                + panel.cells.capacity() * size_of::<Fp<P>>()
+                + panel.cells.capacity() * size_of::<Fp<P, M>>()
         }
     }
 }
@@ -1465,13 +1530,13 @@ type Loan<'a> = Option<&'a mut crate::field::panel_gemm::WorkspacePart>;
 /// and an elimination's part holds them in its [`FpScratch`]; the part is
 /// drawn only here, after the route's eligibility checks.
 #[inline]
-pub(super) fn with_gemm_buffers<const P: u64, R>(
+pub(super) fn with_gemm_buffers<const P: u64, M: ResourceMarker, R>(
     part: Loan<'_>,
     f: impl FnOnce(&mut PrimeGemmScratch) -> R,
 ) -> R {
     #[cfg(not(verify_lean))]
     if let Some(part) = part {
-        return f(lent_gemm_buffers::<P>(part));
+        return f(lent_gemm_buffers::<P, M>(part));
     }
     #[cfg(verify_lean)]
     let _ = part;
@@ -1482,14 +1547,14 @@ pub(super) fn with_gemm_buffers<const P: u64, R>(
 /// elimination's [`FpScratch`].
 #[cfg(not(verify_lean))]
 #[inline]
-fn lent_gemm_buffers<const P: u64>(
+fn lent_gemm_buffers<const P: u64, M: ResourceMarker>(
     part: &mut crate::field::panel_gemm::WorkspacePart,
 ) -> &mut PrimeGemmScratch {
     // A type check, never a replacement: the store keeps what it holds.
     if part.holds::<PrimeGemmScratch>() {
         part.get::<PrimeGemmScratch>()
     } else {
-        &mut part.get::<FpScratch<P>>().gemm
+        &mut part.get::<FpScratch<P, M>>().gemm
     }
 }
 
@@ -1516,12 +1581,12 @@ fn with_matvec_buffers<R>(f: impl FnOnce(&mut PrimeGemmScratch) -> R) -> R {
 }
 
 /// The transposed whole-product hook and callers with a prepared word transpose.
-pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
+pub(crate) fn fp_small_try_gemm_classical<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    a: &[Fp<P>],
-    b_t: &[Fp<P>],
+    a: &[Fp<P, M>],
+    b_t: &[Fp<P, M>],
     (m, k, n): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     scratch: Loan<'_>,
 ) -> bool {
     fp_small_try_gemm(
@@ -1535,15 +1600,15 @@ pub(crate) fn fp_small_try_gemm_classical<const P: u64>(
 }
 
 /// Byte kernels accept either layout. Float cascades use the transposed hook.
-pub(super) fn fp_small_try_gemm<const P: u64>(
+pub(super) fn fp_small_try_gemm<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    a: &[Fp<P>],
-    right: RightOperand<'_, Fp<P>>,
+    a: &[Fp<P, M>],
+    right: RightOperand<'_, Fp<P, M>>,
     (m, k, n): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     scratch: Loan<'_>,
 ) -> bool {
-    if !fp_small_enabled::<P>() || m == 0 || k == 0 || n == 0 {
+    if !fp_small_enabled::<P>() || Fp::<P, M>::TABLES.is_none() || m == 0 || k == 0 || n == 0 {
         return false;
     }
     let (RightOperand::RowMajor(b) | RightOperand::Transposed(b)) = right;
@@ -1558,14 +1623,17 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
         return false;
     }
     #[cfg(feature = "simd")]
-    match prime_gemm_select::<P>(choice, m, k, n) {
+    match prime_gemm_select::<P, M>(choice, m, k, n) {
         PrimeGemmRoute::U8Panel => {
             #[cfg(any(test, feature = "test-support"))]
             record_executed_prime_gemm_route(PrimeGemmRoute::U8Panel);
             let Some(fns_panel) = crate::simd::maybe_fp_small_panel() else {
                 return false;
             };
-            skinny_panel::gemm(a, right, (m, k, n), out, fns_panel.packed_tile_fn);
+            let Some(tables) = small_prime_tables::<P, M>() else {
+                return false;
+            };
+            skinny_panel::gemm(a, right, (m, k, n), out, tables, fns_panel.packed_tile_fn);
             return true;
         }
 
@@ -1573,7 +1641,7 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
             #[cfg(any(test, feature = "test-support"))]
             record_executed_prime_gemm_route(PrimeGemmRoute::ByteLaneBaseline);
             let fns = crate::simd::maybe_fp_small().expect("selected byte-lane kernel");
-            fp_small_gemm_row_panel::<P, false, FP_SMALL_AVX2_COLUMN_GROUP>(
+            fp_small_gemm_row_panel::<P, false, FP_SMALL_AVX2_COLUMN_GROUP, M>(
                 a,
                 right,
                 (m, k, n),
@@ -1592,7 +1660,7 @@ pub(super) fn fp_small_try_gemm<const P: u64>(
     }
     #[cfg(test)]
     crate::field::matrix::record_gemm_observation(|o| o.byte_register_block = Some(false));
-    fp_small_gemm_row_panel::<P, false, 1>(
+    fp_small_gemm_row_panel::<P, false, 1, M>(
         a,
         right,
         (m, k, n),
@@ -1619,24 +1687,28 @@ fn byte_row_panel_width(cols: usize, group: usize, n: usize) -> usize {
 #[cfg(any(feature = "simd", feature = "test-support"))]
 const FP_SMALL_AVX2_COLUMN_GROUP: usize = 4;
 
-/// [`FiniteField::CONCURRENT_PANEL_PRODUCTS`] of `Fp<P>`. A small-prime
+/// The two factors of one base product.
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+type BasePair<'a, const P: u64, M> = (&'a FieldMatrix<Fp<P, M>>, &'a FieldMatrix<Fp<P, M>>);
+
+/// [`FiniteField::CONCURRENT_PANEL_PRODUCTS`] of `Fp<P, M>`. A small-prime
 /// batch on the byte lanes whose rows fill more than one task encodes its
 /// operands concurrently, then splits the concatenated output rows across
 /// the caller's pool; every other batch runs one task per product.
 #[cfg(all(feature = "parallel", not(verify_lean)))]
-pub(super) fn fp_base_products<const P: u64>(
+pub(super) fn fp_base_products<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    pairs: &[(&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>)],
+    pairs: &[BasePair<'_, P, M>],
     record_observations: bool,
     parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
-) -> Vec<FieldMatrix<Fp<P>>> {
+) -> Vec<FieldMatrix<Fp<P, M>>> {
     #[cfg(feature = "simd")]
-    if let Some((residues, grain)) = staged_batch::<P>(choice, pairs) {
-        let (products, _tasks) = fp_small_staged_sweep::<P>(pairs, parts, &residues, grain);
+    if let Some((residues, grain)) = staged_batch::<P, M>(choice, pairs) {
+        let (products, _tasks) = fp_small_staged_sweep::<P, M>(pairs, parts, &residues, grain);
         #[cfg(any(test, feature = "test-support"))]
         if record_observations {
             let (a, b) = pairs[0];
-            let route = prime_gemm_select::<P>(choice, a.rows(), a.cols(), b.cols());
+            let route = prime_gemm_select::<P, M>(choice, a.rows(), a.cols(), b.cols());
             record_executed_prime_gemm_route(route);
             crate::field::matrix::record_gemm_observation(|observation| {
                 #[cfg(test)]
@@ -1661,20 +1733,20 @@ pub(super) fn fp_base_products<const P: u64>(
 /// the pairs share their inner and output widths, all take one byte
 /// row-panel kernel and fill more than one task.
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
-fn staged_batch<const P: u64>(
+fn staged_batch<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    pairs: &[(&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>)],
-) -> Option<(crate::field::panel_gemm::CompactResidues<Fp<P>>, usize)> {
+    pairs: &[BasePair<'_, P, M>],
+) -> Option<(crate::field::panel_gemm::CompactResidues<Fp<P, M>>, usize)> {
     let (first, b) = pairs.first()?;
     let (k, n) = (first.cols(), b.cols());
-    let residues = fp_compact_residues::<P>(choice, first.rows(), k, n)?;
+    let residues = fp_compact_residues::<P, M>(choice, first.rows(), k, n)?;
     let mut rows = 0;
     for (a, b) in pairs {
         if a.cols() != k || b.shape() != (k, n) {
             return None;
         }
         // One lane width names one kernel.
-        if fp_compact_residues::<P>(choice, a.rows(), k, n)?.lane_width != residues.lane_width {
+        if fp_compact_residues::<P, M>(choice, a.rows(), k, n)?.lane_width != residues.lane_width {
             return None;
         }
         rows += a.rows();
@@ -1729,25 +1801,24 @@ fn staged_row_grain(
 /// Each pair encodes into its lent part, else into buffers of this call, so
 /// no thread's prime GEMM store is held across a pool wait.
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
-fn fp_small_staged_sweep<const P: u64>(
-    pairs: &[(&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>)],
+fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
+    pairs: &[BasePair<'_, P, M>],
     parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
-    residues: &crate::field::panel_gemm::CompactResidues<Fp<P>>,
+    residues: &crate::field::panel_gemm::CompactResidues<Fp<P, M>>,
     grain: usize,
-) -> (Vec<FieldMatrix<Fp<P>>>, usize) {
+) -> (Vec<FieldMatrix<Fp<P, M>>>, usize) {
     use crate::field::matrix::map_pool_tasks;
     use rayon::prelude::*;
 
     let (k, n) = (pairs[0].0.cols(), pairs[0].1.cols());
-    let encode = |(a, b): (&FieldMatrix<Fp<P>>, &FieldMatrix<Fp<P>>),
-                  scratch: &mut PrimeGemmScratch| {
+    let encode = |(a, b): BasePair<'_, P, M>, scratch: &mut PrimeGemmScratch| {
         let [left, right, dest] = &mut scratch.bytes;
         left.resize(a.rows() * k, 0);
         right.resize(n * k, 0);
         dest.resize(a.rows() * n, 0);
         (residues.encode_left)(a.as_data_slice(), left);
         (residues.encode_right)(b.as_data_slice(), k, n, right);
-        FieldMatrix::new(a.rows(), n, Fp::<P>::new(0))
+        FieldMatrix::new(a.rows(), n, Fp::<P, M>::new(0))
     };
     let mut fresh = Vec::new();
     let encoded = match parts {
@@ -1757,7 +1828,7 @@ fn fp_small_staged_sweep<const P: u64>(
             map_pool_tasks(tasks, |(&pair, parts)| {
                 // As a batch member, so the part draws no retained storage.
                 let scratch = crate::field::panel_gemm::with_base_batch(false, 1, move || {
-                    lent_gemm_buffers::<P>(parts.fields())
+                    lent_gemm_buffers::<P, M>(parts.fields())
                 });
                 let out = encode(pair, scratch);
                 (scratch, out)
@@ -1795,11 +1866,16 @@ fn fp_small_staged_sweep<const P: u64>(
 }
 
 #[inline]
-fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool, const COLUMN_GROUP: usize>(
-    a: &[Fp<P>],
-    right: RightOperand<'_, Fp<P>>,
+fn fp_small_gemm_row_panel<
+    const P: u64,
+    const CANONICAL: bool,
+    const COLUMN_GROUP: usize,
+    M: ResourceMarker,
+>(
+    a: &[Fp<P, M>],
+    right: RightOperand<'_, Fp<P, M>>,
     (m, k, n): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     lanes: usize,
     row_panel: impl Fn(&[u8], &[u8], usize, usize, u8, &mut [u8]),
     scratch: Loan<'_>,
@@ -1807,7 +1883,7 @@ fn fp_small_gemm_row_panel<const P: u64, const CANONICAL: bool, const COLUMN_GRO
     let kernel = |left: &[u8], bt: &[u8], dest: &mut [u8]| {
         byte_row_panels::<COLUMN_GROUP>(left, bt, (m, k, n), P as u8, &row_panel, dest);
     };
-    fp_small_gemm_bytes::<P, CANONICAL>(a, right, (m, k, n), out, lanes, kernel, scratch);
+    fp_small_gemm_bytes::<P, CANONICAL, M>(a, right, (m, k, n), out, lanes, kernel, scratch);
 }
 
 /// `dest ← left · btᵀ` for row-major `m × k` and `n × k` byte residues below
@@ -1859,26 +1935,30 @@ fn byte_row_panels<const COLUMN_GROUP: usize>(
 /// take canonical residues, so products and their sums carry the storage
 /// scale of the field.
 #[cfg(not(verify_lean))]
-pub(crate) fn fp_compact_residues<const P: u64>(
+pub(crate) fn fp_compact_residues<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
     m: usize,
     k: usize,
     n: usize,
-) -> Option<crate::field::panel_gemm::CompactResidues<Fp<P>>> {
+) -> Option<crate::field::panel_gemm::CompactResidues<Fp<P, M>>> {
     if !fp_small_enabled::<P>() || m == 0 || k == 0 || n == 0 {
         return None;
     }
+    Fp::<P, M>::TABLES?;
     use crate::field::panel_gemm::CompactMultiply as Multiply;
-    type EncodeRight<const P: u64> = fn(&[Fp<P>], usize, usize, &mut [u8]);
-    let scalar: (Multiply, EncodeRight<P>, usize) =
-        (compact_scalar_product::<P>, compact_encode_right::<P, 1>, 1);
+    type EncodeRight<const P: u64, M> = fn(&[Fp<P, M>], usize, usize, &mut [u8]);
+    let scalar: (Multiply, EncodeRight<P, M>, usize) = (
+        compact_scalar_product::<P>,
+        compact_encode_right::<P, 1, M>,
+        1,
+    );
     #[cfg(feature = "simd")]
-    let (multiply, encode_right, lane_width) = match prime_gemm_select::<P>(choice, m, k, n) {
+    let (multiply, encode_right, lane_width) = match prime_gemm_select::<P, M>(choice, m, k, n) {
         PrimeGemmRoute::ByteLaneBaseline => {
             const LANES: usize = PrimeGemmRoute::ByteLaneBaseline.lane_width();
             (
                 compact_vector_product::<P> as Multiply,
-                compact_encode_right::<P, LANES> as EncodeRight<P>,
+                compact_encode_right::<P, LANES, M> as EncodeRight<P, M>,
                 LANES,
             )
         }
@@ -1898,10 +1978,10 @@ pub(crate) fn fp_compact_residues<const P: u64>(
         encode_left: |values, bytes| pack_small_prime_storage(bytes, values),
         encode_right,
         multiply,
-        buffers: compact_buffers::<P>,
+        buffers: compact_buffers::<P, M>,
         decode: |sums, values| {
             for (dst, &sum) in values.iter_mut().zip(sums) {
-                *dst = Fp::<P>::from_raw_storage(u64::from(sum) % P);
+                *dst = Fp::<P, M>::from_raw_storage(u64::from(sum) % P);
             }
         },
     })
@@ -1910,9 +1990,12 @@ pub(crate) fn fp_compact_residues<const P: u64>(
 /// Runs `f` on the compact buffers of the lent part's GEMM scratch, or of
 /// the thread's prime GEMM store when the caller lends none.
 #[cfg(not(verify_lean))]
-fn compact_buffers<const P: u64>(part: Loan<'_>, f: &mut dyn FnMut(&mut Vec<u8>, &mut Vec<u16>)) {
-    crate::field::panel_gemm::with_lent_fields::<Fp<P>, _>(part, |part| {
-        with_gemm_buffers::<P, _>(part, |scratch| {
+fn compact_buffers<const P: u64, M: ResourceMarker>(
+    part: Loan<'_>,
+    f: &mut dyn FnMut(&mut Vec<u8>, &mut Vec<u16>),
+) {
+    crate::field::panel_gemm::with_lent_fields::<Fp<P, M>, _>(part, |part| {
+        with_gemm_buffers::<P, M, _>(part, |scratch| {
             let (bytes, sums) = &mut scratch.compact;
             f(bytes, sums);
         });
@@ -1920,13 +2003,15 @@ fn compact_buffers<const P: u64>(part: Loan<'_>, f: &mut dyn FnMut(&mut Vec<u8>,
 }
 
 #[cfg(not(verify_lean))]
-fn compact_encode_right<const P: u64, const LANES: usize>(
-    values: &[Fp<P>],
+fn compact_encode_right<const P: u64, const LANES: usize, M: ResourceMarker>(
+    values: &[Fp<P, M>],
     k: usize,
     n: usize,
     bytes: &mut [u8],
 ) {
-    let from_mont = small_prime_byte_conversion::<P>().map(|t| &*t.from_mont);
+    let from_mont = small_prime_byte_conversion::<P, M>()
+        .expect("compact byte residues require admitted tables")
+        .map(|t| &*t.from_mont);
     RightOperand::RowMajor(values).pack(bytes, k, n, from_mont, LANES);
 }
 
@@ -1966,21 +2051,22 @@ fn compact_scalar_product<const P: u64>(
 }
 
 #[inline]
-fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool>(
-    a: &[Fp<P>],
-    right: RightOperand<'_, Fp<P>>,
+fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    right: RightOperand<'_, Fp<P, M>>,
     (m, k, n): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     lanes: usize,
     kernel: impl FnOnce(&[u8], &[u8], &mut [u8]),
     scratch: Loan<'_>,
 ) {
-    with_gemm_buffers::<P, _>(scratch, |scratch| {
+    with_gemm_buffers::<P, M, _>(scratch, |scratch| {
         let [a_u8, bt_u8, out_u8] = &mut scratch.bytes;
         a_u8.resize(m * k, 0);
         bt_u8.resize(n * k, 0);
         out_u8.resize(m * n, 0);
-        let tables = small_prime_byte_conversion::<P>();
+        let tables =
+            small_prime_byte_conversion::<P, M>().expect("byte routes run with admitted tables");
         let canonical = tables.filter(|_| CANONICAL);
 
         // For a'_i = a_i R mod P and canonical b_i, Σ a'_i b_i ≡
@@ -1996,7 +2082,7 @@ fn fp_small_gemm_bytes<const P: u64, const CANONICAL: bool>(
 
         if let Some(tables) = canonical {
             for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-                *slot = Fp::<P>::from_raw_storage(tables.to_mont[byte as usize]);
+                *slot = Fp::<P, M>::from_raw_storage(tables.to_mont[byte as usize]);
             }
         } else {
             unpack_small_prime_storage(out, out_u8);
@@ -2028,7 +2114,7 @@ pub fn montgomery_byte_lane_gemm_with<const P: u64, const COLUMN_GROUP: usize>(
     assert_eq!(n.checked_mul(k), Some(b_t.len()));
     assert_eq!(m.checked_mul(n), Some(out.len()));
     <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
-        fp_small_gemm_row_panel::<P, false, COLUMN_GROUP>(
+        fp_small_gemm_row_panel::<P, false, COLUMN_GROUP, _>(
             a,
             RightOperand::Transposed(b_t),
             (m, k, n),
@@ -2065,7 +2151,7 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
         return false;
     };
     <Fp<P> as crate::field::FiniteField>::with_gemm_scratch(|scratch| {
-        fp_small_gemm_row_panel::<P, true, FP_SMALL_AVX2_COLUMN_GROUP>(
+        fp_small_gemm_row_panel::<P, true, FP_SMALL_AVX2_COLUMN_GROUP, _>(
             a,
             RightOperand::Transposed(b_t),
             (m, k, n),
@@ -2088,14 +2174,14 @@ pub fn try_canonical_byte_lane_gemm<const P: u64>(
 /// back to the generic Wide-accumulator scatter path in
 /// `SparseFieldMatrix::matmat`.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_try_spmm<const P: u64>(
+pub(crate) fn fp_try_spmm<const P: u64, M: ResourceMarker>(
     a_row_ptr: &[usize],
     a_col_idx: &[usize],
-    a_values: &[Fp<P>],
-    b: &[Fp<P>],
+    a_values: &[Fp<P, M>],
+    b: &[Fp<P, M>],
     b_rows: usize,
     n: usize,
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
 ) -> bool {
     let m = a_row_ptr.len().saturating_sub(1);
     debug_assert_eq!(a_col_idx.len(), a_values.len());
@@ -2123,7 +2209,7 @@ pub(crate) fn fp_try_spmm<const P: u64>(
             &mut out_u8,
         );
         for (slot, &byte) in out.iter_mut().zip(out_u8.iter()) {
-            *slot = Fp::<P>::new(byte as u64);
+            *slot = Fp::<P, M>::new(byte as u64);
         }
         return true;
     }
@@ -2145,7 +2231,7 @@ pub(crate) fn fp_try_spmm<const P: u64>(
             &mut out_u16,
         );
         for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
-            *slot = Fp::<P>::new(word as u64);
+            *slot = Fp::<P, M>::new(word as u64);
         }
         return true;
     }
@@ -2155,14 +2241,14 @@ pub(crate) fn fp_try_spmm<const P: u64>(
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_try_spmm<const P: u64>(
+pub(crate) fn fp_try_spmm<const P: u64, M: ResourceMarker>(
     _a_row_ptr: &[usize],
     _a_col_idx: &[usize],
-    _a_values: &[Fp<P>],
-    _b: &[Fp<P>],
+    _a_values: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
     _b_rows: usize,
     _n: usize,
-    _out: &mut [Fp<P>],
+    _out: &mut [Fp<P, M>],
 ) -> bool {
     false
 }
@@ -2189,73 +2275,93 @@ fn fp_generic_enabled<const P: u64>() -> bool {
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fp_generic_pack<const P: u64>(xs: &[Fp<P>]) -> Vec<u64> {
+fn fp_generic_pack<const P: u64, M: ResourceMarker>(xs: &[Fp<P, M>]) -> Vec<u64> {
     xs.iter().map(|x| x.raw_storage()).collect()
 }
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fp_generic_unpack<const P: u64>(xs: &[u64]) -> Vec<Fp<P>> {
-    xs.iter().map(|&x| Fp::<P>::from_raw_storage(x)).collect()
+fn fp_generic_unpack<const P: u64, M: ResourceMarker>(xs: &[u64]) -> Vec<Fp<P, M>> {
+    xs.iter()
+        .map(|&x| Fp::<P, M>::from_raw_storage(x))
+        .collect()
 }
 
 #[cfg(feature = "simd")]
-fn fp_generic_try_mul_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_generic_try_mul_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_generic_enabled::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_generic()?;
     let n = a.len();
-    let a_u64 = fp_generic_pack::<P>(a);
-    let b_u64 = fp_generic_pack::<P>(b);
+    let a_u64 = fp_generic_pack::<P, M>(a);
+    let b_u64 = fp_generic_pack::<P, M>(b);
     let mut out = vec![0u64; n];
     (fns.batch_mul_fn)(&a_u64, &b_u64, P, MontConsts::<P>::P_INV, &mut out);
-    Some(fp_generic_unpack::<P>(&out))
+    Some(fp_generic_unpack::<P, M>(&out))
 }
 
 #[cfg(feature = "simd")]
-fn fp_generic_try_add_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_generic_try_add_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_generic_enabled::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_generic()?;
     let n = a.len();
-    let a_u64 = fp_generic_pack::<P>(a);
-    let b_u64 = fp_generic_pack::<P>(b);
+    let a_u64 = fp_generic_pack::<P, M>(a);
+    let b_u64 = fp_generic_pack::<P, M>(b);
     let mut out = vec![0u64; n];
     (fns.batch_add_fn)(&a_u64, &b_u64, P, &mut out);
-    Some(fp_generic_unpack::<P>(&out))
+    Some(fp_generic_unpack::<P, M>(&out))
 }
 
 #[cfg(feature = "simd")]
-fn fp_generic_try_sub_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_generic_try_sub_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_generic_enabled::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_generic()?;
     let n = a.len();
-    let a_u64 = fp_generic_pack::<P>(a);
-    let b_u64 = fp_generic_pack::<P>(b);
+    let a_u64 = fp_generic_pack::<P, M>(a);
+    let b_u64 = fp_generic_pack::<P, M>(b);
     let mut out = vec![0u64; n];
     (fns.batch_sub_fn)(&a_u64, &b_u64, P, &mut out);
-    Some(fp_generic_unpack::<P>(&out))
+    Some(fp_generic_unpack::<P, M>(&out))
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_generic_try_mul_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_generic_try_mul_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_generic_try_add_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_generic_try_add_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_generic_try_sub_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_generic_try_sub_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
@@ -2265,7 +2371,7 @@ fn fp_generic_try_sub_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Ve
 /// `R = 2^64 ≡ 1 (mod P)`, so `raw_storage()` is used directly.
 #[cfg(feature = "simd")]
 #[inline]
-pub(crate) fn fp65537_pack<const P: u64>(xs: &[Fp<P>]) -> Vec<u32> {
+pub(crate) fn fp65537_pack<const P: u64, M: ResourceMarker>(xs: &[Fp<P, M>]) -> Vec<u32> {
     debug_assert_eq!(P, 65537, "fp65537_pack: P must be 65537");
     xs.iter().map(|x| x.raw_storage() as u32).collect()
 }
@@ -2273,61 +2379,79 @@ pub(crate) fn fp65537_pack<const P: u64>(xs: &[Fp<P>]) -> Vec<u32> {
 /// The inverse of [`fp65537_pack`]; every value in `xs` is `< 65537`.
 #[cfg(feature = "simd")]
 #[inline]
-pub(crate) fn fp65537_unpack<const P: u64>(xs: &[u32]) -> Vec<Fp<P>> {
+pub(crate) fn fp65537_unpack<const P: u64, M: ResourceMarker>(xs: &[u32]) -> Vec<Fp<P, M>> {
     debug_assert_eq!(P, 65537, "fp65537_unpack: P must be 65537");
     xs.iter()
-        .map(|&x| Fp::<P>::from_raw_storage(x as u64))
+        .map(|&x| Fp::<P, M>::from_raw_storage(x as u64))
         .collect()
 }
 
 #[cfg(feature = "simd")]
-fn fp65537_try_mul_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp65537_try_mul_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     let fns = crate::simd::maybe_fp65537()?;
     let n = a.len();
-    let a_u32 = fp65537_pack::<P>(a);
-    let b_u32 = fp65537_pack::<P>(b);
+    let a_u32 = fp65537_pack::<P, M>(a);
+    let b_u32 = fp65537_pack::<P, M>(b);
     let mut out = vec![0u32; n];
     (fns.batch_mul_fn)(&a_u32, &b_u32, &mut out);
-    Some(fp65537_unpack::<P>(&out))
+    Some(fp65537_unpack::<P, M>(&out))
 }
 
 #[cfg(feature = "simd")]
-fn fp65537_try_add_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp65537_try_add_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     let fns = crate::simd::maybe_fp65537()?;
     let n = a.len();
-    let a_u32 = fp65537_pack::<P>(a);
-    let b_u32 = fp65537_pack::<P>(b);
+    let a_u32 = fp65537_pack::<P, M>(a);
+    let b_u32 = fp65537_pack::<P, M>(b);
     let mut out = vec![0u32; n];
     (fns.batch_add_fn)(&a_u32, &b_u32, &mut out);
-    Some(fp65537_unpack::<P>(&out))
+    Some(fp65537_unpack::<P, M>(&out))
 }
 
 #[cfg(feature = "simd")]
-fn fp65537_try_sub_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp65537_try_sub_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     let fns = crate::simd::maybe_fp65537()?;
     let n = a.len();
-    let a_u32 = fp65537_pack::<P>(a);
-    let b_u32 = fp65537_pack::<P>(b);
+    let a_u32 = fp65537_pack::<P, M>(a);
+    let b_u32 = fp65537_pack::<P, M>(b);
     let mut out = vec![0u32; n];
     (fns.batch_sub_fn)(&a_u32, &b_u32, &mut out);
-    Some(fp65537_unpack::<P>(&out))
+    Some(fp65537_unpack::<P, M>(&out))
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp65537_try_mul_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp65537_try_mul_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp65537_try_add_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp65537_try_add_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp65537_try_sub_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp65537_try_sub_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
@@ -2371,7 +2495,7 @@ fn fp_word_centred<const P: u64>(s: u64) -> i32 {
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fp_medium_pack_canonical<const P: u64>(xs: &[Fp<P>]) -> Vec<u16> {
+fn fp_medium_pack_canonical<const P: u64, M: ResourceMarker>(xs: &[Fp<P, M>]) -> Vec<u16> {
     debug_assert!(
         fp_medium_eligible::<P>(),
         "fp_medium_pack_canonical: P out of range"
@@ -2381,17 +2505,17 @@ fn fp_medium_pack_canonical<const P: u64>(xs: &[Fp<P>]) -> Vec<u16> {
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fp_medium_unpack_canonical<const P: u64>(xs: &[u16]) -> Vec<Fp<P>> {
+fn fp_medium_unpack_canonical<const P: u64, M: ResourceMarker>(xs: &[u16]) -> Vec<Fp<P, M>> {
     debug_assert!(
         fp_medium_eligible::<P>(),
         "fp_medium_unpack_canonical: P out of range"
     );
-    xs.iter().map(|&x| Fp::<P>::new(x as u64)).collect()
+    xs.iter().map(|&x| Fp::<P, M>::new(x as u64)).collect()
 }
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fp_medium_pack_raw<const P: u64>(xs: &[Fp<P>]) -> Vec<u16> {
+fn fp_medium_pack_raw<const P: u64, M: ResourceMarker>(xs: &[Fp<P, M>]) -> Vec<u16> {
     // Storage-domain pack: Montgomery residues are in `[0, P) ⊆ [0, 2^16)`,
     // so a `u64 → u16` truncation is exact.
     debug_assert!(
@@ -2403,75 +2527,93 @@ fn fp_medium_pack_raw<const P: u64>(xs: &[Fp<P>]) -> Vec<u16> {
 
 #[cfg(feature = "simd")]
 #[inline]
-fn fp_medium_unpack_raw<const P: u64>(xs: &[u16]) -> Vec<Fp<P>> {
+fn fp_medium_unpack_raw<const P: u64, M: ResourceMarker>(xs: &[u16]) -> Vec<Fp<P, M>> {
     debug_assert!(
         fp_medium_eligible::<P>(),
         "fp_medium_unpack_raw: P out of range"
     );
     xs.iter()
-        .map(|&x| Fp::<P>::from_raw_storage(x as u64))
+        .map(|&x| Fp::<P, M>::from_raw_storage(x as u64))
         .collect()
 }
 
 #[cfg(feature = "simd")]
-fn fp_medium_try_mul_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_medium_try_mul_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_medium_eligible::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_medium()?;
     let n = a.len();
-    let a_u16 = fp_medium_pack_canonical::<P>(a);
-    let b_u16 = fp_medium_pack_canonical::<P>(b);
+    let a_u16 = fp_medium_pack_canonical::<P, M>(a);
+    let b_u16 = fp_medium_pack_canonical::<P, M>(b);
     let mut out = vec![0u16; n];
     let p16 = P as u16;
     let m32 = gf2_kernels_simd::fp_medium::barrett_m32(p16);
     (fns.batch_mul_fn)(&a_u16, &b_u16, p16, m32, &mut out);
-    Some(fp_medium_unpack_canonical::<P>(&out))
+    Some(fp_medium_unpack_canonical::<P, M>(&out))
 }
 
 #[cfg(feature = "simd")]
-fn fp_medium_try_add_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_medium_try_add_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_medium_eligible::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_medium()?;
     let n = a.len();
-    let a_u16 = fp_medium_pack_raw::<P>(a);
-    let b_u16 = fp_medium_pack_raw::<P>(b);
+    let a_u16 = fp_medium_pack_raw::<P, M>(a);
+    let b_u16 = fp_medium_pack_raw::<P, M>(b);
     let mut out = vec![0u16; n];
     (fns.batch_add_fn)(&a_u16, &b_u16, P as u16, &mut out);
-    Some(fp_medium_unpack_raw::<P>(&out))
+    Some(fp_medium_unpack_raw::<P, M>(&out))
 }
 
 #[cfg(feature = "simd")]
-fn fp_medium_try_sub_vec<const P: u64>(a: &[Fp<P>], b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_medium_try_sub_vec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     if !fp_medium_eligible::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_medium()?;
     let n = a.len();
-    let a_u16 = fp_medium_pack_raw::<P>(a);
-    let b_u16 = fp_medium_pack_raw::<P>(b);
+    let a_u16 = fp_medium_pack_raw::<P, M>(a);
+    let b_u16 = fp_medium_pack_raw::<P, M>(b);
     let mut out = vec![0u16; n];
     (fns.batch_sub_fn)(&a_u16, &b_u16, P as u16, &mut out);
-    Some(fp_medium_unpack_raw::<P>(&out))
+    Some(fp_medium_unpack_raw::<P, M>(&out))
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_medium_try_mul_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_medium_try_mul_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_medium_try_add_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_medium_try_add_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-fn fp_medium_try_sub_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec<Fp<P>>> {
+fn fp_medium_try_sub_vec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
+) -> Option<Vec<Fp<P, M>>> {
     None
 }
 
@@ -2493,12 +2635,12 @@ fn fp_medium_try_sub_vec<const P: u64>(_a: &[Fp<P>], _b: &[Fp<P>]) -> Option<Vec
 /// the dot product, matching `Fp::reduce_product_sum_wide` on the scalar
 /// path.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_medium_try_dot_product<const P: u64>(
-    a: &[Fp<P>],
-    b: &[Fp<P>],
+pub(crate) fn fp_medium_try_dot_product<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b: &[Fp<P, M>],
     scratch_a: &mut Vec<u16>,
     scratch_b: &mut Vec<u16>,
-) -> Option<Fp<P>> {
+) -> Option<Fp<P, M>> {
     if !fp_medium_eligible::<P>() {
         return None;
     }
@@ -2517,17 +2659,17 @@ pub(crate) fn fp_medium_try_dot_product<const P: u64>(
 
     let r2_sum_mod_p = (fns.batch_dot_fn)(scratch_a, scratch_b, P as u16) as u64;
     let r_sum_mod_p = super::montgomery::redc::<P>(r2_sum_mod_p as u128);
-    Some(Fp::<P>::from_raw_storage(r_sum_mod_p))
+    Some(Fp::<P, M>::from_raw_storage(r_sum_mod_p))
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_medium_try_dot_product<const P: u64>(
-    _a: &[Fp<P>],
-    _b: &[Fp<P>],
+pub(crate) fn fp_medium_try_dot_product<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _b: &[Fp<P, M>],
     _scratch_a: &mut Vec<u16>,
     _scratch_b: &mut Vec<u16>,
-) -> Option<Fp<P>> {
+) -> Option<Fp<P, M>> {
     None
 }
 
@@ -2535,7 +2677,10 @@ pub(crate) fn fp_medium_try_dot_product<const P: u64>(
 /// [`fp_medium_try_dot_packed`]. Returns `None` when the medium-prime fast
 /// path is unavailable.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_medium_try_pack_u16<const P: u64>(xs: &[Fp<P>], out: &mut Vec<u16>) -> Option<()> {
+pub(crate) fn fp_medium_try_pack_u16<const P: u64, M: ResourceMarker>(
+    xs: &[Fp<P, M>],
+    out: &mut Vec<u16>,
+) -> Option<()> {
     if !fp_medium_eligible::<P>() {
         return None;
     }
@@ -2550,8 +2695,8 @@ pub(crate) fn fp_medium_try_pack_u16<const P: u64>(xs: &[Fp<P>], out: &mut Vec<u
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_medium_try_pack_u16<const P: u64>(
-    _xs: &[Fp<P>],
+pub(crate) fn fp_medium_try_pack_u16<const P: u64, M: ResourceMarker>(
+    _xs: &[Fp<P, M>],
     _out: &mut Vec<u16>,
 ) -> Option<()> {
     None
@@ -2560,25 +2705,25 @@ pub(crate) fn fp_medium_try_pack_u16<const P: u64>(
 /// GEMM helper: [`fp_medium_try_dot_product`] on u16 raw-storage slices
 /// pre-packed by [`fp_medium_try_pack_u16`].
 #[cfg(feature = "simd")]
-pub(crate) fn fp_medium_try_dot_packed<const P: u64>(
+pub(crate) fn fp_medium_try_dot_packed<const P: u64, M: ResourceMarker>(
     a_packed: &[u16],
     b_packed: &[u16],
-) -> Option<Fp<P>> {
+) -> Option<Fp<P, M>> {
     if !fp_medium_eligible::<P>() {
         return None;
     }
     let fns = crate::simd::maybe_fp_medium()?;
     let r2_sum_mod_p = (fns.batch_dot_fn)(a_packed, b_packed, P as u16) as u64;
     let r_sum_mod_p = super::montgomery::redc::<P>(r2_sum_mod_p as u128);
-    Some(Fp::<P>::from_raw_storage(r_sum_mod_p))
+    Some(Fp::<P, M>::from_raw_storage(r_sum_mod_p))
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_medium_try_dot_packed<const P: u64>(
+pub(crate) fn fp_medium_try_dot_packed<const P: u64, M: ResourceMarker>(
     _a_packed: &[u16],
     _b_packed: &[u16],
-) -> Option<Fp<P>> {
+) -> Option<Fp<P, M>> {
     None
 }
 
@@ -2719,8 +2864,8 @@ fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
     }
 }
 
-/// Selects the prime-field GEMM arm for `Fp<P>` at output shape `m × n` with
-/// inner dimension `k`.
+/// Selects the prime-field GEMM arm for `Fp<P, M>` at output shape `m × n`
+/// with inner dimension `k`. Byte primes defer when `M` prohibits their tables.
 ///
 /// Automatic GF(251) products take byte lanes, or the integer panel on
 /// admitted skinny outputs. The f64 cascade window uses a
@@ -2729,7 +2874,7 @@ fn scalar_byte_gemm_route(choice: crate::reference::Routes) -> PrimeGemmRoute {
 /// use packed scalar dots unless `choice` forces the register block.
 #[cfg(feature = "simd")]
 #[must_use]
-pub(crate) fn prime_gemm_select<const P: u64>(
+pub(crate) fn prime_gemm_select<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
     m: usize,
     k: usize,
@@ -2740,6 +2885,9 @@ pub(crate) fn prime_gemm_select<const P: u64>(
     }
 
     if fp_small_enabled::<P>() {
+        if Fp::<P, M>::TABLES.is_none() {
+            return PrimeGemmRoute::Deferred;
+        }
         if !byte_gemm_vectors_enabled() {
             return scalar_byte_gemm_route(choice);
         }
@@ -2776,36 +2924,8 @@ pub(crate) fn prime_gemm_select<const P: u64>(
     PrimeGemmRoute::Deferred
 }
 
-/// Reports the prime-field GEMM arm for the field `Fp<P>` at output shape
-/// `m × n` with inner dimension `k`.
-///
-/// | Prime band | Default route on a supported host |
-/// |---|---|
-/// | 2 | Bitwise field arithmetic (deferred) |
-/// | 3 through 251 | Byte lanes, integer panels on skinny outputs at 251, packed byte dots without vector kernels |
-/// | 252 through 65535 | u16 panel, f64 cascade on wide outputs |
-/// | Mersenne31 | Row-major strips or transposed dots |
-/// | Other canonical Mersenne and Proth primes | Canonical field arithmetic (deferred) |
-/// | Other Montgomery primes above 65536 | `Digits(D)` on admitted shapes, otherwise the portable integer block (deferred) |
-///
-/// `GoldilocksFp` has its own canonical carrier. The small and medium windows
-/// use compile-time bounds. For full-length Montgomery digit products, `D = ceil(bit_length(P−1)/s)`
-/// and `k · 2^(2s) ≤ 2^53`. One through four digits take one, three, six
-/// and ten exact products. Centered inner chunks report `Digits(1)`. Splitting only
-/// the right operand reports `Digits(2)` for its two channels.
-/// AVX2/FMA, a full register tile and the private
-/// L2 footprint govern automatic admission (see [`crate::tuning::MontgomeryGemm`]).
-/// Without a vector byte kernel, odd byte primes report
-/// [`PrimeGemmRoute::ScalarByte`] at nonempty shapes.
-/// [`crate::reference::prime_gemm_route`] reports forced kernels.
 #[cfg(feature = "simd")]
-#[must_use]
-pub fn prime_gemm_route<const P: u64>(m: usize, k: usize, n: usize) -> PrimeGemmRoute {
-    prime_gemm_route_dispatch::<P>(crate::reference::Routes::AUTOMATIC, m, k, n)
-}
-
-#[cfg(feature = "simd")]
-pub(crate) fn prime_gemm_route_dispatch<const P: u64>(
+pub(crate) fn prime_gemm_route_dispatch<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
     m: usize,
     k: usize,
@@ -2819,10 +2939,10 @@ pub(crate) fn prime_gemm_route_dispatch<const P: u64>(
             PrimeGemmRoute::Mersenne31Dot
         };
     }
-    let route = prime_gemm_select::<P>(choice, m, k, n);
+    let route = prime_gemm_select::<P, M>(choice, m, k, n);
     #[cfg(not(verify_lean))]
     if route == PrimeGemmRoute::Deferred {
-        if let Some(plan) = super::block_gemm::digit_plan::<P>(choice, m, k, n) {
+        if let Some(plan) = super::block_gemm::digit_plan::<P, M>(choice, m, k, n) {
             return plan.route();
         }
     }
@@ -2911,7 +3031,7 @@ pub fn prime_gemm_k_chunk_cap(route: PrimeGemmRoute) -> Option<usize> {
 
 /// Records `route` as the arm the running dispatcher chose, at its
 /// kernel-invocation site, so a test can compare the executed arm of
-/// [`crate::field::matrix::observe_gemm`] against [`prime_gemm_route`]'s
+/// [`crate::field::matrix::observe_gemm`] against [`crate::reference::prime_gemm_route`]'s
 /// report for the same cell rather than trusting that the two agree.
 #[cfg(all(feature = "simd", any(test, feature = "test-support")))]
 #[inline]
@@ -2934,12 +3054,12 @@ pub(super) fn record_executed_prime_gemm_route(route: PrimeGemmRoute) {
 /// the field is out of range, a dimension is zero, the `simd` feature is
 /// disabled, or AVX2 detection failed.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
+pub(crate) fn fp_medium_try_gemm_panel<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    a: &[Fp<P>],
-    b_t: &[Fp<P>],
+    a: &[Fp<P, M>],
+    b_t: &[Fp<P, M>],
     (m, k, n): (usize, usize, usize),
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     scratch: Loan<'_>,
 ) -> bool {
     debug_assert_eq!(a.len(), m * k, "fp_medium_try_gemm_panel: a shape");
@@ -2948,11 +3068,11 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
 
     // Arm selection belongs to `prime_gemm_select` alone; see the small-prime
     // dispatcher for the shape of this match.
-    match prime_gemm_select::<P>(choice, m, k, n) {
+    match prime_gemm_select::<P, M>(choice, m, k, n) {
         PrimeGemmRoute::F64Cascade => {
             #[cfg(any(test, feature = "test-support"))]
             record_executed_prime_gemm_route(PrimeGemmRoute::F64Cascade);
-            fp_medium_f64_try_gemm::<P>(a, b_t, m, k, n, out, scratch)
+            fp_medium_f64_try_gemm::<P, M>(a, b_t, m, k, n, out, scratch)
         }
 
         PrimeGemmRoute::U16Panel => {
@@ -2962,7 +3082,7 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
                 return false;
             };
 
-            with_gemm_buffers::<P, _>(scratch, |scratch| {
+            with_gemm_buffers::<P, M, _>(scratch, |scratch| {
                 let [a_u16, bt_u16, out_u16, pack] = &mut scratch.words;
                 a_u16.resize(m * k, 0u16);
                 bt_u16.resize(n * k, 0u16);
@@ -2979,7 +3099,7 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
                 for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
                     let r2_sum = word as u128;
                     let r_sum = super::montgomery::redc::<P>(r2_sum);
-                    *slot = Fp::<P>::from_raw_storage(r_sum);
+                    *slot = Fp::<P, M>::from_raw_storage(r_sum);
                 }
                 true
             })
@@ -3003,20 +3123,20 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
 /// when AVX2 + FMA3 is unavailable at runtime. The caller gates the shape
 /// through [`select_f64_path`].
 #[cfg(feature = "simd")]
-fn fp_medium_f64_try_gemm<const P: u64>(
-    a: &[Fp<P>],
-    b_t: &[Fp<P>],
+fn fp_medium_f64_try_gemm<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    b_t: &[Fp<P, M>],
     m: usize,
     k: usize,
     n: usize,
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     scratch: Loan<'_>,
 ) -> bool {
     let Some(fns_f64) = crate::simd::maybe_fp_medium_f64() else {
         return false;
     };
     let k_chunk_cap = f64_k_chunk_cap();
-    with_gemm_buffers::<P, _>(scratch, |scratch| {
+    with_gemm_buffers::<P, M, _>(scratch, |scratch| {
         let [a_f64, bt_f64] = &mut scratch.floats;
         let out_u16 = &mut scratch.words[2];
         a_f64.resize(m * k, 0.0f64);
@@ -3036,7 +3156,7 @@ fn fp_medium_f64_try_gemm<const P: u64>(
         record_prime_depth(k_chunk_cap.min(k), None);
 
         for (slot, &word) in out.iter_mut().zip(out_u16.iter()) {
-            *slot = Fp::<P>::new(word as u64);
+            *slot = Fp::<P, M>::new(word as u64);
         }
         true
     })
@@ -3044,12 +3164,12 @@ fn fp_medium_f64_try_gemm<const P: u64>(
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_medium_try_gemm_panel<const P: u64>(
+pub(crate) fn fp_medium_try_gemm_panel<const P: u64, M: ResourceMarker>(
     _: crate::reference::Routes,
-    _a: &[Fp<P>],
-    _b_t: &[Fp<P>],
+    _a: &[Fp<P, M>],
+    _b_t: &[Fp<P, M>],
     (_m, _k, _n): (usize, usize, usize),
-    _out: &mut [Fp<P>],
+    _out: &mut [Fp<P, M>],
     _scratch: Loan<'_>,
 ) -> bool {
     false
@@ -3101,100 +3221,60 @@ pub fn matvec_scratch_bytes() -> [usize; 6] {
     }
 }
 
-/// Per-prime lookup tables converting Montgomery-stored `Fp<P>` values
-/// (`P ≤ 251`) to and from canonical bytes without a REDC per element.
-#[cfg_attr(not(feature = "simd"), allow(dead_code))] // Scalar GEMM uses only the byte conversions.
-pub(crate) struct SmallPrimeTables {
-    from_mont: Box<[u8; 256]>, // index = raw storage word (in [0, P)); value = canonical
-    to_mont: Vec<u64>,         // index = canonical value (in [0, P)); value = raw storage
-    /// 16-bit Barrett constant `μ = ⌊2¹⁶ / P⌋`, passed to the `fp_small`
-    /// `sub_scaled` kernel so it skips a per-call division.
-    barrett_mu: u16,
-    /// `from_mont_f32[raw]` — canonical value as `f32` for a Montgomery
-    /// word `raw` in `[0, P)`; the pack table of the route-A f32 cascade.
-    /// The zero at index P lets Schur pack the negation with P − raw.
-    from_mont_f32: Box<[f32; 256]>,
-    /// `inv_table[v]` — modular inverse of `v` in canonical-byte form,
-    /// for `v ∈ [1, P)`. `inv_table[0]` is unused (kept 0). The pivot-inverse
-    /// table of the panelized PLE base-case kernel.
-    inv_table: Vec<u8>,
+// In this opaque module the extraction does not translate the admission.
+impl<const P: u64, M: ResourceMarker> Fp<P, M> {
+    /// Admission of the optional tables of `P` that a route reads.
+    pub(crate) const TABLES: Option<TablePermit> = Resolution::of(M::POLICY).admit(true);
 }
 
-// One `OnceLock` slot per prime value: a static inside the generic
-// `build_small_prime_tables` would be shared across all its instantiations.
-static SMALL_PRIME_TABLE_SLOTS: [std::sync::OnceLock<SmallPrimeTables>; 256] = {
-    // All 256 slots start uninitialised.
-    [const { std::sync::OnceLock::new() }; 256]
-};
+/// The small-prime tables of `Fp<P, M>` for `3 ≤ P ≤ 251`, or `None` when
+/// its policy prohibits them.
+#[inline]
+fn small_prime_tables<const P: u64, M: ResourceMarker>() -> Option<&'static SmallPrimeTables> {
+    Fp::<P, M>::TABLES.map(|permit| permit.small_prime::<P>())
+}
 
-/// Returns the per-prime lookup tables for `Fp<P>` with `3 ≤ P ≤ 251`,
-/// built at most once per prime per process.
-fn build_small_prime_tables<const P: u64>() -> &'static SmallPrimeTables {
-    debug_assert!(
-        P <= 251 && P >= 3,
-        "build_small_prime_tables: P={P} out of range"
-    );
-    SMALL_PRIME_TABLE_SLOTS[P as usize].get_or_init(|| {
-        let p = P as usize;
-        let mut from_mont = Box::new([0u8; 256]);
-        let mut to_mont = vec![0u64; p];
-        let mut from_mont_f32 = Box::new([0.0f32; 256]);
-        for (a, slot) in from_mont[..p].iter_mut().enumerate() {
-            let canon = Fp::<P>::from_raw_storage(a as u64).value(); // from_mont(a)
-            *slot = canon as u8;
-            from_mont_f32[a] = canon as f32;
-            let raw = Fp::<P>::new(canon).raw_storage();
-            to_mont[canon as usize] = raw;
-        }
-        let barrett_mu = gf2_kernels_simd::fp_small::barrett_mu_u16(P as u8);
-        // inv_table[v] = v^{P-2} mod P for v ∈ [1, P).
-        let mut inv_table = vec![0u8; p];
-        for v in 1..p as u64 {
-            let mut result: u64 = 1;
-            let mut base: u64 = v;
-            let mut e: u64 = P - 2;
-            let p_u64: u64 = P;
-            while e > 0 {
-                if e & 1 == 1 {
-                    result = (result * base) % p_u64;
-                }
-                e >>= 1;
-                if e > 0 {
-                    base = (base * base) % p_u64;
-                }
-            }
-            inv_table[v as usize] = result as u8;
-        }
-        SmallPrimeTables {
-            from_mont,
-            to_mont,
-            barrett_mu,
-            from_mont_f32,
-            inv_table,
-        }
+/// The byte conversion of a small-prime byte route, `None` when the policy
+/// declines these routes. The inner `None` marks storage words that are
+/// already canonical bytes.
+#[inline]
+fn small_prime_byte_conversion<const P: u64, M: ResourceMarker>(
+) -> Option<Option<&'static SmallPrimeTables>> {
+    let permit = Fp::<P, M>::TABLES?;
+    Some(if const { MontConsts::<P>::R_MOD_P == 1 } {
+        None
+    } else {
+        Some(permit.small_prime::<P>())
     })
 }
 
-#[inline]
-fn small_prime_byte_conversion<const P: u64>() -> Option<&'static SmallPrimeTables> {
-    if const { MontConsts::<P>::R_MOD_P == 1 } {
-        None
-    } else {
-        Some(build_small_prime_tables::<P>())
+/// Builds the tables of `P` that `Fp<P, M>` admits, for
+/// [`FiniteField::prepare_resources`](crate::field::FiniteField::prepare_resources).
+/// Medium-prime inverses are built only where a route on this host can read them.
+pub(crate) fn prepare_prime_tables<const P: u64, M: ResourceMarker>() {
+    if fp_small_enabled::<P>() {
+        small_prime_tables::<P, M>();
+    }
+    #[cfg(feature = "simd")]
+    if fp_medium_eligible::<P>() && crate::simd::maybe_fp_medium_ple().is_some() {
+        medium_prime_inverses::<P, M>();
     }
 }
 
 #[inline]
-fn pack_small_prime_storage<const P: u64>(bytes: &mut [u8], values: &[Fp<P>]) {
+fn pack_small_prime_storage<const P: u64, M: ResourceMarker>(
+    bytes: &mut [u8],
+    values: &[Fp<P, M>],
+) {
     for (dst, src) in bytes.iter_mut().zip(values) {
         *dst = src.raw_storage() as u8;
     }
 }
 
 #[inline]
-fn pack_small_prime_canonical<const P: u64>(
+fn pack_small_prime_canonical<const P: u64, M: ResourceMarker>(
     bytes: &mut [u8],
-    values: &[Fp<P>],
+    values: &[Fp<P, M>],
     from_mont: &[u8; 256],
 ) {
     for (dst, src) in bytes.iter_mut().zip(values) {
@@ -3203,9 +3283,12 @@ fn pack_small_prime_canonical<const P: u64>(
 }
 
 #[inline]
-fn unpack_small_prime_storage<const P: u64>(values: &mut [Fp<P>], bytes: &[u8]) {
+fn unpack_small_prime_storage<const P: u64, M: ResourceMarker>(
+    values: &mut [Fp<P, M>],
+    bytes: &[u8],
+) {
     for (dst, &src) in values.iter_mut().zip(bytes) {
-        *dst = Fp::<P>::from_raw_storage(u64::from(src));
+        *dst = Fp::<P, M>::from_raw_storage(u64::from(src));
     }
 }
 
@@ -3322,11 +3405,15 @@ impl<const P: u64> PackedFpMatrix<P> {
     /// matvec kernel. Returns `None` when no fast path is available
     /// (`P` out of range, the `simd` feature off, or AVX2 missing at
     /// runtime).
-    pub(crate) fn try_pack(rows: &[Fp<P>], m: usize, k: usize) -> Option<Self> {
+    pub(crate) fn try_pack<M: ResourceMarker>(
+        rows: &[Fp<P, M>],
+        m: usize,
+        k: usize,
+    ) -> Option<Self> {
         debug_assert_eq!(rows.len(), m * k);
         if fp_small_enabled::<P>() {
             let fns = *crate::simd::maybe_fp_small()?;
-            let tables = small_prime_byte_conversion::<P>();
+            let tables = small_prime_byte_conversion::<P, M>()?;
             let data = rows.iter().map(|x| x.raw_storage() as u8).collect();
             return Some(PackedFpMatrix::Small {
                 data,
@@ -3346,14 +3433,14 @@ impl<const P: u64> PackedFpMatrix<P> {
 
     /// Computes `y = A · x` using the pre-packed matrix. Writes into
     /// `out` (length `m`).
-    pub(crate) fn matvec_packed(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
-        self.matvec_impl::<true>(x, out, PackedMatvecRoute::Auto);
+    pub(crate) fn matvec_packed<M: ResourceMarker>(&self, x: &[Fp<P, M>], out: &mut [Fp<P, M>]) {
+        self.matvec_impl::<true, M>(x, out, PackedMatvecRoute::Auto);
     }
 
-    fn matvec_impl<const REUSABLE: bool>(
+    fn matvec_impl<const REUSABLE: bool, M: ResourceMarker>(
         &self,
-        x: &[Fp<P>],
-        out: &mut [Fp<P>],
+        x: &[Fp<P, M>],
+        out: &mut [Fp<P, M>],
         route: PackedMatvecRoute,
     ) {
         match self {
@@ -3433,7 +3520,7 @@ pub(crate) struct PackedFpWordMatrix<const P: u64> {
 impl<const P: u64> PackedFpWordMatrix<P> {
     /// Pre-packs a row-major matrix, or `None` outside the word primes or
     /// without the kernels.
-    fn try_pack(rows: &[Fp<P>], m: usize, k: usize) -> Option<Self> {
+    fn try_pack<M: ResourceMarker>(rows: &[Fp<P, M>], m: usize, k: usize) -> Option<Self> {
         if !fp_word_eligible::<P>() {
             return None;
         }
@@ -3449,7 +3536,7 @@ impl<const P: u64> PackedFpWordMatrix<P> {
 /// Canonical `values`, centred, as the planes of the exact f64 matvec: one
 /// plane below `2^26`, else signed 16-bit digits `low + 2^16 high`.
 #[cfg(feature = "simd")]
-fn fp_word_planes<const P: u64>(values: &[Fp<P>], planes: &mut Vec<f64>) {
+fn fp_word_planes<const P: u64, M: ResourceMarker>(values: &[Fp<P, M>], planes: &mut Vec<f64>) {
     let centred = values.iter().map(|v| fp_word_centred::<P>(v.value()));
     planes.clear();
     if fp_word_one_plane::<P>() {
@@ -3462,17 +3549,17 @@ fn fp_word_planes<const P: u64>(values: &[Fp<P>], planes: &mut Vec<f64>) {
 
 /// Residues of storage-form `A` against canonical vectors are storage words.
 #[cfg(feature = "simd")]
-fn fp_word_unpack<const P: u64>(out: &mut [Fp<P>], sums: &[u32]) {
+fn fp_word_unpack<const P: u64, M: ResourceMarker>(out: &mut [Fp<P, M>], sums: &[u32]) {
     for (result, &sum) in out.iter_mut().zip(sums) {
         *result = Fp::from_raw_storage(u64::from(sum));
     }
 }
 
 #[cfg(feature = "simd")]
-fn medium_matvec_dots<const P: u64>(
+fn medium_matvec_dots<const P: u64, M: ResourceMarker>(
     rows: &[u16],
     x: &[u16],
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
     dot: gf2_kernels_simd::fp_medium::MediumPrimeBatchDotFn,
 ) {
     let k = x.len();
@@ -3483,28 +3570,37 @@ fn medium_matvec_dots<const P: u64>(
 
 #[cfg(feature = "simd")]
 #[inline]
-fn medium_matvec_redc<const P: u64>(sum: u32) -> Fp<P> {
+fn medium_matvec_redc<const P: u64, M: ResourceMarker>(sum: u32) -> Fp<P, M> {
     Fp::from_raw_storage(super::montgomery::redc::<P>(u128::from(sum)))
 }
 
 #[cfg(feature = "simd")]
-impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpMatrix<P> {
-    fn matvec(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
+impl<const P: u64, M: ResourceMarker> crate::field::matrix::PackedMatvec<Fp<P, M>>
+    for PackedFpMatrix<P>
+{
+    fn matvec(&self, x: &[Fp<P, M>], out: &mut [Fp<P, M>]) {
         self.matvec_packed(x, out);
     }
 
-    fn matvec_with_route(&self, x: &[Fp<P>], out: &mut [Fp<P>], route: PackedMatvecRoute) -> bool {
+    fn matvec_with_route(
+        &self,
+        x: &[Fp<P, M>],
+        out: &mut [Fp<P, M>],
+        route: PackedMatvecRoute,
+    ) -> bool {
         if route == PackedMatvecRoute::PerRow && matches!(self, Self::Small { .. }) {
             return false;
         }
-        self.matvec_impl::<true>(x, out, route);
+        self.matvec_impl::<true, M>(x, out, route);
         true
     }
 }
 
 #[cfg(feature = "simd")]
-impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpWordMatrix<P> {
-    fn matvec(&self, x: &[Fp<P>], out: &mut [Fp<P>]) {
+impl<const P: u64, M: ResourceMarker> crate::field::matrix::PackedMatvec<Fp<P, M>>
+    for PackedFpWordMatrix<P>
+{
+    fn matvec(&self, x: &[Fp<P, M>], out: &mut [Fp<P, M>]) {
         debug_assert_eq!((x.len(), out.len()), (self.k, self.m));
         // The kernel reads `k` from `data.len() / m`.
         if self.m == 0 {
@@ -3522,10 +3618,10 @@ impl<const P: u64> crate::field::matrix::PackedMatvec<Fp<P>> for PackedFpWordMat
 
     fn matvec_and_transposed(
         &self,
-        x: &[Fp<P>],
-        w: &[Fp<P>],
-        out: &mut [Fp<P>],
-    ) -> Option<Vec<Fp<P>>> {
+        x: &[Fp<P, M>],
+        w: &[Fp<P, M>],
+        out: &mut [Fp<P, M>],
+    ) -> Option<Vec<Fp<P, M>>> {
         let (m, k) = (self.m, self.k);
         debug_assert_eq!((x.len(), w.len(), out.len()), (k, m, m));
         with_thread_buffers(&WORD_SCRATCH, |[x_planes, w_planes]| {
@@ -3556,10 +3652,14 @@ pub(crate) struct PackedFpMatrix<const P: u64>;
 #[cfg(not(feature = "simd"))]
 #[allow(dead_code)] // No-simd stubs; called only from feature-gated code paths.
 impl<const P: u64> PackedFpMatrix<P> {
-    pub(crate) fn try_pack(_rows: &[Fp<P>], _m: usize, _k: usize) -> Option<Self> {
+    pub(crate) fn try_pack<M: ResourceMarker>(
+        _rows: &[Fp<P, M>],
+        _m: usize,
+        _k: usize,
+    ) -> Option<Self> {
         None
     }
-    pub(crate) fn matvec_packed(&self, _x: &[Fp<P>], _out: &mut [Fp<P>]) {
+    pub(crate) fn matvec_packed<M: ResourceMarker>(&self, _x: &[Fp<P, M>], _out: &mut [Fp<P, M>]) {
         unreachable!("PackedFpMatrix::matvec_packed called without simd feature")
     }
 }
@@ -3570,12 +3670,12 @@ impl<const P: u64> PackedFpMatrix<P> {
 /// when `k == 0`, the field is out of range or the kernel is unavailable.
 /// [`PackedFpMatrix`] pays the pack once for repeated calls on the same `a`.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_try_matvec<const P: u64>(
-    a: &[Fp<P>],
-    x: &[Fp<P>],
+pub(crate) fn fp_try_matvec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
+    x: &[Fp<P, M>],
     m: usize,
     k: usize,
-    out: &mut [Fp<P>],
+    out: &mut [Fp<P, M>],
 ) -> bool {
     debug_assert_eq!(a.len(), m * k);
     debug_assert_eq!(x.len(), k);
@@ -3587,7 +3687,7 @@ pub(crate) fn fp_try_matvec<const P: u64>(
         return false;
     };
     // The packing-inclusive one-shot path uses individual medium-prime dots.
-    packed.matvec_impl::<false>(x, out, PackedMatvecRoute::PerRow);
+    packed.matvec_impl::<false, M>(x, out, PackedMatvecRoute::PerRow);
     true
 }
 
@@ -3597,7 +3697,11 @@ pub(crate) fn fp_try_matvec<const P: u64>(
 /// AVX2 `batch_mul` + `batch_add` kernels. Returns `true` when `y` holds
 /// the result, `false` to defer to the caller's scalar zip-loop.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_try_axpy<const P: u64>(y: &mut [Fp<P>], a: &Fp<P>, x: &[Fp<P>]) -> bool {
+pub(crate) fn fp_try_axpy<const P: u64, M: ResourceMarker>(
+    y: &mut [Fp<P, M>],
+    a: &Fp<P, M>,
+    x: &[Fp<P, M>],
+) -> bool {
     debug_assert_eq!(y.len(), x.len());
     let n = y.len();
     if n == 0 {
@@ -3621,7 +3725,7 @@ pub(crate) fn fp_try_axpy<const P: u64>(y: &mut [Fp<P>], a: &Fp<P>, x: &[Fp<P>])
         (fns.batch_add_fn)(&y_u8, &tmp, p_u8, &mut new_y);
         y_u8 = new_y;
         for (slot, &b) in y.iter_mut().zip(y_u8.iter()) {
-            *slot = Fp::<P>::new(b as u64);
+            *slot = Fp::<P, M>::new(b as u64);
         }
         return true;
     }
@@ -3641,7 +3745,7 @@ pub(crate) fn fp_try_axpy<const P: u64>(y: &mut [Fp<P>], a: &Fp<P>, x: &[Fp<P>])
         (fns.batch_add_fn)(&y_u16, &tmp, p_u16, &mut new_y);
         y_u16 = new_y;
         for (slot, &w) in y.iter_mut().zip(y_u16.iter()) {
-            *slot = Fp::<P>::new(w as u64);
+            *slot = Fp::<P, M>::new(w as u64);
         }
         return true;
     }
@@ -3650,7 +3754,11 @@ pub(crate) fn fp_try_axpy<const P: u64>(y: &mut [Fp<P>], a: &Fp<P>, x: &[Fp<P>])
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_try_axpy<const P: u64>(_y: &mut [Fp<P>], _a: &Fp<P>, _x: &[Fp<P>]) -> bool {
+pub(crate) fn fp_try_axpy<const P: u64, M: ResourceMarker>(
+    _y: &mut [Fp<P, M>],
+    _a: &Fp<P, M>,
+    _x: &[Fp<P, M>],
+) -> bool {
     false
 }
 
@@ -3667,6 +3775,7 @@ pub(crate) enum PackedFpBasis<const P: u64> {
         /// canonical byte form.
         pivot_inv: Vec<u8>,
         n: usize,
+        tables: &'static SmallPrimeTables,
     },
     Medium {
         cols: Vec<Vec<u16>>,
@@ -3681,13 +3790,15 @@ pub(crate) enum PackedFpBasis<const P: u64> {
 impl<const P: u64> PackedFpBasis<P> {
     /// Constructs an empty packed basis appropriate for the field.
     /// Returns `None` for fields without a small or medium SIMD path.
-    pub(crate) fn try_new(n: usize) -> Option<Self> {
+    pub(crate) fn try_new<M: ResourceMarker>(n: usize) -> Option<Self> {
         if fp_small_enabled::<P>() {
             crate::simd::maybe_fp_small()?;
+            let tables = small_prime_tables::<P, M>()?;
             return Some(Self::Small {
                 cols: Vec::new(),
                 pivot_inv: Vec::new(),
                 n,
+                tables,
             });
         }
         if fp_medium_eligible::<P>() {
@@ -3704,13 +3815,15 @@ impl<const P: u64> PackedFpBasis<P> {
     /// Appends a column (as `Fp<P>`) by packing into canonical form and
     /// caching the inverse of its pivot entry. The caller guarantees
     /// `col[pivot_row]` is non-zero.
-    pub(crate) fn push(&mut self, col: &[Fp<P>], pivot_row: usize) {
+    pub(crate) fn push<M: ResourceMarker>(&mut self, col: &[Fp<P, M>], pivot_row: usize) {
         match self {
-            PackedFpBasis::Small { cols, pivot_inv, n } => {
+            PackedFpBasis::Small {
+                cols, pivot_inv, n, ..
+            } => {
                 debug_assert_eq!(col.len(), *n);
                 let packed: Vec<u8> = col.iter().map(|v| v.value() as u8).collect();
                 let pivot_canon = packed[pivot_row];
-                let inv = Fp::<P>::new(pivot_canon as u64)
+                let inv = Fp::<P, M>::new(pivot_canon as u64)
                     .inv()
                     .expect("PackedFpBasis::push: pivot must be non-zero")
                     .value() as u8;
@@ -3721,7 +3834,7 @@ impl<const P: u64> PackedFpBasis<P> {
                 debug_assert_eq!(col.len(), *n);
                 let packed: Vec<u16> = col.iter().map(|v| v.value() as u16).collect();
                 let pivot_canon = packed[pivot_row];
-                let inv = Fp::<P>::new(pivot_canon as u64)
+                let inv = Fp::<P, M>::new(pivot_canon as u64)
                     .inv()
                     .expect("PackedFpBasis::push: pivot must be non-zero")
                     .value() as u16;
@@ -3740,20 +3853,22 @@ impl<const P: u64> PackedFpBasis<P> {
 /// Returns the residual (re-packed to `Fp<P>` storage) and the coefficient
 /// vector.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_reduce_packed<const P: u64>(
-    v: &[Fp<P>],
+pub(crate) fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
+    v: &[Fp<P, M>],
     basis: &PackedFpBasis<P>,
     pivot_row_of_col: &[usize],
-) -> (Vec<Fp<P>>, Vec<Fp<P>>) {
+) -> (Vec<Fp<P, M>>, Vec<Fp<P, M>>) {
     let n = v.len();
     let basis_len = pivot_row_of_col.len();
     match basis {
         PackedFpBasis::Small {
-            cols, pivot_inv, ..
+            cols,
+            pivot_inv,
+            tables,
+            ..
         } => {
             let fns = crate::simd::maybe_fp_small().expect("PackedFpBasis::Small requires AVX2");
             let p_u8 = P as u8;
-            let tables = build_small_prime_tables::<P>();
             let from_mont = tables.from_mont.as_slice();
             let to_mont = tables.to_mont.as_slice();
             let barrett_mu = tables.barrett_mu;
@@ -3761,7 +3876,7 @@ pub(crate) fn fp_reduce_packed<const P: u64>(
                 .iter()
                 .map(|x| from_mont[x.raw_storage() as usize])
                 .collect();
-            let mut coeffs: Vec<Fp<P>> = vec![Fp::<P>::new(0); basis_len];
+            let mut coeffs: Vec<Fp<P, M>> = vec![Fp::<P, M>::new(0); basis_len];
             for (j, col) in cols.iter().enumerate() {
                 let r = pivot_row_of_col[j];
                 let v_at_r = residual[r];
@@ -3771,11 +3886,11 @@ pub(crate) fn fp_reduce_packed<const P: u64>(
                 let factor = ((v_at_r as u32 * pivot_inv[j] as u32) % P as u32) as u8;
                 // In place: residual := (residual − factor · col) mod p.
                 (fns.sub_scaled_fn)(&mut residual, col, factor, p_u8, barrett_mu);
-                coeffs[j] = Fp::<P>::from_raw_storage(to_mont[factor as usize]);
+                coeffs[j] = Fp::<P, M>::from_raw_storage(to_mont[factor as usize]);
             }
-            let unpacked: Vec<Fp<P>> = residual
+            let unpacked: Vec<Fp<P, M>> = residual
                 .iter()
-                .map(|&b| Fp::<P>::from_raw_storage(to_mont[b as usize]))
+                .map(|&b| Fp::<P, M>::from_raw_storage(to_mont[b as usize]))
                 .collect();
             (unpacked, coeffs)
         }
@@ -3786,7 +3901,7 @@ pub(crate) fn fp_reduce_packed<const P: u64>(
             let p_u16 = P as u16;
             let barrett_m = gf2_kernels_simd::fp_medium::barrett_m32(p_u16);
             let mut residual: Vec<u16> = v.iter().map(|x| x.value() as u16).collect();
-            let mut coeffs: Vec<Fp<P>> = vec![Fp::<P>::new(0); basis_len];
+            let mut coeffs: Vec<Fp<P, M>> = vec![Fp::<P, M>::new(0); basis_len];
             let mut bcast: Vec<u16> = vec![0u16; n];
             let mut tmp: Vec<u16> = vec![0u16; n];
             let mut new_residual: Vec<u16> = vec![0u16; n];
@@ -3801,17 +3916,22 @@ pub(crate) fn fp_reduce_packed<const P: u64>(
                 (fns.batch_mul_fn)(&bcast, col, p_u16, barrett_m, &mut tmp);
                 (fns.batch_sub_fn)(&residual, &tmp, p_u16, &mut new_residual);
                 std::mem::swap(&mut residual, &mut new_residual);
-                coeffs[j] = Fp::<P>::new(factor as u64);
+                coeffs[j] = Fp::<P, M>::new(factor as u64);
             }
-            let unpacked: Vec<Fp<P>> = residual.iter().map(|&w| Fp::<P>::new(w as u64)).collect();
+            let unpacked: Vec<Fp<P, M>> = residual
+                .iter()
+                .map(|&w| Fp::<P, M>::new(w as u64))
+                .collect();
             (unpacked, coeffs)
         }
     }
 }
 
 #[cfg(feature = "simd")]
-impl<const P: u64> crate::field::matrix::BasisReducer<Fp<P>> for PackedFpBasis<P> {
-    fn push_col(&mut self, col: &[Fp<P>]) {
+impl<const P: u64, M: ResourceMarker> crate::field::matrix::BasisReducer<Fp<P, M>>
+    for PackedFpBasis<P>
+{
+    fn push_col(&mut self, col: &[Fp<P, M>]) {
         let pivot_row = col
             .iter()
             .position(|v| !v.is_zero())
@@ -3820,12 +3940,12 @@ impl<const P: u64> crate::field::matrix::BasisReducer<Fp<P>> for PackedFpBasis<P
     }
 
     /// Skips the linear pivot scan of `push_col`.
-    fn push_col_with_pivot_row(&mut self, col: &[Fp<P>], pivot_row: usize) {
+    fn push_col_with_pivot_row(&mut self, col: &[Fp<P, M>], pivot_row: usize) {
         self.push(col, pivot_row);
     }
 
-    fn reduce(&self, v: &[Fp<P>], pivot_row_of_col: &[usize]) -> (Vec<Fp<P>>, Vec<Fp<P>>) {
-        fp_reduce_packed::<P>(v, self, pivot_row_of_col)
+    fn reduce(&self, v: &[Fp<P, M>], pivot_row_of_col: &[usize]) -> (Vec<Fp<P, M>>, Vec<Fp<P, M>>) {
+        fp_reduce_packed::<P, M>(v, self, pivot_row_of_col)
     }
 
     fn len(&self) -> usize {
@@ -3837,10 +3957,10 @@ impl<const P: u64> crate::field::matrix::BasisReducer<Fp<P>> for PackedFpBasis<P
 }
 
 #[cfg(feature = "simd")]
-pub(crate) fn fp_try_make_basis_reducer<const P: u64>(
+pub(crate) fn fp_try_make_basis_reducer<const P: u64, M: ResourceMarker>(
     n: usize,
-) -> Option<Box<dyn crate::field::matrix::BasisReducer<Fp<P>>>> {
-    let basis = PackedFpBasis::<P>::try_new(n)?;
+) -> Option<Box<dyn crate::field::matrix::BasisReducer<Fp<P, M>>>> {
+    let basis = PackedFpBasis::<P>::try_new::<M>(n)?;
     Some(Box::new(basis))
 }
 
@@ -3851,26 +3971,27 @@ pub(crate) struct PackedFpBasis<const P: u64>;
 #[cfg(not(feature = "simd"))]
 #[allow(dead_code)] // No-simd stubs; called only from feature-gated code paths.
 impl<const P: u64> PackedFpBasis<P> {
-    pub(crate) fn try_new(_n: usize) -> Option<Self> {
+    #[allow(clippy::extra_unused_type_parameters)] // The marker of the `simd` signature.
+    pub(crate) fn try_new<M: ResourceMarker>(_n: usize) -> Option<Self> {
         None
     }
-    pub(crate) fn push(&mut self, _col: &[Fp<P>]) {}
+    pub(crate) fn push<M: ResourceMarker>(&mut self, _col: &[Fp<P, M>]) {}
 }
 
 #[cfg(not(feature = "simd"))]
 #[allow(dead_code)] // No-simd stub; called only from feature-gated code paths.
-pub(crate) fn fp_reduce_packed<const P: u64>(
-    _v: &[Fp<P>],
+pub(crate) fn fp_reduce_packed<const P: u64, M: ResourceMarker>(
+    _v: &[Fp<P, M>],
     _basis: &PackedFpBasis<P>,
     _pivot_row_of_col: &[usize],
-) -> (Vec<Fp<P>>, Vec<Fp<P>>) {
+) -> (Vec<Fp<P, M>>, Vec<Fp<P, M>>) {
     unreachable!()
 }
 
 #[cfg(not(feature = "simd"))]
-pub(crate) fn fp_try_make_basis_reducer<const P: u64>(
+pub(crate) fn fp_try_make_basis_reducer<const P: u64, M: ResourceMarker>(
     _n: usize,
-) -> Option<Box<dyn crate::field::matrix::BasisReducer<Fp<P>>>> {
+) -> Option<Box<dyn crate::field::matrix::BasisReducer<Fp<P, M>>>> {
     None
 }
 
@@ -3878,11 +3999,11 @@ pub(crate) fn fp_try_make_basis_reducer<const P: u64>(
 /// [`crate::field::matrix::PackedMatvec`] handle. Returns `None` for
 /// fields without a SIMD fast path.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_try_prepack_matvec<const P: u64>(
-    a: &[Fp<P>],
+pub(crate) fn fp_try_prepack_matvec<const P: u64, M: ResourceMarker>(
+    a: &[Fp<P, M>],
     m: usize,
     k: usize,
-) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Fp<P>>>> {
+) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Fp<P, M>>>> {
     if let Some(packed) = PackedFpMatrix::<P>::try_pack(a, m, k) {
         return Some(Box::new(packed));
     }
@@ -3891,22 +4012,22 @@ pub(crate) fn fp_try_prepack_matvec<const P: u64>(
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_try_prepack_matvec<const P: u64>(
-    _a: &[Fp<P>],
+pub(crate) fn fp_try_prepack_matvec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
     _m: usize,
     _k: usize,
-) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Fp<P>>>> {
+) -> Option<Box<dyn crate::field::matrix::PackedMatvec<Fp<P, M>>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_try_matvec<const P: u64>(
-    _a: &[Fp<P>],
-    _x: &[Fp<P>],
+pub(crate) fn fp_try_matvec<const P: u64, M: ResourceMarker>(
+    _a: &[Fp<P, M>],
+    _x: &[Fp<P, M>],
     _m: usize,
     _k: usize,
-    _out: &mut [Fp<P>],
+    _out: &mut [Fp<P, M>],
 ) -> bool {
     false
 }
@@ -3942,20 +4063,23 @@ pub(crate) struct PackedFpChainPolys<const P: u64> {
 impl<const P: u64> PackedFpChainPolys<P> {
     /// Constructs an empty store.  Returns `None` for primes outside the
     /// supported range (`P < 3` or `P > 251`) or when AVX2 is unavailable.
-    pub(crate) fn try_new() -> Option<Self> {
+    pub(crate) fn try_new<M: ResourceMarker>() -> Option<Self> {
         if !fp_small_enabled::<P>() {
             return None;
         }
         crate::simd::maybe_fp_small()?;
+        let tables = small_prime_tables::<P, M>()?;
         Some(Self {
             polys: Vec::new(),
-            tables: build_small_prime_tables::<P>(),
+            tables,
         })
     }
 }
 
 #[cfg(feature = "simd")]
-impl<const P: u64> crate::field::matrix::ChainPolyArith<Fp<P>> for PackedFpChainPolys<P> {
+impl<const P: u64, M: ResourceMarker> crate::field::matrix::ChainPolyArith<Fp<P, M>>
+    for PackedFpChainPolys<P>
+{
     fn push_one(&mut self) {
         self.polys.push(vec![1u8]);
     }
@@ -3969,7 +4093,7 @@ impl<const P: u64> crate::field::matrix::ChainPolyArith<Fp<P>> for PackedFpChain
         buf[0] = 0;
     }
 
-    fn sub_scaled_into(&mut self, buf: &mut Vec<u8>, alpha: &Fp<P>, j: usize) {
+    fn sub_scaled_into(&mut self, buf: &mut Vec<u8>, alpha: &Fp<P, M>, j: usize) {
         let alpha_val = self.tables.from_mont[alpha.raw_storage() as usize];
         if alpha_val == 0 {
             return;
@@ -3997,8 +4121,8 @@ impl<const P: u64> crate::field::matrix::ChainPolyArith<Fp<P>> for PackedFpChain
         self.polys.push(buf.to_vec());
     }
 
-    fn finish_buf(&self, buf: &[u8], zero: &Fp<P>) -> crate::field::poly::FieldPoly<Fp<P>> {
-        let coeffs: Vec<Fp<P>> = buf.iter().map(|&b| Fp::<P>::new(b as u64)).collect();
+    fn finish_buf(&self, buf: &[u8], zero: &Fp<P, M>) -> crate::field::poly::FieldPoly<Fp<P, M>> {
+        let coeffs: Vec<Fp<P, M>> = buf.iter().map(|&b| Fp::<P, M>::new(b as u64)).collect();
         let _ = zero;
         crate::field::poly::FieldPoly::from_coeffs_trimmed(coeffs)
     }
@@ -4015,18 +4139,20 @@ impl<const P: u64> crate::field::matrix::ChainPolyArith<Fp<P>> for PackedFpChain
 /// Returns a boxed [`crate::field::matrix::ChainPolyArith`] for
 /// `Fp<P>` with `P ≤ 251` and AVX2 available, or `None` otherwise.
 #[cfg(feature = "simd")]
-pub(crate) fn fp_try_make_chain_poly_arith<const P: u64>(
+pub(crate) fn fp_try_make_chain_poly_arith<const P: u64, M: ResourceMarker>(
     _n: usize,
-) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Fp<P>>>> {
-    let cpa = PackedFpChainPolys::<P>::try_new()?;
+) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Fp<P, M>>>> {
+    let cpa = PackedFpChainPolys::<P>::try_new::<M>()?;
     Some(Box::new(cpa))
 }
 
 /// Non-allocating availability probe for [`fp_try_make_chain_poly_arith`].
 #[cfg(feature = "simd")]
 #[inline]
-pub(crate) fn fp_chain_poly_arith_available<const P: u64>() -> bool {
-    fp_small_enabled::<P>() && crate::simd::maybe_fp_small().is_some()
+pub(crate) fn fp_chain_poly_arith_available<const P: u64, M: ResourceMarker>() -> bool {
+    fp_small_enabled::<P>()
+        && Fp::<P, M>::TABLES.is_some()
+        && crate::simd::maybe_fp_small().is_some()
 }
 
 /// Non-allocating availability probe for
@@ -4035,10 +4161,13 @@ pub(crate) fn fp_chain_poly_arith_available<const P: u64>() -> bool {
 /// Byte primes use a detected vector kernel or the portable packed kernel
 /// when selected. Medium primes require the detected u16 kernel.
 #[inline]
-pub(crate) fn fp_small_gemm_classical_available<const P: u64>(
+pub(crate) fn fp_small_gemm_classical_available<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
 ) -> bool {
     if fp_small_enabled::<P>() {
+        if Fp::<P, M>::TABLES.is_none() {
+            return false;
+        }
         #[cfg(feature = "simd")]
         if byte_gemm_vectors_enabled() && crate::simd::maybe_fp_small().is_some() {
             return true;
@@ -4075,8 +4204,8 @@ pub(crate) fn fp_small_gemm_classical_available<const P: u64>(
 /// are allocated for this call when it is `None`.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fp_try_ple_panel_base<const P: u64>(
-    matrix: &mut [Fp<P>],
+pub(crate) fn fp_try_ple_panel_base<const P: u64, M: ResourceMarker>(
+    matrix: &mut [Fp<P, M>],
     parent_cols: usize,
     m: usize,
     col_lo: usize,
@@ -4087,11 +4216,11 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
 ) -> Option<usize> {
     let mut own = None;
     let scratch = match scratch {
-        Some(part) => &mut part.get::<FpScratch<P>>().panel,
+        Some(part) => &mut part.get::<FpScratch<P, M>>().panel,
         None => own.insert(PanelScratch::default()),
     };
     if fp_medium_eligible::<P>() {
-        return fp_try_ple_panel_base_medium::<P>(
+        return fp_try_ple_panel_base_medium::<P, M>(
             matrix,
             parent_cols,
             m,
@@ -4123,7 +4252,7 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
     }
 
     let p_u8 = P as u8;
-    let tables = build_small_prime_tables::<P>();
+    let tables = small_prime_tables::<P, M>()?;
     let from_mont = tables.from_mont.as_slice();
     let to_mont = tables.to_mont.as_slice();
     let inv_table = tables.inv_table.as_slice();
@@ -4167,7 +4296,7 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
 
     // The kernel permuted only the window; `row_perm[k]` is the original
     // index of the row now at position `k`.
-    apply_row_perm_outside_window::<P>(matrix, parent_cols, m, col_lo, col_hi, scratch);
+    apply_row_perm_outside_window::<P, M>(matrix, parent_cols, m, col_lo, col_hi, scratch);
 
     apply_perm_indices(perm, &scratch.row_perm, &mut scratch.indices);
 
@@ -4176,7 +4305,7 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
         let row_base = r * parent_cols + col_lo;
         for (dst, &canon) in matrix[row_base..row_base + win].iter_mut().zip(cells) {
             debug_assert!((canon as usize) < to_mont.len());
-            *dst = Fp::<P>::from_raw_storage(to_mont[canon as usize]);
+            *dst = Fp::<P, M>::from_raw_storage(to_mont[canon as usize]);
         }
     }
     scratch.bytes = window;
@@ -4191,8 +4320,8 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
 #[cfg(not(all(feature = "simd", not(verify_lean))))]
 #[inline]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn fp_try_ple_panel_base<const P: u64>(
-    _matrix: &mut [Fp<P>],
+pub(crate) fn fp_try_ple_panel_base<const P: u64, M: ResourceMarker>(
+    _matrix: &mut [Fp<P, M>],
     _parent_cols: usize,
     _m: usize,
     _col_lo: usize,
@@ -4207,7 +4336,8 @@ pub(crate) fn fp_try_ple_panel_base<const P: u64>(
 /// Non-allocating lane-class probe for [`fp_try_ple_panel_base`].
 #[cfg(feature = "simd")]
 #[inline]
-pub(crate) fn fp_ple_panel_lane<const P: u64>() -> Option<PlePanelLane> {
+pub(crate) fn fp_ple_panel_lane<const P: u64, M: ResourceMarker>() -> Option<PlePanelLane> {
+    Fp::<P, M>::TABLES?;
     if fp_medium_eligible::<P>() {
         return crate::simd::maybe_fp_medium_ple()
             .is_some()
@@ -4219,85 +4349,17 @@ pub(crate) fn fp_ple_panel_lane<const P: u64>() -> Option<PlePanelLane> {
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_ple_panel_lane<const P: u64>() -> Option<PlePanelLane> {
+#[allow(clippy::extra_unused_type_parameters)] // The marker of the `simd` signature.
+pub(crate) fn fp_ple_panel_lane<const P: u64, M: ResourceMarker>() -> Option<PlePanelLane> {
     None
 }
 
-#[cfg(all(test, feature = "simd"))]
-static MEDIUM_PRIME_INV_TABLE_LEAKS: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<u64, usize>>,
-> = std::sync::OnceLock::new();
-
-#[cfg(all(test, feature = "simd"))]
-fn record_medium_prime_inv_table_leak(prime: u64) {
-    let counts = MEDIUM_PRIME_INV_TABLE_LEAKS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    *counts
-        .lock()
-        .expect("medium inv-table leak-count mutex poisoned")
-        .entry(prime)
-        .or_default() += 1;
-}
-
-#[cfg(all(test, feature = "simd"))]
-fn medium_prime_inv_table_leak_count(prime: u64) -> usize {
-    MEDIUM_PRIME_INV_TABLE_LEAKS
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-        .lock()
-        .expect("medium inv-table leak-count mutex poisoned")
-        .get(&prime)
-        .copied()
-        .unwrap_or(0)
-}
-
-/// Per-prime u16 inverse table for medium primes `Fp<P>` (`P ∈ (251,
-/// 65536)`). `inv_table[v]` is the modular inverse of `v` for `v ∈
-/// [1, P)`; `inv_table[0]` is unused (kept 0).
-///
-/// One table per prime is retained in a global mutex-guarded map and leaked
-/// for the process lifetime (65521 × 2 bytes at most per prime). Concurrent
-/// first uses may build duplicate candidates outside the lock; only the winner
-/// is leaked.
+/// The pivot inverse table of `Fp<P, M>` for `251 < P < 65536`, or `None`
+/// when its policy prohibits it.
 #[cfg(feature = "simd")]
-#[allow(clippy::explicit_auto_deref)]
-pub(crate) fn build_medium_prime_inv_table(p_u64: u64) -> &'static [u16] {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-    use std::sync::OnceLock;
-
-    static MEDIUM_INV_TABLES: OnceLock<Mutex<HashMap<u64, &'static [u16]>>> = OnceLock::new();
-    let map = MEDIUM_INV_TABLES.get_or_init(|| Mutex::new(HashMap::new()));
-
-    {
-        let guard = map.lock().expect("medium inv-table mutex poisoned");
-        if let Some(slot) = guard.get(&p_u64) {
-            return slot;
-        }
-    }
-
-    // Computed outside the lock: `P − 1` Fermat exponentiations.
-    let mut table = vec![0u16; p_u64 as usize];
-    for v in 1..p_u64 {
-        let mut result: u64 = 1;
-        let mut base: u64 = v;
-        let mut e: u64 = p_u64 - 2;
-        while e > 0 {
-            if e & 1 == 1 {
-                result = (result * base) % p_u64;
-            }
-            e >>= 1;
-            if e > 0 {
-                base = (base * base) % p_u64;
-            }
-        }
-        table[v as usize] = result as u16;
-    }
-    let mut guard = map.lock().expect("medium inv-table mutex poisoned");
-    *guard.entry(p_u64).or_insert_with(|| {
-        #[cfg(test)]
-        record_medium_prime_inv_table_leak(p_u64);
-        Box::leak(table.into_boxed_slice())
-    })
+#[inline]
+pub(crate) fn medium_prime_inverses<const P: u64, M: ResourceMarker>() -> Option<&'static [u16]> {
+    Fp::<P, M>::TABLES.map(|permit| permit.medium_prime_inverses(P))
 }
 
 /// Medium-prime PLE base-case dispatch helper.
@@ -4315,15 +4377,15 @@ pub(crate) fn build_medium_prime_inv_table(p_u64: u64) -> &'static [u16] {
 /// caller falls back to `ple_base_direct` in this case.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 #[allow(clippy::too_many_arguments)]
-fn fp_try_ple_panel_base_medium<const P: u64>(
-    matrix: &mut [Fp<P>],
+fn fp_try_ple_panel_base_medium<const P: u64, M: ResourceMarker>(
+    matrix: &mut [Fp<P, M>],
     parent_cols: usize,
     m: usize,
     col_lo: usize,
     col_hi: usize,
     perm: &mut [usize],
     pivot_cols: &mut Vec<usize>,
-    scratch: &mut PanelScratch<P>,
+    scratch: &mut PanelScratch<P, M>,
 ) -> Option<usize> {
     if !fp_medium_eligible::<P>() {
         return None;
@@ -4346,7 +4408,7 @@ fn fp_try_ple_panel_base_medium<const P: u64>(
     }
 
     let p_u16 = P as u16;
-    let inv_table = build_medium_prime_inv_table(P);
+    let inv_table = medium_prime_inverses::<P, M>()?;
 
     // A local Vec until the write-back, as in the small-prime panel base.
     let mut window = std::mem::take(&mut scratch.words);
@@ -4381,7 +4443,7 @@ fn fp_try_ple_panel_base_medium<const P: u64>(
         pivot_cols_local,
     );
 
-    apply_row_perm_outside_window::<P>(matrix, parent_cols, m, col_lo, col_hi, scratch);
+    apply_row_perm_outside_window::<P, M>(matrix, parent_cols, m, col_lo, col_hi, scratch);
 
     apply_perm_indices(perm, &scratch.row_perm, &mut scratch.indices);
 
@@ -4390,7 +4452,7 @@ fn fp_try_ple_panel_base_medium<const P: u64>(
         let row_base = r * parent_cols + col_lo;
         for (dst, &canon) in matrix[row_base..row_base + win].iter_mut().zip(cells) {
             debug_assert!((canon as u64) < P, "non-canonical cell post-kernel");
-            *dst = Fp::<P>::new(canon as u64);
+            *dst = Fp::<P, M>::new(canon as u64);
         }
     }
     scratch.words = window;
@@ -4407,13 +4469,13 @@ fn fp_try_ple_panel_base_medium<const P: u64>(
 /// permuted it in its own scratch buffer). `row_perm[k]` is the original
 /// index of the row that now sits at row `k`.
 #[cfg(all(feature = "simd", not(verify_lean)))]
-fn apply_row_perm_outside_window<const P: u64>(
-    matrix: &mut [Fp<P>],
+fn apply_row_perm_outside_window<const P: u64, M: ResourceMarker>(
+    matrix: &mut [Fp<P, M>],
     parent_cols: usize,
     m: usize,
     col_lo: usize,
     col_hi: usize,
-    scratch: &mut PanelScratch<P>,
+    scratch: &mut PanelScratch<P, M>,
 ) {
     if col_lo == 0 && col_hi == parent_cols {
         return;
@@ -4509,15 +4571,16 @@ pub(crate) struct PackedFpChainPolys<const P: u64>;
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_try_make_chain_poly_arith<const P: u64>(
+pub(crate) fn fp_try_make_chain_poly_arith<const P: u64, M: ResourceMarker>(
     _n: usize,
-) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Fp<P>>>> {
+) -> Option<Box<dyn crate::field::matrix::ChainPolyArith<Fp<P, M>>>> {
     None
 }
 
 #[cfg(not(feature = "simd"))]
 #[inline]
-pub(crate) fn fp_chain_poly_arith_available<const P: u64>() -> bool {
+#[allow(clippy::extra_unused_type_parameters)] // The marker of the `simd` signature.
+pub(crate) fn fp_chain_poly_arith_available<const P: u64, M: ResourceMarker>() -> bool {
     false
 }
 
@@ -4625,6 +4688,7 @@ mod tests {
         use crate::field::panel_gemm::{
             in_parallel_base_batch, with_base_batch, CompactResidues, ProductParts,
         };
+        use crate::field::resources::Ordinary;
         use crate::field::ConstField;
         use crate::reference::{BytePrimeKernel, Routes};
         use std::num::NonZeroUsize;
@@ -4692,7 +4756,8 @@ mod tests {
                 .iter()
                 .map(|(a, b)| crate::field::matrix::gemm(a, b))
                 .collect();
-            let residues = || fp_compact_residues::<7>(Routes::AUTOMATIC, 1, 3, 2).unwrap();
+            let residues =
+                || fp_compact_residues::<7, Ordinary>(Routes::AUTOMATIC, 1, 3, 2).unwrap();
             let panicking = CompactResidues {
                 multiply: |_, _, _, _| std::panic::resume_unwind(Box::new(())),
                 ..residues()
@@ -4701,7 +4766,7 @@ mod tests {
             let observing = CompactResidues {
                 multiply: |left, bt, shape, dest| {
                     with_prime_gemm_store(|part| assert!(part.is_some()));
-                    let residues = fp_compact_residues::<7>(Routes::AUTOMATIC, 1, 3, 2);
+                    let residues = fp_compact_residues::<7, Ordinary>(Routes::AUTOMATIC, 1, 3, 2);
                     (residues.unwrap().multiply)(left, bt, shape, dest);
                 },
                 ..residues()
@@ -4712,14 +4777,14 @@ mod tests {
                 for lent in [true, false] {
                     let panic = catch_unwind(AssertUnwindSafe(|| {
                         let parts = lent.then_some(&mut parts[..]);
-                        fp_small_staged_sweep::<7>(&pairs, parts, &panicking, 4)
+                        fp_small_staged_sweep::<7, Ordinary>(&pairs, parts, &panicking, 4)
                     }));
                     assert!(panic.unwrap_err().is::<()>());
                     assert!(!in_parallel_base_batch());
                     for grain in [1, 4, 14] {
                         let parts = lent.then_some(&mut parts[..]);
                         let (products, tasks) =
-                            fp_small_staged_sweep::<7>(&pairs, parts, &observing, grain);
+                            fp_small_staged_sweep::<7, Ordinary>(&pairs, parts, &observing, grain);
                         assert_eq!(products, expected, "grain {grain}, lent {lent}");
                         assert_eq!(tasks, 15usize.div_ceil(grain));
                     }
@@ -4737,14 +4802,15 @@ mod tests {
 
             let operands = operands(&[(65, 3, 2); 3]);
             let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
-            let residues = fp_compact_residues::<7>(Routes::AUTOMATIC, 1, 3, 2).unwrap();
+            let residues = fp_compact_residues::<7, Ordinary>(Routes::AUTOMATIC, 1, 3, 2).unwrap();
             in_pool(2, || {
                 let mut parts: Vec<ProductParts> =
                     (0..3).map(|_| ProductParts::default()).collect();
                 rayon::broadcast(|_| release_thread_scratch());
                 for lent in [false, true] {
                     let parts = lent.then_some(&mut parts[..]);
-                    let (_, tasks) = fp_small_staged_sweep::<7>(&pairs, parts, &residues, 98);
+                    let (_, tasks) =
+                        fp_small_staged_sweep::<7, Ordinary>(&pairs, parts, &residues, 98);
                     assert_eq!(tasks, 2);
                     let held = rayon::broadcast(|_| {
                         (prime_gemm_scratch_bytes(), retained_thread_scratch_bytes())
@@ -4899,9 +4965,11 @@ mod tests {
 
     #[test]
     #[cfg(feature = "simd")]
-    fn medium_prime_inv_table_concurrent_first_use_leaks_one_table() {
+    fn medium_prime_inverses_build_once_under_concurrent_first_use() {
+        use crate::field::resources::{take_table_observations, TableKind};
         use std::sync::{Arc, Barrier};
 
+        // No other test requests this prime.
         const P: u64 = 65_497;
         const THREADS: usize = 12;
         let start = Arc::new(Barrier::new(THREADS));
@@ -4909,18 +4977,26 @@ mod tests {
             .map(|_| {
                 let start = Arc::clone(&start);
                 std::thread::spawn(move || {
+                    take_table_observations();
                     start.wait();
-                    build_medium_prime_inv_table(P)
+                    let table = medium_prime_inverses::<P, crate::field::resources::Ordinary>()
+                        .expect("ordinary admits the table");
+                    (table, take_table_observations()[TableKind::MediumInverse])
                 })
             })
             .collect();
-        let tables: Vec<_> = handles
+        let results: Vec<_> = handles
             .into_iter()
             .map(|handle| handle.join().expect("inverse-table builder panicked"))
             .collect();
 
-        assert!(tables.iter().all(|table| std::ptr::eq(*table, tables[0])));
-        assert_eq!(medium_prime_inv_table_leak_count(P), 1);
+        let table = results[0].0;
+        assert!(results.iter().all(|(t, _)| std::ptr::eq(*t, table)));
+        assert_eq!(results.iter().map(|(_, c)| c.build).sum::<usize>(), 1);
+        assert!(results.iter().all(|(_, c)| c.published == 1 && c.lock == 0));
+        for v in 1..P {
+            assert_eq!(u64::from(table[v as usize]) * v % P, 1);
+        }
     }
 
     #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -4951,7 +5027,7 @@ mod tests {
                 ));
                 assert_eq!(packed_product, native_product.as_data_slice());
             }
-            let route = prime_gemm_route::<P>(m, k, n);
+            let route = reference::prime_gemm_route::<Fp<P>>(Routes::AUTOMATIC, m, k, n);
             let capability = Fp::<P>::gemm_capability(crate::reference::Routes::AUTOMATIC, m, k, n);
             use crate::field::matrix::observe_gemm;
             use crate::reference::{self, BytePrimeKernel, Routes};
@@ -4962,7 +5038,7 @@ mod tests {
             assert_eq!(observed.byte_register_block, Some(true));
             assert_eq!(observed.prime_route(), None);
             assert_eq!(
-                reference::prime_gemm_route::<P>(block, m, k, n),
+                reference::prime_gemm_route::<Fp<P>>(block, m, k, n),
                 PrimeGemmRoute::Deferred
             );
             let forced_capability = Fp::<P>::gemm_capability(block, m, k, n);
@@ -5268,7 +5344,7 @@ mod tests {
             };
             let dot = medium_matvec_redc(1);
             let mut out = vec![Fp::new(0); m];
-            packed.matvec_impl::<false>(&x, &mut out, PackedMatvecRoute::PerRow);
+            packed.matvec_impl::<false, _>(&x, &mut out, PackedMatvecRoute::PerRow);
             assert_eq!(out, vec![dot; m], "one-shot m={m}");
             let handle: &dyn PackedMatvec<Fp<257>> = &packed;
             handle.matvec(&x, &mut out);
@@ -5299,7 +5375,7 @@ mod tests {
                         let a: Vec<Fp<P>> = vec![Fp::<P>::new(0); m * k];
                         let bt: Vec<Fp<P>> = vec![Fp::<P>::new(0); n * k];
                         let mut out = vec![Fp::<P>::new(0); m * n];
-                        let used = fp_small_try_gemm_classical::<P>(
+                        let used = fp_small_try_gemm_classical::<P, _>(
                             crate::reference::Routes::AUTOMATIC,
                             &a,
                             &bt,
@@ -5327,7 +5403,7 @@ mod tests {
                         }
                     }
                     let mut out_simd = vec![Fp::<P>::new(0); m * n];
-                    let used = fp_small_try_gemm_classical::<P>(
+                    let used = fp_small_try_gemm_classical::<P, _>(
                         crate::reference::Routes::AUTOMATIC,
                         &a,
                         &bt,
@@ -5352,7 +5428,7 @@ mod tests {
                     // part to exercise the scratch reuse path.
                     let mut part = Default::default();
                     let mut out_simd2 = vec![Fp::<P>::new(0); m * n];
-                    let _ = fp_small_try_gemm_classical::<P>(
+                    let _ = fp_small_try_gemm_classical::<P, _>(
                         crate::reference::Routes::AUTOMATIC,
                         &a,
                         &bt,
@@ -5360,7 +5436,7 @@ mod tests {
                         &mut out_simd2,
                         Some(&mut part),
                     );
-                    let used2 = fp_small_try_gemm_classical::<P>(
+                    let used2 = fp_small_try_gemm_classical::<P, _>(
                         crate::reference::Routes::AUTOMATIC,
                         &a,
                         &bt,
@@ -5414,7 +5490,7 @@ mod tests {
                 let a: Vec<Fp<251>> = vec![Fp::<251>::new(0); m * k];
                 let bt: Vec<Fp<251>> = vec![Fp::<251>::new(0); n * k];
                 let mut out = vec![Fp::<251>::new(0); m * n];
-                let used = fp_small_try_gemm_classical::<251>(crate::reference::Routes::AUTOMATIC,&a, &bt,(m, k, n), &mut out, None);
+                let used = fp_small_try_gemm_classical::<251, _>(crate::reference::Routes::AUTOMATIC,&a, &bt,(m, k, n), &mut out, None);
                 proptest::prop_assert!(!used);
                 return Ok(());
             }
@@ -5442,7 +5518,7 @@ mod tests {
                 }
             };
             let accelerated = |out: &mut [Fp<251>]| {
-                assert!(fp_small_try_gemm_classical::<251>(crate::reference::Routes::AUTOMATIC,&a, &bt,(m, k, n), out, None));
+                assert!(fp_small_try_gemm_classical::<251, _>(crate::reference::Routes::AUTOMATIC,&a, &bt,(m, k, n), out, None));
             };
             let mut implementations: Vec<Implementation<Fill<'_>>> =
                 vec![Implementation::new("Fp<251> dot-product loop", &reference)];
@@ -5500,7 +5576,7 @@ mod tests {
             };
             // A zero dimension leaves the pack free to decline; the rows it
             // accepts hold the empty sum.
-            let accelerated = |y: &mut [Fp<251>]| match fp_try_prepack_matvec::<251>(&a, m, k) {
+            let accelerated = |y: &mut [Fp<251>]| match fp_try_prepack_matvec::<251, _>(&a, m, k) {
                 Some(packed) => packed.matvec(&x, y),
                 None => assert!(m == 0 || k == 0, "declined a {m} x {k} matrix"),
             };
@@ -5621,7 +5697,7 @@ mod tests {
                 let mut scratch_a = Vec::<u16>::new();
                 let mut scratch_b = Vec::<u16>::new();
                 let got_dot =
-                    fp_medium_try_dot_product::<P>(&a, &b, &mut scratch_a, &mut scratch_b);
+                    fp_medium_try_dot_product::<P, _>(&a, &b, &mut scratch_a, &mut scratch_b);
                 if let Some(got_dot) = got_dot {
                     let mut expected = Fp::<P>::new(0);
                     for i in 0..len {
