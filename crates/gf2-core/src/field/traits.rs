@@ -78,6 +78,10 @@ pub trait FiniteField:
     /// field and one [`resource_policy`](Self::resource_policy). `false`, the
     /// default, claims nothing. The answer must not read the shared context,
     /// so that a policy scan over a common handle stays a pointer comparison.
+    ///
+    /// A carrier that overrides this promises that its `+`, `-` and `*`, with
+    /// their assigning forms, panic for operands of different fields whatever
+    /// their values, zeros included.
     #[doc(hidden)]
     #[inline(always)]
     fn shares_handle(&self, _other: &Self) -> bool {
@@ -423,23 +427,25 @@ pub trait FiniteField:
         false
     }
 
-    /// Solves `a · x = b` as [`try_triangular_leaf`](Self::try_triangular_leaf)
-    /// does with a stored diagonal, at any order: diagonal blocks of order at
-    /// most `leaf` by substitution and the rest by packed products. Returning
-    /// `false` leaves `b` untouched. A field that chooses its parameters at
-    /// run time declines, before it reads a table, unless every entry the
-    /// solve reads belongs to one field under one policy. The caller therefore
-    /// needs no policy scan. The default declines.
+    /// Applies `op` to `b` with the triangle of `a` that `UPPER` selects,
+    /// stored diagonal included: directly on the diagonal blocks that `blocks`
+    /// leaves whole, and by packed products elsewhere. Returning `false` leaves `b`
+    /// untouched. A field that chooses its parameters at run time declines,
+    /// before it reads a table, unless every entry the operation reads belongs
+    /// to one field under one policy and one scalar request. The caller therefore needs no policy
+    /// scan. The default declines. `scratch` is as in
+    /// [`try_simd_schur_update`](Self::try_simd_schur_update).
     #[doc(hidden)]
     #[cfg(not(verify_lean))]
     #[inline]
-    fn try_packed_solve<const UPPER: bool>(
+    fn try_packed_triangular<const UPPER: bool>(
+        op: crate::field::triangular::TriangularOp,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
-        leaf: usize,
+        blocks: crate::field::triangular::TriangularBlocks,
     ) -> bool {
-        let _ = (a, b, scratch, leaf);
+        let _ = (op, a, b, scratch, blocks);
         false
     }
 

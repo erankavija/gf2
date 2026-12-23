@@ -4,9 +4,10 @@
 //! [`crate::field::matrix`]. A dimension at or below the active
 //! `triangular.base_case_max_dim()` takes the field's triangular-leaf hook,
 //! or a direct loop where the field declines. Quartic binary byte solves
-//! size the default leaf from the private caches and byte kernel width. With one
-//! right-hand side over a runtime binary field, the default loop is direct at
-//! every dimension. An installed base size overrides both. The blocked solves
+//! size the default leaf from the private caches and byte kernel width. Over a
+//! runtime binary field, operands within the private cache take a direct loop of
+//! word sums at every dimension, and byte operands with enough columns run on one
+//! packed copy. An installed base size overrides these defaults. The blocked solves
 //! [`trsm_upper_blocked`] and [`trsm_lower_blocked`] follow
 //! `@/citation/Higham2002` §14.1.
 //!
@@ -23,7 +24,7 @@ use crate::field::matrix::{
 use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
 use crate::field::panel_gemm::WorkspacePart;
 use crate::field::resources::{
-    assert_one_field, mixed_witness, one_handle, rebind_all, PolicyWitness, ResourcePolicy,
+    assert_one_field, mixed_operands, one_handle, rebind_all, ResourcePolicy, StoredEntries,
 };
 use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
@@ -73,6 +74,16 @@ std::thread_local! {
     // Restored by field::matrix::observation_cells.
     pub(crate) static LAST_EFFECTIVE_TRIANGULAR_ROUTE: std::cell::Cell<Option<(usize, TriangularRoute)>> =
         const { std::cell::Cell::new(None) };
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static PACKED_TRIANGULAR_RUNS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Takes the number of triangular operations the calling thread has run on
+/// packed rows since the last call. An equal result does not show that route.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_packed_triangular_runs() -> usize {
+    PACKED_TRIANGULAR_RUNS.take()
 }
 
 /// Clears the calling thread's test-support observation of the last blocked
@@ -114,9 +125,10 @@ pub enum TriangularRoute {
 /// dimensions recurse. The conservative default is
 /// `TRI_BASE_MAX_DIM_DEFAULT`. Quartic binary solves with a byte kernel resolve
 /// their default leaf from the matrix shape and host caches at the solve entry.
-/// A solve or product with one right-hand side over a runtime binary field of
-/// one-word elements is direct at every dimension unless an installed profile
-/// sets the field.
+/// Over a runtime binary field of one-word elements, a solve or product is
+/// direct at every dimension with one right-hand side, and with several while
+/// both operands fit the private cache and no byte kernel applies. An installed
+/// profile that sets the field restores the comparison.
 #[must_use]
 pub fn triangular_route(m: usize) -> TriangularRoute {
     triangular_route_resolved(tuning::active().triangular().base_case_max_dim(), m)
@@ -179,6 +191,44 @@ pub fn last_effective_triangular_route() -> Option<(usize, TriangularRoute)> {
     LAST_EFFECTIVE_TRIANGULAR_ROUTE.get()
 }
 
+/// In-place operation on the rows of `b` with a triangle `a`.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TriangularOp {
+    /// `b ← a⁻¹ · b`.
+    Solve,
+    /// `b ← a · b`.
+    Multiply,
+    /// `b ← a · b` for a unit lower triangular `b`. Only the entries below its
+    /// diagonal are read.
+    MultiplyUnitLower,
+}
+
+/// The orders at which a packed operation divides its triangle.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct TriangularBlocks {
+    /// Largest order of a direct loop.
+    pub leaf: usize,
+    /// Order of the diagonal blocks split off one by one before the halving
+    /// starts, or 0 for halving alone.
+    pub panel: usize,
+}
+
+impl TriangularBlocks {
+    /// Whether a triangle of order `m` is divided by panels.
+    #[inline]
+    pub(crate) fn splits_panels(self, m: usize) -> bool {
+        self.panel != 0 && m > self.panel
+    }
+
+    /// Whether a triangle of order `m` runs without updates.
+    #[inline]
+    pub(crate) fn is_direct(self, m: usize) -> bool {
+        m <= self.leaf.max(1) && !self.splits_panels(m)
+    }
+}
+
 // Only public entries need resolution. PLE and the recursive kernels
 // already share one policy across all of their subproblems.
 #[derive(Clone, Copy)]
@@ -199,25 +249,6 @@ impl Part {
         }
     }
 
-    fn entries<'a, F: FiniteField>(self, a: &'a MatView<'_, F>) -> impl Iterator<Item = &'a F> {
-        (0..a.rows()).flat_map(move |i| &a.row_slice(i)[self.columns(i, a.cols())])
-    }
-
-    /// Whether every entry shares the handle of `first`, compared per row run.
-    #[inline]
-    fn one_handle<F: FiniteField>(self, a: &MatView<'_, F>, first: &F) -> bool {
-        // One loop per shape keeps the choice out of the rows.
-        match self {
-            Self::Upper => (0..a.rows()).all(|i| one_handle(first, &a.row_slice(i)[i..])),
-            Self::Lower => (0..a.rows()).all(|i| one_handle(first, &a.row_slice(i)[..i + 1])),
-            Self::StrictLower => (0..a.rows()).all(|i| one_handle(first, &a.row_slice(i)[..i])),
-            Self::Full if a.cols() == 1 => {
-                (0..a.rows()).all(|i| first.shares_handle(&a.row_slice(i)[0]))
-            }
-            Self::Full => (0..a.rows()).all(|i| one_handle(first, a.row_slice(i))),
-        }
-    }
-
     fn rebind<F: FiniteField>(self, a: &mut MatViewMut<'_, F>, witness: &F) {
         for i in 0..a.rows() {
             let cols = self.columns(i, a.cols());
@@ -228,7 +259,7 @@ impl Part {
     #[inline]
     fn resolve<F: FiniteField>(self, a: &mut MatViewMut<'_, F>) {
         if F::zero_hint().is_none() && a.rows() == a.cols() {
-            if let Some(w) = mixed_parts([(self, &a.as_view())]).cloned() {
+            if let Some(w) = mixed_operands([(self, &a.as_view())]).cloned() {
                 self.rebind(a, &w);
             }
         }
@@ -251,7 +282,7 @@ impl Part {
         {
             return run(a, b);
         }
-        let w = mixed_parts([(self, &a), (rhs, &b.as_view())]).cloned();
+        let w = mixed_operands([(self, &a), (rhs, &b.as_view())]).cloned();
         if matches!(rhs, Part::StrictLower)
             && triangular_route(a.rows()) == TriangularRoute::Recursive
         {
@@ -280,81 +311,142 @@ impl Part {
     }
 }
 
-/// [`mixed_witness`] over the entries of `parts` in order. Operands of one
-/// handle each are settled by their first entries.
-#[inline(always)]
-fn mixed_parts<'a, F: FiniteField, const N: usize>(
-    parts: [(Part, &'a MatView<'_, F>); N],
-) -> Option<&'a F> {
-    #[cold]
-    #[inline(never)]
-    fn scan<'a, F: FiniteField, const N: usize>(
-        parts: [(Part, &'a MatView<'_, F>); N],
-    ) -> Option<&'a F> {
-        mixed_witness(parts.into_iter().flat_map(|(part, a)| part.entries(a)))
+impl<'a, F: FiniteField> StoredEntries<'a, F> for (Part, &'a MatView<'_, F>) {
+    #[inline]
+    fn first(self) -> Option<&'a F> {
+        let (part, a) = self;
+        let row = usize::from(matches!(part, Part::StrictLower));
+        (row < a.rows() && a.cols() > 0).then(|| &a.row_slice(row)[0])
     }
 
-    let mut witness = PolicyWitness::new();
-    for (part, a) in parts {
-        let row = usize::from(matches!(part, Part::StrictLower));
-        if row >= a.rows() || a.cols() == 0 {
-            continue;
+    /// Compares row by row, with one loop per shape to keep the choice out of
+    /// the rows.
+    #[inline]
+    fn share_handle(self, first: &F) -> bool {
+        let (part, a) = self;
+        let mut rows = 0..a.rows();
+        match part {
+            Part::Upper => rows.all(|i| one_handle(first, &a.row_slice(i)[i..])),
+            Part::Lower => rows.all(|i| one_handle(first, &a.row_slice(i)[..i + 1])),
+            Part::StrictLower => rows.all(|i| one_handle(first, &a.row_slice(i)[..i])),
+            Part::Full if a.cols() == 1 => rows.all(|i| first.shares_handle(&a.row_slice(i)[0])),
+            Part::Full => rows.all(|i| one_handle(first, a.row_slice(i))),
         }
-        let first = &a.row_slice(row)[0];
-        if !part.one_handle(a, first) {
-            return scan(parts);
-        }
-        witness.push::<F>(first);
     }
-    witness.mixed()
+
+    fn entries(self) -> impl Iterator<Item = &'a F> {
+        let (part, a) = self;
+        (0..a.rows()).flat_map(move |i| &a.row_slice(i)[part.columns(i, a.cols())])
+    }
 }
 
-/// Runs `solve` on a contiguous copy of the only column of `b`, and stores the
-/// copy when `solve` returns true. Declines, leaving `b` as it was, unless the
-/// shapes fit and the field has table-free word sums, which compare the handles
-/// of their operands while reading them. Such a pass over all entries needs no
-/// policy scan, provided `solve` reads no table and declines entries of several
-/// handles. `admits` declines before any entry of `b` is read. An installed base
-/// size below the order declines as well, which leaves the recursion to it.
+/// Solves `a · x = b` for one entry on the handle of `a`, which settles both
+/// field and policy.
 #[inline]
-fn try_column<F: FiniteField>(
+fn try_solve_cell<F: FiniteField>(op: &str, a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) -> bool {
+    if F::zero_hint().is_some() || [a.rows(), a.cols(), b.rows(), b.cols()] != [1; 4] {
+        return false;
+    }
+    let (pivot, x) = (&a.row_slice(0)[0], &mut b.row_slice_mut(0)[0]);
+    if !pivot.shares_handle(x) {
+        return false;
+    }
+    if !pivot.is_one() {
+        let inv = pivot
+            .inv()
+            .unwrap_or_else(|| panic!("{op}: zero pivot at A[0, 0] = 0 — matrix is singular"));
+        *x *= &inv;
+    }
+    let base = trsm_base_max_dim(a, 1);
+    RecordObservations::triangular_route(base, triangular_route_resolved(base, 1));
+    true
+}
+
+/// Runs `op` on a copy of `b` that stores its columns one after another, `m`
+/// entries each, and stores the copy when `op` returns true. Declines, leaving
+/// `b` as it was, unless the shapes fit and the field has table-free word sums,
+/// which compare the handles of their operands while reading them. Such a pass
+/// over all entries needs no policy scan, provided `op` reads no table and
+/// declines entries of several handles. `admits` declines before any entry of
+/// `b` is read. An installed base size below the order or a forced update route
+/// declines as well, which leaves the recursion to it. So do several columns
+/// when both operands exceed the private cache, since the recursion reuses it by
+/// blocks and in parallel.
+///
+/// Under `Part::StrictLower`, `b` is unit lower triangular: the copy holds ones
+/// on its diagonal and above.
+#[inline]
+fn try_columns<F: FiniteField>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
+    part: Part,
     admits: impl FnOnce(&F) -> bool,
-    solve: impl FnOnce(&F, &mut [F]) -> bool,
+    op: impl FnOnce(&F, &mut [F]) -> bool,
 ) -> bool {
-    let m = a.rows();
-    if F::zero_hint().is_some() || b.cols() != 1 || m == 0 || a.cols() != m || b.rows() != m {
+    let (m, n) = (a.rows(), b.cols());
+    if F::zero_hint().is_some() || m == 0 || n == 0 || a.cols() != m || b.rows() != m {
+        return false;
+    }
+    let unit_lower = matches!(part, Part::StrictLower);
+    if unit_lower && (n != m || m == 1) {
         return false;
     }
     let first = &a.row_slice(0)[0];
     if !first.product_resolves_policy() || !admits(first) {
         return false;
     }
+    let bytes = m
+        .saturating_mul(m.saturating_add(n))
+        .saturating_mul(size_of::<F>());
+    if n > 1 && bytes > tuning::host_caches().l2 {
+        return false;
+    }
     let section = tuning::active();
-    if m > section.triangular().base_case_max_dim() && section.has_triangular_base_override() {
+    let base = section.triangular().base_case_max_dim();
+    if m > base && section.has_triangular_base_override()
+        || update_route_is_forced(
+            first,
+            m,
+            TriangularBlocks {
+                leaf: base,
+                panel: 0,
+            },
+        )
+    {
         return false;
     }
     super::ple::EliminationWorkspace::<F>::with(|w, _| {
-        let x = w.block.scratch_cells(1, m);
-        x.extend((0..m).map(|i| b.as_view().row_slice(i)[0].clone()));
-        let solved = solve(first, x);
-        if solved {
-            for (i, x) in x.iter_mut().enumerate() {
-                std::mem::swap(&mut b.row_slice_mut(i)[0], x);
+        let x = w.block.scratch_cells(n, m);
+        let view = b.as_view();
+        if unit_lower {
+            let one = view.row_slice(1)[0].one_like();
+            for j in 0..n {
+                x.extend((0..=j).map(|_| one.clone()));
+                x.extend((j + 1..m).map(|i| view.row_slice(i)[j].clone()));
+            }
+        } else {
+            for j in 0..n {
+                x.extend((0..m).map(|i| view.row_slice(i)[j].clone()));
             }
         }
-        solved
+        let done = op(first, x);
+        if done {
+            for (j, column) in x.chunks_exact_mut(m).enumerate() {
+                for (i, x) in column.iter_mut().enumerate() {
+                    std::mem::swap(&mut b.row_slice_mut(i)[j], x);
+                }
+            }
+        }
+        done
     })
 }
 
-/// Solves for one right-hand side with one word sum per row, as
-/// [`try_column`] describes.
-fn try_solve_column<F: FiniteField, const UPPER: bool>(
+/// Solves with one word sum per entry of `b`, as [`try_columns`] describes.
+fn try_solve_columns<F: FiniteField, const UPPER: bool>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
 ) -> bool {
-    let m = a.rows();
+    let (m, n) = (a.rows(), b.cols());
     // An inverse under Prepare reads a table. Later pivots share the handle of
     // the first, or the solve declines.
     let table_free = |first: &F| {
@@ -363,88 +455,223 @@ fn try_solve_column<F: FiniteField, const UPPER: bool>(
     };
     // The sums compare the field of `a` with that of `b` from order two.
     let solved = m > 1
-        && try_column(a, b, table_free, |first, x| {
+        && try_columns(a, b, Part::Full, table_free, |first, x| {
             (0..m).all(|step| {
                 let i = if UPPER { m - 1 - step } else { step };
                 let known = if UPPER { i + 1..m } else { 0..i };
                 let row = a.row_slice(i);
                 let pivot = &row[i];
-                if !(first.shares_handle(pivot) && x[0].shares_handle(&x[i])) {
+                if !first.shares_handle(pivot) {
                     return false;
                 }
-                if step > 0 {
-                    let (row, known) = (&row[known.clone()], &x[known]);
-                    let Some(sum) = F::try_one_policy_dot_product(first, &x[0], row, known) else {
+                let inv = if pivot.is_one() {
+                    None
+                } else if let Some(inv) = pivot.inv() {
+                    Some(inv)
+                } else {
+                    return false;
+                };
+                let row = &row[known.clone()];
+                x.chunks_exact_mut(m).all(|x| {
+                    if !x[0].shares_handle(&x[i]) {
                         return false;
-                    };
-                    x[i] -= &sum;
-                }
-                if !pivot.is_one() {
-                    let Some(inv) = pivot.inv() else {
-                        return false;
-                    };
-                    x[i] *= &inv;
-                }
-                true
+                    }
+                    if step > 0 {
+                        let known = &x[known.clone()];
+                        let Some(sum) = F::try_one_policy_dot_product(first, &x[0], row, known)
+                        else {
+                            return false;
+                        };
+                        x[i] -= &sum;
+                    }
+                    if let Some(inv) = &inv {
+                        x[i] *= inv;
+                    }
+                    true
+                })
             })
         });
     if solved {
-        RecordObservations::triangular_route(trsm_base_max_dim(a, 1), TriangularRoute::BaseCase);
+        RecordObservations::triangular_route(trsm_base_max_dim(a, n), TriangularRoute::BaseCase);
     }
     solved
 }
 
-/// Solves on packed right-hand sides, whose packing decides the policy, as
-/// [`FiniteField::try_packed_solve`] describes.
-#[cfg(not(verify_lean))]
-fn try_solve_packed<F: FiniteField, const UPPER: bool>(
-    a: &MatView<'_, F>,
-    b: &mut MatViewMut<'_, F>,
-) -> bool {
-    let (m, n) = (a.rows(), b.cols());
-    if F::zero_hint().is_some() || m == 0 || n == 0 || a.cols() != m || b.rows() != m {
-        return false;
-    }
-    if F::simd_ple_panel_lane(Some(&a.row_slice(0)[0])) != Some(super::PlePanelLane::Byte)
-        || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
-    {
-        return false;
-    }
-    let leaf = trsm_base_max_dim(a, n);
-    let solved = super::ple::EliminationWorkspace::<F>::with(|_, u| {
-        F::try_packed_solve::<UPPER>(a, b, Some(&mut *u.fields), leaf)
-    });
-    if solved {
-        RecordObservations::triangular_route(leaf, triangular_route_resolved(leaf, m));
-    }
-    solved
-}
-
-/// Multiplies one column with one word sum per row, as [`try_column`]
+/// Multiplies with one word sum per entry of `b`, as [`try_columns`]
 /// describes.
-fn try_multiply_column<F: FiniteField, const UPPER: bool>(
+fn try_multiply_columns<F: FiniteField, const UPPER: bool>(
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
+    part: Part,
 ) -> bool {
     let m = a.rows();
-    try_column(
+    let unit_lower = matches!(part, Part::StrictLower);
+    try_columns(
         a,
         b,
+        part,
         |_| true,
         |first, x| {
-            let right = x[0].clone();
-            (0..m).all(|step| {
-                let i = if UPPER { step } else { m - 1 - step };
-                let read = if UPPER { i..m } else { 0..i + 1 };
-                let row = &a.row_slice(i)[read.clone()];
-                match F::try_one_policy_dot_product(first, &right, row, &x[read]) {
-                    Some(sum) => x[i] = sum,
-                    None => return false,
-                }
-                true
+            x.chunks_exact_mut(m).enumerate().all(|(j, x)| {
+                let right = x[0].clone();
+                (0..m).all(|step| {
+                    let i = if UPPER { step } else { m - 1 - step };
+                    let read = match (UPPER, unit_lower) {
+                        // The entries above the unit diagonal are zero.
+                        (true, true) => i.max(j)..m,
+                        (true, false) => i..m,
+                        (false, _) => 0..i + 1,
+                    };
+                    let row = &a.row_slice(i)[read.clone()];
+                    match F::try_one_policy_dot_product(first, &right, row, &x[read]) {
+                        Some(sum) => x[i] = sum,
+                        None => return false,
+                    }
+                    true
+                })
             })
         },
     )
+}
+
+/// Whether an installed route takes the updates of a triangle of order `m`
+/// from the byte product. The byte-packed fields read no other route selector
+/// in an update, and only the recursion runs the forced kernel.
+fn update_route_is_forced<F: FiniteField>(sample: &F, m: usize, blocks: TriangularBlocks) -> bool {
+    !blocks.is_direct(m)
+        && tuning::active().gemm().skinny_output().route == tuning::SkinnyOutputRoute::ForceSkinny
+        && F::simd_ple_panel_lane(Some(sample)) == Some(super::PlePanelLane::Byte)
+}
+
+/// Runs `op` on packed rows of `b`. The passes over `a` and `b` decide the
+/// policy, as [`FiniteField::try_packed_triangular`] describes. Returns the
+/// route taken at the direct order of `blocks`.
+#[cfg(not(verify_lean))]
+fn try_packed<F: FiniteField, const UPPER: bool>(
+    op: TriangularOp,
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    blocks: TriangularBlocks,
+) -> Option<TriangularRoute> {
+    let (m, n) = (a.rows(), b.cols());
+    if F::zero_hint().is_some() || m == 0 || n == 0 || a.cols() != m || b.rows() != m {
+        return None;
+    }
+    if op == TriangularOp::MultiplyUnitLower && n != m
+        || F::simd_ple_panel_lane(Some(&a.row_slice(0)[0])) != Some(super::PlePanelLane::Byte)
+        || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
+        || update_route_is_forced(&a.row_slice(0)[0], m, blocks)
+    {
+        return None;
+    }
+    let ran = super::ple::EliminationWorkspace::<F>::with(|_, u| {
+        F::try_packed_triangular::<UPPER>(op, a, b, Some(&mut *u.fields), blocks)
+    });
+    #[cfg(any(test, feature = "test-support"))]
+    PACKED_TRIANGULAR_RUNS.set(PACKED_TRIANGULAR_RUNS.get() + usize::from(ran));
+    ran.then(|| triangular_route_resolved(blocks.leaf, m))
+}
+
+/// The routes of a runtime field that need no policy scan. One column takes the
+/// word sums, and several the packed rows where the field and volume admit them.
+fn try_solve_unscanned<F: FiniteField, const UPPER: bool>(
+    op: &str,
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+) -> bool {
+    if F::zero_hint().is_some() {
+        return false;
+    }
+    if try_solve_cell(op, a, b) || b.cols() == 1 && try_solve_columns::<F, UPPER>(a, b) {
+        return true;
+    }
+    #[cfg(not(verify_lean))]
+    {
+        let leaf = trsm_base_max_dim(a, b.cols());
+        if let Some(route) = try_packed::<F, UPPER>(
+            TriangularOp::Solve,
+            a,
+            b,
+            TriangularBlocks { leaf, panel: 0 },
+        ) {
+            RecordObservations::triangular_route(leaf, route);
+            return true;
+        }
+    }
+    b.cols() > 1 && try_solve_columns::<F, UPPER>(a, b)
+}
+
+/// [`try_solve_unscanned`] for a blocked solve. Only the packed rows follow a
+/// block size below the order.
+fn try_blocked_unscanned<F: FiniteField, const UPPER: bool>(
+    op: &str,
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    block_size: usize,
+) -> bool {
+    if F::zero_hint().is_some() {
+        return false;
+    }
+    if block_size == 0 || a.rows() <= block_size {
+        let solved = try_solve_unscanned::<F, UPPER>(op, a, b);
+        if solved {
+            RecordObservations::trsm_panel_rows(block_size);
+        }
+        return solved;
+    }
+    #[cfg(not(verify_lean))]
+    {
+        let leaf = trsm_base_max_dim(a, b.cols());
+        let blocks = TriangularBlocks {
+            leaf,
+            panel: block_size,
+        };
+        if let Some(route) = try_packed::<F, UPPER>(TriangularOp::Solve, a, b, blocks) {
+            RecordObservations::trsm_panel_rows(block_size);
+            RecordObservations::triangular_route(leaf, route);
+            return true;
+        }
+    }
+    false
+}
+
+/// [`try_solve_unscanned`] for a product with the entries `part` of `b`.
+/// Returns the route taken at the direct order `leaf`.
+fn try_multiply_unscanned<F: FiniteField, const UPPER: bool>(
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+    part: Part,
+    leaf: usize,
+) -> Option<TriangularRoute> {
+    if F::zero_hint().is_some() {
+        return None;
+    }
+    let columns = |b: &mut MatViewMut<'_, F>| {
+        try_multiply_columns::<F, UPPER>(a, b, part).then_some(TriangularRoute::BaseCase)
+    };
+    if b.cols() == 1 {
+        if let Some(route) = columns(b) {
+            return Some(route);
+        }
+    }
+    #[cfg(not(verify_lean))]
+    {
+        let op = if matches!(part, Part::StrictLower) {
+            TriangularOp::MultiplyUnitLower
+        } else {
+            TriangularOp::Multiply
+        };
+        if let Some(route) = try_packed::<F, UPPER>(op, a, b, TriangularBlocks { leaf, panel: 0 }) {
+            return Some(route);
+        }
+    }
+    #[cfg(verify_lean)]
+    let _ = leaf;
+    if b.cols() > 1 {
+        columns(b)
+    } else {
+        None
+    }
 }
 
 /// `dst[row] -= a[k, i] · src`. Each clone of a runtime element counts a
@@ -497,11 +724,7 @@ pub(crate) fn trsm_upper_dispatch<F: FiniteField>(
     a: MatView<'_, F>,
     mut b: MatViewMut<'_, F>,
 ) {
-    if try_solve_column::<F, true>(&a, &mut b) {
-        return;
-    }
-    #[cfg(not(verify_lean))]
-    if try_solve_packed::<F, true>(&a, &mut b) {
+    if try_solve_unscanned::<F, true>("trsm_upper", &a, &mut b) {
         return;
     }
     Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
@@ -564,11 +787,7 @@ pub(crate) fn trsm_lower_dispatch<F: FiniteField>(
     a: MatView<'_, F>,
     mut b: MatViewMut<'_, F>,
 ) {
-    if try_solve_column::<F, false>(&a, &mut b) {
-        return;
-    }
-    #[cfg(not(verify_lean))]
-    if try_solve_packed::<F, false>(&a, &mut b) {
+    if try_solve_unscanned::<F, false>("trsm_lower", &a, &mut b) {
         return;
     }
     Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
@@ -678,9 +897,12 @@ pub fn trsm_upper_blocked<F: FiniteField>(
 pub(crate) fn trsm_upper_blocked_dispatch<F: FiniteField>(
     choice: Routes,
     a: MatView<'_, F>,
-    b: MatViewMut<'_, F>,
+    mut b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
+    if try_blocked_unscanned::<F, true>("trsm_upper", &a, &mut b, block_size) {
+        return;
+    }
     Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
         super::ple::EliminationWorkspace::<F>::with(|_, u| {
             trsm_upper_blocked_with_policy::<F, RecordObservations>(
@@ -744,9 +966,12 @@ pub fn trsm_lower_blocked<F: FiniteField>(
 pub(crate) fn trsm_lower_blocked_dispatch<F: FiniteField>(
     choice: Routes,
     a: MatView<'_, F>,
-    b: MatViewMut<'_, F>,
+    mut b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
+    if try_blocked_unscanned::<F, false>("trsm_lower", &a, &mut b, block_size) {
+        return;
+    }
     Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
         super::ple::EliminationWorkspace::<F>::with(|_, u| {
             trsm_lower_blocked_with_policy::<F, RecordObservations>(
@@ -830,9 +1055,8 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
         b.rows()
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
-    let route = if try_multiply_column::<F, true>(&a, &mut b) {
-        TriangularRoute::BaseCase
-    } else {
+    let unscanned = try_multiply_unscanned::<F, true>(&a, &mut b, Part::Full, base_case_max_dim);
+    let route = unscanned.unwrap_or_else(|| {
         let route = triangular_route_resolved(base_case_max_dim, a.rows());
         Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
             super::ple::EliminationWorkspace::<F>::with(|_, u| {
@@ -840,7 +1064,7 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
             });
         });
         route
-    };
+    });
     RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
@@ -876,9 +1100,8 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
         b.rows()
     );
     let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
-    let route = if try_multiply_column::<F, false>(&a, &mut b) {
-        TriangularRoute::BaseCase
-    } else {
+    let unscanned = try_multiply_unscanned::<F, false>(&a, &mut b, Part::Full, base_case_max_dim);
+    let route = unscanned.unwrap_or_else(|| {
         let route = triangular_route_resolved(base_case_max_dim, a.rows());
         Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
             super::ple::EliminationWorkspace::<F>::with(|_, u| {
@@ -886,7 +1109,7 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
             });
         });
         route
-    };
+    });
     RecordObservations::triangular_route(base_case_max_dim, route);
 }
 
@@ -1017,7 +1240,12 @@ pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
 /// trtrm(l_compressed.submat_mut(.., ..), u.submat(.., ..));
 /// assert_eq!(l_compressed, expected);
 /// ```
-pub fn trtrm<F: FiniteField>(l: MatViewMut<'_, F>, u: MatView<'_, F>) {
+pub fn trtrm<F: FiniteField>(mut l: MatViewMut<'_, F>, u: MatView<'_, F>) {
+    let leaf = tuning::active().triangular().base_case_max_dim();
+    if let Some(route) = try_multiply_unscanned::<F, true>(&u, &mut l, Part::StrictLower, leaf) {
+        RecordObservations::triangular_route(leaf, route);
+        return;
+    }
     Part::Upper.with_rhs(u, l, Part::StrictLower, |u, l| {
         super::ple::EliminationWorkspace::<F>::with(|_, updates| {
             trtrm_with_workspace(Routes::AUTOMATIC, l, u, Some(updates))
@@ -1252,8 +1480,14 @@ pub(super) fn trsm_lower_base<F: FiniteField>(
         let src = src.row_slice(i);
         if let Some(pivot) = runtime_unit {
             // Scaling would have checked the row against the pivot's field.
+            // From order two on, `subtract_multiple` meets every entry of the
+            // row with an entry of column 0 of `a`: row 0 as a factor, and a
+            // later row as the minuend of a product with row 0. A carrier with
+            // handles compares fields there even for zeros, as `shares_handle`
+            // requires, so the row lies in one field and its first entry
+            // settles the pivot. Other carriers promise no such comparison.
             match src {
-                [x] if pivot.shares_handle(x) => {}
+                [x, rest @ ..] if (m > 1 || rest.is_empty()) && pivot.shares_handle(x) => {}
                 _ => assert_one_field(pivot, src),
             }
         }
@@ -1901,6 +2135,7 @@ mod tests {
         take_table_observations,
         ResourcePolicy::{Prepare, Prohibit},
     };
+    use crate::field::runtime_prime::RuntimePrime;
     use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
     use crate::gf2m::{Gf2mElement, Gf2mField, Gf2mWide, Poly11b};
     use crate::gfp::Fp;
@@ -2035,7 +2270,7 @@ mod tests {
         [a, fill(n, cols, 5)]
     }
 
-    /// One right-hand side takes word sums, two take the blocked recursion.
+    /// One column copies nothing but itself, and two are stored one after the other.
     #[test]
     fn one_column_agrees_with_a_column_of_two() {
         use crate::field::resources::ResourcePolicy::Ordinary;
@@ -2111,6 +2346,114 @@ mod tests {
         }
     }
 
+    #[test]
+    fn solves_of_order_one_divide_by_the_pivot() {
+        use crate::field::resources::ResourcePolicy::Ordinary;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        for (m, p) in [(8, 0x11d), (16, 0x1100b)] {
+            for policy in [Prohibit, Ordinary, Prepare] {
+                let field = Gf2mField::new(m, p).with_resources(policy);
+                for solve in [trsm_lower, trsm_upper] {
+                    let run = |pivot: u64| {
+                        let a = FieldMatrix::new(1, 1, field.element(pivot));
+                        let mut b = FieldMatrix::new(1, 1, field.element(6));
+                        solve(a.submat(.., ..), b.submat_mut(.., ..));
+                        b.get(0, 0)
+                    };
+                    assert_eq!(run(1), field.element(6));
+                    assert_eq!(run(3) * field.element(3), field.element(6));
+                    assert!(catch_unwind(AssertUnwindSafe(|| run(0))).is_err());
+                }
+            }
+        }
+    }
+
+    /// `trtrm` reads the triangle of `u` and the entries of `l` below its
+    /// diagonal: one of those decides the policy or the field, others neither.
+    #[test]
+    fn unit_lower_products_resolve_the_entries_they_read() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        let (field, prohibited, _) = runtime_fields();
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(Prepare);
+        for n in [2, 9, 17, 33] {
+            let [u, l] = runtime_operands(&field, n, n, false);
+            let mut expected = l.clone();
+            trtrm(expected.submat_mut(.., ..), u.submat(.., ..));
+            for (i, j) in [
+                (1, 0),
+                (n - 1, 0),
+                (n - 1, n - 2),
+                (0, 0),
+                (0, n - 1),
+                (n - 1, n - 1),
+            ] {
+                let below = i > j;
+                let mut strict = l.clone();
+                strict.set(i, j, prohibited.element(l.get(i, j).value()));
+                take_table_observations();
+                trtrm(strict.submat_mut(.., ..), u.submat(.., ..));
+                let observed = take_table_observations();
+                assert_eq!(strict, expected, "{n}: {i} {j}");
+                if below {
+                    assert_eq!(observed, Default::default(), "{n}: {i} {j}");
+                }
+                let policy = if below { Prohibit } else { Prepare };
+                let carries = |v: &Gf2mElement| v.resource_policy() == policy;
+                assert!(strict.as_data_slice().iter().all(carries), "{n}: {i} {j}");
+
+                let mut other = l.clone();
+                other.set(i, j, foreign.element(3));
+                let run = || trtrm(other.submat_mut(.., ..), u.submat(.., ..));
+                assert_eq!(
+                    catch_unwind(AssertUnwindSafe(run)).is_err(),
+                    below,
+                    "{n}: {i} {j}"
+                );
+            }
+        }
+    }
+
+    /// The orders surround the direct leaf, the volume threshold of the packed
+    /// rows and a kernel strip. The expected entries come from the definition.
+    #[test]
+    fn unscanned_products_agree_with_the_definition() {
+        use crate::field::resources::ResourcePolicy::Ordinary;
+        for (m, p) in [(8, 0x11d), (16, 0x1002d)] {
+            for policy in [Prohibit, Ordinary, Prepare] {
+                let field = Gf2mField::new(m, p).with_resources(policy);
+                for n in [1, 2, 7, 8, 9, 16, 17, 33, 65] {
+                    for cols in [2, 9, n] {
+                        let [a, b] = runtime_operands(&field, n, cols, false);
+                        let sum = |upper: bool, right: &dyn Fn(usize, usize) -> Gf2mElement| {
+                            let entry = |at: usize| {
+                                let (i, j) = (at / cols, at % cols);
+                                let read = if upper { i..n } else { 0..i + 1 };
+                                read.fold(field.zero(), |sum, k| sum + a.get(i, k) * right(k, j))
+                            };
+                            FieldMatrix::from_row_major(n, cols, (0..n * cols).map(entry).collect())
+                        };
+                        let at = format!("degree {m}, {policy:?}, {n}x{cols}");
+                        for (upper, run) in [(true, trmm_upper as Run), (false, trmm_lower)] {
+                            let mut x = b.clone();
+                            run(a.submat(.., ..), x.submat_mut(.., ..));
+                            assert_eq!(x, sum(upper, &|k, j| b.get(k, j)), "{at} upper {upper}");
+                        }
+                        if cols == n {
+                            let unit_lower = |k: usize, j: usize| match k.cmp(&j) {
+                                std::cmp::Ordering::Less => field.zero(),
+                                std::cmp::Ordering::Equal => field.one(),
+                                std::cmp::Ordering::Greater => b.get(k, j),
+                            };
+                            let mut x = b.clone();
+                            trtrm(x.submat_mut(.., ..), a.submat(.., ..));
+                            assert_eq!(x, sum(true, &unit_lower), "{at} trtrm");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The scalar request turns the packed solve off. The orders surround the
     /// substitution leaf and its halvings, the widths a kernel strip.
     #[test]
@@ -2134,6 +2477,14 @@ mod tests {
                             let at = format!("{policy:?} {n}x{cols} upper {upper} unit {unit}");
                             let mut expected = b_scalar.clone();
                             run(a_scalar.submat(.., ..), expected.submat_mut(.., ..));
+                            // The definition, on the outer columns.
+                            for (i, j) in (0..n).flat_map(|i| [(i, 0), (i, cols - 1)]) {
+                                let read = if upper { i..n } else { 0..i + 1 };
+                                let row = read.fold(scalar.zero(), |sum, k| {
+                                    sum + a_scalar.get(i, k) * expected.get(k, j)
+                                });
+                                assert_eq!(row, b_scalar.get(i, j), "{at}: residual {i} {j}");
+                            }
                             // One entry on the handle of an equal field changes nothing.
                             for mixed in [false, true] {
                                 let mut x = b.clone();
@@ -2183,6 +2534,290 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Packed rows run exactly where the volume and the field admit them. One
+    /// column and a scalar request never take them.
+    #[test]
+    fn packed_rows_run_where_the_volume_admits_them() {
+        let field = Gf2mField::gf256();
+        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one()));
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
+        if std::is_x86_feature_detected!("avx2") {
+            assert_eq!(lane, Some(crate::field::PlePanelLane::Byte));
+        }
+        let expected = |packed: bool| usize::from(packed && lane.is_some());
+        for (n, cols, packed) in [
+            (8, 63, false),
+            (8, 64, true),
+            (15, 15, false),
+            (16, 16, true),
+            (17, 14, false),
+            (17, 15, true),
+            (64, 1, false),
+            (65, 1, false),
+            (64, 64, true),
+        ] {
+            for scalar in [false, true] {
+                let field = field.clone().with_scalar_dispatch(scalar);
+                let [a, b] = runtime_operands(&field, n, cols, false);
+                for (r, (_, run)) in RUNS.into_iter().enumerate() {
+                    take_packed_triangular_runs();
+                    run(a.submat(.., ..), b.clone().submat_mut(.., ..));
+                    let at = format!("run {r}, {n}x{cols}, scalar {scalar}");
+                    let runs = take_packed_triangular_runs();
+                    assert_eq!(runs, expected(packed && !scalar), "{at}");
+                }
+                if cols == n {
+                    trtrm(b.clone().submat_mut(.., ..), a.submat(.., ..));
+                    let runs = take_packed_triangular_runs();
+                    assert_eq!(runs, expected(packed && !scalar), "trtrm {n}, {scalar}");
+                }
+            }
+        }
+    }
+
+    /// A blocked solve packs once like the recursive one and still splits the
+    /// triangle at the given order, which takes a product below the leaf order.
+    #[test]
+    fn blocked_solves_run_packed_rows_in_the_given_blocks() {
+        use crate::gf2m::take_last_gf256_gemm_route;
+        let field = Gf2mField::gf256();
+        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
+        type Blocked = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>, usize);
+        let solves: [(Run, Blocked); 2] = [
+            (trsm_lower, trsm_lower_blocked),
+            (trsm_upper, trsm_upper_blocked),
+        ];
+        for (n, cols) in [(8, 256), (17, 64), (33, 65), (64, 64)] {
+            let [a, b] = runtime_operands(&field, n, cols, false);
+            for (solve, blocked) in solves {
+                let mut expected = b.clone();
+                solve(a.submat(.., ..), expected.submat_mut(.., ..));
+                for block in [0, 1, 4, 7, 16, n - 1, n, n + 1] {
+                    let mut x = b.clone();
+                    take_packed_triangular_runs();
+                    reset_last_effective_trsm_panel_rows();
+                    take_last_gf256_gemm_route();
+                    blocked(a.submat(.., ..), x.submat_mut(.., ..), block);
+                    let at = format!("{n}x{cols}, blocks of {block}");
+                    assert_eq!(x, expected, "{at}");
+                    assert_eq!(take_packed_triangular_runs(), usize::from(lane), "{at}");
+                    assert_eq!(last_effective_trsm_panel_rows(), Some(block), "{at}");
+                    if n == 8 && [0, 4, 8].contains(&block) {
+                        let product = take_last_gf256_gemm_route().is_some();
+                        assert_eq!(product, lane && block == 4, "{at}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The recursion would request them for each leaf and each update.
+    #[test]
+    fn a_packed_solve_requests_its_tables_once() {
+        use crate::field::resources::TableKind::ByteRegistry;
+        let field = Gf2mField::gf256();
+        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one()));
+        let [a, b] = runtime_operands(&field, 64, 64, true);
+        for solve in [trsm_lower, trsm_upper] {
+            take_table_observations();
+            solve(a.submat(.., ..), b.clone().submat_mut(.., ..));
+            if lane.is_some() {
+                assert_eq!(take_table_observations()[ByteRegistry].published, 1);
+            }
+        }
+    }
+
+    /// A runtime carrier whose product skips the field comparison on a zero,
+    /// which [`FiniteField`] does not rule out.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    struct ZeroSkipping(RuntimePrime);
+
+    macro_rules! zero_skipping_op {
+        ($($trait:ident $method:ident |$a:ident, $b:ident| $body:expr;)*) => {$(
+            impl std::ops::$trait for ZeroSkipping {
+                type Output = Self;
+                fn $method(self, rhs: Self) -> Self {
+                    let ($a, $b) = (self.0, rhs.0);
+                    Self($body)
+                }
+            }
+            impl std::ops::$trait<&Self> for ZeroSkipping {
+                type Output = Self;
+                fn $method(self, rhs: &Self) -> Self {
+                    std::ops::$trait::$method(self, *rhs)
+                }
+            }
+        )*};
+    }
+    zero_skipping_op! {
+        Add add |a, b| a + b;
+        Sub sub |a, b| a - b;
+        Mul mul |a, b| if a.is_zero() || b.is_zero() { a.zero_like() } else { a * b };
+        Div div |a, b| a / b;
+    }
+
+    impl std::ops::Neg for ZeroSkipping {
+        type Output = Self;
+        fn neg(self) -> Self {
+            Self(-self.0)
+        }
+    }
+    impl std::ops::AddAssign for ZeroSkipping {
+        fn add_assign(&mut self, rhs: Self) {
+            *self = *self + rhs;
+        }
+    }
+    impl std::ops::AddAssign<&Self> for ZeroSkipping {
+        fn add_assign(&mut self, rhs: &Self) {
+            *self = *self + rhs;
+        }
+    }
+    impl std::ops::SubAssign<&Self> for ZeroSkipping {
+        fn sub_assign(&mut self, rhs: &Self) {
+            *self = *self - rhs;
+        }
+    }
+    impl std::ops::MulAssign<&Self> for ZeroSkipping {
+        fn mul_assign(&mut self, rhs: &Self) {
+            *self = *self * rhs;
+        }
+    }
+
+    impl FiniteField for ZeroSkipping {
+        type Characteristic = u64;
+        type Wide = Self;
+
+        fn characteristic(&self) -> u64 {
+            self.0.characteristic()
+        }
+        fn extension_degree(&self) -> usize {
+            1
+        }
+        fn is_zero(&self) -> bool {
+            self.0.is_zero()
+        }
+        fn is_one(&self) -> bool {
+            self.0.is_one()
+        }
+        fn inv(&self) -> Option<Self> {
+            self.0.inv().map(Self)
+        }
+        fn zero_like(&self) -> Self {
+            Self(self.0.zero_like())
+        }
+        fn one_like(&self) -> Self {
+            Self(self.0.one_like())
+        }
+        fn to_wide(&self) -> Self {
+            *self
+        }
+        fn mul_to_wide(&self, rhs: &Self) -> Self {
+            *self * rhs
+        }
+        fn reduce_wide(wide: &Self) -> Self {
+            *wide
+        }
+        fn max_unreduced_additions() -> usize {
+            usize::MAX
+        }
+    }
+
+    /// The direct loop checks each row against its unit pivot. Each position of
+    /// a row holds a foreign entry, zero or not, or an entry on another handle
+    /// of the same field, with every factor below the diagonal zero or none.
+    #[test]
+    fn unit_pivots_settle_the_field_of_their_rows() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        fn check<F: FiniteField>(
+            name: &str,
+            widths: &[usize],
+            element: &dyn Fn(u64) -> F,
+            foreign: &dyn Fn(u64) -> F,
+            rebuilt: Option<&dyn Fn(u64) -> F>,
+        ) {
+            let solve = |a: &FieldMatrix<F>, b: &mut FieldMatrix<F>| {
+                let b = &mut b.submat_mut(.., ..);
+                trsm_lower_base(&a.submat(.., ..), b, None, UnitDiag::Stored);
+            };
+            let rejects = |a: &FieldMatrix<F>, b: &FieldMatrix<F>| {
+                let mut b = b.clone();
+                catch_unwind(AssertUnwindSafe(|| solve(a, &mut b))).is_err()
+            };
+            let value = |i: usize, j: usize| ((i * 7 + j * 5) % 11 + 1) as u64;
+            for n in [1, 2, 7, 8, 9] {
+                for (&cols, zeros) in widths.iter().flat_map(|c| [(c, false), (c, true)]) {
+                    let mut a = FieldMatrix::new(n, n, element(0));
+                    let mut b = FieldMatrix::new(n, cols, element(0));
+                    for i in 0..n {
+                        a.set(i, i, element(1));
+                        for j in (0..i).filter(|_| !zeros) {
+                            a.set(i, j, element(value(i, j)));
+                        }
+                        for j in 0..cols {
+                            b.set(i, j, element(value(i, j)));
+                        }
+                    }
+                    let mut expected = b.clone();
+                    solve(&a, &mut expected);
+                    let planted = if zeros { 0 } else { 3 };
+                    for i in 0..n {
+                        let at = format!("{name}, {n}x{cols}, zeros {zeros}, row {i}");
+                        let mut mixed = a.clone();
+                        mixed.set(i, i, foreign(1));
+                        assert!(rejects(&mixed, &b), "{at}: foreign pivot");
+                        if let Some(rebuilt) = rebuilt {
+                            mixed.set(i, i, rebuilt(1));
+                            let mut x = b.clone();
+                            solve(&mixed, &mut x);
+                            assert_eq!(x, expected, "{at}: rebuilt pivot");
+                        }
+                        for j in 0..cols {
+                            let mut mixed = b.clone();
+                            mixed.set(i, j, foreign(planted));
+                            assert!(rejects(&a, &mixed), "{at}: foreign entry {j}");
+                            if let Some(rebuilt) = rebuilt {
+                                mixed.set(i, j, rebuilt(value(i, j)));
+                                solve(&a, &mut mixed);
+                                assert_eq!(mixed, expected, "{at}: rebuilt entry {j}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let widths = [1, 63, 64, 65];
+        for (m, p, q) in [(8, 0x11d, 0x11b), (16, 0x1100b, 0x1002d)] {
+            let [field, foreign] = [p, q].map(|p| Gf2mField::new(m, p));
+            let strict = field.clone().with_resources(Prohibit);
+            check(
+                &format!("GF(2^{m})"),
+                &widths,
+                &|v| field.element(v),
+                &|v| foreign.element(v),
+                Some(&|v| strict.element(v)),
+            );
+        }
+        let prime = |p: u64| move |v: u64| RuntimePrime::new(p, v).unwrap();
+        check("runtime prime", &widths, &prime(13), &prime(17), None);
+        let skipping = |p: u64| move |v: u64| ZeroSkipping(prime(p)(v));
+        check("zero skipping", &widths, &skipping(13), &skipping(17), None);
+        let quotient = |c: u64| {
+            let modulus = [c, 0, 1].map(prime(13)).to_vec();
+            let modulus = crate::field::FieldPoly::new(modulus);
+            let field = crate::gfpn::QuotientField::new(prime(13)(0), modulus).unwrap();
+            move |v: u64| field.element(vec![prime(13)(v)]).unwrap()
+        };
+        check(
+            "quotient",
+            &[1, 9],
+            &quotient(2),
+            &quotient(5),
+            Some(&quotient(2)),
+        );
     }
 
     /// A unit pivot leaves its row unscaled, so only its field check can meet a

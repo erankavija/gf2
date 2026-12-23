@@ -264,29 +264,64 @@ pub(crate) fn mixed_witness<'a, F: FiniteField>(
     witness.mixed()
 }
 
-/// [`mixed_witness`] over the entries of `parts` in order, for operands
-/// stored contiguously. Operands of one handle each are settled by their
-/// first entries.
+/// Participating entries of one operand, stored as slices.
+pub(crate) trait StoredEntries<'a, F: FiniteField>: Copy {
+    fn first(self) -> Option<&'a F>;
+
+    /// Whether every entry shares the handle of `first`.
+    fn share_handle(self, first: &F) -> bool;
+
+    fn entries(self) -> impl Iterator<Item = &'a F>;
+}
+
+impl<'a, F: FiniteField> StoredEntries<'a, F> for &'a [F] {
+    #[inline]
+    fn first(self) -> Option<&'a F> {
+        <[F]>::first(self)
+    }
+
+    #[inline]
+    fn share_handle(self, first: &F) -> bool {
+        one_handle(first, self)
+    }
+
+    fn entries(self) -> impl Iterator<Item = &'a F> {
+        self.iter()
+    }
+}
+
+/// [`mixed_witness`] over the entries of `parts` in order. Operands of one
+/// handle each are settled by their first entries.
 #[inline(always)]
-pub(crate) fn mixed_slices<F: FiniteField, const N: usize>(parts: [&[F]; N]) -> Option<&F> {
+pub(crate) fn mixed_operands<'a, F: FiniteField, S: StoredEntries<'a, F>, const N: usize>(
+    parts: [S; N],
+) -> Option<&'a F> {
     #[cold]
     #[inline(never)]
-    fn scan<F: FiniteField, const N: usize>(parts: [&[F]; N]) -> Option<&F> {
-        mixed_witness(parts.into_iter().flatten())
+    fn scan<'a, F: FiniteField, S: StoredEntries<'a, F>, const N: usize>(
+        parts: [S; N],
+    ) -> Option<&'a F> {
+        mixed_witness(parts.into_iter().flat_map(S::entries))
     }
 
     if F::zero_hint().is_some() {
         return None;
     }
-    let uniform = |part: &&[F]| part.first().is_none_or(|first| one_handle(first, part));
+    let uniform = |part: &S| part.first().is_none_or(|first| part.share_handle(first));
     if parts.iter().all(uniform) {
         let mut witness = PolicyWitness::new();
-        for first in parts.into_iter().filter_map(<[F]>::first) {
+        for first in parts.into_iter().filter_map(S::first) {
             witness.push::<F>(first);
         }
         return witness.mixed();
     }
     scan(parts)
+}
+
+/// [`mixed_operands`] of operands stored contiguously.
+#[inline(always)]
+pub(crate) fn mixed_slices<F: FiniteField, const N: usize>(parts: [&[F]; N]) -> Option<&F> {
+    mixed_operands(parts)
 }
 
 /// Whether every entry shares the handle of `first`. Comparing whole blocks

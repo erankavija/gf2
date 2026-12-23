@@ -1107,17 +1107,20 @@ fn a_stricter_entry_on_a_stored_diagonal_decides_an_update() {
 }
 
 /// The byte hooks of elimination decline, before writing, an entry of another
-/// field, policy or scalar request, and accept another handle of the same.
+/// field, policy or scalar request, and accept another handle of the same. Rows
+/// of 17 end in a partial block of the handle comparison.
 #[test]
 fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
     use crate::field::matrix::UnitDiag::Stored;
+    use crate::field::triangular::TriangularBlocks;
+    use crate::field::triangular::TriangularOp::{Multiply, MultiplyUnitLower, Solve};
     use crate::reference::Routes;
 
+    const BLOCKS: TriangularBlocks = TriangularBlocks { leaf: 8, panel: 0 };
     type Matrix = FieldMatrix<Gf2mElement>;
     type Hook = fn(&Matrix, &Matrix, &mut Matrix) -> bool;
-    let n = 64;
     // Each hook with the operands it reads.
-    let hooks: [(&str, [bool; 3], Hook); 6] = [
+    let hooks: [(&str, [bool; 3], Hook); 9] = [
         ("schur", [true; 3], |a, b, out| {
             Gf2mElement::try_simd_schur_update(
                 Routes::AUTOMATIC,
@@ -1137,11 +1140,35 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
         }),
         ("upper solve", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
-            Gf2mElement::try_packed_solve::<true>(&a.submat(.., ..), out, None, 8)
+            Gf2mElement::try_packed_triangular::<true>(Solve, &a.submat(.., ..), out, None, BLOCKS)
         }),
         ("lower solve", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
-            Gf2mElement::try_packed_solve::<false>(&a.submat(.., ..), out, None, 8)
+            Gf2mElement::try_packed_triangular::<false>(Solve, &a.submat(.., ..), out, None, BLOCKS)
+        }),
+        ("upper product", [true, false, true], |a, _, out| {
+            let out = &mut out.submat_mut(.., ..);
+            Gf2mElement::try_packed_triangular::<true>(
+                Multiply,
+                &a.submat(.., ..),
+                out,
+                None,
+                BLOCKS,
+            )
+        }),
+        ("lower product", [true, false, true], |a, _, out| {
+            let out = &mut out.submat_mut(.., ..);
+            Gf2mElement::try_packed_triangular::<false>(
+                Multiply,
+                &a.submat(.., ..),
+                out,
+                None,
+                BLOCKS,
+            )
+        }),
+        ("unit lower product", [true, false, true], |a, _, out| {
+            let (a, out) = (&a.submat(.., ..), &mut out.submat_mut(.., ..));
+            Gf2mElement::try_packed_triangular::<true>(MultiplyUnitLower, a, out, None, BLOCKS)
         }),
         ("panel", [false, false, true], |_, _, out| {
             let (rows, cols) = (out.rows(), out.cols());
@@ -1163,10 +1190,11 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
     for policy in [Ordinary, Prepare] {
         let make = |modulus, policy| Gf2mField::new(8, modulus).with_resources(policy);
         let field = make(0x11d, policy);
+        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
         let forced = field.clone().with_scalar_dispatch(true);
         let mut others = vec![(make(0x11b, policy), false), (forced, false)];
         others.extend([Ordinary, Prepare, Prohibit].map(|p| (make(0x11d, p), p == policy)));
-        for (name, reads, hook) in hooks {
+        for ((name, reads, hook), n) in hooks.iter().flat_map(|h| [(h, 64), (h, 17)]) {
             let inputs = |plant: Option<(usize, usize, &Gf2mField)>| {
                 [0, 1, 2].map(|i| {
                     let cell = plant.filter(|p| p.0 == i).map(|p| (p.1, p.2));
@@ -1182,12 +1210,16 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
             let [a, b, mut expected] = inputs(None);
             // A host without the panel lane declines every operand.
             let available = hook(&a, &b, &mut expected);
+            assert_eq!(available, lane, "{name} {n}");
             for (other, admitted) in &others {
                 for operand in (0..3).filter(|&i| reads[i]) {
                     // Diagonal cells lie in both triangles; 7 ends a panel row.
                     for place in [0, n + 1, n * n - 1, 7] {
-                        let unread = match name {
-                            "lower leaf" | "lower solve" => operand == 0 && place == 7,
+                        let unread = match *name {
+                            "lower leaf" | "lower solve" | "lower product" => {
+                                operand == 0 && place == 7
+                            }
+                            "unit lower product" if operand == 2 => true,
                             "panel" => place == n * n - 1,
                             _ => false,
                         };

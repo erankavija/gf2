@@ -1596,13 +1596,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         // The packing of `a` and `b` checks their fields; `out` is only written.
-        let out_in_field = (0..out.rows()).all(|i| {
-            out.as_view()
-                .row_slice(i)
-                .iter()
-                .all(|cell| cell.in_field(sample))
-        });
-        if !out_in_field {
+        if !super::elimination::view_in_field(sample, &out.as_view()) {
             return false;
         }
         super::newton_john::try_schur(sample, a, b, out, scratch)
@@ -1619,6 +1613,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         diagonal: crate::field::matrix::UnitDiag,
     ) -> bool {
         use super::elimination::{triangular_carrier, with_scratch};
+        use crate::field::triangular::{TriangularBlocks, TriangularOp::Solve};
 
         if a.rows() == 0 {
             return false;
@@ -1628,16 +1623,21 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         with_scratch(scratch, sample, |w, s| {
-            triangular_carrier::<_, UPPER>(w, a, b, s, diagonal, a.rows())
+            let whole = TriangularBlocks {
+                leaf: a.rows(),
+                panel: 0,
+            };
+            triangular_carrier::<_, UPPER>(w, Solve, a, b, s, diagonal, whole)
         })
     }
 
     #[cfg(not(verify_lean))]
-    fn try_packed_solve<const UPPER: bool>(
+    fn try_packed_triangular<const UPPER: bool>(
+        op: crate::field::triangular::TriangularOp,
         a: &crate::field::matrix::MatView<'_, Self>,
         b: &mut crate::field::matrix::MatViewMut<'_, Self>,
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
-        leaf: usize,
+        blocks: crate::field::triangular::TriangularBlocks,
     ) -> bool {
         use super::elimination::{triangular_carrier, with_scratch};
         use crate::field::matrix::UnitDiag::Stored;
@@ -1646,7 +1646,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         with_scratch(scratch, &a.row_slice(0)[0], |w, s| {
-            triangular_carrier::<_, UPPER>(w, a, b, s, Stored, leaf)
+            triangular_carrier::<_, UPPER>(w, op, a, b, s, Stored, blocks)
         })
     }
 
