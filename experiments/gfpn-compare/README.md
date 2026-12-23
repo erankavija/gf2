@@ -410,6 +410,7 @@ Their `pairs` lists apply to the frozen grid.
 | LinBox Toom-Cook | `gemm`, subject to the modular base, presentation and evaluation-point limits. |
 | LinBox sparse | `sparse-matvec`, `sparse-matmat`, `sparse-matmul` over GFqDom, Extension or NTL GF2E. |
 | FFLAS sparse | `sparse-matvec`, `sparse-matmat` over GFqDom. |
+| Threaded LinBox and FFLAS sparse | `sparse-matvec`, `sparse-matmat` over GFqDom, and LinBox also over Extension or NTL GF2E. |
 | FLINT sparse fallback | `sparse-rref` through dense FLINT. |
 
 The clients report `ineligible` with a reason when the operation or field
@@ -834,7 +835,8 @@ The sparse clients serve @/issue/47c1538f. System configurations are
 `linbox-sparse-{gfq32,gfq64,extension}-system`,
 `fflas-sparse-{gfq32,gfq64}-system`, and
 `flint-sparse-rref-fallback-system`. The build command above also builds
-`linbox_sparse_arm`, `fflas_sparse_arm`, and `flint_sparse_fallback`.
+`linbox_sparse_arm`, `fflas_sparse_arm`, and `flint_sparse_fallback`, and for the system
+configuration the two `-parallel` clients of [threaded entries](#threaded-entries).
 LinBox also offers `linbox-sparse-ntl-gf2e-{system,native}` for binary fields
 through `--repr ntl-gf2e`. The Givaro representations use
 `--repr gfq32|gfq64|extension`. GFqDom uses signed
@@ -873,6 +875,32 @@ rows and sorted nonzero output. Their `source` labels are
 `<field>/rectangular-dense-block` and `<field>/constructed-cancellation`.
 They are check inputs only; the frozen grid is unchanged. A rectangular
 sparse-times-sparse cell is outside the grid's square-product shape contract.
+
+### Threaded entries
+
+The arms above call entries that run on one thread at either worker count. The
+libraries' own OpenMP entries are separate arms, from the same sources compiled
+with `GFPN_PARALLEL_ENTRY`:
+
+| Arms | Timed call | Client |
+|---|---|---|
+| `linbox-sparse-tpl-omp-{gfq32,gfq64,extension,ntl-gf2e}-system` | `SparseMatrix<F, TPL_omp>::apply` and `applyLeft` | `linbox_sparse_arm-parallel` |
+| `fflas-sparse-parallel-{gfq32,gfq64}-system` | CSR `pfspmv` and `pfspmm` | `fflas_sparse_arm-parallel` |
+
+They serve `sparse-matvec` and `sparse-matmat`; LinBox's sparse-times-sparse
+`axpyin` has no parallel form. The fastest arm of a unit is its reference, whether
+it is threaded or not.
+
+Like every reference, each arm runs with one worker and with the set size under
+`core-set`, and with one worker under `one-core`. The worker count is the size of the
+OpenMP team, with dynamic teams off. OpenBLAS keeps one thread, so the two
+levels do not multiply, and the client checks both counts. The main thread makes the
+timed call, as for the other references, and is a member of the team.
+`TPL_omp` and `pfspmv` open the team inside the call. `pfspmm` creates tasks for an
+enclosing team, which the client opens with the library's `PAR_BLOCK` inside the timer.
+Opening and joining a team is therefore part of every timed call. The runtime keeps the
+threads between the calls of one sample. NTL keeps its modulus per thread, so the GF2E
+client installs it in every team member before the timer.
 <!-- sparse-references:end -->
 
 ## Deterministic comparison figures

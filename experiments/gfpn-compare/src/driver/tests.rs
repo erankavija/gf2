@@ -305,7 +305,7 @@ fn window_configuration_encoding_is_pinned() {
     let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
     assert_eq!(
         digest,
-        "\"107d14582da3ccd773d75e3e46bdc588423e9e2ca56c92cad422f625c1eeb54d\""
+        "\"919f0c60cda69d43811f66250d0c61ded1c35e57b70fd9b6ce3795ed3709a17d\""
     );
 }
 
