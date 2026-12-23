@@ -246,6 +246,7 @@ fn test_csv_output_format() {
             num_bit_errors: 10,
             num_frames: 50,
             num_frame_errors: 3,
+            rng_seed: Some(42),
         }],
     };
 

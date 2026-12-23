@@ -11,6 +11,7 @@ use gf2_coding::simulation::{
     BpskAwgnChannel, SimulationConfig, SimulationResult, SimulationResults, SimulationRunner,
 };
 use gf2_coding::EbN0Db;
+use rand::Rng;
 
 /// The sweep of one code with each runner that takes it.
 type Sweep = fn(&SimulationConfig) -> SimulationResults;
@@ -156,4 +157,121 @@ fn ldpc_points_stand_alone_in_both_runners() {
 fn gldpc_points_stand_alone_in_both_runners() {
     let sequential = assert_curve("gldpc", gldpc);
     assert_eq!(assert_curve("gldpc parallel", gldpc_parallel), sequential);
+}
+
+fn run_points(config: &SimulationConfig) -> SimulationResults {
+    SimulationRunner::run_points(config, |_, eb_n0_db, stream| {
+        let errors = usize::from(stream.frame_rng(0).gen::<u8>()) + 1;
+        SimulationResult::from_coded_counts(eb_n0_db, 1000, errors, 3, 3, 3, 3)
+    })
+}
+
+const RESUMABLE: [(&str, Sweep); 3] = [
+    ("sequential", ldpc),
+    ("parallel", ldpc_parallel),
+    ("run_points", run_points),
+];
+
+/// A sweep over [`POINTS`] that finds `stored` as its CSV: the CSV it leaves,
+/// or the message of its refusal, which leaves the file as it was.
+fn resume(sweep: Sweep, stored: &str, seed: Option<u64>) -> Result<String, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("curve.csv");
+    std::fs::write(&path, stored).unwrap();
+    let mut config = config(&POINTS);
+    config.rng_seed = seed;
+    config.output_path = Some(path.clone());
+    let outcome = std::panic::catch_unwind(|| sweep(&config));
+    let left = std::fs::read_to_string(&path).unwrap();
+    match outcome {
+        Ok(results) => {
+            assert_eq!(results.to_csv(true), left);
+            Ok(left)
+        }
+        Err(message) => {
+            assert_eq!(left, stored);
+            Err(*message.downcast::<String>().unwrap())
+        }
+    }
+}
+
+/// The CSV of a sweep at `seed` and its first `rows` rows with the header.
+fn full_and_prefix(sweep: Sweep, seed: u64, rows: usize) -> (String, String) {
+    let mut config = config(&POINTS);
+    config.rng_seed = Some(seed);
+    let full = sweep(&config).to_csv(true);
+    let prefix = full.lines().take(rows + 1).map(|l| format!("{l}\n"));
+    let prefix = prefix.collect();
+    (full, prefix)
+}
+
+#[test]
+fn a_csv_resumes_only_with_the_seed_it_records() {
+    for (name, sweep) in RESUMABLE {
+        let (full, stored) = full_and_prefix(sweep, 42, 2);
+        assert_eq!(resume(sweep, &stored, Some(42)), Ok(full.clone()), "{name}");
+        assert_eq!(resume(sweep, &stored, None), Ok(full), "{name}");
+        let refusal = resume(sweep, &stored, Some(43)).unwrap_err();
+        for part in [
+            "seed mismatch",
+            "stored:    42",
+            "requested: 43",
+            "rows stay valid as counts over their own frames",
+            "start a fresh file",
+        ] {
+            assert!(refusal.contains(part), "{name}: {refusal}");
+        }
+    }
+}
+
+#[test]
+fn a_csv_without_one_recorded_seed_is_refused() {
+    for (name, sweep) in RESUMABLE {
+        let (_, stored) = full_and_prefix(sweep, 42, 2);
+        // The layout without the seed column, and an empty seed field.
+        let cut = |line: &str| line.rsplit_once(',').unwrap().0.to_owned();
+        let old: String = stored.lines().map(|l| cut(l) + "\n").collect();
+        let mut lines = stored.lines();
+        let mut blank = format!("{}\n", lines.next().unwrap());
+        blank.extend(lines.map(|l| cut(l) + ",\n"));
+        for file in [&old, &blank] {
+            for seed in [Some(42), None] {
+                let refusal = resume(sweep, file, seed).unwrap_err();
+                assert!(refusal.contains("stored:    no seed"), "{name}: {refusal}");
+            }
+        }
+        let (_, other) = full_and_prefix(sweep, 43, 1);
+        let mixed = format!("{stored}{}\n", other.lines().last().unwrap());
+        for seed in [Some(42), Some(43), None] {
+            let refusal = resume(sweep, &mixed, seed).unwrap_err();
+            assert!(refusal.contains("seed mismatch"), "{name}: {refusal}");
+        }
+    }
+}
+
+/// Without a configured seed the CSV's seed also has to match the checkpoints.
+#[cfg(feature = "sim-observability")]
+#[test]
+fn csv_and_checkpoints_agree_on_the_seed() {
+    for (name, sweep) in RESUMABLE {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("curve.csv");
+        let mut config = config(&POINTS);
+        config.rng_seed = Some(42);
+        config.output_path = Some(path.clone());
+        config.checkpoint_dir = Some(dir.path().join("checkpoints"));
+        let full = sweep(&config).to_csv(true);
+        config.rng_seed = None;
+        assert_eq!(sweep(&config).to_csv(true), full, "{name}");
+
+        let (_, other) = full_and_prefix(sweep, 43, 2);
+        std::fs::write(&path, &other).unwrap();
+        for seed in [None, Some(42), Some(43)] {
+            config.rng_seed = seed;
+            let refused = std::panic::catch_unwind(|| sweep(&config)).unwrap_err();
+            let message = refused.downcast::<String>().unwrap();
+            assert!(message.contains("mismatch"), "{name}: {message}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), other);
+        }
+    }
 }

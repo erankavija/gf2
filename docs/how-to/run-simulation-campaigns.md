@@ -83,7 +83,7 @@ or worker count preserves seeded results.
 
 | File | Content |
 |---|---|
-| `<name>.csv` | One row per finished point: `eb_n0_db`, `ber`, `bler`, bit and frame counts, `avg_iterations`, `avg_queries_per_bit`. Appended as each point finishes and rewritten in configured point order when the curve ends. |
+| `<name>.csv` | One row per finished point: `eb_n0_db`, `ber`, `bler`, bit and frame counts, `avg_iterations`, `avg_queries_per_bit`, `rng_seed`. Appended as each point finishes and rewritten in configured point order when the curve ends. |
 | `<name>.json` | The same rows as a JSON array, written when the curve ends. |
 | `<name>.progress.jsonl` | Progress and `point_complete` records, one JSON object per line. Absent for product-code curves run with `--parallel`. |
 
@@ -119,12 +119,19 @@ Eb/N0 in dB, with -0 taken as 0. 1.3 and 1.30 are one point, in a campaign file
 and in a CSV, and two different values are never rounded to one point. CSV rows
 are keyed by the same identity.
 
-A CSV row records neither the seed nor the configuration, and the runner reuses
-it without checking them. Use fresh output and checkpoint directories after
-changing the seed, the code, the decoder, the channel or the stopping rule, and
-when a CSV comes from a gf2 revision with another stream scheme. A checkpoint
-directory records a hash of the seed, the points, the stopping rule and the
-stream scheme, and the runner refuses one whose hash differs.
+Every CSV row records the seed its frames were drawn with, in the column
+`rng_seed`. The runner refuses to resume from a CSV whose rows record no seed
+or another seed than `--seed`, and leaves the file unchanged. Its rows stay
+valid as counts over their own frames. To continue the file, pass the seed it
+records. To start a fresh file, choose another `output_dir` or move the CSV
+away. In a library sweep, `rng_seed: None` continues with the seed recorded in
+the CSV, and draws and records a fresh seed when there is no file.
+
+The CSV does not record the code, the decoder, the channel or the stopping
+rule. Use fresh output and checkpoint directories after changing one of them.
+A checkpoint directory records a hash of the seed, the points, the stopping
+rule and the stream scheme, and the runner refuses one whose hash differs. A
+CSV and a checkpoint directory used together have the same seed.
 
 The [runner](../../crates/gf2-coding/src/bin/sim_runner.rs) delegates point
 completion to the [simulation library](../../crates/gf2-coding/src/simulation.rs).

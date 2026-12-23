@@ -340,6 +340,27 @@ fn a_point_is_its_value_however_it_is_written() {
     assert_eq!(counts(&resumed)[0].1, 7);
 }
 
+/// The CLI refuses a CSV of another seed and leaves the file as it is.
+#[test]
+fn a_csv_of_another_seed_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    for (curve, parallel) in [(LDPC, false), (LDPC, true), (PRODUCT, true)] {
+        campaign(dir.path(), curve, false, SWEEP, 1, 2);
+        let csv = dir.path().join("results/sample.csv");
+        let _ = fs::remove_file(&csv);
+        let stored = complete(dir.path(), parallel);
+        assert!(stored.lines().skip(1).all(|row| row.ends_with(",42")));
+        let refused = command(dir.path(), parallel)
+            .args(["--seed", "7"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success());
+        assert!(stderr.contains("Result CSV seed mismatch"), "{stderr}");
+        assert_eq!(fs::read_to_string(&csv).unwrap(), stored);
+    }
+}
+
 /// The counts equal those of the frames drawn and decoded here one by one,
 /// last point and last frame first, each on a decoder of its own. The key is
 /// written out, so the test pins the documented stream of a frame.
