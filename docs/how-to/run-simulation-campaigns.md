@@ -66,6 +66,8 @@ cargo run -p gf2-coding --release --features parallel --bin sim_runner -- \
 
 `--seed` defaults to 42. `--parallel` simulates the SNR points of an LDPC or
 GLDPC curve concurrently and the frames of a product-code curve concurrently.
+A build without the `parallel` feature runs the same points and frames on one
+thread, with the same counts at the same seed.
 
 For parallel product curves, `turbo.frames_per_worker_chunk` optionally sets a
 positive number of frames per worker per batch. The default adapts each batch

@@ -22,11 +22,9 @@ use gf2_coding::product::{
     TurboDecoderConfig,
 };
 use gf2_coding::simulation::{
-    BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationResults, SimulationRunner,
+    BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationResult, SimulationResults,
+    SimulationRunner,
 };
-
-#[cfg(feature = "parallel")]
-use gf2_coding::simulation::SimulationResult;
 
 /// TOML channel parameters for one curve.
 #[derive(Debug, Deserialize)]
@@ -274,7 +272,8 @@ struct CliArgs {
     toml_path: String,
     /// Curve name filter (may be specified more than once).
     curves: Vec<String>,
-    /// Use the rayon-parallel runners.
+    /// Use the runners that seed each point, or each product-code frame, on
+    /// its own, over rayon workers with the `parallel` feature.
     parallel: bool,
     /// Override RNG seed.
     seed: u64,
@@ -619,13 +618,9 @@ where
 {
     let product = ProductCode::new(encoder_component);
 
-    #[cfg(feature = "parallel")]
     if parallel {
         return run_product_frame_parallel(product, decoder_component, turbo_cfg, channel, config);
     }
-
-    #[cfg(not(feature = "parallel"))]
-    let _ = parallel;
 
     if let Some(cp_toml) = &turbo_cfg.chase_pyndiah {
         let cp_config = build_chase_pyndiah_config(cp_toml);
@@ -649,11 +644,9 @@ where
 }
 
 /// Boxed decode closure used by per-thread decoder instances.
-#[cfg(feature = "parallel")]
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
 
 /// One SplitMix64 step from state `x`.
-#[cfg(feature = "parallel")]
 fn splitmix64(mut x: u64) -> u64 {
     gf2_core::rng::splitmix64(&mut x)
 }
@@ -661,14 +654,12 @@ fn splitmix64(mut x: u64) -> u64 {
 /// RNG seed of frame `frame_idx` at SNR point `point_idx`: a hash of the three
 /// indices. Different points share a frame seed exactly when their point seeds
 /// XORed with their respective frame indices coincide.
-#[cfg(feature = "parallel")]
 fn frame_seed(base_seed: u64, point_idx: usize, frame_idx: usize) -> u64 {
     let point_seed = splitmix64(base_seed ^ (point_idx as u64).rotate_left(32));
     splitmix64(point_seed ^ frame_idx as u64)
 }
 
 /// Decoder statistics of one simulated frame.
-#[cfg(feature = "parallel")]
 struct FrameOutcome {
     bit_errors: usize,
     iterations: usize,
@@ -677,11 +668,11 @@ struct FrameOutcome {
 
 /// Frame-parallel product-code simulation: SNR points run sequentially and the
 /// frames of each point are decoded in chunks over rayon workers, one decoder
-/// per worker. Each frame draws from its own seeded stream, and a chunk's
+/// per worker; without the `parallel` feature the calling thread is the one
+/// worker. Each frame draws from its own seeded stream, and a chunk's
 /// outcomes are folded in frame order until `min_errors` frame errors are
-/// collected, so a point's counts do not depend on the worker count or
-/// scheduling.
-#[cfg(feature = "parallel")]
+/// collected, so a point's counts do not depend on the build, the other
+/// points computed, the worker count or scheduling.
 fn run_product_frame_parallel<C, CH>(
     product: ProductCode<C>,
     decoder_component: C,
@@ -698,7 +689,6 @@ where
     use gf2_core::BitVec;
     use rand::rngs::StdRng;
     use rand::SeedableRng;
-    use rayon::prelude::*;
 
     let k = product.k();
     let rate = product.rate();
@@ -726,7 +716,31 @@ where
         let decoder_comp = decoder_component.clone();
         let cp_cfg = cp_config.clone();
         let turbo_cfg_inner = turbo_config.clone();
+        #[cfg(feature = "parallel")]
         let workers = rayon::current_num_threads();
+        #[cfg(not(feature = "parallel"))]
+        let workers = 1usize;
+        let make_decoder = || -> ProductDecodeFn {
+            if let Some(ref cp) = cp_cfg {
+                let dec = ChasePyndiahDecoder::new(decoder_comp.clone(), cp.clone());
+                Box::new(move |llrs| dec.decode(llrs).into())
+            } else {
+                let dec = TurboDecoder::new(decoder_comp.clone(), turbo_cfg_inner.clone().unwrap());
+                Box::new(move |llrs| dec.decode(llrs).into())
+            }
+        };
+        let simulate_frame = |decode_fn: &mut ProductDecodeFn, frame_idx: usize| {
+            let mut rng = StdRng::seed_from_u64(frame_seed(base_seed, point_idx, frame_idx));
+            let message = BitVec::random(k, &mut rng);
+            let codeword = product.encode(&message).unwrap();
+            let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
+            let result = decode_fn(&llrs);
+            FrameOutcome {
+                bit_errors: count_bit_errors(&message, &result.decoded_bits),
+                iterations: result.iterations,
+                queries: result.queries.unwrap_or(result.iterations),
+            }
+        };
 
         let mut next_frame = 0usize;
         'point: while next_frame < config.max_frames {
@@ -742,37 +756,22 @@ where
             );
             let chunk_len = workers.saturating_mul(frames_per_worker);
             let chunk_end = config.max_frames.min(next_frame.saturating_add(chunk_len));
-            let outcomes: Vec<FrameOutcome> = (next_frame..chunk_end)
-                .into_par_iter()
-                .map_init(
-                    || -> ProductDecodeFn {
-                        if let Some(ref cp) = cp_cfg {
-                            let dec = ChasePyndiahDecoder::new(decoder_comp.clone(), cp.clone());
-                            Box::new(move |llrs| dec.decode(llrs).into())
-                        } else {
-                            let dec = TurboDecoder::new(
-                                decoder_comp.clone(),
-                                turbo_cfg_inner.clone().unwrap(),
-                            );
-                            Box::new(move |llrs| dec.decode(llrs).into())
-                        }
-                    },
-                    |decode_fn, frame_idx| {
-                        let mut rng =
-                            StdRng::seed_from_u64(frame_seed(base_seed, point_idx, frame_idx));
-                        let message = BitVec::random(k, &mut rng);
-                        let codeword = product.encode(&message).unwrap();
-                        let llrs =
-                            channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
-                        let result = decode_fn(&llrs);
-                        FrameOutcome {
-                            bit_errors: count_bit_errors(&message, &result.decoded_bits),
-                            iterations: result.iterations,
-                            queries: result.queries.unwrap_or(result.iterations),
-                        }
-                    },
-                )
-                .collect();
+            let frames_of_chunk = next_frame..chunk_end;
+            #[cfg(feature = "parallel")]
+            let outcomes: Vec<FrameOutcome> = {
+                use rayon::prelude::*;
+                frames_of_chunk
+                    .into_par_iter()
+                    .map_init(make_decoder, simulate_frame)
+                    .collect()
+            };
+            #[cfg(not(feature = "parallel"))]
+            let outcomes: Vec<FrameOutcome> = {
+                let mut decode_fn = make_decoder();
+                frames_of_chunk
+                    .map(|frame_idx| simulate_frame(&mut decode_fn, frame_idx))
+                    .collect()
+            };
             for outcome in outcomes {
                 frames += 1;
                 bit_errors += outcome.bit_errors;
@@ -1424,7 +1423,6 @@ taps = 4
         assert!(selected.is_empty());
     }
 
-    #[cfg(feature = "parallel")]
     #[test]
     fn frame_seeds_are_distinct_across_points_beyond_one_million_frames() {
         let base = 42;
@@ -1468,7 +1466,6 @@ taps = 4
         })
     }
 
-    #[cfg(feature = "parallel")]
     #[test]
     fn frame_parallel_without_seed_draws_fresh_rng_stream() {
         struct RngProbeChannel(std::sync::Mutex<Vec<[u64; 4]>>);
