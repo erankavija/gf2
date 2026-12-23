@@ -1241,10 +1241,13 @@ pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
 /// assert_eq!(l_compressed, expected);
 /// ```
 pub fn trtrm<F: FiniteField>(mut l: MatViewMut<'_, F>, u: MatView<'_, F>) {
-    let leaf = tuning::active().triangular().base_case_max_dim();
-    if let Some(route) = try_multiply_unscanned::<F, true>(&u, &mut l, Part::StrictLower, leaf) {
-        RecordObservations::triangular_route(leaf, route);
-        return;
+    if F::zero_hint().is_none() {
+        let leaf = tuning::active().triangular().base_case_max_dim();
+        let route = try_multiply_unscanned::<F, true>(&u, &mut l, Part::StrictLower, leaf);
+        if let Some(route) = route {
+            RecordObservations::triangular_route(leaf, route);
+            return;
+        }
     }
     Part::Upper.with_rhs(u, l, Part::StrictLower, |u, l| {
         super::ple::EliminationWorkspace::<F>::with(|_, updates| {
@@ -2658,6 +2661,31 @@ mod tests {
                         assert_eq!(product, lane && block == 4, "{at}");
                     }
                 }
+            }
+        }
+    }
+
+    /// Several columns take the word sums while both operands fit in the private
+    /// cache, and the recursion, which reuses the cache by blocks, beyond it.
+    #[test]
+    fn word_sums_of_several_columns_stay_within_the_private_cache() {
+        let field = Gf2mField::new(16, 0x1002d);
+        let n = 2 * TRI_BASE_MAX_DIM_DEFAULT;
+        let entries = tuning::host_caches().l2 / size_of::<Gf2mElement>();
+        let widest = entries / n - n;
+        let sums = field.one().product_resolves_policy();
+        for (cols, fits) in [(widest, true), (widest + 1, false)] {
+            let [a, b] = runtime_operands(&field, n, cols, false);
+            for (r, (_, run)) in RUNS.into_iter().enumerate() {
+                reset_last_effective_triangular_route();
+                run(a.submat(.., ..), b.clone().submat_mut(.., ..));
+                let route = last_effective_triangular_route().map(|(_, route)| route);
+                let expected = if fits && sums {
+                    TriangularRoute::BaseCase
+                } else {
+                    TriangularRoute::Recursive
+                };
+                assert_eq!(route, Some(expected), "run {r}, {cols} columns");
             }
         }
     }

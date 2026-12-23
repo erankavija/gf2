@@ -3,11 +3,11 @@
 #[path = "support/core_tuning.rs"]
 mod support;
 
-use gf2_core::field::matrix::FieldMatrix;
+use gf2_core::field::matrix::{FieldMatrix, MatView, MatViewMut};
 use gf2_core::field::triangular::{
     last_effective_triangular_route, reset_last_effective_triangular_route,
-    take_packed_triangular_runs, triangular_route, trmm_lower, trmm_upper, trsm_lower, trsm_upper,
-    trtri_upper, TriangularRoute,
+    take_packed_triangular_runs, triangular_route, trmm_lower, trmm_upper, trsm_lower,
+    trsm_lower_blocked, trsm_upper, trsm_upper_blocked, trtri_upper, TriangularRoute,
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{take_last_gf256_gemm_route, Gf2mElement, Gf2mField};
@@ -77,6 +77,37 @@ fn assert_columns_observe(m: usize, threshold: usize, expected: TriangularRoute)
                 "{cols} columns"
             );
             assert_eq!(some, whole.submat(.., 0..cols).to_owned());
+        }
+    }
+}
+
+/// Blocks of the installed size run whole, and larger ones are divided by a
+/// product. The update between the blocks stays below the product's volume.
+fn assert_blocked_solves_follow(threshold: usize) {
+    type Solve = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>);
+    type Blocked = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>, usize);
+    let field = Gf2mField::gf256();
+    let fill = |rows: usize, cols: usize| {
+        let entry = |i: usize| field.element((i / cols * 31 + i % cols * 17) as u64 % 254 + 2);
+        FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect())
+    };
+    for (block, divided) in [(threshold, false), (threshold + 1, true)] {
+        let n = block + 1;
+        let a = fill(n, n);
+        for (solve, blocked) in [
+            (trsm_lower as Solve, trsm_lower_blocked as Blocked),
+            (trsm_upper, trsm_upper_blocked),
+        ] {
+            let mut expected = fill(n, 64);
+            solve(a.submat(.., ..), expected.submat_mut(.., ..));
+            let mut x = fill(n, 64);
+            take_last_gf256_gemm_route();
+            take_packed_triangular_runs();
+            blocked(a.submat(.., ..), x.submat_mut(.., ..), block);
+            let product = take_last_gf256_gemm_route().is_some();
+            assert_eq!(product, packs_bytes() && divided, "blocks of {block}");
+            assert_eq!(take_packed_triangular_runs(), usize::from(packs_bytes()));
+            assert_eq!(x, expected, "blocks of {block}");
         }
     }
 }
@@ -174,5 +205,6 @@ support::fresh_tuning_test!(
         assert_trtri_observes(threshold + 1, threshold, TriangularRoute::Recursive);
         assert_columns_observe(threshold, threshold, TriangularRoute::BaseCase);
         assert_columns_observe(threshold + 1, threshold, TriangularRoute::Recursive);
+        assert_blocked_solves_follow(threshold);
     }
 );
