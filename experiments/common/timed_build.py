@@ -4,12 +4,12 @@
     timed_build.py CARGO_BUILD_ARGUMENTS...
 
 runs `cargo build --locked --release` with the arguments. Cargo reports the
-resolved features of every gf2-core and gf2-kernels-simd unit of the build,
-cached units included, so a feature that arrives by unification or through a
-dev-dependency counts. An accepted build leaves `<executable>.build.json`
-beside each executable with its SHA-256 and those features. A harness reads it
-with `accepted_build` before timing, which refuses an executable that another
-cargo command has replaced.
+resolved features of every gf2-core, gf2-kernels-simd and gf2-coding unit of
+the build, cached units included, so a feature that arrives by unification or
+through a dev-dependency counts. An accepted build leaves
+`<executable>.build.json` beside each executable with its SHA-256 and those
+features. A harness reads it with `accepted_build` before timing, which refuses
+an executable that another cargo command has replaced.
 """
 
 import hashlib
@@ -20,7 +20,8 @@ import sys
 
 CORE = "gf2-core"
 # Each checked crate and the record field that holds the features of its units.
-FEATURE_FIELDS = {CORE: "gf2_core_features", "gf2-kernels-simd": "gf2_kernels_simd_features"}
+FEATURE_FIELDS = {CORE: "gf2_core_features", "gf2-kernels-simd": "gf2_kernels_simd_features",
+                  "gf2-coding": "gf2_coding_features"}
 REFUSED_FEATURE = "test-support"
 
 
@@ -62,7 +63,7 @@ def artifacts(lines):
 def check(record):
     """Refuse a record that lacks a crate's features or gf2-core units, or states the feature.
 
-    A build without the kernels has an empty list for them.
+    A build without the kernels or gf2-coding has an empty list for them.
     """
     for crate, field in FEATURE_FIELDS.items():
         units = record.get(field)

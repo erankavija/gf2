@@ -238,13 +238,13 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
 
 - `dev/scripts/d37_build.py` builds both arms from one private checkout and one
   target directory at `align-all-functions` 6 and 7, and runs the external
-  assembly comparison on those binaries. Every arm links gf2-core and
-  gf2-kernels-simd without `test-support`: on both revisions the tool replaces
-  that feature by `bench-seed` in the manifests of `gf2-core`, `gf2-coding` and
+  assembly comparison on those binaries. Every arm links gf2-core,
+  gf2-kernels-simd and gf2-coding without `test-support`: on both revisions the
+  tool replaces that feature by `bench-seed` in the manifests of `gf2-core`, `gf2-coding` and
   `gfpn-compare` and, where the revision lacks `bench-seed`, adds the feature
   and gates the input generator with it. A build in which Cargo still resolves
-  `test-support` for a gf2-core or gf2-kernels-simd unit is refused. The build
-  record holds the revisions, flags, digests, resolved features of these two
+  `test-support` for a unit of one of these crates is refused. The build
+  record holds the revisions, flags, digests, resolved features of these
   crates for each arm and the comparison script's path and SHA-256 (D-58). It
   is written before the comparison and gains `comparison_status` after it; the
   count and timed passes refuse arms whose record lacks that member. The same
@@ -359,9 +359,9 @@ its `calling_thread`, and those of `elimination_perfstat` give the reason in
 `calling_thread_reason`; a log without the field used the driver's default.
 
 Every output directory lies outside the tracked tree, and each run log opens
-with the arm digests, resolved gf2-core and gf2-kernels-simd features, calling
+with the arm digests, resolved features of the checked crates, calling
 thread, configuration and host. The tools make no new count, profile or timed
-reading on arms whose build record lacks either crate's features or states
+reading on arms whose build record lacks a checked crate's features or states
 `test-support`. An existing log on such arms can be decided again from its
 recorded evidence; the timed results state `unrecorded` for the features or
 calling thread its header lacks, with a warning. The self-test runs by hand with

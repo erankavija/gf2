@@ -5,9 +5,9 @@ Each side contains a6 and a7 directories. An optional harness patch applies
 to both revisions. Both elimination builds use the tip's example source
 before patching. Dense builds use the guard checkout's committed benchmark
 sources in both arms. Every arm builds without `test-support`: an overlay
-replaces it in the manifests, and the build is refused if a gf2-core or
-gf2-kernels-simd unit still resolves it. The comparator runs on the exact
-binaries used by the passes. Status 1 means differences and 3 means unresolved
+replaces it in the manifests, and the build is refused if a gf2-core,
+gf2-kernels-simd or gf2-coding unit still resolves it. The comparator runs on
+the exact binaries used by the passes. Status 1 means differences and 3 means unresolved
 differences only. build.json is written before the comparison and gains
 `comparison_status` after it; the count and timed passes refuse arms whose
 record lacks it. The same command on such an ARMS directory builds nothing: it

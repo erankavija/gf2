@@ -541,18 +541,19 @@ UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERA
              + BYTE_SOLVES + RUNTIME_QUOTIENTS + PRIME_ELIMINATIONS)
 
 
-def cargo_messages(paths, features=("bench-seed", "rand"), kernels=()):
-    """The JSON lines of a build that links gf2-core with `features` and its kernels with `kernels`."""
+def cargo_messages(paths, features=("bench-seed", "rand"), kernels=(), coding=()):
+    """The JSON lines of a build that links gf2-core, its kernels and gf2-coding with these features."""
     units = [dict(reason="compiler-artifact", target=dict(name=name), features=list(enabled),
                   executable=None)
-             for name, enabled in (("gf2_core", features), ("gf2_kernels_simd", kernels))]
+             for name, enabled in (("gf2_core", features), ("gf2_kernels_simd", kernels),
+                                   ("gf2_coding", coding))]
     return "\n".join(map(json.dumps, [*units, *(
         dict(reason="compiler-artifact", target=dict(name=Path(path).name), features=[],
              executable=str(path)) for path in paths)]))
 
 
 ARM_NAMES = [d37.arm_name(side, alignment) for side in d37.SIDES for alignment in d37.ALIGNMENTS]
-FEATURE_FIELDS = ("gf2_core_features", "gf2_kernels_simd_features")
+FEATURE_FIELDS = ("gf2_core_features", "gf2_kernels_simd_features", "gf2_coding_features")
 NO_POOL = "built without `parallel`, so it has no pool"
 
 
@@ -574,7 +575,8 @@ def build_record(arms, driver, **changes):
     record = dict(driver=driver, sha256=d37.fingerprints(arms, driver),
                   comparison_status={"6": 0, "7": 0},
                   gf2_core_features={name: [["bench-seed", "rand"]] for name in ARM_NAMES},
-                  gf2_kernels_simd_features={name: [[]] for name in ARM_NAMES})
+                  gf2_kernels_simd_features={name: [[]] for name in ARM_NAMES},
+                  gf2_coding_features={name: [] for name in ARM_NAMES})
     (arms / "build.json").write_text(json.dumps(dict(record, **changes)))
 
 
@@ -705,7 +707,7 @@ class WitnessRun(unittest.TestCase):
                         release / name for name in d37.GfpnCompare.binaries)
                     flags, features = build.build(self.arms, side, checkout, target, alignment, {})
                 self.assertEqual(features, dict(gf2_core_features=[["bench-seed", "rand"]],
-                                                gf2_kernels_simd_features=[[]]))
+                                                gf2_kernels_simd_features=[[]], gf2_coding_features=[[]]))
                 self.assertEqual(invoke.call_args.kwargs["cwd"], checkout)
                 env = invoke.call_args.kwargs["env"]
                 self.assertEqual(env["CARGO_TARGET_DIR"], str(target))
@@ -940,7 +942,8 @@ class WitnessRun(unittest.TestCase):
                 path.write_text("witness")
             # One unit without the feature does not excuse another.
             for crate, observing in (("gf2-core", dict(features=["test-support"])),
-                                     ("gf2-kernels-simd", dict(kernels=["test-support"]))):
+                                     ("gf2-kernels-simd", dict(kernels=["test-support"])),
+                                     ("gf2-coding", dict(coding=["test-support"]))):
                 messages = "\n".join((cargo_messages(paths), cargo_messages([], **observing)))
                 arms = target / crate
                 with (self.subTest(driver, crate=crate), patch.object(subprocess, "run") as invoke,
@@ -992,10 +995,11 @@ class WitnessRun(unittest.TestCase):
                 del header[field]
             log.write_text("\n".join(map(json.dumps, (header, *rows))) + "\n")
             kernels = {name: [["test-support"]] for name in ARM_NAMES}
-            # The last record names gf2-core alone, as before the kernel crate was checked.
+            # The records with an empty field are those of tools that did not check that crate.
             for changes in (dict(gf2_core_features={}), dict(gf2_core_features=old),
                             dict(gf2_kernels_simd_features=kernels),
-                            dict(gf2_kernels_simd_features={})):
+                            dict(gf2_kernels_simd_features={}),
+                            dict(gf2_coding_features=kernels), dict(gf2_coding_features={})):
                 with self.subTest(changes=changes):
                     build_record(self.arms, driver, **changes)
                     fresh = self.root / "fresh"
@@ -1090,7 +1094,8 @@ class WitnessRun(unittest.TestCase):
         """d37_build.py with stand-in git, builds of one file per witness and `comparison`."""
         script = self.root / "compare.py"
         script.write_text("")
-        features = dict(gf2_core_features=[["bench-seed"]], gf2_kernels_simd_features=[[]])
+        features = dict(gf2_core_features=[["bench-seed"]], gf2_kernels_simd_features=[[]],
+                        gf2_coding_features=[])
 
         def arm(arms, side, checkout, target, alignment, env, driver):
             dest = d37.arm_path(arms, side, alignment)
