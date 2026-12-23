@@ -425,24 +425,44 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
         permit.byte_products(8, reduction as u8)
     };
     let region = crate::gf256_region(false);
-    rhs.clear();
-    rhs.reserve(m * n);
-    for i in 0..m {
-        for v in b.as_view().row_slice(i) {
-            rhs.push(codec.encode_u16_unchecked(v)? as u8);
-        }
-    }
+    encode_rows(&b.as_view(), &mut rhs, |v| codec.encode_u16_unchecked(v))?;
     substitute::<F, UPPER>(a, &mut rhs, n, tables, region, diagonal, |v| {
         codec.encode_u16_unchecked(v)
     })?;
-    for (i, row) in rhs.chunks_exact(n).enumerate() {
+    decode_rows(&rhs, table, b);
+    scratch.elements = elements;
+    scratch.bytes[0] = rhs;
+    Some(())
+}
+
+/// Packs the rows of `b`, one byte per element. Declines with `None` where
+/// `encode` does. Not inlined, as [`substitute`] is not.
+#[inline(never)]
+fn encode_rows<F: FiniteField>(
+    b: &MatView<'_, F>,
+    packed: &mut Vec<u8>,
+    encode: impl Fn(&F) -> Option<u16>,
+) -> Option<()> {
+    let n = b.cols();
+    packed.resize(b.rows() * n, 0);
+    for (i, row) in packed.chunks_exact_mut(n).enumerate() {
+        for (dst, v) in row.iter_mut().zip(b.row_slice(i)) {
+            *dst = encode(v)? as u8;
+        }
+    }
+    Some(())
+}
+
+/// Writes packed rows back through the decoded elements of `table`. Not
+/// inlined, as [`substitute`] is not.
+#[inline(never)]
+fn decode_rows<F: FiniteField>(packed: &[u8], table: &[F; 256], b: &mut MatViewMut<'_, F>) {
+    let n = b.cols();
+    for (i, row) in packed.chunks_exact(n).enumerate() {
         for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
             dst.clone_from(&table[usize::from(v)]);
         }
     }
-    scratch.elements = elements;
-    scratch.bytes[0] = rhs;
-    Some(())
 }
 
 /// Solves `a · x = rhs` in place on the packed right-hand sides `rhs`, `n`
