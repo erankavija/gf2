@@ -952,6 +952,16 @@ impl<F: FiniteField> FieldMatrix<F> {
                 self.rows, self.rows
             );
         };
+        // Runtime fields have no whole-product kernel, so their rows need no
+        // zeros to write over.
+        if F::zero_hint().is_none() {
+            return self
+                .data
+                .as_slice()
+                .chunks_exact(self.cols)
+                .map(|row| crate::field::vec::dot_product_slices(row, x.as_slice(), &zero))
+                .collect();
+        }
         let mut y: FieldVec<F> = FieldVec::zeros_from(self.rows, &zero);
         if self.cols > 0
             && F::try_simd_matvec(

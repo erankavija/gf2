@@ -740,7 +740,8 @@ pub trait FiniteField:
     /// Hook for a whole matrix-vector product `out = A · x`, with `a` the
     /// `m × k` row-major matrix, `x` of length `k` and `out` of length `m`.
     /// Returns `true` when `out` is populated and `false` (the default) when
-    /// the caller should take the per-row path.
+    /// the caller should take the per-row path. Only fields with a
+    /// [`zero_hint`](Self::zero_hint) are offered a product.
     #[doc(hidden)]
     #[inline]
     fn try_simd_matvec(a: &[Self], x: &[Self], m: usize, k: usize, out: &mut [Self]) -> bool {
