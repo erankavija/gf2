@@ -48,13 +48,11 @@ fn test_gpu_awgn_execution_class_is_gpu_only() {
 }
 
 #[test]
-fn test_gpu_awgn_fallback_survives_seek_and_device_setters() {
-    let stage = GpuAwgn::new(EsN0Db(5.0), 6)
-        .with_seek(99, 2, 1)
-        .on_device(0);
+fn test_gpu_awgn_fallback_survives_seed_and_device_setters() {
+    let stage = GpuAwgn::new(EsN0Db(5.0), 6).with_seed(99).on_device(0);
     let fb = stage
         .cpu_fallback()
-        .expect("GpuAwgn with seek must still have a CPU fallback");
+        .expect("GpuAwgn with a seed must still have a CPU fallback");
     assert_eq!(fb.es_n0_db(), EsN0Db(5.0));
     assert_eq!(fb.bits_per_symbol(), 6);
 }

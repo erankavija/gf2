@@ -213,6 +213,14 @@ pub enum BuildError {
         /// A human-readable explanation of the inconsistency found.
         reason: String,
     },
+    /// A loaded checkpoint was written in another checkpoint format. The format
+    /// fixes the random streams of the frames, so the resume aborts.
+    CheckpointFormatMismatch {
+        /// The format recorded in the loaded checkpoint.
+        loaded: String,
+        /// The format this version reads.
+        expected: String,
+    },
     /// A loaded checkpoint's `config_hash` does not match the identity of the
     /// live run ([`pipeline_config_hash`](crate::snr_checkpoint::pipeline_config_hash)
     /// for a [`Pipeline`](crate::Pipeline) sweep); the resume aborts.
@@ -247,6 +255,12 @@ impl std::fmt::Display for BuildError {
             Self::InvalidNr5gParams { reason } => write!(f, "invalid 5G NR parameters: {reason}"),
             Self::InvalidChannel { reason } => write!(f, "invalid channel: {reason}"),
             Self::ExecutionValidation { reason } => write!(f, "invalid pipeline execution: {reason}"),
+            Self::CheckpointFormatMismatch { loaded, expected } => write!(
+                f,
+                "the checkpoint has {loaded} and this version reads {expected}: frames of another \
+                 checkpoint format may come from other random streams, so the sweep cannot be \
+                 continued. Run it from the start in a new checkpoint directory"
+            ),
             Self::ConfigHashMismatch { loaded, expected } => write!(f, "checkpoint configuration hash {loaded} does not match {expected}"),
         }
     }

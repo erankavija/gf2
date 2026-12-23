@@ -34,7 +34,7 @@ fn main() {
         .expect("r1/2 16-QAM Normal is an in-scope MODCOD");
 
     let scheduler = Scheduler::from_pipeline(&pipeline);
-    let c = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, FRAMES)
+    let c = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, FRAMES)
         .expect("stage-driven sweep runs end-to-end");
 
     println!("DVB-T2 typestate preset @ {ES_N0_DB} dB (waterfall), seed {SEED:#010x}");

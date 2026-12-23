@@ -30,8 +30,10 @@ use gf2_sim::stage::{AnyScratch, TypedBatch};
 use gf2_sim::stages::batch_decode::BatchDecodeScratch;
 use gf2_sim::{Pipeline, Scheduler, TopologyExecutor};
 
-/// The per-MODCOD Es/N0 points are calibrated at this seed.
 const SEED: u64 = 0xDE16_0FC5;
+
+/// One of the first two frames of the smoke point fails and one decodes.
+const SMOKE_SEED: u64 = 0xC0DE_F00D;
 
 const SMOKE_FRAMES: usize = 2;
 
@@ -42,8 +44,9 @@ const PARALLELISM: usize = 24;
 struct ModcodPoint {
     rate: CodeRate,
     modulation: DvbT2Modulation,
-    /// Waterfall Es/N0 in dB at [`SEED`].
+    /// Waterfall Es/N0 in dB at `seed`.
     es_n0_db: f32,
+    seed: u64,
     label: &'static str,
 }
 
@@ -51,19 +54,19 @@ fn decoder_config() -> DecoderConfig {
     DecoderConfig::new(DecoderAlgorithm::SumProduct, true)
 }
 
-fn build_preset(rate: CodeRate, modulation: DvbT2Modulation, es_n0_db: f32) -> Pipeline {
+fn build_preset(rate: CodeRate, modulation: DvbT2Modulation, es_n0_db: f32, seed: u64) -> Pipeline {
     Pipeline::dvb_t2()
         .modcod(Modcod::Normal { rate, modulation })
         .decoder(decoder_config())
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(EsN0Db(f64::from(es_n0_db))))
-        .seed(SEED)
+        .seed(seed)
         .parallelism(NonZeroUsize::new(PARALLELISM).expect("24 is non-zero"))
         .build()
         .expect("in-scope MODCOD builds via the preset")
 }
 
-fn build_graph(rate: CodeRate, modulation: DvbT2Modulation, es_n0_db: f32) -> Pipeline {
+fn build_graph(rate: CodeRate, modulation: DvbT2Modulation, es_n0_db: f32, seed: u64) -> Pipeline {
     common::build_dvb_t2_graph_chain(
         rate,
         modulation,
@@ -71,7 +74,7 @@ fn build_graph(rate: CodeRate, modulation: DvbT2Modulation, es_n0_db: f32) -> Pi
         DemapMethod::ExactLogMap,
         es_n0_db,
         es_n0_db_to_n0(EsN0Db(f64::from(es_n0_db))),
-        SEED,
+        seed,
         NonZeroUsize::new(PARALLELISM).expect("24 is non-zero"),
     )
 }
@@ -83,20 +86,21 @@ fn assert_byte_identical(point: &ModcodPoint, max_frames: usize) {
         rate,
         modulation,
         es_n0_db,
+        seed,
         label,
     } = *point;
 
     let (preset_c, graph_c) = std::thread::scope(|s| {
         let preset_arm = s.spawn(move || {
-            let pipeline = build_preset(rate, modulation, es_n0_db);
+            let pipeline = build_preset(rate, modulation, es_n0_db, seed);
             let scheduler = Scheduler::from_pipeline(&pipeline);
-            TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, max_frames)
+            TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, max_frames)
                 .expect("stage-driven preset sweep runs")
         });
         let graph_arm = s.spawn(move || {
-            let pipeline = build_graph(rate, modulation, es_n0_db);
+            let pipeline = build_graph(rate, modulation, es_n0_db, seed);
             let scheduler = Scheduler::from_pipeline(&pipeline);
-            TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, max_frames)
+            TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, max_frames)
                 .expect("stage-driven graph sweep runs")
         });
         let preset_c: WorkerCounters = preset_arm.join().expect("preset arm thread");
@@ -146,6 +150,7 @@ fn test_preset_vs_graph_smoke_r12_16qam() {
             rate: CodeRate::Rate1_2,
             modulation: DvbT2Modulation::Qam16,
             es_n0_db: 5.9,
+            seed: SMOKE_SEED,
             label: "smoke r1/2 16-QAM @5.9dB",
         },
         SMOKE_FRAMES,
@@ -160,6 +165,7 @@ fn test_preset_vs_graph_50f_r12_16qam() {
             rate: CodeRate::Rate1_2,
             modulation: DvbT2Modulation::Qam16,
             es_n0_db: 6.0,
+            seed: SEED,
             label: "50f r1/2 16-QAM @6.0dB",
         },
         SLOW_FRAMES,
@@ -174,6 +180,7 @@ fn test_preset_vs_graph_50f_r12_64qam() {
             rate: CodeRate::Rate1_2,
             modulation: DvbT2Modulation::Qam64,
             es_n0_db: 10.3,
+            seed: SEED,
             label: "50f r1/2 64-QAM @10.3dB",
         },
         SLOW_FRAMES,
@@ -188,6 +195,7 @@ fn test_preset_vs_graph_50f_r23_16qam() {
             rate: CodeRate::Rate2_3,
             modulation: DvbT2Modulation::Qam16,
             es_n0_db: 8.7,
+            seed: SEED,
             label: "50f r2/3 16-QAM @8.7dB",
         },
         SLOW_FRAMES,
@@ -202,6 +210,7 @@ fn test_preset_vs_graph_50f_r23_64qam() {
             rate: CodeRate::Rate2_3,
             modulation: DvbT2Modulation::Qam64,
             es_n0_db: 13.4,
+            seed: SEED,
             label: "50f r2/3 64-QAM @13.4dB",
         },
         SLOW_FRAMES,
@@ -216,6 +225,7 @@ fn test_preset_vs_graph_50f_r34_16qam() {
             rate: CodeRate::Rate3_4,
             modulation: DvbT2Modulation::Qam16,
             es_n0_db: 9.8,
+            seed: SEED,
             label: "50f r3/4 16-QAM @9.8dB",
         },
         SLOW_FRAMES,
@@ -230,6 +240,7 @@ fn test_preset_vs_graph_50f_r34_64qam() {
             rate: CodeRate::Rate3_4,
             modulation: DvbT2Modulation::Qam64,
             es_n0_db: 14.9,
+            seed: SEED,
             label: "50f r3/4 64-QAM @14.9dB",
         },
         SLOW_FRAMES,

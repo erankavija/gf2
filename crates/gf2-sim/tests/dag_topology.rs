@@ -914,7 +914,7 @@ mod gpu {
             );
             return;
         }
-        let stage = GpuAwgn::new(EsN0Db(6.0), 4).with_seek(SEED, 1, 0);
+        let stage = GpuAwgn::new(EsN0Db(6.0), 4).with_seed(SEED);
         let input = SymbolBatch::new(
             vec![vec![0.25_f32; 64], vec![-0.75_f32; 64]],
             vec![vec![1.0_f32; 64], vec![0.5_f32; 64]],

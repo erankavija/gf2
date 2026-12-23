@@ -1,5 +1,6 @@
-//! Hybrid CPU+GPU scheduler tests: GPU/CPU activity overlap and run-to-run
-//! determinism of the hybrid path. Both skip when no HIP device is present.
+//! Hybrid CPU+GPU scheduler tests: GPU/CPU activity overlap, run-to-run
+//! determinism, and the independence of a point's counts from the other points
+//! of the sweep. Each skips when no HIP device is present.
 
 #![cfg(feature = "hip")]
 
@@ -10,10 +11,13 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
-use gf2_sim::{Pipeline, Scheduler};
+use gf2_sim::{EsN0Db, Pipeline, Scheduler, TopologyExecutor};
 
 mod common;
-use common::{assert_four_columns_byte_identical, snr_point_to_counters};
+use common::{
+    assert_four_columns_byte_identical, assert_point_independent_of_list, dvb_t2_waterfall_sweep,
+    snr_point_to_counters, tempdir,
+};
 
 fn gpu_present() -> bool {
     gf2_kernels_hip::host::device_mem_info().is_ok()
@@ -111,4 +115,56 @@ fn hybrid_two_run_byte_identical() {
         &snr_point_to_counters(&a),
         "hybrid run-to-run (same device path twice)",
     );
+}
+
+const POINTS: [EsN0Db; 3] = [EsN0Db(4.5), EsN0Db(4.0), EsN0Db(3.5)];
+
+#[test]
+fn hybrid_sweep_point_is_independent_of_the_list() {
+    if !gpu_present() {
+        eprintln!("skipping hybrid_sweep_point_is_independent_of_the_list: no usable GPU");
+        return;
+    }
+    let hybrid = |points: &[EsN0Db], oom: Option<u64>| {
+        let mut pipeline = dvb_t2_waterfall_sweep(points, true, None);
+        pipeline.config_mut().inject_gpu_oom_modulus = oom;
+        assert!(Scheduler::from_pipeline(&pipeline).gpu_active());
+        pipeline
+    };
+    let plain = assert_point_independent_of_list("hybrid", POINTS, |points| {
+        hybrid(points, None).run().unwrap()
+    });
+
+    // Every batch falls back to the CPU decoder.
+    let [p, q, _] = POINTS;
+    let fallback = |points: &[EsN0Db]| hybrid(points, Some(1)).run().unwrap().per_point;
+    let alone = fallback(&[p])[0];
+    assert_eq!(fallback(&[q, p])[1], alone, "injected out-of-memory");
+    assert_eq!(
+        (alone.frames, alone.errors),
+        (plain.frames, plain.errors),
+        "fallback against device"
+    );
+
+    let dir = tempdir("hybpoints");
+    let stored = dvb_t2_waterfall_sweep(&[q, p], true, Some(dir.path().to_path_buf()))
+        .run_checkpointed(false)
+        .unwrap();
+    assert_eq!(stored.results.per_point[1], plain, "checkpointed");
+}
+
+#[test]
+fn device_stage_graph_point_equals_the_point_of_a_sweep() {
+    if !gpu_present() {
+        eprintln!("skipping device_stage_graph_point_equals_the_point_of_a_sweep: no usable GPU");
+        return;
+    }
+    let [p, q, _] = POINTS;
+    let graph = dvb_t2_waterfall_sweep(&[p], true, None);
+    let frames = graph.config().max_frames as usize;
+    let staged =
+        TopologyExecutor::run_dvb_t2_snr_point(&graph, &Scheduler::from_pipeline(&graph), frames)
+            .unwrap();
+    let sweep = dvb_t2_waterfall_sweep(&[q, p], true, None).run().unwrap();
+    assert_eq!(staged, snr_point_to_counters(&sweep.per_point[1]));
 }

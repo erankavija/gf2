@@ -12,7 +12,7 @@ fn awgn_healthy_path_indication() {
     }
 
     let stream = HipStream::new().unwrap();
-    let generator = GpuChaChaAwgn::new(42, stream.device_id(), 32).unwrap();
+    let generator = GpuChaChaAwgn::new([42; 32], stream.device_id(), 32).unwrap();
     let mut scratch = generator.new_stream_scratch().unwrap();
     let mut out = [0.0; 32];
     const LAUNCHES: usize = 128;

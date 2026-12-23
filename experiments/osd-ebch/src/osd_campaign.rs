@@ -45,7 +45,7 @@ use gf2_sim::checkpoint::{
     CheckpointLoadError, CheckpointPayload, CheckpointReader, CheckpointWriter,
 };
 use gf2_sim::parallel::{
-    map_indices_in_order, worker_offset, DEBUG_ASSERT_WORD_MARGIN, FRAME_STRIDE,
+    frame_word_pos, map_indices_in_order, DEBUG_ASSERT_WORD_MARGIN, FRAME_STRIDE,
 };
 
 /// The schema version shared by OSD checkpoints, receipts, and cell records.
@@ -620,7 +620,7 @@ pub struct OsdBlockContext<'a> {
 /// A cell's ChaCha20 stream, positioned at one block's reserved region.
 ///
 /// The stream is selected by the cell seed and positioned by
-/// [`worker_offset`]`(seed, 0, 0, block_index)`, so a block's draws depend on
+/// [`frame_word_pos`]`(block_index)`, so a block's draws depend on
 /// its global index alone. Each block owns a reserved [`FRAME_STRIDE`] region;
 /// [`debug_assert_block_budget`] checks in debug builds that a block's draws
 /// stay inside it.
@@ -629,8 +629,8 @@ pub struct OsdBlockContext<'a> {
 /// over a `rand` 0.8 stream: `WorkerCtx` owns a `rand_chacha` 0.9 stream, while
 /// the campaign's channel (`gf2_coding::simulation::BpskAwgnChannel`) takes a
 /// `rand` 0.8 RNG. Both streams count their position in ChaCha20 32-bit words,
-/// so the same offsets are valid in both
-/// (`block_streams_seek_to_the_shared_worker_offset` in
+/// so the same positions are valid in both
+/// (`block_streams_keep_the_seed_stream_and_frame_positions` in
 /// `tests/osd_campaign_protocol.rs`). This is a named exception under
 /// `@/inv/convention-convergence`; its convergence condition is `gf2-coding`
 /// moving to `rand` 0.9.
@@ -658,12 +658,11 @@ impl OsdBlockStream {
     /// # Panics
     ///
     /// Panics when `block_index` exceeds `usize::MAX`, the index width the
-    /// shared [`worker_offset`] takes.
+    /// shared [`frame_word_pos`] takes.
     pub fn seek_to_block(&mut self, block_index: u64) {
         let block_index =
             usize::try_from(block_index).expect("block index fits the host word size");
-        self.rng
-            .set_word_pos(worker_offset(self.seed, 0, 0, block_index));
+        self.rng.set_word_pos(frame_word_pos(block_index));
     }
 
     /// Mutable access to the positioned stream for the block's draws.
@@ -687,8 +686,10 @@ impl OsdBlockStream {
         debug_assert!({
             let block_index =
                 usize::try_from(block_index).expect("block index fits the host word size");
-            let start = worker_offset(self.seed, 0, 0, block_index);
-            let drawn = self.rng.get_word_pos().saturating_sub(start);
+            let drawn = self
+                .rng
+                .get_word_pos()
+                .saturating_sub(frame_word_pos(block_index));
             drawn <= FRAME_STRIDE - DEBUG_ASSERT_WORD_MARGIN
         });
     }

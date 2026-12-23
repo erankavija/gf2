@@ -415,19 +415,19 @@ fn mixed_resume(
 }
 
 #[test]
-fn block_streams_seek_to_the_shared_worker_offset() {
-    let mut stream = OsdBlockStream::new(0x5eed_cafe);
+fn block_streams_keep_the_seed_stream_and_frame_positions() {
+    use rand08::RngCore as _;
+
+    const SEED: u64 = 0x5eed_cafe;
+    let mut stream = OsdBlockStream::new(SEED);
+    let mut reference = ChaCha20Rng::seed_from_u64(SEED);
     for block_index in [0_u64, 1, 63, 64, 65, 1 << 20] {
         stream.seek_to_block(block_index);
-        assert_eq!(
-            stream.current_word_pos(),
-            gf2_sim::parallel::worker_offset(
-                0x5eed_cafe,
-                0,
-                0,
-                usize::try_from(block_index).expect("host word size")
-            )
-        );
+        reference.set_word_pos(u128::from(block_index) << 20);
+        assert_eq!(stream.current_word_pos(), reference.get_word_pos());
+        for _ in 0..65 {
+            assert_eq!(stream.rng_mut().next_u32(), reference.next_u32());
+        }
     }
 }
 

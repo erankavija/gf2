@@ -59,7 +59,7 @@ fn ssot_counters_seeded(es_n0_db: f64, frames: usize, workers: usize, seed: u64)
     );
     run_snr_point(
         seed,
-        0,
+        template.es_n0_db().into(),
         StopRule::frames(frames as u64),
         NonZeroUsize::new(workers).unwrap(),
         || template.clone(),
@@ -78,7 +78,7 @@ fn test_stage_driven_cpu_smoke_matches_ssot_4_columns() {
     let pipeline = build_pipeline(es_n0, 2, false);
     let scheduler = Scheduler::from_pipeline(&pipeline);
 
-    let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, frames)
+    let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, frames)
         .expect("stage-driven sweep runs");
     let ssot = ssot_counters(f64::from(es_n0), frames, 2);
 
@@ -95,7 +95,7 @@ fn test_stage_driven_cpu_waterfall_matches_ssot_4_columns() {
     let pipeline = build_pipeline(es_n0, 4, false);
     let scheduler = Scheduler::from_pipeline(&pipeline);
 
-    let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, frames)
+    let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, frames)
         .expect("stage-driven sweep runs");
     let ssot = ssot_counters(f64::from(es_n0), frames, 4);
 
@@ -148,7 +148,7 @@ mod gpu {
             "GPU host must build an active stream pool"
         );
 
-        let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, frames)
+        let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, frames)
             .expect("stage-driven GPU smoke runs");
         let ssot = ssot_counters_seeded(f64::from(es_n0), frames, 4, SMOKE_SEED);
 
@@ -181,7 +181,7 @@ mod gpu {
             let pipeline = build_pipeline(es_n0, 4, gpu);
             let scheduler = Scheduler::from_pipeline(&pipeline);
             assert_eq!(scheduler.gpu_active(), gpu, "route selection");
-            TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, frames)
+            TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, frames)
                 .expect("stage-driven sweep runs")
         };
         let (gpu, cpu) = (run(true), run(false));
@@ -221,7 +221,7 @@ mod gpu {
             "GPU host must build an active stream pool"
         );
 
-        let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, frames)
+        let staged = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, frames)
             .expect("stage-driven GPU sweep runs");
         let ssot = ssot_counters(f64::from(es_n0), frames, 4);
 

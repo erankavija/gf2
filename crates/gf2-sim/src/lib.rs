@@ -83,16 +83,16 @@ pub use frame_sim::DvbT2BicmFrameSim;
 pub use graph::Chain;
 #[doc(inline)]
 pub use parallel::{
-    map_indices_in_order, run_snr_point, run_snr_point_range, run_snr_point_stateless,
-    worker_index_partition, worker_offset, ExtraCounters, FrameOutcome, SnrPointRangeOutcome,
-    StopRule, WorkerCounters, WorkerCtx, FRAME_STRIDE, SNR_STRIDE, WORKER_STRIDE,
+    frame_word_pos, map_indices_in_order, point_key, run_snr_point, run_snr_point_range,
+    run_snr_point_stateless, worker_index_partition, ExtraCounters, FrameOutcome,
+    SnrPointRangeOutcome, StopRule, WorkerCounters, WorkerCtx, FRAME_STRIDE,
 };
 #[doc(inline)]
 pub use pipeline::{BatchHandle, Pipeline};
 #[doc(inline)]
 pub use snr_checkpoint::{
     config_hash, pipeline_config_hash, run_snr_point_checkpointed, run_sweep_checkpointed,
-    CheckpointReader, CheckpointV3, CheckpointWriter, CheckpointedRun, SweepError, SweepRun,
+    CheckpointReader, CheckpointV4, CheckpointWriter, CheckpointedRun, SweepError, SweepRun,
     WorkerState,
 };
 #[doc(inline)]

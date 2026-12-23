@@ -39,8 +39,6 @@ const SEED: u64 = 0xC0DE_F00D;
 
 #[derive(Clone, Copy)]
 struct DetConfig {
-    /// Selects a disjoint RNG region per config.
-    snr_idx: usize,
     rate: CodeRate,
     modulation: DvbT2Modulation,
     es_n0_db: EsN0Db,
@@ -62,7 +60,6 @@ impl DetConfig {
 /// MODCOD, so the frames converge.
 const CONFIGS: [DetConfig; 3] = [
     DetConfig {
-        snr_idx: 0,
         rate: CodeRate::Rate1_2,
         modulation: DvbT2Modulation::Qam16,
         es_n0_db: EsN0Db(9.0),
@@ -70,7 +67,6 @@ const CONFIGS: [DetConfig; 3] = [
         demap: DemapMethod::ExactLogMap,
     },
     DetConfig {
-        snr_idx: 1,
         rate: CodeRate::Rate2_3,
         modulation: DvbT2Modulation::Qam64,
         es_n0_db: EsN0Db(17.0),
@@ -78,7 +74,6 @@ const CONFIGS: [DetConfig; 3] = [
         demap: DemapMethod::ExactLogMap,
     },
     DetConfig {
-        snr_idx: 2,
         rate: CodeRate::Rate3_4,
         modulation: DvbT2Modulation::Qam16,
         es_n0_db: EsN0Db(13.0),
@@ -133,7 +128,7 @@ fn run_worker_count(cfg: DetConfig, workers: usize) -> WorkerCounters {
     let (_pipeline, frame_sim) = seeded_runner_factory(cfg, p, None);
     run_snr_point(
         SEED,
-        cfg.snr_idx,
+        cfg.es_n0_db.into(),
         StopRule::frames(FRAMES as u64),
         p,
         || frame_sim.clone(),
@@ -184,7 +179,7 @@ fn run_uninterrupted(cfg: DetConfig, parallelism: NonZeroUsize) -> WorkerCounter
     let writer = CheckpointWriter::new(dir.path()).expect("create checkpoint dir");
     let run = run_snr_point_checkpointed(
         &config,
-        cfg.snr_idx,
+        0,
         cfg.es_n0_db,
         &writer,
         &hash,
@@ -218,7 +213,7 @@ fn assert_resume_parity(cfg: DetConfig) {
 
     let interrupted = run_snr_point_checkpointed(
         &config,
-        cfg.snr_idx,
+        0,
         cfg.es_n0_db,
         &writer,
         &hash,
@@ -252,7 +247,7 @@ fn assert_resume_parity(cfg: DetConfig) {
     config.interrupt.store(false, Ordering::SeqCst);
     let reader = CheckpointReader::new(dir.path(), hash.clone());
     let loaded = reader
-        .load(cfg.snr_idx)
+        .load(0)
         .expect("load interrupted checkpoint")
         .expect("interrupted checkpoint was flushed");
     assert!(
@@ -265,7 +260,7 @@ fn assert_resume_parity(cfg: DetConfig) {
     );
     let resumed = run_snr_point_checkpointed(
         &config,
-        cfg.snr_idx,
+        0,
         cfg.es_n0_db,
         &writer,
         &hash,

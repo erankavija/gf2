@@ -4,10 +4,11 @@
 //! # Determinism
 //!
 //! Frame `f` draws its noise from the device ChaCha20 + Box-Muller kernel
-//! (`GpuChaChaAwgn`) at word offset
-//! [`worker_offset(seed, snr_idx, worker_idx, f)`](crate::parallel::worker_offset),
-//! as the CPU path does. This module's tests, skipped without a usable GPU,
-//! check at worker 0 that the raw ChaCha words equal the CPU words
+//! (`GpuChaChaAwgn`) under the [`point_key`](crate::parallel::point_key) of
+//! the seed and the stage's Es/N0, at word position
+//! [`frame_word_pos(f)`](crate::parallel::frame_word_pos), as the CPU path
+//! does. This module's tests, skipped without a usable GPU, check that the raw
+//! ChaCha words equal the CPU words
 //! (`test_gpu_chacha_raw_words_full_range_byte_identical`) and that the noise
 //! samples and the corrupted symbols are within 1 ulp `f32` of the CPU path
 //! (`test_gpu_box_muller_within_1_ulp_over_1024_frames`,
@@ -30,7 +31,7 @@ mod imp {
     use crate::channels::Awgn;
     use crate::error::StageError;
     use crate::gpu::map_hip_error;
-    use crate::parallel::worker_offset;
+    use crate::parallel::{frame_word_pos, point_key};
     use crate::stage::{ExecutionClass, Stage};
 
     /// Per-stage scratch for [`GpuAwgn`]: a reusable host buffer for the D2H
@@ -65,15 +66,12 @@ mod imp {
         bits_per_symbol: usize,
         sigma: f32,
         seed: u64,
-        snr_idx: usize,
-        worker_idx: usize,
         device_id: i32,
         fallback: Awgn,
     }
 
     impl GpuAwgn {
-        /// Constructs a GPU AWGN stage seeding from `(seed=0, snr_idx=0,
-        /// worker_idx=0)` on device 0.
+        /// Constructs a GPU AWGN stage with base seed 0 on device 0.
         ///
         /// Construction touches no device.
         #[must_use]
@@ -84,20 +82,15 @@ mod imp {
                 bits_per_symbol,
                 sigma,
                 seed: 0,
-                snr_idx: 0,
-                worker_idx: 0,
                 device_id: 0,
                 fallback: Awgn::new(es_n0_db, bits_per_symbol),
             }
         }
 
-        /// Sets the `worker_offset` parameters `(seed, snr_idx, worker_idx)`
-        /// each frame's noise is drawn at.
+        /// Sets the base seed, which with the stage's Es/N0 keys the noise.
         #[must_use]
-        pub fn with_seek(mut self, seed: u64, snr_idx: usize, worker_idx: usize) -> Self {
+        pub fn with_seed(mut self, seed: u64) -> Self {
             self.seed = seed;
-            self.snr_idx = snr_idx;
-            self.worker_idx = worker_idx;
             self
         }
 
@@ -129,7 +122,7 @@ mod imp {
             self.sigma
         }
 
-        /// The base seed the device kernel seeds from.
+        /// The base seed of the noise.
         #[inline]
         #[must_use]
         pub fn seed(&self) -> u64 {
@@ -144,11 +137,11 @@ mod imp {
         }
 
         /// Adds GPU-drawn AWGN noise to a frame's symbols in place using the
-        /// caller-owned device generator `gen`, seeked to frame `frame_idx`'s
-        /// `worker_offset`.
+        /// caller-owned device generator `gen`, positioned at
+        /// [`frame_word_pos`]`(frame_idx)`.
         ///
-        /// `gen` must have been built for the `seed` this stage is configured
-        /// with ([`with_seek`](Self::with_seek)).
+        /// `gen` holds the key of its stage: build it with this stage's
+        /// [`build_generator`](Self::build_generator).
         ///
         /// # Errors
         ///
@@ -159,8 +152,9 @@ mod imp {
         ///
         /// # Panics
         ///
-        /// Panics if `i_lane.len() != q_lane.len()`, or if `gen`'s capacity is
-        /// less than `2 * i_lane.len()`.
+        /// Panics if `i_lane.len() != q_lane.len()`, if `gen`'s capacity is
+        /// less than `2 * i_lane.len()`, or if `frame_idx` is `2^44` or more,
+        /// where the position no longer fits the device's `u64`.
         ///
         /// # Complexity
         ///
@@ -184,7 +178,7 @@ mod imp {
                 return Ok(());
             }
             let n_samples = 2 * num_symbols;
-            let base = worker_offset(self.seed, self.snr_idx, self.worker_idx, frame_idx);
+            let base = frame_word_pos(frame_idx);
 
             let sigma = self.sigma;
             let noise = gen
@@ -199,20 +193,22 @@ mod imp {
         }
 
         /// Builds a per-worker device noise generator sized for `max_symbols`
-        /// symbols (`2 * max_symbols` samples), seeded from this stage's `seed`.
+        /// symbols (`2 * max_symbols` samples), keyed by this stage's seed and
+        /// Es/N0.
         ///
         /// # Errors
         ///
         /// Returns a [`StageError`] (via [`map_hip_error`](crate::gpu::map_hip_error))
         /// if the device allocation or key upload fails.
         pub fn build_generator(&self, max_symbols: usize) -> Result<GpuChaChaAwgn, StageError> {
-            GpuChaChaAwgn::new(self.seed, self.device_id, 2 * max_symbols)
+            let key = point_key(self.seed, self.es_n0_db.into()).to_bytes();
+            GpuChaChaAwgn::new(key, self.device_id, 2 * max_symbols)
                 .map_err(|e| map_hip_error(e, "GpuChaChaAwgn::new"))
         }
 
         /// Adds GPU-drawn AWGN noise to every frame in `batch` using the
-        /// caller-owned generator `gen`, seeking each frame `f` to its
-        /// `worker_offset(.., f)`.
+        /// caller-owned generator `gen`, frame `f` of the batch at
+        /// [`frame_word_pos`]`(f)`.
         ///
         /// # Errors
         ///
@@ -296,7 +292,7 @@ mod imp {
                 return Ok(());
             }
             let n_samples = 2 * num_symbols;
-            let base = worker_offset(self.seed, self.snr_idx, self.worker_idx, frame_idx);
+            let base = frame_word_pos(frame_idx);
 
             let mut noise = vec![0.0f32; n_samples];
             gen.noise_samples_into_on_stream(base, &mut noise, stream, scratch)
@@ -371,7 +367,7 @@ mod imp {
             if host_buf.len() < n_samples {
                 host_buf.resize(n_samples, 0.0);
             }
-            let base = worker_offset(self.seed, self.snr_idx, self.worker_idx, frame_idx);
+            let base = frame_word_pos(frame_idx);
             gen.noise_samples_into(base, &mut host_buf[..n_samples])
                 .map_err(|e| map_hip_error(e, "GpuChaChaAwgn::noise_samples_into"))?;
             let sigma = self.sigma;
@@ -452,10 +448,8 @@ mod imp {
         }
 
         #[test]
-        fn test_with_seek_and_on_device_setters() {
-            let gpu = GpuAwgn::new(EsN0Db(6.0), 4)
-                .with_seek(99, 3, 2)
-                .on_device(0);
+        fn test_with_seed_and_on_device_setters() {
+            let gpu = GpuAwgn::new(EsN0Db(6.0), 4).with_seed(99).on_device(0);
             assert_eq!(gpu.seed(), 99);
             assert_eq!(gpu.device_id(), 0);
         }
@@ -469,7 +463,6 @@ mod imp {
 
         #[test]
         fn test_gpu_chacha_raw_words_full_range_byte_identical() {
-            use crate::parallel::worker_offset;
             use gf2_kernels_hip::host::device_mem_info;
             use gf2_kernels_hip::GpuChaChaAwgn;
             use rand::RngCore as _;
@@ -483,19 +476,17 @@ mod imp {
                 return;
             }
 
-            let seed = 0xDEAD_BEEF_u64;
-            let snr_idx = 2usize;
-            let worker_idx = 0usize;
+            let key = point_key(0xDEAD_BEEF, EsN0Db(6.5).into()).to_bytes();
             // 32 words/frame spans two ChaCha blocks (16 words/block), exercising
             // the device block cache across a block boundary every frame.
             let words_per_frame = 32usize;
 
-            let gen = GpuChaChaAwgn::new(seed, 0, words_per_frame).expect("build generator");
-            let mut host = ChaCha20Rng::seed_from_u64(seed);
+            let gen = GpuChaChaAwgn::new(key, 0, words_per_frame).expect("build generator");
+            let mut host = ChaCha20Rng::from_seed(key);
 
             for &n_frames in &[1usize, 256, 1024] {
                 for frame_idx in 0..n_frames {
-                    let base = worker_offset(seed, snr_idx, worker_idx, frame_idx);
+                    let base = frame_word_pos(frame_idx);
                     let gpu_words = gen.raw_words(base, words_per_frame).expect("gpu raw words");
 
                     host.set_word_pos(base);
@@ -513,7 +504,6 @@ mod imp {
 
         #[test]
         fn test_gpu_box_muller_within_1_ulp_over_1024_frames() {
-            use crate::parallel::worker_offset;
             use gf2_coding::dvb_t2_bicm_harness::box_muller_cos;
             use gf2_kernels_hip::host::device_mem_info;
             use gf2_kernels_hip::GpuChaChaAwgn;
@@ -528,18 +518,16 @@ mod imp {
                 return;
             }
 
-            let seed = 0x0102_0304_0506_0708_u64;
-            let snr_idx = 0usize;
-            let worker_idx = 0usize;
+            let key = point_key(0x0102_0304_0506_0708, EsN0Db(6.5).into()).to_bytes();
             // 64 samples = 256 words per frame.
             let samples_per_frame = 64usize;
             let n_frames = 1024usize;
 
-            let gen = GpuChaChaAwgn::new(seed, 0, samples_per_frame).expect("build generator");
-            let mut host = ChaCha20Rng::seed_from_u64(seed);
+            let gen = GpuChaChaAwgn::new(key, 0, samples_per_frame).expect("build generator");
+            let mut host = ChaCha20Rng::from_seed(key);
 
             for frame_idx in 0..n_frames {
-                let base = worker_offset(seed, snr_idx, worker_idx, frame_idx);
+                let base = frame_word_pos(frame_idx);
                 let gpu = gen
                     .noise_samples(base, samples_per_frame)
                     .expect("gpu noise");
@@ -570,7 +558,6 @@ mod imp {
             }
 
             let seed = 0xC0FFEE_u64;
-            let snr_idx = 1usize;
             let num_symbols = 512usize;
             let n_frames = 256usize;
 
@@ -578,11 +565,11 @@ mod imp {
             let q0: Vec<f32> = (0..num_symbols).map(|k| 1.0 - (k as f32) * 0.005).collect();
 
             let cpu = Awgn::new(EsN0Db(6.5), 4);
-            let gpu = GpuAwgn::new(EsN0Db(6.5), 4).with_seek(seed, snr_idx, 0);
+            let gpu = GpuAwgn::new(EsN0Db(6.5), 4).with_seed(seed);
             let gen = gpu.build_generator(num_symbols).expect("build generator");
 
             for frame_idx in 0..n_frames {
-                let mut ctx = WorkerCtx::new(seed, snr_idx, 0);
+                let mut ctx = WorkerCtx::new(seed, EsN0Db(6.5).into());
                 ctx.reseek_to_frame(frame_idx);
                 let mut cpu_batch = SymbolBatch::new(vec![i0.clone()], vec![q0.clone()]);
                 cpu.apply(&mut cpu_batch, ctx.rng_mut());
@@ -611,6 +598,33 @@ mod imp {
             }
         }
 
+        /// Two stages at one seed draw their own noise, whatever graph or run
+        /// holds them.
+        #[test]
+        fn test_points_of_one_seed_draw_their_own_device_noise() {
+            use gf2_kernels_hip::host::device_mem_info;
+
+            if device_mem_info().is_err() {
+                eprintln!(
+                    "skipping test_points_of_one_seed_draw_their_own_device_noise: no usable GPU"
+                );
+                return;
+            }
+            const SEED: u64 = 42;
+            let frame_words = |db| {
+                let stage = GpuAwgn::new(EsN0Db(db), 4).with_seed(SEED);
+                let gen = stage.build_generator(64).expect("generator");
+                gen.raw_words(frame_word_pos(3), 128).expect("words")
+            };
+            let mut words = frame_words(4.5);
+            assert_eq!(words, frame_words(4.5));
+            words.extend(frame_words(4.0));
+            words.sort_unstable();
+            words.dedup();
+            // 256 uniform words collide with probability below 1e-5.
+            assert_eq!(words.len(), 256);
+        }
+
         #[test]
         fn test_process_matches_apply_for_frame() {
             use crate::stage::Stage;
@@ -629,7 +643,7 @@ mod imp {
             let input =
                 SymbolBatch::new(vec![i0.clone(), i0.clone()], vec![q0.clone(), q0.clone()]);
 
-            let gpu = GpuAwgn::new(EsN0Db(6.5), 4).with_seek(seed, 0, 0);
+            let gpu = GpuAwgn::new(EsN0Db(6.5), 4).with_seed(seed);
 
             let mut scratch = GpuAwgnScratch::default();
             let via_process = gpu.process(&input, &mut scratch).expect("process");
@@ -670,7 +684,7 @@ mod imp {
             let input =
                 SymbolBatch::new(vec![i0.clone(), i0.clone()], vec![q0.clone(), q0.clone()]);
 
-            let gpu = GpuAwgn::new(EsN0Db(6.0), 4).with_seek(seed, 1, 0);
+            let gpu = GpuAwgn::new(EsN0Db(6.0), 4).with_seed(seed);
             let gen = gpu.build_generator(num_symbols).expect("generator");
 
             let mut default = input.clone();

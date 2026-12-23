@@ -22,7 +22,7 @@ use gf2_sim::batch::{LlrBatch, SymbolBatch};
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::parallel::{worker_index_partition, FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
-    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV3, CheckpointWriter,
+    config_hash, run_snr_point_checkpointed, CheckpointReader, CheckpointV4, CheckpointWriter,
     CheckpointedRun,
 };
 use gf2_sim::stage::Stage;
@@ -34,7 +34,7 @@ fn tempdir(tag: &str) -> gf2_core::test_scratch::Scratch {
     gf2_core::test_scratch::scratch(&format!("gf2sim-ckcompat-{tag}"))
 }
 
-fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV3> {
+fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV4> {
     let envelope: serde_json::Value = serde_json::from_slice(bytes)?;
     serde_json::from_value(envelope["payload"].clone())
 }
@@ -354,7 +354,7 @@ fn run_batch_campaign(
     batch: usize,
     config: &PipelineConfig,
     dir: &Path,
-    resume: Option<CheckpointV3>,
+    resume: Option<CheckpointV4>,
     on_heartbeat_flush: impl FnMut(usize, u64),
 ) -> (CheckpointedRun, Vec<Vec<usize>>) {
     let code = batch_code();
@@ -571,15 +571,15 @@ fn test_snr_checkpoint_uses_generic_envelope() {
         serde_json::from_slice(&std::fs::read(dir.path().join("snr_0000.json")).unwrap()).unwrap();
     assert_eq!(
         stored["payload_identity"],
-        serde_json::json!("gf2-sim/snr-checkpoint-v3")
+        serde_json::json!("gf2-sim/snr-checkpoint-v4")
     );
     assert!(stored["payload"].is_object());
 }
 
 /// Zeroes the volatile `drain_committed_since_epoch_us` so two runs compare
 /// equal.
-fn load_all_normalized(dir: &Path) -> Vec<gf2_sim::snr_checkpoint::CheckpointV3> {
-    let mut v: Vec<gf2_sim::snr_checkpoint::CheckpointV3> = std::fs::read_dir(dir)
+fn load_all_normalized(dir: &Path) -> Vec<gf2_sim::snr_checkpoint::CheckpointV4> {
+    let mut v: Vec<gf2_sim::snr_checkpoint::CheckpointV4> = std::fs::read_dir(dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.path())
@@ -589,7 +589,7 @@ fn load_all_normalized(dir: &Path) -> Vec<gf2_sim::snr_checkpoint::CheckpointV3>
                 .is_some_and(|n| n.starts_with("snr_") && n.ends_with(".json"))
         })
         .map(|p| {
-            let mut c: gf2_sim::snr_checkpoint::CheckpointV3 =
+            let mut c: gf2_sim::snr_checkpoint::CheckpointV4 =
                 checkpoint_payload(&std::fs::read(&p).unwrap()).unwrap();
             c.drain_committed_since_epoch_us = 0;
             c
@@ -806,7 +806,7 @@ fn assert_sweep_resume_byte_identical(channel: &str, max_frames: u64) {
     assert_eq!(
         resumed, reference,
         "[{channel}] SIGINT+resume sweep must be byte-identical (fer/frames/\
-         errors/mean_iters via the v3 checkpoint counters) to the uninterrupted \
+         errors/mean_iters via the checkpoint counters) to the uninterrupted \
          reference at the same seed"
     );
 }
@@ -934,7 +934,7 @@ fn test_sweep_resume_rejects_checkpoints_of_another_channel() {
             let ctx = format!("{written} checkpoints resumed as {resumed}");
             assert!(!out.status.success(), "{ctx}: resume must fail");
             assert!(
-                String::from_utf8_lossy(&out.stderr).contains("ConfigHashMismatch"),
+                String::from_utf8_lossy(&out.stderr).contains("checkpoint configuration hash"),
                 "{ctx}: stderr must report the mismatch, got {}",
                 String::from_utf8_lossy(&out.stderr)
             );
@@ -1022,7 +1022,7 @@ fn test_kill_during_fsync_deterministic() {
             present += 1;
             // The prior checkpoint has at most 2 worker states; the large
             // write has 700k.
-            let c: CheckpointV3 =
+            let c: CheckpointV4 =
                 checkpoint_payload(&std::fs::read(dir.path().join("snr_0000.json")).unwrap())
                     .unwrap();
             if c.worker_states.len() <= 2 {

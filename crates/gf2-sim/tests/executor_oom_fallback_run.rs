@@ -27,6 +27,9 @@ use common::{assert_three_columns_byte_identical_log_mean_iters, snr_point_to_co
 
 const SEED: u64 = 0xDE16_0FC5;
 
+/// At 5.9 dB one of the first two frames fails and one decodes.
+const SMOKE_SEED: u64 = 0xC0DE_F00D;
+
 fn decoder_config() -> DecoderConfig {
     DecoderConfig::new(DecoderAlgorithm::SumProduct, true)
 }
@@ -36,7 +39,7 @@ fn gpu_present() -> bool {
 }
 
 /// The CPU-only reference arm.
-fn ssot_counters(es_n0_db: f64, frames: usize, workers: usize) -> WorkerCounters {
+fn ssot_counters(es_n0_db: f64, frames: usize, workers: usize, seed: u64) -> WorkerCounters {
     let template = DvbT2BicmFrameSim::new(
         CodeRate::Rate1_2,
         DvbT2Modulation::Qam16,
@@ -45,8 +48,8 @@ fn ssot_counters(es_n0_db: f64, frames: usize, workers: usize) -> WorkerCounters
         DemapMethod::ExactLogMap,
     );
     run_snr_point(
-        SEED,
-        0,
+        seed,
+        template.es_n0_db().into(),
         StopRule::frames(frames as u64),
         NonZeroUsize::new(workers).unwrap(),
         || template.clone(),
@@ -122,6 +125,7 @@ fn build_gpu_pipeline_with_oom_injection(
     workers: usize,
     oom_modulus: u64,
     dump_dir: &std::path::Path,
+    seed: u64,
 ) -> Pipeline {
     let mut pipeline = Pipeline::dvb_t2()
         .modcod(Modcod::Normal {
@@ -132,7 +136,7 @@ fn build_gpu_pipeline_with_oom_injection(
         .demap(DemapMethod::ExactLogMap)
         .channel(Channel::awgn(EsN0Db(f64::from(es_n0_db))))
         .parallelism(NonZeroUsize::new(workers).unwrap())
-        .seed(SEED)
+        .seed(seed)
         .with_gpu(true)
         .build()
         .expect("in-scope MODCOD builds");
@@ -142,7 +146,7 @@ fn build_gpu_pipeline_with_oom_injection(
     pipeline
 }
 
-fn run_and_assert_oom_fallback(frames: usize, workers: usize, label: &str) {
+fn run_and_assert_oom_fallback(frames: usize, workers: usize, seed: u64, label: &str) {
     let es_n0 = 5.9_f32;
 
     let scratch = scratch("gf2sim-oom-fallback-run");
@@ -156,7 +160,7 @@ fn run_and_assert_oom_fallback(frames: usize, workers: usize, label: &str) {
     let events = shared_warn_capture();
 
     // Modulus 2: OOM on the even global frames, so the run mixes CPU and GPU decodes.
-    let pipeline = build_gpu_pipeline_with_oom_injection(es_n0, workers, 2, &dump_dir);
+    let pipeline = build_gpu_pipeline_with_oom_injection(es_n0, workers, 2, &dump_dir, seed);
     assert_eq!(
         pipeline.stage_count(),
         8,
@@ -168,14 +172,14 @@ fn run_and_assert_oom_fallback(frames: usize, workers: usize, label: &str) {
         "GPU host must build an active stream pool"
     );
 
-    let hybrid = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, frames)
+    let hybrid = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, frames)
         .expect("hybrid OOM-fallback sweep runs");
-    let cpu_only = ssot_counters(f64::from(es_n0), frames, workers);
+    let cpu_only = ssot_counters(f64::from(es_n0), frames, workers, seed);
 
     assert!(
         hybrid.errors > 0 && hybrid.errors < hybrid.frames,
         "{label}: expected a mixed decode-success/failure sweep at the waterfall, got \
-         {}/{} errored frames (re-pin SEED if the chain changes)",
+         {}/{} errored frames (re-pin the seed if the chain changes)",
         hybrid.errors,
         hybrid.frames
     );
@@ -241,7 +245,7 @@ fn run_and_assert_scheduler_oom_fallback(frames: usize, workers: usize, label: &
     assert_eq!(results.per_point.len(), 1, "{label}: one SNR point");
     let pt = &results.per_point[0];
 
-    let cpu_only = ssot_counters(f64::from(es_n0), frames, workers);
+    let cpu_only = ssot_counters(f64::from(es_n0), frames, workers, SEED);
 
     assert_three_columns_byte_identical_log_mean_iters(
         &snr_point_to_counters(pt),
@@ -298,7 +302,7 @@ fn test_oom_fallback_run_matches_cpu_only_3_columns() {
         eprintln!("skipping test_oom_fallback_run_matches_cpu_only_3_columns: no usable GPU");
         return;
     }
-    run_and_assert_oom_fallback(2, 2, "OOM-fallback smoke @5.9dB (modulus=2)");
+    run_and_assert_oom_fallback(2, 2, SMOKE_SEED, "OOM-fallback smoke @5.9dB (modulus=2)");
 }
 
 #[test]
@@ -308,7 +312,7 @@ fn test_oom_fallback_run_waterfall_matches_cpu_only() {
         eprintln!("skipping test_oom_fallback_run_waterfall_matches_cpu_only: no usable GPU");
         return;
     }
-    run_and_assert_oom_fallback(32, 4, "OOM-fallback waterfall @5.9dB (modulus=2)");
+    run_and_assert_oom_fallback(32, 4, SEED, "OOM-fallback waterfall @5.9dB (modulus=2)");
 }
 
 #[test]
@@ -357,7 +361,7 @@ fn test_strict_gpu_config_promotes_oom_to_fatal_via_topology() {
         "GPU host must build an active stream pool for SC4 test"
     );
 
-    let result = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, 4);
+    let result = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 4);
     match result {
         Err(StageError::Fatal(FatalError::OutOfMemory { .. })) => {}
         Ok(c) => panic!(

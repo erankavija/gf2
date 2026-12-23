@@ -25,11 +25,10 @@ cc = "1"
 
 [dev-dependencies]
 gf2-kernels-simd = { path = "../gf2-kernels-simd" }
-# Used by the `launch_chacha20_awgn` unit tests to confirm the host key
-# derivation matches `rand_chacha 0.9`'s `ChaCha20Rng::seed_from_u64`. (The full
-# GPU byte-identity + 1-ulp regression lives in `gf2-sim`'s `gpu::awgn` tests,
-# where it can call the real `gf2_sim::parallel::worker_offset` rather than
-# duplicating the seek scheme — this crate is upstream of `gf2-sim`.)
+# The `launch_chacha20_awgn` unit tests compare the device words with
+# `rand_chacha 0.9`'s `ChaCha20Rng` under the same key. (The 1-ulp regression
+# lives in `gf2-sim`'s `gpu::awgn` tests, which use the point keys and frame
+# positions of `gf2_sim::parallel`; this crate is upstream of `gf2-sim`.)
 # This crate is excluded from the workspace because it requires ROCm/hipcc, so
 # it cannot inherit the workspace's rand 0.9 dependency pins.
 rand = "0.9"

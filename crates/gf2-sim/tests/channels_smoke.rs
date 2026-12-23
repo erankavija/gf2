@@ -46,7 +46,7 @@ fn test_awgn_noise_mean_and_variance() {
     let ch = Awgn::new(es_n0_db, 4);
     let sigma_sq = 1.0_f64 / (2.0 * 10.0_f64.powf(es_n0_db.0 / 10.0));
 
-    let mut ctx = WorkerCtx::new(SEED, 0, 0);
+    let mut ctx = WorkerCtx::new(SEED, es_n0_db.into());
     let mut moments = Moments::new();
     for g in 0..FRAMES {
         let mut batch = one_symbol(1.0, 0.0);
@@ -72,9 +72,10 @@ fn test_awgn_noise_mean_and_variance() {
 /// `|h|^2` is `Exponential(1)`, with mean 1 and variance 1.
 #[test]
 fn test_rayleigh_fading_moments() {
-    let ch = Rayleigh::new(EsN0Db(40.0), 4);
+    let es_n0_db = EsN0Db(40.0);
+    let ch = Rayleigh::new(es_n0_db, 4);
 
-    let mut ctx = WorkerCtx::new(SEED, 0, 0);
+    let mut ctx = WorkerCtx::new(SEED, es_n0_db.into());
     let mut comp = Moments::new();
     let mut power = Moments::new();
     for g in 0..FRAMES {
@@ -122,9 +123,10 @@ fn test_rician_fading_moments() {
     let los_mag = (kf / (kf + 1.0)).sqrt();
     let expected_var = (2.0 * kf + 1.0) / (kf + 1.0).powi(2);
 
-    let ch = Rician::new(EsN0Db(40.0), 4, k);
+    let es_n0_db = EsN0Db(40.0);
+    let ch = Rician::new(es_n0_db, 4, k);
 
-    let mut ctx = WorkerCtx::new(SEED, 0, 0);
+    let mut ctx = WorkerCtx::new(SEED, es_n0_db.into());
     let mut i_axis = Moments::new();
     let mut q_axis = Moments::new();
     let mut power = Moments::new();

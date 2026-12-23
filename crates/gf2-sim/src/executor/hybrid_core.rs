@@ -43,7 +43,7 @@ pub(crate) struct HybridRunCtx<'a> {
     pub(crate) worker_idx: usize,
     /// The HIP stream id the worker owns (`worker_idx % n_streams`).
     pub(crate) stream_id: usize,
-    /// The SNR-point index keying the RNG seek.
+    /// The SNR-point index in the sweep, a label of spans and faults.
     pub(crate) snr_idx: usize,
     pub(crate) seed: u64,
     /// The overlap-attestation timeline sink. `Some` on the uncheckpointed
@@ -208,7 +208,7 @@ where
     // helper thread's prep never aliases the worker thread's decode.
     let prep_batch = |batch_idx: usize, frames: &[usize]| -> Vec<FramePrep> {
         traced_interval(run_ctx, batch_idx, "CpuPrep", ActivityKind::CpuPrep, || {
-            let mut ctx = WorkerCtx::new(run_ctx.seed, run_ctx.snr_idx, 0);
+            let mut ctx = WorkerCtx::new(run_ctx.seed, sim.es_n0_db().into());
             frames
                 .iter()
                 .map(|&g| {

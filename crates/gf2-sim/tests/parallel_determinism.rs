@@ -21,18 +21,14 @@ const FRAMES: usize = 12;
 
 const SEED: u64 = 0xC0DE_F00D;
 
-fn run_all_worker_counts(
-    sim: &DvbT2BicmFrameSim,
-    seed: u64,
-    snr_idx: usize,
-) -> Vec<WorkerCounters> {
+fn run_all_worker_counts(sim: &DvbT2BicmFrameSim, seed: u64) -> Vec<WorkerCounters> {
     WORKER_COUNTS
         .iter()
         .map(|&w| {
             let p = NonZeroUsize::new(w).expect("worker count is non-zero");
             run_snr_point(
                 seed,
-                snr_idx,
+                sim.es_n0_db().into(),
                 StopRule::frames(FRAMES as u64),
                 p,
                 || sim.clone(),
@@ -50,10 +46,7 @@ fn assert_byte_identical(results: &[WorkerCounters], label: &str) {
     }
 }
 
-/// `snr_idx` only selects the [`SNR_STRIDE`](gf2_sim::parallel::SNR_STRIDE)
-/// region; distinct values per config keep their RNG streams disjoint.
 fn assert_config_byte_identical(
-    snr_idx: usize,
     rate: CodeRate,
     modulation: DvbT2Modulation,
     es_n0_db: f64,
@@ -68,7 +61,7 @@ fn assert_config_byte_identical(
         demap,
     );
     let label = format!("{rate:?}/{modulation:?}@{es_n0_db}dB");
-    let results = run_all_worker_counts(&sim, SEED, snr_idx);
+    let results = run_all_worker_counts(&sim, SEED);
     assert_eq!(results[0].frames, FRAMES as u64, "{label}: frame budget");
     assert_byte_identical(&results, &label);
 }
@@ -77,7 +70,6 @@ fn assert_config_byte_identical(
 #[ignore = "sim: determinism across workers — r1/2 16-QAM SumProduct/ExactLogMap"]
 fn determinism_r1_2_16qam_sumproduct() {
     assert_config_byte_identical(
-        0,
         CodeRate::Rate1_2,
         DvbT2Modulation::Qam16,
         6.25,
@@ -90,7 +82,6 @@ fn determinism_r1_2_16qam_sumproduct() {
 #[ignore = "sim: determinism across workers — r2/3 16-QAM NMS(0.75)/ExactLogMap"]
 fn determinism_r2_3_16qam_nms() {
     assert_config_byte_identical(
-        1,
         CodeRate::Rate2_3,
         DvbT2Modulation::Qam16,
         8.9,
@@ -103,7 +94,6 @@ fn determinism_r2_3_16qam_nms() {
 #[ignore = "sim: determinism across workers — r1/2 64-QAM MinSum/MaxLog"]
 fn determinism_r1_2_64qam_minsum() {
     assert_config_byte_identical(
-        2,
         CodeRate::Rate1_2,
         DvbT2Modulation::Qam64,
         9.9,

@@ -2,9 +2,9 @@
 //
 // This kernel reproduces, on the GPU, the *exact* per-frame ChaCha20 32-bit
 // word stream that the CPU path draws via `rand_chacha 0.9`'s
-// `ChaCha20Rng::seed_from_u64(seed)` + `set_word_pos(worker_offset(...))`, so
-// that the raw device bytes are byte-identical to the host stream at the same
-// `(seed, snr_idx, worker_idx, frame_idx)` (criterion 1, [hard]). On top of
+// `ChaCha20Rng::from_seed(key)` + `set_word_pos(base_word_pos)`, so that the
+// raw device bytes are byte-identical to the host stream of the same key and
+// position (criterion 1, [hard]). On top of
 // that identical word stream it applies the same Box-Muller cosine transform
 // the CPU uses (`gf2_coding::dvb_t2_bicm_harness::box_muller_cos`), producing
 // f32 standard-normal samples that agree with the CPU to <= 1 ulp f32 — the
@@ -13,10 +13,9 @@
 //
 // # Stream reproduction contract
 //
-// rand_chacha 0.9 builds its 32-byte ChaCha key from the u64 `seed` via
-// rand_core's PCG32 expansion (rand_core-0.9.3/src/lib.rs:466), seeds the
-// cipher with a zero nonce, and exposes the keystream in 32-bit-word units
-// (`BLOCK_WORDS = 16`). `set_word_pos(p)` selects block `p / 16` and word
+// The host supplies the 32-byte ChaCha key as eight little-endian words.
+// rand_chacha 0.9 seeds the cipher with a zero nonce and exposes the keystream
+// in 32-bit-word units (`BLOCK_WORDS = 16`). `set_word_pos(p)` selects block `p / 16` and word
 // `p % 16`. A standard normal draw consumes two f64 uniforms; each f64 is
 // `rng.next_u64() >> 11` scaled by 2^-53, and each `next_u64` consumes two
 // consecutive 32-bit words as `(w[idx+1] << 32) | w[idx]` (low word first,
@@ -29,7 +28,7 @@
 //
 // The launch geometry is a pure function of the problem size (one thread per
 // noise SAMPLE; see `launch_chacha20_awgn`). Each thread computes its own
-// absolute ChaCha word position from `worker_offset` and the per-thread sample
+// absolute ChaCha word position from `base_word_pos` and the per-thread sample
 // index, generates exactly the ChaCha block(s) it needs, and writes one f32 to
 // a fixed output index. There are no atomics, no cross-thread reductions, and
 // no occupancy-derived dimensions, so the output is reproducible run-to-run.
@@ -184,11 +183,11 @@ extern "C" __global__ void chacha20_words_kernel(
 // Emits `n_samples` Box-Muller standard-normal f32 samples into `out`, one
 // thread per sample. Sample `s` consumes the 4 ChaCha words at
 // `base_word_pos + 4*s` (u1 from words 0,1; u2 from words 2,3), matching the
-// CPU `draw_standard_normal` order. `base_word_pos` is the frame's
-// `worker_offset(...)` (a multiple of 16), supplied by the host wrapper.
+// CPU `draw_standard_normal` order. `base_word_pos` is the frame's first
+// position (a multiple of 16), supplied by the host wrapper.
 extern "C" __global__ void chacha20_awgn_kernel(
     const uint32_t* key,        // device ptr: [8] little-endian key words
-    uint64_t base_word_pos,     // frame's worker_offset (ChaCha word units)
+    uint64_t base_word_pos,     // frame's first position (ChaCha word units)
     float* out,                 // device ptr (output): [n_samples] N(0,1)
     int n_samples) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;

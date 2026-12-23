@@ -701,7 +701,7 @@ mod tests {
         let device = DeviceBuffer::<u32>::new(1 << 10, device_id).expect("device buffer");
         let pinned = PinnedHostBuffer::<u32>::new(1 << 10, device_id).expect("pinned buffer");
         let samples = 1 << 24;
-        let gen = crate::GpuChaChaAwgn::new(7, device_id, samples).expect("build generator");
+        let gen = crate::GpuChaChaAwgn::new([7; 32], device_id, samples).expect("build generator");
         for launch in 0..8u128 {
             gen.enqueue_noise_samples(launch * samples as u128 * 4, samples, &stream)
                 .expect("enqueue noise kernel");

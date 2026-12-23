@@ -155,11 +155,16 @@ in-flight work reach a checkpoint boundary before the sweep stops. SIGTERM
 ends the process without requesting a flush. Repeat the same command with
 `--resume` to continue from the last checkpoint on disk. The checkpoint identity covers the run configuration, link and
 effective CPU or hybrid decode route, including the injected fallback schedule.
-A mismatch on resume leaves the saved checkpoint intact. Checkpoints whose
-identity predates the fallback schedule also report a configuration-hash
-mismatch. The output directory can be relocated. Starting a run without
+A mismatch on resume leaves the saved checkpoint intact. A checkpoint of
+another schema version is refused, because its frames may come from other
+random streams: run the sweep from the start in a new output directory. The
+output directory can be relocated. Starting a run without
 `--resume` deletes existing checkpoints in that directory.
 [Scheduler checkpoint identity](../../crates/gf2-sim/src/executor/drain.rs)
+
+A point's counts depend on the seed, the configuration and the point's Es/N0
+alone, by the same rule as above with Es/N0 in place of Eb/N0. The point keeps
+its counts in any `--esn0-range` that holds its exact value.
 
 A recoverable GPU batch error retries the same prepared frames on the CPU.
 With `--strict-gpu`, GPU out-of-memory errors end the run.

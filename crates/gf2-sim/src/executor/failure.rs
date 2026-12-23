@@ -57,7 +57,7 @@ pub(crate) fn injects_oom_at(modulus: Option<u64>, g: u64) -> bool {
 pub struct FaultContext {
     /// The batch identifier (global frame index or batch sequence number).
     pub batch_id: u64,
-    /// The SNR-point index keying the RNG seek.
+    /// The SNR-point index in the sweep.
     pub snr_idx: usize,
     /// The HIP device the GPU stage ran on (0-indexed).
     pub device_id: i32,

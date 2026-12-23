@@ -5,8 +5,6 @@
 //! `(worker_idx, snr_idx, batch_id, stream_id, stage_name, wall_us)`.
 
 use crate::EsN0Db;
-use rand::SeedableRng as _;
-use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
 
 use crate::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch, SymbolBatch};
@@ -496,9 +494,8 @@ fn execute_gpu_stage(
 /// The [`GpuAwgn`](crate::gpu::awgn::GpuAwgn) stream route: corrupt the
 /// [`SymbolBatch`] via `apply_on_stream` on the worker's owned HIP stream
 /// (one-shot per-batch generator + pinned staging, mirroring the transient
-/// LDPC route). Frame `f` of the batch seeks to the stage's
-/// `worker_offset(.., f)` region — the same per-frame keying as the stage's
-/// erased `process` path, so the noise is byte-identical to it.
+/// LDPC route). Frame `f` of the batch seeks to `frame_word_pos(f)`, as on the
+/// stage's erased `process` path, so the noise is byte-identical to it.
 #[cfg(feature = "hip")]
 fn execute_gpu_awgn(
     gpu_awgn: &crate::gpu::awgn::GpuAwgn,
@@ -1040,9 +1037,9 @@ impl TopologyExecutor {
     /// `parallelism` workers (worker `w` takes frames `w, w+W, …`, the same
     /// strided partition as the SSOT dispatch). Per frame `g` the worker:
     ///
-    /// 1. reseeks its [`WorkerCtx`] to `worker_offset(seed, snr_idx, 0, g)`
-    ///    (global-frame keying) and mints the random BBFRAME with the SSOT
-    ///    `random_bitvec` helper — the identical message draw to
+    /// 1. reseeks its [`WorkerCtx`], keyed by the seed and the Es/N0 of the
+    ///    chain's channel stage, to `frame_word_pos(g)` and mints the random
+    ///    BBFRAME with the SSOT `random_bitvec` helper — the identical message draw to
     ///    [`DvbT2BicmFrameSim::simulate_frame`](crate::frame_sim::DvbT2BicmFrameSim::simulate_frame);
     /// 2. hands the chain's AWGN channel stage a scratch RNG positioned at the
     ///    **post-message** stream offset, so the stage's planar noise draw
@@ -1085,7 +1082,6 @@ impl TopologyExecutor {
     pub fn run_dvb_t2_snr_point(
         pipeline: &Pipeline,
         scheduler: &Scheduler,
-        snr_idx: usize,
         max_frames: usize,
     ) -> Result<WorkerCounters, StageError> {
         Self::validate(pipeline)?;
@@ -1126,11 +1122,12 @@ impl TopologyExecutor {
             })?;
 
         // The AWGN channel stage whose scratch RNG is positioned per frame.
-        let channel_pos = stages
+        let (channel_pos, es_n0_db) = stages
             .iter()
-            .position(|s| {
-                s.stage_as_any()
-                    .is_some_and(|a| a.is::<crate::channels::Awgn>())
+            .enumerate()
+            .find_map(|(pos, s)| {
+                let channel = s.stage_as_any()?.downcast_ref::<crate::channels::Awgn>()?;
+                Some((pos, channel.es_n0_db()))
             })
             .ok_or_else(|| {
                 exec_err(
@@ -1178,10 +1175,10 @@ impl TopologyExecutor {
                 (0..num_workers)
                     .into_par_iter()
                     .map(|worker_idx| -> Result<WorkerCounters, StageError> {
-                        // Logical worker 0 for the RNG (global-frame keying);
-                        // the physical worker_idx only selects WHICH frames this
-                        // worker runs (and annotates the spans).
-                        let mut ctx = WorkerCtx::new(seed, snr_idx, 0);
+                        // The RNG is keyed on the global frame; the physical
+                        // worker_idx only selects WHICH frames this worker
+                        // runs (and annotates the spans).
+                        let mut ctx = WorkerCtx::new(seed, es_n0_db.into());
                         let mut scratches: Vec<Box<dyn AnyScratch>> =
                             stages.iter().map(|s| s.default_scratch()).collect();
 
@@ -1226,8 +1223,6 @@ impl TopologyExecutor {
                             // Channel scratch positioned at the post-message
                             // stream offset (the SSOT noise continues from
                             // exactly here).
-                            let mut chan_rng = ChaCha20Rng::seed_from_u64(seed);
-                            chan_rng.set_word_pos(ctx.current_word_pos());
                             // Deref the box so `as_any_mut` dispatches to the
                             // inner scratch, not the blanket impl on the Box.
                             (*scratches[channel_pos])
@@ -1238,7 +1233,7 @@ impl TopologyExecutor {
                                         "internal: channel stage scratch is not ChannelScratch",
                                     )
                                 })?
-                                .rng = chan_rng;
+                                .rng = ctx.rng_mut().clone();
 
                             // Iteration provenance is tracked at the GPU LDPC
                             // stage position ONLY: an AWGN/demap fallback
@@ -1255,7 +1250,7 @@ impl TopologyExecutor {
                                     scratches[pos].as_mut(),
                                     scheduler,
                                     worker_idx,
-                                    snr_idx,
+                                    0,
                                     g as u64,
                                     &mut route,
                                     &failure,
