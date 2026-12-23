@@ -167,9 +167,11 @@ support::fresh_tuning_test!(
     {
         // The whole operation reaches the threshold and none of its updates does.
         let body = r#"{"gemm":{"axpy_fast_path_min_volume":200000}}"#;
+        take_last_gf256_gemm_route();
         for (packed, _) in runs_under(body, 64, 64) {
             assert_eq!(packed, usize::from(packs_bytes()));
         }
+        assert_eq!(take_last_gf256_gemm_route(), None);
         for (packed, _) in runs_under(body, 32, 64) {
             assert_eq!(packed, 0);
         }

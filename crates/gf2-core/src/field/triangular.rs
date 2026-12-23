@@ -2665,6 +2665,46 @@ mod tests {
         }
     }
 
+    /// One stack frame per panel would exhaust this stack.
+    #[cfg(not(verify_lean))]
+    #[test]
+    fn panels_of_order_one_run_on_a_small_stack() {
+        let field = Gf2mField::gf256();
+        let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
+        let [a, b] = runtime_operands(&field, 1024, 4, false);
+        let [solved, multiplied] =
+            [[trsm_lower, trsm_upper], [trmm_lower, trmm_upper]].map(|runs| {
+                runs.map(|run: Run| {
+                    let mut x = b.clone();
+                    run(a.submat(.., ..), x.submat_mut(.., ..));
+                    x
+                })
+            });
+        let small = std::thread::Builder::new().stack_size(256 << 10);
+        let work = move || {
+            for (solve, expected) in [trsm_lower_blocked, trsm_upper_blocked].iter().zip(solved) {
+                let mut x = b.clone();
+                take_packed_triangular_runs();
+                solve(a.submat(.., ..), x.submat_mut(.., ..), 1);
+                assert_eq!(take_packed_triangular_runs(), usize::from(lane));
+                assert!(x == expected);
+            }
+            let blocks = TriangularBlocks { leaf: 8, panel: 1 };
+            let products = [
+                Gf2mElement::try_packed_triangular::<false>,
+                Gf2mElement::try_packed_triangular::<true>,
+            ];
+            for (multiply, expected) in products.iter().zip(multiplied) {
+                let mut x = b.clone();
+                let (a, mut out) = (a.submat(.., ..), x.submat_mut(.., ..));
+                let ran = multiply(TriangularOp::Multiply, &a, &mut out, None, blocks);
+                assert_eq!(ran, lane);
+                assert!(!ran || x == expected);
+            }
+        };
+        small.spawn(work).unwrap().join().unwrap();
+    }
+
     /// Several columns take the word sums while both operands fit in the private
     /// cache, and the recursion, which reuses the cache by blocks, beyond it.
     #[test]

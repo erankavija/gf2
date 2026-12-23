@@ -557,8 +557,52 @@ struct PackedTriangle<'s> {
 }
 
 impl PackedTriangle<'_> {
+    /// Runs the operation as [`run`](Self::run) does, on the panels of
+    /// `blocks` one after the other.
+    fn run_panels<F: ByteCarrier, const UPPER: bool>(
+        &mut self,
+        a: &MatView<'_, F>,
+        rhs: &mut [u8],
+        n: usize,
+    ) {
+        let (m, panel) = (a.rows(), self.blocks.panel);
+        if !self.blocks.splits_panels(m) {
+            return self.run::<F, UPPER>(a, rhs, n);
+        }
+        // Panels start at multiples of their order, so the last may be shorter.
+        let count = m.div_ceil(panel);
+        for step in 0..count {
+            // A solve updates the rows it has yet to solve, and a product the
+            // rows it has already multiplied.
+            let block = if self.solve != UPPER {
+                step
+            } else {
+                count - 1 - step
+            };
+            let start = block * panel;
+            let end = m.min(start + panel);
+            let (above, tail) = rhs.split_at_mut(start * n);
+            let (from, below) = tail.split_at_mut((end - start) * n);
+            let (into_rows, into) = if UPPER {
+                (0..start, above)
+            } else {
+                (end..m, below)
+            };
+            let diagonal = a.submat(start..end, start..end);
+            if self.solve {
+                self.run::<F, UPPER>(&diagonal, from, n);
+            }
+            if !into_rows.is_empty() {
+                self.update(&a.submat(into_rows, start..end), from, into, n);
+            }
+            if !self.solve {
+                self.run::<F, UPPER>(&diagonal, from, n);
+            }
+        }
+    }
+
     /// Solves `a · x = rhs`, or multiplies `rhs` by `a`, in place on `n` bytes
-    /// per row, splitting `a` into panels and halving it down to the leaf order.
+    /// per row, halving `a` down to the leaf order.
     fn run<F: ByteCarrier, const UPPER: bool>(
         &mut self,
         a: &MatView<'_, F>,
@@ -578,14 +622,7 @@ impl PackedTriangle<'_> {
             }
             return;
         }
-        // Panels start at multiples of their order, and a solve begins with
-        // the panel this split takes off.
-        let panel = self.blocks.panel;
-        let h = match self.blocks.splits_panels(m) {
-            true if UPPER => (m - 1) / panel * panel,
-            true => panel,
-            false => m / 2,
-        };
+        let h = m / 2;
         let (top, bottom) = rhs.split_at_mut(h * n);
         let (first, last) = (a.submat(0..h, 0..h), a.submat(h..m, h..m));
         // The off-diagonal block carries the rows `from` into the rows `into`.
@@ -700,7 +737,7 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
         blocks,
         update: [&mut scratch.panel, product, aligned],
     }
-    .run::<F, UPPER>(a, &mut rhs, n);
+    .run_panels::<F, UPPER>(a, &mut rhs, n);
     for (i, row) in rhs.chunks_exact(n).enumerate() {
         let cells = b.row_slice_mut(i);
         if op == TriangularOp::MultiplyUnitLower {
