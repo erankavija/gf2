@@ -1687,6 +1687,10 @@ fn byte_row_panel_width(cols: usize, group: usize, n: usize) -> usize {
 #[cfg(any(feature = "simd", feature = "test-support"))]
 const FP_SMALL_AVX2_COLUMN_GROUP: usize = 4;
 
+/// The two factors of one base product.
+#[cfg(all(feature = "parallel", not(verify_lean)))]
+type BasePair<'a, const P: u64, M> = (&'a FieldMatrix<Fp<P, M>>, &'a FieldMatrix<Fp<P, M>>);
+
 /// [`FiniteField::CONCURRENT_PANEL_PRODUCTS`] of `Fp<P, M>`. A small-prime
 /// batch on the byte lanes whose rows fill more than one task encodes its
 /// operands concurrently, then splits the concatenated output rows across
@@ -1694,7 +1698,7 @@ const FP_SMALL_AVX2_COLUMN_GROUP: usize = 4;
 #[cfg(all(feature = "parallel", not(verify_lean)))]
 pub(super) fn fp_base_products<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    pairs: &[(&FieldMatrix<Fp<P, M>>, &FieldMatrix<Fp<P, M>>)],
+    pairs: &[BasePair<'_, P, M>],
     record_observations: bool,
     parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
 ) -> Vec<FieldMatrix<Fp<P, M>>> {
@@ -1731,7 +1735,7 @@ pub(super) fn fp_base_products<const P: u64, M: ResourceMarker>(
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
 fn staged_batch<const P: u64, M: ResourceMarker>(
     choice: crate::reference::Routes,
-    pairs: &[(&FieldMatrix<Fp<P, M>>, &FieldMatrix<Fp<P, M>>)],
+    pairs: &[BasePair<'_, P, M>],
 ) -> Option<(crate::field::panel_gemm::CompactResidues<Fp<P, M>>, usize)> {
     let (first, b) = pairs.first()?;
     let (k, n) = (first.cols(), b.cols());
@@ -1798,7 +1802,7 @@ fn staged_row_grain(
 /// no thread's prime GEMM store is held across a pool wait.
 #[cfg(all(feature = "simd", feature = "parallel", not(verify_lean)))]
 fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
-    pairs: &[(&FieldMatrix<Fp<P, M>>, &FieldMatrix<Fp<P, M>>)],
+    pairs: &[BasePair<'_, P, M>],
     parts: Option<&mut [crate::field::panel_gemm::ProductParts]>,
     residues: &crate::field::panel_gemm::CompactResidues<Fp<P, M>>,
     grain: usize,
@@ -1807,8 +1811,7 @@ fn fp_small_staged_sweep<const P: u64, M: ResourceMarker>(
     use rayon::prelude::*;
 
     let (k, n) = (pairs[0].0.cols(), pairs[0].1.cols());
-    let encode = |(a, b): (&FieldMatrix<Fp<P, M>>, &FieldMatrix<Fp<P, M>>),
-                  scratch: &mut PrimeGemmScratch| {
+    let encode = |(a, b): BasePair<'_, P, M>, scratch: &mut PrimeGemmScratch| {
         let [left, right, dest] = &mut scratch.bytes;
         left.resize(a.rows() * k, 0);
         right.resize(n * k, 0);
