@@ -1675,15 +1675,13 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         usize::MAX
     }
 
-    /// Runs a GF(2^8) fused multiply-add in one pass over the elements,
-    /// looking each product up in the coefficient's 256 products, expanded
-    /// once from its cached split table; allocates nothing.
+    /// Runs a GF(2^8) fused multiply-add in one pass over the elements through
+    /// `crate::gf2m::byte_table::axpy_elements`; allocates nothing.
     ///
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
-    /// that selects this lane; it declines when the operands do not all share
-    /// the coefficient's field context, so a mixed-context call reaches the
-    /// caller's scalar loop and its field-context assertion.
-    /// Takes operands of one handle each, of one field and one policy.
+    /// that selects this lane. It takes operands of one handle each, of one
+    /// field and one policy; a call over several fields reaches the caller's
+    /// scalar loop and its field check.
     fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             a.params.m,

@@ -141,8 +141,9 @@ impl Gf256GemmBlocking {
 /// route serves the runtime-context element and the compile-time-configured
 /// wide value. Elements of 8 or 16 bytes leave nothing for the byte kernel to
 /// gain over one pass: copying the values into bytes and back costs more than
-/// the products, so the route expands the constant's split table into its 256
-/// products once and looks each one up. Allocates nothing.
+/// the products. From 256 entries on, the route expands the constant's split
+/// table into its 256 products once and looks each one up; a shorter slice
+/// reads the split table directly. Allocates nothing.
 pub(crate) fn axpy_elements<Y, X>(
     y: &mut [Y],
     x: &[X],

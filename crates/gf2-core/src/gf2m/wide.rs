@@ -920,9 +920,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
         usize::MAX
     }
 
-    /// Runs a GF(2^8) fused multiply-add in one pass over the elements,
-    /// looking each product up in the coefficient's 256 products, expanded
-    /// once from its cached split table; allocates nothing.
+    /// Runs a GF(2^8) fused multiply-add in one pass over the elements through
+    /// `crate::gf2m::byte_table::axpy_elements`; allocates nothing.
     ///
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
     /// that selects this lane; every other degree and every multi-word
