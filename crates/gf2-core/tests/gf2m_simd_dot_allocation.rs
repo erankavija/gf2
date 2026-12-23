@@ -30,7 +30,7 @@ fn no_combination_of_handles_allocates() {
                 .with_scalar_dispatch(scalar)
         };
         let field = make(Ordinary);
-        for n in [chunk - 1, chunk + 1] {
+        for n in [1, 2, 4, 63, 64, 65, chunk - 1, chunk + 1] {
             let a = operand(n, &field, &field);
             let expected = a.simd_dot_product(&a);
             for other in [field.clone(), make(Ordinary), make(Prepare), make(Prohibit)] {

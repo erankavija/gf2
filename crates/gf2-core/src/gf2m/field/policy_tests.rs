@@ -764,6 +764,235 @@ fn dense_product_sums_take_the_lane_of_the_resolved_handle() {
     }
 }
 
+/// Orders on both sides of the padded and packed byte products and, at 64,
+/// the bit-sliced product of a wider field.
+const ORDERS: [usize; 5] = [2, 9, 17, 33, 64];
+
+/// The degree, modulus and a second modulus of the fields in matrix products.
+const PRODUCT_FIELDS: [(usize, u64, u64); 2] = [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)];
+
+/// An `n × n` matrix over `field` whose entry at `place` is over `other`.
+fn square(
+    n: usize,
+    salt: usize,
+    field: &Gf2mField,
+    place: Option<(usize, &Gf2mField)>,
+) -> FieldMatrix<Gf2mElement> {
+    let entry = |i: usize| {
+        let home = place.filter(|p| p.0 == i).map_or(field, |p| p.1);
+        home.element((i * 7 % 250 + salt) as u64)
+    };
+    FieldMatrix::from_row_major(n, n, (0..n * n).map(entry).collect())
+}
+
+type Observed = (
+    crate::field::resources::TableObservations,
+    Option<crate::gf2m::Gf256GemmRoute>,
+    Option<crate::gf2m::WordDotLane>,
+);
+
+/// The result of `run` with the optional tables, the byte route and the word
+/// lane it used on this thread.
+fn observed<R>(run: impl FnOnce() -> R) -> (R, Observed) {
+    use crate::gf2m::{take_last_gf256_gemm_route, take_last_word_dot_lane};
+    let take = || {
+        (
+            take_table_observations(),
+            take_last_gf256_gemm_route(),
+            take_last_word_dot_lane(),
+        )
+    };
+    take();
+    (run(), take())
+}
+
+/// Whether both matrices hold the same values on the same handles.
+fn identical(a: &FieldMatrix<Gf2mElement>, b: &FieldMatrix<Gf2mElement>) -> bool {
+    let (left, right) = (a.as_data_slice(), b.as_data_slice());
+    a == b && left.iter().zip(right).all(|(x, y)| same(x, y))
+}
+
+/// The product panics before it writes into the caller's destination.
+#[test]
+fn a_foreign_operand_leaves_the_product_destination_untouched() {
+    for (degree, modulus, second) in PRODUCT_FIELDS {
+        for (policy, other) in FOREIGN_POLICIES {
+            let field = Gf2mField::new(degree, modulus).with_resources(policy);
+            let foreign = Gf2mField::new(degree, second).with_resources(other);
+            for n in ORDERS {
+                let before = square(n, 3, &field, None);
+                for operand in 0..2 {
+                    for place in [0, n * n / 2, n * n - 1] {
+                        let plant = |i| (i == operand).then_some((place, &foreign));
+                        let a = square(n, 1, &field, plant(0));
+                        let b = square(n, 2, &field, plant(1));
+                        let mut out = before.clone();
+                        let at = format!("{modulus:#x} {policy:?} {other:?} {n} {operand} {place}");
+                        let run = AssertUnwindSafe(|| (&a * &b).evaluate_into(&mut out));
+                        assert!(catch_unwind(run).is_err(), "{at}");
+                        assert!(identical(&out, &before), "{at}: destination");
+                        assert!(rejects(&|| drop(gemm(&a, &b))), "{at}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A square product of several handles equals the product over the winning
+/// handle in values, handles, tables, route and lane.
+#[test]
+fn square_products_resolve_policies_and_scalar_requests() {
+    use crate::gf2m::WordDotLane;
+
+    let policies = [Ordinary, Prepare, Prohibit];
+    let choices = policies.map(|p| [(p, false), (p, true)]).concat();
+    for (degree, modulus, _) in PRODUCT_FIELDS {
+        let make = |&(policy, scalar): &(ResourcePolicy, bool)| {
+            Gf2mField::new(degree, modulus)
+                .with_resources(policy)
+                .with_scalar_dispatch(scalar)
+        };
+        for n in ORDERS {
+            // The schoolbook sum through scalar arithmetic.
+            let plain = make(&(Ordinary, false));
+            let [a, b] = [1, 2].map(|salt| square(n, salt, &plain, None));
+            let mut expected = FieldMatrix::new(n, n, plain.zero());
+            for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+                let terms = (0..n).map(|k| a.get(i, k) * b.get(k, j));
+                expected.set(i, j, terms.fold(plain.zero(), |sum, x| sum + x));
+            }
+            for left in &choices {
+                let field = make(left);
+                let uniform = |f: &Gf2mField| {
+                    let (a, b) = (square(n, 1, f, None), square(n, 2, f, None));
+                    observed(|| gemm(&a, &b))
+                };
+                let (product, used) = uniform(&field);
+                let at = format!("{modulus:#x} {n} {left:?}");
+                assert_eq!(product, expected, "{at}");
+                let entries = product.as_data_slice();
+                assert!(entries.iter().all(|v| same(v, &field.zero())), "{at}");
+                let byte_tables = degree == 8 && *left != (Prohibit, false) && !left.1;
+                assert_eq!(used.0 != Default::default(), byte_tables, "{at}: tables");
+                assert_eq!(used.1.is_some(), byte_tables, "{at}: route");
+                if left.1 {
+                    assert_eq!(used.2, Some(WordDotLane::Portable), "{at}: lane");
+                }
+                for right in &choices {
+                    let other = make(right);
+                    let whole = (square(n, 1, &field, None), square(n, 2, &other, None));
+                    let single = [0, n * n - 1].into_iter().flat_map(|place| {
+                        let place = Some((place, &other));
+                        [
+                            (square(n, 1, &field, place), square(n, 2, &field, None)),
+                            (square(n, 1, &field, None), square(n, 2, &field, place)),
+                        ]
+                    });
+                    for (case, (a, b)) in std::iter::once(whole).chain(single).enumerate() {
+                        let at = format!("{at} {right:?} {case}");
+                        let (got, mut got_used) = observed(|| gemm(&a, &b));
+                        assert_eq!(got, expected, "{at}");
+                        let (own, new) = (field.zero(), other.zero());
+                        if left.0 == right.0 {
+                            // Either handle may carry an entry of one policy.
+                            let entries = got.as_data_slice();
+                            let known = |v| same(v, &own) || same(v, &new);
+                            assert!(entries.iter().all(known), "{at}: handle");
+                            if left.0 == Prohibit || left.1 || right.1 {
+                                assert_eq!(got_used.0, Default::default(), "{at}: tables");
+                            }
+                            continue;
+                        }
+                        let keeps = left.0.meet(right.0) == left.0;
+                        let winner = if keeps { &field } else { &other };
+                        let (product, used) = uniform(winner);
+                        assert!(identical(&got, &product), "{at}: handle");
+                        if used.2.is_none() {
+                            // The word sum that compared the handles was discarded.
+                            got_used.2 = None;
+                        }
+                        assert_eq!(got_used, used, "{at}: tables, route or lane");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An update does not read the entries under an implicit diagonal, whatever
+/// their field and policy and whether the read operands agree in policy.
+#[test]
+fn entries_under_an_implicit_diagonal_change_nothing() {
+    use crate::field::matrix::{gemm_axpy_into_view_diag_with_panel_threshold as update, UnitDiag};
+    use crate::field::panel_gemm::PanelThreshold::Structural;
+    use UnitDiag::{Implicit, Stored};
+
+    for (degree, modulus, second) in PRODUCT_FIELDS {
+        let make = |modulus, policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        for policy in [Ordinary, Prepare, Prohibit] {
+            let field = make(modulus, policy);
+            let ordinary = make(modulus, Ordinary);
+            let hidden = [
+                make(modulus, Prohibit),
+                make(second, policy),
+                make(second, Prohibit),
+            ];
+            for n in [2, 9, 17, 33] {
+                let run = |diagonals: [UnitDiag; 2], mixed: bool, plant: [Option<_>; 2]| {
+                    let mut a = square(n, 1, &field, plant[0]);
+                    let b = square(n, 2, &field, plant[1]);
+                    if mixed {
+                        // Off the diagonal, so the update reads it.
+                        a.set(n - 1, 0, ordinary.element(5));
+                    }
+                    let mut out = square(n, 3, &field, None);
+                    let ((), used) = observed(|| {
+                        update(
+                            diagonals[0],
+                            field.element(6),
+                            &a,
+                            diagonals[1],
+                            &b,
+                            field.element(7),
+                            out.submat_mut(.., ..),
+                            Structural,
+                        )
+                    });
+                    (out, used)
+                };
+                for diagonals in [[Implicit, Stored], [Stored, Implicit], [Implicit; 2]] {
+                    for mixed in [false, true] {
+                        let (expected, expected_used) = run(diagonals, mixed, [None; 2]);
+                        let winner = if mixed && policy == Prepare {
+                            &ordinary
+                        } else {
+                            &field
+                        };
+                        let carried = |v| same(v, &winner.zero());
+                        if policy != Ordinary {
+                            assert!(expected.as_data_slice().iter().all(carried));
+                        }
+                        for (other, d) in hidden
+                            .iter()
+                            .flat_map(|f| [0, n / 2, n - 1].map(|d| (f, d)))
+                        {
+                            let cell = Some((d * n + d, other));
+                            let plant = diagonals.map(|diag| cell.filter(|_| diag == Implicit));
+                            let (got, used) = run(diagonals, mixed, plant);
+                            let at = format!(
+                                "{modulus:#x} {policy:?} {n} {diagonals:?} {mixed} {d} {other:?}"
+                            );
+                            assert!(identical(&got, &expected), "{at}");
+                            assert_eq!(used, expected_used, "{at}: tables, route or lane");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn owned_and_borrowed_scalar_forms_resolve_alike() {
     /// The three ownership forms of `*`, `+` and `-`, in that order.

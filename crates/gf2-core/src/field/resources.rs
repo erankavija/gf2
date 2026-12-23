@@ -12,7 +12,7 @@ mod observation;
 #[cfg(all(test, feature = "parallel"))]
 pub(crate) use observation::TABLE_OBSERVATIONS;
 #[cfg(test)]
-pub(crate) use observation::{take_table_observations, TableKind};
+pub(crate) use observation::{take_table_observations, TableKind, TableObservations};
 
 /// The optional precomputation allowed for operations on a field element.
 ///
