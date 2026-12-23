@@ -73,8 +73,10 @@ cmake --build "$GF2_AFF3CT_ROOT/build" --target aff3ct-static-lib cpptrace-lib
 
 The [shared build code](../../experiments/common/aff3ct.rs) compiles the
 C++17 adapters with `-O3 -march=native -DNDEBUG` and the archive's feature
-definitions. Both harnesses link the staged `libaff3ct-4.7.0.a` and
-`libcpptrace.a` archives with `libdl` and `libstdc++` on GNU/Linux.
+definitions. Both harnesses link the staged archives
+`$GF2_AFF3CT_ROOT/build/lib/libaff3ct-4.7.0.a` and
+`$GF2_AFF3CT_ROOT/build/lib/streampu/lib/cpptrace/lib/libcpptrace.a` with
+`libdl` and `libstdc++` on GNU/Linux.
 StreamPU uses `addr2line` for stack traces, so this build needs no libdwarf,
 zlib or zstd. The Rust toolchain supplies its usual system links
 (`gcc_s`, `util`, `rt`, `pthread`, `m`, `dl` and `c` on x86-64 GNU/Linux).

@@ -1,38 +1,14 @@
-//! Gcd and extended gcd of dense, independently seeded binary polynomials,
-//! and the irreducibility test of trinomials. The paired NTL comparisons for
-//! @/issue/17981ce0 and @/issue/9a8426f9 use the single-cell modes.
+//! One gf2 cell of the comparison against `ntl_bitpoly_bench`: `--bitpoly-cell`
+//! times one call and prints its CSV row, `--bitpoly-smoke` prints the input and
+//! output words.
 
-use criterion::{BenchmarkId, Criterion};
+use bitpoly_ntl::polynomial;
 use gf2_core::rng::splitmix64;
 use gf2_core::BitPoly;
 use std::hint::black_box;
 use std::io::{self, Write};
 use std::process::ExitCode;
 use std::time::Instant;
-
-fn polynomial(degree: usize, mut seed: u64) -> BitPoly {
-    let mut words: Vec<_> = (0..=degree / 64).map(|_| splitmix64(&mut seed)).collect();
-    let lead = 1u64 << (degree % 64);
-    let last = words.last_mut().unwrap();
-    *last = (*last & (lead - 1)) | lead;
-    BitPoly::from_words(words)
-}
-
-fn gcd(c: &mut Criterion) {
-    let mut group = c.benchmark_group("bitpoly");
-    group.sample_size(10);
-    for degree in [10_000, 100_000, 1_000_000] {
-        let a = polynomial(degree, 0x19b3870c);
-        let b = polynomial(degree, 0xf1b0);
-        group.bench_function(BenchmarkId::new("gcd", degree), |bench| {
-            bench.iter(|| black_box(&a).gcd(black_box(&b)));
-        });
-        group.bench_function(BenchmarkId::new("extended_gcd", degree), |bench| {
-            bench.iter(|| black_box(&a).extended_gcd(black_box(&b)));
-        });
-    }
-    group.finish();
-}
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -88,6 +64,9 @@ fn cell(args: &[String]) -> ExitCode {
     ) else {
         return usage();
     };
+    if !matches!(mode.as_str(), "--bitpoly-cell" | "--bitpoly-smoke") {
+        return usage();
+    }
     if flag != operation.input_flag() {
         return usage();
     }
@@ -152,22 +131,12 @@ fn cell(args: &[String]) -> ExitCode {
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: bitpoly --bitpoly-cell|--bitpoly-smoke gcd|extended_gcd DEGREE --seed UINT64\n\
-         \x20      bitpoly --bitpoly-cell|--bitpoly-smoke is_irreducible DEGREE --middle K"
+        "usage: bitpoly-ntl --bitpoly-cell|--bitpoly-smoke gcd|extended_gcd DEGREE --seed UINT64\n\
+         \x20      bitpoly-ntl --bitpoly-cell|--bitpoly-smoke is_irreducible DEGREE --middle K"
     );
     ExitCode::from(2)
 }
 
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
-        Some("--bitpoly-cell" | "--bitpoly-smoke") => {
-            cell(&std::env::args().skip(1).collect::<Vec<_>>())
-        }
-        _ => {
-            let mut criterion = Criterion::default().configure_from_args();
-            gcd(&mut criterion);
-            criterion.final_summary();
-            ExitCode::SUCCESS
-        }
-    }
+    cell(&std::env::args().skip(1).collect::<Vec<_>>())
 }

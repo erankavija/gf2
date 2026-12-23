@@ -313,6 +313,7 @@ run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 # These fixtures exercise benchmark wrappers without touching benchmark state.
 run_step bench-topology-self-test python3 -B experiments/common/test_bench_topology.py
 run_step timed-build-self-test python3 -B experiments/common/test_timed_build.py
+run_step timed-features-check python3 -B experiments/common/test_timed_features.py
 run_step comparison-mode-self-test bash experiments/common/tests/comparison.sh
 run_step bench-criterion-wrapper-self-test bash dev/scripts/criterion-1.5x.test.sh
 run_step bench-ppc-compare-self-test bash dev/scripts/ppc-compare.test.sh

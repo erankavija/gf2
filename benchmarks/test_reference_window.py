@@ -4,8 +4,10 @@ import importlib.util
 from collections import Counter
 import csv
 from io import StringIO
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -815,6 +817,74 @@ def full_rank(field, order, seed, binary):
                 other[col:] = [(pivot[col] * y - other[col] * x) % field
                                for x, y in zip(pivot[col:], other[col:], strict=True)]
     return True
+
+
+class DenseDriverBuild(unittest.TestCase):
+    """A dense gf2 driver is staged and timed only with the record of an accepted build."""
+
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.driver = self.root / "fieldmatrix_dense"
+        self.driver.write_text("#!/bin/sh\nexit 1\n")
+        self.driver.chmod(0o755)
+
+    def record(self, core=("bench-seed",), kernels=()):
+        window.timed_build.record_path(self.driver).write_text(json.dumps(dict(
+            sha256=window.timed_build.digest(self.driver), gf2_core_features=[list(core)],
+            gf2_kernels_simd_features=[list(kernels)], gf2_coding_features=[])))
+
+    def refused_records(self):
+        yield "missing", lambda: window.timed_build.record_path(self.driver).unlink(missing_ok=True)
+        yield "gf2-core was built with test-support", lambda: self.record(core=("test-support",))
+        yield "gf2-kernels-simd was built with test-support", lambda: self.record(kernels=("test-support",))
+
+    def main(self, mode, cell="gf2:rref:7"):
+        with patch("sys.stdout", new_callable=StringIO), patch("sys.stderr", new_callable=StringIO) as errors, \
+                patch.object(window, "resolve_image", return_value="image"), \
+                patch.object(window, "resolve_build", return_value=window.default_build()), \
+                patch.object(window, "bounded_read", return_value=["rref,7,4096"]), \
+                patch.object(window, "qualify_dense", return_value=True), \
+                patch.object(window, "execute_dense") as execute, \
+                patch.object(sys, "argv", ["reference-window.py", mode, "--gf2-dense", str(self.driver),
+                                           "--flint", "flint_bench", "--cell", cell]):
+            try:
+                status = window.main()
+            except SystemExit as error:
+                status = error.code
+        return status, execute.called, errors.getvalue()
+
+    def test_a_dense_window_refuses_a_driver_with_test_support_or_no_record(self):
+        for message, prepare in self.refused_records():
+            with self.subTest(message):
+                prepare()
+                status, executed, errors = self.main("--dense-window")
+                self.assertEqual((status, executed), (2, False))
+                self.assertIn(message, errors)
+
+    def test_a_dense_window_times_an_accepted_driver_and_states_its_features(self):
+        self.record()
+        status, executed, errors = self.main("--dense-window")
+        self.assertEqual((status, executed), (0, True), errors)
+        self.assertIn("built without test-support: gf2-core [bench-seed]", errors)
+
+    def test_a_window_without_gf2_cells_and_a_listing_need_no_record(self):
+        self.assertEqual(self.main("--dense-list")[0], 0)
+        self.assertEqual(self.main("--dense-window", "flint:rref:7")[:2], (0, True))
+
+    def test_staging_refuses_a_driver_with_test_support_or_no_record(self):
+        for message, prepare in self.refused_records():
+            with self.subTest(message):
+                prepare()
+                stage = self.root / "stage"
+                run = subprocess.run(
+                    ["bash", str(Path(__file__).with_name("stage-reference-window.sh")), str(stage),
+                     str(self.driver), str(self.driver)],
+                    env={**os.environ, "GF2_BENCH_TAG": "gf2-bench:absent"}, capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(message, run.stderr)
+                self.assertFalse(stage.exists())
 
 
 @unittest.skipUnless(os.environ.get("GF2_REFERENCE_GEMM"), "provide the built fieldmatrix_gemm executable")

@@ -29,6 +29,9 @@ from runpy import run_path
 
 check = run_path(str(Path(__file__).with_name("check-rect-gemm.py")))
 integers = check["integers"]
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments/common"))
+import accepted_builds  # noqa: E402
+import timed_build  # noqa: E402
 
 
 class Status(Enum):
@@ -1443,6 +1446,12 @@ def main():
             return not excluded or args.include_expired and reference_expiry(excluded)
 
         active = [cell for cell in dense_plan if participates(cell)]
+        if args.mode is not Mode.DENSE_LIST and any(
+                cell.library is Library.GF2 and cell.command for cell in active):
+            try:
+                print(accepted_builds.statement(args.gf2_dense), file=sys.stderr)
+            except timed_build.RefusedBuild as refusal:
+                parser.error(str(refusal))
         if any(cell.op in FULL_RANK_OPS for cell in active):
             driver = next((ref for ref in refs.values() if ref), active[0].command[0])
             args.seed_probe = args.seed_probe or str(Path(driver).resolve().with_name("dense_seed"))

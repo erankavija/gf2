@@ -34,7 +34,8 @@ class ScalingBuildTests(unittest.TestCase):
     def record(self, features, **kernels):
         kernels = kernels or dict(gf2_kernels_simd_features=[[]])
         timed_build.record_path(self.helper).write_text(json.dumps(
-            dict(sha256=timed_build.digest(self.helper), gf2_core_features=features, **kernels)))
+            dict(sha256=timed_build.digest(self.helper), gf2_core_features=features,
+                 gf2_coding_features=[], **kernels)))
 
     def curves(self, *extra):
         return subprocess.run(

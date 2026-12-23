@@ -46,6 +46,9 @@ commit of this repository. Each revision is extracted with `git archive` under
 [`cutover/main.rs`](cutover/main.rs), the harness and its adapter:
 [`cutover/pre.rs`](cutover/pre.rs) over the legacy `BchEncoder::encode_batch`,
 and [`src/cutover/current.rs`](src/cutover/current.rs) over the current API.
+The script takes `test-support` out of the extracted manifests, and
+[`timed_build.py`](../common/timed_build.py) refuses an arm that still resolves
+it.
 The pre-cutover adapter compiles only against the pre-cutover API. It times
 W1 only and reports each W2 cell as skipped (@/issue/027ce155); W2's last
 pre-cutover reading, `BchCode::generator_matrix` at `da47ec768`, is the
@@ -62,7 +65,8 @@ in its timed call.
 `LayoutView` and `DvbT2BchCode` declare descending `[message | parity]`
 coordinates, and W2 calls `generator_matrix`.
 Rounds of the pre, current and external arms interleave in a rotating order.
-The table header names the host, the cores, both revisions and the SHA-256 of
+The table header names the host, the cores, both revisions, the resolved gf2
+features of both `bch_cutover` executables and the SHA-256 of
 both `bch_cutover` executables, the comparison binary and the AFF3CT and M4RI
 libraries. A window configuration is `CUTOVER_ROUNDS=3` and
 `CUTOVER_CALL_BUDGET_S=2000`; `CUTOVER_CELLS` limits cells by ID prefix, for
