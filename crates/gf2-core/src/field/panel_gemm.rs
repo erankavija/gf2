@@ -899,50 +899,103 @@ pub(crate) fn release_idle<T: Default>(key: &'static std::thread::LocalKey<std::
 
 /// A thread may join a Rayon pool after using its buffers outside one.
 /// The tuning profile is immutable, but its cache share depends on the pool.
-pub(crate) struct ThreadBuffers<T, const N: usize> {
-    buffers: [Vec<T>; N],
+pub(crate) struct ThreadBuffers<B> {
+    buffers: B,
     limit: Option<(Option<usize>, usize)>,
 }
 
-impl<T, const N: usize> Default for ThreadBuffers<T, N> {
-    fn default() -> Self {
-        Self::new()
+/// Buffers lent together, each held to the same limit.
+pub(crate) trait BufferSet {
+    fn empty() -> Self;
+    fn exceeds(&self, bound: usize) -> bool;
+    /// Frees every buffer above `bound` bytes.
+    fn trim(&mut self, bound: usize);
+}
+
+impl<T, const N: usize> BufferSet for [Vec<T>; N] {
+    fn empty() -> Self {
+        [const { Vec::new() }; N]
+    }
+
+    #[inline]
+    fn exceeds(&self, bound: usize) -> bool {
+        self.iter()
+            .any(|buffer| buffer.capacity() * size_of::<T>() > bound)
+    }
+
+    #[cold]
+    fn trim(&mut self, bound: usize) {
+        for buffer in self {
+            if buffer.capacity() * size_of::<T>() > bound {
+                *buffer = Vec::new();
+            }
+        }
     }
 }
 
-impl<T, const N: usize> ThreadBuffers<T, N> {
-    pub(crate) const fn new() -> Self {
+impl<A: BufferSet, B: BufferSet> BufferSet for (A, B) {
+    fn empty() -> Self {
+        (A::empty(), B::empty())
+    }
+
+    #[inline]
+    fn exceeds(&self, bound: usize) -> bool {
+        self.0.exceeds(bound) || self.1.exceeds(bound)
+    }
+
+    #[cold]
+    fn trim(&mut self, bound: usize) {
+        self.0.trim(bound);
+        self.1.trim(bound);
+    }
+}
+
+impl<B: BufferSet> Default for ThreadBuffers<B> {
+    fn default() -> Self {
+        Self::new(B::empty())
+    }
+}
+
+impl<B> ThreadBuffers<B> {
+    pub(crate) const fn new(buffers: B) -> Self {
         Self {
-            buffers: [const { Vec::new() }; N],
+            buffers,
             limit: None,
         }
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(all(feature = "simd", feature = "test-support"))]
+    pub(crate) fn buffers(&self) -> &B {
+        &self.buffers
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl<T, const N: usize> ThreadBuffers<[Vec<T>; N]> {
     pub(crate) fn bytes(&self) -> [usize; N] {
         self.buffers
             .each_ref()
             .map(|v| v.capacity() * size_of::<T>())
     }
+}
 
+impl<B: BufferSet> ThreadBuffers<B> {
     #[inline]
     fn run<R>(
         &mut self,
         pool_width: Option<usize>,
         resolve: impl FnOnce() -> usize,
-        run: impl FnOnce(&mut [Vec<T>; N]) -> R,
+        run: impl FnOnce(&mut B) -> R,
     ) -> R {
         // Enforce the limit on unwind as well as a normal return.
-        struct Loan<'a, T, const N: usize> {
-            buffers: &'a mut [Vec<T>; N],
+        struct Loan<'a, B: BufferSet> {
+            buffers: &'a mut B,
             bound: usize,
         }
-        impl<T, const N: usize> Drop for Loan<'_, T, N> {
+        impl<B: BufferSet> Drop for Loan<'_, B> {
             fn drop(&mut self) {
-                for buffer in self.buffers.iter_mut() {
-                    if buffer.capacity() * size_of::<T>() > self.bound {
-                        *buffer = Vec::new();
-                    }
+                if self.buffers.exceeds(self.bound) {
+                    self.buffers.trim(self.bound);
                 }
             }
         }
@@ -965,13 +1018,20 @@ impl<T, const N: usize> ThreadBuffers<T, N> {
 
 /// A reentrant product runs with its own buffers.
 #[inline]
-pub(crate) fn with_thread_buffers<T: 'static, const N: usize, R>(
-    key: &'static std::thread::LocalKey<std::cell::RefCell<ThreadBuffers<T, N>>>,
-    run: impl FnOnce(&mut [Vec<T>; N]) -> R,
+pub(crate) fn with_thread_buffers<B: BufferSet + 'static, R>(
+    key: &'static std::thread::LocalKey<std::cell::RefCell<ThreadBuffers<B>>>,
+    run: impl FnOnce(&mut B) -> R,
 ) -> R {
     key.with(|slot| {
-        let Ok(mut slot) = slot.try_borrow_mut() else {
-            return run(&mut std::array::from_fn(|_| Vec::new()));
+        // One call of `run`, so that its body is compiled in place.
+        let mut held = slot.try_borrow_mut().ok();
+        let mut fresh;
+        let slot = match held.as_deref_mut() {
+            Some(slot) => slot,
+            None => {
+                fresh = ThreadBuffers::default();
+                &mut fresh
+            }
         };
         #[cfg(feature = "parallel")]
         let width = rayon::current_thread_index().map(|_| rayon::current_num_threads());
@@ -4348,7 +4408,7 @@ mod tests {
 
     #[test]
     fn smaller_scratch_limit_on_reuse_evicts_only_oversized_buffers() {
-        let mut slot = ThreadBuffers::<u64, 2>::new();
+        let mut slot = ThreadBuffers::<[Vec<u64>; 2]>::default();
         slot.run(
             None,
             || usize::MAX,
@@ -4367,6 +4427,58 @@ mod tests {
         );
         assert_eq!(slot.buffers[0].capacity() * size_of::<u64>(), bound);
         assert_eq!(slot.buffers[1].capacity(), 0);
+    }
+
+    #[test]
+    fn a_nested_loan_leaves_the_outer_buffers_alone() {
+        thread_local! {
+            static NESTED_LOAN: std::cell::RefCell<ThreadBuffers<[Vec<u8>; 1]>> =
+                const { std::cell::RefCell::new(ThreadBuffers::new([Vec::new()])) };
+        }
+        with_thread_buffers(&NESTED_LOAN, |[outer]| {
+            outer.push(1);
+            with_thread_buffers(&NESTED_LOAN, |[inner]| {
+                assert!(inner.is_empty());
+                inner.push(2);
+            });
+            assert_eq!(*outer, [1]);
+        });
+        with_thread_buffers(&NESTED_LOAN, |[outer]| assert_eq!(*outer, [1]));
+    }
+
+    #[test]
+    fn scratch_limit_applies_to_each_buffer_of_a_mixed_loan() {
+        type Mixed = ([Vec<f64>; 2], [Vec<u32>; 2]);
+        let mut slot = ThreadBuffers::<Mixed>::default();
+        let fill = |([x, w], [y, z]): &mut Mixed| {
+            x.resize(64, 1.0);
+            w.resize(4, 1.0);
+            y.resize(8, 1);
+            z.resize(64, 1);
+        };
+        // Each kept buffer fits the bound alone; together they exceed it.
+        let bound = 8 * size_of::<f64>();
+        slot.run(None, || bound, fill);
+        let held = |slot: &ThreadBuffers<Mixed>| {
+            let (planes, sums) = &slot.buffers;
+            (
+                planes.each_ref().map(Vec::len),
+                sums.each_ref().map(Vec::len),
+            )
+        };
+        assert_eq!(held(&slot), ([0, 4], [8, 0]));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            slot.run(
+                None,
+                || unreachable!(),
+                |buffers| {
+                    fill(buffers);
+                    panic!("unwind");
+                },
+            )
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(held(&slot), ([0, 4], [8, 0]));
     }
 
     /// $p_{62} = 2^{62} - 57$, stored in Montgomery form.

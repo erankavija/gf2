@@ -3179,28 +3179,30 @@ pub(crate) fn fp_medium_try_gemm_panel<const P: u64, M: ResourceMarker>(
 // `PackedFpMatrix` packs `A` once and reuses the pack across the matvec
 // calls of `cyclic_decomposition` and `wiedemann_minpoly_attempt`.
 
+#[cfg(feature = "simd")]
+type WordBuffers = ([Vec<f64>; 2], [Vec<u32>; 2]);
+
 // The medium-prime matvec shares the GEMM buffers of `PrimeGemmScratch`.
 #[cfg(feature = "simd")]
 thread_local! {
-    static SMALL_X_SCRATCH: std::cell::RefCell<ThreadBuffers<u8, 1>> =
-        const { std::cell::RefCell::new(ThreadBuffers::new()) };
-    static SMALL_OUT_SCRATCH: std::cell::RefCell<ThreadBuffers<u8, 1>> =
-        const { std::cell::RefCell::new(ThreadBuffers::new()) };
-    /// The word-prime matvec's `x` and `w` planes.
-    static WORD_SCRATCH: std::cell::RefCell<ThreadBuffers<f64, 2>> =
-        const { std::cell::RefCell::new(ThreadBuffers::new()) };
-    /// Its `A · x` and `Aᵀ · w` residues.
-    static WORD_SUMS_SCRATCH: std::cell::RefCell<ThreadBuffers<u32, 2>> =
-        const { std::cell::RefCell::new(ThreadBuffers::new()) };
+    /// The byte-prime matvec's packed input and output.
+    static SMALL_SCRATCH: std::cell::RefCell<ThreadBuffers<[Vec<u8>; 2]>> =
+        const { std::cell::RefCell::new(ThreadBuffers::new([Vec::new(), Vec::new()])) };
+    /// The word-prime matvec's `x` and `w` planes, then its `A · x` and
+    /// `Aᵀ · w` residues.
+    static WORD_SCRATCH: std::cell::RefCell<ThreadBuffers<WordBuffers>> = const {
+        std::cell::RefCell::new(ThreadBuffers::new((
+            [Vec::new(), Vec::new()],
+            [Vec::new(), Vec::new()],
+        )))
+    };
 }
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(crate) fn release_matvec_scratch() {
     use crate::field::panel_gemm::release_idle;
-    release_idle(&SMALL_X_SCRATCH);
-    release_idle(&SMALL_OUT_SCRATCH);
+    release_idle(&SMALL_SCRATCH);
     release_idle(&WORD_SCRATCH);
-    release_idle(&WORD_SUMS_SCRATCH);
 }
 
 /// Allocated bytes in this thread's small-prime input and output buffers,
@@ -3213,10 +3215,14 @@ pub fn matvec_scratch_bytes() -> [usize; 6] {
     return [0; 6];
     #[cfg(feature = "simd")]
     {
-        let [input] = SMALL_X_SCRATCH.with_borrow(ThreadBuffers::bytes);
-        let [output] = SMALL_OUT_SCRATCH.with_borrow(ThreadBuffers::bytes);
-        let [x, w] = WORD_SCRATCH.with_borrow(ThreadBuffers::bytes);
-        let [y, z] = WORD_SUMS_SCRATCH.with_borrow(ThreadBuffers::bytes);
+        let [input, output] = SMALL_SCRATCH.with_borrow(ThreadBuffers::bytes);
+        let ([x, w], [y, z]) = WORD_SCRATCH.with_borrow(|slot| {
+            let (planes, sums) = slot.buffers();
+            (
+                planes.each_ref().map(|v| v.capacity() * size_of::<f64>()),
+                sums.each_ref().map(|v| v.capacity() * size_of::<u32>()),
+            )
+        });
         [input, output, x, w, y, z]
     }
 }
@@ -3455,20 +3461,18 @@ impl<const P: u64> PackedFpMatrix<P> {
                 debug_assert_eq!(out.len(), *m);
                 let p_u8 = P as u8;
 
-                with_thread_buffers(&SMALL_X_SCRATCH, |[x_u8]| {
+                with_thread_buffers(&SMALL_SCRATCH, |[x_u8, out_u8]| {
                     x_u8.resize(*k, 0u8);
                     if let Some(tables) = tables {
                         pack_small_prime_canonical(x_u8, x, &tables.from_mont);
                     } else {
                         pack_small_prime_storage(x_u8, x);
                     }
-                    with_thread_buffers(&SMALL_OUT_SCRATCH, |[out_u8]| {
-                        out_u8.resize(*m, 0u8);
-                        // Canonical x is the kernel's left row. Packed A supplies
-                        // the Montgomery factor, so the output is in storage form.
-                        (fns.gemm_row_panel_fn)(x_u8, data, *k, *m, p_u8, out_u8);
-                        unpack_small_prime_storage(out, out_u8);
-                    });
+                    out_u8.resize(*m, 0u8);
+                    // Canonical x is the kernel's left row. Packed A supplies
+                    // the Montgomery factor, so the output is in storage form.
+                    (fns.gemm_row_panel_fn)(x_u8, data, *k, *m, p_u8, out_u8);
+                    unpack_small_prime_storage(out, out_u8);
                 });
             }
             PackedFpMatrix::Medium { data, m, k, fns } => {
@@ -3606,13 +3610,11 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::PackedMatvec<Fp<P, M
         if self.m == 0 {
             return;
         }
-        with_thread_buffers(&WORD_SCRATCH, |[planes, _]| {
-            with_thread_buffers(&WORD_SUMS_SCRATCH, |[sums, _]| {
-                fp_word_planes(x, planes);
-                sums.resize(self.m, 0);
-                (self.fns.matvec_fn)(&self.data, planes, P as u32, sums);
-                fp_word_unpack(out, sums);
-            });
+        with_thread_buffers(&WORD_SCRATCH, |([planes, _], [sums, _])| {
+            fp_word_planes(x, planes);
+            sums.resize(self.m, 0);
+            (self.fns.matvec_fn)(&self.data, planes, P as u32, sums);
+            fp_word_unpack(out, sums);
         });
     }
 
@@ -3624,22 +3626,20 @@ impl<const P: u64, M: ResourceMarker> crate::field::matrix::PackedMatvec<Fp<P, M
     ) -> Option<Vec<Fp<P, M>>> {
         let (m, k) = (self.m, self.k);
         debug_assert_eq!((x.len(), w.len(), out.len()), (k, m, m));
-        with_thread_buffers(&WORD_SCRATCH, |[x_planes, w_planes]| {
-            with_thread_buffers(&WORD_SUMS_SCRATCH, |[sums, sums_t]| {
-                fp_word_planes(x, x_planes);
-                fp_word_planes(w, w_planes);
-                sums.resize(m, 0);
-                sums_t.resize(k, 0);
-                let p = P as u32;
-                (self.fns.matvec_transposed_fn)(&self.data, x_planes, w_planes, p, sums, sums_t);
-                fp_word_unpack(out, sums);
-                Some(
-                    sums_t
-                        .iter()
-                        .map(|&s| Fp::from_raw_storage(u64::from(s)))
-                        .collect(),
-                )
-            })
+        with_thread_buffers(&WORD_SCRATCH, |([x_planes, w_planes], [sums, sums_t])| {
+            fp_word_planes(x, x_planes);
+            fp_word_planes(w, w_planes);
+            sums.resize(m, 0);
+            sums_t.resize(k, 0);
+            let p = P as u32;
+            (self.fns.matvec_transposed_fn)(&self.data, x_planes, w_planes, p, sums, sums_t);
+            fp_word_unpack(out, sums);
+            Some(
+                sums_t
+                    .iter()
+                    .map(|&s| Fp::from_raw_storage(u64::from(s)))
+                    .collect(),
+            )
         })
     }
 }

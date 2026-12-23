@@ -198,11 +198,10 @@ mod tests {
         "FORCE_SCALAR",            // Test forces the scalar block GEMM route.
         "FORCE_SCALAR_BYTE_GEMM",  // Test forces the scalar byte GEMM route.
         "OMIT_GEMM_LOAN",          // Test mode that withholds the lent GEMM part.
-        "SMALL_X_SCRATCH",         // Reusable packed input vector.
-        "SMALL_OUT_SCRATCH",       // Reusable packed output vector.
+        "SMALL_SCRATCH",           // Reusable packed input and output vectors.
+        "NESTED_LOAN",             // Buffers of the nested loan test.
         "BYTE_BINDINGS",           // Per-thread references to shared modulus tables.
-        "WORD_SCRATCH",            // Reusable word-prime matvec planes.
-        "WORD_SUMS_SCRATCH",       // Reusable word-prime matvec residues.
+        "WORD_SCRATCH",            // Reusable word-prime matvec planes and residues.
         "INV_COUNT",               // Local arithmetic tally for serial batch tests.
         "MUL_COUNT",               // Local arithmetic tally for serial batch tests.
         "BASE_BATCH",              // Scoped input to base product dispatch.
