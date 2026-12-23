@@ -40,10 +40,23 @@ pub(crate) enum PackedMatmulRoute {
 thread_local! {
     pub(crate) static MATMUL_PACKED: std::cell::Cell<Option<PackedMatmulRoute>> =
         const { std::cell::Cell::new(None) };
+    /// Element type of the last sparse kernel that this thread entered. The
+    /// kernels report it themselves, so it does not repeat the route decision.
+    pub(crate) static SPARSE_CARRIER: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, not(verify_lean)))]
+pub(super) fn record_sparse_carrier<F>() {
+    SPARSE_CARRIER.set(Some(std::any::type_name::<F>()));
 }
 
 use super::panel_gemm::WorkspacePart;
-use super::resources::{mixed_slices, mixed_witness, PolicyWitness};
+#[cfg(not(verify_lean))]
+use super::resources::ResourcePolicy;
+#[cfg(test)]
+use super::resources::TableKind;
+use super::resources::{mixed_slices, mixed_witness, one_handle, PolicyWitness};
 use std::borrow::Borrow;
 
 struct RrefWorkspace<F> {
@@ -100,7 +113,7 @@ pub enum SparseProductPacking {
 /// column indices are sorted ascending.
 ///
 /// Over a runtime field, results carry the handle described at
-/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
+/// [`ResourcePolicy`].
 pub struct SparseFieldMatrix<F: FiniteField> {
     rows: usize,
     cols: usize,
@@ -110,6 +123,12 @@ pub struct SparseFieldMatrix<F: FiniteField> {
     col_idx: Vec<usize>,
     /// Non-zero values, aligned with [`col_idx`]; guaranteed non-zero.
     values: Vec<F>,
+    /// Declared preparation, which route selection reads in place of the
+    /// state of `products`.
+    prepared: bool,
+    /// Whether all `values` share a handle, determined by the first product
+    /// over a runtime field.
+    one_handle: std::sync::OnceLock<bool>,
     products: std::sync::OnceLock<std::sync::Arc<MatrixProducts>>,
 }
 
@@ -121,6 +140,8 @@ impl<F: FiniteField> Clone for SparseFieldMatrix<F> {
             row_ptr: self.row_ptr.clone(),
             col_idx: self.col_idx.clone(),
             values: clone_slice(&self.values, 0),
+            prepared: self.prepared,
+            one_handle: self.one_handle.clone(),
             products: self.products.clone(),
         }
     }
@@ -132,7 +153,7 @@ struct MatrixProducts {
     #[cfg(not(verify_lean))]
     convolution: std::sync::OnceLock<Option<convolution::Packing>>,
     #[cfg(not(verify_lean))]
-    flat_convolution: std::sync::OnceLock<Option<(Box<[usize]>, convolution::Packing)>>,
+    flat_convolution: std::sync::OnceLock<Option<convolution::FlatPacking>>,
 }
 
 impl<F: FiniteField> std::fmt::Debug for SparseFieldMatrix<F> {
@@ -263,15 +284,12 @@ pub(crate) fn visit_csr_dense_participants<'a, F>(
 }
 
 /// Resolves all left entries and precisely the dense right rows used by the CSR.
-pub(crate) fn csr_dense_witness<'a, F: FiniteField>(
+fn csr_dense_witness<'a, F: FiniteField>(
     values: &'a [F],
     columns: &[usize],
     rhs: &'a [F],
     width: usize,
 ) -> Option<&'a F> {
-    if F::zero_hint().is_some() {
-        return None;
-    }
     let mut witness = PolicyWitness::new();
     // A run of entries that share a handle reads its policy once.
     let mut last: Option<&F> = None;
@@ -282,6 +300,23 @@ pub(crate) fn csr_dense_witness<'a, F: FiniteField>(
         }
     });
     witness.mixed()
+}
+
+/// The policies of a sparse matrix and a dense right operand.
+struct Resolved<'a, F> {
+    /// The witness to rebind the participating entries to, when they differ.
+    winner: Option<&'a F>,
+    /// Whether the right operand carries one handle, so that its first entry
+    /// decides the field of all.
+    shared: bool,
+}
+
+impl<F> Resolved<'_, F> {
+    /// Nothing to resolve, as over a compile-time field.
+    const UNIFORM: Self = Self {
+        winner: None,
+        shared: false,
+    };
 }
 
 /// Returns a field zero from the first element of `from_values`, else from
@@ -461,9 +496,9 @@ pub(crate) mod log_products {
     #[cfg(not(verify_lean))]
     use crate::field::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
     use crate::field::packed_powers::{PackedLanes, PackedPowers};
+    use crate::field::resources::PackedTable;
     #[cfg(not(verify_lean))]
-    use crate::field::{CoordinateLayout, PresentationCoordinates};
-    use std::sync::Arc;
+    use crate::field::{resources::TablePermit, CoordinateLayout, PresentationCoordinates};
 
     #[cfg(test)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -516,14 +551,15 @@ pub(crate) mod log_products {
     }
 
     pub(super) struct MatrixLogs {
-        tables: Arc<PackedPowers>,
+        tables: PackedTable<'static>,
         values: Vec<u16>,
     }
 
     #[cfg(not(verify_lean))]
     struct PowerSums<'a, C> {
-        left: &'a MatrixLogs,
-        right: &'a MatrixLogs,
+        left: &'a [u16],
+        right: &'a [u16],
+        powers: &'a [u64],
         sums: Vec<u64>,
         lanes: PackedLanes,
         codec: C,
@@ -535,15 +571,13 @@ pub(crate) mod log_products {
 
         #[inline]
         fn left(&self, a: usize) -> u32 {
-            u32::from(self.left.values[a])
+            u32::from(self.left[a])
         }
 
         #[inline]
         fn add(&mut self, &left: &u32, b: usize, column: usize) {
-            self.sums[column] += self
-                .left
-                .tables
-                .product(left, u32::from(self.right.values[b]));
+            self.sums[column] +=
+                PackedPowers::product_in(self.powers, left, u32::from(self.right[b]));
         }
 
         #[inline]
@@ -579,15 +613,30 @@ pub(crate) mod log_products {
         }
     }
 
+    /// Columns whose packed sums and right-hand-side segment stay in private
+    /// cache beside a table of `table` bytes. A table above `l2`, which only
+    /// Prepare admits, leaves the first-level cache to the block.
+    pub(in crate::field) fn column_block(
+        table: usize,
+        budget: usize,
+        l2: usize,
+        l1d: usize,
+    ) -> usize {
+        let available = match budget {
+            0 if table > l2 => l1d,
+            0 => (l2 - table).min(l1d),
+            cap => cap.saturating_sub(table).min(l1d),
+        };
+        (available / (size_of::<u64>() + size_of::<u32>())).max(1)
+    }
+
     impl PackedPowers {
         fn column_block(&self) -> usize {
-            // Keep a block of packed sums and the current RHS segment in private cache.
-            let available = crate::tuning::active()
+            let caches = crate::tuning::host_caches();
+            let budget = crate::tuning::active()
                 .extension_field()
-                .log_table_bytes()
-                .saturating_sub(self.table_bytes())
-                .min(crate::tuning::host_caches().l1d);
-            (available / (size_of::<u64>() + size_of::<u32>())).max(1)
+                .raw_log_table_bytes();
+            column_block(self.table_bytes(), budget, caches.l2, caches.l1d)
         }
 
         #[inline]
@@ -664,20 +713,48 @@ pub(crate) mod log_products {
             self.values.first()
         }
 
-        fn matrix_logs(&self, codec: &impl PowerCoordinates<F>) -> Option<&MatrixLogs> {
-            self.products
-                .get_or_init(Default::default)
-                .logs
-                .get_or_init(|| {
-                    let tables = codec.tables()?;
-                    let values = self
-                        .values
-                        .iter()
-                        .map(|v| Some(codec.log(&tables, v)? as u16))
-                        .collect::<Option<_>>()?;
-                    Some(MatrixLogs { tables, values })
+        /// `permit` precedes the read of retained logarithms, and a declined
+        /// admission leaves the slot unset.
+        pub(super) fn matrix_logs(
+            &self,
+            codec: &impl PowerCoordinates<F>,
+            permit: &TablePermit,
+        ) -> Option<&MatrixLogs> {
+            #[cfg(test)]
+            TableKind::MatrixLogs.record_lock(self.products.get().is_none());
+            let slot = &self.products.get_or_init(Default::default).logs;
+            #[cfg(test)]
+            if matches!(slot.get(), Some(Some(_))) {
+                TableKind::MatrixLogs.record(|counts| counts.local += 1);
+            }
+            #[cfg(test)]
+            TableKind::MatrixLogs.record_lock(slot.get().is_none());
+            slot.get_or_init(|| {
+                let tables = codec.permitted_tables(permit)?;
+                #[cfg(test)]
+                TableKind::MatrixLogs.record(|counts| counts.build += 1);
+                let values = self
+                    .values
+                    .iter()
+                    .map(|v| Some(codec.log(&tables, v)? as u16))
+                    .collect::<Option<_>>()?;
+                Some(MatrixLogs {
+                    tables: tables.retain(),
+                    values,
                 })
-                .as_ref()
+            })
+            .as_ref()
+        }
+
+        /// Encodes the entries where the field's packed powers are admitted.
+        pub(super) fn prepare_logs(&self) -> bool {
+            self.log_witness()
+                .and_then(coordinates)
+                .is_some_and(|choice| {
+                    with_coordinates!(choice, |codec| codec
+                        .permit(0)
+                        .is_some_and(|permit| self.matrix_logs(&codec, &permit).is_some()))
+                })
         }
 
         fn log_rows<'a>(
@@ -694,21 +771,23 @@ pub(crate) mod log_products {
             &self,
             x: &FieldVec<F>,
             transpose: bool,
+            shared: bool,
         ) -> Option<FieldVec<F>> {
             let witness = self.log_witness()?;
             with_coordinates!(coordinates(witness)?, |codec| self
-                .table_product_with(x, transpose, codec))
+                .table_product_with(x, transpose, shared, codec))
         }
 
         fn table_product_with(
             &self,
             x: &FieldVec<F>,
             transpose: bool,
+            shared: bool,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldVec<F>> {
-            let matrix = self.matrix_logs(&codec)?;
-            let tables = &matrix.tables;
-            let rhs = codec.logs(tables, x.as_slice())?;
+            let matrix = self.matrix_logs(&codec, &codec.permit(0)?)?;
+            let tables: &PackedPowers = &matrix.tables;
+            let rhs = codec.logs(tables, x.as_slice(), shared)?;
             if !transpose
                 && !general_sparse_decode_forced()
                 && (F::zero_hint().is_some()
@@ -742,6 +821,7 @@ pub(crate) mod log_products {
             } else {
                 Vec::new()
             };
+            let powers = tables.powers();
             for ((cols, values), b) in rows.zip(rhs) {
                 for (&col, &a) in cols.iter().zip(values) {
                     if let Some(count) = counts.get_mut(col) {
@@ -751,25 +831,24 @@ pub(crate) mod log_products {
                         }
                         *count += 1;
                     }
-                    sums[col] += tables.product(u32::from(a), b);
+                    sums[col] += PackedPowers::product_in(powers, u32::from(a), b);
                 }
             }
             Some(sums.into_iter().map(unpack).collect())
         }
 
-        /// Whether the visited pairs reach the logs still to encode plus one
-        /// decoded period. An operand used twice is encoded once.
+        /// Whether the visited pairs reach the logs of the operands plus one
+        /// decoded period. A prepared operand is free and one used twice is
+        /// charged once. Logs an earlier product retained are charged too, so
+        /// the route is independent of call history.
         fn matmul_pairs_amortise(&self, other: &Self, period: usize) -> bool {
-            let uncached = |m: &Self| match m.cached_logs() {
-                Some(_) => 0,
-                None => m.values.len(),
-            };
+            let charge = |m: &Self| if m.is_prepared() { 0 } else { m.values.len() };
             let other_cost = if std::ptr::eq(self, other) {
                 0
             } else {
-                uncached(other)
+                charge(other)
             };
-            let needed = uncached(self)
+            let needed = charge(self)
                 .saturating_add(other_cost)
                 .saturating_add(period);
             let mut pairs = 0usize;
@@ -786,16 +865,14 @@ pub(crate) mod log_products {
             &'a self,
             other: &'a Self,
             codec: &impl PowerCoordinates<F>,
+            permit: &TablePermit,
         ) -> Option<(&'a MatrixLogs, &'a MatrixLogs)> {
-            let left = self.matrix_logs(codec)?;
-            let right = match other.cached_logs() {
-                Some(cached) => cached.as_ref()?,
-                None => {
-                    with_coordinates!(coordinates(other.values.first()?)?, |right_codec| other
-                        .matrix_logs(&right_codec))?
-                }
-            };
-            if !Arc::ptr_eq(&left.tables, &right.tables) {
+            let left = self.matrix_logs(codec, permit)?;
+            // The caller resolved both operands to the one policy of `permit`.
+            let right =
+                with_coordinates!(coordinates(other.values.first()?)?, |right_codec| other
+                    .matrix_logs(&right_codec, permit))?;
+            if !left.tables.encodes_like(&right.tables) {
                 return None;
             }
             Some((left, right))
@@ -814,16 +891,14 @@ pub(crate) mod log_products {
             other: &Self,
             codec: impl PowerCoordinates<F>,
         ) -> Option<Self> {
+            let permit = codec.permit(0)?;
             let q = codec.presentation().small_order()? as usize;
             if !self.matmul_pairs_amortise(other, q - 1) {
                 return None;
             }
-            let (left, right) = self.pair_logs(other, &codec)?;
-            if self
-                .row_ptr
-                .windows(2)
-                .any(|r| r[1] - r[0] > left.tables.chunk)
-            {
+            let (left, right) = self.pair_logs(other, &codec, &permit)?;
+            let chunk = left.tables.chunk;
+            if self.row_ptr.windows(2).any(|r| r[1] - r[0] > chunk) {
                 return None;
             }
             let lanes = PackedLanes::new(self.values[0].extension_degree());
@@ -833,8 +908,9 @@ pub(crate) mod log_products {
                 other,
                 0..self.rows,
                 PowerSums {
-                    left,
-                    right,
+                    left: &left.values,
+                    right: &right.values,
+                    powers: left.tables.powers(),
                     sums: vec![0; other.cols],
                     lanes,
                     codec,
@@ -842,24 +918,15 @@ pub(crate) mod log_products {
             ))
         }
 
-        pub(super) fn table_matmul(
-            &self,
-            other: &Self,
-            route: SparseProduct,
-            selectors: &crate::tuning::ExtensionFieldSelectors,
-        ) -> Option<Self> {
+        pub(super) fn table_matmul(&self, other: &Self, route: SparseProduct) -> Option<Self> {
             // Heap-owning carriers would allocate on every cloned product.
             if route == SparseProduct::Carrier || std::mem::needs_drop::<F>() {
                 return None;
             }
             let witness = self.log_witness()?;
             other.values.first()?;
-            with_coordinates!(coordinates(witness)?, |codec| self.table_matmul_with(
-                other,
-                codec,
-                route,
-                selectors.log_table_bytes()
-            ))
+            with_coordinates!(coordinates(witness)?, |codec| self
+                .table_matmul_with(other, codec, route))
         }
 
         fn table_matmul_with(
@@ -867,18 +934,18 @@ pub(crate) mod log_products {
             other: &Self,
             codec: impl PowerCoordinates<F>,
             route: SparseProduct,
-            table_budget: usize,
         ) -> Option<Self> {
             let q = codec.presentation().small_order()? as usize;
             let period = q - 1;
-            let bytes = PackedPowers::bytes(q).checked_add(period.checked_mul(size_of::<F>())?)?;
-            if bytes > table_budget
-                || (route == SparseProduct::Automatic && !self.matmul_pairs_amortise(other, period))
-            {
+            // The decoded period shares the cap of the packed powers.
+            let permit = codec.permit(period.checked_mul(size_of::<F>())?)?;
+            if route == SparseProduct::Automatic && !self.matmul_pairs_amortise(other, period) {
                 return None;
             }
-            let (left, right) = self.pair_logs(other, &codec)?;
-            let tables = &left.tables;
+            let (left, right) = self.pair_logs(other, &codec, &permit)?;
+            let tables: &PackedPowers = &left.tables;
+            #[cfg(test)]
+            TableKind::DecodedPowers.record(|counts| counts.build += 1);
             let powers: Vec<F> =
                 if codec.presentation().layout() == CoordinateLayout::FixedPrimeQuotient {
                     let lanes = PackedLanes::new(self.values[0].extension_degree());
@@ -902,19 +969,24 @@ pub(crate) mod log_products {
             ))
         }
 
-        pub(super) fn table_matmat(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
+        pub(super) fn table_matmat(
+            &self,
+            b: &FieldMatrix<F>,
+            shared: bool,
+        ) -> Option<FieldMatrix<F>> {
             with_coordinates!(coordinates(self.log_witness()?)?, |codec| self
-                .table_matmat_with(b, codec))
+                .table_matmat_with(b, shared, codec))
         }
 
         fn table_matmat_with(
             &self,
             b: &FieldMatrix<F>,
+            shared: bool,
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldMatrix<F>> {
-            let matrix = self.matrix_logs(&codec)?;
-            let tables = &matrix.tables;
-            let rhs = codec.logs(tables, b.as_data_slice())?;
+            let matrix = self.matrix_logs(&codec, &codec.permit(0)?)?;
+            let tables: &PackedPowers = &matrix.tables;
+            let rhs = codec.logs(tables, b.as_data_slice(), shared)?;
             let width = b.cols();
             let witness = &self.values[0];
             // A static carrier degree makes packed-lane extraction constant shifts.
@@ -945,7 +1017,7 @@ pub(crate) mod log_products {
         where
             D: Fn(u64) -> F,
         {
-            let tables = &matrix.tables;
+            let tables: &PackedPowers = &matrix.tables;
             let block = width.min(tables.column_block());
             let mut sums = vec![0; block];
             let mut out = Vec::with_capacity(self.rows * width);
@@ -979,7 +1051,7 @@ pub(crate) mod log_products {
         let matrix = SparseFieldMatrix::<Fp<3>>::identity(2);
         assert!(Fp::<3>::zero().presentation_coordinates().is_some());
         assert!(matrix
-            .table_product(&FieldVec::from(vec![Fp::<3>::one(); 2]), false)
+            .table_product(&FieldVec::from(vec![Fp::<3>::one(); 2]), false, false)
             .is_none());
     }
 
@@ -1165,6 +1237,31 @@ pub(crate) mod log_products {
             expected.set(0, 1, one.clone());
             assert_eq!(matrix.matmat(&rhs), expected);
             assert_eq!(MATMAT_DECODER.take(), decoder);
+        }
+
+        #[test]
+        fn column_blocks_keep_sums_beside_the_table() {
+            const L1D: usize = 48 << 10;
+            const L2: usize = 1 << 20;
+            let block = |table, budget| column_block(table, budget, L2, L1D);
+            let columns = |bytes: usize| (bytes / 12).max(1);
+            // Structural blocks share the private cache with the table.
+            assert_eq!(block(0, 0), columns(L1D));
+            for (rest, bytes) in [(L1D + 1, L1D), (L1D, L1D), (L1D - 12, L1D - 12), (0, 0)] {
+                assert_eq!(block(L2 - rest, 0), columns(bytes), "{rest} bytes left");
+            }
+            // Only Prepare admits a table above the private cache.
+            assert_eq!(block(L2 + 1, 0), columns(L1D));
+            // An explicit budget bounds the block, as an explicit L2 does.
+            for (table, budget, bytes) in [
+                (100, 1, 0),
+                (100, 1300, 1200),
+                (100, usize::MAX, L1D),
+                (L2, L2, 0),
+                (L2 - 24, L2, 24),
+            ] {
+                assert_eq!(block(table, budget), columns(bytes), "{table}, {budget}");
+            }
         }
 
         #[test]
@@ -1420,19 +1517,21 @@ pub(crate) mod log_products {
                 assert!(!table_taken(routes, &a, &b));
                 let [a, b] = column_times_row(&one, 126);
                 assert!(table_taken(routes, &a, &b));
-                // Warm logs only charge the period: 2·62 = 124 pairs.
-                let [a, b] = column_times_row(&one, 62);
-                let _ = (
-                    a.table_product(&FieldVec::from(vec![one]), false),
-                    b.table_product(&FieldVec::from(vec![one, one]), false),
-                );
-                assert!(table_taken(routes, &a, &b));
-                let [a, b] = column_times_row(&one, 61);
-                let _ = (
-                    a.table_product(&FieldVec::from(vec![one]), false),
-                    b.table_product(&FieldVec::from(vec![one, one]), false),
-                );
-                assert!(!table_taken(routes, &a, &b));
+                // Prepared operands only charge the period: 2·62 = 124 pairs.
+                // Logs retained by earlier products change no route.
+                for (rows, prepared) in [(62, true), (61, false)] {
+                    let [mut a, mut b] = column_times_row(&one, rows);
+                    assert!(!table_taken(routes, &a, &b), "cold logs");
+                    let _ = (
+                        a.table_product(&FieldVec::from(vec![one]), false, false),
+                        b.table_product(&FieldVec::from(vec![one, one]), false, false),
+                    );
+                    assert!([&a, &b].iter().all(|m| m.cached_logs().is_some()));
+                    assert!(!table_taken(routes, &a, &b), "warm logs");
+                    a.prepare_resources();
+                    b.prepare_resources();
+                    assert_eq!(table_taken(routes, &a, &b), prepared);
+                }
                 // A full first row and column: 2n − 1 logs and n² + n − 1 pairs.
                 // Charged once, n² − n ≥ 124 first holds at n = 12; charged
                 // twice, n = 12 would need 170 pairs against 155.
@@ -1473,6 +1572,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// O(rows) — only the `row_ptr` array is allocated.
     pub fn zeros(rows: usize, cols: usize) -> Self {
         Self {
+            prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows,
             cols,
@@ -1627,6 +1728,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         Self {
+            prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows,
             cols,
@@ -1661,6 +1764,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             row_ptr.push(values.len());
         }
         Self {
+            prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows,
             cols,
@@ -1761,6 +1866,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         let col_idx: Vec<usize> = (0..n).collect();
         let values: Vec<F> = (0..n).map(|_| F::one()).collect();
         Self {
+            prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows: n,
             cols: n,
@@ -1774,9 +1881,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         self.products.get()?.logs.get()
     }
 
-    /// Returns the cached forward-product representation and its CSR value bytes.
-    /// Inspect after a product with compatible operands to identify its packing.
-    /// Calling this method does not initialize a cache.
+    /// Returns the forward-product representation this matrix retains and its
+    /// CSR value bytes. It inspects the cache, which earlier products and
+    /// [`prepare_resources`](Self::prepare_resources) fill. The route of a
+    /// product can differ from it. Calling this method builds nothing.
     pub fn product_packing(&self) -> (SparseProductPacking, usize) {
         if self.cached_logs().is_some_and(Option::is_some) {
             return (
@@ -1789,13 +1897,102 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return packing.report();
         }
         #[cfg(not(verify_lean))]
-        if let Some(Some((_, packing))) = self.products.get().and_then(|p| p.flat_convolution.get())
-        {
-            return packing.report();
+        if let Some(Some(flat)) = self.products.get().and_then(|p| p.flat_convolution.get()) {
+            return flat.packing.report();
         }
         (SparseProductPacking::Native, 0)
     }
 
+    /// Whether all stored entries share a handle. The entries never change, so
+    /// one scan serves every product of this matrix.
+    fn values_share_handle(&self) -> bool {
+        *self.one_handle.get_or_init(|| {
+            let first = self.values.first();
+            first.is_none_or(|first| one_handle(first, &self.values))
+        })
+    }
+
+    /// Resolves this matrix with the dense entries `rhs`. Operands of one
+    /// handle each are settled by one entry of either. Others are settled by
+    /// `participants`, the [`mixed_witness`] of the entries that take part.
+    fn resolve_dense<'a>(
+        &'a self,
+        rhs: &'a [F],
+        participants: impl FnOnce() -> Option<&'a F>,
+    ) -> Resolved<'a, F> {
+        let (None, Some(left), Some(right)) = (F::zero_hint(), self.values.first(), rhs.first())
+        else {
+            return Resolved::UNIFORM;
+        };
+        let shared = one_handle(right, rhs);
+        let winner = if shared && self.values_share_handle() {
+            mixed_witness([left, right])
+        } else {
+            participants()
+        };
+        Resolved { winner, shared }
+    }
+
+    /// Whether sparse products may treat the logarithms as already paid for.
+    #[cfg(not(verify_lean))]
+    fn is_prepared(&self) -> bool {
+        self.prepared
+            || self
+                .values
+                .first()
+                .is_some_and(|v| v.resource_policy() == ResourcePolicy::Prepare)
+    }
+
+    /// Prepares the tables this matrix determines on the calling thread and
+    /// marks it as prepared, so that products stop charging its logarithms
+    /// against their pair count.
+    ///
+    /// The field of the entries is prepared first. Where its packed powers
+    /// are admitted, the matrix then retains one `u16` logarithm per stored
+    /// entry (2 bytes). Every automatic product reads those logarithms in
+    /// place of a convolution packing, so none is built. Without admitted
+    /// powers, a field whose forward products convolve retains two packed
+    /// halves per stored entry (16 bytes) once any row fits the convolution.
+    /// Other fields retain nothing in the matrix. The packing of a tower in
+    /// flat coordinates (16 bytes per stored entry) depends on the basis and
+    /// waits for the first product.
+    ///
+    /// The mark is copied by [`Clone`] and stays with each copy. Results of
+    /// products are unmarked. Entries under
+    /// [`Prohibit`](ResourcePolicy::Prohibit) make this a no-op, and matrices
+    /// over a [`Prepare`](ResourcePolicy::Prepare) field act as marked.
+    #[cfg(not(verify_lean))]
+    pub fn prepare_resources(&mut self) {
+        let mixed = mixed_slices([&self.values]);
+        let Some(witness) = mixed.or(self.values.first()) else {
+            return;
+        };
+        if witness.resource_policy() == ResourcePolicy::Prohibit {
+            return;
+        }
+        witness.prepare_resources();
+        // Products of mixed entries rebind them and use no retained packing.
+        if mixed.is_none() && !self.prepare_logs() {
+            self.prepare_convolution();
+        }
+        self.prepared = true;
+    }
+
+    /// Whether products by dense operands consult tables of this presentation.
+    #[cfg(not(verify_lean))]
+    fn has_table_presentation(&self) -> bool {
+        self.values.first().is_some_and(|v| {
+            v.presentation_coordinates().is_some_and(|codec| {
+                use crate::field::{CoordinateLayout, PresentationCoordinates};
+                matches!(
+                    PresentationCoordinates::<F>::layout(&codec),
+                    CoordinateLayout::FixedPrimeQuotient | CoordinateLayout::Extension
+                )
+            })
+        })
+    }
+
+    /// Internal conversions of one operand keep its preparation mark.
     #[cfg(not(verify_lean))]
     fn map_values<G: FiniteField>(&self, map: impl FnOnce(&[F]) -> Vec<G>) -> SparseFieldMatrix<G> {
         SparseFieldMatrix {
@@ -1804,6 +2001,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             row_ptr: self.row_ptr.clone(),
             col_idx: self.col_idx.clone(),
             values: map(&self.values),
+            prepared: self.prepared,
+            one_handle: Default::default(),
             products: Default::default(),
         }
     }
@@ -1819,6 +2018,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             row_ptr: self.row_ptr,
             col_idx: self.col_idx,
             values: map(self.values),
+            prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
         }
     }
@@ -1880,27 +2081,43 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return plan.leave(plan.csr_product(self, &x, &zero).into()).into();
         }
 
+        #[cfg(all(test, not(verify_lean)))]
+        record_sparse_carrier::<F>();
         if self.rows == 0 {
             return FieldVec::new();
         }
+        let rhs = x.as_slice();
+        #[cfg(verify_lean)]
+        let tabled = false;
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.table_product(x, false) {
-            return product;
-        }
+        let tabled = F::zero_hint().is_none() && self.has_table_presentation();
+        let resolve = || {
+            self.resolve_dense(rhs, || {
+                csr_dense_witness(&self.values, &self.col_idx, rhs, 1)
+            })
+        };
+        // The policies of all participating entries precede any table access.
+        let Resolved { mut winner, shared } = if tabled { resolve() } else { Resolved::UNIFORM };
+        #[cfg(verify_lean)]
+        let _ = shared;
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.convolution_product(x.as_slice(), 1) {
-            return product;
+        if winner.is_none() {
+            let product = self
+                .table_product(x, false, shared)
+                .or_else(|| self.convolution_product(rhs, 1, shared));
+            if let Some(product) = product {
+                return product;
+            }
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
         let mut y = vec![zero.clone(); self.rows];
-        if !F::try_simd_spmv(
-            &self.row_ptr,
-            &self.col_idx,
-            &self.values,
-            x.as_slice(),
-            &mut y,
-        ) {
-            if let Some(winner) = csr_dense_witness(&self.values, &self.col_idx, x.as_slice(), 1) {
+        if winner.is_some()
+            || !F::try_simd_spmv(&self.row_ptr, &self.col_idx, &self.values, rhs, &mut y)
+        {
+            if !tabled {
+                winner = resolve().winner;
+            }
+            if let Some(winner) = winner {
                 let zero = winner.zero_like();
                 y.fill(zero.clone());
                 csr_matvec_into(
@@ -1954,19 +2171,18 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if self.cols == 0 {
             return FieldVec::new();
         }
-        let participating_rhs = self
-            .row_ptr
-            .windows(2)
-            .zip(x.as_slice())
-            .filter_map(|(bounds, xr)| (bounds[0] != bounds[1]).then_some(xr));
-        // Whole operands of one policy need no pass over the participants.
-        let winner = mixed_slices([self.values.as_slice(), x.as_slice()])
-            .and_then(|_| mixed_witness(self.values.iter().chain(participating_rhs)));
-        if let Some(winner) = winner {
+        let participating_rhs = || {
+            let rows = self.row_ptr.windows(2).zip(x.as_slice());
+            rows.filter_map(|(bounds, xr)| (bounds[0] != bounds[1]).then_some(xr))
+        };
+        let resolved = self.resolve_dense(x.as_slice(), || {
+            mixed_witness(self.values.iter().chain(participating_rhs()))
+        });
+        if let Some(winner) = resolved.winner {
             return self.transpose_product(x, winner, |v| v.rebind_like(winner));
         }
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.table_product(x, true) {
+        if let Some(product) = self.table_product(x, true, resolved.shared) {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
@@ -2015,8 +2231,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// layout fuses lane reduction with coefficient construction. Other
     /// layouts use general decoding.
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
-    /// A runtime field resolves its resource policy over the rows of `B` that
-    /// `A` indexes. For two or more columns it marks them in a scratch bitset
+    /// A runtime field settles its resource policy by one entry of each operand
+    /// when each operand shares one handle: `A` is scanned by its first product
+    /// and `B` by every product. Otherwise it resolves the rows of `B` that `A`
+    /// indexes, and for two or more columns it marks them in a scratch bitset
     /// of one bit per row of `B`.
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         self.matmat_dispatch(Routes::AUTOMATIC, b)
@@ -2051,17 +2269,34 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
     #[inline(always)]
     fn matmat_native(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        #[cfg(all(test, not(verify_lean)))]
+        record_sparse_carrier::<F>();
         let out_cols = b.cols();
         if self.rows == 0 || out_cols == 0 {
             return FieldMatrix::<F>::from_raw_parts(self.rows, out_cols, FieldVec::new());
         }
+        let rhs = b.as_data_slice();
+        #[cfg(verify_lean)]
+        let tabled = false;
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.table_matmat(b) {
-            return product;
-        }
+        let tabled = F::zero_hint().is_none() && self.has_table_presentation();
+        let resolve = || {
+            self.resolve_dense(rhs, || {
+                csr_dense_witness(&self.values, &self.col_idx, rhs, out_cols)
+            })
+        };
+        // The policies of all participating entries precede any table access.
+        let Resolved { winner, shared } = if tabled { resolve() } else { Resolved::UNIFORM };
+        #[cfg(verify_lean)]
+        let _ = shared;
         #[cfg(not(verify_lean))]
-        if let Some(product) = self.convolution_product(b.as_data_slice(), out_cols) {
-            return FieldMatrix::from_raw_parts(self.rows, out_cols, product);
+        if winner.is_none() {
+            if let Some(product) = self.table_matmat(b, shared) {
+                return product;
+            }
+            if let Some(product) = self.convolution_product(rhs, out_cols, shared) {
+                return FieldMatrix::from_raw_parts(self.rows, out_cols, product);
+            }
         }
         let zero = if let Some(v) = self.values.first() {
             v.zero_like()
@@ -2075,19 +2310,19 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                  or supply at least one non-zero operand"
             );
         };
-        let rhs = b.as_data_slice();
         let mut out = vec![zero.clone(); self.rows * out_cols];
-        let data = if F::try_simd_spmm(
-            &self.row_ptr,
-            &self.col_idx,
-            &self.values,
-            rhs,
-            b.rows(),
-            out_cols,
-            &mut out,
-        ) {
+        let data = if winner.is_none()
+            && F::try_simd_spmm(
+                &self.row_ptr,
+                &self.col_idx,
+                &self.values,
+                rhs,
+                b.rows(),
+                out_cols,
+                &mut out,
+            ) {
             out.into()
-        } else if let Some(winner) = csr_dense_witness(&self.values, &self.col_idx, rhs, out_cols) {
+        } else if let Some(winner) = winner.or_else(|| (!tabled).then(resolve)?.winner) {
             self.matmat_rows(rhs, out_cols, winner.zero_like(), out, |v| {
                 v.rebind_like(winner)
             })
@@ -2189,12 +2424,16 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// drop-free elements can use one lookup in q − 1 decoded generator
     /// powers per multiplication. The CSR logs and field tables described
     /// by [`Self::matvec`] have a footprint of about q·(18 + `size_of::<F>()`) bytes, which
-    /// must fit [the log-table budget](crate::tuning::ExtensionFieldSelectors::log_table_bytes).
-    /// This route also requires at least as many visited pairs as uncached
-    /// operand logs plus q − 1. Carrier arithmetic is the final fallback.
-    /// A runtime field resolves its resource policy over the rows of `other`
-    /// that `self` indexes, marking them in a scratch bitset of one bit per
-    /// row of `other`.
+    /// the [resource policy](ResourcePolicy) and
+    /// [the log-table budget](crate::tuning::ExtensionFieldSelectors::log_table_bytes)
+    /// must admit. This route also requires at least as many visited pairs as
+    /// stored entries of the distinct operands plus q − 1, disregarding
+    /// [prepared](Self::prepare_resources) operands. Carrier arithmetic is
+    /// the final fallback.
+    /// A runtime field settles its resource policy by one entry of each operand
+    /// when each operand shares one handle, which its first product determines.
+    /// Otherwise it resolves the rows of `other` that `self` indexes, marking
+    /// them in a scratch bitset of one bit per row of `other`.
     pub fn matmul(&self, other: &Self) -> Self {
         self.matmul_dispatch(other, Routes::AUTOMATIC)
     }
@@ -2223,6 +2462,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     }
 
     fn matmul_native(&self, other: &Self, choice: Routes) -> Self {
+        #[cfg(all(test, not(verify_lean)))]
+        record_sparse_carrier::<F>();
         assert_eq!(
             self.cols, other.rows,
             "SparseFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
@@ -2252,7 +2493,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                     return product;
                 }
             }
-            if let Some(product) = self.table_matmul(other, route, selectors) {
+            if let Some(product) = self.table_matmul(other, route) {
                 return product;
             }
         }
@@ -2263,14 +2504,19 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if F::zero_hint().is_some() || self.nnz() == 0 || other.nnz() == 0 {
             return None;
         }
-        let left = self
-            .col_idx
-            .iter()
-            .zip(&self.values)
-            .filter_map(|(&k, a)| (other.row_ptr[k] != other.row_ptr[k + 1]).then_some(a));
-        let right = indexed_rows(&self.col_idx, other.rows)
-            .flat_map(|k| &other.values[other.row_ptr[k]..other.row_ptr[k + 1]]);
-        mixed_witness(left.chain(right))
+        let left = || {
+            let entries = self.col_idx.iter().zip(&self.values);
+            entries.filter_map(|(&k, a)| (other.row_ptr[k] != other.row_ptr[k + 1]).then_some(a))
+        };
+        let right = || {
+            indexed_rows(&self.col_idx, other.rows)
+                .flat_map(|k| &other.values[other.row_ptr[k]..other.row_ptr[k + 1]])
+        };
+        if self.values_share_handle() && other.values_share_handle() {
+            // Without a participating pair the product is empty either way.
+            return mixed_witness([&self.values[0], &other.values[0]]);
+        }
+        mixed_witness(left().chain(right()))
     }
 
     fn matmul_generic(&self, other: &Self) -> Self {
@@ -2409,11 +2655,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     }
 
     fn rref_native(&self, choice: Routes) -> Self {
+        #[cfg(all(test, not(verify_lean)))]
+        record_sparse_carrier::<F>();
         let m = self.rows;
         let n = self.cols;
 
         if m == 0 || n == 0 {
             return Self {
+                prepared: false,
+                one_handle: Default::default(),
                 products: Default::default(),
                 rows: m,
                 cols: n,
@@ -2749,6 +2999,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         }
 
         Self {
+            prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows: m,
             cols: n,
@@ -2891,6 +3143,8 @@ impl<F: FiniteField> SparseFieldMatrixCsc<F> {
             }
         }
         SparseFieldMatrix {
+            prepared: false,
+            one_handle: Default::default(),
             products: Default::default(),
             rows: self.rows,
             cols: self.cols,

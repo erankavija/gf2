@@ -5,6 +5,8 @@
 use super::matrix::{SchurProduct, UpdateBuffers, UpdateWorkspace};
 use super::panel_gemm::WorkspacePart;
 use super::resources::resolve_in_place;
+#[cfg(test)]
+use super::resources::TableKind;
 #[cfg(not(verify_lean))]
 use super::FlatPresentation;
 use crate::alg::rref::Rref;
@@ -336,9 +338,7 @@ fn ple_base_direct<F: FiniteField>(
         // L's multipliers.
         let pivot = a.get(rank, col);
         #[cfg(not(verify_lean))]
-        let inverse = buffers
-            .and_then(|b| b.powers.as_deref())
-            .and_then(|powers| powers.pivot_inverse(&pivot));
+        let inverse = buffers.and_then(|b| b.pivot_inverse(&pivot));
         #[cfg(verify_lean)]
         let inverse = None;
         let inv = inverse.or_else(|| pivot.inv()).unwrap_or_else(|| {
@@ -643,6 +643,10 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     pivots.clear();
     pivots.reserve(m.min(n));
     let first = working.as_data_slice().first();
+    #[cfg(not(verify_lean))]
+    if let Some(sample) = first {
+        updates.buffers.bind_powers(sample);
+    }
     let lane = F::simd_ple_panel_lane(first);
     // Binary extensions share the byte lane but update with split tables.
     let packed_byte = lane == Some(PlePanelLane::Byte)
@@ -4365,14 +4369,14 @@ mod tests {
         fn check_update<F: FiniteField>(zero: &F, side: usize, expected: GemmAxpyRoute) {
             let operand = FieldMatrix::new(side, side, zero.one_like());
             let mut out = FieldMatrix::new(side, side, zero.clone());
-            let requests = &crate::field::packed_powers::TABLE_REQUESTS;
-            let before = requests.get();
+            use crate::field::resources::take_table_observations;
+            take_table_observations();
             gemm_sub_into_view::<_, RecordObservations>(
                 &operand.submat(.., ..),
                 &operand.submat(.., ..),
                 out.submat_mut(.., ..),
             );
-            assert!(requests.get() > before);
+            assert!(take_table_observations()[TableKind::PackedPowers] != Default::default());
             assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
         }
 
@@ -4450,10 +4454,13 @@ mod tests {
             {
                 install_selectors(1, 0);
                 fn check<F: FieldIdentity>(zero: F) {
-                    let requests = &crate::field::packed_powers::TABLE_REQUESTS;
-                    let before = requests.get();
+                    use crate::field::resources::take_table_observations;
+                    take_table_observations();
                     conformance(zero, 12, BOUNDARIES);
-                    assert_eq!(requests.get(), before);
+                    let counts = take_table_observations();
+                    for kind in [TableKind::PackedPowers, TableKind::UpdateLogs] {
+                        assert_eq!(counts[kind], Default::default());
+                    }
                 }
                 check(QuadraticExt::<Beta3>::zero());
                 check(CubicExt::<Beta3>::zero());

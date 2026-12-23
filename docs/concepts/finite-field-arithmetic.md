@@ -367,7 +367,9 @@ small extensions. It prefers a fused panel update when the shape admits
 panels and the number of base products is within the configured limit.
 Without an admitted table, the fused update selects panels or per-cell
 arithmetic. Table admission requires the field order to fit the coordinate
-encoding and the tables to fit the byte budget, which defaults to private L2.
+encoding, a [resource policy](../../crates/gf2-core/src/field/resources.rs)
+other than `Prohibit`, and the tables to fit the byte budget. The default
+budget is private L2 under `Ordinary` and unlimited under `Prepare`.
 [`field::matrix`](../../crates/gf2-core/src/field/matrix.rs),
 [`field::packed_powers`](../../crates/gf2-core/src/field/packed_powers.rs)
 
@@ -382,13 +384,15 @@ columns.
 
 Sparse matrix-vector and sparse-times-dense products use admitted log tables
 with packed prime-coordinate sums. Sparse-times-dense column blocks are
-sized from the remaining table budget and private L1 data cache.
+sized from the private L1 data cache and the private L2 cache or explicit
+budget that the table leaves. Matrices retain their logs, or the packed
+halves of forward convolution, except under `Prohibit`.
 
 With automatic selection and convolution enabled, sparse-times-sparse
 products over odd prime-base quotients within the convolution digit and fold
 bounds first try packed powers. This route
-applies when the packed power table fits the budget, the pair count covers
-encoding and a full period, and each left row fits the power lanes. The
+applies when the packed power table is admitted, the pair count covers
+encoding of unprepared inputs and a full period, and each left row fits the power lanes. The
 accumulator adds packed powers with the polynomial already reduced.
 When packed powers are unavailable, bounded convolution packs centred
 coefficients into signed words. For degree $n$ and prime $p$, the convolution
@@ -403,9 +407,11 @@ per bitmap word and sorts a list of touched columns for lighter rows.
 
 When neither packed route applies, the product can look up decoded generator
 powers for drop-free elements when the enlarged table fits the budget.
-Automatic selection requires enough pairs to cover the uncached input logs
-and the $q-1$ decoded powers for field order $q$. The carrier's arithmetic
-is the fallback when the table route is unavailable.
+Automatic selection requires enough pairs to cover the logs of the inputs
+and the $q-1$ decoded powers for field order $q$. `prepare_resources` on a
+matrix, or a field under `Prepare`, removes the logs of that input from the
+count. Logs retained by earlier products leave the selection unchanged. The
+carrier's arithmetic is the fallback when the table route is unavailable.
 Sparse RREF uses direct field products up to a
 configured absolute extension degree and offers the batch scaling hook
 above it.

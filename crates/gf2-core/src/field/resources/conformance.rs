@@ -1,6 +1,20 @@
 //! Shared resource-policy contract over compile-time and runtime carriers.
+//!
+//! A table is built under a lock that the first requests for it may wait on.
+//! The cases observe that lock at construction and none in steady state, where
+//! a lookup reads a published pointer with an atomic load and writes no shared
+//! state. A sparse matrix can outlive a runtime handle, so it clones the
+//! handle's reference to packed powers once, with the logarithms it builds.
+//! [`TableCounts::clones`] counts that. Cells that hold no table are not
+//! counted, because each is set once and no resource policy governs it: a
+//! field's identity, the installed tuning, and `one_handle` of a sparse
+//! matrix. The first product of a runtime matrix fills `one_handle` with a
+//! scan of the stored entries, under every policy, and concurrent first
+//! products wait for that scan.
 
 mod byte;
+mod extension;
+mod extension_matrix;
 mod operations;
 mod prime;
 mod runtime;
@@ -339,6 +353,7 @@ fn shared<C: Gf2mWideConfig<1>>() {
     });
     let operations = Operations {
         pool: &pool,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     };
     let prohibited = || {
@@ -361,8 +376,8 @@ fn shared<C: Gf2mWideConfig<1>>() {
                 published: 1,
                 slow: 1,
                 build: 1,
-                lock: 0,
-                local: 0
+                lock: 1,
+                ..Default::default()
             }
         );
         assert_eq!(counts[ByteBinding].local, 1);
@@ -400,6 +415,7 @@ fn shared<C: Gf2mWideConfig<1>>() {
     let serial = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let operations = Operations {
         pool: &serial,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     };
     family.visit(&operations);

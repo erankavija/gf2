@@ -138,11 +138,13 @@ field names.
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
 
 A tower config supplies its power-basis generator to `ConstQuotient::for_tower`.
+The compiled flat carrier's prime base carries the tower's resource marker.
 Tower matrix operations weigh the basis change against panel work at the
 prime kernel’s lane width or sparse products at the available table budget.
 
-Set `log_table_bytes` to one byte to disable log-table admission, or to
-zero to use private L2. Set `max_panel_base_products` to zero to prefer a
+Set `log_table_bytes` to one byte to disable log-table admission. Zero uses
+private L2 for fields under `Ordinary` resources and admits every eligible
+table under `Prepare`. Set `max_panel_base_products` to zero to prefer a
 table dot whenever one is admitted. Sparse-times-sparse products try packed
 powers and then bounded convolution for odd prime-base quotients within the
 digit and fold bounds. Set `sparse_convolution`

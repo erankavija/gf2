@@ -24,6 +24,9 @@ use crate::field::{FiniteField, FlatPresentation, FlatShape};
 pub trait ExtConfig: 'static {
     /// Supply a compiled presentation by passing the shape unchanged to
     /// [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    /// It panics when the flat carrier's prime base names a different
+    /// [resource marker](crate::field::resources::ResourceMarker) from this
+    /// tower's, so a configuration generic over the marker passes it to both.
     #[cfg(not(verify_lean))]
     fn quadratic_flat(
         _: FlatShape,
@@ -36,6 +39,9 @@ pub trait ExtConfig: 'static {
 
     /// Supply a compiled presentation by passing the shape unchanged to
     /// [`ConstQuotient::for_tower`](crate::gfpn::ConstQuotient::for_tower).
+    /// It panics when the flat carrier's prime base names a different
+    /// [resource marker](crate::field::resources::ResourceMarker) from this
+    /// tower's, so a configuration generic over the marker passes it to both.
     #[cfg(not(verify_lean))]
     fn cubic_flat(_: FlatShape) -> Option<FlatPresentation<super::CubicExt<Self>, impl FiniteField>>
     where

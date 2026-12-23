@@ -1,6 +1,9 @@
 //! Carry-free Kronecker substitution of two polynomial halves.
 
 use super::{FieldVec, FiniteField, SparseFieldMatrix, SparseProductPacking};
+#[cfg(test)]
+use crate::field::resources::TableKind;
+use crate::field::resources::{Resolution, TablePermit};
 use crate::field::{CoordinateLayout, PresentationCoordinates};
 use crate::gfp::Fp;
 
@@ -116,51 +119,122 @@ impl Packing {
     }
 }
 
+/// A packing in flat coordinates and the basis it was built for.
+pub(super) struct FlatPacking {
+    enter: Box<[usize]>,
+    modulus: Box<[u64]>,
+    pub(super) packing: Packing,
+}
+
+impl FlatPacking {
+    fn serves<const P: u64>(&self, enter: &[usize], modulus: &[Fp<P>]) -> bool {
+        *self.enter == *enter
+            && self
+                .modulus
+                .iter()
+                .copied()
+                .eq(modulus.iter().map(|c| c.value()))
+    }
+}
+
 impl<F: FiniteField> SparseFieldMatrix<F> {
-    pub(super) fn convolution_product(&self, rhs: &[F], width: usize) -> Option<FieldVec<F>> {
+    /// The caller states in `shared` that all of `rhs` shares a handle.
+    pub(super) fn convolution_product(
+        &self,
+        rhs: &[F],
+        width: usize,
+        shared: bool,
+    ) -> Option<FieldVec<F>> {
+        let (codec, permit) = self.convolution_permit()?;
+        crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| self
+            .convolve(codec, permit, rhs, width, shared))
+    }
+
+    /// Packs the entries where forward products convolve.
+    pub(super) fn prepare_convolution(&self) {
+        if let Some((codec, permit)) = self.convolution_permit() {
+            if let Some(geometry) = Geometry::new(codec.characteristic(), codec.degree()) {
+                crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| {
+                    self.convolution_packing(&codec, geometry, permit);
+                });
+            }
+        }
+    }
+
+    /// The presentation of a convolution, whose packing the matrix retains.
+    fn convolution_permit(&self) -> Option<(impl PresentationCoordinates<F> + '_, TablePermit)> {
         let witness = self.values.first()?;
         let codec = witness.presentation_coordinates()?;
-        if codec.degree() < 4
-            || !matches!(
+        let eligible = codec.degree() >= 4
+            && matches!(
                 codec.layout(),
                 CoordinateLayout::FixedPrimeQuotient | CoordinateLayout::Extension
             )
-            || !crate::tuning::active()
+            && crate::tuning::active()
                 .extension_field()
-                .sparse_convolution()
-        {
-            return None;
+                .sparse_convolution();
+        let permit = Resolution::of(witness.resource_policy()).admit(eligible)?;
+        Some((codec, permit))
+    }
+
+    fn convolution_packing(
+        &self,
+        codec: &impl PresentationCoordinates<F>,
+        geometry: Geometry,
+        _permit: TablePermit,
+    ) -> Option<&Packing> {
+        #[cfg(test)]
+        TableKind::Convolution.record_lock(self.products.get().is_none());
+        let slot = &self.products.get_or_init(Default::default).convolution;
+        #[cfg(test)]
+        if matches!(slot.get(), Some(Some(_))) {
+            TableKind::Convolution.record(|counts| counts.local += 1);
         }
-        crate::field::packed_powers::with_coordinates!(codec.resolve(), |codec| self
-            .convolve(codec, rhs, width))
+        #[cfg(test)]
+        TableKind::Convolution.record_lock(slot.get().is_none());
+        let packing = slot.get_or_init(|| {
+            let id = codec.field_id();
+            if id.base()?.degree() != 1 {
+                return None;
+            }
+            let packing = Packing::build(
+                self,
+                geometry,
+                &id.modulus()?.coefficients()[..geometry.degree],
+                |values| geometry.pack(values, |v, digits| codec.encode(v, digits)),
+            )?;
+            #[cfg(test)]
+            TableKind::Convolution.record(|counts| counts.build += 1);
+            Some(packing)
+        });
+        packing.as_ref()
     }
 
     fn convolve(
         &self,
         codec: impl PresentationCoordinates<F>,
+        permit: TablePermit,
         rhs: &[F],
         width: usize,
+        shared: bool,
     ) -> Option<FieldVec<F>> {
+        let retained = self.products.get().and_then(|p| p.convolution.get());
+        if matches!(retained, Some(None)) {
+            return None;
+        }
+        // An operand holding another field's entry declines here, before the
+        // matrix retains a packing that its product cannot use.
         let geometry = Geometry::new(codec.characteristic(), codec.degree())?;
-        let pack = |values: &[F]| geometry.pack(values, |v, digits| codec.encode(v, digits));
-        let packing = self
-            .products
-            .get_or_init(Default::default)
-            .convolution
-            .get_or_init(|| {
-                let id = codec.field_id();
-                if id.base()?.degree() != 1 {
-                    return None;
-                }
-                Packing::build(
-                    self,
-                    geometry,
-                    &id.modulus()?.coefficients()[..geometry.degree],
-                    pack,
-                )
-            })
-            .as_ref()?;
-        let packed_rhs = pack(rhs)?;
+        let packed_rhs = if F::zero_hint().is_none() && shared {
+            codec.encode(rhs.first()?, &mut [0; WORD_BITS][..codec.degree()])?;
+            geometry.pack(rhs, |v, digits| {
+                codec.encode_same_field_unchecked(v, digits);
+                Some(())
+            })?
+        } else {
+            geometry.pack(rhs, |v, digits| codec.encode(v, digits))?
+        };
+        let packing = self.convolution_packing(&codec, geometry, permit)?;
         let witness = &self.values[0];
         let decode = |digits: &[u64]| {
             let mut value = witness.clone();
@@ -178,39 +252,53 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         leave: &[usize; D],
         modulus: &[Fp<P>; D],
     ) -> Option<FieldVec<F>> {
-        if width == 0
-            || !crate::tuning::active()
-                .extension_field()
-                .sparse_convolution()
-        {
-            return None;
-        }
         let geometry = Geometry::new(P, D)?;
         let witness = self.values.first()?;
+        let convolves = crate::tuning::active()
+            .extension_field()
+            .sparse_convolution();
+        Resolution::of(witness.resource_policy()).admit(width != 0 && convolves)?;
         let codec = witness.presentation_coordinates()?;
         let coordinates = |v: &F| {
             let mut digits = [Fp::new(0); D];
             codec.encode_prime::<P, D>(v, &mut digits)?;
             Some(enter.map(|i| digits[i]))
         };
-        let (order, packing) = self
-            .products
-            .get_or_init(Default::default)
-            .flat_convolution
-            .get_or_init(|| {
-                let packing = Packing::build(self, geometry, &modulus.map(Fp::value), |v| {
-                    geometry.pack(v, |x, out| {
-                        out.copy_from_slice(&coordinates(x)?.map(Fp::value));
-                        Some(())
-                    })
-                })?;
-                Some((enter.as_slice().into(), packing))
+        let build = || {
+            let modulus = modulus.map(Fp::value);
+            let packing = Packing::build(self, geometry, &modulus, |v| {
+                geometry.pack(v, |x, out| {
+                    out.copy_from_slice(&coordinates(x)?.map(Fp::value));
+                    Some(())
+                })
+            })?;
+            #[cfg(test)]
+            TableKind::TowerConvolution.record(|counts| counts.build += 1);
+            Some(FlatPacking {
+                enter: enter.as_slice().into(),
+                modulus: modulus.into(),
+                packing,
             })
-            .as_ref()?;
-        // A tower hook may supply a different generator on the next call.
-        if order.as_ref() != enter {
-            return None;
+        };
+        #[cfg(test)]
+        TableKind::TowerConvolution.record_lock(self.products.get().is_none());
+        let slot = &self.products.get_or_init(Default::default).flat_convolution;
+        #[cfg(test)]
+        if matches!(slot.get(), Some(Some(flat)) if flat.serves(enter, modulus)) {
+            TableKind::TowerConvolution.record(|counts| counts.local += 1);
         }
+        #[cfg(test)]
+        TableKind::TowerConvolution.record_lock(slot.get().is_none());
+        let retained = slot.get_or_init(build).as_ref()?;
+        // A tower hook may supply another generator on the next call. This
+        // call then packs for itself, so the route is that of a first call.
+        let other;
+        let packing = if retained.serves(enter, modulus) {
+            &retained.packing
+        } else {
+            other = build()?;
+            &other.packing
+        };
         // Canonical matrix coefficients preserve the RHS's prime-storage scale
         // through convolution and folding, so reduction gives raw output coordinates.
         let packed_rhs = geometry.pack(rhs, |x, out| {

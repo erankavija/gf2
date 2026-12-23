@@ -92,12 +92,21 @@ filter = '''
 '''
 threads-required = 4
 
-# Resource-policy conformance opens explicit pools of at most two workers.
-# The remaining cases of the suite run on one thread.
+# Resource-policy conformance opens explicit pools. The first override names
+# the cases with pools of four workers and takes precedence over the second,
+# whose cases open pools of at most two. The remaining cases of the suite run
+# on one thread.
 [[profile.default.overrides]]
 filter = '''
     package(gf2-core) and kind(lib)
-    and test(/^field::resources::conformance::(wide_degree_|prime::prime_|runtime::(runtime_|standalone_regions$))/)
+    and test(/^field::resources::conformance::(extension_matrix::matrix_(flat_presentations|prepared_logs_)|prime::prime_nested_tower$)/)
+'''
+threads-required = 4
+
+[[profile.default.overrides]]
+filter = '''
+    package(gf2-core) and kind(lib)
+    and test(/^field::resources::conformance::(wide_degree_|extension::extension_|extension_matrix::matrix_|prime::prime_|runtime::(runtime_|standalone_regions$))/)
 '''
 threads-required = 2
 

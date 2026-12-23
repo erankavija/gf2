@@ -9,6 +9,10 @@ use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
 use std::slice::from_ref;
 
+#[cfg(not(verify_lean))]
+use crate::field::resources::PackedTable;
+#[cfg(test)]
+use crate::field::resources::TableKind;
 use crate::field::resources::{
     mixed_slices, rebind_all, representatives, resolved_get, PolicyWitness,
 };
@@ -1053,6 +1057,11 @@ impl<F: FiniteField> MatrixLike<F> for FieldMatrix<F> {
     }
 
     #[inline]
+    fn stored_row(&self, row: usize) -> Option<&[F]> {
+        Some(&self.as_data_slice()[row * self.cols..][..self.cols])
+    }
+
+    #[inline]
     fn transpose(&self) -> Self {
         FieldMatrix::transpose(self)
     }
@@ -1201,6 +1210,11 @@ impl<F: FiniteField> MatrixLike<F> for MatView<'_, F> {
 
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         (0..self.rows).for_each(|row| leaf(self.row_slice(row)));
+    }
+
+    #[inline]
+    fn stored_row(&self, row: usize) -> Option<&[F]> {
+        Some(self.row_slice(row))
     }
 
     fn transpose(&self) -> FieldMatrix<F> {
@@ -2955,19 +2969,18 @@ fn packed_sub_product_with<F: FiniteField>(
     codec: impl super::packed_powers::PowerCoordinates<F>,
 ) -> Option<()> {
     let sample = &a.row_slice(0)[0];
-    // A type-keyed workspace identifies the presentation only for static fields.
+    // The type names one presentation only for static fields.
     let mut local_logs = Default::default();
     let local_tables;
     let (tables, logs) = match buffers {
         Some(buffers) if F::zero_hint().is_some() => {
             if buffers.powers.is_none() {
-                buffers.powers = super::packed_powers::PackedPowers::for_field(
-                    codec.presentation(),
-                    sample,
-                    crate::tuning::active().extension_field().log_table_bytes(),
-                );
+                buffers.powers = codec.tables().and_then(PackedTable::fixed);
+            } else {
+                #[cfg(test)]
+                TableKind::PackedPowers.record(|counts| counts.local += 1);
             }
-            (buffers.powers.as_deref()?, &mut buffers.logs)
+            (buffers.powers?, &mut buffers.logs)
         }
         other => {
             local_tables = codec.tables()?;
@@ -2987,6 +3000,12 @@ fn packed_sub_product_with<F: FiniteField>(
     }
     // Local vectors keep their lengths in registers across the pushes.
     let [mut left, mut right] = std::mem::take(logs);
+    #[cfg(test)]
+    TableKind::UpdateLogs.record(|counts| {
+        let fits = left.capacity() >= a.rows() * k && right.capacity() >= b.cols() * k;
+        counts.local += usize::from(fits);
+        counts.build += usize::from(!fits);
+    });
     let logged = (|| {
         left.clear();
         left.reserve(a.rows() * k);
@@ -3043,8 +3062,11 @@ pub(super) struct UpdateBuffers<F: FiniteField> {
     packed: [Vec<u16>; 2],
     #[cfg(not(verify_lean))]
     logs: [Vec<u32>; 2],
+    /// The admitted table of a field fixed by its type, read by pivots and
+    /// packed updates and kept between calls. Entries of a runtime field can
+    /// have several handles, so each reads the table of its own.
     #[cfg(not(verify_lean))]
-    pub(super) powers: Option<std::sync::Arc<super::packed_powers::PackedPowers>>,
+    pub(super) powers: Option<&'static super::packed_powers::PackedPowers>,
 }
 
 impl<F: FiniteField> Default for UpdateBuffers<F> {
@@ -3063,9 +3085,44 @@ impl<F: FiniteField> Default for UpdateBuffers<F> {
 }
 
 impl<F: FiniteField> UpdateBuffers<F> {
+    /// Obtains the packed powers of a type-fixed field where its policy admits
+    /// them.
+    #[cfg(not(verify_lean))]
+    pub(super) fn bind_powers(&mut self, sample: &F) {
+        use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
+
+        if F::zero_hint().is_some() && self.powers.is_none() {
+            self.powers = coordinates(sample).and_then(|choice| {
+                with_coordinates!(choice, |codec| codec.tables().and_then(PackedTable::fixed))
+            });
+        }
+    }
+
+    /// The inverse of `pivot` through the packed powers, or `None` where they
+    /// are not admitted. Admission alone selects this route: a runtime pivot
+    /// whose handle has no table yet builds it. A runtime carrier without a
+    /// slot would build one per pivot and declines.
+    #[cfg(not(verify_lean))]
+    pub(super) fn pivot_inverse(&self, pivot: &F) -> Option<F> {
+        use super::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
+        use super::PresentationCoordinates;
+
+        with_coordinates!(coordinates(pivot)?, |codec| {
+            if F::zero_hint().is_some() {
+                let powers = self.powers?;
+                #[cfg(test)]
+                TableKind::PackedPowers.record(|counts| counts.local += 1);
+                return powers.pivot_inverse(pivot, &codec);
+            }
+            codec.presentation().packed_powers_slot()?;
+            let powers = codec.tables()?;
+            powers.pivot_inverse(pivot, &codec)
+        })
+    }
+
+    /// Retained buffer capacity. The powers belong to their field.
     #[cfg(not(verify_lean))]
     pub(super) fn idle_bytes(&mut self) -> usize {
-        use super::panel_gemm::RetainedWorkspace;
         self.left.clear();
         self.product.clear();
         self.transpose.idle_bytes()
@@ -3073,7 +3130,6 @@ impl<F: FiniteField> UpdateBuffers<F> {
             + self.product.capacity() * size_of::<F>()
             + self.packed.iter().map(Vec::capacity).sum::<usize>() * size_of::<u16>()
             + self.logs.iter().map(Vec::capacity).sum::<usize>() * size_of::<u32>()
-            + self.powers.idle_buffer_bytes()
     }
 }
 

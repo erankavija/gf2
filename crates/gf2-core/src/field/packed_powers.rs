@@ -1,29 +1,26 @@
 //! Logarithms and packed prime-coordinate powers shared by extension-field products.
 
+use crate::field::resources::{PackedPowersHome, PackedTable, Resolution, TablePermit};
 #[cfg(not(verify_lean))]
 use crate::field::ResolvedCoordinates;
 use crate::field::{FieldId, FiniteField, PresentationCoordinates};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-#[cfg(test)]
-thread_local! {
-    // Restored by field::matrix::observation_cells.
-    pub(crate) static TABLE_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// The permit for packed powers of `witness`'s field beside `extra` bytes the
+/// operation derives from them. Declines an ineligible presentation.
+pub(super) fn powers_permit<F: FiniteField>(
+    coordinates: &impl PresentationCoordinates<F>,
+    witness: &F,
+    extra: usize,
+    budget: usize,
+) -> Option<TablePermit> {
+    let q = usize::try_from(coordinates.small_order()?).ok()?;
+    if !(2..=16).contains(&coordinates.degree()) {
+        return None;
+    }
+    Resolution::of(witness.resource_policy()).packed_powers(q, extra, budget)
 }
 
-// Consumers and thread workspaces own the tables. The map finds a live one for
-// an equal presentation, so equal fields share a table while any owner lives;
-// a table's drop removes its entry.
-static LIVE: OnceLock<Mutex<HashMap<FieldId, Weak<PackedPowers>>>> = OnceLock::new();
-
-/// Runs `inspect` on the registry of live tables.
-#[cfg(test)]
-fn with_registry<R>(inspect: impl FnOnce(&HashMap<FieldId, Weak<PackedPowers>>) -> R) -> R {
-    inspect(&LIVE.get_or_init(Mutex::default).lock().unwrap())
-}
-
-pub(super) struct PackedPowers {
+pub(crate) struct PackedPowers {
     /// Discrete log by radix code. Zero's entry has two forms: `zero_log()` itself
     /// when it fits `u16` (q ≤ 32,769), so a batch encoder reads every entry as a
     /// log without a sentinel test (in one count, about five fewer instructions per
@@ -37,27 +34,6 @@ pub(super) struct PackedPowers {
     prime: u64,
     reciprocal: u64,
     id: FieldId,
-}
-
-impl Drop for PackedPowers {
-    fn drop(&mut self) {
-        // A poisoned registry is left as it is: a panic here could abort.
-        let Some(Ok(mut live)) = LIVE.get().map(Mutex::lock) else {
-            return;
-        };
-        // An entry with a strong owner is a newer table for the same field.
-        if live
-            .get(&self.id)
-            .is_some_and(|table| table.strong_count() == 0)
-        {
-            live.remove(&self.id);
-            // Growth leaves at most about twice the length in capacity.
-            // Shrinking past twice that keeps removals amortised O(1).
-            if live.capacity() > 4 * live.len() {
-                live.shrink_to_fit();
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -96,33 +72,49 @@ impl PackedLanes {
 }
 
 impl PackedPowers {
-    pub(super) fn bytes(q: usize) -> usize {
+    /// Bytes of the logarithms and two periods of powers of a field of order `q`.
+    pub(crate) fn bytes(q: usize) -> usize {
         q * size_of::<u16>() + 2 * (q - 1) * size_of::<u64>()
     }
 
-    pub(super) fn for_field<F: FiniteField>(
-        coordinates: &impl PresentationCoordinates<F>,
+    /// The table of `witness`'s field when its policy and the raw log-table
+    /// `budget` admit it. Admission precedes every access to stored tables.
+    pub(super) fn for_field<'a, F: FiniteField>(
+        coordinates: &'a impl PresentationCoordinates<F>,
         witness: &F,
         budget: usize,
-    ) -> Option<Arc<Self>> {
+    ) -> Option<PackedTable<'a>> {
+        let permit = powers_permit(coordinates, witness, 0, budget)?;
+        Self::permitted(coordinates, witness, &permit)
+    }
+
+    fn permitted<'a, F: FiniteField>(
+        coordinates: &'a impl PresentationCoordinates<F>,
+        witness: &F,
+        permit: &TablePermit,
+    ) -> Option<PackedTable<'a>> {
+        let home = match coordinates.packed_powers_slot() {
+            Some(slot) => PackedPowersHome::Handle(slot),
+            None if F::zero_hint().is_some() => PackedPowersHome::Type,
+            None => PackedPowersHome::Operation,
+        };
+        permit.packed_powers(
+            home,
+            || coordinates.field_id(),
+            |id| Self::build(coordinates, witness, id),
+        )
+    }
+
+    fn build<F: FiniteField>(
+        coordinates: &impl PresentationCoordinates<F>,
+        witness: &F,
+        id: FieldId,
+    ) -> Option<Self> {
         let degree = coordinates.degree();
-        let q = usize::try_from(coordinates.small_order()?).ok()?;
-        if !(2..=16).contains(&degree) {
-            return None;
-        }
-        let period = q - 1;
-        // Two periods cover every nonzero exponent sum. The last entry is zero.
-        if Self::bytes(q) > budget {
-            return None;
-        }
-        #[cfg(test)]
-        TABLE_REQUESTS.set(TABLE_REQUESTS.get() + 1);
+        let q = coordinates.small_order()? as usize;
         let prime = coordinates.characteristic();
-        let id = coordinates.field_id();
-        let mut live = LIVE.get_or_init(Mutex::default).lock().unwrap();
-        if let Some(table) = live.get(&id).and_then(Weak::upgrade) {
-            return Some(table);
-        }
+        // Two periods cover every nonzero exponent sum. The last entry is zero.
+        let period = q - 1;
         let lanes = PackedLanes::new(degree);
         let digits = |code: u16| {
             let mut code = u64::from(code);
@@ -156,7 +148,7 @@ impl PackedPowers {
         );
         powers.extend_from_within(..period - 1);
         powers.push(0);
-        let table = Self {
+        Some(Self {
             logs,
             powers,
             lanes,
@@ -164,11 +156,16 @@ impl PackedPowers {
             reciprocal: (1u64 << 32) / prime,
             // Allow one reduced partial sum from the previous chunk.
             chunk: usize::try_from(lanes.mask / (prime - 1) - 1).unwrap_or(usize::MAX),
-            id: id.clone(),
-        };
-        let table = Arc::new(table);
-        live.insert(id, Arc::downgrade(&table));
-        Some(table)
+            id,
+        })
+    }
+
+    /// Whether logarithms under both tables are interchangeable. Separately
+    /// constructed handles of one presentation build equal tables, since the
+    /// identity fixes the coordinate order and with it the generator.
+    #[cfg(not(verify_lean))]
+    pub(super) fn encodes_like(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other) || self.id == other.id
     }
 
     #[inline]
@@ -241,11 +238,11 @@ impl PackedPowers {
 
     /// The nonzero pivot belongs to the field whose Schur updates hold this table.
     #[cfg(not(verify_lean))]
-    pub(super) fn pivot_inverse<F: FiniteField>(&self, pivot: &F) -> Option<F> {
-        let codec = Coordinates {
-            witness: pivot,
-            presentation: pivot.presentation_coordinates()?,
-        };
+    pub(super) fn pivot_inverse<F: FiniteField>(
+        &self,
+        pivot: &F,
+        codec: &impl PowerCoordinates<F>,
+    ) -> Option<F> {
         let log = codec.log(self, pivot)?;
         Some(codec.element(self, self.power(self.period() - log), self.lanes))
     }
@@ -293,10 +290,22 @@ impl PackedPowers {
 
 pub(super) trait PowerCoordinates<F> {
     fn presentation(&self) -> &impl PresentationCoordinates<F>;
-    fn tables(&self) -> Option<Arc<PackedPowers>>;
+    /// Admits the packed powers beside `extra` derived bytes under the active
+    /// log-table budget. Precedes every read of a table or of its logarithms.
+    fn permit(&self, extra: usize) -> Option<TablePermit>;
+    fn permitted_tables(&self, permit: &TablePermit) -> Option<PackedTable<'_>>;
+    fn tables(&self) -> Option<PackedTable<'_>> {
+        self.permitted_tables(&self.permit(0)?)
+    }
     fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32>;
+    /// The logarithms of `values`, or `None` when one belongs to another
+    /// field. The caller states in `shared` that all values share a handle,
+    /// and the first then decides for all.
     #[cfg(not(verify_lean))]
-    fn logs(&self, tables: &PackedPowers, values: &[F]) -> Option<Vec<u32>> {
+    fn logs(&self, tables: &PackedPowers, values: &[F], shared: bool) -> Option<Vec<u32>>
+    where
+        F: FiniteField,
+    {
         fn collect<F>(values: &[F], log: impl Fn(&F) -> Option<u32>) -> Option<Vec<u32>> {
             // Mapping the exact-length slice fills the allocation in a single pass.
             let mut compatible = true;
@@ -312,6 +321,17 @@ pub(super) trait PowerCoordinates<F> {
             compatible.then_some(logs)
         }
         let codec = self.presentation();
+        if F::zero_hint().is_none() && shared {
+            codec.encode_u16_unchecked(values.first()?)?;
+            let codes = values
+                .iter()
+                .map(|v| codec.encode_u16_same_field_unchecked(v));
+            return Some(if let Some(direct) = tables.direct_logs() {
+                codes.map(|c| u32::from(direct[usize::from(c)])).collect()
+            } else {
+                codes.map(|c| tables.log(c)).collect()
+            });
+        }
         if let Some(direct) = tables.direct_logs() {
             collect(values, |v| {
                 Some(u32::from(
@@ -350,6 +370,21 @@ pub(super) fn coordinates<F: FiniteField>(
     })
 }
 
+/// Publishes the packed powers of `witness`'s field where later operations
+/// find them, when its policy and the configured budget admit them.
+#[cfg(not(verify_lean))]
+pub(crate) fn prepare<F: FiniteField>(witness: &F) {
+    let Some(codec) = witness.presentation_coordinates() else {
+        return;
+    };
+    let retained = F::zero_hint().is_some() || codec.packed_powers_slot().is_some();
+    if retained && codec.admits_packed_powers() {
+        let tuning = crate::tuning::active();
+        let budget = tuning.extension_field().raw_log_table_bytes();
+        PackedPowers::for_field(&codec, witness, budget);
+    }
+}
+
 // The two concrete converter types share a loop body. Match outside the loop.
 #[cfg(not(verify_lean))]
 macro_rules! with_coordinates {
@@ -364,20 +399,6 @@ macro_rules! with_coordinates {
 #[cfg(not(verify_lean))]
 pub(super) use with_coordinates;
 
-#[cfg(not(verify_lean))]
-impl crate::field::panel_gemm::RetainedWorkspace for Option<Arc<PackedPowers>> {
-    fn idle_buffer_bytes(&mut self) -> usize {
-        self.as_ref().map_or(0, |tables| {
-            // The `Arc` allocation holds two counters beside the table.
-            2 * size_of::<usize>()
-                + size_of::<PackedPowers>()
-                + tables.logs.capacity() * size_of::<u16>()
-                + tables.powers.capacity() * size_of::<u64>()
-                + tables.id.heap_bytes()
-        })
-    }
-}
-
 struct Coordinates<'a, F, C> {
     witness: &'a F,
     presentation: C,
@@ -388,23 +409,19 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
         &self.presentation
     }
 
-    fn tables(&self) -> Option<Arc<PackedPowers>> {
-        let tuning = crate::tuning::active();
-        let tables = PackedPowers::for_field(
+    fn permit(&self, extra: usize) -> Option<TablePermit> {
+        powers_permit(
             &self.presentation,
             self.witness,
-            tuning.extension_field().log_table_bytes(),
-        )?;
-        // A table no other owner keeps goes to the thread's retained
-        // workspace, so later calls on the field find it live.
-        #[cfg(not(verify_lean))]
-        if Arc::strong_count(&tables) == 1 {
-            crate::field::panel_gemm::with_retained_panels(
-                tuning.gemm().panel_workspace_limit(),
-                |held: &mut Option<Arc<PackedPowers>>| *held = Some(Arc::clone(&tables)),
-            );
-        }
-        Some(tables)
+            extra,
+            crate::tuning::active()
+                .extension_field()
+                .raw_log_table_bytes(),
+        )
+    }
+
+    fn permitted_tables(&self, permit: &TablePermit) -> Option<PackedTable<'_>> {
+        PackedPowers::permitted(&self.presentation, self.witness, permit)
     }
 
     fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32> {
@@ -433,7 +450,10 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::resources::{take_table_observations, TableCounts, TableKind};
     use crate::field::ConstField;
+    use std::sync::Arc;
+
     #[test]
     fn cache_budget_includes_the_zero_slot_and_second_period() {
         use crate::gfpn::quotient::Gf9;
@@ -475,7 +495,7 @@ mod tests {
                 assert_eq!(tables.direct_logs().is_some(), direct);
                 let zero = one.zero_like();
                 let values = [zero, one, zero, one + one];
-                let batch = codec.logs(&tables, &values).unwrap();
+                let batch = codec.logs(&tables, &values, false).unwrap();
                 for (value, log) in values.iter().zip(batch) {
                     assert_eq!(codec.log(&tables, value), Some(log));
                 }
@@ -584,99 +604,162 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tables_live_with_their_consumers() {
-        use crate::field::FieldPoly;
+    fn quadratic<const P: u64>(
+        modulus: [u64; 3],
+    ) -> crate::gfpn::QuotientElement<crate::gfp::Fp<P>> {
         use crate::gfp::Fp;
-        use crate::gfpn::QuotientField;
-        // A presentation no other test builds: x² + x + 7 over GF(11).
-        let modulus = [7, 1, 1].map(Fp::<11>::new).to_vec();
-        let one = QuotientField::new(Fp::new(0), FieldPoly::new(modulus))
+        let modulus = crate::field::FieldPoly::new(modulus.map(Fp::<P>::new).to_vec());
+        crate::gfpn::QuotientField::new(Fp::zero(), modulus)
             .unwrap()
             .indeterminate()
-            .one_like();
-        let codec = one.presentation_coordinates().unwrap();
-        let first = PackedPowers::for_field(&codec, &one, usize::MAX).unwrap();
-        let second = PackedPowers::for_field(&codec, &one, usize::MAX).unwrap();
-        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    /// The retained table of a runtime field.
+    fn retained<F: FiniteField>(witness: &F) -> Arc<PackedPowers> {
+        let table = with_coordinates!(coordinates(witness).unwrap(), |codec| codec
+            .tables()
+            .map(PackedTable::retain));
+        match table {
+            Some(PackedTable::Owned(table)) => table,
+            _ => panic!("a runtime handle publishes its table"),
+        }
+    }
+
+    fn drain() -> TableCounts {
+        take_table_observations()[TableKind::PackedPowers]
+    }
+
+    #[test]
+    fn a_runtime_table_lives_with_its_handle() {
+        use crate::field::panel_gemm::release_thread_scratch;
+        let x = quadratic::<11>([7, 1, 1]);
+        drain();
+        let first = retained(&x);
+        let cold = TableCounts {
+            published: 1,
+            slow: 1,
+            build: 1,
+            lock: 1,
+            clones: 1,
+            ..Default::default()
+        };
+        assert_eq!(drain(), cold);
+        // No thread pin keeps the table, so releasing scratch changes nothing.
+        release_thread_scratch();
+        let other = x.one_like();
+        assert!(Arc::ptr_eq(&first, &retained(&other)));
+        let warm = TableCounts {
+            published: 1,
+            clones: 1,
+            ..Default::default()
+        };
+        assert_eq!(drain(), warm);
+        assert_eq!(Arc::strong_count(&first), 2);
+        // An operation borrows the table.
+        with_coordinates!(coordinates(&other).unwrap(), |codec| {
+            let table = codec.tables().unwrap();
+            assert!(std::ptr::eq(&*table, &*first));
+            assert_eq!(Arc::strong_count(&first), 2);
+        });
+        let borrowed = TableCounts {
+            published: 1,
+            ..Default::default()
+        };
+        assert_eq!(drain(), borrowed);
+
+        // An equal field with its own handle builds an equal encoding.
+        let twin = quadratic::<11>([7, 1, 1]);
+        let second = retained(&twin);
+        assert_eq!(drain(), cold);
+        assert!(!Arc::ptr_eq(&first, &second) && first.encodes_like(&second));
+        assert_eq!((&first.logs, &first.powers), (&second.logs, &second.powers));
+        // Another presentation of the same order has other logarithms.
+        let foreign = retained(&quadratic::<11>([1, 0, 1]));
+        assert!(!first.encodes_like(&foreign));
+        assert_ne!(first.logs, foreign.logs);
+
         let released = Arc::downgrade(&first);
-        drop((first, second));
+        drop((first, x));
+        assert!(released.upgrade().is_some());
+        drop(other);
         assert!(released.upgrade().is_none());
     }
 
     #[test]
-    fn the_registry_releases_dropped_presentations() {
-        use crate::field::panel_gemm::release_thread_scratch;
-        use crate::field::FieldPoly;
-        use crate::gfp::Fp;
-        use crate::gfpn::QuotientField;
-        let mut ids = Vec::new();
-        let mut tables = Vec::new();
-        // Monic quadratics x² + ax + b over GF(31) with a non-square
-        // discriminant, so each is irreducible: several dozen presentations.
-        let squares: Vec<u64> = (0..31).map(|x| x * x % 31).collect();
-        let irreducible = (1..31)
-            .flat_map(|a| (1..31).map(move |b| (a, b)))
-            .filter(|&(a, b)| !squares.contains(&((a * a + 4 * (31 - b)) % 31)));
-        for (a, b) in irreducible.take(48) {
-            let modulus = [b, a, 1].map(Fp::<31>::new).to_vec();
-            let one = QuotientField::new(Fp::new(0), FieldPoly::new(modulus))
-                .unwrap()
-                .indeterminate()
-                .one_like();
-            let codec = coordinates(&one).unwrap();
-            tables.push(with_coordinates!(codec, |codec| codec.tables()).unwrap());
-            ids.push(one.presentation_coordinates().unwrap().field_id());
-        }
-        assert_eq!(ids.len(), 48);
-        drop(tables);
-        release_thread_scratch();
-        with_registry(|live| {
-            assert!(ids.iter().all(|id| !live.contains_key(id)));
-            assert!(
-                live.capacity() <= 4 * live.len(),
-                "{} for {}",
-                live.capacity(),
-                live.len()
-            );
-        });
+    fn a_declined_admission_is_not_recorded() {
+        let x = quadratic::<13>([8, 2, 1]);
+        let codec = x.presentation_coordinates().unwrap();
+        drain();
+        assert!(PackedPowers::for_field(&codec, &x, 1).is_none());
+        assert_eq!(drain(), TableCounts::default());
+        assert!(PackedPowers::for_field(&codec, &x, usize::MAX).is_some());
+        assert_eq!(drain().build, 1);
+        // A published table does not bypass a later refusal.
+        assert!(PackedPowers::for_field(&codec, &x, 1).is_none());
+        assert_eq!(drain(), TableCounts::default());
     }
 
     #[test]
-    fn the_thread_workspace_keeps_the_latest_table() {
-        use crate::field::panel_gemm::release_thread_scratch;
-        use crate::field::FieldPoly;
+    fn a_reducible_declaration_is_searched_once() {
         use crate::gfp::Fp;
-        use crate::gfpn::QuotientField;
-        // A presentation no other test builds: x² + 2x + 8 over GF(13).
-        let modulus = [8, 2, 1].map(Fp::<13>::new).to_vec();
-        let one = QuotientField::new(Fp::new(0), FieldPoly::new(modulus))
-            .unwrap()
-            .indeterminate()
-            .one_like();
-        let tables = with_coordinates!(coordinates(&one).unwrap(), |codec| codec.tables());
-        let held = Arc::downgrade(&tables.unwrap());
-        assert!(held.upgrade().is_some());
-        release_thread_scratch();
-        assert!(held.upgrade().is_none());
+        use crate::gfpn::{ConstQuotient, ConstQuotientConfig};
+        // x² over GF(3): no element generates eight nonzero powers.
+        struct Reducible;
+        impl ConstQuotientConfig<2> for Reducible {
+            type BaseField = Fp<3>;
+            const MODULUS: [Fp<3>; 2] = [Fp::new(0), Fp::new(0)];
+        }
+        let one = ConstQuotient::<2, Reducible>::one();
+        drain();
+        for build in [1, 0] {
+            with_coordinates!(coordinates(&one).unwrap(), |codec| {
+                assert!(codec.tables().is_none())
+            });
+            assert_eq!(drain().build, build);
+        }
+    }
+
+    #[test]
+    fn a_runtime_carrier_without_a_slot_builds_per_operation() {
+        // The codec of a runtime quotient with its slot hidden.
+        struct Slotless<C>(C);
+        impl<F, C: PresentationCoordinates<F>> PresentationCoordinates<F> for Slotless<C> {
+            fn field_id(&self) -> FieldId {
+                self.0.field_id()
+            }
+            fn encode(&self, value: &F, digits: &mut [u64]) -> Option<()> {
+                self.0.encode(value, digits)
+            }
+            fn decode_residues(&self, value: &mut F, digit: impl Fn(usize) -> u64) {
+                self.0.decode_residues(value, digit)
+            }
+        }
+        let x = quadratic::<17>([3, 1, 1]);
+        let codec = Slotless(x.presentation_coordinates().unwrap());
+        drain();
+        for _ in 0..2 {
+            let table = PackedPowers::for_field(&codec, &x, 0).unwrap();
+            assert!(matches!(&table, PackedTable::Owned(t) if Arc::strong_count(t) == 1));
+            let counts = drain();
+            assert_eq!((counts.published, counts.build), (0, 1));
+        }
     }
 
     #[test]
     fn dense_handles_use_the_shared_table() {
         use crate::gfpn::quotient::Gf9;
         let one = Gf9::one();
-        let before = TABLE_REQUESTS.get();
+        drain();
         let mut basis =
             Gf9::try_make_basis_reducer(crate::reference::Routes::AUTOMATIC, 2).unwrap();
         basis.push_col(&[one, one]);
-        let basis_used = TABLE_REQUESTS.get() > before;
-        let before = TABLE_REQUESTS.get();
+        let basis_used = drain().published;
         let mut chain = Gf9::try_make_chain_poly_arith(2).unwrap();
         chain.push_one();
         let mut buf = chain.alloc_buf(1);
         chain.shift_x_last_into(&mut buf);
         chain.sub_scaled_into(&mut buf, &one, 0);
         chain.push_buf(&buf);
-        assert_eq!((basis_used, TABLE_REQUESTS.get() > before), (true, true));
+        assert_eq!((basis_used, drain().published), (1, 1));
     }
 }

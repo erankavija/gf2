@@ -117,6 +117,7 @@ fn runtime<V: UintExt>() {
         }
         let parallel = Operations {
             pool: &pool,
+            orders: &operations::DEFAULT_ORDERS,
             expected: &reference,
         };
         prepared.visit(&parallel);
@@ -126,6 +127,7 @@ fn runtime<V: UintExt>() {
         let serial = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
         let single = Operations {
             pool: &serial,
+            orders: &operations::DEFAULT_ORDERS,
             expected: &reference,
         };
         prepared.visit(&single);
@@ -224,6 +226,7 @@ support::fresh_tuning_test!(standalone_regions, {
                 published: 1,
                 slow: 1,
                 build: 1,
+                lock: 1,
                 ..Default::default()
             }
         );

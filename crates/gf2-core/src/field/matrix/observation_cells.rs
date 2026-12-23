@@ -142,7 +142,9 @@ observation_cells! {
         last(None) crate::compute::field::LAST_EFFECTIVE_SOA_PARTITIONS;
         last(0) super::LAST_GEMM_AXPY_DISPATCH_ROUTE;
         #[cfg(test)]
-        sum crate::field::packed_powers::TABLE_REQUESTS;
+        sum crate::gfpn::quotient::POLICY_READS;
+        #[cfg(test)]
+        sum crate::gfpn::quotient::HANDLE_COMPARISONS;
         #[cfg(not(verify_lean))]
         last(None) crate::field::panel_gemm::LAST_PANEL;
         #[cfg(not(verify_lean))]
@@ -157,6 +159,8 @@ observation_cells! {
         or crate::field::sparse_matrix::log_products::MATMUL_TABLE;
         #[cfg(all(test, not(verify_lean)))]
         last(None) crate::field::sparse_matrix::MATMUL_PACKED;
+        #[cfg(all(test, not(verify_lean)))]
+        last(None) crate::field::sparse_matrix::SPARSE_CARRIER;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRSM_PANEL_ROWS;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRIANGULAR_ROUTE;
         max crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;

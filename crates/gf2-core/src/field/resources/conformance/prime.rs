@@ -8,6 +8,7 @@ use crate::field::axiom_tests::{fp_strategy, test_const_field_axioms};
 use crate::field::matrix::{gemm, gemm_with_panel_threshold, observe_gemm, FieldMatrix};
 use crate::field::panel_gemm::{PanelThreshold, ProductParts};
 use crate::field::runtime_prime::RuntimePrime;
+use crate::field::sparse_matrix::SparseFieldMatrix;
 use crate::field::{ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PlePanelLane};
 use crate::gfp::Fp;
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt};
@@ -17,15 +18,18 @@ use proptest::strategy::Strategy;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::marker::PhantomData;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use TableKind::{ByteBinding, ByteDecode, ByteRegistry, MediumInverse, QuarticSplit, SmallPrime};
+use TableKind::{
+    ByteBinding, ByteDecode, ByteRegistry, MediumInverse, PackedPowers, QuarticSplit, SmallPrime,
+};
 
-const KINDS: [TableKind; 6] = [
+const KINDS: [TableKind; 7] = [
     ByteRegistry,
     ByteBinding,
     QuarticSplit,
     ByteDecode,
     SmallPrime,
     MediumInverse,
+    PackedPowers,
 ];
 
 /// The table that preparation builds for `P`.
@@ -378,14 +382,17 @@ fn first_batch<const P: u64, M: ResourceMarker>() {
     let pool = || ThreadPoolBuilder::new().num_threads(2).build().unwrap();
     product_batch::<P, Prohibit>(&pool());
     let counts = observe_batch::<P, M>(&pool(), None);
-    let slow = counts[SmallPrime].slow;
+    let TableCounts { slow, lock, .. } = counts[SmallPrime];
     assert!((1..=BATCH).contains(&slow), "{slow} probes");
+    // A task may find the tables published between its probe and its request.
+    assert!((1..=slow).contains(&lock), "{lock} locks");
     for kind in KINDS {
         let expected = if kind == SmallPrime {
             TableCounts {
                 published: BATCH,
                 slow,
                 build: 1,
+                lock,
                 ..Default::default()
             }
         } else {
@@ -473,6 +480,7 @@ fn shared<const P: u64>() {
     let expected = pool.install(|| operations::exercise(inputs::<P>().map(oracle), |v| v.value()));
     let operations = Operations {
         pool: &pool,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     };
     let prohibited = || {
@@ -502,6 +510,7 @@ fn shared<const P: u64>() {
                 published: 1,
                 slow: 1,
                 build: 1,
+                lock: 1,
                 ..Default::default()
             };
             let expected = if prepared::<P>() == Some(kind) {
@@ -535,12 +544,13 @@ fn shared<const P: u64>() {
     let serial = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     family.visit(&Operations {
         pool: &serial,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     });
 }
 
 // z² = y and y³ = 3 over the seven-element field give z⁶ = 3.
-struct Cubic<M>(PhantomData<M>);
+pub(super) struct Cubic<M>(PhantomData<M>);
 impl<M: ResourceMarker> ExtConfig for Cubic<M> {
     type BaseField = Fp<7, M>;
     const NON_RESIDUE: Fp<7, M> = Fp::new(3);
@@ -554,14 +564,15 @@ impl<M: ResourceMarker> ExtConfig for Sextic<M> {
         shape: FlatShape,
     ) -> Option<FlatPresentation<QuadraticExt<Self>, impl FiniteField>> {
         let generator = QuadraticExt::new(CubicExt::zero(), CubicExt::one());
-        ConstQuotient::<6, Flat>::for_tower(shape, generator)
+        ConstQuotient::<6, Flat<M>>::for_tower(shape, generator)
     }
 }
 
-struct Flat;
-impl ConstQuotientConfig<6> for Flat {
-    type BaseField = Fp<7>;
-    const MODULUS: [Fp<7>; 6] = {
+// The compiled carrier takes the marker of the tower's prime.
+struct Flat<M>(PhantomData<M>);
+impl<M: ResourceMarker> ConstQuotientConfig<6> for Flat<M> {
+    type BaseField = Fp<7, M>;
+    const MODULUS: [Fp<7, M>; 6] = {
         let mut modulus = [Fp::new(0); 6];
         modulus[0] = Fp::new(4);
         modulus
@@ -601,8 +612,8 @@ fn composite_policy<M: ResourceMarker>() {
 }
 
 /// Returns the reference coordinates after checking the automatic and forced
-/// flat products against them.
-fn tower_product<M: ResourceMarker>(pool: &ThreadPool) -> Vec<u64> {
+/// flat products against them on each pool.
+fn tower_product<M: ResourceMarker>(pools: &[ThreadPool]) -> Vec<u64> {
     type Tower<M> = QuadraticExt<Sextic<M>>;
     let n = 128;
     let matrix = |seed: usize| {
@@ -619,16 +630,17 @@ fn tower_product<M: ResourceMarker>(pool: &ThreadPool) -> Vec<u64> {
     let (a, b) = (matrix(1), matrix(5));
     let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
     let admitted = M::POLICY != ResourcePolicy::Prohibit;
-    for routes in [
+    let choices = [
         Routes::AUTOMATIC,
         Routes::AUTOMATIC.with_tower(TowerPresentation::Flat),
-    ] {
+    ];
+    for (pool, routes) in pools.iter().flat_map(|pool| choices.map(|r| (pool, r))) {
         let ((product, flat), counts) = operations::observe(pool, || {
             let flat = Tower::<M>::flat_presentation(FlatShape::gemm(routes, n, n, n)).is_some();
             (reference::gemm(routes, &a, &b), flat)
         });
         assert_eq!(product, expected, "{:?} {routes:?}", M::POLICY);
-        assert_eq!(flat, admitted, "{:?} {routes:?}", M::POLICY);
+        assert!(flat, "{:?} {routes:?}", M::POLICY);
         assert_warm(counts, admitted.then_some(SmallPrime), (M::POLICY, routes));
     }
     expected
@@ -640,18 +652,68 @@ fn tower_product<M: ResourceMarker>(pool: &ThreadPool) -> Vec<u64> {
         .collect()
 }
 
-/// A prohibited prime under two extension levels keeps the native route.
+/// Sparse products through the flat carrier agree with the generic dense
+/// product. Only an admitted policy retains a packing of the matrix.
+fn tower_sparse<M: ResourceMarker>(pool: &ThreadPool) {
+    type Tower<M> = QuadraticExt<Sextic<M>>;
+    let n = 65;
+    let value = |seed: usize| {
+        let digit = |i: usize| Fp::new((seed * (i + 2) + i) as u64);
+        Tower::<M>::new(
+            CubicExt::new(digit(0), digit(1), digit(2)),
+            CubicExt::new(digit(3), digit(4), digit(5)),
+        )
+    };
+    let entries = (0..4 * n).map(|k| (k / 4, (k / 4 + 7 * (k % 4)) % n, value(k)));
+    let a = SparseFieldMatrix::from_triplets(n, n, entries.collect::<Vec<_>>());
+    let b = FieldMatrix::from_row_major(n, 2, (3..2 * n + 3).map(value).collect::<Vec<_>>().into());
+    let expected = gemm_with_panel_threshold(&a.to_dense(), &b, PanelThreshold::Generic);
+    let admitted = M::POLICY != ResourcePolicy::Prohibit;
+    for tower in [
+        TowerPresentation::Flat,
+        TowerPresentation::Automatic,
+        TowerPresentation::Native,
+    ] {
+        let routes = Routes::AUTOMATIC.with_tower(tower);
+        let (product, counts) = operations::observe(pool, || a.matmat_dispatch(routes, &b));
+        assert_eq!(product, expected, "{:?} {tower:?}", M::POLICY);
+        if !admitted {
+            assert_eq!(counts, TableObservations::default(), "{tower:?}");
+        }
+    }
+    let flat = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
+    let FlatPresentation(plan) =
+        Tower::<M>::flat_presentation(FlatShape::sparse(flat, a.nnz(), n)).unwrap();
+    let packed = plan.packed_csr_product(&a, b.as_data_slice(), 2);
+    assert_eq!(packed.is_some(), admitted, "{:?}", M::POLICY);
+    if let Some(packed) = packed {
+        assert_eq!(packed.as_slice(), expected.as_data_slice());
+    }
+}
+
+/// Every policy of a prime under two extension levels selects the flat
+/// carrier, which reads the tables of the prime only when admitted.
 fn nested_tower() {
     composite_policy::<Prohibit>();
     composite_policy::<Ordinary>();
     composite_policy::<Prepare>();
-    let pool = ThreadPoolBuilder::new().num_threads(2).build().unwrap();
     std::thread::spawn(|| Fp::<7>::one().prepare_resources())
         .join()
         .unwrap();
-    let expected = tower_product::<Prohibit>(&pool);
-    assert_eq!(tower_product::<Ordinary>(&pool), expected);
-    assert_eq!(tower_product::<Prepare>(&pool), expected);
+    let pools = [1, 2, 4].map(|threads| {
+        ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+    });
+    let expected = tower_product::<Prohibit>(&pools);
+    assert_eq!(tower_product::<Ordinary>(&pools), expected);
+    assert_eq!(tower_product::<Prepare>(&pools), expected);
+    for pool in &pools {
+        tower_sparse::<Prohibit>(pool);
+        tower_sparse::<Ordinary>(pool);
+        tower_sparse::<Prepare>(pool);
+    }
 }
 
 /// `None` accepts a family without tables and rejects each kind of table
@@ -664,6 +726,7 @@ fn absent_witness_rejects_every_table_access() {
         pool.install(|| operations::exercise(inputs::<1_000_003>().map(F::new), |x| x.value()));
     let operations = Operations {
         pool: &pool,
+        orders: &operations::DEFAULT_ORDERS,
         expected: &expected,
     };
     let accepts = |encode: fn(&F) -> u64| {
@@ -692,6 +755,7 @@ fn absent_witness_rejects_every_table_access() {
     assert!(!planted!(ByteDecode, slow));
     assert!(!planted!(SmallPrime, lock));
     assert!(!planted!(MediumInverse, published));
+    assert!(!planted!(PackedPowers, build));
 }
 
 // Every case asserts the first publication in a process-wide registry.

@@ -118,6 +118,19 @@ pub trait MatrixLike<Elem> {
         }
     }
 
+    /// The entries of row `row` when the matrix stores them contiguously, so
+    /// that a pass over the row needs no copy of an entry. The default
+    /// declines.
+    ///
+    /// # Panics
+    ///
+    /// May panic if `row >= self.rows()`.
+    #[inline]
+    fn stored_row(&self, row: usize) -> Option<&[Elem]> {
+        let _ = row;
+        None
+    }
+
     /// Returns a freshly allocated owned matrix that is the transpose of
     /// `self`.
     ///
@@ -198,6 +211,11 @@ impl<Elem, T: MatrixLike<Elem> + ?Sized> MatrixLike<Elem> for &T {
     #[inline]
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[Elem])) {
         (**self).visit_leaves(leaf)
+    }
+
+    #[inline]
+    fn stored_row(&self, row: usize) -> Option<&[Elem]> {
+        (**self).stored_row(row)
     }
 
     #[inline]

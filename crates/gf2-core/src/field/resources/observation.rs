@@ -17,7 +17,21 @@ pub enum TableKind {
     /// Shared conversion and inverse tables of a prime up to 251.
     SmallPrime,
     /// Shared inverse table of a prime between 251 and 2^16.
+    #[cfg(any(feature = "simd", feature = "parallel"))]
     MediumInverse,
+    /// Packed powers of an extension presentation. A local request reads the
+    /// reference an elimination workspace holds.
+    PackedPowers,
+    /// Logarithms of a sparse matrix's entries.
+    MatrixLogs,
+    /// Split polynomials of a sparse matrix's entries.
+    Convolution,
+    /// Split polynomials of a tower matrix in flat coordinates.
+    TowerConvolution,
+    /// Decoded generator powers of one sparse product.
+    DecodedPowers,
+    /// Operand logarithms of a dense packed update.
+    UpdateLogs,
 }
 
 /// Observations for one kind of optional table.
@@ -31,11 +45,13 @@ pub struct TableCounts {
     pub slow: usize,
     /// Constructions.
     pub build: usize,
-    /// Mutex acquisitions.
+    /// Lock acquisitions, including the initialization of a shared cell.
     pub lock: usize,
+    /// Increments of a table's shared reference count.
+    pub clones: usize,
 }
 
-const KINDS: usize = TableKind::MediumInverse as usize + 1;
+const KINDS: usize = TableKind::UpdateLogs as usize + 1;
 
 /// Per-kind observations, summed across participating tasks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,6 +75,7 @@ impl Add for TableObservations {
             total.slow += counts.slow;
             total.build += counts.build;
             total.lock += counts.lock;
+            total.clones += counts.clones;
         }
         self
     }
@@ -73,6 +90,16 @@ impl TableKind {
         let mut counts = TABLE_OBSERVATIONS.get();
         update(&mut counts.0[self as usize]);
         TABLE_OBSERVATIONS.set(counts);
+    }
+
+    /// Counts a lock on the way to this table. It stands before the step that
+    /// may wait. Pass `true` for a mutex and `cell.get().is_none()` for
+    /// [`OnceLock::get_or_init`](std::sync::OnceLock::get_or_init), which can
+    /// wait only while the cell is unset. A cell that another thread
+    /// publishes in between is still counted. The counter sees only the sites
+    /// that report here.
+    pub(crate) fn record_lock(self, acquired: bool) {
+        self.record(|counts| counts.lock += usize::from(acquired));
     }
 }
 
