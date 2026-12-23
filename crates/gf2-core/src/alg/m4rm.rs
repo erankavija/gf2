@@ -143,8 +143,7 @@ pub fn m4rm_effective_schedule_observation() -> M4rmEffectiveScheduleObservation
 
 /// Row strips of the most recent product the calling thread completed since
 /// [`reset_m4rm_effective_schedule_observation`]. One strip is the serial
-/// route. Strips have equal heights except the last, so few rows can make fewer
-/// strips than the pool has workers.
+/// route.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 #[must_use]
@@ -351,9 +350,11 @@ fn select_row_strips(
     let fitting = usize::try_from(rows as u128 / fewest_rows).unwrap_or(rows);
     let strips = (2..=workers.min(fitting))
         .rev()
-        .find(|strips| {
-            let strip_rows = rows / strips;
-            traffic(strip_rows) >= minimum(strip_rows)
+        .find(|&strips| {
+            // The heights of the partition, which can lie in different row blocks.
+            [rows / strips, rows.div_ceil(strips)]
+                .iter()
+                .all(|&strip_rows| traffic(strip_rows) >= minimum(strip_rows))
         })
         .unwrap_or(1);
     if m4rm.parallel_min_worker_bytes().is_some() {
@@ -654,6 +655,14 @@ pub(crate) mod tests {
             select_row_strips(&short, (100, 64, 65), blocks, workers, worker, caches(1, 1))
         };
         assert_eq!([1, 2, 3, 12].map(short_strips), [1, 1, 3, 3]);
+        // A row block covers its tables with 256 rows. Nine strips of 4033 rows
+        // include one of 449 rows, which builds twice and needs 512. Eight strips
+        // of 504 rows need as many.
+        let uneven = M4rmSelectors::try_new(None, None, Some(448)).unwrap();
+        for caller in CALLERS {
+            let selected = strips_on(GEOMETRIES[0], &uneven, (4033, 333, 1025), 9, caller);
+            assert_eq!(selected, 7, "{caller:?}");
+        }
         // The hand-over decides between the strips that fit and the serial route.
         assert_eq!(strips(128, 12, 1, &m4rm), 4);
         assert_eq!(strips(128, 12, usize::MAX, &m4rm), 1);
@@ -854,7 +863,9 @@ pub(crate) mod tests {
                     });
                     let mut visited = visited.into_inner().unwrap();
                     visited.sort_unstable();
-                    assert!(visited.len() <= strips);
+                    assert_eq!(visited.len(), strips.min(m));
+                    let heights = || visited.iter().map(|&(_, rows)| rows);
+                    assert!(heights().max().unwrap() - heights().min().unwrap() <= 1);
                     let end = visited.iter().fold(0, |next, &(first, rows)| {
                         assert_eq!(first, next);
                         first + rows
@@ -1010,19 +1021,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Strips a product really makes: equal heights except the last.
-    #[cfg(feature = "parallel")]
-    fn strips_made(rows: usize, strips: usize) -> usize {
-        rows.div_ceil(rows.div_ceil(strips))
-    }
-
-    /// Row strips automatic selection gives `shape` on this host, as made.
+    /// Row strips automatic selection gives `shape` on this host.
     #[cfg(feature = "parallel")]
     fn host_strips(shape: (usize, usize, usize), workers: usize, caller: Caller) -> usize {
         let route = m4rm_schedule_route(shape.1, shape.2);
         let caches = crate::tuning::host_caches();
-        let strips = select_row_strips(conservative_m4rm(), shape, route, workers, caller, caches);
-        strips_made(shape.0, strips)
+        select_row_strips(conservative_m4rm(), shape, route, workers, caller, caches)
     }
 
     /// `CpuBackend::matmul` makes the strips that
@@ -1136,15 +1140,15 @@ pub(crate) mod tests {
         });
     }
 
-    /// The observed count is the number of strips made, which equal strip
-    /// heights can keep below the pool size.
+    /// The observed count is the number of strips made, which few rows keep
+    /// below the pool size.
     #[cfg(feature = "parallel")]
     #[test]
     fn row_strip_observation_counts_the_strips_made() {
         crate::compute::field::run_in_dedicated_parallel_pool(4, || {
             for inner in [1, 65] {
                 let b = BitMatrix::random_seeded(inner, 65, 654);
-                for (rows, strips) in [(1, 1), (3, 3), (5, 3), (6, 3), (7, 4), (64, 4)] {
+                for (rows, strips) in [(1, 1), (3, 3), (4, 4), (5, 4), (7, 4), (64, 4)] {
                     let a = BitMatrix::random_seeded(rows, inner, 653);
                     reset_m4rm_effective_schedule_observation();
                     assert_eq!(m4rm_row_strips_observation(), None);

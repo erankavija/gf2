@@ -289,31 +289,34 @@ impl BitMatrix {
         out
     }
 
-    /// Visits at most `strips` disjoint strips of whole rows, as tasks on the
-    /// current Rayon pool. A single strip runs on the calling thread.
+    /// Visits `strips` disjoint strips of whole rows, at most one per row, as
+    /// tasks on the current Rayon pool. Their heights differ by at most one row.
+    /// A single strip runs on the calling thread.
     pub(crate) fn for_each_row_strip(
         &mut self,
         strips: usize,
         update: impl Fn(usize, &mut [u64]) + Sync,
     ) {
         #[cfg(feature = "parallel")]
-        if strips > 1 && !self.data.is_empty() {
+        if strips.min(self.rows) > 1 && !self.data.is_empty() {
             use rayon::prelude::*;
-            let rows = self.rows.div_ceil(strips);
-            let words = rows * self.stride_words;
+            let strips = strips.min(self.rows);
+            let (rows, taller) = (self.rows / strips, self.rows % strips);
+            let stride = self.stride_words;
+            let (tall, short) = self.data.split_at_mut(taller * (rows + 1) * stride);
             crate::field::matrix::exclude_pool_waits(|| {
-                self.data
-                    .par_chunks_mut(words)
+                tall.par_chunks_mut((rows + 1) * stride)
+                    .chain(short.par_chunks_mut(rows * stride))
                     .enumerate()
                     .for_each(|(strip, output)| {
-                        update(strip * rows, output);
+                        update(strip * rows + strip.min(taller), output);
                     });
             });
             #[cfg(any(test, feature = "test-support"))]
-            crate::alg::m4rm::M4RM_ROW_STRIPS.set(Some(self.data.len().div_ceil(words)));
+            crate::alg::m4rm::M4RM_ROW_STRIPS.set(Some(strips));
             return;
         }
-        debug_assert!(strips <= 1 || self.data.is_empty());
+        debug_assert!(strips.min(self.rows) <= 1 || self.data.is_empty());
         update(0, &mut self.data);
         #[cfg(any(test, feature = "test-support"))]
         crate::alg::m4rm::M4RM_ROW_STRIPS.set(Some(1));
