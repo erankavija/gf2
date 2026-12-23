@@ -1800,12 +1800,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             V::IS_U64,
             (context.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
             context.params.byte_permit(),
-            || {
-                a.iter()
-                    .chain(b_t.iter())
-                    .chain(out.iter())
-                    .all(|e| Arc::ptr_eq(&e.params, &context.params))
-            },
+            || [a, b_t, &*out].iter().all(|part| one_handle(context, part)),
         ) else {
             return false;
         };
