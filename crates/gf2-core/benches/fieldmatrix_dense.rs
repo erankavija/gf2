@@ -22,6 +22,8 @@
 //! factorization. Zeros in a vector of at most `SHORT` entries become ones.
 //! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N,
 //! and `trsm-upper` and `sparse-matmat` take `MxMxN` for `N` dense columns.
+//! `--d37 result` of `sparse-rref` also checks a singular operand against the
+//! dense elimination.
 //! A `gemm-axpy` cell takes the per-cell route: every run checks the volume
 //! rule, and `--d37 result` with gf2-core's `test-support` checks the route
 //! that ran.
@@ -214,7 +216,7 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT),
         &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "quotient-49", "quotient-961"]),
     (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT), QUOTIENT),
-    (Operation::SparseRref, "sparse-rref", None, RUNTIME_QUOTIENT),
+    (Operation::SparseRref, "sparse-rref", None, &["prime", "runtime-49", "runtime-961"]),
     (Operation::PleSolve, "ple-solve", Some(RHS_SALT), RUNTIME_QUOTIENT),
     (Operation::SparseTmatvec, "sparse-tmatvec", Some(PRODUCT_SALT), RUNTIME),
     (Operation::SparseMatmul, "sparse-matmul", Some(PRODUCT_SALT),
@@ -393,6 +395,23 @@ fn quadratic_fill<const P: u64, F: FiniteField>(
 
 fn quadratic_residue<const P: u64>(coefficients: &[Fp<P>]) -> u64 {
     coefficients[0].value() + P * coefficients[1].value()
+}
+
+/// Compares the sparse with the dense elimination after the last quarter of the
+/// rows of `source` repeats the first. A nonsingular operand reduces to the
+/// identity whatever its values are.
+fn check_singular_rref<F: FiniteField>(source: &SparseFieldMatrix<F>) {
+    let mut dense = source.to_dense();
+    let n = dense.rows();
+    for row in 0..n.div_ceil(4) {
+        let repeated = dense.row(row).to_vec();
+        dense.row_mut(n - 1 - row).clone_from_slice(&repeated);
+    }
+    let sparse = SparseFieldMatrix::from_dense(&dense);
+    assert!(
+        sparse.rref().to_dense() == dense.rref().0,
+        "sparse and dense elimination differ"
+    );
 }
 
 fn entries<F: FiniteField>(matrix: &FieldMatrix<F>) -> Vec<F> {
@@ -799,8 +818,8 @@ impl Cell<'_> {
         })
     }
 
-    /// Repeats the short operations of a runtime field or a quotient within each
-    /// timed call.
+    /// Repeats the short operations of a runtime field or a quotient, and the
+    /// sparse elimination of any field, within each timed call.
     /// `fill` takes the rows, the columns and the seed.
     fn guard_runtime<F: FiniteField>(
         &self,
@@ -930,7 +949,10 @@ impl Cell<'_> {
                 || sparse_rows(self.seed, RREF_ROW_WEIGHT, true),
                 |_| (),
                 |a, _| a.rref(),
-                |reduced, ()| entries(&reduced.to_dense()),
+                |reduced, ()| {
+                    check_singular_rref(&sparse_rows(self.seed, RREF_ROW_WEIGHT, true));
+                    entries(&reduced.to_dense())
+                },
                 residue,
             ),
             Operation::PleSolve => repeated!(
@@ -1306,7 +1328,12 @@ impl Cell<'_> {
 
     fn prime<const P: u64>(&self, label: &str) -> ExitCode {
         if self.guard.is_some() {
-            return self.guard(&format!("Fp<{P}>"), fp_matrix_from_seed::<P>, Fp::value);
+            let (carrier, fill) = (format!("Fp<{P}>"), fp_matrix_from_seed::<P>);
+            return if self.operation == Operation::SparseRref {
+                self.guard_runtime(&carrier, fill, Fp::value)
+            } else {
+                self.guard(&carrier, fill, Fp::value)
+            };
         }
         if matches!(self.operation, Operation::Fgemm) {
             return self.product(
