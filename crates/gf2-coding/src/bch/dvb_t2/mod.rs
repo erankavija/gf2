@@ -9,6 +9,7 @@ pub mod params;
 pub use params::{DvbBchParams, FrameSize};
 
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::{BitMatrix, BitVec};
 
@@ -51,7 +52,8 @@ pub type DvbT2BchCode = Shortened<DvbT2MotherCode>;
 /// correction radius, and the construction errors of
 /// [`BinaryBchCode::primitive_narrow_sense`].
 fn mother_code(params: DvbBchParams) -> Result<DvbT2MotherCode, BchError> {
-    let field = Gf2mField::new(params.field_m, params.primitive_poly).with_tables();
+    let field = Gf2mField::new(params.field_m, params.primitive_poly)
+        .with_resources(ResourcePolicy::Prepare);
     let extension = BinaryPrimeExt::new(field)?;
     let designed_distance = DesignedDistance::try_from(2 * params.t as u64 + 1)?;
     let code = BinaryBchCode::primitive_narrow_sense(extension, designed_distance)?;

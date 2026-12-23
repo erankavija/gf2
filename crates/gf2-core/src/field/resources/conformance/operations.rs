@@ -23,7 +23,7 @@ pub trait Check {
         policy: ResourcePolicy,
         inputs: [F; 2],
         encode: fn(&F) -> u64,
-        inverse: TableKind,
+        inverse: Option<TableKind>,
     );
 }
 
@@ -52,7 +52,7 @@ impl Check for Operations<'_> {
         policy: ResourcePolicy,
         inputs: [F; 2],
         encode: fn(&F) -> u64,
-        inverse: TableKind,
+        inverse: Option<TableKind>,
     ) {
         let (actual, counts) = observe(self.pool, || {
             assert_eq!(inputs[0].resource_policy(), policy);
@@ -60,7 +60,7 @@ impl Check for Operations<'_> {
         });
         if policy == ResourcePolicy::Prohibit {
             assert_eq!(counts, TableObservations::default());
-        } else {
+        } else if let Some(inverse) = inverse {
             assert!(counts[inverse].local + counts[inverse].published > 0);
         }
         assert_eq!(actual.len(), self.expected.len());

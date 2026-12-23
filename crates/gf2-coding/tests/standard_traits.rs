@@ -165,9 +165,11 @@ fn bch_spec(
 ) -> gf2_coding::BchSpec<gf2_core::field::extension::BinaryPrimeExt> {
     use gf2_coding::DesignedDistance;
     use gf2_core::field::extension::BinaryPrimeExt;
+    use gf2_core::field::resources::ResourcePolicy;
     use gf2_core::gf2m::Gf2mField;
-    let extension = BinaryPrimeExt::new(Gf2mField::new(m, polynomial).with_tables())
-        .expect("a valid binary BCH extension");
+    let extension =
+        BinaryPrimeExt::new(Gf2mField::new(m, polynomial).with_resources(ResourcePolicy::Prepare))
+            .expect("a valid binary BCH extension");
     gf2_coding::BchSpec::PrimitiveNarrowSense {
         extension,
         designed_distance: DesignedDistance::try_from(9).unwrap(),

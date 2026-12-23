@@ -17,6 +17,7 @@ use crate::traits::block::{
 };
 use crate::transform::Extended;
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::gfp::Fp;
 use gf2_core::{BitMatrix, BitVec};
@@ -115,9 +116,10 @@ impl std::fmt::Debug for ExtendedBchComponent {
 
 impl ExtendedBchComponent {
     fn from_parameters(degree: usize, primitive_polynomial: u64, designed_distance: u64) -> Self {
-        let extension =
-            BinaryPrimeExt::new(Gf2mField::new(degree, primitive_polynomial).with_tables())
-                .expect("a valid binary BCH extension");
+        let extension = BinaryPrimeExt::new(
+            Gf2mField::new(degree, primitive_polynomial).with_resources(ResourcePolicy::Prepare),
+        )
+        .expect("a valid binary BCH extension");
         let base = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
             extension,
             designed_distance: DesignedDistance::try_from(designed_distance)

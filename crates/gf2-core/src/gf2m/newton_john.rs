@@ -8,6 +8,7 @@ use super::byte_table::GemmShape;
 use super::{Gf2mByte, Gf2mWide, Gf2mWideConfig};
 use crate::compute::HostCaches;
 use crate::field::matrix::{MatView, MatViewMut};
+use crate::field::resources::ResourceMarker;
 use crate::field::FiniteField;
 use crate::kernels::ops::resolve_xor_table_rows_accumulate;
 use crate::tuning::{self, SkinnyOutputGemm, SkinnyOutputParams, SkinnyOutputRoute};
@@ -135,7 +136,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: crate::field::resources::Resourc
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> PackedResidue for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> PackedResidue for Gf2mByte<Cfg, R> {
     type Witness<'a> = TypeWitness<Self>;
     #[inline]
     fn degree(_: TypeWitness<Self>) -> usize {
@@ -552,9 +553,9 @@ impl GroupedPlan {
         })
     }
 
-    fn pack_indices<const G: usize, Cfg: Gf2mWideConfig<1>>(
+    fn pack_indices<const G: usize, Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
         &self,
-        a: &[Gf2mByte<Cfg>],
+        a: &[Gf2mByte<Cfg, R>],
         n: usize,
         indices: &mut [u8],
     ) {
@@ -581,12 +582,12 @@ impl GroupedPlan {
         }
     }
 
-    fn product<Cfg: Gf2mWideConfig<1>>(
+    fn product<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
         &self,
-        w: TypeWitness<Gf2mByte<Cfg>>,
-        a: &[Gf2mByte<Cfg>],
-        b: &[Gf2mByte<Cfg>],
-        out: &mut [Gf2mByte<Cfg>],
+        w: TypeWitness<Gf2mByte<Cfg, R>>,
+        a: &[Gf2mByte<Cfg, R>],
+        b: &[Gf2mByte<Cfg, R>],
+        out: &mut [Gf2mByte<Cfg, R>],
         n: usize,
         indices: &mut Vec<u8>,
     ) {
@@ -595,10 +596,10 @@ impl GroupedPlan {
         let table_words = words * self.entries;
         indices.resize(n * self.groups, 0);
         match self.coefficients {
-            1 => self.pack_indices::<1, _>(a, n, indices),
-            2 => self.pack_indices::<2, _>(a, n, indices),
-            3 => self.pack_indices::<3, _>(a, n, indices),
-            4 => self.pack_indices::<4, _>(a, n, indices),
+            1 => self.pack_indices::<1, _, _>(a, n, indices),
+            2 => self.pack_indices::<2, _, _>(a, n, indices),
+            3 => self.pack_indices::<3, _, _>(a, n, indices),
+            4 => self.pack_indices::<4, _, _>(a, n, indices),
             _ => unreachable!("byte indices hold at most four extension-field coefficients"),
         }
         let mut storage = vec![0u64; self.table_allocation];
@@ -671,12 +672,12 @@ fn extend_table(low: &[u64], high: &[u64], combined: &mut [u64], words: usize) {
 }
 
 /// Offers the shared plan first, then cache-resident rows or tiled groups for squares.
-pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>>(
-    w: TypeWitness<Gf2mByte<Cfg>>,
-    a: &[Gf2mByte<Cfg>],
-    b: &[Gf2mByte<Cfg>],
+pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
+    w: TypeWitness<Gf2mByte<Cfg, R>>,
+    a: &[Gf2mByte<Cfg, R>],
+    b: &[Gf2mByte<Cfg, R>],
     shape: GemmShape,
-    out: &mut [Gf2mByte<Cfg>],
+    out: &mut [Gf2mByte<Cfg, R>],
     mut scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
 ) -> bool {
     if Cfg::M >= u8::BITS as usize {
@@ -741,7 +742,7 @@ pub(super) fn try_byte_gemm<Cfg: Gf2mWideConfig<1>>(
         return true;
     }
     let mut local = Vec::new();
-    let indices = super::byte_table::lent_bytes::<Gf2mByte<Cfg>>(scratch)
+    let indices = super::byte_table::lent_bytes::<Gf2mByte<Cfg, R>>(scratch)
         .map_or(&mut local, |[left, _, _]| left);
     plan.product(w, a, b, out, n, indices);
     #[cfg(any(test, feature = "test-support"))]

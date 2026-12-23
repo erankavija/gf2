@@ -141,8 +141,9 @@ impl Gf256GemmBlocking {
 /// route serves the runtime-context element and the compile-time-configured
 /// wide value. Elements of 8 or 16 bytes leave nothing for the byte kernel to
 /// gain over one pass: copying the values into bytes and back costs more than
-/// the products, so the route expands the constant's split table into its 256
-/// products once and looks each one up. Allocates nothing.
+/// the products. From 256 entries on, the route expands the constant's split
+/// table into its 256 products once and looks each one up; a shorter slice
+/// reads the split table directly. Allocates nothing.
 pub(crate) fn axpy_elements<Y, X>(
     y: &mut [Y],
     x: &[X],
@@ -151,6 +152,13 @@ pub(crate) fn axpy_elements<Y, X>(
     accumulate: impl Fn(&mut Y, u8),
 ) {
     debug_assert_eq!(y.len(), x.len());
+    // A row costs one split lookup per byte value, more than a shorter slice.
+    if x.len() < 256 {
+        for (destination, source) in y.iter_mut().zip(x) {
+            accumulate(destination, table.apply(source_byte(source)));
+        }
+        return;
+    }
     let row: [u8; 256] = core::array::from_fn(|value| table.apply(value as u8));
     for (destination, source) in y.iter_mut().zip(x) {
         accumulate(destination, row[usize::from(source_byte(source))]);
@@ -644,13 +652,14 @@ pub const GF256_SCALAR_LANE: &str = "gf256-table-declined";
 ///    `u64`-backed word, which is `V::IS_U64` for the runtime-context element
 ///    and `N == 1` for the wide value.
 /// 3. `shared_field_context` returns `true`. The runtime-context element
-///    passes a pointer comparison of every operand's field handle against the
-///    coefficient's, which preserves the scalar path's field-context assertion
-///    semantics; the compile-time-configured wide value carries its field in
-///    its type and passes a constant `true`. It is evaluated only after the
-///    two cheap guards above pass, so a declined call pays nothing for it.
+///    passes a comparison of the operands' field handles, which leaves
+///    operands of several fields or policies to the scalar path and its
+///    field-context assertion; the compile-time-configured wide value
+///    carries its field in its type and passes a constant `true`. It is
+///    evaluated only after the two cheap guards above pass, so a declined
+///    call pays nothing for it.
 /// 4. The field permits tables. Forced scalar dispatch and
-///    [`Prohibit`](crate::field::resources::Prohibit) on wide values exclude them.
+///    [`Prohibit`](crate::field::resources::Prohibit) exclude them on all carriers.
 ///
 /// Table eligibility is independent of SIMD. The byte product dispatches its
 /// blocks to the host vector kernel or the portable scalar kernel. Other

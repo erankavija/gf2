@@ -105,14 +105,27 @@ impl TablePermit {
     }
 
     #[inline]
-    pub(crate) fn bound_inverses(&self, degree: usize, reduction_low: u8) -> &'static [u8; 256] {
+    fn bound_tables(&self, degree: usize, reduction_low: u8) -> &'static ByteTables {
         #[cfg(test)]
         TableKind::ByteBinding.record(|counts| counts.local += 1);
         BYTE_BINDINGS.with(|slots| {
-            &slots[monic_key(degree, reduction_low)]
+            *slots[monic_key(degree, reduction_low)]
                 .get_or_init(|| self.byte_tables(degree, reduction_low))
-                .inverses
         })
+    }
+
+    #[inline]
+    pub(crate) fn bound_inverses(&self, degree: usize, reduction_low: u8) -> &'static [u8; 256] {
+        &self.bound_tables(degree, reduction_low).inverses
+    }
+
+    #[inline]
+    pub(crate) fn bound_products(
+        &self,
+        degree: usize,
+        reduction_low: u8,
+    ) -> &'static Gf256SplitTables {
+        &self.bound_tables(degree, reduction_low).products
     }
 
     #[inline]
@@ -133,10 +146,5 @@ impl TablePermit {
         reduction_low: u8,
     ) -> &'static Gf256SplitTables {
         &self.byte_tables(degree, reduction_low).products
-    }
-
-    #[inline]
-    pub(crate) fn byte_inverses(&self, degree: usize, reduction_low: u8) -> &'static [u8; 256] {
-        &self.byte_tables(degree, reduction_low).inverses
     }
 }

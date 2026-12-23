@@ -1,10 +1,12 @@
-//! The base-prime GEMM scratch of a thread: which products keep it and where.
+//! Retention and release of per-thread prime and wide product buffers.
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::panel_gemm::{
     prime_gemm_scratch_bytes, release_thread_scratch, with_prime_gemm_scratch_borrowed,
 };
-use gf2_core::field::{ConstField, FiniteField};
+use gf2_core::field::{ConstField, FieldVec, FiniteField};
+use gf2_core::gf2m::wide::{clmul_slice, clmul_slice_overwrite, split_scratch_bytes};
 use gf2_core::gf2m::{Gf256, Gf2mWide, Poly11d};
+use gf2_core::gfp::simd_ops::matvec_scratch_bytes;
 use gf2_core::gfp::Fp;
 use gf2_core::tuning::{self, CoreSelectors, CoreTuning};
 
@@ -47,11 +49,34 @@ fn binary_products_keep_no_prime_scratch() {
         assert_eq!(prime_gemm_scratch_bytes(), 0, "Gf2mWide, order {n}");
     }
     let a = matrix(256, |x| Fp::<251>::new(x % 251));
-    gemm(&a, &a);
+    let expected = gemm(&a, &a);
     assert!(
         prime_gemm_scratch_bytes() > 0,
         "the prime base keeps its own"
     );
+    release_thread_scratch();
+    assert_eq!(prime_gemm_scratch_bytes(), 0);
+    assert_eq!(gemm(&a, &a), expected);
+    assert!(prime_gemm_scratch_bytes() > 0);
+}
+
+/// A release during a product leaves the lent buffers to that product, and
+/// the slot stays empty until the product returns them.
+fn release_during_a_product_leaves_the_lent_set() {
+    install_bound(0);
+    let a = matrix(256, |x| Fp::<251>::new(x % 251));
+    let expected = gemm(&a, &a);
+    let held = prime_gemm_scratch_bytes();
+    assert!(held > 0, "a bound of zero does not cover the prime set");
+    with_prime_gemm_scratch_borrowed(|| {
+        release_thread_scratch();
+        let second = || with_prime_gemm_scratch_borrowed(|| ());
+        assert!(std::panic::catch_unwind(second).is_err());
+        assert_eq!(gemm(&a, &a), expected);
+    });
+    assert_eq!(prime_gemm_scratch_bytes(), held);
+    release_thread_scratch();
+    assert_eq!(prime_gemm_scratch_bytes(), 0);
 }
 
 /// A medium-prime matvec issued while the store is borrowed allocates its own
@@ -79,6 +104,69 @@ fn matvec_while_the_store_is_borrowed() {
             assert!(ran);
             assert_eq!(out, expected, "borrowed store, {route:?}, m={m}");
         }
+    }
+}
+
+fn prime_matvec<const P: u64>(n: usize) -> bool {
+    let minus_one = Fp::<P>::new(P - 1);
+    let a = FieldMatrix::new(n, n, minus_one);
+    let sum = Fp::new(n as u64);
+    let x = FieldVec::from(vec![minus_one; n]);
+    assert_eq!(a.matvec(&x).as_slice(), vec![sum; n]);
+
+    let Some(packed) = Fp::<P>::try_prepack_matvec(&vec![minus_one; n * n], n, n) else {
+        return false;
+    };
+    let mut out = vec![Fp::zero(); n];
+    packed.matvec(x.as_slice(), &mut out);
+    assert_eq!(out, vec![sum; n]);
+    if P > u16::MAX as u64 {
+        out.fill(Fp::zero());
+        let transpose = packed.matvec_and_transposed(x.as_slice(), x.as_slice(), &mut out);
+        assert_eq!(transpose.unwrap(), vec![sum; n]);
+        assert_eq!(out, vec![sum; n]);
+    }
+    true
+}
+
+fn split_product(n: usize) {
+    // Multiplication by x carries the high bit across each word boundary.
+    let a = vec![u64::MAX; n];
+    let mut b = vec![0; n];
+    let mut expected = vec![0; 2 * n];
+    if n != 0 {
+        b[0] = 2;
+        expected[..n].fill(u64::MAX);
+        expected[0] -= 1;
+        expected[n] = 1;
+    }
+    let mut out = vec![u64::MAX; 2 * n];
+    clmul_slice_overwrite(&a, &b, &mut out);
+    assert_eq!(out, expected);
+    clmul_slice(&a, &b, &mut out);
+    assert_eq!(out, vec![0; 2 * n]);
+}
+
+fn scratch_boundaries(bound: usize) {
+    install_bound(bound);
+    for n in [0, 1, 63, 64, 65] {
+        let a = matrix(n, Fp::<251>::new);
+        assert_eq!(gemm(&a, &FieldMatrix::identity(n)), a);
+        let small = prime_matvec::<251>(n);
+        prime_matvec::<65521>(n);
+        let word = prime_matvec::<4_294_967_291>(n);
+        split_product(n);
+        let bytes = matvec_scratch_bytes();
+        assert!(bytes.iter().all(|&b| b <= bound), "{bytes:?}");
+        assert!(split_scratch_bytes() <= bound);
+        if n > 0 && (bound == usize::MAX || (n == 1 && bound == 64)) {
+            assert_eq!(bytes.map(|b| b > 0), [small, small, word, word, word, word]);
+            assert!(split_scratch_bytes() > 0);
+        }
+        release_thread_scratch();
+        assert_eq!(matvec_scratch_bytes(), [0; 6]);
+        assert_eq!(split_scratch_bytes(), 0);
+        assert_eq!(prime_gemm_scratch_bytes(), 0);
     }
 }
 
@@ -111,9 +199,38 @@ mod workers {
 }
 
 support::fresh_tuning_test!(
+    standalone_scratch_leaves_the_global_pool_uninitialized,
+    {
+        #[cfg(feature = "parallel")]
+        {
+            split_product(65);
+            prime_matvec::<251>(65);
+            prime_matvec::<4_294_967_291>(65);
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build_global()
+                .unwrap();
+        }
+    },
+    release_prime_and_wide_buffers,
+    {
+        scratch_boundaries(usize::MAX);
+    },
+    zero_matvec_and_split_retention,
+    {
+        scratch_boundaries(0);
+    },
+    bounded_matvec_and_split_retention,
+    {
+        scratch_boundaries(64);
+    },
     binary_products_keep_no_scratch_in_the_prime_store,
     {
         binary_products_keep_no_prime_scratch();
+    },
+    release_leaves_a_lent_prime_set_to_its_product,
+    {
+        release_during_a_product_leaves_the_lent_set();
     },
     medium_matvec_with_the_prime_store_borrowed_matches_the_product,
     {

@@ -99,3 +99,50 @@ fn mul_operator_panics_on_length_mismatch() {
     let a = FieldMatrix::<Fp<251>>::zeros(2, 3);
     let _ = &a * &FieldVec::<Fp<251>>::zeros(4);
 }
+
+#[test]
+fn external_matrix_leaf_uses_the_default_visitor() {
+    use gf2_core::field::expr::{Evaluate, Scale};
+    use gf2_core::field::resources::ResourcePolicy;
+    use gf2_core::field::FiniteField;
+    use gf2_core::gf2m::Gf2mField;
+    use gf2_core::matrix_like::MatrixLike;
+    use std::cell::Cell;
+
+    struct Leaf<F: FiniteField>(FieldMatrix<F>, Cell<usize>);
+    impl<F: FiniteField> MatrixLike<F> for Leaf<F> {
+        type Owned = FieldMatrix<F>;
+        fn rows(&self) -> usize {
+            self.0.rows()
+        }
+        fn cols(&self) -> usize {
+            self.0.cols()
+        }
+        fn get(&self, r: usize, c: usize) -> F {
+            self.1.set(self.1.get() + 1);
+            MatrixLike::get(&self.0, r, c)
+        }
+        fn transpose(&self) -> Self::Owned {
+            self.0.transpose()
+        }
+    }
+
+    let field = Gf2mField::gf256();
+    let prohibit = field.clone().with_resources(ResourcePolicy::Prohibit);
+    let mut values = FieldMatrix::new(1, 2, field.element(3));
+    values.set(0, 1, prohibit.element(3));
+    let leaf = Leaf(values, Cell::new(0));
+    let mut out = FieldMatrix::new(1, 2, field.zero());
+    Scale(field.element(2), &leaf).evaluate_into(&mut out);
+    assert_eq!(out, FieldMatrix::new(1, 2, field.element(6)));
+    assert_eq!(
+        MatrixLike::get(&out, 0, 0).resource_policy(),
+        ResourcePolicy::Prohibit
+    );
+    assert_eq!(leaf.1.get(), 4);
+
+    let leaf = Leaf(FieldMatrix::new(1, 2, Fp::<7>::new(3)), Cell::new(0));
+    let out: FieldMatrix<_> = Scale(Fp::<7>::new(2), &leaf).into();
+    assert_eq!(out, FieldMatrix::new(1, 2, Fp::<7>::new(6)));
+    assert_eq!(leaf.1.get(), 2);
+}

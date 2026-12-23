@@ -13,6 +13,7 @@ use gf2_coding::bch::{BinaryBchCode, DesignedDistance, LayoutView, SystematicLay
 use gf2_coding::traits::block::{BatchEncoder, BlockCode, BlockEncoder, GeneratorMatrixAccess};
 use gf2_coding::CodeRate;
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::{BitMatrix, BitVec};
 
@@ -39,7 +40,7 @@ fn build(row: &Row) -> Code {
             Code::Dvb(dvb_t2_bch_code(frame, CodeRate::Rate1_2).expect("a DVB-T2 outer code"))
         }
         None => {
-            let field = Gf2mField::new(row.m, row.prim).with_tables();
+            let field = Gf2mField::new(row.m, row.prim).with_resources(ResourcePolicy::Prepare);
             let extension = BinaryPrimeExt::new(field).expect("a primitive polynomial");
             let distance =
                 DesignedDistance::try_from(2 * row.t as u64 + 1).expect("a positive distance");

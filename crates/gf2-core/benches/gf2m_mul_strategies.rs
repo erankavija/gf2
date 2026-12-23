@@ -3,6 +3,7 @@
 //! across GF(2^8) to GF(2^64).
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::{Gf2mField, Gf2mField_};
 use gf2_core::primitive_polys::PrimitivePolynomialDatabase;
 
@@ -226,7 +227,7 @@ fn bench_single_gf2_8(c: &mut Criterion) {
         bench.iter(|| log_exp.mul(black_box(a), black_box(b)))
     });
 
-    let field = Gf2mField::gf256().with_tables();
+    let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
     let ea = field.element(a);
     let eb = field.element(b);
     group.bench_function("gf2m_field", |bench| {
@@ -257,7 +258,7 @@ fn bench_single_gf2_16(c: &mut Criterion) {
         bench.iter(|| log_exp.mul(black_box(a), black_box(b)))
     });
 
-    let field = Gf2mField::gf65536().with_tables();
+    let field = Gf2mField::gf65536().with_resources(ResourcePolicy::Prepare);
     let ea = field.element(a);
     let eb = field.element(b);
     group.bench_function("gf2m_field", |bench| {
@@ -337,7 +338,7 @@ fn bench_dot_gf2_8(c: &mut Criterion) {
         })
     });
 
-    let field = Gf2mField::gf256().with_tables();
+    let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
     let ex: Vec<_> = xs.iter().map(|&x| field.element(x)).collect();
     let ey: Vec<_> = ys.iter().map(|&y| field.element(y)).collect();
     group.bench_function("gf2m_field", |bench| {
@@ -392,7 +393,7 @@ fn bench_dot_gf2_16(c: &mut Criterion) {
         })
     });
 
-    let field = Gf2mField::gf65536().with_tables();
+    let field = Gf2mField::gf65536().with_resources(ResourcePolicy::Prepare);
     let ex: Vec<_> = xs.iter().map(|&x| field.element(x)).collect();
     let ey: Vec<_> = ys.iter().map(|&y| field.element(y)).collect();
     group.bench_function("gf2m_field", |bench| {
@@ -547,7 +548,7 @@ fn bench_crossover_sweep(c: &mut Criterion) {
             bench.iter(|| log_exp.mul(black_box(a), black_box(b)))
         });
 
-        let field = Gf2mField::new(m, poly).with_tables();
+        let field = Gf2mField::new(m, poly).with_resources(ResourcePolicy::Prepare);
         let ea = field.element(a);
         let eb = field.element(b);
         group.bench_with_input(BenchmarkId::new("gf2m_field", m), &m, |bench, _| {
@@ -763,7 +764,7 @@ mod tests {
     fn test_mul_strategies_agree_gf2_8() {
         let lut = DirectLut::new(POLY_8);
         let log_exp = LogExpTable::new(8, POLY_8);
-        let field = Gf2mField::gf256().with_tables();
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
 
         let test_pairs: Vec<(u64, u64)> = vec![
             (0, 0),
@@ -810,7 +811,7 @@ mod tests {
     #[test]
     fn test_mul_strategies_agree_gf2_16() {
         let log_exp = LogExpTable::new(16, POLY_16);
-        let field = Gf2mField::gf65536().with_tables();
+        let field = Gf2mField::gf65536().with_resources(ResourcePolicy::Prepare);
 
         let test_pairs: Vec<(u64, u64)> = vec![
             (0, 0),

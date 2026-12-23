@@ -1,0 +1,814 @@
+//! Handle resolution of bulk operations over several handles.
+
+use super::*;
+use crate::field::expr::Evaluate;
+use crate::field::matrix::{gemm, FieldMatrix};
+use crate::field::poly::FieldPoly;
+use crate::field::resources::take_table_observations;
+use crate::field::sparse_matrix::SparseFieldMatrix;
+use crate::field::{FieldVec, FiniteField};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+
+type Vector = FieldVec<Gf2mElement>;
+
+const LENGTHS: [usize; 4] = [1, 63, 64, 65];
+
+fn same(a: &Gf2mElement, b: &Gf2mElement) -> bool {
+    Arc::ptr_eq(&a.params, &b.params)
+}
+
+/// `v` as both columns of a matrix.
+fn two_columns(v: &Vector) -> FieldMatrix<Gf2mElement> {
+    let entries = v.iter().flat_map(|x| [x.clone(), x.clone()]);
+    FieldMatrix::from_row_major(v.len(), 2, entries.collect())
+}
+
+/// An operation's name, the entries it read in written order and its result.
+type Operation = (&'static str, Vec<Gf2mElement>, Vector);
+
+/// The operations over two equal-length vectors and a scalar.
+fn operations(a: &Vector, b: &Vector, c: &Gf2mElement) -> Vec<Operation> {
+    let n = a.len();
+    let c1 = || vec![c.clone()];
+    let [va, vb] = [a, b].map(|v| v.as_slice().to_vec());
+    let ab = [va.clone(), vb.clone()].concat();
+    let row = |v: &Vector| FieldMatrix::from_row_major(1, n, v.clone());
+    let cells = |m: FieldMatrix<Gf2mElement>| FieldVec::from(m.as_data_slice().to_vec());
+    let poly = |v: &Vector| FieldPoly::new(v.as_slice().to_vec());
+    let one = |v| FieldVec::from(vec![v]);
+    let mut out = vec![
+        ("scale", [va.clone(), c1()].concat(), a.scale(c)),
+        ("add_vec", ab.clone(), a.add_vec(b)),
+        ("sub_vec", ab.clone(), a.sub_vec(b)),
+        ("mul_vec", ab.clone(), a.mul_vec(b)),
+    ];
+    let mut y = a.clone();
+    y.axpy(c, b);
+    out.push(("axpy", [va.clone(), c1(), vb.clone()].concat(), y));
+    if n == 0 {
+        return out;
+    }
+    out.push(("dot_product", ab.clone(), one(a.dot_product(b))));
+    out.push(("simd_dot_product", ab.clone(), one(a.simd_dot_product(b))));
+    out.push(("matvec", ab.clone(), row(a).matvec(b)));
+    let sparse = SparseFieldMatrix::from_dense(&row(a));
+    out.push(("sparse matvec", ab.clone(), sparse.matvec(b)));
+    let product = sparse.matmat(&two_columns(b));
+    out.push(("sparse matmat", ab.clone(), one(product.get(0, 1).clone())));
+    let column = FieldMatrix::from_row_major(n, 1, b.clone());
+    let diagonal = (0..n).map(|i| (i, i, b[i].clone()));
+    let product = sparse.matmul(&SparseFieldMatrix::from_triplets(n, n, diagonal));
+    out.push(("sparse product", ab.clone(), cells(product.to_dense())));
+    out.push(("gemm", ab.clone(), cells(gemm(&row(a), &column))));
+    let mut product = FieldMatrix::from_row_major(1, 1, one(c.zero_like()));
+    (&row(a) * &column).evaluate_into(&mut product);
+    out.push(("gemm into", ab.clone(), cells(product)));
+    let mut sum = row(a);
+    sum += &row(b);
+    out.push(("matrix +=", ab.clone(), cells(sum)));
+    let mut difference = row(a);
+    difference -= &row(b);
+    out.push(("matrix -=", ab.clone(), cells(difference)));
+    let mut sum = row(a);
+    (&row(a) + &row(b)).evaluate_into(&mut sum);
+    out.push(("matrix +", ab.clone(), cells(sum)));
+    let sum = &poly(a) + &poly(b);
+    out.push(("poly +", ab, sum.iter().cloned().collect()));
+    out.push(("poly eval", [va, c1()].concat(), one(poly(a).eval(c))));
+    out
+}
+
+/// Both vectors over `field`, except for the entry at `place` of the
+/// concatenation. Every entry is nonzero and `a[i] != b[i]`.
+fn operands(
+    field: &Gf2mField,
+    other: &Gf2mField,
+    n: usize,
+    place: Option<usize>,
+) -> (Vector, Vector) {
+    let entry = |i: usize| {
+        let handle = if place == Some(i) { other } else { field };
+        handle.element((i % n + 1 + 100 * (i / n)) as u64)
+    };
+    ((0..n).map(entry).collect(), (n..2 * n).map(entry).collect())
+}
+
+/// The first, middle and last entry of either operand.
+fn places(n: usize) -> impl Iterator<Item = usize> {
+    [0, n / 2, n - 1, n, n + n / 2, 2 * n - 1].into_iter()
+}
+
+/// Each result of `mixed` equals its counterpart over one handle and carries
+/// the first strictest handle among the entries it read.
+fn check_strictest(mixed: &[Operation], uniform: &[Operation], at: &str) {
+    for ((name, inputs, got), (_, _, expected)) in mixed.iter().zip(uniform) {
+        assert_eq!(got, expected, "{name} {at}");
+        let policies = inputs.iter().map(FiniteField::resource_policy);
+        let strictest = policies.reduce(ResourcePolicy::meet).unwrap();
+        let winner = inputs
+            .iter()
+            .find(|v| v.resource_policy() == strictest)
+            .unwrap();
+        assert!(got.iter().all(|v| same(v, winner)), "{name} {at}: handle");
+    }
+}
+
+#[test]
+fn one_differing_entry_rebinds_every_result() {
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        for (policy, other) in [
+            (Ordinary, Prohibit),
+            (Prepare, Ordinary),
+            (Prepare, Prohibit),
+            (Prohibit, Prepare),
+        ] {
+            let (field, other) = (make(policy), make(other));
+            let c = field.element(6);
+            for n in LENGTHS {
+                let (a, b) = operands(&field, &field, n, None);
+                let uniform = operations(&a, &b, &c);
+                for place in places(n) {
+                    let (a, b) = operands(&field, &other, n, Some(place));
+                    take_table_observations();
+                    let mixed = operations(&a, &b, &c);
+                    let counts = take_table_observations();
+                    // `scale` and `poly eval` read only the first operand.
+                    if policy == Prohibit || place < n && other.resource_policy() == Prohibit {
+                        assert_eq!(counts, Default::default(), "{n} {place}");
+                    }
+                    check_strictest(&mixed, &uniform, &format!("{n} {place}"));
+                }
+            }
+        }
+    }
+}
+
+/// Two handles before the strictest one, which only the last entry of an
+/// operand carries.
+#[test]
+fn the_last_of_three_handles_rebinds_every_result() {
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        let [field, second, last] = [Ordinary, Prepare, Prohibit].map(make);
+        let c = field.element(6);
+        for n in [3, 63, 64, 65] {
+            let (a, b) = operands(&field, &field, n, None);
+            let uniform = operations(&a, &b, &c);
+            let rebound = |v: &Vector| {
+                let mut v = v.as_slice().to_vec();
+                v[1] = second.element(v[1].value());
+                v[n - 1] = last.element(v[n - 1].value());
+                Vector::from(v)
+            };
+            take_table_observations();
+            let mixed = operations(&rebound(&a), &b, &c);
+            assert_eq!(take_table_observations(), Default::default(), "{n}");
+            check_strictest(&mixed, &uniform, &format!("{n} left"));
+            let mixed = operations(&a, &rebound(&b), &c);
+            check_strictest(&mixed, &uniform, &format!("{n} right"));
+        }
+    }
+}
+
+/// The portable product sum returns the strictest handle, first on ties. A
+/// scalar request reaches it on every host.
+#[test]
+fn portable_dot_products_resolve_every_entry() {
+    // The last degree has no one-word modulus and sums reduced products.
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b), (64, 0b11011)] {
+        let make = |policy| {
+            Gf2mField::from_modulus_repr(degree, modulus)
+                .with_resources(policy)
+                .with_scalar_dispatch(true)
+        };
+        for (policy, other) in [
+            (Ordinary, Prohibit),
+            (Prepare, Ordinary),
+            (Prepare, Prohibit),
+            (Prohibit, Prepare),
+            (Ordinary, Ordinary),
+        ] {
+            let (field, other) = (make(policy), make(other));
+            let resolved = policy.meet(other.resource_policy()) == policy;
+            let winner = if resolved { &field } else { &other };
+            for n in [2, 63, 64, 65] {
+                let (a, b) = operands(&field, &field, n, None);
+                let expected = a.dot_product(&b);
+                // Index zero supplies the first handle of the resolution.
+                for place in places(n).filter(|&place| place != 0) {
+                    let (a, b) = operands(&field, &other, n, Some(place));
+                    for sum in [
+                        a.simd_dot_product(&b),
+                        Gf2mElement::portable_dot_product(a.as_slice(), b.as_slice()),
+                    ] {
+                        let at = format!("{degree} {policy:?} {n} {place}");
+                        assert_eq!(sum, expected, "{at}");
+                        assert!(same(&sum, &winner.zero()), "{at}: handle");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn distinct_handles_of_one_policy_are_not_rebound() {
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+        for policy in [Ordinary, Prepare, Prohibit] {
+            let make = || Gf2mField::new(degree, modulus).with_resources(policy);
+            let (field, other) = (make(), make());
+            let c = field.element(6);
+            for n in LENGTHS {
+                let (a, b) = operands(&field, &field, n, None);
+                let uniform = operations(&a, &b, &c);
+                for place in places(n) {
+                    let (a, b) = operands(&field, &other, n, Some(place));
+                    let mixed = operations(&a, &b, &c);
+                    for ((name, _, got), (_, _, expected)) in mixed.iter().zip(&uniform) {
+                        assert_eq!(got, expected, "{name} {n} {place}");
+                        // Each result keeps the handle of its first term.
+                        // Horner's rule starts from the leading coefficient.
+                        let first = if *name == "poly eval" { n - 1 } else { 0 };
+                        for (v, left) in got.iter().zip(&a.as_slice()[first..]) {
+                            assert!(same(v, left), "{name} {n} {place}: handle");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The second operand comes whole from another handle of the field.
+#[test]
+fn operands_of_two_handles_resolve_as_one_field() {
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        for policy in [Ordinary, Prepare, Prohibit] {
+            for other in [Ordinary, Prepare, Prohibit] {
+                let (left, right) = (make(policy), make(other));
+                let winner = if policy.meet(other) == policy {
+                    &left
+                } else {
+                    &right
+                }
+                .zero();
+                let c = left.element(6);
+                for n in [1, 4, 63, 64, 65, 300] {
+                    let entry = |i: usize| (i % 250 + 1) as u64;
+                    let vector = |f: &Gf2mField, shift: usize| -> Vector {
+                        (0..n).map(|i| f.element(entry(i + shift))).collect()
+                    };
+                    let (a, b) = (vector(&left, 0), vector(&right, 100));
+                    let expected = operations(&a, &vector(&left, 100), &c);
+                    take_table_observations();
+                    let mixed = operations(&a, &b, &c);
+                    let counts = take_table_observations();
+                    if policy == Prohibit {
+                        assert_eq!(counts, Default::default(), "{n}");
+                    }
+                    for ((name, _, got), (_, _, expected)) in mixed.iter().zip(&expected) {
+                        assert_eq!(got, expected, "{name} {n}");
+                        // `scale` and `poly eval` read only the first operand.
+                        let only_left = matches!(*name, "scale" | "poly eval");
+                        let handle = if only_left { &c } else { &winner };
+                        assert!(got.iter().all(|v| same(v, handle)), "{name} {n}: handle");
+                    }
+                    // The scalar as the operand of the other handle.
+                    let scaled = a.scale(&right.element(6));
+                    assert_eq!(scaled, a.scale(&c));
+                    assert!(scaled.iter().all(|v| same(v, &winner)), "scale {n}: handle");
+                }
+            }
+        }
+    }
+}
+
+/// Operands of one policy need no second kernel run, whether their handles
+/// differ between the operands or within one.
+#[test]
+fn equal_policies_run_each_product_sum_once() {
+    use crate::gf2m::WORD_DOT_RUNS;
+
+    let [field, other] = [(); 2].map(|()| Gf2mField::new(16, 0x1100b));
+    for n in LENGTHS {
+        let whole = (0..n).map(|i| other.element(i as u64 + 1)).collect();
+        let first = operands(&field, &field, n, None).0;
+        for (a, b) in [
+            (first, whole),
+            operands(&field, &other, n, Some(n - 1)),
+            operands(&field, &other, n, Some(2 * n - 1)),
+        ] {
+            let row = FieldMatrix::from_row_major(1, n, a.clone());
+            let sparse = SparseFieldMatrix::from_dense(&row);
+            let runs = |run: &dyn Fn()| {
+                WORD_DOT_RUNS.set(0);
+                run();
+                WORD_DOT_RUNS.get()
+            };
+            assert_eq!(runs(&|| drop(a.dot_product(&b))), 1, "dot {n}");
+            assert_eq!(runs(&|| drop(row.matvec(&b))), 1, "matvec {n}");
+            assert_eq!(runs(&|| drop(sparse.matvec(&b))), 1, "spmv {n}");
+            let rhs = two_columns(&b);
+            assert_eq!(runs(&|| drop(sparse.matmat(&rhs))), 1, "spmm {n}");
+            // The batch kernel, where the host has one, is not counted.
+            assert!(runs(&|| drop(a.simd_dot_product(&b))) <= 1, "simd {n}");
+        }
+    }
+}
+
+#[test]
+fn empty_operands_need_no_witness() {
+    let field = Gf2mField::gf256();
+    let empty = FieldVec::from(Vec::new());
+    for (name, _, got) in operations(&empty, &empty, &field.one()) {
+        assert!(got.is_empty(), "{name}");
+    }
+}
+
+/// Whether `run` panics as a scalar operation on two fields does.
+fn rejects(run: &dyn Fn()) -> bool {
+    let Err(payload) = catch_unwind(AssertUnwindSafe(run)) else {
+        return false;
+    };
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    assert!(message.unwrap().contains("different fields"), "{message:?}");
+    true
+}
+
+/// Policies of the common and of the foreign field.
+const FOREIGN_POLICIES: [(ResourcePolicy, ResourcePolicy); 5] = [
+    (Ordinary, Ordinary),
+    (Prepare, Prepare),
+    (Prohibit, Prohibit),
+    (Ordinary, Prohibit),
+    (Prohibit, Ordinary),
+];
+
+/// An operand of another field panics as a scalar operation on it does, with
+/// equal policies as with differing ones.
+#[test]
+fn a_foreign_entry_reaches_the_arithmetic() {
+    for (policy, other) in FOREIGN_POLICIES {
+        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let second = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let strict = second.clone().with_resources(Prohibit);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        let c = field.element(6);
+        let check = |a: &Vector, b: &Vector, in_first: bool, at: &str| {
+            let n = a.len();
+            let row = |v: &Vector| FieldMatrix::from_row_major(1, n, v.clone());
+            let column = |v: &Vector| FieldMatrix::from_row_major(n, 1, v.clone());
+            let sparse = |m: FieldMatrix<Gf2mElement>| SparseFieldMatrix::from_dense(&m);
+            let poly = |v: &Vector| FieldPoly::new(v.as_slice().to_vec());
+            let both = || {
+                let rows = [a, b].map(|v| v.as_slice().to_vec()).concat();
+                FieldMatrix::from_row_major(2, n, rows.into())
+            };
+            let cases: [(&str, &dyn Fn()); 24] = [
+                ("simd dot", &|| drop(a.simd_dot_product(b))),
+                ("dot", &|| drop(a.dot_product(b))),
+                ("add", &|| drop(a.add_vec(b))),
+                ("sub", &|| drop(a.sub_vec(b))),
+                ("mul", &|| drop(a.mul_vec(b))),
+                ("axpy", &|| a.clone().axpy(&c, b)),
+                ("matvec", &|| drop(row(a).matvec(b))),
+                ("transposed matvec", &|| drop(column(a).matvec_transpose(b))),
+                ("matrix +", &|| {
+                    (&row(a) + &row(b)).evaluate_into(&mut row(a))
+                }),
+                ("eager matrix +", &|| drop(row(a) + row(b))),
+                ("matrix -", &|| drop(&row(a) - &row(b))),
+                ("matrix +=", &|| row(a).add_assign(&row(b))),
+                ("matrix -=", &|| row(a).sub_assign(&row(b))),
+                ("sparse matvec", &|| drop(sparse(row(a)).matvec(b))),
+                ("sparse transposed matvec", &|| {
+                    drop(sparse(column(a)).matvec_transpose(b))
+                }),
+                ("sparse matmat", &|| {
+                    drop(sparse(row(a)).matmat(&two_columns(b)))
+                }),
+                ("sparse matmul", &|| {
+                    drop(sparse(row(a)).matmul(&sparse(column(b))))
+                }),
+                ("poly +", &|| drop(&poly(a) + &poly(b))),
+                ("poly -", &|| drop(&poly(a) - &poly(b))),
+                ("poly *", &|| drop(&poly(a) * &poly(b))),
+                ("poly +=", &|| poly(a).add_assign(&poly(b))),
+                ("poly -=", &|| poly(a).sub_assign(&poly(b))),
+                ("axpy_row down", &|| both().axpy_row(1, 0, c.clone())),
+                ("axpy_row up", &|| both().axpy_row(0, 1, c.clone())),
+            ];
+            for (name, run) in cases {
+                assert!(rejects(run), "{name} {policy:?} {other:?} {at}");
+            }
+            // Operations on the first operand and a factor.
+            let scales: [(&str, &dyn Fn()); 6] = [
+                ("scale", &|| drop(a.scale(&c))),
+                ("matrix *=", &|| row(a).mul_assign(c.clone())),
+                ("matrix *= one", &|| row(a).mul_assign(field.one())),
+                ("scale_row", &|| row(a).scale_row(0, c.clone())),
+                ("axpy_row in place", &|| row(a).axpy_row(0, 0, c.clone())),
+                ("poly scale", &|| poly(a).scale(&c)),
+            ];
+            for (name, run) in scales {
+                assert_eq!(rejects(run), in_first, "{name} {policy:?} {at}");
+            }
+        };
+        for n in LENGTHS {
+            // The second operand shares the first one's handle, or has its own
+            // of the same or a stricter policy.
+            for right in [&field, &second, &strict] {
+                for place in places(n) {
+                    let entry = |i: usize| {
+                        let home = if i < n { &field } else { right };
+                        let handle = if i == place { &foreign } else { home };
+                        handle.element((i % n + 1 + 100 * (i / n)) as u64)
+                    };
+                    let (a, b) = ((0..n).map(entry).collect(), (n..2 * n).map(entry).collect());
+                    check(&a, &b, place < n, &format!("{n} {place}"));
+                }
+            }
+            let (a, b) = operands(&field, &field, n, None);
+            check(
+                &a,
+                &operands(&foreign, &foreign, n, None).1,
+                false,
+                &format!("{n} whole"),
+            );
+            let c = foreign.element(6);
+            assert!(rejects(&|| drop(a.scale(&c))), "foreign factor {n}");
+            assert!(rejects(&|| a.clone().axpy(&c, &b)), "foreign factor {n}");
+        }
+    }
+}
+
+/// Both update forms panic on a scalar factor of another field, whatever the
+/// values of the two factors, on every route.
+#[test]
+fn a_foreign_scalar_factor_stops_the_update_forms() {
+    use crate::field::matrix::{
+        gemm_axpy_into_view_diag_with_panel_threshold, gemm_axpy_into_view_with_panel_threshold,
+        UnitDiag::{Implicit, Stored},
+    };
+    use crate::field::panel_gemm::PanelThreshold::{Generic, Structural};
+    use crate::gfp::Fp;
+    use crate::gfpn::QuotientField;
+
+    fn check<F: FiniteField>(own: &dyn Fn(u64) -> F, foreign: &dyn Fn(u64) -> F, minus_one: u64) {
+        let values = [0, 1, minus_one, 5];
+        for n in [1, 2, 8, 9, 16, 17, 33] {
+            let matrix = |salt: usize| {
+                let entries = (0..n * n).map(|i| own(((i * 7 + salt) % 13) as u64));
+                FieldMatrix::from_row_major(n, n, entries.collect())
+            };
+            let (a, b, c) = (matrix(1), matrix(2), matrix(3));
+            let rejects = |alpha: &F, beta: &F, threshold, diagonals: Option<[_; 2]>| {
+                let mut out = c.clone();
+                let run = || {
+                    let (alpha, beta) = (alpha.clone(), beta.clone());
+                    let out = out.submat_mut(.., ..);
+                    if let Some([left, right]) = diagonals {
+                        gemm_axpy_into_view_diag_with_panel_threshold(
+                            left, alpha, &a, right, &b, beta, out, threshold,
+                        );
+                    } else {
+                        let (a, b) = (a.submat(.., ..), b.submat(.., ..));
+                        gemm_axpy_into_view_with_panel_threshold(
+                            alpha, &a, &b, beta, out, threshold,
+                        );
+                    }
+                };
+                catch_unwind(AssertUnwindSafe(run)).is_err()
+            };
+            for (x, y) in values.iter().flat_map(|&x| values.map(|y| (x, y))) {
+                for threshold in [Structural, Generic] {
+                    for diagonals in [None, Some([Stored; 2]), Some([Implicit; 2])] {
+                        let at = format!("order {n}, {x} {y}, {threshold:?} {diagonals:?}");
+                        let run = |alpha, beta| rejects(&alpha, &beta, threshold, diagonals);
+                        assert!(!run(own(x), own(y)), "{at}: own factors");
+                        assert!(run(foreign(x), foreign(y)), "{at}: foreign factors");
+                        assert!(run(foreign(x), own(y)), "{at}: foreign alpha");
+                        assert!(run(own(x), foreign(y)), "{at}: foreign beta");
+                    }
+                }
+            }
+        }
+    }
+
+    for (policy, other) in FOREIGN_POLICIES {
+        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        check(&|v| field.element(v), &|v| foreign.element(v), 1);
+    }
+    for (degree, own, foreign) in [(4, 0b10011, 0b11001), (16, 0x1100b, 0x1002d)] {
+        let [own, foreign] = [own, foreign].map(|modulus| Gf2mField::new(degree, modulus));
+        check(&|v| own.element(v), &|v| foreign.element(v), 1);
+    }
+    let [own, foreign] = [2, 5].map(|constant| {
+        let modulus = [constant, 0, 1].map(Fp::<13>::new).to_vec();
+        QuotientField::new(Fp::<13>::new(0), FieldPoly::new(modulus)).unwrap()
+    });
+    check(
+        &|v| own.element(vec![Fp::new(v)]).unwrap(),
+        &|v| foreign.element(vec![Fp::new(v)]).unwrap(),
+        12,
+    );
+}
+
+type Writer = fn([&mut FieldMatrix<Gf2mElement>; 3]);
+
+/// Every matrix form that writes into caller storage panics on a foreign entry
+/// it reads, so none returns with a partially written destination.
+#[test]
+fn a_foreign_entry_stops_every_write_into_caller_storage() {
+    use crate::field::batch_ops::{
+        batch_inverse_in_place, batch_inverse_skip_zeros_in_place, batch_inverse_with_scratch,
+    };
+    use crate::field::matrix::{
+        gemm_axpy_into_view_diag_with_panel_threshold, gemm_axpy_into_view_with_panel_threshold,
+        gemm_into_view_with_panel_threshold, MatView, MatViewMut, UnitDiag,
+    };
+    use crate::field::panel_gemm::PanelThreshold::Structural;
+    use crate::field::triangular::*;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Read {
+        None,
+        Full,
+        Upper,
+        Lower,
+        StrictLower,
+    }
+    use Read::{Full, Lower, StrictLower, Upper};
+    impl Read {
+        fn covers(self, i: usize, j: usize) -> bool {
+            match self {
+                Self::None => false,
+                Full => true,
+                Upper => i <= j,
+                Lower => i >= j,
+                StrictLower => i > j,
+            }
+        }
+    }
+    fn views<R>(
+        [a, _, out]: [&mut FieldMatrix<Gf2mElement>; 3],
+        run: impl Fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>) -> R,
+    ) -> R {
+        run(a.submat(.., ..), out.submat_mut(.., ..))
+    }
+    fn update(
+        diagonals: [UnitDiag; 2],
+        [a, b, out]: [&mut FieldMatrix<Gf2mElement>; 3],
+        beta: u64,
+    ) {
+        let scalar = |v| a.get(1, 0).zero_like().with_raw_value(v);
+        gemm_axpy_into_view_diag_with_panel_threshold(
+            diagonals[0],
+            scalar(6),
+            &*a,
+            diagonals[1],
+            &*b,
+            scalar(beta),
+            out.submat_mut(.., ..),
+            Structural,
+        );
+    }
+    use UnitDiag::{Implicit, Stored};
+
+    // Each writer with the cells of `a`, `b` and the destination it reads.
+    let writers: [(&str, [Read; 3], Writer); 20] = [
+        ("trsm_upper", [Upper, Read::None, Full], |m| {
+            views(m, trsm_upper)
+        }),
+        ("trsm_lower", [Lower, Read::None, Full], |m| {
+            views(m, trsm_lower)
+        }),
+        ("trsm_upper_blocked", [Upper, Read::None, Full], |m| {
+            views(m, |a, b| trsm_upper_blocked(a, b, 4))
+        }),
+        ("trsm_lower_blocked", [Lower, Read::None, Full], |m| {
+            views(m, |a, b| trsm_lower_blocked(a, b, 4))
+        }),
+        ("trmm_upper", [Upper, Read::None, Full], |m| {
+            views(m, trmm_upper)
+        }),
+        ("trmm_lower", [Lower, Read::None, Full], |m| {
+            views(m, trmm_lower)
+        }),
+        ("trtri_upper", [Read::None, Read::None, Upper], |m| {
+            views(m, |_, a| trtri_upper(a))
+        }),
+        ("trtri_lower", [Read::None, Read::None, Lower], |m| {
+            views(m, |_, a| trtri_lower(a))
+        }),
+        ("trtrm", [Upper, Read::None, StrictLower], |m| {
+            views(m, |u, l| trtrm(l, u))
+        }),
+        (
+            "product into view",
+            [Full, Full, Read::None],
+            |[a, b, out]| {
+                gemm_into_view_with_panel_threshold(&*a, &*b, out.submat_mut(.., ..), Structural)
+            },
+        ),
+        ("update of view", [Full; 3], |[a, b, out]| {
+            let c = a.get(1, 0).with_raw_value(6);
+            let (a, b) = (a.submat(.., ..), b.submat(.., ..));
+            let out = out.submat_mut(.., ..);
+            gemm_axpy_into_view_with_panel_threshold(c.clone(), &a, &b, c, out, Structural)
+        }),
+        ("diagonal update", [Full; 3], |m| update([Stored; 2], m, 6)),
+        ("unit left update", [StrictLower, Full, Full], |m| {
+            update([Implicit, Stored], m, 6)
+        }),
+        ("unit right update", [Full, StrictLower, Full], |m| {
+            update([Stored, Implicit], m, 6)
+        }),
+        ("overwriting update", [Full, Full, Read::None], |m| {
+            update([Stored; 2], m, 0)
+        }),
+        (
+            "product evaluate_into",
+            [Full, Full, Read::None],
+            |[a, b, out]| (&*a * &*b).evaluate_into(out),
+        ),
+        (
+            "scaled evaluate_into",
+            [Full, Read::None, Read::None],
+            |[a, _, out]| (&*a * a.get(1, 0).with_raw_value(6)).evaluate_into(out),
+        ),
+        (
+            "batch_inverse_in_place",
+            [Read::None, Read::None, Full],
+            |[_, _, out]| batch_inverse_in_place(out.as_data_mut_slice()).unwrap(),
+        ),
+        (
+            "batch_inverse_with_scratch",
+            [Full, Read::None, Read::None],
+            |[a, b, out]| {
+                let (out, scratch) = (out.as_data_mut_slice(), b.as_data_mut_slice());
+                batch_inverse_with_scratch(a.as_data_slice(), out, scratch).unwrap()
+            },
+        ),
+        (
+            "batch_inverse_skip_zeros_in_place",
+            [Read::None, Read::None, Full],
+            |[_, _, out]| batch_inverse_skip_zeros_in_place(out.as_data_mut_slice()),
+        ),
+    ];
+    for (policy, other) in FOREIGN_POLICIES {
+        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        // Below and above the triangular base case and the packed products.
+        for n in [2, 9, 17] {
+            let make = |salt: usize| {
+                let entry = |i| field.element((i * 7 % 250 + salt) as u64);
+                FieldMatrix::from_row_major(n, n, (0..n * n).map(entry).collect())
+            };
+            for (name, read, run) in &writers {
+                for (operand, read) in read.iter().enumerate() {
+                    for (i, j) in [
+                        (0, 0),
+                        (n / 2, n / 2),
+                        (n - 1, n - 1),
+                        (0, n - 1),
+                        (n - 1, 0),
+                    ] {
+                        // Units reach the arithmetic without a multiplication.
+                        for value in [1, 6] {
+                            let run = || {
+                                let mut m = [make(1), make(2), make(3)];
+                                m[operand].set(i, j, foreign.element(value));
+                                run(m.each_mut());
+                            };
+                            let at = format!("{name} {policy:?} {other:?} {n} {operand} {i} {j}");
+                            // A write-only or skipped foreign cell is no error.
+                            if read.covers(i, j) {
+                                assert!(rejects(&run), "{at} {value}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A zero ends a batch inversion before the arithmetic that rejects a foreign
+/// entry, and the skipping form ignores the field of a zero.
+#[test]
+fn a_zero_precedes_the_field_check_of_batch_inversion() {
+    use crate::field::batch_ops::{
+        batch_inverse, batch_inverse_in_place, batch_inverse_skip_zeros_in_place,
+        batch_inverse_with_scratch,
+    };
+
+    for (policy, other) in FOREIGN_POLICIES {
+        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        let input = [field.element(6), field.zero(), foreign.one()];
+        let [mut output, mut scratch] = [(); 2].map(|()| input.clone());
+        assert_eq!(batch_inverse(&input), None);
+        assert_eq!(
+            batch_inverse_with_scratch(&input, &mut output, &mut scratch),
+            None
+        );
+        let mut unchanged = input.clone();
+        assert_eq!(batch_inverse_in_place(&mut unchanged), None);
+        assert_eq!(unchanged, input);
+
+        let input = [field.element(6), foreign.zero()];
+        let skipping = || batch_inverse_skip_zeros_in_place(&mut input.clone());
+        assert!(!rejects(&skipping), "{policy:?} {other:?}");
+    }
+}
+
+/// Dense product sums run on the lane of the resolved handle, so a scalar
+/// request holds on uniform and winning handles and lapses on a losing one.
+#[test]
+fn dense_product_sums_take_the_lane_of_the_resolved_handle() {
+    use crate::gf2m::{take_last_word_dot_lane as take_lane, WordDotLane::Portable};
+
+    let plain = Gf2mField::new(31, 1 << 31 | 0b1001).with_resources(Prepare);
+    let forced = plain.clone().with_scalar_dispatch(true);
+    let strict = plain.clone().with_resources(Prohibit);
+    let strict_forced = strict.clone().with_scalar_dispatch(true);
+    let vector = |f: &Gf2mField| Vector::from(vec![f.element(3), f.element(5)]);
+    let run = |a: &Gf2mField, b: &Gf2mField, winner: &Gf2mField| {
+        let (a, b) = (vector(a), vector(b));
+        let row = FieldMatrix::from_row_major(1, 2, a.clone());
+        let check = |v: &Gf2mElement| {
+            assert_eq!(v.value(), 20);
+            assert!(same(v, &winner.zero()));
+            take_lane().expect("the one-word route was not taken")
+        };
+        take_lane();
+        let lane = check(&a.dot_product(&b));
+        assert_eq!(check(row.matvec(&b).get(0)), lane);
+        lane
+    };
+    let host = run(&plain, &plain, &plain);
+    assert_eq!(run(&forced, &forced, &forced), Portable);
+    for (a, b) in [(&plain, &strict_forced), (&strict_forced, &plain)] {
+        assert_eq!(run(a, b, &strict_forced), Portable);
+    }
+    for (a, b) in [(&forced, &strict), (&strict, &forced)] {
+        assert_eq!(run(a, b, &strict), host);
+    }
+}
+
+#[test]
+fn owned_and_borrowed_scalar_forms_resolve_alike() {
+    /// The three ownership forms of `*`, `+` and `-`, in that order.
+    fn forms(a: &Gf2mElement, b: &Gf2mElement) -> Vec<Box<dyn Fn() -> Gf2mElement>> {
+        macro_rules! forms {
+            ($($op:tt)*) => {
+                vec![$(
+                    { let (a, b) = (a.clone(), b.clone()); Box::new(move || &a $op &b) as Box<_> },
+                    { let (a, b) = (a.clone(), b.clone()); Box::new(move || a.clone() $op &b) },
+                    { let (a, b) = (a.clone(), b.clone()); Box::new(move || a.clone() $op b.clone()) },
+                )*]
+            };
+        }
+        forms!(* + -)
+    }
+
+    let policies = [Ordinary, Prepare, Prohibit];
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        let foreign = Gf2mField::new(degree, if degree == 8 { 0x12b } else { 0x1002d });
+        for policy in policies {
+            let left = make(policy);
+            let rights = policies.map(make);
+            for right in rights.iter().chain([&left]) {
+                for (x, y) in [(6, 45), (0, 45), (6, 0)] {
+                    let (a, b) = (left.element(x), right.element(y));
+                    let expected = [&a * &left.element(y), left.element(x ^ y)];
+                    let winner = if policy.meet(b.resource_policy()) == policy {
+                        &a
+                    } else {
+                        &b
+                    };
+                    for (i, form) in forms(&a, &b).iter().enumerate() {
+                        let got = form();
+                        assert_eq!(got, expected[usize::from(i >= 3)], "form {i}");
+                        assert!(same(&got, winner), "form {i}: handle");
+                    }
+                }
+            }
+            let (own, other) = (left.element(6), foreign.element(6));
+            for (a, b) in [(&own, &other), (&other, &own)] {
+                for (i, form) in forms(a, b).iter().enumerate() {
+                    assert!(catch_unwind(AssertUnwindSafe(form)).is_err(), "form {i}");
+                }
+            }
+        }
+    }
+}

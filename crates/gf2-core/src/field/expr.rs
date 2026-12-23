@@ -5,11 +5,13 @@
 
 use std::cell::Cell;
 use std::ops::{Add, AddAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+use std::slice::from_ref;
 
 use crate::field::matrix::{
     gemm_column_tiles, gemm_tiles, try_whole_gemm, FieldMatrix, GemmTileSite, ObservationPolicy,
     RecordObservations, Transposed,
 };
+use crate::field::resources::{mixed_slices, rebind_all, resolved_get, PolicyWitness};
 use crate::field::vec::{dot_product_slices, scale_slice};
 use crate::field::{ConstField, FieldVec, FiniteField};
 use crate::matrix_like::MatrixLike;
@@ -122,101 +124,60 @@ pub fn reset_kernel_counts() {
 ///
 /// `evaluate_into` overwrites `out`. Implementors must assert
 /// `out.shape() == self.shape()`.
+///
+/// For runtime fields the built-in expressions visit all participating
+/// leaves before arithmetic, including scalar factors, in written order
+/// (see [`MatrixLike::visit_leaves`]). This linear scan selects the most
+/// restrictive handle, the first one on ties, when policies differ. Equal
+/// policies leave the operand that supplies each result handle
+/// [unspecified](crate::field::resources::ResourcePolicy). A mixed product can
+/// also use linear temporary storage for its operands. Overwritten entries of
+/// `out` do not participate. For a product with no inputs, `out` supplies
+/// the zero witness.
 pub trait Evaluate<F: FiniteField> {
     /// Consumes the expression and writes its value into `out`.
     ///
     /// # Panics
     ///
     /// Panics if `out.shape() != self.shape()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn evaluate_into(self, out: &mut FieldMatrix<F>);
 
     /// Logical shape of the expression, in rows × cols.
     fn shape(&self) -> (usize, usize);
 }
 
-/// Kernel `out <- A`. Overwrites.
-fn copy_into<F: FiniteField, LA: MatrixLike<F>>(a: &LA, out: &mut FieldMatrix<F>) {
-    bump(&KC_COPY);
-    assert_eq!(
-        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-        a.shape(),
-        "copy_into: shape mismatch ({}×{} -> {}×{})",
-        a.rows(),
-        a.cols(),
-        <FieldMatrix<F> as MatrixLike<F>>::rows(out),
-        <FieldMatrix<F> as MatrixLike<F>>::cols(out),
-    );
-    for r in 0..a.rows() {
-        for c in 0..a.cols() {
-            out.set(r, c, a.get(r, c));
-        }
-    }
-}
-
-/// Kernel `out <- -A`. Overwrites.
-fn neg_into<F: FiniteField, LA: MatrixLike<F>>(a: &LA, out: &mut FieldMatrix<F>) {
-    bump(&KC_NEG);
-    assert_eq!(
-        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-        a.shape(),
-        "neg_into: shape mismatch ({}×{} -> {}×{})",
-        a.rows(),
-        a.cols(),
-        <FieldMatrix<F> as MatrixLike<F>>::rows(out),
-        <FieldMatrix<F> as MatrixLike<F>>::cols(out),
-    );
-    for r in 0..a.rows() {
-        for c in 0..a.cols() {
-            out.set(r, c, -a.get(r, c));
-        }
-    }
-}
-
-/// Kernel `out <- α · A`. Overwrites.
-fn scale_into<F: FiniteField, LA: MatrixLike<F>>(alpha: F, a: &LA, out: &mut FieldMatrix<F>) {
-    bump(&KC_SCALE);
-    assert_eq!(
-        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-        a.shape(),
-        "scale_into: shape mismatch ({}×{} -> {}×{})",
-        a.rows(),
-        a.cols(),
-        <FieldMatrix<F> as MatrixLike<F>>::rows(out),
-        <FieldMatrix<F> as MatrixLike<F>>::cols(out),
-    );
-    for r in 0..a.rows() {
-        for c in 0..a.cols() {
-            out.set(r, c, alpha.clone() * a.get(r, c));
-        }
-    }
-}
-
-/// Kernel `out <- α · A + β · B` in a single pass. Overwrites.
-fn axpy_linear<F, LA, LB>(alpha: F, a: &LA, beta: F, b: &LB, out: &mut FieldMatrix<F>)
-where
-    F: FiniteField,
-    LA: MatrixLike<F>,
-    LB: MatrixLike<F>,
-{
-    bump(&KC_AXPY);
-    assert_eq!(
-        a.shape(),
-        b.shape(),
-        "axpy_linear: operand shape mismatch ({}×{} vs {}×{})",
-        a.rows(),
-        a.cols(),
-        b.rows(),
-        b.cols()
-    );
-    assert_eq!(
-        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-        a.shape(),
-        "axpy_linear: output shape mismatch"
-    );
-    for r in 0..a.rows() {
-        for c in 0..a.cols() {
-            let v = alpha.clone() * a.get(r, c) + beta.clone() * b.get(r, c);
-            out.set(r, c, v);
+fn evaluate_entries<F: FiniteField, E: MatrixLike<F>>(
+    expr: &E,
+    out: &mut FieldMatrix<F>,
+    shape_error: &str,
+    check_common_field: bool,
+) {
+    assert_eq!(out.shape(), expr.shape(), "{shape_error}");
+    let mut policy = PolicyWitness::new();
+    policy.observe_matrix(expr);
+    // Unscaled sums use one common field even when each entry's inputs
+    // are pairwise compatible. Keep the cross-entry compatibility check.
+    let one = if check_common_field {
+        policy.winner().map(FiniteField::one_like)
+    } else {
+        None
+    };
+    let witness = policy.mixed();
+    for r in 0..expr.rows() {
+        for c in 0..expr.cols() {
+            let value = resolved_get(expr, r, c, witness.as_ref());
+            out.set(
+                r,
+                c,
+                match &one {
+                    // The entry comes first so that it keeps its handle on ties.
+                    Some(one) => value * one.clone(),
+                    None => value,
+                },
+            );
         }
     }
 }
@@ -229,40 +190,135 @@ fn fill_zero<F: FiniteField>(out: &mut FieldMatrix<F>) {
     out.as_data_mut_slice().fill(zero);
 }
 
-/// Kernel `out <- A · B` over generic `MatrixLike` operands;
-/// [`gemm_concrete`] handles concrete ones.
-fn gemm_matrixlike<F, LA, LB>(a: &LA, b: &LB, out: &mut FieldMatrix<F>)
-where
-    F: FiniteField,
-    LA: MatrixLike<F>,
-    LB: MatrixLike<F>,
-{
-    bump(&KC_GEMM);
-    let (m, k1) = a.shape();
-    let (k2, n) = b.shape();
+/// Written position of a fused addend relative to its product, as a type so
+/// that the cell loops carry no order branch.
+trait Written: Copy {
+    const ADDEND_FIRST: bool;
+
+    /// Adds `addend` to a product cell in written order, whose first term
+    /// supplies the handle on a policy tie. Compile-time carriers have no
+    /// handle and use one order.
+    #[inline(always)]
+    fn add_to<F: FiniteField>(self, cell: &mut F, addend: F) {
+        if Self::ADDEND_FIRST && F::zero_hint().is_none() {
+            let product = std::mem::replace(cell, addend);
+            *cell += product;
+        } else {
+            *cell += addend;
+        }
+    }
+}
+
+/// `A · B + C`.
+#[derive(Clone, Copy)]
+struct ProductFirst;
+impl Written for ProductFirst {
+    const ADDEND_FIRST: bool = false;
+}
+
+/// `C + A · B`.
+#[derive(Clone, Copy)]
+struct AddendFirst;
+impl Written for AddendFirst {
+    const ADDEND_FIRST: bool = true;
+}
+
+/// Scan the complete product, including any addend, in written order before
+/// reading even the first value of a proxy. The addend can itself be a
+/// scaled expression.
+fn product_witness<F: FiniteField, W: Written>(
+    alpha: Option<&F>,
+    a: &impl MatrixLike<F>,
+    b: &impl MatrixLike<F>,
+    addend: Option<&impl MatrixLike<F>>,
+    _order: W,
+) -> Option<F> {
+    if F::zero_hint().is_some() {
+        return None;
+    }
+    let mut policy = PolicyWitness::new();
+    match addend {
+        Some(c) if W::ADDEND_FIRST => policy.observe_matrix(c),
+        _ => {}
+    }
+    if let Some(alpha) = alpha {
+        policy.push::<F>(alpha.clone());
+    }
+    policy.observe_matrix(a);
+    policy.observe_matrix(b);
+    match addend {
+        Some(c) if !W::ADDEND_FIRST => policy.observe_matrix(c),
+        _ => {}
+    }
+    policy.mixed()
+}
+
+fn gemm_matrixlike<F: FiniteField>(
+    transposed: bool,
+    alpha: Option<F>,
+    a: &impl MatrixLike<F>,
+    b: &impl MatrixLike<F>,
+    addend: Option<&impl MatrixLike<F>>,
+    order: impl Written,
+    out: &mut FieldMatrix<F>,
+) {
+    let (m, k) = if transposed {
+        (a.cols(), a.rows())
+    } else {
+        a.shape()
+    };
+    let n = b.cols();
+    assert_eq!(k, b.rows(), "gemm_matrixlike: inner dimensions must match");
     assert_eq!(
-        k1, k2,
-        "gemm_matrixlike: inner dimensions must match ({} vs {})",
-        k1, k2
-    );
-    assert_eq!(
-        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
+        out.shape(),
         (m, n),
         "gemm_matrixlike: output shape mismatch"
     );
+    if let Some(c) = addend {
+        assert_eq!(c.shape(), (m, n), "gemm_matrixlike: addend shape mismatch");
+    }
     if m == 0 || n == 0 {
         return;
     }
-    if k1 == 0 {
-        fill_zero(out);
+    if k == 0 {
+        if let Some(c) = addend {
+            evaluate_entries(c, out, "gemm_matrixlike: output shape mismatch", true);
+        } else {
+            fill_zero(out);
+        }
         return;
     }
-    let zero = a.get(0, 0).zero_like();
+    let witness = product_witness(alpha.as_ref(), a, b, addend, order);
+    // Materialise mixed operands once, outside the dot products.
+    let rebound = witness.as_ref().map(|w| {
+        (
+            FieldMatrix::materialise_resolved(a, Some(w)),
+            FieldMatrix::materialise_resolved(b, Some(w)),
+        )
+    });
+    let alpha = alpha.map(|x| match &witness {
+        Some(w) => x.rebind_like(w),
+        None => x,
+    });
+    let entry = |i, t, j| {
+        let (r, c) = if transposed { (t, i) } else { (i, t) };
+        if let Some((a, b)) = &rebound {
+            MatrixLike::get(a, r, c) * MatrixLike::get(b, t, j)
+        } else {
+            resolved_get(a, r, c, None) * resolved_get(b, t, j, None)
+        }
+    };
     for i in 0..m {
         for j in 0..n {
-            let mut acc = zero.zero_like();
-            for t in 0..k1 {
-                acc += a.get(i, t) * b.get(t, j);
+            let mut acc = entry(i, 0, j);
+            for t in 1..k {
+                acc += entry(i, t, j);
+            }
+            if let Some(alpha) = &alpha {
+                acc = alpha.clone() * acc;
+            }
+            if let Some(c) = addend {
+                order.add_to(&mut acc, resolved_get(c, i, j, witness.as_ref()));
             }
             out.set(i, j, acc);
         }
@@ -307,12 +363,12 @@ fn gemm_concrete<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>, out: &m
     }
 }
 
-/// Kernel `out <- A · B + β · C`. Overwrites.
+/// Kernel `out <- A · B + C`, where `C` can include a scalar factor.
 fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
-    beta: F,
     c: &LC,
+    order: impl Written,
     out: &mut FieldMatrix<F>,
 ) {
     bump(&KC_GEMM_BETA);
@@ -347,19 +403,28 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
         return;
     }
     if k == 0 {
-        // Zero inner dim: A·B is the zero matrix, so out <- β·C.
-        for r in 0..m {
-            for col in 0..n {
-                out.set(r, col, beta.clone() * c.get(r, col));
-            }
-        }
+        evaluate_entries(c, out, "gemm_with_beta: output shape mismatch", true);
         return;
+    }
+    let witness = product_witness(None, a, b, Some(c), order);
+    let rebound;
+    let (a, b) = if let Some(w) = &witness {
+        rebound = (a.rebind_like(w), b.rebind_like(w));
+        (&rebound.0, &rebound.1)
+    } else {
+        (a, b)
+    };
+    // A whole-product kernel can write values into the destination's
+    // own handles, which do not participate.
+    if F::zero_hint().is_none() {
+        let zero = a.as_data_slice()[0].zero_like();
+        out.as_data_mut_slice().fill(zero);
     }
     let b_t = match try_whole_gemm(a, b, out) {
         Ok(()) => {
             for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {
                 for (j, cell) in row.iter_mut().enumerate() {
-                    *cell += beta.clone() * c.get(i, j);
+                    order.add_to(cell, resolved_get(c, i, j, witness.as_ref()));
                 }
             }
             return;
@@ -379,8 +444,9 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
                 for (j, out_cell) in out_row.iter_mut().enumerate().take(j_end).skip(j_blk) {
                     let b_col = &b_t.as_data_slice()[j * k..(j + 1) * k];
                     debug_assert_eq!(a_row.len(), b_col.len());
-                    let prod = dot_product_slices(a_row, b_col, &zero);
-                    *out_cell = prod + beta.clone() * c.get(i, j);
+                    let mut prod = dot_product_slices(a_row, b_col, &zero);
+                    order.add_to(&mut prod, resolved_get(c, i, j, witness.as_ref()));
+                    *out_cell = prod;
                 }
             }
         }
@@ -388,129 +454,77 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
     RecordObservations::gemm_tiles(GemmTileSite::ExprGemmWithBeta, row_tile, col_tile);
 }
 
-/// Kernel `out <- Aᵀ · B`. Overwrites.
-///
-/// Transposes `A` (k×m → m×k) and `B` (k×n → n×k) once; each cell is one
-/// `dot_product_slices` call over contiguous rows of `A_t` and `B_t`.
-fn gemm_trans_a_concrete<F: FiniteField>(
+/// Transpose both operands once so each dot product uses contiguous rows.
+fn gemm_trans_a_concrete<F: FiniteField, LC: MatrixLike<F>>(
+    alpha: Option<F>,
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
+    addend: Option<&LC>,
+    order: impl Written,
     out: &mut FieldMatrix<F>,
 ) {
-    bump(&KC_GEMM_TA);
-    let (k1, m) = (
-        <FieldMatrix<F> as MatrixLike<F>>::rows(a),
-        <FieldMatrix<F> as MatrixLike<F>>::cols(a),
-    );
-    let (k2, n) = (
-        <FieldMatrix<F> as MatrixLike<F>>::rows(b),
-        <FieldMatrix<F> as MatrixLike<F>>::cols(b),
-    );
-    assert_eq!(
-        k1, k2,
-        "gemm_trans_a: inner dimensions must match ({} vs {})",
-        k1, k2
-    );
-    assert_eq!(
-        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-        (m, n),
-        "gemm_trans_a: output shape mismatch"
-    );
+    let site = if alpha.is_some() || addend.is_some() {
+        bump(&KC_GEMM_TA_BETA);
+        GemmTileSite::ExprGemmTransAWithBeta
+    } else {
+        bump(&KC_GEMM_TA);
+        GemmTileSite::ExprGemmTransA
+    };
+    let (k, m) = a.shape();
+    let n = b.cols();
+    assert_eq!(k, b.rows(), "gemm_trans_a: inner dimensions must match");
+    if let Some(c) = addend {
+        assert_eq!(
+            c.shape(),
+            (m, n),
+            "gemm_trans_a: C shape must equal Aᵀ·B shape"
+        );
+    }
+    assert_eq!(out.shape(), (m, n), "gemm_trans_a: output shape mismatch");
     if m == 0 || n == 0 {
         return;
     }
-    if k1 == 0 {
-        fill_zero(out);
+    if k == 0 {
+        if let Some(c) = addend {
+            evaluate_entries(c, out, "gemm_trans_a: output shape mismatch", true);
+        } else {
+            fill_zero(out);
+        }
         return;
     }
-    let zero: F = <FieldMatrix<F> as MatrixLike<F>>::get(a, 0, 0).zero_like();
-    let a_t = a.transpose();
-    let b_t = b.transpose();
-    let out_cols = n;
-    let (row_tile, col_tile) = gemm_tiles::<F>(m, k1, n);
+    let witness = product_witness(alpha.as_ref(), a, b, addend, order);
+    let mut a_t = a.transpose();
+    let mut b_t = b.transpose();
+    let alpha = if let Some(w) = &witness {
+        rebind_all(a_t.as_data_mut_slice(), w);
+        rebind_all(b_t.as_data_mut_slice(), w);
+        alpha.map(|x| x.rebind_like(w))
+    } else {
+        alpha
+    };
+    let zero = a_t.as_data_slice()[0].zero_like();
+    let (row_tile, col_tile) = gemm_tiles::<F>(m, k, n);
     for i_blk in (0..m).step_by(row_tile) {
         let i_end = (i_blk + row_tile).min(m);
         for (j_blk, j_end) in gemm_column_tiles(n, col_tile) {
             for i in i_blk..i_end {
-                let a_row = &a_t.as_data_slice()[i * k1..(i + 1) * k1];
-                let out_row = &mut out.as_data_mut_slice()[i * out_cols..(i + 1) * out_cols];
+                let a_row = &a_t.as_data_slice()[i * k..(i + 1) * k];
+                let out_row = &mut out.as_data_mut_slice()[i * n..(i + 1) * n];
                 for (j, out_cell) in out_row.iter_mut().enumerate().take(j_end).skip(j_blk) {
-                    let b_col = &b_t.as_data_slice()[j * k1..(j + 1) * k1];
-                    debug_assert_eq!(a_row.len(), b_col.len());
-                    *out_cell = dot_product_slices(a_row, b_col, &zero);
+                    let b_col = &b_t.as_data_slice()[j * k..(j + 1) * k];
+                    let mut prod = dot_product_slices(a_row, b_col, &zero);
+                    if let Some(alpha) = &alpha {
+                        prod = alpha.clone() * prod;
+                    }
+                    if let Some(c) = addend {
+                        order.add_to(&mut prod, resolved_get(c, i, j, witness.as_ref()));
+                    }
+                    *out_cell = prod;
                 }
             }
         }
     }
-    RecordObservations::gemm_tiles(GemmTileSite::ExprGemmTransA, row_tile, col_tile);
-}
-
-/// Kernel `out <- α · Aᵀ · B + β · C`. Overwrites.
-fn gemm_trans_a_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
-    alpha: F,
-    a: &FieldMatrix<F>,
-    b: &FieldMatrix<F>,
-    beta: F,
-    c: &LC,
-    out: &mut FieldMatrix<F>,
-) {
-    bump(&KC_GEMM_TA_BETA);
-    let (k1, m) = (
-        <FieldMatrix<F> as MatrixLike<F>>::rows(a),
-        <FieldMatrix<F> as MatrixLike<F>>::cols(a),
-    );
-    let (k2, n) = (
-        <FieldMatrix<F> as MatrixLike<F>>::rows(b),
-        <FieldMatrix<F> as MatrixLike<F>>::cols(b),
-    );
-    assert_eq!(
-        k1, k2,
-        "gemm_trans_a_with_beta: inner dimensions must match ({} vs {})",
-        k1, k2
-    );
-    assert_eq!(
-        c.shape(),
-        (m, n),
-        "gemm_trans_a_with_beta: C shape must equal Aᵀ·B shape"
-    );
-    assert_eq!(
-        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-        (m, n),
-        "gemm_trans_a_with_beta: output shape mismatch"
-    );
-    if m == 0 || n == 0 {
-        return;
-    }
-    if k1 == 0 {
-        for r in 0..m {
-            for col in 0..n {
-                out.set(r, col, beta.clone() * c.get(r, col));
-            }
-        }
-        return;
-    }
-    let zero: F = <FieldMatrix<F> as MatrixLike<F>>::get(a, 0, 0).zero_like();
-    let a_t = a.transpose();
-    let b_t = b.transpose();
-    let out_cols = n;
-    let (row_tile, col_tile) = gemm_tiles::<F>(m, k1, n);
-    for i_blk in (0..m).step_by(row_tile) {
-        let i_end = (i_blk + row_tile).min(m);
-        for j_blk in (0..n).step_by(col_tile) {
-            let j_end = (j_blk + col_tile).min(n);
-            for i in i_blk..i_end {
-                let a_row = &a_t.as_data_slice()[i * k1..(i + 1) * k1];
-                let out_row = &mut out.as_data_mut_slice()[i * out_cols..(i + 1) * out_cols];
-                for (j, out_cell) in out_row.iter_mut().enumerate().take(j_end).skip(j_blk) {
-                    let b_col = &b_t.as_data_slice()[j * k1..(j + 1) * k1];
-                    debug_assert_eq!(a_row.len(), b_col.len());
-                    let prod = dot_product_slices(a_row, b_col, &zero);
-                    *out_cell = alpha.clone() * prod + beta.clone() * c.get(i, j);
-                }
-            }
-        }
-    }
-    RecordObservations::gemm_tiles(GemmTileSite::ExprGemmTransAWithBeta, row_tile, col_tile);
+    RecordObservations::gemm_tiles(site, row_tile, col_tile);
 }
 
 /// Deferred matrix multiplication `A · B`.
@@ -543,7 +557,10 @@ pub struct Sum<A, B>(pub A, pub B);
 /// Deferred scalar-times-matrix `α · M`.
 ///
 /// Built by `alpha * &a` or `&a * alpha`; a scaled [`Product`] is also a
-/// `Scale`.
+/// `Scale`. Over a runtime field, `&a * alpha` binds `alpha` to the first
+/// most restrictive handle among the entries of `a` and `alpha`, so a mixed
+/// expression resolves in written order. Equal policies leave the result
+/// handle [unspecified](crate::field::resources::ResourcePolicy).
 ///
 /// # Panics
 ///
@@ -551,7 +568,8 @@ pub struct Sum<A, B>(pub A, pub B);
 ///
 /// # Complexity
 ///
-/// Construction is O(1). Evaluation is O(m·n).
+/// Construction is O(1), except that binding a runtime scalar written after
+/// a matrix scans its entries without arithmetic. Evaluation is O(m·n).
 #[must_use = "Scale is a lazy expression; call `.into()` or bind without an annotation to materialise"]
 #[derive(Debug, Clone, Copy)]
 pub struct Scale<F: FiniteField, M>(pub F, pub M);
@@ -574,7 +592,8 @@ pub struct NegProxy<M>(pub M);
 
 /// Canonical fusion: `A · B + C` (β = 1).
 ///
-/// Built by `Product<A, B> + &c` (and the commuted form). When the product
+/// Built by `Product<A, B> + &c`. The commuted `&c + Product<A, B>` keeps the
+/// written order as `FusedProductPlus(&c, product)`. When the product
 /// dispatch selects a whole-matrix kernel for concrete operands, it writes
 /// into the destination and a single pass adds `C`. The per-cell path adds
 /// `C` as each cell is computed.
@@ -593,8 +612,10 @@ pub struct FusedProductPlus<P, C>(pub P, pub C);
 
 /// Canonical fusion: `A · B + β · C`.
 ///
-/// Built by `Product<A, B> + Scale<F, &c>` (and commutations). Uses the
-/// [`FusedProductPlus`] evaluation strategy with the scaled addend `β · C`.
+/// Built by `Product<A, B> + Scale<F, &c>` or with a scaled transposed
+/// product. Commuted sums keep the written order with the scaled addend
+/// first. Uses the [`FusedProductPlus`] evaluation strategy with the scaled
+/// addend `β · C`.
 ///
 /// # Panics
 ///
@@ -731,6 +752,14 @@ impl<A, B> TransposedProduct<A, B> {
 // Products and their fused forms have O(k) `get` cost and stay outside
 // `MatrixLike`.
 
+/// A direct proxy read resolves just the entries needed for this cell.
+/// Whole expressions call `resolved_get` with the result of their own scan.
+fn runtime_cell<F: FiniteField>(expr: &impl MatrixLike<F>, r: usize, c: usize) -> F {
+    let mut policy = PolicyWitness::new();
+    policy.observe_cell(expr, r, c);
+    resolved_get(expr, r, c, policy.mixed().as_ref())
+}
+
 impl<F, A, B> MatrixLike<F> for Sum<A, B>
 where
     F: FiniteField,
@@ -748,7 +777,21 @@ where
     }
     #[inline]
     fn get(&self, r: usize, c: usize) -> F {
-        self.0.get(r, c) + self.1.get(r, c)
+        if F::zero_hint().is_some() {
+            self.0.get(r, c) + self.1.get(r, c)
+        } else {
+            runtime_cell(self, r, c)
+        }
+    }
+    fn get_with(&self, r: usize, c: usize, leaf: &mut dyn FnMut(F) -> Option<F>) -> Option<F> {
+        self.0
+            .get_with(r, c, leaf)
+            .zip(self.1.get_with(r, c, leaf))
+            .map(|(a, b)| a + b)
+    }
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
+        self.0.visit_leaves(leaf);
+        self.1.visit_leaves(leaf);
     }
     fn transpose(&self) -> FieldMatrix<F> {
         materialise(self).transpose()
@@ -771,7 +814,20 @@ where
     }
     #[inline]
     fn get(&self, r: usize, c: usize) -> F {
-        self.0.clone() * self.1.get(r, c)
+        if F::zero_hint().is_some() {
+            self.0.clone() * self.1.get(r, c)
+        } else {
+            runtime_cell(self, r, c)
+        }
+    }
+    fn get_with(&self, r: usize, c: usize, leaf: &mut dyn FnMut(F) -> Option<F>) -> Option<F> {
+        leaf(self.0.clone())
+            .zip(self.1.get_with(r, c, leaf))
+            .map(|(alpha, a)| alpha * a)
+    }
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
+        leaf(from_ref(&self.0));
+        self.1.visit_leaves(leaf);
     }
     fn transpose(&self) -> FieldMatrix<F> {
         materialise(self).transpose()
@@ -796,6 +852,12 @@ where
     fn get(&self, r: usize, c: usize) -> F {
         -self.0.get(r, c)
     }
+    fn get_with(&self, r: usize, c: usize, leaf: &mut dyn FnMut(F) -> Option<F>) -> Option<F> {
+        self.0.get_with(r, c, leaf).map(Neg::neg)
+    }
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
+        self.0.visit_leaves(leaf);
+    }
     fn transpose(&self) -> FieldMatrix<F> {
         materialise(self).transpose()
     }
@@ -814,6 +876,13 @@ impl<F: FiniteField> MatrixLike<F> for Transposed<&FieldMatrix<F>> {
     #[inline]
     fn get(&self, r: usize, c: usize) -> F {
         <FieldMatrix<F> as MatrixLike<F>>::get(self.0, c, r)
+    }
+    fn get_with(&self, r: usize, c: usize, leaf: &mut dyn FnMut(F) -> Option<F>) -> Option<F> {
+        self.0.get_with(c, r, leaf)
+    }
+    /// Visits the stored matrix in its own row-major order.
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
+        self.0.visit_leaves(leaf);
     }
     fn transpose(&self) -> FieldMatrix<F> {
         self.0.clone()
@@ -837,7 +906,13 @@ where
     }
     #[inline]
     fn get(&self, r: usize, c: usize) -> F {
-        self.0 .0.clone() * self.0 .1.get(r, c) + self.1 .0.clone() * self.1 .1.get(r, c)
+        Sum(&self.0, &self.1).get(r, c)
+    }
+    fn get_with(&self, r: usize, c: usize, leaf: &mut dyn FnMut(F) -> Option<F>) -> Option<F> {
+        Sum(&self.0, &self.1).get_with(r, c, leaf)
+    }
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
+        Sum(&self.0, &self.1).visit_leaves(leaf);
     }
     fn transpose(&self) -> FieldMatrix<F> {
         materialise(self).transpose()
@@ -850,31 +925,15 @@ where
     F: FiniteField,
     E: MatrixLike<F>,
 {
-    let (rows, cols) = expr.shape();
-    if rows == 0 || cols == 0 {
-        let zero = match F::zero_hint() {
-            Some(z) => z,
-            None => {
-                return FieldMatrix::from_raw_parts(rows, cols, FieldVec::<F>::new());
-            }
-        };
-        return FieldMatrix::from_raw_parts(rows, cols, FieldVec::zeros_from(0, &zero));
-    }
-    let zero = expr.get(0, 0).zero_like();
-    let mut data = FieldVec::<F>::with_capacity(rows * cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            data.push(expr.get(r, c));
-        }
-    }
-    let _ = zero;
-    FieldMatrix::from_raw_parts(rows, cols, data)
+    let mut policy = PolicyWitness::new();
+    policy.observe_matrix(expr);
+    FieldMatrix::materialise_resolved(expr, policy.mixed().as_ref())
 }
 
 impl<F: FiniteField> Evaluate<F> for Transposed<&FieldMatrix<F>> {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        let t = <FieldMatrix<F> as MatrixLike<F>>::transpose(self.0);
-        copy_into(&t, out);
+        bump(&KC_COPY);
+        evaluate_entries(&self, out, "copy_into: shape mismatch", false);
     }
     fn shape(&self) -> (usize, usize) {
         (
@@ -893,7 +952,18 @@ where
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
         match (A::as_concrete(&self.0), B::as_concrete(&self.1)) {
             (Some(a), Some(b)) => gemm_concrete(a, b, out),
-            _ => gemm_matrixlike(&self.0, &self.1, out),
+            _ => {
+                bump(&KC_GEMM);
+                gemm_matrixlike(
+                    false,
+                    None,
+                    &self.0,
+                    &self.1,
+                    None::<&FieldMatrix<F>>,
+                    ProductFirst,
+                    out,
+                );
+            }
         }
     }
     fn shape(&self) -> (usize, usize) {
@@ -957,14 +1027,12 @@ where
     B: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        // Sum is axpy_linear with α = β = 1.
         assert_eq!(
             self.0.shape(),
             self.1.shape(),
             "Sum::evaluate_into: operand shape mismatch"
         );
         if self.0.rows() == 0 || self.0.cols() == 0 {
-            // `axpy_linear` checks `out` on the non-empty path.
             assert_eq!(
                 <FieldMatrix<F> as MatrixLike<F>>::shape(out),
                 self.0.shape(),
@@ -972,8 +1040,8 @@ where
             );
             return;
         }
-        let one = self.0.get(0, 0).one_like();
-        axpy_linear(one.clone(), &self.0, one, &self.1, out);
+        bump(&KC_AXPY);
+        evaluate_entries(&self, out, "axpy_linear: output shape mismatch", true);
     }
     fn shape(&self) -> (usize, usize) {
         self.0.shape()
@@ -986,7 +1054,8 @@ where
     M: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        scale_into(self.0, &self.1, out);
+        bump(&KC_SCALE);
+        evaluate_entries(&self, out, "scale_into: shape mismatch", false);
     }
     fn shape(&self) -> (usize, usize) {
         self.1.shape()
@@ -999,10 +1068,39 @@ where
     M: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        neg_into(&self.0, out);
+        bump(&KC_NEG);
+        evaluate_entries(&self, out, "neg_into: shape mismatch", false);
     }
     fn shape(&self) -> (usize, usize) {
         self.0.shape()
+    }
+}
+
+/// `A · B + C` in either written order.
+fn product_plus<F, A, B, C>(
+    product: Product<A, B>,
+    c: &C,
+    order: impl Written,
+    out: &mut FieldMatrix<F>,
+    shape_error: &str,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ConcreteRef<F>,
+    B: MatrixLike<F> + ConcreteRef<F>,
+    C: MatrixLike<F>,
+{
+    let Product(a, b) = product;
+    assert_eq!(
+        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
+        (a.rows(), b.cols()),
+        "{shape_error}"
+    );
+    match (A::as_concrete(&a), B::as_concrete(&b)) {
+        (Some(ar), Some(br)) => gemm_with_beta_concrete(ar, br, c, order, out),
+        _ => {
+            bump(&KC_GEMM_BETA);
+            gemm_matrixlike(false, None, &a, &b, Some(c), order, out);
+        }
     }
 }
 
@@ -1014,50 +1112,36 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        let (m, n) = (self.0 .0.rows(), self.0 .1.cols());
-        assert_eq!(
-            <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-            (m, n),
-            "FusedProductPlus::evaluate_into: output shape mismatch"
+        product_plus(
+            self.0,
+            &self.1,
+            ProductFirst,
+            out,
+            "FusedProductPlus::evaluate_into: output shape mismatch",
         );
-        // Source β = 1 from whichever operand has storage.
-        let one = if m > 0 && self.0 .0.cols() > 0 {
-            self.0 .0.get(0, 0).one_like()
-        } else if self.1.rows() > 0 && self.1.cols() > 0 {
-            self.1.get(0, 0).one_like()
-        } else {
-            // Empty output: nothing to do.
-            return;
-        };
-        let Product(a, b) = self.0;
-        match (A::as_concrete(&a), B::as_concrete(&b)) {
-            (Some(ar), Some(br)) => gemm_with_beta_concrete(ar, br, one, &self.1, out),
-            _ => {
-                bump(&KC_GEMM_BETA);
-                let (mm, kk) = a.shape();
-                let (_, nn) = b.shape();
-                let zero = if mm > 0 && kk > 0 {
-                    a.get(0, 0).zero_like()
-                } else if self.1.rows() > 0 && self.1.cols() > 0 {
-                    self.1.get(0, 0).zero_like()
-                } else {
-                    return;
-                };
-                for i in 0..mm {
-                    for j in 0..nn {
-                        let mut acc = zero.zero_like();
-                        for t in 0..kk {
-                            acc += a.get(i, t) * b.get(t, j);
-                        }
-                        acc += self.1.get(i, j);
-                        out.set(i, j, acc);
-                    }
-                }
-            }
-        }
     }
     fn shape(&self) -> (usize, usize) {
         (self.0 .0.rows(), self.0 .1.cols())
+    }
+}
+
+impl<F, A, B> Evaluate<F> for FusedProductPlus<&FieldMatrix<F>, Product<A, B>>
+where
+    F: FiniteField,
+    A: MatrixLike<F> + ConcreteRef<F>,
+    B: MatrixLike<F> + ConcreteRef<F>,
+{
+    fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        product_plus(
+            self.1,
+            &self.0,
+            AddendFirst,
+            out,
+            "FusedProductPlus::evaluate_into: output shape mismatch",
+        );
+    }
+    fn shape(&self) -> (usize, usize) {
+        (self.1 .0.rows(), self.1 .1.cols())
     }
 }
 
@@ -1069,45 +1153,37 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        let (m, n) = (self.0 .0.rows(), self.0 .1.cols());
-        assert_eq!(
-            <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-            (m, n),
-            "FusedProductPlusScaled::evaluate_into: output shape mismatch"
+        product_plus(
+            self.0,
+            &self.1,
+            ProductFirst,
+            out,
+            "FusedProductPlusScaled::evaluate_into: output shape mismatch",
         );
-        let Product(a, b) = self.0;
-        let Scale(beta, c) = self.1;
-        match (A::as_concrete(&a), B::as_concrete(&b)) {
-            (Some(ar), Some(br)) => gemm_with_beta_concrete(ar, br, beta, &c, out),
-            _ => {
-                bump(&KC_GEMM_BETA);
-                let (mm, kk) = a.shape();
-                let (_, nn) = b.shape();
-                if mm == 0 || nn == 0 {
-                    return;
-                }
-                let zero = if kk > 0 {
-                    a.get(0, 0).zero_like()
-                } else if c.rows() > 0 && c.cols() > 0 {
-                    c.get(0, 0).zero_like()
-                } else {
-                    return;
-                };
-                for i in 0..mm {
-                    for j in 0..nn {
-                        let mut acc = zero.zero_like();
-                        for t in 0..kk {
-                            acc += a.get(i, t) * b.get(t, j);
-                        }
-                        acc += beta.clone() * c.get(i, j);
-                        out.set(i, j, acc);
-                    }
-                }
-            }
-        }
     }
     fn shape(&self) -> (usize, usize) {
         (self.0 .0.rows(), self.0 .1.cols())
+    }
+}
+
+impl<F, A, B, C> Evaluate<F> for FusedProductPlusScaled<Scale<F, C>, Product<A, B>>
+where
+    F: FiniteField,
+    A: MatrixLike<F> + ConcreteRef<F>,
+    B: MatrixLike<F> + ConcreteRef<F>,
+    C: MatrixLike<F>,
+{
+    fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        product_plus(
+            self.1,
+            &self.0,
+            AddendFirst,
+            out,
+            "FusedProductPlusScaled::evaluate_into: output shape mismatch",
+        );
+    }
+    fn shape(&self) -> (usize, usize) {
+        (self.1 .0.rows(), self.1 .1.cols())
     }
 }
 
@@ -1118,9 +1194,13 @@ where
     B: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        let Scale(alpha, a) = self.0;
-        let Scale(beta, b) = self.1;
-        axpy_linear(alpha, &a, beta, &b, out);
+        bump(&KC_AXPY);
+        assert_eq!(
+            self.0 .1.shape(),
+            self.1 .1.shape(),
+            "axpy_linear: operand shape mismatch"
+        );
+        evaluate_entries(&self, out, "axpy_linear: output shape mismatch", false);
     }
     fn shape(&self) -> (usize, usize) {
         self.0 .1.shape()
@@ -1141,27 +1221,20 @@ where
             "TransposedProduct::evaluate_into: output shape mismatch"
         );
         match (A::as_concrete(&self.0), B::as_concrete(&self.1)) {
-            (Some(ar), Some(br)) => gemm_trans_a_concrete(ar, br, out),
+            (Some(ar), Some(br)) => {
+                gemm_trans_a_concrete(None, ar, br, None::<&FieldMatrix<F>>, ProductFirst, out)
+            }
             _ => {
                 bump(&KC_GEMM_TA);
-                if m == 0 || n == 0 {
-                    return;
-                }
-                let k = self.0.rows();
-                if k == 0 {
-                    fill_zero(out);
-                    return;
-                }
-                let zero = self.0.get(0, 0).zero_like();
-                for i in 0..m {
-                    for j in 0..n {
-                        let mut acc = zero.zero_like();
-                        for t in 0..k {
-                            acc += self.0.get(t, i) * self.1.get(t, j);
-                        }
-                        out.set(i, j, acc);
-                    }
-                }
+                gemm_matrixlike(
+                    true,
+                    None,
+                    &self.0,
+                    &self.1,
+                    None::<&FieldMatrix<F>>,
+                    ProductFirst,
+                    out,
+                );
             }
         }
     }
@@ -1170,7 +1243,6 @@ where
     }
 }
 
-// Compositional fusion: `Aᵀ·B + C` collapses to `gemm_trans_a_with_beta`.
 impl<F, A, B, C> Evaluate<F> for FusedProductPlus<TransposedProduct<A, B>, C>
 where
     F: FiniteField,
@@ -1185,32 +1257,14 @@ where
             (m, n),
             "FusedProductPlus<TransposedProduct, C>: output shape mismatch"
         );
-        let one = if self.0 .0.rows() > 0 && m > 0 {
-            self.0 .0.get(0, 0).one_like()
-        } else if self.1.rows() > 0 && self.1.cols() > 0 {
-            self.1.get(0, 0).one_like()
-        } else {
-            return;
-        };
         let TransposedProduct(a, b) = self.0;
         match (A::as_concrete(&a), B::as_concrete(&b)) {
             (Some(ar), Some(br)) => {
-                gemm_trans_a_with_beta_concrete(one.clone(), ar, br, one, &self.1, out)
+                gemm_trans_a_concrete(None, ar, br, Some(&self.1), ProductFirst, out)
             }
             _ => {
                 bump(&KC_GEMM_TA_BETA);
-                let k = a.rows();
-                let zero = one.zero_like();
-                for i in 0..m {
-                    for j in 0..n {
-                        let mut acc = zero.zero_like();
-                        for t in 0..k {
-                            acc += a.get(t, i) * b.get(t, j);
-                        }
-                        acc += self.1.get(i, j);
-                        out.set(i, j, acc);
-                    }
-                }
+                gemm_matrixlike(true, None, &a, &b, Some(&self.1), ProductFirst, out);
             }
         }
     }
@@ -1233,52 +1287,26 @@ where
             (m, n),
             "ScaledTransposedProduct::evaluate_into: output shape mismatch"
         );
-        if m == 0 || n == 0 {
-            return;
-        }
-        let k = a.rows();
-        if k == 0 {
-            fill_zero(out);
-            return;
-        }
-        let zero = a.get(0, 0).zero_like();
-        // A zero-valued C adapter keeps this at one kernel call.
-        struct ZeroC<'a, F: FiniteField> {
-            m: usize,
-            n: usize,
-            zero: &'a F,
-        }
-        impl<'a, F: FiniteField> MatrixLike<F> for ZeroC<'a, F> {
-            type Owned = FieldMatrix<F>;
-            fn rows(&self) -> usize {
-                self.m
-            }
-            fn cols(&self) -> usize {
-                self.n
-            }
-            fn get(&self, _r: usize, _c: usize) -> F {
-                self.zero.clone()
-            }
-            fn transpose(&self) -> FieldMatrix<F> {
-                FieldMatrix::new(self.n, self.m, self.zero.clone())
-            }
-        }
-        let c_witness = ZeroC { m, n, zero: &zero };
         match (A::as_concrete(&a), B::as_concrete(&b)) {
-            (Some(ar), Some(br)) => {
-                gemm_trans_a_with_beta_concrete(alpha, ar, br, zero.clone(), &c_witness, out)
-            }
+            (Some(ar), Some(br)) => gemm_trans_a_concrete(
+                Some(alpha),
+                ar,
+                br,
+                None::<&FieldMatrix<F>>,
+                ProductFirst,
+                out,
+            ),
             _ => {
                 bump(&KC_GEMM_TA_BETA);
-                for i in 0..m {
-                    for j in 0..n {
-                        let mut acc = zero.zero_like();
-                        for t in 0..k {
-                            acc += a.get(t, i) * b.get(t, j);
-                        }
-                        out.set(i, j, alpha.clone() * acc);
-                    }
-                }
+                gemm_matrixlike(
+                    true,
+                    Some(alpha),
+                    &a,
+                    &b,
+                    None::<&FieldMatrix<F>>,
+                    ProductFirst,
+                    out,
+                );
             }
         }
     }
@@ -1287,7 +1315,33 @@ where
     }
 }
 
-// Compositional fusion: `α·Aᵀ·B + β·C` collapses to `gemm_trans_a_with_beta`.
+/// `α · Aᵀ · B + β · C` in either written order.
+fn scaled_transposed_plus<F, A, B, C>(
+    product: ScaledTransposedProduct<F, A, B>,
+    c: &Scale<F, C>,
+    order: impl Written,
+    out: &mut FieldMatrix<F>,
+) where
+    F: FiniteField,
+    A: MatrixLike<F> + ConcreteRef<F>,
+    B: MatrixLike<F> + ConcreteRef<F>,
+    C: MatrixLike<F>,
+{
+    let ScaledTransposedProduct(alpha, a, b) = product;
+    assert_eq!(
+        <FieldMatrix<F> as MatrixLike<F>>::shape(out),
+        (a.cols(), b.cols()),
+        "FusedProductPlusScaled<ScaledTransposedProduct, Scale<C>>: output shape mismatch"
+    );
+    match (A::as_concrete(&a), B::as_concrete(&b)) {
+        (Some(ar), Some(br)) => gemm_trans_a_concrete(Some(alpha), ar, br, Some(c), order, out),
+        _ => {
+            bump(&KC_GEMM_TA_BETA);
+            gemm_matrixlike(true, Some(alpha), &a, &b, Some(c), order, out);
+        }
+    }
+}
+
 impl<F, A, B, C> Evaluate<F>
     for FusedProductPlusScaled<ScaledTransposedProduct<F, A, B>, Scale<F, C>>
 where
@@ -1297,46 +1351,26 @@ where
     C: MatrixLike<F>,
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
-        let ScaledTransposedProduct(alpha, a, b) = self.0;
-        let Scale(beta, c) = self.1;
-        let (m, n) = (a.cols(), b.cols());
-        assert_eq!(
-            <FieldMatrix<F> as MatrixLike<F>>::shape(out),
-            (m, n),
-            "FusedProductPlusScaled<ScaledTransposedProduct, Scale<C>>: output shape mismatch"
-        );
-        match (A::as_concrete(&a), B::as_concrete(&b)) {
-            (Some(ar), Some(br)) => gemm_trans_a_with_beta_concrete(alpha, ar, br, beta, &c, out),
-            _ => {
-                bump(&KC_GEMM_TA_BETA);
-                if m == 0 || n == 0 {
-                    return;
-                }
-                let k = a.rows();
-                if k == 0 {
-                    for i in 0..m {
-                        for j in 0..n {
-                            out.set(i, j, beta.clone() * c.get(i, j));
-                        }
-                    }
-                    return;
-                }
-                let zero = a.get(0, 0).zero_like();
-                for i in 0..m {
-                    for j in 0..n {
-                        let mut acc = zero.zero_like();
-                        for t in 0..k {
-                            acc += a.get(t, i) * b.get(t, j);
-                        }
-                        acc = alpha.clone() * acc + beta.clone() * c.get(i, j);
-                        out.set(i, j, acc);
-                    }
-                }
-            }
-        }
+        scaled_transposed_plus(self.0, &self.1, ProductFirst, out);
     }
     fn shape(&self) -> (usize, usize) {
         (self.0 .1.cols(), self.0 .2.cols())
+    }
+}
+
+impl<F, A, B, C> Evaluate<F>
+    for FusedProductPlusScaled<Scale<F, C>, ScaledTransposedProduct<F, A, B>>
+where
+    F: FiniteField,
+    A: MatrixLike<F> + ConcreteRef<F>,
+    B: MatrixLike<F> + ConcreteRef<F>,
+    C: MatrixLike<F>,
+{
+    fn evaluate_into(self, out: &mut FieldMatrix<F>) {
+        scaled_transposed_plus(self.1, &self.0, AddendFirst, out);
+    }
+    fn shape(&self) -> (usize, usize) {
+        (self.1 .1.cols(), self.1 .2.cols())
     }
 }
 
@@ -1457,6 +1491,21 @@ impl<'a, 'b, F: FiniteField> Mul<Scale<F, &'b FieldMatrix<F>>> for &'a FieldMatr
     }
 }
 
+/// [`Scale`] visits its factor first. A factor written after a matrix is
+/// bound to the first most restrictive handle among its entries and itself,
+/// which keeps the written-order winner of mixed policies. Compile-time
+/// carriers skip the scan.
+fn trailing_scalar<F: FiniteField>(scalar: F, before: &FieldMatrix<F>) -> F {
+    if F::zero_hint().is_some() {
+        return scalar;
+    }
+    let mut policy = PolicyWitness::new();
+    policy.observe_matrix(before);
+    policy.push::<F>(scalar.clone());
+    let winner = policy.winner().expect("the scalar was pushed");
+    scalar.rebind_like(winner)
+}
+
 impl<F: FiniteField> Mul<&FieldVec<F>> for &FieldMatrix<F> {
     type Output = FieldVec<F>;
 
@@ -1488,6 +1537,33 @@ pub(crate) fn sub_slices<F: FiniteField>(dst: &mut [F], src: &[F]) {
     }
 }
 
+fn assign_entries<F: FiniteField>(dst: &mut [F], src: &[F], subtract: bool) {
+    let done = F::add_one_policy_prefix(dst, src, subtract);
+    if done == dst.len() {
+        return;
+    }
+    // Finished entries keep their handles, so the resolution is unchanged.
+    let mixed = mixed_slices([&*dst, src]).cloned();
+    if let Some(w) = &mixed {
+        rebind_all(dst, w);
+    }
+    let (dst, src) = (&mut dst[done..], &src[done..]);
+    if let Some(w) = mixed {
+        for (x, y) in dst.iter_mut().zip(src) {
+            let y = y.rebind_like(&w);
+            if subtract {
+                *x -= &y;
+            } else {
+                *x += &y;
+            }
+        }
+    } else if subtract {
+        sub_slices(dst, src);
+    } else {
+        add_slices(dst, src);
+    }
+}
+
 impl<F: FiniteField> AddAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     /// Adds `rhs` entry-wise in place, without allocating.
     ///
@@ -1495,8 +1571,10 @@ impl<F: FiniteField> AddAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     ///
     /// # Panics
     ///
-    /// Panics if `self.shape() != rhs.shape()`, or if the entries belong to
-    /// different runtime fields.
+    /// Panics if `self.shape() != rhs.shape()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn add_assign(&mut self, rhs: &FieldMatrix<F>) {
         assert!(
             self.shape() == rhs.shape(),
@@ -1504,7 +1582,7 @@ impl<F: FiniteField> AddAssign<&FieldMatrix<F>> for FieldMatrix<F> {
             self.shape(),
             rhs.shape()
         );
-        add_slices(self.as_data_mut_slice(), rhs.as_data_slice());
+        assign_entries(self.as_data_mut_slice(), rhs.as_data_slice(), false);
     }
 }
 
@@ -1515,8 +1593,10 @@ impl<F: FiniteField> SubAssign<&FieldMatrix<F>> for FieldMatrix<F> {
     ///
     /// # Panics
     ///
-    /// Panics if `self.shape() != rhs.shape()`, or if the entries belong to
-    /// different runtime fields.
+    /// Panics if `self.shape() != rhs.shape()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn sub_assign(&mut self, rhs: &FieldMatrix<F>) {
         assert!(
             self.shape() == rhs.shape(),
@@ -1524,7 +1604,7 @@ impl<F: FiniteField> SubAssign<&FieldMatrix<F>> for FieldMatrix<F> {
             self.shape(),
             rhs.shape()
         );
-        sub_slices(self.as_data_mut_slice(), rhs.as_data_slice());
+        assign_entries(self.as_data_mut_slice(), rhs.as_data_slice(), true);
     }
 }
 
@@ -1535,23 +1615,31 @@ impl<F: FiniteField> MulAssign<F> for FieldMatrix<F> {
     ///
     /// # Panics
     ///
-    /// Panics if the entries and `factor` belong to different runtime fields.
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn mul_assign(&mut self, factor: F) {
-        scale_slice(self.as_data_mut_slice(), &factor);
+        let entries = self.as_data_mut_slice();
+        let factor = if let Some(w) = mixed_slices([&*entries, from_ref(&factor)]).cloned() {
+            rebind_all(entries, &w);
+            factor.rebind_like(&w)
+        } else {
+            factor
+        };
+        scale_slice(entries, &factor);
     }
 }
 
 impl<'a, F: FiniteField> Mul<F> for &'a FieldMatrix<F> {
     type Output = Scale<F, &'a FieldMatrix<F>>;
     fn mul(self, rhs: F) -> Self::Output {
-        Scale(rhs, self)
+        Scale(trailing_scalar(rhs, self), self)
     }
 }
 
 impl<F: FiniteField> Mul<F> for FieldMatrix<F> {
     type Output = Scale<F, FieldMatrix<F>>;
     fn mul(self, rhs: F) -> Self::Output {
-        Scale(rhs, self)
+        Scale(trailing_scalar(rhs, &self), self)
     }
 }
 
@@ -1645,21 +1733,9 @@ fn elementwise_add_owned<F: FiniteField>(a: FieldMatrix<F>, b: FieldMatrix<F>) -
         <FieldMatrix<F> as MatrixLike<F>>::shape(&b),
         "FieldMatrix::add: shape mismatch"
     );
-    let (rows, cols) = <FieldMatrix<F> as MatrixLike<F>>::shape(&a);
-    if rows == 0 || cols == 0 {
-        // Empty output: reuse one operand's shape. Its storage is empty.
-        return a;
-    }
-    let mut data = FieldVec::<F>::with_capacity(rows * cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            data.push(
-                <FieldMatrix<F> as MatrixLike<F>>::get(&a, r, c)
-                    + <FieldMatrix<F> as MatrixLike<F>>::get(&b, r, c),
-            );
-        }
-    }
-    FieldMatrix::from_raw_parts(rows, cols, data)
+    let mut out = a;
+    out += &b;
+    out
 }
 
 impl<'c, F, A, B> Add<&'c FieldMatrix<F>> for Product<A, B>
@@ -1687,7 +1763,7 @@ where
     A: MatrixLike<F>,
     B: MatrixLike<F>,
 {
-    type Output = FusedProductPlus<Product<A, B>, &'a FieldMatrix<F>>;
+    type Output = FusedProductPlus<&'a FieldMatrix<F>, Product<A, B>>;
     fn add(self, rhs: Product<A, B>) -> Self::Output {
         let m = rhs.0.rows();
         let n = rhs.1.cols();
@@ -1696,7 +1772,7 @@ where
             (m, n),
             "FieldMatrix::add: addend·product shape mismatch"
         );
-        FusedProductPlus(rhs, self)
+        FusedProductPlus(self, rhs)
     }
 }
 
@@ -1725,7 +1801,7 @@ where
     A: MatrixLike<F>,
     B: MatrixLike<F>,
 {
-    type Output = FusedProductPlusScaled<Product<A, B>, Scale<F, &'a FieldMatrix<F>>>;
+    type Output = FusedProductPlusScaled<Scale<F, &'a FieldMatrix<F>>, Product<A, B>>;
     fn add(self, rhs: Product<A, B>) -> Self::Output {
         let m = rhs.0.rows();
         let n = rhs.1.cols();
@@ -1734,7 +1810,7 @@ where
             (m, n),
             "FieldMatrix::add: scaled-addend·product shape mismatch"
         );
-        FusedProductPlusScaled(rhs, self)
+        FusedProductPlusScaled(self, rhs)
     }
 }
 
@@ -1801,7 +1877,7 @@ where
     B: MatrixLike<F>,
 {
     type Output =
-        FusedProductPlusScaled<ScaledTransposedProduct<F, A, B>, Scale<F, &'a FieldMatrix<F>>>;
+        FusedProductPlusScaled<Scale<F, &'a FieldMatrix<F>>, ScaledTransposedProduct<F, A, B>>;
     fn add(self, rhs: ScaledTransposedProduct<F, A, B>) -> Self::Output {
         let m = rhs.1.cols();
         let n = rhs.2.cols();
@@ -1810,7 +1886,7 @@ where
             (m, n),
             "FieldMatrix::add: scaled-addend · scaled-Aᵀ·B shape mismatch"
         );
-        FusedProductPlusScaled(rhs, self)
+        FusedProductPlusScaled(self, rhs)
     }
 }
 
@@ -1854,19 +1930,9 @@ fn elementwise_sub<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> Fi
         br,
         bc
     );
-    if ar == 0 || ac == 0 {
-        return a.clone();
-    }
-    let mut data = FieldVec::<F>::with_capacity(ar * ac);
-    for r in 0..ar {
-        for c in 0..ac {
-            data.push(
-                <FieldMatrix<F> as MatrixLike<F>>::get(a, r, c)
-                    - <FieldMatrix<F> as MatrixLike<F>>::get(b, r, c),
-            );
-        }
-    }
-    FieldMatrix::from_raw_parts(ar, ac, data)
+    let mut out = a.clone();
+    out -= b;
+    out
 }
 
 impl<'c, F, A, B> Sub<&'c FieldMatrix<F>> for Product<A, B>
@@ -1921,6 +1987,150 @@ mod tests {
     type M31 = Fp<MERSENNE_31>;
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
+
+    #[test]
+    fn nested_expression_resolves_before_multiplication() {
+        use crate::field::resources::{take_table_observations, ResourcePolicy, TableKind};
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
+        let prohibited = Gf2mField::gf256().with_resources(ResourcePolicy::Prohibit);
+        let a = FieldMatrix::new(1, 2, field.element(3));
+        let b = FieldMatrix::new(1, 2, field.element(4));
+        let mut c = FieldMatrix::new(1, 2, field.element(5));
+        let scaled = Scale(field.element(2), &a) + Scale(field.element(3), &b);
+        let mut out = FieldMatrix::new(1, 2, prohibited.zero());
+        take_table_observations();
+        Sum(&scaled, &c).evaluate_into(&mut out);
+        assert!(take_table_observations()[TableKind::BinaryLogs].local > 0);
+        c.set(0, 1, prohibited.element(5));
+        let nested = Sum(NegProxy(&scaled), &c);
+        let mut leaves = 0;
+        assert!(nested
+            .get_with(0, 1, &mut |_| {
+                leaves += 1;
+                None
+            })
+            .is_none());
+        assert_eq!(leaves, 5);
+        assert_eq!(take_table_observations(), Default::default());
+        let expected = prohibited.element(15);
+        assert_eq!(nested.get(0, 1), expected);
+        let transposed = nested.transpose();
+        nested.evaluate_into(&mut out);
+        assert_eq!(take_table_observations(), Default::default());
+        for v in out.as_data_slice().iter().chain(transposed.as_data_slice()) {
+            assert_eq!(v, &expected);
+            assert_eq!(v.resource_policy(), ResourcePolicy::Prohibit);
+        }
+    }
+
+    #[test]
+    fn fused_products_resolve_factors_and_addend_before_access() {
+        use crate::field::resources::{take_table_observations, ResourcePolicy};
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
+        let prohibited = Gf2mField::gf256().with_resources(ResourcePolicy::Prohibit);
+        let a = FieldMatrix::new(1, 1, field.element(3));
+        let b = FieldMatrix::new(1, 2, field.element(4));
+        let mut c = FieldMatrix::new(1, 2, field.element(5));
+        c.set(0, 1, prohibited.element(5));
+        let mut out = FieldMatrix::new(1, 2, field.zero());
+        take_table_observations();
+        let check = |out: &FieldMatrix<_>, value| {
+            assert_eq!(take_table_observations(), Default::default());
+            assert_eq!(out, &FieldMatrix::new(1, 2, prohibited.element(value)));
+            assert!(out
+                .as_data_slice()
+                .iter()
+                .all(|v| v.resource_policy() == ResourcePolicy::Prohibit));
+        };
+        (&a * &b + &c).evaluate_into(&mut out);
+        check(&out, 9);
+        let scaled = || Scale(field.element(2), &a);
+        FusedProductPlus(Product(scaled(), &b), &c).evaluate_into(&mut out);
+        check(&out, 29);
+        FusedProductPlus(TransposedProduct(scaled(), &b), &c).evaluate_into(&mut out);
+        check(&out, 29);
+        let product = ScaledTransposedProduct(field.element(2), &a, &b);
+        FusedProductPlusScaled(product, Scale(field.one(), &c)).evaluate_into(&mut out);
+        check(&out, 29);
+        let product = ScaledTransposedProduct(prohibited.element(2), &a, &b);
+        product.evaluate_into(&mut out);
+        check(&out, 24);
+        FusedProductPlusScaled(Product(&a, &b), Scale(prohibited.zero(), &b))
+            .evaluate_into(&mut out);
+        check(&out, 12);
+    }
+
+    #[test]
+    fn eager_operators_resolve_the_whole_matrix() {
+        use crate::field::resources::{take_table_observations, ResourcePolicy};
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
+        let prohibited = Gf2mField::gf256().with_resources(ResourcePolicy::Prohibit);
+        let a = FieldMatrix::new(1, 2, field.element(3));
+        let mut b = FieldMatrix::new(1, 2, field.element(4));
+        b.set(0, 1, prohibited.element(4));
+        take_table_observations();
+        let sum = a.clone() + &b;
+        let diff = &a - &b;
+        b *= field.element(2);
+        assert_eq!(take_table_observations(), Default::default());
+        for (m, value) in [(sum, 7), (diff, 7), (b, 8)] {
+            assert_eq!(m, FieldMatrix::new(1, 2, prohibited.element(value)));
+            assert!(m
+                .as_data_slice()
+                .iter()
+                .all(|v| v.resource_policy() == ResourcePolicy::Prohibit));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn mixed_expression_rejects_foreign_field() {
+        use crate::field::resources::ResourcePolicy;
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let mut out = FieldMatrix::new(1, 1, field.zero());
+        Scale(foreign.one(), FieldMatrix::new(1, 1, field.one())).evaluate_into(&mut out);
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn sum_checks_compatibility_across_cells() {
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::gf256();
+        let mut a = FieldMatrix::new(1, 2, field.one());
+        a.set(0, 1, Gf2mField::new(8, 0x11b).one());
+        let mut out = a.clone();
+        Sum(&a, &a).evaluate_into(&mut out);
+    }
+
+    #[test]
+    fn zero_inner_dimension_uses_only_the_addend() {
+        use crate::field::resources::ResourcePolicy;
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let a = FieldMatrix::new(0, 1, field.zero());
+        let b = FieldMatrix::new(0, 2, field.zero());
+        let c = FieldMatrix::new(1, 2, field.element(2));
+        let product = ScaledTransposedProduct(foreign.one(), &a, &b);
+        let mut out = FieldMatrix::new(1, 2, foreign.zero());
+        FusedProductPlusScaled(product, Scale(field.element(3), &c)).evaluate_into(&mut out);
+        assert_eq!(out, FieldMatrix::new(1, 2, field.element(6)));
+        assert!(out
+            .as_data_slice()
+            .iter()
+            .all(|v| v.resource_policy() == ResourcePolicy::Prepare));
+    }
 
     fn rand_m31(rows: usize, cols: usize, seed: u64) -> FieldMatrix<M31> {
         let mut rng = StdRng::seed_from_u64(seed);
@@ -2158,7 +2368,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "copy_into: shape mismatch")]
     fn test_evaluate_into_copy_panics_on_shape_mismatch() {
-        // Transposed<&M>::evaluate_into routes through `copy_into`.
         let a = FieldMatrix::<M31>::zeros(3, 4); // transpose shape: 4×3
         let mut out = FieldMatrix::<M31>::zeros(5, 6);
         a.t().evaluate_into(&mut out);
@@ -2185,7 +2394,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "axpy_linear: output shape mismatch")]
     fn test_evaluate_into_axpy_linear_panics_on_shape_mismatch() {
-        // `Sum::evaluate_into` calls `axpy_linear`.
         let a = FieldMatrix::<M31>::zeros(3, 4);
         let b = FieldMatrix::<M31>::zeros(3, 4);
         let mut out = FieldMatrix::<M31>::zeros(5, 6);

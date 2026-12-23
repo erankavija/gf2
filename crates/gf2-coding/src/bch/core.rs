@@ -439,11 +439,12 @@ impl<'code, V: UintExt> BinaryBchDecoder<'code, V> {
     /// use gf2_coding::bch::dvb_t2::DVB_T2_LAYOUT;
     /// use gf2_coding::bch::{BchDecodeOutcome, BinaryBchCode, BinaryBchDecoder, DesignedDistance};
     /// use gf2_core::field::extension::BinaryPrimeExt;
+    /// use gf2_core::field::resources::ResourcePolicy;
     /// use gf2_core::gf2m::Gf2mField;
     /// use gf2_core::BitVec;
     ///
     /// // BCH(127, 64) with t = 10, transmitted in the DVB-T2 bit order.
-    /// let extension = BinaryPrimeExt::new(Gf2mField::new(7, 0b1000_0011).with_tables())?;
+    /// let extension = BinaryPrimeExt::new(Gf2mField::new(7, 0b1000_0011).with_resources(ResourcePolicy::Prepare))?;
     /// let code = BinaryBchCode::primitive_narrow_sense(extension, DesignedDistance::try_from(21)?)?;
     /// let message = BitVec::random_seeded(code.k(), 7);
     /// let codeword = code.encode_systematic(&message, DVB_T2_LAYOUT)?;
@@ -1091,7 +1092,7 @@ impl<V: UintExt> BinaryBchDecoder<'_, V> {
     /// [`BchFieldTables`](gf2_kernels_hip::BchFieldTables) asserts an `exp` of
     /// `2^m - 1` and a `log` of `2^m` entries, and every evaluation point
     /// uploads as a u16 field value. A splitting field carrying no precomputed
-    /// tables — `Gf2mField_::with_tables` builds none above degree 16, and a
+    /// tables — `Gf2mField_::with_resources` builds none above degree 16, and a
     /// runtime-configured presentation need never have asked for them — and a
     /// presentation whose values outrun that width are unsupported device
     /// capabilities rather than decoding failures, so the public paths answer
@@ -1289,6 +1290,7 @@ mod canonical_decoder_tests {
     use super::*;
     use crate::bch::spec::{BchSpec, DesignedDistance, RootExponent};
     use gf2_core::field::extension::BinaryPrimeExt;
+    use gf2_core::field::resources::ResourcePolicy;
     use gf2_core::gf2m::Gf2mField;
     use gf2_core::gfp::Fp;
     use proptest::prelude::*;
@@ -1308,8 +1310,10 @@ mod canonical_decoder_tests {
 
     fn narrow_sense(m: usize, modulus: u64, designed_distance: u64) -> BinaryBchCode {
         BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
-            extension: BinaryPrimeExt::new(Gf2mField::new(m, modulus).with_tables())
-                .expect("a primitive modulus"),
+            extension: BinaryPrimeExt::new(
+                Gf2mField::new(m, modulus).with_resources(ResourcePolicy::Prepare),
+            )
+            .expect("a primitive modulus"),
             designed_distance: DesignedDistance::try_from(designed_distance)
                 .expect("a positive designed distance"),
         })
@@ -1877,8 +1881,10 @@ mod canonical_decoder_tests {
     #[test]
     fn a_first_root_code_corrects_within_its_witnessed_radius() {
         let code = BinaryBchCode::construct(BchSpec::PrimitiveFirstRoot {
-            extension: BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_tables())
-                .expect("a primitive modulus"),
+            extension: BinaryPrimeExt::new(
+                Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare),
+            )
+            .expect("a primitive modulus"),
             first_root: RootExponent::from(2),
             designed_distance: DesignedDistance::try_from(5).expect("positive"),
         })
@@ -2201,7 +2207,10 @@ mod canonical_decoder_tests {
         /// valid canonical model the kernel cannot carry.
         fn table_free_code() -> BinaryBchCode {
             let field = Gf2mField::new(4, 0b10011);
-            assert!(!field.has_tables(), "the presentation carries no tables");
+            assert!(
+                field.log_table().is_none(),
+                "the presentation carries no tables"
+            );
             BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
                 extension: BinaryPrimeExt::new(field).expect("a primitive modulus"),
                 designed_distance: DesignedDistance::try_from(5).expect("positive"),

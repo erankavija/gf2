@@ -3,11 +3,13 @@
 //! [`Gf2mPoly_<V>`](crate::gf2m::Gf2mPoly_) is an alias of
 //! `FieldPoly<Gf2mElement_<V>>`.
 
+use crate::field::resources::{mixed_slices, mixed_witness, rebind_all, resolve_in_place};
 use crate::field::vec::scale_slice;
 use crate::field::{FiniteField, TwoAdicField};
 use crate::tuning;
 use std::fmt;
 use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
+use std::slice::from_ref;
 
 /// A univariate polynomial over a finite field `F`.
 ///
@@ -15,6 +17,12 @@ use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 /// coefficient of `x^i`. The coefficient vector is **always normalised**
 /// — empty (for the zero polynomial) or non-empty with a non-zero
 /// trailing element.
+///
+/// Construction preserves the handles of the retained coefficients.
+/// Arithmetic resolves mixed runtime policies over all participating
+/// coefficients and arguments before the first product or inversion.
+/// This takes a linear scan for runtime fields and can require a linear
+/// temporary copy when policies differ. See [`ResourcePolicy`](super::resources::ResourcePolicy).
 // `is_zero` is the emptiness predicate, so no `is_empty` exists.
 #[allow(clippy::len_without_is_empty)]
 #[derive(Clone)]
@@ -180,6 +188,37 @@ impl<F: FiniteField> FieldPoly<F> {
         self.coeffs.iter()
     }
 
+    pub(super) fn rebind_like(&self, witness: &F) -> Self {
+        Self {
+            coeffs: self.iter().map(|c| c.rebind_like(witness)).collect(),
+        }
+    }
+
+    fn with_pair<T>(&self, rhs: &Self, op: impl FnOnce(&Self, &Self) -> T) -> T {
+        if let Some(w) = mixed_slices([&self.coeffs, &rhs.coeffs]) {
+            op(&self.rebind_like(w), &rhs.rebind_like(w))
+        } else {
+            op(self, rhs)
+        }
+    }
+
+    pub(super) fn with_scalar<T>(&self, x: &F, op: impl FnOnce(&Self, &F) -> T) -> T {
+        if let Some(w) = mixed_slices([&self.coeffs, from_ref(x)]) {
+            op(&self.rebind_like(w), &x.rebind_like(w))
+        } else {
+            op(self, x)
+        }
+    }
+
+    fn with_points<T>(&self, points: &[F], op: impl FnOnce(&Self, &[F]) -> T) -> T {
+        if let Some(w) = mixed_slices([&self.coeffs, points]) {
+            let points: Vec<_> = points.iter().map(|x| x.rebind_like(w)).collect();
+            op(&self.rebind_like(w), &points)
+        } else {
+            op(self, points)
+        }
+    }
+
     /// Polynomial multiplication: schoolbook when either operand degree is
     /// below the active `polynomial.karatsuba_min_degree()` value, recursive
     /// Karatsuba otherwise. The [`core::ops::Mul`] impls delegate here.
@@ -190,20 +229,48 @@ impl<F: FiniteField> FieldPoly<F> {
     /// `O(n^{log₂ 3})` in the Karatsuba regime, where `n = self.len()`
     /// and `m = other.len()`.
     pub fn mul(&self, other: &Self) -> Self {
-        mul_impl(&self.coeffs, &other.coeffs)
+        self.with_pair(other, Self::mul_resolved)
+    }
+
+    pub(super) fn mul_resolved(&self, other: &Self) -> Self {
+        if self.is_zero() || other.is_zero() {
+            return FieldPoly { coeffs: Vec::new() };
+        }
+        mul_dispatch(
+            &self.coeffs,
+            &other.coeffs,
+            tuning::active().polynomial().karatsuba_min_degree(),
+        )
     }
 
     /// Returns `self` multiplied by a scalar.
     pub fn mul_scalar(&self, c: &F) -> Self {
-        if c.is_zero() || self.is_zero() {
-            return FieldPoly { coeffs: Vec::new() };
+        self.with_scalar(c, Self::mul_scalar_resolved)
+    }
+
+    pub(super) fn mul_scalar_resolved(&self, c: &F) -> Self {
+        if c.is_zero() {
+            return Self::zero_like(c);
         }
-        let coeffs: Vec<F> = self.coeffs.iter().map(|a| a.clone() * c.clone()).collect();
-        FieldPoly::new(coeffs)
+        Self::new(self.iter().map(|a| a.clone() * c.clone()).collect())
     }
 
     /// Multiplies this polynomial in place by a scalar.
+    ///
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     pub fn scale(&mut self, c: &F) {
+        if let Some(w) = mixed_slices([&self.coeffs, from_ref(c)]).cloned() {
+            rebind_all(&mut self.coeffs, &w);
+            self.scale_resolved(&c.rebind_like(&w));
+        } else {
+            self.scale_resolved(c);
+        }
+    }
+
+    pub(super) fn scale_resolved(&mut self, c: &F) {
         if c.is_zero() {
             self.coeffs.clear();
             return;
@@ -216,6 +283,10 @@ impl<F: FiniteField> FieldPoly<F> {
     ///
     /// The zero polynomial evaluates to `x.zero_like()`.
     pub fn eval(&self, x: &F) -> F {
+        self.with_scalar(x, Self::horner)
+    }
+
+    fn horner(&self, x: &F) -> F {
         if self.coeffs.is_empty() {
             return x.zero_like();
         }
@@ -230,7 +301,7 @@ impl<F: FiniteField> FieldPoly<F> {
     /// Evaluates the polynomial at every point in `points`, returning
     /// the values in the same order.
     pub fn eval_batch(&self, points: &[F]) -> Vec<F> {
-        points.iter().map(|x| self.eval(x)).collect()
+        self.with_points(points, |p, xs| xs.iter().map(|x| p.horner(x)).collect())
     }
 
     /// Evaluates the polynomial at a square matrix `A`, returning
@@ -258,7 +329,7 @@ impl<F: FiniteField> FieldPoly<F> {
         choice: crate::reference::Routes,
         a: &crate::field::matrix::FieldMatrix<F>,
     ) -> crate::field::matrix::FieldMatrix<F> {
-        use crate::field::matrix::{gemm_into_view, FieldMatrix};
+        use crate::field::matrix::FieldMatrix;
         let (m, n) = a.shape();
         assert_eq!(
             m, n,
@@ -283,10 +354,36 @@ impl<F: FiniteField> FieldPoly<F> {
         let Some(deg) = self.degree() else {
             return FieldMatrix::new(n, n, zero);
         };
+        if deg == 0 {
+            return self.with_scalar(&zero, |p, z| p.eval_matrix_resolved(choice, a, deg, z));
+        }
+        if let Some(w) = mixed_slices([&self.coeffs, a.as_data_slice()]) {
+            return self.rebind_like(w).eval_matrix_resolved(
+                choice,
+                &a.rebind_like(w),
+                deg,
+                &zero.rebind_like(w),
+            );
+        }
+        self.eval_matrix_resolved(choice, a, deg, &zero)
+    }
+
+    fn eval_matrix_resolved(
+        &self,
+        choice: crate::reference::Routes,
+        a: &crate::field::matrix::FieldMatrix<F>,
+        deg: usize,
+        zero: &F,
+    ) -> crate::field::matrix::FieldMatrix<F> {
+        use crate::field::matrix::{gemm_into_view, FieldMatrix};
+        let n = a.rows();
         let mut result = FieldMatrix::<F>::new(n, n, zero.clone());
         let lead = self.coeffs[deg].clone();
         for i in 0..n {
             result.set(i, i, lead.clone());
+        }
+        if deg == 0 {
+            return result;
         }
         // Horner: result := result · a + c_k · I.
         let mut scratch = FieldMatrix::<F>::new(n, n, zero.clone());
@@ -345,12 +442,7 @@ impl<F: FiniteField> FieldPoly<F> {
             "FieldPoly::from_roots: roots cannot be empty"
         );
 
-        let one = roots[0].one_like();
-        let factors: Vec<FieldPoly<F>> = roots
-            .iter()
-            .map(|r| FieldPoly::new(vec![-r.clone(), one.clone()]))
-            .collect();
-        FieldPoly::batch_mul(&factors)
+        Self::product_tree(linear_factors(roots, mixed_slices([roots])))
     }
 
     /// Computes the product of a non-empty slice of polynomials.
@@ -393,16 +485,23 @@ impl<F: FiniteField> FieldPoly<F> {
              use batch_mul_with_field for empty-slice support"
         );
 
-        if polys.len() == 1 {
-            return polys[0].clone();
-        }
+        Self::product_tree(Self::resolved_batch(polys).collect())
+    }
 
-        let mut current: Vec<Self> = polys.to_vec();
+    fn resolved_batch(polys: &[Self]) -> impl Iterator<Item = Self> + '_ {
+        let w = mixed_witness(polys.iter().flat_map(Self::iter));
+        polys.iter().map(move |p| match w {
+            Some(w) => p.rebind_like(w),
+            None => p.clone(),
+        })
+    }
+
+    fn product_tree(mut current: Vec<Self>) -> Self {
         while current.len() > 1 {
             let mut next: Vec<Self> = Vec::with_capacity(current.len().div_ceil(2));
             let mut i = 0;
             while i + 1 < current.len() {
-                next.push(&current[i] * &current[i + 1]);
+                next.push(current[i].mul_resolved(&current[i + 1]));
                 i += 2;
             }
             if i < current.len() {
@@ -447,15 +546,12 @@ impl<F: FiniteField> FieldPoly<F> {
             "FieldPoly::batch_gcd: polys cannot be empty (no GCD identity on an empty set)"
         );
 
-        let first = polys[0].clone();
+        let mut values = Self::resolved_batch(polys);
+        let first = values.next().unwrap();
         if polys.len() == 1 {
-            // gcd(a, a) is monic(a).
-            return FieldPoly::gcd(&first, &first);
+            return Self::gcd_resolved(first.clone(), first);
         }
-        polys
-            .iter()
-            .skip(1)
-            .fold(first, |acc, p| FieldPoly::gcd(&acc, p))
+        values.fold(first, Self::gcd_resolved)
     }
 
     /// Divides `self` by `divisor`, returning the quotient and
@@ -474,6 +570,10 @@ impl<F: FiniteField> FieldPoly<F> {
     /// `O((n - m) · m)` field operations, where `n = self.len()` and
     /// `m = divisor.len()`.
     pub fn div_rem(&self, divisor: &FieldPoly<F>) -> (FieldPoly<F>, FieldPoly<F>) {
+        self.with_pair(divisor, Self::div_rem_resolved)
+    }
+
+    pub(super) fn div_rem_resolved(&self, divisor: &Self) -> (Self, Self) {
         assert!(
             !divisor.is_zero(),
             "FieldPoly::div_rem: division by zero polynomial"
@@ -543,24 +643,37 @@ impl<F: FiniteField> FieldPoly<F> {
     /// `O(n²)` field operations in the worst case, where `n` is the
     /// maximum degree.
     pub fn gcd(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
-        let mut r0 = a.clone();
-        let mut r1 = b.clone();
+        if let Some(w) = mixed_slices([&a.coeffs, &b.coeffs]) {
+            Self::gcd_resolved(a.rebind_like(w), b.rebind_like(w))
+        } else {
+            Self::gcd_resolved(a.clone(), b.clone())
+        }
+    }
 
+    pub(super) fn gcd_resolved(mut r0: Self, mut r1: Self) -> Self {
         while !r1.is_zero() {
-            let (_, remainder) = r0.div_rem(&r1);
+            let (_, remainder) = r0.div_rem_resolved(&r1);
             r0 = r1;
             r1 = remainder;
         }
 
-        if let Some(lead) = r0.coeffs.last() {
+        r0.monic()
+    }
+
+    fn monic(self) -> Self {
+        if let Some(lead) = self.coeffs.last() {
             if !lead.is_one() {
                 if let Some(inv) = lead.inv() {
-                    let monic: Vec<F> = r0.coeffs.iter().map(|c| c.clone() * inv.clone()).collect();
+                    let monic: Vec<F> = self
+                        .coeffs
+                        .iter()
+                        .map(|c| c.clone() * inv.clone())
+                        .collect();
                     return FieldPoly::new(monic);
                 }
             }
         }
-        r0
+        self
     }
 
     /// Returns the monic least common multiple `lcm(a, b) = a·b /
@@ -600,17 +713,10 @@ impl<F: FiniteField> FieldPoly<F> {
             };
             return FieldPoly::zero_like(&sample);
         }
-        let g = FieldPoly::gcd(a, b);
-        let (q, _r) = (a * b).div_rem(&g);
-        if let Some(lead) = q.coeffs.last() {
-            if !lead.is_one() {
-                if let Some(inv) = lead.inv() {
-                    let monic: Vec<F> = q.coeffs.iter().map(|c| c.clone() * inv.clone()).collect();
-                    return FieldPoly::new(monic);
-                }
-            }
-        }
-        q
+        a.with_pair(b, |a, b| {
+            let g = Self::gcd_resolved(a.clone(), b.clone());
+            a.mul_resolved(b).div_rem_resolved(&g).0.monic()
+        })
     }
 
     /// Trims trailing zero coefficients so the invariant holds.
@@ -676,41 +782,47 @@ impl<F: FiniteField> fmt::Debug for FieldPoly<F> {
     }
 }
 
-/// Coefficient-wise `lhs + rhs`, or `lhs − rhs` when `rhs_is_neg`, normalised.
-fn add_impl<F: FiniteField>(lhs: &[F], rhs: &[F], rhs_is_neg: bool) -> FieldPoly<F> {
-    let max_len = lhs.len().max(rhs.len());
-    let mut coeffs: Vec<F> = Vec::with_capacity(max_len);
-    for i in 0..max_len {
-        let a = lhs.get(i);
-        let b = rhs.get(i);
-        let merged = match (a, b) {
-            (Some(a), Some(b)) => {
-                if rhs_is_neg {
-                    a.clone() - b.clone()
-                } else {
-                    a.clone() + b.clone()
-                }
-            }
-            (Some(a), None) => a.clone(),
-            (None, Some(b)) => {
-                if rhs_is_neg {
-                    -b.clone()
-                } else {
-                    b.clone()
-                }
-            }
-            (None, None) => unreachable!(),
-        };
-        coeffs.push(merged);
+impl<F: FiniteField> FieldPoly<F> {
+    fn add_impl(&self, rhs: &Self, rhs_is_neg: bool) -> Self {
+        self.with_pair(rhs, |a, b| a.add_resolved(b, rhs_is_neg))
     }
-    FieldPoly::new(coeffs)
+
+    pub(super) fn add_resolved(&self, other: &Self, rhs_is_neg: bool) -> Self {
+        let (lhs, rhs) = (&self.coeffs, &other.coeffs);
+        let max_len = lhs.len().max(rhs.len());
+        let mut coeffs: Vec<F> = Vec::with_capacity(max_len);
+        for i in 0..max_len {
+            let a = lhs.get(i);
+            let b = rhs.get(i);
+            let merged = match (a, b) {
+                (Some(a), Some(b)) => {
+                    if rhs_is_neg {
+                        a.clone() - b
+                    } else {
+                        a.clone() + b
+                    }
+                }
+                (Some(a), None) => a.clone(),
+                (None, Some(b)) => {
+                    if rhs_is_neg {
+                        -b.clone()
+                    } else {
+                        b.clone()
+                    }
+                }
+                (None, None) => unreachable!(),
+            };
+            coeffs.push(merged);
+        }
+        FieldPoly::new(coeffs)
+    }
 }
 
 impl<F: FiniteField> Add<FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn add(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
-        add_impl(&self.coeffs, &rhs.coeffs, false)
+        self.add_impl(&rhs, false)
     }
 }
 
@@ -718,7 +830,7 @@ impl<'a, F: FiniteField> Add<&'a FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn add(self, rhs: &'a FieldPoly<F>) -> FieldPoly<F> {
-        add_impl(&self.coeffs, &rhs.coeffs, false)
+        self.add_impl(rhs, false)
     }
 }
 
@@ -726,7 +838,7 @@ impl<F: FiniteField> Add<FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn add(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
-        add_impl(&self.coeffs, &rhs.coeffs, false)
+        self.add_impl(&rhs, false)
     }
 }
 
@@ -734,7 +846,7 @@ impl<'b, F: FiniteField> Add<&'b FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn add(self, rhs: &'b FieldPoly<F>) -> FieldPoly<F> {
-        add_impl(&self.coeffs, &rhs.coeffs, false)
+        self.add_impl(rhs, false)
     }
 }
 
@@ -742,7 +854,7 @@ impl<F: FiniteField> Sub<FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn sub(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
-        add_impl(&self.coeffs, &rhs.coeffs, true)
+        self.add_impl(&rhs, true)
     }
 }
 
@@ -750,7 +862,7 @@ impl<'a, F: FiniteField> Sub<&'a FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn sub(self, rhs: &'a FieldPoly<F>) -> FieldPoly<F> {
-        add_impl(&self.coeffs, &rhs.coeffs, true)
+        self.add_impl(rhs, true)
     }
 }
 
@@ -758,7 +870,7 @@ impl<F: FiniteField> Sub<FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn sub(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
-        add_impl(&self.coeffs, &rhs.coeffs, true)
+        self.add_impl(&rhs, true)
     }
 }
 
@@ -766,14 +878,15 @@ impl<'b, F: FiniteField> Sub<&'b FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn sub(self, rhs: &'b FieldPoly<F>) -> FieldPoly<F> {
-        add_impl(&self.coeffs, &rhs.coeffs, true)
+        self.add_impl(rhs, true)
     }
 }
 
 impl<F: FiniteField> Neg for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
-    fn neg(self) -> FieldPoly<F> {
+    fn neg(mut self) -> FieldPoly<F> {
+        resolve_in_place(&mut self.coeffs);
         let coeffs: Vec<F> = self.coeffs.into_iter().map(|c| -c).collect();
         // `new` re-normalises in case `FiniteField::neg` yields a zero.
         FieldPoly::new(coeffs)
@@ -784,32 +897,47 @@ impl<F: FiniteField> Neg for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn neg(self) -> FieldPoly<F> {
-        let coeffs: Vec<F> = self.coeffs.iter().map(|c| -c.clone()).collect();
-        FieldPoly::new(coeffs)
+        -self.clone()
     }
 }
 
 impl<F: FiniteField> AddAssign<FieldPoly<F>> for FieldPoly<F> {
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn add_assign(&mut self, rhs: FieldPoly<F>) {
-        *self = add_impl(&self.coeffs, &rhs.coeffs, false);
+        *self = self.add_impl(&rhs, false);
     }
 }
 
 impl<'a, F: FiniteField> AddAssign<&'a FieldPoly<F>> for FieldPoly<F> {
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn add_assign(&mut self, rhs: &'a FieldPoly<F>) {
-        *self = add_impl(&self.coeffs, &rhs.coeffs, false);
+        *self = self.add_impl(rhs, false);
     }
 }
 
 impl<F: FiniteField> SubAssign<FieldPoly<F>> for FieldPoly<F> {
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn sub_assign(&mut self, rhs: FieldPoly<F>) {
-        *self = add_impl(&self.coeffs, &rhs.coeffs, true);
+        *self = self.add_impl(&rhs, true);
     }
 }
 
 impl<'a, F: FiniteField> SubAssign<&'a FieldPoly<F>> for FieldPoly<F> {
+    /// # Panics
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     fn sub_assign(&mut self, rhs: &'a FieldPoly<F>) {
-        *self = add_impl(&self.coeffs, &rhs.coeffs, true);
+        *self = self.add_impl(rhs, true);
     }
 }
 
@@ -942,21 +1070,38 @@ pub fn batch_evaluate_auto_route(poly_len: usize, points_len: usize) -> BatchEva
 ///
 /// `k − 1` polynomial multiplications for `k = points.len()`.
 pub fn build_subproduct_tree<F: FiniteField>(points: &[F]) -> Vec<Vec<FieldPoly<F>>> {
-    debug_assert!(!points.is_empty());
+    subproduct_tree(points, mixed_slices([points]))
+}
 
-    let one = points[0].one_like();
-    let leaves: Vec<FieldPoly<F>> = points
+fn linear_factors<F: FiniteField>(points: &[F], witness: Option<&F>) -> Vec<FieldPoly<F>> {
+    let one = match witness {
+        Some(w) => points[0].rebind_like(w).one_like(),
+        None => points[0].one_like(),
+    };
+    points
         .iter()
-        .map(|p| FieldPoly::new(vec![-p.clone(), one.clone()]))
-        .collect();
+        .map(|p| {
+            let root = match witness {
+                Some(w) => p.rebind_like(w),
+                None => p.clone(),
+            };
+            FieldPoly::new(vec![-root, one.clone()])
+        })
+        .collect()
+}
 
-    let mut levels: Vec<Vec<FieldPoly<F>>> = vec![leaves];
+pub(super) fn subproduct_tree<F: FiniteField>(
+    points: &[F],
+    witness: Option<&F>,
+) -> Vec<Vec<FieldPoly<F>>> {
+    debug_assert!(!points.is_empty());
+    let mut levels = vec![linear_factors(points, witness)];
     while levels.last().unwrap().len() > 1 {
         let cur = levels.last().unwrap();
         let mut next: Vec<FieldPoly<F>> = Vec::with_capacity(cur.len().div_ceil(2));
         let mut i = 0;
         while i + 1 < cur.len() {
-            next.push(&cur[i] * &cur[i + 1]);
+            next.push(cur[i].mul_resolved(&cur[i + 1]));
             i += 2;
         }
         if i < cur.len() {
@@ -985,7 +1130,9 @@ pub fn build_subproduct_tree<F: FiniteField>(points: &[F]) -> Vec<Vec<FieldPoly<
 /// `O(n · k + k² log k)` field operations for `n = poly.len()` and
 /// `k = points.len()`.
 pub fn batch_evaluate_subproduct<F: FiniteField>(poly: &FieldPoly<F>, points: &[F]) -> Vec<F> {
-    batch_evaluate_subproduct_with_reduce(poly, points, |a, b| a.div_rem(b).1)
+    poly.with_points(points, |poly, points| {
+        batch_evaluate_subproduct_with_reduce(poly, points, |a, b| a.div_rem_resolved(b).1)
+    })
 }
 
 /// [`TwoAdicField`] form of [`batch_evaluate_subproduct`]: the reductions use
@@ -1020,7 +1167,7 @@ where
     debug_assert!(!points.is_empty());
 
     let k = points.len();
-    let levels = build_subproduct_tree(points);
+    let levels = subproduct_tree(points, None);
 
     // Invariant while descending: `rems[h][j] = poly mod levels[h][j]`. Only
     // the current level of remainders is kept.
@@ -1090,7 +1237,7 @@ fn mul_schoolbook_impl<F: FiniteField>(lhs: &[F], rhs: &[F]) -> FieldPoly<F> {
             if b.is_zero() {
                 continue;
             }
-            let prod = a.clone() * b.clone();
+            let prod = a.clone() * b;
             coeffs[i + j] += prod;
         }
     }
@@ -1207,7 +1354,7 @@ fn mul_karatsuba_raw<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree:
 /// Schoolbook/Karatsuba dispatch over an already-resolved
 /// `karatsuba_min_degree`. `lhs` and `rhs` must be non-empty.
 ///
-/// [`FieldPoly::mul`] (through `mul_impl`) and [`mul_fast`] resolve the active
+/// [`FieldPoly::mul`] and [`mul_fast`] resolve the active
 /// profile once and then call this, so no call path reads `tuning::active()`
 /// twice.
 fn mul_dispatch<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree: usize) -> FieldPoly<F> {
@@ -1221,26 +1368,11 @@ fn mul_dispatch<F: FiniteField>(lhs: &[F], rhs: &[F], karatsuba_min_degree: usiz
     }
 }
 
-/// Multiplication entry point of the `Mul` operator and the inherent
-/// [`FieldPoly::mul`] method: short-circuits zero polynomials and resolves
-/// the active profile once.
-fn mul_impl<F: FiniteField>(lhs: &[F], rhs: &[F]) -> FieldPoly<F> {
-    if lhs.is_empty() || rhs.is_empty() {
-        return FieldPoly { coeffs: Vec::new() };
-    }
-
-    mul_dispatch(
-        lhs,
-        rhs,
-        tuning::active().polynomial().karatsuba_min_degree(),
-    )
-}
-
 impl<F: FiniteField> Mul<FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn mul(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
-        mul_impl(&self.coeffs, &rhs.coeffs)
+        FieldPoly::mul(&self, &rhs)
     }
 }
 
@@ -1248,7 +1380,7 @@ impl<'a, F: FiniteField> Mul<&'a FieldPoly<F>> for FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn mul(self, rhs: &'a FieldPoly<F>) -> FieldPoly<F> {
-        mul_impl(&self.coeffs, &rhs.coeffs)
+        FieldPoly::mul(&self, rhs)
     }
 }
 
@@ -1256,7 +1388,7 @@ impl<F: FiniteField> Mul<FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn mul(self, rhs: FieldPoly<F>) -> FieldPoly<F> {
-        mul_impl(&self.coeffs, &rhs.coeffs)
+        FieldPoly::mul(self, &rhs)
     }
 }
 
@@ -1264,7 +1396,7 @@ impl<'b, F: FiniteField> Mul<&'b FieldPoly<F>> for &FieldPoly<F> {
     type Output = FieldPoly<F>;
 
     fn mul(self, rhs: &'b FieldPoly<F>) -> FieldPoly<F> {
-        mul_impl(&self.coeffs, &rhs.coeffs)
+        FieldPoly::mul(self, rhs)
     }
 }
 
@@ -1708,6 +1840,8 @@ fn reverse_poly_padded<F: FiniteField>(poly: &FieldPoly<F>, pad_len: usize) -> F
 
 #[cfg(test)]
 mod ntt_limit;
+#[cfg(test)]
+mod runtime;
 
 #[cfg(test)]
 mod tests {

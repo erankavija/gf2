@@ -4,7 +4,6 @@ use super::byte_table::{
     classical_capability, gemm_packed, GemmPlan, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
 };
 use super::newton_john::{PackedResidue, TypeWitness};
-use super::wide_config::scalar_dispatch;
 use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, UnitDiag};
 use crate::field::resources::Resolution;
 use crate::field::FiniteField;
@@ -69,15 +68,17 @@ impl<const N: usize, Cfg: super::Gf2mWideConfig<N>, R: crate::field::resources::
     }
 }
 
-impl<Cfg: super::Gf2mWideConfig<1>> ByteCarrier for super::Gf2mByte<Cfg> {
-    const QUARTIC_REDUCTION: Option<u8> = if Cfg::M == 4 && !scalar_dispatch::<1, Cfg>() {
+impl<Cfg: super::Gf2mWideConfig<1>, R: crate::field::resources::ResourceMarker> ByteCarrier
+    for super::Gf2mByte<Cfg, R>
+{
+    const QUARTIC_REDUCTION: Option<u8> = if Cfg::M == 4 && Self::BYTE_PERMIT.is_some() {
         Some(Cfg::MODULUS[0] as u8)
     } else {
         None
     };
-    const ELIGIBLE: bool = Cfg::M == 8 && !scalar_dispatch::<1, Cfg>();
+    const ELIGIBLE: bool = Cfg::M == 8 && Self::BYTE_PERMIT.is_some();
     fn tables(_: TypeWitness<Self>) -> &'static Gf256SplitTables {
-        Self::tables()
+        Self::tables().expect("admitted byte carrier")
     }
     fn byte(&self) -> u8 {
         self.value()

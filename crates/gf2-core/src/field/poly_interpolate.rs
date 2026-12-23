@@ -3,7 +3,8 @@
 //! points with distinct `x_i`, or [`InterpolationError::DuplicatePoint`].
 
 use crate::field::batch_ops::batch_inverse;
-use crate::field::poly::build_subproduct_tree;
+use crate::field::poly::subproduct_tree;
+use crate::field::resources::mixed_witness;
 use crate::field::{FieldPoly, FiniteField, TwoAdicField};
 use std::fmt;
 
@@ -33,7 +34,7 @@ pub enum InterpolateRoute {
 ///   quotient.
 /// - Tree with schoolbook products: `2.5n²` multiplications and `2.5n²`
 ///   additions. These come from Horner on `M′` at the `n` points, the
-///   [`build_subproduct_tree`] products and the upward merges.
+///   [`build_subproduct_tree`](super::poly::build_subproduct_tree) products and the upward merges.
 ///
 /// The barycentric arm exceeds the tree arm in every operation kind, so the
 /// order holds for any field's relative costs. Karatsuba and NTT products
@@ -129,18 +130,37 @@ pub fn formal_derivative<F: FiniteField>(f: &FieldPoly<F>) -> FieldPoly<F> {
         return FieldPoly::new(vec![]);
     }
 
+    let w = mixed_witness(f.iter().skip(1));
     let sample = f.try_coeff(1).unwrap();
-    let one = sample.one_like();
+    let one = match w {
+        Some(w) => sample.rebind_like(w).one_like(),
+        None => sample.one_like(),
+    };
 
     let mut deriv_coeffs: Vec<F> = Vec::with_capacity(n - 1);
     let mut i_field = one.clone(); // i = 1 for the first derivative term
     for i in 1..n {
         let ai = f.try_coeff(i).unwrap();
-        deriv_coeffs.push(i_field.clone() * ai.clone());
+        let a = match w {
+            Some(w) => ai.rebind_like(w),
+            None => ai.clone(),
+        };
+        deriv_coeffs.push(i_field.clone() * a);
         i_field += one.clone();
     }
 
     FieldPoly::new(deriv_coeffs)
+}
+
+fn coordinates<F: FiniteField>(points: &[(F, F)]) -> (Vec<F>, Vec<F>) {
+    if let Some(w) = mixed_witness(points.iter().flat_map(|(x, y)| [x, y])) {
+        points
+            .iter()
+            .map(|(x, y)| (x.rebind_like(w), y.rebind_like(w)))
+            .unzip()
+    } else {
+        points.iter().cloned().unzip()
+    }
 }
 
 /// Scans for the first pair of duplicate x-coordinates in O(n²).
@@ -187,8 +207,7 @@ pub fn interpolate<F: FiniteField>(points: &[(F, F)]) -> Result<FieldPoly<F>, In
 
     check_no_duplicate_x(points)?;
 
-    let xs: Vec<F> = points.iter().map(|(x, _)| x.clone()).collect();
-    let ys: Vec<F> = points.iter().map(|(_, y)| y.clone()).collect();
+    let (xs, ys) = coordinates(points);
 
     // Denominators d[i] = Π_{j≠i}(x_i − x_j).
     let mut denoms: Vec<F> = Vec::with_capacity(n);
@@ -222,10 +241,10 @@ pub fn interpolate<F: FiniteField>(points: &[(F, F)]) -> Result<FieldPoly<F>, In
     for i in 0..n {
         let linear = FieldPoly::new(vec![-xs[i].clone(), one.clone()]);
         // M(x) / (x - x_i) — exact division because x_i is a root of M.
-        let (quotient, _rem) = m.div_rem(&linear);
+        let (quotient, _rem) = m.div_rem_resolved(&linear);
         let mut term = quotient;
-        term.scale(&wy[i]);
-        result += term;
+        term.scale_resolved(&wy[i]);
+        result = result.add_resolved(&term, false);
     }
 
     Ok(result)
@@ -247,8 +266,9 @@ pub fn interpolate<F: FiniteField>(points: &[(F, F)]) -> Result<FieldPoly<F>, In
 ///    product rule, `M'(x_i) = Π_{j ≠ i} (x_i − x_j)`.
 /// 4. Compute barycentric weights `w_i = y_i / M'(x_i)` using
 ///    [`crate::field::batch_ops::batch_inverse`].
-/// 5. Upward merge over the [`build_subproduct_tree`] nodes from the leaves
-///    `[w_0, …, w_{n-1}]` with
+/// 5. Upward merge over the
+///    [`build_subproduct_tree`](super::poly::build_subproduct_tree) nodes
+///    from the leaves `[w_0, …, w_{n-1}]` with
 ///    `L_{left+right}(x) = L_left(x) · M_right(x) + L_right(x) · M_left(x)`.
 ///
 /// # Errors
@@ -306,8 +326,7 @@ where
 
     check_no_duplicate_x(points)?;
 
-    let xs: Vec<F> = points.iter().map(|(x, _)| x.clone()).collect();
-    let ys: Vec<F> = points.iter().map(|(_, y)| y.clone()).collect();
+    let (xs, ys) = coordinates(points);
 
     let m_poly = FieldPoly::from_roots(&xs);
     let m_deriv = formal_derivative(&m_poly);
@@ -327,7 +346,7 @@ where
 
     // Upward merge: leaves `L_i(x) = w_i`, then
     //   `L_{left ∪ right}(x) = L_left(x) · M_right(x) + L_right(x) · M_left(x)`.
-    let tree = build_subproduct_tree(&xs);
+    let tree = subproduct_tree(&xs, None);
 
     let mut cur_interp: Vec<FieldPoly<F>> = weights.into_iter().map(FieldPoly::constant).collect();
 
@@ -343,7 +362,9 @@ where
             let m_right = &prods[i + 1];
             let l_left = &cur_interp[i];
             let l_right = &cur_interp[i + 1];
-            let merged = l_left * m_right + l_right * m_left;
+            let merged = l_left
+                .mul_resolved(m_right)
+                .add_resolved(&l_right.mul_resolved(m_left), false);
             next_interp.push(merged);
             i += 2;
         }

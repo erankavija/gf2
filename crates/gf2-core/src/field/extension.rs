@@ -1170,7 +1170,9 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: crate::field::resources::Resourc
 }
 
 /// The byte carrier uses the polynomial basis of its single-word configuration.
-impl<Cfg: Gf2mWideConfig<1>> FieldIdentity for crate::gf2m::Gf256<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: crate::field::resources::ResourceMarker> FieldIdentity
+    for crate::gf2m::Gf256<Cfg, R>
+{
     fn field_id(&self) -> FieldId {
         gf2m_wide_field_id::<1, Cfg>()
     }
@@ -1181,10 +1183,10 @@ impl<Cfg: Gf2mWideConfig<1>> FieldIdentity for crate::gf2m::Gf256<Cfg> {
         true
     }
     fn write_prime_coords(&self, out: &mut Vec<u64>) {
-        Gf2mWide::<1, Cfg>::from(*self).write_prime_coords(out);
+        Gf2mWide::<1, Cfg, R>::from(*self).write_prime_coords(out);
     }
     fn from_prime_coords(&self, coords: &[u64]) -> Result<Self, FieldError> {
-        Gf2mWide::<1, Cfg>::zero()
+        Gf2mWide::<1, Cfg, R>::zero()
             .from_prime_coords(coords)
             .map(Self::from)
     }
@@ -2096,7 +2098,7 @@ fn base_order_mod<X: FieldExtension>(ext: &X, n: u64) -> Result<u64, FieldError>
 pub fn conjugates<X: FieldExtension>(ext: &X, x: &X::Ext) -> Vec<X::Ext> {
     let relative_degree = ext.relative_degree();
     let mut orbit = Vec::with_capacity(relative_degree);
-    let mut current = x.clone();
+    let mut current = extension_operand(ext, x);
 
     for _ in 0..=relative_degree {
         if let Some(first_repeat) = orbit.iter().position(|conjugate| conjugate == &current) {
@@ -2173,8 +2175,8 @@ pub fn minimal_polynomial<X: FieldExtension>(
 /// one checked restriction, where `r = ext.relative_degree()`.
 pub fn relative_trace<X: FieldExtension>(ext: &X, x: &X::Ext) -> Result<X::Base, FieldError> {
     ensure_extension_element(ext, x)?;
-    let mut trace = x.zero_like();
-    let mut current = x.clone();
+    let mut current = extension_operand(ext, x);
+    let mut trace = current.zero_like();
     for _ in 0..ext.relative_degree() {
         trace += current.clone();
         current = ext.relative_frobenius(&current, 1);
@@ -2206,13 +2208,25 @@ pub fn relative_trace<X: FieldExtension>(ext: &X, x: &X::Ext) -> Result<X::Base,
 /// plus one checked restriction, where `r = ext.relative_degree()`.
 pub fn relative_norm<X: FieldExtension>(ext: &X, x: &X::Ext) -> Result<X::Base, FieldError> {
     ensure_extension_element(ext, x)?;
-    let mut norm = x.one_like();
-    let mut current = x.clone();
+    let mut current = extension_operand(ext, x);
+    let mut norm = current.one_like();
     for _ in 0..ext.relative_degree() {
         norm = norm * current.clone();
         current = ext.relative_frobenius(&current, 1);
     }
     Ok(restrict_invariant(ext, &norm))
+}
+
+/// A runtime extension and its argument may carry different resources.
+/// Resolve before the first orbit element or norm product.
+fn extension_operand<X: FieldExtension>(ext: &X, x: &X::Ext) -> X::Ext {
+    if X::Ext::zero_hint().is_none() {
+        let field = ext.ext_zero();
+        if let Some(w) = super::resources::mixed_witness([&field, x]) {
+            return x.rebind_like(w);
+        }
+    }
+    x.clone()
 }
 
 fn ensure_extension_element<X: FieldExtension>(ext: &X, x: &X::Ext) -> Result<(), FieldError> {
@@ -2352,7 +2366,7 @@ pub trait FieldExtension: Clone + fmt::Debug + Eq {
     fn relative_frobenius(&self, x: &Self::Ext, k: u32) -> Self::Ext {
         let steps = self.base_degree() * (k as usize % self.relative_degree());
         let characteristic = self.characteristic();
-        let mut y = x.clone();
+        let mut y = extension_operand(self, x);
         for _ in 0..steps {
             y = y.pow(characteristic);
         }
@@ -2453,7 +2467,8 @@ where
 ///
 /// The embedding carries the two elements of $\mathrm{GF}(2)$ onto the zero
 /// and one of the runtime field, and membership is the Frobenius fixed-point
-/// test $x^{2} = x$.
+/// test $x^{2} = x$. The relative Frobenius, orbit, trace and norm
+/// use the more restrictive policy of this witness and its argument.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BinaryPrimeExt<V: UintExt = u64> {
     field: Gf2mField_<V>,
@@ -2817,6 +2832,7 @@ impl<F: FieldIdentity> FieldExtension for TrivialExt<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::resources::ResourcePolicy;
     use crate::gf2m::{Gf2mField, Gf2mWideConfig};
 
     #[test]
@@ -3562,7 +3578,7 @@ mod tests {
 
     #[test]
     fn cyclotomic_cosets_match_the_worked_binary_vector_and_pure_form() {
-        let field = Gf2mField::new(4, 0b10011).with_tables();
+        let field = Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare);
         let ext = BinaryPrimeExt::new(field).unwrap();
         let from_extension = cyclotomic_cosets(&ext, 15).unwrap();
         let from_modulus = cyclotomic_cosets_mod(2, 15).unwrap();
@@ -3865,7 +3881,7 @@ mod tests {
 
     #[test]
     fn binary_prime_ext_reports_the_worked_example() {
-        let field = Gf2mField::new(4, 0b10011).with_tables();
+        let field = Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare);
         let ext = BinaryPrimeExt::new(field.clone()).unwrap();
 
         assert_eq!(ext.base_id(), &FieldId::prime(2).unwrap());

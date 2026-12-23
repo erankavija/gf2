@@ -168,6 +168,8 @@ observation_cells! {
         last(None) crate::gf2m::byte_table::LAST_GF256_GEMM_ROUTE;
         last(None) crate::gf2m::newton_john::observation::LAST;
         last(None) crate::gf2m::LAST_WORD_DOT_LANE;
+        #[cfg(test)]
+        sum crate::gf2m::WORD_DOT_RUNS;
         last(None) crate::gf2m::wide::LAST_CLMUL_WIDE_LANE;
         last(crate::matrix::TransposeEffectiveObservation::None)
             crate::matrix::TRANSPOSE_EFFECTIVE_OBSERVATION;

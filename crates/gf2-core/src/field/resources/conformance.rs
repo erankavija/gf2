@@ -1,6 +1,8 @@
 //! Shared resource-policy contract over compile-time and runtime carriers.
 
+mod byte;
 mod operations;
+mod runtime;
 
 use super::byte::byte_table_bound;
 use super::observation::{take_table_observations, TableCounts, TableKind, TableObservations};
@@ -32,7 +34,7 @@ fn case<C: Gf2mWideConfig<1>, R: ResourceMarker>(check: &impl Check) {
         R::POLICY,
         [2, 3].map(Wide::<C, R>::from_u64),
         |x| x.words()[0],
-        ByteBinding,
+        Some(ByteBinding),
     );
 }
 
@@ -58,9 +60,24 @@ fn preparation_respects_configuration_and_destination() {
     assert_eq!(b * b.inv().unwrap(), Prohibited::<F>::one());
     assert_eq!(take_table_observations(), Default::default());
 
+    let byte: Prohibited<Gf2mByte<Poly11d>> = b.into();
+    assert_eq!(byte.resource_policy(), ResourcePolicy::Prohibit);
+    assert_eq!(Wide::from(byte), b);
+    assert_eq!(byte * byte.inverse().unwrap(), Gf2mByte::one());
+    assert_eq!(take_table_observations(), Default::default());
     let ordinary: F = convert_element(&a, &F::zero()).unwrap();
-    let inverse = Gf2mByte::from(ordinary).inverse().unwrap();
-    assert_eq!(take_table_observations()[ByteRegistry].published, 1);
+    let plain = Gf2mByte::from(ordinary);
+    let prepared = Gf2mByte::from(a);
+    assert_eq!(
+        <Gf2mByte<Poly11d> as Rebound<Prepare>>::rebound(plain),
+        prepared
+    );
+    assert_eq!(convert_element(&byte, &prepared).unwrap(), prepared);
+    assert_eq!(convert_element(&prepared, &byte).unwrap(), byte);
+    let inverse = plain.inverse().unwrap();
+    let counts = take_table_observations();
+    assert_eq!(counts[ByteRegistry], TableCounts::default());
+    assert_eq!(counts[ByteBinding].local, 1);
     assert_eq!(F::from(inverse), ordinary.inv().unwrap());
     assert_eq!(convert_element(&ordinary, &a).unwrap(), a);
     divisors::<Poly11d, Ordinary>();
@@ -116,7 +133,8 @@ fn divisors<C: Gf2mWideConfig<1>, R: ResourceMarker>() {
 fn laws<C: Gf2mWideConfig<1>, R: ResourceMarker>() {
     take_table_observations();
     let strategy = gf2m_wide_strategy::<1, C>().prop_map(<Wide<C> as Rebound<R>>::rebound);
-    test_const_field_axioms(strategy.boxed(), 2);
+    test_const_field_axioms(strategy.clone().boxed(), 2);
+    test_const_field_axioms(strategy.prop_map(Gf2mByte::from).boxed(), 2);
     if R::POLICY == ResourcePolicy::Prohibit {
         assert_eq!(take_table_observations(), TableObservations::default());
     }
@@ -145,7 +163,7 @@ fn assert_registry_access(used: bool) {
     }
 }
 
-fn degree_eight_products<F: FiniteField>(v: fn(u64) -> F, allowed: bool) {
+fn degree_eight_products<F: FiniteField>(v: fn(u64) -> F, allowed: bool, byte: bool) {
     // At twice the strip width the padded right and output exactly fit
     // the left operand's byte budget. The scalar strip has no shorter row.
     let strip = gf256_gemm_strip();
@@ -163,10 +181,14 @@ fn degree_eight_products<F: FiniteField>(v: fn(u64) -> F, allowed: bool) {
         &mut out,
         None,
     );
-    assert_eq!(used, allowed && strip > 1);
+    assert_eq!(used, allowed && (byte || strip > 1));
     assert_eq!(
         take_last_gf256_gemm_route(),
-        used.then_some(Gf256GemmRoute::PaddedVector)
+        used.then_some(if byte {
+            Gf256GemmRoute::Scalar
+        } else {
+            Gf256GemmRoute::PaddedVector
+        })
     );
     assert_eq!(out, vec![if used { v(2) * v(3) } else { v(1) }; m]);
     assert_registry_access(used);
@@ -189,7 +211,7 @@ fn degree_eight_products<F: FiniteField>(v: fn(u64) -> F, allowed: bool) {
     assert_registry_access(used);
 }
 
-fn matrix_tables<F: FiniteField>(v: fn(u64) -> F) {
+fn matrix_tables<F: FiniteField>(v: fn(u64) -> F, byte: bool) {
     let degree = v(0).extension_degree();
     let allowed = v(0).resource_policy() != ResourcePolicy::Prohibit;
     take_table_observations();
@@ -205,16 +227,16 @@ fn matrix_tables<F: FiniteField>(v: fn(u64) -> F) {
             &mut out,
             None,
         );
-        assert_eq!(used, allowed || degree == 8);
+        assert_eq!(used, allowed || (!byte && degree == 8));
         assert_eq!(out[0], if used { v(2) * v(3) } else { v(0) });
         assert_registry_access(allowed);
         let mut y = [v(1)];
         let axpy = F::try_simd_axpy(Routes::AUTOMATIC, &mut y, &v(2), &[v(3)]);
-        assert_eq!(axpy, degree == 8 && allowed);
+        assert_eq!(axpy, (byte || degree == 8) && allowed);
         assert_eq!(y[0], if axpy { v(1) + v(2) * v(3) } else { v(1) });
         assert_registry_access(axpy);
         if degree == 8 {
-            degree_eight_products(v, allowed);
+            degree_eight_products(v, allowed, byte);
         }
         if !matches!(degree, 4 | 8) {
             return;
@@ -303,7 +325,8 @@ fn worker<C: Gf2mWideConfig<1>, R: ResourceMarker>(fresh: bool) {
         assert_eq!(warm, TableObservations::default());
     }
     basis_and_polynomial::<C, R>();
-    matrix_tables(Wide::<C, R>::from_u64);
+    matrix_tables(Wide::<C, R>::from_u64, false);
+    byte::worker::<C, R>();
 }
 
 fn shared<C: Gf2mWideConfig<1>>() {
@@ -319,6 +342,7 @@ fn shared<C: Gf2mWideConfig<1>>() {
     };
     let prohibited = || {
         case::<C, Prohibit>(&operations);
+        byte::case::<C, Prohibit>(&operations);
         pool.broadcast(|_| {
             worker::<C, Prohibit>(true);
             assert!(!byte_table_bound::<C>());
@@ -355,7 +379,10 @@ fn shared<C: Gf2mWideConfig<1>>() {
         release_thread_scratch();
         assert_eq!(retained_byte_decode_bytes::<Wide<C>>(), 0);
         assert_eq!(retained_byte_decode_bytes::<Wide<C, Prepare>>(), 0);
-        matrix_tables(Wide::<C>::from_u64);
+        assert_eq!(retained_byte_decode_bytes::<Gf2mByte<C>>(), 0);
+        assert_eq!(retained_byte_decode_bytes::<Gf2mByte<C, Prepare>>(), 0);
+        matrix_tables(Wide::<C>::from_u64, false);
+        byte::worker::<C, Ordinary>();
     });
 
     divisors::<C, Ordinary>();
@@ -367,12 +394,15 @@ fn shared<C: Gf2mWideConfig<1>>() {
 
     let family = Wide::<C>::one();
     family.visit(&operations);
+    Gf2mByte::<C>::one().visit(&operations);
     drop(pool);
     let serial = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
-    family.visit(&Operations {
+    let operations = Operations {
         pool: &serial,
         expected: &expected,
-    });
+    };
+    family.visit(&operations);
+    Gf2mByte::<C>::one().visit(&operations);
 }
 
 // Every case asserts the first publication in a process-wide registry.

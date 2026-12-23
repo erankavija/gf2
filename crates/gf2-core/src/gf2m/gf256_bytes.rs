@@ -8,7 +8,7 @@ use core::mem::ManuallyDrop;
 // A transparent u8 and a zero-sized marker give Self the layout and Rust
 // bit validity of u8. Canonical field coefficients are a mathematical
 // precondition only. Each view preserves the input borrow or ownership.
-impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: crate::field::resources::ResourceMarker> Gf2mByte<Cfg, R> {
     const LAYOUT_MATCHES_U8: () = {
         let _ = Self::MASK;
         assert!(

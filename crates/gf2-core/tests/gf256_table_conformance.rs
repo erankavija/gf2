@@ -8,6 +8,7 @@
 
 use std::panic::AssertUnwindSafe;
 
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{
     last_gf256_table_lane, Gf2mField, Gf2mField_, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
@@ -242,7 +243,7 @@ fn every_irreducible_degree_8_modulus_agrees_across_lanes() {
             continue;
         }
         irreducible += 1;
-        for field in [field.clone(), field.with_tables()] {
+        for field in [field.clone(), field.with_resources(ResourcePolicy::Prepare)] {
             for coefficient in [0u8, 1, 2, 0x53, 0xff] {
                 let scalar_field = field.clone().with_scalar_dispatch(true);
                 let (scalar, _) = element_axpy(&scalar_field, coefficient, &destination, &source);
@@ -395,21 +396,27 @@ fn a_single_word_configuration_of_another_degree_declines_and_keeps_its_result()
 }
 
 #[test]
-fn a_second_handle_of_the_field_declines_to_the_scalar_path_with_the_same_result() {
+fn a_second_handle_of_the_field_takes_the_table_lane_unless_its_policy_differs() {
+    use gf2_core::field::resources::ResourcePolicy::Prohibit;
     let home = Gf2mField::gf256();
-    let other = Gf2mField::gf256();
     let source =
         |field: &Gf2mField| FieldVec::from((0..8u64).map(|v| field.element(v)).collect::<Vec<_>>());
     let coefficient = home.element(0x53);
 
     let mut matched = source(&home);
     matched.axpy(&coefficient, &source(&home));
-    let mut mixed = source(&home);
-    mixed.axpy(&coefficient, &source(&other));
-    let mixed_witness = last_gf256_table_lane();
-
-    assert_eq!(mixed, matched);
-    assert_eq!(mixed_witness, GF256_SCALAR_LANE);
+    for (other, lane) in [
+        (Gf2mField::gf256(), GF256_TABLE_LANE),
+        (
+            Gf2mField::gf256().with_resources(Prohibit),
+            GF256_SCALAR_LANE,
+        ),
+    ] {
+        let mut mixed = source(&home);
+        mixed.axpy(&coefficient, &source(&other));
+        assert_eq!(last_gf256_table_lane(), lane);
+        assert_eq!(mixed, matched);
+    }
 }
 
 #[test]

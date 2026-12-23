@@ -6,7 +6,7 @@ use super::byte_table::{
 use super::newton_john::TypeWitness;
 use super::wide_config::scalar_dispatch;
 use super::{Gf2mWide, Gf2mWideConfig};
-use crate::field::resources::{Resolution, TablePermit};
+use crate::field::resources::{Ordinary, Rebound, ResourceMarker, ResourcePolicy, TablePermit};
 use core::fmt;
 use core::hash::{Hash, Hasher};
 use core::marker::PhantomData;
@@ -15,6 +15,11 @@ use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAss
 /// A polynomial-basis element of GF(2^m) stored in one byte. Bit `i` is
 /// the coefficient of `x^i`. Constructors require `2 <= Cfg::M <= 8`
 /// at compile time. Matrix and vector storage uses one byte per element.
+///
+/// The optional marker selects a [`ResourcePolicy`]. The default shares
+/// split products and inverses with the corresponding [`Gf2mWide`].
+/// [`Prohibit`](crate::field::resources::Prohibit) uses its one-word
+/// arithmetic instead. Conversions between the two preserve the policy.
 ///
 /// # Examples
 ///
@@ -41,18 +46,18 @@ use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAss
 /// assert_eq!(cauchy.solve(&parity), Some(data));
 /// ```
 #[repr(transparent)]
-pub struct Gf2mByte<Cfg: Gf2mWideConfig<1>> {
+pub struct Gf2mByte<Cfg: Gf2mWideConfig<1>, R: ResourceMarker = Ordinary> {
     value: u8,
-    _config: PhantomData<fn() -> Cfg>,
+    _config: PhantomData<fn() -> (Cfg, R)>,
 }
 
 /// The degree-eight byte carrier, conventionally used with [`super::Poly11b`]
 /// or [`super::Poly11d`]. Supplying a degree-two through degree-seven
 /// configuration names that degree's byte carrier. Such use of the alias
 /// is unchecked caller error.
-pub type Gf256<Cfg> = Gf2mByte<Cfg>;
+pub type Gf256<Cfg, R = Ordinary> = Gf2mByte<Cfg, R>;
 
-impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Gf2mByte<Cfg, R> {
     const DEGREE: usize = {
         assert!(
             Cfg::M >= 2 && Cfg::M <= 8,
@@ -89,74 +94,80 @@ impl<Cfg: Gf2mWideConfig<1>> Gf2mByte<Cfg> {
         Self::new(1)
     }
 
-    /// The multiplicative inverse, `None` for zero. One indexed read after
-    /// the first use builds product and inverse tables for this modulus.
+    /// One indexed read after binding, or exponentiation under Prohibit.
+    /// Returns `None` for zero.
     #[must_use]
     pub fn inverse(self) -> Option<Self> {
-        if self.value == 0 {
-            return None;
-        }
-        let inverses = Self::table_permit().byte_inverses(Self::DEGREE, Cfg::MODULUS[0] as u8);
-        Some(Self::new(inverses[usize::from(self.value)]))
+        Gf2mWide::from(self).inverse().map(Self::from)
     }
 
-    fn table_permit() -> TablePermit {
-        Resolution::of(crate::field::FiniteField::resource_policy(&Self::zero()))
-            .byte_tables(true)
-            .expect("byte arithmetic uses indexed tables")
-    }
+    pub(super) const BYTE_PERMIT: Option<TablePermit> = Gf2mWide::<1, Cfg, R>::BYTE_PERMIT;
 
-    pub(crate) fn tables() -> &'static Gf256SplitTables {
-        Self::table_permit().byte_products(Self::DEGREE, Cfg::MODULUS[0] as u8)
+    pub(super) fn tables() -> Option<&'static Gf256SplitTables> {
+        Some(Self::BYTE_PERMIT?.byte_products(Self::DEGREE, Cfg::MODULUS[0] as u8))
     }
 
     fn product(self, rhs: Self) -> Self {
-        Self::new(Self::tables()[usize::from(self.value)].apply(rhs.value))
+        if let Some(permit) = Self::BYTE_PERMIT {
+            let tables = permit.bound_products(Self::DEGREE, Cfg::MODULUS[0] as u8);
+            return Self::new(tables[usize::from(self.value)].apply(rhs.value));
+        }
+        Self::from(Gf2mWide::from(self) * Gf2mWide::from(rhs))
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> From<Gf2mWide<1, Cfg>> for Gf2mByte<Cfg> {
-    fn from(value: Gf2mWide<1, Cfg>) -> Self {
+impl<Cfg: Gf2mWideConfig<1>, From: ResourceMarker, To: ResourceMarker> Rebound<To>
+    for Gf2mByte<Cfg, From>
+{
+    type Field = Gf2mByte<Cfg, To>;
+
+    fn rebound(self) -> Self::Field {
+        Gf2mByte::new(self.value)
+    }
+}
+
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> From<Gf2mWide<1, Cfg, R>> for Gf2mByte<Cfg, R> {
+    fn from(value: Gf2mWide<1, Cfg, R>) -> Self {
         Self::new(value.words()[0] as u8)
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> From<Gf2mByte<Cfg>> for Gf2mWide<1, Cfg> {
-    fn from(value: Gf2mByte<Cfg>) -> Self {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> From<Gf2mByte<Cfg, R>> for Gf2mWide<1, Cfg, R> {
+    fn from(value: Gf2mByte<Cfg, R>) -> Self {
         Gf2mWide::from_u64(u64::from(value.value))
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> Clone for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Clone for Gf2mByte<Cfg, R> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> Copy for Gf2mByte<Cfg> {}
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Copy for Gf2mByte<Cfg, R> {}
 
-impl<Cfg: Gf2mWideConfig<1>> PartialEq for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> PartialEq for Gf2mByte<Cfg, R> {
     fn eq(&self, other: &Self) -> bool {
         self.value == other.value
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> Eq for Gf2mByte<Cfg> {}
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Eq for Gf2mByte<Cfg, R> {}
 
-impl<Cfg: Gf2mWideConfig<1>> Hash for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Hash for Gf2mByte<Cfg, R> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.value.hash(state);
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> fmt::Debug for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> fmt::Debug for Gf2mByte<Cfg, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
 }
 
 /// Writes `GF(2^m):0x<value>`, the form of `Gf2mWide`.
-impl<Cfg: Gf2mWideConfig<1>> fmt::Display for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> fmt::Display for Gf2mByte<Cfg, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "GF(2^{}):0x{:x}", Cfg::M, self.value)
     }
@@ -164,27 +175,31 @@ impl<Cfg: Gf2mWideConfig<1>> fmt::Display for Gf2mByte<Cfg> {
 
 macro_rules! by_value_and_reference {
     ($trait:ident, $method:ident, $assign_trait:ident, $assign_method:ident, $op:expr) => {
-        impl<Cfg: Gf2mWideConfig<1>> $trait for Gf2mByte<Cfg> {
+        impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> $trait for Gf2mByte<Cfg, R> {
             type Output = Self;
             fn $method(self, rhs: Self) -> Self {
                 $op(self, rhs)
             }
         }
 
-        impl<Cfg: Gf2mWideConfig<1>> $trait<&Gf2mByte<Cfg>> for Gf2mByte<Cfg> {
+        impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> $trait<&Gf2mByte<Cfg, R>>
+            for Gf2mByte<Cfg, R>
+        {
             type Output = Self;
             fn $method(self, rhs: &Self) -> Self {
                 $op(self, *rhs)
             }
         }
 
-        impl<Cfg: Gf2mWideConfig<1>> $assign_trait for Gf2mByte<Cfg> {
+        impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> $assign_trait for Gf2mByte<Cfg, R> {
             fn $assign_method(&mut self, rhs: Self) {
                 *self = $op(*self, rhs);
             }
         }
 
-        impl<Cfg: Gf2mWideConfig<1>> $assign_trait<&Gf2mByte<Cfg>> for Gf2mByte<Cfg> {
+        impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> $assign_trait<&Gf2mByte<Cfg, R>>
+            for Gf2mByte<Cfg, R>
+        {
             fn $assign_method(&mut self, rhs: &Self) {
                 *self = $op(*self, *rhs);
             }
@@ -192,14 +207,20 @@ macro_rules! by_value_and_reference {
     };
 }
 
-fn xor<Cfg: Gf2mWideConfig<1>>(a: Gf2mByte<Cfg>, b: Gf2mByte<Cfg>) -> Gf2mByte<Cfg> {
+fn xor<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
+    a: Gf2mByte<Cfg, R>,
+    b: Gf2mByte<Cfg, R>,
+) -> Gf2mByte<Cfg, R> {
     Gf2mByte::new(a.value ^ b.value)
 }
 
 /// # Panics
 ///
 /// Panics when `b` is zero.
-fn quotient<Cfg: Gf2mWideConfig<1>>(a: Gf2mByte<Cfg>, b: Gf2mByte<Cfg>) -> Gf2mByte<Cfg> {
+fn quotient<Cfg: Gf2mWideConfig<1>, R: ResourceMarker>(
+    a: Gf2mByte<Cfg, R>,
+    b: Gf2mByte<Cfg, R>,
+) -> Gf2mByte<Cfg, R> {
     a.product(
         b.inverse()
             .expect("division by zero in binary extension field"),
@@ -211,15 +232,23 @@ by_value_and_reference!(Sub, sub, SubAssign, sub_assign, xor);
 by_value_and_reference!(Mul, mul, MulAssign, mul_assign, Gf2mByte::product);
 by_value_and_reference!(Div, div, DivAssign, div_assign, quotient);
 
-impl<Cfg: Gf2mWideConfig<1>> Neg for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> Neg for Gf2mByte<Cfg, R> {
     type Output = Self;
     fn neg(self) -> Self {
         self
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> crate::field::FiniteField for Gf2mByte<Cfg, R> {
     type Characteristic = u64;
+
+    fn resource_policy(&self) -> ResourcePolicy {
+        R::POLICY
+    }
+
+    fn prepare_resources(&self) {
+        Gf2mWide::from(*self).prepare_resources();
+    }
 
     /// XOR addition never overflows, so sums of products need no reduction.
     type Wide = Self;
@@ -348,10 +377,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
 
     /// One table lookup per term, the tables fetched once.
     fn try_simd_dot_product(a: &[Self], b: &[Self]) -> Option<Self> {
-        if scalar_dispatch::<1, Cfg>() {
-            return None;
-        }
-        let tables = Self::tables();
+        let tables = Self::tables()?;
         let sum = a.iter().zip(b).fold(0u8, |sum, (x, y)| {
             sum ^ tables[usize::from(x.value)].apply(y.value)
         });
@@ -359,10 +385,10 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     }
 
     fn try_simd_scale(y: &mut [Self], a: &Self) -> bool {
-        if scalar_dispatch::<1, Cfg>() {
+        let Some(tables) = Self::tables() else {
             return false;
-        }
-        let table = &Self::tables()[usize::from(a.value)];
+        };
+        let table = &tables[usize::from(a.value)];
         (crate::gf256_region(false).scale)(table, Self::as_byte_slice_mut_unchecked(y));
         true
     }
@@ -370,10 +396,10 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     /// Runs the byte-region kernel on the element storage itself; a call
     /// allocates nothing.
     fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
-        if scalar_dispatch::<1, Cfg>() {
+        let Some(tables) = Self::tables() else {
             return false;
-        }
-        let table = &Self::tables()[usize::from(a.value)];
+        };
+        let table = &tables[usize::from(a.value)];
         (crate::gf256_region(false).mul_add)(
             table,
             Self::as_byte_slice(x),
@@ -444,9 +470,12 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         {
             return true;
         }
+        let Some(tables) = Self::tables() else {
+            return false;
+        };
         // An unaligned right operand is copied into the lent buffer.
         gemm_bytes_aligning(
-            Self::tables(),
+            tables,
             &shape,
             blocking,
             a,
@@ -460,9 +489,9 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
 
     /// The thread's bounded field part lends the byte buffers of the whole-product,
     /// Schur and triangular hooks.
-    fn with_gemm_scratch<R>(
-        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> R,
-    ) -> R {
+    fn with_gemm_scratch<T>(
+        f: impl FnOnce(Option<&mut crate::field::panel_gemm::WorkspacePart>) -> T,
+    ) -> T {
         crate::field::panel_gemm::with_gemm_field(|part| f(Some(part)))
     }
 
@@ -479,11 +508,11 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
         out: &mut [Self],
         scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
     ) -> bool {
-        if scalar_dispatch::<1, Cfg>() {
+        let Some(tables) = Self::tables() else {
             return false;
-        }
+        };
         gemm_transposed_bytes(
-            Self::tables(),
+            tables,
             &GemmShape { m, k, n },
             Gf256GemmBlocking::structural(),
             Self::as_byte_slice(a),
@@ -496,7 +525,7 @@ impl<Cfg: Gf2mWideConfig<1>> crate::field::FiniteField for Gf2mByte<Cfg> {
     }
 }
 
-impl<Cfg: Gf2mWideConfig<1>> crate::field::ConstField for Gf2mByte<Cfg> {
+impl<Cfg: Gf2mWideConfig<1>, R: ResourceMarker> crate::field::ConstField for Gf2mByte<Cfg, R> {
     fn zero() -> Self {
         Gf2mByte::zero()
     }

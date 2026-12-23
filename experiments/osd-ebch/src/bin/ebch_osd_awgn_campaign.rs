@@ -31,6 +31,7 @@ use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel};
 use gf2_coding::traits::block::{BlockCode, BlockEncoder};
 use gf2_coding::transform::Extended;
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::{BitMatrix, BitVec};
 use rand08::Rng;
@@ -113,8 +114,9 @@ fn main() -> ExitCode {
 type Ebch128 = Extended<LayoutView<BinaryPrimeExt, BitVec, BitMatrix>>;
 
 fn ebch_128_64() -> Ebch128 {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(7, 0b10000011).with_tables())
-        .expect("x^7 + x + 1 presents GF(2^7)");
+    let extension =
+        BinaryPrimeExt::new(Gf2mField::new(7, 0b10000011).with_resources(ResourcePolicy::Prepare))
+            .expect("x^7 + x + 1 presents GF(2^7)");
     let designed_distance = DesignedDistance::try_from(21).expect("a positive designed distance");
     let base = BinaryBchCode::construct(BchSpec::PrimitiveNarrowSense {
         extension,

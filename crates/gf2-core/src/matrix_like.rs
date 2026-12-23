@@ -71,6 +71,53 @@ pub trait MatrixLike<Elem> {
     /// Panics if `row >= self.rows()` or `col >= self.cols()`.
     fn get(&self, row: usize, col: usize) -> Elem;
 
+    /// Visits the inputs to one entry before doing arithmetic.
+    ///
+    /// The default treats [`get`](Self::get) as a leaf read, which must not
+    /// access optional tables. Lazy expressions must forward `leaf` to every
+    /// input, including scalar factors, in operand order. When `leaf` returns
+    /// `None` throughout, visit all inputs without evaluating the expression.
+    /// When it returns `Some` throughout, evaluate using the returned values.
+    /// This lets callers resolve a shared resource policy before multiplication.
+    ///
+    /// # Panics
+    ///
+    /// As for [`get`](Self::get) on out-of-bounds indices.
+    #[inline]
+    fn get_with(
+        &self,
+        row: usize,
+        col: usize,
+        leaf: &mut dyn FnMut(Elem) -> Option<Elem>,
+    ) -> Option<Elem> {
+        leaf(self.get(row, col))
+    }
+
+    /// Visits the inputs to every entry before doing arithmetic.
+    ///
+    /// Inputs arrive in runs of consecutive entries, in written order: all
+    /// of one operand before the next, each participating matrix in
+    /// row-major order and a scalar factor at its written position. The
+    /// default visits each entry in row-major order through
+    /// [`get_with`](Self::get_with), so a leaf matrix needs no override; one
+    /// that stores its entries contiguously can pass whole rows without
+    /// copying them. Lazy expressions override it to visit whole operands in
+    /// turn. Like `get_with`, a visit must not access optional tables.
+    ///
+    /// # Complexity
+    ///
+    /// The default makes one `get_with` call per entry.
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[Elem])) {
+        for row in 0..self.rows() {
+            for col in 0..self.cols() {
+                self.get_with(row, col, &mut |v| {
+                    leaf(std::slice::from_ref(&v));
+                    None
+                });
+            }
+        }
+    }
+
     /// Returns a freshly allocated owned matrix that is the transpose of
     /// `self`.
     ///
@@ -136,6 +183,21 @@ impl<Elem, T: MatrixLike<Elem> + ?Sized> MatrixLike<Elem> for &T {
     #[inline]
     fn get(&self, row: usize, col: usize) -> Elem {
         (**self).get(row, col)
+    }
+
+    #[inline]
+    fn get_with(
+        &self,
+        row: usize,
+        col: usize,
+        leaf: &mut dyn FnMut(Elem) -> Option<Elem>,
+    ) -> Option<Elem> {
+        (**self).get_with(row, col, leaf)
+    }
+
+    #[inline]
+    fn visit_leaves(&self, leaf: &mut dyn FnMut(&[Elem])) {
+        (**self).visit_leaves(leaf)
     }
 
     #[inline]

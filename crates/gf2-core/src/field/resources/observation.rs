@@ -4,6 +4,8 @@ use std::ops::{Add, Index};
 /// Optional tables observed at their access boundaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TableKind {
+    /// Logarithms and powers owned by a runtime binary field.
+    BinaryLogs,
     /// Shared product and inverse record.
     ByteRegistry,
     /// Worker-local reference to a shared record.

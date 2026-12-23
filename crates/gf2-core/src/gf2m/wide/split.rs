@@ -1,6 +1,7 @@
 //! The long carry-less product: Karatsuba down to the widest kernel the
 //! canonical dispatch runs.
 
+use crate::field::panel_gemm::{with_thread_buffers, ThreadBuffers};
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 
@@ -233,8 +234,8 @@ impl Plan {
 /// # Complexity
 ///
 /// `O(n^log2(3))` basecase products and word XORs, with at most `10n` words
-/// of scratch (`8n` for [`clmul_slice_overwrite`]) held per thread across
-/// calls.
+/// of live scratch (`8n` for [`clmul_slice_overwrite`]). See
+/// [`crate::field::panel_gemm::release_thread_scratch`] for retention.
 pub fn clmul_slice(a: &[u64], b: &[u64], out: &mut [u64]) {
     clmul_slice_with(a, b, out, ClmulSplit::structural());
 }
@@ -279,8 +280,7 @@ fn check_lengths(a: &[u64], b: &[u64], out: &[u64]) {
 }
 
 /// The split product written to `out` as `write` says; lengths as
-/// [`clmul_slice`] checks them. Scratch comes from a per-thread buffer that
-/// grows to the longest operand the thread has multiplied.
+/// [`clmul_slice`] checks them.
 pub(super) fn clmul_into(
     a: &[u64],
     b: &[u64],
@@ -297,16 +297,11 @@ pub(super) fn clmul_into(
     if need == 0 {
         return plan.run(a, b, out, write, &mut []);
     }
-    let mut run = |scratch: &mut Vec<u64>| {
+    with_thread_buffers(&SCRATCH, |[scratch]| {
         if scratch.len() < need {
             scratch.resize(need, 0);
         }
         plan.run(a, b, out, write, scratch);
-    };
-    SCRATCH.with(|cell| match cell.try_borrow_mut() {
-        Ok(mut scratch) => run(&mut scratch),
-        // A product issued while this thread's scratch is held runs on its own.
-        Err(_) => run(&mut Vec::new()),
     });
 }
 
@@ -337,7 +332,20 @@ pub(super) fn clmul_array_into<const N: usize>(
 }
 
 std::thread_local! {
-    static SCRATCH: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH: RefCell<ThreadBuffers<u64, 1>> = const { RefCell::new(ThreadBuffers::new()) };
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) fn release_split_scratch() {
+    crate::field::panel_gemm::release_idle(&SCRATCH);
+}
+
+/// Allocated bytes in the calling thread's idle split-product buffer.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+#[must_use]
+pub fn split_scratch_bytes() -> usize {
+    SCRATCH.with_borrow(ThreadBuffers::bytes)[0]
 }
 
 /// Overwrites the `2n` words of `out` with the product of the `n`-word `a`

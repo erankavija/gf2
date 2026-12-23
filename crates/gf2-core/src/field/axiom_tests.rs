@@ -818,7 +818,9 @@ fn prepared_runtime_field_axioms() {
         Gf2mField::gf256(),
         Gf2mField::gf65536(),
     ] {
-        let prepared = plain.clone().with_tables();
+        let prepared = plain
+            .clone()
+            .with_resources(crate::field::resources::ResourcePolicy::Prepare);
         test_field_axioms(gf2m_strategy(&prepared), 2);
         test_field_axioms(gf2m_two_descriptor_strategy(&plain, &prepared), 2);
     }

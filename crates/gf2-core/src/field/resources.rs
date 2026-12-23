@@ -1,6 +1,8 @@
 //! Selection and preparation of optional field tables.
 
-use super::ConstField;
+use super::{ConstField, FiniteField};
+use crate::matrix_like::MatrixLike;
+use std::slice;
 
 mod byte;
 #[cfg(all(test, feature = "parallel"))]
@@ -14,32 +16,66 @@ pub(crate) use observation::{take_table_observations, TableKind};
 
 /// The optional precomputation allowed for operations on a field element.
 ///
-/// Read the policy with [`FiniteField::resource_policy`](super::FiniteField::resource_policy)
-/// and invoke preparation with [`FiniteField::prepare_resources`](super::FiniteField::prepare_resources).
+/// Read the policy with [`FiniteField::resource_policy`] and invoke preparation
+/// with [`FiniteField::prepare_resources`].
 /// Selecting a marker on a compile-time field costs no storage or setup.
 ///
-/// # One-word [`Gf2mWide`](crate::gf2m::Gf2mWide), degrees 2 through 8
+/// # Runtime [`Gf2mField_`](crate::gf2m::Gf2mField_)
 ///
-/// Ordinary and Prepare use the same routes. The first inverse of a nonzero
-/// element or explicit preparation binds a reference on this thread. Bulk
+/// Ordinary uses arithmetic for scalar products and inverses. Selecting
+/// Prepare with [`with_resources`](crate::gf2m::Gf2mField_::with_resources)
+/// builds logarithms and powers at degrees up to 16. For order `q` this takes
+/// at most `(q - 1)²` field multiplications and retains `4q - 2` bytes of
+/// entries until the last handle drops. Every thread shares these tables
+/// without synchronization. Mixed arithmetic takes the more restrictive
+/// handle, left on ties. Only two Prepare operands can use logarithms.
+/// Bulk operations scan the participating runtime handles before the
+/// first optional access. Mixed inputs can require a temporary copy
+/// linear in the number of entries to carry the resolved handle.
+/// When all entries and scalars of a matrix or vector operation carry equal
+/// policies, each result entry carries the handle of one of them. Which one
+/// is unspecified, and it depends only on the expression and its inputs.
+///
+/// At degree eight with `u64` storage, Ordinary and Prepare also admit the
+/// shared split product record described below. Explicit preparation or
+/// the first eligible bulk operation requests it. Each bulk call binds
+/// the record once outside the arithmetic loop. Prohibit and forced
+/// scalar dispatch skip the record even when it is already published.
+/// Prohibit also excludes logarithms, including in mixed operations.
+///
+/// # Binary fields of degree 2 through 8
+///
+/// [`Gf2mByte`](crate::gf2m::Gf2mByte) and one-word [`Gf2mWide`](crate::gf2m::Gf2mWide)
+/// share a product and inverse record per modulus.
+///
+/// Ordinary and Prepare use the same routes. Explicit preparation, the
+/// first nonzero inverse or the first scalar byte multiplication binds
+/// a reference on this thread. Bulk
 /// operations can also obtain the shared record once before an inner loop.
 /// The first request per monic modulus builds up to 256 split product rows
 /// and computes inverses with three table products per nonzero residue.
 /// Concurrent requests for that modulus wait for publication. The registry
 /// reserves 512 slots of 8,448 payload bytes plus metadata for the lifetime
 /// of the process. Each thread reserves 512 pointers. After binding,
-/// inverses use thread-local reads without further synchronization.
+/// byte products and both carriers' inverses use thread-local reads
+/// without further synchronization.
 ///
 /// Quartic elimination panels and triangular leaves build 16 split tables
 /// (512 stack bytes) per call. Eligible quartic and degree-eight triangular
 /// leaves decode 256 elements on first use of their workspace. The resulting
-/// 2,048 bytes remain within the [thread scratch limit](super::panel_gemm::release_thread_scratch).
+/// 256 bytes for byte elements or 2,048 bytes for word elements remain
+/// within the [thread scratch limit](super::panel_gemm::release_thread_scratch).
 /// Explicit preparation does not allocate these operation-specific tables.
 ///
 /// Prohibit skips even previously published or bound records, uses
-/// exponentiation for inversion and declines table-based matrix hooks.
-/// It leaves ordinary scratch and compile-time constants available.
-/// Other degrees have no optional tables on this carrier.
+/// one-word products and exponentiation for inversion, and declines
+/// matrix hooks requiring those tables. Other degrees of the wide carrier
+/// have no optional tables.
+///
+/// Byte matrix products can still use Newton–John rows and M4RM Gray
+/// tables derived from the operands as scratch. The tower basis maps,
+/// CRT projections, weights and binary expansion tables, and bit-sliced
+/// Karatsuba spread table are compile-time constants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ResourcePolicy {
     /// Build the tables selected by the default route on first use.
@@ -127,5 +163,241 @@ impl Resolution {
         } else {
             None
         }
+    }
+}
+
+/// Returns the first most restrictive witness only when policies differ.
+/// Compile-time carriers have a constant policy and need no scan.
+#[inline]
+pub(crate) fn mixed_witness<'a, F: FiniteField>(
+    values: impl IntoIterator<Item = &'a F>,
+) -> Option<&'a F> {
+    if F::zero_hint().is_some() {
+        return None;
+    }
+    let mut values = values.into_iter();
+    let first = values.next()?;
+    // Entries usually share one handle, which settles the scan by itself.
+    let other = values.find(|v| !first.shares_handle(v))?;
+    let mut witness = PolicyWitness::new();
+    witness.push::<F>(first);
+    witness.push::<F>(other);
+    // A run of entries that share a handle reads its policy once.
+    let mut last = other;
+    values.for_each(|v| {
+        if !last.shares_handle(v) {
+            witness.push::<F>(v);
+            last = v;
+        }
+    });
+    witness.mixed()
+}
+
+/// [`mixed_witness`] over the entries of `parts` in order, for operands
+/// stored contiguously. Operands of one handle each are settled by their
+/// first entries.
+#[inline(always)]
+pub(crate) fn mixed_slices<F: FiniteField, const N: usize>(parts: [&[F]; N]) -> Option<&F> {
+    #[cold]
+    #[inline(never)]
+    fn scan<F: FiniteField, const N: usize>(parts: [&[F]; N]) -> Option<&F> {
+        mixed_witness(parts.into_iter().flatten())
+    }
+
+    if F::zero_hint().is_some() {
+        return None;
+    }
+    let uniform = |part: &&[F]| part.first().is_none_or(|first| one_handle(first, part));
+    if parts.iter().all(uniform) {
+        let mut witness = PolicyWitness::new();
+        for first in parts.into_iter().filter_map(<[F]>::first) {
+            witness.push::<F>(first);
+        }
+        return witness.mixed();
+    }
+    scan(parts)
+}
+
+/// Whether every entry shares the handle of `first`. Comparing whole blocks
+/// before branching lets the loop vectorize.
+#[inline]
+pub(crate) fn one_handle<F: FiniteField>(first: &F, values: &[F]) -> bool {
+    let (blocks, tail) = values.as_chunks::<8>();
+    blocks.iter().all(|block| {
+        block
+            .iter()
+            .fold(true, |same, v| same & first.shares_handle(v))
+    }) && tail.iter().all(|v| first.shares_handle(v))
+}
+
+/// Panics as addition does unless `values` lie in the field of `first`, for
+/// steps whose value needs no arithmetic. Values on the handle of `first` cost
+/// a pointer comparison each. Constant fields have nothing to check.
+#[inline]
+pub(crate) fn assert_one_field<F: FiniteField>(first: &F, values: &[F]) {
+    if !one_handle(first, values) {
+        let mut sum = first.zero_like();
+        for v in values {
+            sum += v;
+        }
+    }
+}
+
+/// The entries whose policies decide for `values`: the first alone when all
+/// share its handle.
+#[inline]
+pub(crate) fn representatives<F: FiniteField>(values: &[F]) -> &[F] {
+    match values.first() {
+        Some(first) if one_handle(first, values) => slice::from_ref(first),
+        _ => values,
+    }
+}
+
+/// Streams borrowed operands or by-value leaves of a lazy expression.
+/// No arithmetic happens until every participating handle has been seen.
+pub(crate) struct PolicyWitness<T> {
+    winner: Option<T>,
+    mixed: bool,
+}
+
+impl<T> PolicyWitness<T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            winner: None,
+            mixed: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn push<F: FiniteField>(&mut self, value: T)
+    where
+        T: std::borrow::Borrow<F>,
+    {
+        if self.superseded_by::<F>(value.borrow()) {
+            self.winner = Some(value);
+        }
+    }
+
+    /// Records the policy of `value` and tells whether it is the new winner.
+    #[inline]
+    fn superseded_by<F: FiniteField>(&mut self, value: &F) -> bool
+    where
+        T: std::borrow::Borrow<F>,
+    {
+        let Some(winner) = self.winner.as_ref().map(T::borrow) else {
+            return true;
+        };
+        // One handle has one policy, so its repetition changes nothing.
+        if winner.shares_handle(value) {
+            return false;
+        }
+        let policy = winner.resource_policy();
+        let other = value.resource_policy();
+        self.mixed |= policy != other;
+        policy.meet(other) != policy
+    }
+
+    pub(crate) fn winner(&self) -> Option<&T> {
+        self.winner.as_ref()
+    }
+
+    pub(crate) fn mixed(self) -> Option<T> {
+        self.winner.filter(|_| self.mixed)
+    }
+}
+
+impl<F: FiniteField> PolicyWitness<F> {
+    /// Observes entries in order, cloning only a new winner.
+    #[inline]
+    pub(crate) fn observe_slice(&mut self, values: &[F]) {
+        for value in representatives(values) {
+            if self.superseded_by(value) {
+                self.winner = Some(value.clone());
+            }
+        }
+    }
+
+    pub(crate) fn observe_cell(
+        &mut self,
+        matrix: &(impl MatrixLike<F> + ?Sized),
+        row: usize,
+        col: usize,
+    ) {
+        matrix.get_with(row, col, &mut |v| {
+            self.push::<F>(v);
+            None
+        });
+    }
+
+    /// Observes a whole operand in written order; see
+    /// [`MatrixLike::visit_leaves`].
+    #[inline]
+    pub(crate) fn observe_matrix(&mut self, matrix: &(impl MatrixLike<F> + ?Sized)) {
+        if F::zero_hint().is_none() {
+            matrix.visit_leaves(&mut |run| self.observe_slice(run));
+        }
+    }
+}
+
+/// Evaluate a resolved cell, including any expression leaves. A uniform
+/// runtime input keeps its original handles and needs no further scan.
+#[inline]
+pub(crate) fn resolved_get<F: FiniteField>(
+    matrix: &(impl MatrixLike<F> + ?Sized),
+    row: usize,
+    col: usize,
+    witness: Option<&F>,
+) -> F {
+    if F::zero_hint().is_some() {
+        return matrix.get(row, col);
+    }
+    matrix
+        .get_with(row, col, &mut |v| {
+            Some(match witness {
+                Some(w) => v.rebind_like(w),
+                None => v,
+            })
+        })
+        .expect("all expression leaves supplied")
+}
+
+/// Resolve a heterogeneous operation before its first arithmetic step.
+pub(crate) fn rebind_all<F: FiniteField>(values: &mut [F], witness: &F) {
+    for value in values {
+        *value = value.rebind_like(witness);
+    }
+}
+
+pub(crate) fn resolve_in_place<F: FiniteField>(values: &mut [F]) {
+    if let Some(witness) = mixed_slices([values]).cloned() {
+        rebind_all(values, &witness);
+    }
+}
+
+/// Logarithms and powers belong to the parameter object that selected Prepare.
+pub(crate) struct BinaryLogs(Vec<u16>, Vec<u16>);
+
+impl Resolution {
+    pub(crate) fn binary_logs(self, degree: usize) -> Option<TablePermit> {
+        (self.0 == ResourcePolicy::Prepare && degree <= 16).then_some(TablePermit(()))
+    }
+}
+
+impl TablePermit {
+    pub(crate) fn build_binary_logs(
+        &self,
+        build: impl FnOnce() -> (Vec<u16>, Vec<u16>),
+    ) -> BinaryLogs {
+        #[cfg(test)]
+        TableKind::BinaryLogs.record(|counts| counts.build += 1);
+        let (log, exp) = build();
+        BinaryLogs(log, exp)
+    }
+
+    #[inline]
+    pub(crate) fn binary_logs<'a>(&self, tables: &'a BinaryLogs) -> (&'a [u16], &'a [u16]) {
+        #[cfg(test)]
+        TableKind::BinaryLogs.record(|counts| counts.local += 1);
+        (&tables.0, &tables.1)
     }
 }

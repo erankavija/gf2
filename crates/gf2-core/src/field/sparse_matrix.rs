@@ -5,6 +5,11 @@
 //! The field-generic counterpart of [`crate::sparse::SpBitMatrix`];
 //! duplicate triplets sum where the GF(2) type cancels them. Rows and
 //! columns stay in natural order.
+//!
+//! Products and elimination over a runtime [binary field](crate::gf2m::Gf2mField)
+//! resolve the resource policy of participating entries before arithmetic.
+//! Products inspect only right rows indexed by the left operand, or nonempty
+//! left rows for a transposed matrix–vector product.
 
 #[cfg(not(verify_lean))]
 use super::{FlatPresentation, FlatShape};
@@ -21,6 +26,8 @@ use crate::reference::SparseProduct;
 mod convolution;
 #[cfg(not(verify_lean))]
 mod packed_matmul;
+#[cfg(test)]
+mod runtime_policy_tests;
 
 #[cfg(all(test, not(verify_lean)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +43,8 @@ thread_local! {
 }
 
 use super::panel_gemm::WorkspacePart;
+use super::resources::{mixed_slices, mixed_witness, PolicyWitness};
+use std::borrow::Borrow;
 
 struct RrefWorkspace<F> {
     rows: Vec<Vec<(usize, F)>>,
@@ -89,6 +98,9 @@ pub enum SparseProductPacking {
 ///
 /// All stored values are non-zero (constructors canonicalise) and per-row
 /// column indices are sorted ascending.
+///
+/// Over a runtime field, results carry the handle described at
+/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
 #[derive(Clone)]
 pub struct SparseFieldMatrix<F: FiniteField> {
     rows: usize,
@@ -190,6 +202,62 @@ fn csr_matvec_into<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
             |c| &xs[c],
         );
     }
+}
+
+/// Visits each indexed right row once, in first-use order.
+fn indexed_rows(columns: &[usize], right_rows: usize) -> impl Iterator<Item = usize> + '_ {
+    let mut seen = crate::BitVec::zeros(right_rows);
+    columns.iter().copied().filter(move |&row| {
+        if seen.get(row) {
+            false
+        } else {
+            seen.set(row, true);
+            true
+        }
+    })
+}
+
+/// Visits all left entries, then the dense right rows the CSR indexes. A
+/// vector visits one entry per stored column, repeats included. A matrix
+/// visits each indexed row once and marks rows in a scratch bitset of one bit
+/// per right row.
+pub(crate) fn visit_csr_dense_participants<'a, F>(
+    values: &'a [F],
+    columns: &[usize],
+    rhs: &'a [F],
+    width: usize,
+    mut visit: impl FnMut(&'a F),
+) {
+    values.iter().for_each(&mut visit);
+    if width == 1 {
+        columns.iter().for_each(|&k| visit(&rhs[k]));
+    } else if width != 0 && !columns.is_empty() {
+        indexed_rows(columns, rhs.len() / width)
+            .flat_map(|k| &rhs[k * width..][..width])
+            .for_each(visit);
+    }
+}
+
+/// Resolves all left entries and precisely the dense right rows used by the CSR.
+pub(crate) fn csr_dense_witness<'a, F: FiniteField>(
+    values: &'a [F],
+    columns: &[usize],
+    rhs: &'a [F],
+    width: usize,
+) -> Option<&'a F> {
+    if F::zero_hint().is_some() {
+        return None;
+    }
+    let mut witness = PolicyWitness::new();
+    // A run of entries that share a handle reads its policy once.
+    let mut last: Option<&F> = None;
+    visit_csr_dense_participants(values, columns, rhs, width, |v| {
+        if !last.is_some_and(|last| last.shares_handle(v)) {
+            witness.push::<F>(v);
+            last = Some(v);
+        }
+    });
+    witness.mixed()
 }
 
 /// Returns a field zero from the first element of `from_values`, else from
@@ -315,23 +383,26 @@ impl<F: FiniteField, P: PairProducts<F>> RowSums<F> for FieldSums<P, F> {
     }
 }
 
-/// Field multiplication of the stored values.
-struct NativePairs<'a, F> {
-    a: &'a [F],
-    b: &'a [F],
+/// The resolved left factor already carries the meet with every right factor.
+/// Scalar multiplication checks the field and retains the left handle on ties.
+struct NativePairs<'a, F, Left> {
+    left: Left,
+    right: &'a [F],
 }
 
-impl<'a, F: FiniteField> PairProducts<F> for NativePairs<'a, F> {
-    type Left = &'a F;
+impl<F: FiniteField, B: Borrow<F>, Left: Fn(usize) -> B> PairProducts<F>
+    for NativePairs<'_, F, Left>
+{
+    type Left = B;
 
     #[inline]
-    fn left(&self, a: usize) -> &'a F {
-        &self.a[a]
+    fn left(&self, a: usize) -> B {
+        (self.left)(a)
     }
 
     #[inline]
-    fn product(&self, left: &&'a F, b: usize) -> F {
-        (*left).clone() * self.b[b].clone()
+    fn product(&self, left: &B, b: usize) -> F {
+        left.borrow().clone() * &self.right[b]
     }
 }
 
@@ -1805,6 +1876,20 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             x.as_slice(),
             &mut y,
         ) {
+            if let Some(winner) = csr_dense_witness(&self.values, &self.col_idx, x.as_slice(), 1) {
+                let zero = winner.zero_like();
+                y.fill(zero.clone());
+                csr_matvec_into(
+                    &self.row_ptr,
+                    &self.col_idx,
+                    &self.values,
+                    x.as_slice(),
+                    &zero,
+                    |v| v.rebind_like(winner),
+                    &mut y,
+                );
+                return y.into();
+            }
             csr_matvec_into(
                 &self.row_ptr,
                 &self.col_idx,
@@ -1845,12 +1930,29 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if self.cols == 0 {
             return FieldVec::new();
         }
+        let participating_rhs = self
+            .row_ptr
+            .windows(2)
+            .zip(x.as_slice())
+            .filter_map(|(bounds, xr)| (bounds[0] != bounds[1]).then_some(xr));
+        if let Some(winner) = mixed_witness(self.values.iter().chain(participating_rhs)) {
+            return self.transpose_product(x, winner, |v| v.rebind_like(winner));
+        }
         #[cfg(not(verify_lean))]
         if let Some(product) = self.table_product(x, true) {
             return product;
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
-        let mut y: FieldVec<F> = FieldVec::zeros_from(self.cols, &zero);
+        self.transpose_product(x, &zero, F::clone)
+    }
+
+    fn transpose_product(
+        &self,
+        x: &FieldVec<F>,
+        witness: &F,
+        left: impl Fn(&F) -> F,
+    ) -> FieldVec<F> {
+        let mut y: FieldVec<F> = FieldVec::zeros_from(self.cols, witness);
         for (r, xr) in x.as_slice().iter().enumerate().take(self.rows) {
             let start = self.row_ptr[r];
             let end = self.row_ptr[r + 1];
@@ -1859,7 +1961,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             }
             for k in start..end {
                 let c = self.col_idx[k];
-                let contrib = self.values[k].clone() * xr;
+                let contrib = left(&self.values[k]) * xr;
                 let updated = y[c].clone() + contrib;
                 y.set(c, updated);
             }
@@ -1888,6 +1990,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// layout fuses lane reduction with coefficient construction. Other
     /// layouts use general decoding.
     /// Larger eligible quotients share the cached halves and row kernel of [`Self::matvec`].
+    /// A runtime field resolves its resource policy over the rows of `B` that
+    /// `A` indexes. For two or more columns it marks them in a scratch bitset
+    /// of one bit per row of `B`.
     pub fn matmat(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
         self.matmat_dispatch(Routes::AUTOMATIC, b)
     }
@@ -1945,31 +2050,43 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                  or supply at least one non-zero operand"
             );
         };
-        {
-            let mut out_buf: Vec<F> = vec![zero.clone(); self.rows * out_cols];
-            if F::try_simd_spmm(
-                &self.row_ptr,
-                &self.col_idx,
-                &self.values,
-                b.as_data_slice(),
-                b.rows(),
-                out_cols,
-                &mut out_buf,
-            ) {
-                return FieldMatrix::<F>::from_raw_parts(
-                    self.rows,
-                    out_cols,
-                    FieldVec::from(out_buf),
-                );
-            }
-        }
+        let rhs = b.as_data_slice();
+        let mut out = vec![zero.clone(); self.rows * out_cols];
+        let data = if F::try_simd_spmm(
+            &self.row_ptr,
+            &self.col_idx,
+            &self.values,
+            rhs,
+            b.rows(),
+            out_cols,
+            &mut out,
+        ) {
+            out.into()
+        } else if let Some(winner) = csr_dense_witness(&self.values, &self.col_idx, rhs, out_cols) {
+            self.matmat_rows(rhs, out_cols, winner.zero_like(), out, |v| {
+                v.rebind_like(winner)
+            })
+        } else {
+            self.matmat_rows(rhs, out_cols, zero, out, |v| v)
+        };
+        FieldMatrix::from_raw_parts(self.rows, out_cols, data)
+    }
 
+    fn matmat_rows<'a, B: Borrow<F>>(
+        &'a self,
+        rhs: &'a [F],
+        out_cols: usize,
+        zero: F,
+        mut out_data: Vec<F>,
+        bind: impl Fn(&'a F) -> B,
+    ) -> FieldVec<F> {
+        let right_row = |k: usize| &rhs[k * out_cols..][..out_cols];
         // Per-row accumulator in `F::Wide`: each output cell is reduced once
         // per row, or once per chunk of `kmax` non-zeros when the row has
         // more.
         let kmax = F::max_unreduced_additions().max(1);
         let mut wide_row = vec![zero.to_wide(); out_cols];
-        let mut out_data = Vec::with_capacity(self.rows * out_cols);
+        out_data.clear();
         for bounds in self.row_ptr.windows(2) {
             let range = bounds[0]..bounds[1];
             if range.is_empty() {
@@ -1981,12 +2098,14 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 .chunks(kmax)
                 .zip(self.values[range].chunks(kmax))
             {
-                for (w, bkj) in wide_row.iter_mut().zip(b.row(cols[0])) {
-                    *w = values[0].mul_product_sum_wide(bkj);
+                let first = bind(&values[0]);
+                for (w, bkj) in wide_row.iter_mut().zip(right_row(cols[0])) {
+                    *w = first.borrow().mul_product_sum_wide(bkj);
                 }
                 for (&k, a) in cols[1..].iter().zip(&values[1..]) {
-                    for (w, bkj) in wide_row.iter_mut().zip(b.row(k)) {
-                        *w += a.mul_product_sum_wide(bkj);
+                    let a = bind(a);
+                    for (w, bkj) in wide_row.iter_mut().zip(right_row(k)) {
+                        *w += a.borrow().mul_product_sum_wide(bkj);
                     }
                 }
                 let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
@@ -2000,7 +2119,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             }
         }
 
-        FieldMatrix::<F>::from_raw_parts(self.rows, out_cols, FieldVec::from(out_data))
+        out_data.into()
     }
 
     /// Returns the dense transpose of this matrix as an owned
@@ -2049,6 +2168,9 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     /// [`SparseMatmulRoute::Auto`](crate::tuning::SparseMatmulRoute::Auto)
     /// also requires at least as many visited pairs as uncached operand
     /// logs plus q − 1. Carrier arithmetic is the final fallback.
+    /// A runtime field resolves its resource policy over the rows of `other`
+    /// that `self` indexes, marking them in a scratch bitset of one bit per
+    /// row of `other`.
     pub fn matmul(&self, other: &Self) -> Self {
         self.matmul_dispatch(other, Routes::AUTOMATIC)
     }
@@ -2085,6 +2207,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         if self.rows == 0 || other.cols == 0 {
             return Self::zeros(self.rows, other.cols);
         }
+        if let Some(winner) = self.matmul_witness(other) {
+            return self.matmul_with(
+                other,
+                NativePairs {
+                    left: |i: usize| self.values[i].rebind_like(winner),
+                    right: &other.values,
+                },
+            );
+        }
         #[cfg(verify_lean)]
         let _ = choice.sparse_product;
         #[cfg(not(verify_lean))]
@@ -2112,12 +2243,26 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         self.matmul_generic(other)
     }
 
+    fn matmul_witness<'a>(&'a self, other: &'a Self) -> Option<&'a F> {
+        if F::zero_hint().is_some() || self.nnz() == 0 || other.nnz() == 0 {
+            return None;
+        }
+        let left = self
+            .col_idx
+            .iter()
+            .zip(&self.values)
+            .filter_map(|(&k, a)| (other.row_ptr[k] != other.row_ptr[k + 1]).then_some(a));
+        let right = indexed_rows(&self.col_idx, other.rows)
+            .flat_map(|k| &other.values[other.row_ptr[k]..other.row_ptr[k + 1]]);
+        mixed_witness(left.chain(right))
+    }
+
     fn matmul_generic(&self, other: &Self) -> Self {
         self.matmul_with(
             other,
             NativePairs {
-                a: &self.values,
-                b: &other.values,
+                left: |i: usize| &self.values[i],
+                right: &other.values,
             },
         )
     }
@@ -2154,8 +2299,11 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             });
             let scan = pairs >= touched.len();
             for (a, &k) in (start..).zip(keys) {
-                let left = sums.left(a);
                 let range = other.row_ptr[k]..other.row_ptr[k + 1];
+                if range.is_empty() {
+                    continue;
+                }
+                let left = sums.left(a);
                 for (b, &c) in range.clone().zip(&other.col_idx[range]) {
                     sums.add(&left, b, c);
                     let word = &mut touched[c >> 6];
@@ -2294,14 +2442,16 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             pivot_values,
         } = workspace;
         // Working copy: each row as a sorted `Vec<(usize, F)>` of non-zeros.
+        let winner = mixed_slices([&self.values]);
         rows.resize_with(m, Vec::new);
         for (row, bounds) in rows.iter_mut().zip(self.row_ptr.windows(2)) {
             let range = bounds[0]..bounds[1];
             row.extend(
-                self.col_idx[range.clone()]
-                    .iter()
-                    .copied()
-                    .zip(self.values[range].iter().cloned()),
+                self.col_idx[range.clone()].iter().copied().zip(
+                    self.values[range]
+                        .iter()
+                        .map(|v| winner.map_or_else(|| v.clone(), |w| v.rebind_like(w))),
+                ),
             );
         }
 
@@ -2548,7 +2698,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             // Bound column-indexed scratch by the sparse input size.
             if rank - start > 1 && n <= self.nnz() {
                 let (pivot_at, dense, zero) = dense_panel.get_or_insert_with(|| {
-                    let zero = self.values[0].zero_like();
+                    let zero = winner.unwrap_or(&self.values[0]).zero_like();
                     (vec![usize::MAX; n], vec![zero.clone(); n], zero)
                 });
                 reduce_panel(

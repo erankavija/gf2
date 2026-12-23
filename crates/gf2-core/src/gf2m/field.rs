@@ -15,11 +15,13 @@ use std::sync::{Arc, OnceLock};
 use gf2_kernels_simd::gf2m as simd_gf2m;
 use gf2_kernels_simd::gf2m as simd_word;
 
-use super::barrett::{BarrettReducer, BarrettReducerWide};
+#[cfg(feature = "simd")]
+use super::barrett::BarrettReducer;
+use super::barrett::BarrettReducerWide;
 use super::uint_ext::UintExt;
 use super::wide::mul_with_wide_reducer;
 use crate::field::extension::FieldId;
-use crate::field::resources::{Resolution, ResourcePolicy};
+use crate::field::resources::{one_handle, BinaryLogs, Resolution, ResourcePolicy};
 
 /// Builds inverse discrete-log and generator-power maps for a dense encoding
 /// of a field of order `2..=65536`, with zero and one encoded as 0 and 1.
@@ -70,9 +72,9 @@ pub(crate) fn small_field_log_tables<F>(
 ///
 /// At degree 8 with `u64` storage, [`FieldMatrix`](crate::field::matrix::FieldMatrix)
 /// elimination sends Schur updates and PLE panels to the packed GF(2^8)
-/// kernels when every element involved belongs to one field, as ordinary
-/// arithmetic decides it; an element of another field sends the operation to
-/// the generic path, whose arithmetic panics on it.
+/// kernels when all operands admit tables and belong to one field.
+/// An element of another field sends the operation to the generic path,
+/// whose arithmetic panics on it.
 ///
 /// `Debug` reports the degree and defining polynomial without formatting any
 /// precomputed lookup tables.
@@ -103,9 +105,8 @@ struct FieldParams_<V: UintExt = u64> {
     m: usize,
     // At full width the monic term is implicit.
     primitive_poly: V,
-    // Log/antilog tables (m ≤ 16)
-    log_table: Option<Vec<u16>>, // log_table[α^i] = i
-    exp_table: Option<Vec<u16>>, // exp_table[i] = α^i
+    policy: ResourcePolicy,
+    logs: Option<BinaryLogs>,
     // SIMD multiplication function (if available) — combined mul+reduce path
     #[cfg(feature = "simd")]
     simd_mul_fn: Option<simd_gf2m::Gf2mMulFn>,
@@ -117,6 +118,7 @@ struct FieldParams_<V: UintExt = u64> {
     // when present.
     #[cfg(feature = "simd")]
     clmul_barrett_fn: Option<simd_gf2m::ClmulBarrettFn>,
+    #[cfg(feature = "simd")]
     barrett_reducer: Option<BarrettReducer>,
     wide_reducer: Option<BarrettReducerWide<2>>,
     /// Barrett constants of a one-word modulus with its degree-`m` term.
@@ -151,6 +153,17 @@ impl<V: UintExt> FieldParams_<V> {
         }
     }
 
+    #[inline]
+    fn logs(&self) -> Option<(&[u16], &[u16])> {
+        let permit = Resolution::of(self.policy).binary_logs(self.m)?;
+        Some(permit.binary_logs(self.logs.as_ref()?))
+    }
+
+    #[inline]
+    fn byte_permit(&self) -> Option<crate::field::resources::TablePermit> {
+        Resolution::of(self.policy).byte_tables(V::IS_U64 && self.m == 8 && !self.scalar_dispatch())
+    }
+
     fn fmt_named(&self, f: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
         let polynomial = if self.m == V::BITS as usize {
             "modulus_tail"
@@ -176,6 +189,11 @@ impl<V: UintExt> Eq for FieldParams_<V> {}
 ///
 /// Elements are represented as polynomials over GF(2) with degree < m,
 /// encoded as binary integers where bit i represents the coefficient of x^i.
+///
+/// Binary arithmetic and assignment adopt the more restrictive field handle
+/// before arithmetic, including for zero values. Prohibit wins over Ordinary,
+/// which wins over Prepare. Equal policies keep the left handle. Equality,
+/// hashing and field compatibility are independent of policy.
 ///
 /// The type parameter `V` controls the underlying integer representation.
 /// Use [`Gf2mElement`] (alias for `Gf2mElement_<u64>`) for the common case.
@@ -206,7 +224,7 @@ impl<V: UintExt> Gf2mField_<V> {
     ///
     /// `primitive_poly` is the defining polynomial of degree `m`, with its
     /// leading coefficient explicit at bit `m`. It must be **irreducible**;
-    /// primitivity is not required, since [`Self::with_tables`] builds its
+    /// primitivity is not required, since [`Self::with_resources`] builds its
     /// tables from a generator found by search.
     ///
     /// # Panics
@@ -279,9 +297,6 @@ impl<V: UintExt> Gf2mField_<V> {
             None
         };
 
-        #[cfg(not(feature = "simd"))]
-        let barrett_reducer = None;
-
         let wide_reducer = if m > u64::BITS as usize
             && (m == V::BITS as usize || (primitive_poly >> m as u32) == V::ONE)
         {
@@ -305,14 +320,15 @@ impl<V: UintExt> Gf2mField_<V> {
             params: Arc::new(FieldParams_ {
                 m,
                 primitive_poly,
-                log_table: None,
-                exp_table: None,
+                policy: ResourcePolicy::Ordinary,
+                logs: None,
                 #[cfg(feature = "simd")]
                 simd_mul_fn,
                 #[cfg(feature = "simd")]
                 clmul_fn,
                 #[cfg(feature = "simd")]
                 clmul_barrett_fn,
+                #[cfg(feature = "simd")]
                 barrett_reducer,
                 wide_reducer,
                 word_modulus,
@@ -324,26 +340,36 @@ impl<V: UintExt> Gf2mField_<V> {
         .with_cached_field_id()
     }
 
-    /// This field with no SIMD, vector or carry-less-instruction kernel run by
-    /// any operation over it when `scalar_only`, so every accelerated hook
-    /// declines and every product takes the portable path, or on the
-    /// dispatched lanes otherwise. Its elements carry the choice, so each call
-    /// reads it from its operands, on whichever thread runs it; elements of
-    /// another field keep their own.
+    /// Selects portable arithmetic when `scalar_only`, independently of the
+    /// [resource policy](Self::with_resources). Direct arithmetic honors a
+    /// scalar request on either operand and keeps the resolved result handle.
+    /// The returned field has distinct parameters.
     ///
-    /// The returned field has new parameters, so its elements fail the
-    /// pointer comparison the table lane makes against elements of `self`.
+    /// For compound operations, apply the setting to **every participating
+    /// field**, including those with different resource policies. The elements
+    /// carry it across worker threads. Byte hooks decline forced operands.
+    /// With conflicting dispatch settings, nested calls follow the handles
+    /// left after resource resolution.
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn with_scalar_dispatch(self, scalar_only: bool) -> Self {
-        let tables = self.has_tables();
-        let mut field = Self::from_modulus_repr(self.params.m, self.params.primitive_poly);
-        if tables {
-            field = field.with_tables();
+        Self::from_modulus_repr(self.params.m, self.params.primitive_poly)
+            .configured(self.resource_policy(), scalar_only)
+    }
+
+    fn configured(mut self, policy: ResourcePolicy, scalar_only: bool) -> Self {
+        if Arc::get_mut(&mut self.params).is_none() {
+            self = Self::from_modulus_repr(self.params.m, self.params.primitive_poly);
         }
-        let params = Arc::get_mut(&mut field.params)
-            .expect("a field built here holds its only parameter handle");
-        params.scalar_dispatch = scalar_only;
+        let params = Arc::get_mut(&mut self.params).expect("unique field parameters");
+        params.policy = policy;
+        params.logs = Resolution::of(policy).binary_logs(params.m).map(|permit| {
+            permit.build_binary_logs(|| Self::generate_tables(params.m, params.primitive_poly))
+        });
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            params.scalar_dispatch = scalar_only;
+        }
         #[cfg(feature = "simd")]
         if scalar_only {
             params.simd_mul_fn = None;
@@ -351,7 +377,9 @@ impl<V: UintExt> Gf2mField_<V> {
             params.clmul_barrett_fn = None;
             params.barrett_reducer = None;
         }
-        field
+        #[cfg(not(feature = "simd"))]
+        let _ = scalar_only;
+        self
     }
 
     fn with_cached_field_id(self) -> Self {
@@ -421,59 +449,25 @@ impl<V: UintExt> Gf2mField_<V> {
         }
     }
 
-    /// Eagerly prepares log and antilog tables for multiplication and inversion.
-    ///
-    /// For a field of order `q = 2^m` with `m ≤ 16`, the tables hold
-    /// `4q - 2` bytes of entries. Setup takes at most `(q - 1)^2` field multiplications.
-    /// A larger field is returned unchanged.
+    /// Selects the [resource policy](ResourcePolicy) for elements of this handle.
+    /// Existing elements and clones retain their own choice. Selecting Prepare
+    /// eagerly builds logarithms through degree 16. The shared byte record
+    /// waits for first use or [explicit preparation](crate::field::FiniteField::prepare_resources).
     ///
     /// # Panics
     /// Panics if generator search fails for an invalid defining polynomial.
-    pub fn with_tables(self) -> Self {
-        if self.params.m > 16 {
+    #[must_use]
+    pub fn with_resources(self, policy: ResourcePolicy) -> Self {
+        if self.resource_policy() == policy {
             return self;
         }
-
-        let (log_table, exp_table) =
-            Self::generate_tables(self.params.m, self.params.primitive_poly);
-
-        #[cfg(feature = "simd")]
-        let simd_mul_fn = self.params.simd_mul_fn;
-        #[cfg(feature = "simd")]
-        let clmul_fn = self.params.clmul_fn;
-        #[cfg(feature = "simd")]
-        let clmul_barrett_fn = self.params.clmul_barrett_fn;
-        let barrett_reducer = self
-            .params
-            .barrett_reducer
-            .as_ref()
-            .map(|r| BarrettReducer::new(r.modulus(), r.degree()));
-
-        Gf2mField_ {
-            params: Arc::new(FieldParams_ {
-                m: self.params.m,
-                primitive_poly: self.params.primitive_poly,
-                log_table: Some(log_table),
-                exp_table: Some(exp_table),
-                #[cfg(feature = "simd")]
-                simd_mul_fn,
-                #[cfg(feature = "simd")]
-                clmul_fn,
-                #[cfg(feature = "simd")]
-                clmul_barrett_fn,
-                barrett_reducer,
-                wide_reducer: None,
-                word_modulus: self.params.word_modulus,
-                field_id: self.params.field_id.clone(),
-                #[cfg(any(test, feature = "test-support"))]
-                scalar_dispatch: self.params.scalar_dispatch,
-            }),
-        }
+        let scalar_only = self.params.scalar_dispatch();
+        self.configured(policy, scalar_only)
     }
 
-    /// Returns true if this field has precomputed log/antilog tables.
-    pub fn has_tables(&self) -> bool {
-        self.params.log_table.is_some() && self.params.exp_table.is_some()
+    /// The choice inherited by this handle's elements.
+    pub fn resource_policy(&self) -> ResourcePolicy {
+        self.params.policy
     }
 
     /// Returns the primitive element (generator) used for table generation, if tables exist.
@@ -484,32 +478,31 @@ impl<V: UintExt> Gf2mField_<V> {
     /// Returns the discrete logarithm of an element (if tables exist).
     ///
     /// Returns the value i such that α^i = element, where α is the primitive element.
-    /// Returns None for zero or if tables don't exist.
+    /// Returns `None` for zero, a foreign field, or unless both handles
+    /// select Prepare at a degree supporting logarithms.
     pub fn discrete_log(&self, element: &Gf2mElement_<V>) -> Option<u16> {
-        if element.is_zero() || !self.has_tables() {
+        if element.is_zero()
+            || self.params != element.params
+            || element.params.policy != ResourcePolicy::Prepare
+        {
             return None;
         }
-
-        self.params
-            .log_table
-            .as_ref()
-            .map(|log| log[element.value().to_usize()])
+        self.log_table().map(|log| log[element.value().to_usize()])
     }
 
     /// Returns the raw antilog (`exp`) table, if precomputed.
     ///
     /// `exp_table[i] = α^i` (as a field-element value) for
     /// `i = 0..2^m - 1`, where `α` is the primitive element. The table has
-    /// exactly `order = 2^m - 1` entries. Returns `None` for fields without
-    /// tables (`m > 16` or constructed via [`Gf2mField::new`] rather than
-    /// [`with_tables`](Self::with_tables)).
+    /// exactly `order = 2^m - 1` entries. Returns `None` above degree 16 or
+    /// without [`ResourcePolicy::Prepare`].
     ///
     /// This is the exact device-upload source for the GPU `gf_mul` kernel
     /// (`gf2-kernels-hip`): handing the *live* table to the device guarantees
     /// the GPU multiply is bit-identical to the CPU table path
     /// ([`Gf2mField`] `Mul`), with no on-device table regeneration.
     pub fn exp_table(&self) -> Option<&[u16]> {
-        self.params.exp_table.as_deref()
+        self.params.logs().map(|(_, exp)| exp)
     }
 
     /// Returns the raw discrete-log (`log`) table, if precomputed.
@@ -522,26 +515,16 @@ impl<V: UintExt> Gf2mField_<V> {
     /// Paired with [`exp_table`](Self::exp_table), this is the exact
     /// device-upload source for the GPU `gf_mul` kernel.
     pub fn log_table(&self) -> Option<&[u16]> {
-        self.params.log_table.as_deref()
+        self.params.logs().map(|(log, _)| log)
     }
 
     /// Returns α^i where α is the primitive element (if tables exist).
     pub fn exp_value(&self, i: usize) -> Option<Gf2mElement_<V>> {
-        if !self.has_tables() {
-            return None;
-        }
-
-        self.params.exp_table.as_ref().map(|exp| {
-            let order = (1 << self.params.m) - 1;
-            let idx = i % order;
-            self.element(V::from_u16(exp[idx]))
-        })
+        let exp = self.exp_table()?;
+        Some(self.element(V::from_u16(exp[i % exp.len()])))
     }
 
-    /// Generates log and exp tables for a field.
-    ///
-    /// Only called when m ≤ 16 (guarded by `with_tables()`), so `1usize << m`
-    /// and u16 table indices are safe for any backing type V.
+    /// Only called at degree ≤ 16, where all log indices fit in a u16.
     fn generate_tables(m: usize, primitive_poly: V) -> (Vec<u16>, Vec<u16>) {
         small_field_log_tables(
             1 << m,
@@ -634,24 +617,19 @@ impl Gf2mField_ {
     /// `y[i] += c · x[i]` over byte-coded elements of this GF(2^8) field, as
     /// erasure codes multiply a region by a constant.
     ///
-    /// The bytes are the field's elements in its polynomial basis. The call
-    /// runs the dispatched byte-region kernel over the field's cached split
-    /// tables: two `vpshufb` nibble lookups per 32 bytes with the `simd`
-    /// feature on AVX2 hosts, table lookups otherwise; both write the same
-    /// bytes. Takes O(`x.len()`) time and allocates nothing after the field's
-    /// first byte-region call initializes the modulus's 8 KiB of product
-    /// tables and 256-byte inverse table if needed.
+    /// The bytes are polynomial-basis elements. Ordinary and Prepare use
+    /// cached split products with SIMD where available. Prohibit and forced
+    /// scalar dispatch use shift-and-reduce arithmetic. All paths take
+    /// O(`x.len()`) time. See [`ResourcePolicy`] for first-use costs.
     ///
     /// # Panics
     ///
     /// Panics unless the field has degree 8 and `x.len() == y.len()`.
     pub fn gf256_axpy(&self, c: u8, x: &[u8], y: &mut [u8]) {
-        let axpy = self.resolve_gf256_axpy();
-        assert_eq!(x.len(), y.len(), "gf256_axpy: region lengths differ");
-        axpy(c, x, y);
+        self.resolve_gf256_axpy()(c, x, y);
     }
 
-    /// Binds the kernel and split tables of [`Self::gf256_axpy`] once.
+    /// Binds the kernel and any admitted split tables of [`Self::gf256_axpy`] once.
     /// Each call `axpy(c, x, y)` takes linear time and may use a different
     /// coefficient and region length.
     ///
@@ -661,28 +639,45 @@ impl Gf2mField_ {
     /// if the lengths of `x` and `y` differ.
     #[inline]
     pub fn resolve_gf256_axpy(&self) -> impl Fn(u8, &[u8], &mut [u8]) + Copy {
-        let tables = self.gf256_split_tables();
-        let mul_add = crate::gf256_region(self.params.scalar_dispatch()).mul_add;
-        move |c, x, y| mul_add(&tables[usize::from(c)], x, y)
+        let kernel = self
+            .gf256_split_tables()
+            .map(|tables| (tables, crate::gf256_region(false).mul_add));
+        let modulus = self.params.primitive_poly as u8;
+        move |c, x, y| {
+            if let Some((tables, mul_add)) = kernel {
+                mul_add(&tables[usize::from(c)], x, y);
+            } else {
+                assert_eq!(x.len(), y.len(), "gf256_axpy: region lengths differ");
+                for (dst, &src) in y.iter_mut().zip(x) {
+                    *dst ^= Gf2mField_::<u8>::mul_raw(c, src, 8, modulus);
+                }
+            }
+        }
     }
 
     /// Multiplies every byte-coded element of `y` by `c` in place.
-    /// Takes O(`y.len()`) time and shares the cached split tables of
+    /// Takes O(`y.len()`) time and follows the policy of
     /// [`Self::gf256_axpy`].
     ///
     /// # Panics
     ///
     /// Panics unless the field has degree 8.
     pub fn gf256_scale(&self, c: u8, y: &mut [u8]) {
-        let tables = self.gf256_split_tables();
-        (crate::gf256_region(self.params.scalar_dispatch()).scale)(&tables[usize::from(c)], y);
+        if let Some(tables) = self.gf256_split_tables() {
+            (crate::gf256_region(false).scale)(&tables[usize::from(c)], y);
+        } else {
+            for dst in y {
+                *dst = Gf2mField_::<u8>::mul_raw(c, *dst, 8, self.params.primitive_poly as u8);
+            }
+        }
     }
 
     /// `c = a · b` over byte-coded elements of this GF(2^8) field: `a` is
     /// `m × k`, `b` `k × n` and `c` `m × n`, all row-major, and `c` is
     /// overwritten.
     ///
-    /// The product runs in the cache blocks of
+    /// Prohibit and forced scalar dispatch use table-free arithmetic and no
+    /// scratch. Otherwise the product runs in the cache blocks of
     /// [`Gf256GemmBlocking::structural`](crate::gf2m::Gf256GemmBlocking::structural)
     /// through the dispatched byte kernel, which holds four rows of `c` in
     /// registers across each block's inner dimension. The product takes
@@ -726,22 +721,20 @@ impl Gf2mField_ {
         assert_eq!(a.len(), m * k, "gf256_gemm: a holds m * k bytes");
         assert_eq!(b.len(), k * n, "gf256_gemm: b holds k * n bytes");
         assert_eq!(c.len(), m * n, "gf256_gemm: c holds m * n bytes");
-        crate::gf2m::byte_table::gemm_bytes(
-            tables,
-            &crate::gf2m::byte_table::GemmShape { m, k, n },
-            blocking,
-            a,
-            b,
-            c,
-            self.params.scalar_dispatch(),
-        );
+        let shape = crate::gf2m::byte_table::GemmShape { m, k, n };
+        if let Some(tables) = tables {
+            crate::gf2m::byte_table::gemm_bytes(tables, &shape, blocking, a, b, c, false);
+        } else {
+            self.gf256_raw_product::<false>(&shape, a, b, c);
+        }
     }
 
     /// `c = a · b` over byte-coded elements of this GF(2^8) field with `b`
     /// given transposed: `a` is `m × k`, `b_t` `n × k` and `c` `m × n`, all
     /// row-major, and `c` is overwritten.
     ///
-    /// Restores `b` to row order in square tiles, `O(k · n)` byte moves,
+    /// Prohibit and forced scalar dispatch read the transposed bytes directly.
+    /// The table path restores `b` to row order in square tiles, `O(k · n)` byte moves,
     /// then runs [`Self::gf256_gemm`]'s product, in the blocks and tiles of
     /// [`Gf256GemmBlocking::structural`](crate::gf2m::Gf256GemmBlocking::structural).
     /// Allocates the `k · n` bytes of the restored operand.
@@ -790,27 +783,56 @@ impl Gf2mField_ {
         assert_eq!(a.len(), m * k, "gf256_gemm: a holds m * k bytes");
         assert_eq!(b_t.len(), n * k, "gf256_gemm: b_t holds n * k bytes");
         assert_eq!(c.len(), m * n, "gf256_gemm: c holds m * n bytes");
-        crate::gf2m::byte_table::gemm_transposed_bytes(
-            tables,
-            &crate::gf2m::byte_table::GemmShape { m, k, n },
-            blocking,
-            a,
-            b_t,
-            c,
-            self.params.scalar_dispatch(),
-            None,
-        );
+        let shape = crate::gf2m::byte_table::GemmShape { m, k, n };
+        if let Some(tables) = tables {
+            crate::gf2m::byte_table::gemm_transposed_bytes(
+                tables, &shape, blocking, a, b_t, c, false, None,
+            );
+        } else {
+            self.gf256_raw_product::<true>(&shape, a, b_t, c);
+        }
     }
 
-    fn gf256_split_tables(&self) -> &'static crate::gf2m::byte_table::Gf256SplitTables {
+    fn gf256_raw_product<const TRANSPOSED: bool>(
+        &self,
+        shape: &crate::gf2m::byte_table::GemmShape,
+        a: &[u8],
+        b: &[u8],
+        c: &mut [u8],
+    ) {
+        let crate::gf2m::byte_table::GemmShape { m, k, n } = *shape;
+        let modulus = self.params.primitive_poly as u8;
+        for i in 0..m {
+            for j in 0..n {
+                let mut sum = 0;
+                for l in 0..k {
+                    let rhs = if TRANSPOSED {
+                        b[j * k + l]
+                    } else {
+                        b[l * n + j]
+                    };
+                    sum ^= Gf2mField_::<u8>::mul_raw(a[i * k + l], rhs, 8, modulus);
+                }
+                c[i * n + j] = sum;
+            }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if m != 0 && k != 0 && n != 0 {
+            use super::byte_table::{Gf256GemmRoute, LAST_GF256_GEMM_ROUTE};
+            LAST_GF256_GEMM_ROUTE.set(Some(Gf256GemmRoute::Scalar));
+        }
+    }
+
+    fn gf256_split_tables(&self) -> Option<&'static crate::gf2m::byte_table::Gf256SplitTables> {
         assert_eq!(
             self.params.m, 8,
             "byte-region operations need a GF(2^8) field"
         );
-        Resolution::of(ResourcePolicy::Ordinary)
-            .byte_tables(true)
-            .expect("byte region uses indexed tables")
-            .byte_products(8, (self.params.primitive_poly & 0xff) as u8)
+        Some(
+            self.params
+                .byte_permit()?
+                .byte_products(8, self.params.primitive_poly as u8),
+        )
     }
 }
 
@@ -821,6 +843,63 @@ impl<V: UintExt> Gf2mElement_<V> {
     #[inline(always)]
     fn same_field(&self, rhs: &Self) -> bool {
         Arc::ptr_eq(&self.params, &rhs.params) || same_params(&self.params, &rhs.params)
+    }
+
+    /// Whether results of this element's handle and of `rhs`'s agree in field,
+    /// policy and [scalar request](Gf2mField_::with_scalar_dispatch), so that
+    /// either handle may carry a result of both.
+    #[inline(always)]
+    fn interchangeable(&self, rhs: &Self) -> bool {
+        Arc::ptr_eq(&self.params, &rhs.params)
+            || self.params.policy == rhs.params.policy
+                && self.params.scalar_dispatch() == rhs.params.scalar_dispatch()
+                && same_params(&self.params, &rhs.params)
+    }
+
+    /// Outlined to leave the registers of a product sum to its kernel.
+    #[cold]
+    #[inline(never)]
+    fn interchangeable_with_all(&self, a: &[Self], b: &[Self]) -> bool {
+        a.iter().chain(b).all(|x| self.interchangeable(x))
+    }
+
+    /// Whether each part carries one handle, and this element's is
+    /// [interchangeable](Self::interchangeable) with it.
+    #[inline(always)]
+    fn shares_policy_with(&self, parts: [&[Self]; 2]) -> bool {
+        parts.iter().all(|part| {
+            part.first()
+                .is_none_or(|first| self.interchangeable(first) && one_handle(first, part))
+        })
+    }
+
+    /// The handle resolved from `self` followed by the other operands of a
+    /// product.
+    ///
+    /// # Panics
+    ///
+    /// Panics when an operand belongs to another field, as a product would.
+    #[inline(always)]
+    pub(crate) fn resolved_operands<'a>(
+        &'a self,
+        others: impl IntoIterator<Item = &'a Self>,
+    ) -> &'a Self {
+        others.into_iter().fold(self, |winner, x| {
+            winner.word_operand(x);
+            winner.resolved(x)
+        })
+    }
+
+    /// Called only after checking field compatibility.
+    #[inline]
+    fn resolved<'a>(&'a self, rhs: &'a Self) -> &'a Self {
+        if Arc::ptr_eq(&self.params, &rhs.params)
+            || self.params.policy.meet(rhs.params.policy) == self.params.policy
+        {
+            self
+        } else {
+            rhs
+        }
     }
 
     /// The cell caching this element's field identity, shared by every
@@ -890,9 +969,13 @@ impl<V: UintExt> Gf2mElement_<V> {
 
     /// Returns the multiplicative inverse, or `None` for zero.
     ///
-    /// A [table-backed field](Gf2mField_::with_tables) uses at most two
+    /// A [table-backed field](Gf2mField_::with_resources) uses at most two
     /// lookups. Without tables, inversion uses O(m) field multiplications.
     pub fn inverse(&self) -> Option<Gf2mElement_<V>> {
+        self.inverse_with(self.params.scalar_dispatch())
+    }
+
+    fn inverse_with(&self, scalar_only: bool) -> Option<Self> {
         if self.is_zero() {
             return None;
         }
@@ -901,7 +984,7 @@ impl<V: UintExt> Gf2mElement_<V> {
             return Some(self.clone());
         }
 
-        if let (Some(log), Some(exp)) = (&self.params.log_table, &self.params.exp_table) {
+        if let Some((log, exp)) = self.params.logs() {
             // The log is nonzero for every remaining input.
             let k = usize::from(log[self.value.to_usize()]);
             return Some(self.with_raw_value(V::from_u16(exp[exp.len() - k])));
@@ -912,19 +995,16 @@ impl<V: UintExt> Gf2mElement_<V> {
         // 2^m - 2 = (2^m - 1) XOR 1
         let exp = V::low_mask(m as u32) ^ V::ONE;
 
-        let mut result = Gf2mElement_ {
-            value: V::ONE,
-            params: Arc::clone(&self.params),
-        };
+        let mut result = self.with_raw_value(V::ONE);
         let mut base = self.clone();
         let mut e = exp;
 
         let mut bit_pos = 0u32;
         while bit_pos < V::BITS {
             if e.bit(0) {
-                result = &result * &base;
+                result = self.product(result.value, base.value, scalar_only);
             }
-            base = &base * &base;
+            base = self.product(base.value, base.value, scalar_only);
             e = e >> 1;
             bit_pos += 1;
             if e.is_zero() {
@@ -999,7 +1079,7 @@ impl<V: UintExt> Gf2mElement_<V> {
 impl<V: UintExt> Add for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    /// Adds by XOR; the sum carries the left operand's descriptor.
+    /// Adds by XOR under the [shared handle rule](Gf2mElement_).
     ///
     /// # Panics
     ///
@@ -1009,10 +1089,7 @@ impl<V: UintExt> Add for &Gf2mElement_<V> {
             self.same_field(rhs),
             "Cannot add elements from different fields"
         );
-        Gf2mElement_ {
-            value: self.value ^ rhs.value,
-            params: Arc::clone(&self.params),
-        }
+        self.resolved(rhs).with_raw_value(self.value ^ rhs.value)
     }
 }
 
@@ -1027,8 +1104,7 @@ impl<V: UintExt> Add for Gf2mElement_<V> {
 impl<V: UintExt> Mul for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    /// Multiplies through the left operand's descriptor, which the product
-    /// carries.
+    /// Multiplies under the [shared handle rule](Gf2mElement_).
     ///
     /// # Panics
     ///
@@ -1039,27 +1115,45 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
             "Cannot multiply elements from different fields"
         );
 
-        if self.value.is_zero() || rhs.value.is_zero() {
-            return Gf2mElement_ {
-                value: V::ZERO,
-                params: Arc::clone(&self.params),
-            };
+        self.resolved(rhs).product(
+            self.value,
+            rhs.value,
+            self.params.scalar_dispatch() || rhs.params.scalar_dispatch(),
+        )
+    }
+}
+
+impl<V: UintExt> Gf2mElement_<V> {
+    #[inline]
+    fn product(&self, left: V, right: V, scalar_only: bool) -> Self {
+        self.with_raw_value(self.product_value(left, right, scalar_only))
+    }
+
+    /// The value of a product over this handle's field and policy.
+    #[inline]
+    fn product_value(&self, left: V, right: V, scalar_only: bool) -> V {
+        if left.is_zero() || right.is_zero() {
+            return V::ZERO;
         }
 
         // Priority 1: table-based multiplication.
-        if let (Some(log_table), Some(exp_table)) = (
-            self.params.log_table.as_ref(),
-            self.params.exp_table.as_ref(),
-        ) {
-            let log_a = log_table[self.value.to_usize()] as usize;
-            let log_b = log_table[rhs.value.to_usize()] as usize;
-            let order = (1 << self.params.m) - 1;
+        if let Some((log_table, exp_table)) = self.params.logs() {
+            let log_a = log_table[left.to_usize()] as usize;
+            let log_b = log_table[right.to_usize()] as usize;
+            let order = exp_table.len();
             let log_result = (log_a + log_b) % order;
 
-            return Gf2mElement_ {
-                value: V::from_u16(exp_table[log_result]),
-                params: Arc::clone(&self.params),
-            };
+            return V::from_u16(exp_table[log_result]);
+        }
+
+        #[cfg(all(feature = "simd", any(test, feature = "test-support")))]
+        if scalar_only && V::IS_U64 {
+            return Gf2mField_::<V>::mul_raw(
+                left,
+                right,
+                self.params.m,
+                self.params.primitive_poly,
+            );
         }
 
         // Priority 2a: all-in-one PCLMULQDQ + Barrett kernel (3 clmul ops in one
@@ -1070,16 +1164,13 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
             self.params.barrett_reducer.as_ref(),
         ) {
             let result = clmul_barrett_fn(
-                self.value.as_u64_truncated(),
-                rhs.value.as_u64_truncated(),
+                left.as_u64_truncated(),
+                right.as_u64_truncated(),
                 barrett.mu() as u64,
                 barrett.modulus() as u64,
                 barrett.degree(),
             );
-            return Gf2mElement_ {
-                value: V::from_u64(result),
-                params: Arc::clone(&self.params),
-            };
+            return V::from_u64(result);
         }
 
         // Priority 2b: Split PCLMULQDQ raw clmul + Barrett reduction (fallback
@@ -1088,27 +1179,21 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
         if let (Some(clmul_fn), Some(barrett)) =
             (self.params.clmul_fn, self.params.barrett_reducer.as_ref())
         {
-            let product = clmul_fn(self.value.as_u64_truncated(), rhs.value.as_u64_truncated());
+            let product = clmul_fn(left.as_u64_truncated(), right.as_u64_truncated());
             let result = barrett.reduce_with_clmul(product, clmul_fn);
-            return Gf2mElement_ {
-                value: V::from_u64(result),
-                params: Arc::clone(&self.params),
-            };
+            return V::from_u64(result);
         }
 
         // Priority 3: SIMD combined mul+reduce.
         #[cfg(feature = "simd")]
         if let Some(simd_mul_fn) = self.params.simd_mul_fn {
             let result = simd_mul_fn(
-                self.value.as_u64_truncated(),
-                rhs.value.as_u64_truncated(),
+                left.as_u64_truncated(),
+                right.as_u64_truncated(),
                 self.params.m,
                 self.params.primitive_poly.as_u64_truncated(),
             );
-            return Gf2mElement_ {
-                value: V::from_u64(result),
-                params: Arc::clone(&self.params),
-            };
+            return V::from_u64(result);
         }
 
         let wide_reducer = self
@@ -1116,26 +1201,12 @@ impl<V: UintExt> Mul for &Gf2mElement_<V> {
             .wide_reducer
             .as_ref()
             .filter(|_| V::BITS == u128::BITS);
-        let result = if let Some(reducer) = wide_reducer {
-            let [lo, hi] = mul_with_wide_reducer(
-                reducer,
-                &wide_words(self.value),
-                &wide_words(rhs.value),
-                self.params.scalar_dispatch(),
-            );
+        if let Some(reducer) = wide_reducer {
+            let [lo, hi] =
+                mul_with_wide_reducer(reducer, &wide_words(left), &wide_words(right), scalar_only);
             V::from_u64(lo) | (V::from_u64(hi) << u64::BITS)
         } else {
-            Gf2mField_::<V>::mul_raw(
-                self.value,
-                rhs.value,
-                self.params.m,
-                self.params.primitive_poly,
-            )
-        };
-
-        Gf2mElement_ {
-            value: result,
-            params: Arc::clone(&self.params),
+            Gf2mField_::<V>::mul_raw(left, right, self.params.m, self.params.primitive_poly)
         }
     }
 }
@@ -1152,15 +1223,14 @@ impl<V: UintExt> Mul for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
     fn mul(self, rhs: Self) -> Self::Output {
-        &self * &rhs
+        self * &rhs
     }
 }
 
 impl<V: UintExt> Div for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    /// Divides through the left operand's descriptor, which the quotient
-    /// carries.
+    /// Resolves the [result handle](Gf2mElement_) before inverting the divisor.
     ///
     /// # Panics
     ///
@@ -1171,8 +1241,15 @@ impl<V: UintExt> Div for &Gf2mElement_<V> {
             "Cannot divide elements from different fields"
         );
 
-        let inv = rhs.inverse().expect("division by zero");
-        self * &inv
+        let context = self.resolved(rhs);
+        let scalar = self.params.scalar_dispatch() || rhs.params.scalar_dispatch();
+        let inv = if Arc::ptr_eq(&context.params, &rhs.params) {
+            rhs.inverse_with(scalar)
+        } else {
+            context.with_raw_value(rhs.value).inverse_with(scalar)
+        }
+        .expect("division by zero");
+        context.product(self.value, inv.value, scalar)
     }
 }
 
@@ -1219,8 +1296,7 @@ impl<V: UintExt> Neg for Gf2mElement_<V> {
 impl<V: UintExt> Sub for &Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    /// Subtracts as addition; the difference carries the left operand's
-    /// descriptor.
+    /// Subtracts by XOR under the [shared handle rule](Gf2mElement_).
     ///
     /// # Panics
     ///
@@ -1259,8 +1335,13 @@ impl<V: UintExt> Sub<&Gf2mElement_<V>> for Gf2mElement_<V> {
 impl<V: UintExt> Mul<&Gf2mElement_<V>> for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    fn mul(self, rhs: &Gf2mElement_<V>) -> Self::Output {
-        &self * rhs
+    /// The product keeps the handle of `self` when `rhs` shares it.
+    fn mul(mut self, rhs: &Gf2mElement_<V>) -> Self::Output {
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            return &self * rhs;
+        }
+        self.value = self.product_value(self.value, rhs.value, self.params.scalar_dispatch());
+        self
     }
 }
 
@@ -1274,22 +1355,18 @@ impl<V: UintExt> Div<&Gf2mElement_<V>> for Gf2mElement_<V> {
 
 // AddAssign — required by FiniteField trait (and Wide: AddAssign bound)
 impl<V: UintExt> AddAssign for Gf2mElement_<V> {
-    /// Adds by XOR in place, keeping `self`'s descriptor.
+    /// Adds in place under the [shared handle rule](Gf2mElement_).
     ///
     /// # Panics
     ///
     /// Panics when the operands belong to different fields.
     fn add_assign(&mut self, rhs: Self) {
-        assert!(
-            self.same_field(&rhs),
-            "Cannot add elements from different fields"
-        );
-        self.value ^= rhs.value;
+        *self += &rhs;
     }
 }
 
 impl<V: UintExt> AddAssign<&Gf2mElement_<V>> for Gf2mElement_<V> {
-    /// Adds by XOR in place, keeping `self`'s descriptor.
+    /// Adds in place under the [shared handle rule](Gf2mElement_).
     ///
     /// # Panics
     ///
@@ -1299,6 +1376,10 @@ impl<V: UintExt> AddAssign<&Gf2mElement_<V>> for Gf2mElement_<V> {
             self.same_field(rhs),
             "Cannot add elements from different fields"
         );
+        let winner = self.resolved(rhs);
+        if !Arc::ptr_eq(&self.params, &winner.params) {
+            self.params = Arc::clone(&winner.params);
+        }
         self.value ^= rhs.value;
     }
 }
@@ -1357,8 +1438,8 @@ impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
 
     fn tables(w: &Self) -> &'static super::byte_table::Gf256SplitTables {
         use super::newton_john::PackedResidue;
-        Resolution::of(crate::field::FiniteField::resource_policy(w))
-            .byte_tables(true)
+        w.params
+            .byte_permit()
             .expect("admitted byte carrier")
             .byte_products(8, Self::modulus_low(w) as u8)
     }
@@ -1382,7 +1463,7 @@ impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
 
     #[inline]
     fn in_field(&self, w: &Self) -> bool {
-        w.same_field(self)
+        w.same_field(self) && self.byte_admitted() && self.params.policy == w.params.policy
     }
 }
 
@@ -1391,12 +1472,35 @@ impl<V: UintExt> Gf2mElement_<V> {
     /// The degree and dispatch admission the byte hooks need beyond `ByteCarrier::ELIGIBLE`.
     #[inline]
     fn byte_admitted(&self) -> bool {
-        self.params.m == 8 && !self.params.scalar_dispatch()
+        self.params.byte_permit().is_some()
     }
 }
 
 impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     type Characteristic = u64;
+
+    fn resource_policy(&self) -> ResourcePolicy {
+        self.params.policy
+    }
+
+    #[inline(always)]
+    fn shares_handle(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.params, &other.params)
+    }
+
+    fn rebind_like(&self, witness: &Self) -> Self {
+        if self.same_field(witness) {
+            witness.with_raw_value(self.value)
+        } else {
+            self.clone()
+        }
+    }
+
+    fn prepare_resources(&self) {
+        if let Some(permit) = self.params.byte_permit() {
+            permit.byte_products(8, self.params.primitive_poly.as_u64_truncated() as u8);
+        }
+    }
 
     // XOR addition never overflows, so Wide = Self is correct for binary fields.
     type Wide = Self;
@@ -1462,7 +1566,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             out.as_view()
                 .row_slice(i)
                 .iter()
-                .all(|cell| sample.same_field(cell))
+                .all(|cell| cell.in_field(sample))
         });
         if !Self::ELIGIBLE || !sample.byte_admitted() || !out_in_field {
             return false;
@@ -1543,6 +1647,22 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         self.clone()
     }
 
+    fn mul_add_assign(&mut self, a: &Self, b: &Self, _: &mut Self) {
+        assert!(
+            a.same_field(b),
+            "Cannot multiply elements from different fields"
+        );
+        assert!(
+            self.same_field(a),
+            "Cannot add elements from different fields"
+        );
+        let winner = self.resolved(a).resolved(b);
+        let scalar = self.params.scalar_dispatch()
+            || a.params.scalar_dispatch()
+            || b.params.scalar_dispatch();
+        *self += winner.product(a.value, b.value, scalar);
+    }
+
     fn mul_to_wide(&self, rhs: &Self) -> Self::Wide {
         self.clone() * rhs
     }
@@ -1555,24 +1675,20 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         usize::MAX
     }
 
-    /// Runs a GF(2^8) fused multiply-add in one pass over the elements,
-    /// looking each product up in the coefficient's 256 products, expanded
-    /// once from its cached split table; allocates nothing.
+    /// Runs a GF(2^8) fused multiply-add in one pass over the elements through
+    /// `crate::gf2m::byte_table::axpy_elements`; allocates nothing.
     ///
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
-    /// that selects this lane; it declines when the operands do not all share
-    /// the coefficient's field context, so a mixed-context call reaches the
-    /// caller's scalar loop and its field-context assertion.
+    /// that selects this lane. It takes operands of one handle each, of one
+    /// field and one policy; a call over several fields reaches the caller's
+    /// scalar loop and its field check.
     fn try_simd_axpy(_: crate::reference::Routes, y: &mut [Self], a: &Self, x: &[Self]) -> bool {
         let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             a.params.m,
             V::IS_U64,
             (a.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
-            Resolution::of(a.resource_policy()).byte_tables(!a.params.scalar_dispatch()),
-            || {
-                y.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
-                    && x.iter().all(|e| Arc::ptr_eq(&e.params, &a.params))
-            },
+            a.params.byte_permit(),
+            || a.shares_policy_with([&*y, x]),
         ) else {
             return false;
         };
@@ -1597,9 +1713,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         _k: usize,
         _n: usize,
     ) -> crate::field::panel_gemm::GemmCapability {
-        super::byte_table::classical_capability(
-            V::IS_U64 && self.params.m == 8 && !self.params.scalar_dispatch(),
-        )
+        super::byte_table::classical_capability(self.params.byte_permit().is_some())
     }
 
     fn trsm_blocked_min_rhs(&self) -> usize {
@@ -1635,11 +1749,11 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         if !V::IS_U64
             || context.params.scalar_dispatch()
             || !super::sliced::admitted(context.params.m, &shape)
-            || !a
-                .iter()
-                .chain(b)
-                .chain(out.iter())
-                .all(|x| context.same_field(x))
+            || !a.iter().chain(b).chain(out.iter()).all(|x| {
+                context.same_field(x)
+                    && x.params.policy == context.params.policy
+                    && !x.params.scalar_dispatch()
+            })
         {
             return false;
         }
@@ -1675,8 +1789,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             context.params.m,
             V::IS_U64,
             (context.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
-            Resolution::of(context.resource_policy())
-                .byte_tables(!context.params.scalar_dispatch()),
+            context.params.byte_permit(),
             || {
                 a.iter()
                     .chain(b_t.iter())
@@ -1723,10 +1836,79 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         )))
     }
 
+    /// The word sum reads no table, so it runs while the handles are compared.
+    fn try_one_policy_dot_product(
+        left: &Self,
+        right: &Self,
+        a: &[Self],
+        b: &[Self],
+    ) -> Option<Self> {
+        if !left.interchangeable(right) {
+            return None;
+        }
+        let handles = OperandHandles::of(left, right);
+        let value = left.word_dot()?.dot(a, b, |side, x| handles.word(side, x));
+        (handles.matched() || left.interchangeable_with_all(a, b)).then(|| left.with_word(value))
+    }
+
+    fn try_one_policy_axpy(dst: &mut [Self], a: &Self, src: &[Self]) -> bool {
+        let one_policy = a.shares_policy_with([&*dst, src]);
+        if one_policy {
+            let scalar_only = a.params.scalar_dispatch();
+            for (y, x) in dst.iter_mut().zip(src) {
+                y.value ^= a.product_value(a.value, x.value, scalar_only);
+            }
+        }
+        one_policy
+    }
+
+    fn add_one_policy_prefix(dst: &mut [Self], src: &[Self], _subtract: bool) -> usize {
+        // XORs a block after comparing all its handles.
+        #[inline(always)]
+        fn add_block<V: UintExt>(
+            first: &Gf2mElement_<V>,
+            src_first: &Gf2mElement_<V>,
+            dst: &mut [Gf2mElement_<V>],
+            src: &[Gf2mElement_<V>],
+        ) -> bool {
+            let differs = dst.iter().zip(src).fold(0, |d, (x, y)| {
+                d | first.handle_difference(x) | src_first.handle_difference(y)
+            });
+            if differs == 0 {
+                for (x, y) in dst.iter_mut().zip(src) {
+                    x.value ^= y.value;
+                }
+            }
+            differs == 0
+        }
+
+        let (Some(first), Some(src_first)) = (dst.first().cloned(), src.first()) else {
+            return 0;
+        };
+        if !first.interchangeable(src_first) {
+            return 0;
+        }
+        let (blocks, tail) = dst.as_chunks_mut::<8>();
+        let (src_blocks, src_tail) = src.as_chunks::<8>();
+        for (i, (x, y)) in blocks.iter_mut().zip(src_blocks).enumerate() {
+            if !add_block(&first, src_first, x, y) {
+                return 8 * i;
+            }
+        }
+        let done = 8 * blocks.len();
+        done + if add_block(&first, src_first, tail, src_tail) {
+            tail.len()
+        } else {
+            0
+        }
+    }
+
     /// Takes the field of the first operand, or of `zero` for empty input.
     fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], zero: &Self) -> Option<Self> {
         let context = a.first().unwrap_or(zero);
-        let value = context.word_dot()?.dot(a, b, |x| context.word_operand(x));
+        let value = context
+            .word_dot()?
+            .dot(a, b, |_, x| context.word_operand(x));
         Some(context.with_word(value))
     }
 
@@ -1781,7 +1963,11 @@ impl<V: UintExt> Gf2mElement_<V> {
         }
     }
 
-    /// Writes the CSR product into `out` in the field of its first entry.
+    /// Only referenced rows of `rhs` participate in resource resolution and
+    /// in the [scalar request](Gf2mField_::with_scalar_dispatch). A request by
+    /// any one participant declines the accelerated kernel; the product then
+    /// runs on the portable one-word lane, which is scalar execution. Every
+    /// output cell carries the resolved handle.
     fn word_csr(
         row_ptr: &[usize],
         cols: &[usize],
@@ -1793,22 +1979,133 @@ impl<V: UintExt> Gf2mElement_<V> {
         let Some(context) = out.first().cloned() else {
             return false;
         };
-        let Some(dot) = context.word_dot() else {
+        if context.params.word_modulus.is_none() {
+            return false;
+        }
+        let write = |cell: &mut Self, value| cell.value = V::from_u64(value);
+        // The sums read no table, so they run while the handles of each
+        // operand are compared with its first participant.
+        let mut computed = None;
+        if let (Some(left), Some(&col)) = (values.first(), cols.first()) {
+            let right = &rhs[col * width];
+            if let Some(dot) = left.word_dot().filter(|_| left.interchangeable(right)) {
+                left.bind_cells(out);
+                let handles = OperandHandles::of(left, right);
+                let word = |side, x: &Self| handles.word(side, x);
+                dot.csr(row_ptr, cols, values, rhs, width, out, word, write);
+                if handles.matched() {
+                    return true;
+                }
+                computed = Some(left);
+            }
+        }
+        let mut witness = crate::field::resources::PolicyWitness::new();
+        let mut scalar_only = false;
+        crate::field::sparse_matrix::visit_csr_dense_participants(values, cols, rhs, width, |v| {
+            scalar_only |= v.params.scalar_dispatch();
+            computed = computed.filter(|left| left.interchangeable(v));
+            witness.push::<Self>(v);
+        });
+        if computed.is_some() {
+            return true;
+        }
+        let winner = witness.winner().copied().unwrap_or(&context).clone();
+        // Without participants the destination makes the request.
+        scalar_only |= winner.params.scalar_dispatch();
+        let Some(modulus) = winner.params.word_modulus else {
             return false;
         };
-        dot.csr(
-            row_ptr,
-            cols,
-            values,
-            rhs,
-            width,
-            out,
-            |x| context.word_operand(x),
-            |cell, value| cell.value = V::from_u64(value),
-        );
+        winner.bind_cells(out);
+        let word = |_, x: &Self| winner.word_operand(x);
+        super::word_dot(modulus, scalar_only)
+            .csr(row_ptr, cols, values, rhs, width, out, word, write);
         true
     }
+
+    /// The dot product of nonempty `a` and `b` on the caller's stack, with the
+    /// policy resolved over all entries before the first table access.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the entries belong to different fields.
+    pub(crate) fn portable_dot_product(a: &[Self], b: &[Self]) -> Self {
+        use crate::field::FiniteField;
+        if let Some(sum) = Self::try_one_policy_dot_product(&a[0], &b[0], a, b) {
+            return sum;
+        }
+        let winner = a[0].resolved_operands(a[1..].iter().chain(b));
+        if let Some(dot) = winner.word_dot() {
+            return winner.with_word(dot.dot(a, b, |_, x| x.value.as_u64_truncated()));
+        }
+        let scalar_only = winner.params.scalar_dispatch();
+        a.iter().zip(b).fold(winner.zero_like(), |mut sum, (x, y)| {
+            sum.value ^= winner.product_value(x.value, y.value, scalar_only);
+            sum
+        })
+    }
+
+    /// Zeros under this handle the cells of `out` that carry another one.
+    fn bind_cells(&self, out: &mut [Self]) {
+        for cell in out {
+            if !Arc::ptr_eq(&cell.params, &self.params) {
+                *cell = self.with_raw_value(V::ZERO);
+            }
+        }
+    }
+
+    /// The address identifying this element's handle.
+    #[inline(always)]
+    fn handle(&self) -> usize {
+        Arc::as_ptr(&self.params) as usize
+    }
+
+    /// Zero exactly when both elements carry one handle. Differences combine
+    /// by OR, which vectorizes with the loop that reads the values.
+    #[inline(always)]
+    pub(crate) fn handle_difference(&self, other: &Self) -> usize {
+        other.handle().wrapping_sub(self.handle())
+    }
 }
+
+/// The handles of the two operands of a product sum, and a record of the
+/// entries that carry another one. One struct, so that a kernel loop holds a
+/// single address and can keep the fields in registers. The handles are
+/// negated, which leaves the loop one addition per comparison.
+struct OperandHandles {
+    left: usize,
+    right: usize,
+    differs: std::cell::Cell<usize>,
+}
+
+impl OperandHandles {
+    fn of<V: UintExt>(left: &Gf2mElement_<V>, right: &Gf2mElement_<V>) -> Self {
+        Self {
+            left: left.handle().wrapping_neg(),
+            right: right.handle().wrapping_neg(),
+            differs: std::cell::Cell::new(0),
+        }
+    }
+
+    /// The word of an entry of the operand `side`, whose handle is compared.
+    #[inline(always)]
+    fn word<V: UintExt>(&self, side: simd_word::Side, x: &Gf2mElement_<V>) -> u64 {
+        let negated = match side {
+            simd_word::Side::Left => self.left,
+            simd_word::Side::Right => self.right,
+        };
+        self.differs
+            .set(self.differs.get() | x.handle().wrapping_add(negated));
+        x.value.as_u64_truncated()
+    }
+
+    /// Whether every entry read so far carries the handle of its operand.
+    fn matched(&self) -> bool {
+        self.differs.get() == 0
+    }
+}
+
+#[cfg(test)]
+mod policy_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1844,7 +2141,7 @@ mod tests {
 
     #[test]
     fn prepared_inversion_preserves_the_field_context_without_allocating() {
-        let field = Gf2mField::gf256().with_tables();
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
         for value in [0, 1, 0x53] {
             let input = field.element(value);
             let (inverse, counts) = thread_allocations::count(|| input.inverse());
@@ -1868,8 +2165,8 @@ mod tests {
             modulus.into(),
             degree as u32
         ));
-        let prepared = plain.clone().with_tables();
-        assert_eq!(prepared.has_tables(), degree <= 16);
+        let prepared = plain.clone().with_resources(ResourcePolicy::Prepare);
+        assert_eq!(prepared.log_table().is_some(), degree <= 16);
         assert!(plain.zero().inverse().is_none());
         assert!(prepared.zero().inverse().is_none());
         for value in 1..(1 << degree) {
@@ -1917,19 +2214,19 @@ mod tests {
             (16, crate::gf2m::POLY_DVB_T2_16),
         ] {
             let plain = Gf2mField::new(degree, modulus);
-            let prepared = Gf2mField::new(degree, modulus).with_tables();
+            let prepared = Gf2mField::new(degree, modulus).with_resources(ResourcePolicy::Prepare);
             let alias = prepared.clone();
 
-            for (dividend, divisor) in [
-                (&plain, &prepared),
-                (&prepared, &plain),
-                (&prepared, &alias),
+            for (dividend, divisor, winner) in [
+                (&plain, &prepared, &plain),
+                (&prepared, &plain, &plain),
+                (&prepared, &alias, &prepared),
             ] {
                 let check = |x, y| {
                     let lhs = dividend.element(x);
                     let rhs = divisor.element(y);
                     let quotient = &lhs / &rhs;
-                    assert!(Arc::ptr_eq(&dividend.params, &quotient.params));
+                    assert!(Arc::ptr_eq(&winner.params, &quotient.params));
                     assert_eq!(gf2m_mul_raw(quotient.value(), y, degree, modulus), x);
                 };
                 if degree == 8 {
@@ -1951,8 +2248,564 @@ mod tests {
                 let expected = &lhs / &rhs;
                 for quotient in [lhs.clone() / &rhs, lhs / rhs] {
                     assert_eq!(quotient, expected);
-                    assert!(Arc::ptr_eq(&dividend.params, &quotient.params));
+                    assert!(Arc::ptr_eq(&winner.params, &quotient.params));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn arithmetic_resolves_the_handle_before_any_lookup() {
+        use crate::field::resources::take_table_observations;
+        use crate::field::FiniteField;
+        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+
+        let policies = [Prohibit, Ordinary, Prepare];
+        let reference = Gf2mField::gf256().with_scalar_dispatch(true);
+        for (i, left) in policies.into_iter().enumerate() {
+            for (j, right) in policies.into_iter().enumerate() {
+                let a = Gf2mField::gf256().with_resources(left);
+                let b = Gf2mField::gf256().with_resources(right);
+                let winner = if i <= j { &a } else { &b };
+                assert_eq!(a, b);
+                assert_eq!(a.one(), b.one());
+                take_table_observations();
+                for (x, y) in [(0, 0), (0, 5), (3, 0), (3, 5)] {
+                    let (l, r) = (a.element(x), b.element(y));
+                    let (u, v) = (reference.element(x), reference.element(y));
+                    let check = |actual: Gf2mElement, expected: Gf2mElement| {
+                        assert_eq!(actual, expected);
+                        assert!(Arc::ptr_eq(&actual.params, &winner.params));
+                    };
+                    check(&l + &r, &u + &v);
+                    check(&l - &r, &u - &v);
+                    check(&l * &r, &u * &v);
+                    if y != 0 {
+                        check(&l / &r, &u / &v);
+                    }
+                    let mut value = l.clone();
+                    value += &r;
+                    check(value, &u + &v);
+                    let mut value = l.clone();
+                    value += r.clone();
+                    check(value, &u + &v);
+                    let mut value = l.clone();
+                    value -= &r;
+                    check(value, &u - &v);
+                    let mut value = l.clone();
+                    value *= &r;
+                    check(value, &u * &v);
+                    assert!(Arc::ptr_eq(&l.rebind_like(&r).params, &b.params));
+                    assert_eq!(
+                        a.discrete_log(&r).is_some(),
+                        y != 0 && left == Prepare && right == Prepare
+                    );
+                }
+                let counts = take_table_observations();
+                assert_eq!(
+                    counts == Default::default(),
+                    winner.resource_policy() != Prepare
+                );
+                let foreign = Gf2mField::new(8, 0x11b).with_resources(right);
+                assert!(Arc::ptr_eq(
+                    &a.one().rebind_like(&foreign.zero()).params,
+                    &a.params
+                ));
+                assert!(std::panic::catch_unwind(|| a.one() / foreign.one()).is_err());
+            }
+        }
+    }
+
+    #[cfg(feature = "simd")]
+    #[test]
+    fn direct_products_honor_a_forced_losing_operand() {
+        use crate::field::FiniteField;
+        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+
+        let scalar = Gf2mField::gf256()
+            .with_resources(Prepare)
+            .with_scalar_dispatch(true);
+        for policy in [Ordinary, Prohibit] {
+            let mut other = Gf2mField::gf256().with_resources(policy);
+            // Exercise the same cached-kernel boundary even on scalar hosts.
+            let params = Arc::get_mut(&mut other.params).unwrap();
+            params.barrett_reducer = None;
+            params.simd_mul_fn = Some(|_, _, _, _| panic!("forced multiplication used SIMD"));
+            for (left, right) in [(&other, &scalar), (&scalar, &other)] {
+                let x = left.element(2);
+                let y = right.element(3);
+                let check = |v: Gf2mElement, expected: u64| {
+                    assert_eq!(v.value(), expected);
+                    assert!(Arc::ptr_eq(&v.params, &other.params));
+                };
+                check(&x * &y, 6);
+                check(&x / &y, (scalar.element(2) / scalar.element(3)).value());
+                let mut v = x.clone();
+                v *= &y;
+                check(v, 6);
+                let mut acc = other.one();
+                acc.mul_add_assign(&x, &y, &mut other.zero());
+                check(acc, 7);
+            }
+        }
+    }
+
+    #[test]
+    fn expression_ties_visit_whole_operands() {
+        use crate::field::expr::{Evaluate, NegProxy, Scale, Sum};
+        use crate::field::matrix::FieldMatrix;
+        use crate::field::resources::take_table_observations;
+        use ResourcePolicy::{Prepare, Prohibit};
+
+        let p = Gf2mField::gf256().with_resources(Prepare);
+        let l = Gf2mField::gf256().with_resources(Prohibit);
+        let r = Gf2mField::gf256().with_resources(Prohibit);
+        let mut a = FieldMatrix::new(1, 2, p.one());
+        let mut b = a.clone();
+        a.set(0, 1, l.one());
+        b.set(0, 0, r.one());
+        let mut out = FieldMatrix::new(1, 2, p.zero());
+        let check = |out: &FieldMatrix<Gf2mElement>, expected: &Gf2mField| {
+            assert_eq!(take_table_observations(), Default::default());
+            for v in out.as_data_slice() {
+                assert_eq!(v.value(), 0);
+                assert!(Arc::ptr_eq(&v.params, &expected.params));
+            }
+        };
+        take_table_observations();
+        check(&(a.clone() + &b), &l);
+        (&a + &b).evaluate_into(&mut out);
+        check(&out, &l);
+        let expression = Scale(p.one(), &b) + Scale(p.one(), &a);
+        NegProxy(&expression).evaluate_into(&mut out);
+        check(&out, &r);
+        let nested = Sum(&a, &b);
+        Scale(p.one(), &nested).evaluate_into(&mut out);
+        check(&out, &l);
+    }
+
+    #[test]
+    fn expression_ties_preserve_commuted_products() {
+        use crate::field::expr::{
+            Evaluate, FusedProductPlus, Product, Scale, ScaledTransposedProduct,
+        };
+        use crate::field::matrix::FieldMatrix;
+        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+
+        for (policy, uniform) in [
+            (Prohibit, false),
+            (Ordinary, true),
+            (Prepare, true),
+            (Prohibit, true),
+        ] {
+            let l = Gf2mField::gf256().with_resources(policy);
+            let r = Gf2mField::gf256().with_resources(policy);
+            // The other factors tie on a uniform policy and lose on a mixed one.
+            let p = Gf2mField::gf256().with_resources(Prepare);
+            let [lp, rp] = [&l, &r].map(|f| if uniform { f } else { &p });
+            let a = FieldMatrix::new(1, 1, r.one());
+            let b = FieldMatrix::new(1, 1, rp.one());
+            let c = FieldMatrix::new(1, 1, l.one());
+            let mut out = FieldMatrix::new(1, 1, p.zero());
+            let check = |out: &FieldMatrix<Gf2mElement>, expected: &Gf2mField| {
+                let v = &out.as_data_slice()[0];
+                assert_eq!(v.value(), 0);
+                assert!(Arc::ptr_eq(&v.params, &expected.params));
+            };
+            (&a * &b + &c).evaluate_into(&mut out);
+            check(&out, &r);
+            (&c + &a * &b).evaluate_into(&mut out);
+            check(&out, &l);
+            (Scale(lp.one(), &c) + &a * &b).evaluate_into(&mut out);
+            check(&out, &l);
+            (Scale(lp.one(), &c) + ScaledTransposedProduct(rp.one(), &a, &b))
+                .evaluate_into(&mut out);
+            check(&out, &l);
+            FusedProductPlus(&c, Product(Scale(rp.one(), &a), &b)).evaluate_into(&mut out);
+            check(&out, &l);
+        }
+    }
+
+    #[test]
+    fn uniform_sums_keep_the_handle_of_each_cell() {
+        use crate::field::expr::{Evaluate, FusedProductPlus, Product, Sum};
+        use crate::field::matrix::FieldMatrix;
+        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+
+        for policy in [Ordinary, Prepare, Prohibit] {
+            let [f, g, h] = [(); 3].map(|()| Gf2mField::gf256().with_resources(policy));
+            let mut a = FieldMatrix::new(1, 2, f.one());
+            a.set(0, 1, g.one());
+            let b = FieldMatrix::new(1, 2, h.element(2));
+            let mut out = b.clone();
+            let check = |out: &FieldMatrix<Gf2mElement>, value| {
+                for (v, field) in out.as_data_slice().iter().zip([&f, &g]) {
+                    assert_eq!(v.value(), value);
+                    assert!(Arc::ptr_eq(&v.params, &field.params));
+                }
+            };
+            check(&(a.clone() + &b), 3);
+            Sum(&a, &b).evaluate_into(&mut out);
+            check(&out, 3);
+            let [left, right] = [(1, 0), (0, 2)].map(|(m, n)| FieldMatrix::new(m, n, h.zero()));
+            FusedProductPlus(Product(&left, &right), &a).evaluate_into(&mut out);
+            check(&out, 1);
+        }
+    }
+
+    #[test]
+    fn expression_ties_preserve_right_scalar() {
+        use crate::field::expr::Evaluate;
+        use crate::field::matrix::FieldMatrix;
+        use ResourcePolicy::{Prepare, Prohibit};
+
+        let p = Gf2mField::gf256().with_resources(Prepare);
+        let l = Gf2mField::gf256().with_resources(Prohibit);
+        let r = Gf2mField::gf256().with_resources(Prohibit);
+        let mut a = FieldMatrix::new(1, 2, p.one());
+        a.set(0, 1, l.one());
+        let mut out = FieldMatrix::new(1, 2, p.zero());
+        (&a * r.one()).evaluate_into(&mut out);
+        assert!(out
+            .as_data_slice()
+            .iter()
+            .all(|v| Arc::ptr_eq(&v.params, &l.params)));
+    }
+
+    #[test]
+    fn primed_expressions_read_no_table_for_a_final_prohibited_input() {
+        use crate::field::expr::{
+            Evaluate, NegProxy, Product, Scale, ScaledTransposedProduct, Sum,
+        };
+        use crate::field::matrix::FieldMatrix;
+        use crate::field::resources::take_table_observations;
+        use crate::matrix_like::MatrixLike;
+        use ResourcePolicy::{Prepare, Prohibit};
+
+        let p = Gf2mField::gf256().with_resources(Prepare);
+        let x = Gf2mField::gf256().with_resources(Prohibit);
+        let [ap, bp, cp] = [3, 5, 7].map(|v| FieldMatrix::new(2, 2, p.element(v)));
+        let [ax, bx, cx] = [3, 5, 7].map(|v| FieldMatrix::new(2, 2, x.element(v)));
+        let last = |m: &FieldMatrix<Gf2mElement>| {
+            let mut m = m.clone();
+            let v = MatrixLike::get(&m, 1, 1).value();
+            m.set(1, 1, x.element(v));
+            m
+        };
+        let (lb, lc) = (last(&bp), last(&cp));
+        let mut out = FieldMatrix::new(2, 2, p.zero());
+        let mut expected = out.clone();
+        let check = |out: &FieldMatrix<Gf2mElement>, expected: &FieldMatrix<Gf2mElement>| {
+            assert_eq!(take_table_observations(), Default::default());
+            assert_eq!(out, expected);
+            for v in out.as_data_slice() {
+                assert!(Arc::ptr_eq(&v.params, &x.params));
+            }
+        };
+        let visit = |expr: &dyn MatrixLike<Gf2mElement, Owned = FieldMatrix<Gf2mElement>>| {
+            let mut prohibited = false;
+            expr.visit_leaves(&mut |run| {
+                prohibited |= run.iter().any(|v| Arc::ptr_eq(&v.params, &x.params));
+            });
+            assert_eq!(take_table_observations(), Default::default());
+            assert!(prohibited);
+        };
+
+        (&ap * &bp + &cp).evaluate_into(&mut out);
+        Scale(p.element(2), &ap).evaluate_into(&mut out);
+        assert_ne!(take_table_observations(), Default::default());
+
+        let e = Sum(Scale(p.element(2), &ap), NegProxy(&lc));
+        visit(&e);
+        e.evaluate_into(&mut out);
+        Sum(Scale(x.element(2), &ax), NegProxy(&cx)).evaluate_into(&mut expected);
+        check(&out, &expected);
+
+        let nested = Sum(&ap, &lc);
+        let e = Scale(p.element(2), &nested);
+        visit(&e);
+        e.evaluate_into(&mut out);
+        Scale(x.element(2), &Sum(&ax, &cx)).evaluate_into(&mut expected);
+        check(&out, &expected);
+
+        let e = &ap * x.element(2);
+        visit(&e);
+        e.evaluate_into(&mut out);
+        (&ax * x.element(2)).evaluate_into(&mut expected);
+        check(&out, &expected);
+
+        (&ap * &bp + &lc).evaluate_into(&mut out);
+        (&ax * &bx + &cx).evaluate_into(&mut expected);
+        check(&out, &expected);
+
+        (&cp + &ap * &lb).evaluate_into(&mut out);
+        (&cx + &ax * &bx).evaluate_into(&mut expected);
+        check(&out, &expected);
+
+        Product(Scale(p.element(2), &ap), &lb).evaluate_into(&mut out);
+        Product(Scale(x.element(2), &ax), &bx).evaluate_into(&mut expected);
+        check(&out, &expected);
+
+        (Scale(p.one(), &cp) + ScaledTransposedProduct(p.element(2), &ap, &lb))
+            .evaluate_into(&mut out);
+        (Scale(x.one(), &cx) + ScaledTransposedProduct(x.element(2), &ax, &bx))
+            .evaluate_into(&mut expected);
+        check(&out, &expected);
+    }
+
+    #[test]
+    fn external_leaves_keep_written_order_and_constant_carriers_skip_the_scan() {
+        use crate::field::expr::{Evaluate, Sum};
+        use crate::field::matrix::FieldMatrix;
+        use crate::field::FiniteField;
+        use crate::gfp::Fp;
+        use crate::matrix_like::MatrixLike;
+        use std::cell::Cell;
+        use ResourcePolicy::{Prepare, Prohibit};
+
+        // Implements only the required methods, as a downstream crate would.
+        struct Leaf<F: FiniteField>(FieldMatrix<F>, Cell<usize>);
+        impl<F: FiniteField> MatrixLike<F> for Leaf<F> {
+            type Owned = FieldMatrix<F>;
+            fn rows(&self) -> usize {
+                self.0.rows()
+            }
+            fn cols(&self) -> usize {
+                self.0.cols()
+            }
+            fn get(&self, r: usize, c: usize) -> F {
+                self.1.set(self.1.get() + 1);
+                MatrixLike::get(&self.0, r, c)
+            }
+            fn transpose(&self) -> Self::Owned {
+                self.0.transpose()
+            }
+        }
+
+        let p = Gf2mField::gf256().with_resources(Prepare);
+        let l = Gf2mField::gf256().with_resources(Prohibit);
+        let r = Gf2mField::gf256().with_resources(Prohibit);
+        let mut a = FieldMatrix::new(1, 2, p.one());
+        let mut b = a.clone();
+        a.set(0, 1, l.one());
+        b.set(0, 0, r.one());
+        let (a, b) = (Leaf(a, Cell::new(0)), Leaf(b, Cell::new(0)));
+        let mut out = FieldMatrix::new(1, 2, p.zero());
+        for (expression, winner) in [(Sum(&a, &b), &l), (Sum(&b, &a), &r)] {
+            expression.evaluate_into(&mut out);
+            for v in out.as_data_slice() {
+                assert_eq!(v.value(), 0);
+                assert!(Arc::ptr_eq(&v.params, &winner.params));
+            }
+        }
+        // One scan and one evaluation per expression.
+        assert_eq!((a.1.get(), b.1.get()), (8, 8));
+
+        let leaf = || Leaf(FieldMatrix::new(1, 2, Fp::<7>::new(3)), Cell::new(0));
+        let (a, b) = (leaf(), leaf());
+        let mut out = FieldMatrix::zeros(1, 2);
+        Sum(&a, &b).evaluate_into(&mut out);
+        assert_eq!(out, FieldMatrix::new(1, 2, Fp::<7>::new(6)));
+        assert_eq!((a.1.get(), b.1.get()), (2, 2));
+    }
+
+    mod support {
+        use crate as gf2_core;
+        include!("../../tests/support/core_tuning.rs");
+    }
+
+    /// Tunes this process to run the sliced product at every order.
+    fn admit_every_sliced_product() {
+        use crate::tuning::{self, CoreSelectors, CoreTuning};
+        let mut selectors = CoreSelectors::CONSERVATIVE;
+        selectors.gemm = selectors
+            .gemm
+            .with_sliced_karatsuba_min_order(std::num::NonZeroUsize::new(1));
+        tuning::install(support::prepared_core(CoreTuning::from_selectors(
+            selectors,
+        )))
+        .unwrap();
+    }
+
+    support::fresh_tuning_test!(
+        expression_sliced_product_overwrites_stale_handles,
+        {
+            use crate::field::expr::Evaluate;
+            use crate::field::matrix::FieldMatrix;
+            use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+            admit_every_sliced_product();
+
+            for (policy, other) in [
+                (Prohibit, Prepare),
+                (Ordinary, Ordinary),
+                (Prepare, Prepare),
+                (Prohibit, Prohibit),
+            ] {
+                let p = Gf2mField::gf65536().with_resources(other);
+                let first = Gf2mField::gf65536().with_resources(policy);
+                let stale = Gf2mField::gf65536().with_resources(policy);
+                let a = FieldMatrix::new(1, 1, p.element(2));
+                let b = FieldMatrix::new(1, 1, p.element(3));
+                let c = FieldMatrix::new(1, 1, first.one());
+                let mut out = FieldMatrix::new(1, 1, stale.one());
+                let check = |out: &mut FieldMatrix<Gf2mElement>, expected: &Gf2mField| {
+                    let v = &out.as_data_slice()[0];
+                    assert_eq!(v.value(), 7);
+                    assert!(Arc::ptr_eq(&v.params, &expected.params));
+                    out.set(0, 0, stale.one());
+                };
+                (&a * &b + &c).evaluate_into(&mut out);
+                check(&mut out, if policy == other { &p } else { &first });
+                (&c + &a * &b).evaluate_into(&mut out);
+                check(&mut out, &first);
+            }
+        },
+        equal_policy_products_keep_values_and_admission,
+        {
+            use crate::field::expr::Evaluate;
+            use crate::field::matrix::{gemm, FieldMatrix};
+            use crate::field::resources::take_table_observations;
+            use crate::field::FiniteField;
+            use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+            type M = FieldMatrix<Gf2mElement>;
+
+            admit_every_sliced_product();
+            const N: usize = 3;
+
+            for (degree, modulus) in [(8, 0x11d), (16, 0x1002d)] {
+                for policy in [Ordinary, Prepare, Prohibit] {
+                    let fields =
+                        [(); 5].map(|()| Gf2mField::new(degree, modulus).with_resources(policy));
+                    // Neighbouring entries of one matrix carry different handles.
+                    let matrix = |from: usize| {
+                        let entry =
+                            |i: usize| fields[from + i % 2].element((7 * i + from + 2) as u64);
+                        M::from_row_major(N, N, (0..N * N).map(entry).collect())
+                    };
+                    let (a, b, alpha) = (matrix(0), matrix(2), fields[4].element(29));
+                    // The first request in the process builds the shared record.
+                    alpha.prepare_resources();
+                    let check = |out: &M, expected: &M, operands: &[Gf2mField]| {
+                        assert_eq!(out, expected);
+                        for (v, e) in out.as_data_slice().iter().zip(expected.as_data_slice()) {
+                            assert!(operands.iter().any(|f| Arc::ptr_eq(&v.params, &f.params)));
+                            let admitted = [v, e].map(|x| {
+                                take_table_observations();
+                                x.prepare_resources();
+                                assert!((x * x).inverse().is_some());
+                                (x.resource_policy(), take_table_observations())
+                            });
+                            assert_eq!(admitted[0], admitted[1]);
+                        }
+                    };
+                    let same_handles = |x: &M, y: &M| {
+                        let mut pairs = x.as_data_slice().iter().zip(y.as_data_slice());
+                        pairs.all(|(x, y)| Arc::ptr_eq(&x.params, &y.params))
+                    };
+
+                    let scale = || {
+                        let mut out = b.clone();
+                        take_table_observations();
+                        (&a * alpha.clone()).evaluate_into(&mut out);
+                        (out, take_table_observations())
+                    };
+                    take_table_observations();
+                    let expected = M::from_row_major(
+                        N,
+                        N,
+                        a.as_data_slice().iter().map(|x| x * &alpha).collect(),
+                    );
+                    let reads = take_table_observations();
+                    let (out, counts) = scale();
+                    assert_eq!(counts, reads);
+                    let operands = [&fields[..2], &fields[4..]].concat();
+                    check(&out, &expected, &operands);
+                    assert!(same_handles(&out, &scale().0));
+
+                    let entry = |i: usize| {
+                        let term = |t| a.get(i / N, t) * b.get(t, i % N);
+                        term(0) + term(1) + term(2)
+                    };
+                    let expected = M::from_row_major(N, N, (0..N * N).map(entry).collect());
+                    assert_eq!(
+                        Gf2mElement::try_simd_gemm_row_major(
+                            crate::reference::Routes::AUTOMATIC,
+                            a.as_data_slice(),
+                            b.as_data_slice(),
+                            N,
+                            N,
+                            N,
+                            &mut a.as_data_slice().to_vec(),
+                            None
+                        ),
+                        degree == 16
+                    );
+                    let product = || {
+                        take_table_observations();
+                        let out = gemm(&a, &b);
+                        let counts = take_table_observations();
+                        if degree == 16 || policy == Prohibit {
+                            assert_eq!(counts, Default::default());
+                        }
+                        out
+                    };
+                    let out = product();
+                    check(&out, &expected, &fields[..4]);
+                    #[cfg(feature = "parallel")]
+                    for workers in [1, 4] {
+                        use crate::compute::field::run_in_dedicated_parallel_pool;
+                        let other = run_in_dedicated_parallel_pool(workers, product);
+                        assert_eq!(other, out);
+                        assert!(same_handles(&other, &out));
+                    }
+                    assert!(same_handles(&product(), &out));
+                }
+            }
+        }
+    );
+
+    #[test]
+    fn forced_execution_preserves_the_resource_winner() {
+        use crate::field::matrix::{gemm, FieldMatrix};
+        use crate::field::resources::take_table_observations;
+        use crate::field::vec::{max_effective_dot_chunk_len, reset_max_effective_dot_chunk_len};
+        use crate::field::{batch_inverse, FieldVec, FiniteField};
+        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+
+        let prepared = Gf2mField::gf256().with_resources(Prepare);
+        prepared.one().prepare_resources();
+        let scalar = prepared.with_scalar_dispatch(true);
+        for policy in [Ordinary, Prohibit] {
+            let other = Gf2mField::gf256()
+                .with_resources(policy)
+                .with_scalar_dispatch(true);
+            for (left, right) in [(&other, &scalar), (&scalar, &other)] {
+                let winner = &other;
+                let x = left.element(2);
+                let y = right.element(3);
+                let check = |v: &Gf2mElement| assert!(Arc::ptr_eq(&v.params, &winner.params));
+                let a = FieldVec::from(vec![x.clone(); 64]);
+                let b = FieldVec::from(vec![y.clone(); 64]);
+                reset_max_effective_dot_chunk_len();
+                take_table_observations();
+                check(&a.simd_dot_product(&b));
+                assert_eq!(max_effective_dot_chunk_len(), 0);
+                check(&(&x * &y));
+                check(&(&x / &y));
+                for inv in batch_inverse(&[x.clone(), x.clone(), y.clone()]).unwrap() {
+                    check(&inv);
+                }
+                let a = FieldMatrix::new(8, 8, x.clone());
+                let b = FieldMatrix::new(8, 8, y.clone());
+                for cell in gemm(&a, &b).as_data_slice() {
+                    check(cell);
+                }
+                let mut a = a;
+                a.set(7, 7, y);
+                for cell in a.rref().0.as_data_slice() {
+                    check(cell);
+                }
+                assert_eq!(take_table_observations(), Default::default());
             }
         }
     }
@@ -1961,7 +2814,9 @@ mod tests {
     #[should_panic(expected = "division by zero")]
     fn dividing_by_prepared_zero_panics() {
         let dividend = Gf2mField::gf256().one();
-        let zero = Gf2mField::gf256().with_tables().zero();
+        let zero = Gf2mField::gf256()
+            .with_resources(ResourcePolicy::Prepare)
+            .zero();
         let _ = &dividend / &zero;
     }
 
@@ -1969,14 +2824,16 @@ mod tests {
     #[should_panic(expected = "different fields")]
     fn dividing_by_foreign_prepared_zero_reports_context_mismatch_first() {
         let dividend = Gf2mField::gf256().one();
-        let zero = Gf2mField::new(8, 0x11b).with_tables().zero();
+        let zero = Gf2mField::new(8, 0x11b)
+            .with_resources(ResourcePolicy::Prepare)
+            .zero();
         let _ = &dividend / &zero;
     }
 
     #[test]
     fn debug_omits_lookup_tables_and_reports_field_definition() {
         const DEBUG_LIMIT: usize = 128;
-        let field = Gf2mField::gf256().with_tables();
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
         let debug = format!("{field:?}");
 
         assert!(debug.len() <= DEBUG_LIMIT, "{debug}");
@@ -2349,28 +3206,28 @@ mod tests {
 
     #[test]
     fn test_table_generation_gf16() {
-        let field = Gf2mField::new(4, 0b10011).with_tables();
-        assert!(field.has_tables(), "GF(2^4) should have tables");
+        let field = Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare);
+        assert!(field.log_table().is_some(), "GF(2^4) should have tables");
     }
 
     #[test]
     fn test_table_generation_gf256() {
-        let field = Gf2mField::gf256().with_tables();
-        assert!(field.has_tables(), "GF(2^8) should have tables");
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
+        assert!(field.log_table().is_some(), "GF(2^8) should have tables");
     }
 
     #[test]
     fn test_tables_not_generated_for_large_field() {
         let field = Gf2mField::new(17, 0b100000000000001001);
         assert!(
-            !field.has_tables(),
+            field.log_table().is_none(),
             "GF(2^17) should not have tables by default"
         );
     }
 
     #[test]
     fn test_table_multiply_matches_schoolbook_gf16() {
-        let field_with_tables = Gf2mField::new(4, 0b10011).with_tables();
+        let field_with_tables = Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare);
         let field_no_tables = Gf2mField::new(4, 0b10011);
 
         for i in 1..16 {
@@ -2393,7 +3250,7 @@ mod tests {
 
     #[test]
     fn test_primitive_element_generates_field() {
-        let field = Gf2mField::new(4, 0b10011).with_tables();
+        let field = Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare);
 
         // The multiplicative group has order 2^4 - 1 = 15
         if let Some(alpha) = field.primitive_element() {
@@ -2424,7 +3281,7 @@ mod tests {
 
     #[test]
     fn test_exp_log_inverse_property() {
-        let field = Gf2mField::new(4, 0b10011).with_tables();
+        let field = Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare);
 
         for i in 1..16 {
             let elem = field.element(i);
@@ -3780,7 +4637,7 @@ mod poly_construction_tests {
 
     #[test]
     fn test_from_roots_single() {
-        let field = Gf2mField::gf256().with_tables();
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
         let alpha = field.primitive_element().unwrap();
 
         let poly = Gf2mPoly_::from_roots(std::slice::from_ref(&alpha));
@@ -3792,7 +4649,7 @@ mod poly_construction_tests {
 
     #[test]
     fn test_from_roots_two() {
-        let field = Gf2mField::gf256().with_tables();
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
         let alpha = field.primitive_element().unwrap();
         let alpha2 = &alpha * &alpha;
 
@@ -3806,7 +4663,7 @@ mod poly_construction_tests {
 
     #[test]
     fn test_from_roots_bch() {
-        let field = Gf2mField::gf256().with_tables();
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
         let alpha = field.primitive_element().unwrap();
 
         let alpha2 = &alpha * &alpha;
@@ -3823,7 +4680,7 @@ mod poly_construction_tests {
 
     #[test]
     fn test_from_roots_duplicate() {
-        let field = Gf2mField::gf256().with_tables();
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
         let alpha = field.primitive_element().unwrap();
 
         let poly = Gf2mPoly_::from_roots(&[alpha.clone(), alpha.clone()]);
@@ -3842,7 +4699,7 @@ mod poly_construction_tests {
 
     #[test]
     fn test_from_roots_large() {
-        let field = Gf2mField::gf256().with_tables();
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
         let alpha = field.primitive_element().unwrap();
 
         // 12 consecutive roots, the `@/citation/Etsi2015` (DVB-T2) BCH t = 12 case

@@ -19,6 +19,10 @@ use super::wide_config::{scalar_dispatch, Gf2mWideConfig};
 mod policy_tests;
 mod split;
 mod two_word;
+#[cfg(not(verify_lean))]
+pub(crate) use split::release_split_scratch;
+#[cfg(feature = "test-support")]
+pub use split::split_scratch_bytes;
 pub use split::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, ClmulSplit,
 };
@@ -493,7 +497,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg,
             rhs,
             width,
             out,
-            |x| x.words[0],
+            |_, x| x.words[0],
             |cell, value| *cell = Self::from_u64(value),
         );
         true
@@ -916,9 +920,8 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
         usize::MAX
     }
 
-    /// Runs a GF(2^8) fused multiply-add in one pass over the elements,
-    /// looking each product up in the coefficient's 256 products, expanded
-    /// once from its cached split table; allocates nothing.
+    /// Runs a GF(2^8) fused multiply-add in one pass over the elements through
+    /// `crate::gf2m::byte_table::axpy_elements`; allocates nothing.
     ///
     /// `crate::gf2m::byte_table::gf256_table_dispatch` states the predicate
     /// that selects this lane; every other degree and every multi-word
@@ -966,7 +969,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> crate::field::Fi
     }
 
     fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], _zero: &Self) -> Option<Self> {
-        let value = Self::word_dot()?.dot(a, b, |x| x.words[0]);
+        let value = Self::word_dot()?.dot(a, b, |_, x| x.words[0]);
         Some(Self::from_u64(value))
     }
 

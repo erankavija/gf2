@@ -33,9 +33,11 @@ pub struct PolynomialFactorization<F: FiniteField> {
 /// Factors a nonzero polynomial over its coefficient field using seed zero.
 ///
 /// See [factoring a binary BCH generator](../../../gf2_coding/bch/spec/type.BinaryBchCode.html#factoring-the-generator)
-/// for an application. The returned [`PolynomialFactorization`] uses the
-/// leading coefficient's field context. Coefficients must represent a valid
-/// finite field, including a prime characteristic and irreducible moduli.
+/// for an application. Coefficients must represent a valid finite field,
+/// including a prime characteristic and irreducible moduli. Runtime
+/// coefficients of differing policies resolve before any arithmetic, and
+/// every returned element carries the resolved handle (see
+/// [`ResourcePolicy`](super::resources::ResourcePolicy)).
 ///
 /// # Errors
 ///
@@ -80,10 +82,18 @@ pub fn factor_with_seed<F: FieldIdentity>(
     f: &FieldPoly<F>,
     seed: u64,
 ) -> Result<PolynomialFactorization<F>, FieldError> {
-    let unit = f
+    let lead = f
         .leading_coeff()
-        .expect("cannot factor the zero polynomial")
-        .clone();
+        .expect("cannot factor the zero polynomial");
+    f.with_scalar(lead, |f, unit| factor_resolved(f, unit.clone(), seed))
+}
+
+/// Factors `f` with leading coefficient `unit`, both under one policy.
+fn factor_resolved<F: FieldIdentity>(
+    f: &FieldPoly<F>,
+    unit: F,
+    seed: u64,
+) -> Result<PolynomialFactorization<F>, FieldError> {
     let mut factors = Vec::new();
     if f.len() == 1 {
         return Ok(PolynomialFactorization { unit, factors });
@@ -143,7 +153,7 @@ fn canonical_cmp<F: FieldIdentity>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> Orderi
 }
 
 fn exact_quotient<F: FiniteField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
-    let (quotient, remainder) = a.div_rem(b);
+    let (quotient, remainder) = a.div_rem_resolved(b);
     debug_assert!(remainder.is_zero());
     quotient
 }
@@ -159,11 +169,11 @@ fn square_free<F: FieldIdentity>(
             components.push((a, NonZeroUsize::new(scale).unwrap()));
             break;
         }
-        let mut c = FieldPoly::gcd(&a, &formal_derivative(&a));
+        let mut c = FieldPoly::gcd_resolved(a.clone(), formal_derivative(&a));
         let mut w = exact_quotient(&a, &c);
         let mut i = 1;
         while !is_one(&w) {
-            let y = FieldPoly::gcd(&w, &c);
+            let y = FieldPoly::gcd_resolved(w.clone(), c.clone());
             let z = exact_quotient(&w, &y);
             if !is_one(&z) {
                 components.push((z, NonZeroUsize::new(i * scale).unwrap()));
@@ -211,7 +221,7 @@ fn distinct_degree<F: FieldIdentity>(
             if is_one(&b) {
                 return blocks;
             }
-            residue = residue.div_rem(&b).1;
+            residue = residue.div_rem_resolved(&b).1;
         }
         d += 1;
     }
@@ -282,7 +292,7 @@ impl<F: FieldIdentity> Splitter<'_, F> {
     }
 
     fn try_split(&self, b: &FieldPoly<F>, d: usize, a: &FieldPoly<F>) -> Option<FieldPoly<F>> {
-        let g = FieldPoly::gcd(b, a);
+        let g = FieldPoly::gcd_resolved(b.clone(), a.clone());
         if !is_one(&g) {
             return (g != *b).then_some(g);
         }
@@ -303,7 +313,7 @@ impl<F: FieldIdentity> Splitter<'_, F> {
                 }
                 if p == 2 {
                     v = mul_mod(&v, &v, b);
-                    h += &v;
+                    h = h.add_resolved(&v, false);
                 } else {
                     v = pow_mod(&v, p, b, self.witness);
                     h = mul_mod(&h, &v, b);
@@ -311,9 +321,9 @@ impl<F: FieldIdentity> Splitter<'_, F> {
             }
         }
         if p != 2 {
-            h -= FieldPoly::one_like(self.witness);
+            h = h.add_resolved(&FieldPoly::one_like(self.witness), true);
         }
-        let g = FieldPoly::gcd(b, &h);
+        let g = FieldPoly::gcd_resolved(b.clone(), h);
         (!is_one(&g) && g != *b).then_some(g)
     }
 }

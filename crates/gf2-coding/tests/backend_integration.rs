@@ -8,6 +8,7 @@ use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder as CanonicalBlockEncoder;
 use gf2_coding::traits::IterativeSoftDecoder;
 use gf2_core::field::extension::BinaryPrimeExt;
+use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;
 use gf2_core::BitVec;
 
@@ -69,8 +70,9 @@ fn test_ldpc_decoder_uses_backend_for_batch() {
 
 #[test]
 fn test_bch_encode_batch_matches_single_encoding() {
-    let extension = BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_tables())
-        .expect("x^4 + x + 1 presents GF(16)");
+    let extension =
+        BinaryPrimeExt::new(Gf2mField::new(4, 0b10011).with_resources(ResourcePolicy::Prepare))
+            .expect("x^4 + x + 1 presents GF(16)");
     let code = BinaryBchCode::primitive_narrow_sense(
         extension,
         DesignedDistance::try_from(3).expect("a positive designed distance"),

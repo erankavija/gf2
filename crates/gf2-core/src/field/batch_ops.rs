@@ -1,14 +1,22 @@
 //! Montgomery's batch inversion trick (`@/citation/Montgomery1987`) for
 //! [`FiniteField`] elements: `N` inverses from one inversion and `3(N − 1)`
 //! multiplications, through one forward pass of prefix products and one
-//! backward pass.
+//! backward pass. For mixed resource policies the entire batch uses the
+//! most restrictive input handle, first on ties. Skipped zeros participate
+//! in this choice. Initial scratch and output contents do not.
 
+use crate::field::resources::resolve_in_place;
 use crate::field::FiniteField;
 
 /// Batch-inverts a slice of finite field elements using Montgomery's trick.
 ///
 /// Returns `Some(v)` where `v[i] = elements[i]⁻¹`, or `None` if any input
 /// element is zero.
+///
+/// # Panics
+///
+/// Panics if no element is zero and the elements belong to different runtime
+/// fields.
 ///
 /// # Complexity
 ///
@@ -30,6 +38,11 @@ pub fn batch_inverse<F: FiniteField>(elements: &[F]) -> Option<Vec<F>> {
 /// In-place batch inversion; returns `None` if any element is zero
 /// (leaving the slice unchanged in that case).
 ///
+/// # Panics
+///
+/// Panics if no element is zero and the elements belong to different runtime
+/// fields, leaving the slice's contents unspecified.
+///
 /// # Complexity
 ///
 /// `O(N)` time; `O(N)` scratch for the prefix products.
@@ -43,7 +56,8 @@ pub fn batch_inverse_in_place<F: FiniteField>(elements: &mut [F]) -> Option<()> 
     }
 
     let mut scratch: Vec<F> = elements.to_vec();
-    batch_inverse_core(elements, &mut scratch, InPlaceMode::Yes)?;
+    resolve_in_place(elements);
+    invert_nonzero(elements, &mut scratch)?;
     Some(())
 }
 
@@ -56,6 +70,9 @@ pub fn batch_inverse_in_place<F: FiniteField>(elements: &mut [F]) -> Option<()> 
 /// # Panics
 ///
 /// Panics if `output.len() != elements.len()` or `scratch.len() != elements.len()`.
+///
+/// Panics if no element is zero and the elements belong to different runtime
+/// fields, leaving the contents of `output` unspecified.
 pub fn batch_inverse_with_scratch<F: FiniteField>(
     elements: &[F],
     output: &mut [F],
@@ -73,12 +90,17 @@ pub fn batch_inverse_with_scratch<F: FiniteField>(
     }
 
     output.clone_from_slice(elements);
-    batch_inverse_core(output, scratch, InPlaceMode::Yes)?;
+    resolve_in_place(output);
+    invert_nonzero(output, scratch)?;
     Some(())
 }
 
 /// Batch-inverts, mapping each zero input to zero and each non-zero input to
 /// its inverse.
+///
+/// # Panics
+///
+/// Panics if nonzero elements belong to different runtime fields.
 ///
 /// # Complexity
 ///
@@ -92,6 +114,11 @@ pub fn batch_inverse_skip_zeros<F: FiniteField>(elements: &[F]) -> Vec<F> {
 
 /// In-place version of [`batch_inverse_skip_zeros`].
 ///
+/// # Panics
+///
+/// Panics if nonzero elements belong to different runtime fields, leaving the
+/// slice's contents unspecified.
+///
 /// # Complexity
 ///
 /// Same as [`batch_inverse_skip_zeros`].
@@ -99,6 +126,8 @@ pub fn batch_inverse_skip_zeros_in_place<F: FiniteField>(elements: &mut [F]) {
     if elements.is_empty() {
         return;
     }
+
+    resolve_in_place(elements);
 
     // Gather and scatter, to keep conditional reductions out of the scan.
     let nonzero_idx: Vec<usize> = elements
@@ -114,35 +143,18 @@ pub fn batch_inverse_skip_zeros_in_place<F: FiniteField>(elements: &mut [F]) {
     let mut compact: Vec<F> = nonzero_idx.iter().map(|&i| elements[i].clone()).collect();
     let mut scratch: Vec<F> = compact.clone();
 
-    batch_inverse_core(&mut compact, &mut scratch, InPlaceMode::Yes)
-        .expect("batch_inverse_core cannot fail on a slice with no zero entries");
+    invert_nonzero(&mut compact, &mut scratch)
+        .expect("invert_nonzero cannot fail on a slice with no zero entries");
 
     for (idx, inv) in nonzero_idx.iter().zip(compact) {
         elements[*idx] = inv;
     }
 }
 
-/// Marks that `batch_inverse_core` overwrites its working slice with the inverses.
-enum InPlaceMode {
-    Yes,
-}
-
-/// Core of Montgomery's trick. `working` holds the input on entry and the
-/// inverses on return; `scratch`, of the same length, holds the prefix
-/// products.
-///
-/// Returns `None` with `working` unchanged if an element is zero.
-fn batch_inverse_core<F: FiniteField>(
-    working: &mut [F],
-    scratch: &mut [F],
-    _mode: InPlaceMode,
-) -> Option<()> {
+/// The inputs are nonzero and already share a resource policy.
+fn invert_nonzero<F: FiniteField>(working: &mut [F], scratch: &mut [F]) -> Option<()> {
     let n = working.len();
     debug_assert_eq!(n, scratch.len());
-
-    if n == 0 {
-        return Some(());
-    }
 
     if n == 1 {
         let inv = working[0].inv()?;

@@ -162,7 +162,9 @@ pub fn prove_irreducible<F: FieldIdentity>(
             BitPoly::from_binary_coefficients(coefficients.len(), coefficients.iter().copied());
         packed_rabin(&packed, degree).prove()
     } else {
-        prove_with_field_arithmetic(f, witness, degree, &base_id)
+        f.with_scalar(witness, |f, witness| {
+            prove_with_field_arithmetic(f, witness, degree, &base_id)
+        })
     }
     .map_err(|witness| FieldError::ReducibleModulus { witness })?;
     Ok(certificate(base_id, modulus, IrreducibilityMethod::Rabin))

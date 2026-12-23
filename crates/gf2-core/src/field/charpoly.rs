@@ -7,6 +7,9 @@ use super::FlatPresentation;
 use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{BasisReducer, ChainPolyArith, FieldMatrix, PackedMatvec};
 use crate::field::poly::FieldPoly;
+use crate::field::resources::mixed_slices;
+#[cfg(any(test, feature = "test-support"))]
+use crate::field::resources::mixed_witness;
 use crate::field::vec::FieldVec;
 use crate::field::FiniteField;
 use crate::reference::Routes;
@@ -55,7 +58,7 @@ impl<'a, F: FiniteField> MatvecDriver<'a, F> {
             packed.matvec(x.as_slice(), y.as_mut_slice());
             return y;
         }
-        self.a.matvec(x)
+        self.a.matvec_resolved(x)
     }
 
     /// `A · x`, with `Aᵀ · w` from the same sweep where the packed form
@@ -120,7 +123,7 @@ impl<'d, 'a, F: FiniteField> Projection<'d, 'a, F> {
             self.advance();
         }
         self.started = true;
-        self.w.as_ref().unwrap_or(self.v).dot_product(&self.u)
+        self.w.as_ref().unwrap_or(self.v).dot_resolved(&self.u)
     }
 
     fn declined(&self) -> bool {
@@ -372,7 +375,8 @@ fn cyclic_decomposition_inner<F: FiniteField>(
                 for j in 0..chain.len() {
                     let alpha = coeffs[block_start + j].clone();
                     if !alpha.is_zero() {
-                        next_poly = &next_poly - &chain_polys[j].mul_scalar(&alpha);
+                        let term = chain_polys[j].mul_scalar_resolved(&alpha);
+                        next_poly = next_poly.add_resolved(&term, true);
                     }
                 }
 
@@ -456,7 +460,7 @@ fn vector_minpoly_in_quotient<F: FiniteField>(
     let mut chain_polys: Vec<FieldPoly<F>> = vec![FieldPoly::one_like(&zero)];
 
     loop {
-        let next_in_v = a.matvec(&local_basis[local_basis.len() - 1]);
+        let next_in_v = a.matvec_resolved(&local_basis[local_basis.len() - 1]);
         let (residual_next, coeffs) = reduce(
             Routes::AUTOMATIC,
             &next_in_v,
@@ -469,7 +473,8 @@ fn vector_minpoly_in_quotient<F: FiniteField>(
         for j in 0..chain_polys.len() {
             let alpha = coeffs[block_start + j].clone();
             if !alpha.is_zero() {
-                next_poly = &next_poly - &chain_polys[j].mul_scalar(&alpha);
+                let term = chain_polys[j].mul_scalar_resolved(&alpha);
+                next_poly = next_poly.add_resolved(&term, true);
             }
         }
 
@@ -554,7 +559,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         let u_action = poly_action_on_vector(&alpha, a, &u);
         let v_action = poly_action_on_vector(&beta, a, v);
         let mut combined = u_action;
-        combined.axpy(&one, &v_action);
+        combined.axpy_resolved(Routes::AUTOMATIC, &one, &v_action);
         let combined_min = vector_minpoly_in_quotient(a, &combined, basis, pivot_row_of_col);
         let new_lcm = poly_lcm(&u_min, v_min);
         // The construction guarantees `combined_min == new_lcm`. Accept
@@ -566,7 +571,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
             u_min = combined_min;
         } else {
             let mut fallback = u.clone();
-            fallback.axpy(&one, v);
+            fallback.axpy_resolved(Routes::AUTOMATIC, &one, v);
             let fb_min = vector_minpoly_in_quotient(a, &fallback, basis, pivot_row_of_col);
             // Accept whichever of (combined, fallback) has higher
             // degree, breaking ties towards the LCM exactly.
@@ -615,13 +620,13 @@ fn poly_action_on_vector_via_driver<F: FiniteField>(
     let mut acc = FieldVec::<F>::zeros_from(n, &zero);
     let lead = p.coeff(deg);
     if !lead.is_zero() {
-        acc.axpy_dispatch(choice, &lead, v);
+        acc.axpy_resolved(choice, &lead, v);
     }
     for k in (0..deg).rev() {
         acc = driver.matvec(&acc);
         let ck = p.coeff(k);
         if !ck.is_zero() {
-            acc.axpy_dispatch(choice, &ck, v);
+            acc.axpy_resolved(choice, &ck, v);
         }
     }
     acc
@@ -803,7 +808,7 @@ pub(crate) fn reduce_with_pivot_inverses<F: FiniteField>(
             .iter()
             .position(|x| !x.is_zero())
             .unwrap_or(r);
-        FieldVec::axpy_slices(
+        FieldVec::axpy_slices_resolved(
             choice,
             &mut residual.as_mut_slice()[first..],
             &neg_factor,
@@ -1002,7 +1007,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
         k_mat = new_k;
         cols = new_cols;
         if cols < n {
-            b = crate::field::matrix::gemm_native(choice, &b, &b);
+            b = crate::field::matrix::gemm_nonempty_resolved(choice, &b, &b, None);
         }
     }
     debug_assert_eq!(k_mat.cols(), n);
@@ -1015,7 +1020,7 @@ fn keller_gehrig_attempt<F: FiniteField>(
         }
         col
     };
-    let w = a.matvec(&last_col);
+    let w = a.matvec_resolved(&last_col);
 
     // Step 4: solve K · y = w. `None` ⇒ K is rank-deficient ⇒ `v` is
     // not cyclic.
@@ -1333,7 +1338,7 @@ fn krylov_sequence<F: FiniteField>(
     let (rest, mut cur) = (seq_len - k, terms.u);
     if rest > 0 {
         cur = driver.matvec(&cur);
-        bm.push(v.dot_product(&cur));
+        bm.push(v.dot_resolved(&cur));
         if !offered && bm.early_offer(n, delta, early) {
             offered = true;
             if let Some(stop) = offer(&bm) {
@@ -1342,7 +1347,7 @@ fn krylov_sequence<F: FiniteField>(
         }
         for _ in 1..rest {
             cur = driver.matvec(&cur);
-            bm.push(v.dot_product(&cur));
+            bm.push(v.dot_resolved(&cur));
             if !offered && bm.early_offer(n, delta, early) {
                 offered = true;
                 if let Some(stop) = offer(&bm) {
@@ -1370,7 +1375,7 @@ fn projection_terms<F: FiniteField>(
     let mut cur = terms.u;
     for _ in seq.len()..len {
         cur = driver.matvec(&cur);
-        seq.push(v.dot_product(&cur));
+        seq.push(v.dot_resolved(&cur));
     }
     seq
 }
@@ -1625,13 +1630,13 @@ fn annihilates_on_generators<F: FiniteField>(
         for k in 0..d {
             let ck = p.coeff(k);
             if !ck.is_zero() {
-                acc.axpy_dispatch(choice, &ck, &w);
+                acc.axpy_resolved(choice, &ck, &w);
             }
             let next = driver.matvec(&w);
             chain.push(w);
             w = next;
         }
-        acc.axpy_dispatch(choice, &one, &w);
+        acc.axpy_resolved(choice, &one, &w);
         if acc.iter().any(|c| !c.is_zero()) {
             return None;
         }
@@ -1863,6 +1868,15 @@ fn minpoly_dispatch<F: FiniteField>(
 }
 
 impl<F: FiniteField> FieldMatrix<F> {
+    // A Krylov chain and its scratch all inherit the matrix policy.
+    fn with_krylov_input<T>(&self, op: impl FnOnce(&Self) -> T) -> T {
+        if let Some(w) = mixed_slices([self.as_data_slice()]) {
+            op(&self.rebind_like(w))
+        } else {
+            op(self)
+        }
+    }
+
     /// Returns the characteristic polynomial `det(xI − A)` of `self`:
     /// monic of degree `n`, the constant `1` for the `0×0` matrix.
     ///
@@ -1949,7 +1963,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             );
             return FieldPoly::one_like(&zero);
         }
-        let blocks = cyclic_decomposition(choice, self);
+        let blocks = self.with_krylov_input(|a| cyclic_decomposition(choice, a));
         let polys: Vec<FieldPoly<F>> = blocks.into_iter().map(|b| b.poly).collect();
         FieldPoly::product(&polys)
     }
@@ -1974,7 +1988,8 @@ impl<F: FiniteField> FieldMatrix<F> {
                 .expect("FieldMatrix::charpoly_cubic_generic_route: empty matrix needs ConstField");
             return FieldPoly::one_like(&zero);
         }
-        let blocks = cyclic_decomposition_inner(Routes::AUTOMATIC, self, false, false);
+        let blocks = self
+            .with_krylov_input(|a| cyclic_decomposition_inner(Routes::AUTOMATIC, a, false, false));
         let polys: Vec<FieldPoly<F>> = blocks.into_iter().map(|b| b.poly).collect();
         FieldPoly::product(&polys)
     }
@@ -1994,7 +2009,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             );
             return FieldPoly::one_like(&zero);
         }
-        let blocks = cyclic_decomposition_scalar_chain_polys(self);
+        let blocks = self.with_krylov_input(cyclic_decomposition_scalar_chain_polys);
         let polys: Vec<FieldPoly<F>> = blocks.into_iter().map(|b| b.poly).collect();
         FieldPoly::product(&polys)
     }
@@ -2029,8 +2044,10 @@ impl<F: FiniteField> FieldMatrix<F> {
         choice: Routes,
         seed: u64,
     ) -> Option<FieldPoly<F>> {
-        keller_gehrig_charpoly(choice, self, seed, || {
-            SchurProduct::Winograd(super::winograd::WinogradAdmission::Structural)
+        self.with_krylov_input(|a| {
+            keller_gehrig_charpoly(choice, a, seed, || {
+                SchurProduct::Winograd(super::winograd::WinogradAdmission::Structural)
+            })
         })
     }
 
@@ -2102,7 +2119,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             );
             return FieldPoly::one_like(&zero);
         }
-        minpoly_dispatch(choice, self, true)
+        self.with_krylov_input(|a| minpoly_dispatch(choice, a, true))
     }
 
     /// [`minpoly`](Self::minpoly) without the field's packed hooks, early
@@ -2126,7 +2143,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 .expect("FieldMatrix::minpoly_generic_route: empty matrix needs ConstField");
             return FieldPoly::one_like(&zero);
         }
-        minpoly_dispatch(Routes::AUTOMATIC, self, false)
+        self.with_krylov_input(|a| minpoly_dispatch(Routes::AUTOMATIC, a, false))
     }
 
     /// The early-terminating Krylov sequence of [`minpoly`](Self::minpoly)
@@ -2150,17 +2167,19 @@ impl<F: FiniteField> FieldMatrix<F> {
         );
         assert_eq!(u.len(), self.rows(), "minpoly_krylov_offer: u length");
         assert_eq!(v.len(), self.rows(), "minpoly_krylov_offer: v length");
+        let rebound;
+        let (a, u, v) =
+            if let Some(w) = mixed_slices([self.as_data_slice(), u.as_slice(), v.as_slice()]) {
+                rebound = (self.rebind_like(w), v.rebind_like(w));
+                (&rebound.0, u.rebind_like(w), &rebound.1)
+            } else {
+                (self, u.clone(), v)
+            };
         let mut rejected = None;
-        match krylov_sequence(
-            Routes::AUTOMATIC,
-            &MatvecDriver::new(self),
-            u.clone(),
-            v,
-            EarlyStop::Certify,
-            |q| {
-                rejected = Some(q);
-            },
-        ) {
+        let driver = MatvecDriver::new(a);
+        match krylov_sequence(Routes::AUTOMATIC, &driver, u, v, EarlyStop::Certify, |q| {
+            rejected = Some(q);
+        }) {
             KrylovSequence::Certified(q) => (Some(q), true),
             KrylovSequence::Full(_) => (rejected, false),
             KrylovSequence::Abandoned => unreachable!("EarlyStop::Abandon is not requested"),
@@ -2184,7 +2203,15 @@ impl<F: FiniteField> FieldMatrix<F> {
             p.degree().is_some_and(|d| d < n) && p.leading_coeff().is_some_and(F::is_one),
             "minpoly_annihilation_check: p must be monic of degree below {n}"
         );
-        annihilates_on_generators(Routes::AUTOMATIC, p, &MatvecDriver::new(self))
+        let rebound;
+        let (a, p) = if let Some(w) = mixed_witness(self.as_data_slice().iter().chain(p.iter())) {
+            rebound = (self.rebind_like(w), p.rebind_like(w));
+            (&rebound.0, &rebound.1)
+        } else {
+            (self, p)
+        };
+        let driver = MatvecDriver::new(a);
+        annihilates_on_generators(Routes::AUTOMATIC, p, &driver)
     }
 
     /// Returns `(P, F)` such that `F = P⁻¹ · self · P` is the Frobenius
@@ -2217,6 +2244,11 @@ impl<F: FiniteField> FieldMatrix<F> {
         if n == 0 {
             return (self.clone(), self.clone());
         }
+        self.with_krylov_input(Self::frobenius_resolved)
+    }
+
+    fn frobenius_resolved(&self) -> (Self, Self) {
+        let n = self.rows();
         let zero: F = self.get(0, 0).zero_like();
 
         // Peel off invariant factors: find `u` attaining the minpoly of
@@ -2251,7 +2283,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             );
             let mut chain_residuals: Vec<FieldVec<F>> = vec![initial];
             for _ in 1..d {
-                let next_in_v = self.matvec(chain_residuals.last().unwrap());
+                let next_in_v = self.matvec_resolved(chain_residuals.last().unwrap());
                 let (r, _c) = reduce(Routes::AUTOMATIC, &next_in_v, &basis, &pivot_row_of_col);
                 debug_assert!(
                     r.iter().any(|c| !c.is_zero()),
@@ -2269,7 +2301,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             let mut true_chain: Vec<FieldVec<F>> = Vec::with_capacity(d);
             true_chain.push(gen);
             for _ in 1..d {
-                let next = self.matvec(true_chain.last().unwrap());
+                let next = self.matvec_resolved(true_chain.last().unwrap());
                 true_chain.push(next);
             }
             chains.push((gen_minpoly, true_chain));
@@ -2357,6 +2389,108 @@ mod tests {
     use proptest::prelude::*;
 
     const MERSENNE_31: u64 = 2_147_483_647;
+
+    use crate::field::resources::{
+        take_table_observations,
+        ResourcePolicy::{Prepare, Prohibit},
+        TableKind,
+    };
+    use crate::gf2m::{Gf2mElement, Gf2mField};
+
+    #[track_caller]
+    fn check_policy<'a>(values: impl IntoIterator<Item = &'a Gf2mElement>, winner: &Gf2mElement) {
+        assert_eq!(take_table_observations(), Default::default());
+        for v in values {
+            assert!(std::ptr::eq(v.field_id_cell(), winner.field_id_cell()));
+        }
+    }
+
+    #[test]
+    fn runtime_policy_covers_the_entire_krylov_basis() {
+        for scalar in [false, true] {
+            let f = Gf2mField::gf256()
+                .with_resources(Prepare)
+                .with_scalar_dispatch(scalar);
+            let last = f.clone().with_resources(Prohibit).element(5);
+            // Order 3 makes the Keller–Gehrig basis square its matrix.
+            let entries = [2, 1, 0, 3, 5, 1, 1, 7, 5].map(|v| f.element(v));
+            let mut a = FieldMatrix::from_row_major(3, 3, entries.to_vec().into());
+            let expected = a.charpoly_cubic_generic_route();
+            let form = a.frobenius_form();
+            assert!(take_table_observations()[TableKind::BinaryLogs].local > 0);
+            a.set(2, 2, last.clone());
+            for p in [
+                a.charpoly(),
+                a.charpoly_cubic(),
+                a.charpoly_cubic_generic_route(),
+                a.charpoly_keller_gehrig(1).unwrap(),
+                a.minpoly(),
+                a.minpoly_generic_route(),
+            ] {
+                assert_eq!(p, expected);
+                check_policy(p.iter(), &last);
+            }
+            let actual = a.frobenius_form();
+            assert_eq!(actual, form);
+            check_policy(
+                actual
+                    .0
+                    .as_data_slice()
+                    .iter()
+                    .chain(actual.1.as_data_slice()),
+                &last,
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_policy_covers_external_projection_and_certificate() {
+        let f = Gf2mField::gf256().with_resources(Prepare);
+        let last = f.clone().with_resources(Prohibit).one();
+        let n = 64;
+        let mut a = FieldMatrix::new(n, n, f.zero());
+        for i in 0..n {
+            a.set(i, i, f.element(5));
+        }
+        let mut u = FieldVec::from(vec![f.element(3); n]);
+        u.set(0, f.zero());
+        let mut v = FieldVec::from(vec![f.one(); n]);
+        v.set(n - 1, last.clone());
+        let p = FieldPoly::new(vec![f.element(5), last]);
+        take_table_observations();
+        let (offer, certified) = a.minpoly_krylov_offer(&u, &v);
+        assert!(certified);
+        let offer = offer.unwrap();
+        assert_eq!(offer, p);
+        check_policy(offer.iter(), p.leading_coeff().unwrap());
+        assert_eq!(a.minpoly_annihilation_check(&p), Some(n));
+        assert_eq!(take_table_observations(), Default::default());
+    }
+
+    #[test]
+    fn runtime_policy_covers_basis_insertion_and_reduction() {
+        let f = Gf2mField::gf256().with_resources(Prepare);
+        let last = f.clone().with_resources(Prohibit).one();
+        for cached in [false, true] {
+            let mut basis = Gf2mElement::try_make_basis_reducer(Routes::AUTOMATIC, 3).unwrap();
+            let first = [f.element(3), f.zero(), f.zero()];
+            if cached {
+                basis.push_col_with_pivot_row(&first, 0);
+            } else {
+                basis.push_col(&first);
+            }
+            take_table_observations();
+            let (r, c) = basis.reduce(&[f.element(3), f.zero(), last.clone()], &[0]);
+            assert_eq!(r, [f.zero(), f.zero(), f.one()]);
+            assert_eq!(c, [f.one()]);
+            check_policy(r.iter().chain(&c), &last);
+            basis.push_col_with_pivot_row(&[f.zero(), f.element(3), last.clone()], 1);
+            let (r, c) = basis.reduce(&[f.element(3), f.element(3), f.one()], &[0, 1]);
+            assert_eq!(r, [f.zero(), f.zero(), f.zero()]);
+            assert_eq!(c, [f.one(), f.one()]);
+            check_policy(r.iter().chain(&c), &last);
+        }
+    }
 
     #[test]
     fn abandon_stops_a_zero_projection_early() {

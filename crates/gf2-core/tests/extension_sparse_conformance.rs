@@ -518,10 +518,11 @@ fn large_field_sparse_products() {
 
 #[test]
 fn degree_one_binary_table_matches_generic_sparse_products() {
+    use gf2_core::field::resources::ResourcePolicy;
     use gf2_core::gf2m::Gf2mField;
 
     let generic = Gf2mField::new(1, 0b11);
-    let tabled = generic.clone().with_tables();
+    let tabled = generic.clone().with_resources(ResourcePolicy::Prepare);
     assert_eq!(tabled.primitive_element(), Some(tabled.one()));
     for field in [&generic, &tabled] {
         let matrix = SparseFieldMatrix::from_triplets(

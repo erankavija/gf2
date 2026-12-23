@@ -2,7 +2,7 @@
 //! `clmul_u64` and the batch lanes return the unreduced product;
 //! `clmul_barrett_reduce` multiplies and reduces modulo a field polynomial.
 
-use crate::gf2m::WordModulus;
+use crate::gf2m::{Side, WordModulus};
 
 /// Raw carry-less multiplication of two 64-bit GF(2) polynomials.
 ///
@@ -233,8 +233,8 @@ unsafe fn reduce_lane(product: core::arch::x86_64::__m128i, modulus: WordModulus
     unsafe { reduce_word(((hi as u128) << 64) | lo as u128, modulus) }
 }
 
-/// Barrett-reduced `Σ word(a[i]) · word(b[i])` over one-word GF(2^m), with
-/// the carry-less products XORed unreduced.
+/// Barrett-reduced `Σ word(Left, a[i]) · word(Right, b[i])` over one-word
+/// GF(2^m), with the carry-less products XORed unreduced.
 ///
 /// `a` and `b` have equal length; unequal lengths give an unspecified sum.
 ///
@@ -248,20 +248,26 @@ pub unsafe fn dot_barrett<T>(
     a: &[T],
     b: &[T],
     modulus: WordModulus,
-    word: impl Fn(&T) -> u64,
+    word: impl Fn(Side, &T) -> u64,
 ) -> u64 {
     use core::arch::x86_64::*;
-    let lane = |x: &T| _mm_set_epi64x(0, word(x) as i64);
+    let lane = |side, x: &T| _mm_set_epi64x(0, word(side, x) as i64);
     let mut acc = [_mm_setzero_si128(); 2];
     let (a_pairs, a_tail) = a.as_chunks::<2>();
     let (b_pairs, b_tail) = b.as_chunks::<2>();
     for (x, y) in a_pairs.iter().zip(b_pairs) {
         for (sum, (x, y)) in acc.iter_mut().zip(x.iter().zip(y)) {
-            *sum = _mm_xor_si128(*sum, _mm_clmulepi64_si128::<0>(lane(x), lane(y)));
+            *sum = _mm_xor_si128(
+                *sum,
+                _mm_clmulepi64_si128::<0>(lane(Side::Left, x), lane(Side::Right, y)),
+            );
         }
     }
     if let ([x], [y]) = (a_tail, b_tail) {
-        acc[0] = _mm_xor_si128(acc[0], _mm_clmulepi64_si128::<0>(lane(x), lane(y)));
+        acc[0] = _mm_xor_si128(
+            acc[0],
+            _mm_clmulepi64_si128::<0>(lane(Side::Left, x), lane(Side::Right, y)),
+        );
     }
     // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
     unsafe { reduce_lane(_mm_xor_si128(acc[0], acc[1]), modulus) }
@@ -322,7 +328,7 @@ pub unsafe fn csr_barrett<T, O>(
     width: usize,
     out: &mut [O],
     modulus: WordModulus,
-    word: impl Fn(&T) -> u64,
+    word: impl Fn(Side, &T) -> u64,
     mut write: impl FnMut(&mut O, u64),
 ) {
     for (bounds, dst) in row_ptr.windows(2).zip(out.chunks_exact_mut(width)) {
@@ -363,15 +369,16 @@ unsafe fn row_block<const B: usize, T>(
     rhs: &[T],
     width: usize,
     j: usize,
-    word: &impl Fn(&T) -> u64,
+    word: &impl Fn(Side, &T) -> u64,
 ) -> [core::arch::x86_64::__m128i; B] {
     use core::arch::x86_64::*;
     let mut acc = [_mm_setzero_si128(); B];
     for (value, &col) in values.iter().zip(cols) {
-        let entry = _mm_set_epi64x(0, word(value) as i64);
+        let entry = _mm_set_epi64x(0, word(Side::Left, value) as i64);
         let row = &rhs[col * width + j..][..B];
         for (sum, x) in acc.iter_mut().zip(row) {
-            let product = _mm_clmulepi64_si128::<0>(entry, _mm_set_epi64x(0, word(x) as i64));
+            let product =
+                _mm_clmulepi64_si128::<0>(entry, _mm_set_epi64x(0, word(Side::Right, x) as i64));
             *sum = _mm_xor_si128(*sum, product);
         }
     }

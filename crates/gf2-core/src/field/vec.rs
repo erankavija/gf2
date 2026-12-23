@@ -2,8 +2,10 @@
 //! `Vec<F>` for any [`FiniteField`], and [`StridedIter`] for column access in
 //! row-major matrix layouts.
 
+use crate::field::resources::{mixed_slices, one_handle, rebind_all};
 use crate::field::{ConstField, FiniteField};
 use std::ops::Index;
+use std::slice::from_ref;
 
 /// The SIMD dot-product step sizes three stack buffers (`u64`, `u64`, `u128`).
 const DOT_CHUNK_LEN: usize = 256;
@@ -42,6 +44,9 @@ pub fn max_effective_dot_chunk_len() -> usize {
 }
 
 /// A dense vector of finite field elements.
+///
+/// Over a runtime field, results carry the handle described at
+/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FieldVec<F: FiniteField> {
     data: Vec<F>,
@@ -194,7 +199,12 @@ impl<F: FiniteField> From<FieldVec<F>> for Vec<F> {
 }
 
 impl<F: FiniteField> FieldVec<F> {
+    pub(crate) fn rebind_like(&self, witness: &F) -> Self {
+        self.map(|x| x.rebind_like(witness))
+    }
+
     /// Computes `∑ self[i] * rhs[i]` with delayed reduction.
+    /// Mixed runtime policies require one linear scan and temporary copies.
     ///
     /// # Panics
     ///
@@ -213,6 +223,17 @@ impl<F: FiniteField> FieldVec<F> {
             rhs.len()
         );
         assert!(!self.is_empty(), "dot_product: vectors must not be empty");
+        let (a, b) = (&self.data, &rhs.data);
+        if let Some(value) = F::try_one_policy_dot_product(&a[0], &b[0], a, b) {
+            return value;
+        }
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            return self.rebind_like(w).dot_resolved(&rhs.rebind_like(w));
+        }
+        self.dot_resolved(rhs)
+    }
+
+    pub(super) fn dot_resolved(&self, rhs: &Self) -> F {
         if let Some(value) = F::try_simd_dot_product(&self.data, &rhs.data) {
             return value;
         }
@@ -303,10 +324,26 @@ pub(crate) fn dot_product_slices<F: FiniteField>(a: &[F], b: &[F], zero: &F) -> 
 
 impl<F: FiniteField> FieldVec<F> {
     /// Returns a new `FieldVec` with each element multiplied by scalar `a`.
+    // `#[inline]` alone leaves a call, which costs about as much as the
+    // handle scan of a short vector.
+    #[inline(always)]
     pub fn scale(&self, a: &F) -> Self {
-        FieldVec {
-            data: self.data.iter().map(|e| e.clone() * a.clone()).collect(),
+        if F::zero_hint().is_none() && !one_handle(a, &self.data) {
+            return self.scale_mixed(a);
         }
+        self.iter().map(|e| e.clone() * a).collect()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn scale_mixed(&self, a: &F) -> Self {
+        if let Some(w) = mixed_slices([self.as_slice(), from_ref(a)]) {
+            let factor = a.rebind_like(w);
+            return self.iter().map(|e| e.rebind_like(w) * &factor).collect();
+        }
+        // Sharing the handle of the entries shortens each product.
+        let factor = a.rebind_like(&self.data[0]);
+        self.iter().map(|e| e.clone() * &factor).collect()
     }
 
     /// In-place fused multiply-add: `self[i] += a * rhs[i]` for all `i`.
@@ -314,6 +351,9 @@ impl<F: FiniteField> FieldVec<F> {
     /// # Panics
     ///
     /// Panics if `self.len() != rhs.len()`.
+    ///
+    /// Panics if operands it reads belong to different runtime fields, leaving
+    /// the destination's contents unspecified.
     pub fn axpy(&mut self, a: &F, rhs: &Self) {
         self.axpy_dispatch(crate::reference::Routes::AUTOMATIC, a, rhs)
     }
@@ -333,8 +373,49 @@ impl<F: FiniteField> FieldVec<F> {
         if F::try_simd_axpy(choice, dst, a, src) {
             return;
         }
+        if F::try_one_policy_axpy(dst, a, src)
+            || F::zero_hint().is_none() && Self::axpy_mixed(dst, a, src)
+        {
+            return;
+        }
+        Self::axpy_entries(dst, a, src);
+    }
+
+    /// Resolves operands of several handles; `false` when their policies agree.
+    #[cold]
+    #[inline(never)]
+    fn axpy_mixed(dst: &mut [F], a: &F, src: &[F]) -> bool {
+        let Some(w) = mixed_slices([&*dst, from_ref(a), src]).cloned() else {
+            return false;
+        };
+        rebind_all(dst, &w);
+        let factor = a.rebind_like(&w);
         for (y, x) in dst.iter_mut().zip(src) {
-            *y += a.clone() * x.clone();
+            *y += factor.clone() * x.rebind_like(&w);
+        }
+        true
+    }
+
+    pub(super) fn axpy_resolved(&mut self, choice: crate::reference::Routes, a: &F, rhs: &Self) {
+        Self::axpy_slices_resolved(choice, self.as_mut_slice(), a, rhs.as_slice());
+    }
+
+    pub(super) fn axpy_slices_resolved(
+        choice: crate::reference::Routes,
+        dst: &mut [F],
+        a: &F,
+        src: &[F],
+    ) {
+        debug_assert_eq!(dst.len(), src.len());
+        if !F::try_simd_axpy(choice, dst, a, src) {
+            Self::axpy_entries(dst, a, src);
+        }
+    }
+
+    #[inline]
+    fn axpy_entries(dst: &mut [F], a: &F, src: &[F]) {
+        for (y, x) in dst.iter_mut().zip(src) {
+            *y += a.clone() * x;
         }
     }
 }
@@ -356,17 +437,13 @@ impl<F: FiniteField + SimdVecOps> FieldVec<F> {
             self.len(),
             rhs.len()
         );
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            return self.zip_with(rhs, |a, b| a.rebind_like(w) + b.rebind_like(w));
+        }
         if let Some(out) = F::try_simd_add_vec(&self.data, &rhs.data) {
             return FieldVec { data: out };
         }
-        FieldVec {
-            data: self
-                .data
-                .iter()
-                .zip(rhs.data.iter())
-                .map(|(a, b)| a.clone() + b.clone())
-                .collect(),
-        }
+        self.zip_with(rhs, |a, b| a.clone() + b)
     }
 
     /// Returns `self[i] - rhs[i]` element-wise.
@@ -385,17 +462,13 @@ impl<F: FiniteField + SimdVecOps> FieldVec<F> {
             self.len(),
             rhs.len()
         );
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            return self.zip_with(rhs, |a, b| a.rebind_like(w) - b.rebind_like(w));
+        }
         if let Some(out) = F::try_simd_sub_vec(&self.data, &rhs.data) {
             return FieldVec { data: out };
         }
-        FieldVec {
-            data: self
-                .data
-                .iter()
-                .zip(rhs.data.iter())
-                .map(|(a, b)| a.clone() - b.clone())
-                .collect(),
-        }
+        self.zip_with(rhs, |a, b| a.clone() - b)
     }
 
     /// Returns the Hadamard product `self[i] * rhs[i]` element-wise.
@@ -414,17 +487,13 @@ impl<F: FiniteField + SimdVecOps> FieldVec<F> {
             self.len(),
             rhs.len()
         );
+        if let Some(w) = mixed_slices([self.as_slice(), rhs.as_slice()]) {
+            return self.zip_with(rhs, |a, b| a.rebind_like(w) * b.rebind_like(w));
+        }
         if let Some(out) = F::try_simd_mul_vec(&self.data, &rhs.data) {
             return FieldVec { data: out };
         }
-        FieldVec {
-            data: self
-                .data
-                .iter()
-                .zip(rhs.data.iter())
-                .map(|(a, b)| a.clone() * b.clone())
-                .collect(),
-        }
+        self.zip_with(rhs, |a, b| a.clone() * b)
     }
 }
 
@@ -517,12 +586,14 @@ impl FieldVec<Gf2mElement> {
     /// kernel: all 128-bit products are XORed into one accumulator, which is
     /// Barrett-reduced once.
     ///
-    /// Falls back to [`dot_product`](FieldVec::dot_product) without the
-    /// `simd` feature or when the kernel is unavailable at runtime.
+    /// Falls back to a portable product sum without the `simd` feature or when
+    /// the kernel is unavailable at runtime. Allocates nothing under any
+    /// combination of [resource policies](crate::field::resources::ResourcePolicy).
     ///
     /// # Panics
     ///
-    /// Panics if the vectors have different lengths or are empty.
+    /// Panics if the vectors have different lengths or are empty, or if an
+    /// element belongs to a field other than the first element's.
     pub fn simd_dot_product(&self, rhs: &Self) -> Gf2mElement {
         self.simd_dot_product_chunked::<DOT_CHUNK_LEN>(rhs)
     }
@@ -540,16 +611,27 @@ impl FieldVec<Gf2mElement> {
             "simd_dot_product: vectors must not be empty"
         );
 
-        self.try_simd_dot_product_chunked::<CHUNK>(rhs)
-            .unwrap_or_else(|| self.dot_product(rhs))
+        // The kernel reads no table, so its sum holds under every policy and
+        // it runs ahead of the resolution.
+        if let Some((value, uniform)) = self.try_simd_dot_product_chunked::<CHUNK>(rhs) {
+            let (a, b) = (&self.data[0], &rhs.data[0]);
+            let witness = if uniform {
+                a.resolved_operands([b])
+            } else {
+                a.resolved_operands(self.iter().chain(rhs.iter()))
+            };
+            return witness.with_raw_value(value);
+        }
+        Gf2mElement::portable_dot_product(&self.data, &rhs.data)
     }
 
-    /// Returns `None` when the batch kernel is unavailable. Chunks of `CHUNK`
-    /// elements keep the scratch buffers on the stack.
+    /// The reduced sum and whether each operand carries one handle, or `None`
+    /// when the batch kernel is unavailable. Chunks of `CHUNK` elements keep
+    /// the scratch buffers on the stack.
     #[cfg(feature = "simd")]
-    fn try_simd_dot_product_chunked<const CHUNK: usize>(&self, rhs: &Self) -> Option<Gf2mElement> {
+    fn try_simd_dot_product_chunked<const CHUNK: usize>(&self, rhs: &Self) -> Option<(u64, bool)> {
         debug_assert!(CHUNK > 0, "SIMD dot-product chunk must be non-zero");
-        let sample = &self.data[0];
+        let (sample, right) = (&self.data[0], &rhs.data[0]);
         let batch_fn = sample.clmul_batch_fn()?;
         let clmul_fn = sample.clmul_fn()?;
         let reducer = sample.barrett_reducer()?;
@@ -558,6 +640,7 @@ impl FieldVec<Gf2mElement> {
         let mut b_buf = [0u64; CHUNK];
         let mut p_buf = [0u128; CHUNK];
 
+        let mut differs = 0;
         let mut acc: u128 = 0;
         let mut offset = 0;
         let n = self.len();
@@ -568,13 +651,12 @@ impl FieldVec<Gf2mElement> {
             let chunk_len = end - offset;
             widest_executed_chunk = widest_executed_chunk.max(chunk_len);
 
-            for (i, (a, b)) in self.data[offset..end]
-                .iter()
-                .zip(&rhs.data[offset..end])
-                .enumerate()
-            {
-                a_buf[i] = a.value();
-                b_buf[i] = b.value();
+            // Without indexing, the reads and comparisons vectorize.
+            let operands = self.data[offset..end].iter().zip(&rhs.data[offset..end]);
+            for ((a, b), (x, y)) in operands.zip(a_buf.iter_mut().zip(&mut b_buf)) {
+                *x = a.value();
+                *y = b.value();
+                differs |= sample.handle_difference(a) | right.handle_difference(b);
             }
 
             batch_fn(
@@ -583,9 +665,12 @@ impl FieldVec<Gf2mElement> {
                 &mut p_buf[..chunk_len],
             );
 
-            for &p in &p_buf[..chunk_len] {
-                acc ^= p;
-            }
+            // Two sums halve the dependency chain.
+            let (pairs, tail) = p_buf[..chunk_len].as_chunks::<2>();
+            let [even, odd] = pairs
+                .iter()
+                .fold([0; 2], |[even, odd], [p, q]| [even ^ p, odd ^ q]);
+            acc ^= tail.iter().fold(even ^ odd, |sum, p| sum ^ p);
 
             offset = end;
         }
@@ -595,13 +680,11 @@ impl FieldVec<Gf2mElement> {
             cell.set(cell.get().max(widest_executed_chunk));
         });
 
-        let result = reducer.reduce_with_clmul(acc, clmul_fn);
-
-        Some(sample.with_raw_value(result))
+        Some((reducer.reduce_with_clmul(acc, clmul_fn), differs == 0))
     }
 
     #[cfg(not(feature = "simd"))]
-    fn try_simd_dot_product_chunked<const CHUNK: usize>(&self, _rhs: &Self) -> Option<Gf2mElement> {
+    fn try_simd_dot_product_chunked<const CHUNK: usize>(&self, _rhs: &Self) -> Option<(u64, bool)> {
         let _ = CHUNK;
         None
     }
@@ -663,6 +746,7 @@ fn simd_dot_candidate<const CHUNK: usize>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::resources::ResourcePolicy;
     use crate::gf2m::{Gf2mElement, Gf2mField};
 
     #[test]
@@ -1437,6 +1521,81 @@ mod tests {
     fn simd_dot_product_empty_panics() {
         let empty = FieldVec::<Gf2mElement>::new();
         empty.simd_dot_product(&empty);
+    }
+
+    /// Runs `dot` on vectors of GF(2^8) elements with one element of another
+    /// degree-8 field planted at `index` of the left or right operand, and
+    /// returns its panic message, `None` if it returned a value.
+    fn mixed_field_dot_panic(
+        [policy, foreign]: [ResourcePolicy; 2],
+        n: usize,
+        index: usize,
+        in_rhs: bool,
+        dot: fn(&FieldVec<Gf2mElement>, &FieldVec<Gf2mElement>) -> Gf2mElement,
+    ) -> Option<String> {
+        let f = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
+        let other = Gf2mField::new(8, 0x11B).with_resources(foreign);
+        let build = |plant: bool| -> FieldVec<Gf2mElement> {
+            (0..n)
+                .map(|i| {
+                    if plant && i == index {
+                        other.element(0x53)
+                    } else {
+                        f.element((i as u64 * 37 + 13) % 256)
+                    }
+                })
+                .collect()
+        };
+        let (a, b) = (build(!in_rhs), build(in_rhs));
+        let payload =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dot(&a, &b))).err()?;
+        Some(
+            payload
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .expect("panic message"),
+        )
+    }
+
+    /// The length 257 places elements past the first `DOT_CHUNK_LEN` chunk.
+    #[test]
+    fn mixed_field_dot_product_rejected_at_every_position() {
+        use ResourcePolicy::{Ordinary, Prepare, Prohibit};
+        let mismatch = Some("Cannot multiply elements from different fields");
+        for policies in [
+            [Ordinary, Ordinary],
+            [Prepare, Prepare],
+            [Prohibit, Prohibit],
+            [Ordinary, Prohibit],
+            [Prohibit, Ordinary],
+        ] {
+            for n in [1usize, 63, 64, 65, 257] {
+                for index in [0, n / 2, n - 1] {
+                    for in_rhs in [false, true] {
+                        let ctx = format!("{policies:?} n={n} index={index} in_rhs={in_rhs}");
+                        let panic = |dot| mixed_field_dot_panic(policies, n, index, in_rhs, dot);
+                        let scalar = panic(|a, b| a.dot_product(b));
+                        assert_eq!(scalar.as_deref(), mismatch, "dot_product: {ctx}");
+                        let simd = panic(|a, b| a.simd_dot_product(b));
+                        assert_eq!(simd.as_deref(), mismatch, "simd_dot_product: {ctx}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn equal_fields_from_separate_descriptors_are_compatible() {
+        let f = Gf2mField::new(8, crate::gf2m::POLY_11D);
+        let g = Gf2mField::new(8, crate::gf2m::POLY_11D);
+        for n in [1usize, 63, 64, 65] {
+            let a: FieldVec<Gf2mElement> = (0..n).map(|i| f.element(i as u64 * 7 % 256)).collect();
+            let b: FieldVec<Gf2mElement> = (0..n)
+                .map(|i| g.element((i as u64 * 11 + 3) % 256))
+                .collect();
+            assert_eq!(a.simd_dot_product(&b), a.dot_product(&b), "n={n}");
+        }
     }
 
     /// The lengths cover 1, 2, odd tails, the 63/64/65 word boundary and the

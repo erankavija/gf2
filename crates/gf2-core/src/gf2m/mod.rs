@@ -59,7 +59,16 @@ pub(crate) fn word_dot(
     } else {
         WordDotLane::Portable
     }));
+    #[cfg(test)]
+    WORD_DOT_RUNS.set(WORD_DOT_RUNS.get() + 1);
     dot
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Number of one-word product sums requested on this thread.
+    // Restored by field::matrix::observation_cells.
+    pub(crate) static WORD_DOT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The lane of a one-word delayed-reduction product sum.

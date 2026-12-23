@@ -1,4 +1,6 @@
 //! Modular arithmetic shared by Rabin testing and polynomial factorization.
+//! The caller resolves the [resource policy](super::resources::ResourcePolicy)
+//! over the modulus, the values and the witness first.
 
 use super::{FieldIdentity, FieldPoly, FiniteField};
 
@@ -27,7 +29,7 @@ pub(super) fn pow_mod<F: FieldIdentity>(
     witness: &F,
 ) -> FieldPoly<F> {
     let mut result = FieldPoly::one_like(witness);
-    let (_, mut power) = value.div_rem(modulus);
+    let (_, mut power) = value.div_rem_resolved(modulus);
     let mut exponent = exponent;
 
     while exponent != 0 {
@@ -47,8 +49,8 @@ pub(super) fn mul_mod<F: FieldIdentity>(
     right: &FieldPoly<F>,
     modulus: &FieldPoly<F>,
 ) -> FieldPoly<F> {
-    let product = left * right;
-    let (_, remainder) = product.div_rem(modulus);
+    let product = left.mul_resolved(right);
+    let (_, remainder) = product.div_rem_resolved(modulus);
     remainder
 }
 
@@ -58,5 +60,5 @@ pub(super) fn frobenius_gcd<F: FiniteField>(
     residue: &FieldPoly<F>,
     x: &FieldPoly<F>,
 ) -> FieldPoly<F> {
-    FieldPoly::gcd(modulus, &(residue - x))
+    FieldPoly::gcd_resolved(modulus.clone(), residue.add_resolved(x, true))
 }

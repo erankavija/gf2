@@ -796,10 +796,9 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
     run(&mut previous.1)
 }
 
-/// Releases the calling thread's idle elimination, panel and field buffers, its
-/// base-prime GEMM scratch and its retained packed-power table. After release, the next elimination or serial
-/// panel product starts cold.
-/// A call with no idle workspace does nothing.
+/// Releases the calling thread's idle elimination, panel, field, prime GEMM,
+/// prime matvec and wide split-product buffers and its retained packed-power
+/// table. A call with no idle workspace does nothing.
 ///
 /// A cold call or a growing shape allocates its live scratch on demand.
 /// Each call checks out its elimination and panel buffers by type. Nested
@@ -820,25 +819,34 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// later calls on the field reuse it while it stays within `B`.
 ///
 /// With last-level cache size `C`, a thread in a Rayon pool of width `W`
-/// defaults to `B = floor(C / W)`, for at most `C` idle bytes across the
-/// pool. An external thread defaults to `B = floor(C / W_g)` for the global
+/// defaults to `B = floor(C / W)`, for at most `C` idle bytes in these parts
+/// across the pool. An external thread defaults to `B = floor(C / W_g)` for the global
 /// pool width `W_g`, so `T` external threads retain up to `T * C / W_g`.
 /// Without the `parallel` feature, `H` physical cores sharing the cache give
 /// `C / H` per thread.
 /// An unknown cache budget uses the detected L2 size or its conservative
 /// 256 KiB fallback. Independent pools add their own bounds.
 /// [`gemm.panel_workspace_retention_bytes`](crate::tuning::GemmSelectors::with_panel_workspace_retention_bytes)
-/// overrides the per-thread bound. Zero disables retention.
+/// overrides the per-thread bound. Zero disables retention of these parts.
+///
+/// Small- and word-prime matvec buffers and the wide Karatsuba buffer each
+/// have a separate allowance. Their first use resolves tuning. The default
+/// uses the current pool share or the per-core share outside a pool, without
+/// starting a global pool. A change of pool width takes effect on reuse.
 ///
 /// The pack and output buffers of base-prime products outside an elimination
 /// (lone products, the nested panel products and parallel base-product tasks
 /// of a lone product, and medium-prime matrix-vector products) are one set per
-/// thread, as large as the thread's largest such product, and sit outside `B`.
-/// A product that runs while the thread's set is in use allocates its own
-/// buffers. Inside an elimination, every base product runs on the parts it
-/// lends, on whichever worker runs it. A small-prime batch that splits its
-/// rows across the pool keeps its packed operands across the pool wait, so
-/// outside an elimination it packs into buffers it allocates and frees.
+/// thread. Each retains its peak capacity outside `B` to avoid repeatedly
+/// faulting in fresh pages for nested products (@/issue/4681d2c3). At a
+/// bound of zero, an elimination or panel product releases an idle set
+/// before it runs. After release, the next use allocates and fills the
+/// buffers again. A product that runs while the thread's set is in use
+/// allocates its own buffers. Inside an elimination, every base product
+/// runs on the parts it lends, on whichever worker runs it. A small-prime
+/// batch that splits its rows across the pool keeps its packed operands
+/// across the pool wait, so outside an elimination it packs into buffers it
+/// allocates and frees.
 ///
 /// # Complexity
 ///
@@ -849,16 +857,113 @@ fn scoped<T: Default, R>(slot: &std::cell::Cell<T>, value: T, run: impl FnOnce(&
 /// This function does not panic.
 #[cfg(not(verify_lean))]
 pub fn release_thread_scratch() {
-    let _ = RETAINED_WORKSPACE.try_with(|slot| {
-        if let Ok(mut idle) = slot.try_borrow_mut() {
-            idle.take();
-        }
-    });
+    release_idle(&RETAINED_WORKSPACE);
+    // A running product holds the part, so its slot is empty and stays so.
     let _ = PRIME_GEMM_SCRATCH.try_with(|slot| {
         if slot.take().is_some() {
             slot.set(Some(WorkspacePart::default()));
         }
     });
+    #[cfg(feature = "simd")]
+    crate::gfp::simd_ops::release_matvec_scratch();
+    crate::gf2m::wide::release_split_scratch();
+}
+
+#[cfg(not(verify_lean))]
+pub(crate) fn release_idle<T: Default>(key: &'static std::thread::LocalKey<std::cell::RefCell<T>>) {
+    let _ = key.try_with(|slot| {
+        if let Ok(mut idle) = slot.try_borrow_mut() {
+            *idle = T::default();
+        }
+    });
+}
+
+/// A thread may join a Rayon pool after using its buffers outside one.
+/// The tuning profile is immutable, but its cache share depends on the pool.
+pub(crate) struct ThreadBuffers<T, const N: usize> {
+    buffers: [Vec<T>; N],
+    limit: Option<(Option<usize>, usize)>,
+}
+
+impl<T, const N: usize> Default for ThreadBuffers<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T, const N: usize> ThreadBuffers<T, N> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            buffers: [const { Vec::new() }; N],
+            limit: None,
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn bytes(&self) -> [usize; N] {
+        self.buffers
+            .each_ref()
+            .map(|v| v.capacity() * size_of::<T>())
+    }
+
+    #[inline]
+    fn run<R>(
+        &mut self,
+        pool_width: Option<usize>,
+        resolve: impl FnOnce() -> usize,
+        run: impl FnOnce(&mut [Vec<T>; N]) -> R,
+    ) -> R {
+        // Enforce the limit on unwind as well as a normal return.
+        struct Loan<'a, T, const N: usize> {
+            buffers: &'a mut [Vec<T>; N],
+            bound: usize,
+        }
+        impl<T, const N: usize> Drop for Loan<'_, T, N> {
+            fn drop(&mut self) {
+                for buffer in self.buffers.iter_mut() {
+                    if buffer.capacity() * size_of::<T>() > self.bound {
+                        *buffer = Vec::new();
+                    }
+                }
+            }
+        }
+
+        let bound = match self.limit {
+            Some((width, bound)) if width == pool_width => bound,
+            _ => {
+                let bound = resolve();
+                self.limit = Some((pool_width, bound));
+                bound
+            }
+        };
+        let loan = Loan {
+            buffers: &mut self.buffers,
+            bound,
+        };
+        run(loan.buffers)
+    }
+}
+
+/// A reentrant product runs with its own buffers.
+#[inline]
+pub(crate) fn with_thread_buffers<T: 'static, const N: usize, R>(
+    key: &'static std::thread::LocalKey<std::cell::RefCell<ThreadBuffers<T, N>>>,
+    run: impl FnOnce(&mut [Vec<T>; N]) -> R,
+) -> R {
+    key.with(|slot| {
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return run(&mut std::array::from_fn(|_| Vec::new()));
+        };
+        #[cfg(feature = "parallel")]
+        let width = rayon::current_thread_index().map(|_| rayon::current_num_threads());
+        #[cfg(not(feature = "parallel"))]
+        let width = None;
+        slot.run(
+            width,
+            || crate::tuning::active().gemm().scratch_buffer_limit(),
+            run,
+        )
+    })
 }
 
 /// Sums the allocated bytes in the calling thread's idle workspace parts
@@ -1398,8 +1503,10 @@ impl<B: FiniteField> RetainedWorkspace for PanelWorkspace<B> {
 ///
 /// Panics if `a.cols() != b.rows()` or `out` is not `a.rows() × b.cols()`,
 /// when evaluation is forced with insufficient prime-subfield points,
-/// and wherever the carrier's own arithmetic panics for these operands, as
-/// for elements of different runtime fields.
+/// and wherever the carrier's own arithmetic panics for these operands.
+///
+/// Panics if operands it reads belong to different runtime fields, leaving the
+/// destination's contents unspecified.
 ///
 /// # Complexity
 ///
@@ -1507,6 +1614,8 @@ fn panel_gemm_with_observations<
         return;
     }
     if k == 0 {
+        // No product reads `alpha` here.
+        alpha.assert_same_field(beta);
         let overwrite = alpha.is_one() && beta.is_zero();
         for i in 0..m {
             let row = out.row_slice_mut(i);
@@ -4195,6 +4304,29 @@ mod tests {
     }
 
     #[test]
+    fn smaller_scratch_limit_on_reuse_evicts_only_oversized_buffers() {
+        let mut slot = ThreadBuffers::<u64, 2>::new();
+        slot.run(
+            None,
+            || usize::MAX,
+            |[small, large]| {
+                small.resize(4, 1);
+                large.resize(64, 2);
+            },
+        );
+        let bound = slot.buffers[0].capacity() * size_of::<u64>();
+        slot.run(
+            Some(2),
+            || bound,
+            |[small, large]| {
+                assert_eq!(small[0] + large[0], 3);
+            },
+        );
+        assert_eq!(slot.buffers[0].capacity() * size_of::<u64>(), bound);
+        assert_eq!(slot.buffers[1].capacity(), 0);
+    }
+
+    #[test]
     fn a_retained_table_is_charged_its_whole_allocation() {
         use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers};
         use crate::field::PresentationCoordinates as _;
@@ -4249,6 +4381,103 @@ mod tests {
             }
             coefficients
         };
+    }
+
+    /// A foreign operand, scalar factor or destination entry stops the product,
+    /// an overwritten destination entry included.
+    #[test]
+    fn a_foreign_entry_stops_the_panel_product() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let field = |constant| {
+            let modulus = [constant, 0, 1].map(Fp::<13>::new).to_vec();
+            crate::gfpn::QuotientField::new(Fp::<13>::new(0), FieldPoly::new(modulus)).unwrap()
+        };
+        let (field, foreign) = (field(2), field(5));
+        let own = |v| field.element(vec![Fp::new(v), Fp::new(v / 2)]).unwrap();
+        let foreign = foreign.element(vec![Fp::new(1)]).unwrap();
+        let matrix = |rows: usize, cols: usize| {
+            let entries = (1..=rows * cols).map(|i| own(i as u64 % 13));
+            FieldMatrix::from_row_major(rows, cols, entries.collect())
+        };
+        let (m, k, n) = (3, 4, 5);
+        let run = |algorithm, factors: [u64; 2], place: Option<(usize, usize)>| {
+            let mut operands = [matrix(m, k), matrix(k, n), matrix(m, n)];
+            let [mut alpha, mut beta] = factors.map(own);
+            match place {
+                Some((3, _)) => alpha = foreign.clone(),
+                Some((4, _)) => beta = foreign.clone(),
+                Some((operand, i)) => {
+                    let cells = operands[operand].as_data_mut_slice();
+                    cells[i * (cells.len() - 1) / 2] = foreign.clone();
+                }
+                None => {}
+            }
+            let [a, b, mut out] = operands;
+            let mut workspace = PanelWorkspace::default();
+            workspace.set_algorithm(Some(algorithm));
+            let mut out = out.submat_mut(.., ..);
+            let product = || panel_gemm(&alpha, &a, &b, &beta, &mut out, &mut workspace);
+            catch_unwind(AssertUnwindSafe(product)).is_err()
+        };
+        for algorithm in [
+            PanelAlgorithm::Karatsuba,
+            PanelAlgorithm::EvaluationInterpolation,
+        ] {
+            // The scaled update and the overwriting product.
+            for factors in [[3, 4], [1, 0]] {
+                assert!(!run(algorithm, factors, None), "{algorithm:?} {factors:?}");
+                for operand in 0..5 {
+                    // First, middle and last entry.
+                    for i in 0..3 {
+                        assert!(
+                            run(algorithm, factors, Some((operand, i))),
+                            "{algorithm:?} {factors:?} {operand} {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// An empty inner dimension reads both factors and the destination.
+    #[test]
+    fn a_foreign_factor_stops_the_empty_panel_product() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let [own, foreign] = [2, 5].map(|constant| {
+            let modulus = [constant, 0, 1].map(Fp::<13>::new).to_vec();
+            let field = crate::gfpn::QuotientField::new(Fp::<13>::new(0), FieldPoly::new(modulus));
+            let field = field.unwrap();
+            move |v| field.element(vec![Fp::new(v)]).unwrap()
+        });
+        let run = |alpha, beta, cell| {
+            let (a, b) = (
+                FieldMatrix::new(3, 0, own(0)),
+                FieldMatrix::new(0, 2, own(0)),
+            );
+            let mut out = FieldMatrix::new(3, 2, cell);
+            let mut view = out.submat_mut(.., ..);
+            let mut workspace = PanelWorkspace::default();
+            let product = || panel_gemm(&alpha, &a, &b, &beta, &mut view, &mut workspace);
+            let accepted = catch_unwind(AssertUnwindSafe(product)).is_ok();
+            accepted.then_some(out)
+        };
+        for (x, y) in [0, 1, 5]
+            .into_iter()
+            .flat_map(|x| [0, 1, 5].map(|y| (x, y)))
+        {
+            let expected = FieldMatrix::new(3, 2, own(y * 3 % 13));
+            assert_eq!(run(own(x), own(y), own(3)), Some(expected), "{x} {y}");
+            for (alpha, beta, cell) in [
+                (foreign(x), own(y), own(3)),
+                (own(x), foreign(y), own(3)),
+                (foreign(x), foreign(y), own(3)),
+                (own(x), own(y), foreign(3)),
+            ] {
+                assert_eq!(run(alpha, beta, cell), None, "{x} {y}");
+            }
+        }
     }
 
     #[test]

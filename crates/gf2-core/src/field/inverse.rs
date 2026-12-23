@@ -1,6 +1,10 @@
 //! Matrix inversion, linear-system solving, and determinant over an
 //! arbitrary [`FiniteField`], composed from the PLE decomposition and the
 //! triangular kernels (`@/citation/DumasPernet2012` §2.3, Table 2).
+//!
+//! Runtime binary solves resolve the [resource policy](super::resources::ResourcePolicy)
+//! across the matrix and all right-hand sides before factorization. A stricter
+//! right-hand side uses a temporary `O(n²)` copy of previously held factors.
 
 #[cfg(not(verify_lean))]
 use super::FlatPresentation;
@@ -9,6 +13,7 @@ use crate::field::matrix::QuietObservations;
 use crate::field::matrix::{FieldMatrix, SchurProduct, UnitDiag, UpdateWorkspace};
 use crate::field::matrix::{ObservationPolicy, RecordObservations};
 use crate::field::ple::EliminationWorkspace;
+use crate::field::resources::{mixed_slices, mixed_witness, rebind_all};
 #[cfg(test)]
 use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
 #[cfg(test)]
@@ -60,9 +65,24 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     choice: Routes,
     compact: &FieldMatrix<F>,
     y: &mut FieldMatrix<F>,
+    witness: Option<&F>,
     triangular: &tuning::TriangularSelectors,
     mut updates: Option<&mut super::matrix::UpdateWorkspace<'_, F>>,
 ) {
+    // Fresh factors already carry the winning policy. Held factors may
+    // need a private copy for this RHS, leaving the next solve unaffected.
+    let rebound;
+    let compact = if let Some(w) = witness {
+        rebind_all(y.as_data_mut_slice(), w);
+        if compact.as_data_slice()[0].resource_policy() == w.resource_policy() {
+            compact
+        } else {
+            rebound = compact.rebind_like(w);
+            &rebound
+        }
+    } else {
+        compact
+    };
     let n = compact.rows();
     let trsm_blocked_min_dim = triangular.trsm_blocked_min_dim();
     let trsm_panel_rows = triangular.trsm_panel_rows();
@@ -156,26 +176,37 @@ impl<F: FiniteField> FieldMatrix<F> {
                 return factors.inverse();
             }
         }
-        let matrix = self.clone();
         EliminationWorkspace::<F>::with(|w, updates| {
-            let held = matrix.ple_for_solve::<RecordObservations>(choice, &mut w.block, updates);
+            let (held, _) = self.ple_for_solve::<RecordObservations>(
+                choice,
+                &[],
+                SchurProduct::Fused,
+                &mut w.block,
+                updates,
+            );
             held.inv_in(choice, &mut w.block, updates)
         })
     }
 
     // Keep factorization scratch live until the solves finish, even if it
     // exceeds the thread's retention bound between calls.
-    fn ple_for_solve<O: ObservationPolicy>(
-        self,
+    fn ple_for_solve<'a, O: ObservationPolicy>(
+        &'a self,
         choice: Routes,
+        rhs: &'a [F],
+        product: SchurProduct,
         block: &mut Self,
         updates: &mut UpdateWorkspace<'_, F>,
-    ) -> Ple<Self> {
+    ) -> (Ple<Self>, Option<&'a F>) {
         if self.is_empty() {
-            self.ple_with_policy::<O>(choice, SchurProduct::Fused)
-        } else {
-            self.ple_in::<O>(choice, SchurProduct::Fused, block, updates)
+            return (self.clone().ple_with_policy::<O>(choice, product), None);
         }
+        let witness = mixed_slices([self.as_data_slice(), rhs]);
+        let matrix = witness.map_or_else(|| self.clone(), |w| self.rebind_like(w));
+        (
+            matrix.ple_in_resolved::<O>(choice, product, block, updates),
+            witness,
+        )
     }
 
     /// Solves `A · x = b` using one PLE. Returns `None` if singular.
@@ -223,13 +254,17 @@ impl<F: FiniteField> FieldMatrix<F> {
             let held = self
                 .clone()
                 .ple_with_policy::<RecordObservations>(choice, product);
-            return EliminationWorkspace::<F>::with_local(|_, u| held.solve_in(choice, b, u));
+            return EliminationWorkspace::<F>::with_local(|_, u| held.solve_in(choice, b, None, u));
         }
         EliminationWorkspace::<F>::with(|w, updates| {
-            let held =
-                self.clone()
-                    .ple_in::<RecordObservations>(choice, product, &mut w.block, updates);
-            held.solve_in(choice, b, updates)
+            let (held, witness) = self.ple_for_solve::<RecordObservations>(
+                choice,
+                b.as_slice(),
+                product,
+                &mut w.block,
+                updates,
+            );
+            held.solve_in(choice, b, witness, updates)
         })
     }
 
@@ -259,10 +294,21 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 
     fn solve_batch_native<O: ObservationPolicy>(&self, choice: Routes, b: &Self) -> Option<Self> {
-        let matrix = self.clone();
         EliminationWorkspace::<F>::with(|w, updates| {
-            let held = matrix.ple_for_solve::<O>(choice, &mut w.block, updates);
-            held.solve_batch_with_policy::<O>(choice, b, tuning::active().triangular(), updates)
+            let (held, witness) = self.ple_for_solve::<O>(
+                choice,
+                b.as_data_slice(),
+                SchurProduct::Fused,
+                &mut w.block,
+                updates,
+            );
+            held.solve_batch_resolved::<O>(
+                choice,
+                b,
+                witness,
+                tuning::active().triangular(),
+                updates,
+            )
         })
     }
 
@@ -295,13 +341,24 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square or the right-hand side has a different length.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
-        EliminationWorkspace::<F>::with_local(|_, u| self.solve_in(Routes::AUTOMATIC, b, u))
+        EliminationWorkspace::<F>::with_local(|_, u| {
+            self.solve_in(Routes::AUTOMATIC, b, self.solve_witness(b.as_slice()), u)
+        })
+    }
+
+    fn solve_witness<'a>(&'a self, rhs: &'a [F]) -> Option<&'a F> {
+        // Factorization resolves the entire compact matrix to one policy.
+        if self.rank() != self.matrix.rows() {
+            return None;
+        }
+        mixed_witness(self.matrix.as_data_slice().iter().take(1).chain(rhs))
     }
 
     fn solve_in(
         &self,
         choice: Routes,
         b: &FieldVec<F>,
+        witness: Option<&F>,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldVec<F>> {
         let n = self.matrix.rows();
@@ -325,6 +382,7 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
             choice,
             &self.matrix,
             &mut y,
+            witness,
             tuning::active().triangular(),
             Some(updates),
         );
@@ -381,6 +439,23 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         selectors: &tuning::TriangularSelectors,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldMatrix<F>> {
+        self.solve_batch_resolved::<O>(
+            choice,
+            b,
+            self.solve_witness(b.as_data_slice()),
+            selectors,
+            updates,
+        )
+    }
+
+    fn solve_batch_resolved<O: ObservationPolicy>(
+        &self,
+        choice: Routes,
+        b: &FieldMatrix<F>,
+        witness: Option<&F>,
+        selectors: &tuning::TriangularSelectors,
+        updates: &mut UpdateWorkspace<'_, F>,
+    ) -> Option<FieldMatrix<F>> {
         let (n, k) = b.shape();
         assert_eq!(
             n,
@@ -397,7 +472,14 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         for (r, &src) in self.rows.indices().iter().enumerate() {
             y.row_mut(r).clone_from_slice(b.row(src));
         }
-        solve_ple_factors::<F, O>(choice, &self.matrix, &mut y, selectors, Some(updates));
+        solve_ple_factors::<F, O>(
+            choice,
+            &self.matrix,
+            &mut y,
+            witness,
+            selectors,
+            Some(updates),
+        );
         Some(y)
     }
 
@@ -2086,6 +2168,55 @@ mod tests {
         let a = FieldMatrix::<Fp<7>>::zeros(0, 0);
         let d = a.det();
         assert_eq!(d, Fp::<7>::new(1), "det(0×0) must equal 1");
+    }
+
+    #[test]
+    fn mixed_runtime_solves_resolve_rhs_before_factorization_or_substitution() {
+        use crate::field::resources::{take_table_observations, ResourcePolicy::*};
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::gf256().with_resources(Prepare);
+        field.one().prepare_resources();
+        let prohibited = Gf2mField::gf256().with_resources(Prohibit);
+        let mut a = FieldMatrix::new(2, 2, field.zero());
+        a.set(0, 0, field.element(2));
+        a.set(1, 1, field.element(2));
+        let held = a.clone().ple();
+        let v = FieldVec::from(vec![field.element(6), prohibited.element(6)]);
+        let mut b = FieldMatrix::new(2, 2, field.element(6));
+        b.set(1, 1, prohibited.element(6));
+        take_table_observations();
+        for x in [a.solve(&v), held.solve(&v)] {
+            let x = x.unwrap();
+            assert_eq!(x, FieldVec::from(vec![field.element(3); 2]));
+            assert!(x.iter().all(|v| v.resource_policy() == Prohibit));
+        }
+        for x in [a.solve_batch(&b), held.solve_batch(&b)] {
+            let x = x.unwrap();
+            assert_eq!(x, FieldMatrix::new(2, 2, field.element(3)));
+            assert!(x
+                .as_data_slice()
+                .iter()
+                .all(|v| v.resource_policy() == Prohibit));
+        }
+        assert_eq!(take_table_observations(), Default::default());
+
+        let prepared = FieldVec::from(vec![field.element(6); 2]);
+        let x = held.solve(&prepared).unwrap();
+        assert!(x.iter().all(|v| v.resource_policy() == Prepare));
+        assert_ne!(take_table_observations(), Default::default());
+    }
+
+    #[test]
+    #[should_panic(expected = "different fields")]
+    fn mixed_runtime_solve_preserves_foreign_rhs_error() {
+        use crate::field::resources::ResourcePolicy;
+        use crate::gf2m::Gf2mField;
+
+        let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let a = FieldMatrix::new(1, 1, field.element(2));
+        let _ = a.solve(&FieldVec::from(vec![foreign.one()]));
     }
 
     #[test]
