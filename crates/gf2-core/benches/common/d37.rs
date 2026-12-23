@@ -17,6 +17,35 @@ pub(super) enum Request {
 const SINGLE_SCOPE: &str =
     "one run of the operation, without setup, operand clones and result drop";
 
+/// Runs a witness's `main` on its arguments. `--from-pool` after the call count
+/// makes the calls, and the operands, on a worker of a pool of the default size.
+pub(super) fn run_witness(run: fn(Vec<String>) -> ExitCode) -> ExitCode {
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let from_pool = args.first().is_some_and(|arg| arg == "--d37")
+        && args.get(2).is_some_and(|arg| arg == "--from-pool");
+    if !from_pool {
+        return run(args);
+    }
+    args.remove(2);
+    #[cfg(feature = "parallel")]
+    match rayon::ThreadPoolBuilder::new().build() {
+        Ok(pool) => return pool.install(|| run(args)),
+        Err(error) => eprintln!("cannot start the pool: {error}"),
+    }
+    #[cfg(not(feature = "parallel"))]
+    eprintln!("--from-pool needs the parallel feature");
+    ExitCode::from(2)
+}
+
+/// The thread that runs the caller, as the records name it.
+fn calling_thread() -> &'static str {
+    #[cfg(feature = "parallel")]
+    if rayon::current_thread_index().is_some() {
+        return "pool-worker";
+    }
+    "main"
+}
+
 impl Request {
     pub(super) fn parse(token: &str) -> Option<Self> {
         if std::env::var_os("GF2_DENSE_COMPARE_GF256").is_some() {
@@ -78,6 +107,7 @@ impl Request {
             serde_json::json!({
                 "inputs": inputs, "workers": workers, "calls": calls, "elapsed_ns": elapsed.as_nanos(),
                 "after_first_ns": (elapsed - first).as_nanos(), "timed_scope": timed_scope,
+                "calling_thread": calling_thread(),
             })
         );
         ExitCode::SUCCESS

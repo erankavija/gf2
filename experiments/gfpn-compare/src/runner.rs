@@ -39,6 +39,8 @@ pub struct Timing {
     pub(crate) cold_ns: Option<u128>,
     /// Worker count applied by the Rayon pool executing the call.
     pub workers: usize,
+    /// Thread that made the calls: `main`, or `pool-worker` for a Rayon worker.
+    pub calling_thread: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) routes: Option<Routes>,
 }
@@ -340,6 +342,10 @@ impl RuntimeFieldTask for Run<'_> {
         Ok(Timing {
             cell: self.cell.id(),
             workers: rayon::current_num_threads(),
+            calling_thread: match rayon::current_thread_index() {
+                Some(_) => "pool-worker",
+                None => "main",
+            },
             calls,
             cold_ns,
             total_ns: total.as_nanos(),
@@ -353,8 +359,9 @@ impl RuntimeFieldTask for Run<'_> {
 /// then repeats until accumulated call time reaches `minimum`. The first call
 /// always runs. For forward sparse products with a positive minimum, the
 /// repeated-call mean excludes the separately reported first call. Modulus certification and all IO are outside the timed region.
-/// `workers = None` uses the global Rayon pool; a positive count builds a local
-/// pool used for import and calls. This function does not pin CPUs.
+/// `workers = None` calls from the current thread and uses the global Rayon
+/// pool; a positive count builds a local pool and imports and calls on one of
+/// its workers. This function does not pin CPUs.
 ///
 /// # Errors
 /// Returns certification, fixture, operation, worker-pool or filesystem errors.

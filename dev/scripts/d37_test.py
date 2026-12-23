@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,7 @@ import d37
 import d37_build as build
 import d37_count as count
 import d37_timed as timed
+import timed_build
 
 
 # Captured 2026-12-13 at perf_event_paranoid=2: `perf stat --no-big-num -x, -e task-clock -o FILE -- true` and
@@ -484,6 +486,116 @@ PAIR_OPERATIONS = [
     for op in ops for n in orders]
 
 
+def cargo_messages(paths, features=("bench-seed", "rand"), kernels=()):
+    """The JSON lines of a build that links gf2-core with `features` and its kernels with `kernels`."""
+    units = [dict(reason="compiler-artifact", target=dict(name=name), features=list(enabled),
+                  executable=None)
+             for name, enabled in (("gf2_core", features), ("gf2_kernels_simd", kernels))]
+    return "\n".join(map(json.dumps, [*units, *(
+        dict(reason="compiler-artifact", target=dict(name=Path(path).name), features=[],
+             executable=str(path)) for path in paths)]))
+
+
+ARM_NAMES = [d37.arm_name(side, alignment) for side in d37.SIDES for alignment in d37.ALIGNMENTS]
+FEATURE_FIELDS = ("gf2_core_features", "gf2_kernels_simd_features")
+NO_POOL = "built without `parallel`, so it has no pool"
+
+
+def forget_features(arms, *logs):
+    """Leave the arms' build record and the logs' headers as tools without the feature fields did."""
+    record = json.loads((arms / "build.json").read_text())
+    for field in FEATURE_FIELDS:
+        record.pop(field, None)
+    (arms / "build.json").write_text(json.dumps(record))
+    for log in logs:
+        header, *rows = log.read_text().splitlines()
+        header = json.loads(header)
+        for field in (*FEATURE_FIELDS, "calling_thread"):
+            header.pop(field, None)
+        log.write_text("\n".join((json.dumps(header), *rows)) + "\n")
+
+
+def build_record(arms, driver, **changes):
+    record = dict(driver=driver, sha256=d37.fingerprints(arms, driver),
+                  comparison_status={"6": 0, "7": 0},
+                  gf2_core_features={name: [["bench-seed", "rand"]] for name in ARM_NAMES},
+                  gf2_kernels_simd_features={name: [[]] for name in ARM_NAMES})
+    (arms / "build.json").write_text(json.dumps(dict(record, **changes)))
+
+
+# The manifests and module gate of a revision without the `bench-seed` feature.
+BASELINE = {
+    "crates/gf2-core/Cargo.toml": """[package]
+name = "gf2-core"
+
+[dependencies]
+gf2-kernels-simd = { path = "../gf2-kernels-simd" }
+
+[dev-dependencies]
+gf2-core = { path = ".", default-features = false, features = ["rand", "io", "test-support"] }
+gf2-kernels-simd = { path = "../gf2-kernels-simd", features = ["test-support"] }
+
+[features]
+rand = ["dep:rand"]
+test-support = ["rand", "dep:proptest"]
+
+[[bench]]
+name = "gemm_structural_choices"
+required-features = ["rand", "test-support"]
+""",
+    "crates/gf2-core/src/lib.rs": """pub mod rng;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod bench_seed;
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+""",
+    "experiments/gfpn-compare/Cargo.toml": """[dependencies]
+gf2-core = { path = "../../crates/gf2-core", features = ["parallel", "test-support"] }
+
+[build-dependencies]
+gf2-core = { path = "../../crates/gf2-core", default-features = false }
+""",
+}
+
+
+class TimedSources(unittest.TestCase):
+    def edited(self, sources):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in sources.items():
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True)
+                path.write_text(text)
+            build.drop_test_support(Path(tmp))
+            return {name: (Path(tmp) / name).read_text() for name in sources}
+
+    def test_every_arm_builds_the_generator_without_test_support(self):
+        current = {name: (d37.ROOT / name).read_text() for name in build.TIMED_SOURCES}
+        self.assertEqual(BASELINE.keys(), current.keys())
+        core, library, gfpn = BASELINE
+        for sources in (BASELINE, current):
+            edited = self.edited(sources)
+            before, after = tomllib.loads(sources[core]), tomllib.loads(edited[core])
+            self.assertEqual(after["dev-dependencies"]["gf2-core"]["features"],
+                             ["rand", "io", "bench-seed"])
+            self.assertNotIn("features", after["dev-dependencies"]["gf2-kernels-simd"])
+            self.assertEqual(after["features"].pop("bench-seed"), ["rand"])
+            before["features"].pop("bench-seed", None)
+            for table in ("dependencies", "features", "bench"):
+                self.assertEqual(after[table], before[table])
+            self.assertEqual(tomllib.loads(edited[gfpn])["dependencies"]["gf2-core"]["features"],
+                             ["parallel", "bench-seed"])
+            # The one library line that differs is the gate of the generator.
+            lines = [pair for pair in zip(sources[library].splitlines(),
+                                          edited[library].splitlines(), strict=True)
+                     if pair[0] != pair[1]]
+            gate = '#[cfg(any(test, feature = "{}"))]'
+            self.assertEqual(lines, [(gate.format("test-support"), gate.format("bench-seed"))]
+                             if sources is BASELINE else [])
+            self.assertIn(gate.format("bench-seed") + "\npub mod bench_seed;", edited[library])
+
+
 class WitnessRun(unittest.TestCase):
     def setUp(self):
         scratch = HERE / "__pycache__"
@@ -504,8 +616,7 @@ class WitnessRun(unittest.TestCase):
                 (dest / d37.ARM).write_text(f"{side}-{alignment}")
                 (dest / d37.FIXTURE).write_text("fixture")
                 (dest / "gfpn-compare").write_text("driver")
-        (self.arms / "build.json").write_text(json.dumps(
-            dict(driver="gfpn-compare", sha256=d37.fingerprints(self.arms))))
+        build_record(self.arms, "gfpn-compare")
 
     def test_build_paths_flags_and_external_comparison(self):
         target = self.root / "target"
@@ -519,7 +630,11 @@ class WitnessRun(unittest.TestCase):
                 for name in (d37.ARM, d37.FIXTURE, "gfpn-compare"):
                     (release / name).write_text(f"{side}-{alignment}")
                 with patch.object(subprocess, "run") as invoke:
-                    flags = build.build(self.arms, side, checkout, target, alignment, {})
+                    invoke.return_value.stdout = cargo_messages(
+                        release / name for name in d37.GfpnCompare.binaries)
+                    flags, features = build.build(self.arms, side, checkout, target, alignment, {})
+                self.assertEqual(features, dict(gf2_core_features=[["bench-seed", "rand"]],
+                                                gf2_kernels_simd_features=[[]]))
                 self.assertEqual(invoke.call_args.kwargs["cwd"], checkout)
                 env = invoke.call_args.kwargs["env"]
                 self.assertEqual(env["CARGO_TARGET_DIR"], str(target))
@@ -531,6 +646,10 @@ class WitnessRun(unittest.TestCase):
             paths = (self.arms / f"comparison-a{alignment}.txt").read_text().split()
             self.assertEqual([Path(p).read_text() for p in paths],
                              [f"base-{alignment}", f"tip-{alignment}"])
+        # A comparator that crashes in Python also exits 1, without a report.
+        script.write_text("raise SystemExit(1)\n")
+        with self.assertRaises(subprocess.CalledProcessError):
+            build.compare(script, self.arms, 6)
 
     def test_paths_units_and_digest_mismatch(self):
         with self.assertRaises(ValueError):
@@ -583,6 +702,7 @@ class WitnessRun(unittest.TestCase):
 
         class Unit:
             key = "stub/unit"
+            calling_thread = "main"
 
             def lane(self, args):
                 return "3", 1
@@ -612,6 +732,7 @@ class WitnessRun(unittest.TestCase):
         self.assertEqual([sample["side"] for sample in samples], ["base", "tip"] * 5)
         self.assertTrue(all(sample["event"] == "sample" for sample in samples))
         self.assertTrue(all(sample["status"] == "accepted" for sample in samples))
+        self.assertTrue(all(row["calling_thread"] == "main" for row in (*samples, result)))
         self.assertEqual(result["base_ns"], [100] * 5)
         self.assertEqual(calls, [[Path("/launcher"), "witness"]] * 10)
 
@@ -629,8 +750,9 @@ class WitnessRun(unittest.TestCase):
         if locations is not None:
             argv.extend(["--locations", locations])
         with (patch.object(sys, "argv", list(map(str, argv))),
-              contextlib.redirect_stderr(io.StringIO())):
+              contextlib.redirect_stderr(io.StringIO()) as error):
             timed.main()
+        return error.getvalue()
 
     def test_dense_exact_units(self):
         self.units.write_text(DENSE_HEADER + "\n" + DENSE_INVERSE + "\n" + DENSE_M31)
@@ -705,30 +827,24 @@ class WitnessRun(unittest.TestCase):
                 dest.mkdir(parents=True)
                 for name in d37.Dense.binaries:
                     (dest / name).write_text(f"{side}-{alignment}")
-        (self.arms / "build.json").write_text(json.dumps(
-            dict(driver="dense", sha256=d37.fingerprints(self.arms, "dense"))))
+        build_record(self.arms, "dense")
 
     def test_dense_build_uses_cargo_artifacts(self):
         target = self.root / "target"
         target.mkdir()
-        artifacts = []
-        for name in d37.Dense.binaries:
-            path = target / f"{name}-hash"
+        paths = [target / f"{name}-0123456789abcdef" for name in d37.Dense.binaries]
+        for name, path in zip(d37.Dense.binaries, paths):
             path.write_text(name)
-            artifacts.append(json.dumps(dict(reason="compiler-artifact",
-                                             target=dict(name=name, kind=["bench"]),
-                                             executable=str(path))))
-        for messages, valid in ((artifacts[:1], False), (artifacts * 2, False), (artifacts, True)):
-            log = target / "build.log"
-            log.write_text("\n".join(messages))
-            if not valid:
-                with self.assertRaises(ValueError):
-                    build.bench_artifacts(log)
+        self.assertEqual(build.locate(d37.Dense, paths), dict(zip(d37.Dense.binaries, paths)))
+        for wrong in (paths[:1], paths * 2):
+            with self.assertRaisesRegex(ValueError, "one executable"):
+                build.locate(d37.Dense, wrong)
+
         def cargo(cmd, **kwargs):
             self.assertIn("--message-format=json-render-diagnostics", cmd)
             self.assertIn("parallel", cmd)
             self.assertEqual(cmd.count("--bench"), 2)
-            kwargs["stdout"].write(log.read_text())
+            return SimpleNamespace(stdout=cargo_messages(paths))
 
         with patch.object(subprocess, "run", cargo):
             for alignment in d37.ALIGNMENTS:
@@ -738,6 +854,281 @@ class WitnessRun(unittest.TestCase):
                         self.assertEqual((d37.arm_path(self.arms, side, alignment) / name).read_text(),
                                          name)
         self.assertEqual(len(d37.fingerprints(self.arms, "dense")), 8)
+
+    def test_an_arm_with_test_support_is_refused(self):
+        for driver, witness in d37.DRIVERS.items():
+            target = self.root / driver
+            target.mkdir()
+            paths = [target / name for name in witness.binaries]
+            for path in paths:
+                path.write_text("witness")
+            # One unit without the feature does not excuse another.
+            for crate, observing in (("gf2-core", dict(features=["test-support"])),
+                                     ("gf2-kernels-simd", dict(kernels=["test-support"]))):
+                messages = "\n".join((cargo_messages(paths), cargo_messages([], **observing)))
+                arms = target / crate
+                with (self.subTest(driver, crate=crate), patch.object(subprocess, "run") as invoke,
+                      self.assertRaisesRegex(timed_build.RefusedBuild,
+                                             f"{crate} was built with test-support")):
+                    invoke.return_value.stdout = messages
+                    build.build(arms, "base", self.root, target, 6, {}, driver)
+                self.assertFalse(any(d37.arm_path(arms, "base", 6).glob(witness.binaries[0])))
+
+    def test_only_recorded_readings_of_unchecked_arms_stay_usable(self):
+        driver = "elimination_perfstat"
+        self.units.write_text("rref 64 101")
+        for side in d37.SIDES:
+            for alignment in d37.ALIGNMENTS:
+                dest = d37.arm_path(self.arms, side, alignment)
+                dest.mkdir(parents=True)
+                (dest / driver).write_text("witness")
+        unit, = d37.units(self.units, driver)
+        faults = dict(verdict="within", unstable=False)
+        within = dict(verdict="within", relative=dict(short=0, padded=0), length="short")
+        by_key = {unit.key: dict(inputs={}, fixture=None, instructions=within,
+                                 fault_layouts=dict(short=faults, padded=faults))}
+        old = {d37.arm_name(side, alignment): [["rand", "test-support"]]
+               for side in d37.SIDES for alignment in d37.ALIGNMENTS}
+        reading = dict(ratio=1, undecided=False)
+        with (patch.object(d37.EliminationPerfstat, "check_modes"),
+              patch.object(count, "count_records", return_value=by_key),
+              patch.object(timed, "measure", return_value=reading) as measure):
+            build_record(self.arms, driver)
+            self.counts.mkdir()
+            header = dict(driver=driver, sha256=d37.fingerprints(self.arms, driver), reps=2,
+                          count_rule=d37.COUNT_RULE)
+            (self.counts / "run.jsonl").write_text(json.dumps(header) + "\n")
+            self.assertNotIn("warning", self.run_timed(driver))
+            log = self.results / "run.jsonl"
+            result, = json.loads((self.results / "timed.json").read_text()).values()
+            self.assertEqual(result["calling_thread"], "main")
+            self.assertEqual(result["calling_thread_reason"], NO_POOL)
+            self.assertEqual(result["gf2_core_features"],
+                             {name: [["bench-seed", "rand"]] for name in ARM_NAMES})
+            self.assertEqual(result["gf2_kernels_simd_features"], {name: [[]] for name in ARM_NAMES})
+            header, *rows = map(json.loads, log.read_text().splitlines())
+            self.assertEqual(header["gf2_core_features"][d37.arm_name("tip", 7)],
+                             [["bench-seed", "rand"]])
+            self.assertEqual(header["calling_thread"], "main")
+            # A journal from before both fields, on arms whose record has neither.
+            del header["calling_thread"]
+            for field in FEATURE_FIELDS:
+                del header[field]
+            log.write_text("\n".join(map(json.dumps, (header, *rows))) + "\n")
+            kernels = {name: [["test-support"]] for name in ARM_NAMES}
+            # The last record names gf2-core alone, as before the kernel crate was checked.
+            for changes in (dict(gf2_core_features={}), dict(gf2_core_features=old),
+                            dict(gf2_kernels_simd_features=kernels),
+                            dict(gf2_kernels_simd_features={})):
+                with self.subTest(changes=changes):
+                    build_record(self.arms, driver, **changes)
+                    fresh = self.root / "fresh"
+                    for name, run in (("counts", self.run_count), ("results", self.run_timed)):
+                        with (patch.object(self, name, fresh),
+                              self.assertRaises(timed_build.RefusedBuild)):
+                            run(driver)
+                        self.assertFalse(fresh.exists())
+            build_record(self.arms, driver)
+            forget_features(self.arms)
+            measured = measure.call_count
+            warning = self.run_timed(driver)
+            self.assertEqual(measure.call_count, measured)
+            result, = json.loads((self.results / "timed.json").read_text()).values()
+            for field in (*FEATURE_FIELDS, "calling_thread"):
+                self.assertEqual(result[field], "unrecorded")
+                self.assertIn(field, warning)
+            log.write_text("\n".join(map(json.dumps, (header, *rows[:-1]))) + "\n")
+            with self.assertRaises(timed_build.RefusedBuild):
+                self.run_timed(driver)
+            self.assertEqual(measure.call_count, measured)
+
+    def test_a_resumed_count_adds_nothing_from_unchecked_arms(self):
+        self.witnesses()
+        with self.gfpn_fault_witness(lambda *args: 10, []):
+            self.run_count()
+        log = self.counts / "run.jsonl"
+        header, one, many = map(json.loads, log.read_text().splitlines())
+        forget_features(self.arms, log)
+        complete = log.read_bytes()
+        unmeasured = dict(side_effect=AssertionError("measured"))
+        with (patch.object(count, "slope", **unmeasured),
+              patch.object(d37.GfpnCompare, "fixture", **unmeasured)):
+            self.run_count()
+            self.assertEqual(log.read_bytes(), complete)
+            unfinished = b"".join(complete.splitlines(keepends=True)[:-1])
+            log.write_bytes(unfinished)
+            with self.assertRaises(timed_build.RefusedBuild):
+                self.run_count()
+            self.assertEqual(log.read_bytes(), unfinished)
+            many.pop("fault_layouts")
+            for rep in many["repetitions"]:
+                del rep["layout"], rep["layout_tip"]
+            header = json.loads(complete.splitlines()[0])
+            log.write_text("".join(json.dumps(row) + "\n" for row in (header, one, many)))
+            partial = log.read_bytes()
+            with (contextlib.redirect_stderr(io.StringIO()),
+                  self.assertRaises(timed_build.RefusedBuild)):
+                self.run_count(d37.DEFAULT_DRIVER, "--fill-missing-faults")
+            self.assertEqual(log.read_bytes(), partial)
+
+    def test_a_resumed_preflight_probes_no_unchecked_arm(self):
+        self.dense_witnesses()
+        self.units.write_text(DENSE_M31.replace("core-set", "one-core"))
+        unit = d37.Dense.parse(DENSE_M31)
+
+        def describe(cmd, **kwargs):
+            return json.dumps(dict(calls=0, elapsed_ns=0, after_first_ns=0, inputs=unit.inputs,
+                                   timed_scope="operation", workers=int(kwargs["env"]["RAYON_NUM_THREADS"])))
+
+        with patch.object(subprocess, "check_output", describe):
+            self.run_count("dense", "--preflight-only")
+        log = self.counts / "preflight.jsonl"
+        forget_features(self.arms, log)
+        complete = log.read_bytes()
+        with patch.object(subprocess, "check_output", side_effect=AssertionError("probed")):
+            self.run_count("dense", "--preflight-only")
+            self.assertEqual(log.read_bytes(), complete)
+            recorded = complete.splitlines(keepends=True)[0]
+            log.write_bytes(recorded)
+            with self.assertRaises(timed_build.RefusedBuild):
+                self.run_count("dense", "--preflight-only")
+        self.assertEqual(log.read_bytes(), recorded)
+
+    def test_splits_of_unchecked_arms_are_not_resolved(self):
+        self.witnesses()
+        with self.gfpn_fault_witness(lambda *args: 10, []):
+            self.run_count()
+        forget_features(self.arms, self.counts / "run.jsonl")
+        build_record(self.arms, "gfpn-compare")
+        reading = dict(ratio=1, undecided=False)
+        with patch.object(timed, "measure", return_value=reading):
+            self.run_timed()
+        forget_features(self.arms, self.results / "run.jsonl")
+        # The timed header names the count log, which keeps its bytes here.
+        with patch.object(timed, "resolve_splits", side_effect=AssertionError("resolved")):
+            self.run_timed()
+            with self.assertRaises(timed_build.RefusedBuild):
+                self.run_timed(resolve=True)
+
+    def run_build(self, comparison, revision="0" * 40):
+        """d37_build.py with stand-in git, builds of one file per witness and `comparison`."""
+        script = self.root / "compare.py"
+        script.write_text("")
+        features = dict(gf2_core_features=[["bench-seed"]], gf2_kernels_simd_features=[[]])
+
+        def arm(arms, side, checkout, target, alignment, env, driver):
+            dest = d37.arm_path(arms, side, alignment)
+            dest.mkdir(parents=True)
+            for name in d37.DRIVERS[driver].binaries:
+                (dest / name).write_text(f"{side}-{alignment}")
+            return "flags", features
+
+        argv = ["build", "base", "tip", self.arms, "--asm-compare", script]
+        with (patch.object(sys, "argv", list(map(str, argv))),
+              contextlib.redirect_stderr(io.StringIO()),
+              patch.object(subprocess, "run"),
+              patch.object(subprocess, "check_output", return_value=revision + "\n"),
+              patch.object(build, "drop_test_support"),
+              patch.object(build, "build", arm),
+              patch.object(build, "compare", comparison)):
+            build.main()
+
+    def refused_comparison(self):
+        def refuse(*args):
+            raise subprocess.CalledProcessError(1, "compare")
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_build(refuse)
+        return json.loads((self.arms / "build.json").read_text())
+
+    def test_a_refused_comparison_is_completed_by_the_same_build_command(self):
+        record = self.refused_comparison()
+        self.assertEqual(record["sha256"], d37.fingerprints(self.arms))
+        self.assertEqual(set(record["gf2_kernels_simd_features"]), set(ARM_NAMES))
+        self.assertNotIn("comparison_status", record)
+        with self.assertRaisesRegex(ValueError, "no assembly comparison"):
+            self.run_count()
+        self.assertFalse(self.counts.exists())
+        # The stand-in build fails on an existing arm, so this builds nothing.
+        self.run_build(lambda *args: 1)
+        done = json.loads((self.arms / "build.json").read_text())
+        self.assertEqual(done, dict(record, comparison_status={"6": 1, "7": 1}))
+        with self.assertRaises(FileExistsError):
+            self.run_build(lambda *args: 1)
+
+    def test_a_refused_comparison_is_not_completed_for_other_arms(self):
+        self.refused_comparison()
+        recorded = (self.arms / "build.json").read_bytes()
+        compared = dict(side_effect=AssertionError("compared"))
+        binary = d37.arm_path(self.arms, "tip", 7) / d37.ARM
+        for revision, content in (("1" * 40, "tip-7"), ("0" * 40, "replacement")):
+            binary.write_text(content)
+            with self.subTest(content), patch.object(build, "compare_binary", **compared):
+                with self.assertRaises(SystemExit):
+                    self.run_build(build.compare, revision)
+            self.assertEqual((self.arms / "build.json").read_bytes(), recorded)
+        binary.write_text("tip-7")
+
+        def replace(*args):
+            binary.write_text("replacement")
+            return 0
+
+        with self.assertRaisesRegex(ValueError, "changed during the comparison"):
+            self.run_build(replace)
+        self.assertEqual((self.arms / "build.json").read_bytes(), recorded)
+
+    def test_each_driver_names_and_selects_the_calling_thread(self):
+        arm = Path("arm")
+        gfpn = d37.GfpnCompare.parse("field/op/n1 one-core")
+        dense = d37.Dense.parse(DENSE_M31)
+        self.assertEqual((gfpn.calling_thread, dense.calling_thread), ("pool-worker", "main"))
+        self.assertIn("--workers", gfpn.command(arm, "fx", "out", 1, 1))
+        self.assertNotIn("--from-pool", dense.command(arm, None, None, 1, 1))
+        main = gfpn._replace(calling_thread="main")
+        pool = dense._replace(calling_thread="pool-worker")
+        self.assertNotIn("--workers", main.command(arm, "fx", "out", 1, 1))
+        self.assertEqual(pool.command(arm, None, None, 1, 3)[:4],
+                         [arm / dense.harness, "--d37", "3", "--from-pool"])
+        for unit, other in ((gfpn, main), (dense, pool)):
+            self.assertEqual(unit.key, other.key)
+            self.assertEqual(other.twin.calling_thread, other.calling_thread)
+        reply = dict(cell="field/op/n1", workers=1, calls=1)
+        product = dict(calls=1, workers=1, inputs=dense.inputs, elapsed_ns=120, after_first_ns=0,
+                       timed_scope="operation")
+        for unit, sample in ((gfpn, reply), (main, reply), (dense, product), (pool, product)):
+            # A witness that does not report its thread follows its arguments.
+            unit.sample(json.dumps(sample), 1, 1)
+            for thread in ("main", "pool-worker"):
+                text = json.dumps(dict(sample, calling_thread=thread))
+                if thread == unit.calling_thread:
+                    unit.sample(text, 1, 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "unexpected witness output"):
+                        unit.sample(text, 1, 1)
+
+    def test_calling_thread_is_one_choice_per_run(self):
+        args = SimpleNamespace(driver="dense", calling_thread=None, units=[d37.Dense.parse(DENSE_M31)])
+        d37.choose_thread(args)
+        self.assertEqual(args.calling_thread, "main")
+        args.calling_thread = "pool-worker"
+        d37.choose_thread(args)
+        self.assertEqual([u.calling_thread for u in args.units], ["pool-worker"])
+        args = SimpleNamespace(driver="elimination_perfstat", calling_thread="pool-worker", units=[])
+        with self.assertRaisesRegex(ValueError, "no thread pool"):
+            d37.choose_thread(args)
+        # The timed pass takes its verdict inputs from a count of the same calls.
+        self.witnesses()
+        self.units.write_text("")
+        self.counts.mkdir()
+        (self.counts / "run.jsonl").write_text(json.dumps(dict(
+            driver="gfpn-compare", sha256=d37.fingerprints(self.arms), reps=2,
+            count_rule=d37.COUNT_RULE)) + "\n")
+        argv = ["timed", self.arms, self.units, self.results, "--counts", self.counts,
+                "--calling-thread", "main"]
+        with (patch.object(sys, "argv", list(map(str, argv))),
+              contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit)):
+            timed.main()
+        self.assertIn("counted from pool-worker", error.getvalue())
 
     def test_dense_inversion_rejects_tip_and_bad_baseline(self):
         self.dense_witnesses()
@@ -938,8 +1329,7 @@ class WitnessRun(unittest.TestCase):
                 arm = d37.arm_path(self.arms, side, alignment)
                 arm.mkdir(parents=True)
                 (arm / driver).write_text(side)
-        (self.arms / "build.json").write_text(json.dumps(
-            dict(driver=driver, sha256=d37.fingerprints(self.arms, driver))))
+        build_record(self.arms, driver)
         probes = []
 
         def witness(cmd, **kwargs):
@@ -971,11 +1361,11 @@ class WitnessRun(unittest.TestCase):
         for alignment in d37.ALIGNMENTS:
             for side in d37.SIDES:
                 with patch.object(subprocess, "run") as invoke:
+                    invoke.return_value.stdout = cargo_messages([example])
                     build.build(self.arms, side, self.root, target, alignment, {}, driver)
                 self.assertEqual(invoke.call_args.args[0][-4:],
                                  ["-p", "gf2-core", "--example", example.name])
-        (self.arms / "build.json").write_text(json.dumps(
-            dict(driver=driver, sha256=d37.fingerprints(self.arms, driver))))
+        build_record(self.arms, driver)
         def witness(cmd):
             exe, mode, n, k, *schedule = cmd
             self.assertEqual(exe.read_text(), "capable witness")
@@ -1014,6 +1404,10 @@ class WitnessRun(unittest.TestCase):
             self.run_timed(driver, dry=True)
         self.assertTrue(json.loads((self.results / "run.jsonl").read_text().splitlines()[0])["dry"])
         self.assertFalse((self.results / "timed.json").exists())
+        records = list(map(json.loads, (timed_result / "run.jsonl").read_text().splitlines()))[1:]
+        self.assertEqual({row.get("event") for row in records}, {"sample", None})
+        for row in records:
+            self.assertEqual((row["calling_thread"], row["calling_thread_reason"]), ("main", NO_POOL))
         self.assertEqual(json.loads((self.results / "timed-dry.json").read_text()),
                          json.loads((timed_result / "timed.json").read_text()))
         self.results = timed_result
@@ -1628,7 +2022,8 @@ def dense_release(source):
     cell whose operands share one field handle.
     """
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
-                else build.bench_artifacts(source))
+                else build.locate(d37.Dense, timed_build.artifacts(
+                    source.read_text().splitlines())[0]))
     dense, gemm = (binaries[name] for name in d37.Dense.binaries)
     env = dict(os.environ, RAYON_NUM_THREADS="1")
     test = unittest.TestCase()
@@ -1651,10 +2046,12 @@ def dense_release(source):
                 "fieldmatrix_gemm\t--test ^gemm_rect/Gf2m4_0x13/Gf2m4_0x13/64x64x64$\t"
                 "Gf2mByte Gf2m4_0x13\t13428542715040001011\t12207273274375569134\tone-core\tsquare",
                 *rows):
-        unit = d37.Dense.parse(row)
-        for calls in ("describe", 0, 3):
-            output = run(binaries[unit.harness], "--d37", str(calls), *unit.arguments.split())
-            unit.sample(output, 1, calls)
+        for thread in d37.CALLING_THREADS:
+            unit = d37.Dense.parse(row)._replace(calling_thread=thread)
+            for calls in ("describe", 0, 3):
+                arguments = unit.command(source, None, None, 1, calls)[1:]
+                output = run(binaries[unit.harness], *arguments)
+                unit.sample(output, 1, calls)
     wrong = set()
     for operation in TRTRI_OPERATIONS:
         for field in TRTRI_FIELDS:
@@ -1682,6 +2079,8 @@ def dense_release(source):
             return run(dense, "--d37", "result", "--dense-cell", *cell.split())
         output = result(cell)
         test.assertTrue(any(map(int, output.split())), cell)
+        test.assertEqual(output, run(dense, "--d37", "result", "--from-pool", "--dense-cell",
+                                     *cell.split()), cell)
         if "-pair" in cell:
             test.assertEqual(output, result(cell.replace("-pair", "")), cell)
         digests[cell] = None if cell in wrong else hashlib.sha256(output.encode()).hexdigest()[:16]

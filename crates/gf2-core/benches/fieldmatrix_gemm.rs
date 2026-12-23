@@ -660,7 +660,11 @@ fn bit_square(args: &[String]) -> Option<ExitCode> {
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1);
+    d37::run_witness(run)
+}
+
+fn run(args: Vec<String>) -> ExitCode {
+    let mut args = args.into_iter();
     match args.next().as_deref() {
         Some("--bit-square") => {
             return bit_square(&args.collect::<Vec<_>>()).unwrap_or(ExitCode::from(2));

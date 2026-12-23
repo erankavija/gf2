@@ -11,6 +11,7 @@
 //! with status 4 if the result is wrong.
 //! `--d37 list` prints the operation and field of every kind of guard cell, and
 //! `--d37 result` in place of a call count prints the result of one call.
+//! `--from-pool` after the call count makes the calls from a pool worker.
 //! In a `runtime-…-pair` cell the second operand belongs to a separately
 //! constructed equal field.
 
@@ -1201,7 +1202,10 @@ fn usage() -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    d37::run_witness(run)
+}
+
+fn run(args: Vec<String>) -> ExitCode {
     if args.is_empty() || args == ["--test"] || args == ["--bench"] {
         return ExitCode::SUCCESS;
     }

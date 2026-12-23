@@ -26,6 +26,7 @@ EVENT_FIELDS = {
     "unit": {"event", "unit"},
     "reuse": {"event", "cell", "budget", "identity"},
 }
+OPTIONAL_FIELDS = {"run": {"units_sha256", "gf2_core_features"}}
 UNIT_FIELDS = {
     "cell", "budget", "identity", "checks", "samples", "medians_ns",
     "denominator_arm", "denominator_kind", "ratio", "failure", "complete",
@@ -91,7 +92,7 @@ def load(path: Path, cells: dict[str, str], budgets: list[str]):
     labels, hosts, campaigns, groups = set(), set(), set(), {}
     for record in read_log(path):
         event = record.get("event") if isinstance(record, dict) else None
-        if event not in EVENT_FIELDS or set(record) != EVENT_FIELDS[event]:
+        if event not in EVENT_FIELDS or set(record) - OPTIONAL_FIELDS.get(event, set()) != EVENT_FIELDS[event]:
             raise RenderError(f"{path}: unsupported record {canonical(record)[:160]}")
         if event == "run":
             labels.add(record["snapshot"])

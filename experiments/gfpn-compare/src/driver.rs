@@ -368,6 +368,10 @@ enum Event {
         /// SHA-256 of the `--units` file; absent when the run selects the whole grid.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         units_sha256: Option<Sha256Digest>,
+        /// Distinct feature lists of the gf2-core units in the timed arm's build.
+        /// Absent from the records of drivers that did not check them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gf2_core_features: Option<Vec<Vec<String>>>,
     },
     Check {
         cell: Cell,
@@ -1635,6 +1639,52 @@ impl Engine<'_> {
     }
 }
 
+/// What `experiments/common/timed_build.py` records beside an executable whose
+/// build it accepted.
+#[derive(Deserialize)]
+struct AcceptedBuild {
+    sha256: Sha256Digest,
+    gf2_core_features: Vec<Vec<String>>,
+    /// Absent from a record whose build did not check the kernel crate.
+    gf2_kernels_simd_features: Option<Vec<Vec<String>>>,
+}
+
+/// Returns the gf2-core features of the timed arm's build. Refuses an arm of
+/// digest `sha256` without a matching record, one whose record lacks the kernel
+/// features and one that carries `test-support` of gf2-core, whose observation
+/// stores the timed calls would run, or of gf2-kernels-simd.
+fn timed_features(arm: &Path, sha256: &Sha256Digest) -> Result<Vec<Vec<String>>> {
+    let mut path = arm.as_os_str().to_owned();
+    path.push(".build.json");
+    let refused = |reason: String| {
+        format!(
+            "refusing to time {}: {reason}; rebuild with run.sh build",
+            arm.display()
+        )
+    };
+    let bytes = fs::read(&path).map_err(|error| refused(format!("no build record: {error}")))?;
+    let build: AcceptedBuild = serde_json::from_slice(&bytes)?;
+    if build.sha256 != *sha256 {
+        return Err(refused("it changed after its checked build".into()).into());
+    }
+    let Some(kernels) = &build.gf2_kernels_simd_features else {
+        return Err(refused("its record states no gf2-kernels-simd features".into()).into());
+    };
+    for (name, units) in [
+        ("gf2-core", &build.gf2_core_features),
+        ("gf2-kernels-simd", kernels),
+    ] {
+        if units
+            .iter()
+            .flatten()
+            .any(|feature| feature == "test-support")
+        {
+            return Err(refused(format!("{name} was built with test-support")).into());
+        }
+    }
+    Ok(build.gf2_core_features)
+}
+
 struct Request {
     mode: Mode,
     grid: Grid,
@@ -1918,6 +1968,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         master_seed: run.identity.seed,
         host: run.identity.host.clone(),
     };
+    let gf2_core_features = timed_features(&gf2, &identity.gf2_sha256)?;
     let campaign = match std::env::var_os("GF2_GFPN_COMPARE_OUT") {
         Some(path) => PathBuf::from(path),
         None => {
@@ -1947,6 +1998,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         identity: identity.clone(),
         configuration,
         units_sha256,
+        gf2_core_features: Some(gf2_core_features),
     })?;
     let workspace = campaign.join("work");
     fs::create_dir_all(&workspace)?;

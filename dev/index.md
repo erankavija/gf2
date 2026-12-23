@@ -236,10 +236,21 @@ python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU [--
 python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS [--resolve-splits] [--locations JSON]
 ```
 
-- `dev/scripts/d37_build.py` builds both arms from one private checkout and
-  one target directory at `align-all-functions` 6 and 7, and runs the external
-  assembly comparison on those binaries. Its build record holds the revisions,
-  flags, digests and the comparison script's path and SHA-256 (D-58).
+- `dev/scripts/d37_build.py` builds both arms from one private checkout and one
+  target directory at `align-all-functions` 6 and 7, and runs the external
+  assembly comparison on those binaries. Every arm links gf2-core and
+  gf2-kernels-simd without `test-support`: on both revisions the tool replaces
+  that feature by `bench-seed` in the manifests of `gf2-core` and `gfpn-compare`
+  and, where the revision lacks `bench-seed`, adds the feature and gates the
+  input generator with it. A build in which Cargo still resolves `test-support`
+  for a unit of either crate is refused. The build record holds the revisions,
+  flags, digests, resolved features of both crates for each arm and the
+  comparison script's path and SHA-256 (D-58). It is written before the
+  comparison and gains `comparison_status` after it; the count and timed passes
+  refuse arms whose record lacks that member. The same build command on such a
+  directory builds nothing: it checks the driver, revisions, inputs and witness
+  digests against the record, runs only the comparison and records the script
+  then given.
 - `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
   With `--paired-callgrind PAIRS`, a baseline null spread above the D-37
   bound marks the instruction count `noisy` and requires native timing.
@@ -337,15 +348,30 @@ measured pairs and their exec records to the count log. A
 non-dense timed pass can resume from an append-only count log and reuse its
 recorded timings when the selection grows.
 
+`--calling-thread main|pool-worker` selects the thread that makes the measured
+calls of a count or timed run. The dense witnesses call from the main thread by
+default and take `--from-pool` for a pool worker. `gfpn-compare` calls from a
+worker of the pool that `--workers` builds by default and, without `--workers`,
+from the main thread. `elimination_perfstat` links no thread pool and calls from
+the main thread only. Unit names are the same in both contexts, so each context
+has its own count and timed directories. Every timed sample and reading states
+its `calling_thread`, and those of `elimination_perfstat` give the reason in
+`calling_thread_reason`; a log without the field used the driver's default.
+
 Every output directory lies outside the tracked tree, and each run log opens
-with the arm digests, configuration and host. The self-test runs by hand with
-`python3 dev/scripts/d37_test.py`. Check the release witnesses with
-`python3 dev/scripts/d37_test.py --dense-release SOURCE [SOURCE]`. Supply a
-retained dense arm's alignment directory or the Cargo JSON log of a focused
-release build. The check digests the result of every kind of
-`fieldmatrix_dense` guard cell and fails if two sources differ. It tolerates
-wrong results only from the triangular inverses of a base arm built at
-`FAULTY_INVERSE_BASE`, the revision the script names.
+with the arm digests, resolved gf2-core and gf2-kernels-simd features, calling
+thread, configuration and host. The tools make no new count, profile or timed
+reading on arms whose build record lacks either crate's features or states
+`test-support`. An existing log on such arms can be decided again from its
+recorded evidence; the timed results state `unrecorded` for the features or
+calling thread its header lacks, with a warning. The self-test runs by hand with
+`python3 dev/scripts/d37_test.py`. Check the release witnesses with `python3
+dev/scripts/d37_test.py --dense-release SOURCE [SOURCE]`. Supply a retained
+dense arm's alignment directory or the Cargo JSON log of a focused release
+build. The check digests the result of every kind of `fieldmatrix_dense` guard
+cell and fails if two sources differ. It tolerates wrong results only from the
+triangular inverses of a base arm built at `FAULTY_INVERSE_BASE`, the revision
+the script names.
 
 The timed pass appends sample timestamps to the run log.
 

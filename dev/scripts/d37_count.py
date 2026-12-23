@@ -480,6 +480,7 @@ def preflight(args):
     for unit in probes:
         if unit.key in ready:
             continue
+        d37.check_features(args.arms)
         cpus, workers = unit.lane(args)
         env = dict(os.environ, LC_ALL="C", RAYON_NUM_THREADS=str(workers))
         inverse = unit.inputs["selector"] == "invert"
@@ -524,6 +525,7 @@ def main():
             or args.cpu < 0):
         cli.error("need at least two repetitions and pairs and a valid CPU")
     args.units = d37.units(args.units, args.driver)
+    d37.choose_thread(args)
     configuration = dict(d37.DRIVERS[args.driver].count_config)
     if args.fill_missing_faults and (args.driver == "dense" or args.preflight_only
                                     or not (args.out / "run.jsonl").is_file()):
@@ -582,6 +584,7 @@ def fill_missing_faults(args, log, done):
         fx = args.out / record["fixture"] if record["fixture"] else None
         if fx and d37.fixture_record(unit, fx) != record["inputs"]:
             raise ValueError(f"{unit.key}: fixture changed since count")
+        d37.check_features(args.arms)
         with tempfile.TemporaryDirectory(dir=args.out) as temp:
             readings = repetitions(args, unit, fx, Path(temp), False, missing_padded=missing,
                                    retained=rows)
@@ -603,6 +606,7 @@ def run_units(args, log, done):
         for unit in (requested.twin, requested):
             if unit.key in done:
                 continue
+            d37.check_features(args.arms)
             twin = done.get(unit.twin.key)
             with tempfile.TemporaryDirectory(dir=args.out) as temp:
                 out = Path(temp)

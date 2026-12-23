@@ -66,7 +66,7 @@ case "$part" in
     exit 0
     ;;
   build)
-    cargo build --release -p gfpn-compare --example gf256-gap-probe
+    cargo build --release -p gfpn-compare --features test-support --example gf256-gap-probe
     exit 0
     ;;
 esac

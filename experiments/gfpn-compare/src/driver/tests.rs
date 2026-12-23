@@ -1452,6 +1452,7 @@ fn write_minimum_log(
         identity: identity.clone(),
         configuration: serde_json::Value::Null,
         units_sha256: None,
+        gf2_core_features: None,
     })
     .unwrap();
     for &(budget, medians) in units {
