@@ -1103,7 +1103,7 @@ impl<F: FiniteField> BerlekampMassey<F> {
                 .inv()
                 .expect("berlekamp_massey: b_scalar must be invertible");
         let lengthen = 2 * self.ell <= n;
-        let previous = lengthen.then(|| self.c.clone());
+        let previous = lengthen.then(|| clone_slice(&self.c, 0));
         let need = self.m + self.b.len();
         if self.c.len() < need {
             self.c.resize(need, self.zero.clone());

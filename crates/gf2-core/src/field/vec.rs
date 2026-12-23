@@ -63,9 +63,10 @@ impl<F: FiniteField> Clone for FieldVec<F> {
 /// Clones `source` into a vector with room for at least `capacity` elements.
 ///
 /// The standard library's `to_vec` and `Vec::clone` copy in bulk only when the
-/// derived `Clone` of the element is known to be trivial, which no type with a
-/// type parameter is, [`Fp`](crate::gfp::Fp) included. Cloning into an
-/// allocation that already fits compiles to one bulk copy for those too.
+/// `Clone` of the element is known to be trivial. With Rust 1.95.0 and 1.100.1,
+/// a derived `Clone` on a type with a type parameter, such as
+/// [`Fp`](crate::gfp::Fp), is not. Cloning into an allocation that already fits
+/// compiles to one bulk copy for such a type with both.
 #[inline]
 pub(crate) fn clone_slice<T: Clone>(source: &[T], capacity: usize) -> Vec<T> {
     let mut copy = Vec::with_capacity(capacity.max(source.len()));
