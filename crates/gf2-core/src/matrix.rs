@@ -197,7 +197,7 @@ fn structural_macro_tile_blocks(caches: crate::compute::HostCaches) -> usize {
 /// `&a * &b` is the M4RM product, by the selection `CpuBackend::matmul` also
 /// makes. With the `parallel` feature it splits the output into row strips on
 /// the current Rayon pool, at most one per worker and as many as cover their own
-/// table builds, when the work handed over exceeds a modelled cost of waking the
+/// table builds, when the work handed over exceeds a modelled cost of using the
 /// pool. That cost grows with the pool and is higher for a caller outside it, so
 /// a small product runs on the calling thread, as every product does with one
 /// worker. [`crate::alg::m4rm::multiply`] always runs on the calling thread.

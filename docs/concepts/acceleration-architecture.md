@@ -254,10 +254,11 @@ the caller exceeds the cost of the hand-over:
 $$W \cdot \frac{n - 1}{n} > h \cdot \text{workers} \cdot \text{L1d}$$
 
 $W$ is the output rows times the tables times the cache lines of an output
-row, in bytes. The right side is a model of waking the pool, one L1 data cache
-of reads per worker and hand-over. A caller on a worker of the current pool
-pays one hand-over, $h = 1$. A caller outside the pool sleeps and is woken
-again, $h = 2$. The cost grows with the pool, so a small product can run in
+row, in bytes. The right side is a model of using the pool, one L1 data cache of
+reads per worker for each hand-over the call pays before it gains. A caller on
+a worker of the current pool pays for waking the workers and for waiting for the
+last strip, $h = 2$. A caller outside the pool also pays for its own wake-up,
+$h = 3$. The cost grows with the pool, so a small product can run in
 parallel on a small pool and serially on a larger one.
 
 The `m4rm.parallel_min_worker_bytes` selector replaces the strip minimum and

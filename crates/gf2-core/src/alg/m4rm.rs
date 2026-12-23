@@ -291,12 +291,13 @@ impl Caller {
         }
     }
 
-    /// Hand-overs a split product pays: one wakes the workers, and a second
-    /// wakes a caller that sleeps outside the pool.
+    /// Hand-overs a split product pays before it gains, as the cost model counts
+    /// them: waking the workers and waiting for the last strip, and outside the
+    /// pool also the caller's own wake-up.
     fn hand_overs(self) -> u128 {
         match self {
-            Self::PoolWorker => 1,
-            Self::OutsidePool => 2,
+            Self::PoolWorker => 2,
+            Self::OutsidePool => 3,
         }
     }
 }
@@ -314,7 +315,7 @@ impl Caller {
 /// The product takes those strips if the lookup work that leaves the caller
 /// exceeds the hand-over, `W * (n - 1) / n > h * workers * L1d`. `W` is one read
 /// of an output row's cache lines per row and table. The right side is a model
-/// of the cost of waking the pool: one L1d of reads per worker for each of the
+/// of the cost of using the pool: one L1d of reads per worker for each of the
 /// `h` hand-overs the call pays, see [`Caller::hand_overs`]. It grows with the
 /// pool, so a small product can be parallel on a small pool and serial on a
 /// larger one.
@@ -741,11 +742,11 @@ pub(crate) mod tests {
         let pools = [1, 2, 4, 6, 12, 24];
         for (shape, on_worker, outside) in [
             ((128, 8, 64), [1; 6], [1; 6]),
-            ((512, 8, 128), [1, 2, 4, 6, 1, 1], [1; 6]),
-            ((1024, 8, 64), [1, 2, 4, 6, 12, 1], [1, 2, 4, 6, 1, 1]),
-            ((2048, 8, 64), [1, 2, 4, 6, 12, 24], [1, 2, 4, 6, 12, 1]),
+            ((512, 8, 128), [1; 6], [1; 6]),
+            ((1024, 8, 64), [1, 2, 4, 6, 1, 1], [1, 2, 1, 1, 1, 1]),
+            ((2048, 8, 64), [1, 2, 4, 6, 12, 1], [1, 2, 4, 6, 1, 1]),
             // Four passes over 64 rows cover 16 tables of 16 entries.
-            ((512, 64, 128), [1, 2, 4, 6, 8, 1], [1, 2, 4, 6, 1, 1]),
+            ((512, 64, 128), [1, 2, 4, 6, 1, 1], [1, 2, 1, 1, 1, 1]),
             ((4096, 256, 256), [1, 2, 4, 6, 12, 17], [1, 2, 4, 6, 12, 17]),
         ] {
             for (caller, expected) in CALLERS.into_iter().zip([on_worker, outside]) {
@@ -759,13 +760,14 @@ pub(crate) mod tests {
 
     /// The gate is strict and exact. Each row looks up 16 tables in one cache
     /// line, 1 KiB, and one of two strips leaves the caller, so 128 rows move
-    /// the two L1ds that one hand-over to a pool of two costs.
+    /// the two L1ds that each hand-over to a pool of two costs. A worker pays two
+    /// hand-overs and an outside caller three.
     #[cfg(feature = "parallel")]
     #[test]
     fn products_split_only_above_the_hand_over_of_their_caller() {
         use std::num::NonZeroUsize;
         let m4rm = M4rmSelectors::try_new(Some(4), Some(4), Some(64)).unwrap();
-        for (caller, limit) in CALLERS.into_iter().zip([128, 256]) {
+        for (caller, limit) in CALLERS.into_iter().zip([256, 384]) {
             let strips = |m4rm: &M4rmSelectors, rows| {
                 strips_on(GEOMETRIES[0], m4rm, (rows, 64, 128), 2, caller)
             };
@@ -1072,7 +1074,7 @@ pub(crate) mod tests {
         };
         let workers = rayon::current_num_threads();
         let mut routes = std::collections::BTreeSet::new();
-        for rows in (1..=32).map(|step| step * 8 * workers) {
+        for rows in (1..=48).map(|step| step * 8 * workers) {
             let a = BitMatrix::random_seeded(rows, 64, 653);
             let b = BitMatrix::random_seeded(64, 128, 654);
             let serial = multiply(&a, &b);
