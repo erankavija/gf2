@@ -1943,11 +1943,10 @@ mod tests {
         }
     }
 
+    type Run = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>);
+
     /// The solves and products, each with whether it reads the upper triangle.
-    const RUNS: [(
-        bool,
-        fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>),
-    ); 4] = [
+    const RUNS: [(bool, Run); 4] = [
         (true, trsm_upper),
         (true, trmm_upper),
         (false, trsm_lower),
