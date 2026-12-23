@@ -25,6 +25,12 @@ pub(super) trait ByteCarrier: PackedResidue {
         true
     }
 
+    /// [`in_field`](Self::in_field) of every entry of `row`.
+    #[inline]
+    fn row_in_field(w: Self::Witness<'_>, row: &[Self]) -> bool {
+        row.iter().all(|v| v.in_field(w))
+    }
+
     fn append_row(w: Self::Witness<'_>, row: &[Self], packed: &mut Vec<u8>) -> bool {
         let mut in_field = true;
         packed.extend(row.iter().map(|v| {
@@ -271,16 +277,16 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     storage.resize(width * pitch + strip, 0);
     let skip = (storage.as_ptr().align_offset(strip) + strip / 2) % strip;
     let panel = &mut storage[skip..skip + width * pitch];
-    let mut in_field = true;
     for (i, row) in matrix.chunks_exact(stride).take(m).enumerate() {
-        for (column, v) in panel.chunks_exact_mut(pitch).zip(&row[cols.clone()]) {
-            in_field &= v.in_field(w);
+        let row = &row[cols.clone()];
+        // Apart from the copy, whose loop then unrolls.
+        if !F::row_in_field(w, row) {
+            scratch.panel = storage;
+            return None;
+        }
+        for (column, v) in panel.chunks_exact_mut(pitch).zip(row) {
             column[i] = v.byte();
         }
-    }
-    if !in_field {
-        scratch.panel = storage;
-        return None;
     }
     let small;
     let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {

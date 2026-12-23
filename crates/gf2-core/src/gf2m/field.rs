@@ -1479,10 +1479,16 @@ impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
         w.interchangeable(self)
     }
 
-    /// Compares the handles in blocks ahead of the bytes.
+    /// Settles a row on the handle of `w` by comparing handles in blocks.
+    #[inline]
+    fn row_in_field(w: &Self, row: &[Self]) -> bool {
+        one_handle(w, row) || row.iter().all(|v| v.in_field(w))
+    }
+
+    /// Compares the handles apart from copying the bytes.
     fn append_row(w: &Self, row: &[Self], packed: &mut Vec<u8>) -> bool {
         packed.extend(row.iter().map(Self::byte));
-        one_handle(w, row) || row.iter().all(|v| v.in_field(w))
+        Self::row_in_field(w, row)
     }
 }
 
