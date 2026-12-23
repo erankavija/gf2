@@ -5454,6 +5454,18 @@ mod tests {
             }
         }
 
+        fn assert_panics_as_scalar_arithmetic(at: &str, run: impl FnOnce() -> Vec<Matrix>) {
+            let panic = catch_unwind(AssertUnwindSafe(run)).expect_err(at);
+            let text = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap();
+            let scalar =
+                ["add", "multiply"].map(|op| format!("Cannot {op} elements from different fields"));
+            assert!(scalar.iter().any(|s| s == text), "{at}: {text}");
+        }
+
         #[test]
         fn a_foreign_entry_panics_as_scalar_arithmetic_does() {
             for (degree, modulus, other) in FIELDS {
@@ -5467,18 +5479,165 @@ mod tests {
                                 let mut mixed = a.clone();
                                 mixed.set(i, j, foreign.element(a.get(i, j).value()));
                                 let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
-                                let panic =
-                                    catch_unwind(AssertUnwindSafe(|| run(&mixed))).expect_err(&at);
-                                let text = panic
-                                    .downcast_ref::<String>()
-                                    .map(String::as_str)
-                                    .or_else(|| panic.downcast_ref::<&str>().copied())
-                                    .unwrap();
-                                let scalar = ["add", "multiply"].map(|op| {
-                                    format!("Cannot {op} elements from different fields")
-                                });
-                                assert!(scalar.iter().any(|s| s == text), "{at}: {text}");
+                                assert_panics_as_scalar_arithmetic(&at, || run(&mixed));
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        type Solve = fn(&Matrix, &Matrix) -> Vec<Matrix>;
+
+        fn column(b: &Matrix) -> FieldVec<Gf2mElement> {
+            b.as_data_slice()
+                .iter()
+                .step_by(b.cols())
+                .cloned()
+                .collect()
+        }
+
+        fn as_matrix(x: FieldVec<Gf2mElement>) -> Matrix {
+            FieldMatrix::from_raw_parts(x.len(), 1, x)
+        }
+
+        type HeldSolve<'a> = (&'a str, bool, &'a dyn Fn(&Matrix) -> Matrix);
+
+        /// The flag tells whether the solver reads the right-hand side beyond
+        /// its first column; `None`, that it takes none.
+        const SOLVES: [(&str, Option<bool>, Solve); 4] = [
+            ("inv", None, |a, _| vec![a.inv().unwrap()]),
+            ("det", None, |a, _| vec![FieldMatrix::new(1, 1, a.det())]),
+            ("solve", Some(false), |a, b| {
+                vec![as_matrix(a.solve(&column(b)).unwrap())]
+            }),
+            ("solve_batch", Some(true), |a, b| {
+                vec![a.solve_batch(b).unwrap()]
+            }),
+        ];
+
+        /// Orders on both sides of the blocked inverse, and one wider than a
+        /// panel; the right-hand sides end in a partial block.
+        const SYSTEMS: [(usize, usize); 3] = [(9, 5), (33, 11), (130, 3)];
+
+        fn system(own: &Gf2mField, n: usize, k: usize) -> (Matrix, Matrix) {
+            let both = dense(own, n + k, n);
+            let b = dense(own, n + 1, k);
+            (
+                both.submat(..n, ..).to_owned(),
+                b.submat(1.., ..).to_owned(),
+            )
+        }
+
+        /// The systems with one entry of the matrix or the right-hand side
+        /// replaced by its value over `other`.
+        fn mixed_systems(
+            (a, b): &(Matrix, Matrix),
+            uses: Option<bool>,
+            other: &Gf2mField,
+        ) -> Vec<(Matrix, Matrix)> {
+            let plant = |x: &Matrix, (i, j)| {
+                let mut x = x.clone();
+                x.set(i, j, other.element(x.get(i, j).value()));
+                x
+            };
+            let (n, k) = b.shape();
+            let mut out: Vec<_> = positions(n, n).map(|at| (plant(a, at), b.clone())).into();
+            if let Some(batch) = uses {
+                let last = if batch { k } else { 1 };
+                out.extend(
+                    [(0, 0), (n / 2, last - 1), (n - 1, 0), (n - 1, last - 1)]
+                        .map(|at| (a.clone(), plant(b, at))),
+                );
+            }
+            out
+        }
+
+        #[test]
+        fn solvers_take_the_strictest_policy_of_matrix_and_right_hand_side() {
+            for (degree, modulus, _) in FIELDS {
+                for (own, other) in [
+                    (Ordinary, Prohibit),
+                    (Prepare, Prohibit),
+                    (Prepare, Prepare),
+                ] {
+                    let decided = own.meet(other);
+                    let own = field(degree, modulus, own);
+                    own.one().prepare_resources();
+                    let other = field(degree, modulus, other);
+                    for (n, k) in SYSTEMS {
+                        let (a, b) = system(&own, n, k);
+                        for (name, uses, solve) in SOLVES {
+                            let expected = solve(&a, &b);
+                            let mixed = mixed_systems(&(a.clone(), b.clone()), uses, &other);
+                            for (case, (a, b)) in mixed.iter().enumerate() {
+                                let at = format!("{name}, degree {degree}, {n}x{k}, case {case}");
+                                take_table_observations();
+                                let result = solve(a, b);
+                                if decided == Prohibit {
+                                    assert_eq!(
+                                        take_table_observations(),
+                                        Default::default(),
+                                        "{at}"
+                                    );
+                                }
+                                assert_eq!(result, expected, "{at}");
+                                let policy = |v: &Gf2mElement| v.resource_policy() == decided;
+                                assert!(result[0].as_data_slice().iter().all(policy), "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn solvers_panic_on_a_foreign_entry_of_either_operand() {
+            for (degree, modulus, other) in FIELDS {
+                let own = field(degree, modulus, Ordinary);
+                for policy in [Prohibit, Ordinary] {
+                    let foreign = field(degree, other, policy);
+                    for (n, k) in SYSTEMS {
+                        let operands = system(&own, n, k);
+                        for (name, uses, solve) in SOLVES {
+                            for (case, (a, b)) in
+                                mixed_systems(&operands, uses, &foreign).iter().enumerate()
+                            {
+                                let at = format!("{name}, degree {degree}, {n}x{k}, case {case}");
+                                assert_panics_as_scalar_arithmetic(&at, || solve(a, b));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn held_factors_take_a_stricter_right_hand_side() {
+            for (degree, modulus, _) in FIELDS {
+                let own = field(degree, modulus, Prepare);
+                own.one().prepare_resources();
+                let strict = field(degree, modulus, Prohibit);
+                for (n, k) in SYSTEMS {
+                    let (a, b) = system(&own, n, k);
+                    let held = a.clone().ple();
+                    let runs: [HeldSolve; 2] = [
+                        ("solve", false, &|b| {
+                            as_matrix(held.solve(&column(b)).unwrap())
+                        }),
+                        ("solve_batch", true, &|b| held.solve_batch(b).unwrap()),
+                    ];
+                    for (name, batch, solve) in runs {
+                        let expected = solve(&b);
+                        let mixed = mixed_systems(&(a.clone(), b.clone()), Some(batch), &strict);
+                        for (case, (_, b)) in mixed.iter().enumerate().skip(6) {
+                            let at = format!("{name}, degree {degree}, {n}x{k}, case {case}");
+                            take_table_observations();
+                            let result = solve(b);
+                            assert_eq!(take_table_observations(), Default::default(), "{at}");
+                            assert_eq!(result, expected, "{at}");
+                            let strict = |v: &Gf2mElement| v.resource_policy() == Prohibit;
+                            assert!(result.as_data_slice().iter().all(strict), "{at}");
                         }
                     }
                 }
