@@ -1680,6 +1680,7 @@
       "gfq32"
     ],
     "denominator": "native",
+    "budgets": ["core-set"],
     "rules": [
       {"rule": "operations", "allowed": ["sparse-matvec", "sparse-matmat"]},
       {"rule": "field-tables", "max_order": 65536, "bytes_per_entry": 12, "max_bytes": 1073741824}

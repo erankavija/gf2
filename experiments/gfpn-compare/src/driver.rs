@@ -72,6 +72,9 @@ struct ArmConfig {
     denominator: DenominatorKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pairs: Option<Vec<String>>,
+    // Applies to both grids; omission selects every budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    budgets: Option<Vec<Budget>>,
     // Draw and verify only. Timing uses the client's eligibility replies.
     #[serde(default, skip_serializing)]
     rules: Vec<ArmRule>,
@@ -617,6 +620,7 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
             || !names.insert(arm.name.clone())
             || arm.command.is_empty()
             || arm.denominator == DenominatorKind::None
+            || arm.budgets.as_ref().is_some_and(Vec::is_empty)
         {
             return Err("invalid or duplicate arm configuration".into());
         }
@@ -715,12 +719,16 @@ fn variants(
         };
         for (index, worker) in workers.into_iter().enumerate() {
             let id = &identity.references[&arm.name];
-            let unavailable = if frozen
+            let outside_budgets = arm
+                .budgets
+                .as_ref()
+                .is_some_and(|budgets| !budgets.contains(&budget));
+            let outside_pairs = frozen
                 && arm
                     .pairs
                     .as_ref()
-                    .is_some_and(|pairs| !pairs.contains(&pair))
-            {
+                    .is_some_and(|pairs| !pairs.contains(&pair));
+            let unavailable = if outside_budgets || outside_pairs {
                 Some("not-selected".into())
             } else if id.executable.sha256.is_none() {
                 Some("absent".into())

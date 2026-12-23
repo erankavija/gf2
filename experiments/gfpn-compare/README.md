@@ -488,7 +488,7 @@ and, for GEMM, the algorithm and base-product count from `panel_route`.
 ## Reference arm protocol
 
 [`arms.json`](arms.json) is the authoritative JSON array of reference configurations.
-Each object has exactly these members:
+Each object has only these members:
 
 | Member | Meaning |
 |---|---|
@@ -496,11 +496,13 @@ Each object has exactly these members:
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
 | `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on in the frozen grid. Omission selects every pair and an empty array selects none. |
+| `budgets` | Optional nonempty array of `one-core` and `core-set`, the budgets the arm runs in on both grids. Omission selects both. |
+| `rules` | Optional capability rules that `draw` and `verify` apply before launching a client. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;
 a bare executable name resolves through `PATH`. Missing executables are logged
-`ineligible` with reason `absent`; pairs outside an arm's selection are logged
+`ineligible` with reason `absent`; pairs and budgets outside an arm's selection are logged
 `ineligible` with reason `not-selected`. Worker variants are derived by the driver,
 never separate configuration entries.
 
@@ -892,7 +894,10 @@ They serve `sparse-matvec` and `sparse-matmat`; LinBox's sparse-times-sparse
 it is threaded or not.
 
 Like every reference, each arm runs with one worker and with the set size under
-`core-set`, and with one worker under `one-core`. The worker count is the size of the
+`core-set`, and with one worker under `one-core`. The exception is
+`fflas-sparse-parallel-gfq32-system`, which `budgets` limits to `core-set`: on one
+thread it runs the row loops of `fflas-sparse-gfq32-system` over the same CSR arrays,
+and that arm serves the same cells. The worker count is the size of the
 OpenMP team, with dynamic teams off. OpenBLAS keeps one thread, so the two
 levels do not multiply, and the client checks both counts. The main thread makes the
 timed call, as for the other references, and is a member of the team.

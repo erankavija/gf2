@@ -544,6 +544,7 @@ mod tests {
                 command: variant.command.clone(),
                 denominator: variant.denominator,
                 pairs: None,
+                budgets: None,
                 rules: Vec::new(),
             };
             let checked = reference_check(

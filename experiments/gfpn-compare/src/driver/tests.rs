@@ -169,6 +169,7 @@ print(json.dumps(reply))
             command: reference.command,
             denominator: reference.denominator,
             pairs,
+            budgets: None,
             rules: Vec::new(),
         };
         let mut result = variants(
@@ -251,6 +252,51 @@ fn arm_without_pairs_remains_eligible() {
 }
 
 #[test]
+fn arm_budgets_limit_an_arm_to_the_listed_budgets_on_both_grids() {
+    let config = |budgets: &str| {
+        let text = format!(
+            r#"[{{"name":"reference","command":["true"],"denominator":"native"{budgets}}}]"#
+        );
+        arm_configs(text.as_bytes())
+    };
+    let core_set = config(r#","budgets":["core-set"]"#).unwrap();
+    let every = config("").unwrap();
+    for field in [Field::F7D2, tower_field()] {
+        let mut h = Harness::for_field(Operation::Gemm, field);
+        h.identity.references.insert(
+            every[0].name.clone(),
+            ReferenceIdentity {
+                executable: BinaryIdentity {
+                    sha256: Some(Sha256Digest::of(b"present")),
+                },
+                libraries: vec![],
+            },
+        );
+        for (arms, budget, expected) in [
+            (&core_set, Budget::OneCore, Some("not-selected")),
+            (&core_set, Budget::CoreSet, None),
+            (&every, Budget::OneCore, None),
+            (&every, Budget::CoreSet, None),
+        ] {
+            let variants = variants(
+                Path::new("gf2"),
+                arms,
+                &h.identity,
+                budget,
+                &h.cpus,
+                h.cell,
+                Carrier::for_cell(h.cell),
+            );
+            let mut references = variants.iter().filter(|v| v.reference.is_some()).peekable();
+            assert!(references.peek().is_some());
+            assert!(references.all(|v| v.unavailable.as_deref() == expected));
+        }
+    }
+    assert!(config(r#","budgets":[]"#).is_err());
+    assert!(config(r#","budgets":["two-cores"]"#).is_err());
+}
+
+#[test]
 fn arm_configs_reject_unknown_pairs_by_name() {
     let error = arm_configs(
         br#"[{"name":"reference","command":["true"],"denominator":"native","pairs":["gemm/not-a-field"]}]"#,
@@ -305,7 +351,7 @@ fn window_configuration_encoding_is_pinned() {
     let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
     assert_eq!(
         digest,
-        "\"919f0c60cda69d43811f66250d0c61ded1c35e57b70fd9b6ce3795ed3709a17d\""
+        "\"1489067f8b5c4c8f94462a61f0c0924fcdfc9139d16f800b8ef6d475a3b4ef9f\""
     );
 }
 
@@ -560,6 +606,10 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
         )
     }));
     let cpus = CpuSet::parse("2-5").unwrap();
+    let outside = |arm: &ArmConfig, budget| {
+        let listed = arm.budgets.as_ref().is_none_or(|b| b.contains(&budget));
+        (!listed).then_some("not-selected")
+    };
     for cell in Grid::OffGrid.cells() {
         let held = variants(
             Path::new("gf2"),
@@ -571,9 +621,8 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
             selected_carriers(cell, Some(h.cell.field)),
         );
         assert_eq!(held.len(), 1 + arms.len());
-        assert!(held
-            .iter()
-            .all(|v| v.workers == Some(1) && v.unavailable.is_none()));
+        assert!(held.iter().all(|v| v.workers == Some(1)));
+        assert_eq!(held[0].unavailable, None);
         assert!(held[0].reference.is_none());
         if cell.field == h.cell.field {
             assert_eq!(held[0].command, ["gf2", "--carrier", "tower"]);
@@ -583,7 +632,8 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
         assert!(held[1..]
             .iter()
             .zip(&arms)
-            .all(|(v, a)| v.reference.as_ref() == Some(&a.name)));
+            .all(|(v, a)| v.reference.as_ref() == Some(&a.name)
+                && v.unavailable.as_deref() == outside(a, Budget::OneCore)));
         for &budget in Budget::ALL {
             let variants = variants(
                 Path::new("gf2"),
@@ -624,7 +674,13 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
                 for (variant, &workers) in variants.iter().zip(workers) {
                     assert_eq!(variant.reference.as_ref(), Some(&arm.name));
                     assert_eq!(variant.workers, Some(workers));
-                    assert_eq!(variant.unavailable, None, "{} on {}", arm.name.0, cell.id());
+                    assert_eq!(
+                        variant.unavailable.as_deref(),
+                        outside(arm, budget),
+                        "{} on {}",
+                        arm.name.0,
+                        cell.id()
+                    );
                 }
             }
         }
@@ -1779,6 +1835,7 @@ fn fallback_denominator_and_budget_variants() {
         command: vec!["absent".into()],
         denominator: DenominatorKind::Fallback,
         pairs: None,
+        budgets: None,
         rules: Vec::new(),
     };
     h.identity.references.insert(
