@@ -161,7 +161,6 @@ const UNCODED_CHILD: &str = "GF2_UNCODED_INTERRUPT_CHILD";
 fn set_token_admits_no_uncoded_point() {
     use gf2_coding::simulation::{ChannelModel, SimulationConfig, SimulationRunner};
     use gf2_coding::{EbN0Db, Llr};
-    use rand::SeedableRng as _;
 
     struct UnusedChannel;
     impl ChannelModel for UnusedChannel {
@@ -181,8 +180,7 @@ fn set_token_admits_no_uncoded_point() {
         config
             .interrupt
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
-        SimulationRunner::run_uncoded_ber_with_channel(&UnusedChannel, &config, &mut rng);
+        SimulationRunner::run_uncoded_ber_with_channel(&UnusedChannel, &config);
         return;
     }
     let status = Command::new(std::env::current_exe().unwrap())

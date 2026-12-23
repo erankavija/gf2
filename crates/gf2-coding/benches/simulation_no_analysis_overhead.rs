@@ -10,8 +10,6 @@ use gf2_coding::modem::{
 };
 use gf2_coding::simulation::{BpskAwgnChannel, SimulationConfig, SimulationRunner};
 use gf2_coding::EbN0Db;
-use rand::rngs::StdRng;
-use rand::SeedableRng;
 
 /// Fixed seed, so every sample does the same work.
 const BENCH_SEED: u64 = 0xA71103B7;
@@ -42,12 +40,10 @@ fn bench_simulation_no_analysis_overhead(c: &mut Criterion) {
 
     group.bench_function("baseline_run_uncoded_ber_with_channel", |b| {
         b.iter(|| {
-            let mut rng = StdRng::seed_from_u64(BENCH_SEED);
             let channel = BpskAwgnChannel;
             let r = SimulationRunner::run_uncoded_ber_with_channel(
                 black_box(&channel),
                 black_box(&config),
-                &mut rng,
             );
             black_box(r);
         });
@@ -55,13 +51,11 @@ fn bench_simulation_no_analysis_overhead(c: &mut Criterion) {
 
     group.bench_function("analysis_none", |b| {
         b.iter(|| {
-            let mut rng = StdRng::seed_from_u64(BENCH_SEED);
             let channel = BpskAwgnChannel;
             let r = SimulationRunner::run_uncoded_ber_with_analysis(
                 black_box(&channel),
                 black_box(&config),
                 None,
-                &mut rng,
             );
             black_box(r);
         });
@@ -69,7 +63,6 @@ fn bench_simulation_no_analysis_overhead(c: &mut Criterion) {
 
     group.bench_function("analysis_enabled", |b| {
         b.iter(|| {
-            let mut rng = StdRng::seed_from_u64(BENCH_SEED);
             let channel = BpskAwgnChannel;
             let mut stats = PerBitLlrStats::new(1);
             let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::ExactLogMap);
@@ -77,7 +70,6 @@ fn bench_simulation_no_analysis_overhead(c: &mut Criterion) {
                 black_box(&channel),
                 black_box(&config),
                 Some(&mut capture),
-                &mut rng,
             );
             black_box(r);
             black_box(stats);
@@ -99,11 +91,9 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
 
     group.bench_function("baseline_run_uncoded_ber_with_channel", |b| {
         b.iter(|| {
-            let mut rng = StdRng::seed_from_u64(BENCH_SEED);
             let r = SimulationRunner::run_uncoded_ber_with_channel(
                 black_box(&channel),
                 black_box(&config),
-                &mut rng,
             );
             black_box(r);
         });
@@ -111,12 +101,10 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
 
     group.bench_function("analysis_none", |b| {
         b.iter(|| {
-            let mut rng = StdRng::seed_from_u64(BENCH_SEED);
             let r = SimulationRunner::run_uncoded_ber_with_analysis(
                 black_box(&channel),
                 black_box(&config),
                 None,
-                &mut rng,
             );
             black_box(r);
         });
@@ -124,7 +112,6 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
 
     group.bench_function("analysis_enabled", |b| {
         b.iter(|| {
-            let mut rng = StdRng::seed_from_u64(BENCH_SEED);
             let mut stats = PerBitLlrStats::new(4);
             // Matches the adapter's `DemapMethod::MaxLog`.
             let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::MaxLog);
@@ -132,7 +119,6 @@ fn bench_simulation_no_analysis_overhead_qam16(c: &mut Criterion) {
                 black_box(&channel),
                 black_box(&config),
                 Some(&mut capture),
-                &mut rng,
             );
             black_box(r);
             black_box(stats);

@@ -2,10 +2,9 @@
 //! CSV export.
 
 use gf2_coding::info_theory::bi_awgn_capacity;
-use gf2_coding::simulation::{SimulationConfig, SimulationRunner, QUICK_TEST_SEED};
+use gf2_coding::simulation::{SimulationConfig, SimulationRunner};
 use gf2_coding::EbN0Db;
 use gf2_coding::EsN0Db;
-use rand::{rngs::StdRng, SeedableRng};
 
 #[test]
 #[ignore = "sim: uncoded BPSK BER baseline, 100 000 frames"]
@@ -15,8 +14,7 @@ fn test_uncoded_ber_at_high_snr() {
     config.min_errors = 10;
     config.max_frames = 100_000;
 
-    let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
-    let results = SimulationRunner::run_uncoded_ber(&config, &mut rng);
+    let results = SimulationRunner::run_uncoded_ber(&config);
 
     assert_eq!(results.len(), 1);
     assert!(
@@ -34,8 +32,7 @@ fn test_uncoded_ber_decreases_monotonically() {
     config.min_errors = 100;
     config.max_frames = 100_000;
 
-    let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
-    let results = SimulationRunner::run_uncoded_ber(&config, &mut rng);
+    let results = SimulationRunner::run_uncoded_ber(&config);
 
     assert_eq!(results.len(), 3);
     assert!(
@@ -58,8 +55,7 @@ fn uncoded_bpsk_ber_matches_the_awgn_error_probability() {
     config.eb_n0_points_db = vec![EbN0Db(3.0), EbN0Db(6.0)];
     config.max_frames = 32_768; // In the uncoded runner, each frame is one bit.
     config.min_errors = config.max_frames; // Fixed sample size at each SNR.
-    let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
-    for point in SimulationRunner::run_uncoded_ber(&config, &mut rng) {
+    for point in SimulationRunner::run_uncoded_ber(&config) {
         let n = point.num_bits as f64;
         assert_eq!(point.num_bits, config.max_frames);
         // Q(sqrt(2 Eb/N0)) = erfc(sqrt(Eb/N0))/2 for antipodal signaling.
@@ -83,8 +79,7 @@ fn test_ber_far_from_shannon_limit() {
     config.min_errors = 100;
     config.max_frames = 100_000;
 
-    let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
-    let results = SimulationRunner::run_uncoded_ber(&config, &mut rng);
+    let results = SimulationRunner::run_uncoded_ber(&config);
 
     // Uncoded (rate 1): Es/N0 = Eb/N0 = 3 dB, where capacity is ~0.91 bit,
     // below the transmitted rate 1.0
@@ -107,8 +102,7 @@ fn test_csv_export_format() {
     config.eb_n0_points_db = vec![EbN0Db(3.0)];
     config.min_errors = 50;
 
-    let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
-    let results = SimulationRunner::run_uncoded_ber(&config, &mut rng);
+    let results = SimulationRunner::run_uncoded_ber(&config);
 
     let csv = SimulationRunner::results_to_csv(&results, true);
 
@@ -135,8 +129,7 @@ mod property_tests {
             config.min_errors = 10;
             config.max_frames = 10_000;
 
-            let mut rng = StdRng::seed_from_u64(QUICK_TEST_SEED);
-            let results = SimulationRunner::run_uncoded_ber(&config, &mut rng);
+            let results = SimulationRunner::run_uncoded_ber(&config);
 
             prop_assert!(results[0].ber <= 0.5,
                 "BER {} exceeds 0.5 at Eb/N0 = {} dB", results[0].ber, eb_n0_db);

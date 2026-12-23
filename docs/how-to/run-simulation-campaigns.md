@@ -40,7 +40,9 @@ min_errors = 20
 max_frames = 2000
 ```
 
-`snr` is an inclusive Eb/N0 range in dB. Each point stops at `min_errors`
+`snr` is an inclusive Eb/N0 range in dB: the points `start + i * step` up to
+`stop`, computed in decimal, so the third point of `start = 1.1`, `step = 0.1`
+is 1.3. Each point stops at `min_errors`
 frame errors or `max_frames` frames, whichever comes first. `type` selects the
 code family, and the keys each family accepts, including the optional
 `channel` table, are the fields of `CurveConfig` in
@@ -67,7 +69,8 @@ cargo run -p gf2-coding --release --features parallel --bin sim_runner -- \
 `--seed` defaults to 42. `--parallel` simulates the SNR points of an LDPC or
 GLDPC curve concurrently and the frames of a product-code curve concurrently.
 A build without the `parallel` feature runs the same points and frames on one
-thread, with the same counts at the same seed.
+thread. The counts at a seed are the same with and without the flag and the
+feature.
 
 For parallel product curves, `turbo.frames_per_worker_chunk` optionally sets a
 positive number of frames per worker per batch. The default adapts each batch
@@ -105,12 +108,23 @@ directory. The runner stores checkpoints beneath it in a subdirectory named
 for the curve. A completed checkpoint takes precedence over its CSV row,
 including when the point stopped at `max_frames`.
 
-CSV rows are keyed by Eb/N0. Use fresh output and checkpoint directories
-after changing the code, decoder, channel or execution mode. Parallel
-runs derive each point's randomness from its original sweep index and
-`--seed`, so resumed rows reproduce an uninterrupted run. Without checkpoints
-or `--parallel`, points share one stream and resumed rows are statistically
-equivalent.
+A point's counts depend on the seed, the configuration and the point's Eb/N0
+alone. Every frame draws its message and noise from a random stream of its own,
+keyed by `--seed`, the point and the frame index. A point therefore has the
+same counts in any point list, in any order, after a resume from the CSV or
+from checkpoints, and with or without `--parallel`.
+
+The point is identified by the exact IEEE 754 double-precision value of its
+Eb/N0 in dB, with -0 taken as 0. 1.3 and 1.30 are one point, in a campaign file
+and in a CSV, and two different values are never rounded to one point. CSV rows
+are keyed by the same identity.
+
+A CSV row records neither the seed nor the configuration, and the runner reuses
+it without checking them. Use fresh output and checkpoint directories after
+changing the seed, the code, the decoder, the channel or the stopping rule, and
+when a CSV comes from a gf2 revision with another stream scheme. A checkpoint
+directory records a hash of the seed, the points, the stopping rule and the
+stream scheme, and the runner refuses one whose hash differs.
 
 The [runner](../../crates/gf2-coding/src/bin/sim_runner.rs) delegates point
 completion to the [simulation library](../../crates/gf2-coding/src/simulation.rs).

@@ -4,7 +4,6 @@
 use gf2_coding::product::{ExtendedBchComponent, ProductCode, TurboDecoder, TurboDecoderConfig};
 use gf2_coding::simulation::{count_bit_errors, BpskAwgnChannel, ChannelModel, SimulationResult};
 use gf2_coding::EbN0Db;
-use gf2_core::rng::splitmix64;
 use gf2_core::BitVec;
 use rand::{rngs::StdRng, SeedableRng};
 use std::collections::BTreeSet;
@@ -25,6 +24,11 @@ base_graph = 2
 n = 32
 k = 8
 algorithm = "nms"
+"#;
+const GLDPC: &str = r#"
+type = "gldpc"
+variant = "lentmaier_1024"
+sogrand = { list_size = 1, max_queries = 10 }
 "#;
 
 fn campaign(dir: &Path, curve: &str, checkpoint: bool, snr: &str, errors: usize, frames: usize) {
@@ -167,7 +171,7 @@ fn sigint_after_two_sequential_points_finish() {
 }
 
 #[test]
-fn parallel_product_resumes_sparse_csv_in_original_seed_order() {
+fn parallel_product_resumes_sparse_csv_exactly() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     campaign(path, PRODUCT, false, SWEEP, 1, 2);
@@ -201,7 +205,7 @@ const SWEEP: &str = "start = -40.0, stop = 40.0, step = 20.0";
 
 /// `(frames, bit errors)` of the five `SWEEP` points of `PRODUCT` with one
 /// frame error, two frames and the default seed, in every build.
-const SWEEP_COUNTS: [(usize, usize); 5] = [(1, 62), (1, 61), (1, 15), (2, 0), (2, 0)];
+const SWEEP_COUNTS: [(usize, usize); 5] = [(1, 70), (1, 60), (1, 21), (2, 0), (2, 0)];
 
 fn counts(csv: &str) -> Vec<(usize, usize)> {
     csv.lines()
@@ -213,49 +217,147 @@ fn counts(csv: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// Each subset of the points already in the CSV leaves another set of points
-/// to compute before a given one.
-#[test]
-fn parallel_product_counts_do_not_depend_on_the_other_points_computed() {
-    let simd = cfg!(feature = "simd");
+/// The CSV of `curve` over `snr` with one frame error and two frames, after a
+/// run that finds the CSV `stored`.
+fn run(curve: &str, parallel: bool, checkpoint: bool, snr: &str, stored: Option<&str>) -> String {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
-    campaign(path, PRODUCT, false, SWEEP, 1, 2);
+    campaign(path, curve, checkpoint, snr, 1, 2);
     fs::create_dir(path.join("results")).unwrap();
     let csv = path.join("results/sample.csv");
-    let run = || {
-        let output = command(path, true).output().unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{stderr}");
-        fs::read_to_string(&csv).unwrap()
-    };
-    let full = run();
-    let (header, rows) = full.split_once('\n').unwrap();
-    let rows: Vec<_> = rows.lines().collect();
-    for kept in 0u32..1 << rows.len() {
-        let mut partial = format!("{header}\n");
-        for (_, row) in rows.iter().enumerate().filter(|(i, _)| kept >> i & 1 == 1) {
-            partial += &format!("{row}\n");
-        }
-        fs::write(&csv, partial).unwrap();
-        assert_eq!(run(), full, "simd: {simd}, rows kept: {kept:05b}");
+    if let Some(stored) = stored {
+        fs::write(&csv, stored).unwrap();
     }
-    assert_eq!(counts(&full), SWEEP_COUNTS, "simd: {simd}");
+    complete(path, parallel)
+}
+
+/// Runs the campaign in `dir` to its end and returns its CSV.
+fn complete(dir: &Path, parallel: bool) -> String {
+    let output = command(dir, parallel).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    fs::read_to_string(dir.join("results/sample.csv")).unwrap()
+}
+
+/// Counts at -2, -0.5, 1 and 2.5 dB with the default seed, equal in every
+/// build and with either runner.
+#[test]
+fn counts_are_the_same_in_every_build() {
+    type Counts = [(usize, usize); 4];
+    let cases: [(&str, usize, usize, Counts); 3] = [
+        (PRODUCT, 5, 20, [(5, 119), (5, 131), (5, 51), (6, 29)]),
+        (LDPC, 5, 20, [(6, 19), (5, 12), (20, 12), (20, 6)]),
+        (GLDPC, 1, 2, [(1, 142), (1, 94), (1, 66), (2, 0)]),
+    ];
+    for (curve, errors, frames, expected) in cases {
+        for parallel in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let snr = "start = -2.0, stop = 2.5, step = 1.5";
+            campaign(dir.path(), curve, false, snr, errors, frames);
+            let csv = complete(dir.path(), parallel);
+            assert_eq!(counts(&csv), expected, "{curve} {parallel}");
+        }
+    }
+}
+
+/// Runs `curve` with the points of each set of `kept` (bit `i` is row `i`)
+/// already stored, over shorter lists and with a checkpoint folder. Every row
+/// equals that of the full sweep, which it returns.
+fn assert_rows_stand_alone(curve: &str, parallel: bool, kept: impl Iterator<Item = u32>) -> String {
+    let full = run(curve, parallel, false, SWEEP, None);
+    let lines: Vec<_> = full.lines().collect();
+    let table = |rows: &[usize]| {
+        let rows: String = rows.iter().map(|i| format!("{}\n", lines[i + 1])).collect();
+        format!("{}\n{rows}", lines[0])
+    };
+    for kept in kept {
+        let rows: Vec<_> = (0..5).filter(|i| kept >> i & 1 == 1).collect();
+        let resumed = run(curve, parallel, false, SWEEP, Some(&table(&rows)));
+        assert_eq!(resumed, full, "{curve} {parallel}, rows kept: {rows:?}");
+    }
+    let lists: [(&str, &[usize]); 3] = [
+        ("start = 0.0, stop = 40.0, step = 40.0", &[2, 4]),
+        ("start = -20.0, stop = 20.0, step = 40.0", &[1, 3]),
+        ("start = -40.0, stop = -40.0, step = 1.0", &[0]),
+    ];
+    for (snr, rows) in lists {
+        let listed = run(curve, parallel, false, snr, None);
+        assert_eq!(listed, table(rows), "{curve} {parallel}, {snr}");
+    }
+    let checkpointed = run(curve, parallel, true, SWEEP, None);
+    assert_eq!(checkpointed, full, "{curve} {parallel}, checkpoints");
+    full
+}
+
+#[test]
+fn product_rows_stand_alone_and_agree_between_the_runners() {
+    let simd = cfg!(feature = "simd");
+    for parallel in [false, true] {
+        let full = assert_rows_stand_alone(PRODUCT, parallel, 0..1 << 5);
+        assert_eq!(counts(&full), SWEEP_COUNTS, "simd: {simd} {parallel}");
+    }
+}
+
+#[test]
+fn ldpc_rows_stand_alone_and_agree_between_the_runners() {
+    let sequential = assert_rows_stand_alone(LDPC, false, 0..1 << 5);
+    let parallel = assert_rows_stand_alone(LDPC, true, 0..1 << 5);
+    assert_eq!(sequential, parallel);
+}
+
+#[test]
+fn gldpc_rows_stand_alone_and_agree_between_the_runners() {
+    let kept = [0b00001, 0b01010, 0b10100];
+    let sequential = assert_rows_stand_alone(GLDPC, false, kept.into_iter());
+    let parallel = assert_rows_stand_alone(GLDPC, true, kept.into_iter());
+    assert_eq!(sequential, parallel);
+}
+
+/// 1.3 dB is one point as a range end, as `1.30` and in a CSV row.
+#[test]
+fn a_point_is_its_value_however_it_is_written() {
+    let range = run(
+        LDPC,
+        false,
+        false,
+        "start = 1.1, stop = 1.3, step = 0.1",
+        None,
+    );
+    let last = range.lines().last().unwrap();
+    assert!(last.starts_with("1.3,"), "{last}");
+    let header = range.lines().next().unwrap();
+    let alone = format!("{header}\n{last}\n");
+    let snr = "start = 1.30, stop = 1.30, step = 1.0";
+    assert_eq!(run(LDPC, false, false, snr, None), alone);
+
+    // A stored row is recognized by value: the marked count survives.
+    let mut fields: Vec<_> = last.split(',').collect();
+    fields[0] = "1.30";
+    fields[4] = "7";
+    fields[6] = "1";
+    let stored = format!("{header}\n{}\n", fields.join(","));
+    let resumed = run(LDPC, false, false, snr, Some(&stored));
+    assert_eq!(counts(&resumed)[0].1, 7);
 }
 
 /// The counts equal those of the frames drawn and decoded here one by one,
-/// last point and last frame first, each on a decoder of its own.
+/// last point and last frame first, each on a decoder of its own. The key is
+/// written out, so the test pins the documented stream of a frame.
 #[test]
-fn parallel_product_counts_equal_a_reversed_frame_by_frame_evaluation() {
+fn product_counts_equal_a_reversed_frame_by_frame_evaluation() {
     let code = ProductCode::new(ExtendedBchComponent::ebch_16_11());
     let errors_of = |point: usize, frame: u64| {
-        let mut point_state = 42 ^ (point as u64).rotate_left(32);
-        let mut frame_state = splitmix64(&mut point_state) ^ frame;
-        let mut rng = StdRng::seed_from_u64(splitmix64(&mut frame_state));
+        let eb_n0_db = 20.0 * point as f64 - 40.0;
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&42u64.to_le_bytes());
+        key[8..16].copy_from_slice(&eb_n0_db.to_bits().to_le_bytes());
+        key[16..24].copy_from_slice(&frame.to_le_bytes());
+        key[24..].copy_from_slice(b"gf2pt-01");
+        let mut rng = StdRng::from_seed(key);
         let message = BitVec::random(code.k(), &mut rng);
         let llrs = BpskAwgnChannel.transmit_and_demodulate(
             &code.encode_product(&message),
-            EbN0Db(20.0 * point as f64 - 40.0),
+            EbN0Db(eb_n0_db),
             code.rate(),
             &mut rng,
         );
