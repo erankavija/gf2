@@ -12,13 +12,21 @@
 
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 extern "C" int openblas_get_num_threads(void) __attribute__((weak));
+// GFPN_PARALLEL_ENTRY selects a library's own parallel entry, which runs on the
+// OpenMP team. OpenBLAS then keeps one thread, so the two levels do not multiply.
+#ifdef GFPN_PARALLEL_ENTRY
+static constexpr bool parallel_entry = true;
+#else
+static constexpr bool parallel_entry = false;
+#endif
 static int sparse_workers(const arm_args &a) {
     omp_set_dynamic(0);
     omp_set_num_threads(a.workers);
     if (openblas_set_num_threads)
-        openblas_set_num_threads(a.workers);
+        openblas_set_num_threads(parallel_entry ? 1 : a.workers);
     int applied = omp_get_max_threads();
-    if (applied != a.workers || (openblas_get_num_threads && openblas_get_num_threads() != applied))
+    if (applied != a.workers ||
+        (openblas_get_num_threads && openblas_get_num_threads() != (parallel_entry ? 1 : applied)))
         die("OpenMP/OpenBLAS worker count differs from request");
     return applied;
 }

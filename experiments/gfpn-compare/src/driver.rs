@@ -81,11 +81,11 @@ struct ArmConfig {
 #[serde(tag = "rule", rename_all = "kebab-case", deny_unknown_fields)]
 enum ArmRule {
     // ext/ntl_arm.cpp:118, ext/givaro_dense_arm.cpp:10, ext/linbox_toomcook_arm.cpp:186,
-    // ext/linbox_sparse_arm.cpp:100, ext/fflas_sparse_arm.cpp:51, ext/flint_sparse_fallback.c:12.
+    // ext/linbox_sparse_arm.cpp:129, ext/fflas_sparse_arm.cpp:62, ext/flint_sparse_fallback.c:12.
     Operations {
         allowed: Vec<Operation>,
     },
-    // ext/ntl_arm.cpp:125, ext/givaro_dense_arm.cpp:152, ext/sparse_givaro.h:123,
+    // ext/ntl_arm.cpp:125, ext/givaro_dense_arm.cpp:152, ext/sparse_givaro.h:131,
     // ext/linbox_toomcook_arm.cpp:117-124.
     MaxCharacteristic {
         max: u64,
@@ -93,7 +93,7 @@ enum ArmRule {
     MaxDegree {
         max: usize,
     },
-    // ext/givaro_dense_arm.cpp:120-124, ext/sparse_givaro.h:93-98, ext/protocol.h:166-175.
+    // ext/givaro_dense_arm.cpp:120-124, ext/sparse_givaro.h:101-106, ext/protocol.h:166-175.
     FieldTables {
         max_order: u64,
         bytes_per_entry: u64,
