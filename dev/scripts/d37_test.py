@@ -510,8 +510,12 @@ BIT_OPERATIONS = [
     dense_row("syndrome", "2", "LinearBlockCode", "512x1024x1", salt=PRODUCT_SALT).replace(
         "fieldmatrix_dense", "linear_codes"),
 ]
+# Eliminations of operands whose entries each carry a field handle.
+RUNTIME_ELIMINATIONS = [
+    dense_row(op, *field, n, salt=RHS_SALT if op == "solve" else None)
+    for op in ("pluq", "rref", "invert", "solve") for field in (RUNTIME, RUNTIME_16) for n in (64, 128, 256)]
 UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
-             + TILE_OPERATIONS + BIT_OPERATIONS)
+             + TILE_OPERATIONS + BIT_OPERATIONS + RUNTIME_ELIMINATIONS)
 
 
 def cargo_messages(paths, features=("bench-seed", "rand"), kernels=()):

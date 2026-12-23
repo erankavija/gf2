@@ -136,7 +136,13 @@ const RUNTIME: &[&str] = &["runtime-0x11d", "runtime-0x1002d"];
 const RUNTIME_PAIR: &[&str] = &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"];
 const BINARY: &[&str] = &["2"];
 const COMPILED: &[&str] = &["prime", "0x11d"];
-const COMPILED_BYTE: &[&str] = &["prime", "0x11d", "byte-0x11d"];
+const ELIMINATED: &[&str] = &[
+    "prime",
+    "0x11d",
+    "byte-0x11d",
+    "runtime-0x11d",
+    "runtime-0x1002d",
+];
 const PRIME_RUNTIME: &[&str] = &["prime", "runtime-0x11d", "runtime-0x1002d"];
 
 /// An operation, its command-line name, the seed salt of its second operand
@@ -151,12 +157,14 @@ type Entry = (
 /// Operations of the driver's own cells.
 #[rustfmt::skip]
 const OPERATIONS: &[Entry] = &[
-    (Operation::Pluq, "pluq", None, COMPILED_BYTE),
+    (Operation::Pluq, "pluq", None, ELIMINATED),
     (Operation::Ref, "ref", None, &[]),
-    (Operation::Rref, "rref", None, COMPILED_BYTE),
+    (Operation::Rref, "rref", None, ELIMINATED),
     (Operation::RrefWithTransform, "rref-with-transform", None, &[]),
-    (Operation::Invert, "invert", None, COMPILED),
-    (Operation::Solve, "solve", Some(RHS_SALT), &["prime", "byte-0x11d"]),
+    (Operation::Invert, "invert", None,
+        &["prime", "0x11d", "runtime-0x11d", "runtime-0x1002d"]),
+    (Operation::Solve, "solve", Some(RHS_SALT),
+        &["prime", "byte-0x11d", "runtime-0x11d", "runtime-0x1002d"]),
     (Operation::Charpoly, "charpoly", None, &["prime", "2"]),
     (Operation::Minpoly, "minpoly", None, &["prime", "2"]),
     (Operation::Fgemm, "fgemm", Some(PRODUCT_SALT),
