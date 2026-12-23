@@ -10,7 +10,7 @@
 //! [`leaf_max_dim`] rows is solved directly.
 use super::matrix::{FieldMatrix, ObservationPolicy, RecordObservations, SchurProduct};
 use super::ple::{ple_window, PleWidths};
-use super::triangular::{leaf_max_dim, triangular_route_resolved, TriangularRoute};
+use super::triangular::{leaf_max_dim, panel_rows, triangular_route_resolved, TriangularRoute};
 use super::{FieldVec, FiniteField, PlePanelLane, PresentationCoordinates};
 use crate::reference::Routes;
 use crate::tuning;
@@ -67,6 +67,7 @@ fn subtract(
     rhs: &mut [Strip],
     dst: Range<usize>,
     src: Range<usize>,
+    panel_rows: usize,
     zero_prefix: bool,
 ) {
     if dst.is_empty() || src.is_empty() || rhs.is_empty() {
@@ -80,10 +81,7 @@ fn subtract(
     crate::gfp::simd_ops::record_prime_depth(kc, Some(kc));
     // Hold a triangular panel of multipliers while each solved strip
     // feeds every register tile in that panel.
-    let panel_rows = tuning::active()
-        .triangular()
-        .trsm_panel_rows()
-        .min(dst.len());
+    let panel_rows = panel_rows.min(dst.len());
     let mut packed = vec![[0.; MR]; kc * panel_rows.div_ceil(MR)];
     for t in src.clone().step_by(kc) {
         let d = kc.min(src.end - t);
@@ -151,6 +149,7 @@ struct Solver<'a> {
     // The inverse of the pivot of each solved row.
     pivot_inv: &'a [u64],
     base_case_max_dim: usize,
+    panel_rows: usize,
     // The RHS strip s is zero above row s · NR, as in the identity.
     zero_prefix: bool,
 }
@@ -226,6 +225,7 @@ fn solve_rows(
         rhs,
         second.clone(),
         first,
+        solver.panel_rows,
         solver.zero_prefix,
     );
     solve_rows(solver, coeff, rhs, second, tri);
@@ -320,6 +320,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             p: self.p,
             pivot_inv: &self.pivot_inv,
             base_case_max_dim: leaf_max_dim(self.choice),
+            panel_rows: panel_rows(self.choice),
             zero_prefix: false,
         }
     }
@@ -344,6 +345,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             p: self.p,
             pivot_inv: &[],
             base_case_max_dim: leaf_max_dim(self.choice),
+            panel_rows: panel_rows(self.choice),
             zero_prefix: false,
         };
         let (left, right) = self.data[..strips.end].split_at_mut(mid);
@@ -352,7 +354,15 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             cols: Some(&self.pivots),
         };
         solver.solve(coeff, right, rank..next, Triangle::UnitLower);
-        subtract(self.update, coeff, right, next..m, rank..next, false);
+        subtract(
+            self.update,
+            coeff,
+            right,
+            next..m,
+            rank..next,
+            panel_rows(self.choice),
+            false,
+        );
         self.factor(mid * NR..cols.end)
     }
 

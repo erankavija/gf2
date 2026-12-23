@@ -730,6 +730,8 @@ fn retired_keys_are_rejected() {
         ("dense_inverse", "m4ri_min_dim"),
         ("dense_inverse", "blocked_min_dim"),
         ("triangular", "base_case_max_dim"),
+        ("triangular", "trsm_blocked_min_dim"),
+        ("triangular", "trsm_panel_rows"),
         ("ple", "blocked_back_sub_min_dim"),
     ]
     .into_iter()

@@ -29,11 +29,18 @@ use crate::field::resources::{
 use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
 use crate::matrix_like::MatrixLike;
-use crate::reference::{Routes, TriangularLeaf};
+use crate::reference::{Routes, TriangularLeaf, TriangularPanel};
 use crate::tuning;
 
-/// Conservative default for the triangular profile's
-/// `trsm_blocked_min_dim` and `trsm_panel_rows` fields.
+/// Rows per panel of a blocked triangular solve. The same extent groups the
+/// identity columns of an inverse and the multiplier rows that binary64
+/// elimination packs together.
+///
+/// This is a measured value (@/issue/8c868cbf). For example, runs on fraktaali
+/// over GF(251) favour 64 rows over 128 at order 129 and 128 rows at orders 193
+/// and 257, but over GF(2^31 - 1) with four workers 128 rows took 1.12 to 1.14
+/// times the time at order 256. With heap trimming off they took 0.99 times.
+/// [`TriangularPanel`] forces another value for one call.
 pub const TRSM_BLOCKED_PANEL_SIZE: usize = 64;
 
 /// The selected arm of the triangular-solve dispatcher.
@@ -47,17 +54,25 @@ pub enum TrsmRoute {
 
 /// Reports the triangular-solve arm for a matrix of dimension `n`.
 ///
-/// The comparison uses the active `triangular.trsm_blocked_min_dim()` profile
-/// field. Dimensions below it take the recursive path; dimensions at or above
-/// it take the blocked path. The conservative default for that field is
-/// [`TRSM_BLOCKED_PANEL_SIZE`].
+/// Dimensions from [`TRSM_BLOCKED_PANEL_SIZE`] on take the blocked path. The
+/// panel alone sets this bound: a triangle that fits in one panel leaves
+/// nothing to block, and its panel is solved recursively. [`TriangularPanel`]
+/// moves the bound together with the panel.
 #[must_use]
 pub fn trsm_route(n: usize) -> TrsmRoute {
-    trsm_route_resolved(tuning::active().triangular().trsm_blocked_min_dim(), n)
+    trsm_route_resolved(TRSM_BLOCKED_PANEL_SIZE, n)
 }
 
-pub(crate) fn trsm_route_resolved(trsm_blocked_min_dim: usize, n: usize) -> TrsmRoute {
-    if n >= trsm_blocked_min_dim {
+/// The panel rows of a dense solve under `choice`.
+pub(super) fn panel_rows(choice: Routes) -> usize {
+    match choice.triangular_panel {
+        TriangularPanel::Automatic => TRSM_BLOCKED_PANEL_SIZE,
+        TriangularPanel::Rows(rows) => rows.get(),
+    }
+}
+
+pub(super) fn trsm_route_resolved(panel_rows: usize, n: usize) -> TrsmRoute {
+    if n >= panel_rows {
         TrsmRoute::Blocked
     } else {
         TrsmRoute::Recursive
@@ -96,8 +111,8 @@ pub fn reset_last_effective_trsm_panel_rows() {
 /// Returns the panel width the calling thread's last blocked TRSM observed at
 /// its callee entry.
 ///
-/// Route tests use it to verify that `triangular.trsm_panel_rows()` reaches
-/// the blocked callees, which an equal result does not show.
+/// Route tests use it to verify that the selected panel reaches the blocked
+/// callees, which an equal result does not show.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_trsm_panel_rows() -> Option<usize> {
@@ -871,7 +886,7 @@ pub(super) fn trsm_lower_identity<F: FiniteField>(
     updates: &mut UpdateWorkspace<'_, F>,
 ) {
     let n = a.rows();
-    let panel = tuning::active().triangular().trsm_panel_rows();
+    let panel = panel_rows(choice);
     let lanes = a.row_slice(0)[0]
         .gemm_capability_for(choice, n, n, n)
         .lane_width
@@ -895,9 +910,8 @@ pub(super) fn trsm_lower_identity<F: FiniteField>(
 /// first; each diagonal block is solved recursively and the rows above it
 /// are updated by one GEMM.
 ///
-/// `block_size == 0` or `block_size >= m` runs the recursive solve. The
-/// profile dispatcher passes `triangular.trsm_panel_rows()`, whose
-/// conservative default is [`TRSM_BLOCKED_PANEL_SIZE`].
+/// `block_size == 0` or `block_size >= m` runs the recursive solve.
+/// [`FieldMatrix::solve_batch`] passes [`TRSM_BLOCKED_PANEL_SIZE`].
 ///
 /// # Panics
 ///

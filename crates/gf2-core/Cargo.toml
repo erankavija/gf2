@@ -465,19 +465,10 @@ required-features = ["tuning-profile"]
 name = "tuning_profile_m4rm_install"
 required-features = ["tuning-profile"]
 
+# Observes forced and automatic triangular leaves and panels through the
+# reference and production entries.
 [[test]]
-name = "tuning_profile_triangular_install"
-required-features = ["tuning-profile"]
-
-[[test]]
-name = "tuning_profile_triangular_install_above"
-
-required-features = ["tuning-profile"]
-
-# Observes forced and automatic triangular leaves through the reference and
-# production entries.
-[[test]]
-name = "triangular_leaf_routes"
+name = "triangular_routes"
 required-features = ["test-support"]
 
 # ── Issue `26ae7d6b` (epic `6dc81018`) — GEMM route observation ───────────
@@ -495,7 +486,7 @@ required-features = ["tuning-profile"]
 # Observes installed GEMM settings in triangular solves and products.
 [[test]]
 name = "tuning_profile_triangular_gemm_install"
-required-features = ["test-support", "tuning-profile"]
+required-features = ["tuning-profile"]
 
 # ── Winograd admission under an installed bit-sliced byte order
 # ────────────────────────────────────────────────────────────────────────────

@@ -1,19 +1,21 @@
-//! Forced triangular leaves reach every triangular entry with the result of
-//! the automatic route.
+//! Forced triangular leaves reach every triangular entry, and forced panels
+//! every dense solve, with the result of the automatic route.
 
 use gf2_core::bench_seed::field_matrix_from_seed;
 use gf2_core::field::matrix::{FieldMatrix, MatView, MatViewMut};
 use gf2_core::field::triangular::{
-    last_effective_triangular_route, reset_last_effective_triangular_route,
-    take_packed_triangular_runs, triangular_route, trmm_lower, trmm_upper, trsm_lower, trsm_upper,
-    trtri_lower, trtri_upper, trtrm, TriangularRoute,
+    last_effective_triangular_route, last_effective_trsm_panel_rows,
+    reset_last_effective_triangular_route, reset_last_effective_trsm_panel_rows,
+    take_packed_triangular_runs, triangular_route, trmm_lower, trmm_upper, trsm_lower, trsm_route,
+    trsm_upper, trtri_lower, trtri_upper, trtrm, TriangularRoute, TrsmRoute,
+    TRSM_BLOCKED_PANEL_SIZE,
 };
-use gf2_core::field::{ConstField, FieldIdentity, FiniteField, PlePanelLane};
+use gf2_core::field::{ConstField, FieldIdentity, FieldVec, FiniteField, PlePanelLane};
 use gf2_core::gf2m::{
     take_last_gf256_gemm_route, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig,
 };
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{self, Routes, TriangularLeaf};
+use gf2_core::reference::{self, Routes, TriangularLeaf, TriangularPanel};
 use std::num::NonZeroUsize;
 
 const LEAVES: [usize; 3] = [2, 5, 16];
@@ -60,6 +62,7 @@ fn unit_diagonal<F: ConstField + FieldIdentity>(n: usize) -> FieldMatrix<F> {
 }
 
 fn check<F: ConstField + FieldIdentity>() {
+    take_packed_triangular_runs();
     for leaf in LEAVES {
         for n in [leaf, leaf + 1, 33] {
             let a = unit_diagonal::<F>(n);
@@ -96,6 +99,11 @@ fn check<F: ConstField + FieldIdentity>() {
             assert_eq!((route, &got), (expected(n, leaf), &want), "order {n}");
         }
     }
+    assert_eq!(
+        take_packed_triangular_runs(),
+        0,
+        "packed rows serve runtime fields only"
+    );
 }
 
 #[test]
@@ -218,5 +226,80 @@ fn forced_leaves_divide_the_blocks_of_packed_solves() {
             assert_eq!(take_packed_triangular_runs(), usize::from(packs_bytes()));
             assert_eq!(got, want, "blocks of {block}");
         }
+    }
+}
+
+fn panels(run: impl FnOnce()) -> Option<usize> {
+    reset_last_effective_trsm_panel_rows();
+    run();
+    last_effective_trsm_panel_rows()
+}
+
+/// Each dense solve observes its panel at the blocked callee, where the field
+/// has a classical whole-matrix kernel.
+fn check_panels<F: FiniteField>(entry: impl Fn(u64) -> F) {
+    let capable = entry(1)
+        .gemm_capability_for(Routes::AUTOMATIC, 0, 0, 0)
+        .classical;
+    let one = entry(1).one_like();
+    for rows in [3, 16, usize::MAX] {
+        let rows = NonZeroUsize::new(rows).unwrap();
+        let choice = Routes::AUTOMATIC.with_triangular_panel(TriangularPanel::Rows(rows));
+        for n in [2, 3, 15, 16, 17, 65] {
+            // A unit lower triangle in reversed row order.
+            let mut a = FieldMatrix::new(n, n, one.zero_like());
+            for i in 0..n {
+                for j in 0..i {
+                    a.set(n - 1 - i, j, entry((31 * i + 7 * j * j + 3) as u64));
+                }
+                a.set(n - 1 - i, i, one.clone());
+            }
+            let held = a.clone().ple();
+            let expected = (capable && n >= rows.get()).then_some(rows.get());
+            for cols in [1, 3] {
+                let cells = (0..n * cols).map(|i| entry((i * i + 5) as u64)).collect();
+                let b = FieldMatrix::from_row_major(n, cols, cells);
+                let want = a.solve_batch(&b);
+                assert!(want.is_some());
+                let observed = panels(|| assert_eq!(choice.on(&a).solve_batch(&b), want));
+                assert_eq!(observed, expected, "order {n}, {cols} columns");
+                let observed = panels(|| assert_eq!(choice.on(&held).solve_batch(&b), want));
+                assert_eq!(observed, expected, "order {n}, {cols} columns, held");
+                let observed = panels(|| {
+                    assert_eq!(choice.on(&held).solve_batch_quiet_for_test(&b), want);
+                });
+                assert_eq!(observed, None);
+                if cols == 1 {
+                    let b: FieldVec<F> = (0..n).map(|i| b.get(i, 0)).collect();
+                    let want = held.solve(&b);
+                    let observed = panels(|| assert_eq!(choice.on(&held).solve(&b), want));
+                    assert_eq!(observed, expected, "order {n}, one vector");
+                }
+            }
+            assert_eq!(choice.on(&held).inv(), held.inv());
+        }
+    }
+}
+
+#[test]
+fn forced_panels_reach_every_dense_solve() {
+    check_panels(Fp::<7>::new);
+    check_panels(Fp::<251>::new);
+    check_panels(Fp::<65521>::new);
+    check_panels(|v| Gf2mWide::<1, Quartic>::new([v & 15]));
+    let field = Gf2mField::gf256();
+    check_panels(move |v| field.element(v % 255 + 1));
+}
+
+#[test]
+fn automatic_panel_bounds_the_reported_route() {
+    let panel = TRSM_BLOCKED_PANEL_SIZE;
+    assert_eq!(trsm_route(panel - 1), TrsmRoute::Recursive);
+    assert_eq!(trsm_route(panel), TrsmRoute::Blocked);
+    for (n, expected) in [(panel - 1, None), (panel, Some(panel))] {
+        let a = FieldMatrix::<Fp<251>>::identity(n);
+        let observed = panels(|| assert_eq!(a.solve_batch(&a).as_ref(), Some(&a)));
+        let capable = Fp::<251>::gemm_capability(Routes::AUTOMATIC, 0, 0, 0).classical;
+        assert_eq!(observed, expected.filter(|_| capable));
     }
 }

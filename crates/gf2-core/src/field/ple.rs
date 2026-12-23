@@ -4232,7 +4232,7 @@ mod tests {
         use crate::gfpn::{
             ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
         };
-        use crate::reference::{EliminationUpdate, TriangularLeaf};
+        use crate::reference::{EliminationUpdate, TriangularLeaf, TriangularPanel};
 
         const BOUNDARIES: &[usize] = &[0, 1, 63, 64, 65];
 
@@ -4398,31 +4398,49 @@ mod tests {
             assert_eq!((reduced.matrix, reduced.rank), a.rref());
         }
 
-        /// Every forced triangular leaf and back substitution matches the same
-        /// oracles as the automatic routes.
-        #[test]
-        fn forced_leaves_and_back_substitutions_match_the_oracles() {
-            let leaf = |dim| {
-                let dim = std::num::NonZeroUsize::new(dim).unwrap();
-                Routes::AUTOMATIC.with_triangular_leaf(TriangularLeaf::MaxDim(dim))
-            };
-            for choice in [
-                leaf(2),
-                leaf(16),
-                Routes::AUTOMATIC.with_back_substitution(BackSubstitution::Scalar),
-                Routes::AUTOMATIC.with_back_substitution(BackSubstitution::Blocked),
-            ] {
-                for m in [0, 2, 3, 16, 17, 64, 65] {
-                    let sizes = [m, 2 * m + 1];
-                    conformance_with(choice, Fp::<7>::zero(), m, &sizes);
-                    conformance_with(choice, Fp::<251>::zero(), m, &sizes);
-                    conformance_with(choice, Fp::<65521>::zero(), m, &sizes);
-                    conformance_with(choice, Fp::<MERSENNE_31>::zero(), m, &sizes);
-                    conformance_with(choice, Gf2m8::zero(), m, &sizes);
-                    conformance_with(choice, QuadraticExt::<Beta3>::zero(), m, &sizes);
-                    conformance_with(choice, runtime_zero(), m, &sizes);
-                }
+        fn conforms_when_forced(choice: Routes) {
+            for m in [0, 2, 3, 16, 17, 64, 65] {
+                let sizes = [m, 2 * m + 1];
+                conformance_with(choice, Fp::<7>::zero(), m, &sizes);
+                conformance_with(choice, Fp::<251>::zero(), m, &sizes);
+                conformance_with(choice, Fp::<65521>::zero(), m, &sizes);
+                conformance_with(choice, Fp::<MERSENNE_31>::zero(), m, &sizes);
+                conformance_with(choice, Gf2m8::zero(), m, &sizes);
+                conformance_with(choice, QuadraticExt::<Beta3>::zero(), m, &sizes);
+                conformance_with(choice, runtime_zero(), m, &sizes);
             }
+        }
+
+        /// One test per route, which keeps each within the time budget.
+        macro_rules! forced_routes_match_the_oracles {
+            ($($name:ident: $choice:expr;)+) => {$(
+                #[test]
+                fn $name() {
+                    conforms_when_forced($choice);
+                }
+            )+};
+        }
+
+        const fn leaf(dim: usize) -> Routes {
+            let dim = std::num::NonZeroUsize::new(dim).unwrap();
+            Routes::AUTOMATIC.with_triangular_leaf(TriangularLeaf::MaxDim(dim))
+        }
+
+        const fn panel(rows: usize) -> Routes {
+            let rows = std::num::NonZeroUsize::new(rows).unwrap();
+            Routes::AUTOMATIC.with_triangular_panel(TriangularPanel::Rows(rows))
+        }
+
+        forced_routes_match_the_oracles! {
+            forced_leaf_of_2_matches_the_oracles: leaf(2);
+            forced_leaf_of_16_matches_the_oracles: leaf(16);
+            forced_panel_of_3_matches_the_oracles: panel(3);
+            forced_panel_of_16_matches_the_oracles: panel(16);
+            forced_unbounded_panel_matches_the_oracles: panel(usize::MAX);
+            forced_scalar_back_substitution_matches_the_oracles:
+                Routes::AUTOMATIC.with_back_substitution(BackSubstitution::Scalar);
+            forced_blocked_back_substitution_matches_the_oracles:
+                Routes::AUTOMATIC.with_back_substitution(BackSubstitution::Blocked);
         }
 
         #[test]

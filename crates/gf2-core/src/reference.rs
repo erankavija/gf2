@@ -140,6 +140,23 @@ pub enum TriangularLeaf {
     MaxDim(NonZeroUsize),
 }
 
+/// Rows per panel of a dense solve, whose lower and upper triangles are
+/// solved panel by panel. The same extent groups the identity columns of an
+/// inverse and the multiplier rows that binary64 elimination packs together.
+/// For tests and comparisons, bypass automatic selection with the same result
+/// and the same order of field operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TriangularPanel {
+    /// Follow ordinary dispatch, described at
+    /// [`trsm_route`](triangular::trsm_route).
+    #[default]
+    Automatic,
+    /// Solve in panels of this many rows for every number of right-hand sides.
+    /// A triangle of lower order is solved recursively, and so is every
+    /// triangle over a field without a classical whole-matrix kernel.
+    Rows(NonZeroUsize),
+}
+
 /// Back substitution of a dense RREF with its transform. For tests and
 /// comparisons, bypass the size test with the same result.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -181,6 +198,7 @@ pub struct Routes {
     pub(crate) dense_inverse: DenseInverse,
     pub(crate) bit_inverse: BitInverse,
     pub(crate) triangular_leaf: TriangularLeaf,
+    pub(crate) triangular_panel: TriangularPanel,
     pub(crate) back_substitution: BackSubstitution,
     pub(crate) elimination_update: EliminationUpdate,
 }
@@ -196,6 +214,7 @@ impl Routes {
         dense_inverse: DenseInverse::Automatic,
         bit_inverse: BitInverse::Automatic,
         triangular_leaf: TriangularLeaf::Automatic,
+        triangular_panel: TriangularPanel::Automatic,
         back_substitution: BackSubstitution::Automatic,
         elimination_update: EliminationUpdate::Automatic,
     };
@@ -253,6 +272,13 @@ impl Routes {
     #[must_use]
     pub const fn with_triangular_leaf(mut self, leaf: TriangularLeaf) -> Self {
         self.triangular_leaf = leaf;
+        self
+    }
+
+    /// Select the rows per panel of dense solves, including nested ones.
+    #[must_use]
+    pub const fn with_triangular_panel(mut self, panel: TriangularPanel) -> Self {
+        self.triangular_panel = panel;
         self
     }
 
@@ -426,6 +452,12 @@ impl<F: FiniteField> Reference<'_, Ple<FieldMatrix<F>>> {
     /// Solve for k right-hand sides as in [`Ple::solve_batch`], O(n²·k) work.
     pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
         self.matrix.solve_batch_dispatch(self.routes, b)
+    }
+
+    /// [`Self::solve_batch`] without matrix route observations.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn solve_batch_quiet_for_test(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
+        self.matrix.solve_batch_quiet_dispatch(self.routes, b)
     }
 
     /// Invert as in [`Ple::inv`], O(n³) work.

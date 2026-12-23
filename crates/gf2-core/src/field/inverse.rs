@@ -16,18 +16,17 @@ use crate::field::ple::EliminationWorkspace;
 use crate::field::resources::{mixed_slices, mixed_witness, rebind_all};
 #[cfg(test)]
 use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
-#[cfg(test)]
-use crate::field::triangular::{trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked};
 use crate::field::triangular::{
-    trsm_lower_blocked_with_policy, trsm_lower_identity, trsm_lower_with_product,
+    panel_rows, trsm_lower_blocked_with_policy, trsm_lower_identity, trsm_lower_with_product,
     trsm_route_resolved, trsm_upper_blocked_with_policy, trsm_upper_with_policy,
     trtri_lower_with_scratch, trtri_upper_with_scratch, trtrm_with_workspace, TrsmRoute,
 };
+#[cfg(test)]
+use crate::field::triangular::{trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked};
 use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::field::Ple;
-use crate::reference::{DenseInverse, Routes};
-use crate::tuning;
+use crate::reference::{DenseInverse, Routes, TriangularPanel};
 
 /// Solves the two triangular systems after full-rank PLE and RHS permutation.
 fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
@@ -35,7 +34,6 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     compact: &FieldMatrix<F>,
     y: &mut FieldMatrix<F>,
     witness: Option<&F>,
-    triangular: &tuning::TriangularSelectors,
     mut updates: Option<&mut super::matrix::UpdateWorkspace<'_, F>>,
 ) {
     // Fresh factors already carry the winning policy. Held factors may
@@ -53,18 +51,16 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
         compact
     };
     let n = compact.rows();
-    let trsm_blocked_min_dim = triangular.trsm_blocked_min_dim();
-    let trsm_panel_rows = triangular.trsm_panel_rows();
+    let panel_rows = panel_rows(choice);
 
-    let blocked = n > 0
-        && y.cols() > 0
-        && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
-        && {
+    let blocked =
+        n > 0 && y.cols() > 0 && trsm_route_resolved(panel_rows, n) == TrsmRoute::Blocked && {
             let sample = &compact.as_data_slice()[0];
             // TRSM asks for shape-independent classical support. Its trailing
             // updates have different shapes from the complete solve.
             sample.gemm_capability_for(choice, 0, 0, 0).classical
-                && (trsm_blocked_min_dim == 0 || y.cols() >= sample.trsm_blocked_min_rhs())
+                && (choice.triangular_panel != TriangularPanel::Automatic
+                    || y.cols() >= sample.trsm_blocked_min_rhs())
         };
 
     // Solve L · Y' = Y in place. L is n×n unit lower-triangular at
@@ -74,7 +70,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
             choice,
             compact.submat(.., ..),
             y.submat_mut(.., ..),
-            trsm_panel_rows,
+            panel_rows,
             updates.as_deref_mut(),
             UnitDiag::Implicit,
         );
@@ -96,7 +92,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
             choice,
             compact.submat(.., ..),
             y.submat_mut(.., ..),
-            trsm_panel_rows,
+            panel_rows,
             updates,
         );
     } else {
@@ -250,12 +246,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         if let Some(held) = self.flat_ple(choice) {
             // Flat PLE checks out scratch over a different field.
             return EliminationWorkspace::<F>::with(|_, u| {
-                held.solve_batch_with_policy::<RecordObservations>(
-                    choice,
-                    b,
-                    tuning::active().triangular(),
-                    u,
-                )
+                held.solve_batch_with_policy::<RecordObservations>(choice, b, u)
             });
         }
         self.solve_batch_native::<RecordObservations>(choice, b)
@@ -270,13 +261,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 &mut w.block,
                 updates,
             );
-            held.solve_batch_resolved::<O>(
-                choice,
-                b,
-                witness,
-                tuning::active().triangular(),
-                updates,
-            )
+            held.solve_batch_resolved::<O>(choice, b, witness, updates)
         })
     }
 
@@ -360,7 +345,6 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
             &self.matrix,
             &mut y,
             witness,
-            tuning::active().triangular(),
             Some(updates),
         );
         Some(y.into_row_major())
@@ -381,39 +365,18 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         b: &FieldMatrix<F>,
     ) -> Option<FieldMatrix<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
-            self.solve_batch_with_policy::<RecordObservations>(
-                choice,
-                b,
-                tuning::active().triangular(),
-                u,
-            )
+            self.solve_batch_with_policy::<RecordObservations>(choice, b, u)
         })
     }
 
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn solve_batch_with_selectors_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn solve_batch_quiet_dispatch(
         &self,
+        choice: Routes,
         b: &FieldMatrix<F>,
-        selectors: &tuning::TriangularSelectors,
-        record: bool,
     ) -> Option<FieldMatrix<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
-            if record {
-                self.solve_batch_with_policy::<RecordObservations>(
-                    Routes::AUTOMATIC,
-                    b,
-                    selectors,
-                    u,
-                )
-            } else {
-                self.solve_batch_with_policy::<QuietObservations>(
-                    Routes::AUTOMATIC,
-                    b,
-                    selectors,
-                    u,
-                )
-            }
+            self.solve_batch_with_policy::<QuietObservations>(choice, b, u)
         })
     }
 
@@ -421,16 +384,9 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         &self,
         choice: Routes,
         b: &FieldMatrix<F>,
-        selectors: &tuning::TriangularSelectors,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldMatrix<F>> {
-        self.solve_batch_resolved::<O>(
-            choice,
-            b,
-            self.solve_witness(b.as_data_slice()),
-            selectors,
-            updates,
-        )
+        self.solve_batch_resolved::<O>(choice, b, self.solve_witness(b.as_data_slice()), updates)
     }
 
     fn solve_batch_resolved<O: ObservationPolicy>(
@@ -438,7 +394,6 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         choice: Routes,
         b: &FieldMatrix<F>,
         witness: Option<&F>,
-        selectors: &tuning::TriangularSelectors,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldMatrix<F>> {
         let (n, k) = b.shape();
@@ -457,14 +412,7 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         for (r, &src) in self.rows.indices().iter().enumerate() {
             y.row_mut(r).clone_from_slice(b.row(src));
         }
-        solve_ple_factors::<F, O>(
-            choice,
-            &self.matrix,
-            &mut y,
-            witness,
-            selectors,
-            Some(updates),
-        );
+        solve_ple_factors::<F, O>(choice, &self.matrix, &mut y, witness, Some(updates));
         Some(y)
     }
 

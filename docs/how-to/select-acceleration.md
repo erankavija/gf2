@@ -160,9 +160,10 @@ forces a single call onto a named algorithm: the native or flat tower
 presentation, the general Karatsuba fold, the integer register block for byte
 primes, decoded-table or carrier sparse products, a finite sparse RREF
 pivot window, inversion from triangular factors, scalar or M4RI inversion of
-a bit matrix, the triangular leaf, either back substitution of an RREF with
-its transform, and the base-product limit between table dots and panels in
-elimination updates. Results equal those of the automatic route.
+a bit matrix, the triangular leaf, the rows per panel of a dense solve, either
+back substitution of an RREF with its transform, and the base-product limit
+between table dots and panels in elimination updates. Results equal those of
+the automatic route.
 
 ### Admit the BCH encode families
 

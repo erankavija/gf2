@@ -12,10 +12,8 @@ use gf2_core::field::{
     test_random_matrix::direct_rref_oracle_fp,
 };
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{DenseInverse, Routes, TriangularLeaf};
-use gf2_core::tuning::{
-    self, CoreSelectors, CoreTuning, PleSelectors, PrimeRouteSelectors, TriangularSelectors,
-};
+use gf2_core::reference::{DenseInverse, Routes, TriangularLeaf, TriangularPanel};
+use gf2_core::tuning::{self, CoreSelectors, CoreTuning, PleSelectors, PrimeRouteSelectors};
 
 #[path = "support/core_tuning.rs"]
 mod support;
@@ -55,9 +53,13 @@ fn check<const P: u64>(routes: Routes, a: FieldMatrix<Fp<P>>) {
 
 const NARROW_LEAF: usize = 5;
 
-fn narrow_leaf() -> Routes {
+fn narrow_routes() -> Routes {
     let leaf = std::num::NonZeroUsize::new(NARROW_LEAF).unwrap();
-    Routes::AUTOMATIC.with_triangular_leaf(TriangularLeaf::MaxDim(leaf))
+    // Panels end inside a four-row register tile.
+    let panel = std::num::NonZeroUsize::new(13).unwrap();
+    Routes::AUTOMATIC
+        .with_triangular_leaf(TriangularLeaf::MaxDim(leaf))
+        .with_triangular_panel(TriangularPanel::Rows(panel))
 }
 
 fn cases<const P: u64>(routes: Routes) {
@@ -117,7 +119,7 @@ fn check_route(selectors: CoreSelectors, routes: Routes) {
 /// base narrower than a strip is reached only through the word driver.
 const SELECTOR_ORDER: usize = 192;
 
-/// Installs PLE and panel-row overrides, forces a narrow leaf, and checks that
+/// Installs PLE overrides, forces a narrow leaf and panel, and checks that
 /// RREF, solve and inversion observe the routes word PLE takes under them,
 /// with correct results.
 fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max_cols: usize) {
@@ -128,12 +130,6 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
         scalar_base_max_cols,
         ple.panel_byte_lane_max_cols(),
         ple.panel_u16_lane_max_cols(),
-    )
-    .unwrap();
-    let tri = &selectors.triangular;
-    selectors.triangular = TriangularSelectors::try_new(
-        tri.trsm_blocked_min_dim(),
-        13, // Panels end inside a four-row register tile.
     )
     .unwrap();
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
@@ -149,7 +145,7 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
         reset_last_effective_ple_base_route();
         reset_last_effective_triangular_route();
     };
-    let routes = narrow_leaf();
+    let routes = narrow_routes();
     let on = routes.on(&a);
     reset();
     let _ = on.ple();
@@ -250,11 +246,10 @@ fn check_without_byte_lane(min_order: usize) {
 support::fresh_tuning_test!(
     word,
     {
-        let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, usize::MAX);
-        let tri = &selectors.triangular;
-        selectors.triangular =
-            TriangularSelectors::try_new(tri.trsm_blocked_min_dim(), 13).unwrap();
-        check_route(selectors, narrow_leaf());
+        check_route(
+            with_min_order(CoreSelectors::CONSERVATIVE, usize::MAX),
+            narrow_routes(),
+        );
     },
     resident_when_available,
     {

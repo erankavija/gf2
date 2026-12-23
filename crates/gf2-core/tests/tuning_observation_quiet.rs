@@ -19,8 +19,7 @@ use gf2_core::field::triangular::{
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{Routes, TriangularLeaf};
-use gf2_core::tuning;
+use gf2_core::reference::{Routes, TriangularLeaf, TriangularPanel};
 use std::num::NonZeroUsize;
 
 fn fixture(n: usize) -> FieldMatrix<Fp<251>> {
@@ -34,12 +33,6 @@ fn fixture(n: usize) -> FieldMatrix<Fp<251>> {
 }
 
 support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
-    let profile = support::prepared_core_json(
-        r#"{"triangular":{"trsm_blocked_min_dim":0,"trsm_panel_rows":8}}"#,
-    )
-    .expect("blocked solve profile is valid");
-    tuning::install(profile).expect("fresh process has no installed profile");
-
     let a = FieldMatrix::<Fp<251>>::identity(17);
     let b = fixture(17);
 
@@ -49,7 +42,10 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
     reset_max_effective_panel_dispatch_cols();
     reset_last_effective_ple_base_route();
     let leaf = NonZeroUsize::new(2).unwrap();
-    let forced = Routes::AUTOMATIC.with_triangular_leaf(TriangularLeaf::MaxDim(leaf));
+    let panel = NonZeroUsize::new(8).unwrap();
+    let forced = Routes::AUTOMATIC
+        .with_triangular_leaf(TriangularLeaf::MaxDim(leaf))
+        .with_triangular_panel(TriangularPanel::Rows(panel));
     let (recorded, observation) = observe_gemm(|| forced.on(&a).solve_batch(&b));
     let recorded = recorded.expect("identity coefficient matrix is invertible");
 
@@ -67,7 +63,7 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
         assert_eq!(
             last_effective_trsm_panel_rows(),
             Some(8),
-            "the capable recorded solve must publish the installed blocked panel width"
+            "the capable recorded solve must publish the forced panel rows"
         );
     } else {
         assert_eq!(

@@ -227,8 +227,6 @@ pub enum ProfileFamily {
     SoaBatch,
     /// The M4RM selector family.
     M4rm,
-    /// The triangular-solve selector family.
-    Triangular,
     /// The PLE selector family.
     Ple,
     /// The GEMM selector family.
@@ -258,7 +256,6 @@ impl ProfileFamily {
             Self::BitMatrix => "bit_matrix",
             Self::SoaBatch => "soa_batch",
             Self::M4rm => "m4rm",
-            Self::Triangular => "triangular",
             Self::Ple => "ple",
             Self::Gemm => "gemm",
             Self::Charpoly => "charpoly",
@@ -295,10 +292,6 @@ pub enum ProfileField {
     RowBlock,
     /// The output work threshold per row strip for the Rayon M4RM product.
     ParallelMinWorkerBytes,
-    /// The blocked triangular-solve dimension threshold.
-    TrsmBlockedMinDim,
-    /// The blocked triangular-solve panel-row extent.
-    TrsmPanelRows,
     /// The minimum number of simultaneously runnable panel products.
     PanelParallelMinProducts,
     /// Extra L2 lines per aligned GF(2^8) right operand row.
@@ -355,8 +348,6 @@ impl ProfileField {
             Self::TableCount => "table_count",
             Self::RowBlock => "row_block",
             Self::ParallelMinWorkerBytes => "parallel_min_worker_bytes",
-            Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
-            Self::TrsmPanelRows => "trsm_panel_rows",
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
             Self::Gf256GemmPaddingLines => "gf256_gemm_padding_lines",
             Self::SlicedKaratsubaMinOrder => "sliced_karatsuba_min_order",
@@ -786,51 +777,6 @@ impl M4rmSelectors {
     /// Returns the optional override of the estimated work threshold.
     pub fn parallel_min_worker_bytes(&self) -> Option<NonZeroUsize> {
         self.parallel_min_worker_bytes
-    }
-}
-
-/// Selector values for triangular solves.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TriangularSelectors {
-    trsm_blocked_min_dim: usize,
-    trsm_panel_rows: usize,
-}
-
-impl TriangularSelectors {
-    /// Builds a validated triangular selector family.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when `trsm_panel_rows` is
-    /// zero.
-    pub fn try_new(
-        trsm_blocked_min_dim: usize,
-        trsm_panel_rows: usize,
-    ) -> Result<Self, ProfileError> {
-        if trsm_panel_rows == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Triangular,
-                ProfileField::TrsmPanelRows,
-                trsm_panel_rows as u64,
-            ));
-        }
-        Ok(Self {
-            trsm_blocked_min_dim,
-            trsm_panel_rows,
-        })
-    }
-
-    /// Minimum dimension for blocked triangular solves. Zero also overrides
-    /// the field’s automatic right-hand-side width threshold.
-    pub fn trsm_blocked_min_dim(&self) -> usize {
-        self.trsm_blocked_min_dim
-    }
-
-    /// Returns the row extent of a blocked triangular panel. Resident
-    /// binary64 elimination packs this many multiplier rows together to
-    /// reuse each solved strip across their updates.
-    pub fn trsm_panel_rows(&self) -> usize {
-        self.trsm_panel_rows
     }
 }
 
@@ -1647,8 +1593,6 @@ pub struct CoreSelectors {
     pub soa_batch: SoaBatchSelectors,
     /// M4RM algorithm selectors.
     pub m4rm: M4rmSelectors,
-    /// Triangular-solve selectors.
-    pub triangular: TriangularSelectors,
     /// PLE algorithm selectors.
     pub ple: PleSelectors,
     /// GEMM algorithm selectors.
@@ -1682,10 +1626,6 @@ impl CoreSelectors {
             table_count: None,
             row_block: None,
             parallel_min_worker_bytes: None,
-        },
-        triangular: TriangularSelectors {
-            trsm_blocked_min_dim: crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE,
-            trsm_panel_rows: crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE,
         },
         ple: PleSelectors {
             panel_base_max_cols: None,
@@ -1799,11 +1739,6 @@ impl CoreTuning {
         &self.selectors.m4rm
     }
 
-    /// Returns the triangular-solve selector family.
-    pub fn triangular(&self) -> &TriangularSelectors {
-        &self.selectors.triangular
-    }
-
     /// Returns the PLE selector family.
     pub fn ple(&self) -> &PleSelectors {
         &self.selectors.ple
@@ -1902,7 +1837,7 @@ impl CorePresence {
     const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
-        families: ((1 << 14) - 1) & !((1 << 4) | (1 << 8)),
+        families: ((1 << 14) - 1) & !((1 << 4) | (1 << 5) | (1 << 8)),
         fields: ((1 << 51) - 1)
             & !(Self::SIMD_MIN_WORDS
                 | Self::PANEL_BASE_MAX_COLS
@@ -1913,6 +1848,8 @@ impl CorePresence {
                 | (1 << 4)
                 | (1 << 13)
                 | (1 << 14)
+                | (1 << 15)
+                | (1 << 16)
                 | (1 << 17)
                 | (1 << 19)
                 | (1 << 23)
@@ -2091,13 +2028,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 return Err(SectionError::InvalidBody("null m4rm family".into()))
             }
         };
-        let triangular = match selectors.triangular {
-            Present::Missing => JsonTriangular::default(),
-            Present::Value(Some(triangular)) => triangular,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody("null triangular family".into()))
-            }
-        };
         let ple = match selectors.ple {
             Present::Missing => JsonPle::default(),
             Present::Value(Some(ple)) => ple,
@@ -2182,21 +2112,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         )
         .map_err(core_section_error)?
         .with_parallel_min_worker_bytes(parallel_min_worker_bytes);
-        let triangular = TriangularSelectors::try_new(
-            section_optional(triangular.trsm_blocked_min_dim)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .triangular
-                    .trsm_blocked_min_dim,
-            ),
-            section_optional(triangular.trsm_panel_rows)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .triangular
-                    .trsm_panel_rows,
-            ),
-        )
-        .map_err(core_section_error)?;
         let ple = PleSelectors::try_new(
             section_optional(ple.panel_base_max_cols)?,
             section_optional(ple.scalar_base_max_cols)?
@@ -2392,7 +2307,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             bit_matrix,
             soa_batch,
             m4rm,
-            triangular,
             ple,
             gemm,
             charpoly,
@@ -2485,14 +2399,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
             table_count => CorePresence::M4RM_TABLE_COUNT,
             row_block => CorePresence::M4RM_ROW_BLOCK,
             parallel_min_worker_bytes => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES,
-        ]
-    );
-    family!(
-        triangular,
-        1 << 5,
-        [
-            trsm_blocked_min_dim => 1 << 15,
-            trsm_panel_rows => 1 << 16,
         ]
     );
     family!(
@@ -2625,14 +2531,6 @@ fn encode_core_body(
             "table_count" => CorePresence::M4RM_TABLE_COUNT => selectors.m4rm.table_count.expect("declared M4RM extent"),
             "row_block" => CorePresence::M4RM_ROW_BLOCK => selectors.m4rm.row_block.expect("declared M4RM extent"),
             "parallel_min_worker_bytes" => CorePresence::M4RM_PARALLEL_MIN_WORKER_BYTES => selectors.m4rm.parallel_min_worker_bytes.expect("declared M4RM threshold").get(),
-        ]
-    );
-    family!(
-        "triangular",
-        1 << 5,
-        [
-            "trsm_blocked_min_dim" => 1 << 15 => selectors.triangular.trsm_blocked_min_dim,
-            "trsm_panel_rows" => 1 << 16 => selectors.triangular.trsm_panel_rows,
         ]
     );
     family!(
@@ -2848,7 +2746,6 @@ struct JsonSelectors {
     bit_matrix: Present<JsonBitMatrix>,
     soa_batch: Present<JsonSoaBatch>,
     m4rm: Present<JsonM4rm>,
-    triangular: Present<JsonTriangular>,
     ple: Present<JsonPle>,
     gemm: Present<JsonGemm>,
     charpoly: Present<JsonCharpoly>,
@@ -2887,14 +2784,6 @@ struct JsonM4rm {
     table_count: Present<usize>,
     row_block: Present<usize>,
     parallel_min_worker_bytes: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonTriangular {
-    trsm_blocked_min_dim: Present<usize>,
-    trsm_panel_rows: Present<usize>,
 }
 
 #[cfg(feature = "tuning-profile")]

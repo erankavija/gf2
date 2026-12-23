@@ -565,10 +565,9 @@ mod tests {
     #[test]
     fn held_inverse_skips_structural_zero_products() {
         use crate::field::matrix::FieldMatrix;
-        use crate::tuning::CoreTuning;
+        use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
 
-        let panel = CoreTuning::CONSERVATIVE.triangular().trsm_panel_rows();
-        let n = 2 * panel + 1;
+        let n = 2 * TRSM_BLOCKED_PANEL_SIZE + 1;
         let zero = OpCount::new(0);
         let mut a = FieldMatrix::new(n, n, zero);
         for i in 0..n {
