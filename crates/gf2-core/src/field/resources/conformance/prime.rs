@@ -612,8 +612,8 @@ fn composite_policy<M: ResourceMarker>() {
 }
 
 /// Returns the reference coordinates after checking the automatic and forced
-/// flat products against them.
-fn tower_product<M: ResourceMarker>(pool: &ThreadPool) -> Vec<u64> {
+/// flat products against them on each pool.
+fn tower_product<M: ResourceMarker>(pools: &[ThreadPool]) -> Vec<u64> {
     type Tower<M> = QuadraticExt<Sextic<M>>;
     let n = 128;
     let matrix = |seed: usize| {
@@ -630,10 +630,11 @@ fn tower_product<M: ResourceMarker>(pool: &ThreadPool) -> Vec<u64> {
     let (a, b) = (matrix(1), matrix(5));
     let expected = gemm_with_panel_threshold(&a, &b, PanelThreshold::Generic);
     let admitted = M::POLICY != ResourcePolicy::Prohibit;
-    for routes in [
+    let choices = [
         Routes::AUTOMATIC,
         Routes::AUTOMATIC.with_tower(TowerPresentation::Flat),
-    ] {
+    ];
+    for (pool, routes) in pools.iter().flat_map(|pool| choices.map(|r| (pool, r))) {
         let ((product, flat), counts) = operations::observe(pool, || {
             let flat = Tower::<M>::flat_presentation(FlatShape::gemm(routes, n, n, n)).is_some();
             (reference::gemm(routes, &a, &b), flat)
@@ -699,23 +700,19 @@ fn nested_tower() {
     std::thread::spawn(|| Fp::<7>::one().prepare_resources())
         .join()
         .unwrap();
-    let mut expected = None;
-    for threads in [1, 2, 4] {
-        let pool = ThreadPoolBuilder::new()
+    let pools = [1, 2, 4].map(|threads| {
+        ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
-            .unwrap();
-        for product in [
-            tower_product::<Prohibit>,
-            tower_product::<Ordinary>,
-            tower_product::<Prepare>,
-        ] {
-            let product = product(&pool);
-            assert_eq!(&product, expected.get_or_insert_with(|| product.clone()));
-        }
-        tower_sparse::<Prohibit>(&pool);
-        tower_sparse::<Ordinary>(&pool);
-        tower_sparse::<Prepare>(&pool);
+            .unwrap()
+    });
+    let expected = tower_product::<Prohibit>(&pools);
+    assert_eq!(tower_product::<Ordinary>(&pools), expected);
+    assert_eq!(tower_product::<Prepare>(&pools), expected);
+    for pool in &pools {
+        tower_sparse::<Prohibit>(pool);
+        tower_sparse::<Ordinary>(pool);
+        tower_sparse::<Prepare>(pool);
     }
 }
 

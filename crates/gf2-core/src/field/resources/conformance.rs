@@ -5,9 +5,12 @@
 //! a lookup reads a published pointer with an atomic load and writes no shared
 //! state. A sparse matrix can outlive a runtime handle, so it clones the
 //! handle's reference to packed powers once, with the logarithms it builds.
-//! [`TableCounts::clones`] counts that. Cells that hold no table, such as a
-//! field's identity or the installed tuning, are not counted, because each is
-//! set once and no resource policy governs it.
+//! [`TableCounts::clones`] counts that. Cells that hold no table are not
+//! counted, because each is set once and no resource policy governs it: a
+//! field's identity, the installed tuning, and `one_handle` of a sparse
+//! matrix. The first product of a runtime matrix fills `one_handle` with a
+//! scan of the stored entries, under every policy, and concurrent first
+//! products wait for that scan.
 
 mod byte;
 mod extension;

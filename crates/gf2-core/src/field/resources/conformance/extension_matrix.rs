@@ -15,7 +15,7 @@ use crate::field::matrix::{gemm, gemm_into_view, gemm_with_panel_threshold, Fiel
 use crate::field::panel_gemm::PanelThreshold;
 use crate::field::ple::EliminationWorkspace;
 use crate::field::sparse_matrix::log_products::column_block;
-use crate::field::sparse_matrix::{SparseFieldMatrix, SparseProductPacking};
+use crate::field::sparse_matrix::{SparseFieldMatrix, SparseProductPacking, SPARSE_CARRIER};
 use crate::field::{
     ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PresentationCoordinates,
 };
@@ -23,9 +23,10 @@ use crate::gf2m::Gf2mElement;
 use crate::gfp::Fp;
 use crate::gfpn::quotient::{HANDLE_COMPARISONS, POLICY_READS};
 use crate::gfpn::{ConstQuotient, ConstQuotientConfig, ExtConfig, QuadraticExt, QuotientElement};
-use crate::reference::{Routes, SparseProduct, TowerPresentation};
+use crate::reference::{self, Routes, SparseProduct, TowerPresentation};
 use crate::tuning::{self, CoreSelectors, CoreTuning};
 use rayon::{ThreadPool, ThreadPoolBuilder};
+use std::any::type_name;
 use std::marker::PhantomData;
 use TableKind::{
     Convolution, DecodedPowers, MatrixLogs, PackedPowers, TowerConvolution, UpdateLogs,
@@ -788,6 +789,138 @@ impl<M: ResourceMarker> ConstQuotientConfig<4> for FlatFourth<M> {
     const MODULUS: [Fp<5, M>; 4] = [Fp::new(3), Fp::new(0), Fp::new(0), Fp::new(0)];
 }
 
+/// GF(5⁴) by t² + t + 4(1 + i) over i² = 2. The basis of its compiled flat
+/// carrier is no permutation of the tower coordinates.
+struct General<M>(PhantomData<M>);
+impl<M: ResourceMarker> ConstQuotientConfig<2> for General<M> {
+    type BaseField = QuadraticExt<Square<M>>;
+    const MODULUS: [Self::BaseField; 2] = [
+        QuadraticExt::new(Fp::new(4), Fp::new(4)),
+        QuadraticExt::new(Fp::new(1), Fp::new(0)),
+    ];
+    fn quotient_flat(
+        shape: FlatShape,
+    ) -> Option<FlatPresentation<ConstQuotient<2, Self>, impl FiniteField>> {
+        ConstQuotient::<4, FlatGeneral<M>>::for_tower(shape, ConstQuotient::indeterminate())
+    }
+}
+struct FlatGeneral<M>(PhantomData<M>);
+impl<M: ResourceMarker> ConstQuotientConfig<4> for FlatGeneral<M> {
+    type BaseField = Fp<5, M>;
+    const MODULUS: [Fp<5, M>; 4] = [Fp::new(4), Fp::new(3), Fp::new(4), Fp::new(2)];
+}
+
+/// Products and eliminations of the tower `T` in both presentations. Each
+/// sparse operation runs the presentation that pricing reports, and
+/// `automatic` lists for an order whether that is the flat one for the
+/// automatic matvec, matmat, matmul and rref.
+fn presentations<T: ConstField, Flat>(automatic: fn(usize) -> [bool; 4]) -> Vec<u64> {
+    const WIDTH: usize = 3;
+    let one = T::one();
+    let policy = one.resource_policy();
+    let csr = |m: &SparseFieldMatrix<T>| {
+        let (rows, cols, values) = m.as_raw_parts();
+        let mut out: Vec<u64> = rows.iter().chain(cols).map(|&i| i as u64).collect();
+        out.extend(digits(values));
+        out
+    };
+    let run = |n: usize, routes: Routes, tower: TowerPresentation| {
+        let weight = 8.min(n - 1);
+        let entry = |k: usize| element(&one, (37 * k as u64 + 11) % 26 + 1);
+        let cell = |k: usize| (k / weight, (k / weight + k % weight * (n / weight)) % n);
+        let triplets = (0..n * weight).map(|k| (cell(k).0, cell(k).1, entry(k)));
+        let a = SparseFieldMatrix::from_triplets(n, n, triplets.collect::<Vec<_>>());
+        let b = block(&one, n, WIDTH);
+        let x: FieldVec<T> = (0..n).map(|i| b.get(i, 0)).collect();
+        let (nnz, pairs) = (a.nnz(), a.nnz() * a.nnz() / n);
+        // The dispatchers price these shapes.
+        let shapes = [
+            FlatShape::sparse(routes, nnz, nnz + 2 * n),
+            FlatShape::sparse(routes, nnz * WIDTH, nnz + 2 * n * WIDTH),
+            FlatShape::sparse(routes, pairs, 2 * nnz + pairs.min(n * n)),
+            FlatShape::sparse_elimination(routes, nnz, n, n),
+        ];
+        let reported = shapes.map(|shape| T::flat_presentation(shape).is_some());
+        let expected = match tower {
+            TowerPresentation::Automatic => automatic(n),
+            forced => [forced == TowerPresentation::Flat; 4],
+        };
+        assert_eq!(reported, expected, "{policy:?} {tower:?}, order {n}");
+        let operations: [(&str, &dyn Fn() -> Vec<u64>); 4] = [
+            ("matvec", &|| {
+                digits(a.matvec_dispatch(routes, &x).as_slice())
+            }),
+            ("matmat", &|| {
+                digits(a.matmat_dispatch(routes, &b).as_data_slice())
+            }),
+            ("matmul", &|| csr(&a.matmul_dispatch(&a, routes))),
+            ("rref", &|| csr(&a.rref_dispatch(routes))),
+        ];
+        let mut out = Vec::new();
+        for ((name, operation), flat) in operations.into_iter().zip(reported) {
+            SPARSE_CARRIER.take();
+            out.extend(operation());
+            let carriers = [type_name::<T>(), type_name::<Flat>()];
+            assert_eq!(
+                SPARSE_CARRIER.take(),
+                Some(carriers[usize::from(flat)]),
+                "{name}: {policy:?} {tower:?}, order {n}"
+            );
+        }
+        let dense = block(&one, n, n);
+        out.extend(digits(
+            reference::gemm(routes, &dense, &dense).as_data_slice(),
+        ));
+        out
+    };
+    let mut first: Option<Vec<u64>> = None;
+    for threads in [1, 2, 4] {
+        let pool = workers(threads);
+        for tower in [
+            TowerPresentation::Native,
+            TowerPresentation::Flat,
+            TowerPresentation::Automatic,
+        ] {
+            let routes = Routes::AUTOMATIC.with_tower(tower);
+            let (out, counts) = observe(&pool, || {
+                let orders = [5, 27, 65].map(|n| run(n, routes, tower));
+                orders.concat()
+            });
+            if policy == ResourcePolicy::Prohibit {
+                assert_eq!(counts, TableObservations::default(), "{tower:?}");
+            }
+            let first = first.get_or_insert_with(|| out.clone());
+            assert_eq!(&out, first, "{policy:?} {tower:?}, {threads} workers");
+        }
+    }
+    first.unwrap()
+}
+
+/// A table makes one product per pair, which never repays the conversion on
+/// these shapes. Without one a product costs 16 prime operations, and the
+/// flat carrier repays a permutation of the basis earlier than a general map.
+fn flat_presentations() {
+    const NATIVE: fn(usize) -> [bool; 4] = |_| [false; 4];
+    fn permuted<M: ResourceMarker>(automatic: fn(usize) -> [bool; 4]) -> Vec<u64> {
+        type Flat<M> = ConstQuotient<4, FlatFourth<M>>;
+        presentations::<QuadraticExt<Fourth<M>>, Flat<M>>(automatic)
+    }
+    fn general<M: ResourceMarker>(automatic: fn(usize) -> [bool; 4]) -> Vec<u64> {
+        type Flat<M> = ConstQuotient<4, FlatGeneral<M>>;
+        presentations::<ConstQuotient<2, General<M>>, Flat<M>>(automatic)
+    }
+    let flat = |_| [true, true, true, false];
+    let expected = permuted::<Prohibit>(flat);
+    assert_eq!(permuted::<Ordinary>(NATIVE), expected);
+    assert_eq!(permuted::<Prepare>(NATIVE), expected);
+    assert_eq!(permuted::<Prohibit>(flat), expected);
+    let flat = |n| [false, true, n < 65, false];
+    let expected = general::<Prohibit>(flat);
+    assert_eq!(general::<Ordinary>(NATIVE), expected);
+    assert_eq!(general::<Prepare>(NATIVE), expected);
+    assert_eq!(general::<Prohibit>(flat), expected);
+}
+
 /// The widths beside the column block of a sparse product over a field of
 /// order `q`, from the formula and the host caches that the product uses.
 fn block_widths(q: usize) -> [usize; 3] {
@@ -841,49 +974,64 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) -> [[bool; 2]; 2
     let generic = |a: &FieldMatrix<F>, b: &FieldMatrix<F>| {
         gemm_with_panel_threshold(a, b, PanelThreshold::Generic)
     };
-    for threads in [1, 2, 4] {
-        let pool = workers(threads);
-        for (n, weight) in [(5, 4), (27, 4), (27, 16), (130, 4), (130, 16)] {
-            let a = prepare(square(n, weight));
-            let (plain, dense) = (square(n, weight), a.to_dense());
-            let nnz = a.nnz();
-            let widths: &[usize] = if n == 5 { &beside_block } else { &[1, 2, 65] };
-            for tower in [
+    // A field without a flat carrier runs one route under every choice.
+    let forced = Routes::AUTOMATIC.with_tower(TowerPresentation::Flat);
+    let towers: &[TowerPresentation] =
+        if F::flat_presentation(FlatShape::sparse(forced, 1, 1)).is_some() {
+            &[
                 TowerPresentation::Automatic,
                 TowerPresentation::Native,
                 TowerPresentation::Flat,
-            ] {
+            ]
+        } else {
+            &[TowerPresentation::Automatic]
+        };
+    let pools = [1, 2, 4].map(workers);
+    for (n, weight) in [(5, 4), (27, 4), (27, 16), (130, 4), (130, 16)] {
+        let dense = square(n, weight).to_dense();
+        let squared = generic(&dense, &dense);
+        let widths: &[usize] = if n == 5 { &beside_block } else { &[1, 2, 65] };
+        let operands: Vec<_> = widths
+            .iter()
+            .map(|&width| {
+                let entries: Vec<_> = (0..n * width).map(|k| value(3 * k + 1)).collect();
+                let b = FieldMatrix::from_row_major(n, width, entries.into());
+                let expected = generic(&dense, &b);
+                (width, b, expected)
+            })
+            .collect();
+        for pool in &pools {
+            let a = prepare(square(n, weight));
+            let plain = square(n, weight);
+            let nnz = a.nnz();
+            for &tower in towers {
                 let automatic = tower == TowerPresentation::Automatic;
                 let routes = Routes::AUTOMATIC.with_tower(tower);
-                for &width in widths {
-                    let entries: Vec<_> = (0..n * width).map(|k| value(3 * k + 1)).collect();
-                    let b = FieldMatrix::from_row_major(n, width, entries.into());
-                    let expected = generic(&dense, &b);
+                for (width, b, expected) in &operands {
+                    let width = *width;
                     let choice = flat(nnz * width, nnz + 2 * n * width);
                     if automatic {
                         chosen[0][usize::from(choice)] = true;
                     }
-                    quiet(&pool, "matmat", &|| {
-                        assert_eq!(a.matmat_dispatch(routes, &b), expected);
+                    quiet(pool, "matmat", &|| {
+                        assert_eq!(&a.matmat_dispatch(routes, b), expected);
                     });
-                    quiet(&pool, "lazy operand", &|| {
+                    quiet(pool, "lazy operand", &|| {
                         let mut out = FieldMatrix::new(n, width, one.zero_like());
-                        gemm_into_view(routes, &a, &b, out.submat_mut(.., ..));
-                        assert_eq!(out, expected);
+                        gemm_into_view(routes, &a, b, out.submat_mut(.., ..));
+                        assert_eq!(&out, expected);
                     });
                     if width == 1 {
                         // One product per stored entry never repays the
                         // conversion of at least that many entries.
                         assert!(!choice, "matvec");
                         let x: FieldVec<F> = b.as_data_slice().to_vec().into();
-                        quiet(&pool, "matvec", &|| {
+                        quiet(pool, "matvec", &|| {
                             let y = a.matvec_dispatch(routes, &x);
                             assert_eq!(y.as_slice(), expected.as_data_slice());
                         });
                         let y = dense.transpose().matvec(&x);
-                        quiet(&pool, "transpose", &|| {
-                            assert_eq!(a.matvec_transpose(&x), y)
-                        });
+                        quiet(pool, "transpose", &|| assert_eq!(a.matvec_transpose(&x), y));
                     }
                 }
                 if automatic {
@@ -891,17 +1039,18 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) -> [[bool; 2]; 2
                     let choice = flat(pairs, 2 * nnz + pairs.min(n * n));
                     chosen[1][usize::from(choice)] = true;
                 }
-                let expected = generic(&dense, &dense);
                 for (left, right) in [(&a, &a), (&a, &plain), (&plain, &a)] {
-                    quiet(&pool, "matmul", &|| {
-                        assert_eq!(left.matmul_dispatch(right, routes).to_dense(), expected);
+                    quiet(pool, "matmul", &|| {
+                        assert_eq!(left.matmul_dispatch(right, routes).to_dense(), squared);
                     });
                 }
-                quiet(&pool, "rref", &|| drop(a.rref_dispatch(routes)));
+                quiet(pool, "rref", &|| drop(a.rref_dispatch(routes)));
             }
             // The matrix still holds what its preparation built.
             assert_eq!(a.product_packing().0, SparseProductPacking::PackedPowers);
         }
+    }
+    for pool in &pools {
         // Prepared operands charge one period: 2·rows pairs against q − 1.
         let threshold = (q - 1).div_ceil(2);
         for (rows, packed) in [(threshold - 1, false), (threshold, true)] {
@@ -912,7 +1061,7 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) -> [[bool; 2]; 2
             // The flat copies of a prepared tower carry its preparation mark.
             for tower in [TowerPresentation::Native, TowerPresentation::Flat] {
                 let routes = Routes::AUTOMATIC.with_tower(tower);
-                let (_, counts) = observe(&pool, || a.matmul_dispatch(&b, routes));
+                let (_, counts) = observe(pool, || a.matmul_dispatch(&b, routes));
                 assert_eq!(counts[Convolution], TableCounts::default());
                 let read = counts[MatrixLogs] != TableCounts::default();
                 assert_eq!(read, packed, "{rows} rows, {tower:?}");
@@ -922,13 +1071,21 @@ fn prepared_logs_suffice<F: FiniteField + Send + Sync>(one: &F) -> [[bool; 2]; 2
     chosen
 }
 
-fn prepared_logs<M: ResourceMarker>() {
-    let native_only = [[true, false]; 2];
-    let compiled = prepared_logs_suffice(&ConstQuotient::<5, Quintic<M>>::one());
-    assert_eq!(compiled, native_only);
-    assert_eq!(prepared_logs_suffice(&runtime_quintic::<M>()), native_only);
-    let tower = prepared_logs_suffice(&QuadraticExt::<Fourth<M>>::one());
-    assert_eq!(tower, [[true; 2]; 2], "both presentations");
+const NATIVE_ONLY: [[bool; 2]; 2] = [[true, false]; 2];
+
+fn prepared_logs_static<M: ResourceMarker>() {
+    let chosen = prepared_logs_suffice(&ConstQuotient::<5, Quintic<M>>::one());
+    assert_eq!(chosen, NATIVE_ONLY);
+}
+
+fn prepared_logs_runtime<M: ResourceMarker>() {
+    let chosen = prepared_logs_suffice(&runtime_quintic::<M>());
+    assert_eq!(chosen, NATIVE_ONLY);
+}
+
+fn prepared_logs_tower<M: ResourceMarker>() {
+    let chosen = prepared_logs_suffice(&QuadraticExt::<Fourth<M>>::one());
+    assert_eq!(chosen, [[true; 2]; 2], "both presentations");
 }
 
 /// Without admitted powers, preparation builds the packing that the first
@@ -1141,10 +1298,20 @@ support::fresh_tuning_test!(
     { forward_policies::<RuntimeNested>() },
     matrix_elimination_nested,
     { elimination::<RuntimeNested>() },
-    matrix_prepared_logs_ordinary,
-    { prepared_logs::<Ordinary>() },
-    matrix_prepared_logs_prepare,
-    { prepared_logs::<Prepare>() },
+    matrix_flat_presentations,
+    { flat_presentations() },
+    matrix_prepared_logs_static_ordinary,
+    { prepared_logs_static::<Ordinary>() },
+    matrix_prepared_logs_static_prepare,
+    { prepared_logs_static::<Prepare>() },
+    matrix_prepared_logs_runtime_ordinary,
+    { prepared_logs_runtime::<Ordinary>() },
+    matrix_prepared_logs_runtime_prepare,
+    { prepared_logs_runtime::<Prepare>() },
+    matrix_prepared_logs_tower_ordinary,
+    { prepared_logs_tower::<Ordinary>() },
+    matrix_prepared_logs_tower_prepare,
+    { prepared_logs_tower::<Prepare>() },
     matrix_prepared_convolution,
     { prepared_convolution() },
     matrix_foreign_operands,

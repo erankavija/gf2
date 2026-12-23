@@ -444,7 +444,12 @@ where
         // The matrix retains its packing, which Prohibit excludes.
         Resolution::of(R::POLICY).admit(true)?;
         let modulus = self.modulus.map(Rebound::<Ordinary>::rebound);
-        matrix.permuted_convolution(rhs, width, enter, leave, &modulus)
+        let product = matrix.permuted_convolution(rhs, width, enter, leave, &modulus);
+        #[cfg(test)]
+        if product.is_some() {
+            super::sparse_matrix::record_sparse_carrier::<ConstQuotient<D, C>>();
+        }
+        product
     }
 
     fn csr_product(
@@ -453,6 +458,8 @@ where
         rhs: &[ConstQuotient<D, C>],
         zero: &ConstQuotient<D, C>,
     ) -> FieldVec<ConstQuotient<D, C>> {
+        #[cfg(test)]
+        super::sparse_matrix::record_sparse_carrier::<ConstQuotient<D, C>>();
         let (rows, cols, values) = matrix.as_raw_parts();
         let witness = T::zero();
         let reader = Self::digits(&witness);

@@ -40,6 +40,15 @@ pub(crate) enum PackedMatmulRoute {
 thread_local! {
     pub(crate) static MATMUL_PACKED: std::cell::Cell<Option<PackedMatmulRoute>> =
         const { std::cell::Cell::new(None) };
+    /// Element type of the last sparse kernel that this thread entered. The
+    /// kernels report it themselves, so it does not repeat the route decision.
+    pub(crate) static SPARSE_CARRIER: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(all(test, not(verify_lean)))]
+pub(super) fn record_sparse_carrier<F>() {
+    SPARSE_CARRIER.set(Some(std::any::type_name::<F>()));
 }
 
 use super::panel_gemm::WorkspacePart;
@@ -2072,6 +2081,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             return plan.leave(plan.csr_product(self, &x, &zero).into()).into();
         }
 
+        #[cfg(all(test, not(verify_lean)))]
+        record_sparse_carrier::<F>();
         if self.rows == 0 {
             return FieldVec::new();
         }
@@ -2258,6 +2269,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
 
     #[inline(always)]
     fn matmat_native(&self, b: &FieldMatrix<F>) -> FieldMatrix<F> {
+        #[cfg(all(test, not(verify_lean)))]
+        record_sparse_carrier::<F>();
         let out_cols = b.cols();
         if self.rows == 0 || out_cols == 0 {
             return FieldMatrix::<F>::from_raw_parts(self.rows, out_cols, FieldVec::new());
@@ -2449,6 +2462,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     }
 
     fn matmul_native(&self, other: &Self, choice: Routes) -> Self {
+        #[cfg(all(test, not(verify_lean)))]
+        record_sparse_carrier::<F>();
         assert_eq!(
             self.cols, other.rows,
             "SparseFieldMatrix::matmul: A.cols ({}) != B.rows ({})",
@@ -2640,6 +2655,8 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
     }
 
     fn rref_native(&self, choice: Routes) -> Self {
+        #[cfg(all(test, not(verify_lean)))]
+        record_sparse_carrier::<F>();
         let m = self.rows;
         let n = self.cols;
 
