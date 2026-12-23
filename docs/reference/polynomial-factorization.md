@@ -1,10 +1,10 @@
 # Complete polynomial factorization protocol
 
-A cell compares one full call to `gf2_core::field::factor` against FLINT on
-the same input distribution and a single physical core. The result includes
-the leading unit and all distinct monic irreducibles with their positive
-multiplicities in canonical order. This protocol specifies the workload and
-measurement boundary. It carries no timings.
+A cell compares one full call to `gf2_core::field::factor` against FLINT on the
+same input distribution and a single physical core. The main thread calls gf2,
+outside every Rayon pool. The result includes the leading unit and all distinct
+monic irreducibles with their positive multiplicities in canonical order. This
+protocol specifies the workload and measurement boundary. It carries no timings.
 
 ## Corpus
 

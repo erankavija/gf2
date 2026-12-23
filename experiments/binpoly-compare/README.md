@@ -35,7 +35,8 @@ configuration records that text.
 Entry `(i, j)` of the order-`n` fixture is the low bit of SplitMix64 output
 `i n + j` from seed 12345 (`gf2_core::rng::splitmix64`). The driver writes the
 fixture once per order. Every arm reads the same file and converts it before
-its timed call. Each arm times one public call and prints
+its timed call. Each arm times one public call, gf2 from the main thread
+outside every Rayon pool, and prints
 `<ns> <length> <coefficients>`, coefficients ascending. FFPACK's `CharPoly`
 overwrites its input, so its timed call includes the `fassign` into a
 preallocated work matrix that preserves the input. FLINT and NTL take their

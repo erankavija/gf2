@@ -129,6 +129,7 @@ EOF
 {
     echo "host $(hostname) $mode; FER = frames with an information-bit error over the decoded frames;"
     echo "CPU affinity in pinned worker order $cpus"
+    echo "gf2 called from the harness's own threads, outside every Rayon pool"
     echo "ratio = best gf2 frames/s / best AFF3CT frames/s;"
     echo "flooding ratio = the same over flooding decoders only"
     "$gf2_bin" --digests "$aff3ct_bin"

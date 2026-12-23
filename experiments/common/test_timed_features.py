@@ -22,7 +22,7 @@ def section(text, title):
 
 
 def rows(text):
-    """Return the (comparison, Cargo selection, crates) cells of the table."""
+    """Return the (comparison, Cargo selection, crates, calling thread) cells of the table."""
     lines = [line for line in section(text, "Timed gf2 executables").splitlines()
              if line.startswith("| [")]
     return [tuple(cell.strip() for cell in line.strip("|").split(" | ")) for line in lines]
@@ -83,7 +83,7 @@ class TimedFeatures(unittest.TestCase):
     def test_every_row_states_what_cargo_resolves(self):
         table = rows(self.text)
         self.assertTrue(table)
-        for comparison, target, crates in table:
+        for comparison, target, crates, _ in table:
             with self.subTest(comparison):
                 stated = set(re.findall(r"`([^`]+)`", crates))
                 self.assertEqual(crates == "none", not stated, crates)

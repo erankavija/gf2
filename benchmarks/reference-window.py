@@ -1295,7 +1295,7 @@ def describe_worker(workers=1):
         except OSError:
             policies.add("unavailable")
     print(f"host={socket.gethostname()} workers={workers} cpus={','.join(map(str, cpus))} "
-          f"governor={','.join(sorted(policies))}", file=sys.stderr)
+          f"governor={','.join(sorted(policies))} gf2_caller=main", file=sys.stderr)
 
 
 def print_prime_eligibility():

@@ -69,26 +69,32 @@ The `test-support` feature of a gf2 crate adds observation stores and route
 overrides for tests. A bench or example inside a library crate carries it
 through the crate's dev-dependency on itself. The table states which gf2
 crates of each timed executable carry it, as Cargo resolves them.
-`experiments/common/test_timed_features.py` compares every row with Cargo.
+`experiments/common/test_timed_features.py` compares this column with Cargo.
 
-| Comparison | Timed gf2 executable | Crates with `test-support` |
-|---|---|---|
-| [LDPC decoding](#ldpc-decode-aff3ct) | `-p aff3ct-ldpc-gaps --bin gf2-fast-bench` | `gf2-sim` |
-| [BCH encoding](#integrated-bch-encode) | `--manifest-path experiments/encode-compare/external/Cargo.toml --bin encode-compare` | none |
-| [BCH encoding, cutover](#integrated-bch-encode) | `-p gf2-coding --example bch_cutover` in a tree edited by `drop_test_support` | none |
-| [NR LDPC encoding](#nr-ldpc-encode) | `--manifest-path experiments/encode-compare/external/Cargo.toml --bin encode-compare` | none |
-| [Binary polynomial multiplication](#gf2x-long-product) | `--manifest-path experiments/clmul-compare/external/Cargo.toml --bin clmul-compare` | none |
-| [GF($2^8$) region and matrix products](#gf256-region) | `-p gf256-baselines --bin gf256-baselines` | none |
-| [$\mathrm{GF}(p^n)$ matrix operations](#gfpn-matrix-operations) | `-p gfpn-compare --bin gfpn-gf2-arm` | none |
-| [$\mathrm{GF}(p^n)$ scaling curves](../../experiments/gfpn-compare/README.md) | `-p gfpn-compare --example scaling-cell` | none |
-| [Batched $\mathbb{F}_3$ permanent](#f3-permanent-batched-avx2) | `-p permanent-benchmarks --features simd,test-support --bench batched_f3_permanent` | `gf2-algebra` |
-| [Binary polynomial gcd and irreducibility](../../benchmarks/README.md#running) | `-p bitpoly-ntl --bin bitpoly-ntl` | none |
-| [Square GF(2) products](../../benchmarks/README.md#square-bitmatrix-product-on-k-workers) | `-p gf2-core --features parallel --bench fieldmatrix_gemm` | `gf2-core`, `gf2-kernels-simd` |
-| [Rectangular products](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_gemm` | `gf2-core`, `gf2-kernels-simd` |
-| [Dense operations of the reference window](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_dense` in a tree edited by `drop_test_support` | none |
-| [Sparse RREF](../../benchmarks/sparse-rref.py) | `-p gf2-coding --features bench-csv --example sparse_smoke_emit_expected` | `gf2-coding`, `gf2-core`, `gf2-kernels-simd` |
-| [GF(2) characteristic and minimal polynomials](../../experiments/binpoly-compare/README.md) | `-p binpoly-compare --bin binpoly-compare` | none |
-| [Polynomial factorization](polynomial-factorization.md) | `-p poly-factor-compare --bin poly-factor-compare` | none |
+The last column states which thread makes the timed gf2 call: the main thread,
+threads of the harness's own outside every Rayon pool, or a pool worker. "No
+pool" and "no pool entry" mean that the timed call hands no work to a pool,
+because it opens no Rayon work or runs with one worker. A parallel call from
+the main thread includes the hand-over to the pool and the wait for it.
+
+| Comparison | Timed gf2 executable | Crates with `test-support` | Calling thread |
+|---|---|---|---|
+| [LDPC decoding](#ldpc-decode-aff3ct) | `-p aff3ct-ldpc-gaps --bin gf2-fast-bench` | `gf2-sim` | own threads, no pool |
+| [BCH encoding](#integrated-bch-encode) | `--manifest-path experiments/encode-compare/external/Cargo.toml --bin encode-compare` | none | own threads, no pool |
+| [BCH encoding, cutover](#integrated-bch-encode) | `-p gf2-coding --example bch_cutover` in a tree edited by `drop_test_support` | none | main, no pool entry |
+| [NR LDPC encoding](#nr-ldpc-encode) | `--manifest-path experiments/encode-compare/external/Cargo.toml --bin encode-compare` | none | own threads, no pool |
+| [Binary polynomial multiplication](#gf2x-long-product) | `--manifest-path experiments/clmul-compare/external/Cargo.toml --bin clmul-compare` | none | main, no pool entry |
+| [GF($2^8$) region and matrix products](#gf256-region) | `-p gf256-baselines --bin gf256-baselines` | none | main, no pool entry |
+| [$\mathrm{GF}(p^n)$ matrix operations](#gfpn-matrix-operations) | `-p gfpn-compare --bin gfpn-gf2-arm` | none | one core: worker of a pool of one; core set: main; `-pool-worker` arms: pool worker |
+| [$\mathrm{GF}(p^n)$ scaling curves](../../experiments/gfpn-compare/README.md) | `-p gfpn-compare --example scaling-cell` | none | main; arm `gf2-pool-worker`: pool worker |
+| [Batched $\mathbb{F}_3$ permanent](#f3-permanent-batched-avx2) | `-p permanent-benchmarks --features simd,test-support --bench batched_f3_permanent` | `gf2-algebra` | main, no pool entry |
+| [Binary polynomial gcd and irreducibility](../../benchmarks/README.md#running) | `-p bitpoly-ntl --bin bitpoly-ntl` | none | main, no pool entry |
+| [Square GF(2) products](../../benchmarks/README.md#square-bitmatrix-product-on-k-workers) | `-p gf2-core --features parallel --bench fieldmatrix_gemm` | `gf2-core`, `gf2-kernels-simd` | main |
+| [Rectangular products](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_gemm` | `gf2-core`, `gf2-kernels-simd` | main, no pool entry |
+| [Dense operations of the reference window](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_dense` in a tree edited by `drop_test_support` | none | main, no pool entry |
+| [Sparse RREF](../../benchmarks/sparse-rref.py) | `-p gf2-coding --features bench-csv --example sparse_smoke_emit_expected` | `gf2-coding`, `gf2-core`, `gf2-kernels-simd` | main, no pool entry |
+| [GF(2) characteristic and minimal polynomials](../../experiments/binpoly-compare/README.md) | `-p binpoly-compare --bin binpoly-compare` | none | main, no pool entry |
+| [Polynomial factorization](polynomial-factorization.md) | `-p poly-factor-compare --bin poly-factor-compare` | none | main, no pool entry |
 
 ## Comparisons
 
@@ -354,4 +360,6 @@ The core route (native against tuned-portable build) and LDPC decoder route
 (tuned against conservative selectors) have no harness in the tree;
 @/issue/31727c57 records their methods and measured values. NR LLR
 de-rate-matching against AFF3CT `Puncturer_5G::depuncture` has no harness in the
-tree; @/issue/eda07788 records its method and measured values.
+tree; @/issue/eda07788 records its method and measured values. The core route
+and the de-rate-matching call gf2 from the main thread and the decoder route
+from threads of its harness, all outside every Rayon pool.

@@ -45,5 +45,6 @@ out="$repo/target/encode-compare"
 mkdir -p "$out"
 {
     "$bin" --digests "$GF2_AFF3CT_ROOT/build/lib/libaff3ct-4.7.0.a"
-    "$bin" "$suite" | sed "/^# host:/s/$/ $mode/"
+    "$bin" "$suite" | sed -e "/^# host:/s/$/ $mode/" \
+        -e "/^# host:/a # gf2 called from the harness's own threads, outside every Rayon pool"
 } | tee "$out/$suite-$(date -u +%Y%m%dT%H%M%SZ).md"
