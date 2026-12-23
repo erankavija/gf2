@@ -14,7 +14,10 @@
 //! `--from-pool` after the call count makes the calls from a pool worker.
 //! In a `runtime-…-pair` cell the second operand belongs to a separately
 //! constructed equal field.
-//! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N.
+//! `quotient-49` and `quotient-961` are GF(7^2) and GF(31^2) as compile-time
+//! quotients, in the presentations of `experiments/gfpn-compare`.
+//! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N,
+//! and `sparse-matmat` takes `MxMxN` for `N` dense columns.
 //! A `gemm-axpy` cell takes the per-cell route: every run checks the volume
 //! rule, and `--d37 result` with gf2-core's `test-support` checks the route
 //! that ran.
@@ -42,6 +45,7 @@ use gf2_core::field::triangular::{
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
 use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
+use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::rng::splitmix64;
 use gf2_core::tuning::{
@@ -109,6 +113,8 @@ enum Operation {
     SparseMatvec,
     SparseTmatvec,
     SparseMatmul,
+    /// Multiplies a sparse matrix by a dense one.
+    SparseMatmat,
     /// The lazy expression `A + B`.
     MatAdd,
     MatAddAssign,
@@ -134,6 +140,7 @@ enum Operation {
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
 const RUNTIME: &[&str] = &["runtime-0x11d", "runtime-0x1002d"];
 const RUNTIME_PAIR: &[&str] = &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"];
+const QUOTIENT: &[&str] = &["quotient-49", "quotient-961"];
 const BINARY: &[&str] = &["2"];
 const COMPILED: &[&str] = &["prime", "0x11d"];
 const ELIMINATED: &[&str] = &[
@@ -192,9 +199,12 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::Combine, "combine", Some(PRODUCT_SALT), PRIME_RUNTIME),
     (Operation::Scale, "scale", None, RUNTIME),
     (Operation::SimdDot, "simd-dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
-    (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT), RUNTIME_PAIR),
+    (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT),
+        &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "quotient-49", "quotient-961"]),
+    (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT), QUOTIENT),
     (Operation::SparseTmatvec, "sparse-tmatvec", Some(PRODUCT_SALT), RUNTIME),
-    (Operation::SparseMatmul, "sparse-matmul", Some(PRODUCT_SALT), RUNTIME),
+    (Operation::SparseMatmul, "sparse-matmul", Some(PRODUCT_SALT),
+        &["runtime-0x11d", "runtime-0x1002d", "quotient-961"]),
     (Operation::MatAdd, "mat-add", Some(PRODUCT_SALT), RUNTIME),
     (Operation::MatAddAssign, "mat-add-assign", Some(PRODUCT_SALT), RUNTIME_PAIR),
     (Operation::PolyAdd, "poly-add", Some(PRODUCT_SALT), RUNTIME),
@@ -236,13 +246,14 @@ impl Operation {
         matches!(self, Self::TrtriUpper | Self::TrtriLower)
     }
 
-    /// The element operations of one call at order `n`, for the operations
-    /// that `Cell::repeated` runs.
-    fn repeated_work(self, n: usize) -> Option<usize> {
+    /// The element operations of one call, for the operations that
+    /// `Cell::repeated` runs.
+    fn repeated_work(self, [n, _, cols]: [usize; 3]) -> Option<usize> {
         match self {
             Self::Dot | Self::Axpy | Self::Scale | Self::SimdDot | Self::PolyAdd => Some(n),
             Self::SparseMatvec | Self::SparseTmatvec => Some(ROW_WEIGHT * n),
             Self::SparseMatmul => Some(ROW_WEIGHT * ROW_WEIGHT * n),
+            Self::SparseMatmat => Some(ROW_WEIGHT * cols * n),
             Self::MatAdd | Self::MatAddAssign | Self::PolyMul | Self::Matvec => Some(n * n),
             // Makes the repeat count odd at orders 8 and 64. A unit triangle
             // over GF(2^m) has a power of two as its multiplicative order, so
@@ -264,11 +275,12 @@ impl Operation {
             .contains(&if prime { "prime" } else { field })
     }
 
-    fn takes_shape(self) -> bool {
-        matches!(
-            self,
-            Self::GemmAxpy | Self::GemmIntoView | Self::BitOperator
-        )
+    fn takes_shape(self, [m, k, _]: [usize; 3]) -> bool {
+        match self {
+            Self::GemmAxpy | Self::GemmIntoView | Self::BitOperator => true,
+            Self::SparseMatmat => m == k,
+            _ => false,
+        }
     }
 
     /// The salt of the second operand's seed.
@@ -710,7 +722,7 @@ impl Cell<'_> {
             dump(values(result, state).into_iter().map(residue));
             return ExitCode::SUCCESS;
         }
-        let work = self.operation.repeated_work(self.order).unwrap();
+        let work = self.operation.repeated_work(self.shape).unwrap();
         let repeats = (REPEATED_WORK / work).max(1);
         let scope = format!(
             "the operation {repeats} times, each with its result drop, \
@@ -753,7 +765,8 @@ impl Cell<'_> {
         })
     }
 
-    /// Repeats the short operations of a runtime field within each timed call.
+    /// Repeats the short operations of a runtime field or a quotient within each
+    /// timed call.
     /// `fill` takes the rows, the columns and the seed.
     fn guard_runtime<F: FiniteField>(
         &self,
@@ -852,6 +865,15 @@ impl Cell<'_> {
                 |_| (),
                 |(a, x), _| a.matvec_transpose(x),
                 |y, ()| y.into(),
+                residue,
+            ),
+            Operation::SparseMatmat => repeated!(
+                self,
+                inputs,
+                || (sparse(self.seed), fill(n, self.shape[2], seed_b.unwrap())),
+                |_| (),
+                |(a, b), _| a.matmat(b),
+                |product, ()| entries(&product),
                 residue,
             ),
             Operation::SparseMatmul => repeated!(
@@ -1284,6 +1306,21 @@ impl Cell<'_> {
         )
     }
 
+    /// Draws the coefficients of each entry in succession, constant first.
+    fn quadratic<const P: u64, C: ConstQuotientConfig<2, BaseField = Fp<P>>>(&self) -> ExitCode {
+        let [c0, c1] = C::MODULUS.map(Fp::value);
+        self.guard_runtime(
+            &format!("ConstQuotient<Fp<{P}>,[{c0},{c1}]>"),
+            |rows, cols, seed| {
+                let coefficients = entries(&fp_matrix_from_seed::<P>(rows, 2 * cols, seed));
+                let (pairs, _) = coefficients.as_chunks::<2>();
+                let entries = pairs.iter().map(|&x| ConstQuotient::<2, C>::new(x));
+                FieldMatrix::from_row_major(rows, cols, entries.collect())
+            },
+            |x| x.coefficients()[0].value() + P * x.coefficients()[1].value(),
+        )
+    }
+
     fn runtime_extension(&self, modulus: u64, pair: bool) -> ExitCode {
         let degree = modulus.ilog2();
         let first = Gf2mField::new(degree as usize, modulus);
@@ -1449,6 +1486,18 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for BinaryModulus<DE
     const NAME: &'static str = "BinaryModulus";
 }
 
+struct Quadratic7;
+impl ConstQuotientConfig<2> for Quadratic7 {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
+}
+
+struct Quadratic31;
+impl ConstQuotientConfig<2> for Quadratic31 {
+    type BaseField = Fp<31>;
+    const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
+}
+
 fn usage() -> ExitCode {
     eprintln!("usage: fieldmatrix_dense --dense-cell|--dense-smoke OP FIELD_ID N --seed UINT64");
     ExitCode::from(2)
@@ -1502,7 +1551,7 @@ fn run(args: Vec<String>) -> ExitCode {
     };
     let shape = match shape[..] {
         [order] => [order; 3],
-        [m, k, n] if operation.takes_shape() => [m, k, n],
+        [m, k, n] if operation.takes_shape([m, k, n]) => [m, k, n],
         _ => return usage(),
     };
     if shape.iter().any(|side| !(1..=4096).contains(side)) {
@@ -1528,6 +1577,13 @@ fn run(args: Vec<String>) -> ExitCode {
         swap_heavy: std::env::var("GF2_DENSE_SWAP_HEAVY").as_deref() == Ok("1"),
         guard,
     };
+    if let Some(("quotient", _)) = carrier {
+        return match modulus {
+            49 => cell.quadratic::<7, Quadratic7>(),
+            961 => cell.quadratic::<31, Quadratic31>(),
+            _ => usage(),
+        };
+    }
     macro_rules! comparison_primes {
         ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
             $(if modulus == $p { return cell.prime::<$p>($label); })*

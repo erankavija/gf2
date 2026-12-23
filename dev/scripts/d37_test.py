@@ -514,8 +514,14 @@ BIT_OPERATIONS = [
 RUNTIME_ELIMINATIONS = [
     dense_row(op, *field, n, salt=RHS_SALT if op == "solve" else None)
     for op in ("pluq", "rref", "invert", "solve") for field in (RUNTIME, RUNTIME_16) for n in (64, 128, 256)]
+# Sparse products over the compile-time quotients of the comparison grid.
+QUOTIENT_OPERATIONS = [
+    dense_row(op, f"quotient-{p * p}", f"ConstQuotient<Fp<{p}>,{modulus}>", shape.format(n), salt=PRODUCT_SALT)
+    for op, shape in (("sparse-matvec", "{0}"), ("sparse-matmat", "{0}x{0}x8"))
+    for p, modulus in ((7, "[3,6]"), (31, "[3,29]")) for n in (16, 64, 1024)]
+QUOTIENT_OPERATIONS += [dense_row("sparse-matmul", "quotient-961", "ConstQuotient<Fp<31>,[3,29]>", 16, salt=PRODUCT_SALT)]
 UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
-             + TILE_OPERATIONS + BIT_OPERATIONS + RUNTIME_ELIMINATIONS)
+             + TILE_OPERATIONS + BIT_OPERATIONS + RUNTIME_ELIMINATIONS + QUOTIENT_OPERATIONS)
 
 
 def cargo_messages(paths, features=("bench-seed", "rand"), kernels=()):
@@ -2159,11 +2165,11 @@ def dense_release(source):
         for mode in ("1", "result"):
             run(dense, "--d37", mode, "--dense-cell", "minpoly-low", "7", order, "--seed", seed, status=status)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
-    for operation, field in (("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
+    for operation, field in (("sparse-matvec", "quotient-7"), ("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
                              ("dot", "runtime-0x1002d-pair")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
     for operation, field, shape in (("fgemm", "7", "4x5x6"), ("charpoly", "2", "4x5x6"), ("pluq", "2", "4"),
-                                    ("operator", "2", "4x5"), ("operator", "2", "4x5x4097")):
+                                    ("sparse-matmat", "quotient-49", "4x5x6"), ("operator", "2", "4x5"), ("operator", "2", "4x5x4097")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, shape, "--seed", "1", status=2)
     for mode, operation, field in (("--dense-cell", "trtri-upper", "7"), ("--dense-smoke", "combine", "7"),
                                    ("--dense-smoke", "dot", "runtime-0x11d")):

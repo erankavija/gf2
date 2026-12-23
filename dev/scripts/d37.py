@@ -297,7 +297,7 @@ class Dense(NamedTuple):
         if harness in (cls.binaries[0], cls.binaries[2]):
             # The witness refuses an operation it does not offer over the field,
             # and `sample` compares the carrier and the seeds.
-            match = re.fullmatch(r"--dense-cell [a-z-]+ (?:[a-z0-9-]*0x[0-9a-f]+[a-z-]*|[1-9][0-9]*) "
+            match = re.fullmatch(r"--dense-cell [a-z-]+ (?:[a-z0-9-]*0x[0-9a-f]+[a-z-]*|(?:quotient-)?[1-9][0-9]*) "
                                  r"([1-9][0-9]*(?:x[1-9][0-9]*x[1-9][0-9]*)?) --seed ([0-9]+)", arguments)
             if not match or match[2] != a or max(map(int, match[1].split("x"))) > 4096:
                 raise ValueError(f"invalid dense cell: {line}")
