@@ -58,11 +58,11 @@ def drop_test_support(checkout):
     examples, and revisions without `bench-seed` give it to gfpn-compare and to
     the input generator. The edits replace it by `bench-seed`, adding that
     feature where it is missing, and take `test-support` from the kernel
-    dev-dependencies and from that of gf2-coding on itself. `timed_build`
-    checks what Cargo then resolves.
+    dev-dependencies and from that of gf2-coding on itself. A manifest that the
+    revision lacks is skipped. `timed_build` checks what Cargo then resolves.
     """
     core, library, gfpn, coding = (checkout / name for name in TIMED_SOURCES)
-    for manifest in (core, gfpn, coding):
+    for manifest in filter(Path.exists, (core, gfpn, coding)):
         text = re.sub(r'^gf2-core = .*', lambda line: line[0].replace('"test-support"', '"bench-seed"'),
                       manifest.read_text(), flags=re.M)
         text = re.sub(r'^(gf2-(?:kernels-simd|coding) = .*), features = \["test-support"\]', r"\1", text, flags=re.M)

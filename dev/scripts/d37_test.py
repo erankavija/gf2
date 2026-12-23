@@ -668,6 +668,13 @@ class TimedSources(unittest.TestCase):
                              if sources is BASELINE else [])
             self.assertIn(gate.format("bench-seed") + "\npub mod bench_seed;", edited[library])
 
+    def test_a_revision_without_gfpn_compare_gets_the_same_edits(self):
+        _, _, gfpn, _ = BASELINE
+        older = {name: text for name, text in BASELINE.items() if name != gfpn}
+        edited = self.edited(BASELINE)
+        del edited[gfpn]
+        self.assertEqual(self.edited(older), edited)
+
 
 class WitnessRun(unittest.TestCase):
     def setUp(self):

@@ -11,7 +11,11 @@
 # CUTOVER_CELLS and CUTOVER_CALL_BUDGET_S (default 10) configure the run.
 # Both revisions are extracted with `git archive` under target/ and built
 # with their own adapter: cutover/pre.rs over the legacy encoder API and
-# src/cutover/current.rs over the current one. All builds use
+# src/cutover/current.rs over the current one. The gf2 arm is an example of
+# gf2-coding, whose dev-dependencies enable `test-support`: `drop_test_support`
+# takes the feature from each tree's manifests, timed_build.py refuses a build
+# that still resolves it, a run refuses an arm without a matching build record,
+# and the table header states the resolved features. All builds use
 # target-cpu=native. `cutover.sh --window [--build|--measure]` pins every arm
 # through bench-pin.sh and reports a window result, which needs a quiet host
 # the caller arranges; without `--window` a run pins CUTOVER_CORES (default
@@ -43,6 +47,9 @@ current=$(git rev-parse --verify "HEAD^{commit}")
 work="$repo/target/encode-compare/cutover"
 external="$here/external/target/release/encode-compare"
 
+# The directory of d37_build.py, which holds `drop_test_support`.
+tools=$(dirname "$repo/$(python3 "$repo/$(git ls-files -- ':(glob)**/repository_files.py')" file d37_build.py)")
+
 arm_binary() {
     echo "$work/trees/$1/target/release/examples/bch_cutover"
 }
@@ -61,8 +68,13 @@ build_revision() {
     cp "$here/cutover/main.rs" "$example/main.rs"
     cp "$here/src/cutover/harness.rs" "$example/harness.rs"
     cp "$adapter" "$example/api.rs"
-    (cd "$tree" && RUSTFLAGS="-C target-cpu=native" CARGO_INCREMENTAL=0 \
-        cargo build --locked --release --quiet \
+    python3 -B -c 'import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import d37_build
+d37_build.drop_test_support(Path(sys.argv[2]))' "$tools" "$tree"
+    (cd "$tree" && RUSTFLAGS="-C target-cpu=native" CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$tree/target" \
+        python3 -B "$repo/experiments/common/timed_build.py" --quiet \
         -p gf2-coding --example bch_cutover)
 }
 
@@ -78,6 +90,9 @@ if [[ "${1:-}" != --measure ]]; then
         exit 0
     fi
 fi
+
+features=$(python3 -B "$repo/experiments/common/accepted_builds.py" \
+    "$(arm_binary "$pre")" "$(arm_binary "$current")")
 
 if [[ $mode == indication ]]; then
     cores=${CUTOVER_CORES:-$(python3 "$repo/experiments/common/bench_topology.py" indication)}
@@ -111,6 +126,7 @@ done
     "$external" --digests "$(arm_binary "$pre")" "$(arm_binary "$current")" \
         "$GF2_AFF3CT_ROOT/build/lib/libaff3ct-4.7.0.a" "$GF2_M4RI_ROOT/lib/libm4ri.so" |
         sed 's/^/# /'
+    sed 's/^/# /' <<<"$features"
 
     python3 -B "$here/cutover/summarize.py" "$raw"
 } | tee "$run/table.md"
