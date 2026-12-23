@@ -165,11 +165,15 @@ class RenderTests(unittest.TestCase):
                 (("gf2", "main"), ("gf2-pool-worker", "pool-worker"), ("reference-fast", "main"))]
             return record
 
-        for main, pooled, differ in ((1100.0, 900.0, True), (900.0, 1100.0, True), (900.0, 800.0, False)):
+        listed = {**run("closure"), "configuration": {"both_threads": ["7^2/gemm/n64", "7^2/gemm/n256"]}}
+        for main, pooled, differ in ((1100.0, 900.0, True), (900.0, 1100.0, True), (900.0, 800.0, False),
+                                     (1100.0, 1200.0, False)):
             with self.subTest(main=main, pooled=pooled), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 records = {"baseline": [run("baseline"), unit(GEMM, "core-set", 700.0, 1000.0)],
-                           "closure": [run("closure"), with_threads(main, pooled)]}
+                           "closure": [listed, with_threads(main, pooled),
+                                       unit(GEMM_256, "core-set", 700.0, 1000.0),
+                                       unit(GEMM_256, "one-core", 700.0, 1000.0)]}
                 outputs = render(root / "out", write(root / "logs", records))
                 lines = outputs["cells.md"].decode().splitlines()
                 header = lines[0].split(" | ")
@@ -180,6 +184,12 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual([older[i] for i in columns], ["unrecorded", "—", "—"])
                 self.assertEqual([newer[i] for i in columns], ["main", f"{pooled:.3f}", f"{pooled / 1000:.4f}"])
                 self.assertEqual(newer[header.index("Ratio")], f"{main / 1000:.4f}")
+                both = header.index("Both readings")
+                self.assertEqual((older[both], newer[both]), ("—", "pass" if max(main, pooled) <= 950 else "fail"))
+                incomplete = {budget: next(line.split(" | ")[both] for line in lines
+                                           if f"| closure | 7^2/gemm/n256 | {budget} |" in line)
+                              for budget in ("core-set", "one-core")}
+                self.assertEqual(incomplete, {"core-set": "missing", "one-core": "—"})
                 self.assertEqual("calling threads disagree" in newer[header.index("Detail")], differ)
                 figure = outputs["result-core-set.svg"].decode()
                 self.assertIn("gf2 called from a pool worker", figure)

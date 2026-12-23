@@ -1608,6 +1608,23 @@ impl Engine<'_> {
     }
 }
 
+/// Largest ratio to the fastest reference that passes.
+const GATE: f64 = 0.95;
+
+/// The report suffix that states, on a unit timed from both threads, whether both
+/// readings of `carrier` pass; empty on every other unit.
+fn both_readings(unit: &Unit, carrier: Carrier) -> &'static str {
+    if !in_both_threads(unit.cell, unit.budget) || carrier == Carrier::Runtime {
+        return "";
+    }
+    let main = unit.ratio_for(&ArmName(carrier.arm_name().into()));
+    match (main, unit.ratio_for(&pool_worker_arm(carrier))) {
+        (Some(main), Some(pooled)) if main <= GATE && pooled <= GATE => " both_readings=pass",
+        (Some(_), Some(_)) => " both_readings=fail",
+        _ => " both_readings=missing",
+    }
+}
+
 /// The report suffix that names the thread of an arm's recorded calls.
 fn recorded_thread(unit: &Unit, arm: &ArmName) -> &'static str {
     let check = unit.checks.iter().find(|check| check.arm == *arm);
@@ -2197,6 +2214,11 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                 );
             for (carrier, arm) in readings {
                 let thread = recorded_thread(&unit, &arm);
+                let both = if arm.0 == carrier.arm_name() {
+                    both_readings(&unit, carrier)
+                } else {
+                    ""
+                };
                 let ratio = unit
                     .ratio_for(&arm)
                     .map(|ratio| format!("{ratio:.6}"))
@@ -2225,7 +2247,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                     .map_or(String::new(), |reason| format!(" {reason}"));
                 writeln!(
                         out,
-                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{thread}{gap}{reference_status}{failure}",
+                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{thread}{both}{gap}{reference_status}{failure}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         arm.0,
@@ -2241,7 +2263,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             };
             writeln!(
                 out,
-                "{label} {} {} ratio={} denominator={:?}{}{failure}{round_label}",
+                "{label} {} {} ratio={} denominator={:?}{}{}{failure}{round_label}",
                 cell.id(),
                 serde_json::to_string(&budget)?,
                 unit.ratio
@@ -2249,6 +2271,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                     .unwrap_or_else(|| "none".into()),
                 unit.denominator_kind,
                 recorded_thread(&unit, &ArmName(Carrier::Quotient.arm_name().into())),
+                both_readings(&unit, Carrier::Quotient),
             )?;
             for carrier in pool_worker_carriers(cell, budget, carriers) {
                 let arm = pool_worker_arm(carrier);

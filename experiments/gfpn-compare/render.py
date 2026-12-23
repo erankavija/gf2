@@ -89,7 +89,7 @@ def host_model(run: dict[str, Any]) -> str:
 
 
 def load(path: Path, cells: dict[str, str], budgets: list[str]):
-    labels, hosts, campaigns, groups = set(), set(), set(), {}
+    labels, hosts, campaigns, both_threads, groups = set(), set(), set(), set(), {}
     for record in read_log(path):
         event = record.get("event") if isinstance(record, dict) else None
         if event not in EVENT_FIELDS or set(record) - OPTIONAL_FIELDS.get(event, set()) != EVENT_FIELDS[event]:
@@ -103,6 +103,7 @@ def load(path: Path, cells: dict[str, str], budgets: list[str]):
             if tower and record["budgets"] != ["one-core"]:
                 raise RenderError(f"{path}: held-out runs require one-core")
             campaigns.add((campaign, tower))
+            both_threads.update(config.get("both_threads", []))
             continue
         unit = record["unit"] if event == "unit" else record
         if event == "unit" and (set(unit) - {"pruning"} != UNIT_FIELDS or unit["denominator_kind"] not in {"native", "fallback", "none"}):
@@ -118,7 +119,7 @@ def load(path: Path, cells: dict[str, str], budgets: list[str]):
         raise RenderError(f"{path} must contain one host")
     if len(campaigns) != 1:
         raise RenderError(f"{path} mixes campaigns")
-    return labels.pop(), hosts.pop(), campaigns.pop(), groups
+    return labels.pop(), hosts.pop(), campaigns.pop(), both_threads, groups
 
 
 def save(figure: Any, path: Path) -> None:
@@ -225,8 +226,8 @@ def series_figure(fields, operation, budget, windows, path):
 
 def table(grid: list[dict[str, Any]], budgets: list[str], rows: dict, labels: list[str]) -> str:
     lines = [
-        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Calling thread | Pool-worker median (ns) | Pool-worker ratio | Detail | Cell number |",
-        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|---:|---:|---|---:|",
+        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Calling thread | Pool-worker median (ns) | Pool-worker ratio | Both readings | Detail | Cell number |",
+        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|---:|---:|---|---|---:|",
     ]
     fixed = lambda value, places: "—" if value is None else f"{value:.{places}f}"
     numbers = {cell["id"]: str(i) for i, cell in enumerate(grid, 1)}
@@ -234,7 +235,7 @@ def table(grid: list[dict[str, Any]], budgets: list[str], rows: dict, labels: li
         values = (str(index + 1), labels[index], cell, budget, row["status"], fixed(row["gf2_ns"], 3), fixed(row["ref_ns"], 3),
                   fixed(row["ratio"], 4), row["ref_arm"] or "—", row["kind"] or "—",
                   fixed(row["runtime_over_const"], 4), row["thread"], fixed(row["pool_ns"], 3),
-                  fixed(row["pool_ratio"], 4), row["detail"] or "—", numbers[cell])
+                  fixed(row["pool_ratio"], 4), row["both"], row["detail"] or "—", numbers[cell])
         lines.append("| " + " | ".join(v.replace("|", "\\|") for v in values) + " |")
     return "\n".join(lines) + "\n"
 
@@ -285,7 +286,7 @@ def render(grid_path: Path, log_paths: list[Path], output: Path, dates: tuple[st
         budgets = ["one-core"]
     minima = minimum_readings(minimum, by_workload, budgets) if minimum else None
     labels, windows, rows = [], [], {}
-    for index, (label, host, _, groups) in enumerate(snapshots):
+    for index, (label, host, _, both_threads, groups) in enumerate(snapshots):
         labels.append(label)
         last = index == len(snapshots) - 1
         date = dates[1] if last else dates[0] if index == 0 else None
@@ -318,6 +319,12 @@ def render(grid_path: Path, log_paths: list[Path], output: Path, dates: tuple[st
                 if pool_ratio is not None and ratio_band(pool_ratio) != ratio_band(ratio):
                     details.append(f"calling threads disagree: {ratio_band(ratio)} from "
                                    f"{calling_thread(unit, cell['arm'])}, {ratio_band(pool_ratio)} from pool-worker")
+                if budget != "core-set" or cell["source"] not in both_threads:
+                    both = "—"
+                elif ratio is None or pool_ratio is None:
+                    both = "missing"
+                else:
+                    both = "pass" if max(ratio, pool_ratio) <= GATE else "fail"
                 for check in unit["checks"] if unit else []:
                     outcome = check["outcome"]
                     if check["arm"] in {cell["arm"], "gf2-runtime"} and outcome["status"] == "ineligible":
@@ -326,7 +333,7 @@ def render(grid_path: Path, log_paths: list[Path], output: Path, dates: tuple[st
                     "status": status, "detail": ", ".join(details), "gf2_ns": gf2_ns, "ref_ns": ref_ns,
                     "ref_arm": arm, "kind": kind, "ratio": ratio,
                     "thread": calling_thread(unit, cell["arm"]) if gf2_ns is not None else "—",
-                    "pool_ns": pool_ns, "pool_ratio": pool_ratio,
+                    "pool_ns": pool_ns, "pool_ratio": pool_ratio, "both": both,
                     "runtime_over_const": runtime_ns / gf2_ns if cell["arm"] == "gf2" and runtime_ns is not None and gf2_ns else None,
                 }
     output.mkdir(parents=True, exist_ok=True)

@@ -266,21 +266,24 @@ threads. On a listed core-set cell the driver adds the `-pool-worker` arm of the
 quotient and tower carriers. It passes the same checks and takes part in the same
 rounds as the other arms, so a window or indication needs no extra option.
 A core-set cell belongs on the list when its pool entries per
-call times 20 µs reach 1 % of its recorded gf2 core-set median, the lower guard
-of the reference tie margin:
+call times 20 µs reach 1 % of its fastest recorded gf2 core-set median, the
+lower guard of the reference tie margin. Every recorded window and indication counts:
 
-- The entries are counted on six workers, from the main thread.
-- A cell without a count whose route can enter the pool takes the largest
-  count of the same operation and order in another field, or one entry where
-  no field has a count, until it is counted.
-- A cell without a recorded median is listed when the slower time of a test build
-  already meets the threshold. Its absence from the list is provisional.
-- A cell of the scaling grid takes the count of its operation at the counted
-  orders, extrapolated to its own.
+- The entries are counted for one call on six workers from the main thread. A
+  cell without entries or without a count of its own is off the list.
+- A cell of the scaling grid uses its fastest recorded six-worker gf2 time.
+- A cell is also listed when the time of its counting run meets the threshold.
+- A cell without a recorded median uses the time of its counting run, divided by
+  the largest ratio of such a time to a recorded median among the cells of the same
+  operation, or among all cells where the operation has fewer than three. Its
+  place on the list is provisional. These are the full-rank `rref` cells over
+  `2^128` at orders 256 and 1024.
 
-`unit.ratio` and the first report line use the `gf2` arm. The report prints a
-line with the ratio of each `-pool-worker` arm, and every line names its
-`calling_thread`. Neither reading alone decides a listed cell.
+A listed cell passes only when both its readings are at or below 0.95
+(@/issue/47c1538f). `unit.ratio` holds the main-thread reading. The first
+report line of the cell adds `both_readings`: `pass`, `fail`, or `missing` when a
+reading is absent. A line for each `-pool-worker` arm gives its ratio, and every
+line names its `calling_thread`.
 
 A client that does not report its thread is recorded by its invocation, as in
 the table; one that reports another thread fails its call. A record without
@@ -898,7 +901,7 @@ Marker shapes identify fallback references, absent measurements, failed units,
 missing references and identity conflicts. A partial snapshot keeps its place
 beside complete snapshots. `cells.md` states the calling thread of each gf2
 median and, for a cell timed from both threads, the pool-worker median and ratio
-beside it. Its detail column says when the two ratios fall on different sides of the
+beside it, and whether both readings pass. Its detail column says when the two ratios fall on different sides of the
 gate or parity. The result figure draws the pool-worker ratio as an open circle.
 For each square dense GEMM, full-rank PLE and dense
 characteristic polynomial series, `series-<operation>-<budget>.svg` shows

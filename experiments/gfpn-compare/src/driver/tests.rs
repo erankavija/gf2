@@ -305,7 +305,7 @@ fn window_configuration_encoding_is_pinned() {
     let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
     assert_eq!(
         digest,
-        "\"1a86747bb6518ea09c0b6cb83ab0c2f38d4ab0893ccf5552431af88d560af60c\""
+        "\"107d14582da3ccd773d75e3e46bdc588423e9e2ca56c92cad422f625c1eeb54d\""
     );
 }
 
@@ -416,7 +416,7 @@ fn off_grid_selection_has_its_own_snapshot_and_configuration() {
     assert!(frozen_config.get("offgrid_sha256").is_none());
     assert_eq!(
         Sha256Digest::of(&serde_json::to_vec(&frozen_config).unwrap()).to_string(),
-        "9ec840a946d6442d4654cbdd92941f64ee87d4c6c40b40f62d0e6b3f2d3686e5"
+        "13e5c066f0ff24602f0e19e00cc51866d74dc709530aea942ab03649f54c83fe"
     );
     assert_eq!(
         off_grid_config["offgrid_sha256"],
@@ -2329,6 +2329,38 @@ fn both_readings_of_a_listed_cell_are_recorded() {
         recorded_thread(&unit, &pooled),
         " calling_thread=pool-worker"
     );
+}
+
+#[test]
+fn a_listed_cell_passes_only_with_both_readings() {
+    let listed = cells()
+        .into_iter()
+        .find(|&cell| in_both_threads(cell, Budget::CoreSet))
+        .unwrap();
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![h.stub("gf2", "good", &[1]), h.stub("ref", "good", &[1])];
+    let mut unit = h.measure(arms);
+    unit.denominator_arm = Some(ArmName("ref".into()));
+    unit.cell = listed;
+    unit.budget = Budget::CoreSet;
+    for (main, pooled, expected) in [
+        (95.0, Some(95.0), " both_readings=pass"),
+        (95.0, Some(96.0), " both_readings=fail"),
+        (96.0, Some(95.0), " both_readings=fail"),
+        (50.0, None, " both_readings=missing"),
+    ] {
+        unit.medians_ns = [
+            ("ref", Some(100.0)),
+            ("gf2", Some(main)),
+            ("gf2-pool-worker", pooled),
+        ]
+        .into_iter()
+        .filter_map(|(arm, ns)| Some((ArmName(arm.into()), ns?)))
+        .collect();
+        assert_eq!(both_readings(&unit, Carrier::Quotient), expected);
+    }
+    unit.budget = Budget::OneCore;
+    assert_eq!(both_readings(&unit, Carrier::Quotient), "");
 }
 
 #[test]
