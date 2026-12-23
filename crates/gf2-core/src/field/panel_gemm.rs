@@ -1614,6 +1614,8 @@ fn panel_gemm_with_observations<
         return;
     }
     if k == 0 {
+        // No product reads `alpha` here.
+        alpha.assert_same_field(beta);
         let overwrite = alpha.is_one() && beta.is_zero();
         for i in 0..m {
             let row = out.row_slice_mut(i);
@@ -4434,6 +4436,46 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    /// An empty inner dimension reads both factors and the destination.
+    #[test]
+    fn a_foreign_factor_stops_the_empty_panel_product() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let [own, foreign] = [2, 5].map(|constant| {
+            let modulus = [constant, 0, 1].map(Fp::<13>::new).to_vec();
+            let field = crate::gfpn::QuotientField::new(Fp::<13>::new(0), FieldPoly::new(modulus));
+            let field = field.unwrap();
+            move |v| field.element(vec![Fp::new(v)]).unwrap()
+        });
+        let run = |alpha, beta, cell| {
+            let (a, b) = (
+                FieldMatrix::new(3, 0, own(0)),
+                FieldMatrix::new(0, 2, own(0)),
+            );
+            let mut out = FieldMatrix::new(3, 2, cell);
+            let mut view = out.submat_mut(.., ..);
+            let mut workspace = PanelWorkspace::default();
+            let product = || panel_gemm(&alpha, &a, &b, &beta, &mut view, &mut workspace);
+            let accepted = catch_unwind(AssertUnwindSafe(product)).is_ok();
+            accepted.then_some(out)
+        };
+        for (x, y) in [0, 1, 5]
+            .into_iter()
+            .flat_map(|x| [0, 1, 5].map(|y| (x, y)))
+        {
+            let expected = FieldMatrix::new(3, 2, own(y * 3 % 13));
+            assert_eq!(run(own(x), own(y), own(3)), Some(expected), "{x} {y}");
+            for (alpha, beta, cell) in [
+                (foreign(x), own(y), own(3)),
+                (own(x), foreign(y), own(3)),
+                (foreign(x), foreign(y), own(3)),
+                (own(x), own(y), foreign(3)),
+            ] {
+                assert_eq!(run(alpha, beta, cell), None, "{x} {y}");
             }
         }
     }
