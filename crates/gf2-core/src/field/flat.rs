@@ -491,7 +491,7 @@ where
     /// When preparation is attempted, panics for a `generator` of a different
     /// resource policy, such as a tower over a
     /// [`Prohibit`](super::resources::Prohibit) prime whose configuration
-    /// names a flat carrier over an [`Ordinary`](super::resources::Ordinary)
+    /// names a flat carrier over an [`Ordinary`]
     /// one. Also panics for mismatched characteristic or degree, a generator
     /// that fails to span the tower, or a minimal polynomial different from
     /// this carrier's modulus.

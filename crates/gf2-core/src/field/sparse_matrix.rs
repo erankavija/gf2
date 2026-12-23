@@ -104,7 +104,7 @@ pub enum SparseProductPacking {
 /// column indices are sorted ascending.
 ///
 /// Over a runtime field, results carry the handle described at
-/// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
+/// [`ResourcePolicy`].
 pub struct SparseFieldMatrix<F: FiniteField> {
     rows: usize,
     cols: usize,
