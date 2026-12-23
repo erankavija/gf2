@@ -4,8 +4,10 @@ use crate::EbN0Db;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 
-/// Names the derivation in [`PointStream::frame_key`]. A change to the
-/// derivation changes the tag, which also invalidates stored checkpoints.
+/// Names the derivation in [`PointStream::frame_rng`]. A change to the
+/// derivation changes the tag, which also invalidates stored checkpoints. A
+/// result CSV records the seed and not the tag, so such a change must also
+/// make existing CSV files unacceptable, for example by a new header.
 pub(super) const STREAM_SCHEME: [u8; 8] = *b"gf2pt-01";
 
 /// Identity of an SNR point: its Eb/N0 value in dB in a canonical exact form.
@@ -60,32 +62,27 @@ pub struct PointStream {
 }
 
 impl PointStream {
-    /// The streams of `point` under the base seed `seed`.
-    pub fn new(seed: u64, point: impl Into<PointId>) -> Self {
+    /// The streams of the point at `eb_n0_db` under the base seed `seed`.
+    pub fn new(seed: u64, eb_n0_db: EbN0Db) -> Self {
         Self {
             seed,
-            point: point.into(),
+            point: eb_n0_db.into(),
         }
     }
 
     /// The generator of frame `frame`, which supplies its message bits and
-    /// then its channel noise. Its key is [`frame_key`](Self::frame_key).
-    pub fn frame_rng(&self, frame: usize) -> StdRng {
-        StdRng::from_seed(self.frame_key(frame))
-    }
-
-    /// The key of frame `frame`, for a generator of another type.
+    /// then its channel noise.
     ///
-    /// The 32 bytes are the base seed, the bits of the
+    /// The 32-byte key of the generator is the base seed, the bits of the
     /// [`PointId`], the frame index and a constant scheme tag, eight
     /// little-endian bytes each. Distinct frames thus have distinct keys.
-    pub fn frame_key(&self, frame: usize) -> [u8; 32] {
+    pub fn frame_rng(&self, frame: usize) -> StdRng {
         let mut key = [0; 32];
         key[..8].copy_from_slice(&self.seed.to_le_bytes());
         key[8..16].copy_from_slice(&self.point.0.to_le_bytes());
         key[16..24].copy_from_slice(&(frame as u64).to_le_bytes());
         key[24..].copy_from_slice(&STREAM_SCHEME);
-        key
+        StdRng::from_seed(key)
     }
 }
 

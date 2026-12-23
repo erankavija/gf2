@@ -148,8 +148,9 @@ impl SnrCheckpoint {
 
 /// BLAKE3 hash, as `"blake3:<64 lowercase hex chars>"`, over the fields that
 /// determine simulation results: the random-stream scheme, the SNR points,
-/// stopping criteria, decoder iteration limit and base seed. Output and observability paths are excluded,
-/// so changing them keeps a checkpoint directory valid.
+/// stopping criteria, decoder iteration limit and base seed. Output and
+/// observability paths are excluded, so changing them keeps a checkpoint
+/// directory valid.
 #[cfg(feature = "sim-observability")]
 fn compute_config_hash(config: &SimulationConfig, seed: u64) -> String {
     let mut hasher = blake3::Hasher::new();
