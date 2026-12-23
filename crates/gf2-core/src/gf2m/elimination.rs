@@ -1,11 +1,14 @@
-//! Byte-packed Schur products over GF(2^8) and elimination leaves over GF(2^4) and GF(2^8).
+//! Byte-packed Schur products, triangular solves and triangular products over
+//! GF(2^8), and elimination leaves over GF(2^4) and GF(2^8).
 
 use super::byte_table::{
-    classical_capability, gemm_packed, GemmPlan, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
+    classical_capability, gemm_bytes_aligning, gemm_packed, GemmPlan, GemmShape, Gf256GemmBlocking,
+    Gf256SplitTables,
 };
 use super::newton_john::{PackedResidue, TypeWitness};
 use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, UnitDiag};
 use crate::field::resources::Resolution;
+use crate::field::triangular::{TriangularBlocks, TriangularOp};
 use crate::field::FiniteField;
 use gf2_kernels_simd::gf256_region::{Gf256RegionFns, SplitTable};
 
@@ -23,6 +26,12 @@ pub(super) trait ByteCarrier: PackedResidue {
     #[inline]
     fn in_field(&self, _w: Self::Witness<'_>) -> bool {
         true
+    }
+
+    /// [`in_field`](Self::in_field) of every entry of `row`.
+    #[inline]
+    fn row_in_field(w: Self::Witness<'_>, row: &[Self]) -> bool {
+        row.iter().all(|v| v.in_field(w))
     }
 
     fn append_row(w: Self::Witness<'_>, row: &[Self], packed: &mut Vec<u8>) -> bool {
@@ -97,7 +106,7 @@ pub(super) fn panel_lane<F: ByteCarrier>() -> Option<crate::field::PlePanelLane>
         .then_some(crate::field::PlePanelLane::Byte)
 }
 
-/// Buffers the binary-extension Schur, triangular-leaf and panel-base hooks
+/// Buffers the binary-extension Schur, triangular and panel-base hooks
 /// keep in a caller's elimination workspace.
 pub(super) struct Scratch<F> {
     pub(super) bytes: [Vec<u8>; 3],
@@ -151,7 +160,23 @@ pub(super) fn with_scratch<F: FiniteField, W, R>(
 
 /// Whether every element of `view` belongs to the field `w` identifies.
 pub(super) fn view_in_field<F: ByteCarrier>(w: F::Witness<'_>, view: &MatView<'_, F>) -> bool {
-    (0..view.rows()).all(|i| view.row_slice(i).iter().all(|v| v.in_field(w)))
+    (0..view.rows()).all(|i| F::row_in_field(w, view.row_slice(i)))
+}
+
+/// [`pack`] of a unit lower triangular `view`, whose other entries are not read.
+fn pack_unit_lower<F: ByteCarrier>(
+    w: F::Witness<'_>,
+    view: &MatView<'_, F>,
+    packed: &mut Vec<u8>,
+) -> bool {
+    let n = view.cols();
+    packed.reserve(view.rows() * n);
+    (0..view.rows()).all(|i| {
+        let in_field = F::append_row(w, &view.row_slice(i)[..i], packed);
+        packed.push(1);
+        packed.resize((i + 1) * n, 0);
+        in_field
+    })
 }
 
 /// The three byte buffers of the lent part's scratch for a whole product, or
@@ -271,16 +296,16 @@ pub(super) fn ple_panel<F: ByteCarrier>(
     storage.resize(width * pitch + strip, 0);
     let skip = (storage.as_ptr().align_offset(strip) + strip / 2) % strip;
     let panel = &mut storage[skip..skip + width * pitch];
-    let mut in_field = true;
     for (i, row) in matrix.chunks_exact(stride).take(m).enumerate() {
-        for (column, v) in panel.chunks_exact_mut(pitch).zip(&row[cols.clone()]) {
-            in_field &= v.in_field(w);
+        let row = &row[cols.clone()];
+        // Apart from the copy, whose loop then unrolls.
+        if !F::row_in_field(w, row) {
+            scratch.panel = storage;
+            return None;
+        }
+        for (column, v) in panel.chunks_exact_mut(pitch).zip(row) {
             column[i] = v.byte();
         }
-    }
-    if !in_field {
-        scratch.panel = storage;
-        return None;
     }
     let small;
     let tables: &[_] = if let Some(reduction) = F::QUARTIC_REDUCTION {
@@ -400,24 +425,44 @@ pub(super) fn triangular<F: FiniteField, const UPPER: bool>(
         permit.byte_products(8, reduction as u8)
     };
     let region = crate::gf256_region(false);
-    rhs.clear();
-    rhs.reserve(m * n);
-    for i in 0..m {
-        for v in b.as_view().row_slice(i) {
-            rhs.push(codec.encode_u16_unchecked(v)? as u8);
-        }
-    }
+    encode_rows(&b.as_view(), &mut rhs, |v| codec.encode_u16_unchecked(v))?;
     substitute::<F, UPPER>(a, &mut rhs, n, tables, region, diagonal, |v| {
         codec.encode_u16_unchecked(v)
     })?;
-    for (i, row) in rhs.chunks_exact(n).enumerate() {
+    decode_rows(&rhs, table, b);
+    scratch.elements = elements;
+    scratch.bytes[0] = rhs;
+    Some(())
+}
+
+/// Packs the rows of `b`, one byte per element. Declines with `None` where
+/// `encode` does. Not inlined, as [`substitute`] is not.
+#[inline(never)]
+fn encode_rows<F: FiniteField>(
+    b: &MatView<'_, F>,
+    packed: &mut Vec<u8>,
+    encode: impl Fn(&F) -> Option<u16>,
+) -> Option<()> {
+    let n = b.cols();
+    packed.resize(b.rows() * n, 0);
+    for (i, row) in packed.chunks_exact_mut(n).enumerate() {
+        for (dst, v) in row.iter_mut().zip(b.row_slice(i)) {
+            *dst = encode(v)? as u8;
+        }
+    }
+    Some(())
+}
+
+/// Writes packed rows back through the decoded elements of `table`. Not
+/// inlined, as [`substitute`] is not.
+#[inline(never)]
+fn decode_rows<F: FiniteField>(packed: &[u8], table: &[F; 256], b: &mut MatViewMut<'_, F>) {
+    let n = b.cols();
+    for (i, row) in packed.chunks_exact(n).enumerate() {
         for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
             dst.clone_from(&table[usize::from(v)]);
         }
     }
-    scratch.elements = elements;
-    scratch.bytes[0] = rhs;
-    Some(())
 }
 
 /// Solves `a · x = rhs` in place on the packed right-hand sides `rhs`, `n`
@@ -460,15 +505,196 @@ fn substitute<F: FiniteField, const UPPER: bool>(
     Some(())
 }
 
-/// Solves a GF(2^8) triangular leaf of a carrier whose field `w` identifies,
-/// with one pack of its right-hand sides. Declines before any write unless
-/// `b` and the triangle of `a` the solve reads lie in that field.
+/// `row += coefficients · rows` on packed rows of the length of `row`.
+fn add_multiples<F: ByteCarrier>(
+    coefficients: &[F],
+    rows: &[u8],
+    row: &mut [u8],
+    tables: &Gf256SplitTables,
+    region: &Gf256RegionFns,
+) {
+    for (c, other) in coefficients.iter().zip(rows.chunks_exact(row.len())) {
+        let c = c.byte();
+        if c != 0 {
+            (region.mul_add)(&tables[usize::from(c)], other, row);
+        }
+    }
+}
+
+/// Multiplies `rhs` in place by the triangle of `a`, on `n` bytes per row.
+fn accumulate<F: ByteCarrier, const UPPER: bool>(
+    a: &MatView<'_, F>,
+    rhs: &mut [u8],
+    n: usize,
+    tables: &Gf256SplitTables,
+    region: &Gf256RegionFns,
+) {
+    let m = a.rows();
+    for step in 0..m {
+        // A row reads itself and rows not yet replaced.
+        let i = if UPPER { step } else { m - 1 - step };
+        let coefficients = a.row_slice(i);
+        let (before, tail) = rhs.split_at_mut(i * n);
+        let (row, after) = tail.split_at_mut(n);
+        (region.scale)(&tables[usize::from(coefficients[i].byte())], row);
+        let (coefficients, others) = if UPPER {
+            (&coefficients[i + 1..], &*after)
+        } else {
+            (&coefficients[..i], &*before)
+        };
+        add_multiples(coefficients, others, row, tables, region);
+    }
+}
+
+/// What the blocks of one packed operation share.
+struct PackedTriangle<'s> {
+    solve: bool,
+    tables: &'static Gf256SplitTables,
+    diagonal: UnitDiag,
+    blocks: TriangularBlocks,
+    /// The left operand, the product and the aligned right operand of an update.
+    update: [&'s mut Vec<u8>; 3],
+}
+
+impl PackedTriangle<'_> {
+    /// Runs the operation as [`run`](Self::run) does, on the panels of
+    /// `blocks` one after the other.
+    fn run_panels<F: ByteCarrier, const UPPER: bool>(
+        &mut self,
+        a: &MatView<'_, F>,
+        rhs: &mut [u8],
+        n: usize,
+    ) {
+        let (m, panel) = (a.rows(), self.blocks.panel);
+        if !self.blocks.splits_panels(m) {
+            return self.run::<F, UPPER>(a, rhs, n);
+        }
+        // Panels start at multiples of their order, so the last may be shorter.
+        let count = m.div_ceil(panel);
+        for step in 0..count {
+            // A solve updates the rows it has yet to solve, and a product the
+            // rows it has already multiplied.
+            let block = if self.solve != UPPER {
+                step
+            } else {
+                count - 1 - step
+            };
+            let start = block * panel;
+            let end = m.min(start + panel);
+            let (above, tail) = rhs.split_at_mut(start * n);
+            let (from, below) = tail.split_at_mut((end - start) * n);
+            let (into_rows, into) = if UPPER {
+                (0..start, above)
+            } else {
+                (end..m, below)
+            };
+            let diagonal = a.submat(start..end, start..end);
+            if self.solve {
+                self.run::<F, UPPER>(&diagonal, from, n);
+            }
+            if !into_rows.is_empty() {
+                self.update(&a.submat(into_rows, start..end), from, into, n);
+            }
+            if !self.solve {
+                self.run::<F, UPPER>(&diagonal, from, n);
+            }
+        }
+    }
+
+    /// Solves `a · x = rhs`, or multiplies `rhs` by `a`, in place on `n` bytes
+    /// per row, halving `a` down to the leaf order.
+    fn run<F: ByteCarrier, const UPPER: bool>(
+        &mut self,
+        a: &MatView<'_, F>,
+        rhs: &mut [u8],
+        n: usize,
+    ) {
+        let m = a.rows();
+        if self.blocks.is_direct(m) {
+            let region = crate::gf256_region(false);
+            let (tables, diagonal) = (self.tables, self.diagonal);
+            if self.solve {
+                let encode = |v: &F| Some(u16::from(v.byte()));
+                let solved = substitute::<F, UPPER>(a, rhs, n, tables, region, diagonal, encode);
+                debug_assert!(solved.is_some());
+            } else {
+                accumulate::<F, UPPER>(a, rhs, n, tables, region);
+            }
+            return;
+        }
+        let h = m / 2;
+        let (top, bottom) = rhs.split_at_mut(h * n);
+        let (first, last) = (a.submat(0..h, 0..h), a.submat(h..m, h..m));
+        // The off-diagonal block carries the rows `from` into the rows `into`.
+        let (off, (from_block, from), (into_block, into)) = if UPPER {
+            (a.submat(0..h, h..m), (last, bottom), (first, top))
+        } else {
+            (a.submat(h..m, 0..h), (first, top), (last, bottom))
+        };
+        if self.solve {
+            self.run::<F, UPPER>(&from_block, from, n);
+            self.update(&off, from, into, n);
+            self.run::<F, UPPER>(&into_block, into, n);
+        } else {
+            self.run::<F, UPPER>(&into_block, into, n);
+            self.update(&off, from, into, n);
+            self.run::<F, UPPER>(&from_block, from, n);
+        }
+    }
+
+    /// `out += a · rows` on packed rows, which in characteristic two also
+    /// subtracts. The active volume threshold selects the whole product or a
+    /// direct loop, as in an update of field elements.
+    fn update<F: ByteCarrier>(
+        &mut self,
+        a: &MatView<'_, F>,
+        rows: &[u8],
+        out: &mut [u8],
+        n: usize,
+    ) {
+        let (m, k) = (a.rows(), a.cols());
+        let region = crate::gf256_region(false);
+        if gemm_axpy_route(m, k, n) != GemmAxpyRoute::WholeGemm {
+            for (i, row) in out.chunks_exact_mut(n).enumerate() {
+                add_multiples(a.row_slice(i), rows, row, self.tables, region);
+            }
+            return;
+        }
+        let [left, product, aligned] = &mut self.update;
+        left.clear();
+        left.reserve(m * k);
+        for i in 0..m {
+            left.extend(a.row_slice(i).iter().map(F::byte));
+        }
+        // The product zeroes its output itself.
+        product.resize(m * n, 0);
+        gemm_bytes_aligning(
+            self.tables,
+            &GemmShape { m, k, n },
+            Gf256GemmBlocking::structural(),
+            left,
+            rows,
+            product,
+            false,
+            Some(aligned),
+        );
+        (region.xor)(out, product);
+    }
+}
+
+/// Applies `op` to `b` over the GF(2^8) carrier whose field `w` identifies,
+/// with one pack of `b` and direct loops on the diagonal blocks that `blocks`
+/// leaves whole. An implicit `diagonal` applies to solves only. Declines before any
+/// write or table read unless `b` and the triangle of `a` the operation reads
+/// lie in that field.
 pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     w: F::Witness<'_>,
+    op: TriangularOp,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: &mut Scratch<F>,
     diagonal: UnitDiag,
+    blocks: TriangularBlocks,
 ) -> bool {
     let (m, n) = (a.rows(), b.cols());
     if !F::ELIGIBLE
@@ -489,21 +715,39 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
         } else {
             &row[..i + stored]
         };
-        read.iter().all(|v| v.in_field(w))
+        F::row_in_field(w, read)
     });
     let mut rhs = std::mem::take(&mut scratch.bytes[0]);
     rhs.clear();
-    if !(a_in_field && pack(w, &b.as_view(), &mut rhs, 0)) {
+    let packed = a_in_field
+        && if op == TriangularOp::MultiplyUnitLower {
+            pack_unit_lower(w, &b.as_view(), &mut rhs)
+        } else {
+            pack(w, &b.as_view(), &mut rhs, 0)
+        };
+    if !packed {
         scratch.bytes[0] = rhs;
         return false;
     }
-    let region = crate::gf256_region(false);
-    let solved = substitute::<F, UPPER>(a, &mut rhs, n, F::tables(w), region, diagonal, |v| {
-        Some(u16::from(v.byte()))
-    });
-    debug_assert!(solved.is_some());
+    let [_, product, aligned] = &mut scratch.bytes;
+    PackedTriangle {
+        solve: op == TriangularOp::Solve,
+        tables: F::tables(w),
+        diagonal,
+        blocks,
+        update: [&mut scratch.panel, product, aligned],
+    }
+    .run_panels::<F, UPPER>(a, &mut rhs, n);
     for (i, row) in rhs.chunks_exact(n).enumerate() {
-        for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
+        let cells = b.row_slice_mut(i);
+        if op == TriangularOp::MultiplyUnitLower {
+            // The packing did not check these, and storing a byte keeps the
+            // field of its destination.
+            for dst in cells[i..].iter_mut().filter(|dst| !dst.in_field(w)) {
+                *dst = F::element(w, 0);
+            }
+        }
+        for (dst, &v) in cells.iter_mut().zip(row) {
             dst.set_byte::<false>(w, v);
         }
     }

@@ -163,6 +163,7 @@ observation_cells! {
         last(None) crate::field::sparse_matrix::SPARSE_CARRIER;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRSM_PANEL_ROWS;
         last(None) crate::field::triangular::LAST_EFFECTIVE_TRIANGULAR_ROUTE;
+        sum crate::field::triangular::PACKED_TRIANGULAR_RUNS;
         max crate::field::vec::MAX_EFFECTIVE_DOT_CHUNK_LEN;
         #[cfg(test)]
         sum crate::field::winograd::WINOGRAD_SPLITS;

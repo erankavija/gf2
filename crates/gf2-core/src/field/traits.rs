@@ -78,6 +78,10 @@ pub trait FiniteField:
     /// field and one [`resource_policy`](Self::resource_policy). `false`, the
     /// default, claims nothing. The answer must not read the shared context,
     /// so that a policy scan over a common handle stays a pointer comparison.
+    ///
+    /// A carrier that overrides this promises that its `+`, `-` and `*`, with
+    /// their assigning forms, panic for operands of different fields whatever
+    /// their values, zeros included.
     #[doc(hidden)]
     #[inline(always)]
     fn shares_handle(&self, _other: &Self) -> bool {
@@ -423,6 +427,28 @@ pub trait FiniteField:
         false
     }
 
+    /// Applies `op` to `b` with the triangle of `a` that `UPPER` selects,
+    /// stored diagonal included: directly on the diagonal blocks that `blocks`
+    /// leaves whole, and by packed products elsewhere. Returning `false` leaves `b`
+    /// untouched. A field that chooses its parameters at run time declines,
+    /// before it reads a table, unless every entry the operation reads belongs
+    /// to one field under one policy and one scalar request. The caller therefore needs no policy
+    /// scan. The default declines. `scratch` is as in
+    /// [`try_simd_schur_update`](Self::try_simd_schur_update).
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn try_packed_triangular<const UPPER: bool>(
+        op: crate::field::triangular::TriangularOp,
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+        blocks: crate::field::triangular::TriangularBlocks,
+    ) -> bool {
+        let _ = (op, a, b, scratch, blocks);
+        false
+    }
+
     /// Whole-product hook on row-major operands: writes `a · b` into `out`
     /// and returns `true`, or declines with `false`, leaving `out` untouched.
     /// `a` is `m × k`, `b` `k × n` and `out` `m × n`, all row-major.
@@ -740,7 +766,8 @@ pub trait FiniteField:
     /// Hook for a whole matrix-vector product `out = A · x`, with `a` the
     /// `m × k` row-major matrix, `x` of length `k` and `out` of length `m`.
     /// Returns `true` when `out` is populated and `false` (the default) when
-    /// the caller should take the per-row path.
+    /// the caller should take the per-row path. Only fields with a
+    /// [`zero_hint`](Self::zero_hint) are offered a product.
     #[doc(hidden)]
     #[inline]
     fn try_simd_matvec(a: &[Self], x: &[Self], m: usize, k: usize, out: &mut [Self]) -> bool {
@@ -816,6 +843,9 @@ pub trait FiniteField:
     /// applied to whole rows of `matrix` and recorded in `perm` (length `m`),
     /// and absolute pivot column indices are pushed to `pivot_cols` left to
     /// right. `None` (the default) sends the caller to `ple_base_direct`.
+    /// Unless the type fixes field and policy, the hook compares both over all
+    /// entries of the window, and declines entries that differ, before it
+    /// writes or reads an optional table.
     /// `scratch` is as in
     /// [`try_simd_schur_update`](Self::try_simd_schur_update).
     #[doc(hidden)]

@@ -952,6 +952,16 @@ impl<F: FiniteField> FieldMatrix<F> {
                 self.rows, self.rows
             );
         };
+        // Runtime fields have no whole-product kernel, so their rows need no
+        // zeros to write over.
+        if F::zero_hint().is_none() {
+            return self
+                .data
+                .as_slice()
+                .chunks_exact(self.cols)
+                .map(|row| crate::field::vec::dot_product_slices(row, x.as_slice(), &zero))
+                .collect();
+        }
         let mut y: FieldVec<F> = FieldVec::zeros_from(self.rows, &zero);
         if self.cols > 0
             && F::try_simd_matvec(
@@ -1276,6 +1286,16 @@ impl<'a, F: FiniteField> MatViewMut<'a, F> {
             "MatViewMut::get out of bounds"
         );
         self.data[(self.row_offset + r) * self.parent_cols + self.col_offset + c].clone()
+    }
+
+    /// The entry that [`get`](Self::get) clones.
+    #[inline]
+    pub(crate) fn entry(&self, r: usize, c: usize) -> &F {
+        assert!(
+            r < self.rows && c < self.cols,
+            "MatViewMut::entry out of bounds"
+        );
+        &self.data[(self.row_offset + r) * self.parent_cols + self.col_offset + c]
     }
 
     /// Writes `v` at `(r, c)`.

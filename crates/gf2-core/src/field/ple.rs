@@ -317,8 +317,10 @@ fn ple_base_direct<F: FiniteField>(
             break;
         }
         let mut pivot_row: Option<usize> = None;
+        // Full equality, not `is_zero`: a zero of another field becomes the
+        // pivot and panics below.
         for i in rank..m {
-            if a.get(i, col) != zero {
+            if *a.entry(i, col) != zero {
                 pivot_row = Some(i);
                 break;
             }
@@ -596,7 +598,6 @@ impl PleWidths {
 
     /// Whether [`ple_in_place_window`] hands a window of `win` columns to the
     /// carrier's panel kernel.
-    #[cfg(all(feature = "simd", not(verify_lean)))]
     pub(super) fn panel_base(&self, win: usize) -> bool {
         ple_base_route_resolved(self.scalar_base_max_cols, win) == PleBaseRoute::BlockRecursive
             && ple_panel_route_resolved(self.panel_base_max_cols, self.panel_lane_max_cols, win)
@@ -670,6 +671,52 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     widths.observe::<O>(n);
     debug_assert_eq!(pivots.len(), rank);
     rank
+}
+
+/// [`ple_in_place`] of a nonempty matrix whose policy is not resolved yet.
+fn ple_resolve_in_place<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
+    working: &mut FieldMatrix<F>,
+    perm: &mut Vec<usize>,
+    pivots: &mut Vec<usize>,
+    block: &mut FieldMatrix<F>,
+    updates: &mut UpdateWorkspace<'_, F>,
+    product: SchurProduct,
+) -> usize {
+    if F::zero_hint().is_none() {
+        if let Some(rank) = try_whole_panel::<F, O>(working, perm, pivots, updates.fields, product)
+        {
+            return rank;
+        }
+        resolve_in_place(working.as_data_mut_slice());
+    }
+    ple_in_place::<F, O>(choice, working, perm, pivots, block, updates, product)
+}
+
+/// Factors `working` when one panel kernel call covers it. The kernel compares
+/// all entries while it packs them, which replaces the policy scan. Declines,
+/// leaving `working` as it was, for wider matrices and for mixed entries.
+fn try_whole_panel<F: FiniteField, O: ObservationPolicy>(
+    working: &mut FieldMatrix<F>,
+    perm: &mut Vec<usize>,
+    pivots: &mut Vec<usize>,
+    fields: &mut WorkspacePart,
+    product: SchurProduct,
+) -> Option<usize> {
+    let (m, n) = working.shape();
+    let lane = F::simd_ple_panel_lane(working.as_data_slice().first())?;
+    let widths = PleWidths::for_lane(product, Some(lane), false);
+    if !widths.panel_base(n) {
+        return None;
+    }
+    perm.clear();
+    perm.extend(0..m);
+    pivots.clear();
+    pivots.reserve(m.min(n));
+    let mut view = working.submat_mut(.., ..);
+    let rank = try_panel_base_dispatch::<F, O>(&mut view, 0, n, perm, pivots, fields)?;
+    widths.observe::<O>(n);
+    Some(rank)
 }
 
 /// Factors all of `working` by [`ple_in_place_window`] under resolved
@@ -1367,8 +1414,21 @@ impl<F: FiniteField> FieldMatrix<F> {
         block: &mut FieldMatrix<F>,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Ple<Self> {
-        resolve_in_place(self.as_data_mut_slice());
-        self.ple_in_resolved::<O>(choice, product, block, updates)
+        let (mut perm, mut pivots) = (Vec::new(), Vec::new());
+        ple_resolve_in_place::<F, O>(
+            choice,
+            &mut self,
+            &mut perm,
+            &mut pivots,
+            block,
+            updates,
+            product,
+        );
+        Ple {
+            matrix: self,
+            rows: Permutation { perm },
+            pivots,
+        }
     }
 
     /// As `ple_in`, with the policy already resolved across the whole solve.
@@ -1471,8 +1531,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
-            resolve_in_place(working.as_data_mut_slice());
-            let rank = ple_in_place::<F, RecordObservations>(
+            let rank = ple_resolve_in_place::<F, RecordObservations>(
                 Routes::AUTOMATIC,
                 &mut working,
                 &mut w.perm,
@@ -1614,8 +1673,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
-            resolve_in_place(working.as_data_mut_slice());
-            let rank = ple_in_place::<F, RecordObservations>(
+            let rank = ple_resolve_in_place::<F, RecordObservations>(
                 choice,
                 &mut working,
                 &mut w.perm,
@@ -1654,8 +1712,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return result;
         }
         EliminationWorkspace::<F>::with(|w, updates| {
-            resolve_in_place(result.matrix.as_data_mut_slice());
-            result.rank = ple_in_place::<F, RecordObservations>(
+            result.rank = ple_resolve_in_place::<F, RecordObservations>(
                 Routes::AUTOMATIC,
                 &mut result.matrix,
                 &mut result.row_perm.perm,
@@ -5268,5 +5325,414 @@ mod tests {
         panel_base_hook_cells(|x| Gf2m8::from_u64(x & 0xff));
         panel_base_hook_cells(Fp::<251>::new);
         panel_base_hook_cells(Fp::<65521>::new);
+    }
+
+    /// Handles of runtime fields in the public eliminations. One entry on
+    /// another handle decides alike wherever it lies.
+    mod runtime_handles {
+        use super::*;
+        use crate::field::resources::{
+            take_table_observations,
+            ResourcePolicy::{self, Ordinary, Prepare, Prohibit},
+        };
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        type Matrix = FieldMatrix<Gf2mElement>;
+
+        type Run = fn(&Matrix) -> Vec<Matrix>;
+
+        const RUNS: [(&str, Run); 6] = [
+            ("ple", |a| {
+                let (_, l, e) = a.clone().ple().into_factors();
+                vec![l, e]
+            }),
+            ("echelon_form", |a| vec![a.echelon_form().0]),
+            ("rref", |a| vec![a.rref().0]),
+            ("rref_with_metadata", |a| {
+                vec![a.rref_with_metadata().matrix]
+            }),
+            ("row_echelon", |a| {
+                let (x, e) = a.row_echelon();
+                vec![x, e]
+            }),
+            ("rref_with_transform", |a| {
+                let (x, r) = a.rref_with_transform();
+                vec![x, r]
+            }),
+        ];
+
+        /// A field and another of its degree, both fresh descriptors.
+        const FIELDS: [(usize, u64, u64); 2] = [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)];
+
+        fn field(degree: usize, modulus: u64, policy: ResourcePolicy) -> Gf2mField {
+            Gf2mField::new(degree, modulus).with_resources(policy)
+        }
+
+        fn dense(field: &Gf2mField, m: usize, n: usize) -> Matrix {
+            let mut state = 1u64;
+            let mut a = FieldMatrix::new(m, n, field.zero());
+            for i in 0..m {
+                for j in 0..n {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    // Nonzero, so that every entry takes part in arithmetic.
+                    a.set(i, j, field.element((state >> 57) + 1));
+                }
+            }
+            a
+        }
+
+        /// Entries first, last and between, in blocks of the handle
+        /// comparison and in their tails.
+        fn positions(m: usize, n: usize) -> [(usize, usize); 6] {
+            let last = (m - 1, n - 1);
+            [
+                (0, 0),
+                (0, n - 1),
+                (m / 2, n / 2),
+                (m / 2, 3),
+                (m - 1, 0),
+                last,
+            ]
+        }
+
+        /// The first two and the last fit one panel. The third is wider than a
+        /// panel and takes blocked back substitution.
+        const SHAPES: [(usize, usize); 4] = [(9, 9), (33, 41), (17, 130), (65, 20)];
+
+        #[test]
+        fn one_stricter_entry_decides_before_any_table_access() {
+            for (degree, modulus, _) in FIELDS {
+                for own in [Ordinary, Prepare] {
+                    let own = field(degree, modulus, own);
+                    own.one().prepare_resources();
+                    let strict = field(degree, modulus, Prohibit);
+                    for (m, n) in SHAPES {
+                        let a = dense(&own, m, n);
+                        for (name, run) in RUNS {
+                            let expected = run(&a);
+                            for (i, j) in positions(m, n) {
+                                let mut mixed = a.clone();
+                                mixed.set(i, j, strict.element(a.get(i, j).value()));
+                                take_table_observations();
+                                let result = run(&mixed);
+                                let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
+                                assert_eq!(take_table_observations(), Default::default(), "{at}");
+                                assert_eq!(result, expected, "{at}");
+                                for part in &result {
+                                    let strict = |v: &Gf2mElement| v.resource_policy() == Prohibit;
+                                    assert!(part.as_data_slice().iter().all(strict), "{at}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn equal_fields_built_twice_give_the_same_factors() {
+            for (degree, modulus, _) in FIELDS {
+                for policy in [Prohibit, Ordinary, Prepare] {
+                    let own = field(degree, modulus, policy);
+                    let twin = field(degree, modulus, policy);
+                    for (m, n) in SHAPES {
+                        let a = dense(&own, m, n);
+                        for (name, run) in RUNS {
+                            let expected = run(&a);
+                            for (i, j) in positions(m, n) {
+                                let mut mixed = a.clone();
+                                mixed.set(i, j, twin.element(a.get(i, j).value()));
+                                let result = run(&mixed);
+                                let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
+                                assert_eq!(result, expected, "{at}");
+                                for part in &result {
+                                    let same = |v: &Gf2mElement| v.resource_policy() == policy;
+                                    assert!(part.as_data_slice().iter().all(same), "{at}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fn assert_panics_as_scalar_arithmetic(at: &str, run: impl FnOnce() -> Vec<Matrix>) {
+            let panic = catch_unwind(AssertUnwindSafe(run)).expect_err(at);
+            let text = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap();
+            let scalar =
+                ["add", "multiply"].map(|op| format!("Cannot {op} elements from different fields"));
+            assert!(scalar.iter().any(|s| s == text), "{at}: {text}");
+        }
+
+        #[test]
+        fn a_foreign_entry_panics_as_scalar_arithmetic_does() {
+            for (degree, modulus, other) in FIELDS {
+                let own = field(degree, modulus, Ordinary);
+                for policy in [Prohibit, Ordinary] {
+                    let foreign = field(degree, other, policy);
+                    for (m, n) in SHAPES {
+                        let a = dense(&own, m, n);
+                        for (name, run) in RUNS {
+                            for (i, j) in positions(m, n) {
+                                let mut mixed = a.clone();
+                                mixed.set(i, j, foreign.element(a.get(i, j).value()));
+                                let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
+                                assert_panics_as_scalar_arithmetic(&at, || run(&mixed));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        type Solve = fn(&Matrix, &Matrix) -> Vec<Matrix>;
+
+        fn column(b: &Matrix) -> FieldVec<Gf2mElement> {
+            b.as_data_slice()
+                .iter()
+                .step_by(b.cols())
+                .cloned()
+                .collect()
+        }
+
+        fn as_matrix(x: FieldVec<Gf2mElement>) -> Matrix {
+            FieldMatrix::from_raw_parts(x.len(), 1, x)
+        }
+
+        type HeldSolve<'a> = (&'a str, bool, &'a dyn Fn(&Matrix) -> Matrix);
+
+        /// The flag tells whether the solver reads the right-hand side beyond
+        /// its first column; `None`, that it takes none.
+        const SOLVES: [(&str, Option<bool>, Solve); 4] = [
+            ("inv", None, |a, _| vec![a.inv().unwrap()]),
+            ("det", None, |a, _| vec![FieldMatrix::new(1, 1, a.det())]),
+            ("solve", Some(false), |a, b| {
+                vec![as_matrix(a.solve(&column(b)).unwrap())]
+            }),
+            ("solve_batch", Some(true), |a, b| {
+                vec![a.solve_batch(b).unwrap()]
+            }),
+        ];
+
+        /// Orders on both sides of the blocked inverse, and one wider than a
+        /// panel; the right-hand sides end in a partial block.
+        const SYSTEMS: [(usize, usize); 3] = [(9, 5), (33, 11), (130, 3)];
+
+        fn system(own: &Gf2mField, n: usize, k: usize) -> (Matrix, Matrix) {
+            let both = dense(own, n + k, n);
+            let b = dense(own, n + 1, k);
+            (
+                both.submat(..n, ..).to_owned(),
+                b.submat(1.., ..).to_owned(),
+            )
+        }
+
+        /// The systems with one entry of the matrix or the right-hand side
+        /// replaced by its value over `other`.
+        fn mixed_systems(
+            (a, b): &(Matrix, Matrix),
+            uses: Option<bool>,
+            other: &Gf2mField,
+        ) -> Vec<(Matrix, Matrix)> {
+            let plant = |x: &Matrix, (i, j)| {
+                let mut x = x.clone();
+                x.set(i, j, other.element(x.get(i, j).value()));
+                x
+            };
+            let (n, k) = b.shape();
+            let mut out: Vec<_> = positions(n, n).map(|at| (plant(a, at), b.clone())).into();
+            if let Some(batch) = uses {
+                let last = if batch { k } else { 1 };
+                out.extend(
+                    [(0, 0), (n / 2, last - 1), (n - 1, 0), (n - 1, last - 1)]
+                        .map(|at| (a.clone(), plant(b, at))),
+                );
+            }
+            out
+        }
+
+        #[test]
+        fn solvers_take_the_strictest_policy_of_matrix_and_right_hand_side() {
+            for (degree, modulus, _) in FIELDS {
+                for (own, other) in [
+                    (Ordinary, Prohibit),
+                    (Prepare, Prohibit),
+                    (Prepare, Prepare),
+                ] {
+                    let decided = own.meet(other);
+                    let own = field(degree, modulus, own);
+                    own.one().prepare_resources();
+                    let other = field(degree, modulus, other);
+                    for (n, k) in SYSTEMS {
+                        let (a, b) = system(&own, n, k);
+                        for (name, uses, solve) in SOLVES {
+                            let expected = solve(&a, &b);
+                            let mixed = mixed_systems(&(a.clone(), b.clone()), uses, &other);
+                            for (case, (a, b)) in mixed.iter().enumerate() {
+                                let at = format!("{name}, degree {degree}, {n}x{k}, case {case}");
+                                take_table_observations();
+                                let result = solve(a, b);
+                                if decided == Prohibit {
+                                    assert_eq!(
+                                        take_table_observations(),
+                                        Default::default(),
+                                        "{at}"
+                                    );
+                                }
+                                assert_eq!(result, expected, "{at}");
+                                let policy = |v: &Gf2mElement| v.resource_policy() == decided;
+                                assert!(result[0].as_data_slice().iter().all(policy), "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn solvers_panic_on_a_foreign_entry_of_either_operand() {
+            for (degree, modulus, other) in FIELDS {
+                let own = field(degree, modulus, Ordinary);
+                for policy in [Prohibit, Ordinary] {
+                    let foreign = field(degree, other, policy);
+                    for (n, k) in SYSTEMS {
+                        let operands = system(&own, n, k);
+                        for (name, uses, solve) in SOLVES {
+                            for (case, (a, b)) in
+                                mixed_systems(&operands, uses, &foreign).iter().enumerate()
+                            {
+                                let at = format!("{name}, degree {degree}, {n}x{k}, case {case}");
+                                assert_panics_as_scalar_arithmetic(&at, || solve(a, b));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn held_factors_take_a_stricter_right_hand_side() {
+            for (degree, modulus, _) in FIELDS {
+                let own = field(degree, modulus, Prepare);
+                own.one().prepare_resources();
+                let strict = field(degree, modulus, Prohibit);
+                for (n, k) in SYSTEMS {
+                    let (a, b) = system(&own, n, k);
+                    let held = a.clone().ple();
+                    let runs: [HeldSolve; 2] = [
+                        ("solve", false, &|b| {
+                            as_matrix(held.solve(&column(b)).unwrap())
+                        }),
+                        ("solve_batch", true, &|b| held.solve_batch(b).unwrap()),
+                    ];
+                    for (name, batch, solve) in runs {
+                        let expected = solve(&b);
+                        let mixed = mixed_systems(&(a.clone(), b.clone()), Some(batch), &strict);
+                        for (case, (_, b)) in mixed.iter().enumerate().skip(6) {
+                            let at = format!("{name}, degree {degree}, {n}x{k}, case {case}");
+                            take_table_observations();
+                            let result = solve(b);
+                            assert_eq!(take_table_observations(), Default::default(), "{at}");
+                            assert_eq!(result, expected, "{at}");
+                            let strict = |v: &Gf2mElement| v.resource_policy() == Prohibit;
+                            assert!(result.as_data_slice().iter().all(strict), "{at}");
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Nothing but the pivot search reads the entries of a zero matrix,
+        /// which still rejects a zero of another field.
+        #[test]
+        fn a_foreign_zero_panics_in_the_pivot_search() {
+            for (degree, modulus, other) in FIELDS {
+                let own = field(degree, modulus, Ordinary);
+                for policy in [Prohibit, Ordinary] {
+                    let foreign = field(degree, other, policy);
+                    for (m, n) in SHAPES {
+                        for (name, run) in RUNS {
+                            for (i, j) in positions(m, n) {
+                                let mut a = FieldMatrix::new(m, n, own.zero());
+                                a.set(i, j, foreign.zero());
+                                let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
+                                let panic =
+                                    catch_unwind(AssertUnwindSafe(|| run(&a))).expect_err(&at);
+                                let text = panic.downcast_ref::<String>().unwrap();
+                                assert!(text.contains("failed to invert"), "{at}: {text}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The panel hook reads the handles of its window alone, and writes
+        /// nothing when one of them differs in field or policy.
+        #[test]
+        fn the_panel_hook_checks_each_entry_of_its_window() {
+            let own = field(8, 0x11d, Ordinary);
+            let (m, stride) = (19, 29);
+            let a = dense(&own, m, stride);
+            let run = |a: &Matrix, cols: &std::ops::Range<usize>| {
+                let mut data = a.as_data_slice().to_vec();
+                let mut perm: Vec<_> = (0..m).collect();
+                let mut pivots = Vec::new();
+                let rank = Gf2mElement::try_simd_ple_panel_base(
+                    &mut data,
+                    stride,
+                    m,
+                    cols.start,
+                    cols.end,
+                    &mut perm,
+                    &mut pivots,
+                    None,
+                );
+                (rank, data, perm, pivots)
+            };
+            for cols in [0..8, 3..4, 5..12, 2..19] {
+                let expected = run(&a, &cols);
+                if expected.0.is_none() {
+                    // The build or host lacks the byte kernels.
+                    return;
+                }
+                for (field, admitted) in [
+                    (field(8, 0x11d, Ordinary), true),
+                    (field(8, 0x11d, Prohibit), false),
+                    (field(8, 0x11b, Ordinary), false),
+                ] {
+                    for i in [0, 1, m - 1] {
+                        for j in 0..stride {
+                            let mut mixed = a.clone();
+                            mixed.set(i, j, field.element(a.get(i, j).value()));
+                            let before = mixed.as_data_slice().to_vec();
+                            // The hook takes its admission from the sample.
+                            if !admitted && (i, j) == (0, cols.start) {
+                                continue;
+                            }
+                            let (rank, data, perm, pivots) = run(&mixed, &cols);
+                            let at = format!("window {cols:?}, ({i}, {j})");
+                            if admitted {
+                                let result = (rank, data, perm, pivots);
+                                assert_eq!(result, expected, "{at}");
+                            } else if cols.contains(&j) {
+                                assert_eq!(rank, None, "{at}");
+                                assert_eq!(data, before, "{at}");
+                                let handles =
+                                    |(x, y): (&Gf2mElement, &Gf2mElement)| x.shares_handle(y);
+                                assert!(data.iter().zip(&before).all(handles), "{at}");
+                                assert!(perm.into_iter().eq(0..m) && pivots.is_empty(), "{at}");
+                            } else {
+                                assert_eq!(rank, expected.0, "{at}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

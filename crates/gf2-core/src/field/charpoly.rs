@@ -2374,6 +2374,52 @@ mod tests {
         }
     }
 
+    /// The last cell holds an entry of another field, under the policy of the
+    /// matrix or under one that would decide for it.
+    #[test]
+    fn a_foreign_last_entry_panics_in_every_krylov_entry_point() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        type Matrix = FieldMatrix<Gf2mElement>;
+        type Run = (&'static str, fn(&Matrix));
+        const RUNS: [Run; 8] = [
+            ("charpoly", |a| drop(a.charpoly())),
+            ("charpoly_cubic", |a| drop(a.charpoly_cubic())),
+            ("cubic generic", |a| drop(a.charpoly_cubic_generic_route())),
+            ("keller_gehrig", |a| drop(a.charpoly_keller_gehrig(1))),
+            ("minpoly", |a| drop(a.minpoly())),
+            ("minpoly generic", |a| drop(a.minpoly_generic_route())),
+            ("frobenius_form", |a| drop(a.frobenius_form())),
+            ("matvec", |a| {
+                let ones = vec![a.get(0, 0).one_like(); a.cols()];
+                drop(a.matvec(&ones.into()));
+            }),
+        ];
+        for (degree, modulus, other) in [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)] {
+            let own = Gf2mField::new(degree, modulus);
+            for policy in [own.zero().resource_policy(), Prohibit] {
+                let foreign = Gf2mField::new(degree, other).with_resources(policy);
+                for n in [2, 3, 9, 17] {
+                    let entry = |i: usize| own.element((i * i + 3 * i + 1) as u64 % 251);
+                    let a = Matrix::from_row_major(n, n, (0..n * n).map(entry).collect());
+                    let mut mixed = a.clone();
+                    let last = a.get(n - 1, n - 1).value();
+                    mixed.set(n - 1, n - 1, foreign.element(last));
+                    for (name, run) in RUNS {
+                        run(&a);
+                        let at = format!("{name}, degree {degree}, order {n}, {policy:?}");
+                        let panic = catch_unwind(AssertUnwindSafe(|| run(&mixed))).expect_err(&at);
+                        let text = panic
+                            .downcast_ref::<String>()
+                            .map(String::as_str)
+                            .or_else(|| panic.downcast_ref::<&str>().copied())
+                            .unwrap();
+                        assert!(text.contains("different fields"), "{at}: {text}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn runtime_policy_covers_external_projection_and_certificate() {
         let f = Gf2mField::gf256().with_resources(Prepare);

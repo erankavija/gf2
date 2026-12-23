@@ -1205,7 +1205,31 @@ mod forced_skinny {
             check_runtime_elimination::<Poly11d>(false);
             check_runtime_elimination::<Poly12b>(false);
         });
+        with_gf256_classical_for_test(true, check_forced_solves);
     });
+
+    /// The forced route replaces the byte product in the updates of a solve.
+    fn check_forced_solves() {
+        use gf2_core::field::matrix::{MatView, MatViewMut};
+        use gf2_core::field::triangular::{trsm_lower, trsm_upper};
+        type Solve = fn(MatView<'_, Gf2mElement>, MatViewMut<'_, Gf2mElement>);
+        let (field, n) = (Gf2mField::new(8, 0x11d), 64);
+        let b = field_matrix_from_seed(&field.element(0), n, n, 0x31);
+        for (upper, solve) in [(false, trsm_lower as Solve), (true, trsm_upper)] {
+            let mut a = field_matrix_from_seed(&field.element(0), n, n, 0x13);
+            for i in 0..n {
+                a.set(i, i, field.element(3));
+                for j in (0..n).filter(|&j| j != i && (j < i) == upper) {
+                    a.set(i, j, field.element(0));
+                }
+            }
+            let mut x = b.clone();
+            take_last_gf256_gemm_route();
+            solve(a.submat(.., ..), x.submat_mut(.., ..));
+            assert_eq!(take_last_gf256_gemm_route(), None, "upper {upper}");
+            assert_eq!(gemm(&a, &x), b, "upper {upper}");
+        }
+    }
 }
 
 mod forced_skinny_foreign {
