@@ -14,6 +14,19 @@
 //! `--from-pool` after the call count makes the calls from a pool worker.
 //! In a `runtime-…-pair` cell the second operand belongs to a separately
 //! constructed equal field.
+//! `quotient-49` and `quotient-961` are GF(7^2) and GF(31^2) as compile-time
+//! quotients, in the presentations of `experiments/gfpn-compare`.
+//! `runtime-49` and `runtime-961` are the same fields as runtime quotients by
+//! `x^2 + 1`.
+//! `ple-solve` times the solve of one vector alone; `solve` includes the
+//! factorization. Zeros in a vector of at most `SHORT` entries become ones.
+//! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N,
+//! and `trsm-upper` and `sparse-matmat` take `MxMxN` for `N` dense columns.
+//! `--d37 result` of `sparse-rref` also checks a singular operand against the
+//! dense elimination.
+//! A `gemm-axpy` cell takes the per-cell route: every run checks the volume
+//! rule, and `--d37 result` with gf2-core's `test-support` checks the route
+//! that ran.
 
 #[path = "common/d37.rs"]
 mod d37;
@@ -27,7 +40,8 @@ use gf2_core::bench_seed::{
 };
 use gf2_core::field::expr::Evaluate;
 use gf2_core::field::matrix::{
-    gemm, gemm_axpy_into_view_diag_with_panel_threshold, FieldMatrix, UnitDiag,
+    gemm, gemm_axpy_into_view_diag_with_panel_threshold, gemm_axpy_into_view_with_panel_threshold,
+    gemm_axpy_route, gemm_into_view_with_panel_threshold, FieldMatrix, GemmAxpyRoute, UnitDiag,
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
@@ -37,8 +51,13 @@ use gf2_core::field::triangular::{
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
 use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
+use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::rng::splitmix64;
+use gf2_core::tuning::{
+    self, CompiledProfileProvenance, CoreSelectors, CoreTuning, GemmSelectors, PreparedEnvelope,
+    ProfileError, ProfileId,
+};
 
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 /// The native drivers draw the second product operand from this seed salt.
@@ -53,8 +72,13 @@ const ROW_WEIGHT: usize = 4;
 /// multiple of it. A degree below `n` makes `minpoly` certify its candidate
 /// against a basis of the whole space.
 const LOW_DEGREE_BLOCKS: usize = 4;
+/// Entries per row of the operand of a sparse elimination, one of them on the
+/// diagonal.
+const RREF_ROW_WEIGHT: usize = 3;
 /// The columns of a sparse operand come from this seed salt.
 const COLUMN_SALT: u64 = 0x2222_2222_2222_2222;
+/// The matrix that an in-place product updates comes from this seed salt.
+const OUTPUT_SALT: u64 = 0x3333_3333_3333_3333;
 /// Vectors and polynomials up to this length hold no zero, which would
 /// otherwise decide what the cell measures.
 const SHORT: usize = 8;
@@ -98,6 +122,11 @@ enum Operation {
     SparseMatvec,
     SparseTmatvec,
     SparseMatmul,
+    /// Multiplies a sparse matrix by a dense one.
+    SparseMatmat,
+    SparseRref,
+    /// Solves one system from a factorization made in the setup.
+    PleSolve,
     /// The lazy expression `A + B`.
     MatAdd,
     MatAddAssign,
@@ -112,13 +141,28 @@ enum Operation {
     /// The minimal polynomial of a matrix of [`LOW_DEGREE_BLOCKS`] equal
     /// diagonal blocks, conjugated by a dense matrix.
     MinpolyLow,
+    /// `C -= A * B` through the per-cell route of the AXPY update.
+    GemmAxpy,
+    /// Writes `A * B` over `C`.
+    GemmIntoView,
+    /// `&a * &b` over `BitMatrix`.
+    BitOperator,
 }
 
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
 const RUNTIME: &[&str] = &["runtime-0x11d", "runtime-0x1002d"];
 const RUNTIME_PAIR: &[&str] = &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"];
+const QUOTIENT: &[&str] = &["quotient-49", "quotient-961"];
+const RUNTIME_QUOTIENT: &[&str] = &["runtime-49", "runtime-961"];
+const BINARY: &[&str] = &["2"];
 const COMPILED: &[&str] = &["prime", "0x11d"];
-const COMPILED_BYTE: &[&str] = &["prime", "0x11d", "byte-0x11d"];
+const ELIMINATED: &[&str] = &[
+    "prime",
+    "0x11d",
+    "byte-0x11d",
+    "runtime-0x11d",
+    "runtime-0x1002d",
+];
 const PRIME_RUNTIME: &[&str] = &["prime", "runtime-0x11d", "runtime-0x1002d"];
 
 /// An operation, its command-line name, the seed salt of its second operand
@@ -133,16 +177,18 @@ type Entry = (
 /// Operations of the driver's own cells.
 #[rustfmt::skip]
 const OPERATIONS: &[Entry] = &[
-    (Operation::Pluq, "pluq", None, COMPILED_BYTE),
+    (Operation::Pluq, "pluq", None, ELIMINATED),
     (Operation::Ref, "ref", None, &[]),
-    (Operation::Rref, "rref", None, COMPILED_BYTE),
+    (Operation::Rref, "rref", None, ELIMINATED),
     (Operation::RrefWithTransform, "rref-with-transform", None, &[]),
-    (Operation::Invert, "invert", None, COMPILED),
-    (Operation::Solve, "solve", Some(RHS_SALT), &["prime", "byte-0x11d"]),
-    (Operation::Charpoly, "charpoly", None, &["prime"]),
-    (Operation::Minpoly, "minpoly", None, &["prime"]),
+    (Operation::Invert, "invert", None,
+        &["prime", "0x11d", "runtime-0x11d", "runtime-0x1002d"]),
+    (Operation::Solve, "solve", Some(RHS_SALT),
+        &["prime", "byte-0x11d", "runtime-0x11d", "runtime-0x1002d"]),
+    (Operation::Charpoly, "charpoly", None, &["prime", "2"]),
+    (Operation::Minpoly, "minpoly", None, &["prime", "2"]),
     (Operation::Fgemm, "fgemm", Some(PRODUCT_SALT),
-        &["prime", "runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"]),
+        &["prime", "runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "byte-0x11d", "byte-0x25"]),
     (Operation::Construct, "construct", None, &[]),
 ];
 
@@ -152,7 +198,8 @@ const OPERATIONS: &[Entry] = &[
 const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::TrtriUpper, "trtri-upper", None, COMPILED),
     (Operation::TrtriLower, "trtri-lower", None, COMPILED),
-    (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT), PRIME_RUNTIME),
+    (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT),
+        &["prime", "runtime-0x11d", "runtime-0x1002d", "byte-0x11d"]),
     (Operation::TrmmUpper, "trmm-upper", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Trtrm, "trtrm", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Dot, "dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
@@ -166,9 +213,14 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::Combine, "combine", Some(PRODUCT_SALT), PRIME_RUNTIME),
     (Operation::Scale, "scale", None, RUNTIME),
     (Operation::SimdDot, "simd-dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
-    (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT), RUNTIME_PAIR),
+    (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT),
+        &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "quotient-49", "quotient-961"]),
+    (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT), QUOTIENT),
+    (Operation::SparseRref, "sparse-rref", None, &["prime", "runtime-49", "runtime-961"]),
+    (Operation::PleSolve, "ple-solve", Some(RHS_SALT), RUNTIME_QUOTIENT),
     (Operation::SparseTmatvec, "sparse-tmatvec", Some(PRODUCT_SALT), RUNTIME),
-    (Operation::SparseMatmul, "sparse-matmul", Some(PRODUCT_SALT), RUNTIME),
+    (Operation::SparseMatmul, "sparse-matmul", Some(PRODUCT_SALT),
+        &["runtime-0x11d", "runtime-0x1002d", "quotient-961"]),
     (Operation::MatAdd, "mat-add", Some(PRODUCT_SALT), RUNTIME),
     (Operation::MatAddAssign, "mat-add-assign", Some(PRODUCT_SALT), RUNTIME_PAIR),
     (Operation::PolyAdd, "poly-add", Some(PRODUCT_SALT), RUNTIME),
@@ -176,6 +228,9 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::TrsmLowerVec, "trsm-lower-vec", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Matvec, "matvec", Some(PRODUCT_SALT), &["prime"]),
     (Operation::MinpolyLow, "minpoly-low", Some(PRODUCT_SALT), &["prime"]),
+    (Operation::GemmAxpy, "gemm-axpy", Some(PRODUCT_SALT), &["prime"]),
+    (Operation::GemmIntoView, "gemm-into-view", Some(PRODUCT_SALT), &["prime"]),
+    (Operation::BitOperator, "operator", Some(PRODUCT_SALT), BINARY),
 ];
 
 fn operations() -> impl Iterator<Item = &'static Entry> {
@@ -207,18 +262,24 @@ impl Operation {
         matches!(self, Self::TrtriUpper | Self::TrtriLower)
     }
 
-    /// The element operations of one call at order `n`, for the operations
-    /// that `Cell::repeated` runs.
-    fn repeated_work(self, n: usize) -> Option<usize> {
+    /// The element operations of one call, for the operations that
+    /// `Cell::repeated` runs.
+    fn repeated_work(self, [n, _, cols]: [usize; 3]) -> Option<usize> {
         match self {
             Self::Dot | Self::Axpy | Self::Scale | Self::SimdDot | Self::PolyAdd => Some(n),
             Self::SparseMatvec | Self::SparseTmatvec => Some(ROW_WEIGHT * n),
             Self::SparseMatmul => Some(ROW_WEIGHT * ROW_WEIGHT * n),
-            Self::MatAdd | Self::MatAddAssign | Self::PolyMul | Self::Matvec => Some(n * n),
+            Self::SparseMatmat => Some(ROW_WEIGHT * cols * n),
+            Self::MatAdd | Self::MatAddAssign | Self::PolyMul | Self::Matvec | Self::PleSolve => {
+                Some(n * n)
+            }
+            // The dense elimination bounds the fill-in.
+            Self::SparseRref => Some(n * n * n),
             // Makes the repeat count odd at orders 8 and 64. A unit triangle
             // over GF(2^m) has a power of two as its multiplicative order, so
             // an even chain of solves could return its input.
             Self::TrsmLowerVec => Some((n + 1) * (n + 1)),
+            Self::TrsmUpper => Some(n * n * cols),
             Self::Fgemm | Self::DiagUpdate => Some(n * n * n),
             _ => None,
         }
@@ -229,10 +290,18 @@ impl Operation {
     }
 
     fn guard_accepts(self, field: &str) -> bool {
-        let prime = field.parse::<u64>().is_ok();
+        let prime = field != "2" && field.parse::<u64>().is_ok();
         self.entry()
             .3
             .contains(&if prime { "prime" } else { field })
+    }
+
+    fn takes_shape(self, [m, k, _]: [usize; 3]) -> bool {
+        match self {
+            Self::GemmAxpy | Self::GemmIntoView | Self::BitOperator => true,
+            Self::TrsmUpper | Self::SparseMatmat => m == k,
+            _ => false,
+        }
     }
 
     /// The salt of the second operand's seed.
@@ -245,6 +314,8 @@ struct Cell<'a> {
     operation: Operation,
     token: &'a str,
     order: usize,
+    /// The product shape, `[order; 3]` unless the operation takes another.
+    shape: [usize; 3],
     seed: u64,
     smoke: bool,
     guard: Option<d37::Request>,
@@ -311,6 +382,38 @@ fn short_poly<F: FiniteField>(
     FieldPoly::new(coefficients)
 }
 
+/// Draws the two coefficients of each entry in succession, constant first.
+fn quadratic_fill<const P: u64, F: FiniteField>(
+    element: impl Fn([Fp<P>; 2]) -> F,
+) -> impl Fn(usize, usize, u64) -> FieldMatrix<F> {
+    move |rows, cols, seed| {
+        let coefficients = entries(&fp_matrix_from_seed::<P>(rows, 2 * cols, seed));
+        let (pairs, _) = coefficients.as_chunks::<2>();
+        FieldMatrix::from_row_major(rows, cols, pairs.iter().map(|&x| element(x)).collect())
+    }
+}
+
+fn quadratic_residue<const P: u64>(coefficients: &[Fp<P>]) -> u64 {
+    coefficients[0].value() + P * coefficients[1].value()
+}
+
+/// Compares the sparse with the dense elimination after the last quarter of the
+/// rows of `source` repeats the first. A nonsingular operand reduces to the
+/// identity whatever its values are.
+fn check_singular_rref<F: FiniteField>(source: &SparseFieldMatrix<F>) {
+    let mut dense = source.to_dense();
+    let n = dense.rows();
+    for row in 0..n.div_ceil(4) {
+        let repeated = dense.row(row).to_vec();
+        dense.row_mut(n - 1 - row).clone_from_slice(&repeated);
+    }
+    let sparse = SparseFieldMatrix::from_dense(&dense);
+    assert!(
+        sparse.rref().to_dense() == dense.rref().0,
+        "sparse and dense elimination differ"
+    );
+}
+
 fn entries<F: FiniteField>(matrix: &FieldMatrix<F>) -> Vec<F> {
     (0..matrix.rows())
         .flat_map(|row| matrix.row(row).to_vec())
@@ -321,6 +424,52 @@ fn entries<F: FiniteField>(matrix: &FieldMatrix<F>) -> Vec<F> {
 fn scalar<F: FiniteField>(entries: &[F]) -> F {
     let nontrivial = entries.iter().find(|x| !x.is_zero() && !x.is_one());
     nontrivial.expect("a nontrivial entry").clone()
+}
+
+/// `GemmSelectors::try_new`, which takes the AXPY volume alone or, at the guard
+/// bases 6b1486aa9 and eeb14fc95, also the Winograd order, which the AXPY
+/// update does not read. The second form goes when neither is a base any more.
+trait AxpyMinVolume<Arguments> {
+    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError>;
+}
+
+impl<F: Fn(usize) -> Result<GemmSelectors, ProfileError>> AxpyMinVolume<(usize,)> for F {
+    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError> {
+        self(min_volume)
+    }
+}
+
+impl<F: Fn(usize, usize) -> Result<GemmSelectors, ProfileError>> AxpyMinVolume<(usize, usize)>
+    for F
+{
+    fn selectors(self, min_volume: usize) -> Result<GemmSelectors, ProfileError> {
+        self(min_volume, usize::MAX)
+    }
+}
+
+/// Sends every AXPY update of this process to the per-cell route.
+fn install_per_cell_axpy([m, k, n]: [usize; 3]) {
+    let mut selectors = CoreSelectors::CONSERVATIVE;
+    selectors.gemm = GemmSelectors::try_new.selectors(usize::MAX).unwrap();
+    let id = ProfileId::parse("d37-per-cell-axpy").unwrap();
+    let prepared =
+        PreparedEnvelope::compiled(id.clone(), CompiledProfileProvenance { artifact_id: id })
+            .insert(CoreTuning::from_selectors(selectors))
+            .unwrap()
+            .build()
+            .unwrap();
+    tuning::install(prepared).expect("no tuning is resolved before the operands");
+    assert_eq!(gemm_axpy_route(m, k, n), GemmAxpyRoute::PerCell);
+}
+
+fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
+    let mut matrix = BitMatrix::zeros(rows, cols);
+    for row in 0..rows {
+        for col in 0..cols {
+            matrix.set(row, col, splitmix64(&mut seed) & 1 != 0);
+        }
+    }
+    matrix
 }
 
 /// Runs `Cell::repeated` with the operation written into the timing loop.
@@ -596,7 +745,7 @@ impl Cell<'_> {
 
     fn inputs(&self, carrier: &str) -> serde_json::Value {
         serde_json::json!({
-            "selector": self.token, "carrier": carrier, "shape": ([self.order; 3]),
+            "selector": self.token, "carrier": carrier, "shape": self.shape,
             "seed_a": self.seed, "seed_b": self.seed_b(),
         })
     }
@@ -626,7 +775,7 @@ impl Cell<'_> {
             dump(values(result, state).into_iter().map(residue));
             return ExitCode::SUCCESS;
         }
-        let work = self.operation.repeated_work(self.order).unwrap();
+        let work = self.operation.repeated_work(self.shape).unwrap();
         let repeats = (REPEATED_WORK / work).max(1);
         let scope = format!(
             "the operation {repeats} times, each with its result drop, \
@@ -669,7 +818,8 @@ impl Cell<'_> {
         })
     }
 
-    /// Repeats the short operations of a runtime field within each timed call.
+    /// Repeats the short operations of a runtime field or a quotient, and the
+    /// sparse elimination of any field, within each timed call.
     /// `fill` takes the rows, the columns and the seed.
     fn guard_runtime<F: FiniteField>(
         &self,
@@ -690,15 +840,19 @@ impl Cell<'_> {
             (poly(self.seed), poly(seed_b.unwrap()))
         };
         let coefficients = |sum: FieldPoly<F>, ()| sum.iter().cloned().collect();
-        let sparse = |seed: u64| {
-            let mut values = fill(n, ROW_WEIGHT, seed);
+        let sparse_rows = |seed: u64, weight: usize, diagonal: bool| {
+            let mut values = fill(n, weight, seed);
             zeros_to_one(&mut values, |_, _| true);
             let mut state = seed ^ COLUMN_SALT;
-            let mut entries = Vec::with_capacity(n * ROW_WEIGHT);
+            let mut entries = Vec::with_capacity(n * weight);
             for row in 0..n {
-                let mut columns = Vec::with_capacity(ROW_WEIGHT);
-                while columns.len() < ROW_WEIGHT.min(n) {
-                    let col = splitmix64(&mut state) as usize % n;
+                let mut columns = Vec::with_capacity(weight);
+                while columns.len() < weight.min(n) {
+                    let col = if diagonal && columns.is_empty() {
+                        row
+                    } else {
+                        splitmix64(&mut state) as usize % n
+                    };
                     if !columns.contains(&col) {
                         entries.push((row, col, values.get(row, columns.len())));
                         columns.push(col);
@@ -707,6 +861,7 @@ impl Cell<'_> {
             }
             SparseFieldMatrix::from_triplets(n, n, entries)
         };
+        let sparse = |seed| sparse_rows(seed, ROW_WEIGHT, false);
         let applied = || (sparse(self.seed), vector(n, seed_b.unwrap()));
         match self.operation {
             Operation::Dot => repeated!(
@@ -770,6 +925,15 @@ impl Cell<'_> {
                 |y, ()| y.into(),
                 residue,
             ),
+            Operation::SparseMatmat => repeated!(
+                self,
+                inputs,
+                || (sparse(self.seed), fill(n, self.shape[2], seed_b.unwrap())),
+                |_| (),
+                |(a, b), _| a.matmat(b),
+                |product, ()| entries(&product),
+                residue,
+            ),
             Operation::SparseMatmul => repeated!(
                 self,
                 inputs,
@@ -777,6 +941,31 @@ impl Cell<'_> {
                 |_| (),
                 |(a, b), _| a.matmul(b),
                 |product, ()| entries(&product.to_dense()),
+                residue,
+            ),
+            Operation::SparseRref => repeated!(
+                self,
+                inputs,
+                || sparse_rows(self.seed, RREF_ROW_WEIGHT, true),
+                |_| (),
+                |a, _| a.rref(),
+                |reduced, ()| {
+                    check_singular_rref(&sparse_rows(self.seed, RREF_ROW_WEIGHT, true));
+                    entries(&reduced.to_dense())
+                },
+                residue,
+            ),
+            Operation::PleSolve => repeated!(
+                self,
+                inputs,
+                || {
+                    let factors = fill(n, n, self.seed).ple();
+                    assert_eq!(factors.rank(), n, "seeded uniform input is singular");
+                    (factors, vector(n, seed_b.unwrap()))
+                },
+                |_| (),
+                |(factors, x), _| factors.solve(x),
+                |solution, ()| solution.expect("a nonsingular system").into(),
                 residue,
             ),
             Operation::Fgemm => repeated!(
@@ -998,7 +1187,7 @@ impl Cell<'_> {
             Operation::TrsmUpper | Operation::TrmmUpper | Operation::Trtrm => self.single(
                 inputs,
                 || {
-                    let (mut a, mut b) = matrices();
+                    let (mut a, mut b) = (matrix(), fill(n, self.shape[2], seed_b.unwrap()));
                     if self.operation == Operation::Trtrm {
                         // `trtrm` requires zeros above the diagonal of L.
                         let zero = b.get(0, 0).zero_like();
@@ -1048,13 +1237,103 @@ impl Cell<'_> {
                 |out| entries(&out),
                 residue,
             ),
+            Operation::GemmAxpy | Operation::GemmIntoView => {
+                let [m, k, n] = self.shape;
+                let axpy = self.operation == Operation::GemmAxpy;
+                self.single(
+                    inputs,
+                    || {
+                        if axpy {
+                            install_per_cell_axpy(self.shape);
+                        }
+                        let (a, b) = (fill(m, k, self.seed), fill(k, n, seed_b.unwrap()));
+                        (a, b, fill(m, n, self.seed ^ OUTPUT_SALT))
+                    },
+                    |(_, _, c)| c.clone(),
+                    |(a, b, _), mut out| {
+                        let (a, b) = (a.submat(.., ..), b.submat(.., ..));
+                        let view = out.submat_mut(.., ..);
+                        if axpy {
+                            let one = a.get(0, 0).one_like();
+                            gemm_axpy_into_view_with_panel_threshold(
+                                -one.clone(),
+                                &a,
+                                &b,
+                                one,
+                                view,
+                                PanelThreshold::Structural,
+                            );
+                        } else {
+                            gemm_into_view_with_panel_threshold(
+                                &a,
+                                &b,
+                                view,
+                                PanelThreshold::Structural,
+                            );
+                        }
+                        Some(out)
+                    },
+                    |out| {
+                        #[cfg(feature = "test-support")]
+                        if axpy {
+                            assert_eq!(
+                                gf2_core::field::matrix::last_gemm_axpy_dispatch_route(),
+                                Some(GemmAxpyRoute::PerCell)
+                            );
+                        }
+                        entries(&out)
+                    },
+                    residue,
+                )
+            }
+            _ => usage(),
+        }
+    }
+
+    /// Runs the `BitMatrix` operation once per timed call.
+    fn guard_binary(&self) -> ExitCode {
+        let inputs = self.inputs("BitMatrix");
+        let [m, k, n] = self.shape;
+        let matrix = || splitmix_bits(m, k, self.seed);
+        let bits = |a: BitMatrix| {
+            (0..a.rows())
+                .flat_map(|row| a.row_words(row).to_vec())
+                .collect()
+        };
+        match self.operation {
+            Operation::BitOperator => self.single(
+                inputs,
+                || (matrix(), splitmix_bits(k, n, self.seed_b().unwrap())),
+                |_| (),
+                |(a, b), ()| Some(a * b),
+                bits,
+                |word: u64| word,
+            ),
+            Operation::Charpoly | Operation::Minpoly => self.single(
+                inputs,
+                matrix,
+                |_| (),
+                |a, ()| {
+                    Some(match self.operation {
+                        Operation::Charpoly => a.charpoly(),
+                        _ => a.minpoly(),
+                    })
+                },
+                |poly| poly.words().to_vec(),
+                |word: u64| word,
+            ),
             _ => usage(),
         }
     }
 
     fn prime<const P: u64>(&self, label: &str) -> ExitCode {
         if self.guard.is_some() {
-            return self.guard(&format!("Fp<{P}>"), fp_matrix_from_seed::<P>, Fp::value);
+            let (carrier, fill) = (format!("Fp<{P}>"), fp_matrix_from_seed::<P>);
+            return if self.operation == Operation::SparseRref {
+                self.guard_runtime(&carrier, fill, Fp::value)
+            } else {
+                self.guard(&carrier, fill, Fp::value)
+            };
         }
         if matches!(self.operation, Operation::Fgemm) {
             return self.product(
@@ -1084,7 +1363,28 @@ impl Cell<'_> {
             |rows, cols, seed| FieldMatrix::from_row_major(rows, cols, fill(rows * cols, seed));
         let residue = |v: Gf2mByte<C>| u64::from(v.value());
         if self.guard.is_some() {
-            return self.guard("Gf2mByte<Poly11d>", matrix, residue);
+            let carrier = if C::M == 8 {
+                "Gf2mByte<Poly11d>".to_owned()
+            } else {
+                format!("Gf2mByte<{:#x}>", (1 << C::M) | C::MODULUS[0])
+            };
+            if self.operation == Operation::TrsmUpper {
+                let [n, _, cols] = self.shape;
+                return repeated!(
+                    self,
+                    self.inputs(&carrier),
+                    || {
+                        let mut a = matrix(n, n, self.seed);
+                        zeros_to_one(&mut a, |row, col| row == col);
+                        (a, matrix(n, cols, self.seed_b().unwrap()))
+                    },
+                    |(_, b)| b.clone(),
+                    |(a, _), b| trsm_upper(a.submat(.., ..), b.submat_mut(.., ..)),
+                    |(), b| entries(&b),
+                    residue,
+                );
+            }
+            return self.guard(&carrier, matrix, residue);
         }
         let matrix = |seed| matrix(self.order, self.order, seed);
         let a = matrix(self.seed);
@@ -1107,6 +1407,25 @@ impl Cell<'_> {
             gf2m_wide_1_matrix_from_seed::<C>(self.order, self.order, self.seed),
             gf2m_wide_1_vec_from_seed::<C>,
             |value| value.words()[0],
+        )
+    }
+
+    fn quadratic<const P: u64, C: ConstQuotientConfig<2, BaseField = Fp<P>>>(&self) -> ExitCode {
+        let [c0, c1] = C::MODULUS.map(Fp::value);
+        self.guard_runtime(
+            &format!("ConstQuotient<Fp<{P}>,[{c0},{c1}]>"),
+            quadratic_fill(ConstQuotient::<2, C>::new),
+            |x| quadratic_residue(x.coefficients()),
+        )
+    }
+
+    fn runtime_quadratic<const P: u64>(&self) -> ExitCode {
+        let modulus = FieldPoly::new([1, 0, 1].map(Fp::<P>::new).to_vec());
+        let field = QuotientField::new(Fp::<P>::new(0), modulus).expect("an irreducible modulus");
+        self.guard_runtime(
+            &format!("QuotientField<Fp<{P}>,[1,0]>"),
+            quadratic_fill(|x| field.element(x.to_vec()).unwrap()),
+            |x: QuotientElement<Fp<P>>| quadratic_residue(x.coefficients()),
         )
     }
 
@@ -1206,13 +1525,10 @@ impl Cell<'_> {
     }
 
     fn binary(&self) -> ExitCode {
-        let mut matrix = BitMatrix::zeros(self.order, self.order);
-        let mut state = self.seed;
-        for row in 0..self.order {
-            for col in 0..self.order {
-                matrix.set(row, col, splitmix64(&mut state) & 1 != 0);
-            }
+        if self.guard.is_some() {
+            return self.guard_binary();
         }
+        let matrix = splitmix_bits(self.order, self.order, self.seed);
         let dump_bits = |a: &BitMatrix| {
             dump(
                 (0..self.order)
@@ -1278,6 +1594,18 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for BinaryModulus<DE
     const NAME: &'static str = "BinaryModulus";
 }
 
+struct Quadratic7;
+impl ConstQuotientConfig<2> for Quadratic7 {
+    type BaseField = Fp<7>;
+    const MODULUS: [Fp<7>; 2] = [Fp::new(3), Fp::new(6)];
+}
+
+struct Quadratic31;
+impl ConstQuotientConfig<2> for Quadratic31 {
+    type BaseField = Fp<31>;
+    const MODULUS: [Fp<31>; 2] = [Fp::new(3), Fp::new(29)];
+}
+
 fn usage() -> ExitCode {
     eprintln!("usage: fieldmatrix_dense --dense-cell|--dense-smoke OP FIELD_ID N --seed UINT64");
     ExitCode::from(2)
@@ -1317,36 +1645,55 @@ fn run(args: Vec<String>) -> ExitCode {
     };
     let binary = modulus.strip_prefix("0x");
     let smoke = mode == "--dense-smoke";
-    let (Some(operation), Ok(modulus), Ok(order @ 1..=4096), Ok(seed)) = (
+    let shape: Option<Vec<usize>> = order.split('x').map(|side| side.parse().ok()).collect();
+    let (Some(operation), Ok(modulus), Some(shape), Ok(seed)) = (
         Operation::parse(token),
         binary.map_or_else(
             || modulus.parse::<u64>(),
             |hex| u64::from_str_radix(hex, 16),
         ),
-        order.parse(),
+        shape,
         seed.parse(),
     ) else {
         return usage();
     };
+    let shape = match shape[..] {
+        [order] => [order; 3],
+        [m, k, n] if operation.takes_shape([m, k, n]) => [m, k, n],
+        _ => return usage(),
+    };
+    if shape.iter().any(|side| !(1..=4096).contains(side)) {
+        return usage();
+    }
     let accepted = match guard {
         Some(_) => !smoke && operation.guard_accepts(field),
         None if carrier.is_some() => false,
         None => !operation.guard_only() || (smoke && operation.is_triangular_inverse()),
     };
-    let divides = operation != Operation::MinpolyLow || order % LOW_DEGREE_BLOCKS == 0;
+    let divides = operation != Operation::MinpolyLow || shape[0] % LOW_DEGREE_BLOCKS == 0;
     if !accepted || !divides {
         return usage();
     }
     let cell = Cell {
         operation,
         token,
-        order,
+        order: shape[0],
+        shape,
         seed,
         smoke,
         timed_drops: false,
         swap_heavy: std::env::var("GF2_DENSE_SWAP_HEAVY").as_deref() == Ok("1"),
         guard,
     };
+    if let (Some((carrier, _)), None) = (carrier, binary) {
+        return match (carrier, modulus) {
+            ("quotient", 49) => cell.quadratic::<7, Quadratic7>(),
+            ("quotient", 961) => cell.quadratic::<31, Quadratic31>(),
+            ("runtime", 49) => cell.runtime_quadratic::<7>(),
+            ("runtime", 961) => cell.runtime_quadratic::<31>(),
+            _ => usage(),
+        };
+    }
     macro_rules! comparison_primes {
         ($(($p:literal, $rust:literal, $label:literal, $salt:literal, $scope:literal)),* $(,)?) => {{
             $(if modulus == $p { return cell.prime::<$p>($label); })*
@@ -1354,15 +1701,15 @@ fn run(args: Vec<String>) -> ExitCode {
     }
     if binary.is_none() {
         include!("../../../benchmarks/reference/comparison-primes.inc");
-        if guard.is_some() {
+        if guard.is_some() && modulus != 2 {
             return usage();
         }
     }
     if let Some((carrier, _)) = carrier {
-        return if carrier == "runtime" {
-            cell.runtime_extension(modulus, pair)
-        } else {
-            cell.byte_extension::<Poly11d>("GF(2^8)")
+        return match (carrier, modulus) {
+            ("runtime", _) => cell.runtime_extension(modulus, pair),
+            (_, 0x25) => cell.byte_extension::<BinaryModulus<5, 0x5>>("GF(2^5)"),
+            _ => cell.byte_extension::<Poly11d>("GF(2^8)"),
         };
     }
     match modulus {

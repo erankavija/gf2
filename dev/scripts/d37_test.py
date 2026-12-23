@@ -492,7 +492,48 @@ PRIME_OPERATIONS = [
     *(dense_row("minpoly-low", p, f"Fp<{p}>", 256, salt=PRODUCT_SALT) for p in ("7", "251")),
     *(dense_row("matvec", p, f"Fp<{p}>", n, salt=PRODUCT_SALT) for p in ("7", "251") for n in (64, 1024)),
 ]
-UNIT_ROWS = DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
+M31 = "2147483647", "Fp<2147483647>"
+TILE_OPERATIONS = [
+    dense_row(op, *M31, shape, salt=PRODUCT_SALT)
+    for op, shapes in (("gemm-axpy", ("65x64x129", "2048x256x2048")),
+                       ("gemm-into-view", ("65x64x129", "2048x256x2048", "128x1024x512", "1024x64x1024")))
+    for shape in shapes]
+# A pool hand-over exceeds the serial time of the thin operator shapes.
+BIT_OPERATIONS = [
+    # Byte squares that multiply binary matrices in their bit-sliced (degree 8,
+    # beyond half the L2 cache per block) and CRT (degree 5) leaves.
+    dense_row("fgemm", *BYTE, 2048, salt=PRODUCT_SALT),
+    dense_row("fgemm", "byte-0x25", "Gf2mByte<0x25>", 1024, salt=PRODUCT_SALT),
+    *(dense_row("operator", "2", "BitMatrix", shape, salt=PRODUCT_SALT)
+      for shape in ("128x8x64", "1024x8x64", "1024x64x1024", 256, 1024, 2048)),
+    *(dense_row(op, "2", "BitMatrix", n) for op in ("charpoly", "minpoly") for n in (256, 1024)),
+    dense_row("syndrome", "2", "LinearBlockCode", "512x1024x1", salt=PRODUCT_SALT).replace(
+        "fieldmatrix_dense", "linear_codes"),
+]
+# Eliminations of operands whose entries each carry a field handle.
+RUNTIME_ELIMINATIONS = [
+    dense_row(op, *field, n, salt=RHS_SALT if op == "solve" else None)
+    for op in ("pluq", "rref", "invert", "solve") for field in (RUNTIME, RUNTIME_16) for n in (64, 128, 256)]
+# Sparse products over the compile-time quotients of the comparison grid.
+QUOTIENT_OPERATIONS = [
+    dense_row(op, f"quotient-{p * p}", f"ConstQuotient<Fp<{p}>,{modulus}>", shape.format(n), salt=PRODUCT_SALT)
+    for op, shape in (("sparse-matvec", "{0}"), ("sparse-matmat", "{0}x{0}x8"))
+    for p, modulus in ((7, "[3,6]"), (31, "[3,29]")) for n in (16, 64, 1024)]
+QUOTIENT_OPERATIONS += [row.replace("one-core", "core-set") for row in QUOTIENT_OPERATIONS]
+QUOTIENT_OPERATIONS += [dense_row("sparse-matmul", "quotient-961", "ConstQuotient<Fp<31>,[3,29]>", 16, salt=PRODUCT_SALT)]
+BYTE_SOLVES = [dense_row("trsm-upper", *BYTE, shape, salt=PRODUCT_SALT) for shape in ("8x8x64", 64)]
+# Eliminations over runtime quotients by x^2 + 1.
+RUNTIME_QUOTIENTS = [
+    dense_row(op, f"runtime-{p * p}", f"QuotientField<Fp<{p}>,[1,0]>", n, salt=salt)
+    for op, orders, salt in (("sparse-rref", (16, 64, 256), None), ("ple-solve", (8, 16, 64), RHS_SALT))
+    for p in (7, 31) for n in orders]
+PRIME_ELIMINATIONS = [
+    dense_row(op, p, f"Fp<{p}>", n).replace("one-core", budget)
+    for op, primes, orders in (("sparse-rref", ("7", "65521", "2147483647"), (256,)), ("minpoly", ("7",), (16, 64)))
+    for p in primes for n in orders for budget in ("one-core", "core-set")]
+UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
+             + TILE_OPERATIONS + BIT_OPERATIONS + RUNTIME_ELIMINATIONS + QUOTIENT_OPERATIONS
+             + BYTE_SOLVES + RUNTIME_QUOTIENTS + PRIME_ELIMINATIONS)
 
 
 def cargo_messages(paths, features=("bench-seed", "rand"), kernels=()):
@@ -566,6 +607,17 @@ gf2-core = { path = "../../crates/gf2-core", features = ["parallel", "test-suppo
 [build-dependencies]
 gf2-core = { path = "../../crates/gf2-core", default-features = false }
 """,
+    "crates/gf2-coding/Cargo.toml": """[dependencies]
+gf2-core = { path = "../gf2-core", default-features = false, features = ["rand", "io"] }
+
+[dev-dependencies]
+gf2-core = { path = "../gf2-core", default-features = false, features = ["rand", "io", "test-support"] }
+gf2-kernels-simd = { path = "../gf2-kernels-simd", features = ["test-support"] }
+gf2-coding = { path = ".", default-features = false, features = ["test-support"] }
+
+[features]
+test-support = ["gf2-kernels-simd/test-support"]
+""",
 }
 
 
@@ -582,7 +634,7 @@ class TimedSources(unittest.TestCase):
     def test_every_arm_builds_the_generator_without_test_support(self):
         current = {name: (d37.ROOT / name).read_text() for name in build.TIMED_SOURCES}
         self.assertEqual(BASELINE.keys(), current.keys())
-        core, library, gfpn = BASELINE
+        core, library, gfpn, coding = BASELINE
         for sources in (BASELINE, current):
             edited = self.edited(sources)
             before, after = tomllib.loads(sources[core]), tomllib.loads(edited[core])
@@ -595,6 +647,11 @@ class TimedSources(unittest.TestCase):
                 self.assertEqual(after[table], before[table])
             self.assertEqual(tomllib.loads(edited[gfpn])["dependencies"]["gf2-core"]["features"],
                              ["parallel", "bench-seed"])
+            before, after = tomllib.loads(sources[coding]), tomllib.loads(edited[coding])
+            for table in ("dependencies", "features"):
+                self.assertEqual(after[table], before[table])
+            self.assertFalse([name for name, table in after["dev-dependencies"].items()
+                              if "test-support" in str(table)])
             # The one library line that differs is the gate of the generator.
             lines = [pair for pair in zip(sources[library].splitlines(),
                                           edited[library].splitlines(), strict=True)
@@ -781,7 +838,13 @@ class WitnessRun(unittest.TestCase):
 
     def test_dense_guard_rows_parse(self):
         self.units.write_text("\n".join(UNIT_ROWS))
-        self.assertEqual([u.key for u in d37.units(self.units, "dense")], UNIT_ROWS)
+        units = d37.units(self.units, "dense")
+        self.assertEqual([u.key for u in units], UNIT_ROWS)
+        shapes = {tuple(u.inputs["shape"]) for u in units}
+        self.assertLessEqual({(65, 64, 129), (128, 8, 64), (512, 1024, 1), (256, 256, 256)}, shapes)
+        for bad in ("65x64", "65x64x4097", "65x064x129", "65x64x129x1"):
+            with self.subTest(shape=bad), self.assertRaises(ValueError):
+                d37.Dense.parse(TILE_OPERATIONS[0].replace("65x64x129", bad))
 
     def test_arms_must_agree_on_every_digest(self):
         base = {"a": "1", "b": None, "c": "3"}
@@ -851,7 +914,7 @@ class WitnessRun(unittest.TestCase):
         def cargo(cmd, **kwargs):
             self.assertIn("--message-format=json-render-diagnostics", cmd)
             self.assertIn("parallel", cmd)
-            self.assertEqual(cmd.count("--bench"), 2)
+            self.assertEqual(cmd.count("--bench"), 3)
             return SimpleNamespace(stdout=cargo_messages(paths))
 
         with patch.object(subprocess, "run", cargo):
@@ -861,7 +924,7 @@ class WitnessRun(unittest.TestCase):
                     for name in d37.Dense.binaries:
                         self.assertEqual((d37.arm_path(self.arms, side, alignment) / name).read_text(),
                                          name)
-        self.assertEqual(len(d37.fingerprints(self.arms, "dense")), 8)
+        self.assertEqual(len(d37.fingerprints(self.arms, "dense")), 12)
 
     def test_an_arm_with_test_support_is_refused(self):
         for driver, witness in d37.DRIVERS.items():
@@ -2032,7 +2095,7 @@ def dense_release(source):
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
                 else build.locate(d37.Dense, timed_build.artifacts(
                     source.read_text().splitlines())[0]))
-    dense, gemm = (binaries[name] for name in d37.Dense.binaries)
+    dense, gemm, _ = (binaries[name] for name in d37.Dense.binaries)
     env = dict(os.environ, RAYON_NUM_THREADS="1")
     test = unittest.TestCase()
 
@@ -2041,7 +2104,7 @@ def dense_release(source):
         test.assertEqual(result.returncode, status, (cmd, result.stderr))
         return result.stdout
 
-    for binary in (dense, gemm):
+    for binary in binaries.values():
         count.dump_symbol(binary)
     listing = [json.loads(line)["inputs"]
                for line in run(gemm, "--d37", "describe", "--list").splitlines()]
@@ -2075,18 +2138,21 @@ def dense_release(source):
                 if result.returncode:
                     wrong.add(cell)
     kinds = [kind.split() for kind in run(dense, "--d37", "list").splitlines()]
-    cells = dict.fromkeys(row.split("\t")[1].removeprefix("--dense-cell ") for row in UNIT_ROWS)
+    # Each cell with the witness that offers it.
+    cells = {arguments.removeprefix("--dense-cell "): binaries[harness]
+             for harness, arguments, *_ in (row.split("\t") for row in UNIT_ROWS)}
     listed = {(op, "7" if field == "prime" else field) for op, field in kinds}
-    test.assertLessEqual({(op, "7" if field.isdigit() else field)
-                          for op, field, *_ in map(str.split, cells)}, listed)
-    cells.update(dict.fromkeys(f"{op} {field} {KIND_ORDER} --seed 1" for op, field in sorted(listed)))
+    test.assertLessEqual({(op, "7" if field.isdigit() and field != "2" else field)
+                          for op, field, *_ in (cell.split() for cell, binary in cells.items()
+                                                if binary == dense)}, listed)
+    cells.update(dict.fromkeys((f"{op} {field} {KIND_ORDER} --seed 1" for op, field in sorted(listed)), dense))
     digests = {}
-    for cell in cells:
+    for cell, binary in cells.items():
         def result(cell):
-            return run(dense, "--d37", "result", "--dense-cell", *cell.split())
+            return run(binary, "--d37", "result", "--dense-cell", *cell.split())
         output = result(cell)
         test.assertTrue(any(map(int, output.split())), cell)
-        test.assertEqual(output, run(dense, "--d37", "result", "--from-pool", "--dense-cell",
+        test.assertEqual(output, run(binary, "--d37", "result", "--from-pool", "--dense-cell",
                                      *cell.split()), cell)
         if "-pair" in cell:
             test.assertEqual(output, result(cell.replace("-pair", "")), cell)
@@ -2111,9 +2177,12 @@ def dense_release(source):
         for mode in ("1", "result"):
             run(dense, "--d37", mode, "--dense-cell", "minpoly-low", "7", order, "--seed", seed, status=status)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
-    for operation, field in (("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
+    for operation, field in (("sparse-matvec", "quotient-7"), ("sparse-rref", "runtime-7"), ("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
                              ("dot", "runtime-0x1002d-pair")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
+    for operation, field, shape in (("fgemm", "7", "4x5x6"), ("charpoly", "2", "4x5x6"), ("pluq", "2", "4"),
+                                    ("sparse-matmat", "quotient-49", "4x5x6"), ("trsm-upper", "byte-0x11d", "4x5x6"), ("operator", "2", "4x5"), ("operator", "2", "4x5x4097")):
+        run(dense, "--d37", "describe", "--dense-cell", operation, field, shape, "--seed", "1", status=2)
     for mode, operation, field in (("--dense-cell", "trtri-upper", "7"), ("--dense-smoke", "combine", "7"),
                                    ("--dense-smoke", "dot", "runtime-0x11d")):
         run(dense, mode, operation, field, "4", "--seed", "1", status=2)
