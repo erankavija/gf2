@@ -1127,8 +1127,24 @@ class WitnessRun(unittest.TestCase):
               patch.object(subprocess, "check_output", return_value=revision + "\n"),
               patch.object(build, "drop_test_support"),
               patch.object(build, "build", arm),
+              patch.object(build.repository_files, "repository_root"),
               patch.object(build, "compare", comparison)):
             build.main()
+
+    def test_a_comparator_outside_a_work_tree_is_refused_before_the_builds(self):
+        script = self.root / "tools" / "compare.py"
+        script.parent.mkdir()
+        script.write_text("")
+        argv = ["build", "HEAD", "HEAD", self.arms, "--asm-compare", script]
+        # Git does not look for the repository around this directory.
+        with (patch.dict(os.environ, GIT_CEILING_DIRECTORIES=str(self.root)),
+              patch.object(sys, "argv", list(map(str, argv))),
+              contextlib.redirect_stderr(io.StringIO()) as error,
+              patch.object(build, "build", side_effect=AssertionError("built")),
+              self.assertRaises(SystemExit)):
+            build.main()
+        self.assertIn("lies in no git work tree", error.getvalue())
+        self.assertFalse(self.arms.exists())
 
     def refused_comparison(self):
         def refuse(*args):

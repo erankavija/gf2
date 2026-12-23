@@ -166,6 +166,10 @@ def main():
         cli.error("--offgrid requires gfpn-compare")
     arms = args.out
     script = args.asm_compare.resolve(strict=True)
+    try:  # The comparator resolves this root itself, only after all builds.
+        repository_files.repository_root(script)
+    except subprocess.CalledProcessError:
+        cli.error(f"--asm-compare: {script} lies in no git work tree")
     checkout, target = arms / "checkout", arms / "target"
     if any(c.isspace() for c in str(checkout)):
         cli.error("RUSTFLAGS requires a checkout path without whitespace")

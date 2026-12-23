@@ -250,7 +250,8 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   count and timed passes refuse arms whose record lacks that member. The same
   build command on such a directory builds nothing: it checks the driver,
   revisions, inputs and witness digests against the record, runs only the
-  comparison and records the script then given.
+  comparison and records the script then given. SCRIPT lies in a git work tree;
+  the tool refuses any other location before it builds.
 - `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
   With `--paired-callgrind PAIRS`, a baseline null spread above the D-37
   bound marks the instruction count `noisy` and requires native timing.
