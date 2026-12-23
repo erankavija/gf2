@@ -1117,7 +1117,7 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
     type Hook = fn(&Matrix, &Matrix, &mut Matrix) -> bool;
     let n = 64;
     // Each hook with the operands it reads.
-    let hooks: [(&str, [bool; 3], Hook); 4] = [
+    let hooks: [(&str, [bool; 3], Hook); 6] = [
         ("schur", [true; 3], |a, b, out| {
             Gf2mElement::try_simd_schur_update(
                 Routes::AUTOMATIC,
@@ -1134,6 +1134,14 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
         ("lower leaf", [true, false, true], |a, _, out| {
             let out = &mut out.submat_mut(.., ..);
             Gf2mElement::try_triangular_leaf::<false>(&a.submat(.., ..), out, None, Stored)
+        }),
+        ("upper solve", [true, false, true], |a, _, out| {
+            let out = &mut out.submat_mut(.., ..);
+            Gf2mElement::try_packed_solve::<true>(&a.submat(.., ..), out, None, 8)
+        }),
+        ("lower solve", [true, false, true], |a, _, out| {
+            let out = &mut out.submat_mut(.., ..);
+            Gf2mElement::try_packed_solve::<false>(&a.submat(.., ..), out, None, 8)
         }),
         ("panel", [false, false, true], |_, _, out| {
             let (rows, cols) = (out.rows(), out.cols());
@@ -1179,7 +1187,7 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
                     // Diagonal cells lie in both triangles; 7 ends a panel row.
                     for place in [0, n + 1, n * n - 1, 7] {
                         let unread = match name {
-                            "lower leaf" => operand == 0 && place == 7,
+                            "lower leaf" | "lower solve" => operand == 0 && place == 7,
                             "panel" => place == n * n - 1,
                             _ => false,
                         };

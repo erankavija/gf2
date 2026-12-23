@@ -1,7 +1,8 @@
 //! Byte-packed Schur products over GF(2^8) and elimination leaves over GF(2^4) and GF(2^8).
 
 use super::byte_table::{
-    classical_capability, gemm_packed, GemmPlan, GemmShape, Gf256GemmBlocking, Gf256SplitTables,
+    classical_capability, gemm_bytes_aligning, gemm_packed, GemmPlan, GemmShape, Gf256GemmBlocking,
+    Gf256SplitTables,
 };
 use super::newton_john::{PackedResidue, TypeWitness};
 use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute, MatView, MatViewMut, UnitDiag};
@@ -466,15 +467,91 @@ fn substitute<F: FiniteField, const UPPER: bool>(
     Some(())
 }
 
-/// Solves a GF(2^8) triangular leaf of a carrier whose field `w` identifies,
-/// with one pack of its right-hand sides. Declines before any write unless
-/// `b` and the triangle of `a` the solve reads lie in that field.
+/// What the blocks of one packed solve share.
+struct PackedSolve<'s> {
+    tables: &'static Gf256SplitTables,
+    diagonal: UnitDiag,
+    leaf: usize,
+    /// The left operand, the product and the aligned right operand of an update.
+    update: [&'s mut Vec<u8>; 3],
+}
+
+impl PackedSolve<'_> {
+    /// Solves `a · x = rhs` in place on `n` bytes per row, halving `a` down to
+    /// the leaf order.
+    fn run<F: ByteCarrier, const UPPER: bool>(
+        &mut self,
+        a: &MatView<'_, F>,
+        rhs: &mut [u8],
+        n: usize,
+    ) {
+        let m = a.rows();
+        if m <= self.leaf.max(1) {
+            let region = crate::gf256_region(false);
+            let encode = |v: &F| Some(u16::from(v.byte()));
+            let (tables, diagonal) = (self.tables, self.diagonal);
+            let solved = substitute::<F, UPPER>(a, rhs, n, tables, region, diagonal, encode);
+            debug_assert!(solved.is_some());
+            return;
+        }
+        let h = m / 2;
+        let (top, bottom) = rhs.split_at_mut(h * n);
+        let (upper_block, lower_block) = (a.submat(0..h, 0..h), a.submat(h..m, h..m));
+        if UPPER {
+            self.run::<F, UPPER>(&lower_block, bottom, n);
+            self.subtract(&a.submat(0..h, h..m), bottom, top, n);
+            self.run::<F, UPPER>(&upper_block, top, n);
+        } else {
+            self.run::<F, UPPER>(&upper_block, top, n);
+            self.subtract(&a.submat(h..m, 0..h), top, bottom, n);
+            self.run::<F, UPPER>(&lower_block, bottom, n);
+        }
+    }
+
+    /// `out -= a · solved` on packed rows.
+    fn subtract<F: ByteCarrier>(
+        &mut self,
+        a: &MatView<'_, F>,
+        solved: &[u8],
+        out: &mut [u8],
+        n: usize,
+    ) {
+        let (m, k) = (a.rows(), a.cols());
+        let [left, product, aligned] = &mut self.update;
+        left.clear();
+        left.reserve(m * k);
+        for i in 0..m {
+            left.extend(a.row_slice(i).iter().map(F::byte));
+        }
+        // The product zeroes its output itself.
+        product.resize(m * n, 0);
+        gemm_bytes_aligning(
+            self.tables,
+            &GemmShape { m, k, n },
+            Gf256GemmBlocking::structural(),
+            left,
+            solved,
+            product,
+            false,
+            Some(aligned),
+        );
+        for (x, p) in out.iter_mut().zip(product.iter()) {
+            *x ^= p;
+        }
+    }
+}
+
+/// Solves a GF(2^8) triangular system of a carrier whose field `w` identifies,
+/// with one pack of its right-hand sides and substitution in diagonal blocks of
+/// order at most `leaf`. Declines before any write or table read unless `b` and
+/// the triangle of `a` the solve reads lie in that field.
 pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
     w: F::Witness<'_>,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     scratch: &mut Scratch<F>,
     diagonal: UnitDiag,
+    leaf: usize,
 ) -> bool {
     let (m, n) = (a.rows(), b.cols());
     if !F::ELIGIBLE
@@ -495,7 +572,7 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
         } else {
             &row[..i + stored]
         };
-        read.iter().all(|v| v.in_field(w))
+        F::row_in_field(w, read)
     });
     let mut rhs = std::mem::take(&mut scratch.bytes[0]);
     rhs.clear();
@@ -503,11 +580,14 @@ pub(super) fn triangular_carrier<F: ByteCarrier, const UPPER: bool>(
         scratch.bytes[0] = rhs;
         return false;
     }
-    let region = crate::gf256_region(false);
-    let solved = substitute::<F, UPPER>(a, &mut rhs, n, F::tables(w), region, diagonal, |v| {
-        Some(u16::from(v.byte()))
-    });
-    debug_assert!(solved.is_some());
+    let [_, product, aligned] = &mut scratch.bytes;
+    PackedSolve {
+        tables: F::tables(w),
+        diagonal,
+        leaf,
+        update: [&mut scratch.panel, product, aligned],
+    }
+    .run::<F, UPPER>(a, &mut rhs, n);
     for (i, row) in rhs.chunks_exact(n).enumerate() {
         for (dst, &v) in b.row_slice_mut(i).iter_mut().zip(row) {
             dst.set_byte::<false>(w, v);

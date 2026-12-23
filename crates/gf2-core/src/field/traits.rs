@@ -423,6 +423,26 @@ pub trait FiniteField:
         false
     }
 
+    /// Solves `a · x = b` as [`try_triangular_leaf`](Self::try_triangular_leaf)
+    /// does with a stored diagonal, at any order: diagonal blocks of order at
+    /// most `leaf` by substitution and the rest by packed products. Returning
+    /// `false` leaves `b` untouched. A field that chooses its parameters at
+    /// run time declines, before it reads a table, unless every entry the
+    /// solve reads belongs to one field under one policy. The caller therefore
+    /// needs no policy scan. The default declines.
+    #[doc(hidden)]
+    #[cfg(not(verify_lean))]
+    #[inline]
+    fn try_packed_solve<const UPPER: bool>(
+        a: &crate::field::matrix::MatView<'_, Self>,
+        b: &mut crate::field::matrix::MatViewMut<'_, Self>,
+        scratch: Option<&mut crate::field::panel_gemm::WorkspacePart>,
+        leaf: usize,
+    ) -> bool {
+        let _ = (a, b, scratch, leaf);
+        false
+    }
+
     /// Whole-product hook on row-major operands: writes `a · b` into `out`
     /// and returns `true`, or declines with `false`, leaving `out` untouched.
     /// `a` is `m × k`, `b` `k × n` and `out` `m × n`, all row-major.

@@ -19,6 +19,8 @@ use crate::field::matrix::{
     gemm_sub_with_workspace, FieldMatrix, MatView, MatViewMut, ObservationPolicy,
     RecordObservations, SchurProduct, UnitDiag, UpdateWorkspace,
 };
+#[cfg(not(verify_lean))]
+use crate::field::matrix::{gemm_axpy_route, GemmAxpyRoute};
 use crate::field::panel_gemm::WorkspacePart;
 use crate::field::resources::{
     assert_one_field, mixed_witness, one_handle, rebind_all, PolicyWitness, ResourcePolicy,
@@ -392,6 +394,32 @@ fn try_solve_column<F: FiniteField, const UPPER: bool>(
     solved
 }
 
+/// Solves on packed right-hand sides, whose packing decides the policy, as
+/// [`FiniteField::try_packed_solve`] describes.
+#[cfg(not(verify_lean))]
+fn try_solve_packed<F: FiniteField, const UPPER: bool>(
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+) -> bool {
+    let (m, n) = (a.rows(), b.cols());
+    if F::zero_hint().is_some() || m == 0 || n == 0 || a.cols() != m || b.rows() != m {
+        return false;
+    }
+    if F::simd_ple_panel_lane(Some(&a.row_slice(0)[0])) != Some(super::PlePanelLane::Byte)
+        || gemm_axpy_route(m, m, n) != GemmAxpyRoute::WholeGemm
+    {
+        return false;
+    }
+    let leaf = trsm_base_max_dim(a, n);
+    let solved = super::ple::EliminationWorkspace::<F>::with(|_, u| {
+        F::try_packed_solve::<UPPER>(a, b, Some(&mut *u.fields), leaf)
+    });
+    if solved {
+        RecordObservations::triangular_route(leaf, triangular_route_resolved(leaf, m));
+    }
+    solved
+}
+
 /// Multiplies one column with one word sum per row, as [`try_column`]
 /// describes.
 fn try_multiply_column<F: FiniteField, const UPPER: bool>(
@@ -472,6 +500,10 @@ pub(crate) fn trsm_upper_dispatch<F: FiniteField>(
     if try_solve_column::<F, true>(&a, &mut b) {
         return;
     }
+    #[cfg(not(verify_lean))]
+    if try_solve_packed::<F, true>(&a, &mut b) {
+        return;
+    }
     Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
         super::ple::EliminationWorkspace::<F>::with(|_, u| {
             trsm_upper_with_policy::<F, RecordObservations>(choice, a, b, Some(u))
@@ -533,6 +565,10 @@ pub(crate) fn trsm_lower_dispatch<F: FiniteField>(
     mut b: MatViewMut<'_, F>,
 ) {
     if try_solve_column::<F, false>(&a, &mut b) {
+        return;
+    }
+    #[cfg(not(verify_lean))]
+    if try_solve_packed::<F, false>(&a, &mut b) {
         return;
     }
     Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
@@ -1935,7 +1971,7 @@ mod tests {
         let n = 17;
         let strict = |v: &Gf2mElement| prohibited.element(v.value());
         for (upper, run) in RUNS {
-            for (cols, unit) in [(1, false), (1, true), (9, false), (9, true)] {
+            for (cols, unit) in [1, 9, 40].into_iter().flat_map(|c| [(c, false), (c, true)]) {
                 let [a, b] = runtime_operands(&field, n, cols, unit);
                 let mut expected = b.clone();
                 run(a.submat(.., ..), expected.submat_mut(.., ..));
@@ -2035,18 +2071,21 @@ mod tests {
     }
 
     #[test]
-    fn one_column_rejects_foreign_entries_and_zero_pivots() {
+    fn solves_and_products_reject_foreign_entries_and_zero_pivots() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
         let (field, foreign) = (Gf2mField::gf256(), Gf2mField::new(8, 0x11b));
         let n = 11;
-        for unit in [false, true] {
-            let [a, b] = runtime_operands(&field, n, 1, unit);
+        for (unit, cols) in [(false, 1), (true, 1), (false, 40), (true, 40)] {
+            let [a, b] = runtime_operands(&field, n, cols, unit);
             for (r, (upper, run)) in RUNS.into_iter().enumerate() {
                 let rejects = |a: &FieldMatrix<_>, b: &FieldMatrix<_>, at: &str| {
                     let mut b = b.clone();
                     let call = || run(a.submat(.., ..), b.submat_mut(.., ..));
                     let result = catch_unwind(AssertUnwindSafe(call));
-                    assert!(result.is_err(), "run {r}, unit {unit}: {at} accepted");
+                    assert!(
+                        result.is_err(),
+                        "run {r}, unit {unit}, {cols} columns: {at} accepted"
+                    );
                 };
                 for value in [foreign.zero(), foreign.element(3)] {
                     for (i, j) in [(1, 0), (6, 6), (10, 4), (10, 9)] {
@@ -2057,7 +2096,7 @@ mod tests {
                     }
                     for i in [0, 5, 10] {
                         let mut b = b.clone();
-                        b.set(i, 0, value.clone());
+                        b.set(i, cols - 1, value.clone());
                         rejects(&a, &b, &format!("right-hand side {i}"));
                     }
                 }
@@ -2072,6 +2111,50 @@ mod tests {
         }
     }
 
+    /// The scalar request turns the packed solve off. The orders surround the
+    /// substitution leaf and its halvings, the widths a kernel strip.
+    #[test]
+    fn packed_solves_agree_with_scalar_ones() {
+        for policy in [
+            Prohibit,
+            crate::field::resources::ResourcePolicy::Ordinary,
+            Prepare,
+        ] {
+            let field = Gf2mField::gf256().with_resources(policy);
+            let [twin, scalar] = [false, true].map(|scalar| {
+                let field = Gf2mField::gf256().with_resources(policy);
+                field.with_scalar_dispatch(scalar)
+            });
+            for n in [1, 7, 8, 9, 16, 17, 33, 65] {
+                for cols in [2, 31, 64, 65, 130] {
+                    for unit in [false, true] {
+                        let [a, b] = runtime_operands(&field, n, cols, unit);
+                        let [a_scalar, b_scalar] = runtime_operands(&scalar, n, cols, unit);
+                        for (upper, run) in [(true, trsm_upper as Run), (false, trsm_lower)] {
+                            let at = format!("{policy:?} {n}x{cols} upper {upper} unit {unit}");
+                            let mut expected = b_scalar.clone();
+                            run(a_scalar.submat(.., ..), expected.submat_mut(.., ..));
+                            // One entry on the handle of an equal field changes nothing.
+                            for mixed in [false, true] {
+                                let mut x = b.clone();
+                                if mixed {
+                                    let last = x.get(n - 1, cols - 1).value();
+                                    x.set(n - 1, cols - 1, twin.element(last));
+                                }
+                                run(a.submat(.., ..), x.submat_mut(.., ..));
+                                let same = x.as_data_slice().iter().zip(expected.as_data_slice());
+                                assert!(
+                                    same.into_iter().all(|(x, y)| x.value() == y.value()),
+                                    "{at}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Separately built equal fields under one policy need no rebinding, and
     /// each solution entry carries the handle of an operand.
     #[test]
@@ -2079,7 +2162,7 @@ mod tests {
         for (m, p) in [(8, 0x11d), (16, 0x1100b)] {
             let [field, twin] = [0, 1].map(|_| Gf2mField::new(m, p));
             for n in [1, 8, 17] {
-                for cols in [1, 9] {
+                for cols in [1, 9, 80] {
                     let mut a = FieldMatrix::new(n, n, field.one());
                     for i in 0..n {
                         for j in (0..n).filter(|&j| j != i) {
