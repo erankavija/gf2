@@ -1,10 +1,9 @@
 //! Logarithms and packed prime-coordinate powers shared by extension-field products.
 
-use crate::field::resources::{PackedPowersHome, Resolution, TablePermit};
+use crate::field::resources::{PackedPowersHome, PackedTable, Resolution, TablePermit};
 #[cfg(not(verify_lean))]
 use crate::field::ResolvedCoordinates;
 use crate::field::{FieldId, FiniteField, PresentationCoordinates};
-use std::sync::Arc;
 
 /// The permit for packed powers of `witness`'s field beside `extra` bytes the
 /// operation derives from them. Declines an ineligible presentation.
@@ -80,20 +79,20 @@ impl PackedPowers {
 
     /// The table of `witness`'s field when its policy and the raw log-table
     /// `budget` admit it. Admission precedes every access to stored tables.
-    pub(super) fn for_field<F: FiniteField>(
-        coordinates: &impl PresentationCoordinates<F>,
+    pub(super) fn for_field<'a, F: FiniteField>(
+        coordinates: &'a impl PresentationCoordinates<F>,
         witness: &F,
         budget: usize,
-    ) -> Option<Arc<Self>> {
+    ) -> Option<PackedTable<'a>> {
         let permit = powers_permit(coordinates, witness, 0, budget)?;
         Self::permitted(coordinates, witness, &permit)
     }
 
-    fn permitted<F: FiniteField>(
-        coordinates: &impl PresentationCoordinates<F>,
+    fn permitted<'a, F: FiniteField>(
+        coordinates: &'a impl PresentationCoordinates<F>,
         witness: &F,
         permit: &TablePermit,
-    ) -> Option<Arc<Self>> {
+    ) -> Option<PackedTable<'a>> {
         let home = match coordinates.packed_powers_slot() {
             Some(slot) => PackedPowersHome::Handle(slot),
             None if F::zero_hint().is_some() => PackedPowersHome::Type,
@@ -294,8 +293,8 @@ pub(super) trait PowerCoordinates<F> {
     /// Admits the packed powers beside `extra` derived bytes under the active
     /// log-table budget. Precedes every read of a table or of its logarithms.
     fn permit(&self, extra: usize) -> Option<TablePermit>;
-    fn permitted_tables(&self, permit: &TablePermit) -> Option<Arc<PackedPowers>>;
-    fn tables(&self) -> Option<Arc<PackedPowers>> {
+    fn permitted_tables(&self, permit: &TablePermit) -> Option<PackedTable<'_>>;
+    fn tables(&self) -> Option<PackedTable<'_>> {
         self.permitted_tables(&self.permit(0)?)
     }
     fn log(&self, tables: &PackedPowers, value: &F) -> Option<u32>;
@@ -421,7 +420,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> PowerCoordinates<F> for Coor
         )
     }
 
-    fn permitted_tables(&self, permit: &TablePermit) -> Option<Arc<PackedPowers>> {
+    fn permitted_tables(&self, permit: &TablePermit) -> Option<PackedTable<'_>> {
         PackedPowers::permitted(&self.presentation, self.witness, permit)
     }
 
@@ -453,6 +452,7 @@ mod tests {
     use super::*;
     use crate::field::resources::{take_table_observations, TableCounts, TableKind};
     use crate::field::ConstField;
+    use std::sync::Arc;
 
     #[test]
     fn cache_budget_includes_the_zero_slot_and_second_period() {
@@ -614,8 +614,15 @@ mod tests {
             .indeterminate()
     }
 
-    fn tables<F: FiniteField>(witness: &F) -> Option<Arc<PackedPowers>> {
-        with_coordinates!(coordinates(witness).unwrap(), |codec| codec.tables())
+    /// The retained table of a runtime field.
+    fn retained<F: FiniteField>(witness: &F) -> Arc<PackedPowers> {
+        let table = with_coordinates!(coordinates(witness).unwrap(), |codec| codec
+            .tables()
+            .map(PackedTable::retain));
+        match table {
+            Some(PackedTable::Owned(table)) => table,
+            _ => panic!("a runtime handle publishes its table"),
+        }
     }
 
     fn drain() -> TableCounts {
@@ -627,34 +634,47 @@ mod tests {
         use crate::field::panel_gemm::release_thread_scratch;
         let x = quadratic::<11>([7, 1, 1]);
         drain();
-        let first = tables(&x).unwrap();
+        let first = retained(&x);
         let cold = TableCounts {
             published: 1,
             slow: 1,
             build: 1,
             lock: 1,
+            clones: 1,
             ..Default::default()
         };
         assert_eq!(drain(), cold);
         // No thread pin keeps the table, so releasing scratch changes nothing.
         release_thread_scratch();
         let other = x.one_like();
-        assert!(Arc::ptr_eq(&first, &tables(&other).unwrap()));
+        assert!(Arc::ptr_eq(&first, &retained(&other)));
         let warm = TableCounts {
             published: 1,
+            clones: 1,
             ..Default::default()
         };
         assert_eq!(drain(), warm);
         assert_eq!(Arc::strong_count(&first), 2);
+        // An operation borrows the table.
+        with_coordinates!(coordinates(&other).unwrap(), |codec| {
+            let table = codec.tables().unwrap();
+            assert!(std::ptr::eq(&*table, &*first));
+            assert_eq!(Arc::strong_count(&first), 2);
+        });
+        let borrowed = TableCounts {
+            published: 1,
+            ..Default::default()
+        };
+        assert_eq!(drain(), borrowed);
 
         // An equal field with its own handle builds an equal encoding.
         let twin = quadratic::<11>([7, 1, 1]);
-        let second = tables(&twin).unwrap();
+        let second = retained(&twin);
         assert_eq!(drain(), cold);
         assert!(!Arc::ptr_eq(&first, &second) && first.encodes_like(&second));
         assert_eq!((&first.logs, &first.powers), (&second.logs, &second.powers));
         // Another presentation of the same order has other logarithms.
-        let foreign = tables(&quadratic::<11>([1, 0, 1])).unwrap();
+        let foreign = retained(&quadratic::<11>([1, 0, 1]));
         assert!(!first.encodes_like(&foreign));
         assert_ne!(first.logs, foreign.logs);
 
@@ -691,10 +711,12 @@ mod tests {
         }
         let one = ConstQuotient::<2, Reducible>::one();
         drain();
-        assert!(tables(&one).is_none());
-        assert_eq!(drain().build, 1);
-        assert!(tables(&one).is_none());
-        assert_eq!(drain().build, 0);
+        for build in [1, 0] {
+            with_coordinates!(coordinates(&one).unwrap(), |codec| {
+                assert!(codec.tables().is_none())
+            });
+            assert_eq!(drain().build, build);
+        }
     }
 
     #[test]
@@ -717,7 +739,7 @@ mod tests {
         drain();
         for _ in 0..2 {
             let table = PackedPowers::for_field(&codec, &x, 0).unwrap();
-            assert_eq!(Arc::strong_count(&table), 1);
+            assert!(matches!(&table, PackedTable::Owned(t) if Arc::strong_count(t) == 1));
             let counts = drain();
             assert_eq!((counts.published, counts.build), (0, 1));
         }

@@ -33,14 +33,14 @@ use crate::field::matrix::{
 #[cfg(not(verify_lean))]
 use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
 #[cfg(not(verify_lean))]
+use crate::field::resources::PackedTable;
+#[cfg(not(verify_lean))]
 use crate::field::vec::{clone_slice, scale_slice, FieldVec};
 use crate::field::FiniteField;
 #[cfg(not(verify_lean))]
 use crate::matrix_like::MatrixLike;
 #[cfg(not(verify_lean))]
 use crate::reference::Routes;
-#[cfg(not(verify_lean))]
-use std::sync::Arc;
 
 /// Whole-product dispatch information returned by [`crate::field::FiniteField::gemm_capability`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -3489,7 +3489,7 @@ enum BasisState<'a, F: PanelCarrier> {
 #[cfg(not(verify_lean))]
 struct TableBasis<F> {
     zero: F,
-    tables: Arc<PackedPowers>,
+    tables: PackedTable<'static>,
     columns: Vec<LogColumn>,
 }
 
@@ -3506,7 +3506,7 @@ const FIELD_MISMATCH: &str = "extension arithmetic requires one algebraic field"
 #[cfg(not(verify_lean))]
 impl<F: PanelCarrier> TableBasis<F> {
     fn push(&mut self, col: &[F], pivot: usize) {
-        let t = &self.tables;
+        let t: &PackedPowers = &self.tables;
         let logs: Vec<_> = with_coordinates!(
             coordinates(&self.zero).expect("table has coordinates"),
             |codec| {
@@ -3539,7 +3539,7 @@ impl<F: PanelCarrier> TableBasis<F> {
         pivots: &[usize],
         codec: impl PowerCoordinates<F>,
     ) -> (Vec<F>, Vec<F>) {
-        let t = &self.tables;
+        let t: &PackedPowers = &self.tables;
         let mut sums: Vec<_> = v
             .iter()
             .map(|v| t.power(codec.log(t, v).expect(FIELD_MISMATCH)))
@@ -3655,9 +3655,9 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
         debug_assert_eq!(col.len(), n);
         let state = self.state.get_or_insert_with(|| {
             let sample = &col[pivot_row];
-            if let Some(tables) =
-                coordinates(sample).and_then(|choice| with_coordinates!(choice, |c| c.tables()))
-            {
+            if let Some(tables) = coordinates(sample).and_then(|choice| {
+                with_coordinates!(choice, |c| c.tables().map(PackedTable::retain))
+            }) {
                 return BasisState::Powers(TableBasis {
                     zero: sample.zero_like(),
                     tables,
@@ -3887,7 +3887,7 @@ struct CoefficientPanels<B> {
 
 #[cfg(not(verify_lean))]
 struct TableChain {
-    tables: Arc<PackedPowers>,
+    tables: PackedTable<'static>,
     /// Row k stores the x^k coefficient of each entry j >= k.
     by_degree: Vec<Vec<u32>>,
 }
@@ -3895,7 +3895,7 @@ struct TableChain {
 #[cfg(not(verify_lean))]
 impl TableChain {
     fn polynomial<F: FiniteField>(&self, buf: &ChainBuf<F>, zero: &F) -> Vec<u32> {
-        let t = &self.tables;
+        let t: &PackedPowers = &self.tables;
         let (source, shift) = buf.start.source();
         let mut result = vec![t.zero_log(); self.by_degree.len() + 1];
         for (k, row) in self.by_degree[..=source].iter().enumerate() {
@@ -3998,8 +3998,8 @@ impl<F: PanelCarrier> PanelChainPolys<F> {
             return;
         }
         let zero = sample.zero_like();
-        if let Some(tables) =
-            coordinates(&zero).and_then(|choice| with_coordinates!(choice, |c| c.tables()))
+        if let Some(tables) = coordinates(&zero)
+            .and_then(|choice| with_coordinates!(choice, |c| c.tables().map(PackedTable::retain)))
         {
             let by_degree = (0..self.len)
                 .map(|k| {
@@ -4208,7 +4208,7 @@ impl<F: PanelCarrier> crate::field::matrix::ChainPolyArith<F> for PanelChainPoly
                 zero,
                 columns: ChainColumns::Powers(chain),
             }) => {
-                let t = &chain.tables;
+                let t: &PackedPowers = &chain.tables;
                 let choice = coordinates(zero).expect("table has coordinates");
                 with_coordinates!(choice, |codec| chain
                     .polynomial(buf, zero)

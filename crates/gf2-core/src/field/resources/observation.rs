@@ -47,6 +47,8 @@ pub struct TableCounts {
     pub build: usize,
     /// Lock acquisitions, including the initialization of a shared cell.
     pub lock: usize,
+    /// Increments of a table's shared reference count.
+    pub clones: usize,
 }
 
 const KINDS: usize = TableKind::UpdateLogs as usize + 1;
@@ -73,6 +75,7 @@ impl Add for TableObservations {
             total.slow += counts.slow;
             total.build += counts.build;
             total.lock += counts.lock;
+            total.clones += counts.clones;
         }
         self
     }

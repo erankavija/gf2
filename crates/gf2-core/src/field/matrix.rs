@@ -9,6 +9,8 @@ use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
 use std::slice::from_ref;
 
+#[cfg(not(verify_lean))]
+use crate::field::resources::PackedTable;
 #[cfg(test)]
 use crate::field::resources::TableKind;
 use crate::field::resources::{
@@ -2973,7 +2975,7 @@ fn packed_sub_product_with<F: FiniteField>(
     let (tables, logs) = match buffers {
         Some(buffers) if F::zero_hint().is_some() => {
             if buffers.powers.is_none() {
-                buffers.powers = codec.tables();
+                buffers.powers = codec.tables().map(PackedTable::retain);
             } else {
                 #[cfg(test)]
                 TableKind::PackedPowers.record(|counts| counts.local += 1);
@@ -3063,7 +3065,7 @@ pub(super) struct UpdateBuffers<F: FiniteField> {
     /// The admitted table of the running elimination's field, read by its
     /// pivots and packed updates. Kept between calls for static fields.
     #[cfg(not(verify_lean))]
-    pub(super) powers: Option<std::sync::Arc<super::packed_powers::PackedPowers>>,
+    pub(super) powers: Option<PackedTable<'static>>,
 }
 
 impl<F: FiniteField> Default for UpdateBuffers<F> {
@@ -3092,8 +3094,9 @@ impl<F: FiniteField> UpdateBuffers<F> {
         if F::zero_hint().is_some() && self.powers.is_some() {
             return;
         }
-        self.powers = coordinates(sample)
-            .and_then(|choice| with_coordinates!(choice, |codec| codec.tables()));
+        self.powers = coordinates(sample).and_then(|choice| {
+            with_coordinates!(choice, |codec| codec.tables().map(PackedTable::retain))
+        });
     }
 
     /// Releases what only the finished call's field identifies.

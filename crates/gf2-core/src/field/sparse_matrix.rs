@@ -487,9 +487,9 @@ pub(crate) mod log_products {
     #[cfg(not(verify_lean))]
     use crate::field::packed_powers::{coordinates, with_coordinates, PowerCoordinates};
     use crate::field::packed_powers::{PackedLanes, PackedPowers};
+    use crate::field::resources::PackedTable;
     #[cfg(not(verify_lean))]
     use crate::field::{resources::TablePermit, CoordinateLayout, PresentationCoordinates};
-    use std::sync::Arc;
 
     #[cfg(test)]
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -542,7 +542,7 @@ pub(crate) mod log_products {
     }
 
     pub(super) struct MatrixLogs {
-        tables: Arc<PackedPowers>,
+        tables: PackedTable<'static>,
         values: Vec<u16>,
     }
 
@@ -729,7 +729,10 @@ pub(crate) mod log_products {
                     .iter()
                     .map(|v| Some(codec.log(&tables, v)? as u16))
                     .collect::<Option<_>>()?;
-                Some(MatrixLogs { tables, values })
+                Some(MatrixLogs {
+                    tables: tables.retain(),
+                    values,
+                })
             })
             .as_ref()
         }
@@ -774,7 +777,7 @@ pub(crate) mod log_products {
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldVec<F>> {
             let matrix = self.matrix_logs(&codec, &codec.permit(0)?)?;
-            let tables = &matrix.tables;
+            let tables: &PackedPowers = &matrix.tables;
             let rhs = codec.logs(tables, x.as_slice(), shared)?;
             if !transpose
                 && !general_sparse_decode_forced()
@@ -885,11 +888,8 @@ pub(crate) mod log_products {
                 return None;
             }
             let (left, right) = self.pair_logs(other, &codec, &permit)?;
-            if self
-                .row_ptr
-                .windows(2)
-                .any(|r| r[1] - r[0] > left.tables.chunk)
-            {
+            let chunk = left.tables.chunk;
+            if self.row_ptr.windows(2).any(|r| r[1] - r[0] > chunk) {
                 return None;
             }
             let lanes = PackedLanes::new(self.values[0].extension_degree());
@@ -934,7 +934,7 @@ pub(crate) mod log_products {
                 return None;
             }
             let (left, right) = self.pair_logs(other, &codec, &permit)?;
-            let tables = &left.tables;
+            let tables: &PackedPowers = &left.tables;
             #[cfg(test)]
             TableKind::DecodedPowers.record(|counts| counts.build += 1);
             let powers: Vec<F> =
@@ -976,7 +976,7 @@ pub(crate) mod log_products {
             codec: impl PowerCoordinates<F>,
         ) -> Option<FieldMatrix<F>> {
             let matrix = self.matrix_logs(&codec, &codec.permit(0)?)?;
-            let tables = &matrix.tables;
+            let tables: &PackedPowers = &matrix.tables;
             let rhs = codec.logs(tables, b.as_data_slice(), shared)?;
             let width = b.cols();
             let witness = &self.values[0];
@@ -1008,7 +1008,7 @@ pub(crate) mod log_products {
         where
             D: Fn(u64) -> F,
         {
-            let tables = &matrix.tables;
+            let tables: &PackedPowers = &matrix.tables;
             let block = width.min(tables.column_block());
             let mut sums = vec![0; block];
             let mut out = Vec::with_capacity(self.rows * width);

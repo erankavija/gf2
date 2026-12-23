@@ -24,7 +24,7 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::marker::PhantomData;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 use std::sync::Barrier;
-use TableKind::PackedPowers;
+use TableKind::{MatrixLogs, PackedPowers};
 
 /// The arithmetic of `F` without coordinates or batch hooks, so every
 /// operation takes the generic route.
@@ -295,10 +295,17 @@ fn case<C: Carrier, M: ResourceMarker>(one: &C::Element<M>, operations: &Operati
 }
 
 /// Packed-power observations without a probe of an unpublished slot, a
-/// construction or a lock.
-fn assert_steady(counts: TableObservations, context: impl std::fmt::Debug) {
+/// construction or a lock. Only a new matrix over a runtime field clones a
+/// reference to the table, once, with the logarithms it builds.
+fn assert_steady<F: FiniteField>(counts: TableObservations, context: impl std::fmt::Debug) {
+    let retained = if F::zero_hint().is_some() {
+        0
+    } else {
+        counts[MatrixLogs].build
+    };
     let expected = TableCounts {
         published: counts[PackedPowers].published,
+        clones: retained,
         ..Default::default()
     };
     assert_eq!(counts[PackedPowers], expected, "{context:?}");
@@ -388,13 +395,13 @@ fn shared<C: Carrier>() {
         take_table_observations();
         prepare.prepare_resources();
         let counts = take_table_observations();
-        assert_steady(counts, "preparation");
+        assert_steady::<C::Element<Prepare>>(counts, "preparation");
         assert_eq!(counts[PackedPowers].published, C::LEVELS);
     });
     fn steady<F: FiniteField>(one: &F, pool: &ThreadPool, products: &[u64]) {
         let (actual, counts) = observe(pool, || structured(|i| element(one, i), code));
         assert_eq!(actual, products, "{:?}", one.resource_policy());
-        assert_steady(counts, one.resource_policy());
+        assert_steady::<F>(counts, one.resource_policy());
     }
     case::<C, Ordinary>(&ordinary, &operations);
     case::<C, Prepare>(&prepare, &operations);

@@ -2,11 +2,14 @@
 //!
 //! A table is built under a lock that the first requests for it may wait on.
 //! The cases observe that lock at construction and none in steady state, where
-//! an operation reads the published table with atomic loads and may clone one
-//! `Arc` to hold it. Neither waits for another thread, and neither is a lock
-//! in [`TableCounts::lock`]. The counter covers the sites that report through
-//! [`TableKind::record_lock`]. Cells that hold no table, such as a field's
-//! identity or the installed tuning, are outside it.
+//! a lookup reads a published pointer with an atomic load and writes no shared
+//! state. Holders that can outlive a runtime handle clone its reference to
+//! packed powers, which [`TableCounts::clones`] counts: a matrix once with the
+//! logarithms it builds, and an elimination, a basis reducer and a chain of
+//! polynomials once each. Tables fixed by a type are borrowed for good and
+//! have no count to increment. The lock counter covers the sites that report
+//! through [`TableKind::record_lock`]. Cells that hold no table, such as a
+//! field's identity or the installed tuning, are outside it.
 
 mod byte;
 mod extension;
@@ -373,7 +376,7 @@ fn shared<C: Gf2mWideConfig<1>>() {
                 slow: 1,
                 build: 1,
                 lock: 1,
-                local: 0
+                ..Default::default()
             }
         );
         assert_eq!(counts[ByteBinding].local, 1);

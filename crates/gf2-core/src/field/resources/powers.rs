@@ -13,7 +13,8 @@ use std::sync::{Arc, OnceLock};
 /// reducible declared modulus. A declined admission is never recorded.
 type Entry = Option<Arc<PackedPowers>>;
 
-/// Packed powers owned by one runtime field handle and released with it.
+/// Packed powers owned by one runtime field handle and released with it. A
+/// lookup of the published table reads one pointer and writes no shared state.
 #[doc(hidden)]
 #[derive(Default)]
 pub struct PackedPowersSlot(OnceLock<Entry>);
@@ -26,6 +27,46 @@ pub(crate) enum PackedPowersHome<'a> {
     Type,
     /// The requesting operation alone.
     Operation,
+}
+
+/// Packed powers borrowed from where they are published, or built for one
+/// operation.
+pub(crate) enum PackedTable<'a> {
+    /// Published for the process.
+    Fixed(&'static PackedPowers),
+    /// Published in the slot of a runtime handle.
+    Handle(&'a Arc<PackedPowers>),
+    Owned(Arc<PackedPowers>),
+}
+
+impl PackedTable<'_> {
+    /// The table for a holder that can outlive the handle it came from. Only
+    /// a borrow from a handle increments a reference count.
+    #[cfg(not(verify_lean))]
+    pub(crate) fn retain(self) -> PackedTable<'static> {
+        match self {
+            Self::Fixed(table) => PackedTable::Fixed(table),
+            Self::Handle(table) => {
+                #[cfg(test)]
+                TableKind::PackedPowers.record(|counts| counts.clones += 1);
+                PackedTable::Owned(Arc::clone(table))
+            }
+            Self::Owned(table) => PackedTable::Owned(table),
+        }
+    }
+}
+
+impl std::ops::Deref for PackedTable<'_> {
+    type Target = PackedPowers;
+
+    #[inline]
+    fn deref(&self) -> &PackedPowers {
+        match self {
+            Self::Fixed(table) => table,
+            Self::Handle(table) => table,
+            Self::Owned(table) => table,
+        }
+    }
 }
 
 const CHUNK: usize = 32;
@@ -117,12 +158,12 @@ impl Resolution {
 impl TablePermit {
     /// The packed powers kept at `home`, built on the first request there.
     /// `id` names the presentation. A handle needs it only to build.
-    pub(crate) fn packed_powers(
+    pub(crate) fn packed_powers<'a>(
         &self,
-        home: PackedPowersHome<'_>,
+        home: PackedPowersHome<'a>,
         id: impl FnOnce() -> FieldId,
         build: impl FnOnce(FieldId) -> Option<PackedPowers>,
-    ) -> Option<Arc<PackedPowers>> {
+    ) -> Option<PackedTable<'a>> {
         let request = |_published: bool| {
             #[cfg(test)]
             TableKind::PackedPowers.record(|counts| {
@@ -140,7 +181,9 @@ impl TablePermit {
                 request(slot.get().is_some());
                 #[cfg(test)]
                 TableKind::PackedPowers.record_lock(slot.get().is_none());
-                slot.get_or_init(|| build(id())).clone()
+                slot.get_or_init(|| build(id()))
+                    .as_ref()
+                    .map(PackedTable::Handle)
             }
             PackedPowersHome::Type => {
                 let id = id();
@@ -151,9 +194,10 @@ impl TablePermit {
                 request(found.is_some());
                 found
                     .unwrap_or_else(|| TYPE_FIXED.insert(&id, hash, || build(id.clone())))
-                    .clone()
+                    .as_deref()
+                    .map(PackedTable::Fixed)
             }
-            PackedPowersHome::Operation => build(id()),
+            PackedPowersHome::Operation => build(id()).map(PackedTable::Owned),
         }
     }
 }

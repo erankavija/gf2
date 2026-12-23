@@ -94,6 +94,10 @@ fn forward<F: FiniteField + Send + Sync>(one: &F, kind: TableKind) -> Vec<u64> {
             ..Default::default()
         };
         assert_eq!(counts[kind], expected, "{:?}", one.resource_policy());
+        // The logarithms retain the table of a runtime field with one clone.
+        let retained = kind == MatrixLogs && F::zero_hint().is_none();
+        let clones = usize::from(retained) * expected.build;
+        assert_eq!(counts[PackedPowers].clones, clones);
         if admitted == 0 {
             assert_eq!(counts, TableObservations::default());
         }
@@ -319,6 +323,9 @@ fn elimination<C: Carrier>() {
                     // One worker takes a lock only to build. Repetition of an
                     // elimination builds nothing.
                     assert_eq!((powers.lock, logs.lock), (powers.build, 0));
+                    // The workspace holds the table of a runtime field for
+                    // one elimination.
+                    assert_eq!(powers.clones, usize::from(!C::TYPE_FIXED));
                     let steady = !history.is_empty();
                     assert!(!steady || powers.build == 0, "{m}×{n}");
                     built |= powers.build > 0;

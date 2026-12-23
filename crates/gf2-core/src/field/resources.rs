@@ -15,8 +15,8 @@ mod prime;
 pub(crate) use observation::TABLE_OBSERVATIONS;
 #[cfg(test)]
 pub(crate) use observation::{take_table_observations, TableCounts, TableKind, TableObservations};
-pub(crate) use powers::PackedPowersHome;
 pub use powers::PackedPowersSlot;
+pub(crate) use powers::{PackedPowersHome, PackedTable};
 pub(crate) use prime::SmallPrimeTables;
 
 /// The optional precomputation allowed for operations on a field element.
