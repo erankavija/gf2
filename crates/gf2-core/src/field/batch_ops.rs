@@ -13,6 +13,11 @@ use crate::field::FiniteField;
 /// Returns `Some(v)` where `v[i] = elements[i]⁻¹`, or `None` if any input
 /// element is zero.
 ///
+/// # Panics
+///
+/// Panics if no element is zero and the elements belong to different runtime
+/// fields.
+///
 /// # Complexity
 ///
 /// One inversion and `3(N − 1)` multiplications for `N ≥ 1`, with `O(N)`
@@ -35,8 +40,8 @@ pub fn batch_inverse<F: FiniteField>(elements: &[F]) -> Option<Vec<F>> {
 ///
 /// # Panics
 ///
-/// Panics if operands it reads belong to different runtime fields, leaving the
-/// destination's contents unspecified.
+/// Panics if no element is zero and the elements belong to different runtime
+/// fields, leaving the slice's contents unspecified.
 ///
 /// # Complexity
 ///
@@ -66,8 +71,8 @@ pub fn batch_inverse_in_place<F: FiniteField>(elements: &mut [F]) -> Option<()> 
 ///
 /// Panics if `output.len() != elements.len()` or `scratch.len() != elements.len()`.
 ///
-/// Panics if operands it reads belong to different runtime fields, leaving the
-/// destination's contents unspecified.
+/// Panics if no element is zero and the elements belong to different runtime
+/// fields, leaving the contents of `output` unspecified.
 pub fn batch_inverse_with_scratch<F: FiniteField>(
     elements: &[F],
     output: &mut [F],
@@ -93,6 +98,10 @@ pub fn batch_inverse_with_scratch<F: FiniteField>(
 /// Batch-inverts, mapping each zero input to zero and each non-zero input to
 /// its inverse.
 ///
+/// # Panics
+///
+/// Panics if nonzero elements belong to different runtime fields.
+///
 /// # Complexity
 ///
 /// `O(N)` time, one inversion, `3(K − 1)` multiplications over `K` non-zero
@@ -107,8 +116,8 @@ pub fn batch_inverse_skip_zeros<F: FiniteField>(elements: &[F]) -> Vec<F> {
 ///
 /// # Panics
 ///
-/// Panics if operands it reads belong to different runtime fields, leaving the
-/// destination's contents unspecified.
+/// Panics if nonzero elements belong to different runtime fields, leaving the
+/// slice's contents unspecified.
 ///
 /// # Complexity
 ///

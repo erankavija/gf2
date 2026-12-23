@@ -701,6 +701,35 @@ fn a_foreign_entry_stops_every_write_into_caller_storage() {
     }
 }
 
+/// A zero ends a batch inversion before the arithmetic that rejects a foreign
+/// entry, and the skipping form ignores the field of a zero.
+#[test]
+fn a_zero_precedes_the_field_check_of_batch_inversion() {
+    use crate::field::batch_ops::{
+        batch_inverse, batch_inverse_in_place, batch_inverse_skip_zeros_in_place,
+        batch_inverse_with_scratch,
+    };
+
+    for (policy, other) in FOREIGN_POLICIES {
+        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        let input = [field.element(6), field.zero(), foreign.one()];
+        let [mut output, mut scratch] = [(); 2].map(|()| input.clone());
+        assert_eq!(batch_inverse(&input), None);
+        assert_eq!(
+            batch_inverse_with_scratch(&input, &mut output, &mut scratch),
+            None
+        );
+        let mut unchanged = input.clone();
+        assert_eq!(batch_inverse_in_place(&mut unchanged), None);
+        assert_eq!(unchanged, input);
+
+        let input = [field.element(6), foreign.zero()];
+        let skipping = || batch_inverse_skip_zeros_in_place(&mut input.clone());
+        assert!(!rejects(&skipping), "{policy:?} {other:?}");
+    }
+}
+
 /// Dense product sums run on the lane of the resolved handle, so a scalar
 /// request holds on uniform and winning handles and lapses on a losing one.
 #[test]
