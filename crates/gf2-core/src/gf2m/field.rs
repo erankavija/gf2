@@ -1471,9 +1471,16 @@ impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
         self.store_residue::<ADD>(u64::from(byte));
     }
 
+    /// `w` admits the byte hooks, so an interchangeable entry does as well.
     #[inline]
     fn in_field(&self, w: &Self) -> bool {
-        w.same_field(self) && self.byte_admitted() && self.params.policy == w.params.policy
+        w.interchangeable(self)
+    }
+
+    /// Compares the handles in blocks ahead of the bytes.
+    fn append_row(w: &Self, row: &[Self], packed: &mut Vec<u8>) -> bool {
+        packed.extend(row.iter().map(Self::byte));
+        one_handle(w, row) || row.iter().all(|v| v.in_field(w))
     }
 }
 
@@ -1571,6 +1578,9 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         let sample = &a.row_slice(0)[0];
+        if !Self::ELIGIBLE || !sample.byte_admitted() {
+            return false;
+        }
         // The packing of `a` and `b` checks their fields; `out` is only written.
         let out_in_field = (0..out.rows()).all(|i| {
             out.as_view()
@@ -1578,7 +1588,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                 .iter()
                 .all(|cell| cell.in_field(sample))
         });
-        if !Self::ELIGIBLE || !sample.byte_admitted() || !out_in_field {
+        if !out_in_field {
             return false;
         }
         super::newton_john::try_schur(sample, a, b, out, scratch)

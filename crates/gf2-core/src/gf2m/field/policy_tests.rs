@@ -993,6 +993,104 @@ fn entries_under_an_implicit_diagonal_change_nothing() {
     }
 }
 
+/// The byte hooks of elimination decline, before writing, an entry of another
+/// field, policy or scalar request, and accept another handle of the same.
+#[test]
+fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
+    use crate::field::matrix::UnitDiag::Stored;
+    use crate::reference::Routes;
+
+    type Matrix = FieldMatrix<Gf2mElement>;
+    type Hook = fn(&Matrix, &Matrix, &mut Matrix) -> bool;
+    let n = 64;
+    // Each hook with the operands it reads.
+    let hooks: [(&str, [bool; 3], Hook); 4] = [
+        ("schur", [true; 3], |a, b, out| {
+            Gf2mElement::try_simd_schur_update(
+                Routes::AUTOMATIC,
+                &a.submat(.., ..),
+                &b.submat(.., ..),
+                &mut out.submat_mut(.., ..),
+                None,
+            )
+        }),
+        ("upper leaf", [true, false, true], |a, _, out| {
+            let out = &mut out.submat_mut(.., ..);
+            Gf2mElement::try_triangular_leaf::<true>(&a.submat(.., ..), out, None, Stored)
+        }),
+        ("lower leaf", [true, false, true], |a, _, out| {
+            let out = &mut out.submat_mut(.., ..);
+            Gf2mElement::try_triangular_leaf::<false>(&a.submat(.., ..), out, None, Stored)
+        }),
+        ("panel", [false, false, true], |_, _, out| {
+            let (rows, cols) = (out.rows(), out.cols());
+            let mut perm: Vec<_> = (0..rows).collect();
+            let cells = out.as_data_mut_slice();
+            Gf2mElement::try_simd_ple_panel_base(
+                cells,
+                cols,
+                rows,
+                0,
+                8,
+                &mut perm,
+                &mut Vec::new(),
+                None,
+            )
+            .is_some()
+        }),
+    ];
+    for policy in [Ordinary, Prepare] {
+        let make = |modulus, policy| Gf2mField::new(8, modulus).with_resources(policy);
+        let field = make(0x11d, policy);
+        let forced = field.clone().with_scalar_dispatch(true);
+        let mut others = vec![(make(0x11b, policy), false), (forced, false)];
+        others.extend([Ordinary, Prepare, Prohibit].map(|p| (make(0x11d, p), p == policy)));
+        for (name, reads, hook) in hooks {
+            let inputs = |plant: Option<(usize, usize, &Gf2mField)>| {
+                [0, 1, 2].map(|i| {
+                    let cell = plant.filter(|p| p.0 == i).map(|p| (p.1, p.2));
+                    let mut m = square(n, i + 1, &field, cell);
+                    // An invertible diagonal, on the handle of its entry.
+                    for d in 0..n {
+                        let pivot = m.get(d, d).with_raw_value(3);
+                        m.set(d, d, pivot);
+                    }
+                    m
+                })
+            };
+            let [a, b, mut expected] = inputs(None);
+            // A host without the panel lane declines every operand.
+            let available = hook(&a, &b, &mut expected);
+            for (other, admitted) in &others {
+                for operand in (0..3).filter(|&i| reads[i]) {
+                    // Diagonal cells lie in both triangles; 7 ends a panel row.
+                    for place in [0, n + 1, n * n - 1, 7] {
+                        let unread = match name {
+                            "lower leaf" => operand == 0 && place == 7,
+                            "panel" => place == n * n - 1,
+                            _ => false,
+                        };
+                        if unread || !admitted && place == 0 && operand == 0 {
+                            // The first entry is the sample the others meet.
+                            continue;
+                        }
+                        let [a, b, before] = inputs(Some((operand, place, other)));
+                        let mut out = before.clone();
+                        let at = format!("{name} {policy:?} {other:?} {operand} {place}");
+                        let ran = hook(&a, &b, &mut out);
+                        assert_eq!(ran, available && *admitted, "{at}");
+                        if ran {
+                            assert_eq!(out, expected, "{at}");
+                        } else {
+                            assert!(identical(&out, &before), "{at}: destination");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn owned_and_borrowed_scalar_forms_resolve_alike() {
     /// The three ownership forms of `*`, `+` and `-`, in that order.
