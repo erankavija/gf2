@@ -74,6 +74,8 @@ impl<K: Eq + Clone, V> Chain<K, V> {
         let mut chunk = self;
         loop {
             for slot in chunk.probe(hash) {
+                #[cfg(test)]
+                TableKind::PackedPowers.record_lock(slot.get().is_none());
                 let (found, value) = slot.get_or_init(|| {
                     let build = build.take().expect("a request constructs once");
                     (key.clone(), build())
@@ -82,6 +84,8 @@ impl<K: Eq + Clone, V> Chain<K, V> {
                     return value;
                 }
             }
+            #[cfg(test)]
+            TableKind::PackedPowers.record_lock(chunk.next.get().is_none());
             chunk = chunk.next.get_or_init(|| Box::new(Self::new()));
         }
     }
@@ -134,6 +138,8 @@ impl TablePermit {
         match home {
             PackedPowersHome::Handle(PackedPowersSlot(slot)) => {
                 request(slot.get().is_some());
+                #[cfg(test)]
+                TableKind::PackedPowers.record_lock(slot.get().is_none());
                 slot.get_or_init(|| build(id())).clone()
             }
             PackedPowersHome::Type => {

@@ -183,11 +183,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
         geometry: Geometry,
         _permit: TablePermit,
     ) -> Option<&Packing> {
+        #[cfg(test)]
+        TableKind::Convolution.record_lock(self.products.get().is_none());
         let slot = &self.products.get_or_init(Default::default).convolution;
         #[cfg(test)]
         if matches!(slot.get(), Some(Some(_))) {
             TableKind::Convolution.record(|counts| counts.local += 1);
         }
+        #[cfg(test)]
+        TableKind::Convolution.record_lock(slot.get().is_none());
         let packing = slot.get_or_init(|| {
             let id = codec.field_id();
             if id.base()?.degree() != 1 {
@@ -276,11 +280,15 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
                 packing,
             })
         };
+        #[cfg(test)]
+        TableKind::TowerConvolution.record_lock(self.products.get().is_none());
         let slot = &self.products.get_or_init(Default::default).flat_convolution;
         #[cfg(test)]
         if matches!(slot.get(), Some(Some(flat)) if flat.serves(enter, modulus)) {
             TableKind::TowerConvolution.record(|counts| counts.local += 1);
         }
+        #[cfg(test)]
+        TableKind::TowerConvolution.record_lock(slot.get().is_none());
         let retained = slot.get_or_init(build).as_ref()?;
         // A tower hook may supply another generator on the next call. This
         // call then packs for itself, so the route is that of a first call.

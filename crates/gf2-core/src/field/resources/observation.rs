@@ -45,7 +45,7 @@ pub struct TableCounts {
     pub slow: usize,
     /// Constructions.
     pub build: usize,
-    /// Mutex acquisitions.
+    /// Lock acquisitions, including the initialization of a shared cell.
     pub lock: usize,
 }
 
@@ -87,6 +87,15 @@ impl TableKind {
         let mut counts = TABLE_OBSERVATIONS.get();
         update(&mut counts.0[self as usize]);
         TABLE_OBSERVATIONS.set(counts);
+    }
+
+    /// Counts a lock on the way to this table. It stands before the step that
+    /// may wait. Pass `true` for a mutex and `cell.get().is_none()` for
+    /// [`OnceLock::get_or_init`](std::sync::OnceLock::get_or_init), which can
+    /// wait only while the cell is unset. A cell that another thread
+    /// publishes in between is still counted, so no lock is missed.
+    pub(crate) fn record_lock(self, acquired: bool) {
+        self.record(|counts| counts.lock += usize::from(acquired));
     }
 }
 

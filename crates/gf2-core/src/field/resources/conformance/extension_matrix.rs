@@ -89,6 +89,8 @@ fn forward<F: FiniteField + Send + Sync>(one: &F, kind: TableKind) -> Vec<u64> {
         let expected = TableCounts {
             build: admitted * build,
             local: admitted * local,
+            // The matrix's cell for derived tables and the packing's own.
+            lock: admitted * 2 * build,
             ..Default::default()
         };
         assert_eq!(counts[kind], expected, "{:?}", one.resource_policy());
@@ -248,39 +250,41 @@ fn basis_orders() {
             let product = a.permuted_convolution(b.as_data_slice(), 2, order, order, modulus);
             (product, take_table_observations()[TowerConvolution])
         };
-        let counts = |build, local| TableCounts {
+        let counts = |build, local, lock| TableCounts {
             build,
             local,
+            lock,
             ..Default::default()
         };
         for [first, second] in [ORDERS, [ORDERS[1], ORDERS[0]]] {
             let a = sparse(&one, 27);
             if M::POLICY == ResourcePolicy::Prohibit {
-                assert_eq!(product(&a, &first, &modulus), (None, counts(0, 0)));
+                assert_eq!(product(&a, &first, &modulus), (None, counts(0, 0, 0)));
                 continue;
             }
             let expected = gemm_with_panel_threshold(&a.to_dense(), &b, PanelThreshold::Generic);
             let expected = Some(expected.as_data_slice().to_vec().into());
             assert_eq!(
                 product(&a, &first, &modulus),
-                (expected.clone(), counts(1, 0))
+                (expected.clone(), counts(1, 0, 2))
             );
             assert_eq!(
                 product(&a, &first, &modulus),
-                (expected.clone(), counts(0, 1))
+                (expected.clone(), counts(0, 1, 0))
             );
             // The other basis packs for its call and leaves the retained one.
             assert_eq!(
                 product(&a, &second, &modulus),
-                (expected.clone(), counts(1, 0))
+                (expected.clone(), counts(1, 0, 0))
             );
             assert_eq!(
                 product(&a, &first, &modulus),
-                (expected.clone(), counts(0, 1))
+                (expected.clone(), counts(0, 1, 0))
             );
-            let fresh = product(&sparse(&one, 27), &first, &other);
-            assert_ne!(fresh.0, expected);
-            assert_eq!(product(&a, &first, &other), fresh);
+            let (fresh, built) = product(&sparse(&one, 27), &first, &other);
+            assert_ne!(fresh, expected);
+            assert_eq!(built, counts(1, 0, 2));
+            assert_eq!(product(&a, &first, &other), (fresh, counts(1, 0, 0)));
         }
     }
     run::<Prohibit>();
@@ -298,6 +302,7 @@ fn elimination<C: Carrier>() {
         let entry = |i: usize, j: usize| ((i * i + 3 * i * j + 7 * j * j * j + 1) % 27) as u64;
         // The single column runs no packed update.
         let shapes = [(N, N), (N, 1), (17, N)];
+        let mut built = false;
         let results = shapes.map(|(m, n)| {
             let entries = (0..m * n).map(|k| element(&one, entry(k / n, k % n)));
             let a = FieldMatrix::from_row_major(m, n, entries.collect::<Vec<_>>().into());
@@ -311,7 +316,12 @@ fn elimination<C: Carrier>() {
                 if admitted {
                     assert!(powers.local >= rank, "{:?} {m}×{n}", M::POLICY);
                     assert_eq!(logs != TableCounts::default(), n > 1, "{m}×{n}");
-                    assert_eq!(powers.lock + logs.lock, 0);
+                    // One worker takes a lock only to build. Repetition of an
+                    // elimination builds nothing.
+                    assert_eq!((powers.lock, logs.lock), (powers.build, 0));
+                    let steady = !history.is_empty();
+                    assert!(!steady || powers.build == 0, "{m}×{n}");
+                    built |= powers.build > 0;
                 } else {
                     assert_eq!(counts, TableObservations::default());
                 }
@@ -332,6 +342,11 @@ fn elimination<C: Carrier>() {
             assert_eq!(history[0], history[2], "released {m}×{n}");
             history.swap_remove(0).0
         });
+        // An earlier case may have built the table of a fixed type.
+        assert!(
+            built || !admitted || C::TYPE_FIXED,
+            "no construction observed"
+        );
         results.into()
     }
     let pool = workers(1);

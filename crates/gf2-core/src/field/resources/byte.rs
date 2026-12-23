@@ -136,6 +136,8 @@ impl TablePermit {
             counts.published += 1;
             counts.slow += usize::from(slot.get().is_none());
         });
+        #[cfg(test)]
+        TableKind::ByteRegistry.record_lock(slot.get().is_none());
         slot.get_or_init(|| ByteTables::new(1 << degree, reduction_low))
     }
 

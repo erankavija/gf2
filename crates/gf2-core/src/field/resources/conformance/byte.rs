@@ -30,6 +30,7 @@ support::fresh_tuning_test!(scalar_products_and_inverses_share_one_worker_bindin
             build: 1,
             slow: 1,
             published: 1,
+            lock: 1,
             ..Default::default()
         }
     );

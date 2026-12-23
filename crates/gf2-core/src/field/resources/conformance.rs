@@ -1,4 +1,12 @@
 //! Shared resource-policy contract over compile-time and runtime carriers.
+//!
+//! A table is built under a lock that the first requests for it may wait on.
+//! The cases observe that lock at construction and none in steady state, where
+//! an operation reads the published table with atomic loads and may clone one
+//! `Arc` to hold it. Neither waits for another thread, and neither is a lock
+//! in [`TableCounts::lock`]. The counter covers the sites that report through
+//! [`TableKind::record_lock`]. Cells that hold no table, such as a field's
+//! identity or the installed tuning, are outside it.
 
 mod byte;
 mod extension;
@@ -364,7 +372,7 @@ fn shared<C: Gf2mWideConfig<1>>() {
                 published: 1,
                 slow: 1,
                 build: 1,
-                lock: 0,
+                lock: 1,
                 local: 0
             }
         );

@@ -711,11 +711,15 @@ pub(crate) mod log_products {
             codec: &impl PowerCoordinates<F>,
             permit: &TablePermit,
         ) -> Option<&MatrixLogs> {
+            #[cfg(test)]
+            TableKind::MatrixLogs.record_lock(self.products.get().is_none());
             let slot = &self.products.get_or_init(Default::default).logs;
             #[cfg(test)]
             if matches!(slot.get(), Some(Some(_))) {
                 TableKind::MatrixLogs.record(|counts| counts.local += 1);
             }
+            #[cfg(test)]
+            TableKind::MatrixLogs.record_lock(slot.get().is_none());
             slot.get_or_init(|| {
                 let tables = codec.permitted_tables(permit)?;
                 #[cfg(test)]

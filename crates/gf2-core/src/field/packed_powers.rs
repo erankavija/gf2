@@ -632,6 +632,7 @@ mod tests {
             published: 1,
             slow: 1,
             build: 1,
+            lock: 1,
             ..Default::default()
         };
         assert_eq!(drain(), cold);

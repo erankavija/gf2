@@ -226,6 +226,7 @@ support::fresh_tuning_test!(standalone_regions, {
                 published: 1,
                 slow: 1,
                 build: 1,
+                lock: 1,
                 ..Default::default()
             }
         );

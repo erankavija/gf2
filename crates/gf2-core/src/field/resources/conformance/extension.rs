@@ -362,7 +362,9 @@ fn shared<C: Carrier>() {
         })
         .into_iter()
         .fold(TableObservations::default(), Add::add)[PackedPowers];
-    assert_eq!((counts.published, counts.build, counts.lock), (2, 1, 0));
+    assert_eq!((counts.published, counts.build), (2, 1));
+    // The other worker may find the table published.
+    assert!((1..=2).contains(&counts.lock), "{} locks", counts.lock);
 
     // Preparation publishes each level that no earlier request published.
     let built = C::LEVELS - usize::from(C::TYPE_FIXED);
@@ -373,6 +375,7 @@ fn shared<C: Carrier>() {
                 published: C::LEVELS,
                 slow: built,
                 build: built,
+                lock: built,
                 ..Default::default()
             };
             assert_eq!(take_table_observations()[PackedPowers], expected);
