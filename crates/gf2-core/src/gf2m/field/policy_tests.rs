@@ -1246,8 +1246,11 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
 
 #[test]
 fn owned_and_borrowed_scalar_forms_resolve_alike() {
-    /// The three ownership forms of `*`, `+` and `-`, in that order.
-    fn forms(a: &Gf2mElement, b: &Gf2mElement) -> Vec<Box<dyn Fn() -> Gf2mElement>> {
+    type Form = Box<dyn Fn() -> Gf2mElement>;
+
+    /// `mul_to_wide`, then the three ownership forms of `*`, `+` and `-`, in
+    /// that order.
+    fn forms(a: &Gf2mElement, b: &Gf2mElement) -> Vec<Form> {
         macro_rules! forms {
             ($($op:tt)*) => {
                 vec![$(
@@ -1257,7 +1260,10 @@ fn owned_and_borrowed_scalar_forms_resolve_alike() {
                 )*]
             };
         }
-        forms!(* + -)
+        let mut all: Vec<Form> = forms!(* + -);
+        let (a, b) = (a.clone(), b.clone());
+        all.insert(0, Box::new(move || a.mul_to_wide(&b)));
+        all
     }
 
     let policies = [Ordinary, Prepare, Prohibit];
@@ -1278,7 +1284,7 @@ fn owned_and_borrowed_scalar_forms_resolve_alike() {
                     };
                     for (i, form) in forms(&a, &b).iter().enumerate() {
                         let got = form();
-                        assert_eq!(got, expected[usize::from(i >= 3)], "form {i}");
+                        assert_eq!(got, expected[usize::from(i >= 4)], "form {i}");
                         assert!(same(&got, winner), "form {i}: handle");
                     }
                 }
