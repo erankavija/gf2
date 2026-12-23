@@ -24,10 +24,12 @@ reading it replaces). A speedup uses min(n at 1, n at w). The 95 % interval is x
 "gf2" calls from the main thread. Where the journals hold "gf2-pool-worker" too, the same reduction
 runs on those readings against the same references, and its lines carry the prefix "pool-worker-". A
 "threads-disagree" line names a cell whose two verdicts differ. A cell that --both-threads lists passes
-only when both contexts pass: its verdict and count are those of the pool worker where the main thread
-passes, and "incomplete" where a pool-worker reading is absent at one of the worker counts. The arm
-takes the digest of "gf2" unless the selection declares its own. "calling-thread" lines count the
-observations of each arm by recorded thread, "unrecorded" where a journal row does not state it.
+only when both contexts pass under D-49, whose bar is the reference time; the 0.95 bar belongs to the
+core-set cells of the frozen and off-grid comparisons. Its verdict and count are those of the pool
+worker where the main thread passes, and "incomplete" where a pool-worker reading is absent at one of
+the worker counts. The arm takes the digest of "gf2" unless the selection declares its own.
+"calling-thread" lines count the observations of each arm by recorded thread, "unrecorded" where a
+journal row does not state it.
 """
 import argparse
 import collections

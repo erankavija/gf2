@@ -279,8 +279,10 @@ lower guard of the reference tie margin. Every recorded window and indication co
   place on the list is provisional. These are the full-rank `rref` cells over
   `2^128` at orders 256 and 1024.
 
-A listed cell passes only when both its readings are at or below 0.95
-(@/issue/47c1538f). `unit.ratio` holds the main-thread reading. The first
+A cell under `core-set` passes only when both its readings are at or below 0.95,
+and a cell under `scaling` only when it passes under charter D-49 from both
+calling threads (@/issue/47c1538f, REQ-07, REQ-13 and REQ-15). The run records of
+the core-set cells hold the main-thread reading in `unit.ratio`. The first
 report line of the cell adds `both_readings`: `pass`, `fail`, or `missing` when a
 reading is absent. A line for each `-pool-worker` arm gives its ratio, and every
 line names its `calling_thread`.
@@ -296,9 +298,9 @@ Each row of `timings.jsonl` states `calling_thread`. `scaling-verdict.py` reduce
 contexts separately against the same references, prefixes the lines of the
 second with `pool-worker-`, and names each cell whose verdicts differ in a
 `threads-disagree` line. A cell under `scaling` counts as `pass` only when both
-contexts pass, and as `incomplete` where a pool-worker reading is absent at one of
-its worker counts. For journals older than the member, `--both-threads` takes a
-file whose `scaling` list is empty.
+contexts pass under D-49, whose bar is the reference time, and as `incomplete`
+where a pool-worker reading is absent at one of its worker counts. For journals
+older than the member, `--both-threads` takes a file whose `scaling` list is empty.
 
 ### Off-grid fields
 

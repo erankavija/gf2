@@ -228,14 +228,14 @@ class ListedCells(unittest.TestCase):
 
     CELL = ("7^2", "ple", 1024)
 
-    def verdict(self, pooled, both_threads=None):
-        """The verdict line and counts for a passing main thread and pool-worker ratios by worker count."""
+    def verdict(self, pooled, both_threads=None, main=0.5):
+        """The verdict line and counts for one main-thread ratio and pool-worker ratios by worker count."""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for name, skew in (("held", 0.01), ("repeat", -0.01)):
                 (root / name).mkdir()
                 rows = [(w, arm, ratio * RT[w], sha) for w in RT for arm, ratio, sha in (
-                    ("gf2", 0.5, "gf2"), ("flint", 1.0, "flint"),
+                    ("gf2", main, "gf2"), ("flint", 1.0, "flint"),
                     *((("gf2-pool-worker", pooled[w], "gf2"),) if w in pooled else ()))]
                 (root / name / "timings.jsonl").write_text("".join(json.dumps(dict(
                     key=[*self.CELL, w, arm], ns=ns * math.exp(skew * (1 if w == 1 else -1)), sha256=SHA[sha]))
@@ -249,6 +249,10 @@ class ListedCells(unittest.TestCase):
 
     def test_two_passing_readings_pass(self):
         self.assertEqual(self.verdict({1: 0.5, 2: 0.5, 4: 0.5}), ("pass", {"pass": 1}))
+
+    def test_the_bar_is_the_reference_time(self):
+        # The interval of these journals reaches from 0.955 to below 1.
+        self.assertEqual(self.verdict({1: 0.955, 2: 0.955, 4: 0.955}, main=0.955), ("pass", {"pass": 1}))
 
     def test_a_missing_reading_is_incomplete(self):
         self.assertEqual(self.verdict({}), ("incomplete", {"incomplete": 1}))
