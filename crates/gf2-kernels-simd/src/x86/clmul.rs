@@ -107,6 +107,9 @@ pub(crate) fn ymm_batch_lane_supported() -> bool {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 unsafe fn clmul_batch_sequential(a: &[u64], b: &[u64], out: &mut [u128]) {
+    #[cfg(target_arch = "x86")]
+    use std::arch::x86::*;
+    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     // One load of each operand serves two products.
