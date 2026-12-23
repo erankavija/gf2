@@ -64,8 +64,9 @@ The run decodes with sum-product belief propagation and exact log-MAP
 demapping; `--help` lists the other decoders and demappers.
 Each point stops after the first 50-frame chunk that brings its frame-error
 count to at least 50, or at 300 frames, so the four points cost at most 1200
-frames. Every frame's outcome is a function of the seed, the point index and
-the frame index, so the deterministic CSV columns are identical across worker
+frames. Every frame's outcome is a function of the seed, the point's Es/N0 and
+the frame index, so a point has the same counts in every `--esn0-range` that
+holds it, and the deterministic CSV columns are identical across worker
 counts ([`parallel_determinism.rs`](../../crates/gf2-sim/tests/parallel_determinism.rs))
 and across repeated runs
 ([`campaign_byte_identity.rs`](../../experiments/dvb-t2-awgn/tests/campaign_byte_identity.rs)).

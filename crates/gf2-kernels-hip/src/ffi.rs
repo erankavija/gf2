@@ -123,7 +123,7 @@ extern "C" {
     ///
     /// # Arguments
     /// - `key`: device ptr, `[8]` u32 little-endian ChaCha key words.
-    /// - `base_word_pos`: frame's `worker_offset(...)` in ChaCha word units
+    /// - `base_word_pos`: frame's first position in ChaCha word units
     ///   (a multiple of 16).
     /// - `out`: device ptr (output), `[n_samples]` f32 `N(0, 1)` samples.
     /// - `n_samples`: number of standard-normal samples to draw.

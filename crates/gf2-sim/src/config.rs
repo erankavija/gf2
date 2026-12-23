@@ -14,7 +14,9 @@ use crate::{parallel::StopRule, EsN0Db};
 /// Use [`Self::from_simulation_config`] to convert an information-bit SNR sweep.
 #[derive(Debug, Clone)]
 pub struct PipelineConfig {
-    /// Base RNG seed for the per-worker ChaCha20 streams.
+    /// Base seed of the sweep. With a point's Es/N0 it keys the ChaCha20
+    /// stream of the point ([`point_key`](crate::parallel::point_key)), so a
+    /// value listed twice in `es_n0_points_db` gives equal counts.
     pub seed: u64,
     /// The Es/N0 points (in dB) to simulate.
     pub es_n0_points_db: Vec<EsN0Db>,

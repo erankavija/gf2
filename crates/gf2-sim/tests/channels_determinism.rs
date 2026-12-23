@@ -7,13 +7,13 @@
 
 use gf2_sim::batch::SymbolBatch;
 use gf2_sim::channels::{Awgn, Rayleigh, Rician};
-use gf2_sim::parallel::{worker_offset, WorkerCtx, DEBUG_ASSERT_WORD_MARGIN, FRAME_STRIDE};
+use gf2_sim::parallel::{frame_word_pos, WorkerCtx, DEBUG_ASSERT_WORD_MARGIN, FRAME_STRIDE};
 use gf2_sim::EsN0Db;
 use proptest::prelude::*;
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 
-const SNR_IDX: usize = 0;
+const ES_N0: EsN0Db = EsN0Db(6.25);
 
 enum Channel {
     Awgn(Awgn),
@@ -83,9 +83,9 @@ fn run_workers(
 ) -> Vec<SymbolBatch> {
     let mut frame_outputs: Vec<Option<SymbolBatch>> = (0..n_frames).map(|_| None).collect();
     for worker_idx in 0..num_workers {
-        // Logical worker 0: the per-frame seek is keyed on the global frame
-        // index, so the physical worker only decides which frames it processes.
-        let mut ctx = WorkerCtx::new(seed, SNR_IDX, 0);
+        // The per-frame seek is keyed on the global frame index, so the worker
+        // only decides which frames it processes.
+        let mut ctx = WorkerCtx::new(seed, ES_N0.into());
         let mut g = worker_idx;
         while g < n_frames {
             let mut batch = make_frame_batch(g, syms);
@@ -180,11 +180,11 @@ fn test_apply_for_frame_seek_determinism() {
     let ch = Awgn::new(EsN0Db(6.25), 4);
     let g = 7;
 
-    let mut ctx_a = WorkerCtx::new(0xBEEF_CAFE, SNR_IDX, 0);
+    let mut ctx_a = WorkerCtx::new(0xBEEF_CAFE, ES_N0.into());
     let mut batch_a = make_frame_batch(g, 32);
     ch.apply_for_frame(&mut batch_a, &mut ctx_a, g);
 
-    let mut ctx_b = WorkerCtx::new(0xBEEF_CAFE, SNR_IDX, 0);
+    let mut ctx_b = WorkerCtx::new(0xBEEF_CAFE, ES_N0.into());
     let mut batch_b = make_frame_batch(g, 32);
     ch.apply_for_frame(&mut batch_b, &mut ctx_b, g);
 
@@ -205,21 +205,21 @@ fn test_apply_for_frame_seek_determinism() {
 }
 
 #[test]
-fn test_apply_for_frame_lands_on_worker_offset() {
+fn test_apply_for_frame_lands_on_frame_word_pos() {
     // A zero-symbol batch draws nothing, so the post-call word position equals
     // the seek target exactly.
     let ch = Awgn::new(EsN0Db(6.25), 4);
     let g = 5;
     let seed = 0xBEEF_CAFE;
-    let expected = worker_offset(seed, SNR_IDX, 0, g);
+    let expected = frame_word_pos(g);
 
-    let mut ctx = WorkerCtx::new(seed, SNR_IDX, 0);
+    let mut ctx = WorkerCtx::new(seed, ES_N0.into());
     let mut empty = SymbolBatch::new(vec![vec![]], vec![vec![]]);
     ch.apply_for_frame(&mut empty, &mut ctx, g);
     assert_eq!(
         ctx.current_word_pos(),
         expected,
-        "apply_for_frame must seek to worker_offset(seed, snr, 0, {g})"
+        "apply_for_frame must seek to frame_word_pos({g})"
     );
 }
 
@@ -228,11 +228,11 @@ fn test_distinct_frames_differ() {
     let ch = Awgn::new(EsN0Db(6.25), 4);
     let seed = 0xBEEF_CAFE;
 
-    let mut ctx0 = WorkerCtx::new(seed, SNR_IDX, 0);
+    let mut ctx0 = WorkerCtx::new(seed, ES_N0.into());
     let mut b0 = make_frame_batch(0, 32);
     ch.apply_for_frame(&mut b0, &mut ctx0, 0);
 
-    let mut ctx1 = WorkerCtx::new(seed, SNR_IDX, 0);
+    let mut ctx1 = WorkerCtx::new(seed, ES_N0.into());
     let mut b1 = make_frame_batch(1, 32);
     ch.apply_for_frame(&mut b1, &mut ctx1, 1);
 
@@ -248,7 +248,7 @@ fn test_rayleigh_draws_sixteen_words_per_symbol() {
     let ch = Rayleigh::new(EsN0Db(6.25), 4);
     let seed = 0xBEEF_CAFE;
     let g = 0;
-    let mut ctx = WorkerCtx::new(seed, SNR_IDX, 0);
+    let mut ctx = WorkerCtx::new(seed, ES_N0.into());
     let mut batch = make_frame_batch(g, 1000);
     ctx.reseek_to_frame(g);
     let start = ctx.current_word_pos();

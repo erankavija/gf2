@@ -1,6 +1,5 @@
 //! Safe host wrappers for the device ChaCha20 + Box-Muller AWGN kernel
-//! (`hip/chacha20_awgn.hip`). [`chacha20_key_from_seed`] derives the device
-//! ChaCha20 key from a `u64` seed. [`GpuChaChaAwgn::noise_samples`] runs on the
+//! (`hip/chacha20_awgn.hip`). [`GpuChaChaAwgn::noise_samples`] runs on the
 //! default stream with synchronous transfers.
 //! [`GpuChaChaAwgn::noise_samples_into_on_stream`] orders the launch and the
 //! read-back on a caller-owned [`HipStream`], staging the read-back through
@@ -14,30 +13,6 @@ use std::ffi::c_void;
 use crate::host::completion::{self, StreamCompletion};
 use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
 use crate::{check_hip, ffi, HipError};
-
-/// Derives the 8-word ChaCha20 key by the PCG32 seed expansion of
-/// `SeedableRng::seed_from_u64` in `@/citation/RandCore2025`.
-///
-/// A PCG32 generator advanced from `seed` emits eight `u32` words through the
-/// PCG-XSH-RR output function. `key[i]` is the little-endian `u32` at byte
-/// offset `4*i` of the 32-byte seed.
-#[must_use]
-pub fn chacha20_key_from_seed(seed: u64) -> [u32; 8] {
-    // PCG32 constants of `seed_from_u64` in `@/citation/RandCore2025`.
-    const MUL: u64 = 6364136223846793005;
-    const INC: u64 = 11634580027462260723;
-
-    let mut state = seed;
-    let mut key = [0u32; 8];
-    for slot in key.iter_mut() {
-        state = state.wrapping_mul(MUL).wrapping_add(INC);
-        let s = state;
-        let xorshifted = (((s >> 18) ^ s) >> 27) as u32;
-        let rot = (s >> 59) as u32;
-        *slot = xorshifted.rotate_right(rot);
-    }
-    key
-}
 
 /// Pinned host staging for [`GpuChaChaAwgn::noise_samples_into_on_stream`],
 /// sized for one generator's `capacity` and `Send`-only: one per worker thread.
@@ -74,8 +49,9 @@ pub struct GpuChaChaAwgn {
 }
 
 impl GpuChaChaAwgn {
-    /// Builds a generator for `seed` on `device_id`, with an output buffer of
-    /// `capacity` 4-byte lanes: the maximum words or samples per call.
+    /// Builds a generator for the 32-byte ChaCha20 key `key`, with a zero nonce,
+    /// on `device_id`. The output buffer has `capacity` 4-byte lanes: the
+    /// maximum words or samples per call.
     ///
     /// # Errors
     ///
@@ -85,8 +61,10 @@ impl GpuChaChaAwgn {
     /// # Complexity
     ///
     /// O(`capacity`) device memory.
-    pub fn new(seed: u64, device_id: i32, capacity: usize) -> Result<Self, HipError> {
-        let key = chacha20_key_from_seed(seed);
+    pub fn new(key: [u8; 32], device_id: i32, capacity: usize) -> Result<Self, HipError> {
+        let key: [u32; 8] = std::array::from_fn(|i| {
+            u32::from_le_bytes(std::array::from_fn(|byte| key[4 * i + byte]))
+        });
         let d_key = DeviceBuffer::<u32>::new(8, device_id)?;
         d_key.copy_from_host(&key)?;
         let d_out = DeviceBuffer::<u32>::new(capacity, device_id)?;
@@ -114,7 +92,7 @@ impl GpuChaChaAwgn {
     /// position `base_word_pos`.
     ///
     /// `gf2-sim`'s `test_gpu_chacha_raw_words_full_range_byte_identical`
-    /// compares the words with a host `ChaCha20Rng::seed_from_u64(seed)`
+    /// compares the words with a host `ChaCha20Rng::from_seed(key)`
     /// positioned by `set_word_pos(base_word_pos)`.
     ///
     /// # Errors
@@ -399,51 +377,59 @@ const _: fn() = || {
     assert_send::<GpuChaChaAwgn>();
 };
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hip"))]
 mod tests {
     use super::*;
-    use rand::RngCore as _;
-    use rand::SeedableRng as _;
-    use rand_chacha::ChaCha20Rng;
 
-    #[cfg(feature = "hip")]
     #[test]
     fn default_words_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_chacha20_words", 2, 0, || {
-            let gen = GpuChaChaAwgn::new(42, 0, 1)?;
+            let gen = GpuChaChaAwgn::new([42; 32], 0, 1)?;
             gen.raw_words(0, 1)
         });
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn default_noise_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_chacha20_awgn", 2, 0, || {
-            let gen = GpuChaChaAwgn::new(42, 0, 1)?;
+            let gen = GpuChaChaAwgn::new([42; 32], 0, 1)?;
             gen.noise_samples(0, 1)
         });
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn default_noise_into_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_chacha20_awgn", 2, 0, || {
-            let gen = GpuChaChaAwgn::new(42, 0, 1)?;
+            let gen = GpuChaChaAwgn::new([42; 32], 0, 1)?;
             gen.noise_samples_into(0, &mut [0.0])
         });
     }
 
     #[test]
-    fn test_key_derivation_is_deterministic_and_seed_sensitive() {
-        assert_eq!(chacha20_key_from_seed(7), chacha20_key_from_seed(7));
-        assert_ne!(chacha20_key_from_seed(7), chacha20_key_from_seed(8));
+    fn test_raw_words_match_the_host_generator_of_the_key() {
+        use rand::{RngCore as _, SeedableRng as _};
+
+        let key = std::array::from_fn(|i| i as u8);
+        let gen = GpuChaChaAwgn::new(key, 0, 65).expect("build generator");
+        let mut host = rand_chacha::ChaCha20Rng::from_seed(key);
+        for base in [0, 16, 1 << 20, (1 << 64) - (1 << 20)] {
+            host.set_word_pos(base);
+            let expected: Vec<u32> = (0..65).map(|_| host.next_u32()).collect();
+            assert_eq!(gen.raw_words(base, 65).unwrap(), expected, "at {base}");
+        }
     }
 
-    #[cfg(feature = "hip")]
+    #[test]
+    #[should_panic(expected = "base_word_pos exceeds u64")]
+    fn test_position_beyond_u64_panics() {
+        let gen = GpuChaChaAwgn::new([42; 32], 0, 1).expect("build generator");
+        let _ = gen.raw_words(1 << 64, 1);
+    }
+
     #[test]
     fn test_noise_on_stream_matches_default_stream() {
         let capacity = 256usize;
-        let gen = GpuChaChaAwgn::new(42, 0, capacity).expect("build generator");
+        let gen = GpuChaChaAwgn::new([42; 32], 0, capacity).expect("build generator");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = gen.new_stream_scratch().expect("pinned staging");
         assert_eq!(scratch.capacity(), capacity);
@@ -465,7 +451,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn noise_buffers_complete_on_blocking_and_non_blocking_streams() {
         use crate::host::completion::seam;
@@ -474,14 +459,14 @@ mod tests {
         let blocking = HipStream::new().unwrap();
         let device = blocking.device_id();
         let non_blocking = HipStream::new_non_blocking().unwrap();
-        let blocking_gen = GpuChaChaAwgn::new(42, device, SAMPLES).unwrap();
-        let non_blocking_gen = GpuChaChaAwgn::new(43, device, SAMPLES).unwrap();
+        let blocking_gen = GpuChaChaAwgn::new([42; 32], device, SAMPLES).unwrap();
+        let non_blocking_gen = GpuChaChaAwgn::new([43; 32], device, SAMPLES).unwrap();
         let cases = [
-            (&blocking, blocking_gen, 42, 16),
-            (&non_blocking, non_blocking_gen, 43, 32),
+            (&blocking, blocking_gen, [42; 32], 16),
+            (&non_blocking, non_blocking_gen, [43; 32], 32),
         ];
-        let expected = cases.each_ref().map(|(_, _, seed, base)| {
-            GpuChaChaAwgn::new(*seed, device, SAMPLES)
+        let expected = cases.each_ref().map(|(_, _, key, base)| {
+            GpuChaChaAwgn::new(*key, device, SAMPLES)
                 .unwrap()
                 .noise_samples(*base, SAMPLES)
                 .unwrap()
@@ -509,10 +494,9 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn test_noise_on_stream_returns_after_its_work_completes() {
-        let gen = GpuChaChaAwgn::new(42, 0, 1 << 16).expect("build generator");
+        let gen = GpuChaChaAwgn::new([42; 32], 0, 1 << 16).expect("build generator");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = gen.new_stream_scratch().expect("pinned staging");
         let mut out = vec![0.0f32; 1 << 16];
@@ -521,13 +505,12 @@ mod tests {
         crate::host::completion::seam::assert_waited_on(&stream);
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn noise_on_stream_unwind_after_copy_waits_before_free() {
         use crate::host::completion::seam;
 
         let stream = &HipStream::new().unwrap();
-        let gen = GpuChaChaAwgn::new(42, 0, 1).unwrap();
+        let gen = GpuChaChaAwgn::new([42; 32], 0, 1).unwrap();
         let mut scratch = gen.new_stream_scratch().unwrap();
         let allocations = [
             gen.d_key.allocation(),
@@ -550,14 +533,13 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn noise_on_stream_returns_fatal_enqueue_error_then_wait_error_on_reuse() {
         use crate::host::completion::seam;
 
         let _guard = seam::lock_retention_tests();
         let stream = HipStream::new().unwrap();
-        let gen = GpuChaChaAwgn::new(42, 0, 1).unwrap();
+        let gen = GpuChaChaAwgn::new([42; 32], 0, 1).unwrap();
         let mut scratch = gen.new_stream_scratch().unwrap();
         let enqueue = HipError::Hip {
             code: 98,
@@ -577,13 +559,12 @@ mod tests {
         seam::assert_operands_retained();
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn test_noise_on_stream_failed_wait_retains_buffers() {
         use crate::host::completion::seam;
 
         let _guard = seam::lock_retention_tests();
-        let gen = GpuChaChaAwgn::new(42, 0, 256).expect("build generator");
+        let gen = GpuChaChaAwgn::new([42; 32], 0, 256).expect("build generator");
         let stream = HipStream::new().expect("create stream");
         let mut scratch = gen.new_stream_scratch().expect("pinned staging");
         let allocations = [gen.d_out.allocation(), scratch.out.allocation()];
@@ -596,7 +577,7 @@ mod tests {
         assert_eq!(reuse, Err(seam::injected_failure()));
 
         let fresh_stream = HipStream::new().unwrap();
-        let other = GpuChaChaAwgn::new(42, 0, 1).unwrap();
+        let other = GpuChaChaAwgn::new([42; 32], 0, 1).unwrap();
         assert_eq!(
             other.noise_samples_into_on_stream(0, &mut out, &fresh_stream, &mut scratch),
             Err(seam::injected_failure())
@@ -626,7 +607,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn queued_generator_survives_an_unrelated_dispatch_wait() {
         use crate::host::completion::seam;
@@ -636,7 +616,8 @@ mod tests {
         for keep_generator in [false, true] {
             for fail in [false, true] {
                 let stream = HipStream::new().unwrap();
-                let mut generator = Some(GpuChaChaAwgn::new(42, stream.device_id(), 1).unwrap());
+                let mut generator =
+                    Some(GpuChaChaAwgn::new([42; 32], stream.device_id(), 1).unwrap());
                 let gen = generator.as_ref().unwrap();
                 let operands = [
                     gen.d_key.allocation().unwrap(),
@@ -699,13 +680,12 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn empty_enqueue_leaves_generator_reusable_after_wait_failure() {
         use crate::host::completion::seam;
         let _guard = seam::lock_retention_tests();
         let stream = HipStream::new().unwrap();
-        let gen = GpuChaChaAwgn::new(42, stream.device_id(), 1).unwrap();
+        let gen = GpuChaChaAwgn::new([42; 32], stream.device_id(), 1).unwrap();
         gen.enqueue_noise_samples(0, 0, &stream).unwrap();
         assert!(seam::kernel_operands().is_empty());
         assert_eq!(seam::wait_count(), 0);
@@ -716,14 +696,13 @@ mod tests {
         fresh.synchronize().unwrap();
     }
 
-    #[cfg(feature = "hip")]
     #[test]
     fn stream_teardown_settles_queued_generator() {
         use crate::host::completion::seam;
         let _guard = seam::lock_retention_tests();
         for fail in [true, false] {
             let stream = HipStream::new().unwrap();
-            let gen = GpuChaChaAwgn::new(42, stream.device_id(), 1).unwrap();
+            let gen = GpuChaChaAwgn::new([42; 32], stream.device_id(), 1).unwrap();
             seam::start_recording();
             gen.enqueue_noise_samples(0, 1, &stream).unwrap();
             drop(gen);
@@ -742,25 +721,6 @@ mod tests {
                     }
                 );
                 assert_eq!(seam::free_count(id), usize::from(!fail));
-            }
-        }
-    }
-
-    #[test]
-    fn test_key_derivation_matches_rand_chacha_seed_from_u64() {
-        for seed in [0u64, 1, 123, 0xDEAD_BEEF_CAFE_F00D, u64::MAX] {
-            let key_bytes: Vec<u8> = chacha20_key_from_seed(seed)
-                .iter()
-                .flat_map(|w| w.to_le_bytes())
-                .collect();
-            let mut from_key = ChaCha20Rng::from_seed(key_bytes.try_into().unwrap());
-            let mut from_seed = ChaCha20Rng::seed_from_u64(seed);
-            for i in 0..64 {
-                assert_eq!(
-                    from_key.next_u32(),
-                    from_seed.next_u32(),
-                    "seed {seed} word {i}"
-                );
             }
         }
     }

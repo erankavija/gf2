@@ -352,11 +352,11 @@ mod tests {
             DecoderConfig::default(),
             DemapMethod::MaxLog,
         );
-        let outcome = sim.simulate_frame(0, &mut WorkerCtx::new(11, 0, 0));
+        let outcome = sim.simulate_frame(0, &mut WorkerCtx::new(11, sim.es_n0_db().into()));
 
         // Replay the same RNG stream through the preparation half and the
         // codec, which reports the failure explicitly.
-        let prep = sim.prepare_frame(0, &mut WorkerCtx::new(11, 0, 0));
+        let prep = sim.prepare_frame(0, &mut WorkerCtx::new(11, sim.es_n0_db().into()));
         let Err(ConcatError::LdpcDecodeFailed {
             bbframe,
             iterations,
@@ -404,7 +404,7 @@ mod tests {
         );
         let counters = run_snr_point(
             7,
-            0,
+            sim.es_n0_db().into(),
             StopRule::frames(1),
             NonZeroUsize::new(1).unwrap(),
             || sim.clone(),
@@ -480,7 +480,7 @@ mod tests {
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
         );
-        let mut ctx = crate::parallel::WorkerCtx::new(42, 0, 0);
+        let mut ctx = crate::parallel::WorkerCtx::new(42, sim.es_n0_db().into());
         let prep = sim.prepare_frame(0, &mut ctx);
         assert_eq!(prep.message.len(), sim.k(), "message has k bits");
         assert_eq!(prep.llrs.len(), sim.n_ldpc(), "llrs has n_ldpc entries");

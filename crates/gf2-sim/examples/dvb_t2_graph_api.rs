@@ -75,7 +75,7 @@ fn main() {
     );
 
     let scheduler = Scheduler::from_pipeline(&pipeline);
-    let counters = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, 0, FRAMES)
+    let counters = TopologyExecutor::run_dvb_t2_snr_point(&pipeline, &scheduler, FRAMES)
         .expect("stage-driven sweep runs end-to-end");
 
     assert_eq!(counters.frames, FRAMES as u64, "all frames executed");

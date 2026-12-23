@@ -17,7 +17,7 @@ use gf2_sim::channels::{Awgn, Rayleigh, Rician};
 use gf2_sim::checkpoint::WritePhase;
 use gf2_sim::parallel::{FrameOutcome, WorkerCtx};
 use gf2_sim::snr_checkpoint::{
-    kernel_config_hash, run_sweep_checkpointed, CheckpointV3, CheckpointWriter, SweepError,
+    kernel_config_hash, run_sweep_checkpointed, CheckpointV4, CheckpointWriter, SweepError,
     WorkerState, SCHEMA_VERSION,
 };
 use gf2_sim::EsN0Db;
@@ -320,25 +320,22 @@ fn crash_checkpoint(
     hash: &str,
     frames: u64,
     extra_workers: usize,
-) -> CheckpointV3 {
+) -> CheckpointV4 {
     let mut worker_states = vec![
         WorkerState {
             worker_idx: 0,
             frames_in_worker: frames.div_ceil(2),
-            rng_word_pos: frames as u128 * 4096,
         },
         WorkerState {
             worker_idx: 1,
             frames_in_worker: frames / 2,
-            rng_word_pos: frames as u128 * 4096,
         },
     ];
     worker_states.extend((2..2 + extra_workers).map(|w| WorkerState {
         worker_idx: w,
         frames_in_worker: w as u64,
-        rng_word_pos: (w as u128) * 4096,
     }));
-    CheckpointV3 {
+    CheckpointV4 {
         schema_version: SCHEMA_VERSION,
         snr_index: 0,
         es_n0_db: config

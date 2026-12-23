@@ -12,7 +12,7 @@ use std::time::Instant;
 use aff3ct_ldpc_gaps::bler_sweep;
 use aff3ct_ldpc_gaps::comparison_code::ComparisonCode;
 use gf2_coding::LdpcCode;
-use gf2_sim::channels::es_n0_db_to_sigma_f64;
+use gf2_sim::EsN0Db;
 
 struct Cfg {
     code: ComparisonCode,
@@ -107,15 +107,15 @@ fn die(msg: &str) -> ! {
 /// Times [`bler_sweep::run_point`] and returns `(bler, frames, errors, fps)`.
 fn run_point(
     code: &LdpcCode,
-    point_seed: u64,
-    sigma: f64,
+    seed: u64,
+    es_n0_db: EsN0Db,
     max_frames: u64,
     target_errors: u64,
     max_iter: usize,
 ) -> (f64, u64, u64, f64) {
     let start = Instant::now();
     let (frames_done, errors) =
-        bler_sweep::run_point(code, point_seed, sigma, max_frames, target_errors, max_iter);
+        bler_sweep::run_point(code, seed, es_n0_db, max_frames, target_errors, max_iter);
     let secs = start.elapsed().as_secs_f64();
     let fps = if secs > 0.0 {
         frames_done as f64 / secs
@@ -147,13 +147,11 @@ fn main() {
     );
 
     let mut rows: Vec<(f64, f64, f64)> = Vec::with_capacity(cfg.esn0.len());
-    for (idx, &esn0_db) in cfg.esn0.iter().enumerate() {
-        let sigma = es_n0_db_to_sigma_f64(gf2_sim::EsN0Db(esn0_db));
-        let point_seed = cfg.seed ^ (idx as u64).wrapping_mul(0x1234_5678_9ABC_DEF1);
+    for &esn0_db in &cfg.esn0 {
         let (bler, frames, errors, fps) = run_point(
             &code,
-            point_seed,
-            sigma,
+            cfg.seed,
+            EsN0Db(esn0_db),
             cfg.max_frames,
             cfg.target_errors,
             cfg.max_iter,

@@ -1,31 +1,30 @@
-//! Within-SNR frame parallelism: the per-frame [`ChaCha20Rng`] seek
-//! ([`worker_offset`], [`WorkerCtx`]), frame dispatch across rayon workers
-//! ([`run_snr_point`], [`map_indices_in_order`]), the error-target stop rule
-//! ([`StopRule`]) and counter reduction in `worker_idx` order
-//! ([`WorkerCounters`], [`ExtraCounters`]).
+//! Within-SNR frame parallelism: the ChaCha20 stream of a point and its
+//! per-frame seek ([`point_key`], [`frame_word_pos`], [`WorkerCtx`]), frame
+//! dispatch across rayon workers ([`run_snr_point`],
+//! [`map_indices_in_order`]), the error-target stop rule ([`StopRule`]) and
+//! counter reduction in `worker_idx` order ([`WorkerCounters`],
+//! [`ExtraCounters`]).
 
 use std::num::NonZeroUsize;
 
+use gf2_coding::simulation::{PointId, StreamKey, StreamScheme};
 use gf2_core::compute::{for_each_partition, PartitionDispatch};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
 
-/// ChaCha20 32-bit words reserved per SNR point: `2^56`.
-///
-/// All strides are in the unit of [`ChaCha20Rng::set_word_pos`] and
-/// [`ChaCha20Rng::get_word_pos`].
-pub const SNR_STRIDE: u128 = 1 << 56;
+use crate::EsN0Db;
 
-/// ChaCha20 32-bit words reserved per worker partition: `2^40`, which admits
-/// `2^20` frames per partition at [`FRAME_STRIDE`]` = 2^20`.
-pub const WORKER_STRIDE: u128 = 1 << 40;
+/// Names the derivation of [`point_key`] and [`frame_word_pos`]. A change to
+/// either changes the tag, which also invalidates stored checkpoints.
+pub(crate) const STREAM_SCHEME: StreamScheme = StreamScheme::new(*b"gf2es-01");
 
 /// ChaCha20 32-bit words reserved per frame: `2^20`.
 ///
-/// The stride exceeds the largest per-frame draw of any supported modulation,
-/// that of r1/2 QPSK Normal: 32400 symbols × 2 axes × 4 words per noise sample
-/// plus the BBFRAME fill, checked by
+/// The stride is in the unit of [`ChaCha20Rng::set_word_pos`] and
+/// [`ChaCha20Rng::get_word_pos`]. It exceeds the largest per-frame draw of any
+/// supported modulation, that of r1/2 QPSK Normal: 32400 symbols × 2 axes × 4
+/// words per noise sample plus the BBFRAME fill, checked by
 /// `tests::test_worst_case_frame_draw_under_stride`.
 pub const FRAME_STRIDE: u128 = 1 << 20;
 
@@ -33,25 +32,28 @@ pub const FRAME_STRIDE: u128 = 1 << 20;
 /// `FRAME_STRIDE - DEBUG_ASSERT_WORD_MARGIN` ChaCha20 32-bit words.
 pub const DEBUG_ASSERT_WORD_MARGIN: u128 = 1024;
 
-/// Computes the ChaCha20 word-position seek offset
-/// `snr_idx * SNR_STRIDE + worker_idx * WORKER_STRIDE + frame_idx_in_worker * FRAME_STRIDE`.
+/// The ChaCha20 key of the sweep point `point` under the base seed `seed`.
 ///
-/// `seed` does not enter the offset: it selects the ChaCha20 stream (via
-/// [`ChaCha20Rng::seed_from_u64`]) and the offset selects the position within
-/// it. The CPU within-SNR path passes `worker_idx = 0` and the global frame
-/// index.
+/// The key holds both values, so two points of one seed have distinct keys
+/// and share no stream position, whichever runs hold them. The other points
+/// of a sweep do not enter it.
+#[must_use]
+pub fn point_key(seed: u64, point: PointId<EsN0Db>) -> StreamKey {
+    StreamKey::new(STREAM_SCHEME, seed, point, 0)
+}
+
+/// The ChaCha20 word position at which frame `frame` of a point starts:
+/// `frame * FRAME_STRIDE`.
+///
+/// Frames have disjoint words while each draws at most [`FRAME_STRIDE`] of
+/// them and the index is below a limit of the generator. The position counter
+/// of [`ChaCha20Rng`] has 68 bits, so on the host frame `g + 2^48` repeats the
+/// words of frame `g`. The device generator takes a `u64` position and
+/// panics from frame `2^44` on.
 #[inline]
 #[must_use]
-pub fn worker_offset(
-    seed: u64,
-    snr_idx: usize,
-    worker_idx: usize,
-    frame_idx_in_worker: usize,
-) -> u128 {
-    let _ = seed; // seed selects the stream, not the offset (see docs).
-    (snr_idx as u128) * SNR_STRIDE
-        + (worker_idx as u128) * WORKER_STRIDE
-        + (frame_idx_in_worker as u128) * FRAME_STRIDE
+pub fn frame_word_pos(frame: usize) -> u128 {
+    frame as u128 * FRAME_STRIDE
 }
 
 /// The global indices worker `worker_idx` processes under the strided
@@ -250,55 +252,34 @@ impl<C: ExtraCounters> WorkerCounters<C> {
     }
 }
 
-/// Per-worker simulation context: a [`ChaCha20Rng`] on the stream selected by
-/// `seed`, repositioned per frame by
+/// Per-worker simulation context: a [`ChaCha20Rng`] under the [`point_key`] of
+/// one point, repositioned per frame by
 /// [`reseek_to_frame`](Self::reseek_to_frame).
 pub struct WorkerCtx {
-    seed: u64,
-    snr_idx: usize,
-    worker_idx: usize,
     rng: ChaCha20Rng,
 }
 
 impl WorkerCtx {
-    /// Builds a worker context with a fresh [`ChaCha20Rng`] for `(seed,
-    /// snr_idx, worker_idx)`.
+    /// Builds the context of the point `point` under the base seed `seed`, at
+    /// word position 0.
     ///
-    /// The RNG is left at word position 0; call
-    /// [`reseek_to_frame`](Self::reseek_to_frame) before each frame.
+    /// Call [`reseek_to_frame`](Self::reseek_to_frame) before each frame.
     #[must_use]
-    pub fn new(seed: u64, snr_idx: usize, worker_idx: usize) -> Self {
+    pub fn new(seed: u64, point: PointId<EsN0Db>) -> Self {
         Self {
-            seed,
-            snr_idx,
-            worker_idx,
-            rng: ChaCha20Rng::seed_from_u64(seed),
+            rng: ChaCha20Rng::from_seed(point_key(seed, point).to_bytes()),
         }
     }
 
-    /// Seeks the RNG to
-    /// [`worker_offset`]`(seed, snr_idx, worker_idx, frame_idx_in_worker)`.
-    pub fn reseek_to_frame(&mut self, frame_idx_in_worker: usize) {
-        let pos = worker_offset(
-            self.seed,
-            self.snr_idx,
-            self.worker_idx,
-            frame_idx_in_worker,
-        );
-        self.rng.set_word_pos(pos);
+    /// Seeks the RNG to [`frame_word_pos`]`(frame)`.
+    pub fn reseek_to_frame(&mut self, frame: usize) {
+        self.rng.set_word_pos(frame_word_pos(frame));
     }
 
     /// Mutable access to the worker's [`ChaCha20Rng`] for channel noise draws.
     #[inline]
     pub fn rng_mut(&mut self) -> &mut ChaCha20Rng {
         &mut self.rng
-    }
-
-    /// This worker's `worker_idx`.
-    #[inline]
-    #[must_use]
-    pub fn worker_idx(&self) -> usize {
-        self.worker_idx
     }
 
     /// The RNG's current absolute word position (ChaCha20 32-bit words).
@@ -310,17 +291,14 @@ impl WorkerCtx {
 
     /// Debug-asserts that the RNG has advanced at most
     /// `FRAME_STRIDE - DEBUG_ASSERT_WORD_MARGIN` words past the start of frame
-    /// `frame_idx_in_worker`'s region. No-op in release builds.
-    pub fn debug_assert_frame_budget(&self, frame_idx_in_worker: usize) {
+    /// `frame`'s region. No-op in release builds, where a longer draw
+    /// continues into the words of the next frame.
+    pub fn debug_assert_frame_budget(&self, frame: usize) {
         debug_assert!({
-            let start = worker_offset(
-                self.seed,
-                self.snr_idx,
-                self.worker_idx,
-                frame_idx_in_worker,
-            );
-            let now = self.rng.get_word_pos();
-            let drawn = now.saturating_sub(start);
+            let drawn = self
+                .rng
+                .get_word_pos()
+                .saturating_sub(frame_word_pos(frame));
             drawn <= FRAME_STRIDE - DEBUG_ASSERT_WORD_MARGIN
         });
     }
@@ -408,8 +386,9 @@ impl StopRule {
 /// Simulates one SNR point across `parallelism` rayon workers until `stop`
 /// is met and returns the counters reduced in `worker_idx` order.
 ///
-/// Before `sim_frame(g, ctx, state)` runs global frame `g`, the worker's RNG is
-/// reseeked to [`worker_offset`]`(seed, snr_idx, 0, g)`. When `sim_frame`
+/// Before `sim_frame(g, ctx, state)` runs global frame `g`, the worker's RNG,
+/// keyed by [`point_key`]`(seed, point)`, is reseeked to
+/// [`frame_word_pos`]`(g)`. When `sim_frame`
 /// draws all randomness from `ctx.rng_mut()` and `make_state` produces
 /// equivalent state on every call, each [`FrameOutcome`] is a function of `g`,
 /// and the stop decision is taken on the frame-ordered prefix at the
@@ -429,7 +408,7 @@ impl StopRule {
 ///
 /// # Examples
 ///
-/// A Hamming(7,4) BER simulation over a binary symmetric channel that stops
+/// A Hamming(7,4) BER simulation with hard decisions on BPSK that stops
 /// at 50 frame errors and counts the frames whose channel errors the decoder
 /// corrected:
 ///
@@ -441,15 +420,19 @@ impl StopRule {
 /// use gf2_coding::{LinearBlockCode, SyndromeTableDecoder};
 /// use gf2_core::BitVec;
 /// use gf2_sim::parallel::{run_snr_point, FrameOutcome, StopRule};
+/// use gf2_sim::EsN0Db;
 /// use rand::Rng as _;
 ///
 /// let code = LinearBlockCode::hamming(3);
 /// let decoder = SyndromeTableDecoder::new(code.clone());
+/// // Hard decisions on BPSK at this Es/N0 flip a bit with probability 0.05.
+/// let es_n0_db = EsN0Db(1.313);
 /// let crossover = 0.05;
 /// let stop = StopRule { max_frames: 1_000_000, target_errors: 50 };
 ///
 /// let simulate = |workers| {
-///     run_snr_point(7, 0, stop, NonZeroUsize::new(workers).unwrap(), || (), |_g, ctx, ()| {
+///     let workers = NonZeroUsize::new(workers).unwrap();
+///     run_snr_point(7, es_n0_db.into(), stop, workers, || (), |_g, ctx, ()| {
 ///         let rng = ctx.rng_mut();
 ///         let mut message = BitVec::zeros(code.k());
 ///         for i in 0..code.k() {
@@ -482,7 +465,7 @@ impl StopRule {
 /// ```
 pub fn run_snr_point<S, C, M, F>(
     seed: u64,
-    snr_idx: usize,
+    point: PointId<EsN0Db>,
     stop: StopRule,
     parallelism: NonZeroUsize,
     make_state: M,
@@ -495,7 +478,7 @@ where
 {
     run_until(
         seed,
-        snr_idx,
+        point,
         stop,
         usize::MAX,
         parallelism,
@@ -508,7 +491,7 @@ where
 /// frame count the host's frame indices reach.
 fn run_until<S, C, M, F>(
     seed: u64,
-    snr_idx: usize,
+    point: PointId<EsN0Db>,
     stop: StopRule,
     frame_cap: usize,
     parallelism: NonZeroUsize,
@@ -534,7 +517,7 @@ where
             .min(max_frames);
         let run = try_run_intervals(
             seed,
-            snr_idx,
+            point,
             start..end,
             interval,
             parallelism,
@@ -593,24 +576,26 @@ pub struct SnrPointRangeOutcome<C = ()> {
 /// ```
 /// use std::num::NonZeroUsize;
 /// use gf2_sim::parallel::{run_snr_point_range, FrameOutcome};
+/// use gf2_sim::EsN0Db;
 /// use rand::Rng;
 ///
 /// let sim = |_g: usize, ctx: &mut gf2_sim::parallel::WorkerCtx, _s: &mut ()| {
 ///     let x: u64 = ctx.rng_mut().random();
 ///     FrameOutcome { errored: x & 1 == 1, iterations: 1, info_bits: 8, bit_errors: x & 1, extra: () }
 /// };
+/// let point = EsN0Db(2.0).into();
 /// // Whole range in one dispatch.
-/// let whole = run_snr_point_range(5, 0, 0..40, NonZeroUsize::new(4).unwrap(), || (), sim);
+/// let whole = run_snr_point_range(5, point, 0..40, NonZeroUsize::new(4).unwrap(), || (), sim);
 /// // Same range split into two chunks, summed.
-/// let a = run_snr_point_range(5, 0, 0..17, NonZeroUsize::new(4).unwrap(), || (), sim);
-/// let b = run_snr_point_range(5, 0, 17..40, NonZeroUsize::new(4).unwrap(), || (), sim);
+/// let a = run_snr_point_range(5, point, 0..17, NonZeroUsize::new(4).unwrap(), || (), sim);
+/// let b = run_snr_point_range(5, point, 17..40, NonZeroUsize::new(4).unwrap(), || (), sim);
 /// let mut summed = a.counters;
 /// summed = gf2_sim::parallel::WorkerCounters::reduce_in_worker_order(&[summed, b.counters]);
 /// assert_eq!(whole.counters, summed);
 /// ```
 pub fn run_snr_point_range<S, C, M, F>(
     seed: u64,
-    snr_idx: usize,
+    point: PointId<EsN0Db>,
     frames: std::ops::Range<usize>,
     parallelism: NonZeroUsize,
     make_state: M,
@@ -623,7 +608,7 @@ where
 {
     try_run_snr_point_range(
         seed,
-        snr_idx,
+        point,
         frames,
         parallelism,
         make_state,
@@ -634,7 +619,7 @@ where
 
 pub(crate) fn try_run_snr_point_range<S, C, M, F, E>(
     seed: u64,
-    snr_idx: usize,
+    point: PointId<EsN0Db>,
     frames: std::ops::Range<usize>,
     parallelism: NonZeroUsize,
     make_state: M,
@@ -649,7 +634,7 @@ where
     let interval = frames.len().max(1);
     let run = try_run_intervals(
         seed,
-        snr_idx,
+        point,
         frames,
         interval,
         parallelism,
@@ -672,7 +657,7 @@ struct IntervalRun<C> {
 /// `interval`-frame slice separately, reduced in `worker_idx` order.
 fn try_run_intervals<S, C, M, F, E>(
     seed: u64,
-    snr_idx: usize,
+    point: PointId<EsN0Db>,
     frames: std::ops::Range<usize>,
     interval: usize,
     parallelism: NonZeroUsize,
@@ -697,9 +682,9 @@ where
             if indices.peek().is_none() {
                 return Ok((Vec::new(), 0));
             }
-            // Logical worker 0: the seek is keyed on the global frame index;
-            // the physical `worker_idx` only selects which frames run here.
-            let mut ctx = WorkerCtx::new(seed, snr_idx, 0);
+            // The seek is keyed on the global frame index; `worker_idx` only
+            // selects which frames run here.
+            let mut ctx = WorkerCtx::new(seed, point);
             let mut state = make_state();
             let mut tallies = vec![WorkerCounters::<C>::default(); intervals];
 
@@ -736,7 +721,7 @@ where
 /// [`run_snr_point`] for per-frame kernels without per-worker mutable state.
 pub fn run_snr_point_stateless<C, F>(
     seed: u64,
-    snr_idx: usize,
+    point: PointId<EsN0Db>,
     stop: StopRule,
     parallelism: NonZeroUsize,
     sim_frame: &F,
@@ -747,7 +732,7 @@ where
 {
     run_snr_point(
         seed,
-        snr_idx,
+        point,
         stop,
         parallelism,
         || (),
@@ -760,30 +745,38 @@ mod tests {
     use super::*;
     use rand::Rng;
 
-    #[test]
-    fn test_worker_offset_verbatim_formula() {
-        assert_eq!(worker_offset(0, 0, 0, 0), 0);
-        assert_eq!(worker_offset(0, 0, 0, 1), FRAME_STRIDE);
-        assert_eq!(worker_offset(0, 0, 1, 0), WORKER_STRIDE);
-        assert_eq!(worker_offset(0, 1, 0, 0), SNR_STRIDE);
-        assert_eq!(
-            worker_offset(0, 3, 2, 7),
-            3 * SNR_STRIDE + 2 * WORKER_STRIDE + 7 * FRAME_STRIDE
-        );
-    }
+    const POINT: EsN0Db = EsN0Db(2.5);
 
     #[test]
-    fn test_worker_offset_seed_does_not_affect_offset() {
-        assert_eq!(worker_offset(1, 2, 3, 4), worker_offset(999, 2, 3, 4));
-    }
-
-    #[test]
-    fn test_strides_are_power_of_two_and_ordered() {
+    fn test_frame_word_pos_strides_frames() {
         assert_eq!(FRAME_STRIDE, 1 << 20);
-        assert_eq!(WORKER_STRIDE, 1 << 40);
-        assert_eq!(SNR_STRIDE, 1 << 56);
-        const _: () = assert!(FRAME_STRIDE < WORKER_STRIDE);
-        const _: () = assert!(WORKER_STRIDE < SNR_STRIDE);
+        for (frame, position) in [(0, 0), (1, 1 << 20), (65, 65 << 20), (1 << 44, 1 << 64)] {
+            assert_eq!(frame_word_pos(frame), position);
+        }
+    }
+
+    #[test]
+    fn test_host_frame_index_wraps_at_two_to_the_48() {
+        let word = |frame| {
+            let mut ctx = WorkerCtx::new(7, POINT.into());
+            ctx.reseek_to_frame(frame);
+            ctx.rng_mut().random::<u64>()
+        };
+        assert_eq!(word((1 << 48) + 3), word(3));
+        assert_ne!(word((1 << 48) - 1), word(3));
+    }
+
+    #[test]
+    fn test_point_key_layout() {
+        let mut expected = [0; 32];
+        expected[..8].copy_from_slice(&0x0123_4567_89AB_CDEF_u64.to_le_bytes());
+        expected[8..16].copy_from_slice(&2.5_f64.to_bits().to_le_bytes());
+        expected[24..].copy_from_slice(b"gf2es-01");
+        let key = |seed, db| point_key(seed, EsN0Db(db).into()).to_bytes();
+        assert_eq!(key(0x0123_4567_89AB_CDEF, 2.5), expected);
+        assert_ne!(key(1, 2.5), key(2, 2.5));
+        assert_ne!(key(1, 2.5), key(1, 2.5_f64.next_up()));
+        assert_eq!(key(1, -0.0), key(1, 0.0));
     }
 
     #[test]
@@ -839,8 +832,8 @@ mod tests {
 
     #[test]
     fn test_worker_ctx_reseek_is_deterministic() {
-        let mut a = WorkerCtx::new(123, 1, 0);
-        let mut b = WorkerCtx::new(123, 1, 0);
+        let mut a = WorkerCtx::new(123, POINT.into());
+        let mut b = WorkerCtx::new(123, POINT.into());
         a.reseek_to_frame(5);
         b.reseek_to_frame(5);
         for _ in 0..16 {
@@ -852,7 +845,7 @@ mod tests {
 
     #[test]
     fn test_distinct_frames_use_distinct_streams() {
-        let mut ctx = WorkerCtx::new(7, 0, 0);
+        let mut ctx = WorkerCtx::new(7, POINT.into());
         ctx.reseek_to_frame(0);
         let f0: u64 = ctx.rng_mut().random();
         ctx.reseek_to_frame(1);
@@ -876,8 +869,20 @@ mod tests {
         };
 
         let stop = StopRule::frames(40);
-        let one = run_snr_point_stateless(0xABCD, 2, stop, NonZeroUsize::new(1).unwrap(), &sim);
-        let two = run_snr_point_stateless(0xABCD, 2, stop, NonZeroUsize::new(2).unwrap(), &sim);
+        let one = run_snr_point_stateless(
+            0xABCD,
+            POINT.into(),
+            stop,
+            NonZeroUsize::new(1).unwrap(),
+            &sim,
+        );
+        let two = run_snr_point_stateless(
+            0xABCD,
+            POINT.into(),
+            stop,
+            NonZeroUsize::new(2).unwrap(),
+            &sim,
+        );
         assert_eq!(one, two);
         assert_eq!(one.frames, 40);
     }
@@ -966,7 +971,7 @@ mod tests {
         let factory_calls = AtomicUsize::new(0);
         let counters = run_snr_point(
             1,
-            0,
+            POINT.into(),
             StopRule::frames(20),
             NonZeroUsize::new(4).unwrap(),
             || {
@@ -1008,7 +1013,7 @@ mod tests {
     fn sequential_stop_reference(seed: u64, stop: StopRule) -> WorkerCounters<u64> {
         let interval = stop.check_interval(0) as u64;
         let mut total = WorkerCounters::default();
-        let mut ctx = WorkerCtx::new(seed, 0, 0);
+        let mut ctx = WorkerCtx::new(seed, POINT.into());
         loop {
             let at_boundary = total.frames % interval == 0 || total.frames >= stop.max_frames;
             if at_boundary && stop.is_met(&total) {
@@ -1035,7 +1040,7 @@ mod tests {
             for workers in 1..=4 {
                 let observed = run_snr_point(
                     31,
-                    0,
+                    POINT.into(),
                     stop,
                     NonZeroUsize::new(workers).unwrap(),
                     || (),
@@ -1061,7 +1066,7 @@ mod tests {
             for workers in 1..=4 {
                 let observed = run_snr_point(
                     5,
-                    0,
+                    POINT.into(),
                     stop,
                     NonZeroUsize::new(workers).unwrap(),
                     || (),
@@ -1093,7 +1098,7 @@ mod tests {
             };
             let reference = run_snr_point(
                 3,
-                0,
+                POINT.into(),
                 StopRule::frames(65),
                 NonZeroUsize::new(2).unwrap(),
                 || (),
@@ -1102,7 +1107,7 @@ mod tests {
             for workers in 1..=4 {
                 let observed = run_until(
                     3,
-                    0,
+                    POINT.into(),
                     stop,
                     65,
                     NonZeroUsize::new(workers).unwrap(),
@@ -1122,7 +1127,7 @@ mod tests {
         let stop = StopRule::frames(65);
         let whole = run_snr_point_range(
             9,
-            0,
+            POINT.into(),
             0..65,
             NonZeroUsize::new(3).unwrap(),
             || (),
@@ -1130,7 +1135,7 @@ mod tests {
         );
         let observed = run_snr_point(
             9,
-            0,
+            POINT.into(),
             stop,
             NonZeroUsize::new(3).unwrap(),
             || (),
@@ -1177,7 +1182,7 @@ mod tests {
             DecoderConfig::new(DecoderAlgorithm::SumProduct, true),
             DemapMethod::ExactLogMap,
         );
-        let mut ctx = WorkerCtx::new(1, 0, 0);
+        let mut ctx = WorkerCtx::new(1, POINT.into());
         ctx.reseek_to_frame(0);
         let start = ctx.current_word_pos();
         let _ = sim.simulate_frame(0, &mut ctx);

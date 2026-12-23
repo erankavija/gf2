@@ -3,13 +3,21 @@
 
 #![allow(dead_code)] // each test binary uses a subset of these helpers.
 
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
+use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
+use gf2_coding::modem::DemapMethod;
+use gf2_coding::CodeRate;
 use gf2_sim::error::{FatalError, RecoverableError, StageError};
-use gf2_sim::executor::SnrPointResult;
+use gf2_sim::executor::{SimulationResults, SnrPointResult};
 use gf2_sim::parallel::WorkerCounters;
+use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::stage::{BatchSize, ExecutionClass, Stage};
+use gf2_sim::{EsN0Db, Pipeline};
 
 /// Asserts `frames`, `errors`, `total_iterations` and the bit patterns of
 /// `fer` and `mean_iters` equal between `actual` and `baseline`. BER is not
@@ -65,6 +73,64 @@ pub fn snr_point_to_counters(p: &SnrPointResult) -> WorkerCounters {
         total_bit_errors: p.total_bit_errors,
         extra: (),
     }
+}
+
+/// A DVB-T2 1/2 16-QAM sweep of four frames per point for Es/N0 values below
+/// the waterfall, where every frame has bit errors. The graph's channel stage
+/// is at `points[0]`.
+pub fn dvb_t2_waterfall_sweep(
+    points: &[EsN0Db],
+    gpu: bool,
+    checkpoint_dir: Option<PathBuf>,
+) -> Pipeline {
+    Pipeline::dvb_t2()
+        .modcod(Modcod::Normal {
+            rate: CodeRate::Rate1_2,
+            modulation: DvbT2Modulation::Qam16,
+        })
+        .decoder(DecoderConfig::new(DecoderAlgorithm::MinSum, true))
+        .demap(DemapMethod::MaxLog)
+        .channel(Channel::awgn(points[0]))
+        .es_n0_points_db(points)
+        .target_errors(0)
+        .max_frames(4)
+        .seed(42)
+        .parallelism(NonZeroUsize::new(2).unwrap())
+        .checkpoint_dir(checkpoint_dir)
+        .with_gpu(gpu)
+        .build()
+        .expect("in-scope MODCOD builds")
+}
+
+/// Asserts that every counter of the point `p` is the same in a sweep of `p`
+/// alone, in sweeps that list `q` or `r` before it, and in one that lists `q`
+/// after it. `p` needs bit errors, without which equal counts prove nothing.
+/// Returns the point's result.
+///
+/// # Panics
+///
+/// Panics if a counter differs or the point has no bit error.
+#[track_caller]
+pub fn assert_point_independent_of_list(
+    label: &str,
+    [p, q, r]: [EsN0Db; 3],
+    run: impl Fn(&[EsN0Db]) -> SimulationResults,
+) -> SnrPointResult {
+    let at_p = |points: &[EsN0Db]| {
+        let results = run(points);
+        assert_eq!(results.per_point.len(), points.len(), "{label}: {points:?}");
+        *results
+            .per_point
+            .iter()
+            .find(|point| point.es_n0_db == p)
+            .unwrap()
+    };
+    let alone = at_p(&[p]);
+    assert!(alone.total_bit_errors > 0, "{label}: no bit errors at {p}");
+    for points in [&[p][..], &[p, q], &[q, p], &[r, p], &[r, q, p]] {
+        assert_eq!(at_p(points), alone, "{label}: {p} dB in {points:?}");
+    }
+    alone
 }
 
 /// Asserts `frames`, `errors` and the `fer` bit pattern equal between a

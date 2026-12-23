@@ -8,10 +8,11 @@
 //!
 //! # Determinism
 //!
-//! Each global frame `g`'s randomness is keyed on `g` alone, via the
-//! within-SNR seek [`worker_offset`](crate::parallel::worker_offset)`(seed,
-//! snr_idx, 0, g)`, so the per-frame outcome is independent of which physical
-//! worker, or how many, processed it, and the hybrid path is run-to-run
+//! Global frame `g` of a point draws from the stream of
+//! [`point_key`](crate::parallel::point_key) at
+//! [`frame_word_pos`](crate::parallel::frame_word_pos)`(g)`, so its outcome is
+//! independent of the other points of the sweep and of which physical worker,
+//! or how many, processed it, and the hybrid path is run-to-run
 //! byte-identical at a fixed seed. Per-worker counters are reduced in
 //! `worker_idx` order via
 //! [`WorkerCounters::reduce_in_worker_order`](crate::WorkerCounters::reduce_in_worker_order).
@@ -385,7 +386,7 @@ impl Scheduler {
                     run_uncheckpointed_point(config, |frames| {
                         try_run_snr_point_range(
                             config.seed,
-                            snr_idx,
+                            es_n0_db.into(),
                             frames,
                             config.parallelism,
                             || point.worker_scratch(),
@@ -437,7 +438,7 @@ impl Scheduler {
             run_uncheckpointed_point(config, |frames| {
                 Ok(run_snr_point_range(
                     self.seed,
-                    snr_idx,
+                    es_n0_db.into(),
                     frames,
                     self.parallelism,
                     || template.clone(),

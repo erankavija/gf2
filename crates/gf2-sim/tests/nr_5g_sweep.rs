@@ -88,9 +88,9 @@ impl Stage<LlrBatch, HardDecisionBatch> for ObservedDecode {
     }
 }
 
-fn direct_point(point: usize, db: EsN0Db) -> SnrPointResult {
+fn direct_point(db: EsN0Db) -> SnrPointResult {
     let k = max_payload_for_lifting(2, Z);
-    let mut ctx = WorkerCtx::new(SEED, point, 0);
+    let mut ctx = WorkerCtx::new(SEED, db.into());
     let mut counters = WorkerCounters::default();
     for frame in 0..FRAMES {
         ctx.reseek_to_frame(frame as usize);
@@ -137,11 +137,7 @@ fn nr_sweep_matches_direct_frames_and_resumes_at_a_heartbeat() {
     let reference = pipeline(EsN0Db(0.0), 1, None)
         .run()
         .expect("NR preset sweep");
-    let expected = POINTS
-        .into_iter()
-        .enumerate()
-        .map(|(i, db)| direct_point(i, db))
-        .collect::<Vec<_>>();
+    let expected = POINTS.map(direct_point);
     assert_eq!(reference.per_point, expected);
     assert!(expected[0].total_bit_errors > 0);
     assert_eq!(expected[1].total_bit_errors, 0);

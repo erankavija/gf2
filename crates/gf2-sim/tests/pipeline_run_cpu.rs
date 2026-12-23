@@ -64,7 +64,7 @@ fn pipeline_run_cpu_matches_run_snr_point_ssot() {
     );
     let direct = run_snr_point(
         SEED,
-        0,
+        ES_N0.into(),
         StopRule::frames(frames),
         NonZeroUsize::new(4).unwrap(),
         || template.clone(),
@@ -96,7 +96,7 @@ fn scheduler_run_matches_run_snr_point_ssot() {
     );
     let direct = run_snr_point(
         SEED,
-        0,
+        ES_N0.into(),
         StopRule::frames(frames),
         NonZeroUsize::new(4).unwrap(),
         || template.clone(),

@@ -22,7 +22,7 @@ use crate::executor::{RunPlan, Scheduler};
 use crate::frame_sim::DvbT2BicmFrameSim;
 use crate::pipeline::Pipeline;
 use crate::snr_checkpoint::{
-    pipeline_hash_for_route, run_snr_point_checkpointed, CheckpointReader, CheckpointV3,
+    pipeline_hash_for_route, run_snr_point_checkpointed, CheckpointReader, CheckpointV4,
     CheckpointWriter, CheckpointedRun, SweepError,
 };
 
@@ -235,9 +235,8 @@ impl Scheduler {
     /// and are skipped; a partial point resumes — on the hybrid path by
     /// restoring each worker's
     /// strided-partition progress from `worker_states[].frames_in_worker`
-    /// (worker `w` of `W` continues at global frame `w + frames_in_worker·W`;
-    /// `rng_word_pos` is never read back). The
-    /// resumed aggregate is byte-identical to an uninterrupted run at the same
+    /// (worker `w` of `W` continues at global frame `w + frames_in_worker·W`).
+    /// The resumed aggregate is byte-identical to an uninterrupted run at the same
     /// seed and worker count because every frame's outcome is a pure function
     /// of its global frame index.
     ///
@@ -407,7 +406,7 @@ impl Scheduler {
         es_n0_db: EsN0Db,
         writer: &CheckpointWriter,
         expected_hash: &str,
-        resume: Option<CheckpointV3>,
+        resume: Option<CheckpointV4>,
         frame_observer: &(dyn Fn(usize, usize) + Sync),
     ) -> Result<CheckpointedRun, SweepError> {
         #[cfg(feature = "hip")]
@@ -523,7 +522,7 @@ mod hybrid_checkpoint {
         /// After every round, any unhandled worker error is returned. Otherwise
         /// [`drain_for_checkpoint`](Scheduler::drain_for_checkpoint) runs,
         /// the counters and per-worker `frames_in_worker` are
-        /// latched **after** the drain, and the v3 checkpoint is written
+        /// latched **after** the drain, and the checkpoint is written
         /// atomically.
         #[allow(clippy::too_many_arguments)]
         pub(super) fn run_point_hybrid_checkpointed(
@@ -535,7 +534,7 @@ mod hybrid_checkpoint {
             es_n0_db: EsN0Db,
             writer: &CheckpointWriter,
             expected_hash: &str,
-            resume: Option<CheckpointV3>,
+            resume: Option<CheckpointV4>,
             frame_observer: &(dyn Fn(usize, usize) + Sync),
         ) -> Result<CheckpointedRun, SweepError> {
             let num_workers = self.parallelism().get();
@@ -545,8 +544,6 @@ mod hybrid_checkpoint {
 
             // Resume restore: fold the saved counters and restore each
             // worker's strided-partition PROGRESS from `frames_in_worker`.
-            // `rng_word_pos` is NOT read back — per-frame RNG positions are
-            // re-derived from the global index.
             let mut total = WorkerCounters::default();
             let mut done: Vec<u64> = vec![0; num_workers];
             if let Some(ref ck) = resume {

@@ -141,8 +141,9 @@ and runs the Python suite through its `aff3ct-ldpc-gaps-python` step.
 (normalized min-sum, early termination) on all-zero codewords and writes a CSV
 of BLER and frames per second per Es/N0 point; `export_alist` writes the
 parity-check matrix of the same `--code` (`dvb-t2-r12` or `nr-bg1-r12`) in
-AList form for AFF3CT. Both share `ComparisonCode` and draw noise from
-`gf2_sim::testutil::AwgnLlrSource`:
+AList form for AFF3CT. Both share `ComparisonCode`. The noise of a frame is
+fixed by `--seed`, the point's Es/N0 and the frame index, on the random stream
+of a `gf2-sim` sweep point:
 
 ```sh
 cargo run -p aff3ct-ldpc-gaps --release \

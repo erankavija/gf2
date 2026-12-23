@@ -7,6 +7,10 @@ use aff3ct_ldpc_gaps::bler_sweep::slice_errors;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::Llr;
 use gf2_core::BitVec;
+use gf2_sim::EsN0Db;
+
+/// Noise standard deviation close to 1, so that some frames are in error.
+const ES_N0: EsN0Db = EsN0Db(-3.0);
 
 struct RecordingDecoder(Arc<Mutex<Vec<usize>>>);
 
@@ -55,15 +59,15 @@ fn sweep_passes_execution_workers_when_decoders_are_reused() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let mut decoder = RecordingDecoder(calls.clone());
     assert!(rayon::current_thread_index().is_none());
-    let expected_errors = slice_errors(&mut decoder, 42, 1.0, 5);
+    let expected_errors = slice_errors(&mut decoder, 42, ES_N0, 0..5);
 
     for width in [1, 2, 4] {
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(width)
             .build()
             .unwrap();
-        pool.install(|| assert_eq!(slice_errors(&mut decoder, 42, 1.0, 5), expected_errors));
+        pool.install(|| assert_eq!(slice_errors(&mut decoder, 42, ES_N0, 0..5), expected_errors));
     }
-    assert_eq!(slice_errors(&mut decoder, 42, 1.0, 5), expected_errors);
+    assert_eq!(slice_errors(&mut decoder, 42, ES_N0, 0..5), expected_errors);
     assert_eq!(*calls.lock().unwrap(), [1, 1, 2, 4, 1]);
 }

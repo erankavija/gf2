@@ -415,6 +415,8 @@ fn nr_chain_is_worker_and_route_invariant() {
 /// sweep on the conservative selectors at one worker.
 fn assert_sweep_invariant(target: BatchRoute) {
     const FRAMES: usize = 4;
+    /// Some of the first [`FRAMES`] frames fail and some decode.
+    const SWEEP_SEED: u64 = 0xC0DE_F00D;
     let (rate, modulation, es_n0_db) = (CodeRate::Rate1_2, DvbT2Modulation::Qam16, 6.4_f32);
     let config = DecoderConfig::new(DecoderAlgorithm::NormalizedMinSum(0.75), true);
 
@@ -432,7 +434,7 @@ fn assert_sweep_invariant(target: BatchRoute) {
             DemapMethod::ExactLogMap,
             es_n0_db,
             es_n0_db_to_n0(gf2_sim::EsN0Db(f64::from(es_n0_db))),
-            SEED,
+            SWEEP_SEED,
             workers(count),
             |codec| {
                 assert_eq!(
@@ -448,7 +450,6 @@ fn assert_sweep_invariant(target: BatchRoute) {
         TopologyExecutor::run_dvb_t2_snr_point(
             &pipeline,
             &Scheduler::from_pipeline(&pipeline),
-            0,
             FRAMES,
         )
         .expect("the stage-driven sweep runs")

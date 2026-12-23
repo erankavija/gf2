@@ -3,30 +3,56 @@
 
 use gf2_coding::Llr;
 use gf2_core::BitVec;
+use rand::RngCore;
 
-/// Deterministic BPSK-AWGN channel LLRs from SplitMix64 and Box-Muller.
-///
-/// BPSK maps bit 0 to `+1` and bit 1 to `-1`. For received sample
-/// `r = 1 - 2b + sigma·z` with `z ~ N(0, 1)`, the channel LLR is
-/// `2·r/sigma²`, positive in favor of bit 0.
-pub struct AwgnLlrSource {
+/// The SplitMix64 generator, the default word source of [`AwgnLlrSource`].
+pub struct SplitMix64 {
     state: u64,
 }
 
-impl AwgnLlrSource {
-    /// Creates a source whose SplitMix64 stream starts at `seed`.
-    #[must_use]
-    pub fn new(seed: u64) -> Self {
-        Self { state: seed }
+impl RngCore for SplitMix64 {
+    fn next_u32(&mut self) -> u32 {
+        self.next_u64() as u32
     }
 
     fn next_u64(&mut self) -> u64 {
         gf2_core::rng::splitmix64(&mut self.state)
     }
 
+    fn fill_bytes(&mut self, dest: &mut [u8]) {
+        for chunk in dest.chunks_mut(8) {
+            chunk.copy_from_slice(&self.next_u64().to_le_bytes()[..chunk.len()]);
+        }
+    }
+}
+
+/// Deterministic BPSK-AWGN channel LLRs from the words of `R` and Box-Muller.
+///
+/// BPSK maps bit 0 to `+1` and bit 1 to `-1`. For received sample
+/// `r = 1 - 2b + sigma·z` with `z ~ N(0, 1)`, the channel LLR is
+/// `2·r/sigma²`, positive in favor of bit 0.
+pub struct AwgnLlrSource<R = SplitMix64> {
+    words: R,
+}
+
+impl AwgnLlrSource {
+    /// Creates a source whose SplitMix64 stream starts at `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self::from_rng(SplitMix64 { state: seed })
+    }
+}
+
+impl<R: RngCore> AwgnLlrSource<R> {
+    /// Creates a source that draws from `words` at its current position.
+    #[must_use]
+    pub fn from_rng(words: R) -> Self {
+        Self { words }
+    }
+
     /// Top 53 bits / 2^53 ∈ [0, 1).
     fn next_uniform(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 * (1.0 / 9007199254740992.0)
+        (self.words.next_u64() >> 11) as f64 * (1.0 / 9007199254740992.0)
     }
 
     /// One N(0, 1) draw via the Box-Muller cosine transform (two uniform
@@ -123,9 +149,9 @@ mod tests {
     fn test_splitmix64_reference_stream() {
         let mut src = AwgnLlrSource::new(0);
         // SplitMix64(seed = 0) reference outputs (`@/citation/Vigna2015`).
-        assert_eq!(src.next_u64(), 0xE220_A839_7B1D_CDAF);
-        assert_eq!(src.next_u64(), 0x6E78_9E6A_A1B9_65F4);
-        assert_eq!(src.next_u64(), 0x06C4_5D18_8009_454F);
+        assert_eq!(src.words.next_u64(), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(src.words.next_u64(), 0x6E78_9E6A_A1B9_65F4);
+        assert_eq!(src.words.next_u64(), 0x06C4_5D18_8009_454F);
     }
 
     #[test]

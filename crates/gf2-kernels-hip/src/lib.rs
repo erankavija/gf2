@@ -17,7 +17,7 @@ pub mod host;
 pub mod launch_chacha20_awgn;
 
 #[doc(inline)]
-pub use launch_chacha20_awgn::{chacha20_key_from_seed, AwgnStreamScratch, GpuChaChaAwgn};
+pub use launch_chacha20_awgn::{AwgnStreamScratch, GpuChaChaAwgn};
 
 pub mod launch_ldpc_bp;
 

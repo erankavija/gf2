@@ -270,10 +270,11 @@ Results do not depend on worker count or scheduling
 
 - Library reductions combine exact finite-field or integer values, so their
   order does not change the result.
-- In `gf2-sim`, each frame's ChaCha20 stream is seeked to
-  `worker_offset(seed, snr_idx, 0, g)` for global frame index `g`, so a
-  frame's noise and decode outcome are independent of the worker that runs
-  it, and per-worker counters reduce in worker-index order.
+- In `gf2-sim`, an SNR point has one ChaCha20 stream, whose key `point_key`
+  derives from the seed and the point's Es/N0. The global frame index `g`
+  draws from position `frame_word_pos(g)`. A frame's noise and decode outcome
+  are therefore independent of the worker that runs it and of the other points
+  of the sweep, and per-worker counters reduce in worker-index order.
 
 The `gf2-sim` [crate documentation](../../crates/gf2-sim/src/lib.rs) states
 which result columns are byte-identical across worker counts, across

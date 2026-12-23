@@ -1,8 +1,9 @@
 //! Slice and point logic of the LDPC BLER sweep: seeded all-zero-codeword
-//! frames from [`AwgnLlrSource`], decoded per slice through one
-//! [`BatchSoftDecoder`].
+//! frames, decoded per slice through one [`BatchSoftDecoder`]. The noise of a
+//! frame is fixed by the base seed, the Es/N0 of its point and its index.
 
 use std::num::NonZeroUsize;
+use std::ops::Range;
 
 use gf2_core::BitVec;
 use rayon::prelude::*;
@@ -11,7 +12,10 @@ use gf2_coding::ldpc::{DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDe
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome};
 use gf2_coding::{LdpcCode, Llr};
 
+use gf2_sim::channels::es_n0_db_to_sigma_f64;
+use gf2_sim::parallel::WorkerCtx;
 use gf2_sim::testutil::AwgnLlrSource;
+use gf2_sim::EsN0Db;
 
 /// Normalization factor of the min-sum decoder of the sweep.
 pub const NMS_SCALE: f32 = 0.75;
@@ -37,19 +41,33 @@ pub fn sweep_decoder(code: LdpcCode, max_iter: usize) -> Box<dyn BatchSoftDecode
     ))
 }
 
-/// Counts the frame errors among `frames` all-zero-codeword frames drawn from
-/// `AwgnLlrSource::new(seed)` at noise std `sigma` and decoded as one batch by
-/// `dec`. A frame error is a nonzero bit in the decoded message. Decode
+/// Counts the frame errors among the all-zero-codeword frames `frames` of the
+/// point at `es_n0_db`, decoded as one batch by `dec`. Frame `g` draws its
+/// noise from the [`WorkerCtx`] of `seed` and the point, seeked to `g`. A frame error is a nonzero bit in the decoded message. Decode
 /// concurrency is the active Rayon pool width, or one outside a Rayon worker.
 ///
 /// # Panics
 ///
-/// Panics if `frames` does not fit in `usize` or `dec` rejects frames of
+/// Panics if a frame index does not fit in `usize` or `dec` rejects frames of
 /// `frame_len` LLRs.
-pub fn slice_errors(dec: &mut dyn BatchSoftDecoder, seed: u64, sigma: f64, frames: u64) -> u64 {
+pub fn slice_errors(
+    dec: &mut dyn BatchSoftDecoder,
+    seed: u64,
+    es_n0_db: EsN0Db,
+    frames: Range<u64>,
+) -> u64 {
     let n = dec.frame_len();
-    let mut src = AwgnLlrSource::new(seed);
-    let llrs: Vec<Vec<Llr>> = (0..frames).map(|_| src.frame_all_zero(n, sigma)).collect();
+    let sigma = es_n0_db_to_sigma_f64(es_n0_db);
+    let mut ctx = WorkerCtx::new(seed, es_n0_db.into());
+    let llrs: Vec<Vec<Llr>> = frames
+        .map(|g| {
+            let g = usize::try_from(g).expect("frame index fits usize");
+            ctx.reseek_to_frame(g);
+            let llrs = AwgnLlrSource::from_rng(ctx.rng_mut()).frame_all_zero(n, sigma);
+            ctx.debug_assert_frame_budget(g);
+            llrs
+        })
+        .collect();
     let views: Vec<&[Llr]> = llrs.iter().map(Vec::as_slice).collect();
     let mut decoded = vec![BitVec::new(); views.len()];
     let mut outcomes = vec![DecodeOutcome::default(); views.len()];
@@ -67,15 +85,14 @@ pub fn slice_errors(dec: &mut dyn BatchSoftDecoder, seed: u64, sigma: f64, frame
 /// Decodes one Es/N0 point until `target_errors` frame errors or `max_frames`
 /// frames, whichever first, and returns `(frames, errors)`.
 ///
-/// Each [`SLICE_FRAMES`]-frame slice owns an [`AwgnLlrSource`] seeded from
-/// `point_seed` and the slice's first frame index, and one [`sweep_decoder`].
-/// Slices run on the rayon pool; the error budget is checked between waves of
+/// Each [`SLICE_FRAMES`]-frame slice runs [`slice_errors`] with its own
+/// [`sweep_decoder`]. Slices run on the rayon pool; the error budget is checked between waves of
 /// one slice per worker, so the counts for a fixed seed do not depend on the
 /// worker count unless the error target stops the point early.
 pub fn run_point(
     code: &LdpcCode,
-    point_seed: u64,
-    sigma: f64,
+    seed: u64,
+    es_n0_db: EsN0Db,
     max_frames: u64,
     target_errors: u64,
     max_iter: usize,
@@ -95,8 +112,7 @@ pub fn run_point(
             .map(|&slice_start| {
                 let slice_end = (slice_start + SLICE_FRAMES).min(wave_end);
                 let mut dec = sweep_decoder(code.clone(), max_iter);
-                let seed = point_seed ^ slice_start.wrapping_mul(0x9E37);
-                slice_errors(&mut *dec, seed, sigma, slice_end - slice_start)
+                slice_errors(&mut *dec, seed, es_n0_db, slice_start..slice_end)
             })
             .sum::<u64>();
         frames_done = wave_end;
