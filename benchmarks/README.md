@@ -316,9 +316,16 @@ use `bash benchmarks/run.sh --skip-fflas --skip-m4ri --skip-ntl --skip-bitpoly`.
 ./scripts/cargo-ci.sh
 rust_exe=$(cargo bench --locked -p gf2-core --bench fieldmatrix_gemm --no-run --message-format=json |
     python3 -c 'import json,sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "fieldmatrix_gemm"][-1])')
-dense_exe=$(cargo bench --locked -p gf2-core --bench fieldmatrix_dense --no-run --message-format=json |
-    python3 -c 'import json,sys; print([item["executable"] for item in map(json.loads, sys.stdin) if item.get("executable") and item["target"]["name"] == "fieldmatrix_dense"][-1])')
+dense_tree=$(mktemp -d -p "$(dirname "$GF2_RECT_STAGE")")
+git archive HEAD | tar -x -C "$dense_tree"
+tools=$(dirname "$(python3 dev/scripts/repository_files.py file d37_build.py)")
+PYTHONPATH="$tools" python3 -B -c 'import sys; from pathlib import Path; from d37_build import drop_test_support
+drop_test_support(Path(sys.argv[1]))' "$dense_tree"
+(cd "$dense_tree" && CARGO_TARGET_DIR="$dense_tree/target" python3 -B experiments/common/timed_build.py \
+    -p gf2-core --bench fieldmatrix_dense)
+dense_exe=$(find "$dense_tree/target/release/deps" -name 'fieldmatrix_dense-*' -type f -executable)
 bash benchmarks/stage-reference-window.sh "$GF2_RECT_STAGE" "$rust_exe" "$dense_exe"
+rm -rf "$dense_tree"
 image=$(cat "$GF2_RECT_STAGE/image-id.txt")
 GF2_REFERENCE_GEMM="$GF2_RECT_STAGE/fieldmatrix_gemm" \
 GF2_DENSE_SEED_PROBE="$GF2_RECT_STAGE/dense_seed" GF2_REFERENCE_IMAGE="$image" \
@@ -334,6 +341,12 @@ fast tier. Staging compiles the native drivers and the seed probe and
 copies the prime comparison configuration used to check staged grids.
 For a stage without that configuration, pass its complete pinned
 rectangle listing with `--rect-plan`.
+The dense driver is built from an extracted commit whose manifests
+`drop_test_support` edits, because the dev-dependencies of `gf2-core` give its
+benches `test-support`. [`timed_build.py`](../experiments/common/timed_build.py)
+records the resolved features beside the executable. Staging and every mode that
+times gf2 dense cells refuse a dense driver without a matching record, and a
+timed run prints the features. The rectangular driver keeps `test-support`.
 The unit suite checks filtering, output metadata and the native seed
 probe. The paired GEMM list prints a budget per entry point.
 Qualification reports zero failed rows when the seeded inputs and every

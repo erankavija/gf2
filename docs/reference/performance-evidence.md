@@ -85,7 +85,7 @@ crates of each timed executable carry it, as Cargo resolves them.
 | [Binary polynomial gcd and irreducibility](../../benchmarks/README.md#running) | `-p bitpoly-ntl --bin bitpoly-ntl` | none |
 | [Square GF(2) products](../../benchmarks/README.md#square-bitmatrix-product-on-k-workers) | `-p gf2-core --features parallel --bench fieldmatrix_gemm` | `gf2-core`, `gf2-kernels-simd` |
 | [Rectangular products](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_gemm` | `gf2-core`, `gf2-kernels-simd` |
-| [Dense operations of the reference window](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_dense` | `gf2-core`, `gf2-kernels-simd` |
+| [Dense operations of the reference window](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_dense` in a tree edited by `drop_test_support` | none |
 | [Sparse RREF](../../benchmarks/sparse-rref.py) | `-p gf2-coding --features bench-csv --example sparse_smoke_emit_expected` | `gf2-coding`, `gf2-core`, `gf2-kernels-simd` |
 | [GF(2) characteristic and minimal polynomials](../../experiments/binpoly-compare/README.md) | `-p binpoly-compare --bin binpoly-compare` | none |
 | [Polynomial factorization](polynomial-factorization.md) | `-p poly-factor-compare --bin poly-factor-compare` | none |
