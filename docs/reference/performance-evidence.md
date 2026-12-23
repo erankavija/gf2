@@ -13,6 +13,8 @@ takes the result mode from its command line, `--window` or the `window`
 subcommand, and labels any other run an indication. Each entry's **Output**
 line states what its harness prints and where it writes.
 Each harness's README states its timing method and statistic.
+[Timed gf2 executables](#timed-gf2-executables) states which of them carry
+`test-support`.
 The LDPC, encoder, cutover and permanent wrappers select up to four cores
 of one shared L3 group for indications. `GF2_INDICATION_CPUS`
 overrides that list within the current affinity. `CUTOVER_CORES` takes
@@ -58,6 +60,35 @@ The core-set budget includes each reference at one worker and at the size
 of the CPU set. The client and native library options are defined by the
 [client build script](../../experiments/gfpn-compare/ext/build.sh) and
 [reference staging script](../../experiments/gfpn-compare/ext/stage-references.sh).
+
+<a id="timed-gf2-executables"></a>
+
+## Timed gf2 executables
+
+The `test-support` feature of a gf2 crate adds observation stores and route
+overrides for tests. A bench or example inside a library crate carries it
+through the crate's dev-dependency on itself. The table states which gf2
+crates of each timed executable carry it, as Cargo resolves them.
+`experiments/common/test_timed_features.py` compares every row with Cargo.
+
+| Comparison | Timed gf2 executable | Crates with `test-support` |
+|---|---|---|
+| [LDPC decoding](#ldpc-decode-aff3ct) | `-p aff3ct-ldpc-gaps --bin gf2-fast-bench` | `gf2-sim` |
+| [BCH encoding](#integrated-bch-encode) | `--manifest-path experiments/encode-compare/external/Cargo.toml --bin encode-compare` | none |
+| [BCH encoding, cutover](#integrated-bch-encode) | `-p gf2-coding --example bch_cutover` in a tree edited by `drop_test_support` | none |
+| [NR LDPC encoding](#nr-ldpc-encode) | `--manifest-path experiments/encode-compare/external/Cargo.toml --bin encode-compare` | none |
+| [Binary polynomial multiplication](#gf2x-long-product) | `--manifest-path experiments/clmul-compare/external/Cargo.toml --bin clmul-compare` | none |
+| [GF($2^8$) region and matrix products](#gf256-region) | `-p gf256-baselines --bin gf256-baselines` | none |
+| [$\mathrm{GF}(p^n)$ matrix operations](#gfpn-matrix-operations) | `-p gfpn-compare --bin gfpn-gf2-arm` | none |
+| [$\mathrm{GF}(p^n)$ scaling curves](../../experiments/gfpn-compare/README.md) | `-p gfpn-compare --example scaling-cell` | none |
+| [Batched $\mathbb{F}_3$ permanent](#f3-permanent-batched-avx2) | `-p permanent-benchmarks --features simd,test-support --bench batched_f3_permanent` | `gf2-algebra` |
+| [Binary polynomial gcd and irreducibility](../../benchmarks/README.md#running) | `-p bitpoly-ntl --bin bitpoly-ntl` | none |
+| [Square GF(2) products](../../benchmarks/README.md#square-bitmatrix-product-on-k-workers) | `-p gf2-core --features parallel --bench fieldmatrix_gemm` | `gf2-core`, `gf2-kernels-simd` |
+| [Rectangular products](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_gemm` | `gf2-core`, `gf2-kernels-simd` |
+| [Dense operations of the reference window](../../benchmarks/README.md#staging-and-verification) | `-p gf2-core --bench fieldmatrix_dense` | `gf2-core`, `gf2-kernels-simd` |
+| [Sparse RREF](../../benchmarks/sparse-rref.py) | `-p gf2-coding --features bench-csv --example sparse_smoke_emit_expected` | `gf2-coding`, `gf2-core`, `gf2-kernels-simd` |
+| [GF(2) characteristic and minimal polynomials](../../experiments/binpoly-compare/README.md) | `-p binpoly-compare --bin binpoly-compare` | none |
+| [Polynomial factorization](polynomial-factorization.md) | `-p poly-factor-compare --bin poly-factor-compare` | none |
 
 ## Comparisons
 
