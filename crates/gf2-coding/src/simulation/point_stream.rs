@@ -1,21 +1,27 @@
 //! The identity of an SNR point and the random streams of its frames.
 
-use crate::EbN0Db;
+use crate::{EbN0Db, EsN0Db};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
 
-/// Names the derivation in [`PointStream::frame_rng`]. A change to the
-/// derivation changes the tag, which also invalidates stored checkpoints. A
-/// result CSV records the seed and not the tag, so such a change must also
-/// make existing CSV files unacceptable, for example by a new header.
-pub(super) const STREAM_SCHEME: [u8; 8] = *b"gf2pt-01";
+/// The derivation of [`PointStream::frame_rng`]. Its tag also invalidates
+/// stored checkpoints. A result CSV records the seed and not the tag, so a
+/// changed derivation must also make existing CSV files unacceptable, for
+/// example by a new header.
+pub(super) const STREAM_SCHEME: StreamScheme = StreamScheme::new(*b"gf2pt-01");
 
-/// Identity of an SNR point: its Eb/N0 value in dB in a canonical exact form.
+/// Identity of an SNR point: its value in dB in a canonical exact form.
+///
+/// `Db` is the unit of the value, [`EbN0Db`] or [`EsN0Db`]. Identities of
+/// different units are different types and do not compare.
 ///
 /// The form is the IEEE 754 binary64 bit pattern of the value, with -0 stored
 /// as +0 and every NaN as one NaN. Two points are equal exactly when their
 /// `f64` values are: 1.3 and 1.30 parse to one value, and nothing is rounded.
-/// [`EbN0Db`] prints the shortest decimal that parses back to its value, so
+/// Both units print the shortest decimal that parses back to its value, so
 /// the identity survives a CSV file.
 ///
 /// ```
@@ -26,18 +32,16 @@ pub(super) const STREAM_SCHEME: [u8; 8] = *b"gf2pt-01";
 /// assert_eq!(id("-0"), id("0"));
 /// assert_ne!(id("1.3000000000000003"), id("1.3"));
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PointId(u64);
+///
+/// ```compile_fail,E0308
+/// use gf2_coding::{simulation::PointId, EbN0Db, EsN0Db};
+///
+/// assert_ne!(PointId::from(EbN0Db(1.3)), PointId::from(EsN0Db(1.3)));
+/// ```
+pub struct PointId<Db>(u64, PhantomData<fn() -> Db>);
 
-impl PointId {
-    /// The canonical bit pattern.
-    pub fn to_bits(self) -> u64 {
-        self.0
-    }
-}
-
-impl From<EbN0Db> for PointId {
-    fn from(EbN0Db(db): EbN0Db) -> Self {
+impl<Db> PointId<Db> {
+    fn canonical(db: f64) -> Self {
         let canonical = if db.is_nan() {
             f64::NAN
         } else if db == 0.0 {
@@ -45,7 +49,98 @@ impl From<EbN0Db> for PointId {
         } else {
             db
         };
-        Self(canonical.to_bits())
+        Self(canonical.to_bits(), PhantomData)
+    }
+
+    /// The canonical bit pattern.
+    pub fn to_bits(self) -> u64 {
+        self.0
+    }
+}
+
+impl From<EbN0Db> for PointId<EbN0Db> {
+    fn from(EbN0Db(db): EbN0Db) -> Self {
+        Self::canonical(db)
+    }
+}
+
+impl From<EsN0Db> for PointId<EsN0Db> {
+    fn from(EsN0Db(db): EsN0Db) -> Self {
+        Self::canonical(db)
+    }
+}
+
+// Derived impls would require the same traits of the unit, and `EbN0Db` and
+// `EsN0Db` are neither `Eq` nor `Hash`.
+impl<Db> Clone for PointId<Db> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Db> Copy for PointId<Db> {}
+
+impl<Db> PartialEq for PointId<Db> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<Db> Eq for PointId<Db> {}
+
+impl<Db> Hash for PointId<Db> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl<Db> fmt::Debug for PointId<Db> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PointId")
+            .field(&f64::from_bits(self.0))
+            .finish()
+    }
+}
+
+/// Names one derivation of random streams, so that the streams of two
+/// derivations have distinct [`StreamKey`]s at equal seeds and points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamScheme([u8; 8]);
+
+impl StreamScheme {
+    /// The scheme with the given tag. A changed derivation takes a new tag.
+    pub const fn new(tag: [u8; 8]) -> Self {
+        Self(tag)
+    }
+
+    /// The tag.
+    pub const fn to_bytes(self) -> [u8; 8] {
+        self.0
+    }
+}
+
+/// The 32-byte generator key of one random stream of an SNR point.
+///
+/// The key is the base seed, the bits of the [`PointId`], an index and the
+/// tag of the [`StreamScheme`], eight little-endian bytes each. The layout is
+/// injective: two keys are equal only if all four parts are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamKey([u8; 32]);
+
+impl StreamKey {
+    /// The key of stream `index` of `point` under the base seed `seed`.
+    pub fn new<Db>(scheme: StreamScheme, seed: u64, point: PointId<Db>, index: u64) -> Self {
+        let mut key = [0; 32];
+        key[..8].copy_from_slice(&seed.to_le_bytes());
+        key[8..16].copy_from_slice(&point.0.to_le_bytes());
+        key[16..24].copy_from_slice(&index.to_le_bytes());
+        key[24..].copy_from_slice(&scheme.0);
+        Self(key)
+    }
+
+    /// The key bytes, the seed of a ChaCha generator.
+    pub const fn to_bytes(self) -> [u8; 32] {
+        self.0
     }
 }
 
@@ -58,7 +153,7 @@ impl From<EbN0Db> for PointId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PointStream {
     seed: u64,
-    point: PointId,
+    point: PointId<EbN0Db>,
 }
 
 impl PointStream {
@@ -73,16 +168,11 @@ impl PointStream {
     /// The generator of frame `frame`, which supplies its message bits and
     /// then its channel noise.
     ///
-    /// The 32-byte key of the generator is the base seed, the bits of the
-    /// [`PointId`], the frame index and a constant scheme tag, eight
-    /// little-endian bytes each. Distinct frames thus have distinct keys.
+    /// The seed of the generator is the [`StreamKey`] of the frame index under
+    /// a constant scheme. Distinct frames thus have distinct keys.
     pub fn frame_rng(&self, frame: usize) -> StdRng {
-        let mut key = [0; 32];
-        key[..8].copy_from_slice(&self.seed.to_le_bytes());
-        key[8..16].copy_from_slice(&self.point.0.to_le_bytes());
-        key[16..24].copy_from_slice(&(frame as u64).to_le_bytes());
-        key[24..].copy_from_slice(&STREAM_SCHEME);
-        StdRng::from_seed(key)
+        let key = StreamKey::new(STREAM_SCHEME, self.seed, self.point, frame as u64);
+        StdRng::from_seed(key.to_bytes())
     }
 }
 
@@ -91,7 +181,7 @@ mod tests {
     use super::*;
     use rand::Rng;
 
-    fn id(db: f64) -> PointId {
+    fn id(db: f64) -> PointId<EbN0Db> {
         EbN0Db(db).into()
     }
 
@@ -103,6 +193,7 @@ mod tests {
             let printed = EbN0Db(db).to_string();
             assert_eq!(id(printed.parse().unwrap()), id(db), "{printed}");
             assert_ne!(id(db), id(-db - 1.0));
+            assert_eq!(PointId::from(EsN0Db(db)).to_bits(), id(db).to_bits());
             if db.is_finite() {
                 assert_ne!(id(db), id(db.next_up()));
             }

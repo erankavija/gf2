@@ -24,7 +24,7 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 
 mod point_stream;
-pub use point_stream::{PointId, PointStream};
+pub use point_stream::{PointId, PointStream, StreamKey, StreamScheme};
 
 /// Serializes every JSONL append (progress and `point_complete`) across
 /// parallel simulation workers.
@@ -154,7 +154,7 @@ impl SnrCheckpoint {
 #[cfg(feature = "sim-observability")]
 fn compute_config_hash(config: &SimulationConfig, seed: u64) -> String {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(&point_stream::STREAM_SCHEME);
+    hasher.update(&point_stream::STREAM_SCHEME.to_bytes());
     hasher.update(&(config.eb_n0_points_db.len() as u64).to_le_bytes());
     for &db in &config.eb_n0_points_db {
         hasher.update(&PointId::from(db).to_bits().to_le_bytes());
@@ -626,7 +626,7 @@ impl SimulationConfig {
     fn seed_and_stored_rows(
         &self,
         complete: impl Fn(&SimulationResult) -> bool,
-    ) -> (u64, HashMap<PointId, SimulationResult>) {
+    ) -> (u64, HashMap<PointId<EbN0Db>, SimulationResult>) {
         let rows = self.csv_path().map_or_else(Vec::new, |path| {
             load_csv_results(path, self.rng_seed).unwrap_or_else(|e| panic!("{e}"))
         });
@@ -1338,7 +1338,7 @@ fn load_csv_results(path: &Path, seed: Option<u64>) -> Result<Vec<SimulationResu
 
 /// The result stored for the point `eb_n0_db`, which it carries as configured.
 fn stored_result(
-    stored: &HashMap<PointId, SimulationResult>,
+    stored: &HashMap<PointId<EbN0Db>, SimulationResult>,
     eb_n0_db: EbN0Db,
 ) -> Option<SimulationResult> {
     let result = stored.get(&eb_n0_db.into())?.clone();
