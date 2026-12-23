@@ -75,13 +75,14 @@ struct ArmConfig {
     // Applies to both grids; omission selects every budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     budgets: Option<Vec<Budget>>,
-    // Read by draw, verify and the checks for missing, failed and mismatching arms. Timing uses the client's
-    // eligibility replies.
-    #[serde(default, skip_serializing)]
+    // Read by draw, verify and the checks for missing, failed and mismatching arms, which decide
+    // whether a unit is complete. Timed runs use the client's eligibility replies and, of these
+    // rules, only the one for a defect of the client.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rules: Vec<ArmRule>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "rule", rename_all = "kebab-case", deny_unknown_fields)]
 enum ArmRule {
     // ext/ntl_arm.cpp:118, ext/givaro_dense_arm.cpp:10, ext/linbox_toomcook_arm.cpp:186,
@@ -107,6 +108,9 @@ enum ArmRule {
     EvaluationPoints {},
     // ext/linbox_toomcook_arm.cpp:20-30 and :188.
     Binomial {},
+    // LinBox's Toom-Cook fold drops the modulus coefficient of degree d-1. The client does not
+    // test for it, so timing applies this rule too.
+    ZeroSubleadingCoefficient {},
 }
 
 impl ArmRule {
@@ -154,6 +158,13 @@ impl ArmRule {
         }
     }
 
+    /// The reason a client gives wrong products over `modulus` (constant first), if it does.
+    fn defect(&self, modulus: &[u64]) -> Option<&'static str> {
+        (matches!(self, Self::ZeroSubleadingCoefficient {})
+            && modulus.iter().rev().nth(1).is_some_and(|&c| c != 0))
+        .then_some("modulus has a nonzero coefficient of degree d-1, which LinBox Toom-Cook drops")
+    }
+
     fn binomial_congruence(degree: usize) -> u64 {
         let mut modulus = if degree.is_multiple_of(4) { 2 } else { 1 };
         let mut remaining = degree as u64;
@@ -175,12 +186,18 @@ impl ArmConfig {
     fn exclusion(
         &self,
         p: u64,
-        degree: usize,
+        modulus: &[u64],
         operation: Option<Operation>,
     ) -> Option<&'static str> {
-        self.rules
-            .iter()
-            .find_map(|rule| rule.exclusion(p, degree, operation))
+        self.defect(modulus).or_else(|| {
+            self.rules
+                .iter()
+                .find_map(|rule| rule.exclusion(p, modulus.len() - 1, operation))
+        })
+    }
+
+    fn defect(&self, modulus: &[u64]) -> Option<&'static str> {
+        self.rules.iter().find_map(|rule| rule.defect(modulus))
     }
 
     /// Whether `budgets`, and `pairs` on the frozen grid, select this arm for a unit.
@@ -197,7 +214,7 @@ impl ArmConfig {
         let spec = cell.field.spec();
         self.selects(cell, budget)
             && self
-                .exclusion(spec.p, spec.degree, Some(cell.operation))
+                .exclusion(spec.p, &spec.modulus, Some(cell.operation))
                 .is_none()
     }
 }
@@ -313,6 +330,19 @@ struct Identity {
 enum Mode {
     Indication,
     Window,
+    /// The checks of a window without its timing rounds, kept out of its log.
+    StartCheck,
+}
+
+impl Mode {
+    /// The word that begins each report line of a run.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Indication => "indication",
+            Self::Window => "window",
+            Self::StartCheck => "start-check",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -786,6 +816,7 @@ fn variants(
     carriers: &[Carrier],
 ) -> Vec<Variant> {
     let frozen = Grid::for_field(cell.field) == Grid::Frozen;
+    let modulus = cell.field.spec().modulus;
     let mut result: Vec<_> = carriers
         .iter()
         .map(|&carrier| {
@@ -830,6 +861,8 @@ fn variants(
             let id = &identity.references[&arm.name];
             let unavailable = if !arm.selects(cell, budget) {
                 Some("not-selected".into())
+            } else if let Some(reason) = arm.defect(&modulus) {
+                Some(reason.into())
             } else if id.executable.sha256.is_none() {
                 Some("absent".into())
             } else if id.libraries.iter().any(|lib| lib.sha256.is_none()) {
@@ -1568,8 +1601,8 @@ impl Engine<'_> {
                     .filter(|&&(elapsed, _)| elapsed <= window)
                     .copied()
                     .collect();
-                // One passing reference has no tie to decide.
-                if completed_references.len() > 1 {
+                // One passing reference has no tie to decide, and a start check times none.
+                if completed_references.len() > 1 && !matches!(self.mode, Mode::StartCheck) {
                     for (elapsed, index) in windowed {
                         let mut samples = vec![elapsed];
                         let failure = self.repeat_check(
@@ -1634,7 +1667,7 @@ impl Engine<'_> {
         }
         // A unit that the deadline ends stays unfinished, and a later window checks every arm again.
         if unit.failure.is_none()
-            && matches!(self.mode, Mode::Window)
+            && !matches!(self.mode, Mode::Indication)
             && !self.deadline.unit_deadline_reached(now())
         {
             let mut problems = Vec::new();
@@ -1662,6 +1695,9 @@ impl Engine<'_> {
             if !problems.is_empty() {
                 unit.failure = Some(problems.join("; "));
             }
+        }
+        if matches!(self.mode, Mode::StartCheck) {
+            return Ok(unit);
         }
         let round_count = match grid {
             Grid::Frozen => rounds(longest),
@@ -2008,8 +2044,17 @@ fn every_budget(cells: &[Cell], budgets: &[Budget]) -> Vec<(Cell, Budget)> {
 
 impl Request {
     fn parse(args: &[String]) -> Result<Self> {
+        if let [command, options @ ..] = args {
+            if command == "start-check" {
+                let window = ["window", "start-check"].map(String::from);
+                return Ok(Self {
+                    mode: Mode::StartCheck,
+                    ..Self::parse(&[&window[..], options].concat())?
+                });
+            }
+        }
         let [command, label, tail @ ..] = args else {
-            return Err("usage: gfpn-compare draw --seed SEED [--list] | minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid [--units FILE] | --held-out TOWER_FIELD] [--deadline-s N]".into());
+            return Err("usage: gfpn-compare draw --seed SEED [--list] | minimum LOG... | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--grid frozen|offgrid [--units FILE] | --held-out TOWER_FIELD] [--deadline-s N] | start-check [the options of window]".into());
         };
         match command.as_str() {
             "indicate" => {
@@ -2105,9 +2150,31 @@ impl Request {
                     deadline_s: deadline_s.unwrap_or(8 * 60 * 60),
                 })
             }
-            _ => Err("expected indicate or window".into()),
+            _ => Err("expected indicate, window or start-check".into()),
         }
     }
+}
+
+/// A unit as a `--units` file lists it.
+fn unit_name(cell: Cell, budget: Budget) -> String {
+    let budget = match budget {
+        Budget::OneCore => "one-core",
+        Budget::CoreSet => "core-set",
+    };
+    format!("{} {budget}", cell.id())
+}
+
+fn failed_units(names: &[String]) -> String {
+    format!("{} units failed: {}", names.len(), names.join(", "))
+}
+
+/// The error of a run that its deadline ended, with the units that failed before it.
+fn unfinished(failed: &[String], resumable: &str) -> String {
+    let mut text = format!("deadline exceeded; units remain{resumable}");
+    if !failed.is_empty() {
+        text = format!("{text}; {}", failed_units(failed));
+    }
+    text
 }
 
 /// Runs the paired comparison CLI with deadline-bounded child processes and
@@ -2121,6 +2188,8 @@ impl Request {
 /// `window SNAPSHOT --held-out TOWER_FIELD` runs the off-grid cells on one
 /// core, using the tower carrier for that field and the flat carrier elsewhere.
 /// `window SNAPSHOT --units FILE` runs the listed `CELL BUDGET` units in file order.
+/// `start-check` with the options of a window checks each of its units without timing or
+/// log records and names every unit that fails.
 ///
 /// # Errors
 /// Returns argument, IO, deadline or failed-unit errors.
@@ -2167,7 +2236,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             }
             Err(error) => return Err(error.into()),
         },
-        Mode::Window => CpuSet::current()?,
+        Mode::Window | Mode::StartCheck => CpuSet::current()?,
     };
     let configuration = configuration(&arms, &cpus, grid, held_out_tower);
     let run = RunRecord::observe(
@@ -2217,16 +2286,20 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     let missing = missing_arms(&arms, &identity.references, &units);
     if !missing.is_empty() {
         let names = missing.join(", ");
-        if matches!(mode, Mode::Window) {
+        if !matches!(mode, Mode::Indication) {
             return Err(
                 format!("window refused: client or library missing for the arms {names}").into(),
             );
         }
         writeln!(out, "indication without the missing arms {names}")?;
     }
-    let campaign = match std::env::var_os("GF2_GFPN_COMPARE_OUT") {
-        Some(path) => PathBuf::from(path),
-        None => {
+    let scratch = matches!(mode, Mode::StartCheck)
+        .then(|| verify::Scratch::new("start-check"))
+        .transpose()?;
+    let campaign = match (&scratch, std::env::var_os("GF2_GFPN_COMPARE_OUT")) {
+        (Some(scratch), _) => scratch.0.clone(),
+        (None, Some(path)) => PathBuf::from(path),
+        (None, None) => {
             let output = Command::new("git")
                 .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
                 .output()?;
@@ -2257,7 +2330,12 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     })?;
     let workspace = campaign.join("work");
     fs::create_dir_all(&workspace)?;
-    let mut failures = 0;
+    let resumable = if matches!(mode, Mode::StartCheck) {
+        ""
+    } else {
+        "; log is resumable"
+    };
+    let mut failed: Vec<String> = Vec::new();
     let mut previous = None;
     let mut previous_checks = Vec::new();
     for (cell, budget) in units {
@@ -2267,7 +2345,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         previous = Some(cell);
         let carriers = selected_carriers(cell, held_out_tower);
         if Instant::now() >= deadline {
-            return Err("deadline exceeded; units remain; log is resumable".into());
+            return Err(unfinished(&failed, resumable).into());
         }
         let unit_variants = variants(&gf2, &arms, &identity, budget, &cpus, cell, carriers);
         let reused = if matches!(mode, Mode::Window) {
@@ -2298,9 +2376,10 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                 Ok(output) if output.status.success() => {}
                 other => {
                     let reason = match other {
-                        Ok(output) => String::from_utf8_lossy(&output.stderr).into_owned(),
+                        Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
                         Err(error) => error.to_string(),
                     };
+                    let failure = format!("fixture: {reason}");
                     let unit = Unit {
                         cell,
                         budget,
@@ -2311,7 +2390,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                         denominator_arm: None,
                         denominator_kind: DenominatorKind::None,
                         ratio: None,
-                        failure: Some(format!("fixture: {reason}")),
+                        failure: Some(failure.clone()),
                         complete: false,
                         pruning: None,
                     };
@@ -2319,9 +2398,12 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                         unit: Box::new(unit),
                     })?;
                     if Instant::now() >= deadline {
-                        return Err("deadline exceeded; units remain; log is resumable".into());
+                        return Err(unfinished(&failed, resumable).into());
                     }
-                    failures += 1;
+                    let name = unit_name(cell, budget);
+                    let label = mode.label();
+                    writeln!(out, "{label} {name} failed: {failure}")?;
+                    failed.push(name);
                     continue;
                 }
             }
@@ -2337,10 +2419,24 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             }
             .measure(cell, budget, &fixture, &workspace)?
         };
-        let label = match mode {
-            Mode::Indication => "indication",
-            Mode::Window => "window",
-        };
+        if matches!(mode, Mode::StartCheck) {
+            if Instant::now() >= deadline {
+                return Err(unfinished(&failed, resumable).into());
+            }
+            let name = unit_name(cell, budget);
+            match &unit.failure {
+                None => writeln!(out, "{} {name} ok", mode.label())?,
+                Some(reason) => {
+                    writeln!(out, "{} {name} failed: {reason}", mode.label())?;
+                    failed.push(name);
+                }
+            }
+            if grid == Grid::OffGrid {
+                previous_checks = unit.checks;
+            }
+            continue;
+        }
+        let label = mode.label();
         let failure = unit
             .failure
             .as_ref()
@@ -2460,15 +2556,15 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             previous_checks = unit.checks;
         }
         if unit.failure.is_some() {
-            failures += 1;
+            failed.push(unit_name(cell, budget));
         }
         if Instant::now() >= deadline && !(matches!(mode, Mode::Indication) && unit.ratio.is_some())
         {
-            return Err("deadline exceeded; units remain; log is resumable".into());
+            return Err(unfinished(&failed, resumable).into());
         }
     }
-    if failures > 0 {
-        return Err(format!("{failures} units failed; log is resumable").into());
+    if !failed.is_empty() {
+        return Err(format!("{}{resumable}", failed_units(&failed)).into());
     }
     Ok(())
 }

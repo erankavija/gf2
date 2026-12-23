@@ -944,6 +944,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 4096}
@@ -963,6 +964,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 4096}
@@ -1027,6 +1029,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 94906266}
@@ -1046,6 +1049,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 94906266}
@@ -1105,6 +1109,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 3037000500}
@@ -1124,6 +1129,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 3037000500}
@@ -1183,6 +1189,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"}
     ],
@@ -1201,6 +1208,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"}
     ],
@@ -1257,6 +1265,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 4096}
@@ -1276,6 +1285,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 4096}
@@ -1340,6 +1350,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 94906266}
@@ -1359,6 +1370,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 94906266}
@@ -1418,6 +1430,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 3037000500}
@@ -1437,6 +1450,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"},
       {"rule": "max-characteristic", "max": 3037000500}
@@ -1496,6 +1510,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"}
     ],
@@ -1514,6 +1529,7 @@
     ],
     "denominator": "native",
     "rules": [
+      {"rule": "zero-subleading-coefficient"},
       {"rule": "operations", "allowed": ["gemm"]},
       {"rule": "evaluation-points"}
     ],

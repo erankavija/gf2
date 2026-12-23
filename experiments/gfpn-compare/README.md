@@ -356,6 +356,23 @@ SHA-256, and a later run of the same snapshot with a different selection is
 refused, so a resumed snapshot keeps one selection. Unit records, identities and
 reuse are those of a run without `--units`.
 
+A unit that fails ends alone: the window goes on with the remaining units, names the
+failed ones in its last line as `CELL BUDGET` and exits nonzero. A unit whose fixture cannot be
+made has the line `window CELL BUDGET failed: fixture: <reason>`.
+
+`start-check` takes the options of the window it precedes, without the snapshot:
+
+```sh
+experiments/gfpn-compare/run.sh start-check --grid offgrid --units FILE
+```
+
+It runs the fixture, the gf2 check and the reference checks of every unit of that window,
+at the window's sizes, worker counts and CPU set, and no timing round. It prints
+`start-check CELL BUDGET ok` or `failed: <reason>` for each unit, names every failed unit in
+its last line and exits nonzero if there is one. It states no time, writes no log record and
+needs no quiet host. An off-grid check that it stops as `dominated` compares no product, as in
+the window; `verify` compares every arm at a small order. A deadline ends it like a window.
+
 For the D-34 held-out set, pass the closure pin's commit ID to `draw`.
 The draw uses one odd prime of each specified bit width and one degree from
 each degree range per width. It also draws one field from each binary range
@@ -497,7 +514,7 @@ Each object has only these members:
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
 | `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on in the frozen grid. Omission selects every pair and an empty array selects none. |
 | `budgets` | Optional nonempty array of `one-core` and `core-set`, the budgets the arm runs in on both grids. Omission selects both. |
-| `rules` | Optional capability rules. `draw` and `verify` apply them before launching a client, and a `window` does not need an arm they exclude. |
+| `rules` | Optional capability rules. `draw` and `verify` apply them before launching a client, and a `window` does not need an arm they exclude. Timed runs otherwise use the client's own eligibility reply; they apply only `zero-subleading-coefficient`, which marks a defect the client does not report. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;
@@ -606,7 +623,7 @@ Records are JSON objects with the `event` discriminant, without a schema version
 
 `cell` is the serialized grid workload (field, operation, rows, columns, regime);
 `Cell::id()` derives its displayed identifier. `configuration` contains the
-`arms` entries after `${GF2_EXT_ROOT}` expansion and `PATH` lookup, `grid`, field presentations (`fields`), the cells timed from both
+`arms` entries after `${GF2_EXT_ROOT}` expansion and `PATH` lookup, with their `rules`, `grid`, field presentations (`fields`), the cells timed from both
 calling threads (`both_threads`) and normalized CPU set (`cpus`); its compact JSON encoding supplies `configuration_sha256`.
 `run.identity` is the shared `RunIdentity`, including build flags, RNG,
 toolchain, executable digest, configuration digest, master seed and `HostFacts`.
@@ -810,9 +827,11 @@ bound. Every configuration requires `2d-1` distinct evaluation points in the
 prime field.
 
 The `agreed` presentation runs the fixture modulus directly. LinBox's Toom-Cook
-fold omits the coefficient of degree `d-1`; the driver records wrong products
-on affected non-binomial moduli as mismatches and excludes them. Arm-side
-eligibility does not suppress this check. `binomial` finds an irreducible
+fold omits the modulus coefficient of degree `d-1`, so its products are right
+exactly when that coefficient is zero, whatever the number of terms. The rule
+`zero-subleading-coefficient` in `arms.json` makes these arms `ineligible` over
+every other modulus, in `draw`, `verify` and timed runs, before the client
+starts. `binomial` finds an irreducible
 `s^d-c` using FLINT, finds a root of the agreed modulus in that field, and
 inverts its power-basis matrix during setup. Both operand basis changes and
 the result's inverse basis change are inside the timed product. No binomial
@@ -837,9 +856,8 @@ against OpenBLAS's limit. The sequential build has sequential outer library code
 with the requested BLAS worker limit. Algorithms without a parallel path can use fewer workers.
 
 Use `verify --order 16 --arm <name>` for any configuration in `arms.json`, or
-omit `--arm` to include all installed configurations. Expected agreed-presentation
-Toom-Cook mismatches make `verify` exit nonzero; its JSON lines preserve each
-exclusion's location. Binomial configurations must pass every eligible check.
+omit `--arm` to include all installed configurations. Every eligible check must
+pass: a mismatch makes `verify` exit nonzero, and its JSON line gives the location.
 <!-- dense-linbox:end -->
 
 <!-- sparse-references:begin -->

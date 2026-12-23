@@ -12,9 +12,15 @@ if [[ "${1:-}" == build ]]; then
   exit
 fi
 case "${1:-}" in
+  start-check)
+    # The CPU set of a window, which sets the worker count of its core-set units.
+    source "$root/experiments/common/comparison.sh" window
+    build
+    comparison_exec "$root" group "$root/target/release/gfpn-compare" "$@"
+    ;;
   indicate | window) source "$root/experiments/common/comparison.sh" "$1" ;;
   *)
-    echo "usage: $0 build | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--deadline-s N]" >&2
+    echo "usage: $0 build | indicate CELL [--budget one-core|core-set] [--deadline-s N] | window SNAPSHOT [--deadline-s N] | start-check [the options of window]" >&2
     exit 1
     ;;
 esac

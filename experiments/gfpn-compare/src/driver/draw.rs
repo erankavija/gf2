@@ -183,6 +183,16 @@ impl StratumCapability {
     }
 
     fn for_rule(rule: &ArmRule, stratum: Stratum, (min_p, max_p): (u64, u64)) -> Self {
+        if matches!(rule, ArmRule::ZeroSubleadingCoefficient {}) {
+            // A tower field has a binomial modulus. For p > d, `select_modulus_for_prime` finds a
+            // zero coefficient of degree d-1: it has registry entries for p = 2 only, visits the
+            // moduli with that zero first, and x - c/d maps any irreducible to one of them.
+            return if stratum.tower || min_p > stratum.max_degree as u64 {
+                Self::Guaranteed
+            } else {
+                Self::Probed
+            };
+        }
         if matches!(rule, ArmRule::Binomial {}) && min_p != max_p {
             // Odd primes vary modulo the binomial condition. The tower draw
             // restricts p to 1 mod 6, which also supplies its degree-6 binomial.
@@ -258,14 +268,14 @@ impl Probe {
             .zip(arms)
             .map(|(variant, arm)| {
                 if let Some(reason) = arm
-                    .exclusion(field.p, field.degree(), None)
+                    .exclusion(field.p, &field.modulus, None)
                     .or(variant.unavailable.as_deref())
                 {
                     return Ok(Check::ineligible(reason));
                 }
                 let mut ineligible = Vec::new();
                 for (operation, id, fixture) in &cases {
-                    if let Some(reason) = arm.exclusion(field.p, field.degree(), Some(*operation)) {
+                    if let Some(reason) = arm.exclusion(field.p, &field.modulus, Some(*operation)) {
                         ineligible.push(reason.to_owned());
                         continue;
                     }
@@ -439,6 +449,32 @@ mod tests {
         assert!(rows
             .iter()
             .any(|row| { row["arm"] == names[0] && row["capability"] == "guaranteed" }));
+        Ok(())
+    }
+
+    #[test]
+    fn a_guaranteed_zero_subleading_coefficient_holds_for_every_drawn_modulus() -> Result<()> {
+        let rule = ArmRule::ZeroSubleadingCoefficient {};
+        for seed in 0..8 {
+            for (stratum, field) in candidates(&format!("gfpn-d34-test-{seed}"), |_| true)? {
+                let capability =
+                    StratumCapability::for_rule(&rule, stratum, stratum.prime_bounds());
+                if stratum.prime_bits == 2 {
+                    assert!(capability == StratumCapability::Probed);
+                } else {
+                    assert!(capability == StratumCapability::Guaranteed);
+                    assert_eq!(rule.defect(&field.modulus), None, "{}", field.name());
+                }
+            }
+        }
+        // Without p > d the selection gives no such promise.
+        let stratum = Stratum {
+            prime_bits: 3,
+            min_degree: 7,
+            max_degree: 7,
+            tower: false,
+        };
+        assert!(StratumCapability::for_rule(&rule, stratum, (7, 7)) == StratumCapability::Probed);
         Ok(())
     }
 
