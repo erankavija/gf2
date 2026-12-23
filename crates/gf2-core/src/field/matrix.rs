@@ -3331,7 +3331,9 @@ fn gemm_axpy_into_view_threshold_tiled<F, O: ObservationPolicy>(
         if ran {
             // The elimination update `α = −1, β = 1` subtracts without the
             // two per-cell multiplications of the general form.
-            let one = beta.one_like();
+            // `one` comes from the matrices, so a factor of another field
+            // differs from it and panics in the general form.
+            let one = zero.one_like();
             let subtract = beta == one && alpha == -one;
             for (i, products) in scratch.chunks_exact(n).enumerate() {
                 for (j, prod) in products.iter().enumerate() {

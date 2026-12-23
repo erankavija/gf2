@@ -379,6 +379,79 @@ fn a_foreign_entry_reaches_the_arithmetic() {
     }
 }
 
+/// Both update forms panic on a scalar factor of another field, whatever the
+/// values of the two factors, on every route.
+#[test]
+fn a_foreign_scalar_factor_stops_the_update_forms() {
+    use crate::field::matrix::{
+        gemm_axpy_into_view_diag_with_panel_threshold, gemm_axpy_into_view_with_panel_threshold,
+        UnitDiag::{Implicit, Stored},
+    };
+    use crate::field::panel_gemm::PanelThreshold::{Generic, Structural};
+    use crate::gfp::Fp;
+    use crate::gfpn::QuotientField;
+
+    fn check<F: FiniteField>(own: &dyn Fn(u64) -> F, foreign: &dyn Fn(u64) -> F, minus_one: u64) {
+        let values = [0, 1, minus_one, 5];
+        for n in [1, 2, 8, 9, 16, 17, 33] {
+            let matrix = |salt: usize| {
+                let entries = (0..n * n).map(|i| own(((i * 7 + salt) % 13) as u64));
+                FieldMatrix::from_row_major(n, n, entries.collect())
+            };
+            let (a, b, c) = (matrix(1), matrix(2), matrix(3));
+            let rejects = |alpha: &F, beta: &F, threshold, diagonals: Option<[_; 2]>| {
+                let mut out = c.clone();
+                let run = || {
+                    let (alpha, beta) = (alpha.clone(), beta.clone());
+                    let out = out.submat_mut(.., ..);
+                    if let Some([left, right]) = diagonals {
+                        gemm_axpy_into_view_diag_with_panel_threshold(
+                            left, alpha, &a, right, &b, beta, out, threshold,
+                        );
+                    } else {
+                        let (a, b) = (a.submat(.., ..), b.submat(.., ..));
+                        gemm_axpy_into_view_with_panel_threshold(
+                            alpha, &a, &b, beta, out, threshold,
+                        );
+                    }
+                };
+                catch_unwind(AssertUnwindSafe(run)).is_err()
+            };
+            for (x, y) in values.iter().flat_map(|&x| values.map(|y| (x, y))) {
+                for threshold in [Structural, Generic] {
+                    for diagonals in [None, Some([Stored; 2]), Some([Implicit; 2])] {
+                        let at = format!("order {n}, {x} {y}, {threshold:?} {diagonals:?}");
+                        let run = |alpha, beta| rejects(&alpha, &beta, threshold, diagonals);
+                        assert!(!run(own(x), own(y)), "{at}: own factors");
+                        assert!(run(foreign(x), foreign(y)), "{at}: foreign factors");
+                        assert!(run(foreign(x), own(y)), "{at}: foreign alpha");
+                        assert!(run(own(x), foreign(y)), "{at}: foreign beta");
+                    }
+                }
+            }
+        }
+    }
+
+    for (policy, other) in FOREIGN_POLICIES {
+        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        check(&|v| field.element(v), &|v| foreign.element(v), 1);
+    }
+    for (degree, own, foreign) in [(4, 0b10011, 0b11001), (16, 0x1100b, 0x1002d)] {
+        let [own, foreign] = [own, foreign].map(|modulus| Gf2mField::new(degree, modulus));
+        check(&|v| own.element(v), &|v| foreign.element(v), 1);
+    }
+    let [own, foreign] = [2, 5].map(|constant| {
+        let modulus = [constant, 0, 1].map(Fp::<13>::new).to_vec();
+        QuotientField::new(Fp::<13>::new(0), FieldPoly::new(modulus)).unwrap()
+    });
+    check(
+        &|v| own.element(vec![Fp::new(v)]).unwrap(),
+        &|v| foreign.element(vec![Fp::new(v)]).unwrap(),
+        12,
+    );
+}
+
 type Writer = fn([&mut FieldMatrix<Gf2mElement>; 3]);
 
 /// Every matrix form that writes into caller storage panics on a foreign entry
