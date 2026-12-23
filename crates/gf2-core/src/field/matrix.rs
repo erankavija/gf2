@@ -2323,8 +2323,24 @@ pub(super) fn gemm_nonempty_into<F: FiniteField, O: ObservationPolicy>(
     out: &mut FieldMatrix<F>,
     transpose: &mut Option<FieldMatrix<F>>,
     threshold: PanelThreshold,
-    (panels, fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
+    (mut panels, mut fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
 ) {
+    // The product establishes one policy as it reads the entries, so only a
+    // product that fails to do so pays for a scan.
+    if a.data.as_slice()[0].product_resolves_policy()
+        && gemm_nonempty_with::<F, O>(
+            choice,
+            (a, b),
+            zero,
+            out,
+            transpose,
+            threshold,
+            (panels.as_deref_mut(), fields.as_deref_mut()),
+            Resolved::ByProduct,
+        )
+    {
+        return;
+    }
     let rebound;
     let (a, b, zero) = if let Some(w) = mixed_slices([a.as_data_slice(), b.as_data_slice()]) {
         rebound = (a.rebind_like(w), b.rebind_like(w), zero.rebind_like(w));
@@ -2373,13 +2389,49 @@ pub(super) fn gemm_nonempty_resolved<F: FiniteField>(
 
 fn gemm_nonempty_resolved_into<F: FiniteField, O: ObservationPolicy>(
     choice: Routes,
+    operands: (&FieldMatrix<F>, &FieldMatrix<F>),
+    zero: &F,
+    out: &mut FieldMatrix<F>,
+    transpose: &mut Option<FieldMatrix<F>>,
+    threshold: PanelThreshold,
+    parts: (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
+) {
+    let done = gemm_nonempty_with::<F, O>(
+        choice,
+        operands,
+        zero,
+        out,
+        transpose,
+        threshold,
+        parts,
+        Resolved::Before,
+    );
+    debug_assert!(done);
+}
+
+/// When the operands of a product are known to carry one policy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Resolved {
+    /// Before the product.
+    Before,
+    /// While the product reads them, under
+    /// [`FiniteField::product_resolves_policy`].
+    ByProduct,
+}
+
+/// Returns `false`, with `out` unspecified, when [`Resolved::ByProduct`] finds
+/// operands of several policies or fields.
+#[allow(clippy::too_many_arguments)]
+fn gemm_nonempty_with<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     (a, b): (&FieldMatrix<F>, &FieldMatrix<F>),
     zero: &F,
     out: &mut FieldMatrix<F>,
     transpose: &mut Option<FieldMatrix<F>>,
     threshold: PanelThreshold,
     (panels, fields): (Option<&mut WorkspacePart>, Option<&mut WorkspacePart>),
-) {
+    resolved: Resolved,
+) -> bool {
     // `dot_product_slices` chunks by `kmax`, so the `Wide` accumulator does
     // not overflow for any inner dimension.
     let kmax = F::max_unreduced_additions();
@@ -2402,7 +2454,7 @@ fn gemm_nonempty_resolved_into<F: FiniteField, O: ObservationPolicy>(
         O::ENABLED,
         panels,
     ) {
-        return;
+        return true;
     }
     #[cfg(verify_lean)]
     let _ = panels;
@@ -2417,14 +2469,14 @@ fn gemm_nonempty_resolved_into<F: FiniteField, O: ObservationPolicy>(
         threshold,
         O::ENABLED,
     ) {
-        return;
+        return true;
     }
 
     let ran = with_lent_fields::<F, _>(fields, |fields| {
         try_whole_gemm_with(choice, a, b, out, transpose, fields)
     });
     if ran {
-        return;
+        return true;
     }
     let b_t = transpose.as_ref().expect("declining kernel transposed b");
 
@@ -2442,6 +2494,18 @@ fn gemm_nonempty_resolved_into<F: FiniteField, O: ObservationPolicy>(
         let i_end = (i_blk + row_tile).min(a.rows);
         for j_blk in (0..b.cols).step_by(col_tile) {
             let j_end = (j_blk + col_tile).min(b.cols);
+            if resolved == Resolved::ByProduct {
+                if !F::try_one_policy_products(
+                    a.data.as_slice(),
+                    b_t.data.as_slice(),
+                    inner,
+                    (i_blk..i_end, j_blk..j_end),
+                    out.data.as_mut_slice(),
+                ) {
+                    return false;
+                }
+                continue;
+            }
             for i in i_blk..i_end {
                 let a_row = &a.data.as_slice()[i * a.cols..(i + 1) * a.cols];
                 let out_row = &mut out.data.as_mut_slice()[i * out.cols..(i + 1) * out.cols];
@@ -2466,6 +2530,7 @@ fn gemm_nonempty_resolved_into<F: FiniteField, O: ObservationPolicy>(
         }
     }
     O::gemm_tiles(GemmTileSite::MatrixGemm, row_tile, col_tile);
+    true
 }
 
 /// Tries the whole-product hooks on validated, nonempty shapes. On decline,
@@ -2629,7 +2694,7 @@ fn resolve_update<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + 
     {
         return None;
     }
-    let participants = |leaf: &mut dyn FnMut(&[F])| {
+    let participants = |[diag_a, diag_b]: [UnitDiag; 2], leaf: &mut dyn FnMut(&[F])| {
         if a.cols() != 0 {
             leaf(from_ref(alpha));
             visit_entries(a, diag_a, leaf);
@@ -2639,10 +2704,12 @@ fn resolve_update<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + 
         out.visit_leaves(leaf);
     };
     // An owned witness allocates over a quotient field, so take one only
-    // when some policy differs.
+    // when some policy differs. The check includes the entries under an
+    // implicit diagonal, which lets it read stored runs; the witness decides
+    // without them.
     let policy = beta.resource_policy();
     let mut mixed = false;
-    participants(&mut |run| {
+    participants([UnitDiag::Stored; 2], &mut |run| {
         mixed = mixed
             || representatives(run)
                 .iter()
@@ -2652,7 +2719,7 @@ fn resolve_update<F: FiniteField, A: MatrixLike<F> + ?Sized, B: MatrixLike<F> + 
         return None;
     }
     let mut inputs = PolicyWitness::new();
-    participants(&mut |run| inputs.observe_slice(run));
+    participants([diag_a, diag_b], &mut |run| inputs.observe_slice(run));
     let w = inputs.mixed()?;
     *alpha = alpha.rebind_like(&w);
     *beta = beta.rebind_like(&w);
@@ -3725,8 +3792,8 @@ fn gemm_axpy_into_view_diag_threshold_tiled<F, A, B, O: ObservationPolicy>(
                         };
                         acc += a_val * b_val;
                     }
-                    let c_old = out.get(i, j);
-                    out.set(i, j, alpha.clone() * acc + beta.clone() * c_old);
+                    let cell = &mut out.row_slice_mut(i)[j];
+                    *cell = alpha.clone() * acc + beta.clone() * &*cell;
                 }
             }
         }

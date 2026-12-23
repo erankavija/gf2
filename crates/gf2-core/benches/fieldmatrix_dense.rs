@@ -31,7 +31,9 @@ use gf2_core::field::matrix::{
 };
 use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
-use gf2_core::field::triangular::{trmm_upper, trsm_upper, trtri_lower, trtri_upper, trtrm};
+use gf2_core::field::triangular::{
+    trmm_upper, trsm_lower, trsm_upper, trtri_lower, trtri_upper, trtrm,
+};
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
 use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
@@ -97,6 +99,9 @@ enum Operation {
     PolyAdd,
     /// `C += alpha * A * U`, where the diagonal of `U` is an implicit one.
     DiagUpdate,
+    /// `trsm_lower` with a stored unit diagonal and one right-hand side. Each
+    /// solve in one timed call takes the solution of the one before.
+    TrsmLowerVec,
 }
 
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
@@ -158,6 +163,7 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::MatAddAssign, "mat-add-assign", Some(PRODUCT_SALT), RUNTIME_PAIR),
     (Operation::PolyAdd, "poly-add", Some(PRODUCT_SALT), RUNTIME),
     (Operation::DiagUpdate, "diag-update", Some(PRODUCT_SALT), RUNTIME),
+    (Operation::TrsmLowerVec, "trsm-lower-vec", Some(PRODUCT_SALT), RUNTIME),
 ];
 
 fn operations() -> impl Iterator<Item = &'static Entry> {
@@ -197,6 +203,10 @@ impl Operation {
             Self::SparseMatvec | Self::SparseTmatvec => Some(ROW_WEIGHT * n),
             Self::SparseMatmul => Some(ROW_WEIGHT * ROW_WEIGHT * n),
             Self::MatAdd | Self::MatAddAssign | Self::PolyMul => Some(n * n),
+            // Makes the repeat count odd at orders 8 and 64. A unit triangle
+            // over GF(2^m) has a power of two as its multiplicative order, so
+            // an even chain of solves could return its input.
+            Self::TrsmLowerVec => Some((n + 1) * (n + 1)),
             Self::Fgemm | Self::DiagUpdate => Some(n * n * n),
             _ => None,
         }
@@ -703,6 +713,22 @@ impl Cell<'_> {
                 |((_, y), _)| y.clone(),
                 |((x, _), factor), sum| sum.axpy(factor, x),
                 |(), sum| sum.into(),
+                residue,
+            ),
+            Operation::TrsmLowerVec => repeated!(
+                self,
+                inputs,
+                || {
+                    let mut a = fill(n, n, self.seed);
+                    let one = a.get(0, 0).one_like();
+                    for i in 0..n {
+                        a.set(i, i, one.clone());
+                    }
+                    (a, fill(n, 1, seed_b.unwrap()))
+                },
+                |(_, b)| b.clone(),
+                |(a, _), x| trsm_lower(a.submat(.., ..), x.submat_mut(.., ..)),
+                |(), x| entries(&x),
                 residue,
             ),
             Operation::Scale => repeated!(

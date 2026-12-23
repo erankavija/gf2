@@ -898,6 +898,8 @@ impl TriangularSelectors {
     }
 
     /// Returns the maximum dimension for triangular base cases.
+    /// [`triangular_route`](crate::field::triangular::triangular_route) names
+    /// the operations that exceed it by default.
     pub fn base_case_max_dim(&self) -> usize {
         self.base_case_max_dim
     }

@@ -1935,7 +1935,10 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             .windows(2)
             .zip(x.as_slice())
             .filter_map(|(bounds, xr)| (bounds[0] != bounds[1]).then_some(xr));
-        if let Some(winner) = mixed_witness(self.values.iter().chain(participating_rhs)) {
+        // Whole operands of one policy need no pass over the participants.
+        let winner = mixed_slices([self.values.as_slice(), x.as_slice()])
+            .and_then(|_| mixed_witness(self.values.iter().chain(participating_rhs)));
+        if let Some(winner) = winner {
             return self.transpose_product(x, winner, |v| v.rebind_like(winner));
         }
         #[cfg(not(verify_lean))]
@@ -1961,9 +1964,7 @@ impl<F: FiniteField> SparseFieldMatrix<F> {
             }
             for k in start..end {
                 let c = self.col_idx[k];
-                let contrib = left(&self.values[k]) * xr;
-                let updated = y[c].clone() + contrib;
-                y.set(c, updated);
+                y.as_mut_slice()[c] += &(left(&self.values[k]) * xr);
             }
         }
         y

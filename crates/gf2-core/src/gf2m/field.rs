@@ -8,7 +8,7 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Range, Sub, SubAssign};
 use std::sync::{Arc, OnceLock};
 
 #[cfg(feature = "simd")]
@@ -859,14 +859,14 @@ impl<V: UintExt> Gf2mElement_<V> {
     /// Outlined to leave the registers of a product sum to its kernel.
     #[cold]
     #[inline(never)]
-    fn interchangeable_with_all(&self, a: &[Self], b: &[Self]) -> bool {
-        a.iter().chain(b).all(|x| self.interchangeable(x))
+    fn interchangeable_with_all<const N: usize>(&self, parts: [&[Self]; N]) -> bool {
+        parts.into_iter().flatten().all(|x| self.interchangeable(x))
     }
 
     /// Whether each part carries one handle, and this element's is
     /// [interchangeable](Self::interchangeable) with it.
     #[inline(always)]
-    fn shares_policy_with(&self, parts: [&[Self]; 2]) -> bool {
+    fn shares_policy_with<const N: usize>(&self, parts: [&[Self]; N]) -> bool {
         parts.iter().all(|part| {
             part.first()
                 .is_none_or(|first| self.interchangeable(first) && one_handle(first, part))
@@ -1097,7 +1097,7 @@ impl<V: UintExt> Add for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
     fn add(self, rhs: Self) -> Self::Output {
-        &self + &rhs
+        self + &rhs
     }
 }
 
@@ -1311,15 +1311,21 @@ impl<V: UintExt> Sub for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
     fn sub(self, rhs: Self) -> Self::Output {
-        &self - &rhs
+        self - &rhs
     }
 }
 
 impl<V: UintExt> Add<&Gf2mElement_<V>> for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    fn add(self, rhs: &Gf2mElement_<V>) -> Self::Output {
-        &self + rhs
+    /// The result keeps the handle of `self` when `rhs` shares it.
+    #[inline]
+    fn add(mut self, rhs: &Gf2mElement_<V>) -> Self::Output {
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            return &self + rhs;
+        }
+        self.value ^= rhs.value;
+        self
     }
 }
 
@@ -1327,8 +1333,14 @@ impl<V: UintExt> Add<&Gf2mElement_<V>> for Gf2mElement_<V> {
 impl<V: UintExt> Sub<&Gf2mElement_<V>> for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
-    fn sub(self, rhs: &Gf2mElement_<V>) -> Self::Output {
-        &self - rhs
+    /// The result keeps the handle of `self` when `rhs` shares it.
+    #[inline]
+    fn sub(mut self, rhs: &Gf2mElement_<V>) -> Self::Output {
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            return &self - rhs;
+        }
+        self.value ^= rhs.value;
+        self
     }
 }
 
@@ -1461,9 +1473,16 @@ impl<V: UintExt> super::elimination::ByteCarrier for Gf2mElement_<V> {
         self.store_residue::<ADD>(u64::from(byte));
     }
 
+    /// `w` admits the byte hooks, so an interchangeable entry does as well.
     #[inline]
     fn in_field(&self, w: &Self) -> bool {
-        w.same_field(self) && self.byte_admitted() && self.params.policy == w.params.policy
+        w.interchangeable(self)
+    }
+
+    /// Compares the handles in blocks ahead of the bytes.
+    fn append_row(w: &Self, row: &[Self], packed: &mut Vec<u8>) -> bool {
+        packed.extend(row.iter().map(Self::byte));
+        one_handle(w, row) || row.iter().all(|v| v.in_field(w))
     }
 }
 
@@ -1561,6 +1580,9 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         }
         let sample = &a.row_slice(0)[0];
+        if !Self::ELIGIBLE || !sample.byte_admitted() {
+            return false;
+        }
         // The packing of `a` and `b` checks their fields; `out` is only written.
         let out_in_field = (0..out.rows()).all(|i| {
             out.as_view()
@@ -1568,7 +1590,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
                 .iter()
                 .all(|cell| cell.in_field(sample))
         });
-        if !Self::ELIGIBLE || !sample.byte_admitted() || !out_in_field {
+        if !out_in_field {
             return false;
         }
         super::newton_john::try_schur(sample, a, b, out, scratch)
@@ -1744,17 +1766,17 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         };
         let shape = super::byte_table::GemmShape { m, k, n };
-        // Reassembly keeps the destination handles. Decline mixed fields
-        // so the direct product retains its field checks.
         if !V::IS_U64
             || context.params.scalar_dispatch()
             || !super::sliced::admitted(context.params.m, &shape)
-            || !a.iter().chain(b).chain(out.iter()).all(|x| {
-                context.same_field(x)
-                    && x.params.policy == context.params.policy
-                    && !x.params.scalar_dispatch()
-            })
         {
+            return false;
+        }
+        // Reassembly keeps the destination handles. Decline mixed fields
+        // so the direct product retains its field checks. Equal handles settle
+        // each part; only parts of several handles compare fields per entry.
+        let parts = [a, b, &*out];
+        if !context.shares_policy_with(parts) && !context.interchangeable_with_all(parts) {
             return false;
         }
         super::sliced::multiply(context, shape, a, b, out);
@@ -1790,12 +1812,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             V::IS_U64,
             (context.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
             context.params.byte_permit(),
-            || {
-                a.iter()
-                    .chain(b_t.iter())
-                    .chain(out.iter())
-                    .all(|e| Arc::ptr_eq(&e.params, &context.params))
-            },
+            || [a, b_t, &*out].iter().all(|part| one_handle(context, part)),
         ) else {
             return false;
         };
@@ -1836,7 +1853,47 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         )))
     }
 
+    /// The whole-product hooks compare the handles, or the fields and
+    /// policies, of all entries before they read a table.
+    #[inline]
+    fn product_resolves_policy(&self) -> bool {
+        self.params.word_modulus.is_some()
+    }
+
+    fn try_one_policy_products(
+        a: &[Self],
+        b_t: &[Self],
+        k: usize,
+        (rows, cols): (Range<usize>, Range<usize>),
+        out: &mut [Self],
+    ) -> bool {
+        let (left, right) = (&a[0], &b_t[0]);
+        if !left.interchangeable(right) || !left.shares_handle(&out[0]) {
+            return false;
+        }
+        let Some(dot) = left.word_dot() else {
+            return false;
+        };
+        let handles = OperandHandles::of(left, right);
+        let width = b_t.len() / k;
+        let read = [
+            &a[rows.start * k..rows.end * k],
+            &b_t[cols.start * k..cols.end * k],
+        ];
+        for i in rows {
+            let a_row = &a[i * k..][..k];
+            let columns = b_t[cols.start * k..cols.end * k].chunks_exact(k);
+            for (cell, column) in out[i * width..][cols.clone()].iter_mut().zip(columns) {
+                let value = dot.dot(a_row, column, |side, x| handles.word(side, x));
+                cell.value = V::from_u64(value);
+            }
+        }
+        handles.matched() || left.interchangeable_with_all(read)
+    }
+
     /// The word sum reads no table, so it runs while the handles are compared.
+    /// Inlined, because a call around the shared kernel would show in short sums.
+    #[inline(always)]
     fn try_one_policy_dot_product(
         left: &Self,
         right: &Self,
@@ -1848,7 +1905,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         }
         let handles = OperandHandles::of(left, right);
         let value = left.word_dot()?.dot(a, b, |side, x| handles.word(side, x));
-        (handles.matched() || left.interchangeable_with_all(a, b)).then(|| left.with_word(value))
+        (handles.matched() || left.interchangeable_with_all([a, b])).then(|| left.with_word(value))
     }
 
     fn try_one_policy_axpy(dst: &mut [Self], a: &Self, src: &[Self]) -> bool {

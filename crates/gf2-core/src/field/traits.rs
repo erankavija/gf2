@@ -5,7 +5,7 @@ use super::{FlatPresentation, FlatShape};
 use crate::reference::Routes;
 use std::fmt::Debug;
 use std::hash::Hash;
-use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
+use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Range, Sub, SubAssign};
 
 /// SIMD panel-kernel lane class of the panelized PLE base case, reported by
 /// [`FiniteField::simd_ple_panel_lane`].
@@ -221,6 +221,37 @@ pub trait FiniteField:
     fn try_gf2m_word_dot_product(a: &[Self], b: &[Self], zero: &Self) -> Option<Self> {
         let _ = (a, b, zero);
         None
+    }
+
+    /// Whether a matrix product with this first left entry may start before
+    /// its input policies are resolved. The whole-product hooks must then
+    /// decline, before a table read, operands they do not find to share a
+    /// field and a policy, and
+    /// [`try_one_policy_products`](Self::try_one_policy_products) must have a
+    /// kernel.
+    #[doc(hidden)]
+    #[inline]
+    fn product_resolves_policy(&self) -> bool {
+        false
+    }
+
+    /// The products of the rows `rows` of `a` with the rows `cols` of `b_t`,
+    /// all of length `k > 0`, written into the cells `rows × cols` of `out`,
+    /// whose rows are as long as `b_t` has rows. A table-free kernel compares
+    /// the entries it reads with the first entries of `a` and `b_t`. It returns
+    /// `false`, with those cells unspecified, unless the entries read there
+    /// have one field, policy and scalar request, and `out` starts with the
+    /// handle of `a`, which all its cells must carry.
+    #[doc(hidden)]
+    fn try_one_policy_products(
+        a: &[Self],
+        b_t: &[Self],
+        k: usize,
+        cells: (Range<usize>, Range<usize>),
+        out: &mut [Self],
+    ) -> bool {
+        let _ = (a, b_t, k, cells, out);
+        false
     }
 
     /// The dot product of nonempty `a` and `b` under the handle of `left` when
