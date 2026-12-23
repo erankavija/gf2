@@ -816,6 +816,9 @@ pub trait FiniteField:
     /// applied to whole rows of `matrix` and recorded in `perm` (length `m`),
     /// and absolute pivot column indices are pushed to `pivot_cols` left to
     /// right. `None` (the default) sends the caller to `ple_base_direct`.
+    /// Unless the type fixes field and policy, the hook compares both over all
+    /// entries of the window, and declines entries that differ, before it
+    /// writes or reads an optional table.
     /// `scratch` is as in
     /// [`try_simd_schur_update`](Self::try_simd_schur_update).
     #[doc(hidden)]

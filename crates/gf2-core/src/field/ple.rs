@@ -596,7 +596,6 @@ impl PleWidths {
 
     /// Whether [`ple_in_place_window`] hands a window of `win` columns to the
     /// carrier's panel kernel.
-    #[cfg(all(feature = "simd", not(verify_lean)))]
     pub(super) fn panel_base(&self, win: usize) -> bool {
         ple_base_route_resolved(self.scalar_base_max_cols, win) == PleBaseRoute::BlockRecursive
             && ple_panel_route_resolved(self.panel_base_max_cols, self.panel_lane_max_cols, win)
@@ -670,6 +669,52 @@ fn ple_in_place<F: FiniteField, O: ObservationPolicy>(
     widths.observe::<O>(n);
     debug_assert_eq!(pivots.len(), rank);
     rank
+}
+
+/// [`ple_in_place`] of a nonempty matrix whose policy is not resolved yet.
+fn ple_resolve_in_place<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
+    working: &mut FieldMatrix<F>,
+    perm: &mut Vec<usize>,
+    pivots: &mut Vec<usize>,
+    block: &mut FieldMatrix<F>,
+    updates: &mut UpdateWorkspace<'_, F>,
+    product: SchurProduct,
+) -> usize {
+    if F::zero_hint().is_none() {
+        if let Some(rank) = try_whole_panel::<F, O>(working, perm, pivots, updates.fields, product)
+        {
+            return rank;
+        }
+        resolve_in_place(working.as_data_mut_slice());
+    }
+    ple_in_place::<F, O>(choice, working, perm, pivots, block, updates, product)
+}
+
+/// Factors `working` when one panel kernel call covers it. The kernel compares
+/// all entries while it packs them, which replaces the policy scan. Declines,
+/// leaving `working` as it was, for wider matrices and for mixed entries.
+fn try_whole_panel<F: FiniteField, O: ObservationPolicy>(
+    working: &mut FieldMatrix<F>,
+    perm: &mut Vec<usize>,
+    pivots: &mut Vec<usize>,
+    fields: &mut WorkspacePart,
+    product: SchurProduct,
+) -> Option<usize> {
+    let (m, n) = working.shape();
+    let lane = F::simd_ple_panel_lane(working.as_data_slice().first())?;
+    let widths = PleWidths::for_lane(product, Some(lane), false);
+    if !widths.panel_base(n) {
+        return None;
+    }
+    perm.clear();
+    perm.extend(0..m);
+    pivots.clear();
+    pivots.reserve(m.min(n));
+    let mut view = working.submat_mut(.., ..);
+    let rank = try_panel_base_dispatch::<F, O>(&mut view, 0, n, perm, pivots, fields)?;
+    widths.observe::<O>(n);
+    Some(rank)
 }
 
 /// Factors all of `working` by [`ple_in_place_window`] under resolved
@@ -1367,8 +1412,21 @@ impl<F: FiniteField> FieldMatrix<F> {
         block: &mut FieldMatrix<F>,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Ple<Self> {
-        resolve_in_place(self.as_data_mut_slice());
-        self.ple_in_resolved::<O>(choice, product, block, updates)
+        let (mut perm, mut pivots) = (Vec::new(), Vec::new());
+        ple_resolve_in_place::<F, O>(
+            choice,
+            &mut self,
+            &mut perm,
+            &mut pivots,
+            block,
+            updates,
+            product,
+        );
+        Ple {
+            matrix: self,
+            rows: Permutation { perm },
+            pivots,
+        }
     }
 
     /// As `ple_in`, with the policy already resolved across the whole solve.
@@ -1471,8 +1529,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
-            resolve_in_place(working.as_data_mut_slice());
-            let rank = ple_in_place::<F, RecordObservations>(
+            let rank = ple_resolve_in_place::<F, RecordObservations>(
                 Routes::AUTOMATIC,
                 &mut working,
                 &mut w.perm,
@@ -1614,8 +1671,7 @@ impl<F: FiniteField> FieldMatrix<F> {
 
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
-            resolve_in_place(working.as_data_mut_slice());
-            let rank = ple_in_place::<F, RecordObservations>(
+            let rank = ple_resolve_in_place::<F, RecordObservations>(
                 choice,
                 &mut working,
                 &mut w.perm,
@@ -1654,8 +1710,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return result;
         }
         EliminationWorkspace::<F>::with(|w, updates| {
-            resolve_in_place(result.matrix.as_data_mut_slice());
-            result.rank = ple_in_place::<F, RecordObservations>(
+            result.rank = ple_resolve_in_place::<F, RecordObservations>(
                 Routes::AUTOMATIC,
                 &mut result.matrix,
                 &mut result.row_perm.perm,
@@ -5338,8 +5393,9 @@ mod tests {
             ]
         }
 
-        /// Square, wide enough for blocked back substitution, and tall.
-        const SHAPES: [(usize, usize); 4] = [(9, 9), (33, 41), (17, 128), (65, 20)];
+        /// The first two and the last fit one panel. The third is wider than a
+        /// panel and takes blocked back substitution.
+        const SHAPES: [(usize, usize); 4] = [(9, 9), (33, 41), (17, 130), (65, 20)];
 
         #[test]
         fn one_stricter_entry_decides_before_any_table_access() {
