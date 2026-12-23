@@ -6,7 +6,7 @@ use super::{Ordinary, Prepare, Prohibit, Rebound, ResourceMarker, ResourcePolicy
 use crate::core_tuning as support;
 use crate::field::axiom_tests::{fp_strategy, test_const_field_axioms};
 use crate::field::matrix::{gemm, gemm_with_panel_threshold, observe_gemm, FieldMatrix};
-use crate::field::panel_gemm::PanelThreshold;
+use crate::field::panel_gemm::{PanelThreshold, ProductParts};
 use crate::field::runtime_prime::RuntimePrime;
 use crate::field::{ConstField, FieldVec, FiniteField, FlatPresentation, FlatShape, PlePanelLane};
 use crate::gfp::Fp;
@@ -248,6 +248,7 @@ fn check_reach<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     );
     assert_eq!(expected.next(), None);
     schur_update::<P, M>(pool);
+    product_batch::<P, M>(pool);
     if P > 251 {
         solve_resident::<P, M>(pool);
     }
@@ -302,6 +303,99 @@ fn schur_update<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
     let reads = used && byte;
     assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, "Schur"));
     assert_eq!(counts[SmallPrime].published, usize::from(reads));
+}
+
+/// Products in one batch of [`observe_batch`].
+const BATCH: usize = 3;
+
+/// Runs the batch hook on `BATCH` products, each with an L2 of byte products,
+/// so the byte lanes split the concatenated rows in a pool of two. Compares
+/// the products with the table-free oracle and the row tasks with the route
+/// of the field, and returns the table observations.
+fn observe_batch<const P: u64, M: ResourceMarker>(
+    pool: &ThreadPool,
+    parts: Option<&mut [ProductParts]>,
+) -> TableObservations {
+    fn operands<F: FiniteField>(v: impl Fn(u64) -> F) -> Vec<[FieldMatrix<F>; 2]> {
+        let (k, n) = (64, 65);
+        let m = crate::tuning::host_caches().l2.div_ceil(k * n);
+        let matrix = |m: usize, n: usize, seed: usize| {
+            let entries: Vec<_> = (seed..seed + m * n)
+                .map(|i| v((i * i + i / 3) as u64))
+                .collect();
+            FieldMatrix::from_row_major(m, n, entries.into())
+        };
+        (0..BATCH)
+            .map(|s| [matrix(m, k, s + 1), matrix(k, n, s + 5)])
+            .collect()
+    }
+    assert_eq!(pool.current_num_threads(), 2);
+    let elements = operands(Fp::<P, M>::new);
+    let pairs: Vec<_> = elements.iter().map(|[a, b]| (a, b)).collect();
+    let batch = Fp::<P, M>::CONCURRENT_PANEL_PRODUCTS.expect("prime batch hook");
+    let ((products, _gemm), counts) = operations::observe(pool, || {
+        observe_gemm(|| batch(Routes::AUTOMATIC, &pairs, true, parts))
+    });
+    assert_eq!(products.len(), BATCH);
+    let oracle = operands(|v| RuntimePrime::new(P, v).unwrap());
+    for (product, [a, b]) in products.iter().zip(&oracle) {
+        let actual = product.as_data_slice().iter().map(|x| x.value());
+        let expected = gemm(a, b);
+        let expected = expected.as_data_slice().iter().map(|x| x.value());
+        assert!(actual.eq(expected), "{:?}", M::POLICY);
+    }
+    #[cfg(feature = "simd")]
+    {
+        use crate::gfp::simd_ops::PrimeGemmRoute::{ByteLaneBaseline, ScalarByte};
+        let (a, b) = pairs[0];
+        let (m, k, n) = (a.rows(), a.cols(), b.cols());
+        let route = reference::prime_gemm_route::<Fp<P, M>>(Routes::AUTOMATIC, m, k, n);
+        let staged = matches!(route, ByteLaneBaseline | ScalarByte);
+        let admitted = P <= 251 && M::POLICY != ResourcePolicy::Prohibit;
+        assert_eq!(staged, admitted, "{:?}", M::POLICY);
+        let tasks = staged.then_some(2);
+        assert_eq!(_gemm.base_row_tasks(), tasks, "{:?}", M::POLICY);
+    }
+    counts
+}
+
+/// A warm batch reads the conversion tables once per product, on fresh and
+/// on lent buffers.
+fn product_batch<const P: u64, M: ResourceMarker>(pool: &ThreadPool) {
+    let reads = converts::<P>() && M::POLICY != ResourcePolicy::Prohibit;
+    let mut parts: Vec<_> = (0..BATCH).map(|_| ProductParts::default()).collect();
+    for lent in [false, true] {
+        let counts = observe_batch::<P, M>(pool, lent.then_some(&mut parts[..]));
+        assert_warm(counts, reads.then_some(SmallPrime), (M::POLICY, "batch"));
+        assert_eq!(counts[SmallPrime].published, if reads { BATCH } else { 0 });
+    }
+}
+
+/// A batch as the first table use of the process builds the tables once,
+/// whichever of its tasks probe the empty slot.
+fn first_batch<const P: u64, M: ResourceMarker>() {
+    assert!(converts::<P>());
+    let pool = || ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+    product_batch::<P, Prohibit>(&pool());
+    let counts = observe_batch::<P, M>(&pool(), None);
+    let slow = counts[SmallPrime].slow;
+    assert!((1..=BATCH).contains(&slow), "{slow} probes");
+    for kind in KINDS {
+        let expected = if kind == SmallPrime {
+            TableCounts {
+                published: BATCH,
+                slow,
+                build: 1,
+                ..Default::default()
+            }
+        } else {
+            TableCounts::default()
+        };
+        assert_eq!(counts[kind], expected, "{kind:?}");
+    }
+    let fresh = pool();
+    product_batch::<P, Prohibit>(&fresh);
+    product_batch::<P, M>(&fresh);
 }
 
 /// Order 512 selects resident prime factors, which read the pivot inverses of
@@ -612,6 +706,10 @@ support::fresh_tuning_test!(
     { shared::<65521>() },
     prime_above_word,
     { shared::<1_000_003>() },
+    prime_first_batch_ordinary,
+    { first_batch::<7, Ordinary>() },
+    prime_first_batch_prepare,
+    { first_batch::<251, Prepare>() },
     prime_nested_tower,
     { nested_tower() }
 );
