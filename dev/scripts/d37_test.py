@@ -522,9 +522,14 @@ QUOTIENT_OPERATIONS = [
 QUOTIENT_OPERATIONS += [row.replace("one-core", "core-set") for row in QUOTIENT_OPERATIONS]
 QUOTIENT_OPERATIONS += [dense_row("sparse-matmul", "quotient-961", "ConstQuotient<Fp<31>,[3,29]>", 16, salt=PRODUCT_SALT)]
 BYTE_SOLVES = [dense_row("trsm-upper", *BYTE, shape, salt=PRODUCT_SALT) for shape in ("8x8x64", 64)]
+# Eliminations over runtime quotients by x^2 + 1.
+RUNTIME_QUOTIENTS = [
+    dense_row(op, f"runtime-{p * p}", f"QuotientField<Fp<{p}>,[1,0]>", n, salt=salt)
+    for op, orders, salt in (("sparse-rref", (16, 64, 256), None), ("ple-solve", (8, 16, 64), RHS_SALT))
+    for p in (7, 31) for n in orders]
 UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
              + TILE_OPERATIONS + BIT_OPERATIONS + RUNTIME_ELIMINATIONS + QUOTIENT_OPERATIONS
-             + BYTE_SOLVES)
+             + BYTE_SOLVES + RUNTIME_QUOTIENTS)
 
 
 def cargo_messages(paths, features=("bench-seed", "rand"), kernels=()):
@@ -2168,7 +2173,7 @@ def dense_release(source):
         for mode in ("1", "result"):
             run(dense, "--d37", mode, "--dense-cell", "minpoly-low", "7", order, "--seed", seed, status=status)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
-    for operation, field in (("sparse-matvec", "quotient-7"), ("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
+    for operation, field in (("sparse-matvec", "quotient-7"), ("sparse-rref", "runtime-7"), ("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
                              ("dot", "runtime-0x1002d-pair")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
     for operation, field, shape in (("fgemm", "7", "4x5x6"), ("charpoly", "2", "4x5x6"), ("pluq", "2", "4"),

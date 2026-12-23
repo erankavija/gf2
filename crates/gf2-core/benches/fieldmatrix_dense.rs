@@ -16,6 +16,10 @@
 //! constructed equal field.
 //! `quotient-49` and `quotient-961` are GF(7^2) and GF(31^2) as compile-time
 //! quotients, in the presentations of `experiments/gfpn-compare`.
+//! `runtime-49` and `runtime-961` are the same fields as runtime quotients by
+//! `x^2 + 1`.
+//! `ple-solve` times the solve of one vector alone; `solve` includes the
+//! factorization. Zeros in a vector of at most `SHORT` entries become ones.
 //! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N,
 //! and `trsm-upper` and `sparse-matmat` take `MxMxN` for `N` dense columns.
 //! A `gemm-axpy` cell takes the per-cell route: every run checks the volume
@@ -45,7 +49,7 @@ use gf2_core::field::triangular::{
 use gf2_core::field::{FieldPoly, FieldVec, FiniteField};
 use gf2_core::gf2m::{Gf256, Gf2mByte, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11d};
 use gf2_core::gfp::Fp;
-use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
+use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig, QuotientElement, QuotientField};
 use gf2_core::matrix::BitMatrix;
 use gf2_core::rng::splitmix64;
 use gf2_core::tuning::{
@@ -66,6 +70,9 @@ const ROW_WEIGHT: usize = 4;
 /// multiple of it. A degree below `n` makes `minpoly` certify its candidate
 /// against a basis of the whole space.
 const LOW_DEGREE_BLOCKS: usize = 4;
+/// Entries per row of the operand of a sparse elimination, one of them on the
+/// diagonal.
+const RREF_ROW_WEIGHT: usize = 3;
 /// The columns of a sparse operand come from this seed salt.
 const COLUMN_SALT: u64 = 0x2222_2222_2222_2222;
 /// The matrix that an in-place product updates comes from this seed salt.
@@ -115,6 +122,9 @@ enum Operation {
     SparseMatmul,
     /// Multiplies a sparse matrix by a dense one.
     SparseMatmat,
+    SparseRref,
+    /// Solves one system from a factorization made in the setup.
+    PleSolve,
     /// The lazy expression `A + B`.
     MatAdd,
     MatAddAssign,
@@ -141,6 +151,7 @@ enum Operation {
 const RUNTIME: &[&str] = &["runtime-0x11d", "runtime-0x1002d"];
 const RUNTIME_PAIR: &[&str] = &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"];
 const QUOTIENT: &[&str] = &["quotient-49", "quotient-961"];
+const RUNTIME_QUOTIENT: &[&str] = &["runtime-49", "runtime-961"];
 const BINARY: &[&str] = &["2"];
 const COMPILED: &[&str] = &["prime", "0x11d"];
 const ELIMINATED: &[&str] = &[
@@ -203,6 +214,8 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT),
         &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "quotient-49", "quotient-961"]),
     (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT), QUOTIENT),
+    (Operation::SparseRref, "sparse-rref", None, RUNTIME_QUOTIENT),
+    (Operation::PleSolve, "ple-solve", Some(RHS_SALT), RUNTIME_QUOTIENT),
     (Operation::SparseTmatvec, "sparse-tmatvec", Some(PRODUCT_SALT), RUNTIME),
     (Operation::SparseMatmul, "sparse-matmul", Some(PRODUCT_SALT),
         &["runtime-0x11d", "runtime-0x1002d", "quotient-961"]),
@@ -255,7 +268,11 @@ impl Operation {
             Self::SparseMatvec | Self::SparseTmatvec => Some(ROW_WEIGHT * n),
             Self::SparseMatmul => Some(ROW_WEIGHT * ROW_WEIGHT * n),
             Self::SparseMatmat => Some(ROW_WEIGHT * cols * n),
-            Self::MatAdd | Self::MatAddAssign | Self::PolyMul | Self::Matvec => Some(n * n),
+            Self::MatAdd | Self::MatAddAssign | Self::PolyMul | Self::Matvec | Self::PleSolve => {
+                Some(n * n)
+            }
+            // The dense elimination bounds the fill-in.
+            Self::SparseRref => Some(n * n * n),
             // Makes the repeat count odd at orders 8 and 64. A unit triangle
             // over GF(2^m) has a power of two as its multiplicative order, so
             // an even chain of solves could return its input.
@@ -361,6 +378,21 @@ fn short_poly<F: FiniteField>(
         *leading = leading.one_like();
     }
     FieldPoly::new(coefficients)
+}
+
+/// Draws the two coefficients of each entry in succession, constant first.
+fn quadratic_fill<const P: u64, F: FiniteField>(
+    element: impl Fn([Fp<P>; 2]) -> F,
+) -> impl Fn(usize, usize, u64) -> FieldMatrix<F> {
+    move |rows, cols, seed| {
+        let coefficients = entries(&fp_matrix_from_seed::<P>(rows, 2 * cols, seed));
+        let (pairs, _) = coefficients.as_chunks::<2>();
+        FieldMatrix::from_row_major(rows, cols, pairs.iter().map(|&x| element(x)).collect())
+    }
+}
+
+fn quadratic_residue<const P: u64>(coefficients: &[Fp<P>]) -> u64 {
+    coefficients[0].value() + P * coefficients[1].value()
 }
 
 fn entries<F: FiniteField>(matrix: &FieldMatrix<F>) -> Vec<F> {
@@ -789,15 +821,19 @@ impl Cell<'_> {
             (poly(self.seed), poly(seed_b.unwrap()))
         };
         let coefficients = |sum: FieldPoly<F>, ()| sum.iter().cloned().collect();
-        let sparse = |seed: u64| {
-            let mut values = fill(n, ROW_WEIGHT, seed);
+        let sparse_rows = |seed: u64, weight: usize, diagonal: bool| {
+            let mut values = fill(n, weight, seed);
             zeros_to_one(&mut values, |_, _| true);
             let mut state = seed ^ COLUMN_SALT;
-            let mut entries = Vec::with_capacity(n * ROW_WEIGHT);
+            let mut entries = Vec::with_capacity(n * weight);
             for row in 0..n {
-                let mut columns = Vec::with_capacity(ROW_WEIGHT);
-                while columns.len() < ROW_WEIGHT.min(n) {
-                    let col = splitmix64(&mut state) as usize % n;
+                let mut columns = Vec::with_capacity(weight);
+                while columns.len() < weight.min(n) {
+                    let col = if diagonal && columns.is_empty() {
+                        row
+                    } else {
+                        splitmix64(&mut state) as usize % n
+                    };
                     if !columns.contains(&col) {
                         entries.push((row, col, values.get(row, columns.len())));
                         columns.push(col);
@@ -806,6 +842,7 @@ impl Cell<'_> {
             }
             SparseFieldMatrix::from_triplets(n, n, entries)
         };
+        let sparse = |seed| sparse_rows(seed, ROW_WEIGHT, false);
         let applied = || (sparse(self.seed), vector(n, seed_b.unwrap()));
         match self.operation {
             Operation::Dot => repeated!(
@@ -885,6 +922,28 @@ impl Cell<'_> {
                 |_| (),
                 |(a, b), _| a.matmul(b),
                 |product, ()| entries(&product.to_dense()),
+                residue,
+            ),
+            Operation::SparseRref => repeated!(
+                self,
+                inputs,
+                || sparse_rows(self.seed, RREF_ROW_WEIGHT, true),
+                |_| (),
+                |a, _| a.rref(),
+                |reduced, ()| entries(&reduced.to_dense()),
+                residue,
+            ),
+            Operation::PleSolve => repeated!(
+                self,
+                inputs,
+                || {
+                    let factors = fill(n, n, self.seed).ple();
+                    assert_eq!(factors.rank(), n, "seeded uniform input is singular");
+                    (factors, vector(n, seed_b.unwrap()))
+                },
+                |_| (),
+                |(factors, x), _| factors.solve(x),
+                |solution, ()| solution.expect("a nonsingular system").into(),
                 residue,
             ),
             Operation::Fgemm => repeated!(
@@ -1324,18 +1383,22 @@ impl Cell<'_> {
         )
     }
 
-    /// Draws the coefficients of each entry in succession, constant first.
     fn quadratic<const P: u64, C: ConstQuotientConfig<2, BaseField = Fp<P>>>(&self) -> ExitCode {
         let [c0, c1] = C::MODULUS.map(Fp::value);
         self.guard_runtime(
             &format!("ConstQuotient<Fp<{P}>,[{c0},{c1}]>"),
-            |rows, cols, seed| {
-                let coefficients = entries(&fp_matrix_from_seed::<P>(rows, 2 * cols, seed));
-                let (pairs, _) = coefficients.as_chunks::<2>();
-                let entries = pairs.iter().map(|&x| ConstQuotient::<2, C>::new(x));
-                FieldMatrix::from_row_major(rows, cols, entries.collect())
-            },
-            |x| x.coefficients()[0].value() + P * x.coefficients()[1].value(),
+            quadratic_fill(ConstQuotient::<2, C>::new),
+            |x| quadratic_residue(x.coefficients()),
+        )
+    }
+
+    fn runtime_quadratic<const P: u64>(&self) -> ExitCode {
+        let modulus = FieldPoly::new([1, 0, 1].map(Fp::<P>::new).to_vec());
+        let field = QuotientField::new(Fp::<P>::new(0), modulus).expect("an irreducible modulus");
+        self.guard_runtime(
+            &format!("QuotientField<Fp<{P}>,[1,0]>"),
+            quadratic_fill(|x| field.element(x.to_vec()).unwrap()),
+            |x: QuotientElement<Fp<P>>| quadratic_residue(x.coefficients()),
         )
     }
 
@@ -1595,10 +1658,12 @@ fn run(args: Vec<String>) -> ExitCode {
         swap_heavy: std::env::var("GF2_DENSE_SWAP_HEAVY").as_deref() == Ok("1"),
         guard,
     };
-    if let Some(("quotient", _)) = carrier {
-        return match modulus {
-            49 => cell.quadratic::<7, Quadratic7>(),
-            961 => cell.quadratic::<31, Quadratic31>(),
+    if let (Some((carrier, _)), None) = (carrier, binary) {
+        return match (carrier, modulus) {
+            ("quotient", 49) => cell.quadratic::<7, Quadratic7>(),
+            ("quotient", 961) => cell.quadratic::<31, Quadratic31>(),
+            ("runtime", 49) => cell.runtime_quadratic::<7>(),
+            ("runtime", 961) => cell.runtime_quadratic::<31>(),
             _ => usage(),
         };
     }
