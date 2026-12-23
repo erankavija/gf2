@@ -446,7 +446,7 @@ and records its elapsed check time, the fastest check time, the bound, and
 `output_verified: false`. A failing check retains its `failed` status. An
 available arm that the unit deadline prevents from starting is `not-reached`.
 When no reference passes its check, the driver prints
-`reference-checks=none-completed` and `ratio=none`.
+`eligible-references=none` and `ratio=none`.
 
 The driver records the elapsed wall time of each started reference check,
 including the arm invocation and coefficient validation. Every verified
@@ -497,12 +497,16 @@ Each object has only these members:
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
 | `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on in the frozen grid. Omission selects every pair and an empty array selects none. |
 | `budgets` | Optional nonempty array of `one-core` and `core-set`, the budgets the arm runs in on both grids. Omission selects both. |
-| `rules` | Optional capability rules that `draw` and `verify` apply before launching a client. |
+| `rules` | Optional capability rules. `draw` and `verify` apply them before launching a client, and a `window` does not need an arm they exclude. |
 
 `${GF2_EXT_ROOT}` is the only expansion, in command arguments. Relative paths
 resolve from the repository root when using `run.sh`;
-a bare executable name resolves through `PATH`. Missing executables are logged
-`ineligible` with reason `absent`; pairs and budgets outside an arm's selection are logged
+a bare executable name resolves through `PATH`. A `window` needs the client of every
+arm that `pairs`, `budgets` and `rules` leave on one of its units, with all libraries
+the client loads. It names every arm that lacks one and exits nonzero before it opens
+the log. An indication goes on, names those arms on its first line and marks each ratio with
+the ones its unit lacks, `missing-arms=<name>,<name>`. Their checks are logged
+`ineligible` with reason `absent` or `absent library`; pairs and budgets outside an arm's selection are logged
 `ineligible` with reason `not-selected`. Worker variants are derived by the driver,
 never separate configuration entries.
 
@@ -542,10 +546,18 @@ for gf2 and every reference, rank must agree with gf2, P must be a permutation,
 L must be m×r unit lower-trapezoidal, E must be r×n echelon with strictly
 increasing pivots, and public `gemm` must reconstruct A = P L E.
 
-An ineligible, failed or mismatching reference is excluded. If none matches gf2
-and two distinct reference configurations produce the same valid canonical
-output, the unit fails: agreement between worker variants of one configuration
-does not establish that consensus. A failing gf2 check also fails the unit.
+An ineligible, failed or mismatching reference is excluded. In a `window`, a failed or
+mismatching check of an arm that `pairs`, `budgets` and `rules` leave on the unit also fails
+the unit before timing, and its line names the arm. A window unit with a mismatching
+reference and none that matches gf2 fails too. A unit whose references are all `ineligible`
+is timed, with `ratio=none` and `eligible-references=none` on its line. An indication times
+the other arms and marks each ratio with `failed-arms=<name>,<name>` and
+`mismatching-arms=<name>,<name>`. A check that the end of the run's time interrupts counts
+as unfinished: its arm is not named, and a later window checks every arm of the unit again.
+In both modes the unit fails if no reference matches gf2 and two distinct reference
+configurations produce the same valid canonical output: agreement between worker variants of
+one configuration does not establish that consensus. A failing gf2 check also fails the
+unit.
 Other units continue until the deadline; any failed unit makes the run exit
 nonzero. A failure during timing leaves the unit incomplete for a later rerun.
 

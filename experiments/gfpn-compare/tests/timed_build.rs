@@ -1,4 +1,5 @@
-//! The driver measures only a gf2 arm whose checked build matches it.
+//! The driver measures only a gf2 arm whose checked build matches it, and a
+//! window only with every reference client it needs.
 
 use std::fs;
 use std::path::Path;
@@ -7,9 +8,15 @@ use std::process::Command;
 use experiments_common::Sha256Digest;
 use serde_json::{json, Value};
 
-/// Runs a zero-deadline indication from a copy of the driver beside stand-in
-/// executables and returns its diagnostic and its run records.
-fn indicate(root: &Path, record: Option<Value>) -> (String, Vec<Value>) {
+struct Refused {
+    report: String,
+    diagnostic: String,
+    records: Vec<Value>,
+}
+
+/// Runs `mode` with a zero deadline from a copy of the driver beside stand-in
+/// executables, with no reference client under `root`.
+fn refused(root: &Path, record: Option<Value>, mode: [&str; 2]) -> Refused {
     let bin = root.join("bin");
     let results = root.join("results");
     fs::create_dir_all(&bin).unwrap();
@@ -26,17 +33,88 @@ fn indicate(root: &Path, record: Option<Value>) -> (String, Vec<Value>) {
     let output = Command::new(driver)
         .env("GF2_EXT_ROOT", root)
         .env("GF2_GFPN_COMPARE_OUT", &results)
-        .args(["indicate", "7^2/gemm/n64", "--deadline-s", "0"])
+        .args(mode)
+        .args(["--deadline-s", "0"])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let log = fs::read_to_string(results.join("indication/execution.jsonl")).unwrap_or_default();
+    let snapshot = if mode[0] == "window" {
+        mode[1]
+    } else {
+        "indication"
+    };
+    let log =
+        fs::read_to_string(results.join(snapshot).join("execution.jsonl")).unwrap_or_default();
     let records = log
         .lines()
         .filter(|line| !line.is_empty())
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    (String::from_utf8(output.stderr).unwrap(), records)
+    Refused {
+        report: String::from_utf8(output.stdout).unwrap(),
+        diagnostic: String::from_utf8(output.stderr).unwrap(),
+        records,
+    }
+}
+
+fn indicate(root: &Path, record: Option<Value>) -> (String, Vec<Value>) {
+    let run = refused(root, record, ["indicate", "7^2/gemm/n64"]);
+    (run.diagnostic, run.records)
+}
+
+fn checked_build() -> Value {
+    json!({
+        "sha256": Sha256Digest::of(b"gfpn-gf2-arm"),
+        "gf2_core_features": [["parallel"]],
+        "gf2_kernels_simd_features": [[]],
+    })
+}
+
+/// The configured arms whose `pairs` name a pair that satisfies `selected`.
+fn arms_on(selected: impl Fn(&str) -> bool) -> Vec<String> {
+    let arms: Vec<Value> = serde_json::from_str(include_str!("../arms.json")).unwrap();
+    arms.iter()
+        .filter(|arm| {
+            arm["pairs"]
+                .as_array()
+                .is_none_or(|pairs| pairs.iter().any(|pair| selected(pair.as_str().unwrap())))
+        })
+        .map(|arm| arm["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn listed_arms(text: &str, prefix: &str) -> Vec<String> {
+    let line = text.lines().find_map(|line| line.split_once(prefix));
+    let (_, names) = line.unwrap_or_else(|| panic!("no arms listed: {text}"));
+    names.trim().split(", ").map(str::to_owned).collect()
+}
+
+#[test]
+fn a_window_without_its_reference_clients_is_refused_before_a_run_record() {
+    let root = tempfile::tempdir().unwrap();
+    let run = refused(root.path(), Some(checked_build()), ["window", "missing"]);
+    let expected = arms_on(|_| true);
+    assert!(!expected.is_empty());
+    let prefix = "window refused: client or library missing for the arms ";
+    assert_eq!(listed_arms(&run.diagnostic, prefix), expected);
+    assert!(run.records.is_empty(), "{:?}", run.records);
+}
+
+#[test]
+fn an_indication_names_its_missing_reference_arms_and_goes_on() {
+    let root = tempfile::tempdir().unwrap();
+    let cell = ["indicate", "7^2/gemm/n64"];
+    let run = refused(root.path(), Some(checked_build()), cell);
+    let expected = arms_on(|pair| pair == "gemm/7^2");
+    assert!(!expected.is_empty());
+    let prefix = "indication without the missing arms ";
+    assert_eq!(listed_arms(&run.report, prefix), expected);
+    assert!(
+        run.diagnostic.contains("deadline exceeded"),
+        "{}",
+        run.diagnostic
+    );
+    assert_eq!(run.records.len(), 1);
 }
 
 #[test]

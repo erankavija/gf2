@@ -98,7 +98,7 @@ fn reference_check(
         }
     } else {
         Check::Failed {
-            reason: "gf2 failed its check; comparison unavailable".into(),
+            reason: GF2_CHECK_FAILED.into(),
         }
     };
     CheckedArm {
@@ -137,6 +137,7 @@ pub(super) fn reference_variant(arm: &ArmConfig) -> Variant {
         workers: Some(1),
         denominator: arm.denominator,
         unavailable: (!Path::new(&arm.command[0]).is_file()).then(|| "absent".into()),
+        needed: true,
     }
 }
 

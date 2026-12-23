@@ -75,7 +75,8 @@ struct ArmConfig {
     // Applies to both grids; omission selects every budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     budgets: Option<Vec<Budget>>,
-    // Draw and verify only. Timing uses the client's eligibility replies.
+    // Read by draw, verify and the checks for missing, failed and mismatching arms. Timing uses the client's
+    // eligibility replies.
     #[serde(default, skip_serializing)]
     rules: Vec<ArmRule>,
 }
@@ -181,6 +182,100 @@ impl ArmConfig {
             .iter()
             .find_map(|rule| rule.exclusion(p, degree, operation))
     }
+
+    /// Whether `budgets`, and `pairs` on the frozen grid, select this arm for a unit.
+    fn selects(&self, cell: Cell, budget: Budget) -> bool {
+        let spec = cell.field.spec();
+        let pair = format!("{}/{}", cell.operation.name(), spec.name);
+        self.budgets.as_ref().is_none_or(|b| b.contains(&budget))
+            && (Grid::for_field(cell.field) == Grid::OffGrid
+                || self.pairs.as_ref().is_none_or(|p| p.contains(&pair)))
+    }
+
+    /// Whether a unit needs this arm's client: it is selected and no rule excludes the cell.
+    fn applies(&self, cell: Cell, budget: Budget) -> bool {
+        let spec = cell.field.spec();
+        self.selects(cell, budget)
+            && self
+                .exclusion(spec.p, spec.degree, Some(cell.operation))
+                .is_none()
+    }
+}
+
+const GF2_CHECK_FAILED: &str = "gf2 failed its check; comparison unavailable";
+const DEADLINE_EXCEEDED: &str = "deadline exceeded";
+
+/// The arms that apply to a unit and whose check has an outcome that `selected`
+/// accepts. `unit.checks` follows `variants`.
+fn applicable_arms<'a>(
+    variants: &'a [Variant],
+    unit: &Unit,
+    selected: impl Fn(&Check) -> bool,
+) -> Vec<&'a str> {
+    let mut names: Vec<_> = variants
+        .iter()
+        .zip(&unit.checks)
+        .filter(|(variant, check)| variant.needed && selected(&check.outcome))
+        .filter_map(|(variant, _)| variant.reference.as_ref())
+        .map(|name| name.0.as_str())
+        .collect();
+    // The worker variants of one arm are adjacent.
+    names.dedup();
+    names
+}
+
+/// The applicable arms whose own check failed, without those that the end of the
+/// run's time interrupted.
+fn failed_arms<'a>(variants: &'a [Variant], unit: &Unit) -> Vec<&'a str> {
+    applicable_arms(variants, unit, |outcome| match outcome {
+        Check::Failed { reason } => reason != GF2_CHECK_FAILED && reason != DEADLINE_EXCEEDED,
+        _ => false,
+    })
+}
+
+/// The applicable arms whose output differs from gf2's.
+fn mismatching_arms<'a>(variants: &'a [Variant], unit: &Unit) -> Vec<&'a str> {
+    applicable_arms(variants, unit, |outcome| {
+        matches!(outcome, Check::Mismatch { .. })
+    })
+}
+
+fn arms_note(label: &str, names: &[&str]) -> String {
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(" {label}={}", names.join(","))
+    }
+}
+
+/// The report suffix of a unit without an eligible reference.
+fn eligibility_note(variants: &[Variant], unit: &Unit) -> &'static str {
+    let eligible = variants
+        .iter()
+        .zip(&unit.checks)
+        .any(|(variant, check)| variant.reference.is_some() && check.outcome == Check::Eligible);
+    if eligible {
+        ""
+    } else {
+        " eligible-references=none"
+    }
+}
+
+/// The arms that apply to a unit of `units` and lack their client or one of its libraries.
+fn missing_arms<'a>(
+    arms: &'a [ArmConfig],
+    references: &BTreeMap<ArmName, ReferenceIdentity>,
+    units: &[(Cell, Budget)],
+) -> Vec<&'a str> {
+    arms.iter()
+        .filter(|arm| references[&arm.name].is_missing())
+        .filter(|arm| {
+            units
+                .iter()
+                .any(|&(cell, budget)| arm.applies(cell, budget))
+        })
+        .map(|arm| arm.name.0.as_str())
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +287,12 @@ struct BinaryIdentity {
 struct ReferenceIdentity {
     executable: BinaryIdentity,
     libraries: Vec<BinaryIdentity>,
+}
+
+impl ReferenceIdentity {
+    fn is_missing(&self) -> bool {
+        self.executable.sha256.is_none() || self.libraries.iter().any(|lib| lib.sha256.is_none())
+    }
 }
 
 // This equality is the entire reuse rule; source revisions and run labels are
@@ -411,6 +512,8 @@ struct Variant {
     workers: Option<usize>,
     denominator: DenominatorKind,
     unavailable: Option<String>,
+    /// Whether this is a reference that applies to the unit, by [`ArmConfig::applies`].
+    needed: bool,
 }
 
 impl Variant {
@@ -567,19 +670,29 @@ fn loaded_libraries(executable: &Path) -> Result<Vec<BinaryIdentity>> {
     if !output.status.success() {
         return Err(format!("ldd failed for {}: {}", executable.display(), text.trim()).into());
     }
-    let mut paths: Vec<_> = text
+    library_paths(&text)
+        .into_iter()
+        .map(|path| path.map_or(Ok(BinaryIdentity { sha256: None }), binary))
+        .collect()
+}
+/// The libraries an `ldd` listing names, `None` for each one the loader does not find.
+fn library_paths(listing: &str) -> Vec<Option<PathBuf>> {
+    let mut paths: Vec<_> = listing
         .lines()
         .filter_map(|line| {
             let resolved = line
                 .split_once("=>")
                 .map_or(line, |(_, resolved)| resolved)
-                .split_whitespace()
-                .next()?;
-            resolved.starts_with('/').then(|| PathBuf::from(resolved))
+                .trim();
+            if line.contains("=>") && resolved.starts_with("not found") {
+                return Some(None);
+            }
+            let path = resolved.split_whitespace().next()?;
+            path.starts_with('/').then(|| Some(PathBuf::from(path)))
         })
         .collect();
     paths.sort();
-    paths.into_iter().map(binary).collect()
+    paths
 }
 fn expand(text: &str) -> Result<String> {
     let result = if text.contains("${GF2_EXT_ROOT}") {
@@ -673,11 +786,6 @@ fn variants(
     carriers: &[Carrier],
 ) -> Vec<Variant> {
     let frozen = Grid::for_field(cell.field) == Grid::Frozen;
-    let cell_id = cell.id();
-    let mut parts = cell_id.split('/');
-    let field = parts.next().expect("cell id has a field");
-    let operation = parts.next().expect("cell id has an operation");
-    let pair = format!("{operation}/{field}");
     let mut result: Vec<_> = carriers
         .iter()
         .map(|&carrier| {
@@ -692,6 +800,7 @@ fn variants(
                 workers: (budget == Budget::OneCore).then_some(1),
                 denominator: DenominatorKind::None,
                 unavailable: carrier.gap(cell).map(str::to_owned),
+                needed: false,
             }
         })
         .collect();
@@ -719,16 +828,7 @@ fn variants(
         };
         for (index, worker) in workers.into_iter().enumerate() {
             let id = &identity.references[&arm.name];
-            let outside_budgets = arm
-                .budgets
-                .as_ref()
-                .is_some_and(|budgets| !budgets.contains(&budget));
-            let outside_pairs = frozen
-                && arm
-                    .pairs
-                    .as_ref()
-                    .is_some_and(|pairs| !pairs.contains(&pair));
-            let unavailable = if outside_budgets || outside_pairs {
+            let unavailable = if !arm.selects(cell, budget) {
                 Some("not-selected".into())
             } else if id.executable.sha256.is_none() {
                 Some("absent".into())
@@ -749,6 +849,7 @@ fn variants(
                 workers: Some(worker),
                 denominator: arm.denominator,
                 unavailable,
+                needed: arm.applies(cell, budget),
             });
         }
     }
@@ -784,7 +885,7 @@ enum CheckTimeout {
 
 impl std::fmt::Display for CheckTimeout {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("deadline exceeded")
+        f.write_str(DEADLINE_EXCEEDED)
     }
 }
 
@@ -812,7 +913,7 @@ fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Ou
         return Err(if off_grid_check {
             CheckTimeout::BeforeLaunch.into()
         } else {
-            "deadline exceeded".into()
+            DEADLINE_EXCEEDED.into()
         });
     }
     let mut child = if off_grid_check {
@@ -881,12 +982,10 @@ fn bounded(command: &[String], cpus: &str, deadline: ChildDeadline) -> Result<Ou
         ChildDeadline::OffGridCheck(end) if fired || Instant::now() >= end => {
             Err(CheckTimeout::Running.into())
         }
-        ChildDeadline::Wall(end) if fired || Instant::now() >= end => {
-            Err("deadline exceeded".into())
-        }
+        ChildDeadline::Wall(end) if fired || Instant::now() >= end => Err(DEADLINE_EXCEEDED.into()),
         #[cfg(test)]
         ChildDeadline::FromStub if matches!(output.status.code(), Some(124 | 137)) => {
-            Err("deadline exceeded".into())
+            Err(DEADLINE_EXCEEDED.into())
         }
         _ => Ok(output),
     }
@@ -1333,7 +1432,7 @@ impl Engine<'_> {
                 Check::NotReached
             } else if unit.failure.is_some() {
                 Check::Failed {
-                    reason: "gf2 failed its check; comparison unavailable".into(),
+                    reason: GF2_CHECK_FAILED.into(),
                 }
             } else if let Some(reason) = &variant.unavailable {
                 Check::ineligible(reason.clone())
@@ -1524,8 +1623,44 @@ impl Engine<'_> {
                             .validate(cell, fixture, out, Some(path), self.deadline)
                             .is_ok_and(|check| check == Check::Eligible)
                 }) {
-                    unit.failure = Some("gf2 disagrees with agreeing references".into());
+                    let mut names: Vec<_> = mismatches.iter().map(|(name, _)| &*name.0).collect();
+                    names.dedup();
+                    unit.failure = Some(format!(
+                        "gf2 disagrees with agreeing references: {}",
+                        names.join(", ")
+                    ));
                 }
+            }
+        }
+        // A unit that the deadline ends stays unfinished, and a later window checks every arm again.
+        if unit.failure.is_none()
+            && matches!(self.mode, Mode::Window)
+            && !self.deadline.unit_deadline_reached(now())
+        {
+            let mut problems = Vec::new();
+            for (problem, names) in [
+                (
+                    "reference arms failed their check",
+                    failed_arms(&self.variants, &unit),
+                ),
+                (
+                    "reference arms mismatch gf2",
+                    mismatching_arms(&self.variants, &unit),
+                ),
+            ] {
+                if !names.is_empty() {
+                    problems.push(format!("{problem}: {}", names.join(", ")));
+                }
+            }
+            let mismatched = unit
+                .checks
+                .iter()
+                .any(|check| matches!(check.outcome, Check::Mismatch { .. }));
+            if mismatched && eligible_references().next().is_none() {
+                problems.push("no reference matches gf2".into());
+            }
+            if !problems.is_empty() {
+                unit.failure = Some(problems.join("; "));
             }
         }
         let round_count = match grid {
@@ -1549,7 +1684,7 @@ impl Engine<'_> {
                         Ok(Ok(time)) => time,
                         Err(error)
                             if matches!(self.mode, Mode::Indication)
-                                && error.to_string() == "deadline exceeded" =>
+                                && error.to_string() == DEADLINE_EXCEEDED =>
                         {
                             let completed = completed_rounds(&unit);
                             if completed == 0 {
@@ -2078,6 +2213,17 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         host: run.identity.host.clone(),
     };
     let gf2_core_features = timed_features(&gf2, &identity.gf2_sha256)?;
+    let units = units.unwrap_or_else(|| every_budget(&selected, &budgets));
+    let missing = missing_arms(&arms, &identity.references, &units);
+    if !missing.is_empty() {
+        let names = missing.join(", ");
+        if matches!(mode, Mode::Window) {
+            return Err(
+                format!("window refused: client or library missing for the arms {names}").into(),
+            );
+        }
+        writeln!(out, "indication without the missing arms {names}")?;
+    }
     let campaign = match std::env::var_os("GF2_GFPN_COMPARE_OUT") {
         Some(path) => PathBuf::from(path),
         None => {
@@ -2112,7 +2258,6 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
     let workspace = campaign.join("work");
     fs::create_dir_all(&workspace)?;
     let mut failures = 0;
-    let units = units.unwrap_or_else(|| every_budget(&selected, &budgets));
     let mut previous = None;
     let mut previous_checks = Vec::new();
     for (cell, budget) in units {
@@ -2124,6 +2269,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
         if Instant::now() >= deadline {
             return Err("deadline exceeded; units remain; log is resumable".into());
         }
+        let unit_variants = variants(&gf2, &arms, &identity, budget, &cpus, cell, carriers);
         let reused = if matches!(mode, Mode::Window) {
             reuse_unit(&mut log, &events, cell, budget, &identity)?
         } else {
@@ -2183,7 +2329,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                 previous_checks: &previous_checks,
                 log: &mut log,
                 identity: &identity,
-                variants: variants(&gf2, &arms, &identity, budget, &cpus, cell, carriers),
+                variants: unit_variants.clone(),
                 affinity: cpus.affinity(budget),
                 mode,
                 deadline: ChildDeadline::Wall(deadline),
@@ -2200,17 +2346,18 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             .as_ref()
             .map(|f| format!(" failed: {f}"))
             .unwrap_or_default();
+        let named_arms = if matches!(mode, Mode::Indication) {
+            let missing = missing_arms(&arms, &identity.references, &[(cell, budget)]);
+            arms_note("missing-arms", &missing)
+                + &arms_note("failed-arms", &failed_arms(&unit_variants, &unit))
+                + &arms_note("mismatching-arms", &mismatching_arms(&unit_variants, &unit))
+        } else {
+            String::new()
+        };
+        let arms_note = eligibility_note(&unit_variants, &unit).to_owned() + &named_arms;
+        let failure = format!("{arms_note}{failure}");
         if grid == Grid::OffGrid {
             let denominator = unit.denominator_arm.as_ref().map_or("none", |arm| &arm.0);
-            let reference_status = if unit
-                .checks
-                .iter()
-                .any(|check| check.check_elapsed.is_some() && check.outcome == Check::Eligible)
-            {
-                ""
-            } else {
-                " reference-checks=none-completed"
-            };
             let second = pool_worker_carriers(cell, budget, carriers);
             let readings = carriers
                 .iter()
@@ -2255,7 +2402,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                     .map_or(String::new(), |reason| format!(" {reason}"));
                 writeln!(
                         out,
-                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{thread}{both}{gap}{reference_status}{failure}",
+                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{thread}{both}{gap}{failure}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         arm.0,
@@ -2285,7 +2432,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                 let arm = pool_worker_arm(carrier);
                 writeln!(
                     out,
-                    "{label} {} {} arm={} ratio={} denominator={:?}{}{round_label}",
+                    "{label} {} {} arm={} ratio={} denominator={:?}{}{arms_note}{round_label}",
                     cell.id(),
                     serde_json::to_string(&budget)?,
                     arm.0,
