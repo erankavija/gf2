@@ -859,14 +859,14 @@ impl<V: UintExt> Gf2mElement_<V> {
     /// Outlined to leave the registers of a product sum to its kernel.
     #[cold]
     #[inline(never)]
-    fn interchangeable_with_all(&self, a: &[Self], b: &[Self]) -> bool {
-        a.iter().chain(b).all(|x| self.interchangeable(x))
+    fn interchangeable_with_all<const N: usize>(&self, parts: [&[Self]; N]) -> bool {
+        parts.into_iter().flatten().all(|x| self.interchangeable(x))
     }
 
     /// Whether each part carries one handle, and this element's is
     /// [interchangeable](Self::interchangeable) with it.
     #[inline(always)]
-    fn shares_policy_with(&self, parts: [&[Self]; 2]) -> bool {
+    fn shares_policy_with<const N: usize>(&self, parts: [&[Self]; N]) -> bool {
         parts.iter().all(|part| {
             part.first()
                 .is_none_or(|first| self.interchangeable(first) && one_handle(first, part))
@@ -1754,17 +1754,17 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
             return false;
         };
         let shape = super::byte_table::GemmShape { m, k, n };
-        // Reassembly keeps the destination handles. Decline mixed fields
-        // so the direct product retains its field checks.
         if !V::IS_U64
             || context.params.scalar_dispatch()
             || !super::sliced::admitted(context.params.m, &shape)
-            || !a.iter().chain(b).chain(out.iter()).all(|x| {
-                context.same_field(x)
-                    && x.params.policy == context.params.policy
-                    && !x.params.scalar_dispatch()
-            })
         {
+            return false;
+        }
+        // Reassembly keeps the destination handles. Decline mixed fields
+        // so the direct product retains its field checks. Equal handles settle
+        // each part; only parts of several handles compare fields per entry.
+        let parts = [a, b, &*out];
+        if !context.shares_policy_with(parts) && !context.interchangeable_with_all(parts) {
             return false;
         }
         super::sliced::multiply(context, shape, a, b, out);
@@ -1892,7 +1892,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         }
         let handles = OperandHandles::of(left, right);
         let value = left.word_dot()?.dot(a, b, |side, x| handles.word(side, x));
-        (handles.matched() || left.interchangeable_with_all(a, b)).then(|| left.with_word(value))
+        (handles.matched() || left.interchangeable_with_all([a, b])).then(|| left.with_word(value))
     }
 
     fn try_one_policy_axpy(dst: &mut [Self], a: &Self, src: &[Self]) -> bool {
