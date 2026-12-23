@@ -218,7 +218,7 @@ const GUARD_OPERATIONS: &[Entry] = &[
         &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "runtime-0x11d-mixed",
             "quotient-49", "quotient-961"]),
     (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT),
-        &["quotient-49", "quotient-961", "runtime-0x11d"]),
+        &["quotient-49", "quotient-961", "runtime-0x11d", "byte-0x11d"]),
     (Operation::SparseRref(3), "sparse-rref", None, &["prime", "runtime-49", "runtime-961"]),
     (Operation::SparseRref(6), "sparse-rref-six", None, &["prime"]),
     (Operation::PleSolve, "ple-solve", Some(RHS_SALT), RUNTIME_QUOTIENT),
@@ -1399,7 +1399,11 @@ impl Cell<'_> {
                     residue,
                 );
             }
-            return self.guard(&carrier, matrix, residue);
+            return if self.operation == Operation::SparseMatmat {
+                self.guard_runtime(&carrier, matrix, residue)
+            } else {
+                self.guard(&carrier, matrix, residue)
+            };
         }
         let matrix = |seed| matrix(self.order, self.order, seed);
         let a = matrix(self.seed);
