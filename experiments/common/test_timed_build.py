@@ -8,6 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
+import accepted_builds
 import timed_build
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -110,6 +111,15 @@ class TimedBuildTest(unittest.TestCase):
         shutil.copy2(shutil.which("true"), self.timed)
         with self.assertRaisesRegex(timed_build.RefusedBuild, "changed after its accepted build"):
             timed_build.accepted_build(self.timed)
+
+    def test_a_harness_states_the_features_of_accepted_builds_only(self):
+        self.build("-p", "timed")
+        self.assertEqual(accepted_builds.statement(self.timed),
+                         f"{self.timed}: built without test-support: "
+                         "gf2-core [bench-seed], gf2-kernels-simd [], gf2-coding []")
+        timed_build.record_path(self.timed).unlink()
+        with self.assertRaisesRegex(timed_build.RefusedBuild, "missing"):
+            accepted_builds.statement(self.timed)
 
     def test_a_build_without_gf2_core_is_refused(self):
         with self.assertRaisesRegex(timed_build.RefusedBuild, "no gf2-core unit"):
