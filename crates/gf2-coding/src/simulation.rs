@@ -4330,6 +4330,22 @@ mod tests {
             assert_ne!(h1, compute_config_hash(&config, 43), "The seed is hashed");
         }
 
+        /// A changed hash refuses every stored checkpoint directory.
+        #[test]
+        fn test_config_hash_is_pinned() {
+            let config = SimulationConfig {
+                eb_n0_points_db: vec![EbN0Db(1.3), EbN0Db(-0.0)],
+                min_errors: 3,
+                max_frames: 50,
+                max_decoder_iterations: 7,
+                ..SimulationConfig::quick_test()
+            };
+            assert_eq!(
+                compute_config_hash(&config, 42),
+                "blake3:40bf75111e0ac70f1dfe85f0cdc281583011c517c0202fef4c57217570c9509e"
+            );
+        }
+
         #[test]
         fn generated_coded_seed_replays_trace_and_checkpoint_identity() {
             let _serial = TRACING_SUBSCRIBER_GUARD

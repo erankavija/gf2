@@ -110,6 +110,18 @@ mod tests {
     }
 
     #[test]
+    fn frame_stream_has_the_pinned_key() {
+        // Seed, bits of 1.3, frame 42, scheme tag.
+        let key = [
+            0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, 0xcd, 0xcc, 0xcc, 0xcc, 0xcc, 0xcc,
+            0xf4, 0x3f, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x67, 0x66, 0x32, 0x70,
+            0x74, 0x2d, 0x30, 0x31,
+        ];
+        let stream = PointStream::new(0x0123_4567_89AB_CDEF, EbN0Db(1.3));
+        assert_eq!(stream.frame_rng(42), StdRng::from_seed(key));
+    }
+
+    #[test]
     fn frame_streams_differ_by_seed_point_and_frame() {
         let word = |seed, db, frame| {
             PointStream::new(seed, EbN0Db(db))
