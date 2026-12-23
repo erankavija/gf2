@@ -4,6 +4,7 @@ use super::{
     minpoly_route, seeded_projection_vector, BerlekampMassey, EarlyStop, FieldMatrix, FieldPoly,
     FiniteField, WIEDEMANN_DEFAULT_SEED,
 };
+use crate::field::vec::clone_slice;
 use crate::field::PresentationCoordinates;
 use crate::gfp::simd_ops::MediumBlockProduct;
 
@@ -121,7 +122,7 @@ pub(super) fn full_degree<F: FiniteField>(
     // among the retained monomials would contradict independence of K.
     let feedback = basis.solve_batch_dispatch(choice, &ends)?.transpose();
     let packed = F::try_prepack_matvec(feedback.as_data_slice(), k, n)?;
-    let mut history = basis.row(projection).to_vec();
+    let mut history = clone_slice(basis.row(projection), 0);
     let mut tail = vec![zero.clone(); k];
     for t in bm.len()..2 * n {
         // One row of K contains the first n interleaved moments. Each

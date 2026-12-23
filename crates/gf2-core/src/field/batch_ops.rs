@@ -6,6 +6,7 @@
 //! in this choice. Initial scratch and output contents do not.
 
 use crate::field::resources::resolve_in_place;
+use crate::field::vec::clone_slice;
 use crate::field::FiniteField;
 
 /// Batch-inverts a slice of finite field elements using Montgomery's trick.
@@ -29,8 +30,8 @@ pub fn batch_inverse<F: FiniteField>(elements: &[F]) -> Option<Vec<F>> {
     }
 
     // The initial contents of `output` and `scratch` are never read.
-    let mut output: Vec<F> = elements.to_vec();
-    let mut scratch: Vec<F> = elements.to_vec();
+    let mut output: Vec<F> = clone_slice(elements, 0);
+    let mut scratch: Vec<F> = clone_slice(elements, 0);
     batch_inverse_with_scratch(elements, &mut output, &mut scratch)?;
     Some(output)
 }
@@ -55,7 +56,7 @@ pub fn batch_inverse_in_place<F: FiniteField>(elements: &mut [F]) -> Option<()> 
         return None;
     }
 
-    let mut scratch: Vec<F> = elements.to_vec();
+    let mut scratch: Vec<F> = clone_slice(elements, 0);
     resolve_in_place(elements);
     invert_nonzero(elements, &mut scratch)?;
     Some(())
@@ -107,7 +108,7 @@ pub fn batch_inverse_with_scratch<F: FiniteField>(
 /// `O(N)` time, one inversion, `3(K − 1)` multiplications over `K` non-zero
 /// inputs.
 pub fn batch_inverse_skip_zeros<F: FiniteField>(elements: &[F]) -> Vec<F> {
-    let mut out = elements.to_vec();
+    let mut out = clone_slice(elements, 0);
     batch_inverse_skip_zeros_in_place(&mut out);
     out
 }

@@ -23,7 +23,7 @@ use crate::field::triangular::{
     trsm_route_resolved, trsm_upper_blocked_with_policy, trsm_upper_with_policy,
     trtri_lower_with_scratch, trtri_upper_with_scratch, trtrm_with_workspace, TrsmRoute,
 };
-use crate::field::vec::FieldVec;
+use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::field::Ple;
 use crate::reference::Routes;
@@ -530,7 +530,7 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
                 // P A = L E, so A⁻¹ = E⁻¹ L⁻¹ P.
                 let perm = self.rows.indices();
                 if perm.iter().copied().ne(0..n) {
-                    let mut scratch = out.row(0).to_vec();
+                    let mut scratch = clone_slice(out.row(0), 0);
                     for row in out.as_data_mut_slice().chunks_exact_mut(n) {
                         scratch.clone_from_slice(row);
                         for (&col, value) in perm.iter().zip(&scratch) {

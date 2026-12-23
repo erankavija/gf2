@@ -33,7 +33,7 @@ use crate::field::matrix::{
 #[cfg(not(verify_lean))]
 use crate::field::packed_powers::{coordinates, with_coordinates, PackedPowers, PowerCoordinates};
 #[cfg(not(verify_lean))]
-use crate::field::vec::{scale_slice, FieldVec};
+use crate::field::vec::{clone_slice, scale_slice, FieldVec};
 use crate::field::FiniteField;
 #[cfg(not(verify_lean))]
 use crate::matrix_like::MatrixLike;
@@ -3615,7 +3615,7 @@ impl<B: FiniteField> crate::field::matrix::BasisReducer<B> for ScalarBasis<B> {
                 .inv()
                 .expect("ScalarBasis: pivot value must be non-zero"),
         );
-        self.columns.push(FieldVec::from(col.to_vec()));
+        self.columns.push(FieldVec::from(clone_slice(col, 0)));
     }
 
     fn reduce(&self, v: &[B], pivot_row_of_col: &[usize]) -> (Vec<B>, Vec<B>) {
@@ -3724,7 +3724,7 @@ impl<'a, F: PanelCarrier + 'a> crate::field::matrix::BasisReducer<F> for PanelBa
         debug_assert_eq!(v.len(), n);
         let Some(state) = self.state.as_ref() else {
             debug_assert!(pivot_row_of_col.is_empty());
-            return (v.to_vec(), Vec::new());
+            return (clone_slice(v, 0), Vec::new());
         };
         let state = match state {
             BasisState::Powers(basis) => return basis.reduce(v, pivot_row_of_col),

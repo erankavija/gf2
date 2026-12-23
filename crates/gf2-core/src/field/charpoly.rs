@@ -10,7 +10,7 @@ use crate::field::poly::FieldPoly;
 use crate::field::resources::mixed_slices;
 #[cfg(any(test, feature = "test-support"))]
 use crate::field::resources::mixed_witness;
-use crate::field::vec::FieldVec;
+use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::reference::Routes;
 use crate::tuning;
@@ -738,7 +738,7 @@ pub(crate) fn reduce_with_pivot_inverses<F: FiniteField>(
     } else {
         return (FieldVec::<F>::new(), Vec::new());
     };
-    let mut residual = FieldVec::from(v.to_vec());
+    let mut residual = FieldVec::from(clone_slice(v, 0));
     let mut coeffs: Vec<F> = vec![zero.clone(); basis.len()];
     for (j, col) in basis.iter().enumerate() {
         let r = pivot_row_of_col[j];

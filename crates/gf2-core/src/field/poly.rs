@@ -4,7 +4,7 @@
 //! `FieldPoly<Gf2mElement_<V>>`.
 
 use crate::field::resources::{mixed_slices, mixed_witness, rebind_all, resolve_in_place};
-use crate::field::vec::scale_slice;
+use crate::field::vec::{clone_slice, scale_slice};
 use crate::field::{FiniteField, TwoAdicField};
 use crate::tuning;
 use std::fmt;
@@ -25,9 +25,16 @@ use std::slice::from_ref;
 /// temporary copy when policies differ. See [`ResourcePolicy`](super::resources::ResourcePolicy).
 // `is_zero` is the emptiness predicate, so no `is_empty` exists.
 #[allow(clippy::len_without_is_empty)]
-#[derive(Clone)]
 pub struct FieldPoly<F: FiniteField> {
     coeffs: Vec<F>,
+}
+
+impl<F: FiniteField> Clone for FieldPoly<F> {
+    fn clone(&self) -> Self {
+        Self {
+            coeffs: clone_slice(&self.coeffs, 0),
+        }
+    }
 }
 
 impl<F: FiniteField> FieldPoly<F> {
@@ -592,7 +599,7 @@ impl<F: FiniteField> FieldPoly<F> {
         }
 
         let zero = self.coeffs[0].zero_like();
-        let mut remainder_coeffs = self.coeffs.clone();
+        let mut remainder_coeffs = clone_slice(&self.coeffs, 0);
         let mut quotient_coeffs = vec![zero.clone(); dividend_deg - divisor_deg + 1];
 
         let divisor_lead = divisor.coeffs.last().unwrap().clone();
@@ -1478,9 +1485,9 @@ impl<F: TwoAdicField> FieldPoly<F> {
         let sample = &self.coeffs[0];
         let zero = sample.zero_like();
 
-        let mut a: Vec<F> = self.coeffs.clone();
+        let mut a = clone_slice(&self.coeffs, n);
         a.resize(n, zero.clone());
-        let mut b: Vec<F> = other.coeffs.clone();
+        let mut b = clone_slice(&other.coeffs, n);
         b.resize(n, zero);
 
         ntt_inplace(&mut a, false);
@@ -1803,8 +1810,7 @@ fn truncate_to_len<F: FiniteField>(poly: &FieldPoly<F>, len: usize) -> FieldPoly
         return FieldPoly { coeffs: Vec::new() };
     }
     let take = poly.coeffs.len().min(len);
-    let coeffs: Vec<F> = poly.coeffs[..take].to_vec();
-    FieldPoly::new(coeffs)
+    FieldPoly::new(clone_slice(&poly.coeffs[..take], 0))
 }
 
 /// Returns the coefficient-reversed polynomial `x^d · poly(1/x)` for degree
@@ -1814,7 +1820,7 @@ fn reverse_poly<F: FiniteField>(poly: &FieldPoly<F>) -> FieldPoly<F> {
     if poly.is_zero() {
         return FieldPoly { coeffs: Vec::new() };
     }
-    let mut coeffs = poly.coeffs.clone();
+    let mut coeffs = clone_slice(&poly.coeffs, 0);
     coeffs.reverse();
     FieldPoly::new(coeffs)
 }
@@ -1830,7 +1836,7 @@ fn reverse_poly_padded<F: FiniteField>(poly: &FieldPoly<F>, pad_len: usize) -> F
         return FieldPoly { coeffs: Vec::new() };
     }
     let sample = &poly.coeffs[0];
-    let mut coeffs: Vec<F> = poly.coeffs.clone();
+    let mut coeffs = clone_slice(&poly.coeffs, pad_len);
     while coeffs.len() < pad_len {
         coeffs.push(sample.zero_like());
     }

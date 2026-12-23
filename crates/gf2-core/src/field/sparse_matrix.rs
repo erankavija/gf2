@@ -14,7 +14,7 @@
 #[cfg(not(verify_lean))]
 use super::{FlatPresentation, FlatShape};
 use crate::field::matrix::FieldMatrix;
-use crate::field::vec::FieldVec;
+use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::{ConstField, FiniteField};
 use crate::matrix_like::MatrixLike;
 use crate::reference::PivotWindow;
@@ -101,7 +101,6 @@ pub enum SparseProductPacking {
 ///
 /// Over a runtime field, results carry the handle described at
 /// [`ResourcePolicy`](crate::field::resources::ResourcePolicy).
-#[derive(Clone)]
 pub struct SparseFieldMatrix<F: FiniteField> {
     rows: usize,
     cols: usize,
@@ -112,6 +111,19 @@ pub struct SparseFieldMatrix<F: FiniteField> {
     /// Non-zero values, aligned with [`col_idx`]; guaranteed non-zero.
     values: Vec<F>,
     products: std::sync::OnceLock<std::sync::Arc<MatrixProducts>>,
+}
+
+impl<F: FiniteField> Clone for SparseFieldMatrix<F> {
+    fn clone(&self) -> Self {
+        Self {
+            rows: self.rows,
+            cols: self.cols,
+            row_ptr: self.row_ptr.clone(),
+            col_idx: self.col_idx.clone(),
+            values: clone_slice(&self.values, 0),
+            products: self.products.clone(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -148,7 +160,7 @@ impl<F: FiniteField> PartialEq for SparseFieldMatrix<F> {
 ///
 /// All stored values are non-zero and per-column row indices are sorted
 /// ascending.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct SparseFieldMatrixCsc<F: FiniteField> {
     rows: usize,
     cols: usize,
@@ -158,6 +170,18 @@ pub struct SparseFieldMatrixCsc<F: FiniteField> {
     row_idx: Vec<usize>,
     /// Non-zero values aligned with [`row_idx`]; guaranteed non-zero.
     values: Vec<F>,
+}
+
+impl<F: FiniteField> Clone for SparseFieldMatrixCsc<F> {
+    fn clone(&self) -> Self {
+        Self {
+            rows: self.rows,
+            cols: self.cols,
+            col_ptr: self.col_ptr.clone(),
+            row_idx: self.row_idx.clone(),
+            values: clone_slice(&self.values, 0),
+        }
+    }
 }
 
 pub(super) fn csr_matvec<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(

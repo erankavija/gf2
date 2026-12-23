@@ -60,6 +60,7 @@ use crate::field::extension::{
     FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
+use crate::field::vec::clone_slice;
 #[cfg(not(verify_lean))]
 use crate::field::{panel_gemm::PanelCarrier, FlatPresentation, FlatShape};
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
@@ -607,10 +608,8 @@ pub struct QuotientElement<F: FieldIdentity> {
 
 impl<F: FieldIdentity> Clone for QuotientElement<F> {
     fn clone(&self) -> Self {
-        let mut coefficients = Vec::with_capacity(self.params.product_len());
-        coefficients.extend_from_slice(&self.coefficients);
         Self {
-            coefficients,
+            coefficients: clone_slice(&self.coefficients, self.params.product_len()),
             params: Arc::clone(&self.params),
         }
     }
@@ -733,7 +732,7 @@ impl<F: FieldIdentity> QuotientElement<F> {
     fn inverse_euclid(&self) -> Option<Self> {
         let reduced = euclid_inverse(
             &self.params.modulus,
-            &FieldPoly::new(self.coefficients.clone()),
+            &FieldPoly::new(clone_slice(&self.coefficients, 0)),
         )?;
         Some(self.field().element_from_remainder(&reduced))
     }
@@ -1415,7 +1414,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstQuotient<R, C> {
     ///
     /// `O(n R)` base-field operations for `n` input coefficients.
     pub fn reduce(coefficients: &[C::BaseField]) -> Self {
-        let (_, remainder) = FieldPoly::new(coefficients.to_vec()).div_rem(&Self::modulus());
+        let (_, remainder) = FieldPoly::new(clone_slice(coefficients, 0)).div_rem(&Self::modulus());
         Self::from_remainder(&remainder)
     }
 
@@ -1431,7 +1430,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstQuotient<R, C> {
     ///
     /// `O(R)`; the polynomial is materialized from the associated constant.
     pub fn modulus() -> FieldPoly<C::BaseField> {
-        let mut coefficients = C::MODULUS.to_vec();
+        let mut coefficients = clone_slice(&C::MODULUS, R + 1);
         coefficients.push(<C::BaseField as ConstField>::one());
         FieldPoly::new(coefficients)
     }
@@ -1612,7 +1611,7 @@ impl<const R: usize, C: ConstQuotientConfig<R>> ConstQuotient<R, C> {
     fn inverse(&self) -> Option<Self> {
         let reduced = euclid_inverse(
             &Self::modulus(),
-            &FieldPoly::new(self.coefficients.to_vec()),
+            &FieldPoly::new(clone_slice(&self.coefficients, 0)),
         )?;
         Some(Self::from_remainder(&reduced))
     }
