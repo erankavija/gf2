@@ -68,8 +68,14 @@ SCRATCH = tempfile.TemporaryDirectory()
 JOURNALS = write_journals(Path(SCRATCH.name), synthetic())
 
 
-def reduce(selection=FIXTURE / "selection.json", causes=FIXTURE / "causes.json", journals=JOURNALS):
-    run = subprocess.run([sys.executable, "-B", SCRIPT, "--selection", selection, "--causes", causes,
+UNLISTED = Path(SCRATCH.name) / "unlisted.json"
+UNLISTED.write_text(json.dumps({"scaling": []}))
+
+
+def reduce(selection=FIXTURE / "selection.json", causes=FIXTURE / "causes.json", journals=JOURNALS,
+           both_threads=UNLISTED):
+    listed = ["--both-threads", both_threads] if both_threads else []
+    run = subprocess.run([sys.executable, "-B", SCRIPT, "--selection", selection, "--causes", causes, *listed,
                           *journals], capture_output=True, text=True)
     if run.returncode:
         raise AssertionError(run.stderr)
@@ -175,6 +181,88 @@ class Fixture(unittest.TestCase):
     def test_counts(self):
         counts = {f[0]: int(f[1]) for f in self.rows["count"]}
         self.assertEqual(counts, {"pass": 5, "fail (time)": 1, "milestone work": 2, "open": 3, "within": 1})
+
+
+class CallingThreads(unittest.TestCase):
+    """Main-thread and pool-worker readings of one cell reduce side by side."""
+
+    @classmethod
+    def setUpClass(cls):
+        cell = ("7^2", "gemm", 1024)
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.root = Path(scratch.name)
+        for name, skew in (("held", 0.01), ("repeat", -0.01)):
+            (cls.root / name).mkdir()
+            rows = [dict(key=[*cell, w, arm], ns=ns * math.exp(skew * (1 if w == 1 else -1)), sha256=SHA[sha],
+                         **({"calling_thread": thread} if name == "held" else {}))
+                    for w, ns in RT.items()
+                    for arm, ns, sha, thread in (("gf2", 0.5 * ns, "gf2", "main"),
+                                                 ("gf2-pool-worker", 2 * ns, "gf2", "pool-worker"),
+                                                 ("flint", ns, "flint", "main"))]
+            (cls.root / name / "timings.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        selection = cls.root / "selection.json"
+        selection.write_text(json.dumps({"digests": {"gf2": "aaaaaaaaaaaa", "flint": "bbbbbbbbbbbb"}}))
+        cls.rows = reduce(selection=selection, journals=[cls.root / "held", cls.root / "repeat"])
+
+    def test_each_context_has_its_own_verdict_and_reference(self):
+        main, = self.rows["cell"]
+        pooled, = self.rows["pool-worker-cell"]
+        self.assertEqual((main[3], main[6]), ("flint", "pass"))
+        self.assertEqual((pooled[3], pooled[6]), ("flint", "fail (time)"))
+        self.assertEqual(len(self.rows["pool-worker-point"]), 3)
+        self.assertEqual(self.rows["threads-disagree"], [["7^2", "gemm", "1024", "pass", "fail (time)"]])
+
+    def test_the_calling_thread_of_every_arm_is_stated(self):
+        self.assertEqual(self.rows["calling-thread"], [
+            ["flint", "main", "3"], ["flint", "unrecorded", "3"],
+            ["gf2", "main", "3"], ["gf2", "unrecorded", "3"],
+            ["gf2-pool-worker", "pool-worker", "3"], ["gf2-pool-worker", "unrecorded", "3"]])
+
+    def test_older_journals_are_unrecorded(self):
+        self.assertEqual({f[1] for f in reduce()["calling-thread"]}, {"unrecorded"})
+
+
+class ListedCells(unittest.TestCase):
+    """A cell listed for both calling threads passes only on two passing readings."""
+
+    CELL = ("7^2", "ple", 1024)
+
+    def verdict(self, pooled, both_threads=None, main=0.5):
+        """The verdict line and counts for one main-thread ratio and pool-worker ratios by worker count."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, skew in (("held", 0.01), ("repeat", -0.01)):
+                (root / name).mkdir()
+                rows = [(w, arm, ratio * RT[w], sha) for w in RT for arm, ratio, sha in (
+                    ("gf2", main, "gf2"), ("flint", 1.0, "flint"),
+                    *((("gf2-pool-worker", pooled[w], "gf2"),) if w in pooled else ()))]
+                (root / name / "timings.jsonl").write_text("".join(json.dumps(dict(
+                    key=[*self.CELL, w, arm], ns=ns * math.exp(skew * (1 if w == 1 else -1)), sha256=SHA[sha]))
+                    + "\n" for w, arm, ns, sha in rows))
+            selection, causes = root / "selection.json", root / "causes.json"
+            selection.write_text(json.dumps({"digests": {"gf2": "aaaaaaaaaaaa", "flint": "bbbbbbbbbbbb"}}))
+            causes.write_text(json.dumps({"causes": []}))
+            rows = reduce(selection=selection, causes=causes, journals=[root / "held", root / "repeat"],
+                          both_threads=both_threads)
+        return rows["cell"][0][6], {f[0]: int(f[1]) for f in rows["count"] if f[1] != "0"}
+
+    def test_two_passing_readings_pass(self):
+        self.assertEqual(self.verdict({1: 0.5, 2: 0.5, 4: 0.5}), ("pass", {"pass": 1}))
+
+    def test_the_bar_is_the_reference_time(self):
+        # The interval of these journals reaches from 0.955 to below 1.
+        self.assertEqual(self.verdict({1: 0.955, 2: 0.955, 4: 0.955}, main=0.955), ("pass", {"pass": 1}))
+
+    def test_a_missing_reading_is_incomplete(self):
+        self.assertEqual(self.verdict({}), ("incomplete", {"incomplete": 1}))
+        self.assertEqual(self.verdict({1: 0.5, 2: 0.5}), ("incomplete", {"incomplete": 1}))
+
+    def test_a_failing_pool_worker_decides(self):
+        self.assertEqual(self.verdict({1: 0.5, 2: 2.0, 4: 2.0}), ("fail (time)", {"fail (time)": 1}))
+
+    def test_an_unlisted_cell_needs_one_reading(self):
+        self.assertEqual(self.verdict({}, UNLISTED), ("pass", {"pass": 1}))
 
 
 class Contract(unittest.TestCase):

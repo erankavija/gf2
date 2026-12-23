@@ -16,8 +16,8 @@ use experiments_common::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::grid::Grid;
-use crate::runner::{Carrier, Routes, RrefMode};
+use crate::grid::{in_both_threads, Grid};
+use crate::runner::{CallingThread, Carrier, Routes, RrefMode};
 use crate::{cells, find_cell, Budget, Cell, Field, Operation, Result};
 
 mod check;
@@ -266,6 +266,10 @@ struct CheckedArm {
     routes: Option<Routes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     check_elapsed: Option<Duration>,
+    /// Absent for an arm that made no call and from the records of drivers that
+    /// did not state it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calling_thread: Option<CallingThread>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -280,6 +284,9 @@ struct Sample {
     cold_ns: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     workers: Option<usize>,
+    /// Absent from the records of drivers that did not state it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calling_thread: Option<CallingThread>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -403,6 +410,19 @@ struct Variant {
     unavailable: Option<String>,
 }
 
+impl Variant {
+    /// The thread that makes the timed calls of this invocation: gf2 calls from a
+    /// worker of the pool that `--workers` builds and otherwise from the main
+    /// thread, and the reference protocol prescribes the main thread.
+    fn calling_thread(&self) -> CallingThread {
+        if self.reference.is_none() && self.workers.is_some() {
+            CallingThread::PoolWorker
+        } else {
+            CallingThread::Main
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct CpuSet(Vec<usize>);
 impl CpuSet {
@@ -496,6 +516,15 @@ fn configuration(
     if grid == Grid::OffGrid {
         config["offgrid_sha256"] = serde_json::json!(Sha256Digest::of(crate::grid::OFF_GRID_BYTES));
     }
+    let both_threads: Vec<_> = grid
+        .cells()
+        .into_iter()
+        .filter(|&cell| held_out_tower.is_none() && in_both_threads(cell, Budget::CoreSet))
+        .map(Cell::id)
+        .collect();
+    if !both_threads.is_empty() {
+        config["both_threads"] = serde_json::json!(both_threads);
+    }
     if let Some(tower) = held_out_tower {
         config["held_out_tower"] = serde_json::json!(tower);
     }
@@ -577,9 +606,9 @@ fn arm_configs(bytes: &[u8]) -> Result<Vec<ArmConfig>> {
     for arm in &mut arms {
         if arm.name.0.is_empty()
             || arm.name.0 == RrefMode::TRANSFORM_ARM
-            || Carrier::ALL
-                .iter()
-                .any(|carrier| arm.name.0 == carrier.arm_name())
+            || Carrier::ALL.iter().any(|&carrier| {
+                arm.name.0 == carrier.arm_name() || arm.name == pool_worker_arm(carrier)
+            })
             || !arm
                 .name
                 .0
@@ -616,6 +645,20 @@ fn selected_carriers(cell: Cell, held_out_tower: Option<Field>) -> &'static [Car
     }
 }
 
+/// The arm that times `carrier` from a pool worker beside its main-thread arm.
+fn pool_worker_arm(carrier: Carrier) -> ArmName {
+    ArmName(format!("{}-pool-worker", carrier.arm_name()))
+}
+
+/// The carriers timed from both threads on a unit; the run-time ratio is informational.
+fn pool_worker_carriers(cell: Cell, budget: Budget, carriers: &[Carrier]) -> Vec<Carrier> {
+    carriers
+        .iter()
+        .copied()
+        .filter(|&carrier| carrier != Carrier::Runtime && in_both_threads(cell, budget))
+        .collect()
+}
+
 fn variants(
     gf2: &Path,
     arms: &[ArmConfig],
@@ -648,6 +691,17 @@ fn variants(
             }
         })
         .collect();
+    for carrier in pool_worker_carriers(cell, budget, carriers) {
+        let main = result
+            .iter()
+            .find(|variant| variant.name.0 == carrier.arm_name())
+            .expect("every carrier has a main-thread arm");
+        result.push(Variant {
+            name: pool_worker_arm(carrier),
+            workers: Some(cpus.0.len()),
+            ..main.clone()
+        });
+    }
     if frozen && cell.operation == Operation::Rref {
         let mut transform = result[0].clone();
         transform.name = ArmName(RrefMode::TRANSFORM_ARM.into());
@@ -852,6 +906,7 @@ enum Reply {
         ns_per_call: f64,
         cold_ns: Option<u64>,
         workers: Option<usize>,
+        calling_thread: Option<CallingThread>,
         routes: Option<Routes>,
     },
 }
@@ -862,6 +917,7 @@ struct Measurement {
     ns_per_call: f64,
     cold_ns: Option<u64>,
     workers: Option<usize>,
+    calling_thread: CallingThread,
     routes: Option<Routes>,
 }
 fn invoke(
@@ -923,6 +979,7 @@ fn invoke_by_id(
             ns_per_call,
             cold_ns,
             workers,
+            calling_thread,
             routes,
         } if id == cell
             && calls > 0
@@ -930,9 +987,18 @@ fn invoke_by_id(
             && ns_per_call > 0.
             && u128::from(total_ns) >= u128::from(minimum) * 1_000_000 =>
         {
-            let expected = total_ns as f64 / calls as f64;
-            if (expected - ns_per_call).abs() > expected * 1e-9 {
+            let mean = total_ns as f64 / calls as f64;
+            if (mean - ns_per_call).abs() > mean * 1e-9 {
                 return Err("inconsistent timing".into());
+            }
+            // A client that does not report its thread follows the invocation.
+            let expected = variant.calling_thread();
+            if calling_thread.is_some_and(|reported| reported != expected) {
+                return Err(format!(
+                    "{} timed its calls from another thread than {expected:?}",
+                    variant.name.0
+                )
+                .into());
             }
             Ok(Ok(Measurement {
                 calls,
@@ -940,6 +1006,7 @@ fn invoke_by_id(
                 ns_per_call,
                 cold_ns,
                 workers,
+                calling_thread: expected,
                 routes,
             }))
         }
@@ -1245,6 +1312,7 @@ impl Engine<'_> {
             let variant = &self.variants[index];
             let out = workspace.join(format!("arm-{index}"));
             let mut workers = None;
+            let mut calling_thread = None;
             let mut routes = None;
             let mut check_elapsed = None;
             let off_grid_reference = grid == Grid::OffGrid && variant.reference.is_some();
@@ -1300,6 +1368,7 @@ impl Engine<'_> {
                     Err(error) => Err(error),
                     Ok(Ok(time)) => {
                         workers = time.workers;
+                        calling_thread = Some(time.calling_thread);
                         if variant.reference.is_none() {
                             routes = time.routes;
                         }
@@ -1329,7 +1398,9 @@ impl Engine<'_> {
                         completed_references.insert((elapsed, index));
                     }
                 } else if grid == Grid::OffGrid
-                    && variant.name.0 != Carrier::Runtime.arm_name()
+                    && [Carrier::Quotient, Carrier::Tower]
+                        .iter()
+                        .any(|carrier| variant.name.0 == carrier.arm_name())
                     && outcome == Check::Eligible
                 {
                     provisional_bound = provisional_bound.min(D12.provisional_bound(elapsed));
@@ -1357,6 +1428,7 @@ impl Engine<'_> {
                 workers,
                 routes,
                 check_elapsed,
+                calling_thread,
             };
             let is_deferred = matches!(checked.outcome, Check::Deferred { .. });
             if is_deferred {
@@ -1495,6 +1567,7 @@ impl Engine<'_> {
                         ns_per_call: time.ns_per_call,
                         cold_ns: time.cold_ns,
                         workers: time.workers,
+                        calling_thread: Some(time.calling_thread),
                     };
                     self.log.append(&Event::Sample {
                         cell,
@@ -1534,6 +1607,34 @@ impl Engine<'_> {
         Ok(unit)
     }
 }
+
+/// Largest ratio to the fastest reference that passes.
+const GATE: f64 = 0.95;
+
+/// The report suffix that states, on a unit timed from both threads, whether both
+/// readings of `carrier` pass; empty on every other unit.
+fn both_readings(unit: &Unit, carrier: Carrier) -> &'static str {
+    if !in_both_threads(unit.cell, unit.budget) || carrier == Carrier::Runtime {
+        return "";
+    }
+    let main = unit.ratio_for(&ArmName(carrier.arm_name().into()));
+    match (main, unit.ratio_for(&pool_worker_arm(carrier))) {
+        (Some(main), Some(pooled)) if main <= GATE && pooled <= GATE => " both_readings=pass",
+        (Some(_), Some(_)) => " both_readings=fail",
+        _ => " both_readings=missing",
+    }
+}
+
+/// The report suffix that names the thread of an arm's recorded calls.
+fn recorded_thread(unit: &Unit, arm: &ArmName) -> &'static str {
+    let check = unit.checks.iter().find(|check| check.arm == *arm);
+    match check.and_then(|check| check.calling_thread) {
+        Some(CallingThread::Main) => " calling_thread=main",
+        Some(CallingThread::PoolWorker) => " calling_thread=pool-worker",
+        None => " calling_thread=unrecorded",
+    }
+}
+
 fn reuse_unit(
     log: &mut ExecutionLog,
     events: &[Event],
@@ -2102,8 +2203,22 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             } else {
                 " reference-checks=none-completed"
             };
-            for &carrier in carriers {
-                let arm = ArmName(carrier.arm_name().into());
+            let second = pool_worker_carriers(cell, budget, carriers);
+            let readings = carriers
+                .iter()
+                .map(|&carrier| (carrier, ArmName(carrier.arm_name().into())))
+                .chain(
+                    second
+                        .into_iter()
+                        .map(|carrier| (carrier, pool_worker_arm(carrier))),
+                );
+            for (carrier, arm) in readings {
+                let thread = recorded_thread(&unit, &arm);
+                let both = if arm.0 == carrier.arm_name() {
+                    both_readings(&unit, carrier)
+                } else {
+                    ""
+                };
                 let ratio = unit
                     .ratio_for(&arm)
                     .map(|ratio| format!("{ratio:.6}"))
@@ -2132,7 +2247,7 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
                     .map_or(String::new(), |reason| format!(" {reason}"));
                 writeln!(
                         out,
-                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{gap}{reference_status}{failure}",
+                        "{label} {} {} arm={} ratio={ratio} denominator={denominator} rounds={}{}{carrier_comparison}{thread}{both}{gap}{reference_status}{failure}",
                         cell.id(),
                         serde_json::to_string(&budget)?,
                         arm.0,
@@ -2148,14 +2263,31 @@ pub fn compare_main(out: &mut dyn Write) -> Result<()> {
             };
             writeln!(
                 out,
-                "{label} {} {} ratio={} denominator={:?}{failure}{round_label}",
+                "{label} {} {} ratio={} denominator={:?}{}{}{failure}{round_label}",
                 cell.id(),
                 serde_json::to_string(&budget)?,
                 unit.ratio
                     .map(|r| format!("{r:.6}"))
                     .unwrap_or_else(|| "none".into()),
                 unit.denominator_kind,
+                recorded_thread(&unit, &ArmName(Carrier::Quotient.arm_name().into())),
+                both_readings(&unit, Carrier::Quotient),
             )?;
+            for carrier in pool_worker_carriers(cell, budget, carriers) {
+                let arm = pool_worker_arm(carrier);
+                writeln!(
+                    out,
+                    "{label} {} {} arm={} ratio={} denominator={:?}{}{round_label}",
+                    cell.id(),
+                    serde_json::to_string(&budget)?,
+                    arm.0,
+                    unit.ratio_for(&arm)
+                        .map(|r| format!("{r:.6}"))
+                        .unwrap_or_else(|| "none".into()),
+                    unit.denominator_kind,
+                    recorded_thread(&unit, &arm),
+                )?;
+            }
             let transform_arm = ArmName(RrefMode::TRANSFORM_ARM.into());
             if let Some(transform_ns) = unit.medians_ns.get(&transform_arm) {
                 let reduced_ns = unit.medians_ns[&ArmName(Carrier::Quotient.arm_name().into())];

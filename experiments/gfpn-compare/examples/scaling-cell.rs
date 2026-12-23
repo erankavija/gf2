@@ -3,7 +3,7 @@
 use gf2_core::bench_seed::splitmix64;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::gf2m::{Gf256, Poly11d};
-use gfpn_compare::{find_cell, run_cell, write_fixture, Result};
+use gfpn_compare::{find_cell, run_cell, write_fixture, CallingThread, Result};
 use std::hint::black_box;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -26,8 +26,20 @@ fn elapsed<T>(call: impl FnOnce() -> T) -> (T, Duration) {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [mode, field, op, order, fixture, out] = args.as_slice() else {
-        return Err("expected fixture|run FIELD gemm|ple|inv N FIXTURE OUT".into());
+    match args.as_slice() {
+        [cell @ .., thread] if cell.len() == 6 && thread == "pool-worker" => {
+            // The default size honors RAYON_NUM_THREADS, as the global pool's does.
+            rayon::ThreadPoolBuilder::new()
+                .build()?
+                .install(|| measure(cell))
+        }
+        cell => measure(cell),
+    }
+}
+
+fn measure(args: &[String]) -> Result<()> {
+    let [mode, field, op, order, fixture, out] = args else {
+        return Err("expected fixture|run FIELD gemm|ple|inv N FIXTURE OUT [pool-worker]".into());
     };
     let n: usize = order.parse()?;
     if field == "2^8" && mode == "run" {
@@ -53,7 +65,11 @@ fn main() -> Result<()> {
         };
         println!(
             "{}",
-            serde_json::json!({"ns_per_call": time.as_nanos(), "workers": workers})
+            serde_json::json!({
+                "ns_per_call": time.as_nanos(),
+                "workers": workers,
+                "calling_thread": CallingThread::current(),
+            })
         );
         return Ok(());
     }

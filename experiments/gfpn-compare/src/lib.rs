@@ -20,7 +20,7 @@ pub use driver::compare_main;
 pub use fixture::write_fixture;
 pub use grid::{cells, find_cell, Budget, Cell, Field, FieldSpec, Operation, Regime};
 pub use protocol::{FileRecord, Manifest, OperandRecord, Storage};
-pub use runner::{run_cell, Timing};
+pub use runner::{run_cell, CallingThread, Timing};
 
 /// Fallible experiment operation; errors retain their underlying diagnostic.
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;

@@ -20,6 +20,16 @@ sigma/sqrt(n), with sigma the root mean square of log differences between the he
 each other one over the arm group (level for time ratios, paired speedups T1/Tw for relative
 speedups; a pair shares a series, named by its journal, and a replacement joins the series of the
 reading it replaces). A speedup uses min(n at 1, n at w). The 95 % interval is x/÷ exp(1.96 s).
+
+"gf2" calls from the main thread. Where the journals hold "gf2-pool-worker" too, the same reduction
+runs on those readings against the same references, and its lines carry the prefix "pool-worker-". A
+"threads-disagree" line names a cell whose two verdicts differ. A cell that --both-threads lists passes
+only when both contexts pass under D-49, whose bar is the reference time; the 0.95 bar belongs to the
+core-set cells of the frozen and off-grid comparisons. Its verdict and count are those of the pool
+worker where the main thread passes, and "incomplete" where a pool-worker reading is absent at one of
+the worker counts. The arm takes the digest of "gf2" unless the selection declares its own.
+"calling-thread" lines count the observations of each arm by recorded thread, "unrecorded" where a
+journal row does not state it.
 """
 import argparse
 import collections
@@ -28,9 +38,13 @@ import math
 import sys
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
 EVIDENCE = ("none", "estimate", "evidenced")
 REMEDY = ("none", "filed", "landed")
 Z = 1.96
+POOL_WORKER = "gf2-pool-worker"
+INCOMPLETE = "incomplete"
+VERDICTS = ("pass", "fail (time)", "milestone work", "open", "within")
 
 
 def fail(message):
@@ -53,6 +67,7 @@ def load_journals(paths):
             if (name, key) in observations:
                 fail(f"{name}: duplicate observation {key}")
             observations[name, key] = dict(ns=float(row["ns"]), sha=row["sha256"], journal=name,
+                                           thread=row.get("calling_thread", "unrecorded"),
                                            rank=len(names) - 1, series=name)
     return names, observations
 
@@ -77,8 +92,23 @@ def apply_selection(selection, observations):
     return excluded
 
 
+def declared_digests(selection):
+    declared = dict(selection.get("digests", {}))
+    if "gf2" in declared:
+        declared.setdefault(POOL_WORKER, declared["gf2"])
+    return declared
+
+
+def from_thread(observations, arm):
+    """The references and the readings of one gf2 arm, which takes the name gf2."""
+    other = {"gf2", POOL_WORKER} - {arm}
+    return collections.OrderedDict(
+        ((*index[:-1], (*index[-1][:4], "gf2") if index[-1][4] == arm else index[-1]), obs)
+        for index, obs in observations.items() if index[-1][4] not in other)
+
+
 def apply_digests(selection, observations):
-    declared = selection.get("digests", {})
+    declared = declared_digests(selection)
     mismatched = []
     for index, obs in list(observations.items()):
         key = index[-1]
@@ -216,40 +246,75 @@ def main(argv=None):
     parser.add_argument("journals", nargs="+", type=Path, help="journal directories, held first")
     parser.add_argument("--selection", type=Path, required=True)
     parser.add_argument("--causes", type=Path, required=True)
+    parser.add_argument("--both-threads", type=Path, default=HERE / "both-threads.json",
+                        help="cells that need a passing reading from both calling threads")
     args = parser.parse_args(argv)
+    listed = {listed_cell(name) for name in json.loads(args.both_threads.read_text())["scaling"]}
     selection = json.loads(args.selection.read_text())
     causes = parse_causes(json.loads(args.causes.read_text()))
     _, observations = load_journals(args.journals)
-    missing = sorted({index[-1][4] for index in observations} - set(selection.get("digests", {})))
+    missing = sorted({index[-1][4] for index in observations} - set(declared_digests(selection)))
     if missing:
         fail("selection file declares no digest for arm(s): " + ", ".join(missing))
     excluded = apply_selection(selection, observations)
     mismatched = apply_digests(selection, observations)
-    points, mean, reference, workers, spreads = reduce(observations)
-    result = verdicts(points, mean, reference, workers, spreads, causes)
-    for entry in causes:
-        if entry[:3] not in reference:
-            print(f"scaling-verdict: cause entry for unreduced cell {entry[:3]}", file=sys.stderr)
-    for group, (sl, ss, nl, ns) in sorted(spreads.items()):
-        print("spread", "/".join(group), nl, fmt(sl), ns, fmt(ss), sep="\t")
-    for cell, ref, _, _, _, _, rows in result:
-        for row in rows:
-            print("point", *cell, row["w"], row["ng"], row["nr"], fmt(row["ratio"]),
-                  fmt(row["ratio_half"]), fmt(row["speed"]), fmt(row["speed_half"]),
-                  "transferred" if row["single"] else "-", row["klass"], row["evidence"],
-                  row["remedy"], sep="\t")
-    for cell, ref, time, lower, verdict, transferred, _ in result:
-        points_below = ", ".join(f"{w} ({row['speed']:.3f}x)" for w, row in lower) or "-"
-        print("cell", *cell, ref, time, points_below, verdict,
-              "transferred" if transferred else "-", sep="\t")
-    counts = collections.Counter(v[4].split(";")[0] for v in result)
-    for verdict in ("pass", "fail (time)", "milestone work", "open", "within"):
-        print("count", verdict, counts.get(verdict, 0), sep="\t")
+    threads = collections.Counter((index[-1][4], obs["thread"]) for index, obs in observations.items())
+    for (arm, thread), count in sorted(threads.items()):
+        print("calling-thread", arm, thread, count, sep="\t")
+    main_thread = reduce(from_thread(observations, "gf2"))
+    result = verdicts(*main_thread, causes)
+    pooled = None
+    if any(index[-1][4] == POOL_WORKER for index in observations):
+        pooled = reduce(from_thread(observations, POOL_WORKER))
+    pooled_result = verdicts(*pooled, causes) if pooled else []
+    pooled_verdict = {row[0]: row[4] for row in pooled_result}
+
+    def joint(cell, verdict):
+        if cell not in listed or verdict != "pass":
+            return verdict
+        if cell not in pooled_verdict or main_thread[3][cell, "gf2"] - pooled[3][cell, "gf2"]:
+            return INCOMPLETE
+        return pooled_verdict[cell]
+
+    show(main_thread, [(*row[:4], joint(row[0], row[4]), *row[5:]) for row in result], "")
+    for cell in sorted({entry[:3] for entry in causes} - {row[0] for row in result}):
+        print(f"scaling-verdict: cause entry for unreduced cell {cell}", file=sys.stderr)
+    if pooled:
+        show(pooled, pooled_result, "pool-worker-")
+        verdict = {row[0]: row[4] for row in result}
+        for cell, found in pooled_verdict.items():
+            if verdict.get(cell) != found:
+                print("threads-disagree", *cell, verdict.get(cell, "-"), found, sep="\t")
     for journal, key, reason, replacement in excluded:
         print("excluded", journal, *key, reason, replacement, sep="\t")
     for journal, key, found, declared in mismatched:
         print("digest-mismatch", journal, *key, found, declared, sep="\t")
     return 0
+
+
+def listed_cell(name):
+    field, op, shape = name.split("/")
+    return field, op, int(shape.split("-")[0].removeprefix("n"))
+
+
+def show(reduction, result, prefix):
+    """Print one calling thread's result with `prefix` on each tag."""
+    spreads = reduction[4]
+    for group, (sl, ss, nl, ns) in sorted(spreads.items()):
+        print(f"{prefix}spread", "/".join(group), nl, fmt(sl), ns, fmt(ss), sep="\t")
+    for cell, ref, _, _, _, _, rows in result:
+        for row in rows:
+            print(f"{prefix}point", *cell, row["w"], row["ng"], row["nr"], fmt(row["ratio"]),
+                  fmt(row["ratio_half"]), fmt(row["speed"]), fmt(row["speed_half"]),
+                  "transferred" if row["single"] else "-", row["klass"], row["evidence"],
+                  row["remedy"], sep="\t")
+    for cell, ref, time, lower, verdict, transferred, _ in result:
+        points_below = ", ".join(f"{w} ({row['speed']:.3f}x)" for w, row in lower) or "-"
+        print(f"{prefix}cell", *cell, ref, time, points_below, verdict,
+              "transferred" if transferred else "-", sep="\t")
+    counts = collections.Counter(v[4].split(";")[0] for v in result)
+    for verdict in (*VERDICTS, *((INCOMPLETE,) if counts[INCOMPLETE] else ())):
+        print(f"{prefix}count", verdict, counts.get(verdict, 0), sep="\t")
 
 
 if __name__ == "__main__":
