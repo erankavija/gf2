@@ -363,8 +363,8 @@ with the arm digests, resolved gf2-core and gf2-kernels-simd features, calling
 thread, configuration and host. The tools make no new count, profile or timed
 reading on arms whose build record lacks either crate's features or states
 `test-support`. An existing log on such arms can be decided again from its
-recorded evidence; `timed.json` states `unrecorded` for the features or calling
-thread its header lacks, with a warning. The self-test runs by hand with
+recorded evidence; the timed results state `unrecorded` for the features or
+calling thread its header lacks, with a warning. The self-test runs by hand with
 `python3 dev/scripts/d37_test.py`. Check the release witnesses with `python3
 dev/scripts/d37_test.py --dense-release SOURCE [SOURCE]`. Supply a retained
 dense arm's alignment directory or the Cargo JSON log of a focused release
