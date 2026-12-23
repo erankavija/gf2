@@ -1697,8 +1697,12 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         *self += winner.product(a.value, b.value, scalar);
     }
 
+    /// One handle needs no temporary element: only the product takes a count.
     fn mul_to_wide(&self, rhs: &Self) -> Self::Wide {
-        self.clone() * rhs
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            return self * rhs;
+        }
+        self.product(self.value, rhs.value, self.params.scalar_dispatch())
     }
 
     fn reduce_wide(wide: &Self::Wide) -> Self {
