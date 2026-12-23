@@ -1319,6 +1319,7 @@ impl<V: UintExt> Add<&Gf2mElement_<V>> for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
     /// The result keeps the handle of `self` when `rhs` shares it.
+    #[inline]
     fn add(mut self, rhs: &Gf2mElement_<V>) -> Self::Output {
         if !Arc::ptr_eq(&self.params, &rhs.params) {
             return &self + rhs;
@@ -1333,6 +1334,7 @@ impl<V: UintExt> Sub<&Gf2mElement_<V>> for Gf2mElement_<V> {
     type Output = Gf2mElement_<V>;
 
     /// The result keeps the handle of `self` when `rhs` shares it.
+    #[inline]
     fn sub(mut self, rhs: &Gf2mElement_<V>) -> Self::Output {
         if !Arc::ptr_eq(&self.params, &rhs.params) {
             return &self - rhs;
@@ -1890,6 +1892,8 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
     }
 
     /// The word sum reads no table, so it runs while the handles are compared.
+    /// Inlined, because a call around the shared kernel would show in short sums.
+    #[inline(always)]
     fn try_one_policy_dot_product(
         left: &Self,
         right: &Self,

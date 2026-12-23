@@ -417,6 +417,8 @@ impl WordDot {
     /// # Panics
     ///
     /// Panics if `a.len() != b.len()`.
+    // Selects a lane around a shared kernel; a call would show in short sums.
+    #[inline(always)]
     pub fn dot<T>(self, a: &[T], b: &[T], word: impl Fn(Side, &T) -> u64) -> u64 {
         assert_eq!(a.len(), b.len(), "WordDot::dot: length mismatch");
         #[cfg(target_arch = "x86_64")]
