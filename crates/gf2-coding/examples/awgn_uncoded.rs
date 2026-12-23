@@ -39,8 +39,7 @@ fn main() {
     );
     println!("Maximum {} frames per point\n", config.max_frames);
 
-    let mut rng = rand::thread_rng();
-    let results = SimulationRunner::run_uncoded_ber(&config, &mut rng);
+    let results = SimulationRunner::run_uncoded_ber(&config);
 
     let code_rate = 1.0; // uncoded: Es/N0 = Eb/N0
 

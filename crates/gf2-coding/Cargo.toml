@@ -20,9 +20,6 @@ once_cell = "1.19"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 # sim-observability feature dependencies (default on)
-# Exception to @/inv/convention-convergence: the converged form is
-# `[workspace.dependencies] rand_chacha = "0.9"` in the workspace `Cargo.toml`.
-rand_chacha = { version = "0.3", optional = true }
 blake3 = { version = "1.5", optional = true }
 ctrlc = { version = "3.4", optional = true }
 tracing = { version = "0.1", optional = true }
@@ -65,13 +62,13 @@ hip = ["dep:gf2-kernels-hip", "gf2-kernels-hip/hip"]
 bench-csv = ["gf2-core/test-support"]
 # Observability and resume support for long-running campaigns.
 # Enables: per-SNR JSON checkpoints, the SIGINT handler of the bundled
-# binaries via `ctrlc`, an interrupt token per sweep,
-# JSON-lines tracing output, and deterministic ChaCha20 RNG seek.
+# binaries via `ctrlc`, an interrupt token per sweep and
+# JSON-lines tracing output.
 # Default-on so the existing CI surface keeps working. Embedded users
 # who need the smallest possible binary can opt out with
 # `default-features = false`.
 sim-observability = [
-    "dep:rand_chacha", "dep:blake3", "dep:ctrlc",
+    "dep:blake3", "dep:ctrlc",
     "dep:tracing", "dep:tracing-subscriber",
 ]
 # Strict format-2 owner codec for coding-owned tuning. The typed selector

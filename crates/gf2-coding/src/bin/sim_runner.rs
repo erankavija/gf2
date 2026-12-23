@@ -167,7 +167,8 @@ struct CurveConfig {
     max_frames: usize,
 }
 
-/// Eb/N0 sweep specification (inclusive start/stop, additive step).
+/// Eb/N0 sweep specification: the points `start + i * step` up to and
+/// including `stop`, in decimal arithmetic on the numbers as written.
 #[derive(Debug, Deserialize)]
 struct SnrRange {
     start: f64,
@@ -176,25 +177,39 @@ struct SnrRange {
 }
 
 impl SnrRange {
-    /// Expands the range into a `Vec<f64>` of SNR points.
+    /// Expands the range. Each point is the `f64` nearest to its exact decimal
+    /// value, the same one that value has when written on its own.
     ///
     /// # Panics
     ///
-    /// Panics if `step` is not positive.
-    fn to_points(&self) -> Vec<f64> {
+    /// Panics if `step` is not positive, a bound is not finite, or the three
+    /// numbers at their common number of decimals exceed the `i128` range.
+    fn to_points(&self) -> Vec<EbN0Db> {
         assert!(
             self.step > 0.0,
             "SNR step must be positive, got {}",
             self.step
         );
-        let mut points = Vec::new();
-        let mut val = self.start;
-        while val <= self.stop + self.step * 0.01 {
-            // Round to avoid float drift (e.g., 0.5000000000000001).
-            points.push((val * 1000.0).round() / 1000.0);
-            val += self.step;
-        }
-        points
+        let numbers = [self.start, self.stop, self.step];
+        assert!(
+            numbers.iter().all(|v| v.is_finite()),
+            "SNR range must be finite, got {numbers:?}"
+        );
+        // `Display` prints the shortest decimal that parses back to the value.
+        let texts = numbers.map(|v| v.to_string());
+        let decimals = |text: &String| text.split_once('.').map_or(0, |(_, frac)| frac.len());
+        let scale = texts.iter().map(decimals).max().unwrap_or(0);
+        let [start, stop, step] = texts.map(|text| {
+            let zeros = "0".repeat(scale - decimals(&text));
+            let digits = text.replace('.', "") + &zeros;
+            digits
+                .parse::<i128>()
+                .unwrap_or_else(|e| panic!("SNR range value {text} at {scale} decimals: {e}"))
+        });
+        std::iter::successors(Some(start), |v| v.checked_add(step))
+            .take_while(|v| *v <= stop)
+            .map(|v| EbN0Db(format!("{v}e-{scale}").parse().expect("a decimal number")))
+            .collect()
     }
 }
 
@@ -272,8 +287,8 @@ struct CliArgs {
     toml_path: String,
     /// Curve name filter (may be specified more than once).
     curves: Vec<String>,
-    /// Use the runners that seed each point, or each product-code frame, on
-    /// its own, over rayon workers with the `parallel` feature.
+    /// Compute the points, or the frames of a product code, over rayon
+    /// workers with the `parallel` feature. The counts are those without it.
     parallel: bool,
     /// Override RNG seed.
     seed: u64,
@@ -374,7 +389,7 @@ fn build_sim_config(curve: &CurveConfig, output_dir: &str, seed: u64) -> Simulat
     let snr_points = curve.snr.to_points();
     let output_csv = format!("{}/{}.csv", output_dir, curve.name);
     SimulationConfig {
-        eb_n0_points_db: snr_points.into_iter().map(EbN0Db).collect(),
+        eb_n0_points_db: snr_points,
         min_errors: curve.min_errors,
         max_frames: curve.max_frames,
         max_decoder_iterations: 50,
@@ -646,19 +661,6 @@ where
 /// Boxed decode closure used by per-thread decoder instances.
 type ProductDecodeFn = Box<dyn FnMut(&[gf2_coding::llr::Llr]) -> gf2_coding::traits::DecoderResult>;
 
-/// One SplitMix64 step from state `x`.
-fn splitmix64(mut x: u64) -> u64 {
-    gf2_core::rng::splitmix64(&mut x)
-}
-
-/// RNG seed of frame `frame_idx` at SNR point `point_idx`: a hash of the three
-/// indices. Different points share a frame seed exactly when their point seeds
-/// XORed with their respective frame indices coincide.
-fn frame_seed(base_seed: u64, point_idx: usize, frame_idx: usize) -> u64 {
-    let point_seed = splitmix64(base_seed ^ (point_idx as u64).rotate_left(32));
-    splitmix64(point_seed ^ frame_idx as u64)
-}
-
 /// Decoder statistics of one simulated frame.
 struct FrameOutcome {
     bit_errors: usize,
@@ -669,10 +671,9 @@ struct FrameOutcome {
 /// Frame-parallel product-code simulation: SNR points run sequentially and the
 /// frames of each point are decoded in chunks over rayon workers, one decoder
 /// per worker; without the `parallel` feature the calling thread is the one
-/// worker. Each frame draws from its own seeded stream, and a chunk's
-/// outcomes are folded in frame order until `min_errors` frame errors are
-/// collected, so a point's counts do not depend on the build, the other
-/// points computed, the worker count or scheduling.
+/// worker. A chunk's outcomes are folded in frame order until `min_errors`
+/// frame errors are collected, so a point's counts are those of the
+/// sequential sweep for every worker count, chunk size and schedule.
 fn run_product_frame_parallel<C, CH>(
     product: ProductCode<C>,
     decoder_component: C,
@@ -687,8 +688,6 @@ where
     use gf2_coding::simulation::count_bit_errors;
     use gf2_coding::traits::block::BlockEncoder;
     use gf2_core::BitVec;
-    use rand::rngs::StdRng;
-    use rand::SeedableRng;
 
     let k = product.k();
     let rate = product.rate();
@@ -704,7 +703,7 @@ where
         None
     };
 
-    SimulationRunner::run_points(config, |point_idx, eb_n0_db, base_seed| {
+    SimulationRunner::run_points(config, |point_idx, eb_n0_db, stream| {
         let point_start = std::time::Instant::now();
 
         let mut frames = 0usize;
@@ -730,7 +729,7 @@ where
             }
         };
         let simulate_frame = |decode_fn: &mut ProductDecodeFn, frame_idx: usize| {
-            let mut rng = StdRng::seed_from_u64(frame_seed(base_seed, point_idx, frame_idx));
+            let mut rng = stream.frame_rng(frame_idx);
             let message = BitVec::random(k, &mut rng);
             let codeword = product.encode(&message).unwrap();
             let llrs = channel.transmit_and_demodulate(&codeword, eb_n0_db, rate, &mut rng);
@@ -743,7 +742,7 @@ where
         };
 
         let mut next_frame = 0usize;
-        'point: while next_frame < config.max_frames {
+        'point: while next_frame < config.max_frames && frame_errors < config.min_errors {
             let frames_per_worker = turbo_cfg.frames_per_worker_chunk.map_or_else(
                 || {
                     config
@@ -814,7 +813,7 @@ where
             format!("{:.1}s", point_elapsed.as_secs_f64())
         };
         eprintln!(
-            "[{:.1} dB] DONE: BER={:.2e} BLER={:.2e} ({} errs / {} frames) in {} [{} pts remain]",
+            "[{} dB] DONE: BER={:.2e} BLER={:.2e} ({} errs / {} frames) in {} [{} pts remain]",
             eb_n0_db, sim_result.ber, sim_result.bler, frame_errors, frames, elapsed_str, remaining,
         );
 
@@ -885,7 +884,7 @@ fn print_dry_run(campaign: &CampaignConfig, curves: &[&CurveConfig], seed: u64, 
             }
         }
         println!(
-            "    snr:        {:.1} to {:.1} step {:.1} ({} points)",
+            "    snr:        {} to {} step {} ({} points)",
             curve.snr.start,
             curve.snr.stop,
             curve.snr.step,
@@ -1150,29 +1149,23 @@ max_frames = 1000
     }
 
     #[test]
-    fn test_snr_range_to_points() {
-        let range = SnrRange {
-            start: 0.0,
-            stop: 4.0,
-            step: 0.5,
-        };
-        let points = range.to_points();
-        assert_eq!(points.len(), 9);
-        assert!((points[0] - 0.0).abs() < 1e-9);
-        assert!((points[4] - 2.0).abs() < 1e-9);
-        assert!((points[8] - 4.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn test_snr_range_single_point() {
-        let range = SnrRange {
-            start: 3.0,
-            stop: 3.0,
-            step: 0.5,
-        };
-        let points = range.to_points();
-        assert_eq!(points.len(), 1);
-        assert!((points[0] - 3.0).abs() < 1e-9);
+    fn snr_range_points_equal_their_written_decimals() {
+        let ranges: [(f64, f64, f64, &[&str]); 7] = [
+            (0.0, 2.0, 0.5, &["0", "0.5", "1", "1.5", "2"]),
+            (3.0, 3.0, 0.5, &["3"]),
+            (1.0, 1.35, 0.1, &["1", "1.1", "1.2", "1.30"]),
+            (-0.3, 0.1, 0.1, &["-0.3", "-0.2", "-0.1", "0", "0.1"]),
+            (0.0, 0.0015, 0.0005, &["0", "0.0005", "0.001", "0.0015"]),
+            (0.3333, 1.0, 0.5, &["0.3333", "0.8333"]),
+            (1.0, 0.0, 0.5, &[]),
+        ];
+        for (start, stop, step, expected) in ranges {
+            let points = SnrRange { start, stop, step }.to_points();
+            let bits: Vec<u64> = points.iter().map(|p| p.0.to_bits()).collect();
+            let written = |text: &&str| text.parse::<f64>().unwrap().to_bits();
+            let expected: Vec<u64> = expected.iter().map(written).collect();
+            assert_eq!(bits, expected, "{points:?}");
+        }
     }
 
     #[test]
@@ -1421,13 +1414,6 @@ taps = 4
             .filter(|c| filter.contains(&c.name))
             .collect();
         assert!(selected.is_empty());
-    }
-
-    #[test]
-    fn frame_seeds_are_distinct_across_points_beyond_one_million_frames() {
-        let base = 42;
-        assert_ne!(frame_seed(base, 0, 1_000_000), frame_seed(base, 1, 0));
-        assert_ne!(frame_seed(base, 0, 1_500_000), frame_seed(base, 1, 500_000));
     }
 
     #[cfg(feature = "parallel")]

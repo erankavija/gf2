@@ -7,8 +7,6 @@ use std::process::ExitCode;
 use gf2_coding::fading::{QpskRicianChannelModel, RicianConfig};
 use gf2_coding::modem::{DemapMethod, ModemChannelAdapter, ModemSpec};
 use gf2_coding::simulation::{SimulationConfig, SimulationRunner};
-use rand::rngs::StdRng;
-use rand::SeedableRng;
 
 fn run() -> Result<(), String> {
     let config = SimulationConfig {
@@ -29,9 +27,7 @@ fn run() -> Result<(), String> {
     let qpsk_demap = qpsk_spec.preferred_soft_demapper();
     let awgn_channel = ModemChannelAdapter::new(qpsk_mapper, qpsk_demap, DemapMethod::MaxLog);
 
-    let mut rng = StdRng::seed_from_u64(0xDEAD_BEEF);
-    let awgn_results =
-        SimulationRunner::run_uncoded_ber_with_channel(&awgn_channel, &config, &mut rng);
+    let awgn_results = SimulationRunner::run_uncoded_ber_with_channel(&awgn_channel, &config);
 
     println!("=== QPSK over AWGN via ModemChannelAdapter ===");
     println!("Eb/N0 (dB)     bits     errors      BER");
@@ -47,9 +43,13 @@ fn run() -> Result<(), String> {
         coherence_block: 128,
         taps: 4,
     });
-    let mut rng = StdRng::seed_from_u64(0xFACE_CAFE);
+    // A seed of its own keeps the two sweeps independent.
+    let rician_config = SimulationConfig {
+        rng_seed: Some(0xFACE_CAFE),
+        ..config.clone()
+    };
     let rician_results =
-        SimulationRunner::run_uncoded_ber_with_channel(&rician_channel, &config, &mut rng);
+        SimulationRunner::run_uncoded_ber_with_channel(&rician_channel, &rician_config);
 
     println!();
     println!("=== QPSK over Rician fading (K=5, N_c=128, t=4) ===");

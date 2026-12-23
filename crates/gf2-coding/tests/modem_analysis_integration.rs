@@ -9,8 +9,6 @@ use gf2_coding::modem::{
 };
 use gf2_coding::simulation::{BpskAwgnChannel, ChannelModel, SimulationConfig, SimulationRunner};
 use gf2_coding::EbN0Db;
-use rand::rngs::StdRng;
-use rand::SeedableRng;
 
 /// The frame budget gives thousands of samples per bit position within the
 /// fast-tier time limit.
@@ -52,15 +50,9 @@ fn test_analysis_capture_integrates_with_uncoded_runner_bpsk() {
     let config = bpsk_config();
 
     let mut stats = PerBitLlrStats::new(1);
-    let mut rng = StdRng::seed_from_u64(config.rng_seed.unwrap());
     let results = {
         let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::ExactLogMap);
-        SimulationRunner::run_uncoded_ber_with_analysis(
-            &channel,
-            &config,
-            Some(&mut capture),
-            &mut rng,
-        )
+        SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture))
     };
     assert_eq!(results.len(), 1);
     let total_bits = results[0].num_bits;
@@ -88,15 +80,9 @@ fn test_analysis_capture_integrates_with_qam16_runner() {
 
     let bits_per_symbol = 4u8;
     let mut stats = PerBitLlrStats::new(bits_per_symbol);
-    let mut rng = StdRng::seed_from_u64(config.rng_seed.unwrap());
     let results = {
         let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::ExactLogMap);
-        SimulationRunner::run_uncoded_ber_with_analysis(
-            &adapter,
-            &config,
-            Some(&mut capture),
-            &mut rng,
-        )
+        SimulationRunner::run_uncoded_ber_with_analysis(&adapter, &config, Some(&mut capture))
     };
     assert_eq!(results.len(), 1);
     let total_bits = results[0].num_bits;
@@ -198,14 +184,10 @@ fn test_analysis_capture_preserves_msb_first_bit_position_mapping_qam16() {
 fn test_analysis_capture_disabled_matches_unaugmented_path() {
     let channel = BpskAwgnChannel;
     let config = bpsk_config();
-    let seed = config.rng_seed.unwrap();
 
-    let mut rng_a = StdRng::seed_from_u64(seed);
-    let baseline = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config, &mut rng_a);
+    let baseline = SimulationRunner::run_uncoded_ber_with_channel(&channel, &config);
 
-    let mut rng_b = StdRng::seed_from_u64(seed);
-    let analysed =
-        SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, None, &mut rng_b);
+    let analysed = SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, None);
 
     assert_eq!(baseline.len(), analysed.len());
     for (a, b) in baseline.iter().zip(analysed.iter()) {
@@ -224,13 +206,7 @@ fn test_analysis_capture_mismatched_demap_method_panics() {
     let mut stats = PerBitLlrStats::new(1);
     let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::MaxLog);
     let config = bpsk_config();
-    let mut rng = StdRng::seed_from_u64(config.rng_seed.unwrap());
-    let _ = SimulationRunner::run_uncoded_ber_with_analysis(
-        &channel,
-        &config,
-        Some(&mut capture),
-        &mut rng,
-    );
+    let _ = SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture));
 }
 
 #[test]
@@ -238,15 +214,10 @@ fn test_analysis_report_carries_demap_method_provenance() {
     let channel = BpskAwgnChannel;
     let config = bpsk_config();
     let mut stats = PerBitLlrStats::new(1);
-    let mut rng = StdRng::seed_from_u64(config.rng_seed.unwrap());
     {
         let mut capture = AnalysisCapture::with_method(&mut stats, DemapMethod::ExactLogMap);
-        let _ = SimulationRunner::run_uncoded_ber_with_analysis(
-            &channel,
-            &config,
-            Some(&mut capture),
-            &mut rng,
-        );
+        let _ =
+            SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture));
     }
     let report = stats.report();
     assert_eq!(report.len(), 1);
@@ -296,13 +267,7 @@ fn test_analysis_capture_mismatched_bits_per_symbol_panics() {
     let mut wrong = PerBitLlrStats::new(1);
     let mut capture = AnalysisCapture::new(&mut wrong);
     let config = bpsk_config();
-    let mut rng = StdRng::seed_from_u64(config.rng_seed.unwrap());
-    let _ = SimulationRunner::run_uncoded_ber_with_analysis(
-        &channel,
-        &config,
-        Some(&mut capture),
-        &mut rng,
-    );
+    let _ = SimulationRunner::run_uncoded_ber_with_analysis(&channel, &config, Some(&mut capture));
 }
 
 #[test]
@@ -320,17 +285,14 @@ fn test_analysis_capture_multi_snr_aggregation_matches_sum_of_single_point_sweep
         heartbeat_every_frames: None,
         interrupt: Default::default(),
     };
-    const RNG_SEED: u64 = 0xAAAA_5555;
 
     let mut swept_stats = PerBitLlrStats::new(1);
     {
         let mut cap = AnalysisCapture::with_method(&mut swept_stats, DemapMethod::ExactLogMap);
-        let mut rng = StdRng::seed_from_u64(RNG_SEED);
         let _ = SimulationRunner::run_uncoded_ber_with_analysis(
             &channel,
             &make_config(vec![3.0, 7.0]),
             Some(&mut cap),
-            &mut rng,
         );
     }
     let swept_report = swept_stats.report();
@@ -339,12 +301,10 @@ fn test_analysis_capture_multi_snr_aggregation_matches_sum_of_single_point_sweep
     let mut stats_3db = PerBitLlrStats::new(1);
     {
         let mut cap = AnalysisCapture::with_method(&mut stats_3db, DemapMethod::ExactLogMap);
-        let mut rng = StdRng::seed_from_u64(RNG_SEED);
         let _ = SimulationRunner::run_uncoded_ber_with_analysis(
             &channel,
             &make_config(vec![3.0]),
             Some(&mut cap),
-            &mut rng,
         );
     }
     let total_3db = {
@@ -355,25 +315,10 @@ fn test_analysis_capture_multi_snr_aggregation_matches_sum_of_single_point_sweep
     let mut stats_7db = PerBitLlrStats::new(1);
     {
         let mut cap = AnalysisCapture::with_method(&mut stats_7db, DemapMethod::ExactLogMap);
-        // The two-point runner uses one StdRng across both SNR points: a 3 dB
-        // warmup on a re-seeded stream reproduces its state at the 7 dB point.
-        let mut rng = StdRng::seed_from_u64(RNG_SEED);
-        let mut warmup_stats = PerBitLlrStats::new(1);
-        {
-            let mut warmup =
-                AnalysisCapture::with_method(&mut warmup_stats, DemapMethod::ExactLogMap);
-            let _ = SimulationRunner::run_uncoded_ber_with_analysis(
-                &channel,
-                &make_config(vec![3.0]),
-                Some(&mut warmup),
-                &mut rng,
-            );
-        }
         let _ = SimulationRunner::run_uncoded_ber_with_analysis(
             &channel,
             &make_config(vec![7.0]),
             Some(&mut cap),
-            &mut rng,
         );
     }
     let total_7db = {

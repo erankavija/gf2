@@ -223,7 +223,6 @@ dependencies = [
  "gf2-kernels-simd",
  "once_cell",
  "rand",
- "rand_chacha",
  "rand_distr",
  "serde",
  "toml",
