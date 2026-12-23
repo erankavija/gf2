@@ -4993,7 +4993,11 @@ mod tests {
         let table = results[0].0;
         assert!(results.iter().all(|(t, _)| std::ptr::eq(*t, table)));
         assert_eq!(results.iter().map(|(_, c)| c.build).sum::<usize>(), 1);
-        assert!(results.iter().all(|(_, c)| c.published == 1 && c.lock == 0));
+        // The builder takes the lock, and only a thread that probed the empty
+        // slot can take it.
+        assert!(results
+            .iter()
+            .all(|(_, c)| c.published == 1 && (c.build..=c.slow).contains(&c.lock)));
         for v in 1..P {
             assert_eq!(u64::from(table[v as usize]) * v % P, 1);
         }

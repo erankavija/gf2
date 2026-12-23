@@ -382,14 +382,17 @@ fn first_batch<const P: u64, M: ResourceMarker>() {
     let pool = || ThreadPoolBuilder::new().num_threads(2).build().unwrap();
     product_batch::<P, Prohibit>(&pool());
     let counts = observe_batch::<P, M>(&pool(), None);
-    let slow = counts[SmallPrime].slow;
+    let TableCounts { slow, lock, .. } = counts[SmallPrime];
     assert!((1..=BATCH).contains(&slow), "{slow} probes");
+    // A task may find the tables published between its probe and its request.
+    assert!((1..=slow).contains(&lock), "{lock} locks");
     for kind in KINDS {
         let expected = if kind == SmallPrime {
             TableCounts {
                 published: BATCH,
                 slow,
                 build: 1,
+                lock,
                 ..Default::default()
             }
         } else {
@@ -507,6 +510,7 @@ fn shared<const P: u64>() {
                 published: 1,
                 slow: 1,
                 build: 1,
+                lock: 1,
                 ..Default::default()
             };
             let expected = if prepared::<P>() == Some(kind) {

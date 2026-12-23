@@ -90,6 +90,8 @@ impl TablePermit {
             counts.published += 1;
             counts.slow += usize::from(slot.get().is_none());
         });
+        #[cfg(test)]
+        TableKind::SmallPrime.record_lock(slot.get().is_none());
         slot.get_or_init(SmallPrimeTables::new::<P>)
     }
 
@@ -109,6 +111,8 @@ impl TablePermit {
             counts.published += 1;
             counts.slow += usize::from(slot.get().is_none());
         });
+        #[cfg(test)]
+        TableKind::MediumInverse.record_lock(slot.get().is_none());
         slot.get_or_init(|| {
             #[cfg(test)]
             TableKind::MediumInverse.record(|counts| counts.build += 1);

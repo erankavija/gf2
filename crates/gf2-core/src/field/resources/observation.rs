@@ -96,7 +96,8 @@ impl TableKind {
     /// may wait. Pass `true` for a mutex and `cell.get().is_none()` for
     /// [`OnceLock::get_or_init`](std::sync::OnceLock::get_or_init), which can
     /// wait only while the cell is unset. A cell that another thread
-    /// publishes in between is still counted, so no lock is missed.
+    /// publishes in between is still counted. The counter sees only the sites
+    /// that report here.
     pub(crate) fn record_lock(self, acquired: bool) {
         self.record(|counts| counts.lock += usize::from(acquired));
     }
