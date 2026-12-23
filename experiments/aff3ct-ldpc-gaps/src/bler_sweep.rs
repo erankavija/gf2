@@ -20,9 +20,12 @@ use gf2_sim::EsN0Db;
 /// Normalization factor of the min-sum decoder of the sweep.
 pub const NMS_SCALE: f32 = 0.75;
 
-/// Frames per slice; small slices bound the overshoot past the error target
-/// to one wave.
+/// Frames per slice, the unit of work of one task.
 pub const SLICE_FRAMES: u64 = 32;
+
+/// Frames between two checks of the error target, which bounds the overshoot.
+/// The 64 slices keep a pool of up to 64 workers busy.
+pub const WAVE_FRAMES: u64 = 64 * SLICE_FRAMES;
 
 /// Returns the batch decoder of the sweep: normalized min-sum with early
 /// termination, decoding message words, with the active decode selectors.
@@ -86,9 +89,9 @@ pub fn slice_errors(
 /// frames, whichever first, and returns `(frames, errors)`.
 ///
 /// Each [`SLICE_FRAMES`]-frame slice runs [`slice_errors`] with its own
-/// [`sweep_decoder`]. Slices run on the rayon pool; the error budget is checked between waves of
-/// one slice per worker, so the counts for a fixed seed do not depend on the
-/// worker count unless the error target stops the point early.
+/// [`sweep_decoder`] on the rayon pool. The error target is checked after every
+/// [`WAVE_FRAMES`] frames, so the counts for a fixed seed do not depend on the
+/// worker count.
 pub fn run_point(
     code: &LdpcCode,
     seed: u64,
@@ -97,13 +100,11 @@ pub fn run_point(
     target_errors: u64,
     max_iter: usize,
 ) -> (u64, u64) {
-    let workers = rayon::current_num_threads().max(1) as u64;
-    let wave = SLICE_FRAMES * workers;
     let mut frames_done: u64 = 0;
     let mut errors: u64 = 0;
 
     while frames_done < max_frames && errors < target_errors {
-        let wave_end = (frames_done + wave).min(max_frames);
+        let wave_end = (frames_done + WAVE_FRAMES).min(max_frames);
         let slice_starts: Vec<u64> = (frames_done..wave_end)
             .step_by(SLICE_FRAMES as usize)
             .collect();
