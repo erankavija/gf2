@@ -24,13 +24,11 @@ fn two_columns(v: &Vector) -> FieldMatrix<Gf2mElement> {
     FieldMatrix::from_row_major(v.len(), 2, entries.collect())
 }
 
-/// The operations over two equal-length vectors and a scalar, each with the
-/// entries it reads in written order.
-fn operations(
-    a: &Vector,
-    b: &Vector,
-    c: &Gf2mElement,
-) -> Vec<(&'static str, Vec<Gf2mElement>, Vector)> {
+/// An operation's name, the entries it read in written order and its result.
+type Operation = (&'static str, Vec<Gf2mElement>, Vector);
+
+/// The operations over two equal-length vectors and a scalar.
+fn operations(a: &Vector, b: &Vector, c: &Gf2mElement) -> Vec<Operation> {
     let n = a.len();
     let c1 = || vec![c.clone()];
     let [va, vb] = [a, b].map(|v| v.as_slice().to_vec());
@@ -101,6 +99,21 @@ fn places(n: usize) -> impl Iterator<Item = usize> {
     [0, n / 2, n - 1, n, n + n / 2, 2 * n - 1].into_iter()
 }
 
+/// Each result of `mixed` equals its counterpart over one handle and carries
+/// the first strictest handle among the entries it read.
+fn check_strictest(mixed: &[Operation], uniform: &[Operation], at: &str) {
+    for ((name, inputs, got), (_, _, expected)) in mixed.iter().zip(uniform) {
+        assert_eq!(got, expected, "{name} {at}");
+        let policies = inputs.iter().map(FiniteField::resource_policy);
+        let strictest = policies.reduce(ResourcePolicy::meet).unwrap();
+        let winner = inputs
+            .iter()
+            .find(|v| v.resource_policy() == strictest)
+            .unwrap();
+        assert!(got.iter().all(|v| same(v, winner)), "{name} {at}: handle");
+    }
+}
+
 #[test]
 fn one_differing_entry_rebinds_every_result() {
     for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
@@ -125,18 +138,74 @@ fn one_differing_entry_rebinds_every_result() {
                     if policy == Prohibit || place < n && other.resource_policy() == Prohibit {
                         assert_eq!(counts, Default::default(), "{n} {place}");
                     }
-                    for ((name, inputs, got), (_, _, expected)) in mixed.iter().zip(&uniform) {
-                        assert_eq!(got, expected, "{name} {n} {place}");
-                        let policies = inputs.iter().map(FiniteField::resource_policy);
-                        let strictest = policies.reduce(ResourcePolicy::meet).unwrap();
-                        let winner = inputs
-                            .iter()
-                            .find(|v| v.resource_policy() == strictest)
-                            .unwrap();
-                        assert!(
-                            got.iter().all(|v| same(v, winner)),
-                            "{name} {n} {place}: handle"
-                        );
+                    check_strictest(&mixed, &uniform, &format!("{n} {place}"));
+                }
+            }
+        }
+    }
+}
+
+/// Two handles before the strictest one, which only the last entry of an
+/// operand carries.
+#[test]
+fn the_last_of_three_handles_rebinds_every_result() {
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+        let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
+        let [field, second, last] = [Ordinary, Prepare, Prohibit].map(make);
+        let c = field.element(6);
+        for n in [3, 63, 64, 65] {
+            let (a, b) = operands(&field, &field, n, None);
+            let uniform = operations(&a, &b, &c);
+            let rebound = |v: &Vector| {
+                let mut v = v.as_slice().to_vec();
+                v[1] = second.element(v[1].value());
+                v[n - 1] = last.element(v[n - 1].value());
+                Vector::from(v)
+            };
+            take_table_observations();
+            let mixed = operations(&rebound(&a), &b, &c);
+            assert_eq!(take_table_observations(), Default::default(), "{n}");
+            check_strictest(&mixed, &uniform, &format!("{n} left"));
+            let mixed = operations(&a, &rebound(&b), &c);
+            check_strictest(&mixed, &uniform, &format!("{n} right"));
+        }
+    }
+}
+
+/// The portable product sum returns the strictest handle, first on ties. A
+/// scalar request reaches it on every host.
+#[test]
+fn portable_dot_products_resolve_every_entry() {
+    // The last degree has no one-word modulus and sums reduced products.
+    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b), (64, 0b11011)] {
+        let make = |policy| {
+            Gf2mField::from_modulus_repr(degree, modulus)
+                .with_resources(policy)
+                .with_scalar_dispatch(true)
+        };
+        for (policy, other) in [
+            (Ordinary, Prohibit),
+            (Prepare, Ordinary),
+            (Prepare, Prohibit),
+            (Prohibit, Prepare),
+            (Ordinary, Ordinary),
+        ] {
+            let (field, other) = (make(policy), make(other));
+            let resolved = policy.meet(other.resource_policy()) == policy;
+            let winner = if resolved { &field } else { &other };
+            for n in [2, 63, 64, 65] {
+                let (a, b) = operands(&field, &field, n, None);
+                let expected = a.dot_product(&b);
+                // Index zero supplies the first handle of the resolution.
+                for place in places(n).filter(|&place| place != 0) {
+                    let (a, b) = operands(&field, &other, n, Some(place));
+                    for sum in [
+                        a.simd_dot_product(&b),
+                        Gf2mElement::portable_dot_product(a.as_slice(), b.as_slice()),
+                    ] {
+                        let at = format!("{degree} {policy:?} {n} {place}");
+                        assert_eq!(sum, expected, "{at}");
+                        assert!(same(&sum, &winner.zero()), "{at}: handle");
                     }
                 }
             }
