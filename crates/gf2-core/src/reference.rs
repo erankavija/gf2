@@ -394,7 +394,7 @@ impl<const P: u64, M: crate::field::resources::ResourceMarker> PrimeGemmField
 /// 251 reports no byte-lane or byte-panel route and
 /// [`Prepared`](crate::field::resources::Prepared) agrees with the ordinary
 /// field. The portable integer block is reported as deferred.
-/// [`crate::field::matrix::observe_gemm`] under `test-support` records the
+/// `crate::field::matrix::observe_gemm` under `test-support` records the
 /// executed route of a product for comparison.
 ///
 /// | Prime band | Default route on a supported host |
