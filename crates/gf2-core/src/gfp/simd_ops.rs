@@ -4727,6 +4727,33 @@ mod tests {
             });
         }
 
+        /// A staged batch retains nothing on any worker: its operands lie in
+        /// the lent parts or in buffers of the call.
+        #[test]
+        fn staged_sweep_leaves_no_retained_scratch() {
+            use crate::field::panel_gemm::{
+                prime_gemm_scratch_bytes, release_thread_scratch, retained_thread_scratch_bytes,
+            };
+
+            let operands = operands(&[(65, 3, 2); 3]);
+            let pairs: Vec<_> = operands.iter().map(|(a, b)| (a, b)).collect();
+            let residues = fp_compact_residues::<7>(Routes::AUTOMATIC, 1, 3, 2).unwrap();
+            in_pool(2, || {
+                let mut parts: Vec<ProductParts> =
+                    (0..3).map(|_| ProductParts::default()).collect();
+                rayon::broadcast(|_| release_thread_scratch());
+                for lent in [false, true] {
+                    let parts = lent.then_some(&mut parts[..]);
+                    let (_, tasks) = fp_small_staged_sweep::<7>(&pairs, parts, &residues, 98);
+                    assert_eq!(tasks, 2);
+                    let held = rayon::broadcast(|_| {
+                        (prime_gemm_scratch_bytes(), retained_thread_scratch_bytes())
+                    });
+                    assert_eq!(held, [(0, 0); 2], "lent {lent}");
+                }
+            });
+        }
+
         /// The packed scalar byte route splits rows like the vector route,
         /// and a batch forced to the portable register block does not.
         #[test]
