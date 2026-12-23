@@ -376,7 +376,9 @@ the window; `verify` compares every arm at a small order. A deadline ends it lik
 For the D-34 held-out set, pass the closure pin's commit ID to `draw`.
 The draw uses one odd prime of each specified bit width and one degree from
 each degree range per width. It also draws one field from each binary range
-and one byte-prime tower. The existing presentations are excluded. The
+and one byte-prime tower. The draw excludes the fields of
+both grids and those in `TIMED_DURING_WORK` of
+[`src/driver/draw.rs`](src/driver/draw.rs), which were timed during the work. The
 limb-based FLINT arms support the full draw domain, so generating a
 configuration works without an installed reference. Add `--list` after the
 seed to list each arm's capability per stratum. `guaranteed` means the arm

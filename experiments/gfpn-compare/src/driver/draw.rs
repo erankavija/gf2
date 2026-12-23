@@ -118,7 +118,23 @@ fn below(state: &mut u64, bound: u64) -> u64 {
     }
 }
 
+/// Fields outside the two grids that were timed during the work, as (p, degree). A held-out
+/// field must be new to it, so a field that a probe times before the closure pin joins them.
+const TIMED_DURING_WORK: &[(u64, usize)] = &[
+    (2, 9),
+    (4_611_686_018_427_387_847, 3), // p62^3
+];
+
 fn candidates(
+    seed: &str,
+    include: impl FnMut(Stratum) -> bool,
+) -> Result<Vec<(Stratum, FieldConfig)>> {
+    candidates_outside(TIMED_DURING_WORK, seed, include)
+}
+
+/// Draws one field per included stratum, outside both grids and `timed`.
+fn candidates_outside(
+    timed: &[(u64, usize)],
     seed: &str,
     mut include: impl FnMut(Stratum) -> bool,
 ) -> Result<Vec<(Stratum, FieldConfig)>> {
@@ -132,6 +148,7 @@ fn candidates(
             (spec.p, spec.degree)
         })
         .chain(working.iter().map(|field| (field.p, field.degree())))
+        .chain(timed.iter().copied())
         .collect();
     Stratum::all()
         .enumerate()
@@ -479,6 +496,20 @@ mod tests {
     }
 
     #[test]
+    fn every_drawn_modulus_has_a_zero_subleading_coefficient() -> Result<()> {
+        for seed in 0..8 {
+            let seed = format!("gfpn-d34-test-{seed}");
+            let draw = candidates(&seed, |_| true)?;
+            assert!(draw.iter().any(|(_, field)| field.tower));
+            for (_, field) in draw {
+                let subleading = field.modulus[field.degree() - 1];
+                assert_eq!(subleading, 0, "{} with seed {seed}", field.name());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn draw_skips_strata_excluded_by_all_configured_references() -> Result<()> {
         let arms = br#"[{
             "name": "table-reference", "command": ["absent"], "denominator": "native",
@@ -487,6 +518,38 @@ mod tests {
         let mut output = Vec::new();
         run(Some("gfpn-d34-test"), false, arms, &mut output)?;
         assert!(serde_json::from_slice::<Vec<FieldConfig>>(&output)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn the_draw_yields_no_field_timed_during_the_work() -> Result<()> {
+        // No test seed reaches the prime of p62^3.
+        assert!(TIMED_DURING_WORK.contains(&(2, 9)));
+        let p62d3 = (Field::P62D2.spec().p, 3);
+        assert!(TIMED_DURING_WORK.contains(&p62d3));
+        let seeds = || (0..400).map(|seed| format!("gfpn-d34-test-{seed}"));
+        let binary = |stratum: Stratum| stratum.prime_bits == 2;
+        let drawn = |fields: Vec<(Stratum, FieldConfig)>, field: (u64, usize)| {
+            fields.iter().any(|(_, f)| (f.p, f.degree()) == field)
+        };
+        let mut reached = false;
+        for seed in seeds() {
+            reached |= drawn(candidates_outside(&[], &seed, binary)?, (2, 9));
+            assert!(!drawn(candidates(&seed, binary)?, (2, 9)), "{seed}");
+        }
+        assert!(reached, "no test seed draws 2^9 without the exclusion");
+        for seed in seeds().take(8) {
+            for &field in TIMED_DURING_WORK {
+                assert!(!drawn(candidates(&seed, |_| true)?, field), "{seed}");
+            }
+        }
+        // An excluded odd-characteristic field is drawn again.
+        let (stratum, field) = candidates("gfpn-d34-test", |s| s.prime_bits == 62)?.remove(1);
+        let excluded = (field.p, field.degree());
+        let again = candidates_outside(&[excluded], "gfpn-d34-test", |s| {
+            s.prime_bits == 62 && s.min_degree == stratum.min_degree
+        })?;
+        assert!(!drawn(again, excluded));
         Ok(())
     }
 
@@ -503,7 +566,7 @@ mod tests {
         let digest = Sha256Digest::of(&serde_json::to_vec(&config)?);
         assert_eq!(
             digest.to_string(),
-            "c7bb6609a7f3635689c57310c3ef31639b2b89404cd44b676a7a8e08fd46aed9"
+            "82ff6473d37b586bf7bd8477beaba0ab758b4a696cc945f43d1dea936531fe3d"
         );
         Ok(())
     }
