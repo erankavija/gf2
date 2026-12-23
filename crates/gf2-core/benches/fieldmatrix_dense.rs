@@ -17,7 +17,7 @@
 //! `quotient-49` and `quotient-961` are GF(7^2) and GF(31^2) as compile-time
 //! quotients, in the presentations of `experiments/gfpn-compare`.
 //! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N,
-//! and `sparse-matmat` takes `MxMxN` for `N` dense columns.
+//! and `trsm-upper` and `sparse-matmat` take `MxMxN` for `N` dense columns.
 //! A `gemm-axpy` cell takes the per-cell route: every run checks the volume
 //! rule, and `--d37 result` with gf2-core's `test-support` checks the route
 //! that ran.
@@ -185,7 +185,8 @@ const OPERATIONS: &[Entry] = &[
 const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::TrtriUpper, "trtri-upper", None, COMPILED),
     (Operation::TrtriLower, "trtri-lower", None, COMPILED),
-    (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT), PRIME_RUNTIME),
+    (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT),
+        &["prime", "runtime-0x11d", "runtime-0x1002d", "byte-0x11d"]),
     (Operation::TrmmUpper, "trmm-upper", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Trtrm, "trtrm", Some(PRODUCT_SALT), RUNTIME),
     (Operation::Dot, "dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
@@ -259,6 +260,7 @@ impl Operation {
             // over GF(2^m) has a power of two as its multiplicative order, so
             // an even chain of solves could return its input.
             Self::TrsmLowerVec => Some((n + 1) * (n + 1)),
+            Self::TrsmUpper => Some(n * n * cols),
             Self::Fgemm | Self::DiagUpdate => Some(n * n * n),
             _ => None,
         }
@@ -278,7 +280,7 @@ impl Operation {
     fn takes_shape(self, [m, k, _]: [usize; 3]) -> bool {
         match self {
             Self::GemmAxpy | Self::GemmIntoView | Self::BitOperator => true,
-            Self::SparseMatmat => m == k,
+            Self::TrsmUpper | Self::SparseMatmat => m == k,
             _ => false,
         }
     }
@@ -1104,7 +1106,7 @@ impl Cell<'_> {
             Operation::TrsmUpper | Operation::TrmmUpper | Operation::Trtrm => self.single(
                 inputs,
                 || {
-                    let (mut a, mut b) = matrices();
+                    let (mut a, mut b) = (matrix(), fill(n, self.shape[2], seed_b.unwrap()));
                     if self.operation == Operation::Trtrm {
                         // `trtrm` requires zeros above the diagonal of L.
                         let zero = b.get(0, 0).zero_like();
@@ -1280,6 +1282,22 @@ impl Cell<'_> {
             } else {
                 format!("Gf2mByte<{:#x}>", (1 << C::M) | C::MODULUS[0])
             };
+            if self.operation == Operation::TrsmUpper {
+                let [n, _, cols] = self.shape;
+                return repeated!(
+                    self,
+                    self.inputs(&carrier),
+                    || {
+                        let mut a = matrix(n, n, self.seed);
+                        zeros_to_one(&mut a, |row, col| row == col);
+                        (a, matrix(n, cols, self.seed_b().unwrap()))
+                    },
+                    |(_, b)| b.clone(),
+                    |(a, _), b| trsm_upper(a.submat(.., ..), b.submat_mut(.., ..)),
+                    |(), b| entries(&b),
+                    residue,
+                );
+            }
             return self.guard(&carrier, matrix, residue);
         }
         let matrix = |seed| matrix(self.order, self.order, seed);
