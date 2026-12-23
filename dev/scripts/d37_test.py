@@ -2107,6 +2107,9 @@ def dense_release(source):
     run(dense, "--d37", "0", *args)
     run(dense, "--d37", "1", *args, status=3)
     run(dense, "--d37", "1", *args, "--seed", "2", status=2)
+    for order, seed, status in (("4", "2", 3), ("5", "1", 2)):  # A singular basis; unequal blocks.
+        for mode in ("1", "result"):
+            run(dense, "--d37", mode, "--dense-cell", "minpoly-low", "7", order, "--seed", seed, status=status)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
     for operation, field in (("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
                              ("dot", "runtime-0x1002d-pair")):

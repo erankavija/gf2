@@ -49,8 +49,9 @@ const REPEATED_WORK: usize = 1 << 16;
 /// Entries per row of a sparse operand.
 const ROW_WEIGHT: usize = 4;
 /// Equal diagonal blocks of the `minpoly-low` operand, which bound the degree
-/// of its minimal polynomial by `n / LOW_DEGREE_BLOCKS`. A degree below `n`
-/// makes `minpoly` certify its candidate against a basis of the whole space.
+/// of its minimal polynomial by `n / LOW_DEGREE_BLOCKS`. The order `n` is a
+/// multiple of it. A degree below `n` makes `minpoly` certify its candidate
+/// against a basis of the whole space.
 const LOW_DEGREE_BLOCKS: usize = 4;
 /// The columns of a sparse operand come from this seed salt.
 const COLUMN_SALT: u64 = 0x2222_2222_2222_2222;
@@ -922,7 +923,7 @@ impl Cell<'_> {
             Operation::MinpolyLow => self.single(
                 inputs,
                 || {
-                    let side = n.div_ceil(LOW_DEGREE_BLOCKS);
+                    let side = n / LOW_DEGREE_BLOCKS;
                     let block = fill(side, side, self.seed);
                     let mut blocks = FieldMatrix::new(n, n, block.get(0, 0).zero_like());
                     for i in 0..n {
@@ -931,11 +932,12 @@ impl Cell<'_> {
                         }
                     }
                     let basis = fill(n, n, seed_b.unwrap());
-                    let inverse = basis.inv().expect("a nonsingular basis");
-                    gemm(&gemm(&basis, &blocks), &inverse)
+                    let inverse = basis.inv()?;
+                    Some(gemm(&gemm(&basis, &blocks), &inverse))
                 },
                 |_| (),
-                |a, ()| Some(a.minpoly()),
+                // A singular basis leaves no operand.
+                |a, ()| a.as_ref().map(FieldMatrix::minpoly),
                 |polynomial| polynomial.iter().cloned().collect(),
                 residue,
             ),
@@ -1331,7 +1333,8 @@ fn run(args: Vec<String>) -> ExitCode {
         None if carrier.is_some() => false,
         None => !operation.guard_only() || (smoke && operation.is_triangular_inverse()),
     };
-    if !accepted {
+    let divides = operation != Operation::MinpolyLow || order % LOW_DEGREE_BLOCKS == 0;
+    if !accepted || !divides {
         return usage();
     }
     let cell = Cell {
