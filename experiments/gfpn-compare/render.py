@@ -135,6 +135,7 @@ def ratio_band(ratio: float) -> str:
 def result_figure(cells, budgets, rows, windows, title, path):
     figure, axes = plt.subplots(len(budgets) * len(windows), 1, squeeze=False, sharex=True, sharey=True,
                                 figsize=(12, 2.8 * len(budgets) * len(windows) + 1), layout="constrained")
+    called_from_pool = False
     for ax, (budget, (index, window)) in zip(axes.flat, ((b, w) for b in budgets for w in enumerate(windows))):
         ax.set_title(f"{budget}    {window}", loc="left")
         ax.set_yscale("log")
@@ -155,15 +156,32 @@ def result_figure(cells, budgets, rows, windows, title, path):
                 marker = {"missing": "x", "failed": "+", "no-reference": "^", "identity-conflict": "s"}[status]
                 ax.scatter(xs, [0.03] * len(xs), transform=ax.get_xaxis_transform(), c="#30343d",
                            marker=marker, s=14, label=status)
+        second = [(x, rows[index, cell["id"], budget]["pool_ratio"]) for x, cell in enumerate(cells, 1)]
+        second = [(x, ratio) for x, ratio in second if ratio is not None]
+        if second:
+            ax.scatter(*zip(*second), s=26, facecolors="none", marker="o", linewidths=0.8,
+                       edgecolors=[BANDS[ratio_band(ratio)] for _, ratio in second])
+            called_from_pool = True
         ax.set_xlim(0, len(cells) + 1)
         ax.grid(axis="x", alpha=0.2)
         ax.legend(loc="upper left", bbox_to_anchor=(1, 1))
     axes[-1, 0].set_xlabel("Cell number in grid order (cells.md)")
     legend = [Line2D([], [], linestyle="", marker="o", color=color, label=band) for band, color in BANDS.items()]
     legend.append(Line2D([], [], linestyle="", marker="D", color="#30343d", label="fallback reference"))
+    if called_from_pool:
+        legend.append(Line2D([], [], linestyle="", marker="o", markerfacecolor="none", color="#30343d",
+                             label="gf2 called from a pool worker"))
     figure.legend(handles=legend, loc="outside lower center", ncols=4)
     figure.suptitle(title)
     save(figure, path)
+
+
+def calling_thread(unit, arm):
+    """The thread that an arm's timed calls came from; records that lack it read unrecorded."""
+    threads = {s.get("calling_thread") for s in unit["samples"] if s["arm"] == arm}
+    if len(threads) > 1:
+        raise RenderError(f"{arm} mixes calling threads on {canonical(unit['cell'])}")
+    return (threads.pop() if threads else None) or "unrecorded"
 
 
 def series_data(grid, operation, regime, budget, rows, count):
@@ -207,15 +225,16 @@ def series_figure(fields, operation, budget, windows, path):
 
 def table(grid: list[dict[str, Any]], budgets: list[str], rows: dict, labels: list[str]) -> str:
     lines = [
-        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Detail | Cell number |",
-        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|---:|",
+        "| Input | Snapshot | Cell | Budget | Status | gf2 median (ns) | Reference median (ns) | Ratio | Reference configuration | Denominator kind | Runtime / const | Calling thread | Pool-worker median (ns) | Pool-worker ratio | Detail | Cell number |",
+        "|---:|---|---|---|---|---:|---:|---:|---|---|---:|---|---:|---:|---|---:|",
     ]
     fixed = lambda value, places: "—" if value is None else f"{value:.{places}f}"
     numbers = {cell["id"]: str(i) for i, cell in enumerate(grid, 1)}
     for (index, cell, budget), row in rows.items():
         values = (str(index + 1), labels[index], cell, budget, row["status"], fixed(row["gf2_ns"], 3), fixed(row["ref_ns"], 3),
                   fixed(row["ratio"], 4), row["ref_arm"] or "—", row["kind"] or "—",
-                  fixed(row["runtime_over_const"], 4), row["detail"] or "—", numbers[cell])
+                  fixed(row["runtime_over_const"], 4), row["thread"], fixed(row["pool_ns"], 3),
+                  fixed(row["pool_ratio"], 4), row["detail"] or "—", numbers[cell])
         lines.append("| " + " | ".join(v.replace("|", "\\|") for v in values) + " |")
     return "\n".join(lines) + "\n"
 
@@ -292,13 +311,22 @@ def render(grid_path: Path, log_paths: list[Path], output: Path, dates: tuple[st
                     arm, ref_ns, kind = minima[key]
                     status = "fallback" if kind == "fallback" else "measured"
                 details = [detail] if detail else []
+                paired = status in {"measured", "fallback"}
+                ratio = gf2_ns / ref_ns if paired else None
+                pool_ns = medians.get(cell["arm"] + "-pool-worker")
+                pool_ratio = pool_ns / ref_ns if paired and pool_ns is not None else None
+                if pool_ratio is not None and ratio_band(pool_ratio) != ratio_band(ratio):
+                    details.append(f"calling threads disagree: {ratio_band(ratio)} from "
+                                   f"{calling_thread(unit, cell['arm'])}, {ratio_band(pool_ratio)} from pool-worker")
                 for check in unit["checks"] if unit else []:
                     outcome = check["outcome"]
                     if check["arm"] in {cell["arm"], "gf2-runtime"} and outcome["status"] == "ineligible":
                         details.append(f"{check['arm']} {outcome['reason']}")
                 rows[index, cell["id"], budget] = {
                     "status": status, "detail": ", ".join(details), "gf2_ns": gf2_ns, "ref_ns": ref_ns,
-                    "ref_arm": arm, "kind": kind, "ratio": gf2_ns / ref_ns if status in {"measured", "fallback"} else None,
+                    "ref_arm": arm, "kind": kind, "ratio": ratio,
+                    "thread": calling_thread(unit, cell["arm"]) if gf2_ns is not None else "—",
+                    "pool_ns": pool_ns, "pool_ratio": pool_ratio,
                     "runtime_over_const": runtime_ns / gf2_ns if cell["arm"] == "gf2" and runtime_ns is not None and gf2_ns else None,
                 }
     output.mkdir(parents=True, exist_ok=True)

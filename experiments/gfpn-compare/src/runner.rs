@@ -23,6 +23,26 @@ use crate::grid::{
 use crate::protocol::{write_payload, write_permutation, CoordinateOrder, Data};
 use crate::{Cell, Operation, Result};
 
+/// The thread that makes the timed calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CallingThread {
+    /// A thread outside every Rayon pool, whose parallel calls hand over to one.
+    Main,
+    /// A worker of a Rayon pool, whose parallel calls stay in that pool.
+    PoolWorker,
+}
+
+impl CallingThread {
+    /// Returns the context of the thread that calls this function.
+    pub fn current() -> Self {
+        match rayon::current_thread_index() {
+            Some(_) => Self::PoolWorker,
+            None => Self::Main,
+        }
+    }
+}
+
 /// Accumulated public-call time, excluding import, projection and output IO.
 #[derive(Clone, Debug, Serialize)]
 pub struct Timing {
@@ -39,8 +59,8 @@ pub struct Timing {
     pub(crate) cold_ns: Option<u128>,
     /// Worker count applied by the Rayon pool executing the call.
     pub workers: usize,
-    /// Thread that made the calls: `main`, or `pool-worker` for a Rayon worker.
-    pub calling_thread: &'static str,
+    /// Thread that made the calls.
+    pub calling_thread: CallingThread,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) routes: Option<Routes>,
 }
@@ -342,10 +362,7 @@ impl RuntimeFieldTask for Run<'_> {
         Ok(Timing {
             cell: self.cell.id(),
             workers: rayon::current_num_threads(),
-            calling_thread: match rayon::current_thread_index() {
-                Some(_) => "pool-worker",
-                None => "main",
-            },
+            calling_thread: CallingThread::current(),
             calls,
             cold_ns,
             total_ns: total.as_nanos(),

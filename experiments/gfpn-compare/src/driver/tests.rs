@@ -128,6 +128,7 @@ if behavior in ('corrupt', 'broken-L', 'broken-E', 'bad-P', 'shape', 'reconstruc
 ns = times[min(k, len(times)-1)]
 reply = dict(cell=cell, calls=1, total_ns=ns, ns_per_call=ns)
 if behavior == 'workers': reply['workers'] = 3
+if behavior in ('main', 'pool-worker'): reply['calling_thread'] = behavior
 print(json.dumps(reply))
 "#,
             template = serde_json::to_string(&self.template).unwrap()
@@ -304,7 +305,7 @@ fn window_configuration_encoding_is_pinned() {
     let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
     assert_eq!(
         digest,
-        "\"dd8f20c68fc87cd89c5c4941d1ced976bd1bf6db544d56d1711bf1dc7fbf43ec\""
+        "\"1a86747bb6518ea09c0b6cb83ab0c2f38d4ab0893ccf5552431af88d560af60c\""
     );
 }
 
@@ -415,7 +416,7 @@ fn off_grid_selection_has_its_own_snapshot_and_configuration() {
     assert!(frozen_config.get("offgrid_sha256").is_none());
     assert_eq!(
         Sha256Digest::of(&serde_json::to_vec(&frozen_config).unwrap()).to_string(),
-        "ee5374040a8a0d6f5f5776b0c70b0d9d4330f0347210cc2a22ccf418256033d4"
+        "9ec840a946d6442d4654cbdd92941f64ee87d4c6c40b40f62d0e6b3f2d3686e5"
     );
     assert_eq!(
         off_grid_config["offgrid_sha256"],
@@ -593,6 +594,10 @@ fn off_grid_variants_offer_each_cell_to_all_configurations_in_both_budgets() {
                 cell,
                 selected_carriers(cell, None),
             );
+            let (second, variants): (Vec<_>, Vec<_>) = variants
+                .into_iter()
+                .partition(|variant| variant.name.0.ends_with("-pool-worker"));
+            assert_eq!(!second.is_empty(), in_both_threads(cell, budget));
             let (gf2, references) = variants.split_at(if cell.field.has_tower() { 3 } else { 2 });
             assert_eq!(gf2[0].name.0, "gf2");
             if cell.field.has_tower() {
@@ -2187,4 +2192,167 @@ fn a_snapshot_refuses_a_run_with_a_different_units_file() {
     assert!(check_units(&events, Some(&first)).is_ok());
     assert!(check_units(&events, Some(&Sha256Digest::of(b"second"))).is_err());
     assert!(check_units(&events, None).is_err());
+}
+
+#[test]
+fn checks_and_samples_state_the_calling_thread() {
+    use CallingThread::{Main, PoolWorker};
+    for (workers, expected) in [(Some(1), PoolWorker), (None, Main)] {
+        let mut h = Harness::new(Operation::Gemm);
+        let mut gf2 = h.stub("gf2", "good", &[1]);
+        gf2.workers = workers;
+        let arms = vec![
+            gf2,
+            h.stub("reference", "main", &[1]),
+            h.stub("unsupported", "ineligible", &[1]),
+        ];
+        let unit = h.measure(arms);
+        assert!(unit.complete, "{unit:?}");
+        let threads: Vec<_> = unit.checks.iter().map(|c| c.calling_thread).collect();
+        assert_eq!(threads, [Some(expected), Some(Main), None]);
+        for event in h.events() {
+            if let Event::Sample { sample, .. } = event {
+                let of_arm = if sample.arm.0 == "gf2" {
+                    expected
+                } else {
+                    Main
+                };
+                assert_eq!(sample.calling_thread, Some(of_arm));
+            }
+        }
+        let record = serde_json::to_value(&unit).unwrap();
+        assert_eq!(record["samples"][1]["calling_thread"], "main");
+    }
+}
+
+#[test]
+fn a_reported_calling_thread_that_contradicts_the_invocation_is_refused() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![
+        h.stub("gf2", "pool-worker", &[1]),
+        h.stub("reference", "pool-worker", &[1]),
+    ];
+    let unit = h.measure(arms);
+    assert_eq!(unit.checks[0].outcome, Check::Eligible);
+    assert!(matches!(&unit.checks[1].outcome, Check::Failed { reason }
+        if reason.contains("another thread than Main")));
+
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![h.stub("gf2", "main", &[1])];
+    assert!(h.measure(arms).failure.is_some());
+}
+
+#[test]
+fn records_without_a_calling_thread_stay_readable() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![h.stub("gf2", "good", &[1]), h.stub("ref", "good", &[1])];
+    let mut record = serde_json::to_value(h.measure(arms)).unwrap();
+    for list in ["checks", "samples"] {
+        for entry in record[list].as_array_mut().unwrap() {
+            assert!(entry
+                .as_object_mut()
+                .unwrap()
+                .remove("calling_thread")
+                .is_some());
+        }
+    }
+    let unit: Unit = serde_json::from_value(record.clone()).unwrap();
+    assert!(unit.samples.iter().all(|s| s.calling_thread.is_none()));
+    assert_eq!(serde_json::to_value(&unit).unwrap(), record);
+    assert_eq!(
+        recorded_thread(&unit, &ArmName("gf2".into())),
+        " calling_thread=unrecorded"
+    );
+}
+
+#[test]
+fn listed_core_set_cells_are_timed_from_both_threads() {
+    let h = Harness::new(Operation::Gemm);
+    let cpus = CpuSet::parse("2-5").unwrap();
+    let arms = |cell, budget| {
+        variants(
+            Path::new("gf2"),
+            &[],
+            &h.identity,
+            budget,
+            &cpus,
+            cell,
+            Carrier::for_cell(cell),
+        )
+    };
+    let mut listed = Vec::new();
+    for cell in cells().into_iter().chain(crate::grid::off_grid_cells()) {
+        assert!(!in_both_threads(cell, Budget::OneCore));
+        let one_core = arms(cell, Budget::OneCore);
+        assert!(one_core
+            .iter()
+            .all(|arm| arm.calling_thread() == CallingThread::PoolWorker));
+        let (second, first): (Vec<_>, Vec<_>) = arms(cell, Budget::CoreSet)
+            .into_iter()
+            .partition(|arm| arm.calling_thread() == CallingThread::PoolWorker);
+        assert_eq!(first.len(), one_core.len());
+        if in_both_threads(cell, Budget::CoreSet) {
+            listed.push(cell.id());
+            assert_eq!(second[0].name.0, "gf2-pool-worker");
+            assert_eq!(second.len(), 1 + usize::from(cell.field.has_tower()));
+            assert!(second.iter().all(|arm| arm.workers == Some(4)));
+            assert_eq!(second[0].command, first[0].command);
+        } else {
+            assert!(second.is_empty());
+        }
+    }
+    let file: serde_json::Value =
+        serde_json::from_str(include_str!("../../both-threads.json")).unwrap();
+    let mut expected: Vec<String> = serde_json::from_value(file["core-set"].clone()).unwrap();
+    expected.sort();
+    listed.sort();
+    assert_eq!(
+        listed, expected,
+        "every listed identifier names one grid cell"
+    );
+}
+
+#[test]
+fn both_readings_of_a_listed_cell_are_recorded() {
+    let mut h = Harness::new(Operation::Gemm);
+    let mut main = h.stub("gf2", "main", &[1, 30]);
+    main.workers = None;
+    let mut pooled = h.stub("gf2-pool-worker", "pool-worker", &[1, 10]);
+    pooled.reference = None;
+    let arms = vec![main, pooled, h.stub("reference", "good", &[1, 20])];
+    let unit = h.measure(arms);
+    assert!(unit.complete, "{unit:?}");
+    assert_eq!(unit.ratio, Some(1.5));
+    let pooled = ArmName("gf2-pool-worker".into());
+    assert_eq!(unit.ratio_for(&pooled), Some(0.5));
+    assert_eq!(
+        recorded_thread(&unit, &pooled),
+        " calling_thread=pool-worker"
+    );
+}
+
+#[test]
+fn the_configuration_names_the_cells_timed_from_both_threads() {
+    let cpus = CpuSet::parse("2,4-5").unwrap();
+    for grid in [Grid::Frozen, Grid::OffGrid] {
+        let expected: Vec<_> = grid
+            .cells()
+            .into_iter()
+            .filter(|&cell| in_both_threads(cell, Budget::CoreSet))
+            .map(Cell::id)
+            .collect();
+        assert!(!expected.is_empty());
+        let config = configuration(&[], &cpus, grid, None);
+        assert_eq!(config["both_threads"], serde_json::json!(expected));
+    }
+    let held_out = configuration(&[], &cpus, Grid::OffGrid, Some(tower_field()));
+    assert!(held_out.get("both_threads").is_none());
+}
+
+#[test]
+fn a_reference_cannot_take_the_name_of_a_pool_worker_arm() {
+    assert!(arm_configs(
+        br#"[{"name":"gf2-pool-worker","command":["true"],"denominator":"native"}]"#,
+    )
+    .is_err());
 }

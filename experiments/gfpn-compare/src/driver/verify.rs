@@ -77,6 +77,7 @@ fn reference_check(
     cpus: &str,
 ) -> CheckedArm {
     let mut workers = None;
+    let mut calling_thread = None;
     let field = cell.field.spec();
     let outcome = if let Some(reason) = arm
         .exclusion(field.p, field.degree, Some(cell.operation))
@@ -91,6 +92,7 @@ fn reference_check(
             },
             Ok(Ok(time)) => {
                 workers = time.workers;
+                calling_thread = Some(time.calling_thread);
                 Check::from_validation(check::validate(cell, fixture, out, Some(expected)))
             }
         }
@@ -105,6 +107,7 @@ fn reference_check(
         workers,
         routes: None,
         check_elapsed: None,
+        calling_thread,
     }
 }
 
@@ -144,8 +147,8 @@ fn check_gf2(
     out: &Path,
     expected: Option<&Path>,
 ) -> CheckedArm {
-    let (outcome, workers, routes) = if let Some(reason) = carrier.gap(cell) {
-        (Check::ineligible(reason), None, None)
+    let (outcome, workers, routes, calling_thread) = if let Some(reason) = carrier.gap(cell) {
+        (Check::ineligible(reason), None, None, None)
     } else {
         match run_cell_variant(
             cell,
@@ -158,12 +161,18 @@ fn check_gf2(
         ) {
             Ok(time) => {
                 let outcome = Check::from_validation(check::validate(cell, fixture, out, expected));
-                (outcome, Some(time.workers), time.routes)
+                (
+                    outcome,
+                    Some(time.workers),
+                    time.routes,
+                    Some(time.calling_thread),
+                )
             }
             Err(error) => (
                 Check::Failed {
                     reason: error.to_string(),
                 },
+                None,
                 None,
                 None,
             ),
@@ -175,6 +184,7 @@ fn check_gf2(
         workers,
         routes,
         check_elapsed: None,
+        calling_thread,
     }
 }
 

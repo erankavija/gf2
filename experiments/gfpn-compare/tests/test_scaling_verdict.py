@@ -177,6 +177,46 @@ class Fixture(unittest.TestCase):
         self.assertEqual(counts, {"pass": 5, "fail (time)": 1, "milestone work": 2, "open": 3, "within": 1})
 
 
+class CallingThreads(unittest.TestCase):
+    """Main-thread and pool-worker readings of one cell reduce side by side."""
+
+    @classmethod
+    def setUpClass(cls):
+        cell = ("7^2", "gemm", 1024)
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.root = Path(scratch.name)
+        for name, skew in (("held", 0.01), ("repeat", -0.01)):
+            (cls.root / name).mkdir()
+            rows = [dict(key=[*cell, w, arm], ns=ns * math.exp(skew * (1 if w == 1 else -1)), sha256=SHA[sha],
+                         **({"calling_thread": thread} if name == "held" else {}))
+                    for w, ns in RT.items()
+                    for arm, ns, sha, thread in (("gf2", 0.5 * ns, "gf2", "main"),
+                                                 ("gf2-pool-worker", 2 * ns, "gf2", "pool-worker"),
+                                                 ("flint", ns, "flint", "main"))]
+            (cls.root / name / "timings.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+        selection = cls.root / "selection.json"
+        selection.write_text(json.dumps({"digests": {"gf2": "aaaaaaaaaaaa", "flint": "bbbbbbbbbbbb"}}))
+        cls.rows = reduce(selection=selection, journals=[cls.root / "held", cls.root / "repeat"])
+
+    def test_each_context_has_its_own_verdict_and_reference(self):
+        main, = self.rows["cell"]
+        pooled, = self.rows["pool-worker-cell"]
+        self.assertEqual((main[3], main[6]), ("flint", "pass"))
+        self.assertEqual((pooled[3], pooled[6]), ("flint", "fail (time)"))
+        self.assertEqual(len(self.rows["pool-worker-point"]), 3)
+        self.assertEqual(self.rows["threads-disagree"], [["7^2", "gemm", "1024", "pass", "fail (time)"]])
+
+    def test_the_calling_thread_of_every_arm_is_stated(self):
+        self.assertEqual(self.rows["calling-thread"], [
+            ["flint", "main", "3"], ["flint", "unrecorded", "3"],
+            ["gf2", "main", "3"], ["gf2", "unrecorded", "3"],
+            ["gf2-pool-worker", "pool-worker", "3"], ["gf2-pool-worker", "unrecorded", "3"]])
+
+    def test_older_journals_are_unrecorded(self):
+        self.assertEqual({f[1] for f in reduce()["calling-thread"]}, {"unrecorded"})
+
+
 class Contract(unittest.TestCase):
     def test_a_missing_cause_file_is_an_error(self):
         run = subprocess.run([sys.executable, "-B", SCRIPT, "--selection", FIXTURE / "selection.json",

@@ -400,6 +400,24 @@ pub fn cells() -> Vec<Cell> {
     workloads_for(Field::ALL, FROZEN_WORKLOADS.iter().copied())
 }
 
+/// Identifiers of the core-set cells whose calls are short enough for the hand-over
+/// from the main thread to matter. The README states the rule.
+static BOTH_THREADS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    struct Selection {
+        core_set: Vec<String>,
+    }
+    serde_json::from_str::<Selection>(include_str!("../both-threads.json"))
+        .expect("both-threads.json lists cell identifiers")
+        .core_set
+});
+
+/// Whether gf2 is timed from the main thread and from a pool worker on this unit.
+pub(crate) fn in_both_threads(cell: Cell, budget: Budget) -> bool {
+    budget == Budget::CoreSet && BOTH_THREADS.contains(&cell.id())
+}
+
 /// Square full-rank reductions the off-grid fields add to the frozen workloads.
 pub(crate) const OFF_GRID_EXTRA_WORKLOADS: [Workload; 3] = [
     (Operation::Rref, 64, 64, Regime::FullRank),

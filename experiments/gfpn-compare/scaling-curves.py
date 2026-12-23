@@ -25,6 +25,7 @@ ORDERS = (1024, 2048, 4096)
 WORKERS = (1, 2, 4, 6, 12)
 BINARY_BUILDS = ("default", "m4ri-nosse2", "m4ri-l2-256k", "m4ri-l2-1m")
 EXACT_BINARY_GEMM_ARMS = tuple(f"m4rie/{label}/sliced-blm-direct" for label in BINARY_BUILDS)
+GF2_THREADS = {"gf2": "main", "gf2-pool-worker": "pool-worker"}
 SEED = 0xC0FFEE
 MAX_BUDGET_SECONDS = 820
 
@@ -88,8 +89,12 @@ def timed(command, cpus, stop, log, key):
         return output
 
 
+def cell_id(field, op, n):
+    return f"{field}/{op}/n{n}" + ("" if op == "gemm" else "-full-rank")
+
+
 def build(name, ext, helper, commands):
-    if name == "gf2":
+    if name in GF2_THREADS:
         return helper, None
     if name in commands:
         return Path(commands[name][0].replace("${GF2_EXT_ROOT}", str(ext))), None
@@ -115,7 +120,7 @@ def m4rie(driver, image, method, op, n, cpus, remaining, directory):
 
 
 def best_reference(rows, expected, point):
-    names = [name for name in expected[point] if name != "gf2"]
+    names = [name for name in expected[point] if name not in GF2_THREADS]
     if any((*point, name) not in rows for name in names):
         return None
     return min((rows[(*point, name)], name) for name in names)
@@ -127,11 +132,14 @@ def summary(rows, expected, out, seed_times):
         writer.writerow(["field", "operation", "order", "workers", "gf2_ms", "gf2_speedup",
                          "fastest_reference_ms", "reference_speedup", "reference_build",
                          "one_worker_reference_build", "fixed_reference_ms",
-                         "fixed_reference_speedup", "pending_arms"])
+                         "fixed_reference_speedup", "pending_arms",
+                         "gf2_pool_worker_ms", "gf2_pool_worker_speedup"])
         for point, names in expected.items():
             baseline = (*point[:3], 1)
             gf2 = rows.get((*point, "gf2"))
             gf2_one = rows.get((*baseline, "gf2"))
+            pooled = rows.get((*point, "gf2-pool-worker"))
+            pooled_one = rows.get((*baseline, "gf2-pool-worker"))
             ref = best_reference(rows, expected, point)
             ref_one = best_reference(rows, expected, baseline)
             seeded = best_reference(seed_times, expected, baseline) if seed_times else None
@@ -145,7 +153,9 @@ def summary(rows, expected, out, seed_times):
                              ref_one[0] / ref[0] if ref and ref_one else "",
                              ref[1] if ref else "", fixed_name or "",
                              fixed / 1e6 if fixed else "",
-                             fixed_one / fixed if fixed and fixed_one else "", ",".join(pending)])
+                             fixed_one / fixed if fixed and fixed_one else "", ",".join(pending),
+                             pooled / 1e6 if pooled else "",
+                             pooled_one / pooled if pooled and pooled_one else ""])
 
 
 def main():
@@ -156,12 +166,16 @@ def main():
     parser.add_argument("--order", type=int, choices=ORDERS, nargs="+", default=ORDERS)
     parser.add_argument("--op", choices=OPS, nargs="+", default=OPS)
     parser.add_argument("--arm", default="all",
-                        help="all, fixed, fixed-reference, gf2, reference or an exact arm "
+                        help="all, fixed, fixed-reference, gf2 (from every listed calling thread), "
+                             "reference or an exact arm "
                              "(including m4rie/<build>/sliced-blm-direct for GF(256) GEMM)")
     parser.add_argument("--winners-from", type=Path,
                         help="prior complete one-worker reference screen (timings.jsonl)")
     parser.add_argument("--budget-seconds", type=int, default=MAX_BUDGET_SECONDS,
                         help="stretch budget before cleanup, at most %(default)s seconds")
+    parser.add_argument("--both-threads", type=Path, default=HERE / "both-threads.json",
+                        help="JSON file whose scaling member lists the cells that gf2 calls "
+                             "from the main thread and from a pool worker")
     parser.add_argument("--list", action="store_true", help="print the selected cells and arms")
     args = parser.parse_args()
     if not 1 <= args.budget_seconds <= MAX_BUDGET_SECONDS:
@@ -176,6 +190,10 @@ def main():
     pool = physical_cpus()
     arms = json.loads((HERE / "arms.json").read_text())
     commands = {arm["name"]: arm["command"] for arm in arms}
+    both_threads = set(json.loads(args.both_threads.read_text())["scaling"])
+    unknown = both_threads - {cell_id(*cell) for cell in itertools.product(FIELDS, OPS, ORDERS)}
+    if unknown:
+        parser.error(f"unknown scaling cells in {args.both_threads}: {', '.join(sorted(unknown))}")
     expected = {}
     for n, field, op, w in itertools.product(ORDERS, FIELDS, OPS, WORKERS):
         methods = ("auto", "newton-john", "sliced-karatsuba") if op == "gemm" else (op,)
@@ -184,9 +202,11 @@ def main():
                  [arm["name"] for arm in arms if f"{op}/{field}" in arm["pairs"]])
         if field == "2^8" and op == "gemm" and args.arm in EXACT_BINARY_GEMM_ARMS:
             names.append(args.arm)
-        expected[field, op, n, w] = ["gf2", *names]
+        gf2_arms = list(GF2_THREADS) if cell_id(field, op, n) in both_threads else ["gf2"]
+        expected[field, op, n, w] = [*gf2_arms, *names]
     selected = {point: [name for name in names if args.arm in ("all", "fixed", name) or
-                         (args.arm in ("reference", "fixed-reference") and name != "gf2")]
+                         (args.arm == "gf2" and name in GF2_THREADS) or
+                         (args.arm in ("reference", "fixed-reference") and name not in GF2_THREADS)]
                 for point, names in expected.items()
                 if all(value in allowed for value, allowed in
                        zip(point, (args.field, args.op, args.order, args.workers)))}
@@ -199,7 +219,7 @@ def main():
             for line in stream:
                 row = json.loads(line)
                 key = tuple(row["key"])
-                if key[3] == 1 and key[4] != "gf2":
+                if key[3] == 1 and key[4] not in GF2_THREADS:
                     seeds[key] = row
         seed_times = {key: row["ns"] for key, row in seeds.items()}
         for point, names in selected.items():
@@ -207,12 +227,12 @@ def main():
             winner = best_reference(seed_times, expected, baseline)
             if winner is None:
                 parser.error(f"{point[:3]} needs a complete one-worker reference screen")
-            selected[point] = [name for name in names if name in ("gf2", winner[1])]
+            selected[point] = [name for name in names if name in (*GF2_THREADS, winner[1])]
     if args.list:
         for point, names in selected.items():
             if names:
                 if fixed and not seeds and point[3] > 1:
-                    names = [name for name in names if name == "gf2"]
+                    names = [name for name in names if name in GF2_THREADS]
                     names.append("fastest-one-worker-reference")
                 print(*point, *names, sep="\t")
         return 0
@@ -222,7 +242,7 @@ def main():
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     helper = (Path.cwd() / target / "release/examples/scaling-cell").resolve()
     gf2_build = None
-    if any("gf2" in names for names in selected.values()):
+    if any(name in GF2_THREADS for names in selected.values() for name in names):
         try:
             gf2_build = timed_build.accepted_build(helper)
         except timed_build.RefusedBuild as refusal:
@@ -231,7 +251,7 @@ def main():
         checked = set()
         for point, names in selected.items():
             for name in names:
-                if name == "gf2":
+                if name in GF2_THREADS:
                     continue
                 row = seeds[(*point[:3], 1, name)]
                 identity = (name, row["sha256"], row["image"])
@@ -265,7 +285,7 @@ def main():
                 winner = best_reference(rows, expected, (*point[:3], 1))
                 if winner is None:
                     parser.error(f"{point[:3]} needs a --workers 1 screen in this directory")
-                names = [name for name in names if name in ("gf2", winner[1])]
+                names = [name for name in names if name in (*GF2_THREADS, winner[1])]
             for name in names:
                 key = (*point, name)
                 if key in rows:
@@ -284,16 +304,18 @@ def main():
                         ready.rename(fixture)
                 with tempfile.TemporaryDirectory(dir=out) as directory:
                     binary, image_id = build(name, ext, helper, commands)
-                    if name == "gf2":
-                        command = [helper, "run", field, op, str(n), fixture, directory]
+                    # The reference clients call from the main thread by their protocol.
+                    thread = GF2_THREADS.get(name, "main")
+                    if name in GF2_THREADS:
+                        command = [helper, "run", field, op, str(n), fixture, directory,
+                                   *([thread] if thread != "main" else [])]
                     elif field == "2^8":
                         method = name.split("/")[-1]
                         command = m4rie(binary, image_id, method, op, n, cpus,
                                         stop - time.monotonic(), directory)
                     else:
                         command = [binary, *commands[name][1:]]
-                        cell = f"{field}/{op}/n{n}" + ("" if op == "gemm" else "-full-rank")
-                        command += ["--cell", cell, "--fixture", fixture, "--out", directory,
+                        command += ["--cell", cell_id(field, op, n), "--fixture", fixture, "--out", directory,
                                     "--workers", str(w), "--min-sample-ms", "0"]
                     print(*key, flush=True)
                     wall = time.monotonic()
@@ -307,6 +329,8 @@ def main():
                         data = json.loads(output)
                         if data["workers"] != w:
                             raise ValueError(f"{key}: worker count mismatch")
+                        if name in GF2_THREADS and data["calling_thread"] != thread:
+                            raise ValueError(f"{key}: calling thread {data['calling_thread']}")
                         ns = data["ns_per_call"]
                     if ns <= 0:
                         raise ValueError(f"{key}: nonpositive timing")
@@ -314,9 +338,9 @@ def main():
                     record(journal, dict(key=key, ns=ns, wall_s=walls[key],
                                          start_ns=start_ns, end_ns=end_ns,
                                          host=socket.gethostname(), cpus=cpus, image=image_id,
-                                         sha256=executable_digest(binary),
+                                         sha256=executable_digest(binary), calling_thread=thread,
                                          **(dict(gf2_core_features=gf2_build["gf2_core_features"])
-                                            if name == "gf2" else {})))
+                                            if name in GF2_THREADS else {})))
                     rows[key] = ns
                     completed += 1
     except TimeoutError:

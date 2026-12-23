@@ -156,6 +156,35 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(row.split(" | ")[header.index("Runtime / const")], "2.0000")
             self.assertIn("gf2-runtime gf2 gap: unsupported run-time field", table)
 
+    def test_both_calling_threads_are_reported_and_older_records_read_unrecorded(self) -> None:
+        def with_threads(main: float, pooled: float) -> dict[str, Any]:
+            record = unit(GEMM, "core-set", main, 1000.0)
+            record["unit"]["medians_ns"]["gf2-pool-worker"] = pooled
+            record["unit"]["samples"] = [
+                {"arm": arm, "calling_thread": thread} for arm, thread in
+                (("gf2", "main"), ("gf2-pool-worker", "pool-worker"), ("reference-fast", "main"))]
+            return record
+
+        for main, pooled, differ in ((1100.0, 900.0, True), (900.0, 1100.0, True), (900.0, 800.0, False)):
+            with self.subTest(main=main, pooled=pooled), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                records = {"baseline": [run("baseline"), unit(GEMM, "core-set", 700.0, 1000.0)],
+                           "closure": [run("closure"), with_threads(main, pooled)]}
+                outputs = render(root / "out", write(root / "logs", records))
+                lines = outputs["cells.md"].decode().splitlines()
+                header = lines[0].split(" | ")
+                older, newer = (next(line.split(" | ") for line in lines if f"| {name} | 7^2/gemm/n64 | core-set |" in line)
+                                for name in ("baseline", "closure"))
+                columns = [header.index(name) for name in
+                           ("Calling thread", "Pool-worker median (ns)", "Pool-worker ratio")]
+                self.assertEqual([older[i] for i in columns], ["unrecorded", "—", "—"])
+                self.assertEqual([newer[i] for i in columns], ["main", f"{pooled:.3f}", f"{pooled / 1000:.4f}"])
+                self.assertEqual(newer[header.index("Ratio")], f"{main / 1000:.4f}")
+                self.assertEqual("calling threads disagree" in newer[header.index("Detail")], differ)
+                figure = outputs["result-core-set.svg"].decode()
+                self.assertIn("gf2 called from a pool worker", figure)
+                self.assertNotIn("gf2 called from a pool worker", outputs["result-one-core.svg"].decode())
+
     def test_three_snapshots_show_ratios_and_unpaired_statuses(self) -> None:
         records = logs()
         records = {"baseline": records["baseline"], "product": [run("product")], "closure": records["closure"]}

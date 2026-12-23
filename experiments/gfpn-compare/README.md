@@ -74,8 +74,9 @@ cargo run --release -p gfpn-compare --bin gfpn-gf2-arm -- \
   --out "$TMPDIR/gfpn-output" --workers 1 --min-sample-ms 100
 ```
 
-The arm emits one JSON line with `cell`, `calls`, `total_ns`, `ns_per_call`
-and `workers` (its pool's `rayon::current_num_threads()`).
+The arm emits one JSON line with `cell`, `calls`, `total_ns`, `ns_per_call`,
+`workers` (its pool's `rayon::current_num_threads()`) and
+[`calling_thread`](#calling-thread).
 The default `--min-sample-ms 0` runs exactly once. Otherwise the first output
 is written, and calls repeat until their accumulated measured duration reaches
 the requested minimum. `--workers N` builds a Rayon pool with N positive
@@ -229,8 +230,9 @@ The internal `__check` worker performs validation under the same affinity and
 deadline. Linux `taskset`, GNU `timeout`, Git and Python 3 are required.
 
 For `one-core`, every arm uses the first CPU of the set and `--workers 1`.
-For `core-set`, every arm uses the entire set, gf2 omits `--workers` and uses
-its default pool, and each reference configuration runs twice: with one worker
+For `core-set`, every arm uses the entire set, gf2 omits `--workers`, calls from
+the main thread and uses its default pool, and each reference configuration
+runs twice: with one worker
 and with the set size. The driver removes inherited `RAYON_NUM_THREADS` from
 children so gf2's default pool follows affinity. Both reference variants run
 even when the set contains only one CPU. A variant's logged name is
@@ -243,6 +245,54 @@ and the arm writes R for validation. Its median is recorded under that arm name
 and printed with the reduced-to-transform time ratio. It is comparable to the
 `gf2` median from a baseline that timed the transform form. Both gf2 arms
 use the same fixtures, rotation and worker budget.
+
+### Calling thread
+
+Every check and sample of an arm that made a call states in `calling_thread`
+which thread made it: `main`, or `pool-worker` for a worker of a Rayon pool.
+A parallel route called from the main thread hands its work over to the pool
+and waits, at an estimated 20 µs per pool entry. A call from a pool worker stays in
+the pool. With one worker no counted route enters it.
+
+| Arm | Budget | Invocation | `calling_thread` |
+|---|---|---|---|
+| gf2 carriers and the transform arm | `one-core` | `--workers 1` | `pool-worker` |
+| gf2 carriers and the transform arm | `core-set` | no `--workers`, global pool | `main` |
+| `gf2-pool-worker`, `gf2-tower-pool-worker` | `core-set`, listed cells | `--workers` with the set size | `pool-worker` |
+| references | both | the arm protocol | `main` |
+
+[`both-threads.json`](both-threads.json) lists the cells timed from both
+threads. On a listed core-set cell the driver adds the `-pool-worker` arm of the
+quotient and tower carriers. It passes the same checks and takes part in the same
+rounds as the other arms, so a window or indication needs no extra option.
+A core-set cell belongs on the list when its pool entries per
+call times 20 µs reach 1 % of its recorded gf2 core-set median, the lower guard
+of the reference tie margin:
+
+- The entries are counted on six workers, from the main thread.
+- A cell without a count whose route can enter the pool takes the largest
+  count of the same operation and order in another field, or one entry where
+  no field has a count, until it is counted.
+- A cell without a recorded median is listed when the slower time of a test build
+  already meets the threshold. Its absence from the list is provisional.
+- A cell of the scaling grid takes the count of its operation at the counted
+  orders, extrapolated to its own.
+
+`unit.ratio` and the first report line use the `gf2` arm. The report prints a
+line with the ratio of each `-pool-worker` arm, and every line names its
+`calling_thread`. Neither reading alone decides a listed cell.
+
+A client that does not report its thread is recorded by its invocation, as in
+the table; one that reports another thread fails its call. A record without
+the member is older than it and is shown as `unrecorded`. The names of the listed
+cells enter the run configuration as `both_threads`.
+
+`scaling-curves.py` times gf2 from the main thread at every worker count and
+adds the arm `gf2-pool-worker` on the cells under `scaling` in the same file.
+Each row of `timings.jsonl` states `calling_thread`. `scaling-verdict.py` reduces the two
+contexts separately against the same references, prefixes the lines of the
+second with `pool-worker-`, and names each cell whose verdicts differ in a
+`threads-disagree` line.
 
 ### Off-grid fields
 
@@ -433,7 +483,7 @@ Each object has exactly these members:
 
 | Member | Meaning |
 |---|---|
-| `name` | Unique configuration name using letters, digits, `-`, `_` or `.`. The names `gf2` and `gf2-tower` are reserved. |
+| `name` | Unique configuration name using letters, digits, `-`, `_` or `.`. The names of the gf2 arms are reserved. |
 | `command` | Nonempty argv array, with the executable first; no shell interpretation. |
 | `denominator` | `native` or `fallback`; fallback serves sparse `rref` only. |
 | `pairs` | Optional array of `"<operation>/<field>"` pairs the arm runs on in the frozen grid. Omission selects every pair and an empty array selects none. |
@@ -451,7 +501,9 @@ The executable receives the gf2 arm's unchanged interface:
 <command...> --cell <id> --fixture <dir> --out <dir> [--workers <N>] --min-sample-ms <ms>
 ```
 
-A reference times one public operation on native, pre-imported operands.
+A reference times one public operation on native, pre-imported operands. It
+makes the timed call from the main thread of its process, outside any parallel
+region.
 Required basis changes to and from an isomorphic presentation, and any
 materialisation needed by an adapted operation, belong inside that call.
 Context setup, import and restoration of mutated inputs stay outside it.
@@ -524,15 +576,15 @@ Records are JSON objects with the `event` discriminant, without a schema version
 | `event` | Members and meaning |
 |---|---|
 | `run` | `snapshot`, `mode` (`indication` or `window`), `budgets`, `deadline_s`, `run` (shared `RunRecord`), `identity`, `configuration`, optional `units_sha256`, and `gf2_core_features`: the sorted feature lists of the distinct gf2-core units in the timed arm's build, the build script's unit included. A record without this member does not state the features. |
-| `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, off-grid gf2 `routes` and off-grid reference `check_elapsed`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, `mismatch` + `location`, or off-grid `not-reached`). A dominated outcome includes `dominance` with `fastest_check`, `bound`, and `output_verified`. Check durations have integer `secs` and `nanos` members. |
-| `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`. |
+| `check` | `cell`, `budget`, `check`: `arm`, optional applied `workers`, optional `calling_thread`, off-grid gf2 `routes` and off-grid reference `check_elapsed`, plus `outcome`, tagged by `status` (`eligible`, `ineligible` + `reason`, `failed` + `reason`, `mismatch` + `location`, or off-grid `not-reached`). A dominated outcome includes `dominance` with `fastest_check`, `bound`, and `output_verified`. Check durations have integer `secs` and `nanos` members. |
+| `sample` | `cell`, `budget`, `sample`: zero-based `round` and `position`, `arm`, `calls`, `total_ns`, `ns_per_call`, optional applied `workers`, optional `calling_thread`. |
 | `unit` | `unit`: `cell`, `budget`, `identity`, `checks`, `samples`, `medians_ns` (arm-to-nanoseconds map), `denominator_arm`, `denominator_kind`, `ratio`, `failure`, `complete`, and off-grid `pruning`. |
 | `reuse` | `cell`, `budget`, `identity`: a completed unit is reused without executing arms. |
 
 `cell` is the serialized grid workload (field, operation, rows, columns, regime);
 `Cell::id()` derives its displayed identifier. `configuration` contains the
-`arms` entries after `${GF2_EXT_ROOT}` expansion and `PATH` lookup, `grid`, field presentations (`fields`) and normalized
-CPU set (`cpus`); its compact JSON encoding supplies `configuration_sha256`.
+`arms` entries after `${GF2_EXT_ROOT}` expansion and `PATH` lookup, `grid`, field presentations (`fields`), the cells timed from both
+calling threads (`both_threads`) and normalized CPU set (`cpus`); its compact JSON encoding supplies `configuration_sha256`.
 `run.identity` is the shared `RunIdentity`, including build flags, RNG,
 toolchain, executable digest, configuration digest, master seed and `HostFacts`.
 `run.source_revision` is a rebuild pointer only.
@@ -844,7 +896,11 @@ every snapshot uses its own window. `--provisional` labels an interim reading.
 Numbered cells follow grid order and resolve to workload IDs in `cells.md`.
 Marker shapes identify fallback references, absent measurements, failed units,
 missing references and identity conflicts. A partial snapshot keeps its place
-beside complete snapshots. For each square dense GEMM, full-rank PLE and dense
+beside complete snapshots. `cells.md` states the calling thread of each gf2
+median and, for a cell timed from both threads, the pool-worker median and ratio
+beside it. Its detail column says when the two ratios fall on different sides of the
+gate or parity. The result figure draws the pool-worker ratio as an open circle.
+For each square dense GEMM, full-rank PLE and dense
 characteristic polynomial series, `series-<operation>-<budget>.svg` shows
 complete matrix operations per second against order. Each snapshot's dashed
 line gives its corresponding fastest reference throughput.
