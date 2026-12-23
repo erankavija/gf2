@@ -22,7 +22,8 @@
 //! factorization. Zeros in a vector of at most `SHORT` entries become ones.
 //! `gemm-axpy`, `gemm-into-view` and `operator` also take a shape `MxKxN` as N,
 //! and `trsm-upper` and `sparse-matmat` take `MxMxN` for `N` dense columns.
-//! `--d37 result` of `sparse-rref` also checks a singular operand against the
+//! `sparse-rref` has three entries per row and `sparse-rref-six` has six.
+//! `--d37 result` of either also checks a singular operand against the
 //! dense elimination.
 //! A `gemm-axpy` cell takes the per-cell route: every run checks the volume
 //! rule, and `--d37 result` with gf2-core's `test-support` checks the route
@@ -72,9 +73,6 @@ const ROW_WEIGHT: usize = 4;
 /// multiple of it. A degree below `n` makes `minpoly` certify its candidate
 /// against a basis of the whole space.
 const LOW_DEGREE_BLOCKS: usize = 4;
-/// Entries per row of the operand of a sparse elimination, one of them on the
-/// diagonal.
-const RREF_ROW_WEIGHT: usize = 3;
 /// The columns of a sparse operand come from this seed salt.
 const COLUMN_SALT: u64 = 0x2222_2222_2222_2222;
 /// The matrix that an in-place product updates comes from this seed salt.
@@ -124,7 +122,9 @@ enum Operation {
     SparseMatmul,
     /// Multiplies a sparse matrix by a dense one.
     SparseMatmat,
-    SparseRref,
+    /// Eliminates a sparse matrix with this many entries per row, one of them
+    /// on the diagonal.
+    SparseRref(usize),
     /// Solves one system from a factorization made in the setup.
     PleSolve,
     /// The lazy expression `A + B`.
@@ -216,7 +216,8 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT),
         &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "quotient-49", "quotient-961"]),
     (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT), QUOTIENT),
-    (Operation::SparseRref, "sparse-rref", None, &["prime", "runtime-49", "runtime-961"]),
+    (Operation::SparseRref(3), "sparse-rref", None, &["prime", "runtime-49", "runtime-961"]),
+    (Operation::SparseRref(6), "sparse-rref-six", None, &["prime"]),
     (Operation::PleSolve, "ple-solve", Some(RHS_SALT), RUNTIME_QUOTIENT),
     (Operation::SparseTmatvec, "sparse-tmatvec", Some(PRODUCT_SALT), RUNTIME),
     (Operation::SparseMatmul, "sparse-matmul", Some(PRODUCT_SALT),
@@ -274,7 +275,7 @@ impl Operation {
                 Some(n * n)
             }
             // The dense elimination bounds the fill-in.
-            Self::SparseRref => Some(n * n * n),
+            Self::SparseRref(_) => Some(n * n * n),
             // Makes the repeat count odd at orders 8 and 64. A unit triangle
             // over GF(2^m) has a power of two as its multiplicative order, so
             // an even chain of solves could return its input.
@@ -943,14 +944,14 @@ impl Cell<'_> {
                 |product, ()| entries(&product.to_dense()),
                 residue,
             ),
-            Operation::SparseRref => repeated!(
+            Operation::SparseRref(weight) => repeated!(
                 self,
                 inputs,
-                || sparse_rows(self.seed, RREF_ROW_WEIGHT, true),
+                || sparse_rows(self.seed, weight, true),
                 |_| (),
                 |a, _| a.rref(),
                 |reduced, ()| {
-                    check_singular_rref(&sparse_rows(self.seed, RREF_ROW_WEIGHT, true));
+                    check_singular_rref(&sparse_rows(self.seed, weight, true));
                     entries(&reduced.to_dense())
                 },
                 residue,
@@ -1329,7 +1330,7 @@ impl Cell<'_> {
     fn prime<const P: u64>(&self, label: &str) -> ExitCode {
         if self.guard.is_some() {
             let (carrier, fill) = (format!("Fp<{P}>"), fp_matrix_from_seed::<P>);
-            return if self.operation == Operation::SparseRref {
+            return if matches!(self.operation, Operation::SparseRref(_)) {
                 self.guard_runtime(&carrier, fill, Fp::value)
             } else {
                 self.guard(&carrier, fill, Fp::value)
