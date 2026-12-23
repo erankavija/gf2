@@ -1405,10 +1405,16 @@ impl<V: UintExt> SubAssign<&Self> for Gf2mElement_<V> {
 }
 
 impl<V: UintExt> MulAssign<&Self> for Gf2mElement_<V> {
+    /// Multiplies in place, keeping the handle when `rhs` shares it.
+    ///
     /// # Panics
     /// Panics when the operands belong to different fields.
     fn mul_assign(&mut self, rhs: &Self) {
-        *self = &*self * rhs;
+        if !Arc::ptr_eq(&self.params, &rhs.params) {
+            *self = &*self * rhs;
+            return;
+        }
+        self.value = self.product_value(self.value, rhs.value, self.params.scalar_dispatch());
     }
 }
 
