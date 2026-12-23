@@ -317,8 +317,11 @@ fn ple_base_direct<F: FiniteField>(
             break;
         }
         let mut pivot_row: Option<usize> = None;
+        // Full equality, not `is_zero`: a zero of another field becomes the
+        // pivot and panics below.
+        let view = a.as_view();
         for i in rank..m {
-            if a.get(i, col) != zero {
+            if view.row_slice(i)[col] != zero {
                 pivot_row = Some(i);
                 break;
             }
@@ -5638,6 +5641,31 @@ mod tests {
                             assert_eq!(result, expected, "{at}");
                             let strict = |v: &Gf2mElement| v.resource_policy() == Prohibit;
                             assert!(result.as_data_slice().iter().all(strict), "{at}");
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Nothing but the pivot search reads the entries of a zero matrix,
+        /// which still rejects a zero of another field.
+        #[test]
+        fn a_foreign_zero_panics_in_the_pivot_search() {
+            for (degree, modulus, other) in FIELDS {
+                let own = field(degree, modulus, Ordinary);
+                for policy in [Prohibit, Ordinary] {
+                    let foreign = field(degree, other, policy);
+                    for (m, n) in SHAPES {
+                        for (name, run) in RUNS {
+                            for (i, j) in positions(m, n) {
+                                let mut a = FieldMatrix::new(m, n, own.zero());
+                                a.set(i, j, foreign.zero());
+                                let at = format!("{name}, degree {degree}, {m}x{n}, ({i}, {j})");
+                                let panic =
+                                    catch_unwind(AssertUnwindSafe(|| run(&a))).expect_err(&at);
+                                let text = panic.downcast_ref::<String>().unwrap();
+                                assert!(text.contains("failed to invert"), "{at}: {text}");
+                            }
                         }
                     }
                 }
