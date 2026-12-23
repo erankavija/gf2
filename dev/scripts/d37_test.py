@@ -527,11 +527,15 @@ RUNTIME_QUOTIENTS = [
     dense_row(op, f"runtime-{p * p}", f"QuotientField<Fp<{p}>,[1,0]>", n, salt=salt)
     for op, orders, salt in (("sparse-rref", (16, 64, 256), None), ("ple-solve", (8, 16, 64), RHS_SALT))
     for p in (7, 31) for n in orders]
+# Eliminations and polynomials over primes that no list above holds.
 PRIME_ELIMINATIONS = [
     dense_row(op, p, f"Fp<{p}>", n).replace("one-core", budget)
-    for op, primes, orders in (("sparse-rref", ("7", "65521", "2147483647"), (256,)), ("minpoly", ("7",), (16, 64)),
-                               ("sparse-rref-six", ("7", "65521", "2147483647"), (256,)))
-    for p in primes for n in orders for budget in ("one-core", "core-set")]
+    for op, p, orders in (
+        ("sparse-rref", "7", (256,)), ("sparse-rref", "65521", (16, 256)), ("sparse-rref", "2147483647", (256,)),
+        ("sparse-rref-six", "7", (256,)), ("sparse-rref-six", "65521", (256,)), ("sparse-rref-six", "2147483647", (256,)),
+        ("minpoly", "7", (16, 64)), ("minpoly", "65521", (16, 64, 256)), ("minpoly", "2147483647", (16, 64, 256)),
+        ("charpoly", "7", (16, 64)), ("charpoly", "65521", (16, 64, 256)), ("charpoly", "2147483647", (16, 64, 256)))
+    for n in orders for budget in ("one-core", "core-set")]
 UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
              + TILE_OPERATIONS + BIT_OPERATIONS + RUNTIME_ELIMINATIONS + QUOTIENT_OPERATIONS
              + BYTE_SOLVES + RUNTIME_QUOTIENTS + PRIME_ELIMINATIONS)
