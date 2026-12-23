@@ -2368,6 +2368,55 @@ mod tests {
         }
     }
 
+    /// The elements `v` of the quadratic extension by `x² + x + 1` of the field
+    /// of eight elements that `modulus` defines.
+    fn quadratic_over_eight(
+        modulus: u64,
+        policy: ResourcePolicy,
+    ) -> impl Fn(u64) -> crate::gfpn::QuotientElement<Gf2mElement> {
+        let base = Gf2mField::new(3, modulus).with_resources(policy);
+        let polynomial = crate::field::FieldPoly::new(vec![base.one(); 3]);
+        let field = crate::gfpn::QuotientField::new(base.zero(), polynomial).unwrap();
+        move |v| {
+            let coordinates = vec![base.element(v % 8), base.element(v / 8 % 8)];
+            field.element(coordinates).unwrap()
+        }
+    }
+
+    #[test]
+    fn quotient_solves_of_order_one_divide_and_check_the_field() {
+        use crate::field::resources::ResourcePolicy::Ordinary;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+        type Element = crate::gfpn::QuotientElement<Gf2mElement>;
+        let solves: [fn(MatView<'_, Element>, MatViewMut<'_, Element>); 2] =
+            [trsm_lower, trsm_upper];
+        for policy in [Prohibit, Ordinary, Prepare] {
+            let element = quadratic_over_eight(0b1011, policy);
+            let strict = quadratic_over_eight(0b1011, Prohibit);
+            let foreign = quadratic_over_eight(0b1101, policy);
+            for solve in solves {
+                let run = |pivot: Element, entry: Element| {
+                    let a = FieldMatrix::new(1, 1, pivot);
+                    let mut b = FieldMatrix::new(1, 1, entry);
+                    solve(a.submat(.., ..), b.submat_mut(.., ..));
+                    b.get(0, 0)
+                };
+                assert_eq!(run(element(1), element(44)), element(44));
+                assert_eq!(run(element(19), element(44)) * element(19), element(44));
+                let mixed = run(element(19), strict(44));
+                assert_eq!(mixed, run(element(19), element(44)));
+                assert_eq!(mixed.resource_policy(), Prohibit);
+                for (pivot, entry) in [
+                    (element(0), element(44)),
+                    (element(1), foreign(44)),
+                    (element(1), foreign(0)),
+                ] {
+                    assert!(catch_unwind(AssertUnwindSafe(|| run(pivot, entry))).is_err());
+                }
+            }
+        }
+    }
+
     /// `trtrm` reads the triangle of `u` and the entries of `l` below its
     /// diagonal: one of those decides the policy or the field, others neither.
     #[test]
@@ -2817,6 +2866,14 @@ mod tests {
             &quotient(2),
             &quotient(5),
             Some(&quotient(2)),
+        );
+        let ordinary = ResourcePolicy::Ordinary;
+        check(
+            "quotient over a binary field",
+            &[1, 9],
+            &quadratic_over_eight(0b1011, ordinary),
+            &quadratic_over_eight(0b1101, ordinary),
+            Some(&quadratic_over_eight(0b1011, Prohibit)),
         );
     }
 

@@ -880,6 +880,9 @@ impl<F: FieldIdentity> AddAssign for QuotientElement<F> {
 
 impl<F: FieldIdentity> AddAssign<&Self> for QuotientElement<F> {
     /// Adds coefficient-wise in place, in `O(r)` base-field additions.
+    ///
+    /// # Panics
+    /// Panics when the operands belong to different algebraic fields.
     fn add_assign(&mut self, rhs: &Self) {
         self.resolve(rhs);
         for (left, right) in self.coefficients.iter_mut().zip(&rhs.coefficients) {
