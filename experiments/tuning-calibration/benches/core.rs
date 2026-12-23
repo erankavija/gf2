@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gf2_core::alg::gauss::{invert_route, InvertRoute};
 use gf2_core::alg::m4rm::{m4rm_schedule_route, multiply as m4rm_multiply};
 
 use gf2_core::compute::field::{
@@ -22,17 +21,14 @@ use gf2_core::field::matrix::{
     gemm_axpy_route, run_gemm_axpy_dispatch_for_test, FieldMatrix, GemmAxpyRoute,
 };
 use gf2_core::field::matrix::{last_gemm_axpy_dispatch_route, reset_last_gemm_axpy_dispatch_route};
-use gf2_core::field::ple::{back_sub_route, ple_panel_route, BackSubRoute, PlePanelRoute};
 use gf2_core::field::ple::{
     last_effective_ple_base_route, max_effective_panel_dispatch_cols, ple_base_route,
     reset_last_effective_ple_base_route, reset_max_effective_panel_dispatch_cols, PleBaseRoute,
 };
+use gf2_core::field::ple::{ple_panel_route, PlePanelRoute};
 use gf2_core::field::poly::{
     batch_evaluate_auto_route, div_rem_auto_route, mul_fast, mul_fast_route, mul_route,
     BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulFastRoute, MulRoute,
-};
-use gf2_core::field::triangular::{
-    last_effective_triangular_route, triangular_route, TriangularRoute,
 };
 use gf2_core::field::triangular::{
     last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
@@ -48,11 +44,11 @@ use gf2_core::tuning;
 use gf2_core::tuning::HarnessSchema;
 use gf2_core::tuning::{
     AssemblyProvenance, BitBackendSelectors, BitMatrixSelectors, CanonicalValue,
-    CompiledProfileProvenance, CoreSelectors, CoreTuning, CoreTuningCodec, DenseInverseSelectors,
-    GemmSelectors, GitRevision, M4rmSelectors, MeasurementProvenance, PleSelectors,
-    PolynomialSelectors, PreparedEnvelope, ProfileId, ProfileRegistry, ProfileRegistryBuilder,
-    RepoRelPath, Rfc3339Utc, SectionCodec, Sha256, SoaBatchSelectors, TriangularSelectors,
-    TuningSection, PROFILE_FORMAT_VERSION,
+    CompiledProfileProvenance, CoreSelectors, CoreTuning, CoreTuningCodec, GemmSelectors,
+    GitRevision, M4rmSelectors, MeasurementProvenance, PleSelectors, PolynomialSelectors,
+    PreparedEnvelope, ProfileId, ProfileRegistry, ProfileRegistryBuilder, RepoRelPath, Rfc3339Utc,
+    SectionCodec, Sha256, SoaBatchSelectors, TriangularSelectors, TuningSection,
+    PROFILE_FORMAT_VERSION,
 };
 use gf2_core::BitMatrix;
 use sha2::{Digest, Sha256 as Sha256Hasher};
@@ -159,7 +155,6 @@ fn calibration_defaults() -> CoreTuning {
     let p = &selectors.ple;
     selectors.ple = PleSelectors::try_new(
         Some(p.panel_base_max_cols()),
-        p.blocked_back_sub_min_dim(),
         p.scalar_base_max_cols(),
         p.panel_byte_lane_max_cols(),
         p.panel_u16_lane_max_cols(),
@@ -207,13 +202,13 @@ const DEFAULT_TARGET_MS: u64 = tuning_campaign_support::timing::TARGET.as_millis
 #[allow(dead_code)]
 const EXPECTED_MEASURED_FIELDS: usize = CalibratedField::ALL.len();
 // The conservative profile omits structural defaults.
-const EXPECTED_CORE_SCHEMA_FIELDS: usize = 28;
+const EXPECTED_CORE_SCHEMA_FIELDS: usize = 24;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_OMITTED_FIELDS: usize = EXPECTED_CORE_SCHEMA_FIELDS - EXPECTED_MEASURED_FIELDS;
 #[cfg(test)]
 #[allow(dead_code)]
-const EXPECTED_GRID_ARM_CELLS: usize = 198;
+const EXPECTED_GRID_ARM_CELLS: usize = 144;
 #[cfg(test)]
 #[allow(dead_code)]
 const EXPECTED_PROBE_CHILDREN: usize = EXPECTED_GRID_ARM_CELLS;
@@ -239,10 +234,6 @@ const SEED_ROLE_EVAL_POLY: u64 = 0xC;
 const SEED_ROLE_EVAL_POINTS: u64 = 0xF;
 const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
     (
-        CalibratedField::DenseInverseM4riMinDim,
-        &[("unit_lower", 0x400), ("unit_upper", 0x401)],
-    ),
-    (
         CalibratedField::TrsmBlockedMinDim,
         &[("unit_lower", 0x600), ("unit_upper", 0x601), ("rhs", 0x602)],
     ),
@@ -251,20 +242,8 @@ const FOLLOW_ON_ROLES: &[(CalibratedField, &[(&str, u64)])] = &[
         &[("unit_lower", 0x700), ("unit_upper", 0x701)],
     ),
     (
-        CalibratedField::PleBlockedBackSubMinDim,
-        &[
-            ("designated_nonzero", 0x800),
-            ("non_designated", 0x801),
-            ("row_mix", 0x802),
-        ],
-    ),
-    (
         CalibratedField::GemmAxpyFastPathMinVolume,
         &[("lhs", 0x900), ("rhs", 0x901)],
-    ),
-    (
-        CalibratedField::TriangularBaseCaseMaxDim,
-        &[("unit_lower", 0xe00), ("unit_upper", 0xe01), ("rhs", 0xe02)],
     ),
     (
         CalibratedField::PleScalarBaseMaxCols,
@@ -293,12 +272,12 @@ const FORCED_ARM_PROFILE_ID: &str = "calibration-forced-arm";
 /// arithmetic.
 type F = Fp<65537>;
 
-/// The Mersenne-31 prime of the seam threshold fields' recorded provenance.
+/// The Mersenne-31 prime of the PLE scalar-base sweep.
 const MERSENNE_31: u64 = 2_147_483_647;
 
-/// The field the three seam threshold fields are measured over.
+/// The field `ple.scalar_base_max_cols` is measured over.
 ///
-/// It is the carrier of their conservative defaults' recorded sweeps. Its
+/// It is the carrier of the conservative default's recorded sweep. Its
 /// whole-GEMM kernel accepts every non-degenerate shape, so each classical
 /// GEMM leaf takes one capability-selected route, and it registers no PLE
 /// panel lane, so the two panel-lane selectors stay unreachable.
@@ -315,27 +294,21 @@ enum CalibratedField {
     KaratsubaMaxOutLen,
     DivRemFastMinLen,
     SubproductMinLen,
-    DenseInverseM4riMinDim,
     TrsmBlockedMinDim,
     PlePanelBaseMaxCols,
-    PleBlockedBackSubMinDim,
     GemmAxpyFastPathMinVolume,
-    TriangularBaseCaseMaxDim,
     PleScalarBaseMaxCols,
 }
 
 impl CalibratedField {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 8] = [
         Self::KaratsubaMinDegree,
         Self::KaratsubaMaxOutLen,
         Self::DivRemFastMinLen,
         Self::SubproductMinLen,
-        Self::DenseInverseM4riMinDim,
         Self::TrsmBlockedMinDim,
         Self::PlePanelBaseMaxCols,
-        Self::PleBlockedBackSubMinDim,
         Self::GemmAxpyFastPathMinVolume,
-        Self::TriangularBaseCaseMaxDim,
         Self::PleScalarBaseMaxCols,
     ];
 
@@ -347,12 +320,9 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => 2,
             Self::DivRemFastMinLen => 3,
             Self::SubproductMinLen => 4,
-            Self::DenseInverseM4riMinDim => 9,
             Self::TrsmBlockedMinDim => 11,
             Self::PlePanelBaseMaxCols => 12,
-            Self::PleBlockedBackSubMinDim => 13,
             Self::GemmAxpyFastPathMinVolume => 14,
-            Self::TriangularBaseCaseMaxDim => 29,
             Self::PleScalarBaseMaxCols => 30,
         }
     }
@@ -363,11 +333,8 @@ impl CalibratedField {
             | Self::KaratsubaMaxOutLen
             | Self::DivRemFastMinLen
             | Self::SubproductMinLen => "polynomial",
-            Self::DenseInverseM4riMinDim => "dense_inverse",
-            Self::TrsmBlockedMinDim | Self::TriangularBaseCaseMaxDim => "triangular",
-            Self::PlePanelBaseMaxCols
-            | Self::PleBlockedBackSubMinDim
-            | Self::PleScalarBaseMaxCols => "ple",
+            Self::TrsmBlockedMinDim => "triangular",
+            Self::PlePanelBaseMaxCols | Self::PleScalarBaseMaxCols => "ple",
             Self::GemmAxpyFastPathMinVolume => "gemm",
         }
     }
@@ -389,20 +356,14 @@ impl CalibratedField {
     fn is_upper_bound(self) -> bool {
         matches!(
             self,
-            Self::KaratsubaMaxOutLen
-                | Self::PlePanelBaseMaxCols
-                | Self::TriangularBaseCaseMaxDim
-                | Self::PleScalarBaseMaxCols
+            Self::KaratsubaMaxOutLen | Self::PlePanelBaseMaxCols | Self::PleScalarBaseMaxCols
         )
     }
 
     /// The codec's lower range bound of an upper-bound field: its value when
     /// the asymptotic arm already wins at the first grid point.
     fn upper_bound_floor(self) -> usize {
-        if matches!(
-            self,
-            Self::PlePanelBaseMaxCols | Self::TriangularBaseCaseMaxDim | Self::PleScalarBaseMaxCols
-        ) {
+        if matches!(self, Self::PlePanelBaseMaxCols | Self::PleScalarBaseMaxCols) {
             1
         } else {
             0
@@ -417,12 +378,9 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => profile.polynomial().karatsuba_max_out_len(),
             Self::DivRemFastMinLen => profile.polynomial().div_rem_fast_min_len(),
             Self::SubproductMinLen => profile.polynomial().subproduct_min_len(),
-            Self::DenseInverseM4riMinDim => profile.dense_inverse().m4ri_min_dim(),
             Self::TrsmBlockedMinDim => profile.triangular().trsm_blocked_min_dim(),
             Self::PlePanelBaseMaxCols => profile.ple().panel_base_max_cols(),
-            Self::PleBlockedBackSubMinDim => profile.ple().blocked_back_sub_min_dim(),
             Self::GemmAxpyFastPathMinVolume => profile.gemm().axpy_fast_path_min_volume(),
-            Self::TriangularBaseCaseMaxDim => profile.triangular().base_case_max_dim(),
             Self::PleScalarBaseMaxCols => profile.ple().scalar_base_max_cols(),
         }
     }
@@ -433,12 +391,9 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "karatsuba",
             Self::DivRemFastMinLen => "div_rem",
             Self::SubproductMinLen => "eval_batch",
-            Self::DenseInverseM4riMinDim => "scalar",
             Self::TrsmBlockedMinDim => "recursive",
             Self::PlePanelBaseMaxCols => "panel_base",
-            Self::PleBlockedBackSubMinDim => "scalar",
             Self::GemmAxpyFastPathMinVolume => "per_cell",
-            Self::TriangularBaseCaseMaxDim => "base_case",
             Self::PleScalarBaseMaxCols => "scalar_base",
         }
     }
@@ -449,12 +404,9 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "mul_ntt",
             Self::DivRemFastMinLen => "div_rem_fast",
             Self::SubproductMinLen => "subproduct_auto",
-            Self::DenseInverseM4riMinDim => "m4ri",
             Self::TrsmBlockedMinDim => "blocked",
             Self::PlePanelBaseMaxCols => "sub_panel_recursion",
-            Self::PleBlockedBackSubMinDim => "blocked",
             Self::GemmAxpyFastPathMinVolume => "whole_gemm",
-            Self::TriangularBaseCaseMaxDim => "recursive",
             Self::PleScalarBaseMaxCols => "block_recursive",
         }
     }
@@ -487,11 +439,7 @@ impl CalibratedField {
             Self::KaratsubaMaxOutLen => "product length",
             Self::DivRemFastMinLen => "divisor length",
             Self::SubproductMinLen => "coefficients = points",
-            Self::DenseInverseM4riMinDim
-            | Self::TrsmBlockedMinDim
-            | Self::PlePanelBaseMaxCols
-            | Self::PleBlockedBackSubMinDim
-            | Self::TriangularBaseCaseMaxDim => "matrix dimension",
+            Self::TrsmBlockedMinDim | Self::PlePanelBaseMaxCols => "matrix dimension",
             Self::PleScalarBaseMaxCols => "matrix columns",
             Self::GemmAxpyFastPathMinVolume => "matrix volume",
         }
@@ -508,15 +456,10 @@ impl CalibratedField {
     /// default than the small-operand ones, because their conservative arms are
     /// quadratic.
     ///
-    /// The three seam grids' `_max_`
-    /// grids begin at two, so the asymptotic arm's `t = s - 1` stays inside
-    /// the codec's floor of one; the scalar-base default of one is the value
-    /// that floor selects.
+    /// The scalar-base grid begins at two, so the asymptotic arm's `t = s - 1`
+    /// stays inside the codec's floor of one, which is the field's default.
     fn grid(self) -> Vec<usize> {
         match self {
-            Self::DenseInverseM4riMinDim => {
-                vec![1, 2, 4, 7, 8, 9, 16, 32, 64]
-            }
             Self::KaratsubaMinDegree => vec![4, 8, 16, 31, 32, 33, 64, 128, 256],
             Self::KaratsubaMaxOutLen => vec![15, 31, 63, 127, 129, 191, 255, 383, 511],
             Self::DivRemFastMinLen => {
@@ -527,13 +470,9 @@ impl CalibratedField {
             }
             Self::TrsmBlockedMinDim => vec![8, 16, 32, 63, 64, 65, 96, 128, 256],
             Self::PlePanelBaseMaxCols => vec![16, 32, 64, 96, 127, 128, 129, 160, 256],
-            Self::PleBlockedBackSubMinDim => {
-                vec![16, 32, 64, 96, 127, 128, 129, 192, 256]
-            }
             Self::GemmAxpyFastPathMinVolume => {
                 vec![64, 512, 1728, 3375, 4096, 4913, 8000, 13_824, 32_768]
             }
-            Self::TriangularBaseCaseMaxDim => vec![2, 4, 6, 7, 8, 9, 12, 16, 32],
             Self::PleScalarBaseMaxCols => vec![2, 3, 4, 6, 8, 12, 16, 24, 32],
         }
     }
@@ -550,12 +489,9 @@ impl fmt::Display for CalibratedField {
             Self::KaratsubaMaxOutLen => "karatsuba_max_out_len",
             Self::DivRemFastMinLen => "div_rem_fast_min_len",
             Self::SubproductMinLen => "subproduct_min_len",
-            Self::DenseInverseM4riMinDim => "m4ri_min_dim",
             Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
             Self::PlePanelBaseMaxCols => "panel_base_max_cols",
-            Self::PleBlockedBackSubMinDim => "blocked_back_sub_min_dim",
             Self::GemmAxpyFastPathMinVolume => "axpy_fast_path_min_volume",
-            Self::TriangularBaseCaseMaxDim => "base_case_max_dim",
             Self::PleScalarBaseMaxCols => "scalar_base_max_cols",
         })
     }
@@ -1188,14 +1124,9 @@ impl ExtConfig for CubicBeta3 {
 
 /// Exact eight-bank fixture for one fresh child.
 enum FollowOnFixture {
-    BitInverse(Vec<BitMatrix>),
     Trsm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
     PlePanel(Vec<FieldMatrix<Fp251>>),
-    PleBackSub(Vec<FieldMatrix<Fp251>>),
     Gemm(Vec<(FieldMatrix<Fp251>, FieldMatrix<Fp251>)>),
-    /// An invertible Mersenne-31 coefficient matrix `L * U` and a dense
-    /// right-hand side.
-    TriangularBase(Vec<(FieldMatrix<M31>, FieldMatrix<M31>)>),
     /// A full-rank Mersenne-31 matrix `L * U`.
     PleScalarBase(Vec<FieldMatrix<M31>>),
 }
@@ -1224,44 +1155,11 @@ fn bit_matrix_from_words(rows: usize, cols: usize, seed: u64) -> BitMatrix {
     matrix
 }
 
-fn bit_lu_fixture(size: usize, field: CalibratedField, bank: usize) -> BitMatrix {
-    let mut lower_rng = Lcg::new(bank_seed(field, size, 0x400, bank));
-    let mut upper_rng = Lcg::new(bank_seed(field, size, 0x401, bank));
-    let mut lower = BitMatrix::identity(size);
-    let mut upper = BitMatrix::identity(size);
-    for row in 0..size {
-        for col in 0..row {
-            lower.set(row, col, lower_rng.next_u64() & 1 != 0);
-        }
-    }
-    for row in 0..size {
-        for col in (row + 1)..size {
-            upper.set(row, col, upper_rng.next_u64() & 1 != 0);
-        }
-    }
-    scalar_bit_matmul(&lower, &upper)
-}
-
-fn scalar_bit_matmul(lhs: &BitMatrix, rhs: &BitMatrix) -> BitMatrix {
-    let mut out = BitMatrix::zeros(lhs.rows(), rhs.cols());
-    for row in 0..lhs.rows() {
-        for col in 0..rhs.cols() {
-            let mut value = false;
-            for inner in 0..lhs.cols() {
-                value ^= lhs.get(row, inner) & rhs.get(inner, col);
-            }
-            out.set(row, col, value);
-        }
-    }
-    out
-}
-
 /// Independent word-parity oracle for the rectangular M4RM fixtures.
 ///
 /// This packs each rhs column without calling a production transpose or
 /// multiplication dispatcher, then evaluates each dot product as the parity
-/// of canonical row words. The scalar bit-by-bit product above remains the
-/// exact construction oracle for the much smaller inverse fixtures.
+/// of canonical row words.
 fn scalar_m4rm_oracle(lhs: &BitMatrix, rhs: &BitMatrix) -> BitMatrix {
     assert_eq!(lhs.cols(), rhs.rows());
     let mut out = BitMatrix::zeros(lhs.rows(), rhs.cols());
@@ -1287,12 +1185,6 @@ fn scalar_m4rm_oracle(lhs: &BitMatrix, rhs: &BitMatrix) -> BitMatrix {
         }
     }
     out
-}
-
-fn rref_nonzero_row_leads(matrix: &FieldMatrix<Fp251>) -> Vec<usize> {
-    (0..matrix.rows())
-        .filter_map(|row| (0..matrix.cols()).find(|&col| matrix.get(row, col) != Fp251::new(0)))
-        .collect()
 }
 
 fn field_lu_parts(
@@ -1375,35 +1267,6 @@ fn m31_lu_product(
     scalar_field_matmul(&lower, &upper)
 }
 
-fn exact_back_sub_fixture(size: usize, field: CalibratedField, bank: usize) -> FieldMatrix<Fp251> {
-    let rank = size / 2;
-    let mut designated_rng = Lcg::new(bank_seed(field, size, 0x800, bank));
-    let mut non_designated_rng = Lcg::new(bank_seed(field, size, 0x801, bank));
-    let mut mix_rng = Lcg::new(bank_seed(field, size, 0x802, bank));
-    let mut embedded = FieldMatrix::<Fp251>::zeros(size, size);
-    for row in 0..rank {
-        embedded.set(
-            row,
-            2 * row,
-            Fp251::new(1 + designated_rng.next_u64() % 250),
-        );
-    }
-    for row in 0..rank {
-        for col in 0..size {
-            if !col.is_multiple_of(2) || col >= 2 * rank {
-                embedded.set(row, col, Fp251::new(non_designated_rng.next_u64() % 251));
-            }
-        }
-    }
-    let mut lower = FieldMatrix::<Fp251>::identity(size);
-    for row in 0..size {
-        for col in 0..row {
-            lower.set(row, col, Fp251::new(mix_rng.next_u64() % 251));
-        }
-    }
-    scalar_field_matmul(&lower, &embedded)
-}
-
 fn soa_batch<const N: usize>(size: usize, seed: u64) -> BatchExtField<F, N> {
     let mut rng = Lcg::new(seed);
     BatchExtField::new(std::array::from_fn(|_| {
@@ -1421,11 +1284,6 @@ fn cube_dim(volume: usize) -> Result<usize, String> {
 fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<FollowOnFixture, String> {
     let banks = 0..BIT_FIXTURES;
     Ok(match field {
-        CalibratedField::DenseInverseM4riMinDim => FollowOnFixture::BitInverse(
-            banks
-                .map(|bank| bit_lu_fixture(size, field, bank))
-                .collect(),
-        ),
         CalibratedField::TrsmBlockedMinDim => FollowOnFixture::Trsm(
             banks
                 .map(|bank| {
@@ -1453,11 +1311,6 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
                 })
                 .collect(),
         ),
-        CalibratedField::PleBlockedBackSubMinDim => FollowOnFixture::PleBackSub(
-            banks
-                .map(|bank| exact_back_sub_fixture(size, field, bank))
-                .collect(),
-        ),
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let dimension = cube_dim(size)?;
             FollowOnFixture::Gemm(
@@ -1479,20 +1332,6 @@ fn build_follow_on_fixture(field: CalibratedField, size: usize) -> Result<Follow
                     .collect(),
             )
         }
-        CalibratedField::TriangularBaseCaseMaxDim => FollowOnFixture::TriangularBase(
-            banks
-                .map(|bank| {
-                    (
-                        m31_lu_product(size, field, (0xe00, 0xe01), bank),
-                        filled_fp_matrix::<MERSENNE_31>(
-                            size,
-                            size,
-                            bank_seed(field, size, 0xe02, bank),
-                        ),
-                    )
-                })
-                .collect(),
-        ),
         CalibratedField::PleScalarBaseMaxCols => FollowOnFixture::PleScalarBase(
             banks
                 .map(|bank| m31_lu_product(size, field, (0xf00, 0xf01), bank))
@@ -1595,11 +1434,7 @@ fn digest_batch<const N: usize>(batch: &BatchExtField<F, N>) -> String {
 
 fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
     match fixture {
-        FollowOnFixture::BitInverse(banks) => digest_tuple(
-            b"gf2-calibration-unary-bit-banks-v1",
-            banks.iter().map(digest_bit_matrix),
-        ),
-        FollowOnFixture::PlePanel(banks) | FollowOnFixture::PleBackSub(banks) => digest_tuple(
+        FollowOnFixture::PlePanel(banks) => digest_tuple(
             b"gf2-calibration-unary-fp251-banks-v1",
             banks.iter().map(digest_field_matrix),
         ),
@@ -1608,12 +1443,6 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
             banks
                 .iter()
                 .flat_map(|(lhs, rhs)| [digest_field_matrix(lhs), digest_field_matrix(rhs)]),
-        ),
-        FollowOnFixture::TriangularBase(banks) => digest_tuple(
-            b"gf2-calibration-solve-m31-banks-v1",
-            banks
-                .iter()
-                .flat_map(|(a, rhs)| [digest_m31_matrix(a), digest_m31_matrix(rhs)]),
         ),
         FollowOnFixture::PleScalarBase(banks) => digest_tuple(
             b"gf2-calibration-ple-m31-banks-v1",
@@ -1624,13 +1453,10 @@ fn follow_on_operand_digest(fixture: &FollowOnFixture) -> String {
 
 fn follow_on_shape(field: CalibratedField, size: usize) -> Result<String, String> {
     Ok(match field {
-        CalibratedField::DenseInverseM4riMinDim
-        | CalibratedField::PlePanelBaseMaxCols
-        | CalibratedField::PleBlockedBackSubMinDim
-        | CalibratedField::PleScalarBaseMaxCols => format!("{size}x{size}"),
-        CalibratedField::TrsmBlockedMinDim | CalibratedField::TriangularBaseCaseMaxDim => {
-            format!("{size}x{size} * {size}x{size}")
+        CalibratedField::PlePanelBaseMaxCols | CalibratedField::PleScalarBaseMaxCols => {
+            format!("{size}x{size}")
         }
+        CalibratedField::TrsmBlockedMinDim => format!("{size}x{size} * {size}x{size}"),
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let d = cube_dim(size)?;
             format!("{d}x{d} * {d}x{d}")
@@ -1659,9 +1485,6 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
         | CalibratedField::SubproductMinLen => {
             ("production_dispatch".to_owned(), "not_required".to_owned())
         }
-        CalibratedField::DenseInverseM4riMinDim => {
-            ("not_required".to_owned(), "not_required".to_owned())
-        }
         CalibratedField::TrsmBlockedMinDim => (
             match spec.arm {
                 Arm::Conservative => "panel_rows=None".to_owned(),
@@ -1679,31 +1502,12 @@ fn expected_observation_contract(spec: ChildSpec) -> Result<(String, String), St
             ),
             format!("carrier_lane=byte panel_byte_lane_max_cols={REQUIRED_PLE_BYTE_LANE_MAX_COLS}"),
         ),
-        CalibratedField::PleBlockedBackSubMinDim => (
-            format!(
-                "rank={} free_cols={}",
-                spec.size / 2,
-                spec.size - spec.size / 2
-            ),
-            "not_required".to_owned(),
-        ),
         CalibratedField::GemmAxpyFastPathMinVolume => (
             match spec.arm {
                 Arm::Conservative => "PerCell".to_owned(),
                 Arm::Asymptotic => "WholeGemm".to_owned(),
             },
             "fp251_whole_gemm_available=true".to_owned(),
-        ),
-        CalibratedField::TriangularBaseCaseMaxDim => (
-            format!(
-                "triangular_route=({}, {:?}) trsm_panel_rows=None",
-                forced_seam_threshold(spec),
-                match spec.arm {
-                    Arm::Conservative => TriangularRoute::BaseCase,
-                    Arm::Asymptotic => TriangularRoute::Recursive,
-                }
-            ),
-            "not_required".to_owned(),
         ),
         CalibratedField::PleScalarBaseMaxCols => (
             format!(
@@ -1833,20 +1637,6 @@ fn execute_follow_on(
         ..OperationObservation::default()
     };
     let result_digest = match (spec.field, fixture) {
-        (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
-            observation.observed_route = match invert_route(spec.size) {
-                InvertRoute::Scalar => "scalar",
-                InvertRoute::M4ri => "m4ri",
-            }
-            .to_owned();
-            let result = banks[bank]
-                .inv()
-                .ok_or("generated GF(2) matrix is singular")?;
-            if scalar_bit_matmul(&banks[bank], &result) != BitMatrix::identity(spec.size) {
-                return Err("GF(2) inverse failed A*A^-1=I".to_owned());
-            }
-            digest_bit_matrix(&result)
-        }
         (CalibratedField::TrsmBlockedMinDim, FollowOnFixture::Trsm(banks)) => {
             let whole_gemm_available = <Fp251 as FiniteField>::gemm_capability(
                 gf2_core::reference::Routes::AUTOMATIC,
@@ -1977,32 +1767,6 @@ fn execute_follow_on(
                 ]),
             )
         }
-        (CalibratedField::PleBlockedBackSubMinDim, FollowOnFixture::PleBackSub(banks)) => {
-            observation.observed_route = match back_sub_route(spec.size, spec.size) {
-                BackSubRoute::Scalar => "scalar",
-                BackSubRoute::Blocked => "blocked",
-            }
-            .to_owned();
-            let (x, r) = banks[bank].rref_with_transform();
-            if scalar_field_matmul(&x, &banks[bank]) != r {
-                return Err("RREF failed X*A=R".to_owned());
-            }
-            let expected_rank = spec.size / 2;
-            let nonzero_row_leads = rref_nonzero_row_leads(&r);
-            if nonzero_row_leads.len() != expected_rank {
-                return Err(format!(
-                    "RREF observed {} nonzero rows, expected {expected_rank}: {nonzero_row_leads:?}",
-                    nonzero_row_leads.len()
-                ));
-            }
-            let free_cols = spec.size - nonzero_row_leads.len();
-            observation.effective_observation =
-                format!("rank={} free_cols={free_cols}", nonzero_row_leads.len());
-            digest_tuple(
-                b"gf2-calibration-rref-result-v1",
-                [digest_field_matrix(&x), digest_field_matrix(&r)],
-            )
-        }
         (CalibratedField::GemmAxpyFastPathMinVolume, FollowOnFixture::Gemm(banks)) => {
             let whole_gemm_available = <Fp251 as FiniteField>::gemm_capability(
                 gf2_core::reference::Routes::AUTOMATIC,
@@ -2051,46 +1815,6 @@ fn execute_follow_on(
             }
             observation.effective_observation = format!("{expected:?}");
             digest_field_matrix(&result)
-        }
-        (CalibratedField::TriangularBaseCaseMaxDim, FollowOnFixture::TriangularBase(banks)) => {
-            observation.observed_route = match triangular_route(spec.size) {
-                TriangularRoute::BaseCase => "base_case",
-                TriangularRoute::Recursive => "recursive",
-            }
-            .to_owned();
-            let (a, b) = (&banks[bank].0, &banks[paired_bank(bank)].1);
-            campaign_owner::reset_solve_observations();
-            let result = a
-                .solve_batch(b)
-                .ok_or("generated Mersenne-31 solve matrix is singular")?;
-            let threshold = forced_seam_threshold(spec);
-            let expected = match spec.arm {
-                Arm::Conservative => TriangularRoute::BaseCase,
-                Arm::Asymptotic => TriangularRoute::Recursive,
-            };
-            let effective = last_effective_triangular_route();
-            let panel_rows = last_effective_trsm_panel_rows();
-            if effective != Some((threshold, expected)) || panel_rows.is_some() {
-                return Err(format!(
-                    "triangular observation {effective:?}/{panel_rows:?}, expected ({threshold}, {expected:?}) on recursive TRSM"
-                ));
-            }
-            if scalar_field_matmul(a, &result) != *b {
-                return Err("Mersenne-31 solve failed A*X=B".to_owned());
-            }
-            campaign_owner::reset_solve_observations();
-            let (quiet, gemm) =
-                gf2_core::field::matrix::observe_gemm(|| a.solve_batch_quiet_for_test(b));
-            let quiet = quiet.ok_or("quiet Mersenne-31 solve fixture became singular")?;
-            if quiet != result || !campaign_owner::quiet_solve_observations_empty(&gemm) {
-                return Err(
-                    "quiet solve changed semantics or published subtree observations".to_owned(),
-                );
-            }
-            observation.effective_observation =
-                format!("triangular_route=({threshold}, {expected:?}) trsm_panel_rows=None");
-            observation.capability_observation = "not_required".to_owned();
-            digest_m31_matrix(&result)
         }
         (CalibratedField::PleScalarBaseMaxCols, FollowOnFixture::PleScalarBase(banks)) => {
             let lane = <M31 as FiniteField>::simd_ple_panel_lane(None);
@@ -2187,13 +1911,6 @@ fn execute_direct_timed(spec: ChildSpec, fixture: &mut Fixture, logical_index: u
 fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_index: usize) {
     let bank = logical_index & (BIT_FIXTURES - 1);
     match (spec.field, fixture) {
-        (CalibratedField::DenseInverseM4riMinDim, FollowOnFixture::BitInverse(banks)) => {
-            black_box(
-                banks[bank]
-                    .inv()
-                    .expect("preflight proved GF(2) fixture invertible"),
-            );
-        }
         (CalibratedField::TrsmBlockedMinDim, FollowOnFixture::Trsm(banks)) => {
             black_box(
                 banks[bank]
@@ -2204,17 +1921,6 @@ fn execute_follow_on_timed(spec: ChildSpec, fixture: &FollowOnFixture, logical_i
         }
         (CalibratedField::PlePanelBaseMaxCols, FollowOnFixture::PlePanel(banks)) => {
             black_box(banks[bank].clone().ple());
-        }
-        (CalibratedField::PleBlockedBackSubMinDim, FollowOnFixture::PleBackSub(banks)) => {
-            black_box(banks[bank].rref_with_transform());
-        }
-        (CalibratedField::TriangularBaseCaseMaxDim, FollowOnFixture::TriangularBase(banks)) => {
-            black_box(
-                banks[bank]
-                    .0
-                    .solve_batch_quiet_for_test(&banks[paired_bank(bank)].1)
-                    .expect("preflight proved the solve fixture invertible"),
-            );
         }
         (CalibratedField::PleScalarBaseMaxCols, FollowOnFixture::PleScalarBase(banks)) => {
             black_box(banks[bank].clone().ple_quiet_for_test());
@@ -2548,18 +2254,11 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
             .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new("polynomial", "subproduct_min_len", value));
         }
-        CalibratedField::DenseInverseM4riMinDim => {
-            let value = forced(spec.size + 1, spec.size);
-            selectors.dense_inverse = DenseInverseSelectors::new(value);
-            values.push(ForcedValue::new("dense_inverse", "m4ri_min_dim", value));
-        }
         CalibratedField::TrsmBlockedMinDim => {
             let value = forced(spec.size + 1, spec.size);
-            let p = &selectors.triangular;
             let panel_rows = REQUIRED_TRSM_PANEL_ROWS;
-            selectors.triangular =
-                TriangularSelectors::try_new(value, panel_rows, p.base_case_max_dim())
-                    .map_err(|error| error.to_string())?;
+            selectors.triangular = TriangularSelectors::try_new(value, panel_rows)
+                .map_err(|error| error.to_string())?;
             values.push(ForcedValue::new(
                 "triangular",
                 "trsm_blocked_min_dim",
@@ -2571,64 +2270,34 @@ fn forced_profile_for(spec: ChildSpec) -> Result<(PreparedEnvelope, Vec<ForcedVa
                 panel_rows,
             ));
         }
-        CalibratedField::PlePanelBaseMaxCols | CalibratedField::PleBlockedBackSubMinDim => {
-            let value = if spec.field == CalibratedField::PlePanelBaseMaxCols {
-                forced(spec.size, spec.size - 1)
-            } else {
-                forced(spec.size + 1, spec.size)
-            };
+        CalibratedField::PlePanelBaseMaxCols => {
+            let value = forced(spec.size, spec.size - 1);
             let p = &selectors.ple;
-            let (panel_base, back_sub) = if spec.field == CalibratedField::PlePanelBaseMaxCols {
-                (value, p.blocked_back_sub_min_dim())
-            } else {
-                (p.panel_base_max_cols(), value)
-            };
-            let byte_lane = if spec.field == CalibratedField::PlePanelBaseMaxCols {
-                REQUIRED_PLE_BYTE_LANE_MAX_COLS
-            } else {
-                p.panel_byte_lane_max_cols()
-            };
+            let byte_lane = REQUIRED_PLE_BYTE_LANE_MAX_COLS;
             selectors.ple = PleSelectors::try_new(
-                Some(panel_base),
-                back_sub,
+                Some(value),
                 p.scalar_base_max_cols(),
                 byte_lane,
                 p.panel_u16_lane_max_cols(),
             )
             .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new("ple", &spec.field.to_string(), value));
-            if spec.field == CalibratedField::PlePanelBaseMaxCols {
-                values.push(ForcedValue::new(
-                    "ple",
-                    "panel_byte_lane_max_cols",
-                    byte_lane,
-                ));
-            }
+            values.push(ForcedValue::new("ple", "panel_base_max_cols", value));
+            values.push(ForcedValue::new(
+                "ple",
+                "panel_byte_lane_max_cols",
+                byte_lane,
+            ));
         }
         CalibratedField::GemmAxpyFastPathMinVolume => {
             let value = forced(spec.size + 1, spec.size);
             selectors.gemm = GemmSelectors::try_new(value).map_err(|error| error.to_string())?;
             values.push(ForcedValue::new("gemm", "axpy_fast_path_min_volume", value));
         }
-        CalibratedField::TriangularBaseCaseMaxDim => {
-            let value = forced(spec.size, spec.size - 1);
-            let p = &selectors.triangular;
-            selectors.triangular =
-                TriangularSelectors::try_new(usize::MAX, p.trsm_panel_rows(), value)
-                    .map_err(|error| error.to_string())?;
-            values.push(ForcedValue::new("triangular", "base_case_max_dim", value));
-            values.push(ForcedValue::new(
-                "triangular",
-                "trsm_blocked_min_dim",
-                usize::MAX,
-            ));
-        }
         CalibratedField::PleScalarBaseMaxCols => {
             let value = forced(spec.size, spec.size - 1);
             let p = &selectors.ple;
             selectors.ple = PleSelectors::try_new(
                 Some(p.panel_base_max_cols()),
-                p.blocked_back_sub_min_dim(),
                 value,
                 p.panel_byte_lane_max_cols(),
                 p.panel_u16_lane_max_cols(),
@@ -3669,12 +3338,9 @@ struct SelectedValues {
     karatsuba_max_out_len: usize,
     div_rem_fast_min_len: usize,
     subproduct_min_len: usize,
-    dense_inverse_m4ri_min_dim: usize,
     trsm_blocked_min_dim: usize,
     ple_panel_base_max_cols: usize,
-    ple_blocked_back_sub_min_dim: usize,
     gemm_axpy_fast_path_min_volume: usize,
-    triangular_base_case_max_dim: usize,
     ple_scalar_base_max_cols: usize,
 }
 
@@ -3694,12 +3360,9 @@ impl SelectedValues {
             karatsuba_max_out_len: value_of(CalibratedField::KaratsubaMaxOutLen),
             div_rem_fast_min_len: value_of(CalibratedField::DivRemFastMinLen),
             subproduct_min_len: value_of(CalibratedField::SubproductMinLen),
-            dense_inverse_m4ri_min_dim: value_of(CalibratedField::DenseInverseM4riMinDim),
             trsm_blocked_min_dim: value_of(CalibratedField::TrsmBlockedMinDim),
             ple_panel_base_max_cols: value_of(CalibratedField::PlePanelBaseMaxCols),
-            ple_blocked_back_sub_min_dim: value_of(CalibratedField::PleBlockedBackSubMinDim),
             gemm_axpy_fast_path_min_volume: value_of(CalibratedField::GemmAxpyFastPathMinVolume),
-            triangular_base_case_max_dim: value_of(CalibratedField::TriangularBaseCaseMaxDim),
             ple_scalar_base_max_cols: value_of(CalibratedField::PleScalarBaseMaxCols),
         }
     }
@@ -3738,16 +3401,13 @@ fn build_profile(
     let soa_batch = SoaBatchSelectors::try_new(conservative.soa_batch().parallel_chunk_len())
         .map_err(|error| error.to_string())?;
 
-    let dense_inverse = DenseInverseSelectors::new(selected.dense_inverse_m4ri_min_dim);
     let triangular = TriangularSelectors::try_new(
         selected.trsm_blocked_min_dim,
         conservative.triangular().trsm_panel_rows(),
-        selected.triangular_base_case_max_dim,
     )
     .map_err(|error| error.to_string())?;
     let ple = PleSelectors::try_new(
         Some(selected.ple_panel_base_max_cols),
-        selected.ple_blocked_back_sub_min_dim,
         selected.ple_scalar_base_max_cols,
         conservative.ple().panel_byte_lane_max_cols(),
         conservative.ple().panel_u16_lane_max_cols(),
@@ -3781,7 +3441,6 @@ fn build_profile(
             bit_matrix,
             soa_batch,
 
-            dense_inverse,
             triangular,
             ple,
             gemm,
@@ -4362,12 +4021,9 @@ mod tests {
         karatsuba_max_out_len: 33,
         div_rem_fast_min_len: 44,
         subproduct_min_len: 55,
-        dense_inverse_m4ri_min_dim: 8,
         trsm_blocked_min_dim: 64,
         ple_panel_base_max_cols: 128,
-        ple_blocked_back_sub_min_dim: 128,
         gemm_axpy_fast_path_min_volume: 4096,
-        triangular_base_case_max_dim: 6,
         ple_scalar_base_max_cols: 3,
     };
 
@@ -4919,11 +4575,6 @@ mod tests {
             &[128, 256, 512, 1024, 2048, 4095, 4096, 4097, 8192],
         ),
         (
-            CalibratedField::DenseInverseM4riMinDim,
-            SweepVariant::Standard,
-            &[1, 2, 4, 7, 8, 9, 16, 32, 64],
-        ),
-        (
             CalibratedField::TrsmBlockedMinDim,
             SweepVariant::Standard,
             &[8, 16, 32, 63, 64, 65, 96, 128, 256],
@@ -4934,19 +4585,9 @@ mod tests {
             &[16, 32, 64, 96, 127, 128, 129, 160, 256],
         ),
         (
-            CalibratedField::PleBlockedBackSubMinDim,
-            SweepVariant::Standard,
-            &[16, 32, 64, 96, 127, 128, 129, 192, 256],
-        ),
-        (
             CalibratedField::GemmAxpyFastPathMinVolume,
             SweepVariant::Standard,
             &[64, 512, 1728, 3375, 4096, 4913, 8000, 13_824, 32_768],
-        ),
-        (
-            CalibratedField::TriangularBaseCaseMaxDim,
-            SweepVariant::Standard,
-            &[2, 4, 6, 7, 8, 9, 12, 16, 32],
         ),
         (
             CalibratedField::PleScalarBaseMaxCols,
@@ -4997,7 +4638,7 @@ mod tests {
                 windows: EXPECTED_RAW_WINDOWS,
             }
         );
-        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 1_237_500);
+        assert_eq!(EXPECTED_RAW_WINDOWS as u64 * protocol.target_ms, 900_000);
     }
 
     #[allow(dead_code)]
@@ -5032,9 +4673,6 @@ mod tests {
             CalibratedField::SubproductMinLen => {
                 vec![ForcedValue::new("polynomial", "subproduct_min_len", lower)]
             }
-            CalibratedField::DenseInverseM4riMinDim => {
-                vec![ForcedValue::new("dense_inverse", "m4ri_min_dim", lower)]
-            }
             CalibratedField::TrsmBlockedMinDim => vec![
                 ForcedValue::new("triangular", "trsm_blocked_min_dim", lower),
                 ForcedValue::new("triangular", "trsm_panel_rows", 64),
@@ -5043,16 +4681,9 @@ mod tests {
                 ForcedValue::new("ple", "panel_base_max_cols", upper),
                 ForcedValue::new("ple", "panel_byte_lane_max_cols", 256),
             ],
-            CalibratedField::PleBlockedBackSubMinDim => {
-                vec![ForcedValue::new("ple", "blocked_back_sub_min_dim", lower)]
-            }
             CalibratedField::GemmAxpyFastPathMinVolume => {
                 vec![ForcedValue::new("gemm", "axpy_fast_path_min_volume", lower)]
             }
-            CalibratedField::TriangularBaseCaseMaxDim => vec![
-                ForcedValue::new("triangular", "base_case_max_dim", upper),
-                ForcedValue::new("triangular", "trsm_blocked_min_dim", usize::MAX),
-            ],
             CalibratedField::PleScalarBaseMaxCols => {
                 vec![ForcedValue::new("ple", "scalar_base_max_cols", upper)]
             }
@@ -5121,16 +4752,10 @@ mod tests {
     }
 
     #[test]
-    fn bit_and_parallel_forcing_and_codec_are_exact_at_every_grid_arm() {
-        assert_forcing_and_codec(&[CalibratedField::DenseInverseM4riMinDim]);
-    }
-
-    #[test]
     fn field_matrix_forcing_and_codec_are_exact_at_every_grid_arm() {
         assert_forcing_and_codec(&[
             CalibratedField::TrsmBlockedMinDim,
             CalibratedField::PlePanelBaseMaxCols,
-            CalibratedField::PleBlockedBackSubMinDim,
         ]);
     }
 
@@ -5141,10 +4766,7 @@ mod tests {
 
     #[test]
     fn seam_forcing_and_codec_are_exact_at_every_grid_arm() {
-        assert_forcing_and_codec(&[
-            CalibratedField::TriangularBaseCaseMaxDim,
-            CalibratedField::PleScalarBaseMaxCols,
-        ]);
+        assert_forcing_and_codec(&[CalibratedField::PleScalarBaseMaxCols]);
     }
 
     #[test]
@@ -5205,6 +4827,20 @@ mod tests {
 
     #[test]
     fn word_parity_m4rm_oracle_matches_the_independent_bit_oracle() {
+        fn scalar_bit_matmul(lhs: &BitMatrix, rhs: &BitMatrix) -> BitMatrix {
+            let mut out = BitMatrix::zeros(lhs.rows(), rhs.cols());
+            for row in 0..lhs.rows() {
+                for col in 0..rhs.cols() {
+                    let mut value = false;
+                    for inner in 0..lhs.cols() {
+                        value ^= lhs.get(row, inner) & rhs.get(inner, col);
+                    }
+                    out.set(row, col, value);
+                }
+            }
+            out
+        }
+
         let lhs = bit_matrix_from_words(3, 65, 0x1111);
         let rhs = bit_matrix_from_words(65, 66, 0x2222);
         assert_eq!(
@@ -5360,16 +4996,10 @@ mod tests {
                 div_rem_fast_min_len: CalibratedField::DivRemFastMinLen.conservative_default(),
                 subproduct_min_len: CalibratedField::SubproductMinLen.conservative_default(),
 
-                dense_inverse_m4ri_min_dim: CalibratedField::DenseInverseM4riMinDim
-                    .conservative_default(),
                 trsm_blocked_min_dim: CalibratedField::TrsmBlockedMinDim.conservative_default(),
                 ple_panel_base_max_cols: CalibratedField::PlePanelBaseMaxCols
                     .conservative_default(),
-                ple_blocked_back_sub_min_dim: CalibratedField::PleBlockedBackSubMinDim
-                    .conservative_default(),
                 gemm_axpy_fast_path_min_volume: CalibratedField::GemmAxpyFastPathMinVolume
-                    .conservative_default(),
-                triangular_base_case_max_dim: CalibratedField::TriangularBaseCaseMaxDim
                     .conservative_default(),
                 ple_scalar_base_max_cols: CalibratedField::PleScalarBaseMaxCols
                     .conservative_default(),
@@ -5465,7 +5095,7 @@ mod tests {
     fn seed_tags_and_streams_are_stable_and_explicit() {
         assert_eq!(
             CalibratedField::ALL.map(CalibratedField::seed_tag),
-            [1, 2, 3, 4, 9, 11, 12, 13, 14, 29, 30]
+            [1, 2, 3, 4, 11, 12, 14, 30]
         );
         for (field, size, role, expected) in [
             (
@@ -5519,22 +5149,11 @@ mod tests {
     #[allow(dead_code)]
     fn follow_on_roles_oracle(field: CalibratedField) -> &'static [(&'static str, u64)] {
         match field {
-            CalibratedField::DenseInverseM4riMinDim => {
-                &[("unit_lower", 0x400), ("unit_upper", 0x401)]
-            }
             CalibratedField::TrsmBlockedMinDim => {
                 &[("unit_lower", 0x600), ("unit_upper", 0x601), ("rhs", 0x602)]
             }
             CalibratedField::PlePanelBaseMaxCols => &[("unit_lower", 0x700), ("unit_upper", 0x701)],
-            CalibratedField::PleBlockedBackSubMinDim => &[
-                ("designated_nonzero", 0x800),
-                ("non_designated", 0x801),
-                ("row_mix", 0x802),
-            ],
             CalibratedField::GemmAxpyFastPathMinVolume => &[("lhs", 0x900), ("rhs", 0x901)],
-            CalibratedField::TriangularBaseCaseMaxDim => {
-                &[("unit_lower", 0xe00), ("unit_upper", 0xe01), ("rhs", 0xe02)]
-            }
             CalibratedField::PleScalarBaseMaxCols => {
                 &[("unit_lower", 0xf00), ("unit_upper", 0xf01)]
             }
@@ -6265,12 +5884,9 @@ mod tests {
         fresh_pair_karatsuba_output: KaratsubaMaxOutLen,
         fresh_pair_division: DivRemFastMinLen,
         fresh_pair_evaluation: SubproductMinLen,
-        fresh_pair_bit_inverse: DenseInverseM4riMinDim,
         fresh_pair_trsm: TrsmBlockedMinDim,
         fresh_pair_ple_panel: PlePanelBaseMaxCols,
-        fresh_pair_back_sub: PleBlockedBackSubMinDim,
         fresh_pair_gemm: GemmAxpyFastPathMinVolume,
-        fresh_pair_triangular_base: TriangularBaseCaseMaxDim,
         fresh_pair_ple_scalar_base: PleScalarBaseMaxCols,
     }
 
@@ -6413,8 +6029,8 @@ mod campaign_owner {
     const OWNER_PROTOCOL: &str = "core-tuning-campaign-v5";
     const EXTENT_SEEDS: &str = "fixture-seeds-v3";
     const RAW_WINDOWS: &str = "raw-timing-samples-v3";
-    const CORE_CELLS: usize = 327;
-    const CORE_FIELDS: usize = 17;
+    const CORE_CELLS: usize = 273;
+    const CORE_FIELDS: usize = 14;
     /// Core codec leaves outside the measured set; derived from the codec
     /// complement and asserted, not a second schema registry.
     const CORE_OMITTED_FIELDS: usize =

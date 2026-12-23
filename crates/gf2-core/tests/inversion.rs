@@ -1,10 +1,12 @@
 //! `BitMatrix` inversion over GF(2).
 
-use gf2_core::alg::gauss::invert_scalar;
 use gf2_core::alg::m4rm::multiply;
 use gf2_core::alg::rref::TableSchedule;
 use gf2_core::matrix::BitMatrix;
+use gf2_core::reference::{BitInverse, Routes};
 use proptest::prelude::*;
+
+const SCALAR: Routes = Routes::AUTOMATIC.with_bit_inverse(BitInverse::Scalar);
 
 #[test]
 fn test_invert_identity() {
@@ -226,7 +228,7 @@ fn test_blocked_inverse_bit_exact_with_scalar_on_boundaries() {
     // without needing seed-driven random search.
     for n in boundary_sizes() {
         let id = BitMatrix::identity(n);
-        let scalar = invert_scalar(&id);
+        let scalar = SCALAR.on(&id).inv();
         let m4ri = id.inv_with_schedule(TableSchedule::for_shape(n, 2 * n));
         assert_eq!(scalar, m4ri, "identity at n={n}: scalar vs m4ri");
         assert_eq!(
@@ -257,7 +259,7 @@ fn table_schedules_invert_like_scalar() {
     for n in boundary_sizes().into_iter().chain([200, 257, 300]) {
         for seed in 0..4 {
             let m = BitMatrix::random_seeded(n, n, seed);
-            let scalar = invert_scalar(&m);
+            let scalar = SCALAR.on(&m).inv();
             for table_bits in 1..=10 {
                 for table_bytes in schedule_budgets(n, table_bits) {
                     let schedule = TableSchedule::new(table_bits, table_bytes);
@@ -282,7 +284,7 @@ fn table_schedules_reject_singular_like_scalar() {
         for c in 0..n {
             m.set(dependent, c, m.get(0, c) ^ m.get(n - 1, c));
         }
-        assert_eq!(invert_scalar(&m), None, "n={n}");
+        assert_eq!(SCALAR.on(&m).inv(), None, "n={n}");
         for table_bits in 1..=10 {
             for table_bytes in schedule_budgets(n, table_bits) {
                 let schedule = TableSchedule::new(table_bits, table_bytes);
@@ -303,7 +305,7 @@ fn table_schedules_reject_dependent_boundary_columns() {
                 continue;
             }
             let m = BitMatrix::random_seeded(n, n, (n * copy) as u64);
-            let scalar = invert_scalar(&m);
+            let scalar = SCALAR.on(&m).inv();
             let mut singular = m.clone();
             for r in 0..n {
                 singular.set(r, copy, m.get(r, copy - 1));
@@ -338,7 +340,7 @@ proptest! {
         seed in any::<u64>(),
     ) {
         let m = BitMatrix::random_seeded(n, n, seed);
-        let scalar = invert_scalar(&m);
+        let scalar = SCALAR.on(&m).inv();
         let m4ri = m.inv_with_schedule(TableSchedule::for_shape(n, 2 * n));
         prop_assert_eq!(scalar.clone(), m4ri.clone(),
             "scalar vs m4ri mismatch at n={}, seed={}", n, seed);

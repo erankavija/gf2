@@ -5,13 +5,17 @@
 use crate::alg::rref::{ascending_rank, EliminationRows, TableSchedule};
 use crate::kernels::ops::xor_inplace;
 use crate::matrix::BitMatrix;
-use crate::{packed_window, tuning, BitVec};
+use crate::reference::BitInverse;
+use crate::{packed_window, BitVec};
 
-/// Conservative default for `dense_inverse.m4ri_min_dim()`, consumed by
-/// [`crate::tuning::CoreTuning::CONSERVATIVE`]: [`BitMatrix::inv`] takes
-/// the scalar path below the active profile value and the blocked path at
-/// or above it.
-pub const INVERT_M4RI_THRESHOLD: usize = 8;
+/// The order from which [`BitMatrix::inv`] takes the blocked path.
+///
+/// This is a measured value (@/issue/8c868cbf). For example, with one worker
+/// on fraktaali a threshold of 6 took 1.14 times the scalar time at order 6
+/// and 0.93 times at order 7, and a threshold of 20 executed 1.38 to 3.12
+/// times the instructions at orders 8 to 19.
+/// [`BitInverse`] forces either path for one call.
+pub(crate) const INVERT_M4RI_THRESHOLD: usize = 8;
 
 /// The selected arm of the [`BitMatrix::inv`] dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,18 +28,10 @@ pub enum InvertRoute {
 
 /// Reports the [`BitMatrix::inv`] arm for a matrix of dimension `n`.
 ///
-/// The comparison uses the active `dense_inverse.m4ri_min_dim()` profile
-/// value: matrices with `n` strictly below it take the scalar path, at or
-/// above it the blocked M4RI path.
+/// Small orders take the scalar path, others the blocked M4RI path.
 #[must_use]
 pub fn invert_route(n: usize) -> InvertRoute {
-    invert_route_resolved(tuning::active().dense_inverse().m4ri_min_dim(), n)
-}
-
-/// Reports the [`BitMatrix::inv`] arm for a matrix of dimension `n` against an
-/// already-resolved `m4ri_min_dim`.
-fn invert_route_resolved(m4ri_min_dim: usize, n: usize) -> InvertRoute {
-    if n < m4ri_min_dim {
+    if n < INVERT_M4RI_THRESHOLD {
         InvertRoute::Scalar
     } else {
         InvertRoute::M4ri
@@ -50,10 +46,19 @@ impl BitMatrix {
     ///
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<BitMatrix> {
+        self.inv_dispatch(BitInverse::Automatic)
+    }
+
+    pub(crate) fn inv_dispatch(&self, choice: BitInverse) -> Option<BitMatrix> {
         let n = self.rows();
         assert_eq!(n, self.cols(), "coefficient matrix must be square");
-        match invert_route(n) {
-            InvertRoute::Scalar => scalar_inverse(self),
+        let route = match choice {
+            BitInverse::Automatic => invert_route(n),
+            BitInverse::Scalar => InvertRoute::Scalar,
+            BitInverse::M4ri => InvertRoute::M4ri,
+        };
+        match route {
+            InvertRoute::Scalar => invert_scalar(self),
             InvertRoute::M4ri => self.inv_with_schedule(TableSchedule::for_shape(n, 2 * n)),
         }
     }
@@ -118,14 +123,9 @@ impl BitMatrix {
     }
 }
 
-/// Scalar Gauss–Jordan reference for inversion tests.
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-support"))]
-pub fn invert_scalar(m: &BitMatrix) -> Option<BitMatrix> {
-    scalar_inverse(m)
-}
-
-fn scalar_inverse(m: &BitMatrix) -> Option<BitMatrix> {
+/// Scalar Gauss–Jordan inversion. Returns `None` for a singular or non-square
+/// matrix.
+fn invert_scalar(m: &BitMatrix) -> Option<BitMatrix> {
     let n = m.rows();
     if n != m.cols() {
         return None;
@@ -170,6 +170,7 @@ fn scalar_inverse(m: &BitMatrix) -> Option<BitMatrix> {
 mod tests {
     use super::*;
     use crate::alg::m4rm::multiply;
+    use crate::reference::Routes;
 
     fn random_matrix(n: usize, seed: u64) -> BitMatrix {
         BitMatrix::random_seeded(n, n, seed)
@@ -310,20 +311,24 @@ mod tests {
 
     #[test]
     fn test_invert_dispatch_matches_explicit_paths() {
-        let small = BitMatrix::identity(3);
-        let dispatch = small.inv().unwrap();
-        let scalar = invert_scalar(&small).unwrap();
-        assert_eq!(dispatch, scalar, "dispatch < threshold should match scalar");
-        for &n in &[INVERT_M4RI_THRESHOLD, 64, 129] {
-            let id = BitMatrix::identity(n);
-            let dispatch = id.inv().unwrap();
-            let m4ri = id
-                .inv_with_schedule(TableSchedule::for_shape(n, 2 * n))
-                .unwrap();
-            assert_eq!(
-                dispatch, m4ri,
-                "dispatch ≥ threshold should match m4ri (n={n})"
-            );
+        for n in [1, 2, 4, 7, 8, 9, 16, 32, 64, 65, 129] {
+            let mut singular = BitMatrix::identity(n);
+            singular.set(n - 1, n - 1, false);
+            let random = (0..4).map(|seed| random_matrix(n, 0x744 + seed + n as u64));
+            for m in random.chain([BitMatrix::identity(n), singular]) {
+                let dispatch = m.inv();
+                assert_eq!(dispatch, invert_scalar(&m), "scalar n={n}");
+                for choice in [BitInverse::Scalar, BitInverse::M4ri] {
+                    let forced = Routes::AUTOMATIC.with_bit_inverse(choice).on(&m).inv();
+                    assert_eq!(dispatch, forced, "{choice:?} n={n}");
+                }
+            }
+        }
+        for (n, route) in [
+            (INVERT_M4RI_THRESHOLD - 1, InvertRoute::Scalar),
+            (INVERT_M4RI_THRESHOLD, InvertRoute::M4ri),
+        ] {
+            assert_eq!(invert_route(n), route);
         }
     }
 

@@ -140,7 +140,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     fn inv_native(&self, choice: Routes) -> Option<Self> {
         #[cfg(all(feature = "simd", not(verify_lean)))]
         if self.rows() == self.cols() && choice.dense_inverse == DenseInverse::Automatic {
-            if let Some(factors) = super::prime_panels::factor(self) {
+            if let Some(factors) = super::prime_panels::factor(choice, self) {
                 return factors.inverse();
             }
         }
@@ -214,7 +214,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     ) -> Option<FieldVec<F>> {
         #[cfg(all(feature = "simd", not(verify_lean)))]
         if product == SchurProduct::Fused && self.rows() == self.cols() && b.len() == self.rows() {
-            if let Some(factors) = super::prime_panels::factor(self) {
+            if let Some(factors) = super::prime_panels::factor(choice, self) {
                 return factors.solve(b);
             }
         }
@@ -283,7 +283,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Computes [`solve_batch`](Self::solve_batch) without matrix route observations.
     #[cfg(any(test, feature = "test-support"))]
     pub fn solve_batch_quiet_for_test(&self, b: &Self) -> Option<Self> {
-        self.solve_batch_native::<QuietObservations>(Routes::AUTOMATIC, b)
+        self.solve_batch_quiet_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn solve_batch_quiet_dispatch(&self, choice: Routes, b: &Self) -> Option<Self> {
+        self.solve_batch_native::<QuietObservations>(choice, b)
     }
 
     /// Computes the determinant using one PLE.
@@ -309,8 +314,12 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square or the right-hand side has a different length.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+        self.solve_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    pub(crate) fn solve_dispatch(&self, choice: Routes, b: &FieldVec<F>) -> Option<FieldVec<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
-            self.solve_in(Routes::AUTOMATIC, b, self.solve_witness(b.as_slice()), u)
+            self.solve_in(choice, b, self.solve_witness(b.as_slice()), u)
         })
     }
 
@@ -363,9 +372,17 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square or the row counts differ.
     pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
+        self.solve_batch_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    pub(crate) fn solve_batch_dispatch(
+        &self,
+        choice: Routes,
+        b: &FieldMatrix<F>,
+    ) -> Option<FieldMatrix<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
             self.solve_batch_with_policy::<RecordObservations>(
-                Routes::AUTOMATIC,
+                choice,
                 b,
                 tuning::active().triangular(),
                 u,
@@ -457,9 +474,11 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<FieldMatrix<F>> {
-        EliminationWorkspace::<F>::with_local(|w, u| {
-            self.inv_in(Routes::AUTOMATIC, &mut w.block, u)
-        })
+        self.inv_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn inv_dispatch(&self, choice: Routes) -> Option<FieldMatrix<F>> {
+        EliminationWorkspace::<F>::with_local(|w, u| self.inv_in(choice, &mut w.block, u))
     }
 
     fn inv_in(

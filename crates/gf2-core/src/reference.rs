@@ -14,12 +14,15 @@
 //! [subproduct evaluation](crate::field::poly::batch_evaluate_subproduct) and
 //! [Horner evaluation](crate::field::FieldPoly::eval_batch).
 
+use crate::alg::rref::Rref;
 use crate::field::{
     matrix::{self, FieldMatrix, MatView, MatViewMut},
     ple::Ple,
     sparse_matrix::SparseFieldMatrix,
     triangular, FieldPoly, FieldVec, FiniteField,
 };
+use crate::matrix::BitMatrix;
+use std::num::NonZeroUsize;
 
 /// Presentation of a tower matrix operation. For tests and comparisons,
 /// bypass automatic selection while preserving the field result.
@@ -110,6 +113,62 @@ pub enum DenseInverse {
     TriangularFactors,
 }
 
+/// Inversion of a bit matrix. For tests and comparisons, bypass the order test
+/// of [`invert_route`](crate::alg::gauss::invert_route) with the same result
+/// and O(n³/64) word operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BitInverse {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Eliminate one column at a time.
+    Scalar,
+    /// Eliminate blocks of columns through combination tables.
+    M4ri,
+}
+
+/// Largest order a triangular solve, product or inversion finishes by direct
+/// loops. For tests and comparisons, bypass automatic selection with the same
+/// result and the same order of field operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TriangularLeaf {
+    /// Follow ordinary dispatch, including the wider leaves of
+    /// [`triangular_route`](triangular::triangular_route).
+    #[default]
+    Automatic,
+    /// Recurse above this order in every field and for every right-hand side.
+    MaxDim(NonZeroUsize),
+}
+
+/// Back substitution of a dense RREF with its transform. For tests and
+/// comparisons, bypass the size test with the same result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BackSubstitution {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Clear the pivot columns one row operation at a time.
+    Scalar,
+    /// Solve with the pivot block, then multiply.
+    Blocked,
+}
+
+/// Elimination updates of an extension field that admits both a logarithm
+/// table and coefficient panels. For tests and comparisons, replace the
+/// base-product limit with the same result. No limit admits an update that
+/// ordinary dispatch would refuse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EliminationUpdate {
+    /// Follow ordinary dispatch.
+    #[default]
+    Automatic,
+    /// Prefer panels to the table dot for each update that spends at most this
+    /// many base products per extension product. Zero always prefers the
+    /// table, `usize::MAX` the panels. In between, one elimination can use
+    /// both, since the number of base products can depend on the shape.
+    MaxBaseProducts(usize),
+}
+
 /// Per-call algorithm choices for tests and comparisons.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,6 +179,10 @@ pub struct Routes {
     pub(crate) sparse_product: SparseProduct,
     pub(crate) pivot_window: PivotWindow,
     pub(crate) dense_inverse: DenseInverse,
+    pub(crate) bit_inverse: BitInverse,
+    pub(crate) triangular_leaf: TriangularLeaf,
+    pub(crate) back_substitution: BackSubstitution,
+    pub(crate) elimination_update: EliminationUpdate,
 }
 
 impl Routes {
@@ -131,6 +194,10 @@ impl Routes {
         sparse_product: SparseProduct::Automatic,
         pivot_window: PivotWindow::Automatic,
         dense_inverse: DenseInverse::Automatic,
+        bit_inverse: BitInverse::Automatic,
+        triangular_leaf: TriangularLeaf::Automatic,
+        back_substitution: BackSubstitution::Automatic,
+        elimination_update: EliminationUpdate::Automatic,
     };
 
     /// Select the tower presentation, including nested products.
@@ -172,6 +239,34 @@ impl Routes {
     #[must_use]
     pub const fn with_dense_inverse(mut self, route: DenseInverse) -> Self {
         self.dense_inverse = route;
+        self
+    }
+
+    /// Select the elimination that inverts a bit matrix.
+    #[must_use]
+    pub const fn with_bit_inverse(mut self, route: BitInverse) -> Self {
+        self.bit_inverse = route;
+        self
+    }
+
+    /// Select the largest directly solved triangle, including nested ones.
+    #[must_use]
+    pub const fn with_triangular_leaf(mut self, leaf: TriangularLeaf) -> Self {
+        self.triangular_leaf = leaf;
+        self
+    }
+
+    /// Select the back substitution of an RREF with its transform.
+    #[must_use]
+    pub const fn with_back_substitution(mut self, route: BackSubstitution) -> Self {
+        self.back_substitution = route;
+        self
+    }
+
+    /// Select between the table dot and panels in elimination updates.
+    #[must_use]
+    pub const fn with_elimination_update(mut self, route: EliminationUpdate) -> Self {
+        self.elimination_update = route;
         self
     }
 
@@ -251,6 +346,43 @@ impl<F: FiniteField> Reference<'_, FieldMatrix<F>> {
         self.matrix.rref_dispatch(self.routes)
     }
 
+    /// [`FieldMatrix::rref_with_metadata`], at the cost of [`Self::rref`].
+    pub fn rref_with_metadata(&self) -> Rref<FieldMatrix<F>> {
+        self.matrix.rref_with_metadata_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::nullspace`], at the cost of [`Self::rref`].
+    pub fn nullspace(&self) -> Vec<FieldVec<F>> {
+        self.matrix.nullspace_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::echelon_form`] and rank, O(m·n·min(m,n)) work.
+    pub fn echelon_form(&self) -> (FieldMatrix<F>, usize) {
+        self.matrix.echelon_form_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::row_echelon`], O(m²·(m+n)) work.
+    pub fn row_echelon(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
+        self.matrix.row_echelon_dispatch(self.routes)
+    }
+
+    /// [`FieldMatrix::det`] via [`Self::ple`] at the same cost.
+    pub fn det(&self) -> F {
+        self.ple().det()
+    }
+
+    /// [`Self::ple`] without matrix route observations.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ple_quiet_for_test(&self) -> Ple<FieldMatrix<F>> {
+        self.matrix.clone().ple_quiet_dispatch(self.routes)
+    }
+
+    /// [`Self::solve_batch`] without matrix route observations.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn solve_batch_quiet_for_test(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
+        self.matrix.solve_batch_quiet_dispatch(self.routes, b)
+    }
+
     /// [`FieldMatrix::rref_with_transform`], O(m²·(m+n)) work.
     pub fn rref_with_transform(&self) -> (FieldMatrix<F>, FieldMatrix<F>) {
         self.matrix.rref_with_transform_dispatch(self.routes)
@@ -280,6 +412,34 @@ impl<F: FiniteField> Reference<'_, FieldMatrix<F>> {
     /// A degree-d candidate may take O(d·n³) operations to verify.
     pub fn minpoly(&self) -> FieldPoly<F> {
         self.matrix.minpoly_with_routes(self.routes)
+    }
+}
+
+/// Solves on held factors for tests and comparisons, with the same results and
+/// panics as the corresponding [`Ple`] methods.
+impl<F: FiniteField> Reference<'_, Ple<FieldMatrix<F>>> {
+    /// Solve for one right-hand side as in [`Ple::solve`], O(n²) work.
+    pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+        self.matrix.solve_dispatch(self.routes, b)
+    }
+
+    /// Solve for k right-hand sides as in [`Ple::solve_batch`], O(n²·k) work.
+    pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
+        self.matrix.solve_batch_dispatch(self.routes, b)
+    }
+
+    /// Invert as in [`Ple::inv`], O(n³) work.
+    pub fn inv(&self) -> Option<FieldMatrix<F>> {
+        self.matrix.inv_dispatch(self.routes)
+    }
+}
+
+/// Bit-matrix inversion for tests and comparisons.
+impl Reference<'_, BitMatrix> {
+    /// Invert as in [`BitMatrix::inv`] under the chosen [`BitInverse`], with
+    /// the same result, panics and O(n³/64) word operations.
+    pub fn inv(&self) -> Option<BitMatrix> {
+        self.matrix.inv_dispatch(self.routes.bit_inverse)
     }
 }
 
@@ -354,6 +514,36 @@ pub fn trsm_lower_blocked<F: FiniteField>(
     block_size: usize,
 ) {
     triangular::trsm_lower_blocked_dispatch(routes, a, b, block_size);
+}
+
+/// Multiply by an upper triangle as in [`triangular::trmm_upper`] for tests
+/// and comparisons, with the same result, panics and O(m²·n) work.
+pub fn trmm_upper<F: FiniteField>(routes: Routes, a: MatView<'_, F>, b: MatViewMut<'_, F>) {
+    triangular::trmm_upper_dispatch(routes, a, b);
+}
+
+/// Multiply by a lower triangle as in [`triangular::trmm_lower`] for tests
+/// and comparisons, with the same result, panics and O(m²·n) work.
+pub fn trmm_lower<F: FiniteField>(routes: Routes, a: MatView<'_, F>, b: MatViewMut<'_, F>) {
+    triangular::trmm_lower_dispatch(routes, a, b);
+}
+
+/// Invert an upper triangle as in [`triangular::trtri_upper`] for tests and
+/// comparisons, with the same result, panics and O(m³) work.
+pub fn trtri_upper<F: FiniteField>(routes: Routes, a: MatViewMut<'_, F>) {
+    triangular::trtri_upper_dispatch(routes, a);
+}
+
+/// Invert a lower triangle as in [`triangular::trtri_lower`] for tests and
+/// comparisons, with the same result, panics and O(m³) work.
+pub fn trtri_lower<F: FiniteField>(routes: Routes, a: MatViewMut<'_, F>) {
+    triangular::trtri_lower_dispatch(routes, a);
+}
+
+/// Multiply two triangles as in [`triangular::trtrm`] for tests and
+/// comparisons, with the same result, panics and O(m³) work.
+pub fn trtrm<F: FiniteField>(routes: Routes, l: MatViewMut<'_, F>, u: MatView<'_, F>) {
+    triangular::trtrm_dispatch(routes, l, u);
 }
 
 /// Run independent base GEMMs in the caller's pool for tests and comparisons.

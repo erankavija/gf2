@@ -703,7 +703,6 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
         .as_object()
         .unwrap();
     assert_eq!(selectors["extension_field"]["log_table_bytes"], 0);
-    assert_eq!(selectors["extension_field"]["max_panel_base_products"], 3);
     let owner: serde_json::Value =
         serde_json::from_str(include_str!("../data/tuning-profiles/conservative.json")).unwrap();
     let mut canonical = selectors.clone();
@@ -722,16 +721,20 @@ fn programmatic_core_conservative_encoding_declares_the_canonical_inventory() {
 }
 
 #[test]
-fn retired_sparse_decode_keys_are_rejected() {
+fn retired_keys_are_rejected() {
     let accepted: Vec<_> = [
-        "fixed_sparse_matvec_coordinates",
-        "fixed_sparse_matmat_decode",
-        "fixed_sparse_decode",
+        ("extension_field", "fixed_sparse_matvec_coordinates"),
+        ("extension_field", "fixed_sparse_matmat_decode"),
+        ("extension_field", "fixed_sparse_decode"),
+        ("extension_field", "max_panel_base_products"),
+        ("dense_inverse", "m4ri_min_dim"),
+        ("dense_inverse", "blocked_min_dim"),
+        ("triangular", "base_case_max_dim"),
+        ("ple", "blocked_back_sub_min_dim"),
     ]
     .into_iter()
-    .filter(|&key| {
-        let body =
-            serde_json::from_value(serde_json::json!({"extension_field": {key: 1}})).unwrap();
+    .filter(|&(family, key)| {
+        let body = serde_json::from_value(serde_json::json!({family: {key: 1}})).unwrap();
         !matches!(
             CoreTuningCodec::decode_body(body),
             Err(SectionError::InvalidBody(_))
@@ -745,21 +748,12 @@ fn retired_sparse_decode_keys_are_rejected() {
 }
 
 #[test]
-fn extension_field_selectors_round_trip_independently() {
-    for (json, budget, limit) in [
-        (r#"{"extension_field":{"log_table_bytes":4358}}"#, 4358, 3),
-        (
-            r#"{"extension_field":{"max_panel_base_products":0}}"#,
-            CoreTuning::CONSERVATIVE.extension_field().log_table_bytes(),
-            0,
-        ),
-    ] {
-        let body: CanonicalValue = serde_json::from_str(json).unwrap();
-        let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
-        assert_eq!(section.extension_field().log_table_bytes(), budget);
-        assert_eq!(section.extension_field().max_panel_base_products(), limit);
-        assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
-    }
+fn log_table_budget_round_trips() {
+    let json = r#"{"extension_field":{"log_table_bytes":4358}}"#;
+    let body: CanonicalValue = serde_json::from_str(json).unwrap();
+    let section = CoreTuningCodec::decode_body(body.clone()).unwrap();
+    assert_eq!(section.extension_field().log_table_bytes(), 4358);
+    assert_eq!(CoreTuningCodec::encode_body(&section).unwrap(), body);
 }
 
 #[test]
@@ -1314,7 +1308,6 @@ fn typed_ple_sibling_override_preserves_automatic_panel_width() {
     let make = |width| {
         PleSelectors::try_new(
             width,
-            p.blocked_back_sub_min_dim(),
             3,
             p.panel_byte_lane_max_cols(),
             p.panel_u16_lane_max_cols(),

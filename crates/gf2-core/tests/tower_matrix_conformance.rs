@@ -469,7 +469,6 @@ fn suite(route: TowerPresentation) {
     // Force recursive panels inside the 63-, 64- and 65-column cases.
     selectors.ple = tuning::PleSelectors::try_new(
         Some(8),
-        ple.blocked_back_sub_min_dim(),
         ple.scalar_base_max_cols(),
         ple.panel_byte_lane_max_cols(),
         ple.panel_u16_lane_max_cols(),

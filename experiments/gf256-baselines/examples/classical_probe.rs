@@ -161,12 +161,7 @@ fn check_probe_consumers<F: FiniteField>(
     let active = tuning::active();
     let triangular = active.triangular();
     let single_rhs_selectors = [usize::MAX, 0].map(|min_dim| {
-        tuning::TriangularSelectors::try_new(
-            min_dim,
-            triangular.trsm_panel_rows(),
-            triangular.base_case_max_dim(),
-        )
-        .unwrap()
+        tuning::TriangularSelectors::try_new(min_dim, triangular.trsm_panel_rows()).unwrap()
     });
     let mut ple_routes = [None; 2];
     let mut fused_routes = [GemmAxpyRoute::PerCell; 2];
@@ -336,7 +331,6 @@ fn main() {
     let panel_width = CLASSICAL_CHECK_ORDER / 2;
     selectors.ple = PleSelectors::try_new(
         Some(panel_width),
-        selectors.ple.blocked_back_sub_min_dim(),
         selectors.ple.scalar_base_max_cols(),
         panel_width,
         selectors.ple.panel_u16_lane_max_cols(),

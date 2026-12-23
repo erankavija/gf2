@@ -12,7 +12,7 @@ use gf2_core::field::{
     test_random_matrix::direct_rref_oracle_fp,
 };
 use gf2_core::gfp::Fp;
-use gf2_core::reference::{DenseInverse, Routes};
+use gf2_core::reference::{DenseInverse, Routes, TriangularLeaf};
 use gf2_core::tuning::{
     self, CoreSelectors, CoreTuning, PleSelectors, PrimeRouteSelectors, TriangularSelectors,
 };
@@ -20,9 +20,10 @@ use gf2_core::tuning::{
 #[path = "support/core_tuning.rs"]
 mod support;
 
-fn check<const P: u64>(a: FieldMatrix<Fp<P>>) {
-    let held = a.clone().ple_quiet_for_test();
-    assert_eq!(a.clone().ple(), held);
+fn check<const P: u64>(routes: Routes, a: FieldMatrix<Fp<P>>) {
+    let on = routes.on(&a);
+    let held = on.ple_quiet_for_test();
+    assert_eq!(on.ple(), held);
     let (p, l, e) = held.clone().into_factors();
     let rank = e.rows();
     assert_eq!(p.apply(&gemm(&l, &e)), a);
@@ -31,20 +32,20 @@ fn check<const P: u64>(a: FieldMatrix<Fp<P>>) {
     for i in 0..rank {
         echelon.row_mut(i).clone_from_slice(e.row(i));
     }
-    assert_eq!(a.echelon_form(), (echelon, rank));
-    assert_eq!(a.rref(), (direct_rref_oracle_fp(&a), rank));
+    assert_eq!(on.echelon_form(), (echelon, rank));
+    assert_eq!(on.rref(), (direct_rref_oracle_fp(&a), rank));
     if m == n {
         let b = fp_vec_from_seed(n, 31);
-        let x = a.solve(&b);
+        let x = on.solve(&b);
         assert_eq!(x.is_some(), rank == n);
         if let Some(x) = x {
             assert_eq!(a.matvec(&x), b);
         }
         let identity = FieldMatrix::identity(n);
-        let inverse = a.inv();
-        assert_eq!(inverse, a.solve_batch(&identity));
-        assert_eq!(inverse, held.inv());
-        let factors = Routes::AUTOMATIC.with_dense_inverse(DenseInverse::TriangularFactors);
+        let inverse = on.inv();
+        assert_eq!(inverse, on.solve_batch(&identity));
+        assert_eq!(inverse, routes.on(&held).inv());
+        let factors = routes.with_dense_inverse(DenseInverse::TriangularFactors);
         assert_eq!(inverse, factors.on(&a).inv());
         if let Some(inverse) = inverse {
             assert_eq!(gemm(&a, &inverse), identity);
@@ -52,10 +53,17 @@ fn check<const P: u64>(a: FieldMatrix<Fp<P>>) {
     }
 }
 
-fn cases<const P: u64>() {
+const NARROW_LEAF: usize = 5;
+
+fn narrow_leaf() -> Routes {
+    let leaf = std::num::NonZeroUsize::new(NARROW_LEAF).unwrap();
+    Routes::AUTOMATIC.with_triangular_leaf(TriangularLeaf::MaxDim(leaf))
+}
+
+fn cases<const P: u64>(routes: Routes) {
     for n in [0, 1, 63, 64, 65] {
         let mut a = fp_matrix_from_seed::<P>(n, n, 0xc0ffee);
-        check(a.clone());
+        check(routes, a.clone());
         for i in 0..n {
             a.row_mut(i)[..n - 1 - i].fill(Fp::new(0));
             a.set(i, n - 1 - i, Fp::new(1));
@@ -64,10 +72,10 @@ fn cases<const P: u64>() {
             // Compose the reversal with a transposition to distinguish P from its inverse.
             a.swap_rows(0, 1);
         }
-        check(a.clone());
+        check(routes, a.clone());
         if n > 0 {
             a.row_mut(n / 2).fill(Fp::new(0));
-            check(a);
+            check(routes, a);
         }
     }
     for (m, n) in [(0, 65), (65, 0), (65, 259), (259, 65)] {
@@ -79,7 +87,7 @@ fn cases<const P: u64>() {
                 }
             }
         }
-        check(a);
+        check(routes, a);
     }
 }
 
@@ -89,36 +97,34 @@ fn with_min_order(mut selectors: CoreSelectors, min_order: usize) -> CoreSelecto
     selectors
 }
 
-fn check_route(selectors: CoreSelectors) {
+fn check_route(selectors: CoreSelectors, routes: Routes) {
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
         selectors,
     )))
     .unwrap();
-    cases::<7>();
-    cases::<31>();
-    cases::<251>();
-    cases::<257>();
-    cases::<65521>();
-    cases::<1000003>();
+    cases::<7>(routes);
+    cases::<31>(routes);
+    cases::<251>(routes);
+    cases::<257>(routes);
+    cases::<65521>(routes);
+    cases::<1000003>(routes);
     // Exact to order 520 (`(p-1)+520(p-1)^2 < 2^53`), above every case.
-    cases::<4161881>();
-    cases::<4294967291>();
+    cases::<4161881>(routes);
+    cases::<4294967291>(routes);
 }
 
-const TRIANGULAR_BASE_MAX_DIM: usize = 5;
 /// Resident windows over this order span whole 12-column strips, so a panel
 /// base narrower than a strip is reached only through the word driver.
 const SELECTOR_ORDER: usize = 192;
 
-/// Installs PLE and triangular overrides, checks that RREF, solve and
-/// inversion observe the routes word PLE takes under them, and checks their
-/// results under the overrides.
+/// Installs PLE and panel-row overrides, forces a narrow leaf, and checks that
+/// RREF, solve and inversion observe the routes word PLE takes under them,
+/// with correct results.
 fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max_cols: usize) {
     let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, min_order);
     let ple = &selectors.ple;
     selectors.ple = PleSelectors::try_new(
         Some(panel_base_max_cols),
-        ple.blocked_back_sub_min_dim(),
         scalar_base_max_cols,
         ple.panel_byte_lane_max_cols(),
         ple.panel_u16_lane_max_cols(),
@@ -128,7 +134,6 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
     selectors.triangular = TriangularSelectors::try_new(
         tri.trsm_blocked_min_dim(),
         13, // Panels end inside a four-row register tile.
-        TRIANGULAR_BASE_MAX_DIM,
     )
     .unwrap();
     tuning::install(support::prepared_core(CoreTuning::from_selectors(
@@ -144,8 +149,10 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
         reset_last_effective_ple_base_route();
         reset_last_effective_triangular_route();
     };
+    let routes = narrow_leaf();
+    let on = routes.on(&a);
     reset();
-    let _ = a.clone().ple();
+    let _ = on.ple();
     let panel = max_effective_panel_dispatch_cols();
     let base = last_effective_ple_base_route();
     assert!(base.is_some_and(|(cols, _)| cols == scalar_base_max_cols));
@@ -165,28 +172,28 @@ fn check_selectors(min_order: usize, panel_base_max_cols: usize, scalar_base_max
         );
         assert_eq!(last_effective_ple_base_route(), base, "{op}");
     };
-    let triangular = Some((TRIANGULAR_BASE_MAX_DIM, TriangularRoute::Recursive));
+    let triangular = Some((NARROW_LEAF, TriangularRoute::Recursive));
 
     reset();
-    assert_eq!(a.rref(), (direct_rref_oracle_fp(&a), n));
+    assert_eq!(on.rref(), (direct_rref_oracle_fp(&a), n));
     check_ple("rref");
     reset();
-    let x = a.solve(&b).expect("full rank");
+    let x = on.solve(&b).expect("full rank");
     check_ple("solve");
     assert_eq!(last_effective_triangular_route(), triangular, "solve");
     assert_eq!(a.matvec(&x), b);
     reset();
-    let inverse = a.inv().expect("full rank");
+    let inverse = on.inv().expect("full rank");
     check_ple("inv");
     assert_eq!(last_effective_triangular_route(), triangular, "inv");
     let identity = FieldMatrix::identity(n);
     assert_eq!(gemm(&a, &inverse), identity);
-    assert_eq!(Some(inverse), a.solve_batch(&identity));
+    assert_eq!(Some(inverse), on.solve_batch(&identity));
 
-    cases::<7>();
-    cases::<251>();
-    cases::<65521>();
-    cases::<1000003>();
+    cases::<7>(routes);
+    cases::<251>(routes);
+    cases::<65521>(routes);
+    cases::<1000003>(routes);
 }
 
 /// Installs a zero byte panel width, which leaves byte primes without their
@@ -198,7 +205,6 @@ fn check_without_byte_lane(min_order: usize) {
     let ple = &selectors.ple;
     selectors.ple = PleSelectors::try_new(
         None,
-        ple.blocked_back_sub_min_dim(),
         ple.scalar_base_max_cols(),
         0,
         ple.panel_u16_lane_max_cols(),
@@ -236,9 +242,9 @@ fn check_without_byte_lane(min_order: usize) {
     routes::<7>(resident);
     routes::<31>(resident);
     routes::<251>(resident);
-    cases::<7>();
-    cases::<31>();
-    cases::<251>();
+    cases::<7>(Routes::AUTOMATIC);
+    cases::<31>(Routes::AUTOMATIC);
+    cases::<251>(Routes::AUTOMATIC);
 }
 
 support::fresh_tuning_test!(
@@ -247,12 +253,15 @@ support::fresh_tuning_test!(
         let mut selectors = with_min_order(CoreSelectors::CONSERVATIVE, usize::MAX);
         let tri = &selectors.triangular;
         selectors.triangular =
-            TriangularSelectors::try_new(tri.trsm_blocked_min_dim(), 13, 5).unwrap();
-        check_route(selectors);
+            TriangularSelectors::try_new(tri.trsm_blocked_min_dim(), 13).unwrap();
+        check_route(selectors, narrow_leaf());
     },
     resident_when_available,
     {
-        check_route(with_min_order(CoreSelectors::CONSERVATIVE, 0));
+        check_route(
+            with_min_order(CoreSelectors::CONSERVATIVE, 0),
+            Routes::AUTOMATIC,
+        );
     },
     word_panel_selectors,
     {
@@ -321,7 +330,7 @@ support::fresh_tuning_test!(
 /// Word elimination over GF(251), its byte neighbour GF(241) and the first
 /// medium prime, whose Schur updates take the routes in force.
 fn byte_neighbour_cases() {
-    cases::<241>();
-    cases::<251>();
-    cases::<257>();
+    cases::<241>(Routes::AUTOMATIC);
+    cases::<251>(Routes::AUTOMATIC);
+    cases::<257>(Routes::AUTOMATIC);
 }

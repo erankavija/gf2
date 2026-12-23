@@ -7,11 +7,12 @@
 //! factored by [`ple_window`] as a word matrix. Without a panel lane the word
 //! route only halves windows and eliminates them column by column, which the
 //! strips do directly. A triangle at or below
-//! `triangular.base_case_max_dim()` rows is solved directly.
+//! [`leaf_max_dim`] rows is solved directly.
 use super::matrix::{FieldMatrix, ObservationPolicy, RecordObservations, SchurProduct};
 use super::ple::{ple_window, PleWidths};
-use super::triangular::{triangular_route_resolved, TriangularRoute};
+use super::triangular::{leaf_max_dim, triangular_route_resolved, TriangularRoute};
 use super::{FieldVec, FiniteField, PlePanelLane, PresentationCoordinates};
+use crate::reference::Routes;
 use crate::tuning;
 use gf2_kernels_simd::fp_medium_f64::ExactTile;
 use std::ops::Range;
@@ -242,7 +243,7 @@ pub(super) struct Factor<F, C> {
     // The u16 inverse table of a carrier with a u16 panel lane.
     panel_inv: Option<&'static [u16]>,
     widths: PleWidths,
-    base_case_max_dim: usize,
+    choice: Routes,
     update: Update,
 }
 
@@ -256,6 +257,7 @@ fn exact_order(p: u64, order: usize) -> bool {
 }
 
 pub(super) fn factor<F: FiniteField>(
+    choice: Routes,
     input: &FieldMatrix<F>,
 ) -> Option<Factor<F, impl PresentationCoordinates<F> + '_>> {
     let (m, n) = input.shape();
@@ -303,7 +305,7 @@ pub(super) fn factor<F: FiniteField>(
             .admit(lane == Some(PlePanelLane::U16))
             .map(|permit| permit.medium_prime_inverses(p)),
         widths: PleWidths::resolve(SchurProduct::Fused, || lane),
-        base_case_max_dim: profile.triangular().base_case_max_dim(),
+        choice,
         update,
     };
     factors.factor(0..n)?;
@@ -317,7 +319,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             update: self.update,
             p: self.p,
             pivot_inv: &self.pivot_inv,
-            base_case_max_dim: self.base_case_max_dim,
+            base_case_max_dim: leaf_max_dim(self.choice),
             zero_prefix: false,
         }
     }
@@ -341,7 +343,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             update: self.update,
             p: self.p,
             pivot_inv: &[],
-            base_case_max_dim: self.base_case_max_dim,
+            base_case_max_dim: leaf_max_dim(self.choice),
             zero_prefix: false,
         };
         let (left, right) = self.data[..strips.end].split_at_mut(mid);
@@ -456,7 +458,7 @@ impl<F: FiniteField, C: PresentationCoordinates<F>> Factor<F, C> {
             for (x, &v) in word.as_data_mut_slice().iter_mut().zip(&leaf) {
                 *x = self.decode(f64::from(v));
             }
-            ple_window(&mut word, &mut perm, &mut pivots, self.widths);
+            ple_window(self.choice, &mut word, &mut perm, &mut pivots, self.widths);
             for (v, x) in leaf.iter_mut().zip(word.as_data_slice()) {
                 *v = self.codec.encode_u16_unchecked(x)?;
             }
@@ -647,23 +649,35 @@ mod tests {
             .prime_route()
             .resident_min_order();
         let a = fp_matrix_from_seed::<1000003>(n, n, 5);
-        let Some(f) = factor(&a) else {
+        let Some(f) = factor(Routes::AUTOMATIC, &a) else {
             assert!(Update::try_from(ExactTile::FourByTwelve).is_err());
             return;
         };
         assert_eq!(f.pivots.len(), n);
         // Exact to order 520.
         assert!(n <= 520);
-        assert!(factor(&fp_matrix_from_seed::<4161881>(520, 520, 5)).is_some());
-        assert!(factor(&fp_matrix_from_seed::<4161881>(521, 521, 5)).is_none());
-        assert!(factor(&fp_matrix_from_seed::<4294967291>(n, n, 5)).is_none());
+        assert!(factor(
+            Routes::AUTOMATIC,
+            &fp_matrix_from_seed::<4161881>(520, 520, 5)
+        )
+        .is_some());
+        assert!(factor(
+            Routes::AUTOMATIC,
+            &fp_matrix_from_seed::<4161881>(521, 521, 5)
+        )
+        .is_none());
+        assert!(factor(
+            Routes::AUTOMATIC,
+            &fp_matrix_from_seed::<4294967291>(n, n, 5)
+        )
+        .is_none());
     }
 
     fn compact_factors_match_word_ple<const P: u64>(zero: impl Fn(usize, usize) -> bool) {
         let n = tuning::CoreTuning::CONSERVATIVE
             .prime_route()
             .resident_min_order();
-        assert!(factor(&FieldMatrix::<Fp<P>>::identity(n - 1)).is_none());
+        assert!(factor(Routes::AUTOMATIC, &FieldMatrix::<Fp<P>>::identity(n - 1)).is_none());
         let mut a = fp_matrix_from_seed::<P>(n, n + 3, 42);
         for i in 0..n {
             for j in 0..a.cols() {
@@ -672,7 +686,7 @@ mod tests {
                 }
             }
         }
-        let Some(f) = factor(&a) else {
+        let Some(f) = factor(Routes::AUTOMATIC, &a) else {
             assert!(Update::try_from(ExactTile::FourByTwelve).is_err());
             return;
         };
