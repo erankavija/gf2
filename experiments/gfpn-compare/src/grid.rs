@@ -76,6 +76,8 @@ macro_rules! fields {
                     certify::<$d, $config>()?;
                     task.run_panel::<ConstQuotient<$d, $config>>()
                 },)+)+
+                #[cfg(test)]
+                Field::SUBLEADING => task.run_panel::<ConstQuotient<2, Subleading>>(),
                 Field::OffGrid(index) => dispatch_configured(index, task),
             }
         }
@@ -87,8 +89,34 @@ include!(concat!(env!("OUT_DIR"), "/offgrid.rs"));
 
 pub(crate) const OFF_GRID_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/offgrid.json"));
 static OFF_GRID_CONFIG: LazyLock<Vec<FieldConfig>> = LazyLock::new(|| {
-    serde_json::from_slice(OFF_GRID_BYTES).expect("validated off-grid configuration")
+    let fields: Vec<FieldConfig> =
+        serde_json::from_slice(OFF_GRID_BYTES).expect("validated off-grid configuration");
+    #[cfg(test)]
+    let fields = fields.into_iter().chain([subleading()]).collect();
+    fields
 });
+
+/// An off-grid field outside every grid, x^2 + x + 1 over F_11: its modulus has a nonzero
+/// coefficient of degree d-1, which the modulus selection of a configured field avoids.
+#[cfg(test)]
+struct Subleading;
+#[cfg(test)]
+impl ConstQuotientConfig<2> for Subleading {
+    type BaseField = Fp<11>;
+    const MODULUS: [Fp<11>; 2] = [Fp::new(1), Fp::new(1)];
+}
+#[cfg(test)]
+fn subleading() -> FieldConfig {
+    FieldConfig {
+        p: 11,
+        modulus: vec![1, 1, 1],
+        tower: false,
+    }
+}
+#[cfg(test)]
+impl Field {
+    pub(crate) const SUBLEADING: Self = Self::OffGrid(OffGridField(CONFIGURED_FIELDS.len()));
+}
 
 /// A field in the off-grid configuration, serialized by its presentation name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

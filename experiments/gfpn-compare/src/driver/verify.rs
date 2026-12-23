@@ -80,7 +80,7 @@ fn reference_check(
     let mut calling_thread = None;
     let field = cell.field.spec();
     let outcome = if let Some(reason) = arm
-        .exclusion(field.p, field.degree, Some(cell.operation))
+        .exclusion(field.p, &field.modulus, Some(cell.operation))
         .or(variant.unavailable.as_deref())
     {
         Check::ineligible(reason)
@@ -480,7 +480,7 @@ mod tests {
         let bytes = include_bytes!("../../arms.json");
         let mut arms: Vec<serde_json::Value> = serde_json::from_slice(bytes)?;
         arms.retain(|arm| {
-            arm["name"] == "linbox-toomcook-int64-agreed-streaming-sequential-system"
+            arm["name"] == "linbox-toomcook-int64-binomial-streaming-sequential-system"
         });
         assert_eq!(arms.len(), 1);
         let scratch = tempfile::tempdir()?;

@@ -408,6 +408,128 @@ fn a_mismatching_arm_fails_a_window_and_is_named_in_an_indication() {
 }
 
 #[test]
+fn agreed_toom_cook_arms_need_a_modulus_without_a_subleading_coefficient() {
+    let arms_file = include_str!("../../arms.json").replace("${GF2_EXT_ROOT}", "./fixed-root");
+    let arms = arm_configs(arms_file.as_bytes()).unwrap();
+    let presentation = |name| -> Vec<_> {
+        arms.iter()
+            .filter(|arm| arm.command.windows(2).any(|args| args == ["--repr", name]))
+            .collect()
+    };
+    let (agreed, binomial) = (presentation("agreed"), presentation("binomial"));
+    assert_eq!((agreed.len(), binomial.len()), (16, 16));
+    let field = |name: &str| {
+        Field::ALL
+            .iter()
+            .chain(Field::OFF_GRID)
+            .map(|field| field.spec())
+            .find(|spec| spec.name == name)
+            .unwrap()
+    };
+    // (field, terms of the modulus, whether its coefficient of degree d-1 is zero)
+    for (name, terms, kept) in [
+        ("7^2", 3, false),
+        ("7^3", 3, false),
+        ("31^2", 3, false),
+        ("p62^2", 3, false),
+        ("(2^31-1)^2", 2, true),
+        ("65521^2", 2, true),
+        ("251^3", 3, true),
+        ("p62^4", 3, true),
+    ] {
+        let spec = field(name);
+        assert_eq!(spec.modulus.iter().filter(|&&c| c != 0).count(), terms);
+        let exclusion =
+            |arm: &ArmConfig| arm.exclusion(spec.p, &spec.modulus, Some(Operation::Gemm));
+        for arm in &agreed {
+            if kept {
+                assert_eq!(arm.defect(&spec.modulus), None, "{} on {name}", arm.name.0);
+            } else {
+                let reason = exclusion(arm).unwrap();
+                assert!(reason.contains("modulus has a nonzero coefficient of degree d-1"));
+            }
+        }
+        // The arbitrary-precision base has no characteristic bound.
+        assert_eq!(
+            agreed.iter().any(|arm| exclusion(arm).is_none()),
+            kept,
+            "{name}"
+        );
+        assert!(binomial
+            .iter()
+            .all(|arm| arm.defect(&spec.modulus).is_none()));
+        if !kept {
+            assert!(
+                binomial.iter().any(|arm| exclusion(arm).is_none()),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_off_grid_window_skips_an_arm_with_a_known_defect_and_fails_on_any_other_wrong_arm() {
+    let mut h = Harness::for_field(Operation::Gemm, Field::SUBLEADING);
+    assert_eq!(h.cell.field.spec().modulus, [1, 1, 1]);
+    let gf2 = h.stub("gf2", "good", &[4]);
+    let slow = h.stub("slow", "good", &[2]);
+    let fast = h.stub("fast", "good", &[1]);
+    let wrong = h.stub("wrong", "corrupt", &[1]);
+    let launched = PathBuf::from(format!("{}.count", wrong.command[0]));
+    let mut run = |rules: Vec<ArmRule>| {
+        let configs: Vec<_> = [(&slow, vec![]), (&fast, vec![]), (&wrong, rules)]
+            .into_iter()
+            .map(|(stub, rules)| ArmConfig {
+                name: stub.name.clone(),
+                command: stub.command.clone(),
+                denominator: stub.denominator,
+                // The frozen grid alone reads the pairs.
+                pairs: Some(vec![]),
+                budgets: None,
+                rules,
+            })
+            .collect();
+        h.identity.references = configs
+            .iter()
+            .map(|arm| (arm.name.clone(), reference_identity(b"present")))
+            .collect();
+        let mut arms = variants(
+            Path::new("gf2"),
+            &configs,
+            &h.identity,
+            Budget::OneCore,
+            &h.cpus,
+            h.cell,
+            &[Carrier::Quotient],
+        );
+        arms[0] = gf2.clone();
+        off_grid_unit_with_checks(&mut h, arms, |_, _| 10_000)
+    };
+
+    let unit = run(vec![ArmRule::ZeroSubleadingCoefficient {}]);
+    assert!(matches!(
+        &unit.checks[3].outcome,
+        Check::Ineligible { reason, .. } if reason.contains("coefficient of degree d-1")
+    ));
+    assert!(
+        !launched.exists(),
+        "an arm with a known defect was executed"
+    );
+    assert_eq!(unit.failure, None);
+    assert!(unit.complete);
+    assert_eq!(unit.ratio, Some(4.));
+    assert!(unit.denominator_arm.unwrap().0.starts_with("fast/"));
+
+    let unit = run(vec![]);
+    assert_eq!(
+        unit.failure.as_deref(),
+        Some("reference arms mismatch gf2: wrong")
+    );
+    assert!(unit.samples.is_empty());
+    assert!(!unit.complete);
+}
+
+#[test]
 fn a_window_unit_without_an_eligible_reference_is_timed_and_says_so() {
     let mut h = Harness::new(Operation::Gemm);
     let arms = vec![
@@ -539,7 +661,7 @@ fn window_configuration_encoding_is_pinned() {
     let digest = serde_json::to_string(&Sha256Digest::of(&encoding)).unwrap();
     assert_eq!(
         digest,
-        "\"1489067f8b5c4c8f94462a61f0c0924fcdfc9139d16f800b8ef6d475a3b4ef9f\""
+        "\"89f7b6a6f16c7b36d86c9aa0ab7d88c47d00efad17059b97690d5d42ed4c078b\""
     );
 }
 
@@ -2228,6 +2350,38 @@ fn each_pinned_identity_change_requires_new_measurement() {
         fs::read_to_string(h.root.path().join("ref.py.count")).unwrap(),
         "54"
     );
+}
+
+#[test]
+fn a_changed_rule_of_any_kind_requires_a_new_measurement() {
+    let mut h = Harness::new(Operation::Gemm);
+    let arms = vec![h.stub("gf2", "good", &[1]), h.stub("ref", "good", &[1])];
+    let digest = |rules: serde_json::Value| {
+        let config = serde_json::json!([{
+            "name": "ref", "command": ["true"], "denominator": "native", "rules": rules,
+        }]);
+        let configs = arm_configs(&serde_json::to_vec(&config).unwrap()).unwrap();
+        let cpus = CpuSet::parse("2,4-5").unwrap();
+        let encoding = configuration(&configs, &cpus, Grid::Frozen, None);
+        Sha256Digest::of(&serde_json::to_vec(&encoding).unwrap())
+    };
+    let bound = |max: u64| serde_json::json!({ "rule": "max-characteristic", "max": max });
+    let defect = serde_json::json!({ "rule": "zero-subleading-coefficient" });
+
+    h.identity.configuration_sha256 = digest(serde_json::json!([bound(7), defect]));
+    assert!(h.measure(arms).complete);
+    let events = h.events();
+    for (rules, reused) in [
+        (serde_json::json!([bound(7), defect]), true),
+        (serde_json::json!([bound(7)]), false),
+        (serde_json::json!([bound(31), defect]), false),
+        (serde_json::json!([defect]), false),
+        (serde_json::json!([]), false),
+    ] {
+        h.identity.configuration_sha256 = digest(rules.clone());
+        let unit = reuse_unit(&mut h.log, &events, h.cell, Budget::OneCore, &h.identity).unwrap();
+        assert_eq!(unit.is_some(), reused, "{rules}");
+    }
 }
 
 #[test]
