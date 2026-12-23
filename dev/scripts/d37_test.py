@@ -449,6 +449,7 @@ def dense_row(operation, field, carrier, order, seed=1, salt=None):
 RUNTIME = "runtime-0x11d", "Gf2mField<0x11d>"
 RUNTIME_16 = "runtime-0x1002d", "Gf2mField<0x1002d>"
 RUNTIME_PAIR = "runtime-0x11d-pair", "Gf2mField<0x11d> pair"
+RUNTIME_MIXED = "runtime-0x11d-mixed", "Gf2mField<0x11d> mixed"
 BYTE = "byte-0x11d", "Gf2mByte<Poly11d>"
 # Triangular, runtime, byte and lazy-expression cells of the integrated guard.
 DENSE_OPERATIONS = [
@@ -536,9 +537,17 @@ PRIME_ELIMINATIONS = [
         ("minpoly", "7", (16, 64)), ("minpoly", "65521", (16, 64, 256)), ("minpoly", "2147483647", (16, 64, 256)),
         ("charpoly", "7", (16, 64)), ("charpoly", "65521", (16, 64, 256)), ("charpoly", "2147483647", (16, 64, 256)))
     for n in orders for budget in ("one-core", "core-set")]
+# Single cells over fields that the lists above do not pair with the operation.
+SINGLE_CELLS = [
+    dense_row(op, *field, shape, salt=PRODUCT_SALT).replace("one-core", budget)
+    for op, field, shapes, budgets in (
+        ("trtrm", M31, (64,), ("one-core",)),
+        ("sparse-matmat", RUNTIME, ("64x64x64", "256x256x256"), ("one-core",)),
+        ("sparse-matvec", RUNTIME_MIXED, (64, 256), ("one-core", "core-set")))
+    for shape in shapes for budget in budgets]
 UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
              + TILE_OPERATIONS + BIT_OPERATIONS + RUNTIME_ELIMINATIONS + QUOTIENT_OPERATIONS
-             + BYTE_SOLVES + RUNTIME_QUOTIENTS + PRIME_ELIMINATIONS)
+             + BYTE_SOLVES + RUNTIME_QUOTIENTS + PRIME_ELIMINATIONS + SINGLE_CELLS)
 
 
 def cargo_messages(paths, features=("bench-seed", "rand"), kernels=(), coding=()):

@@ -154,7 +154,6 @@ enum Operation {
 /// Fields of the guard cells; `prime` stands for a decimal modulus.
 const RUNTIME: &[&str] = &["runtime-0x11d", "runtime-0x1002d"];
 const RUNTIME_PAIR: &[&str] = &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair"];
-const QUOTIENT: &[&str] = &["quotient-49", "quotient-961"];
 const RUNTIME_QUOTIENT: &[&str] = &["runtime-49", "runtime-961"];
 const BINARY: &[&str] = &["2"];
 const COMPILED: &[&str] = &["prime", "0x11d"];
@@ -203,7 +202,7 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::TrsmUpper, "trsm-upper", Some(PRODUCT_SALT),
         &["prime", "runtime-0x11d", "runtime-0x1002d", "byte-0x11d"]),
     (Operation::TrmmUpper, "trmm-upper", Some(PRODUCT_SALT), RUNTIME),
-    (Operation::Trtrm, "trtrm", Some(PRODUCT_SALT), RUNTIME),
+    (Operation::Trtrm, "trtrm", Some(PRODUCT_SALT), PRIME_RUNTIME),
     (Operation::Dot, "dot", Some(PRODUCT_SALT), RUNTIME_PAIR),
     (Operation::Axpy, "axpy", Some(PRODUCT_SALT), RUNTIME_PAIR),
     (Operation::Inverse, "inverse", None, &["byte-0x11d"]),
@@ -218,7 +217,8 @@ const GUARD_OPERATIONS: &[Entry] = &[
     (Operation::SparseMatvec, "sparse-matvec", Some(PRODUCT_SALT),
         &["runtime-0x11d", "runtime-0x1002d", "runtime-0x11d-pair", "runtime-0x11d-mixed",
             "quotient-49", "quotient-961"]),
-    (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT), QUOTIENT),
+    (Operation::SparseMatmat, "sparse-matmat", Some(PRODUCT_SALT),
+        &["quotient-49", "quotient-961", "runtime-0x11d"]),
     (Operation::SparseRref(3), "sparse-rref", None, &["prime", "runtime-49", "runtime-961"]),
     (Operation::SparseRref(6), "sparse-rref-six", None, &["prime"]),
     (Operation::PleSolve, "ple-solve", Some(RHS_SALT), RUNTIME_QUOTIENT),
