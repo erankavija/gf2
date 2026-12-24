@@ -75,7 +75,7 @@ __global__ void gray_qam_demap_kernel(
     int is_bpsk,
     int gains_present
 ) {
-    int s = blockIdx.x * blockDim.x + threadIdx.x;
+    long long s = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (s >= num_symbols) return;
 
     float y_i = rx_i[s];
@@ -152,7 +152,7 @@ extern "C" int launch_gray_qam_demap(
         return 0;
     }
     const int threads = 256;
-    const int blocks = (num_symbols + threads - 1) / threads;
+    const int blocks = ((long long)num_symbols + threads - 1) / threads;
     dim3 grid(blocks);
     dim3 block(threads);
 

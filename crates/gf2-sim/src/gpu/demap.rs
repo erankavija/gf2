@@ -236,7 +236,7 @@ mod imp {
         pub fn build_demapper(&self, max_batch: usize) -> Result<KernelGpuDemapper, StageError> {
             // `new` accepts only m = 4 or 6, so the kernel's
             // `is_bpsk == (m == 1)` invariant holds with `false`.
-            KernelGpuDemapper::new(&self.pam_levels, self.m, false, max_batch)
+            KernelGpuDemapper::new(&self.pam_levels, self.m, false, max_batch, 0)
                 .map_err(|e| map_hip_error(e, "GpuGrayQamDemapper::new"))
         }
 

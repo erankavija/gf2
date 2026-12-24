@@ -93,7 +93,7 @@ __global__ void bcjr_batch_kernel(
     int n,
     int num_states
 ) {
-    int batch_idx = blockIdx.x;
+    size_t batch_idx = blockIdx.x; // The buffer offsets below exceed an int.
     int tid = threadIdx.x;
     int bdim = blockDim.x;
 

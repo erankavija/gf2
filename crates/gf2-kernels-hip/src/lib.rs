@@ -37,6 +37,8 @@ pub mod permanent;
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
+use host::{DeviceBuffer, HipStream, PinnedHostBuffer};
+
 /// Error type for HIP operations.
 ///
 /// If a fatal enqueue error is followed by a failed cleanup wait, the call
@@ -156,85 +158,24 @@ pub fn extract_h_cols(h: &gf2_core::BitMatrix) -> Vec<u32> {
     h.cols_as_u32_masks()
 }
 
-/// Byte-sized adapter over [`host::DeviceBuffer<u8>`](crate::host::DeviceBuffer)
-/// on device 0, for kernels that pass typed payloads as byte slices.
-pub(crate) struct DecoderDeviceBuffer {
-    inner: host::DeviceBuffer<u8>,
-}
-
-impl DecoderDeviceBuffer {
-    pub(crate) fn new(size: usize) -> Result<Self, HipError> {
-        let inner = host::DeviceBuffer::<u8>::new(size, 0)?;
-        Ok(Self { inner })
-    }
-
-    pub(crate) fn as_ptr(&self) -> *const c_void {
-        self.inner.as_ptr()
-    }
-
-    pub(crate) fn as_mut_ptr(&self) -> *mut c_void {
-        self.inner.as_mut_ptr()
-    }
-
-    pub(crate) fn owner(&self) -> Option<&host::alloc::Owner> {
-        self.inner.owner()
-    }
-
-    #[cfg(all(test, feature = "hip"))]
-    pub(crate) fn allocation(&self) -> Option<host::completion::Allocation> {
-        self.inner.allocation()
-    }
-
-    pub(crate) fn copy_from_host(&self, src: &[u8]) -> Result<(), HipError> {
-        self.inner.copy_from_host(src)
-    }
-
-    pub(crate) fn copy_to_host(&self, dst: &mut [u8]) -> Result<(), HipError> {
-        self.inner.copy_to_host(dst)
-    }
-
-    /// # Safety
-    ///
-    /// The contract of [`host::DeviceBuffer::copy_from_pinned_async`].
-    pub(crate) unsafe fn copy_from_pinned_async(
-        &self,
-        src: &host::PinnedHostBuffer<u8>,
-        stream: &host::HipStream,
-    ) -> Result<(), HipError> {
-        // SAFETY: the caller upholds the forwarded contract.
-        unsafe { self.inner.copy_from_pinned_async(src, stream) }
-    }
-
-    /// # Safety
-    ///
-    /// The contract of [`host::DeviceBuffer::copy_to_pinned_async`].
-    pub(crate) unsafe fn copy_to_pinned_async(
-        &self,
-        dst: &mut host::PinnedHostBuffer<u8>,
-        stream: &host::HipStream,
-    ) -> Result<(), HipError> {
-        // SAFETY: the caller upholds the forwarded contract.
-        unsafe { self.inner.copy_to_pinned_async(dst, stream) }
-    }
-}
-
 /// GPU-accelerated batch BCJR decoder.
 ///
 /// Holds persistent device allocations for the trellis columns and workspace
 /// buffers. Reusable across multiple `decode_batch` calls.
 pub struct GpuBcjrBatch {
-    d_h_cols: DecoderDeviceBuffer,
-    d_llrs: DecoderDeviceBuffer,
-    d_app: DecoderDeviceBuffer,
-    d_alpha_ws: DecoderDeviceBuffer,
+    d_h_cols: DeviceBuffer<u32>,
+    d_llrs: DeviceBuffer<f32>,
+    d_app: DeviceBuffer<f32>,
+    d_alpha_ws: DeviceBuffer<f32>,
     n: usize,
     k: usize,
     num_states: usize,
     max_batch: usize,
+    device_id: i32,
 }
 
 impl GpuBcjrBatch {
-    /// Pre-allocates device memory for up to `max_batch` simultaneous BCJR
+    /// Pre-allocates memory on `device_id` for up to `max_batch` simultaneous BCJR
     /// decodes and uploads the trellis columns.
     ///
     /// `h_cols` holds the `n` parity-check matrix columns as u32 bitmasks
@@ -242,17 +183,24 @@ impl GpuBcjrBatch {
     ///
     /// # Errors
     ///
-    /// Returns the error from [`host::GfxTarget::detect`] for device 0, or
+    /// Returns the error from [`host::GfxTarget::detect_device`], or
     /// the HIP error from a device allocation or the trellis upload.
     ///
     /// # Panics
     ///
-    /// Panics if `h_cols.len() != n` or if `2^(n-k) > MAX_GPU_STATES`.
+    /// Panics if `h_cols.len() != n`, if `2^(n-k) > MAX_GPU_STATES`, or if `n`
+    /// or `max_batch` exceeds `i32::MAX`.
     ///
     /// # Complexity
     ///
     /// O(max_batch * n * 2^(n-k)) device memory.
-    pub fn new(h_cols: &[u32], n: usize, k: usize, max_batch: usize) -> Result<Self, HipError> {
+    pub fn new(
+        h_cols: &[u32],
+        n: usize,
+        k: usize,
+        max_batch: usize,
+        device_id: i32,
+    ) -> Result<Self, HipError> {
         assert_eq!(h_cols.len(), n);
         let num_states = 1usize << (n - k);
         assert!(
@@ -261,16 +209,15 @@ impl GpuBcjrBatch {
             num_states,
             MAX_GPU_STATES
         );
+        check_kernel_sizes(&[n, max_batch]);
 
-        host::GfxTarget::detect()?;
-        let d_h_cols = DecoderDeviceBuffer::new(n * std::mem::size_of::<u32>())?;
-        let d_llrs = DecoderDeviceBuffer::new(max_batch * n * std::mem::size_of::<f32>())?;
-        let d_app = DecoderDeviceBuffer::new(max_batch * n * std::mem::size_of::<f32>())?;
-        let d_alpha_ws = DecoderDeviceBuffer::new(
-            max_batch * (n + 1) * num_states * std::mem::size_of::<f32>(),
-        )?;
+        host::GfxTarget::detect_device(device_id)?;
+        let d_h_cols = DeviceBuffer::new(n, device_id)?;
+        let d_llrs = DeviceBuffer::new(max_batch * n, device_id)?;
+        let d_app = DeviceBuffer::new(max_batch * n, device_id)?;
+        let d_alpha_ws = DeviceBuffer::new(max_batch * (n + 1) * num_states, device_id)?;
 
-        d_h_cols.copy_from_host(u32_slice_as_bytes(h_cols))?;
+        d_h_cols.copy_from_host(h_cols)?;
 
         Ok(Self {
             d_h_cols,
@@ -281,6 +228,7 @@ impl GpuBcjrBatch {
             k,
             num_states,
             max_batch,
+            device_id,
         })
     }
 
@@ -350,7 +298,7 @@ impl GpuBcjrBatch {
         for inp in inputs {
             flat_llrs.extend_from_slice(inp);
         }
-        let device = crate::host::DefaultStream::select(0)?;
+        let device = host::DefaultStream::select(self.device_id)?;
         let operands = [
             self.d_llrs.owner(),
             self.d_h_cols.owner(),
@@ -358,7 +306,7 @@ impl GpuBcjrBatch {
             self.d_alpha_ws.owner(),
         ];
         device.run(operands, || {
-            self.d_llrs.copy_from_host(f32_slice_as_bytes(&flat_llrs))?;
+            self.d_llrs.copy_from_host(&flat_llrs)?;
 
             // SAFETY: All device pointers were allocated in `new()` with sufficient
             // size for `max_batch` decodes. `batch_size <= max_batch` is asserted above.
@@ -381,8 +329,7 @@ impl GpuBcjrBatch {
         })?;
 
         let mut flat_app = vec![0.0f32; batch_size * n];
-        self.d_app
-            .copy_to_host(f32_slice_as_bytes_mut(&mut flat_app))?;
+        self.d_app.copy_to_host(&mut flat_app)?;
 
         let mut app_out = Vec::with_capacity(batch_size);
         let mut ext_out = Vec::with_capacity(batch_size);
@@ -403,31 +350,6 @@ impl GpuBcjrBatch {
     }
 }
 
-/// Reinterprets a `&[u32]` as a byte slice for H→D copies.
-#[inline]
-fn u32_slice_as_bytes(src: &[u32]) -> &[u8] {
-    // SAFETY: u32 has no padding and u8 alignment is 1; the byte count is
-    // computed from `src` so the slice spans the same memory region.
-    unsafe { std::slice::from_raw_parts(src.as_ptr() as *const u8, std::mem::size_of_val(src)) }
-}
-
-/// Reinterprets a `&[f32]` as a byte slice for H→D copies.
-#[inline]
-fn f32_slice_as_bytes(src: &[f32]) -> &[u8] {
-    // SAFETY: f32 has no padding and u8 alignment is 1; the total byte
-    // count is computed from `src` so the resulting slice spans the
-    // same memory region as the input.
-    unsafe { std::slice::from_raw_parts(src.as_ptr() as *const u8, std::mem::size_of_val(src)) }
-}
-
-/// Reinterprets a `&mut [f32]` as a mutable byte slice for D→H copies.
-#[inline]
-fn f32_slice_as_bytes_mut(dst: &mut [f32]) -> &mut [u8] {
-    let len = std::mem::size_of_val(dst);
-    // SAFETY: see f32_slice_as_bytes; mutability is preserved.
-    unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, len) }
-}
-
 /// GPU batch Gray square-QAM / BPSK soft demapper (max-log).
 ///
 /// Under AWGN with independent I/Q noise the per-symbol 2D max-log decomposes
@@ -444,18 +366,19 @@ fn f32_slice_as_bytes_mut(dst: &mut [f32]) -> &mut [u8] {
 /// `test_demap_on_stream_matches_default_stream` checks on a 16-QAM batch that
 /// both return bit-identical LLRs.
 pub struct GpuGrayQamDemapper {
-    d_rx_i: DecoderDeviceBuffer,
-    d_rx_q: DecoderDeviceBuffer,
-    d_gain_i: DecoderDeviceBuffer,
-    d_gain_q: DecoderDeviceBuffer,
-    d_noise_var: DecoderDeviceBuffer,
-    d_pam_levels: DecoderDeviceBuffer,
-    d_out_llrs: DecoderDeviceBuffer,
+    d_rx_i: DeviceBuffer<f32>,
+    d_rx_q: DeviceBuffer<f32>,
+    d_gain_i: DeviceBuffer<f32>,
+    d_gain_q: DeviceBuffer<f32>,
+    d_noise_var: DeviceBuffer<f32>,
+    d_pam_levels: DeviceBuffer<f32>,
+    d_out_llrs: DeviceBuffer<f32>,
     axis_len: usize,
     m: u8,
     m_half: u8,
     is_bpsk: bool,
     max_batch: usize,
+    device_id: i32,
 }
 
 /// Pinned host staging for [`GpuGrayQamDemapper::demap_batch_on_stream`].
@@ -469,12 +392,12 @@ pub struct GpuGrayQamDemapper {
 /// A call whose stream wait fails keeps the staging allocated for the life of
 /// the process; every later call with this scratch returns that failure.
 pub struct DemapStreamScratch {
-    rx_i: host::PinnedHostBuffer<u8>,
-    rx_q: host::PinnedHostBuffer<u8>,
-    gain_i: host::PinnedHostBuffer<u8>,
-    gain_q: host::PinnedHostBuffer<u8>,
-    noise_var: host::PinnedHostBuffer<u8>,
-    out_llrs: host::PinnedHostBuffer<u8>,
+    rx_i: PinnedHostBuffer<f32>,
+    rx_q: PinnedHostBuffer<f32>,
+    gain_i: PinnedHostBuffer<f32>,
+    gain_q: PinnedHostBuffer<f32>,
+    noise_var: PinnedHostBuffer<f32>,
+    out_llrs: PinnedHostBuffer<f32>,
     max_batch: usize,
     m: u8,
 }
@@ -493,7 +416,7 @@ impl DemapStreamScratch {
         self.m
     }
 
-    fn owners(&self) -> [Option<&crate::host::alloc::Owner>; 6] {
+    fn owners(&self) -> [Option<&host::alloc::Owner>; 6] {
         [
             self.rx_i.owner(),
             self.rx_q.owner(),
@@ -506,8 +429,8 @@ impl DemapStreamScratch {
 }
 
 impl GpuGrayQamDemapper {
-    /// Constructs a demapper for a fixed Gray square-QAM / BPSK preset and
-    /// uploads the PAM level table.
+    /// Constructs a demapper on `device_id` for a fixed Gray square-QAM / BPSK
+    /// preset and uploads the PAM level table.
     ///
     /// `pam_levels` holds the post-normalization Gray-PAM levels shared by the
     /// I and Q axes: `1 << (m / 2)` entries for QAM, `2` for BPSK. `max_batch`
@@ -521,7 +444,8 @@ impl GpuGrayQamDemapper {
     /// # Panics
     ///
     /// Panics if `m` is not in `{1, 2, 4, 6, 8}`, if `pam_levels` has the
-    /// wrong length for `m`, or if `is_bpsk` disagrees with `m == 1`.
+    /// wrong length for `m`, if `is_bpsk` disagrees with `m == 1`, or if
+    /// `max_batch` exceeds `i32::MAX`.
     ///
     /// # Complexity
     ///
@@ -531,6 +455,7 @@ impl GpuGrayQamDemapper {
         m: u8,
         is_bpsk: bool,
         max_batch: usize,
+        device_id: i32,
     ) -> Result<Self, HipError> {
         assert!(
             matches!(m, 1 | 2 | 4 | 6 | 8),
@@ -552,18 +477,17 @@ impl GpuGrayQamDemapper {
             "GpuGrayQamDemapper::new: pam_levels.len() = {} != expected axis_len = {axis_len}",
             pam_levels.len()
         );
+        check_kernel_sizes(&[max_batch]);
 
-        let f32_size = std::mem::size_of::<f32>();
-        let d_rx_i = DecoderDeviceBuffer::new(max_batch * f32_size)?;
-        let d_rx_q = DecoderDeviceBuffer::new(max_batch * f32_size)?;
-        let d_gain_i = DecoderDeviceBuffer::new(max_batch * f32_size)?;
-        let d_gain_q = DecoderDeviceBuffer::new(max_batch * f32_size)?;
-        let d_noise_var = DecoderDeviceBuffer::new(max_batch * f32_size)?;
-        let d_pam_levels = DecoderDeviceBuffer::new(axis_len * f32_size)?;
-        let d_out_llrs = DecoderDeviceBuffer::new(max_batch * (m as usize) * f32_size)?;
+        let d_rx_i = DeviceBuffer::new(max_batch, device_id)?;
+        let d_rx_q = DeviceBuffer::new(max_batch, device_id)?;
+        let d_gain_i = DeviceBuffer::new(max_batch, device_id)?;
+        let d_gain_q = DeviceBuffer::new(max_batch, device_id)?;
+        let d_noise_var = DeviceBuffer::new(max_batch, device_id)?;
+        let d_pam_levels = DeviceBuffer::new(axis_len, device_id)?;
+        let d_out_llrs = DeviceBuffer::new(max_batch * m as usize, device_id)?;
 
-        assert_eq!(pam_levels.len(), axis_len);
-        d_pam_levels.copy_from_host(f32_slice_as_bytes(pam_levels))?;
+        d_pam_levels.copy_from_host(pam_levels)?;
 
         Ok(Self {
             d_rx_i,
@@ -578,6 +502,7 @@ impl GpuGrayQamDemapper {
             m_half,
             is_bpsk,
             max_batch,
+            device_id,
         })
     }
 
@@ -640,15 +565,13 @@ impl GpuGrayQamDemapper {
     ///
     /// O(`max_batch * m`) pinned host memory.
     pub fn new_stream_scratch(&self) -> Result<DemapStreamScratch, HipError> {
-        let f32_size = std::mem::size_of::<f32>();
-        // Device 0: matches `DecoderDeviceBuffer`'s single-device contract.
         Ok(DemapStreamScratch {
-            rx_i: host::PinnedHostBuffer::new(self.max_batch * f32_size, 0)?,
-            rx_q: host::PinnedHostBuffer::new(self.max_batch * f32_size, 0)?,
-            gain_i: host::PinnedHostBuffer::new(self.max_batch * f32_size, 0)?,
-            gain_q: host::PinnedHostBuffer::new(self.max_batch * f32_size, 0)?,
-            noise_var: host::PinnedHostBuffer::new(self.max_batch * f32_size, 0)?,
-            out_llrs: host::PinnedHostBuffer::new(self.max_batch * self.m as usize * f32_size, 0)?,
+            rx_i: PinnedHostBuffer::new(self.max_batch, self.device_id)?,
+            rx_q: PinnedHostBuffer::new(self.max_batch, self.device_id)?,
+            gain_i: PinnedHostBuffer::new(self.max_batch, self.device_id)?,
+            gain_q: PinnedHostBuffer::new(self.max_batch, self.device_id)?,
+            noise_var: PinnedHostBuffer::new(self.max_batch, self.device_id)?,
+            out_llrs: PinnedHostBuffer::new(self.max_batch * self.m as usize, self.device_id)?,
             max_batch: self.max_batch,
             m: self.m,
         })
@@ -677,7 +600,7 @@ impl GpuGrayQamDemapper {
         gain_i: Option<&[f32]>,
         gain_q: Option<&[f32]>,
         noise_var: &[f32],
-        stream: &host::HipStream,
+        stream: &HipStream,
         scratch: &mut DemapStreamScratch,
     ) -> Result<Vec<f32>, HipError> {
         self.demap_inner(
@@ -693,7 +616,7 @@ impl GpuGrayQamDemapper {
     fn operands<'a>(
         &'a self,
         scratch: Option<&'a DemapStreamScratch>,
-    ) -> impl Iterator<Item = Option<&'a crate::host::alloc::Owner>> + Clone {
+    ) -> impl Iterator<Item = Option<&'a host::alloc::Owner>> + Clone {
         [
             self.d_rx_i.owner(),
             self.d_rx_q.owner(),
@@ -716,21 +639,21 @@ impl GpuGrayQamDemapper {
         gain_i: Option<&[f32]>,
         gain_q: Option<&[f32]>,
         noise_var: &[f32],
-        io: Option<(&host::HipStream, &mut DemapStreamScratch)>,
+        io: Option<(&HipStream, &mut DemapStreamScratch)>,
     ) -> Result<Vec<f32>, HipError> {
         // Split the optional stream context once: `stream` is a copied shared
         // borrow (used for the launch handle and synchronize), `staging` keeps
         // the unique borrow over the pinned buffers.
-        let (stream, mut staging): (Option<&host::HipStream>, Option<&mut DemapStreamScratch>) =
-            match io {
-                Some((s, sc)) => (Some(s), Some(sc)),
-                None => (None, None),
-            };
+        let (stream, mut staging): (Option<&HipStream>, Option<&mut DemapStreamScratch>) = match io
+        {
+            Some((s, sc)) => (Some(s), Some(sc)),
+            None => (None, None),
+        };
         let default;
         let target = match stream {
             Some(stream) => host::completion::CompletionTarget::Explicit(stream),
             None => {
-                default = crate::host::DefaultStream::select(0)?;
+                default = host::DefaultStream::select(self.device_id)?;
                 default.target()
             }
         };
@@ -750,7 +673,7 @@ impl GpuGrayQamDemapper {
                 scratch.m, self.m
             );
         }
-        let stream_raw: *mut c_void = stream.map_or(ptr::null_mut(), host::HipStream::as_raw);
+        let stream_raw: *mut c_void = stream.map_or(ptr::null_mut(), HipStream::as_raw);
 
         let num_symbols = rx_i.len();
         assert_eq!(
@@ -800,7 +723,6 @@ impl GpuGrayQamDemapper {
             return Ok(Vec::new());
         }
 
-        let payload_bytes = std::mem::size_of_val(rx_i);
         let out_len = num_symbols * self.m as usize;
         let mut out = vec![0.0f32; out_len];
         // The stream owns every kernel operand and copy endpoint. Input staging
@@ -808,57 +730,28 @@ impl GpuGrayQamDemapper {
         submission.register(self.operands(staging.as_deref()));
         pending = target.completion();
         let enqueued = (|| -> Result<(), HipError> {
-            match (stream, staging.as_deref_mut()) {
-                (Some(stream), Some(scratch)) => {
-                    scratch.rx_i.as_mut_slice()[..payload_bytes]
-                        .copy_from_slice(f32_slice_as_bytes(rx_i));
-                    // SAFETY: the stream path's async-copy contract above.
-                    unsafe { self.d_rx_i.copy_from_pinned_async(&scratch.rx_i, stream) }?;
-                    scratch.rx_q.as_mut_slice()[..payload_bytes]
-                        .copy_from_slice(f32_slice_as_bytes(rx_q));
-                    // SAFETY: the stream path's async-copy contract above.
-                    unsafe { self.d_rx_q.copy_from_pinned_async(&scratch.rx_q, stream) }?;
-                    scratch.noise_var.as_mut_slice()[..payload_bytes]
-                        .copy_from_slice(f32_slice_as_bytes(noise_var));
-                    // SAFETY: the stream path's async-copy contract above.
-                    unsafe {
-                        self.d_noise_var
-                            .copy_from_pinned_async(&scratch.noise_var, stream)
-                    }?;
+            let upload = |device: &DeviceBuffer<f32>,
+                          staged: Option<&mut PinnedHostBuffer<f32>>,
+                          payload: &[f32]| match (stream, staged) {
+                (Some(stream), Some(staged)) => {
+                    staged.as_mut_slice()[..payload.len()].copy_from_slice(payload);
+                    // SAFETY: the stream owns both endpoints, and each staging
+                    // buffer is written once per call, before its copy.
+                    unsafe { device.copy_from_pinned_async(staged, stream) }
                 }
-                _ => {
-                    self.d_rx_i.copy_from_host(f32_slice_as_bytes(rx_i))?;
-                    self.d_rx_q.copy_from_host(f32_slice_as_bytes(rx_q))?;
-                    self.d_noise_var
-                        .copy_from_host(f32_slice_as_bytes(noise_var))?;
-                }
-            }
-
-            if gains_present {
-                let gi = gain_i.expect("gains_present invariant");
-                let gq = gain_q.expect("gains_present invariant");
-                match (stream, staging.as_deref_mut()) {
-                    (Some(stream), Some(scratch)) => {
-                        scratch.gain_i.as_mut_slice()[..payload_bytes]
-                            .copy_from_slice(f32_slice_as_bytes(gi));
-                        // SAFETY: the stream path's async-copy contract above.
-                        unsafe {
-                            self.d_gain_i
-                                .copy_from_pinned_async(&scratch.gain_i, stream)
-                        }?;
-                        scratch.gain_q.as_mut_slice()[..payload_bytes]
-                            .copy_from_slice(f32_slice_as_bytes(gq));
-                        // SAFETY: the stream path's async-copy contract above.
-                        unsafe {
-                            self.d_gain_q
-                                .copy_from_pinned_async(&scratch.gain_q, stream)
-                        }?;
-                    }
-                    _ => {
-                        self.d_gain_i.copy_from_host(f32_slice_as_bytes(gi))?;
-                        self.d_gain_q.copy_from_host(f32_slice_as_bytes(gq))?;
-                    }
-                }
+                _ => device.copy_from_host(payload),
+            };
+            let mut staged = staging.as_deref_mut();
+            upload(&self.d_rx_i, staged.as_mut().map(|s| &mut s.rx_i), rx_i)?;
+            upload(&self.d_rx_q, staged.as_mut().map(|s| &mut s.rx_q), rx_q)?;
+            upload(
+                &self.d_noise_var,
+                staged.as_mut().map(|s| &mut s.noise_var),
+                noise_var,
+            )?;
+            if let (Some(gi), Some(gq)) = (gain_i, gain_q) {
+                upload(&self.d_gain_i, staged.as_mut().map(|s| &mut s.gain_i), gi)?;
+                upload(&self.d_gain_q, staged.as_mut().map(|s| &mut s.gain_q), gq)?;
             }
 
             // SAFETY: all device pointers originate from `DeviceBuffer::new`
@@ -914,7 +807,8 @@ impl GpuGrayQamDemapper {
 
             match (stream, staging.as_deref_mut()) {
                 (Some(stream), Some(scratch)) => {
-                    // SAFETY: the stream path's async-copy contract above.
+                    // SAFETY: the stream owns both endpoints; the host reads the
+                    // staging after the guard's wait.
                     unsafe {
                         self.d_out_llrs
                             .copy_to_pinned_async(&mut scratch.out_llrs, stream)
@@ -926,12 +820,9 @@ impl GpuGrayQamDemapper {
         drop(submission);
         pending.finish(enqueued)?;
         if let Some(scratch) = staging {
-            let out_bytes = out_len * std::mem::size_of::<f32>();
-            f32_slice_as_bytes_mut(&mut out)
-                .copy_from_slice(&scratch.out_llrs.as_slice()[..out_bytes]);
+            out.copy_from_slice(&scratch.out_llrs.as_slice()[..out_len]);
         } else {
-            self.d_out_llrs
-                .copy_to_host(f32_slice_as_bytes_mut(&mut out))?;
+            self.d_out_llrs.copy_to_host(&mut out)?;
         }
         Ok(out)
     }
@@ -951,7 +842,7 @@ mod tests {
     #[test]
     fn default_bcjr_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch("launch_bcjr_batch", 4, 0, || {
-            GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1)?.decode_batch(&[vec![2.0; 7]])
+            GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1, 0)?.decode_batch(&[vec![2.0; 7]])
         });
     }
 
@@ -980,14 +871,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: gfx1030 device required"]
     fn test_gpu_bcjr_hamming74_noiseless() {
-        if crate::host::device_mem_info().is_err() {
-            eprintln!("skipping test_gpu_bcjr_hamming74_noiseless: no usable GPU (device_mem_info failed)");
-            return;
-        }
         let h_cols = hamming74_h_cols();
-        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8).unwrap();
+        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, 0).unwrap();
 
         // All-zero codeword, high-confidence LLRs
         let input = vec![5.0f32; 7];
@@ -1014,16 +900,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: gfx1030 device required"]
     fn test_gpu_bcjr_batch_multiple() {
-        if crate::host::device_mem_info().is_err() {
-            eprintln!(
-                "skipping test_gpu_bcjr_batch_multiple: no usable GPU (device_mem_info failed)"
-            );
-            return;
-        }
         let h_cols = hamming74_h_cols();
-        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8).unwrap();
+        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, 0).unwrap();
 
         let inputs = vec![
             vec![5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0],
@@ -1040,14 +919,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: gfx1030 device required"]
     fn test_gpu_bcjr_empty_batch() {
-        if crate::host::device_mem_info().is_err() {
-            eprintln!("skipping test_gpu_bcjr_empty_batch: no usable GPU (device_mem_info failed)");
-            return;
-        }
         let h_cols = hamming74_h_cols();
-        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8).unwrap();
+        let gpu = GpuBcjrBatch::new(&h_cols, 7, 4, 8, 0).unwrap();
 
         let (app, ext) = gpu.decode_batch(&[]).unwrap();
         assert!(app.is_empty());
@@ -1056,19 +930,8 @@ mod tests {
 
     #[cfg(feature = "hip")]
     #[test]
-    #[ignore = "slow: gfx1030 device required"]
     fn test_demap_on_stream_matches_default_stream() {
-        if crate::host::device_mem_info().is_err() {
-            eprintln!("skipping test_demap_on_stream_matches_default_stream: no usable GPU (device_mem_info failed)");
-            return;
-        }
-        use crate::host::HipStream;
-
-        let pam_levels: Vec<f32> = vec![-3.0, -1.0, 1.0, 3.0]
-            .into_iter()
-            .map(|v| v / (10.0f32).sqrt())
-            .collect();
-        let demapper = GpuGrayQamDemapper::new(&pam_levels, 4, false, 64).unwrap();
+        let demapper = qam16_demapper();
         let n = 32usize;
         let rx_i: Vec<f32> = (0..n).map(|k| 0.11 * k as f32 - 1.5).collect();
         let rx_q: Vec<f32> = (0..n).map(|k| 1.3 - 0.07 * k as f32).collect();
@@ -1102,7 +965,7 @@ mod tests {
             .iter()
             .map(|v| v / 10.0f32.sqrt())
             .collect();
-        GpuGrayQamDemapper::new(&pam_levels, 4, false, 64).expect("build demapper")
+        GpuGrayQamDemapper::new(&pam_levels, 4, false, 64, 0).expect("build demapper")
     }
 
     #[cfg(feature = "hip")]
@@ -1159,7 +1022,7 @@ mod tests {
         assert_eq!(reuse, Err(seam::injected_failure()));
 
         let fresh_stream = host::HipStream::new().unwrap();
-        let other = GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1).unwrap();
+        let other = GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1, 0).unwrap();
         assert_eq!(
             other.demap_batch_on_stream(&rx, &rx, None, None, &nv, &fresh_stream, &mut scratch),
             Err(seam::injected_failure())
