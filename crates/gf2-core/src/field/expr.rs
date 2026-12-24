@@ -476,6 +476,40 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
     RecordObservations::gemm_tiles(GemmTileSite::ExprGemmWithBeta, row_tile, col_tile);
 }
 
+/// Writes `Aᵀ · B` tile by tile while the kernel compares the handles it reads,
+/// which spares a scan of the operands. Unless all entries have one field,
+/// policy and scalar request, `out` is unspecified and the error holds `Aᵀ` and
+/// `Bᵀ` with their entries unchanged, if they were built.
+fn one_policy_transposed_product<F: FiniteField>(
+    a: &FieldMatrix<F>,
+    b: &FieldMatrix<F>,
+    site: GemmTileSite,
+    out: &mut FieldMatrix<F>,
+) -> Result<(), Option<[FieldMatrix<F>; 2]>> {
+    if !a.as_data_slice()[0].product_resolves_policy() {
+        return Err(None);
+    }
+    let ((k, m), n) = (a.shape(), b.cols());
+    let (a_t, b_t) = (a.transpose(), b.transpose());
+    let (row_tile, col_tile) = gemm_tiles::<F>(m, k, n);
+    let (a, b) = (a_t.as_data_slice(), b_t.as_data_slice());
+    let out = out.as_data_mut_slice();
+    for cell in out.iter_mut().filter(|cell| !a[0].shares_handle(cell)) {
+        *cell = a[0].zero_like();
+    }
+    let matched = (0..m).step_by(row_tile).all(|i| {
+        (0..n).step_by(col_tile).all(|j| {
+            let cells = (i..(i + row_tile).min(m), j..(j + col_tile).min(n));
+            F::try_one_policy_products(a, b, k, cells, out)
+        })
+    });
+    if !matched {
+        return Err(Some([a_t, b_t]));
+    }
+    RecordObservations::gemm_tiles(site, row_tile, col_tile);
+    Ok(())
+}
+
 /// Transpose both operands once so each dot product uses contiguous rows.
 fn gemm_trans_a_concrete<F: FiniteField, LC: MatrixLike<F>>(
     alpha: Option<F>,
@@ -514,9 +548,17 @@ fn gemm_trans_a_concrete<F: FiniteField, LC: MatrixLike<F>>(
         }
         return;
     }
+    // Only runtime fields enter, which keeps the loops below as compact as
+    // they are without this route.
+    let mut transposes = None;
+    if F::zero_hint().is_none() && alpha.is_none() && addend.is_none() {
+        match one_policy_transposed_product(a, b, site, out) {
+            Ok(()) => return,
+            Err(built) => transposes = built,
+        }
+    }
     let witness = product_witness(alpha.as_ref(), a, b, addend, order);
-    let mut a_t = a.transpose();
-    let mut b_t = b.transpose();
+    let [mut a_t, mut b_t] = transposes.unwrap_or_else(|| [a.transpose(), b.transpose()]);
     let alpha = if let Some(w) = &witness {
         rebind_all(a_t.as_data_mut_slice(), w);
         rebind_all(b_t.as_data_mut_slice(), w);

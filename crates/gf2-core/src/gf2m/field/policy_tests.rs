@@ -1712,3 +1712,59 @@ fn foreign_entry_in_the_last_row_fails_sparse_products() {
         }
     }
 }
+
+/// One entry under another policy or of another field decides a transposed
+/// product from every position of either operand. No such product reads a table.
+#[test]
+fn an_entry_at_any_position_decides_a_transposed_product() {
+    for (degree, modulus, second) in PRODUCT_FIELDS {
+        for policy in [Ordinary, Prepare, Prohibit] {
+            let field = Gf2mField::new(degree, modulus).with_resources(policy);
+            let equal = Gf2mField::new(degree, modulus).with_resources(policy);
+            let foreign = Gf2mField::new(degree, second);
+            for n in [1, 2, 5] {
+                let [a, b] = [1, 2].map(|salt| square(n, salt, &field, None));
+                let mut expected = FieldMatrix::new(n, n, field.zero());
+                for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+                    let terms = (0..n).map(|k| a.get(k, i) * b.get(k, j));
+                    expected.set(i, j, terms.fold(field.zero(), |sum, x| sum + x));
+                }
+                for (operand, place) in (0..2 * n * n).map(|i| (i / (n * n), i % (n * n))) {
+                    let at = format!("{modulus:#x} {policy:?} {n} {operand} {place}");
+                    let operands = |other: &Gf2mField| {
+                        let plant = |i| (i == operand).then_some((place, other));
+                        (
+                            square(n, 1, &field, plant(0)),
+                            square(n, 2, &field, plant(1)),
+                        )
+                    };
+                    // The destination starts under the handle of a foreign field.
+                    let run = |other: &Gf2mField| {
+                        let (a, b) = operands(other);
+                        let mut out = FieldMatrix::new(n, n, foreign.one());
+                        let ((), used) = observed(|| (a.t() * &b).evaluate_into(&mut out));
+                        (out, used.0)
+                    };
+                    let (got, _) = run(&equal);
+                    assert_eq!(got, expected, "{at}: equal field");
+                    let kept = |v: &Gf2mElement| same(v, &field.zero()) || same(v, &equal.zero());
+                    assert!(got.as_data_slice().iter().all(kept), "{at}: equal field");
+                    for other in [Ordinary, Prepare, Prohibit] {
+                        let at = format!("{at}: {other:?}");
+                        let (got, tables) = run(&equal.clone().with_resources(other));
+                        assert_eq!(got, expected, "{at}");
+                        assert_eq!(tables, Default::default(), "{at}");
+                        let policy = policy.meet(other);
+                        let resolved = |v: &Gf2mElement| v.resource_policy() == policy;
+                        assert!(got.as_data_slice().iter().all(resolved), "{at}");
+                        let foreign = foreign.clone().with_resources(other);
+                        let error = catch_unwind(AssertUnwindSafe(|| run(&foreign))).unwrap_err();
+                        let text = error.downcast_ref::<&str>().copied();
+                        let product = "Cannot multiply elements from different fields";
+                        assert_eq!(text, Some(product), "{at}: foreign");
+                    }
+                }
+            }
+        }
+    }
+}
