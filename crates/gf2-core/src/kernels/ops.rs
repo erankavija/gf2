@@ -5,6 +5,8 @@
 //! when a profile sets it.
 //! Byte XOR shares the dispatch of [`Gf2mField::gf256_axpy`](crate::gf2m::Gf2mField::gf256_axpy).
 
+use crate::kernels::backend::{structural_fns, BIT_OP_VECTOR_WORDS, NOT_MIN_WORDS};
+
 /// The kernel-bundle entry `simd` picks from the SIMD threshold of the
 /// `resolve_*` functions when the bundle is detected, otherwise `scalar`. The
 /// threshold is the installed `bit_backend.simd_min_words`, or the detected
@@ -159,12 +161,9 @@ pub fn xor_inplace(dst: &mut [u64], src: &[u64]) {
 
 /// The single-call path does not resolve or freeze process tuning.
 #[inline]
-pub(crate) fn structural_xor(_word_len: usize) -> XorInplaceFn {
-    #[cfg(feature = "simd")]
-    if _word_len >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
-        if let Some(fns) = crate::simd::maybe_simd() {
-            return fns.xor_fn;
-        }
+pub(crate) fn structural_xor(word_len: usize) -> XorInplaceFn {
+    if let Some(fns) = structural_fns(word_len, BIT_OP_VECTOR_WORDS) {
+        return fns.xor_fn;
     }
     scalar_xor_inplace
 }
@@ -202,11 +201,8 @@ pub fn and_inplace(dst: &mut [u64], src: &[u64]) {
 
     use crate::kernels::Backend;
 
-    #[cfg(feature = "simd")]
-    if dst.len() >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
-        if let Some(fns) = crate::simd::maybe_simd() {
-            return (fns.and_fn)(dst, src);
-        }
+    if let Some(fns) = structural_fns(dst.len(), BIT_OP_VECTOR_WORDS) {
+        return (fns.and_fn)(dst, src);
     }
     crate::kernels::scalar::SCALAR_BACKEND.and(dst, src);
 }
@@ -226,11 +222,8 @@ pub fn or_inplace(dst: &mut [u64], src: &[u64]) {
 
     use crate::kernels::Backend;
 
-    #[cfg(feature = "simd")]
-    if dst.len() >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
-        if let Some(fns) = crate::simd::maybe_simd() {
-            return (fns.or_fn)(dst, src);
-        }
+    if let Some(fns) = structural_fns(dst.len(), BIT_OP_VECTOR_WORDS) {
+        return (fns.or_fn)(dst, src);
     }
     crate::kernels::scalar::SCALAR_BACKEND.or(dst, src);
 }
@@ -242,11 +235,8 @@ pub fn or_inplace(dst: &mut [u64], src: &[u64]) {
 pub fn not_inplace(buf: &mut [u64]) {
     use crate::kernels::Backend;
 
-    #[cfg(feature = "simd")]
-    if buf.len() >= crate::kernels::backend::NOT_MIN_WORDS {
-        if let Some(fns) = crate::simd::maybe_simd() {
-            return (fns.not_fn)(buf);
-        }
+    if let Some(fns) = structural_fns(buf.len(), NOT_MIN_WORDS) {
+        return (fns.not_fn)(buf);
     }
     crate::kernels::scalar::SCALAR_BACKEND.not(buf);
 }
@@ -337,11 +327,8 @@ pub fn resolve_and_popcount(word_len: usize) -> AndPopcountFn {
 pub fn popcount(buf: &[u64]) -> u64 {
     use crate::kernels::Backend;
 
-    #[cfg(feature = "simd")]
-    if buf.len() >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
-        if let Some(fns) = crate::simd::maybe_simd() {
-            return (fns.popcnt_fn)(buf);
-        }
+    if let Some(fns) = structural_fns(buf.len(), BIT_OP_VECTOR_WORDS) {
+        return (fns.popcnt_fn)(buf);
     }
     crate::kernels::scalar::SCALAR_BACKEND.popcount(buf)
 }
@@ -349,11 +336,8 @@ pub fn popcount(buf: &[u64]) -> u64 {
 /// Counts the set bits of `lhs & rhs` over the shorter slice.
 #[inline]
 pub fn and_popcount(lhs: &[u64], rhs: &[u64]) -> u64 {
-    #[cfg(feature = "simd")]
-    if lhs.len().min(rhs.len()) >= crate::kernels::backend::BIT_OP_VECTOR_WORDS {
-        if let Some(fns) = crate::simd::maybe_simd() {
-            return (fns.and_popcnt_fn)(lhs, rhs);
-        }
+    if let Some(fns) = structural_fns(lhs.len().min(rhs.len()), BIT_OP_VECTOR_WORDS) {
+        return (fns.and_popcnt_fn)(lhs, rhs);
     }
     scalar_and_popcount(lhs, rhs)
 }
@@ -524,10 +508,7 @@ mod tests {
         fn thresholds() -> (usize, usize) {
             #[cfg(feature = "simd")]
             if crate::simd::maybe_simd().is_some() {
-                return (
-                    crate::kernels::backend::BIT_OP_VECTOR_WORDS,
-                    crate::kernels::backend::NOT_MIN_WORDS,
-                );
+                return (BIT_OP_VECTOR_WORDS, NOT_MIN_WORDS);
             }
             (4, 8)
         }
