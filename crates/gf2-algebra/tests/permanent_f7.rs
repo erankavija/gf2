@@ -5,25 +5,18 @@
 
 #![cfg(all(feature = "hip", feature = "f7"))]
 
-#[path = "common/mod.rs"]
-mod common;
-
-use common::xorshift64;
 use gf2_algebra::packed::packed7::MUL_LUT;
 use gf2_algebra::packed::Packed7Matrix;
 use gf2_algebra::permanent::bipedal7::permanent_bipedal7_singleword;
+use gf2_algebra::testutil::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
+use gf2_core::rng::Lcg;
 use gf2_kernels_hip::host::{synchronize_device, DeviceBuffer};
 use gf2_kernels_hip::permanent::{
     compute_lut_checksum_gpu, init_permanent_gf7_from_slices, permanent_gf7_batch_dispatch,
 };
 
-fn rand_fp7(state: &mut u64) -> u8 {
-    // 2^64 mod 7 = 2, so the modulo bias is negligible.
-    (xorshift64(state) % 7) as u8
-}
-
-/// Compares `m_count` random n×n GF(7) matrices, drawn from xorshift64 state
+/// Compares `m_count` random n×n GF(7) matrices, drawn from the stream of
 /// `seed`, between the GPU batch kernel and `permanent_bipedal7_singleword`.
 fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
     assert!(
@@ -34,11 +27,11 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
 
     let mat_bytes = n * n; // bytes per matrix (one u8 per GF(7) element)
 
-    let mut rng = seed;
-    let mut host_matrices: Vec<u8> = Vec::with_capacity(m_count * mat_bytes);
-    for _ in 0..(m_count * n * n) {
-        host_matrices.push(rand_fp7(&mut rng));
-    }
+    let mut rng = Lcg::new(seed);
+    let host_matrices: Vec<u8> = (0..m_count)
+        .flat_map(|_| random_matrix_with_rng::<7>(&mut rng, n))
+        .map(|v| v.value() as u8)
+        .collect();
 
     let cpu_results: Vec<u64> = (0..m_count)
         .map(|i| {

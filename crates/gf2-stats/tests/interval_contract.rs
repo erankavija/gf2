@@ -1,4 +1,6 @@
 use gf2_stats::intervals::{clopper_pearson_interval, wilson_interval, Z_95};
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 
 const LEVEL_95: f64 = 0.95;
 const ENDPOINT_TOLERANCE: f64 = 3e-12;
@@ -119,23 +121,6 @@ fn clopper_pearson_is_well_formed_at_large_counts() {
     assert!(0.0 <= lower && lower <= upper && upper <= 1.0);
 }
 
-#[derive(Clone, Copy)]
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        value ^ (value >> 31)
-    }
-
-    fn unit_f64(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 * (1.0 / 9_007_199_254_740_992.0)
-    }
-}
-
 #[test]
 fn clopper_pearson_empirically_covers_small_probability_regime() {
     // A fixed seed makes this a repeatable simulation.  At N = 20 and p =
@@ -148,10 +133,12 @@ fn clopper_pearson_empirically_covers_small_probability_regime() {
     let intervals: Vec<_> = (0..=TRIALS)
         .map(|successes| clopper_pearson_interval(successes, TRIALS, LEVEL_95))
         .collect();
-    let mut rng = SplitMix64(0xD1B6_A182_95C0_0001);
+    let mut rng = StdRng::seed_from_u64(0xD1B6_A182_95C0_0001);
     let mut covered = 0;
     for _ in 0..REPLICATES {
-        let successes = (0..TRIALS).filter(|_| rng.unit_f64() < PROBABILITY).count() as u64;
+        let successes = (0..TRIALS)
+            .filter(|_| rng.gen::<f64>() < PROBABILITY)
+            .count() as u64;
         let (lower, upper) = intervals[successes as usize];
         covered += u64::from(lower <= PROBABILITY && PROBABILITY <= upper);
     }

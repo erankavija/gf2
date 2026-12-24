@@ -3,21 +3,14 @@
 
 #![cfg(feature = "hip")]
 
-#[path = "common/mod.rs"]
-mod common;
-
-use common::xorshift64;
 use gf2_algebra::packed::Bipedal3Matrix;
 use gf2_algebra::permanent::permanent_bipedal3_singleword;
+use gf2_algebra::testutil::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
+use gf2_core::rng::Lcg;
 use gf2_kernels_hip::permanent::permanent_gf3_batch_dispatch;
 
-fn rand_fp3(state: &mut u64) -> u8 {
-    // 2^64 mod 3 = 1, so the modulo bias is negligible.
-    (xorshift64(state) % 3) as u8
-}
-
-/// Compares `m_count` random n×n GF(3) matrices, drawn from xorshift64 state
+/// Compares `m_count` random n×n GF(3) matrices, drawn from the stream of
 /// `seed`, between the GPU batch kernel and `permanent_bipedal3_singleword`.
 fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
     assert!((1..=63).contains(&n), "n must be in 1..=63");
@@ -25,11 +18,11 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
 
     let mat_bytes = n * n; // bytes per matrix (one u8 per GF(3) element)
 
-    let mut rng = seed;
-    let mut host_matrices: Vec<u8> = Vec::with_capacity(m_count * mat_bytes);
-    for _ in 0..(m_count * n * n) {
-        host_matrices.push(rand_fp3(&mut rng));
-    }
+    let mut rng = Lcg::new(seed);
+    let host_matrices: Vec<u8> = (0..m_count)
+        .flat_map(|_| random_matrix_with_rng::<3>(&mut rng, n))
+        .map(|v| v.value() as u8)
+        .collect();
 
     let cpu_results: Vec<u64> = (0..m_count)
         .map(|i| {
@@ -58,23 +51,20 @@ fn run_block_diagonal_identity_check(m_count: usize, seed: u64) {
     const N: usize = 2 * BLOCK_N;
     assert!(m_count >= 1, "m_count must be >= 1");
 
-    let mut rng = seed;
+    let mut rng = Lcg::new(seed);
     let mut host_matrices = Vec::with_capacity(m_count * N * N);
     let mut cpu_results = Vec::with_capacity(m_count);
 
     for _ in 0..m_count {
         let mut matrix = vec![0u8; N * N];
-        let mut block_a = Vec::with_capacity(BLOCK_N * BLOCK_N);
-        let mut block_b = Vec::with_capacity(BLOCK_N * BLOCK_N);
+        let block_a = random_matrix_with_rng::<3>(&mut rng, BLOCK_N);
+        let block_b = random_matrix_with_rng::<3>(&mut rng, BLOCK_N);
 
         for row in 0..BLOCK_N {
             for col in 0..BLOCK_N {
-                let a = rand_fp3(&mut rng);
-                let b = rand_fp3(&mut rng);
-                block_a.push(Fp::<3>::new(a as u64));
-                block_b.push(Fp::<3>::new(b as u64));
-                matrix[row * N + col] = a;
-                matrix[(row + BLOCK_N) * N + col + BLOCK_N] = b;
+                matrix[row * N + col] = block_a[row * BLOCK_N + col].value() as u8;
+                matrix[(row + BLOCK_N) * N + col + BLOCK_N] =
+                    block_b[row * BLOCK_N + col].value() as u8;
             }
         }
 

@@ -3,21 +3,14 @@
 
 #![cfg(all(feature = "hip", feature = "f5"))]
 
-#[path = "common/mod.rs"]
-mod common;
-
-use common::xorshift64;
 use gf2_algebra::packed::packed5::Packed5Matrix;
 use gf2_algebra::permanent::bipedal5::permanent_bipedal5_singleword;
+use gf2_algebra::testutil::random_matrix_with_rng;
 use gf2_core::gfp::Fp;
+use gf2_core::rng::Lcg;
 use gf2_kernels_hip::permanent::permanent_gf5_batch_dispatch;
 
-fn rand_fp5(state: &mut u64) -> u8 {
-    // 2^64 mod 5 = 1, so the modulo bias is negligible.
-    (xorshift64(state) % 5) as u8
-}
-
-/// Compares `m_count` random n×n GF(5) matrices, drawn from xorshift64 state
+/// Compares `m_count` random n×n GF(5) matrices, drawn from the stream of
 /// `seed`, between the GPU batch kernel and `permanent_bipedal5_singleword`.
 fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
     assert!((1..=63).contains(&n), "n must be in 1..=63");
@@ -25,11 +18,11 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
 
     let mat_bytes = n * n; // bytes per matrix (one u8 per GF(5) element)
 
-    let mut rng = seed;
-    let mut host_matrices: Vec<u8> = Vec::with_capacity(m_count * mat_bytes);
-    for _ in 0..(m_count * n * n) {
-        host_matrices.push(rand_fp5(&mut rng));
-    }
+    let mut rng = Lcg::new(seed);
+    let host_matrices: Vec<u8> = (0..m_count)
+        .flat_map(|_| random_matrix_with_rng::<5>(&mut rng, n))
+        .map(|v| v.value() as u8)
+        .collect();
 
     let cpu_results: Vec<u64> = (0..m_count)
         .map(|i| {

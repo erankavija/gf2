@@ -2126,15 +2126,8 @@ mod matrix_tests {
             seed in 0u64..u64::MAX,
         ) {
             let n = rows * cols;
-            let data: Vec<Fp<3>> = (0..n)
-                .map(|k| {
-                    let h = seed.wrapping_mul(6364136223846793005)
-                        .wrapping_add(k as u64)
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    Fp::<3>::new(h % 3)
-                })
-                .collect();
+            let mut rng = gf2_core::rng::Lcg::new(seed);
+            let data: Vec<Fp<3>> = (0..n).map(|_| Fp::<3>::new(rng.next_u64() % 3)).collect();
             let m = Bipedal3Matrix::from_row_major(&data, rows, cols);
             let tt = m.transpose().transpose();
             prop_assert_eq!(m, tt, "transpose roundtrip failed for {}x{}", rows, cols);
