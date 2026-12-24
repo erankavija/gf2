@@ -1259,7 +1259,7 @@ struct LayoutWord<'w, 'p> {
 
 impl InternalWord for LayoutWord<'_, '_> {
     fn internal_top(&self) -> Option<usize> {
-        let first = self.word.find_first_set()?;
+        let first = self.word.find_first_one()?;
         let last = self.word.find_last_set()?;
         Some(self.plan.internal_upper_bound(first, last))
     }

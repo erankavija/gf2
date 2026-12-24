@@ -87,7 +87,6 @@ fn main() {
     let bv = BitVec::from_bytes_le(&[0b00010010]);
     println!("   BitVec: {:08b}", bv.to_bytes_le()[0]);
     println!("   find_first_one() = {:?}", bv.find_first_one());
-    println!("   find_first_set() = {:?}", bv.find_first_set());
 
     let bv = BitVec::from_bytes_le(&[0b11101101]);
     println!("   BitVec: {:08b}", bv.to_bytes_le()[0]);
