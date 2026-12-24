@@ -3,7 +3,7 @@
 # their own context, output and verdict. A stub reviewer stands in for the agent.
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/../../.." && pwd)
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 COUNT=8

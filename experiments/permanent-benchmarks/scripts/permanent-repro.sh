@@ -2,7 +2,7 @@
 # permanent-repro.sh
 #
 # One-command end-to-end reproduction driver for the gf2-algebra-permanent epic
-# benchmark artefact (JIT issue 7cd9afdb).
+# benchmark artefact.
 #
 # Reproduces target/benchmarks/gf2_algebra_permanent/ including:
 #   S1  — single-thread AVX2 speedup (Criterion bench s1_n36_speedup, n=24/28;
@@ -21,7 +21,7 @@
 #   provenance.json — (re)written with current commit + hardware fingerprint
 #
 # Sister script (separate sweep, do NOT call from here):
-#   scripts/perm-uniformity-repro.sh — uniformity sweep (JIT 8e4e19a0)
+#   scripts/perm-uniformity-repro.sh — uniformity sweep
 #
 # Usage:
 #   bash experiments/permanent-benchmarks/scripts/permanent-repro.sh
@@ -308,13 +308,13 @@ if not part_b:
 # --- Provenance header: reproduce s3_cross_cpu-2026-05-12.csv header, with
 #     the date and S1 source filename actually used substituted. ---
 header = [
-    "# S3 (jit:363556e6) cross-CPU portability sweep — AVX2-only scope",
+    "# S3 cross-CPU portability sweep — AVX2-only scope",
     f"# date: {date}",
     "# host: AMD Ryzen 9 5900X 12-Core Processor",
     "# arch: Zen 3",
     "# avx2: yes, avx512: no",
     "# seed_base: 0x363556e600000000",
-    "# scope: AVX2-only per amendment 2026-05-12 (AVX-512 row deferred to f8d230ef)",
+    "# scope: AVX2-only per amendment 2026-05-12 (AVX-512 row deferred to @/issue/f8d230ef)",
     f"# avx2_throughput_source: re-used from target/benchmarks/gf2_algebra_permanent/{s1_basename}",
     "#   (rows: permanent_bipedal3_simd at n=24/28/32/36, reformatted to impl=permanent_bipedal3_avx2)",
     "#   s1 seed_base: 0xc98ed60300000000",

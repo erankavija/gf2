@@ -365,9 +365,9 @@ thread, configuration and host. The tools make no new count, profile or timed
 reading on arms whose build record lacks a checked crate's features or states
 `test-support`. An existing log on such arms can be decided again from its
 recorded evidence; the timed results state `unrecorded` for the features or
-calling thread its header lacks, with a warning. The self-test runs by hand with
-`python3 dev/scripts/d37_test.py`. Check the release witnesses with `python3
-dev/scripts/d37_test.py --dense-release SOURCE [SOURCE]`. Supply a retained
+calling thread its header lacks, with a warning. The self-test is a
+`cargo-ci.sh --all` step. Check the release witnesses with `python3
+dev/scripts/d37.test.py --dense-release SOURCE [SOURCE]`. Supply a retained
 dense arm's alignment directory or the Cargo JSON log of a focused release
 build. The check digests the result of every kind of `fieldmatrix_dense` guard
 cell and fails if two sources differ. It tolerates wrong results only from the
@@ -378,6 +378,12 @@ The timed pass appends sample timestamps to the run log.
 
 A pass that starts on copied scripts before a tool change lands finishes on
 the copies. A pass that starts after the change lands uses the tracked tools.
+
+## Script self-tests
+
+The self-test of a script is `<script>.test.py` or `<script>.test.sh` beside the
+script. It has its own `cargo-ci.sh` step unless a Rust test runs it. Suites that a
+discovery runner collects from a directory are `test_*.py`.
 
 ## Cargo CI cache
 

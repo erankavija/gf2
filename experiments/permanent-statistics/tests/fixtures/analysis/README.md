@@ -1,6 +1,6 @@
 # Analysis fixtures
 
-Synthetic schema-3 datasets for `tests/test_permanent_zero_fraction_analysis.py`
+Synthetic schema-3 datasets for `scripts/permanent_zero_fraction_analysis.test.py`
 and `committed_analysis_fixtures_verify`. Run identity is placeholder: zero
 executable digest and source revision, host and toolchain `synthetic`, argv
 without output paths. Shard counts come from the seeded sampler run on the

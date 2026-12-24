@@ -71,9 +71,8 @@ OPERATION_ORDER = [
     "charpoly",
     "minpoly",
     "spmv",
-    # Sparse ops added by protocol Amendment 2 (2026-05-04, jit:a3412e15).
-    # Validator support is owned by 47698404, but presentation order is
-    # set here so the rendered tables put related ops next to each other.
+    # Sparse ops added by protocol Amendment 2.
+    # Presentation order puts related ops next to each other in the tables.
     "sparse-matmul",
     "sparse×dense",
     "sparse-elim",
@@ -255,18 +254,17 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
     whichever the canonical reference is for that field.
 
     Per-cell overrides are applied first when `operation` is supplied:
-    the (matmul, GF(2^32)) cell is promoted to NTL by issue
-    `b13799ac` (M4RIE caps at m ≤ 16). Calls without `operation`
+    the (matmul, GF(2^32)) cell is promoted to NTL
+    (M4RIE caps at m ≤ 16). Calls without `operation`
     keep the field-only routing for backwards compatibility — they
     do not trigger the per-cell override path.
 
-    Per-cell routing decisions for charpoly + minpoly (issue c3e79272):
+    Per-cell routing decisions for charpoly + minpoly:
 
     * charpoly × GF(p): canonical = fflas-ffpack. fflas-ffpack
       promotes charpoly via FFPACK::CharPoly with the n^3 normalizer,
       measured across the configured primes at n ∈ {64, 256}. LinBox + FLINT + NTL rows
-      exist as secondary-reference cross-checks (issues 79388011,
-      73ab8eef) — they merge into the reference CSV stream but
+      exist as secondary-reference cross-checks — they merge into the reference CSV stream but
       analyze.py renders only the fflas-ffpack column to keep the
       side-by-side narrow.
 
@@ -277,13 +275,13 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
     A future per-cell override (e.g. designating LinBox as canonical
     for a specific charpoly cell where it is materially faster than
     fflas-ffpack) is not made here; that designation is owned by the
-    SOTA target-matrix story (4c0d0202).
+    SOTA target-matrix story (@/issue/4c0d0202).
     """
     # Per-cell overrides — only applied when the caller supplied an
     # operation. Each entry corresponds to a single promoted
     # (operation, field) cell from a JIT issue's evidence doc.
     if operation == "matmul" and field_value == "GF(2^32)":
-        # Promoted 2026-05-04 (jit:b13799ac). M4RIE caps at m ≤ 16, so
+        # M4RIE caps at m ≤ 16, so
         # the (matmul, GF(2^32)) cell cannot share the GF(2^m)
         # reference and is routed to NTL `mat_GF2E` instead.
         # Other GF(2^32) operations (invert, solve, charpoly, …) fall
@@ -291,13 +289,12 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
         # promoted reference yet.
         return "ntl"
     if operation == "sparse-matmul":
-        # Per jit:a3412e15 § 4: no public sparse × sparse matmul exists
+        # Per @/issue/a3412e15 § 4: no public sparse × sparse matmul exists
         # in fflas-ffpack, LinBox, M4RI/M4RIE, NTL, or FLINT. gf2-core's
-        # SpBitMatrix::matmul (jit:2403c054) and SparseFieldMatrix::matmul
-        # (jit:eb57f944) are the canonical references for every field.
+        # SpBitMatrix::matmul and SparseFieldMatrix::matmul are the canonical references for every field.
         return "gf2"
     if operation == "spmv" and FIELD_FAMILY.get(field_value) == "gf2m":
-        # Per jit:a3412e15 § 4: fflas-ffpack / LinBox sparse over GF(2^m)
+        # Per @/issue/a3412e15 § 4: fflas-ffpack / LinBox sparse over GF(2^m)
         # ride GivaroExtension polynomial multiplication and are not
         # performance-comparable to gf2-core's PCLMULQDQ-backed
         # Gf2mWide. M4RIE has no public sparse type. gf2-core's
@@ -305,13 +302,13 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
         # reference.
         return "gf2"
     if operation == "sparse×dense":
-        # Per jit:a3412e15 § 4: GF(p) routes to fflas-ffpack `fspmm`
+        # Per @/issue/a3412e15 § 4: GF(p) routes to fflas-ffpack `fspmm`
         # (canonical). GF(2^m) cells fall back to gf2-core's
         # SparseFieldMatrix::matmat (no comparable external path —
-        # GivaroExtension is `semantics-mismatch` per the acceptance workflow of issue 1d6043e8). GF(2)
+        # GivaroExtension is `semantics-mismatch` per the acceptance workflow of @/issue/1d6043e8). GF(2)
         # routes to LinBox `applyLeft × Modular<int64_t>(2)` per the
-        # hard-reference designation of jit:a3412e15; gf2-core's
-        # SpBitMatrix::matmat (jit:521390db) is the candidate, LinBox is
+        # hard-reference designation of @/issue/a3412e15; gf2-core's
+        # SpBitMatrix::matmat is the candidate, LinBox is
         # canonical (note throughput-unit normalisation: gf2-core
         # measures bit ops in u64 packed words; LinBox measures
         # int-modular ops).
@@ -324,10 +321,10 @@ def reference_lib_for(field_value: str, operation: Optional[str] = None) -> str:
             return "linbox"
         # GF(p) cells fall through to the field-default rule.
     if operation == "sparse-elim":
-        # Per jit:a3412e15 § 4: LinBox `Method::SparseElimination` is
+        # Per @/issue/a3412e15 § 4: LinBox `Method::SparseElimination` is
         # canonical for sparse-elim × {GF(2), GF(p)} (LinBox 1.7.1, Wave-2
         # promotion). GF(2^m) falls back to gf2-core's
-        # SparseFieldMatrix::rref (jit:eb57f944) because LinBox over
+        # SparseFieldMatrix::rref because LinBox over
         # GivaroExtension is not performance-comparable.
         if field_value == "GF(2)":
             return "linbox"

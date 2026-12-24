@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).parents[1] / "verify-lean.sh"
+SCRIPT = Path(__file__).with_name("verify-lean.sh")
 
 
 class FreshExtractionTests(unittest.TestCase):

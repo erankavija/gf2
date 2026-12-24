@@ -38,12 +38,10 @@ proofs/build/
 proofs/.lake/
 proofs/scratch/
 
-# Compiled C++ benchmarks
-benches/fflas_fdot_bench
 # Stray unstripped ELF committed in 6f21b528; untracked, kept ignored.
 crates/gf2-core/lib
 
-# Reference benchmark run outputs (jit:a03b2556)
+# Reference benchmark run outputs
 # compiled reference binaries are produced inside the container and
 # bind-mounted out into reference/.
 benchmarks/reference/comparison-primes.generated.h
@@ -87,7 +85,7 @@ benchmarks/reference/sparse_smoke
 # real outputs it is asked to write. Tool scratch, not measurement evidence.
 rpl_data_*/
 
-# GPU hard-fail diagnostic dumps (gf2-sim `42eac5cc`; runtime-generated per fatal GPU event)
+# GPU hard-fail diagnostic dumps (gf2-sim; runtime-generated per fatal GPU event)
 __pycache__/
 
 # Copied inputs and raw single-host output (@/inv/committed-evidence-budget).

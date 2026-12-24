@@ -42,7 +42,7 @@ layout is refused until d37_count.py --fill-missing-faults completes it.
 --dry runs the same schedule as a rehearsal. It writes timed-dry.json in
 place of timed.json; nothing it measures is a result.
 
-Self-test: python3 dev/scripts/d37_test.py, from the repository root.
+Self-test: python3 dev/scripts/d37.test.py, from the repository root.
 """
 
 import argparse

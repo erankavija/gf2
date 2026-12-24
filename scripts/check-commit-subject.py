@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Check commit subjects against the convention documented in AGENTS.md."""
+"""Check commit subjects against the convention documented in AGENTS.md.
+
+  check-commit-subject.py MESSAGE_FILE     check one commit message
+  check-commit-subject.py --range REVS     check each commit in a `git rev-list` range
+  check-commit-subject.py --self-test
+"""
 # Check the first line verbatim; commit-msg cannot see CLI --cleanup overrides.
 # Leading comments/blank lines are rejected even when Git cleanup would strip them.
 # Scope: mistakes in ordinary `git commit` use, not crafted message bytes.
@@ -8,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,6 +72,33 @@ def subject_faults(message: str, allowed_types: tuple[str, ...]) -> list[str]:
         else:
             faults.append(f"type {syntax_match.group('type')!r} is not allowed")
     return faults
+
+
+def check_range(revisions: str, allowed_types: tuple[str, ...], cwd: Path = ROOT) -> list[str]:
+    log = subprocess.run(
+        ["git", "log", "-z", "--format=%h%n%B", *revisions.split()],
+        cwd=cwd, check=True, capture_output=True,
+    ).stdout.decode("utf-8", errors="replace")
+    faults = []
+    for record in filter(None, log.split("\0")):
+        commit, message = record.split("\n", 1)
+        faults += [f"{commit}: {fault}" for fault in subject_faults(message, allowed_types)]
+    return faults
+
+
+def self_test_range(allowed_types: tuple[str, ...]) -> None:
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    with tempfile.TemporaryDirectory() as repo:
+        def git(*args: str) -> None:
+            subprocess.run(["git", *identity, *args], cwd=repo, check=True, capture_output=True)
+
+        git("init", "-q")
+        for subject in ("old history", "fix(jit:none): good", "bad subject"):
+            git("commit", "-q", "--allow-empty", "--no-verify", "-m", subject)
+        for revisions, count in (("HEAD~2..HEAD~1", 0), ("HEAD~2..HEAD", 1)):
+            faults = check_range(revisions, allowed_types, Path(repo))
+            if len(faults) != count:
+                raise SystemExit(f"check-commit-subject: self-test: {revisions}: got {faults}")
 
 
 def self_test() -> int:
@@ -131,6 +165,7 @@ def self_test() -> int:
             raise SystemExit(
                 f"check-commit-subject: self-test: {name}: expected {expectation}, got {faults}"
             )
+    self_test_range(hook_types)
     print("check-commit-subject: self-test ok")
     return 0
 
@@ -138,26 +173,30 @@ def self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--range", dest="revisions")
     parser.add_argument("message_file", nargs="?")
     args = parser.parse_args()
     if args.self_test:
         return self_test()
-    if args.message_file is None:
-        parser.error("message_file is required unless --self-test is used")
+    if args.message_file is None and args.revisions is None:
+        parser.error("message_file is required unless --self-test or --range is used")
 
     try:
         allowed_types = load_allowed_types()
     except (OSError, ValueError) as error:
         print(f"check-commit-subject: cannot load allowed types: {error}", file=sys.stderr)
         return 2
-    try:
-        # Bytes first: text mode would turn a lone "\r" into a line break.
-        message = Path(args.message_file).read_bytes().decode("utf-8")
-    except (OSError, UnicodeError) as error:
-        print(f"check-commit-subject: cannot read {args.message_file}: {error}", file=sys.stderr)
-        return 2
+    if args.revisions is not None:
+        faults = check_range(args.revisions, allowed_types)
+    else:
+        try:
+            # Bytes first: text mode would turn a lone "\r" into a line break.
+            message = Path(args.message_file).read_bytes().decode("utf-8")
+        except (OSError, UnicodeError) as error:
+            print(f"check-commit-subject: cannot read {args.message_file}: {error}", file=sys.stderr)
+            return 2
+        faults = subject_faults(message, allowed_types)
 
-    faults = subject_faults(message, allowed_types)
     if faults:
         types = ", ".join(allowed_types)
         print(

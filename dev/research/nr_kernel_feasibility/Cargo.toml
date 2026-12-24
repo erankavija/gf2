@@ -3,7 +3,7 @@ name = "nr_kernel_feasibility"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Standalone feasibility-study prototype for JIT issue 43fb19e2 — gfx1030 NR LDPC kernel ceiling (layered BP convergence + roofline + QC-layout traffic probe). NOT part of the gf2 workspace."
+description = "Standalone feasibility-study prototype — gfx1030 NR LDPC kernel ceiling (layered BP convergence + roofline + QC-layout traffic probe). NOT part of the gf2 workspace."
 rust-version = "1.95"
 
 # Reuses the PRODUCTION 5G NR mother code + flooding decoder from gf2-coding via

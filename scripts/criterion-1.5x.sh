@@ -26,17 +26,13 @@
 #   1 — geomean speedup <  1.5x (FAIL — kernel below the bar)
 #   2 — infrastructure error (missing label, missing context, missing
 #       manifest entry, missing estimates.json, ...)
-#   3 — baseline still "TBD-..." (b2ecd2ff pending — distinct from FAIL
+#   3 — baseline still "TBD-..." (@/issue/b2ecd2ff pending — distinct from FAIL
 #       because nothing is wrong with the kernel; the manifest just hasn't
 #       been pinned yet)
-#
-# Discovered in jit:4f845881 R1 (R0 review found the gate was decorative
-# without this wrapper).
 
 set -euo pipefail
 
-repo_root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-cd "$repo_root"
+cd "$(dirname "$0")/.."
 
 HARNESS="${PPC_COMPARE_SCRIPT:-./dev/scripts/ppc-compare.sh}"
 

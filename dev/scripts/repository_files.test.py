@@ -1,7 +1,7 @@
 """Self-tests for repository_files.py over fixture repositories.
 
 Run from any directory:
-    python3 repository_files_test.py
+    python3 repository_files.test.py
 """
 
 from __future__ import annotations

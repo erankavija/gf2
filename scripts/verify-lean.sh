@@ -17,6 +17,7 @@ case "$#:${1:-}" in
 esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$REPO_ROOT"
 PROOFS_DIR="$REPO_ROOT/proofs"
 # The extracted crates and the scripts this check runs, relative to REPO_ROOT.
 CORE_MANIFEST="crates/gf2-core/Cargo.toml"

@@ -5,7 +5,7 @@
 #
 # Behaviour:
 #   * Engages each harness's `--smoke` mode first so the per-operation
-#     algebraic-equality oracles (issue 5dea7457; the comparable-semantics requirement of issue 1d6043e8) run at
+#     algebraic-equality oracles (the comparable-semantics requirement of @/issue/1d6043e8) run at
 #     n=16 before any timing pass. A failed oracle exits 1 immediately.
 #   * Uses warmup=0 and iters=1 for the matrix cells.
 #   * Checks the gf2 and NTL bitpoly outputs in one pair per cell.
@@ -153,10 +153,10 @@ echo "[smoke.sh] running ntl_flint_smoke equality oracle" >&2
     >&2
 # === flint end ===
 
-# === b13799ac GF(2^32) NTL bitwise-equality smoke begin ===
+# === GF(2^32) NTL bitwise-equality smoke begin ===
 # Direct gf2-core ↔ NTL byte-equality oracle for `mat_GF2E::mul` over
-# GF(2^32) at n=16 (issue b13799ac R2). Implements the comparable-semantics requirement
-# correctness contract via the ground-truth file mechanism jit:96fde7c7
+# GF(2^32) at n=16. Implements the comparable-semantics requirement
+# correctness contract via the ground-truth file mechanism
 # established for the sparse smoke:
 #
 #   1. The gf2-core Cargo example `gf2pow32_smoke_emit_expected` runs
@@ -184,9 +184,9 @@ if [[ "${GF2_SKIP_NTL_GF2POW32_SMOKE:-0}" -eq 0 ]]; then
         bash -c "set -e; cd /work/reference && make ntl_gf2pow32_smoke >/dev/null && ./ntl_gf2pow32_smoke --expected /reference-benchmarks/gf2pow32_smoke_n16.bin" \
         >&2
 fi
-# === b13799ac GF(2^32) NTL bitwise-equality smoke end ===
+# === GF(2^32) NTL bitwise-equality smoke end ===
 
-# === c3e79272 charpoly cross-library smoke begin ===
+# === charpoly cross-library smoke begin ===
 # LinBox and FLINT compare characteristic-polynomial coefficients at n=16.
 if [[ "${GF2_SKIP_CHARPOLY_MINPOLY_SMOKE:-0}" -eq 0 ]]; then
     echo "[smoke.sh] running charpoly_minpoly_smoke (LinBox ↔ FLINT)" >&2
@@ -197,18 +197,18 @@ if [[ "${GF2_SKIP_CHARPOLY_MINPOLY_SMOKE:-0}" -eq 0 ]]; then
         bash -c "set -e; cd /work/reference && make charpoly_minpoly_smoke >/dev/null && ./charpoly_minpoly_smoke" \
         >&2
 fi
-# === c3e79272 charpoly cross-library smoke end ===
+# === charpoly cross-library smoke end ===
 
-# === 47698404 + 96fde7c7 sparse cross-equality oracle begin ===
-# Cross-equality oracle for sparse cells at n=16 (issues 47698404,
-# 96fde7c7; the comparable-semantics requirement). Compares fflas-ffpack `fspmv` / `fspmm` and
+# === sparse cross-equality oracle begin ===
+# Cross-equality oracle for sparse cells at n=16 (the
+# comparable-semantics requirement). Compares fflas-ffpack `fspmv` / `fspmm` and
 # LinBox `apply` / `GaussDomain::NoReordering` to the gf2-core
 # ground-truth output recorded in the benchmark output directory for
 # every (op, field) cell
 # the sparse harnesses claim to cover. Exits non-zero on bitwise
 # mismatch.
 #
-# Step 0 (host-side, jit:96fde7c7): regenerate the ground-truth file
+# Step 0 (host-side): regenerate the ground-truth file
 # from current gf2-core code via the `sparse_smoke_emit_expected`
 # Cargo example. The .gitignored binary is the byte-level oracle the
 # C++ smoke loads; regenerating each run forces the smoke to re-emit
@@ -230,6 +230,6 @@ if [[ "${GF2_SKIP_SPARSE_SMOKE:-0}" -eq 0 ]]; then
         bash -c "set -e; cd /work/reference && make sparse_smoke >/dev/null && ./sparse_smoke --expected /reference-benchmarks/sparse_smoke_n16.bin" \
         >&2
 fi
-# === 47698404 + 96fde7c7 sparse cross-equality oracle end ===
+# === sparse cross-equality oracle end ===
 
 echo "[smoke.sh] OK — smoke CSV at ${TARGET_CSV}" >&2

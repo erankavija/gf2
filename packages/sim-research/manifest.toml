@@ -311,7 +311,6 @@ roots = [
     ".config",
     "Cargo.lock",
     "Cargo.toml",
-    "benches",
     "benchmarks",
     "crates",
     "dev/index.md",
@@ -325,7 +324,6 @@ roots = [
     "scripts/cargo-ci.sh",
     "scripts/cargo-features.sh",
     "scripts/sccache-system-tmp.sh",
-    "tests",
 ]
 exclude = [
     "**/target",
@@ -333,7 +331,6 @@ exclude = [
     "proofs/.lake",
     "proofs/build",
     "proofs/scratch",
-    "crates/gf2-core/benchmarks-cpp/build",
 ]
 
 [[contribution]]
@@ -372,7 +369,6 @@ roots = [
     "Cargo.toml",
     "LICENSE-MIT",
     "README.md",
-    "benches",
     "benchmarks",
     "contrib",
     "crates",
@@ -384,7 +380,6 @@ roots = [
     "proofs",
     "rust-toolchain.toml",
     "scripts",
-    "tests",
 ]
 exclude = [
     "**/target",
@@ -392,7 +387,6 @@ exclude = [
     "proofs/.lake",
     "proofs/build",
     "proofs/scratch",
-    "crates/gf2-core/benchmarks-cpp/build",
 ]
 
 [[contribution]]
@@ -433,7 +427,6 @@ exclude = [
     "**/__pycache__",
     "crates/*/benches",
     "crates/*/tests",
-    "crates/gf2-core/benchmarks-cpp/build",
 ]
 
 [[contribution]]

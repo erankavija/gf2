@@ -274,12 +274,12 @@ name = "charpoly"
 harness = false
 required-features = ["rand"]
 
-# ── Issue `6ed7f050` (story `64c88ae4`) — full-coverage criterion suite ──
+# ── Full-coverage criterion suite ──
 #
 # Each of these mirrors a subsection of the reference container harness
 # in `benchmarks/reference/fflas_bench.cpp`. They share matrix
 # generators with the reference harness via the SplitMix64 derivation
-# in `benches/common/seed.rs`; see issue `6ed7f050` for the
+# in `benches/common/seed.rs`; see @/issue/6ed7f050 for the
 # (operation, field, size, regime) coverage matrix.
 
 [[bench]]
@@ -292,7 +292,7 @@ name = "fieldmatrix_dense"
 harness = false
 required-features = ["simd"]
 
-# Issue `3d06224c` (story `cc5de315`) — Mersenne31 GEMM regression guard.
+# Mersenne31 GEMM regression guard.
 # Single 256³ cell carved out from `fieldmatrix_gemm` so future bench-day
 # comparisons can isolate the Mersenne fast-path number without sweeping
 # the whole field matrix. See `benches/mersenne_gemm_regression.rs`.
@@ -331,7 +331,7 @@ name = "sparse_spmv"
 harness = false
 required-features = ["rand"]
 
-# ── Issue `eb57f944` — sparse × sparse matmul + sparse RREF over generic
+# ── Sparse × sparse matmul + sparse RREF over generic
 # fields. See `crates/gf2-core/src/field/sparse_matrix.rs`.
 
 [[bench]]
@@ -349,13 +349,13 @@ name = "sparse_rref_scorecard"
 harness = false
 required-features = ["rand"]
 
-# ── Issue `e8fe47f5` (epic `6dc81018`) — pinned selector non-regression set ──
+# ── Pinned selector non-regression set ──
 [[bench]]
 name = "selector_non_regression"
 harness = false
 required-features = ["simd"]
 
-# ── Issue `e8fe47f5` (epic `6dc81018`) — runs the pinned selector
+# ── Runs the pinned selector
 # non-regression harness's own `#[cfg(test)]` module, which a
 # `harness = false` bench target does not otherwise execute. Gated on the same
 # feature as the bench: the bit-backend family has two arms only under `simd`.
@@ -382,8 +382,7 @@ name = "tuning_process_lifecycle"
 name = "tuning_profile_polynomial_install"
 required-features = ["tuning-profile"]
 
-# ── Issue `fa92608b` (epic `6dc81018`) — soa_batch follow-on selector
-# cutover. Needs `parallel` in addition to `tuning-profile`: the
+# ── soa_batch selector. Needs `parallel` in addition to `tuning-profile`: the
 # `compute::field` module the route reporter lives in is itself gated on the
 # `parallel` feature.
 [[test]]
@@ -426,7 +425,7 @@ required-features = ["tuning-profile"]
 name = "tuning_profile_committed"
 required-features = ["tuning-profile"]
 
-# ── Issue `df385aa7` (epic `6dc81018`) — PLE route observation. One installed
+# ── PLE route observation. One installed
 # profile per binary: `install` resolves once per process, so the below-default
 # and ceiling halves of the two PLE boundaries need separate targets.
 [[test]]
@@ -437,7 +436,7 @@ required-features = ["tuning-profile"]
 name = "tuning_profile_ple_install_above"
 required-features = ["tuning-profile"]
 
-# ── Issue `e8a727ff` (epic `6dc81018`) — PLE scalar-base and per-lane panel
+# ── PLE scalar-base and per-lane panel
 # width route observation, one installed profile per binary for the same
 # reason: the scalar base case, the byte-lane panel width, and the u16-lane
 # panel width each need their own install.
@@ -471,7 +470,7 @@ required-features = ["tuning-profile"]
 name = "triangular_routes"
 required-features = ["test-support"]
 
-# ── Issue `26ae7d6b` (epic `6dc81018`) — GEMM route observation ───────────
+# ── GEMM route observation ───────────
 #
 # One installed profile per binary: the first target moves the AXPY volume
 # boundary below the conservative default, and the second moves it above.

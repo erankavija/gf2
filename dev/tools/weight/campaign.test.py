@@ -135,3 +135,7 @@ class PoolIsolationTests(unittest.TestCase):
             log.write_text(json.dumps(prior))
             with self.assertRaises(ValueError):
                 window.finalists(log, header, 'new')
+
+
+if __name__ == "__main__":
+    unittest.main()

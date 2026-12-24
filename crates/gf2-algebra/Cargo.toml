@@ -47,7 +47,7 @@ serde_json = { workspace = true }
 # build; the features of the build come from the command line.
 gf2-algebra = { path = ".", default-features = false, features = ["test-support"] }
 
-# ── Issue `b315564a` (epic `ae82bd73`) — Criterion bench suite for permanent ──
+# ── Criterion bench suite for permanent ──
 [[bench]]
 name = "permanent"
 harness = false

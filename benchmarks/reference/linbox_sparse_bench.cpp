@@ -390,7 +390,7 @@ int main(int argc, char** argv) {
     // full mode at n=4096.
     //
     // sparse_dense uses {1024, 4096} unconditionally to satisfy
-    // jit:0f708b36 success criterion 1; 4096 fits within the 30s
+    // @/issue/0f708b36 success criterion 1; 4096 fits within the 30s
     // per-cell budget enforced by `kCellBudgetNs`.
     const std::vector<size_t> quick_sizes = {1024};
     const std::vector<size_t> full_sizes  = {1024, 4096};

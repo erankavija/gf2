@@ -6,7 +6,7 @@
 # (where it matters) substrings in the wrapper output.
 #
 # Usage:
-#   ./dev/scripts/criterion-1.5x.test.sh
+#   ./scripts/criterion-1.5x.test.sh
 #
 # Exit codes:
 #   0 — all tests passed
@@ -15,7 +15,7 @@
 set -euo pipefail
 
 THIS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$THIS_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$THIS_DIR/.." && pwd)"
 WRAPPER="$REPO_ROOT/scripts/criterion-1.5x.sh"
 
 [[ -x "$WRAPPER" ]] || { echo "FAIL: $WRAPPER not executable"; exit 1; }

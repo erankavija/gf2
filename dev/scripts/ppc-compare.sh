@@ -21,11 +21,9 @@
 #   1 — geomean speedup <  1.5x (FAIL — kernel below the bar)
 #   2 — environment / infrastructure error (missing manifest, missing
 #       estimates.json, unknown kernel-id, jq parse failure, ...)
-#   3 — baseline name in manifest is still "TBD-..." (b2ecd2ff pending);
+#   3 — baseline name in manifest is still "TBD-..." (@/issue/b2ecd2ff pending);
 #       distinct from FAIL because nothing is wrong with the kernel —
 #       the manifest just hasn't been pinned to a real saved baseline yet.
-#
-# Discovered in jit issue 4f845881 (criterion-1.5x gate scaffolding).
 
 set -euo pipefail
 
@@ -130,8 +128,8 @@ fi
 # Baseline still TBD → exit 3, not 1. This is "infrastructure not ready,"
 # not "kernel below the bar."
 if [[ "$BASELINE_NAME" == TBD-* ]]; then
-  echo "ERROR: kernel-id '$KERNEL_ID' has baseline_name='$BASELINE_NAME' — baseline not pinned yet (see jit:b2ecd2ff)." >&2
-  echo "       Once b2ecd2ff replaces 'TBD-*' in $MANIFEST with a real --save-baseline name," >&2
+  echo "ERROR: kernel-id '$KERNEL_ID' has baseline_name='$BASELINE_NAME' — baseline not pinned yet (see @/issue/b2ecd2ff)." >&2
+  echo "       Once @/issue/b2ecd2ff replaces 'TBD-*' in $MANIFEST with a real --save-baseline name," >&2
   echo "       this gate will run against pinned criterion data." >&2
   exit 3
 fi
@@ -155,7 +153,7 @@ for size in "${SIZES[@]}"; do
       echo "       Hint: run \`cargo bench\` for both current leaves:" >&2
       echo "             $BASELINE_BENCH_TARGET and $BENCH_TARGET" >&2
     else
-      echo "       Hint: jit:b2ecd2ff pins the baseline with" >&2
+      echo "       Hint: @/issue/b2ecd2ff pins the baseline with" >&2
       echo "             cargo bench --bench $BENCH_TARGET -- --save-baseline $BASELINE_NAME" >&2
     fi
     exit 2

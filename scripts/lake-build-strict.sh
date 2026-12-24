@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Strict `lake build` wrapper for the `lake-build` JIT quality gate.
 #
-# Issue 2e544a34: plain `lake build` exits 0 even when hand-written proofs
+# Plain `lake build` exits 0 even when hand-written proofs
 # contain `sorry`, because Lean emits `declaration uses 'sorry'` only as a
 # warning. Lean's `warningAsError` option is global and would also fail on
 # unrelated pre-existing linter noise (deprecated tactics, unused vars,
@@ -20,8 +20,7 @@
 # Behaviour matches the gate's "lake build" semantics from a result-oriented
 # point of view: hand-written-proof sorrys cause the build (as observed by
 # the gate) to exit non-zero. Aeneas-generated files keep their pre-existing
-# extraction sorrys without breaking the gate, matching the explicit carve-out
-# in 2e544a34's success criteria.
+# extraction sorrys without breaking the gate.
 
 set -uo pipefail
 
@@ -50,7 +49,7 @@ HITS="$(grep -E "^warning: [^:]*:[0-9]+:[0-9]+: declaration uses .sorry." "$LOG"
 
 if [ -n "$HITS" ]; then
   echo ""
-  echo "ERROR: hand-written proofs contain \`sorry\` (issue 2e544a34 gate):"
+  echo "ERROR: hand-written proofs contain \`sorry\`:"
   echo "$HITS"
   echo ""
   echo "Aeneas-generated files (Funs.lean, FunsExternal.lean, Types.lean,"

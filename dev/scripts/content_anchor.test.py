@@ -1,7 +1,7 @@
 """Self-tests for content_anchor.py over fixture repositories.
 
 Run from any directory:
-    python3 content_anchor_test.py
+    python3 content_anchor.test.py
 """
 
 from __future__ import annotations
