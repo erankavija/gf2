@@ -2648,14 +2648,8 @@ pub(crate) fn fp_medium_try_dot_product<const P: u64, M: ResourceMarker>(
 
     scratch_a.clear();
     scratch_b.clear();
-    scratch_a.reserve(a.len());
-    scratch_b.reserve(b.len());
-    for x in a {
-        scratch_a.push(x.raw_storage() as u16);
-    }
-    for y in b {
-        scratch_b.push(y.raw_storage() as u16);
-    }
+    scratch_a.extend(a.iter().map(|x| x.raw_storage() as u16));
+    scratch_b.extend(b.iter().map(|y| y.raw_storage() as u16));
 
     let r2_sum_mod_p = (fns.batch_dot_fn)(scratch_a, scratch_b, P as u16) as u64;
     let r_sum_mod_p = super::montgomery::redc::<P>(r2_sum_mod_p as u128);
@@ -2686,10 +2680,7 @@ pub(crate) fn fp_medium_try_pack_u16<const P: u64, M: ResourceMarker>(
     }
     crate::simd::maybe_fp_medium()?;
     out.clear();
-    out.reserve(xs.len());
-    for x in xs {
-        out.push(x.raw_storage() as u16);
-    }
+    out.extend(xs.iter().map(|x| x.raw_storage() as u16));
     Some(())
 }
 
@@ -5686,7 +5677,13 @@ mod tests {
     fn check_medium_prime<const P: u64>() {
         let published = published("avx2", crate::simd::maybe_fp_medium());
         assert_against_reference::<P>("medium-prime vector operations", published, &|| {
-            for &len in WORD_BOUNDARY_LENS {
+            let mut lens = [WORD_BOUNDARY_LENS, &[15, 16, 17]].concat();
+            lens.sort_unstable();
+            // The buffers outlive a length, and a longer input precedes a shorter one.
+            let descending: Vec<usize> = lens.iter().rev().copied().collect();
+            let (mut scratch_a, mut scratch_b) = (Vec::<u16>::new(), Vec::<u16>::new());
+            let (mut packed_a, mut packed_b) = (Vec::<u16>::new(), Vec::<u16>::new());
+            for len in lens.into_iter().chain(descending) {
                 let a: Vec<Fp<P>> = (0..len as u64)
                     .map(|i| Fp::<P>::new(i.wrapping_mul(1_000_003).wrapping_add(17)))
                     .collect();
@@ -5707,17 +5704,18 @@ mod tests {
                     assert_eq!(got_mul[i], a[i] * b[i], "mul P={P}, len={len}, i={i}");
                 }
 
-                let mut scratch_a = Vec::<u16>::new();
-                let mut scratch_b = Vec::<u16>::new();
+                let mut expected = Fp::<P>::new(0);
+                for i in 0..len {
+                    expected += a[i] * b[i];
+                }
                 let got_dot =
                     fp_medium_try_dot_product::<P, _>(&a, &b, &mut scratch_a, &mut scratch_b);
-                if let Some(got_dot) = got_dot {
-                    let mut expected = Fp::<P>::new(0);
-                    for i in 0..len {
-                        expected += a[i] * b[i];
-                    }
-                    assert_eq!(got_dot, expected, "dot P={P}, len={len}");
-                }
+                assert_eq!(got_dot, Some(expected), "dot P={P}, len={len}");
+
+                fp_medium_try_pack_u16(&a, &mut packed_a).expect("medium SIMD pack");
+                fp_medium_try_pack_u16(&b, &mut packed_b).expect("medium SIMD pack");
+                let got_packed = fp_medium_try_dot_packed::<P, _>(&packed_a, &packed_b);
+                assert_eq!(got_packed, Some(expected), "packed dot P={P}, len={len}");
             }
         });
     }
