@@ -155,13 +155,6 @@ impl<F: FieldIdentity> PartialEq for QuotientField<F> {
 
 impl<F: FieldIdentity> Eq for QuotientField<F> {}
 
-/// Short name for the runtime quotient extension witness.
-///
-/// This alias emphasizes the [`FieldExtension`] role while
-/// [`QuotientField`] emphasizes element construction; both names denote the
-/// same descriptor.
-pub type QuotientExt<F> = QuotientField<F>;
-
 impl<F: FieldIdentity> QuotientField<F> {
     /// Validates `modulus` completely and constructs $B\lbrack x\rbrack/(f)$.
     ///
@@ -1471,7 +1464,7 @@ impl<W: Clone + AddAssign, const R: usize> ConstQuotientWide<W, R> {
 }
 
 /// The extension witness for a compile-time quotient, and the compile-time
-/// counterpart of [`QuotientExt`].
+/// counterpart of [`QuotientField`].
 ///
 /// Build it with [`ConstQuotient::extension`] (deciding) or
 /// [`ConstQuotient::extension_unchecked`] (trusting).
