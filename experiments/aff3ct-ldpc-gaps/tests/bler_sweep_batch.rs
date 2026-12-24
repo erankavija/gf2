@@ -1,10 +1,10 @@
 //! Frame error counts of the BLER sweep equal those of an independent
 //! per-frame `decode_iterative` loop, for one worker and for the default pool,
-//! and no two frames of a seed share noise.
+//! an early stop does not depend on the worker count, and no two frames of a seed share noise.
 
 use std::sync::{Arc, Mutex};
 
-use aff3ct_ldpc_gaps::bler_sweep::{run_point, slice_errors, NMS_SCALE, SLICE_FRAMES};
+use aff3ct_ldpc_gaps::bler_sweep::{run_point, slice_errors, NMS_SCALE, SLICE_FRAMES, WAVE_FRAMES};
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig, LdpcDecoder, QuasiCyclicLdpc};
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
 use gf2_coding::{LdpcCode, Llr};
@@ -65,6 +65,23 @@ fn sweep_errors_match_single_frame_path_across_workers() {
         );
     }
     assert!(seen_errors, "no point produced a frame error");
+}
+
+#[test]
+fn early_stop_does_not_depend_on_the_worker_count() {
+    let code = QuasiCyclicLdpc::nr_5g_rate_matched(2, 256, 121)
+        .mother_code()
+        .clone();
+    let counts = [1, 2, 3].map(|workers| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| run_point(&code, 0xB1E5, EsN0Db(-7.1), 2 * WAVE_FRAMES, 1, MAX_ITER))
+    });
+    assert_eq!(counts[0].0, WAVE_FRAMES, "the point stops early");
+    assert!(counts[0].1 > 0, "the error target is reached");
+    assert_eq!(counts, [counts[0]; 3]);
 }
 
 /// Records the unit-variance noise of each frame it is given.
