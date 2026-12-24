@@ -2415,9 +2415,79 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         rhs: &[F],
         out_cols: usize,
         zero: F,
-        out_data: Vec<F>,
+        mut out_data: Vec<F>,
     ) -> FieldVec<F> {
-        self.matmat_rows(rhs, out_cols, zero, out_data, F::clone)
+        let kmax = F::max_unreduced_additions().max(1);
+        let mut wide_row = vec![zero.to_wide(); out_cols];
+        let rows = out_data.chunks_exact_mut(out_cols);
+        for (bounds, cells) in self.row_ptr.windows(2).zip(rows) {
+            let range = bounds[0]..bounds[1];
+            if range.is_empty() {
+                cells.fill(zero.clone());
+                continue;
+            }
+            let mut first = true;
+            for (cols, values) in self.col_idx[range.clone()]
+                .chunks(kmax)
+                .zip(self.values[range].chunks(kmax))
+            {
+                Self::products_by_value(&mut wide_row, cols, values, rhs, out_cols);
+                Self::reduce_row(&wide_row, cells, first);
+                first = false;
+            }
+        }
+        out_data.into()
+    }
+
+    // The loops over the products and over the reductions each need most
+    // registers. Functions of their own keep the state of one out of the other.
+    #[inline(never)]
+    fn products_by_value(
+        wide_row: &mut [F::Wide],
+        cols: &[usize],
+        values: &[F],
+        rhs: &[F],
+        out_cols: usize,
+    ) {
+        Self::accumulate_products(wide_row, cols, values, rhs, out_cols, &F::clone);
+    }
+
+    /// Stores the reduced sums, or adds them after the `first` chunk of a row.
+    #[inline(never)]
+    fn reduce_row(wide_row: &[F::Wide], cells: &mut [F], first: bool) {
+        let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
+        if first {
+            for (cell, sum) in cells.iter_mut().zip(reduced) {
+                *cell = sum;
+            }
+        } else {
+            for (cell, sum) in cells.iter_mut().zip(reduced) {
+                *cell += sum;
+            }
+        }
+    }
+
+    /// Sets `wide_row` to the unreduced sum of the products of one chunk of a row.
+    #[inline(always)]
+    fn accumulate_products<'a, B: Borrow<F>>(
+        wide_row: &mut [F::Wide],
+        cols: &[usize],
+        values: &'a [F],
+        rhs: &[F],
+        out_cols: usize,
+        bind: &impl Fn(&'a F) -> B,
+    ) {
+        let right_row = |k: usize| &rhs[k * out_cols..][..out_cols];
+        let first = bind(&values[0]);
+        for (w, bkj) in wide_row.iter_mut().zip(right_row(cols[0])) {
+            *w = first.borrow().mul_product_sum_wide(bkj);
+        }
+        for (&k, a) in cols[1..].iter().zip(&values[1..]) {
+            let a = bind(a);
+            for (w, bkj) in wide_row.iter_mut().zip(right_row(k)) {
+                *w += a.borrow().mul_product_sum_wide(bkj);
+            }
+        }
     }
 
     fn matmat_rows<'a, B: Borrow<F>>(
@@ -2428,7 +2498,6 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         mut out_data: Vec<F>,
         bind: impl Fn(&'a F) -> B,
     ) -> FieldVec<F> {
-        let right_row = |k: usize| &rhs[k * out_cols..][..out_cols];
         // Per-row accumulator in `F::Wide`: each output cell is reduced once
         // per row, or once per chunk of `kmax` non-zeros when the row has
         // more.
@@ -2446,16 +2515,7 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 .chunks(kmax)
                 .zip(self.values[range].chunks(kmax))
             {
-                let first = bind(&values[0]);
-                for (w, bkj) in wide_row.iter_mut().zip(right_row(cols[0])) {
-                    *w = first.borrow().mul_product_sum_wide(bkj);
-                }
-                for (&k, a) in cols[1..].iter().zip(&values[1..]) {
-                    let a = bind(a);
-                    for (w, bkj) in wide_row.iter_mut().zip(right_row(k)) {
-                        *w += a.borrow().mul_product_sum_wide(bkj);
-                    }
-                }
+                Self::accumulate_products(&mut wide_row, cols, values, rhs, out_cols, &bind);
                 let reduced = wide_row.iter().map(F::reduce_product_sum_wide);
                 if start == out_data.len() {
                     out_data.extend(reduced);
