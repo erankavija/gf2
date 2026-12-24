@@ -3,7 +3,7 @@ name = "intrinsic_feasibility_stub"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Standalone MSRV 1.95 intrinsic feasibility stub for JIT issue 4c534d31 (D4) — not part of the gf2 workspace"
+description = "Standalone MSRV 1.95 intrinsic feasibility stub — not part of the gf2 workspace"
 rust-version = "1.95"
 
 [lib]

@@ -88,7 +88,7 @@ test-support = ["gf2-kernels-simd/test-support", "gf2-kernels-hip?/test-support"
 # - validate_ldpc_cache: Comprehensive LDPC validation with error correction
 # - check_encoding: Quick encoding sanity check
 
-# Sparse-smoke ground-truth emitter (jit:96fde7c7). Emits the binary
+# Sparse-smoke ground-truth emitter. Emits the binary
 # `target/reference-benchmarks/sparse_smoke_n16.bin` consumed by the C++
 # `benchmarks/reference/sparse_smoke.cpp` cross-equality oracle. The
 # `bench-csv` gate supplies `gf2-core::bench_seed`.
@@ -96,7 +96,7 @@ test-support = ["gf2-kernels-simd/test-support", "gf2-kernels-hip?/test-support"
 name = "sparse_smoke_emit_expected"
 required-features = ["bench-csv"]
 
-# GF(2^32) matmul smoke ground-truth emitter (jit:b13799ac R2). Emits
+# GF(2^32) matmul smoke ground-truth emitter. Emits
 # `target/reference-benchmarks/gf2pow32_smoke_n16.bin` consumed by the C++
 # `benchmarks/reference/ntl_gf2pow32_smoke.cpp` direct gf2-core ↔ NTL
 # bitwise-equality oracle. Same `bench-csv` gate as the sparse emitter
@@ -105,7 +105,7 @@ required-features = ["bench-csv"]
 name = "gf2pow32_smoke_emit_expected"
 required-features = ["bench-csv"]
 
-# Corpus emitter for the external BCH oracles (jit:3f7edef1). The corpus
+# Corpus emitter for the external BCH oracles. The corpus
 # construction lives in `test_support`, which both this emitter and the
 # `bch_oracle_agreement` suite consume, so the emitter needs that feature.
 [[example]]

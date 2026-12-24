@@ -16,7 +16,7 @@
 #include <NTL/vec_lzz_p.h>
 #include <NTL/ZZ.h>
 
-// GF(2^32) extension lane includes (jit:b13799ac).
+// GF(2^32) extension lane includes.
 #include <NTL/GF2E.h>
 #include <NTL/GF2X.h>
 #include <NTL/GF2XFactoring.h>
@@ -122,7 +122,7 @@ static void dump_matrix(const mat_zz_p& A) {
 }
 
 
-// ----- GF(2^32) extension lane (jit:b13799ac) -----------------------------
+// ----- GF(2^32) extension lane ---------------------------------------------
 //
 // The Conway polynomial bits are pulled from the shared SSOT header
 // `gf2pow32_constants.h` so that this harness and
@@ -531,7 +531,7 @@ int main(int argc, char** argv) {
             large = true;
         } else if (std::strcmp(argv[i], "--gf2pow32-only") == 0) {
             // Skip the GF(p) lanes — used by the post-PPC GF(2^m)
-            // measurement (jit:a1172cea) to capture matmul × GF(2^32)
+            // measurement to capture matmul × GF(2^32)
             // rows at n={64,256,1024} without depending on the GF(p)
             // lanes. The GF(p) lanes have a latent invert/charpoly
             // failure at n=256 GF(7) on this image which we don't need
@@ -623,7 +623,7 @@ int main(int argc, char** argv) {
                           warmup, iters, dense_sizes, charpoly_sizes);
     }
 
-    // GF(2^32) extension lane (jit:b13799ac) — matmul only. Its seed
+    // GF(2^32) extension lane — matmul only. Its seed
     // salt is distinct from the prime-field salts in
     // `comparison-primes.inc`.
     run_gf2pow32(master_seed ^ 0x77ULL, warmup, iters, dense_sizes);

@@ -30,7 +30,7 @@ static inline uint64_t splitmix64(uint64_t& state) {
     return gf2_bench_splitmix64(&state);
 }
 
-// ─── Ground-truth file loader (mechanism (b) per jit:96fde7c7) ──────────────
+// ─── Ground-truth file loader (mechanism (b) per @/issue/96fde7c7) ──────────────
 
 // One per-cell record from `/reference-benchmarks/sparse_smoke_n16.bin`
 // emitted by the `sparse_smoke_emit_expected` Cargo example. The format is
@@ -283,7 +283,7 @@ static std::vector<uint8_t> serialise_sparse_elim_input(
     return buf;
 }
 
-// ─── GF(2^m) helpers (jit:96fde7c7 R1 expansion) ───────────────────────────
+// ─── GF(2^m) helpers ───────────────────────────────────────────────────────
 //
 // Mirrors the gf2-core `Gf2mWide<1, _>` byte representation: each
 // element is a `M`-bit polynomial coefficient packed into the LSBs of
@@ -902,8 +902,8 @@ static int linbox_oracle_sparse_dense(const Field& F,
 }
 
 // Internal-consistency oracle for `sparse_matmul × {GF(p), GF(2)}`
-// (jit:96fde7c7 R1 expansion). gf2-core sparse-sparse matmul has
-// `no-independent-oracle` per the acceptance workflow (issue 1d6043e8) (no external library
+// gf2-core sparse-sparse matmul has
+// `no-independent-oracle` per the acceptance workflow (@/issue/1d6043e8) (no external library
 // exposes a directly comparable sparse · sparse product), so the
 // "candidate" here is the **dense round-trip**:
 // `A.to_dense() · B.to_dense()` via fflas-ffpack `fgemm` over the
@@ -1513,7 +1513,7 @@ int main(int argc, char** argv) {
     }
 
     // sparse_matmul × {GF(p), GF(2), GF(2^m)} — internal-consistency
-    // oracle (jit:96fde7c7 R1 expansion). Sparse·sparse has
+    // oracle. Sparse·sparse has
     // `no-independent-oracle` per the acceptance workflow, so the candidate is
     // the dense round-trip via fflas `fgemm` (GF(p) + GF(2)) or a
     // self-contained scalar GF(2^m) matmul. Both must agree with the
@@ -1554,12 +1554,12 @@ int main(int argc, char** argv) {
                                     gf2_bench_derive_seed(master_seed ^ 0x77ULL, "smoke-spmatmul", 0, 0, 0), et);
 
     // sparse×dense × GF(p) — fspmm cross-equality oracle for the four
-    // GF(p) primes jit:a3412e15 promotes fflas-ffpack as canonical
-    // for, plus GF(2) (jit:521390db). The oracle_sparse_dense template
+    // GF(p) primes @/issue/a3412e15 promotes fflas-ffpack as canonical
+    // for, plus GF(2). The oracle_sparse_dense template
     // calls fflas-ffpack's `fspmm` against the gf2-core
     // `SparseFieldMatrix::matmat` ground-truth, satisfying the comparable-semantics requirement
-    // *Comparable semantics* with the gf2-core integration that 96fde7c7
-    // landed.
+    // *Comparable semantics* with the gf2-core integration of
+    // @/issue/96fde7c7.
     {
         using Field = Givaro::Modular<int64_t>;
         Field F((1LL << 31) - 1);
@@ -1584,7 +1584,7 @@ int main(int argc, char** argv) {
         rc |= oracle_sparse_dense(F, "GF(7)",
                                   gf2_bench_derive_seed(master_seed ^ 0x33ULL, "smoke-spmm", 0, 0, 0), et);
     }
-    // GF(2) sparse×dense — added jit:521390db. Uses `Modular<int64_t>(2)`
+    // GF(2) sparse×dense — uses `Modular<int64_t>(2)`
     // to match the GF(2) spmv smoke above; the gf2-core
     // `SpBitMatrix::matmat` ground-truth provides the canonical semantic
     // anchor against fflas's `fspmm`.
@@ -1594,7 +1594,7 @@ int main(int argc, char** argv) {
         rc |= oracle_sparse_dense(F, "GF(2)",
                                   gf2_bench_derive_seed(master_seed ^ 0x55ULL, "smoke-spmm", 0, 0, 0), et);
     }
-    // GF(2^m) sparse×dense — added jit:96fde7c7 R1. fflas / LinBox have
+    // GF(2^m) sparse×dense. fflas / LinBox have
     // no GF(2^m)-with-our-modulus matrix path, so the candidate is a
     // self-contained scalar matmul against the same primitive
     // polynomial gf2-core uses (`scalar GF(2^m) gemm` in
@@ -1604,9 +1604,9 @@ int main(int argc, char** argv) {
     rc |= oracle_sparse_dense_gf2m(GF2M16, "GF(2^16)",
                                    gf2_bench_derive_seed(master_seed ^ 0x77ULL, "smoke-spmm", 0, 0, 0), et);
 
-    // LinBox-side sparse×dense smoke oracle (jit:47698404 R9). Closes
+    // LinBox-side sparse×dense smoke oracle. Closes
     // the comparable-semantics requirement candidate-specific smoke contract for
-    // the LinBox-canonical `sparse×dense × GF(2)` cell (issue 47698404)
+    // the LinBox-canonical `sparse×dense × GF(2)` cell (@/issue/47698404)
     // and provides a redundant second witness for the four GF(p) cells
     // where LinBox is the secondary cross-check. Reuses the same
     // ground-truth `sparse_dense,GF(*)` tag as `oracle_sparse_dense` so

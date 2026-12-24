@@ -30,6 +30,6 @@ test-support = []
 [dev-dependencies]
 proptest = { workspace = true }
 # Standalone F_3 bipedal prototype — used as the SSOT scalar `Bipedal3`
-# reference for proptest cross-checks per b17bec62 success criterion 3.
+# reference for proptest cross-checks.
 # Path-only dev-dep (the prototype is a non-workspace crate).
 f3-bipedal-prototype = { path = "../../dev/research/f3_bipedal" }

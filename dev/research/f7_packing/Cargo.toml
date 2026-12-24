@@ -3,7 +3,7 @@ name = "f7-packing-prototype"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Standalone F_7 packed-encoding prototype for JIT issue f10152f6 (R2) — not part of the gf2 workspace"
+description = "Standalone F_7 packed-encoding prototype — not part of the gf2 workspace"
 rust-version = "1.95"
 
 [[bin]]

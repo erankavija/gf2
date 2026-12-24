@@ -146,7 +146,7 @@ for shell in sh bash zsh; do
   printed=$(cd "$P" && env -u JIT_AGENT_ID "$shell" "$ENTRY")
   case $printed in *JIT_AGENT_ID*) fail "$shell primary printed an identity: $printed" ;; esac
 
-  # --- a5773e5b: a gate command on a leased issue runs as the lease holder -
+  # --- a gate command on a leased issue runs as the lease holder -
   run_jit() { # $1: directory, then the jit arguments; identity unset
     dir=$1
     shift

@@ -3,7 +3,7 @@ name = "simd_batching_bench"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Standalone SIMD-batching microbench for JIT issue c7542983 (R4) — not part of the gf2 workspace"
+description = "Standalone SIMD-batching microbench — not part of the gf2 workspace"
 rust-version = "1.95"
 
 [lib]

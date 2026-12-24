@@ -359,7 +359,7 @@ echo "lib,operation,field,m,k,n,rank_regime,seed,wall_ns,throughput_ops" \
 # `make`'s compile-command echo goes to stderr so it cannot leak into
 # the CSV stream that the harness binaries write to stdout. The previous
 # run.sh let `make -B` emit on stdout, which silently corrupted any CSV
-# produced after a forced rebuild (issue 5dea7457).
+# produced after a forced rebuild.
 COMPILE_CMD='set -e; cd /work/reference && make -B 1>&2'
 
 # Smoke mode checks seeded algebraic equality before measurements.
@@ -380,8 +380,8 @@ if [[ "${RUN_SMOKE_EQUALITY}" -eq 1 ]]; then
             "${IMAGE_TAG}" \
             bash -c "${COMPILE_CMD} && /work/reference/m4ri_bench --seed ${SEED} --smoke"
     fi
-    # Cross-library bitwise-equality oracles (issue c3e79272). Each runs
-    # the comparable-semantics requirement (issue 1d6043e8) polynomial-coefficient equality between two refs that
+    # Cross-library bitwise-equality oracles. Each runs
+    # the comparable-semantics requirement (@/issue/1d6043e8) polynomial-coefficient equality between two refs that
     # both support the same (op, field, n) cell at n=16:
     #   * ntl_flint_smoke         — NTL ↔ FLINT for fgemm/inv/solve/charpoly
     #     (FLINT-only invariants for pluq/echelon/minpoly).
@@ -399,7 +399,7 @@ if [[ "${RUN_SMOKE_EQUALITY}" -eq 1 ]]; then
         -v "${HERE}:/work${MOUNT_OPTS}" \
         "${IMAGE_TAG}" \
         bash -c "${COMPILE_CMD} && /work/reference/charpoly_minpoly_smoke"
-    # GF(2^32) direct smoke (issue b13799ac) — gf2-core ↔ NTL byte-equality
+    # GF(2^32) direct smoke — gf2-core ↔ NTL byte-equality
     # at n=16 via the gf2-core ground-truth file mechanism. The Cargo
     # example `gf2pow32_smoke_emit_expected` writes the gf2-core matmul
     # output bytes; `ntl_gf2pow32_smoke` loads them and compares against
@@ -441,7 +441,7 @@ if [[ "${RUN_M4RI}" -eq 1 ]]; then
         >> "${CSV_OUT}"
 fi
 
-# NTL bench (issue b13799ac) — emits the GF(2^32) `matmul` row plus the
+# NTL bench — emits the GF(2^32) `matmul` row plus the
 # GF(p) dense `fgemm`/`invert`/`solve`/`charpoly` rows that `analyze.py`
 # treats as cross-checks against fflas-ffpack. The harness's GF(2^32)
 # lane uses the Conway polynomial from

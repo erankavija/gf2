@@ -13,7 +13,7 @@ inherits = "ci"
 slow-timeout = { period = "15s", terminate-after = 1 }
 global-timeout = "60s"
 
-# The gf2-sim typestate compile-fail guard (issue 81d05bab) uses `trybuild`,
+# The gf2-sim typestate compile-fail guard uses `trybuild`,
 # which spawns a *fresh* `cargo` compile of the wrong-order example to assert it
 # fails to compile. Its `.stderr` snapshots are rustc-version-specific, so it is
 # now gated behind `RUN_TRYBUILD` and skips by default (CI runs it in a dedicated

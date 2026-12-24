@@ -5,7 +5,7 @@ edition = "2021"
 rust-version = "1.95"
 authors = ["Vesa Kaskivuo <vesa.kaskivuo@iki.fi>"]
 publish = false
-description = "Shared harness helpers (median, matrix build, hardware fingerprint, CSV header, provenance) for the permanent_gpu_speedup (jit:9480f8a6) and permanent_gpu_crossover (jit:a9e461de) research stubs. Standalone non-workspace prototype — single source of truth for the duplicated benchmark plumbing."
+description = "Shared harness helpers (median, matrix build, hardware fingerprint, CSV header, provenance) for the permanent_gpu_speedup and permanent_gpu_crossover research stubs. Standalone non-workspace prototype — single source of truth for the duplicated benchmark plumbing."
 
 [lib]
 name = "permanent_gpu_common"

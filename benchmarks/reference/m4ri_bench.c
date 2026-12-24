@@ -302,7 +302,7 @@ static void bench_matmul(rci_t n, const char* regime, uint64_t seed,
     bench_product(cell, regime, warmup, iters, 0, 0, AUTO, 0, 0, 0);
 }
 
-/* PLUQ benchmark (issue 5dea7457).
+/* PLUQ benchmark.
  *
  * `mzd_pluq(A, P, Q, 0)` factors A in place: L (unit lower) below the
  * diagonal, U (upper, including the diagonal) on/above. P and Q are
@@ -351,7 +351,7 @@ static void bench_pluq(rci_t n, const char* regime, uint64_t seed,
     mzd_free(A);
 }
 
-/* Invert benchmark (issue 5dea7457).
+/* Invert benchmark.
  *
  * `mzd_inv_m4ri(NULL, A, 0)` returns a freshly-allocated inverse matrix.
  * In the deficient regime the input is singular; mzd_inv_m4ri may
@@ -413,7 +413,7 @@ static int bench_invert(rci_t n, const char* regime, uint64_t seed,
     return singular ? 3 : 0;
 }
 
-/* Solve benchmark (issue 5dea7457).
+/* Solve benchmark.
  *
  * `mzd_solve_left(A, B, 0, 0)` solves A * X = B in place on B. We use
  * a single RHS column (B is n x 1) to match the fflas-ffpack solve
@@ -825,7 +825,7 @@ int main(int argc, char** argv) {
     /* Matmul includes 4096; the other dense operations end at 1024. */
     static const rci_t MATMUL_SIZES[]   = {64, 256, 1024, 4096};
     static const rci_t ECHELON_SIZES[]  = {64, 256, 1024};
-    /* PLUQ / Invert / Solve sizes (issue 5dea7457). */
+    /* PLUQ / Invert / Solve sizes. */
     static const rci_t PLUQ_SIZES[]     = {64, 256, 1024};
     static const rci_t INVERT_SIZES[]   = {64, 256, 1024};
     static const rci_t SOLVE_SIZES[]    = {64, 256, 1024};
@@ -850,8 +850,7 @@ int main(int argc, char** argv) {
                          warmup, iters);
     }
 
-    /* New operations (issue 5dea7457). */
-    for (size_t si = 0; si < sizeof(PLUQ_SIZES) / sizeof(PLUQ_SIZES[0]); ++si) {
+        for (size_t si = 0; si < sizeof(PLUQ_SIZES) / sizeof(PLUQ_SIZES[0]); ++si) {
         rci_t n = PLUQ_SIZES[si];
         bench_pluq(n, "uniform",
                    derive_seed(master_seed, "pluq", 2, (uint64_t)si, 0),
