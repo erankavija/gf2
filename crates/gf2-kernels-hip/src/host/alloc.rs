@@ -10,8 +10,9 @@ use std::ptr;
 use std::sync::Arc;
 
 use crate::host::completion::{self, Allocation};
+use crate::host::on_device;
 use crate::host::streams::HipStream;
-use crate::{ffi, HipError, HIP_ERROR_OUT_OF_MEMORY};
+use crate::{check_hip, ffi, HipError, HIP_ERROR_OUT_OF_MEMORY};
 
 /// Returns the free / total device memory (bytes) for the device the calling
 /// host thread last selected; [`device_mem_info_for`] queries a device by id.
@@ -24,22 +25,8 @@ pub fn device_mem_info() -> Result<(usize, usize), HipError> {
     let mut total_bytes: usize = 0;
     // SAFETY: both out-pointers are valid; the runtime writes them on success.
     let code = unsafe { ffi::hip_mem_get_info(&mut free_bytes, &mut total_bytes) };
-    if code == 0 {
-        Ok((free_bytes, total_bytes))
-    } else {
-        Err(HipError::Hip {
-            code,
-            context: "hipMemGetInfo",
-        })
-    }
-}
-
-/// Returns the calling host thread's current HIP device index.
-pub(crate) fn current_device() -> Result<i32, HipError> {
-    let mut current = 0;
-    // SAFETY: HIP writes the current device index to a valid out-pointer.
-    crate::check_hip(unsafe { ffi::hip_get_device(&mut current) }, "hipGetDevice")?;
-    Ok(current)
+    check_hip(code, "hipMemGetInfo")?;
+    Ok((free_bytes, total_bytes))
 }
 
 /// Returns the free / total device memory (bytes) for `device_id`.
@@ -53,53 +40,7 @@ pub(crate) fn current_device() -> Result<i32, HipError> {
 /// Returns [`HipError::Hip`] if `hipGetDevice`, `hipSetDevice`, or
 /// `hipMemGetInfo` fails.
 pub fn device_mem_info_for(device_id: i32) -> Result<(usize, usize), HipError> {
-    let prev = select_device(device_id)?;
-
-    let mut free_bytes: usize = 0;
-    let mut total_bytes: usize = 0;
-    // SAFETY: both out-pointers are valid; the runtime writes them on success.
-    let query_code = unsafe { ffi::hip_mem_get_info(&mut free_bytes, &mut total_bytes) };
-
-    let restore_code = restore_device(prev);
-
-    if query_code != 0 {
-        return Err(HipError::Hip {
-            code: query_code,
-            context: "hipMemGetInfo",
-        });
-    }
-    if restore_code != 0 {
-        return Err(HipError::Hip {
-            code: restore_code,
-            context: "hipSetDevice(restore)",
-        });
-    }
-    Ok((free_bytes, total_bytes))
-}
-
-/// Selects `device_id` as the current HIP device and returns the device that
-/// was current, for [`restore_device`].
-///
-/// If `hipGetDevice` fails no switch is performed; if `hipSetDevice` fails the
-/// current device is unchanged.
-pub(crate) fn select_device(device_id: i32) -> Result<i32, HipError> {
-    let prev = current_device()?;
-    // SAFETY: `hip_set_device` takes a device index; the runtime validates it.
-    let code = unsafe { ffi::hip_set_device(device_id) };
-    if code != 0 {
-        return Err(HipError::Hip {
-            code,
-            context: "hipSetDevice",
-        });
-    }
-    Ok(prev)
-}
-
-/// Restores `prev` as the current HIP device and returns the raw status code
-/// (`0` = success), so the caller applies its own error precedence.
-pub(crate) fn restore_device(prev: i32) -> i32 {
-    // SAFETY: `prev` was obtained from `hipGetDevice`, so it is a valid index.
-    unsafe { ffi::hip_set_device(prev) }
+    on_device(device_id, device_mem_info)
 }
 
 /// A stream can extend the allocation's lifetime without acquiring typed access.
@@ -205,45 +146,28 @@ impl<T> DeviceBuffer<T> {
             });
         }
 
-        let prev = select_device(device_id)?;
-
-        let mut ptr: *mut c_void = ptr::null_mut();
-        // SAFETY: `hip_malloc` writes a valid device pointer to `ptr` on success
-        // and leaves it null on failure. The pointer is freed once in `Drop`. The
-        // runtime validates `bytes`. The allocation lands on `device_id` (just
-        // selected above).
-        let alloc_code = unsafe { ffi::hip_malloc(&mut ptr, bytes) };
-
-        let restore_code = restore_device(prev);
-
-        if alloc_code == HIP_ERROR_OUT_OF_MEMORY {
-            return Err(HipError::OutOfMemory {
+        let buf = on_device(device_id, || {
+            let mut ptr: *mut c_void = ptr::null_mut();
+            // SAFETY: `hip_malloc` writes a device pointer to `ptr` on success; the
+            // last owner frees it once. The runtime validates `bytes`.
+            let code = unsafe { ffi::hip_malloc(&mut ptr, bytes) };
+            if code == HIP_ERROR_OUT_OF_MEMORY {
+                return Err(HipError::OutOfMemory {
+                    device_id,
+                    bytes_requested: bytes,
+                });
+            }
+            check_hip(code, "hipMalloc")?;
+            // The owner exists before the device is restored, so a failed
+            // restore frees the allocation.
+            Ok(Self {
+                owner: Some(Arc::new(Storage(Backing::Device { ptr, device_id }))),
+                ptr,
+                len,
                 device_id,
-                bytes_requested: bytes,
-            });
-        }
-        if alloc_code != 0 {
-            return Err(HipError::Hip {
-                code: alloc_code,
-                context: "hipMalloc",
-            });
-        }
-
-        // Bind the buffer before checking the restore status so that a failed
-        // restore frees the allocation on the error path.
-        let buf = Self {
-            owner: Some(Arc::new(Storage(Backing::Device { ptr, device_id }))),
-            ptr,
-            len,
-            device_id,
-            _marker: PhantomData,
-        };
-        if restore_code != 0 {
-            return Err(HipError::Hip {
-                code: restore_code,
-                context: "hipSetDevice(restore)",
-            });
-        }
+                _marker: PhantomData,
+            })
+        })?;
         #[cfg(all(test, feature = "hip"))]
         completion::seam::allocated(buf.allocation().expect("nonempty device allocation"));
         Ok(buf)
@@ -344,7 +268,7 @@ impl<T> DeviceBuffer<T> {
         // (src.len() <= self.len asserted). `src` is a valid host slice; we copy
         // exactly its byte length H→D.
         let code = unsafe { ffi::hip_memcpy_h2d(self.ptr, src.as_ptr() as *const c_void, bytes) };
-        crate::check_hip(code, "hipMemcpy H2D")
+        check_hip(code, "hipMemcpy H2D")
     }
 
     /// Copies this device buffer into `dst` (host, synchronous D2H).
@@ -376,7 +300,7 @@ impl<T> DeviceBuffer<T> {
         // `dst` is a valid mutable host slice; we copy exactly its byte length
         // D→H.
         let code = unsafe { ffi::hip_memcpy_d2h(dst.as_mut_ptr() as *mut c_void, self.ptr, bytes) };
-        crate::check_hip(code, "hipMemcpy D2H")
+        check_hip(code, "hipMemcpy D2H")
     }
 
     /// Enqueues a stream-ordered H2D copy from a pinned host buffer and
@@ -425,7 +349,7 @@ impl<T> DeviceBuffer<T> {
         if code == 0 {
             completion::seam::copied(stream, [self.allocation(), src.allocation()])?;
         }
-        crate::check_hip(code, "hipMemcpyAsync H2D")
+        check_hip(code, "hipMemcpyAsync H2D")
     }
 
     /// Enqueues a stream-ordered D2H copy into a pinned host buffer and
@@ -480,7 +404,7 @@ impl<T> DeviceBuffer<T> {
         if code == 0 {
             completion::seam::copied(stream, [self.allocation(), dst.allocation()])?;
         }
-        crate::check_hip(code, "hipMemcpyAsync D2H")
+        check_hip(code, "hipMemcpyAsync D2H")
     }
 }
 
@@ -534,7 +458,7 @@ impl<T: Copy + Default> PinnedHostBuffer<T> {
                 bytes_requested: bytes,
             });
         }
-        crate::check_hip(code, "hipHostMalloc")?;
+        check_hip(code, "hipHostMalloc")?;
         let owner = Some(Arc::new(Storage(Backing::Pinned(raw))));
         let ptr = raw as *mut T;
         // SAFETY: `ptr` points to `bytes == len * size_of::<T>()` valid,
@@ -708,7 +632,7 @@ mod tests {
         }
         let busy_before = !stream.is_idle().expect("query stream");
         std::thread::spawn(move || {
-            select_device(free_device).expect("bind the freeing thread");
+            let _bound = crate::host::DefaultStream::select(free_device).expect("bind the thread");
             drop((device, pinned));
         })
         .join()
@@ -725,7 +649,6 @@ mod tests {
     /// Whether a free on a thread bound to another device synchronizes the
     /// stream; meaningful only when the stream was still busy at the free.
     #[test]
-    #[ignore = "slow: requires two HIP devices; skips with fewer"]
     fn test_free_on_thread_bound_to_other_device_synchronizes_stream() {
         let device_count = crate::host::test_device_count();
         if device_count < 2 {

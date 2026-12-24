@@ -8,11 +8,9 @@
 //! `test_noise_on_stream_matches_default_stream` checks that both paths return
 //! bit-identical samples.
 
-use std::ffi::c_void;
-
 use crate::host::completion::{self, StreamCompletion};
 use crate::host::{DeviceBuffer, HipStream, PinnedHostBuffer};
-use crate::{check_hip, ffi, HipError};
+use crate::{check_hip, check_kernel_sizes, ffi, HipError};
 
 /// Pinned host staging for [`GpuChaChaAwgn::noise_samples_into_on_stream`],
 /// sized for one generator's `capacity` and `Send`-only: one per worker thread.
@@ -58,10 +56,15 @@ impl GpuChaChaAwgn {
     /// Returns [`HipError`] if device allocation or the key upload fails (an
     /// OOM is [`HipError::OutOfMemory`]).
     ///
+    /// # Panics
+    ///
+    /// Panics if `capacity` exceeds `i32::MAX`.
+    ///
     /// # Complexity
     ///
     /// O(`capacity`) device memory.
     pub fn new(key: [u8; 32], device_id: i32, capacity: usize) -> Result<Self, HipError> {
+        check_kernel_sizes(&[capacity]);
         let key: [u32; 8] = std::array::from_fn(|i| {
             u32::from_le_bytes(std::array::from_fn(|byte| key[4 * i + byte]))
         });
@@ -136,7 +139,7 @@ impl GpuChaChaAwgn {
             )
         })?;
         let mut out = vec![0u32; n_words];
-        self.d_out_to_host_u32(&mut out)?;
+        self.d_out.copy_to_host(&mut out)?;
         Ok(out)
     }
 
@@ -191,33 +194,10 @@ impl GpuChaChaAwgn {
         device.run([self.d_key.owner(), self.d_out.owner()], || {
             self.launch_noise_samples(base, out.len(), None)
         })?;
-        self.d_out_to_host_f32(out)?;
+        let mut lanes = vec![0u32; out.len()];
+        self.d_out.copy_to_host(&mut lanes)?;
+        lanes_to_f32(&lanes, out);
         Ok(())
-    }
-
-    /// D2H copy of the leading `dst.len()` u32 output lanes.
-    fn d_out_to_host_u32(&self, dst: &mut [u32]) -> Result<(), HipError> {
-        self.copy_out::<u32>(dst.as_mut_ptr().cast::<c_void>(), dst.len())
-    }
-
-    /// D2H copy of the leading `dst.len()` lanes reinterpreted as f32.
-    fn d_out_to_host_f32(&self, dst: &mut [f32]) -> Result<(), HipError> {
-        self.copy_out::<f32>(dst.as_mut_ptr().cast::<c_void>(), dst.len())
-    }
-
-    /// D2H of `len` 4-byte lanes from `d_out` into `dst_ptr`; `T` is `u32` or
-    /// `f32`.
-    fn copy_out<T>(&self, dst_ptr: *mut c_void, len: usize) -> Result<(), HipError> {
-        completion::ensure_unretained([self.d_out.allocation()])?;
-        debug_assert!(len <= self.d_out.len());
-        let bytes = len * std::mem::size_of::<T>();
-        // SAFETY: `d_out` holds at least `len` 4-byte lanes (debug-asserted);
-        // `dst_ptr` is a valid host buffer of `len` `T`s supplied by the caller.
-        // We copy exactly `bytes` D→H.
-        check_hip(
-            unsafe { ffi::hip_memcpy_d2h(dst_ptr, self.d_out.as_ptr(), bytes) },
-            "hipMemcpy D2H",
-        )
     }
 
     /// Allocates the pinned host staging
@@ -286,11 +266,7 @@ impl GpuChaChaAwgn {
             });
         drop(submission);
         pending.finish(enqueued)?;
-        // The device lanes are IEEE-754 f32 bit patterns stored in raw 4-byte
-        // lanes; `from_bits` is the exact, bit-preserving reinterpretation.
-        for (dst, &bits) in out.iter_mut().zip(scratch.out.as_slice()) {
-            *dst = f32::from_bits(bits);
-        }
+        lanes_to_f32(scratch.out.as_slice(), out);
         Ok(())
     }
 
@@ -368,6 +344,13 @@ impl GpuChaChaAwgn {
             },
             "launch_chacha20_awgn",
         )
+    }
+}
+
+/// Fills `out` from the leading device lanes, which hold `f32` bit patterns.
+fn lanes_to_f32(lanes: &[u32], out: &mut [f32]) {
+    for (dst, &bits) in out.iter_mut().zip(lanes) {
+        *dst = f32::from_bits(bits);
     }
 }
 

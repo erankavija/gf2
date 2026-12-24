@@ -21,7 +21,7 @@ pub mod alloc;
 pub mod arch;
 pub(crate) mod completion;
 mod device;
-pub(crate) use device::DefaultStream;
+pub(crate) use device::{current_device, on_device, DefaultStream};
 pub mod events;
 pub mod streams;
 

@@ -2,16 +2,17 @@
 //! under `hip/permanent/`. Every kernel accepts matrix dimensions
 //! `1 <= n <= 63`.
 
-use std::collections::BTreeMap;
-use std::ffi::c_void;
-use std::os::raw::c_int;
+use std::collections::BTreeSet;
+use std::ffi::{c_int, c_void};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::host::alloc::Owner;
 use crate::host::completion::StreamCompletion;
-use crate::host::{DeviceBuffer, HipEvent, HipEventSpan, HipStream, PinnedHostBuffer};
-use crate::HipError;
+use crate::host::{
+    current_device, on_device, DeviceBuffer, HipEvent, HipEventSpan, HipStream, PinnedHostBuffer,
+};
+use crate::{check_hip, check_kernel_sizes, HipError};
 
 extern "C" {
     /// Enqueue one dependency-chained Gray update micro-kernel on `stream`.
@@ -74,29 +75,8 @@ extern "C" {
         stream: *mut c_void,
     ) -> c_int;
 
-    /// Computes the permanent of an n×n matrix over GF(3) on the GPU.
-    ///
-    /// - `matrix_ptr` — device pointer to an n×n row-major array of `u8`
-    ///   elements in GF(3) (values 0, 1, 2).
-    /// - `n` — matrix dimension; must satisfy `1 <= n <= 63`.
-    /// - `out_ptr` — device pointer to a single `u64` output that receives
-    ///   the permanent value modulo 3.
-    ///
-    /// Returns 0 on success (`hipSuccess`), a non-zero HIP error code otherwise.
-    fn permanent_bipedal3_hip(matrix_ptr: *const u8, n: c_int, out_ptr: *mut u64) -> c_int;
-
-    /// Stream-bearing F_3 batch entry point.
-    ///
-    /// # Safety
-    ///
-    /// `matrices_ptr` and `out_ptr` must satisfy the same device-allocation
-    /// requirements as `permanent_bipedal3_hip_batch`. `stream` must be a live
-    /// `hipStream_t` in the active context; it may be null only to select HIP's
-    /// default stream. All pointed-to allocations must outlive queued work.
-    /// `kernel_start_event` is null for ordinary launches, or a live
-    /// timing-enabled `hipEvent_t` from the same context. When non-null, the
-    /// wrapper records it immediately before submitting the kernel and returns
-    /// that record error without submitting a kernel.
+    /// Enqueues the F_3 batch kernel; [`launch_batch`] states the contract of
+    /// this and the F_5 and F_7 entries.
     fn permanent_bipedal3_hip_batch_on_stream(
         matrices_ptr: *const u8,
         n: c_int,
@@ -106,29 +86,6 @@ extern "C" {
         kernel_start_event: *mut c_void,
     ) -> c_int;
 
-    /// Computes the permanent of an n×n matrix over GF(5) on the GPU.
-    ///
-    /// - `matrix_ptr` — device pointer to an n×n row-major array of `u8`
-    ///   elements in GF(5) (values 0..4).
-    /// - `n` — matrix dimension; must satisfy `1 <= n <= 63`.
-    /// - `out_ptr` — device pointer to a single `u64` output that receives
-    ///   the permanent value modulo 5.
-    ///
-    /// Returns 0 on success (`hipSuccess`), a non-zero HIP error code otherwise.
-    fn permanent_bipedal5_hip(matrix_ptr: *const u8, n: c_int, out_ptr: *mut u64) -> c_int;
-
-    /// Stream-bearing F_5 batch entry point.
-    ///
-    /// # Safety
-    ///
-    /// `matrices_ptr` and `out_ptr` must satisfy the same device-allocation
-    /// requirements as `permanent_bipedal5_hip_batch`. `stream` must be a live
-    /// `hipStream_t` in the active context; it may be null only to select HIP's
-    /// default stream. All pointed-to allocations must outlive queued work.
-    /// `kernel_start_event` is null for ordinary launches, or a live
-    /// timing-enabled `hipEvent_t` from the same context. When non-null, the
-    /// wrapper records it immediately before submitting the kernel and returns
-    /// that record error without submitting a kernel.
     fn permanent_bipedal5_hip_batch_on_stream(
         matrices_ptr: *const u8,
         n: c_int,
@@ -148,18 +105,6 @@ extern "C" {
         host_mul_lut: *const u8,
     ) -> c_int;
 
-    /// Stream-bearing F_7 batch entry point.
-    ///
-    /// # Safety
-    ///
-    /// `matrices_ptr` and `out_ptr` must satisfy the same device-allocation
-    /// requirements as `permanent_bipedal7_hip_batch`. `stream` must be a live
-    /// `hipStream_t` in the active context; it may be null only to select HIP's
-    /// default stream. All pointed-to allocations must outlive queued work.
-    /// `kernel_start_event` is null for ordinary launches, or a live
-    /// timing-enabled `hipEvent_t` from the same context. When non-null, the
-    /// wrapper records it immediately before submitting the kernel and returns
-    /// that record error without submitting a kernel.
     fn permanent_bipedal7_hip_batch_on_stream(
         matrices_ptr: *const u8,
         n: c_int,
@@ -169,20 +114,6 @@ extern "C" {
         kernel_start_event: *mut c_void,
     ) -> c_int;
 
-    /// Computes the permanent of an n×n matrix over GF(7) on the GPU.
-    ///
-    /// - `matrix_ptr` — device pointer to an n×n row-major array of `u8`
-    ///   elements in GF(7) (values 0..6).
-    /// - `n` — matrix dimension; must satisfy `1 <= n <= 63`.
-    /// - `out_ptr` — device pointer to a single `u64` output that receives
-    ///   the permanent value modulo 7.
-    ///
-    /// Returns 0 on success (`hipSuccess`), a non-zero HIP error code otherwise.
-    #[allow(dead_code)]
-    // `compute_permanent_gf7` uses the batch entry, which checks the LUT status
-    // of the launch device.
-    fn permanent_bipedal7_hip(matrix_ptr: *const u8, n: c_int, out_ptr: *mut u64) -> c_int;
-
     /// Sums all 65536 bytes of the device `d_MUL_LUT` in a single thread and
     /// stores the `u64` result to `*out_ptr`, a device pointer.
     ///
@@ -190,45 +121,41 @@ extern "C" {
     fn permanent_bipedal7_hip_lut_checksum(out_ptr: *mut u64) -> c_int;
 }
 
-/// The F_7 LUTs live in per-device symbols, so their upload status is kept
-/// per device id. An F_7 launch on a device that does not hold them uploads
-/// the LUTs registered by [`init_permanent_gf7_from_slices`] there first, or
-/// refuses with that device's last status when none are registered.
+/// The F_7 LUTs live in per-device symbols. An F_7 launch on a device that does
+/// not hold them uploads the LUTs registered by
+/// [`init_permanent_gf7_from_slices`] there first, or refuses when none are
+/// registered.
 struct Gf7Luts {
     source: Option<[&'static [u8; 65536]; 3]>,
-    /// `0` once the device holds the LUTs, else its last failed upload code.
-    status: BTreeMap<i32, c_int>,
+    /// The devices that hold the LUTs.
+    uploaded: BTreeSet<i32>,
 }
 
 static GF7_LUTS: Mutex<Gf7Luts> = Mutex::new(Gf7Luts {
     source: None,
-    status: BTreeMap::new(),
+    uploaded: BTreeSet::new(),
 });
 
-/// Status of a device with no upload attempt. Chosen as `i32::MIN` so it is
-/// distinguishable from every plausible HIP error code (which are small
-/// non-negative integers, typically `<= 1000`).
-const GF7_INIT_UNINIT: i32 = i32::MIN;
+/// Code of an F_7 launch without registered LUTs, distinct from every HIP
+/// error code (non-negative integers).
+const GF7_LUTS_UNREGISTERED: i32 = i32::MIN;
 
 impl Gf7Luts {
-    /// Records the upload outcome `rc` on `device` and returns it; a recorded
-    /// success is never overwritten.
-    fn record(&mut self, device: i32, rc: c_int) -> c_int {
-        let status = self.status.entry(device).or_insert(rc);
-        if *status != 0 {
-            *status = rc;
+    /// Ensures that `device` holds the LUTs, uploading the registered ones with
+    /// `upload` when it does not. The next call retries a failed upload.
+    fn ready(
+        &mut self,
+        device: i32,
+        upload: impl FnOnce([&[u8; 65536]; 3]) -> Result<(), HipError>,
+    ) -> Result<(), HipError> {
+        if !self.uploaded.contains(&device) {
+            upload(self.source.ok_or(HipError::Hip {
+                code: GF7_LUTS_UNREGISTERED,
+                context: "F_7 launch before init_permanent_gf7_from_slices",
+            })?)?;
+            self.uploaded.insert(device);
         }
-        rc
-    }
-
-    /// `0` when `device` holds the LUTs, after uploading the registered ones
-    /// with `upload` when it does not; otherwise the device's last status.
-    fn ready(&mut self, device: i32, upload: impl FnOnce([&[u8; 65536]; 3]) -> c_int) -> c_int {
-        match (self.status.get(&device).copied(), self.source) {
-            (Some(0), _) => 0,
-            (_, Some(luts)) => self.record(device, upload(luts)),
-            (status, None) => status.unwrap_or(GF7_INIT_UNINIT),
-        }
+        Ok(())
     }
 }
 
@@ -237,384 +164,41 @@ fn gf7_luts() -> MutexGuard<'static, Gf7Luts> {
 }
 
 /// [`Gf7Luts::ready`] on `device`, uploading with `device` selected.
-fn gf7_luts_ready(luts: &mut Gf7Luts, device: i32) -> c_int {
+fn gf7_luts_ready(luts: &mut Gf7Luts, device: i32) -> Result<(), HipError> {
     luts.ready(device, |[add, sub, mul]| {
-        let previous = match crate::host::alloc::select_device(device) {
-            Ok(previous) => previous,
-            Err(error) => return error.code(),
-        };
-        // SAFETY: the three references are 65 536-byte host LUTs, read by the
-        // synchronous `hipMemcpyToSymbol` uploads.
-        let rc = unsafe { permanent_bipedal7_hip_init(add.as_ptr(), sub.as_ptr(), mul.as_ptr()) };
-        let restored = crate::host::alloc::restore_device(previous);
-        if rc != 0 {
-            rc
-        } else {
-            restored
-        }
+        on_device(device, || {
+            // SAFETY: the three references are 65 536-byte host LUTs, read by the
+            // synchronous `hipMemcpyToSymbol` uploads.
+            let code =
+                unsafe { permanent_bipedal7_hip_init(add.as_ptr(), sub.as_ptr(), mul.as_ptr()) };
+            check_hip(code, "permanent_bipedal7_hip_init")
+        })
     })
 }
 
-/// Computes the F_3 permanent of a single n×n matrix on the GPU and returns
-/// the HIP status code (`0` = `hipSuccess`).
-///
-/// # Safety
-///
-/// - `matrix_ptr` must be a valid device allocation of at least `n * n` bytes,
-///   row-major, containing GF(3) element values (`0`, `1`, `2`).
-/// - `out_ptr` must be a valid device allocation of at least 8 bytes; it
-///   receives the permanent modulo 3.
-/// - `n` must satisfy `1 <= n <= 63`.
-/// - The HIP runtime must be initialised and a device context must be active.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` GPU work.
-pub unsafe fn compute_permanent_gf3(matrix_ptr: *const u8, n: c_int, out_ptr: *mut u64) -> c_int {
-    // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
-    unsafe { permanent_bipedal3_hip(matrix_ptr, n, out_ptr) }
-}
+/// The signature the three batch entries share.
+type BatchKernel =
+    unsafe extern "C" fn(*const u8, c_int, c_int, *mut u64, *mut c_void, *mut c_void) -> c_int;
 
-/// Enqueues F_3 permanents for a batch of `m` n×n matrices in one kernel
-/// launch on the default stream and returns the HIP status code (`0` =
-/// `hipSuccess`).
+/// Enqueues the batch kernel of `field` on `stream`, or on the default stream
+/// when it is null. An F_7 launch uploads the registered LUTs to `device` first
+/// when it does not hold them. A non-null `kernel_start_event` is recorded
+/// immediately before the kernel; a record error submits no kernel.
 ///
 /// # Safety
 ///
-/// - `matrices_ptr` must be a valid device allocation of at least `m * n * n`
-///   bytes: `m` consecutive row-major matrices of GF(3) values (`0`, `1`, `2`).
-/// - `out_ptr` must be a valid device allocation of at least `m * 8` bytes;
-///   `out_ptr[i]` receives the permanent of matrix `i` modulo 3.
-/// - `n` must satisfy `1 <= n <= 63`.
-/// - `m` must be `>= 1`.
-/// - The HIP runtime must be initialised and a device context must be active.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` GPU work per matrix.
-pub unsafe fn compute_permanent_gf3_batch(
-    matrices_ptr: *const u8,
-    n: c_int,
-    m: c_int,
-    out_ptr: *mut u64,
-) -> c_int {
-    // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
-    // A null stream selects the HIP default stream.
-    unsafe {
-        compute_permanent_gf3_batch_on_stream(matrices_ptr, n, m, out_ptr, std::ptr::null_mut())
-    }
-}
-
-/// Computes an F_3 permanent batch on a caller-supplied HIP stream.
-///
-/// Only enqueues the kernel; the caller synchronizes the stream before
-/// reading `out_ptr`.
-///
-/// # Safety
-///
-/// - `matrices_ptr` and `out_ptr` must meet the allocation, element-value,
-///   `n`, and `m` requirements of [`compute_permanent_gf3_batch`].
-/// - `stream` must be a live `hipStream_t` in the active HIP context (or null
-///   for HIP's default stream) and all allocations must outlive queued work.
-pub unsafe fn compute_permanent_gf3_batch_on_stream(
-    matrices_ptr: *const u8,
-    n: c_int,
-    m: c_int,
-    out_ptr: *mut u64,
-    stream: *mut c_void,
-) -> c_int {
-    // SAFETY: all device-pointer, dimension, and stream-lifetime preconditions
-    // are forwarded verbatim from this unsafe function's contract.
-    unsafe {
-        compute_permanent_gf3_batch_on_stream_with_kernel_start_event(
-            matrices_ptr,
-            n,
-            m,
-            out_ptr,
-            stream,
-            std::ptr::null_mut(),
-        )
-    }
-}
-
-/// Raw F_3 stream launch that optionally records `kernel_start_event` in the
-/// C++ wrapper immediately before submitting the kernel.
-///
-/// # Safety
-///
-/// The device pointers and stream must satisfy
-/// [`compute_permanent_gf3_batch_on_stream`]'s contract. When non-null,
-/// `kernel_start_event` must be a live timing-enabled HIP event in the same
-/// context as `stream` and remain alive through this call.
-unsafe fn compute_permanent_gf3_batch_on_stream_with_kernel_start_event(
-    matrices_ptr: *const u8,
-    n: c_int,
-    m: c_int,
-    out_ptr: *mut u64,
-    stream: *mut c_void,
-    kernel_start_event: *mut c_void,
-) -> c_int {
-    // SAFETY: the caller establishes the device-pointer and stream lifetimes;
-    // a non-null marker is a live timing event in the same HIP context. The
-    // C++ wrapper records that marker before it submits the kernel.
-    unsafe {
-        permanent_bipedal3_hip_batch_on_stream(
-            matrices_ptr,
-            n,
-            m,
-            out_ptr,
-            stream,
-            kernel_start_event,
-        )
-    }
-}
-
-/// Computes the F_5 permanent of a single n×n matrix on the GPU and returns
-/// the HIP status code (`0` = `hipSuccess`).
-///
-/// # Safety
-///
-/// - `matrix_ptr` must be a valid device allocation of at least `n * n` bytes,
-///   row-major, containing GF(5) element values (`0..=4`).
-/// - `out_ptr` must be a valid device allocation of at least 8 bytes; it
-///   receives the permanent modulo 5.
-/// - `n` must satisfy `1 <= n <= 63`.
-/// - The HIP runtime must be initialised and a device context must be active.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` GPU work.
-pub unsafe fn compute_permanent_gf5(matrix_ptr: *const u8, n: c_int, out_ptr: *mut u64) -> c_int {
-    // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
-    unsafe { permanent_bipedal5_hip(matrix_ptr, n, out_ptr) }
-}
-
-/// Enqueues F_5 permanents for a batch of `m` n×n matrices in one kernel
-/// launch on the default stream and returns the HIP status code (`0` =
-/// `hipSuccess`).
-///
-/// # Safety
-///
-/// - `matrices_ptr` must be a valid device allocation of at least `m * n * n`
-///   bytes: `m` consecutive row-major matrices of GF(5) values (`0..=4`).
-/// - `out_ptr` must be a valid device allocation of at least `m * 8` bytes;
-///   `out_ptr[i]` receives the permanent of matrix `i` modulo 5.
-/// - `n` must satisfy `1 <= n <= 63`.
-/// - `m` must be `>= 1`.
-/// - The HIP runtime must be initialised and a device context must be active.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` GPU work per matrix.
-pub unsafe fn compute_permanent_gf5_batch(
-    matrices_ptr: *const u8,
-    n: c_int,
-    m: c_int,
-    out_ptr: *mut u64,
-) -> c_int {
-    // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
-    // A null stream selects the HIP default stream.
-    unsafe {
-        compute_permanent_gf5_batch_on_stream(matrices_ptr, n, m, out_ptr, std::ptr::null_mut())
-    }
-}
-
-/// Computes an F_5 permanent batch on a caller-supplied HIP stream.
-///
-/// Only enqueues the kernel; the caller synchronizes the stream before
-/// reading `out_ptr`.
-///
-/// # Safety
-///
-/// - `matrices_ptr` and `out_ptr` must meet the allocation, element-value,
-///   `n`, and `m` requirements of [`compute_permanent_gf5_batch`].
-/// - `stream` must be a live `hipStream_t` in the active HIP context (or null
-///   for HIP's default stream) and all allocations must outlive queued work.
-pub unsafe fn compute_permanent_gf5_batch_on_stream(
-    matrices_ptr: *const u8,
-    n: c_int,
-    m: c_int,
-    out_ptr: *mut u64,
-    stream: *mut c_void,
-) -> c_int {
-    // SAFETY: all device-pointer, dimension, and stream-lifetime preconditions
-    // are forwarded verbatim from this unsafe function's contract.
-    unsafe {
-        compute_permanent_gf5_batch_on_stream_with_kernel_start_event(
-            matrices_ptr,
-            n,
-            m,
-            out_ptr,
-            stream,
-            std::ptr::null_mut(),
-        )
-    }
-}
-
-/// Raw F_5 stream launch that optionally records `kernel_start_event` in the
-/// C++ wrapper immediately before submitting the kernel.
-///
-/// # Safety
-///
-/// The device pointers and stream must satisfy
-/// [`compute_permanent_gf5_batch_on_stream`]'s contract. When non-null,
-/// `kernel_start_event` must be a live timing-enabled HIP event in the same
-/// context as `stream` and remain alive through this call.
-unsafe fn compute_permanent_gf5_batch_on_stream_with_kernel_start_event(
-    matrices_ptr: *const u8,
-    n: c_int,
-    m: c_int,
-    out_ptr: *mut u64,
-    stream: *mut c_void,
-    kernel_start_event: *mut c_void,
-) -> c_int {
-    // SAFETY: the caller establishes the device-pointer and stream lifetimes;
-    // a non-null marker is a live timing event in the same HIP context. The
-    // C++ wrapper records that marker before it submits the kernel.
-    unsafe {
-        permanent_bipedal5_hip_batch_on_stream(
-            matrices_ptr,
-            n,
-            m,
-            out_ptr,
-            stream,
-            kernel_start_event,
-        )
-    }
-}
-
-/// Copies the F_7 ADD, SUB and MUL LUTs to the calling thread's current
-/// device and records the outcome for that device; returns the HIP status code
-/// (`0` = `hipSuccess`).
-///
-/// An F_7 launch on a device whose upload has not succeeded refuses and
-/// returns that device's last status. The LUTs are caller-supplied because
-/// `gf2-algebra`, which owns them, depends on this crate through its `hip`
-/// feature; [`init_permanent_gf7_from_slices`] also registers them for upload
-/// to every further launch device.
-///
-/// # Safety
-///
-/// All three pointers must be valid host pointers to exactly 65 536 bytes of
-/// F_7 LUT data.
-pub unsafe fn init_permanent_gf7(
-    host_add_lut: *const u8,
-    host_sub_lut: *const u8,
-    host_mul_lut: *const u8,
-) -> c_int {
-    let device = match crate::host::alloc::current_device() {
-        Ok(device) => device,
-        Err(error) => return error.code(),
-    };
-    // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
-    let rc = unsafe { permanent_bipedal7_hip_init(host_add_lut, host_sub_lut, host_mul_lut) };
-    gf7_luts().record(device, rc)
-}
-
-/// Computes the F_7 permanent of a single n×n matrix on the GPU and returns
-/// the HIP status code, or the device's LUT status when the current device
-/// does not hold the F_7 LUTs (see [`init_permanent_gf7`]).
-///
-/// # Safety
-///
-/// - `matrix_ptr` must be a valid device allocation of at least `n * n` bytes,
-///   row-major, containing GF(7) element values (`0..=6`).
-/// - `out_ptr` must be a valid device allocation of at least 8 bytes; it
-///   receives the permanent modulo 7.
-/// - `n` must satisfy `1 <= n <= 63`.
-/// - The HIP runtime must be initialised and a device context must be active.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` GPU work.
-pub unsafe fn compute_permanent_gf7(matrix_ptr: *const u8, n: c_int, out_ptr: *mut u64) -> c_int {
-    // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
-    unsafe { compute_permanent_gf7_batch(matrix_ptr, n, 1, out_ptr) }
-}
-
-/// Enqueues F_7 permanents for a batch of `m` n×n matrices in one kernel
-/// launch on the default stream and returns the HIP status code. When the
-/// current device does not hold the F_7 LUTs (see [`init_permanent_gf7`]),
-/// nothing is launched and the device's LUT status is returned.
-///
-/// # Safety
-///
-/// - `matrices_ptr` must be a valid device allocation of at least `m * n * n`
-///   bytes: `m` consecutive row-major matrices of GF(7) values (`0..=6`).
-/// - `out_ptr` must be a valid device allocation of at least `m * 8` bytes;
-///   `out_ptr[i]` receives the permanent of matrix `i` modulo 7.
-/// - `n` must satisfy `1 <= n <= 63`.
-/// - `m` must be `>= 1`.
-/// - The HIP runtime must be initialised and a device context must be active.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` GPU work per matrix.
-pub unsafe fn compute_permanent_gf7_batch(
-    matrices_ptr: *const u8,
-    n: c_int,
-    m: c_int,
-    out_ptr: *mut u64,
-) -> c_int {
-    // SAFETY: preconditions forwarded verbatim from the caller (see doc comment).
-    // A null stream selects the HIP default stream.
-    unsafe {
-        compute_permanent_gf7_batch_on_stream(matrices_ptr, n, m, out_ptr, std::ptr::null_mut())
-    }
-}
-
-/// Computes an F_7 permanent batch on a caller-supplied HIP stream.
-///
-/// Only enqueues the kernel; the caller synchronizes the stream before
-/// reading `out_ptr`. When the current device does not hold the F_7 LUTs (see
-/// [`init_permanent_gf7`]), nothing is enqueued and the device's LUT status is
-/// returned.
-///
-/// # Safety
-///
-/// - `matrices_ptr` and `out_ptr` must meet the allocation, element-value,
-///   `n`, and `m` requirements of [`compute_permanent_gf7_batch`].
-/// - `stream` must be a live `hipStream_t` in the active HIP context (or null
-///   for HIP's default stream) and all allocations must outlive queued work.
-pub unsafe fn compute_permanent_gf7_batch_on_stream(
-    matrices_ptr: *const u8,
-    n: c_int,
-    m: c_int,
-    out_ptr: *mut u64,
-    stream: *mut c_void,
-) -> c_int {
-    // The contract places `stream` in the current device's context.
-    let device = match crate::host::alloc::current_device() {
-        Ok(device) => device,
-        Err(error) => return error.code(),
-    };
-    // SAFETY: all device-pointer, dimension, and stream-lifetime preconditions
-    // are forwarded from this unsafe function's contract.
-    unsafe {
-        compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
-            device,
-            matrices_ptr,
-            n,
-            m,
-            out_ptr,
-            stream,
-            std::ptr::null_mut(),
-        )
-    }
-}
-
-/// Raw F_7 stream launch on `device`, the device of `stream`, that optionally
-/// records `kernel_start_event` in the C++ wrapper immediately before
-/// submitting the kernel.
-///
-/// # Safety
-///
-/// The device pointers and stream must satisfy
-/// [`compute_permanent_gf7_batch_on_stream`]'s contract, with `stream` on
-/// `device`. When non-null, `kernel_start_event` must be a live timing-enabled
-/// HIP event in the same context as `stream` and remain alive through this
-/// call.
-unsafe fn compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
+/// - `matrices_ptr` must be a device allocation of at least `m * n * n` bytes:
+///   `m` consecutive row-major matrices of canonical field values.
+/// - `out_ptr` must be a device allocation of at least `m` words; word `i`
+///   receives the permanent of matrix `i`.
+/// - `n` must satisfy `1 <= n <= 63`, and `m >= 1`.
+/// - `stream` must be a live stream of `device`, or null with `device` current.
+/// - `kernel_start_event` must be null or a live timing-enabled event of
+///   `device`.
+/// - Both allocations must outlive the queued work.
+#[allow(clippy::too_many_arguments)]
+unsafe fn launch_batch(
+    field: PermanentField,
     device: i32,
     matrices_ptr: *const u8,
     n: c_int,
@@ -622,34 +206,40 @@ unsafe fn compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
     out_ptr: *mut u64,
     stream: *mut c_void,
     kernel_start_event: *mut c_void,
-) -> c_int {
-    let lut_rc = gf7_luts_ready(&mut gf7_luts(), device);
-    if lut_rc != 0 {
-        return lut_rc;
-    }
-
-    // SAFETY: the caller establishes the device-pointer and stream
-    // preconditions, and `device` holds the LUTs; a non-null marker is a live
-    // timing event in the same HIP context. The C++ wrapper records it before
-    // kernel launch.
-    unsafe {
-        permanent_bipedal7_hip_batch_on_stream(
-            matrices_ptr,
-            n,
-            m,
-            out_ptr,
-            stream,
-            kernel_start_event,
-        )
-    }
+) -> Result<(), HipError> {
+    let (launch, context): (BatchKernel, _) = match field {
+        PermanentField::F3 => (
+            permanent_bipedal3_hip_batch_on_stream,
+            "permanent_bipedal3_hip_batch_on_stream",
+        ),
+        PermanentField::F5 => (
+            permanent_bipedal5_hip_batch_on_stream,
+            "permanent_bipedal5_hip_batch_on_stream",
+        ),
+        PermanentField::F7 => {
+            gf7_luts_ready(&mut gf7_luts(), device)?;
+            (
+                permanent_bipedal7_hip_batch_on_stream,
+                "permanent_bipedal7_hip_batch_on_stream",
+            )
+        }
+    };
+    // SAFETY: the three entries share the contract the caller upholds, and
+    // `device` holds the LUTs an F_7 kernel reads.
+    let code = unsafe { launch(matrices_ptr, n, m, out_ptr, stream, kernel_start_event) };
+    check_hip(code, context)
 }
 
-/// Sums all 65 536 bytes of the device `d_MUL_LUT` into `*out_ptr` and
-/// returns the HIP status code (`0` = `hipSuccess`).
+/// Enqueues a default-stream kernel that sums all 65 536 bytes of the device
+/// `d_MUL_LUT` into `*out_ptr`.
 ///
-/// The launch initialises the HIP runtime implicitly and returns a non-zero
-/// code when no device is usable. The sum is meaningful only after
-/// [`init_permanent_gf7`] has succeeded.
+/// The launch initialises the HIP runtime implicitly and fails when no device
+/// is usable. The sum is meaningful only after
+/// [`init_permanent_gf7_from_slices`] has succeeded.
+///
+/// # Errors
+///
+/// Returns the launch error.
 ///
 /// # Safety
 ///
@@ -657,30 +247,34 @@ unsafe fn compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
 /// HIP device is visible. Only the kernel dereferences `out_ptr`; with no
 /// visible device the launch fails before the kernel runs and `out_ptr` may be
 /// any value, including null.
-pub unsafe fn compute_lut_checksum_gpu(out_ptr: *mut u64) -> c_int {
+pub unsafe fn compute_lut_checksum_gpu(out_ptr: *mut u64) -> Result<(), HipError> {
     // SAFETY: the host wrapper only passes `out_ptr` as a launch argument; the
     // kernel dereferences it, and runs only on a visible device, where the
     // caller guarantees it is a valid device allocation. The launch needs no
     // prior runtime state and reports an unusable device as a status.
-    unsafe { permanent_bipedal7_hip_lut_checksum(out_ptr) }
+    let code = unsafe { permanent_bipedal7_hip_lut_checksum(out_ptr) };
+    check_hip(code, "permanent_bipedal7_hip_lut_checksum")
 }
 
 /// Registers the three 65 536-byte F_7 LUTs for upload to every F_7 launch
 /// device and uploads them to the calling thread's current device unless it
-/// already holds them; returns the HIP status code (`0` = `hipSuccess`).
+/// already holds them.
 ///
-/// A failed upload is retried by the next call or launch on that device. The
-/// call initialises the HIP runtime implicitly and returns a non-zero code
-/// when no device is usable.
+/// The LUTs are caller-supplied because `gf2-algebra`, which owns them, depends
+/// on this crate through its `hip` feature. The call initialises the HIP
+/// runtime implicitly.
+///
+/// # Errors
+///
+/// Returns the device query, selection or upload error, which reports an
+/// unusable device. The next call or launch on that device retries a failed
+/// upload.
 pub fn init_permanent_gf7_from_slices(
     add_lut: &'static [u8; 65536],
     sub_lut: &'static [u8; 65536],
     mul_lut: &'static [u8; 65536],
-) -> i32 {
-    let device = match crate::host::alloc::current_device() {
-        Ok(device) => device,
-        Err(error) => return error.code(),
-    };
+) -> Result<(), HipError> {
+    let device = current_device()?;
     let mut luts = gf7_luts();
     luts.source = Some([add_lut, sub_lut, mul_lut]);
     gf7_luts_ready(&mut luts, device)
@@ -693,7 +287,7 @@ pub enum PermanentField {
     F3,
     /// The direct-byte F_5 kernel.
     F5,
-    /// The LUT-based F_7 kernel. Its LUTs must be initialized first.
+    /// The LUT-based F_7 kernel. Its LUTs must be registered first.
     F7,
 }
 
@@ -895,12 +489,7 @@ pub fn measure_gray_update_kernel(
                 stream.as_raw(),
             )
         };
-        if code != 0 {
-            return Err(HipError::Hip {
-                code,
-                context: "launch_gray_update_micro",
-            });
-        }
+        check_hip(code, "launch_gray_update_micro")?;
         update.record_stop(&stream)?;
         compiler_barrier_baseline.record_start(&stream)?;
         #[cfg(test)]
@@ -917,12 +506,7 @@ pub fn measure_gray_update_kernel(
                 stream.as_raw(),
             )
         };
-        if code != 0 {
-            return Err(HipError::Hip {
-                code,
-                context: "launch_gray_update_compiler_barrier_baseline",
-            });
-        }
+        check_hip(code, "launch_gray_update_compiler_barrier_baseline")?;
         compiler_barrier_baseline.record_stop(&stream)?;
         // SAFETY: the stream owns both endpoints and the host reads after the wait.
         unsafe { update_checksum.copy_to_pinned_async(&mut update_staging, &stream) }
@@ -1044,13 +628,14 @@ pub struct HorizontalProductTimings {
 /// download occurs after both paired event stops.
 ///
 /// The F_7 lookup circuit reads the permanent `d_MUL_LUT`; callers initialise
-/// it with [`init_permanent_gf7`] first.
+/// it with [`init_permanent_gf7_from_slices`] first.
 ///
 /// # Panics
 ///
 /// Panics if `n` is outside `1..=63`, `values` is empty or not a whole number
-/// of row-sum vectors, a value is outside the circuit's field, or a branch is
-/// requested from a circuit without distinct observable branches.
+/// of at most `i32::MAX` row-sum vectors, a value is outside the circuit's
+/// field, or a branch is requested from a circuit without distinct observable
+/// branches.
 ///
 /// # Errors
 ///
@@ -1085,10 +670,7 @@ pub fn measure_horizontal_product_kernel(
         circuit.field_order()
     );
     let sample_count = values.len() / n;
-    assert!(
-        sample_count <= c_int::MAX as usize,
-        "measure_horizontal_product_kernel: sample count exceeds c_int"
-    );
+    check_kernel_sizes(&[sample_count]);
     let expected_zero = matches!(branch, HorizontalProductBranch::ZeroFast);
     assert!(
         values
@@ -1155,12 +737,7 @@ pub fn measure_horizontal_product_kernel(
                 stream.as_raw(),
             )
         };
-        if code != 0 {
-            return Err(HipError::Hip {
-                code,
-                context: "launch_horizontal_product_micro",
-            });
-        }
+        check_hip(code, "launch_horizontal_product_micro")?;
         product.record_stop(&stream)?;
         compiler_barrier_baseline.record_start(&stream)?;
         #[cfg(test)]
@@ -1183,12 +760,7 @@ pub fn measure_horizontal_product_kernel(
                 stream.as_raw(),
             )
         };
-        if code != 0 {
-            return Err(HipError::Hip {
-                code,
-                context: "launch_horizontal_product_compiler_barrier_baseline",
-            });
-        }
+        check_hip(code, "launch_horizontal_product_compiler_barrier_baseline")?;
         compiler_barrier_baseline.record_stop(&stream)?;
         // SAFETY: the stream owns both endpoints and the host reads after the wait.
         unsafe { output.copy_to_pinned_async(&mut output_staging, &stream) }
@@ -1311,7 +883,6 @@ mod gray_update_micro_tests {
     use super::{measure_gray_update_kernel, GrayUpdateOperand, PermanentField};
 
     #[test]
-    #[ignore = "sim: requires a HIP device for Gray-update event timing"]
     fn bipedal3_gray_update_returns_two_device_event_spans() {
         let timings = measure_gray_update_kernel(
             PermanentField::F3,
@@ -1447,7 +1018,6 @@ mod horizontal_product_micro_tests {
     }
 
     #[test]
-    #[ignore = "sim: requires a HIP device for horizontal-product event timing"]
     fn f3_zero_mask_product_returns_paired_device_event_spans() {
         let timings = super::measure_horizontal_product_kernel(
             HorizontalProductCircuit::Bipedal3ZeroMaskSignPopcount,
@@ -1538,7 +1108,7 @@ impl InstrumentedPermanentLaunch {
 /// required lengths for `field`, with values in that field; `n` must be in
 /// `1..=63`, `m` must be nonzero, and both allocations must remain valid until
 /// the supplied stream has completed the queued kernel. F_7 also requires the
-/// canonical LUTs on the stream's device; see [`init_permanent_gf7`].
+/// canonical LUTs to be registered; see [`init_permanent_gf7_from_slices`].
 pub unsafe fn launch_permanent_batch_instrumented_on_stream(
     field: PermanentField,
     matrices_ptr: *const u8,
@@ -1556,70 +1126,22 @@ pub unsafe fn launch_permanent_batch_instrumented_on_stream(
     // immediately before `hipLaunchKernelGGL`, making their device-clock span
     // a real submission-to-kernel boundary rather than two queued markers.
     submission_marker.record(stream)?;
-    let kernel_start_event = kernel.start_raw();
-    let (code, host_submission) = match field {
-        PermanentField::F3 => {
-            // SAFETY: this function's safety contract guarantees the valid
-            // device ranges, dimensions, and stream/allocation lifetimes that
-            // the F_3 stream-bearing FFI launch and the live kernel start
-            // event required by this crate-private raw helper.
-            let submission_started = Instant::now();
-            let code = unsafe {
-                compute_permanent_gf3_batch_on_stream_with_kernel_start_event(
-                    matrices_ptr,
-                    n,
-                    m,
-                    out_ptr,
-                    stream.as_raw(),
-                    kernel_start_event,
-                )
-            };
-            (code, submission_started.elapsed())
-        }
-        PermanentField::F5 => {
-            // SAFETY: this function's safety contract guarantees the valid
-            // device ranges, dimensions, and stream/allocation lifetimes that
-            // the F_5 stream-bearing FFI launch and the live kernel start
-            // event required by this crate-private raw helper.
-            let submission_started = Instant::now();
-            let code = unsafe {
-                compute_permanent_gf5_batch_on_stream_with_kernel_start_event(
-                    matrices_ptr,
-                    n,
-                    m,
-                    out_ptr,
-                    stream.as_raw(),
-                    kernel_start_event,
-                )
-            };
-            (code, submission_started.elapsed())
-        }
-        PermanentField::F7 => {
-            // SAFETY: this function's safety contract guarantees the valid
-            // device ranges, dimensions, and stream/allocation lifetimes
-            // required by the F_7 stream-bearing launch on the stream's
-            // device, plus the live kernel start event used by the raw helper.
-            let submission_started = Instant::now();
-            let code = unsafe {
-                compute_permanent_gf7_batch_on_stream_with_kernel_start_event(
-                    event_device,
-                    matrices_ptr,
-                    n,
-                    m,
-                    out_ptr,
-                    stream.as_raw(),
-                    kernel_start_event,
-                )
-            };
-            (code, submission_started.elapsed())
-        }
-    };
-    if code != 0 {
-        return Err(HipError::Hip {
-            code,
-            context: "permanent batch kernel launch on stream",
-        });
-    }
+    let submission_started = Instant::now();
+    // SAFETY: the caller guarantees the device ranges, dimensions and lifetimes;
+    // the stream and the start event are live on `event_device`.
+    unsafe {
+        launch_batch(
+            field,
+            event_device,
+            matrices_ptr,
+            n,
+            m,
+            out_ptr,
+            stream.as_raw(),
+            kernel.start_raw(),
+        )
+    }?;
+    let host_submission = submission_started.elapsed();
 
     kernel.record_stop(stream)?;
     Ok(InstrumentedPermanentLaunch {
@@ -1709,8 +1231,8 @@ impl InstrumentedPermanentDispatch<'_> {
 ///
 /// # Panics
 ///
-/// Panics if `n` is outside `1..=63`, `m == 0`, or `host_matrices` does not
-/// contain exactly `m * n * n` bytes.
+/// Panics if `n` is outside `1..=63`, `m` is outside `1..=i32::MAX`, or
+/// `host_matrices` does not contain exactly `m * n * n` bytes.
 pub fn dispatch_permanent_batch_instrumented<'a>(
     field: PermanentField,
     host_matrices: &[u8],
@@ -1733,6 +1255,7 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
         host_matrices.len(),
         m * n * n
     );
+    check_kernel_sizes(&[m]);
 
     drop(stream.admit()?);
     let device_id = stream.device_id();
@@ -1801,26 +1324,22 @@ pub fn dispatch_permanent_batch_instrumented<'a>(
     })
 }
 
-/// Default-stream batch launch of one prime-specific permanent kernel, with
-/// the signature of [`compute_permanent_gf3_batch`].
-type PermanentBatchLaunch = unsafe fn(*const u8, c_int, c_int, *mut u64) -> c_int;
-
-/// Uploads `m` row-major `n×n` byte matrices, runs `launch` on the default
-/// stream, and returns the `m` permanents.
+/// Uploads `m` row-major `n×n` byte matrices, runs the kernel of `field` on the
+/// default stream of `device_id`, and returns the `m` permanents.
 fn permanent_batch_dispatch(
     name: &str,
-    launch: PermanentBatchLaunch,
-    launch_context: &'static str,
+    field: PermanentField,
     host_matrices: &[u8],
     n: usize,
     m: usize,
+    device_id: i32,
 ) -> Result<Vec<u64>, HipError> {
     assert!(
         (1..=63).contains(&n),
         "{name}: n must be in 1..=63, got n = {n}"
     );
     assert!(m >= 1, "{name}: m must be >= 1");
-    let batch_size = c_int::try_from(m).expect("permanent batch size exceeds c_int");
+    check_kernel_sizes(&[m]);
     let bytes = m
         .checked_mul(n * n)
         .expect("permanent batch byte count exceeds usize");
@@ -1830,27 +1349,28 @@ fn permanent_batch_dispatch(
         "{name}: matrix batch size mismatch"
     );
 
-    let device = crate::host::DefaultStream::select(0)?;
+    let device = crate::host::DefaultStream::select(device_id)?;
     drop(device.target().state().admit()?);
-    let d_mat = crate::host::DeviceBuffer::<u8>::new(bytes, 0)?;
-    let d_out = crate::host::DeviceBuffer::<u64>::new(m, 0)?;
+    let d_mat = DeviceBuffer::<u8>::new(bytes, device_id)?;
+    let d_out = DeviceBuffer::<u64>::new(m, device_id)?;
     device.run([d_mat.owner(), d_out.owner()], || {
         d_mat.copy_from_host(host_matrices)?;
 
         // SAFETY: d_mat and d_out are live device allocations of `m * n * n`
-        // bytes and `m` words, and `n` and `m` are validated above. The pointers
-        // are device-only and not dereferenced on the host.
-        crate::check_hip(
-            unsafe {
-                launch(
-                    d_mat.as_ptr().cast(),
-                    n as c_int,
-                    batch_size,
-                    d_out.as_mut_ptr().cast(),
-                )
-            },
-            launch_context,
-        )
+        // bytes and `m` words, `n` and `m` are validated above, and `device` keeps
+        // `device_id` current for the null stream.
+        unsafe {
+            launch_batch(
+                field,
+                device_id,
+                d_mat.as_ptr().cast(),
+                n as c_int,
+                m as c_int,
+                d_out.as_mut_ptr().cast(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        }
     })?;
 
     let mut out = vec![0u64; m];
@@ -1859,7 +1379,7 @@ fn permanent_batch_dispatch(
 }
 
 /// Runs the F_3 permanent GPU kernel on `m` row-major `n×n` matrices of GF(3)
-/// values (`0..=2`) and returns the `m` permanents modulo 3.
+/// values (`0..=2`) on `device_id` and returns the `m` permanents modulo 3.
 ///
 /// # Errors
 ///
@@ -1881,19 +1401,20 @@ pub fn permanent_gf3_batch_dispatch(
     host_matrices: &[u8],
     n: usize,
     m: usize,
+    device_id: i32,
 ) -> Result<Vec<u64>, HipError> {
     permanent_batch_dispatch(
         "permanent_gf3_batch_dispatch",
-        compute_permanent_gf3_batch,
-        "compute_permanent_gf3_batch",
+        PermanentField::F3,
         host_matrices,
         n,
         m,
+        device_id,
     )
 }
 
 /// Runs the F_5 permanent GPU kernel on `m` row-major `n×n` matrices of GF(5)
-/// values (`0..=4`) and returns the `m` permanents modulo 5.
+/// values (`0..=4`) on `device_id` and returns the `m` permanents modulo 5.
 ///
 /// # Errors
 ///
@@ -1910,25 +1431,26 @@ pub fn permanent_gf5_batch_dispatch(
     host_matrices: &[u8],
     n: usize,
     m: usize,
+    device_id: i32,
 ) -> Result<Vec<u64>, HipError> {
     permanent_batch_dispatch(
         "permanent_gf5_batch_dispatch",
-        compute_permanent_gf5_batch,
-        "compute_permanent_gf5_batch",
+        PermanentField::F5,
         host_matrices,
         n,
         m,
+        device_id,
     )
 }
 
 /// Runs the F_7 permanent GPU kernel on `m` row-major `n×n` matrices of GF(7)
-/// values (`0..=6`) and returns the `m` permanents modulo 7.
+/// values (`0..=6`) on `device_id` and returns the `m` permanents modulo 7.
 ///
 /// # Errors
 ///
 /// As for [`permanent_gf3_batch_dispatch`]; the launch also fails with a
-/// [`HipError::Hip`] when device 0 does not hold the F_7 LUTs (see
-/// [`init_permanent_gf7`]).
+/// [`HipError::Hip`] when no F_7 LUTs are registered (see
+/// [`init_permanent_gf7_from_slices`]).
 ///
 /// # Panics
 ///
@@ -1941,14 +1463,15 @@ pub fn permanent_gf7_batch_dispatch(
     host_matrices: &[u8],
     n: usize,
     m: usize,
+    device_id: i32,
 ) -> Result<Vec<u64>, HipError> {
     permanent_batch_dispatch(
         "permanent_gf7_batch_dispatch",
-        compute_permanent_gf7_batch,
-        "compute_permanent_gf7_batch",
+        PermanentField::F7,
         host_matrices,
         n,
         m,
+        device_id,
     )
 }
 
@@ -1961,27 +1484,27 @@ mod dispatch_completion_tests {
     #[test]
     fn default_gf3_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch(
-            "compute_permanent_gf3_batch",
+            "permanent_bipedal3_hip_batch_on_stream",
             2,
             0,
-            || super::permanent_gf3_batch_dispatch(&[0], 1, 1),
+            || super::permanent_gf3_batch_dispatch(&[0], 1, 1, 0),
         );
     }
 
     #[test]
     fn default_permanent_retains_operands_after_first_copy_error() {
         seam::check_device_launch("hipMemcpy H2D", 2, 0, || {
-            super::permanent_gf3_batch_dispatch(&[0], 1, 1)
+            super::permanent_gf3_batch_dispatch(&[0], 1, 1, 0)
         });
     }
 
     #[test]
     fn default_gf5_waits_on_every_exit() {
         crate::host::completion::seam::check_device_launch(
-            "compute_permanent_gf5_batch",
+            "permanent_bipedal5_hip_batch_on_stream",
             2,
             0,
-            || super::permanent_gf5_batch_dispatch(&[0], 1, 1),
+            || super::permanent_gf5_batch_dispatch(&[0], 1, 1, 0),
         );
     }
 
@@ -1991,10 +1514,10 @@ mod dispatch_completion_tests {
         // hipMemcpyToSymbol writes device-global LUTs that other GF(7) tests read.
         assert_eq!(
             super::init_permanent_gf7_from_slices(&ADD7_LUT, &SUB7_LUT, &MUL7_LUT),
-            0
+            Ok(())
         );
-        seam::check_device_launch("compute_permanent_gf7_batch", 2, 0, || {
-            super::permanent_gf7_batch_dispatch(&[0], 1, 1)
+        seam::check_device_launch("permanent_bipedal7_hip_batch_on_stream", 2, 0, || {
+            super::permanent_gf7_batch_dispatch(&[0], 1, 1, 0)
         });
     }
 
@@ -2187,15 +1710,16 @@ mod gf7_lut_memo_tests {
     //! ids are injected and the upload is a closure, so device 1 stands in for
     //! a second device on a one-device host: a process-wide memo would let a
     //! launch on device 1 run on LUTs uploaded only to device 0.
-    use super::{Gf7Luts, GF7_INIT_UNINIT};
-    use std::collections::BTreeMap;
+    use super::{Gf7Luts, GF7_LUTS_UNREGISTERED};
+    use crate::HipError;
+    use std::collections::BTreeSet;
 
     static LUT: [u8; 65536] = [0; 65536];
 
     fn registered() -> Gf7Luts {
         Gf7Luts {
             source: Some([&LUT; 3]),
-            status: BTreeMap::new(),
+            uploaded: BTreeSet::new(),
         }
     }
 
@@ -2203,53 +1727,47 @@ mod gf7_lut_memo_tests {
     #[test]
     fn a_launch_on_another_device_uploads_the_luts_there_first() {
         let mut luts = registered();
-        assert_eq!(luts.ready(0, |_| 0), 0);
+        assert_eq!(luts.ready(0, |_| Ok(())), Ok(()));
         let mut uploads = 0;
         assert_eq!(
             luts.ready(1, |_| {
                 uploads += 1;
-                0
+                Ok(())
             }),
-            0
+            Ok(())
         );
         assert_eq!(uploads, 1, "device 1 must receive its own upload");
-        assert_eq!(
-            luts.ready(1, |_| unreachable!("device 1 holds the LUTs")),
-            0
-        );
+        for device in [0, 1] {
+            assert_eq!(
+                luts.ready(device, |_| unreachable!("the device holds the LUTs")),
+                Ok(())
+            );
+        }
     }
 
-    /// Without registered LUTs a launch on a device that was never uploaded
-    /// to is refused.
     #[test]
-    fn a_launch_on_a_device_without_luts_is_refused_when_none_are_registered() {
+    fn a_launch_is_refused_when_no_luts_are_registered() {
         let mut luts = Gf7Luts {
             source: None,
-            status: BTreeMap::new(),
+            uploaded: BTreeSet::new(),
         };
-        assert_eq!(luts.record(0, 0), 0);
-        assert_eq!(luts.ready(0, |_| unreachable!()), 0);
-        assert_eq!(luts.ready(1, |_| unreachable!()), GF7_INIT_UNINIT);
+        let refused = luts.ready(1, |_| unreachable!()).unwrap_err();
+        assert_eq!(refused.code(), GF7_LUTS_UNREGISTERED);
     }
 
     /// A recoverable upload failure is retried by the next call.
     #[test]
     fn a_failed_upload_is_retried_by_the_next_call() {
+        let exhausted = HipError::OutOfMemory {
+            device_id: 0,
+            bytes_requested: 65536,
+        };
         let mut luts = registered();
-        assert_eq!(luts.ready(0, |_| 2), 2);
-        assert_eq!(luts.ready(0, |_| 0), 0);
+        assert_eq!(luts.ready(0, |_| Err(exhausted.clone())), Err(exhausted));
+        assert_eq!(luts.ready(0, |_| Ok(())), Ok(()));
         assert_eq!(
             luts.ready(0, |_| unreachable!("device 0 holds the LUTs")),
-            0
+            Ok(())
         );
-    }
-
-    #[test]
-    fn a_recorded_success_is_never_overwritten() {
-        let mut luts = registered();
-        assert_eq!(luts.record(0, 5), 5);
-        assert_eq!(luts.record(0, 0), 0);
-        assert_eq!(luts.record(0, 9), 9);
-        assert_eq!(luts.ready(0, |_| unreachable!()), 0);
     }
 }

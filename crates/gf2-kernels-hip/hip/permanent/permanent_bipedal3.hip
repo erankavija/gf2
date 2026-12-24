@@ -1,6 +1,6 @@
 // Permanent computation kernel for GF(3) (bipedal-3) on gfx1030.
 //
-// Implements `permanent_bipedal3_hip_batch`: a batched entry point that
+// Implements `permanent_bipedal3_hip_batch_on_stream`: a batched entry point that
 // computes the Ryser permanent over F_3 for M independent n×n matrices in a
 // single kernel launch. One HIP block is assigned to each matrix; only
 // thread 0 of each block executes the Gray walk (sequential by design —
@@ -301,7 +301,7 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
 }
 
 // ---------------------------------------------------------------------------
-// Batched entry point (new, per ad55b777)
+// Batched entry point
 //
 // Launches permanent_bipedal3_kernel with M blocks, one per matrix.
 // Thread-block size is fixed at 1 (only thread 0 does work per block).
@@ -316,6 +316,8 @@ __global__ void permanent_bipedal3_kernel(const unsigned char* __restrict__ matr
 //                  same bound, n <= 63.
 //   m            — batch size (number of matrices).
 //   out_ptr      — device pointer to M uint64_t outputs.
+//   stream       — hipStream_t, or null for the default stream.
+//   kernel_start_event — timing hipEvent_t to record before the kernel, or null.
 //
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
@@ -355,27 +357,4 @@ extern "C" int permanent_bipedal3_hip_batch_on_stream(const unsigned char* matri
                        out_ptr);
 
     return (int)hipGetLastError();
-}
-
-// Default-stream compatibility entry point. Keep this symbol and its
-// behaviour unchanged for existing Rust and C callers; stream-aware callers
-// use permanent_bipedal3_hip_batch_on_stream directly.
-extern "C" int permanent_bipedal3_hip_batch(const unsigned char* matrices_ptr,
-                                             int n,
-                                             int m,
-                                             unsigned long long* out_ptr) {
-    return permanent_bipedal3_hip_batch_on_stream(
-        matrices_ptr, n, m, out_ptr, nullptr, nullptr);
-}
-
-// ---------------------------------------------------------------------------
-// Single-matrix entry point (retained from the scaffold; now delegates to
-// the batched variant with m=1 to avoid code duplication).
-//
-// SSOT: the real computation now lives in permanent_bipedal3_hip_batch.
-// ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal3_hip(const unsigned char* matrix_ptr,
-                                       int n,
-                                       unsigned long long* out_ptr) {
-    return permanent_bipedal3_hip_batch(matrix_ptr, n, 1, out_ptr);
 }

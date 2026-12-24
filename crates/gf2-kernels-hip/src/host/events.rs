@@ -10,7 +10,7 @@ use std::ptr;
 use std::time::Duration;
 
 #[cfg(feature = "hip")]
-use crate::host::alloc::{restore_device, select_device};
+use crate::host::on_device;
 use crate::host::streams::HipStream;
 use crate::{check_hip, ffi, HipError, HIP_ERROR_NOT_READY};
 
@@ -42,21 +42,7 @@ impl HipEvent {
     /// device for the call and then restoring the device that was current.
     #[cfg(feature = "hip")]
     pub(crate) fn new_on_device(device_id: i32) -> Result<Self, HipError> {
-        let previous = select_device(device_id)?;
-        let event = Self::new();
-        let restore_code = restore_device(previous);
-
-        match event {
-            Err(error) => Err(error),
-            Ok(event) if restore_code != 0 => {
-                drop(event);
-                Err(HipError::Hip {
-                    code: restore_code,
-                    context: "hipSetDevice(restore)",
-                })
-            }
-            Ok(event) => Ok(event),
-        }
+        on_device(device_id, Self::new)
     }
 
     /// Records this event on `stream` after all preceding stream work.
@@ -84,12 +70,8 @@ impl HipEvent {
         // SAFETY: `self.raw` is a live event owned by this value and cannot be
         // destroyed concurrently because this method only borrows `self`.
         match unsafe { ffi::hip_event_query(self.raw) } {
-            0 => Ok(true),
             HIP_ERROR_NOT_READY => Ok(false),
-            code => Err(HipError::Hip {
-                code,
-                context: "hipEventQuery",
-            }),
+            code => check_hip(code, "hipEventQuery").map(|()| true),
         }
     }
 
@@ -205,12 +187,12 @@ impl HipEventSpan {
 #[cfg(all(test, feature = "hip"))]
 mod tests {
     use super::*;
+    use crate::host::{current_device, DefaultStream};
 
     /// A stream can outlive the current-device selection that created it. Event
     /// creation must therefore explicitly target the stream's device before
     /// recording the event on that stream.
     #[test]
-    #[ignore = "slow: requires two HIP devices; skips with fewer"]
     fn scoped_events_record_on_stream_after_restoring_another_device() {
         let device_count = crate::host::test_device_count();
         if device_count < 2 {
@@ -218,44 +200,20 @@ mod tests {
             return;
         }
 
-        let original_device = select_device(0).expect("select ambient device 0");
-        let result = (|| -> Result<i32, HipError> {
-            let stream_previous = select_device(1)?;
-            let stream_result = HipStream::new();
-            let stream_restore = restore_device(stream_previous);
-            let stream = stream_result?;
-            if stream_restore != 0 {
-                return Err(HipError::Hip {
-                    code: stream_restore,
-                    context: "hipSetDevice(restore stream setup)",
-                });
-            }
-
-            let marker = HipEvent::new_on_device(stream.device_id())?;
-            let span = HipEventSpan::new_on_device(stream.device_id())?;
-
-            let mut current_device = -1;
-            // SAFETY: `current_device` is a valid writable out-pointer; this
-            // query verifies the scoped constructors restored ambient device 0.
-            check_hip(
-                unsafe { ffi::hip_get_device(&mut current_device) },
-                "hipGetDevice",
-            )?;
-
-            marker.record(&stream)?;
-            span.record_start(&stream)?;
-            span.record_stop(&stream)?;
-            stream.synchronize()?;
-            span.elapsed()?;
-            Ok(current_device)
-        })();
-        let final_restore = restore_device(original_device);
-
-        assert_eq!(final_restore, 0, "restore the test's original HIP device");
+        let _ambient = DefaultStream::select(0).expect("select ambient device 0");
+        let stream = on_device(1, HipStream::new).expect("create a stream on device 1");
+        let marker = HipEvent::new_on_device(stream.device_id()).unwrap();
+        let span = HipEventSpan::new_on_device(stream.device_id()).unwrap();
         assert_eq!(
-            result.expect("create and record device-scoped events"),
-            0,
+            current_device(),
+            Ok(0),
             "scoped event creation must restore the ambient current device"
         );
+
+        marker.record(&stream).unwrap();
+        span.record_start(&stream).unwrap();
+        span.record_stop(&stream).unwrap();
+        stream.synchronize().unwrap();
+        span.elapsed().unwrap();
     }
 }

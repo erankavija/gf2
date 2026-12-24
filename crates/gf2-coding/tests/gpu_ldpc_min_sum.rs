@@ -71,7 +71,7 @@ fn device_min_sum_matches_cpu_on_signed_zero_and_nan() {
 
     let rows = cases.map(|(_, values)| values);
     for (algorithm, rule) in RULES {
-        let outputs = device_check_rows(&rows, algorithm).expect("run device check update");
+        let outputs = device_check_rows(&rows, algorithm, 0).expect("run device check update");
         assert_eq!(outputs.len(), cases.len());
         for ((label, values), device_row) in cases.iter().zip(outputs) {
             let actual: Vec<_> = device_row.iter().map(|v| v.to_bits()).collect();

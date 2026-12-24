@@ -13,7 +13,8 @@ publish = false
 # (permanent_bipedal{3,5,7}) to the static kernel library, which `build.rs`
 # compiles for gfx1030 only. Requires hipcc.
 hip = []
-# Expose check-node messages to the coding crate's conformance tests.
+# Expose the test-only launchers: the check-node messages of the coding crate's
+# conformance tests and the multiplication of the syndrome kernel.
 test-support = []
 
 [dependencies]
