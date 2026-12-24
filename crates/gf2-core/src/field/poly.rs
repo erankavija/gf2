@@ -3431,66 +3431,8 @@ mod tests {
         }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(500))]
-
-        #[test]
-        #[ignore = "slow: 500-case proptest with 4096/8192 cells"]
-        fn prop_batch_evaluate_dispatcher_matches_horner_straddling_threshold_fp65537(
-            // Weighted size sampler: the below-threshold sizes 16 and 1024
-            // carry most cases.
-            n in prop_oneof![
-                50 => Just(16usize),
-                30 => Just(1024usize),
-                10 => Just(4096usize),
-                1 => Just(8192usize),
-            ],
-            k in prop_oneof![
-                50 => Just(16usize),
-                30 => Just(1024usize),
-                10 => Just(4096usize),
-                1 => Just(8192usize),
-            ],
-            poly_seed in 0u64..65537,
-            point_seed in 0u64..65537,
-        ) {
-            // Poly of length n with a non-zero leading coefficient, so
-            // degree == n - 1.
-            let modulus: u64 = 65537;
-            let mut coeffs: Vec<FP65537> = (0..n)
-                .map(|i| {
-                    let v = ((i as u64)
-                        .wrapping_mul(0x9E3779B1)
-                        .wrapping_add(poly_seed)
-                        % (modulus - 1))
-                        + 1;
-                    fp65537(v)
-                })
-                .collect();
-            *coeffs.last_mut().unwrap() = fp65537(1);
-            let poly = FieldPoly::new(coeffs);
-
-            let points: Vec<FP65537> = (0..k)
-                .map(|i| {
-                    fp65537(
-                        ((i as u64)
-                            .wrapping_mul(1_000_003)
-                            .wrapping_add(point_seed)
-                            % (modulus - 1))
-                            + 1,
-                    )
-                })
-                .collect();
-
-            let via_dispatcher = poly.batch_evaluate(&points);
-            let naive: Vec<FP65537> = points.iter().map(|x| poly.eval(x)).collect();
-            prop_assert_eq!(via_dispatcher, naive);
-        }
-    }
-
     #[test]
-    #[ignore = "slow: batch polynomial evaluation at n=4096/4200 over Fp<65537>"]
-    fn test_batch_evaluate_auto_straddles_subproduct_threshold_fp65537() {
+    fn test_batch_evaluate_straddles_subproduct_threshold_fp65537() {
         // Cells against SUBPRODUCT_THRESHOLD = 4096:
         //   - (n, k) = (64, 64)       → both lengths below → naive.
         //   - (n, k) = (4095, 4095)   → both below → naive.

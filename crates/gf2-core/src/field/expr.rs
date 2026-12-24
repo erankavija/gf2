@@ -2292,7 +2292,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: fused-vs-eager bit-exact at n=256 (Mersenne-31)"]
     fn test_fused_bit_exact_m31_n256() {
         bit_exact_fused_vs_eager_m31(256);
     }
@@ -2308,7 +2307,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: fused-vs-eager bit-exact at n=256 (GF(2^8))"]
     fn test_fused_bit_exact_gf2m8_n256() {
         bit_exact_fused_vs_eager_gf2m8(256);
     }

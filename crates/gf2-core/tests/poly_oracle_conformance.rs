@@ -493,9 +493,7 @@ macro_rules! two_adic_suite {
 
             #[test]
             fn padding_boundaries() {
-                super::padding_boundaries::<F>(
-                    cases::PADDING_MIN_LOG2..=cases::PADDING_FAST_MAX_LOG2,
-                );
+                super::padding_boundaries::<F>(cases::PADDING_MIN_LOG2..=cases::PADDING_MAX_LOG2);
             }
 
             #[test]
@@ -584,28 +582,4 @@ mod fp65537_structured {
             let _ = F::two_adic_root_of_unity(F::TWO_ADICITY + 1);
         }));
     }
-}
-
-/// The BabyBear padding boundaries above the fast tier, below its limit
-/// `2^27`.
-#[test]
-#[ignore = "slow: BabyBear transform padding boundaries from 2^20 to 2^26"]
-fn babybear_padding_boundaries_below_field_limit() {
-    type F = Fp<{ BABYBEAR_P }>;
-    padding_boundaries::<F>(cases::PADDING_FAST_MAX_LOG2 + 1..=F::TWO_ADICITY - 1);
-}
-
-/// The BabyBear padding boundary at its limit `2^27`.
-#[test]
-#[ignore = "slow: BabyBear transform padding boundary at 2^27"]
-fn babybear_padding_boundary_at_field_limit() {
-    type F = Fp<{ BABYBEAR_P }>;
-    padding_boundaries::<F>(F::TWO_ADICITY..=F::TWO_ADICITY);
-}
-
-/// The KoalaBear padding boundaries above the fast tier, up to `2^24`.
-#[test]
-#[ignore = "slow: KoalaBear transform padding boundaries up to 2^24"]
-fn koalabear_padding_boundaries_up_to_field_limit() {
-    padding_boundaries::<Fp<{ KOALABEAR_P }>>(cases::PADDING_FAST_MAX_LOG2 + 1..=u32::MAX);
 }

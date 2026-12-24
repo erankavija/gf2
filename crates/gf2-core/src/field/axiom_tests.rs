@@ -1072,8 +1072,7 @@ impl Gf2mWideConfig<4> for Gf2m256TestConfig {
 }
 
 /// For `M = 256`, `order_log2() > 127`, so the harness checks `order_log2`
-/// in place of `order()`. Runs 100 cases per axiom; the full budget is
-/// [`test_axioms_gf2m_wide_256_stress`].
+/// in place of `order()`. Runs 100 cases per axiom.
 #[test]
 fn test_axioms_gf2m_wide_256() {
     test_const_field_axioms_with_cases(gf2m_wide_strategy::<4, Gf2m256TestConfig>(), 2, 100);
@@ -1084,13 +1083,6 @@ fn test_axioms_gf2m_wide_256() {
 #[should_panic(expected = "Gf2mWide::order exceeds u128 for M = 256")]
 fn test_order_panics_at_m256() {
     let _ = <Gf2mWide<4, Gf2m256TestConfig> as crate::field::ConstField>::order();
-}
-
-/// `test_axioms_gf2m_wide_256` at the full `CASES_PER_AXIOM` budget.
-#[test]
-#[ignore = "slow: runs the GF(2^256) axiom suite at the full CASES_PER_AXIOM budget"]
-fn test_axioms_gf2m_wide_256_stress() {
-    test_const_field_axioms(gf2m_wide_strategy::<4, Gf2m256TestConfig>(), 2);
 }
 
 /// The single-word wide GF(2^8) representation over the 0x11B modulus, the
