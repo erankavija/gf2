@@ -40,7 +40,7 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
         })
         .collect();
 
-    let gpu_results = permanent_gf3_batch_dispatch(&host_matrices, n, m_count).unwrap();
+    let gpu_results = permanent_gf3_batch_dispatch(&host_matrices, n, m_count, 0).unwrap();
 
     for i in 0..m_count {
         assert_eq!(
@@ -86,7 +86,7 @@ fn run_block_diagonal_identity_check(m_count: usize, seed: u64) {
         host_matrices.extend(matrix);
     }
 
-    let gpu_results = permanent_gf3_batch_dispatch(&host_matrices, N, m_count).unwrap();
+    let gpu_results = permanent_gf3_batch_dispatch(&host_matrices, N, m_count, 0).unwrap();
 
     for i in 0..m_count {
         assert_eq!(
@@ -135,12 +135,12 @@ fn test_permanent_bipedal3_gpu_bit_identity_n28() {
 #[test]
 #[should_panic(expected = "n must be in 1..=63, got n = 64")]
 fn gf3_batch_dispatch_refuses_n64() {
-    let _ = permanent_gf3_batch_dispatch(&vec![0u8; 64 * 64], 64, 1);
+    let _ = permanent_gf3_batch_dispatch(&vec![0u8; 64 * 64], 64, 1, 0);
 }
 
 /// n = 63 passes the dimension check and reaches the batch-length check.
 #[test]
 #[should_panic(expected = "matrix batch size mismatch")]
 fn gf3_batch_dispatch_admits_n63() {
-    let _ = permanent_gf3_batch_dispatch(&[0u8; 1], 63, 1);
+    let _ = permanent_gf3_batch_dispatch(&[0u8; 1], 63, 1, 0);
 }

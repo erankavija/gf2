@@ -302,8 +302,7 @@ impl Drop for StreamCompletion<'_> {
 }
 
 pub(super) fn cleanup_diagnostic(cause: &HipError) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stderr().lock(), "HIP stream cleanup: {cause}");
+    tracing::error!(%cause, "HIP stream cleanup failed");
 }
 
 /// Thread-local fault injection and observation of transfer, wait and free order.

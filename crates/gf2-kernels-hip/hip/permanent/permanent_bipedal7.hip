@@ -1,6 +1,6 @@
 // Permanent computation kernel for GF(7) (F_7) on gfx1030.
 //
-// Implements `permanent_bipedal7_hip_batch`: a batched entry point that
+// Implements `permanent_bipedal7_hip_batch_on_stream`: a batched entry point that
 // computes the Ryser permanent over F_7 for M independent n×n matrices in a
 // single kernel launch. One HIP block is assigned to each matrix; only
 // thread 0 of each block executes the Gray walk (sequential by design —
@@ -260,9 +260,8 @@ __global__ void permanent_bipedal7_lut_checksum_kernel(unsigned long long* __res
 // Init entry point
 //
 // Copies the three host LUTs into the current device's symbols. Safe to call
-// multiple times (idempotent). The Rust shim records this function's return
-// code per device and refuses an F_7 launch on a device whose upload has not
-// succeeded instead of silently producing wrong results.
+// multiple times (idempotent). The Rust shim records each device whose upload
+// succeeded and launches an F_7 kernel only on those.
 //
 // Parameters:
 //   host_add_lut — host pointer to 65536 bytes (ADD_LUT from gf2-algebra).
@@ -331,6 +330,8 @@ extern "C" int permanent_bipedal7_hip_lut_checksum(unsigned long long* out_ptr) 
 //                  via direct byte arithmetic.
 //   m            — batch size (number of matrices).
 //   out_ptr      — device pointer to M uint64_t outputs.
+//   stream       — hipStream_t, or null for the default stream.
+//   kernel_start_event — timing hipEvent_t to record before the kernel, or null.
 //
 // Returns: 0 on success (hipSuccess), non-zero on HIP error.
 // ---------------------------------------------------------------------------
@@ -370,29 +371,6 @@ extern "C" int permanent_bipedal7_hip_batch_on_stream(const unsigned char* matri
                        out_ptr);
 
     return (int)hipGetLastError();
-}
-
-// Default-stream compatibility entry point. Keep this symbol and its
-// behaviour unchanged for existing Rust and C callers; stream-aware callers
-// use permanent_bipedal7_hip_batch_on_stream directly.
-extern "C" int permanent_bipedal7_hip_batch(const unsigned char* matrices_ptr,
-                                             int n,
-                                             int m,
-                                             unsigned long long* out_ptr) {
-    return permanent_bipedal7_hip_batch_on_stream(
-        matrices_ptr, n, m, out_ptr, nullptr, nullptr);
-}
-
-// ---------------------------------------------------------------------------
-// Single-matrix entry point (delegates to the batched variant with m=1 to
-// avoid code duplication).
-//
-// SSOT: the real computation now lives in permanent_bipedal7_hip_batch.
-// ---------------------------------------------------------------------------
-extern "C" int permanent_bipedal7_hip(const unsigned char* matrix_ptr,
-                                       int n,
-                                       unsigned long long* out_ptr) {
-    return permanent_bipedal7_hip_batch(matrix_ptr, n, 1, out_ptr);
 }
 
 // The horizontal-product F_7 lookup circuit must read this translation unit's

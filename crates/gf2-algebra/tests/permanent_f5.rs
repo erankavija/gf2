@@ -40,7 +40,7 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
         })
         .collect();
 
-    let gpu_results = permanent_gf5_batch_dispatch(&host_matrices, n, m_count).unwrap();
+    let gpu_results = permanent_gf5_batch_dispatch(&host_matrices, n, m_count, 0).unwrap();
 
     for i in 0..m_count {
         assert_eq!(

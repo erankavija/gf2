@@ -34,7 +34,7 @@ pub use launch_bch_syndrome::{BchFieldTables, GpuBchSyndrome};
 #[cfg(feature = "hip")]
 pub mod permanent;
 
-use std::ffi::c_void;
+use std::ffi::{c_int, c_void};
 use std::ptr;
 
 /// Error type for HIP operations.
@@ -131,6 +131,14 @@ pub(crate) fn check_hip(code: i32, context: &'static str) -> Result<(), HipError
         Ok(())
     } else {
         Err(HipError::Hip { code, context })
+    }
+}
+
+/// Panics unless every size fits the `c_int` of a kernel argument. A launcher
+/// checks its sizes once, so each launch within them narrows without loss.
+pub(crate) fn check_kernel_sizes(sizes: &[usize]) {
+    for &size in sizes {
+        c_int::try_from(size).expect("kernel size exceeds c_int");
     }
 }
 

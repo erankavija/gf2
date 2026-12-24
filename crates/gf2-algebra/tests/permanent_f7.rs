@@ -51,10 +51,9 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
 
     // The library takes the LUTs from the caller; the init is idempotent.
     use gf2_algebra::packed::packed7::{ADD_LUT, SUB_LUT};
-    let rc = init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT);
-    assert_eq!(rc, 0, "init_permanent_gf7 failed: code {rc}");
+    init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT).expect("register the LUTs");
 
-    let gpu_results = permanent_gf7_batch_dispatch(&host_matrices, n, m_count).unwrap();
+    let gpu_results = permanent_gf7_batch_dispatch(&host_matrices, n, m_count, 0).unwrap();
 
     for i in 0..m_count {
         assert_eq!(
@@ -98,15 +97,10 @@ fn test_permanent_bipedal7_constant_lut_checksum_matches_host() {
 
     let d_out = DeviceBuffer::<u64>::new(1, 0).unwrap();
 
-    let rc = init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT);
-    assert_eq!(rc, 0, "permanent_bipedal7_hip_init failed: code {rc}");
+    init_permanent_gf7_from_slices(&ADD_LUT, &SUB_LUT, &MUL_LUT).expect("upload the LUTs");
 
     // SAFETY: d_out owns one device u64 and the LUTs were initialized above.
-    let rc = unsafe { compute_lut_checksum_gpu(d_out.as_mut_ptr().cast()) };
-    assert_eq!(
-        rc, 0,
-        "permanent_bipedal7_hip_lut_checksum failed: code {rc}"
-    );
+    unsafe { compute_lut_checksum_gpu(d_out.as_mut_ptr().cast()) }.expect("launch the checksum");
     synchronize_device().unwrap();
 
     let mut gpu_sum = 0;

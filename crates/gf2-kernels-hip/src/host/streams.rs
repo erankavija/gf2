@@ -7,10 +7,10 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::alloc::current_device;
 #[cfg(feature = "hip")]
 use super::alloc::Owner;
 use super::completion::{cleanup_diagnostic, CompletionTarget, Pending, StreamState};
+use super::{current_device, on_device};
 use std::sync::MutexGuard;
 
 use crate::{check_hip, ffi, HipError, HIP_ERROR_NOT_READY};
@@ -154,12 +154,8 @@ impl HipStream {
         // SAFETY: `self.raw` is a valid stream handle for our lifetime.
         let code = unsafe { ffi::hip_stream_query(self.raw) };
         match code {
-            0 => Ok(true),                    // hipSuccess
-            HIP_ERROR_NOT_READY => Ok(false), // hipErrorNotReady
-            _ => Err(HipError::Hip {
-                code,
-                context: "hipStreamQuery",
-            }),
+            HIP_ERROR_NOT_READY => Ok(false),
+            _ => check_hip(code, "hipStreamQuery").map(|()| true),
         }
     }
 }
@@ -266,11 +262,11 @@ pub struct HipStreamPool {
 
 impl HipStreamPool {
     /// Creates a pool of `n` streams with legacy null-stream ordering on
-    /// `device_id`, which it selects with `hipSetDevice` and leaves current.
+    /// `device_id`.
     ///
     /// # Errors
     ///
-    /// Returns [`HipError::Hip`] if `hipSetDevice` or any `hipStreamCreate`
+    /// Returns [`HipError::Hip`] if a device selection or any `hipStreamCreate`
     /// fails; streams created before the failure are destroyed.
     ///
     /// # Panics
@@ -278,13 +274,7 @@ impl HipStreamPool {
     /// Panics if `n == 0`.
     pub fn new(device_id: i32, n: usize) -> Result<Self, HipError> {
         assert!(n > 0, "HipStreamPool::new: n must be non-zero");
-        // SAFETY: `hip_set_device` only takes a device index; the runtime
-        // validates it and returns an error code we check.
-        check_hip(unsafe { ffi::hip_set_device(device_id) }, "hipSetDevice")?;
-        let mut streams = Vec::with_capacity(n);
-        for _ in 0..n {
-            streams.push(HipStream::new()?);
-        }
+        let streams = on_device(device_id, || (0..n).map(|_| HipStream::new()).collect())?;
         Ok(Self {
             device_id,
             streams,
