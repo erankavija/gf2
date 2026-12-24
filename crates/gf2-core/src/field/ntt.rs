@@ -108,7 +108,7 @@ pub fn ntt_inplace<F: TwoAdicField>(data: &mut [F], inverse: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::poly::mul_fast;
+    use crate::field::poly::mul_two_adic;
     use crate::field::two_adic::{BABYBEAR_P, KOALABEAR_P};
     use crate::field::FieldPoly;
     use crate::gfp::Fp;
@@ -219,18 +219,18 @@ mod tests {
             Fp::<65537>::new(3),
         ]);
         assert_eq!(
-            mul_fast(&zero, &p),
+            mul_two_adic(&zero, &p),
             FieldPoly::zero_like(&Fp::<65537>::new(0))
         );
         assert_eq!(
-            mul_fast(&p, &zero),
+            mul_two_adic(&p, &zero),
             FieldPoly::zero_like(&Fp::<65537>::new(0))
         );
 
         // (x + 1)(x + 2) = x^2 + 3x + 2
         let a = FieldPoly::new(vec![Fp::<65537>::new(1), Fp::<65537>::new(1)]);
         let b = FieldPoly::new(vec![Fp::<65537>::new(2), Fp::<65537>::new(1)]);
-        let c = mul_fast(&a, &b);
+        let c = mul_two_adic(&a, &b);
         assert_eq!(
             c,
             FieldPoly::new(vec![

@@ -27,8 +27,8 @@ use gf2_core::field::ple::{
 };
 use gf2_core::field::ple::{ple_panel_route, PlePanelRoute};
 use gf2_core::field::poly::{
-    batch_evaluate_auto_route, div_rem_auto_route, mul_fast, mul_fast_route, mul_route,
-    BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulFastRoute, MulRoute,
+    batch_evaluate_route, div_rem_auto_route, mul_route, mul_two_adic, mul_two_adic_route,
+    BatchEvaluateRoute, DivRemAutoRoute, FieldPoly, MulRoute, MulTwoAdicRoute,
 };
 use gf2_core::field::triangular::{
     last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows,
@@ -390,7 +390,7 @@ impl CalibratedField {
             Self::KaratsubaMinDegree => "karatsuba",
             Self::KaratsubaMaxOutLen => "mul_ntt",
             Self::DivRemFastMinLen => "div_rem_fast",
-            Self::SubproductMinLen => "subproduct_auto",
+            Self::SubproductMinLen => "subproduct_two_adic",
             Self::PlePanelBaseMaxCols => "sub_panel_recursion",
             Self::GemmAxpyFastPathMinVolume => "whole_gemm",
             Self::PleScalarBaseMaxCols => "block_recursive",
@@ -1530,12 +1530,12 @@ fn execute_direct(spec: ChildSpec, fixture: &mut Fixture) -> Result<OperationObs
             digest_poly(&result)
         }
         (CalibratedField::KaratsubaMaxOutLen, _, Fixture::Mul { a, b }) => {
-            observation.observed_route = match mul_fast_route(spec.size) {
-                MulFastRoute::Karatsuba => "karatsuba",
-                MulFastRoute::Ntt => "mul_ntt",
+            observation.observed_route = match mul_two_adic_route(spec.size) {
+                MulTwoAdicRoute::Karatsuba => "karatsuba",
+                MulTwoAdicRoute::Ntt => "mul_ntt",
             }
             .to_owned();
-            let result = mul_fast(a, b);
+            let result = mul_two_adic(a, b);
             digest_poly(&result)
         }
         (CalibratedField::DivRemFastMinLen, _, Fixture::DivRem { dividend, divisor }) => {
@@ -1551,13 +1551,12 @@ fn execute_direct(spec: ChildSpec, fixture: &mut Fixture) -> Result<OperationObs
             )
         }
         (CalibratedField::SubproductMinLen, _, Fixture::BatchEval { poly, points }) => {
-            observation.observed_route =
-                match batch_evaluate_auto_route(poly.len(), points.len()) {
-                    BatchEvaluateRoute::Horner => "eval_batch",
-                    BatchEvaluateRoute::SubproductTree => "subproduct_auto",
-                }
-                .to_owned();
-            let result = poly.batch_evaluate_auto(points);
+            observation.observed_route = match batch_evaluate_route(poly.len(), points.len()) {
+                BatchEvaluateRoute::Horner => "eval_batch",
+                BatchEvaluateRoute::SubproductTree => "subproduct_two_adic",
+            }
+            .to_owned();
+            let result = poly.batch_evaluate_two_adic(points);
             digest_f_values(b"gf2-calibration-batch-eval-result-v1", &result)
         }
         _ => return Err(format!("direct fixture does not match {}", spec.field)),
@@ -1773,13 +1772,13 @@ fn execute_direct_timed(spec: ChildSpec, fixture: &mut Fixture, logical_index: u
             black_box(a.mul(b));
         }
         (CalibratedField::KaratsubaMaxOutLen, Fixture::Mul { a, b }) => {
-            black_box(mul_fast(a, b));
+            black_box(mul_two_adic(a, b));
         }
         (CalibratedField::DivRemFastMinLen, Fixture::DivRem { dividend, divisor }) => {
             black_box(dividend.div_rem_auto(divisor));
         }
         (CalibratedField::SubproductMinLen, Fixture::BatchEval { poly, points }) => {
-            black_box(poly.batch_evaluate_auto(points));
+            black_box(poly.batch_evaluate_two_adic(points));
         }
         _ => panic!("timed baseline fixture does not match {}", spec.field),
     }
