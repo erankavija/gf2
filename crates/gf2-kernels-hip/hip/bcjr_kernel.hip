@@ -93,13 +93,15 @@ __global__ void bcjr_batch_kernel(
     int n,
     int num_states
 ) {
-    size_t batch_idx = blockIdx.x; // The buffer offsets below exceed an int.
+    // The buffer offsets below exceed an int.
+    size_t batch_idx = blockIdx.x;
+    size_t row_len = num_states;
     int tid = threadIdx.x;
     int bdim = blockDim.x;
 
     const float* llrs = g_combined_llrs + batch_idx * n;
     float* out_app = g_app_llrs + batch_idx * n;
-    float* alpha_store = g_alpha_all + batch_idx * (n + 1) * num_states;
+    float* alpha_store = g_alpha_all + batch_idx * ((size_t)n + 1) * row_len;
 
     __shared__ float alpha[MAX_STATES];
     __shared__ float beta[MAX_STATES];
@@ -138,7 +140,7 @@ __global__ void bcjr_batch_kernel(
         float max_val = block_reduce_max(local_max, scratch);
 
         // Normalize and copy to alpha, store for APP computation
-        float* store_row = alpha_store + (i + 1) * num_states;
+        float* store_row = alpha_store + (i + 1) * row_len;
         for (int s = tid; s < num_states; s += bdim) {
             float val = beta[s];
             val = (val > NEG_INF) ? val - max_val : NEG_INF;
@@ -164,7 +166,7 @@ __global__ void bcjr_batch_kernel(
         // --- APP computation for bit i ---
         // P(c_i=0 | y) ~ sum_s alpha[i][s] * gamma(c=0) * beta[i+1][s]
         // P(c_i=1 | y) ~ sum_s alpha[i][s] * gamma(c=1) * beta[i+1][s^h]
-        const float* alpha_i = alpha_store + i * num_states;
+        const float* alpha_i = alpha_store + i * row_len;
 
         float local_p0 = NEG_INF;
         float local_p1 = NEG_INF;

@@ -127,7 +127,7 @@ __global__ void horizontal_product_micro_kernel(const unsigned char* __restrict_
                                                 const unsigned long long* __restrict__ plane_values,
                                                 int circuit, int n, int sample_count,
                                                 unsigned long long* __restrict__ out) {
-    const int sample = static_cast<int>(blockIdx.x);
+    const long long sample = blockIdx.x; // The input offsets below exceed an int.
     if (sample >= sample_count || threadIdx.x != 0) {
         return;
     }
