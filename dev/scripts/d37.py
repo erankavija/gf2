@@ -99,7 +99,6 @@ class GfpnCompare(NamedTuple):
     binaries = (ARM, FIXTURE, "gfpn-compare")
     release_dir = Path(".")
     windows = [[200, 1000], [1, 4000], [1, 15000], [1, 60000]]
-    dump_before = "*6runner4call*"
     sample_ms = 500
     count_config = dict(windows_ms=windows)
     timed_config = dict(sample_ms=sample_ms)
@@ -156,9 +155,6 @@ class GfpnCompare(NamedTuple):
     def timed(self, run, out):
         return run(self.sample_ms, [])["ns_per_call"]
 
-    def profile_size(self, pairs):
-        return 100_000_000
-
 
 class EliminationPerfstat(NamedTuple):
     mode: str
@@ -173,8 +169,6 @@ class EliminationPerfstat(NamedTuple):
     release_dir = Path("examples")
     count_config = dict(short_calls=1)
     timed_config = dict(count_config, event="task-clock")
-    # The closure runs once for warm-up and once per measured call.
-    dump_before = "*20elimination_perfstat4mains_*"
 
     @classmethod
     def parse(cls, line):
@@ -255,9 +249,6 @@ class EliminationPerfstat(NamedTuple):
         low, high = self.windows[0]
         short = clock(low)
         return (clock(high) - short) / (high - low)
-
-    def profile_size(self, pairs):
-        return pairs + 2
 
 
 class Dense(NamedTuple):
@@ -359,10 +350,6 @@ class Dense(NamedTuple):
 
     def timed(self, run, out):
         return run(self.timed_calls, [])["elapsed_ns"] / self.timed_calls
-
-    def profile_size(self, pairs):
-        # The final entry closes the last measured call's dump.
-        return pairs + 3
 
 
 DRIVERS = {DEFAULT_DRIVER: GfpnCompare, "elimination_perfstat": EliminationPerfstat,

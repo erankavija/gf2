@@ -8,13 +8,13 @@ Each sample runs pinned to its lane through bench-pin.sh. A result needs
 a quiet host, which the caller arranges.
 The command exits successfully for any completed measurement, including
 a block, so a retry on failure cannot give a final unit another draw.
-run.jsonl retains every five-round reading. timed.json reports the final
-decisions.
---locations takes a JSON object mapping the unit key to the code location
-of a count rise. Supply it on resume to complete D-59 without retiming.
-For a noisy split, --resolve-splits runs paired Callgrind on the count CPU
-over completed timings, and is refused if any selected unit lacks a
-reading. Both budgets reuse that evidence.
+
+D-75 judges a unit by the smaller of its ratios at the two alignments: `block`
+from 1.05, `recorded-loss` above 1.01, `pass` otherwise. A reading from 1.05
+with a noisy arm (D-43, D-60) is repeated once, and the repeat is final.
+run.jsonl retains every five-round reading. timed.json holds the verdict and
+both ratios of every unit; the run ends with a list of the blocks and
+recorded losses.
 
 Elimination samples use the task-clock slope between 1 and CALLS.
 Dense samples use a fixed call count per unit calibrated from the base count
@@ -23,7 +23,7 @@ timer covers.
 
 The run header states the resolved gf2-core and gf2-kernels-simd features of
 each arm, and an arm built with `test-support` or without that record is not
-timed or profiled. Every sample and reading states its `calling_thread`,
+timed. Every sample and reading states its `calling_thread`,
 `main` or `pool-worker`, and `elimination_perfstat` adds
 `calling_thread_reason`. --calling-thread selects the thread for the run; the
 count pass uses the same one. Each result in timed.json states the features and
@@ -32,12 +32,10 @@ an old log lacks them.
 
 Both arms run with argument vectors of equal byte length, through
 fixed-length views under /tmp, in one environment and working directory;
-each reading records all three. For split timed readings under D-61, D-43
-uses the within class for placement, D-59 compares a rise's larger
-relative delta to the spread between alignments, and D-63 accepts a
-fall when paired page faults on both layouts of that budget are within
-or fall. Results report instability. A count log with a missing fault
-layout is refused until d37_count.py --fill-missing-faults completes it.
+each reading records all three. Each result also states the unit's count
+verdict, its larger relative delta and its fault instability, which select
+units and decide nothing here. A count log with a missing fault layout is
+refused until d37_count.py --fill-missing-faults completes it.
 
 --dry runs the same schedule as a rehearsal. It writes timed-dry.json in
 place of timed.json; nothing it measures is a result.
@@ -45,7 +43,6 @@ place of timed.json; nothing it measures is a result.
 Self-test: python3 dev/scripts/d37.test.py, from the repository root.
 """
 
-import argparse
 from datetime import datetime, timezone
 from fractions import Fraction
 import hashlib
@@ -66,7 +63,9 @@ import repository_files
 import timed_build
 
 ROUNDS = 5
-BOUND = 1.01
+# D-75: the smaller ratio blocks from BLOCK and is a recorded loss above RECORD.
+BLOCK = 1.05
+RECORD = 1.01
 # D-68: a count rise times a unit only when its larger relative delta reaches 0.1 %.
 RISE_FLOOR = Fraction(1, 1000)
 
@@ -95,29 +94,12 @@ def reading(base, tip):
     before, after = statistics.median(base), statistics.median(tip)
     ratio = after / before
     return dict(base_ns=base, tip_ns=tip, medians_ns=[before, after], ratio=ratio,
-                above=ratio > BOUND, undecided=ratio > BOUND and (noisy(base) or noisy(tip)))
+                undecided=ratio >= BLOCK and (noisy(base) or noisy(tip)))
 
 
-def decide(a6, a7, verdict, relative, location, fault_layouts=None):
-    if max(a6, a7) <= BOUND:
-        return "pass"
-    if min(a6, a7) > BOUND:
-        return "block"
-    if verdict == "noisy":
-        return "needs-callgrind"
-    if verdict == "within":
-        return "placement"
-    if verdict == "fall":
-        layouts = fault_layouts or {}
-        if (d37_count.fault_status(layouts)["missing_fault_layouts"]
-                or any(layouts[length]["verdict"] == "rise" for length in d37_count.FAULT_SIDES)):
-            return "block"
-        return "D-63"
-    # Subtract decimal readings exactly at the strict D-59 boundary.
-    spread = abs(Fraction(str(a6)) - Fraction(str(a7)))
-    if verdict == "rise" and 0 < Fraction(str(relative)) < spread:
-        return "D-59" if location and location.strip() else "needs-location"
-    return "block"
+def decide(a6, a7):
+    ratio = min(a6, a7)
+    return "block" if ratio >= BLOCK else "recorded-loss" if ratio > RECORD else "pass"
 
 
 def timestamp(clock):
@@ -255,15 +237,10 @@ def resume_counts(previous, current, contents):
 def main():
     cli = d37.parser(__doc__)
     cli.add_argument("--counts", type=Path, required=True, help="count pass output directory")
-    cli.add_argument("--locations", type=Path)
-    cli.add_argument("--resolve-splits", action="store_true",
-                     help="profile noisy splits using completed timings")
     cli.add_argument("--cpu", type=int, default=7)
     cli.add_argument("--dry", action="store_true",
                      help="rehearse the schedule into timed-dry.json; measures nothing citable")
     args = cli.parse_args()
-    if args.resolve_splits and (args.dry or not (args.out / "run.jsonl").exists()):
-        cli.error("--resolve-splits requires completed timings")
     launcher = d37.ROOT / repository_files.live_file(d37.ROOT, "bench-pin.sh")
     args.counts = args.counts.resolve()
     counts = args.counts / "run.jsonl"
@@ -290,7 +267,6 @@ def main():
     if counted != args.calling_thread:
         cli.error(f"counted from {counted}, timed from {args.calling_thread}: "
                   "count and time with one --calling-thread")
-    locations = json.loads(args.locations.read_text()) if args.locations else {}
     resumed_counts = {}
 
     def resume(old, new, rows):
@@ -306,29 +282,19 @@ def main():
             return True
         return False
 
-    log, rows = d37.start(args, dry=args.dry, rounds=ROUNDS, bound=BOUND,
+    log, rows = d37.start(args, dry=args.dry, rounds=ROUNDS, block=BLOCK, record=RECORD,
                           counts_sha256=hashlib.sha256(contents).hexdigest(),
                           placements=list(d37.ALIGNMENTS),
                           resume=resume,
                           **d37.DRIVERS[args.driver].timed_config)
-    profiles = {r["unit"]: r for r in rows if r.get("event") == "callgrind"}
     rows = [row for row in rows if row.get("event") is None]
-    missing = unread(args.units, rows)
-    if args.resolve_splits and missing:
-        cli.error(f"--resolve-splits requires completed timings: {len(missing)} units lack a "
-                  f"completed reading, first {missing[0]}")
-    if missing or args.resolve_splits:
+    if unread(args.units, rows):
         d37.check_features(args.arms)
     if resumed_counts:
         d37.append(log, event="count-resume", **resumed_counts)
     args.view = d37.Views(arm=args.arms, out=args.out, cnt=args.counts)
     try:
-        if args.resolve_splits:
-            resolve_splits(args, header, by_key, rows, log, profiles)
-        for unit in args.units:
-            if unit.twin.key in profiles:
-                by_key[unit.key]["instructions"] = profiles[unit.twin.key]["instructions"]
-        results = time_units(args, launcher, by_key, locations, log, rows)
+        results = time_units(args, launcher, by_key, log, rows)
         context = recorded_context(log)
         for unit in args.units:
             if context["calling_thread"] != "unrecorded":
@@ -337,38 +303,19 @@ def main():
     finally:
         args.view.close()
     name = "timed-dry.json" if args.dry else "timed.json"
-    output = args.out / name
-    if output.exists():
-        for key, previous in json.loads(output.read_text()).items():
-            if key in results and previous["verdict"] != results[key]["verdict"]:
-                d37.append(log, event="decision", unit=key, **previous)
-    output.write_text(json.dumps(results, indent=2) + "\n")
+    (args.out / name).write_text(json.dumps(results, indent=2) + "\n")
+    print_losses(results)
 
 
-def resolve_splits(args, header, by_key, rows, log, profiles):
-    """Reuse the count fixture, CPU and pilot for both budgets."""
-    for unit in args.units:
-        twin = unit.twin
-        if twin.key in profiles or by_key[unit.key]["instructions"]["verdict"] != "noisy":
-            continue
-        a6, a7 = run_unit(args, None, unit, by_key[unit.key], log, rows)
-        if not min(a6, a7) <= BOUND < max(a6, a7):
-            continue
-        count = by_key[twin.key]
-        if isinstance(twin, d37.Dense) and twin.inputs["selector"] == "invert":
-            twin = twin._replace(pin=count["inputs"]["seed_a"])
-        fx = args.counts / count["fixture"] if count["fixture"] else None
-        bounds = [count[key]["bound"] for key in ("perf", "padded")]
-        profile = argparse.Namespace(**vars(args))
-        profile.cpu = header["cpu"]
-        profile.paired_callgrind = header["pairs"]
-        with tempfile.TemporaryDirectory(dir=args.counts) as temp:
-            (short, padded), execs = d37_count.paired_layouts(
-                profile, twin, fx, Path(temp), bounds)
-        record = dict(event="callgrind", unit=twin.key, short=short, padded=padded,
-                      exec=execs, instructions=d37_count.layout_count(short, padded))
-        d37.append(log, **record)
-        profiles[twin.key] = record
+def print_losses(results):
+    """The number of units under each verdict, then every block and recorded loss."""
+    by_verdict = {verdict: [] for verdict in ("block", "recorded-loss", "pass")}
+    for key, result in results.items():
+        by_verdict[result["verdict"]].append((key, result))
+    print(", ".join(f"{verdict}: {len(units)}" for verdict, units in by_verdict.items()))
+    for verdict in ("block", "recorded-loss"):
+        for key, result in by_verdict[verdict]:
+            print(f"{verdict} a6={result['a6']:.4f} a7={result['a7']:.4f} {key}")
 
 
 def recorded_context(log):
@@ -383,18 +330,15 @@ def recorded_context(log):
     return {field: header.get(field, "unrecorded") for field in fields}
 
 
-def time_units(args, launcher, by_key, locations, log, rows):
+def time_units(args, launcher, by_key, log, rows):
     results = {}
     for unit in args.units:
         count = by_key[unit.key]
         a6, a7 = run_unit(args, launcher, unit, count, log, rows)
         ir = count["instructions"]
-        relative = float(ir["relative"][ir["length"]])
-        location = locations.get(unit.key, locations.get(unit.twin.key))
-        faults = count.get("fault_layouts") or {}
-        result = dict(a6=a6, a7=a7, count=ir["verdict"], relative=relative, location=location,
-                      verdict=decide(a6, a7, ir["verdict"], relative, location, faults),
-                      **d37_count.fault_status(faults))
+        result = dict(a6=a6, a7=a7, verdict=decide(a6, a7), count=ir["verdict"],
+                      relative=float(ir["relative"][ir["length"]]),
+                      **d37_count.fault_status(count.get("fault_layouts") or {}))
         print(unit.key, json.dumps(result), flush=True)
         results[unit.key] = result
     return results

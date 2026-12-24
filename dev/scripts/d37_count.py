@@ -7,13 +7,12 @@ Faults are unstable when an arm averages at least 100 per call and its
 spread exceeds 1% of its mean.
 Use --reps to cover both arms' huge-page steps. With
 --paired-callgrind N, also measure a base/base null pair each repetition.
-A null difference beyond the bound requires native timing. For a split,
-d37_timed.py --resolve-splits uses N pilot-selected Callgrind pairs on
-the one-core twin after skipping calls 0 and 1.
+A null difference beyond the bound requires native timing. Every N has
+this one effect, and the journal records it.
 Both arms and every null run with argument vectors of equal byte length,
 through fixed-length views under /tmp, in one environment and working
 directory. D-61 counts both arms of every unit with every path 16 bytes
-longer in the second layout, including paired Callgrind when used.
+longer in the second layout.
 Either rise makes the unit a rise, two falls make it a fall, and the rest
 are within. The record includes both deltas, the larger relative delta and
 the layout-sensitive flag for base counts that differ by more than the bound.
@@ -36,12 +35,10 @@ import json
 import math
 import os
 from pathlib import Path
-import re
 import statistics
 import subprocess
 import sys
 import tempfile
-import time
 
 import d37
 
@@ -177,79 +174,8 @@ def layout(base, shifted, bound):
     return dict(values=shifted, delta=delta, pad=d37.LAYOUT_PAD, sensitive=abs(delta) > bound)
 
 
-def paired(base, tip, bound):
-    if len(base) != len(tip) or len(base) < 4:
-        raise ValueError("need matching call indices and at least two measured pairs")
-    diffs = [y - x for x, y in zip(base[2:], tip[2:])]
-    sd = statistics.stdev(diffs)
-    upper = statistics.mean(diffs) + 2 * sd / math.sqrt(len(diffs))
-    return dict(summary(base[2:], tip[2:]), warmup=[base[:2], tip[:2]], diffs=diffs,
-                sd=sd, upper=upper, bound=bound, verdict=classify(upper, bound))
-
-
-def read_calls(out, pairs, *, exact=False):
-    if exact and {p.name for p in out.glob("ir.*")} != {f"ir.{i}" for i in range(1, pairs + 4)}:
-        raise ValueError(f"{out}: missing or extra per-call dump")
-    if any(out.glob("ir.*-*")):
-        raise ValueError("per-thread dump, expected merged threads")
-    calls = []
-    # Part 1 is startup. Part k+2 ends at entry to call k+1.
-    for index in range(1, pairs + 4):
-        path = out / f"ir.{index}"
-        text = path.read_text(errors="replace")
-        total = re.search(r"^totals: (\d+)$", text, re.M)
-        if (not total or f"part: {index}\n" not in text or "events: Ir\n" not in text
-                or "desc: Trigger: --dump-before=" not in text):
-            raise ValueError(f"{path}: incomplete or unexpected dump")
-        if index > 1:
-            calls.append(int(total[1]))
-    return calls
-
-
 def view(args, path, pad=0):
     return None if path is None else args.view(path, pad)
-
-
-def dump_symbol(binary):
-    symbols = subprocess.check_output(["nm", "--defined-only", binary], text=True)
-    matches = [line.split()[-1] for line in symbols.splitlines()
-               if "d37_invoke" in line and line.split()[-2] in ("t", "T")]
-    if len(matches) != 1:
-        raise ValueError(f"{binary}: expected one d37_invoke symbol, found {matches}")
-    return matches[0]
-
-
-def callgrind(args, unit, fx, side, out, pad=0):
-    out.mkdir()
-    witness = unit.command(view(args, d37.arm_path(args.arms, side, 6), pad),
-                           view(args, fx, pad), view(args, out, pad), 1,
-                           unit.profile_size(args.paired_callgrind))
-    dense = isinstance(unit, d37.Dense)
-    symbol = dump_symbol(witness[0]) if dense else unit.dump_before
-    cmd = ["taskset", "-c", str(args.cpu), "valgrind", "--tool=callgrind",
-           "--collect-atstart=yes", "--separate-threads=no", "--demangle=no",
-           f"--dump-before={symbol}", f"--callgrind-out-file={view(args, out, pad)}/ir",
-           *witness]
-    last = out / f"ir.{args.paired_callgrind + 3}"
-    env = dict(os.environ, RAYON_NUM_THREADS="1")
-    if dense:
-        env["LC_ALL"] = "C"
-        output = subprocess.check_output(cmd, text=True, env=env)
-        unit.sample(output, 1, unit.profile_size(args.paired_callgrind))
-        return dict(calls=read_calls(out, args.paired_callgrind, exact=True),
-                    exec=d37.exec_record(witness, env))
-    with subprocess.Popen(cmd, stdout=subprocess.DEVNULL, env=env) as proc:
-        try:
-            while proc.poll() is None:
-                if last.exists() and "\ntotals: " in last.read_text(errors="replace"):
-                    break
-                time.sleep(0.2)
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-            elif proc.returncode:
-                raise RuntimeError(f"Callgrind exited {proc.returncode} for {unit.key}")
-    return dict(calls=read_calls(out, args.paired_callgrind), exec=d37.exec_record(witness, env))
 
 
 def perf_values(text, events=(IR, FAULT)):
@@ -384,20 +310,6 @@ def repetitions(args, unit, fx, out, null, *, missing_padded=None, retained=None
         else:
             return rows
     raise ValueError(f"{unit.key}: no common window with a positive call-count difference")
-
-
-def paired_layouts(args, unit, fx, out, bounds):
-    readings = []
-    execs = {}
-    for index, (pad, bound) in enumerate(zip((0, d37.LAYOUT_PAD), bounds)):
-        calls = []
-        for side in d37.SIDES:
-            run = callgrind(args, unit, fx, side, out / f"{d37.SIDE_DIRS[side]}-{index}", pad)
-            calls.append(run["calls"])
-            execs[PADDED[side] if pad else side] = run["exec"]
-        readings.append(paired(*calls, bound))
-    check_exec_records(execs)
-    return readings, execs
 
 
 def noisy_null(row):
