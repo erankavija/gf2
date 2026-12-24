@@ -1,5 +1,4 @@
-//! Helpers shared by the `gf2-sim` integration tests. They use only items
-//! available without the `hip` feature.
+//! Helpers shared by the `gf2-sim` integration tests.
 
 #![allow(dead_code)] // each test binary uses a subset of these helpers.
 
@@ -424,6 +423,12 @@ fn graph_chain_config(seed: u64, parallelism: std::num::NonZeroUsize) -> gf2_sim
 /// Panics if the directory cannot be created.
 pub fn tempdir(prefix: &str) -> gf2_core::test_scratch::Scratch {
     gf2_core::test_scratch::scratch(&format!("gf2sim-{prefix}"))
+}
+
+/// Whether a HIP device answers.
+#[cfg(feature = "hip")]
+pub fn gpu_present() -> bool {
+    gf2_kernels_hip::host::device_mem_info().is_ok()
 }
 
 /// One-element batch for exercising the injectors.

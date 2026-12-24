@@ -18,29 +18,17 @@ use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mElement, Gf2mField};
 use gf2_core::BitVec;
 use gf2_kernels_hip::host::device_mem_info;
+use gf2_sim::testutil::SplitMix64;
+use rand::RngCore;
 
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    fn below(&mut self, bound: usize) -> usize {
-        (self.next_u64() % bound as u64) as usize
-    }
+fn below(rng: &mut SplitMix64, bound: usize) -> usize {
+    (rng.next_u64() % bound as u64) as usize
 }
 
 fn inject(word: &mut BitVec, errors: usize, rng: &mut SplitMix64) {
     let mut flipped = std::collections::HashSet::new();
     while flipped.len() < errors {
-        let position = rng.below(word.len());
+        let position = below(rng, word.len());
         if flipped.insert(position) {
             word.set(position, !word.get(position));
         }
@@ -52,8 +40,8 @@ fn inject(word: &mut BitVec, errors: usize, rng: &mut SplitMix64) {
 fn mixed_error_count(f: usize, t: usize, rng: &mut SplitMix64) -> usize {
     match f % 3 {
         0 => 0,
-        1 => 1 + rng.below(t),
-        _ => (t + 1) + rng.below(t + 1),
+        1 => 1 + below(rng, t),
+        _ => (t + 1) + below(rng, t + 1),
     }
 }
 
@@ -182,7 +170,7 @@ fn random_codeword(
     let degree = *generator_terms.last().expect("a nonzero generator");
     let mut word = BitVec::zeros(length);
     for _ in 0..shifts {
-        let offset = rng.below(length - degree);
+        let offset = below(rng, length - degree);
         for term in generator_terms {
             let position = offset + term;
             word.set(position, !word.get(position));

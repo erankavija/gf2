@@ -3,6 +3,8 @@
 //! uninterrupted one, and a writer killed mid-flush leaves the canonical
 //! checkpoint complete or absent.
 
+mod common;
+
 use gf2_sim::EsN0Db;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -29,10 +31,6 @@ use gf2_sim::stage::Stage;
 use gf2_sim::stages::batch_decode::{BatchDecode, BatchDecodeScratch};
 use gf2_sim::testutil::AwgnLlrSource;
 use gf2_sim::PipelineConfig;
-
-fn tempdir(tag: &str) -> gf2_core::test_scratch::Scratch {
-    gf2_core::test_scratch::scratch(&format!("gf2sim-ckcompat-{tag}"))
-}
 
 fn checkpoint_payload(bytes: &[u8]) -> serde_json::Result<CheckpointV4> {
     let envelope: serde_json::Value = serde_json::from_slice(bytes)?;
@@ -131,7 +129,7 @@ where
     let full = cfg(parallelism, 40, 13);
     let h = config_hash(&full);
 
-    let dir_ref = tempdir(&format!("{tag}-ref"));
+    let dir_ref = common::tempdir(&format!("ckcompat-{tag}-ref"));
     let w_ref = CheckpointWriter::new(dir_ref.path()).unwrap();
     let reference = run_snr_point_checkpointed(
         &full,
@@ -148,7 +146,7 @@ where
     assert!(reference.completed);
     assert_eq!(reference.counters.frames, 40);
 
-    let dir = tempdir(&format!("{tag}-resume"));
+    let dir = common::tempdir(&format!("ckcompat-{tag}-resume"));
     let writer = CheckpointWriter::new(dir.path()).unwrap();
     let interrupted = run_snr_point_checkpointed(
         &full,
@@ -431,7 +429,7 @@ fn assert_batch_decode_resume(batch_size: impl Fn(usize) -> usize) {
             }
             let full = cfg(parallelism, BATCH_FRAMES, BATCH_HEARTBEAT);
 
-            let dir = tempdir(&format!("{tag}-resume"));
+            let dir = common::tempdir(&format!("ckcompat-{tag}-resume"));
             let mut heartbeats = 0;
             let (interrupted, before) =
                 run_batch_campaign(&case, batch, &full, dir.path(), None, |_, _| {
@@ -485,7 +483,7 @@ fn assert_batch_decode_resume(batch_size: impl Fn(usize) -> usize) {
                 ..full.clone()
             };
             for (name, config) in [("checkpointed", &full), ("undivided", &undivided)] {
-                let dir_ref = tempdir(&format!("{tag}-{name}"));
+                let dir_ref = common::tempdir(&format!("ckcompat-{tag}-{name}"));
                 let (reference, batches) =
                     run_batch_campaign(&case, batch, config, dir_ref.path(), None, |_, _| {});
                 assert!(reference.completed && !reference.interrupted);
@@ -525,7 +523,7 @@ fn test_v2_resume_nonzero_errors_present() {
     let ch = Awgn::new(EsN0Db(0.5), 2);
     let c = cfg(2, 20, 7);
     let h = config_hash(&c);
-    let dir = tempdir("nonzero");
+    let dir = common::tempdir("ckcompat-nonzero");
     let w = CheckpointWriter::new(dir.path()).unwrap();
     let run = run_snr_point_checkpointed(
         &c,
@@ -551,7 +549,7 @@ fn test_v2_resume_nonzero_errors_present() {
 fn test_snr_checkpoint_uses_generic_envelope() {
     let c = cfg(1, 1, 1);
     let h = config_hash(&c);
-    let dir = tempdir("generic-envelope");
+    let dir = common::tempdir("ckcompat-generic-envelope");
     let writer = CheckpointWriter::new(dir.path()).unwrap();
     let ch = Awgn::new(EsN0Db(0.0), 1);
     run_snr_point_checkpointed(
@@ -794,12 +792,12 @@ fn assert_sweep_resume_byte_identical(channel: &str, max_frames: u64) {
     let snr_points = 10;
     let heartbeat = max_frames / 4;
 
-    let ref_dir = tempdir(&format!("sweep-ref-{channel}"));
+    let ref_dir = common::tempdir(&format!("ckcompat-sweep-ref-{channel}"));
     run_full_sweep(ref_dir.path(), channel, snr_points, max_frames, heartbeat);
     let reference = load_all_normalized(ref_dir.path());
     assert_eq!(reference.len(), snr_points);
 
-    let res_dir = tempdir(&format!("sweep-res-{channel}"));
+    let res_dir = common::tempdir(&format!("ckcompat-sweep-res-{channel}"));
     interrupt_then_resume(res_dir.path(), channel, snr_points, max_frames, heartbeat);
     let resumed = load_all_normalized(res_dir.path());
 
@@ -859,7 +857,7 @@ fn sigterm_leaves_last_heartbeat_without_flushing() {
     use std::os::unix::process::ExitStatusExt;
     use std::time::Duration;
 
-    let dir = tempdir("sigterm");
+    let dir = common::tempdir("ckcompat-sigterm");
     let checkpoint = gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0);
     let mut args = sweep_args(dir.path().to_str().unwrap(), "awgn", false);
     args.push("--block-at-first-heartbeat");
@@ -894,7 +892,7 @@ fn sigterm_leaves_last_heartbeat_without_flushing() {
 }
 
 fn sweep_checkpoint_identity(channel: &str) -> String {
-    let dir = tempdir(&format!("sweep-identity-{channel}"));
+    let dir = common::tempdir(&format!("ckcompat-sweep-identity-{channel}"));
     run_full_sweep(dir.path(), channel, 2, 8, 4);
     let bytes = std::fs::read(dir.path().join("snr_0000.json")).unwrap();
     checkpoint_payload(&bytes).unwrap().config_hash
@@ -921,7 +919,7 @@ fn test_sweep_checkpoint_identity_differs_per_channel_pair() {
 fn test_sweep_resume_rejects_checkpoints_of_another_channel() {
     for written in SWEEP_CHANNELS {
         for resumed in SWEEP_CHANNELS.into_iter().filter(|c| *c != written) {
-            let dir = tempdir(&format!("sweep-xchannel-{written}-{resumed}"));
+            let dir = common::tempdir(&format!("ckcompat-sweep-xchannel-{written}-{resumed}"));
             let dir_str = dir.path().to_str().unwrap();
             run_full_sweep(dir.path(), written, 2, 8, 4);
             let before = load_all_normalized(dir.path());
@@ -1058,7 +1056,7 @@ fn test_kill_at_every_write_phase_defense_in_depth() {
     for (tag, has_prior) in [("first-write", false), ("overwrite", true)] {
         for phase in WritePhase::ALL {
             let ctx = format!("{tag} killed at {phase}");
-            let dir = tempdir(&format!("{tag}-{phase}"));
+            let dir = common::tempdir(&format!("ckcompat-{tag}-{phase}"));
             let canonical = gf2_sim::snr_checkpoint::checkpoint_path(dir.path(), 0);
             let prior = has_prior.then(|| {
                 run_full_sweep(dir.path(), "awgn", 1, 8, 4);

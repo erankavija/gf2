@@ -171,7 +171,7 @@ fn assert_workers_byte_identical(cfg: DetConfig, workers: &[usize]) {
 }
 
 fn run_uninterrupted(cfg: DetConfig, parallelism: NonZeroUsize) -> WorkerCounters {
-    let dir = tempdir();
+    let dir = common::tempdir("det");
     let (_pipeline, frame_sim) =
         seeded_runner_factory(cfg, parallelism, Some(dir.path().to_path_buf()));
     let config = checkpoint_config(parallelism, FRAMES, dir.path(), cfg.es_n0_db);
@@ -204,7 +204,7 @@ fn assert_resume_parity(cfg: DetConfig) {
         "{label}: reference frame budget"
     );
 
-    let dir = tempdir();
+    let dir = common::tempdir("det");
     let (_pipeline, frame_sim) =
         seeded_runner_factory(cfg, parallelism, Some(dir.path().to_path_buf()));
     let writer = CheckpointWriter::new(dir.path()).expect("create checkpoint dir");
@@ -361,8 +361,4 @@ fn determinism_resume_parity_r2_3_64qam() {
 #[ignore = "sim: preset-path heartbeat-resume parity — r3/4 16-QAM"]
 fn determinism_resume_parity_r3_4_16qam() {
     assert_resume_parity(CONFIGS[2]);
-}
-
-fn tempdir() -> gf2_core::test_scratch::Scratch {
-    gf2_core::test_scratch::scratch("gf2sim-det")
 }

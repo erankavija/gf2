@@ -22,23 +22,11 @@ const MAX_LOG_ULP_TOLERANCE: u32 = 2;
 /// Absolute tolerance floor for near-zero LLRs.
 const MAX_LOG_ABS_TOLERANCE: f32 = 2.0e-6;
 
-struct Lcg {
-    state: u64,
-}
-
-impl Lcg {
-    fn new(seed: u64) -> Self {
-        Self { state: seed | 1 }
-    }
-
-    fn next_signed(&mut self) -> f32 {
-        // SplitMix64 step.
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        // Map to [-1, 1).
+/// Seeded draws in `[-1, 1)`.
+fn signed_stream(seed: u64) -> impl FnMut() -> f32 {
+    let mut state = seed | 1;
+    move || {
+        let z = gf2_core::rng::splitmix64(&mut state);
         ((z >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
     }
 }
@@ -74,9 +62,9 @@ fn check_modulation(modulation: DvbT2Modulation, seed: u64) -> f32 {
     let num_symbols = 4096usize;
     let noise_var = 0.35_f32; // N0 = 2 sigma^2
 
-    let mut rng = Lcg::new(seed);
-    let rx_i: Vec<f32> = (0..num_symbols).map(|_| rng.next_signed() * 1.5).collect();
-    let rx_q: Vec<f32> = (0..num_symbols).map(|_| rng.next_signed() * 1.5).collect();
+    let mut next_signed = signed_stream(seed);
+    let rx_i: Vec<f32> = (0..num_symbols).map(|_| next_signed() * 1.5).collect();
+    let rx_q: Vec<f32> = (0..num_symbols).map(|_| next_signed() * 1.5).collect();
 
     let cpu = FastGrayQamDemapper::new(ModemSpec::<f32>::gray_square_qam(order));
     let nv = vec![noise_var; num_symbols];

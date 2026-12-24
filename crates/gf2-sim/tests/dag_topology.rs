@@ -680,6 +680,8 @@ fn test_fan_out_buffer_alive_for_all_consumers_then_dropped() {
     );
 }
 
+mod common;
+
 mod span_capture {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -840,10 +842,6 @@ mod gpu {
     use gf2_sim::gpu::demap::GpuGrayQamDemapper;
     use gf2_sim::{BuildError, FatalError};
 
-    fn gpu_present() -> bool {
-        gf2_kernels_hip::host::device_mem_info().is_ok()
-    }
-
     fn gpu_scheduler(workers: usize) -> Scheduler {
         Scheduler::new(NonZeroUsize::new(workers).unwrap(), true, SEED)
     }
@@ -876,7 +874,7 @@ mod gpu {
 
     #[test]
     fn test_unknown_gpu_only_stage_with_active_pool_is_typed_error() {
-        if !gpu_present() {
+        if !crate::common::gpu_present() {
             eprintln!(
                 "skipping test_unknown_gpu_only_stage_with_active_pool_is_typed_error: \
                  no usable GPU"
@@ -908,7 +906,7 @@ mod gpu {
 
     #[test]
     fn test_gpu_awgn_routes_on_worker_stream_byte_identical() {
-        if !gpu_present() {
+        if !crate::common::gpu_present() {
             eprintln!(
                 "skipping test_gpu_awgn_routes_on_worker_stream_byte_identical: no usable GPU"
             );
@@ -957,7 +955,7 @@ mod gpu {
 
     #[test]
     fn test_gpu_demap_routes_on_worker_stream_byte_identical() {
-        if !gpu_present() {
+        if !crate::common::gpu_present() {
             eprintln!(
                 "skipping test_gpu_demap_routes_on_worker_stream_byte_identical: no usable GPU"
             );

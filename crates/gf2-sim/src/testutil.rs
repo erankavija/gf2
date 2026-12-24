@@ -10,6 +10,14 @@ pub struct SplitMix64 {
     state: u64,
 }
 
+impl SplitMix64 {
+    /// Starts the stream at state `seed`.
+    #[must_use]
+    pub fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+}
+
 impl RngCore for SplitMix64 {
     fn next_u32(&mut self) -> u32 {
         self.next_u64() as u32
@@ -26,6 +34,12 @@ impl RngCore for SplitMix64 {
     }
 }
 
+/// `len_bits` pseudo-random bits, one word of `rng` per 64, with a zero tail:
+/// the message generator of the frame simulators.
+pub fn random_bitvec<R: rand::Rng>(len_bits: usize, rng: &mut R) -> BitVec {
+    crate::frame_sim::random_bitvec(len_bits, rng)
+}
+
 /// Deterministic BPSK-AWGN channel LLRs from the words of `R` and Box-Muller.
 ///
 /// BPSK maps bit 0 to `+1` and bit 1 to `-1`. For received sample
@@ -39,7 +53,7 @@ impl AwgnLlrSource {
     /// Creates a source whose SplitMix64 stream starts at `seed`.
     #[must_use]
     pub fn new(seed: u64) -> Self {
-        Self::from_rng(SplitMix64 { state: seed })
+        Self::from_rng(SplitMix64::new(seed))
     }
 }
 

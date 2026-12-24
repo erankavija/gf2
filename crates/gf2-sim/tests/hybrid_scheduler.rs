@@ -19,10 +19,6 @@ use common::{
     snr_point_to_counters, tempdir,
 };
 
-fn gpu_present() -> bool {
-    gf2_kernels_hip::host::device_mem_info().is_ok()
-}
-
 fn hybrid_pipeline(workers: usize, max_frames: u64, es_n0_db: f32) -> Pipeline {
     Pipeline::dvb_t2()
         .modcod(Modcod::Normal {
@@ -46,7 +42,7 @@ fn hybrid_pipeline(workers: usize, max_frames: u64, es_n0_db: f32) -> Pipeline {
 #[test]
 #[ignore = "sim: hybrid CPU+GPU overlap smoke (GPU-gated, n=64800 decode sweep)"]
 fn hybrid_gpu_cpu_overlap_exceeds_50pct() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping hybrid_gpu_cpu_overlap_exceeds_50pct: no usable GPU");
         return;
     }
@@ -93,7 +89,7 @@ fn hybrid_gpu_cpu_overlap_exceeds_50pct() {
 
 #[test]
 fn hybrid_two_run_byte_identical() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping hybrid_two_run_byte_identical: no usable GPU");
         return;
     }
@@ -121,7 +117,7 @@ const POINTS: [EsN0Db; 3] = [EsN0Db(4.5), EsN0Db(4.0), EsN0Db(3.5)];
 
 #[test]
 fn hybrid_sweep_point_is_independent_of_the_list() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping hybrid_sweep_point_is_independent_of_the_list: no usable GPU");
         return;
     }
@@ -155,7 +151,7 @@ fn hybrid_sweep_point_is_independent_of_the_list() {
 
 #[test]
 fn device_stage_graph_point_equals_the_point_of_a_sweep() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping device_stage_graph_point_equals_the_point_of_a_sweep: no usable GPU");
         return;
     }

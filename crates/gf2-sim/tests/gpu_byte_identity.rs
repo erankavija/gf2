@@ -26,8 +26,10 @@ use gf2_sim::batch::SymbolBatch;
 use gf2_sim::gpu::demap::GpuGrayQamDemapper;
 use gf2_sim::gpu::ldpc_bp::GpuLdpcBp;
 use gf2_sim::parallel::WorkerCounters;
+use gf2_sim::testutil::{random_bitvec, SplitMix64};
 use gf2_sim::EsN0Db;
 use gf2_sim::LlrBatch;
+use rand::RngCore;
 use rayon::prelude::*;
 
 mod common;
@@ -78,43 +80,10 @@ impl Counters {
     }
 }
 
-/// SplitMix64 stream supplying the message bits and noise samples both paths share.
-struct SplitMix64 {
-    state: u64,
-}
-
-impl SplitMix64 {
-    fn new(seed: u64) -> Self {
-        Self { state: seed }
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// Uniform `f64` in `[0, 1)` (top 53 bits / 2^53).
-    fn next_uniform(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 * (1.0 / 9007199254740992.0)
-    }
-}
-
-fn random_bitvec(len_bits: usize, rng: &mut SplitMix64) -> BitVec {
-    if len_bits == 0 {
-        return BitVec::new();
-    }
-    let num_words = len_bits.div_ceil(64);
-    let mut data: Vec<u64> = (0..num_words).map(|_| rng.next_u64()).collect();
-    let tail = len_bits & 63;
-    if tail != 0 {
-        let mask = (1u64 << tail) - 1;
-        let last = num_words - 1;
-        data[last] &= mask;
-    }
-    BitVec::from_words(data, len_bits)
+/// Uniform `f64` in `[0, 1)` (top 53 bits / 2^53) from the stream that also
+/// supplies the message bits.
+fn uniform(rng: &mut SplitMix64) -> f64 {
+    (rng.next_u64() >> 11) as f64 * (1.0 / 9007199254740992.0)
 }
 
 /// Returns `(sigma, N0)` with per-axis `sigma^2 = 1 / (2 * 10^(Es/N0 / 10))` and
@@ -152,13 +121,13 @@ fn make_shared_frame(
     let mut rx_q = vec![0.0_f32; num_symbols];
     mapper.map_bits(&interleaved_bits, &mut rx_i, &mut rx_q);
     for s in rx_i.iter_mut() {
-        let u1 = rng.next_uniform();
-        let u2 = rng.next_uniform();
+        let u1 = uniform(rng);
+        let u2 = uniform(rng);
         *s += sigma * box_muller_cos(u1, u2);
     }
     for s in rx_q.iter_mut() {
-        let u1 = rng.next_uniform();
-        let u2 = rng.next_uniform();
+        let u1 = uniform(rng);
+        let u2 = uniform(rng);
         *s += sigma * box_muller_cos(u1, u2);
     }
 

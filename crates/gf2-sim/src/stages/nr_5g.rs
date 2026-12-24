@@ -399,12 +399,8 @@ mod tests {
     /// [`NOISE_LADDER`].
     fn noisy_frames(code: &Nr5gRateMatchedCode, count: usize) -> Vec<Vec<Llr>> {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-        let mut uniform = move || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 11) as f32 / (1u64 << 53) as f32
-        };
+        let mut uniform =
+            move || (gf2_core::rng::splitmix64(&mut state) >> 11) as f32 / (1u64 << 53) as f32;
         (0..count)
             .map(|f| {
                 let sent = code

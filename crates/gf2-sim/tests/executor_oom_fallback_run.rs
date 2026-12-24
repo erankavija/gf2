@@ -34,10 +34,6 @@ fn decoder_config() -> DecoderConfig {
     DecoderConfig::new(DecoderAlgorithm::SumProduct, true)
 }
 
-fn gpu_present() -> bool {
-    gf2_kernels_hip::host::device_mem_info().is_ok()
-}
-
 /// The CPU-only reference arm.
 fn ssot_counters(es_n0_db: f64, frames: usize, workers: usize, seed: u64) -> WorkerCounters {
     let template = DvbT2BicmFrameSim::new(
@@ -271,7 +267,7 @@ fn run_and_assert_scheduler_oom_fallback(frames: usize, workers: usize, label: &
 
 #[test]
 fn test_scheduler_oom_injection_matches_cpu_only_3_columns() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!(
             "skipping test_scheduler_oom_injection_matches_cpu_only_3_columns: no usable GPU"
         );
@@ -283,7 +279,7 @@ fn test_scheduler_oom_injection_matches_cpu_only_3_columns() {
 #[test]
 #[ignore = "sim: GPU-gated 32-frame scheduler OOM-fallback waterfall sweep"]
 fn test_scheduler_oom_injection_waterfall_matches_cpu_only() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!(
             "skipping test_scheduler_oom_injection_waterfall_matches_cpu_only: no usable GPU"
         );
@@ -298,7 +294,7 @@ fn test_scheduler_oom_injection_waterfall_matches_cpu_only() {
 
 #[test]
 fn test_oom_fallback_run_matches_cpu_only_3_columns() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping test_oom_fallback_run_matches_cpu_only_3_columns: no usable GPU");
         return;
     }
@@ -308,7 +304,7 @@ fn test_oom_fallback_run_matches_cpu_only_3_columns() {
 #[test]
 #[ignore = "sim: GPU-gated 32-frame OOM-fallback waterfall sweep"]
 fn test_oom_fallback_run_waterfall_matches_cpu_only() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping test_oom_fallback_run_waterfall_matches_cpu_only: no usable GPU");
         return;
     }
@@ -317,7 +313,7 @@ fn test_oom_fallback_run_waterfall_matches_cpu_only() {
 
 #[test]
 fn test_strict_gpu_config_promotes_oom_to_fatal_via_topology() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!(
             "skipping test_strict_gpu_config_promotes_oom_to_fatal_via_topology: no usable GPU"
         );

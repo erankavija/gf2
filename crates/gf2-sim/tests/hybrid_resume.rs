@@ -28,10 +28,6 @@ use common::snr_point_to_counters as to_counters;
 
 const SEED: u64 = 0x571C_11C4;
 
-fn gpu_present() -> bool {
-    gf2_kernels_hip::host::device_mem_info().is_ok()
-}
-
 #[derive(Clone, Copy)]
 struct ResumeConfig {
     rate: CodeRate,
@@ -155,7 +151,7 @@ fn record_ber(p: &SnrPointResult, label: &str) {
 
 fn assert_hybrid_resume_parity(cfg: ResumeConfig) {
     let label = cfg.label();
-    let dir = tempdir();
+    let dir = common::tempdir("hybres");
 
     let pipeline = cfg.build_pipeline(Some(dir.path().to_path_buf()));
     let scheduler = Scheduler::from_pipeline(&pipeline);
@@ -267,7 +263,7 @@ fn assert_hybrid_resume_parity(cfg: ResumeConfig) {
 
 #[test]
 fn hybrid_drain_resume_smoke() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping hybrid_drain_resume_smoke: no usable GPU");
         return;
     }
@@ -286,7 +282,7 @@ fn hybrid_drain_resume_smoke() {
         // the sweep stops at point 1's entry.
         interrupt_at: (0, 9),
     };
-    let dir = tempdir();
+    let dir = common::tempdir("hybres");
     let pipeline = smoke.build_pipeline(Some(dir.to_path_buf()));
     let scheduler = Scheduler::from_pipeline(&pipeline);
     let interrupt = Arc::clone(&pipeline.config().interrupt);
@@ -348,7 +344,7 @@ fn hybrid_drain_resume_smoke() {
 /// trip at frame 4 commits `done=[16,16]` and resume runs only frame 32.
 #[test]
 fn hybrid_partial_point_restore() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping hybrid_partial_point_restore: no usable GPU");
         return;
     }
@@ -365,7 +361,7 @@ fn hybrid_partial_point_restore() {
         snr_points: 1,
         interrupt_at: (0, 4),
     };
-    let dir = tempdir();
+    let dir = common::tempdir("hybres");
     let pipeline = restore_cfg.build_pipeline(Some(dir.to_path_buf()));
     let scheduler = Scheduler::from_pipeline(&pipeline);
     let interrupt = Arc::clone(&pipeline.config().interrupt);
@@ -445,7 +441,7 @@ fn hybrid_partial_point_restore() {
 /// healthy GPU batch on worker 1. The resumed tail repeats that routing.
 #[test]
 fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping checkpointed fallback parity: no usable GPU");
         return;
     }
@@ -461,8 +457,8 @@ fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
         snr_points: 1,
         interrupt_at: (0, 4),
     };
-    let dir = tempdir();
-    let reference_dir = tempdir();
+    let dir = common::tempdir("hybres");
+    let reference_dir = common::tempdir("hybres");
     let build = |dir: &std::path::Path| {
         let mut pipeline = cfg.build_pipeline(Some(dir.to_path_buf()));
         pipeline.config_mut().inject_gpu_oom_modulus = Some(32);
@@ -550,7 +546,7 @@ fn checkpointed_fallback_reproduces_uninterrupted_result_columns() {
 #[test]
 #[ignore = "sim: hybrid SIGINT-resume parity, 10-SNR GPU sweep — r1/2 16-QAM SumProduct/ExactLogMap"]
 fn hybrid_resume_parity_r1_2_16qam() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping hybrid_resume_parity_r1_2_16qam: no usable GPU");
         return;
     }
@@ -560,7 +556,7 @@ fn hybrid_resume_parity_r1_2_16qam() {
 #[test]
 #[ignore = "sim: hybrid SIGINT-resume parity, 10-SNR GPU sweep — r2/3 64-QAM NMS(0.75)/ExactLogMap"]
 fn hybrid_resume_parity_r2_3_64qam() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping hybrid_resume_parity_r2_3_64qam: no usable GPU");
         return;
     }
@@ -570,13 +566,9 @@ fn hybrid_resume_parity_r2_3_64qam() {
 #[test]
 #[ignore = "sim: hybrid SIGINT-resume parity, 10-SNR GPU sweep — r3/4 16-QAM MinSum/MaxLog"]
 fn hybrid_resume_parity_r3_4_16qam() {
-    if !gpu_present() {
+    if !common::gpu_present() {
         eprintln!("skipping hybrid_resume_parity_r3_4_16qam: no usable GPU");
         return;
     }
     assert_hybrid_resume_parity(CONFIGS[2]);
-}
-
-fn tempdir() -> gf2_core::test_scratch::Scratch {
-    common::tempdir("hybres")
 }

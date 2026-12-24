@@ -122,13 +122,9 @@ fn test_stage_driven_cpu_waterfall_matches_ssot_4_columns() {
 mod gpu {
     use super::*;
 
-    fn gpu_present() -> bool {
-        gf2_kernels_hip::host::device_mem_info().is_ok()
-    }
-
     #[test]
     fn test_stage_driven_gpu_smoke_matches_ssot_3_columns() {
-        if !gpu_present() {
+        if !crate::common::gpu_present() {
             eprintln!("skipping test_stage_driven_gpu_smoke_matches_ssot_3_columns: no usable GPU");
             return;
         }
@@ -170,7 +166,7 @@ mod gpu {
     /// The CPU and GPU routes of the chain at one seed and configuration.
     #[test]
     fn test_stage_driven_gpu_route_matches_cpu_route_3_columns() {
-        if !gpu_present() {
+        if !crate::common::gpu_present() {
             eprintln!(
                 "skipping test_stage_driven_gpu_route_matches_cpu_route_3_columns: no usable GPU"
             );
@@ -203,7 +199,7 @@ mod gpu {
     #[test]
     #[ignore = "sim: GPU-gated 32-frame waterfall sweep (per-frame GPU LDPC decodes)"]
     fn test_stage_driven_gpu_chain_matches_ssot_3_columns() {
-        if !gpu_present() {
+        if !crate::common::gpu_present() {
             eprintln!("skipping test_stage_driven_gpu_chain_matches_ssot_3_columns: no usable GPU");
             return;
         }
