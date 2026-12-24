@@ -226,7 +226,7 @@ mod imp {
             &self.pam_levels
         }
 
-        /// Builds a per-worker device demapper sized for up to `max_batch`
+        /// Builds a per-worker demapper on [`device_id`](Self::device_id) sized for up to `max_batch`
         /// symbols, pre-uploading the shared Gray-PAM level table.
         ///
         /// # Errors
@@ -236,7 +236,7 @@ mod imp {
         pub fn build_demapper(&self, max_batch: usize) -> Result<KernelGpuDemapper, StageError> {
             // `new` accepts only m = 4 or 6, so the kernel's
             // `is_bpsk == (m == 1)` invariant holds with `false`.
-            KernelGpuDemapper::new(&self.pam_levels, self.m, false, max_batch, 0)
+            KernelGpuDemapper::new(&self.pam_levels, self.m, false, max_batch, self.device_id)
                 .map_err(|e| map_hip_error(e, "GpuGrayQamDemapper::new"))
         }
 
@@ -451,6 +451,14 @@ mod imp {
             fn assert_send<T: Send>() {}
             assert_send::<GpuGrayQamDemapper>();
             assert_send::<CpuGrayQamDemapper>();
+        }
+
+        /// A missing device shows on one GPU that the setting reaches the kernel.
+        #[test]
+        fn test_build_demapper_targets_the_configured_device() {
+            let stage = GpuGrayQamDemapper::new(DvbT2Modulation::Qam16, DemapMethod::MaxLog, 0.25);
+            assert!(stage.build_demapper(1).is_ok());
+            assert!(stage.on_device(i32::MAX).build_demapper(1).is_err());
         }
 
         #[test]
