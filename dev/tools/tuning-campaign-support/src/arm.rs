@@ -65,10 +65,9 @@ impl PairPosition {
 
 /// Request the runner writes on an arm child's stdin.
 ///
-/// The field order is part of the contract: the canonical framing accepts a
-/// request only when the child's own mirror re-encodes the received bytes
-/// exactly, so an added, dropped, renamed or reordered field, and an absent
-/// optional field spelled `null`, all fail the child's decode.
+/// Arm children decode this type. The canonical framing accepts a request only
+/// when re-encoding it reproduces the received bytes, so an absent optional
+/// field spelled `null` fails the decode.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ArmRequest {
