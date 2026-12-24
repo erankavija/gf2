@@ -1916,18 +1916,16 @@ fn main() {
 mod tests {
     use super::*;
     use gf2_core::test_scratch::{scratch, Scratch};
-    use std::process::{Command, Stdio};
     use tuning_campaign_support::campaign::{
         ObservedProvenance, ProcessDescriptor, SessionChannels,
     };
     use tuning_campaign_support::journal::ResumeIdentity;
-    use tuning_campaign_support::transport::{parse_result, retain_libtest_result_lines};
+    use tuning_campaign_support::transport::{child_case, run_libtest_child};
 
     const ZERO_SHA: &str = "0000000000000000000000000000000000000000000000000000000000000000";
     const ZERO_REV: &str = "0000000000000000000000000000000000000000";
     /// A campaign ID in the form the extent-campaign launcher mints.
     const LAUNCHER_CAMPAIGN_ID: &str = "gf2-00000000-19700101t000000z-1";
-    const PROBE_VAR: &str = "GF2_CODING_TUNING_PROBE";
 
     fn test_process() -> ProcessDescriptor {
         let executable = fs::canonicalize(env::current_exe().unwrap()).unwrap();
@@ -2254,22 +2252,14 @@ mod tests {
     #[test]
     fn guarded_probe_children_install_the_candidate_and_decode_on_its_route() {
         for (name, case) in probe_cases() {
-            let output = Command::new(env::current_exe().unwrap())
-                .args(["probe_child_entry", "--nocapture"])
-                .envs(measurement_environment())
-                .env(PROBE_VAR, name)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{name} probe child failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let stdout = String::from_utf8(output.stdout).unwrap();
-            let result: ChildResult = parse_result(&retain_libtest_result_lines(&stdout)).unwrap();
+            let environment = measurement_environment();
+            let environment: Vec<_> = environment
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.clone()))
+                .collect();
+            let result: ChildResult =
+                run_libtest_child(module_path!(), "probe_child_entry", &name, &environment)
+                    .unwrap_or_else(|error| panic!("{name} probe child failed: {error}"));
             let unit = LaunchUnit::new(
                 0,
                 case.identity.clone(),
@@ -2295,7 +2285,7 @@ mod tests {
 
     #[test]
     fn probe_child_entry() {
-        let Ok(requested) = env::var(PROBE_VAR) else {
+        let Some(requested) = child_case::<String>().unwrap() else {
             return;
         };
         let (_, case) = probe_cases()

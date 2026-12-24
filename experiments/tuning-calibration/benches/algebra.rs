@@ -1407,7 +1407,6 @@ fn main() {
 #[allow(dead_code, unused_imports)]
 mod tests {
     use super::*;
-    use std::process::{Command, Stdio};
     use tuning_campaign_support::campaign::{
         AcceptedResult, ObservedProvenance, ProcessDescriptor, ProgressKind, ProgressRecord,
         ProgressTracker, SessionChannels,
@@ -1415,7 +1414,7 @@ mod tests {
     use tuning_campaign_support::journal::ResumeIdentity;
     use tuning_campaign_support::statistics::DecisionReason;
     use tuning_campaign_support::timing::TimingSample;
-    use tuning_campaign_support::transport::{encode_result_line, retain_libtest_result_lines};
+    use tuning_campaign_support::transport::{child_case, encode_result_line, run_libtest_child};
 
     const ZERO_SHA: &str = "0000000000000000000000000000000000000000000000000000000000000000";
     const ZERO_REV: &str = "0000000000000000000000000000000000000000";
@@ -1705,47 +1704,30 @@ mod tests {
         validate_result(unit, &result).unwrap();
     }
 
-    #[test]
-    fn fast_probe_child_installs_and_observes_the_public_route() {
-        let executable = env::current_exe().unwrap();
-        let output = Command::new(executable)
-            .args(["fast_probe_child_entry", "--nocapture"])
-            .env("GF2_ALGEBRA_FAST_PROBE", "child-v1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "fast child failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let filtered = retain_libtest_result_lines(&stdout);
-        let result: ChildResult =
-            tuning_campaign_support::transport::parse_result(&filtered).unwrap();
-        let payload: AlgebraPayload = result.payload.decode().unwrap();
-        assert_eq!(payload.profile.resolution, "installed");
-        assert_eq!(payload.requested_chunk_subsets, 4);
-        assert_eq!(payload.observed_requested_chunk_subsets, 4);
-        assert_eq!(
-            payload.effective_partition,
-            EffectivePartition {
-                maximum_chunk_len: 4,
-                chunk_count: 16,
-                last_chunk_len: 3,
-            }
-        );
-        assert_eq!(payload.capability.pool_threads, 4);
-        assert!(payload.semantics.serial_equal);
+    /// Runs `case` in [`probe_child_entry`], requiring the measurement
+    /// environment there when `require_environment`.
+    fn probe(case: AlgebraCase, require_environment: bool, env: &[(&str, String)]) -> ChildResult {
+        run_libtest_child(
+            module_path!(),
+            "probe_child_entry",
+            &(case, require_environment),
+            env,
+        )
+        .unwrap()
     }
 
     #[test]
-    fn fast_probe_child_entry() {
-        if env::var("GF2_ALGEBRA_FAST_PROBE").as_deref() != Ok("child-v1") {
+    fn probe_child_entry() {
+        let Some((case, require_environment)) = child_case::<(AlgebraCase, bool)>().unwrap() else {
             return;
-        }
+        };
+        let case_json = canonical_json(&case).unwrap();
+        let result = execute_case(case, case_json, require_environment).unwrap();
+        write_result_line(io::stdout().lock(), &result).unwrap();
+    }
+
+    #[test]
+    fn fast_probe_child_installs_and_observes_the_public_route() {
         let identity = UnitIdentity {
             protocol: token(OWNER_PROTOCOL).unwrap(),
             owner: token(OWNER).unwrap(),
@@ -1773,50 +1755,25 @@ mod tests {
                 checkpoints: "/tmp/fast-probe/checkpoints".into(),
             },
         };
-        let case_json = canonical_json(&case).unwrap();
-        let result = execute_case(case, case_json, false).unwrap();
-        write_result_line(io::stdout().lock(), &result).unwrap();
-    }
-
-    #[test]
-    fn production_boundary_probe_emits_observed_partition() {
-        let executable = env::current_exe().unwrap();
-        let output = Command::new(executable)
-            .args(["production_boundary_probe_child_entry", "--nocapture"])
-            .env("GF2_ALGEBRA_BOUNDARY_PROBE", "child-v1")
-            .env("GF2_BENCH", "1")
-            .env("RAYON_NUM_THREADS", "4")
-            .env("RUSTUP_TOOLCHAIN", REQUIRED_TOOLCHAIN)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "production boundary child failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let filtered = retain_libtest_result_lines(&stdout);
-        let result: ChildResult =
-            tuning_campaign_support::transport::parse_result(&filtered).unwrap();
+        let result = probe(case, false, &[]);
         let payload: AlgebraPayload = result.payload.decode().unwrap();
-        assert_eq!(payload.dimension, 20);
-        assert_eq!(payload.requested_chunk_subsets, 1_048_576);
-        assert_eq!(payload.observed_requested_chunk_subsets, 1_048_576);
+        assert_eq!(payload.profile.resolution, "installed");
+        assert_eq!(payload.requested_chunk_subsets, 4);
+        assert_eq!(payload.observed_requested_chunk_subsets, 4);
         assert_eq!(
             payload.effective_partition,
-            expected_partition(20, 1_048_576).unwrap()
+            EffectivePartition {
+                maximum_chunk_len: 4,
+                chunk_count: 16,
+                last_chunk_len: 3,
+            }
         );
+        assert_eq!(payload.capability.pool_threads, 4);
         assert!(payload.semantics.serial_equal);
     }
 
     #[test]
-    fn production_boundary_probe_child_entry() {
-        if env::var("GF2_ALGEBRA_BOUNDARY_PROBE").as_deref() != Ok("child-v1") {
-            return;
-        }
+    fn production_boundary_probe_emits_observed_partition() {
         let identity = UnitIdentity {
             protocol: token(OWNER_PROTOCOL).unwrap(),
             owner: token(OWNER).unwrap(),
@@ -1844,9 +1801,21 @@ mod tests {
                 checkpoints: "/tmp/production-boundary-probe/checkpoints".into(),
             },
         };
-        let case_json = canonical_json(&case).unwrap();
-        let result = execute_case(case, case_json, true).unwrap();
-        write_result_line(io::stdout().lock(), &result).unwrap();
+        let environment = [
+            ("GF2_BENCH", "1".to_owned()),
+            ("RAYON_NUM_THREADS", "4".to_owned()),
+            ("RUSTUP_TOOLCHAIN", REQUIRED_TOOLCHAIN.to_owned()),
+        ];
+        let result = probe(case, true, &environment);
+        let payload: AlgebraPayload = result.payload.decode().unwrap();
+        assert_eq!(payload.dimension, 20);
+        assert_eq!(payload.requested_chunk_subsets, 1_048_576);
+        assert_eq!(payload.observed_requested_chunk_subsets, 1_048_576);
+        assert_eq!(
+            payload.effective_partition,
+            expected_partition(20, 1_048_576).unwrap()
+        );
+        assert!(payload.semantics.serial_equal);
     }
 
     #[test]

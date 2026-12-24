@@ -180,6 +180,8 @@ const REQUIRED_PLE_BYTE_LANE_MAX_COLS: usize = 256;
 /// Private guard for every forced tuning child.
 const FRESH_CASE_VAR: &str = tuning_campaign_support::transport::FRESH_CASE_VAR;
 const FRESH_CASE_VALUE: &str = tuning_campaign_support::transport::FRESH_CASE_VALUE;
+#[cfg(test)]
+#[allow(dead_code)]
 const FRESH_RESULT_PREFIX: &str = tuning_campaign_support::transport::FRESH_RESULT_PREFIX;
 const CHILD_OBSERVATION_PREFIX: &str = "GF2_TUNING_CHILD_OBSERVATION=";
 #[cfg(test)]
@@ -2553,11 +2555,9 @@ fn fresh_tuning_process(
     // duplicate/malformed reports still fail the production parser.
     let stdout = match entry {
         FreshChildEntry::BenchmarkCli => stdout,
-        FreshChildEntry::LibtestAdapter => stdout
-            .lines()
-            .filter(|line| line.starts_with(FRESH_RESULT_PREFIX))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        FreshChildEntry::LibtestAdapter => {
+            tuning_campaign_support::transport::retain_libtest_result_lines(&stdout)
+        }
     };
     parse_child_report(&stdout)
 }
