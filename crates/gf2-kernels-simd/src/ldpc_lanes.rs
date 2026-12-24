@@ -464,12 +464,9 @@ pub mod contract {
     /// independently per lane.
     const HASHED_DEGREES: [usize; 4] = [9, 19, 20, 33];
 
-    /// SplitMix64 finalizer (`@/citation/Steele2014`) of a case index.
-    fn mix(index: u64) -> u64 {
-        let mut z = index.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+    /// The operand word of a case index.
+    fn mix(mut index: u64) -> u64 {
+        crate::contract::splitmix64(&mut index)
     }
 
     fn pooled(index: u64) -> f32 {

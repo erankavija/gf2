@@ -460,12 +460,7 @@ mod tests {
         .into_iter()
         .chain((0..16u64).map(|seed| {
             let mut state = 0x9e37_79b9_7f4a_7c15 ^ seed;
-            let mut next = || {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state
-            };
+            let mut next = || crate::contract::splitmix64(&mut state);
             (
                 core::array::from_fn(|_| next()),
                 core::array::from_fn(|_| next()),
@@ -552,12 +547,7 @@ mod tests {
 
     fn sample_vectors8() -> Vec<([u64; 8], [u64; 8])> {
         let mut state = 0x5eed_u64;
-        let mut next = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
+        let mut next = || crate::contract::splitmix64(&mut state);
         let mut pairs = vec![
             ([0; 8], [0; 8]),
             ([1, 0, 0, 0, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0, 0]),

@@ -564,10 +564,7 @@ mod tests {
             let mut w2 = 0u64;
             let mut bits_left = 64usize;
             while bits_left > 0 {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                let mut x = state;
+                let mut x = crate::contract::splitmix64(&mut state);
                 while bits_left > 0 {
                     let r = x & 0x7;
                     x >>= 3;

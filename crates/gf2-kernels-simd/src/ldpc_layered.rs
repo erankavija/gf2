@@ -232,13 +232,6 @@ pub(crate) fn update_layer_scalar(
 mod tests {
     use super::*;
 
-    fn lcg(state: &mut u64) -> u64 {
-        *state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        *state >> 33
-    }
-
     /// The definition: each message is the scaled minimum over the other
     /// edges, signed by the product of their signs; a lane is settled when
     /// its entry values have even negative parity and keep their signs.
@@ -313,11 +306,12 @@ mod tests {
     /// messages, whose lanes usually settle, with one rare negative belief.
     fn draw(state: &mut u64, kind: u64) -> i8 {
         match kind % 5 {
-            0 => (lcg(state) & 0xff) as u8 as i8,
-            1 => [-128, -127, -126, -1, 0, 1, 126, 127][(lcg(state) % 8) as usize],
-            2 => ((lcg(state) % 9) as i8) - 4,
-            3 => ((lcg(state) % 63) as i8) - 31,
-            _ => match lcg(state) % 500 {
+            0 => (crate::contract::splitmix64(state) & 0xff) as u8 as i8,
+            1 => [-128, -127, -126, -1, 0, 1, 126, 127]
+                [(crate::contract::splitmix64(state) % 8) as usize],
+            2 => ((crate::contract::splitmix64(state) % 9) as i8) - 4,
+            3 => ((crate::contract::splitmix64(state) % 63) as i8) - 31,
+            _ => match crate::contract::splitmix64(state) % 500 {
                 0 => -100,
                 r => 90 + (r % 30) as i8,
             },

@@ -307,10 +307,7 @@ mod tests {
             let mut state = seed;
             let mut out = Vec::with_capacity(n_elems);
             while out.len() < n_elems {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                let mut x = state;
+                let mut x = crate::contract::splitmix64(&mut state);
                 for _ in 0..30 {
                     let r = (x & 0x3) as u8;
                     x >>= 2;

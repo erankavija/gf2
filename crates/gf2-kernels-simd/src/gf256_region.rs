@@ -206,13 +206,6 @@ pub(crate) fn gemm_block_scalar(
 mod tests {
     use super::*;
 
-    fn lcg(state: &mut u64) -> u8 {
-        *state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (*state >> 56) as u8
-    }
-
     /// Shift-and-add multiplication modulo `x^8 + low`.
     fn multiply(mut a: u8, mut b: u8, low: u8) -> u8 {
         let mut product = 0;
@@ -277,9 +270,21 @@ mod tests {
                 let mut state = 0x6a09_e667;
                 for len in LENGTHS {
                     for offset in [0, 1, 5] {
-                        for c in [0u8, 1, 2, 0x53, 0x80, 0xff, lcg(&mut state)] {
-                            let x: Vec<u8> = (0..len + offset).map(|_| lcg(&mut state)).collect();
-                            let y: Vec<u8> = (0..len + offset).map(|_| lcg(&mut state)).collect();
+                        for c in [
+                            0u8,
+                            1,
+                            2,
+                            0x53,
+                            0x80,
+                            0xff,
+                            crate::contract::splitmix64(&mut state) as u8,
+                        ] {
+                            let x: Vec<u8> = (0..len + offset)
+                                .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                                .collect();
+                            let y: Vec<u8> = (0..len + offset)
+                                .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                                .collect();
                             let table = &tables[usize::from(c)];
                             let mut scaled = x.clone();
                             let mut got = y.clone();
@@ -305,8 +310,12 @@ mod tests {
         for fns in backends() {
             let mut state = 0x84a1_f2b6;
             for len in LENGTHS {
-                let x: Vec<_> = (0..len + 32).map(|_| lcg(&mut state)).collect();
-                let y: Vec<_> = (0..len + 32).map(|_| lcg(&mut state)).collect();
+                let x: Vec<_> = (0..len + 32)
+                    .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                    .collect();
+                let y: Vec<_> = (0..len + 32)
+                    .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                    .collect();
                 let mut got = y.clone();
                 let mut expected = y.clone();
                 for from in 0..32 {
@@ -334,8 +343,12 @@ mod tests {
             for len in [0usize, 1, 31, 32, 33, 63, 64, 65, 159, 160, 161, 300] {
                 for y_phase in 0..=32 {
                     for x_phase in [0usize, 16, 31] {
-                        let x: Vec<u8> = (0..len + 64).map(|_| lcg(&mut state)).collect();
-                        let y: Vec<u8> = (0..len + 64).map(|_| lcg(&mut state)).collect();
+                        let x: Vec<u8> = (0..len + 64)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
+                        let y: Vec<u8> = (0..len + 64)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
                         let mut got = y.clone();
                         // The destination window starts at each byte of a
                         // 32-byte vector, whatever the allocation's alignment.
@@ -369,9 +382,15 @@ mod tests {
                 for depth in [1usize, 2, 7, 33] {
                     for width in [1usize, 15, 31, 32, 33, 64, 97] {
                         let (a_stride, b_stride, c_stride) = (depth + 3, width + 5, width + 2);
-                        let a: Vec<u8> = (0..rows * a_stride).map(|_| lcg(&mut state)).collect();
-                        let b: Vec<u8> = (0..depth * b_stride).map(|_| lcg(&mut state)).collect();
-                        let c: Vec<u8> = (0..rows * c_stride).map(|_| lcg(&mut state)).collect();
+                        let a: Vec<u8> = (0..rows * a_stride)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
+                        let b: Vec<u8> = (0..depth * b_stride)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
+                        let c: Vec<u8> = (0..rows * c_stride)
+                            .map(|_| crate::contract::splitmix64(&mut state) as u8)
+                            .collect();
                         let block = GemmBlock {
                             tables: &tables,
                             a: &a,

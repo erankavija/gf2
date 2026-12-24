@@ -385,12 +385,7 @@ mod tests {
     fn pattern(len: usize, seed: u64) -> Vec<u64> {
         let mut state = seed;
         (0..len)
-            .map(|_| {
-                state = state
-                    .wrapping_mul(6364136223846793005)
-                    .wrapping_add(1442695040888963407);
-                state ^ (state >> 31)
-            })
+            .map(|_| crate::contract::splitmix64(&mut state))
             .collect()
     }
 

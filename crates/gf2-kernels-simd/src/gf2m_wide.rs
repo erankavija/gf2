@@ -233,12 +233,7 @@ mod tests {
             lanes.push(dot2_xmm_safe);
         }
         let mut state = 0x9e3779b97f4a7c15u64;
-        let mut word = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
+        let mut word = || crate::contract::splitmix64(&mut state);
         let values: Vec<_> = (0..130).map(|_| [word(), word()]).collect();
         let (a, b) = values.split_at(65);
         for n in [0, 1, 2, 3, 63, 64, 65] {

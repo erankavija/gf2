@@ -70,12 +70,7 @@ mod tests {
         for pack in packers() {
             for len in [0usize, 1, 31, 32, 63, 64, 65, 127, 128, 129, 1000] {
                 let values: Vec<i8> = (0..len)
-                    .map(|_| {
-                        state = state
-                            .wrapping_mul(6_364_136_223_846_793_005)
-                            .wrapping_add(1_442_695_040_888_963_407);
-                        (state >> 56) as u8 as i8
-                    })
+                    .map(|_| crate::contract::splitmix64(&mut state) as u8 as i8)
                     .collect();
                 let mut words = vec![u64::MAX; len.div_ceil(64)];
                 pack(&values, &mut words);

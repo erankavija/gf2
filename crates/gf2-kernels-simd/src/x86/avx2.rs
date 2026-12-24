@@ -1239,11 +1239,7 @@ mod tests {
     fn xor_table_rows_matches_the_scalar_update() {
         let fns = crate::contract::require_detected("detect()", crate::detect());
         let mut state = 0x79e5_4637_u64;
-        let mut next = || {
-            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let z = (state ^ state >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z ^ z >> 27
-        };
+        let mut next = || crate::contract::splitmix64(&mut state);
         for stride in [1usize, 2, 3, 7, 8, 9, 12, 17] {
             for lo in [0, 1, 32, 63, 64, 65, 120, 64 * stride - 1] {
                 if lo >= 64 * stride {

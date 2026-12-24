@@ -423,8 +423,9 @@ mod tests {
                 let primes: [u8; 3] = [7, 31, 251];
                 let p = primes[p_idx];
                 let mu = barrett_mu_u16(p);
-                let s1 = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let s2 = s1.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let mut stream = seed;
+                let s1 = crate::contract::splitmix64(&mut stream);
+                let s2 = crate::contract::splitmix64(&mut stream);
                 let alpha = ((s1 >> 32) % p as u64) as u8;
                 let chain_j: Vec<u8> = (0..len)
                     .map(|i| {

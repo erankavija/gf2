@@ -1512,16 +1512,11 @@ pub fn bitslice_reduce_scalar(register: &mut [u64], masks: &[u64], slices: &[u64
 mod tests {
     use super::*;
 
-    /// SplitMix64 (`@/citation/Steele2014`).
     struct Seeded(u64);
 
     impl Seeded {
         fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = self.0;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
+            crate::contract::splitmix64(&mut self.0)
         }
 
         /// `count` random bits, packed little-endian with a zero tail.

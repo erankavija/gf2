@@ -111,10 +111,8 @@ fn every_backend_matches_the_check_contract_on_ties() {
     ];
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     let mut next = || {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        alphabet[(state % alphabet.len() as u64) as usize]
+        alphabet
+            [(gf2_kernels_simd::contract::splitmix64(&mut state) % alphabet.len() as u64) as usize]
     };
     for kernel in backends() {
         for z in [1, 5, 8, 13, 24] {

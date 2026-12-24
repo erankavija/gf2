@@ -333,10 +333,7 @@ mod tests {
             let mut w = 0u64;
             let mut lanes_left = 16usize;
             while lanes_left > 0 {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                let mut x = state;
+                let mut x = crate::contract::splitmix64(&mut state);
                 while lanes_left > 0 {
                     let r = x & 0xf;
                     x >>= 4;

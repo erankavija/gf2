@@ -544,22 +544,17 @@ mod tests {
         [1u32, 2, 7, 8, 16, 31, 32, 33, 62, 63, 64]
             .into_iter()
             .map(move |degree| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                ((state & mask(degree)) | 1, degree)
+                (
+                    (crate::contract::splitmix64(&mut state) & mask(degree)) | 1,
+                    degree,
+                )
             })
     }
 
     fn words(count: usize, degree: u32, seed: u64) -> Vec<u64> {
-        let mut state = seed | 1;
+        let mut state = seed;
         (0..count)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state & mask(degree)
-            })
+            .map(|_| crate::contract::splitmix64(&mut state) & mask(degree))
             .collect()
     }
 
