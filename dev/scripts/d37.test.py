@@ -678,7 +678,7 @@ class WitnessRun(unittest.TestCase):
 
     def run_count(self, driver="gfpn-compare", *extra):
         argv = ["count", self.arms, self.units, self.counts, "--cpu", "3",
-                "--paired-callgrind", "2", "--driver", driver, *extra]
+                "--check-null-spread", "--driver", driver, *extra]
         with patch.object(sys, "argv", list(map(str, argv))):
             count.main()
 
@@ -1851,6 +1851,7 @@ class WitnessRun(unittest.TestCase):
             self.run_count()
             header, twin, core = map(json.loads, (self.counts / "run.jsonl").read_text().splitlines())
             self.assertEqual(header["windows_ms"][0], [200, 1000])
+            self.assertTrue(header["check_null_spread"])
             self.assertEqual(header["sha256"], d37.fingerprints(self.arms))
             self.assertEqual(core["inputs"]["seed"], 111)
             self.assertEqual(core["source"], twin["unit"])

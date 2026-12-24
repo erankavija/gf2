@@ -232,7 +232,7 @@ unit list must exist in both arms' witness.
 
 ```sh
 python3 dev/scripts/d37_build.py --driver DRIVER BASE TIP ARMS --asm-compare SCRIPT
-python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU [--paired-callgrind PAIRS] [--fill-missing-faults]
+python3 dev/scripts/d37_count.py --driver DRIVER ARMS UNITS COUNTS --cpu CPU [--check-null-spread] [--fill-missing-faults]
 python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUNTS
 ```
 
@@ -259,10 +259,9 @@ python3 dev/scripts/d37_timed.py --driver DRIVER ARMS SAMPLE TIMED --counts COUN
   comparison and records the script then given. SCRIPT lies in a git work tree;
   the tool refuses any other location before it builds.
 - `dev/scripts/d37_count.py` counts every unit on the arms' alignment-6 build.
-  With `--paired-callgrind PAIRS`, a baseline null spread above the D-37
+  With `--check-null-spread`, a baseline null spread above the D-37
   bound marks the instruction count `noisy` and requires native timing.
-  Every PAIRS has this one effect, and the journal records it. Core-set units inherit their
-  one-core twin’s instruction verdict (D-44, D-65). Each budget
+  Core-set units inherit their one-core twin’s instruction verdict (D-44, D-65). Each budget
   records its own paired page faults on both layouts. The worse layout determines the fault verdict. Either layout
   flags instability when an arm averages at least 100 faults per call and its
   spread exceeds 1%.
@@ -299,7 +298,7 @@ The GEMM witness lists its field registrations and seeds with
 
 Run the dense count command with `--preflight-only` to verify the selections
 separately. Reuse its output directory for counting with
-`--paired-callgrind PAIRS`. Preflight checks both alignments and records each
+`--check-null-spread`. Preflight checks both alignments and records each
 singular inversion at the alignment-6 one-core baseline. Only status 3 there
 advances the seed by one. Every other run uses the first accepted seed.
 The zero-call reading includes process startup, fixture generation and

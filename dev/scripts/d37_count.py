@@ -6,9 +6,9 @@ Fault ranges overlap within one page. Only rises exceed a one-sided bound.
 Faults are unstable when an arm averages at least 100 per call and its
 spread exceeds 1% of its mean.
 Use --reps to cover both arms' huge-page steps. With
---paired-callgrind N, also measure a base/base null pair each repetition.
-A null difference beyond the bound requires native timing. Every N has
-this one effect, and the journal records it.
+--check-null-spread, also measure a base/base null pair each repetition.
+A null difference beyond the bound marks the count noisy, which requires
+native timing.
 Both arms and every null run with argument vectors of equal byte length,
 through fixed-length views under /tmp, in one environment and working
 directory. D-61 counts both arms of every unit with every path 16 bytes
@@ -22,7 +22,7 @@ Resume with the same arguments to reuse recorded evidence. Add
 --fill-missing-faults to append only missing padded fault pairs for recorded
 non-dense units. run.jsonl retains the original records and the supplements.
 
-Dense TSV selections require --paired-callgrind PAIRS when counting.
+Dense TSV selections require --check-null-spread when counting.
 --preflight-only verifies all dense selections on both arms and both
 alignments, records every singular baseline and pins the accepted input
 in OUT/preflight.jsonl. Reuse OUT for the count pass.
@@ -321,7 +321,7 @@ def noisy_null(row):
 
 def count(args, unit, fx, out, twin):
     dense = isinstance(unit, d37.Dense)
-    rows = repetitions(args, unit, fx, out, args.paired_callgrind and (dense or not twin))
+    rows = repetitions(args, unit, fx, out, args.check_null_spread and (dense or not twin))
     if fx is None:
         inputs = rows[0]["base"]["short"]["inputs"]
         ends = ("short", "long", "setup") if dense else ("short", "long")
@@ -352,7 +352,7 @@ def count(args, unit, fx, out, twin):
     short = instructions(*series(IR))
     padded = instructions(*series(IR, PADDED.values()))
     result.update(source="perf", perf=short, padded=padded)
-    if args.paired_callgrind:
+    if args.check_null_spread:
         spread = max(abs(row["base"][IR] - row["null"][IR]) for row in rows)
         result["null_spread"] = spread
         if dense:
@@ -427,15 +427,15 @@ def main():
     cli = d37.parser(__doc__)
     cli.add_argument("--cpu", required=True, type=int)
     cli.add_argument("--reps", type=int, default=2)
-    cli.add_argument("--paired-callgrind", type=int, metavar="PAIRS")
+    cli.add_argument("--check-null-spread", action="store_true",
+                     help="mark a count noisy, so that its unit is timed, when a base/base null "
+                          "pair differs beyond the bound")
     cli.add_argument("--preflight-only", action="store_true")
     cli.add_argument("--fill-missing-faults", action="store_true",
                      help="append missing padded fault pairs to an existing non-dense count pass")
     args = cli.parse_args()
-    pairs = args.paired_callgrind
-    if (args.reps < 2 or (pairs is not None and pairs < 2)
-            or args.cpu < 0):
-        cli.error("need at least two repetitions and pairs and a valid CPU")
+    if args.reps < 2 or args.cpu < 0:
+        cli.error("need at least two repetitions and a valid CPU")
     args.units = d37.units(args.units, args.driver)
     d37.choose_thread(args)
     configuration = dict(d37.DRIVERS[args.driver].count_config)
@@ -443,14 +443,14 @@ def main():
                                     or not (args.out / "run.jsonl").is_file()):
         cli.error("--fill-missing-faults requires an existing non-dense count pass")
     if d37.DRIVERS[args.driver] is d37.Dense:
-        if pairs is None and not args.preflight_only:
-            cli.error("dense counting requires --paired-callgrind PAIRS")
+        if not args.check_null_spread and not args.preflight_only:
+            cli.error("dense counting requires --check-null-spread")
         configuration["preflight_sha256"] = preflight(args)
         if args.preflight_only:
             return
     elif args.preflight_only:
         cli.error("--preflight-only requires --driver dense")
-    log, records = d37.start(args, reps=args.reps, pairs=pairs,
+    log, records = d37.start(args, reps=args.reps, check_null_spread=args.check_null_spread,
                              layout_pad=d37.LAYOUT_PAD, count_rule=d37.COUNT_RULE,
                              fault_instability=dict(min_mean=FAULT_MIN_MEAN,
                                                     spread_percent=FAULT_SPREAD_PERCENT),
