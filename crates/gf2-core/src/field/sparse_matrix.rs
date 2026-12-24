@@ -683,6 +683,28 @@ pub(crate) mod log_products {
             }
         }
 
+        // Outlined, so that rows of one chunk keep their state in registers.
+        #[inline(never)]
+        fn accumulate_long_block(
+            &self,
+            sums: &mut [u64],
+            mut cols: &[usize],
+            mut logs: &[u16],
+            rhs: &[u32],
+            stride: usize,
+        ) {
+            while logs.len() > self.chunk {
+                let (c, tail_cols) = cols.split_at(self.chunk);
+                let (v, tail_logs) = logs.split_at(self.chunk);
+                self.accumulate_block(sums, c, v, rhs, stride);
+                for sum in &mut *sums {
+                    *sum = self.reduce(*sum);
+                }
+                (cols, logs) = (tail_cols, tail_logs);
+            }
+            self.accumulate_block(sums, cols, logs, rhs, stride);
+        }
+
         #[inline]
         fn row_sum(&self, columns: &[usize], values: &[u16], rhs: &[u32]) -> u64 {
             if values.len() <= self.chunk {
@@ -1029,17 +1051,11 @@ pub(crate) mod log_products {
                 let mut start = 0;
                 while start < width {
                     let sums = &mut sums[..block.min(width - start)];
-                    let (mut cols, mut logs) = (cols, logs);
-                    while logs.len() > tables.chunk {
-                        let (c, tail_cols) = cols.split_at(tables.chunk);
-                        let (v, tail_logs) = logs.split_at(tables.chunk);
-                        tables.accumulate_block(sums, c, v, &rhs[start..], width);
-                        for sum in &mut *sums {
-                            *sum = tables.reduce(*sum);
-                        }
-                        (cols, logs) = (tail_cols, tail_logs);
+                    if logs.len() <= tables.chunk {
+                        tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
+                    } else {
+                        tables.accumulate_long_block(sums, cols, logs, &rhs[start..], width);
                     }
-                    tables.accumulate_block(sums, cols, logs, &rhs[start..], width);
                     start += sums.len();
                     out.extend(sums.iter_mut().map(|sum| decode(std::mem::take(sum))));
                 }
