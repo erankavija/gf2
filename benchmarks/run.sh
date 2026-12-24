@@ -164,6 +164,7 @@ HOST_TXT="${OUT_DIR}/host.txt"
     echo "# generated: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "# runtime: ${RUNTIME}"
     echo "# image:   ${IMAGE_TAG}"
+    echo "# gf2 caller: main thread, outside every Rayon pool"
     echo
     echo "## uname"
     uname -a || true

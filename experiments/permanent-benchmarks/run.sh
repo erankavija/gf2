@@ -24,3 +24,4 @@ while (($#)); do
 done
 comparison_report "$output" -- cargo bench -p permanent-benchmarks \
     --bench batched_f3_permanent --features simd,test-support -- "${args[@]}"
+echo "gf2 called from the main thread, outside every Rayon pool" | tee -a "$output.report" >&2

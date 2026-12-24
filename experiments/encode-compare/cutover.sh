@@ -121,6 +121,7 @@ done
 {
     echo "# host: $(hostname) $mode ($(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'))"
     echo "# $mode, cores $cores"
+    echo "# gf2 called from the main thread, outside every Rayon pool"
     echo "# pre-cutover ${pre:0:9}, current ${current:0:9}; $rounds interleaved rounds;" \
         "call budget ${CUTOVER_CALL_BUDGET_S:-10} s; harness experiments/encode-compare/cutover.sh"
     "$external" --digests "$(arm_binary "$pre")" "$(arm_binary "$current")" \

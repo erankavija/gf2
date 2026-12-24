@@ -40,7 +40,7 @@ fi
 
 core=${GF256_BASELINE_CORE:-$(python3 "$root/experiments/common/bench_topology.py" core)}
 {
-echo "host $(hostname), $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'), core $core, $mode"
+echo "host $(hostname), $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //'), core $core, $mode, gf2 called from the main thread"
 lib="$GF256_BASELINE_PREFIX/lib"
 "$root/target/release/gf256-baselines" --digests "$out/arm" "$lib/libisal.so" "$lib/libm4rie.so" "$lib/libm4ri.so"
 
