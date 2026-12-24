@@ -90,7 +90,7 @@ source  = "https://gitlab.inria.fr/gf2x/gf2x/uploads/c46b1047ba841c20d1225ae73ad
 sha256  = "9472cd651972a1de38e3c4c47697a86e0ecf19d7d33454d4bc2a62bc85841b59"
 
 # === ntl begin ===
-# Promoted by jit:73ab8eef. NTL provides a single-precision modular
+# NTL provides a single-precision modular
 # field path (`zz_p` / `mat_zz_p`) that complements fflas-ffpack as a
 # secondary GF(p) reference for fgemm / inv / solve / charpoly.
 # The image builds NTL twice from this pin. The bitpoly build enables gf2x.
@@ -102,7 +102,7 @@ sha256  = "bc0ef9aceb075a6a0673ac8d8f47d5f8458c72fe806e4468fbd5d3daff056182"
 # === ntl end ===
 
 # === flint begin ===
-# Promoted by jit:73ab8eef. FLINT provides `nmod_mat` (single-word
+# FLINT provides `nmod_mat` (single-word
 # modular matrices) covering fgemm/pluq/echelon/inv/solve plus
 # `nmod_mat_charpoly` and `nmod_mat_minpoly` — a wider operation
 # surface than NTL's mat_zz_p. License: LGPL-3.0-or-later

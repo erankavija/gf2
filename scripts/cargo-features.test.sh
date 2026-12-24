@@ -81,4 +81,3 @@ ln -s "$scratch/custom install" "$workspace/workspace-only"
   check_resolution 'relative PATH resolves the installed prefix' "$scratch/path install" \
     env PATH=path-prefix/bin ROCM_PATH=missing
 )
-

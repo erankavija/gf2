@@ -850,7 +850,7 @@ int main(int argc, char** argv) {
                          warmup, iters);
     }
 
-        for (size_t si = 0; si < sizeof(PLUQ_SIZES) / sizeof(PLUQ_SIZES[0]); ++si) {
+    for (size_t si = 0; si < sizeof(PLUQ_SIZES) / sizeof(PLUQ_SIZES[0]); ++si) {
         rci_t n = PLUQ_SIZES[si];
         bench_pluq(n, "uniform",
                    derive_seed(master_seed, "pluq", 2, (uint64_t)si, 0),

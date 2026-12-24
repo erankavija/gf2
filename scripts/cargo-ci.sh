@@ -13,8 +13,8 @@ cd "$(dirname "$0")/.."
 # `--all` runs every step and is the epic-level `cargo-ci-all` gate: the light
 # tier plus the mechanical checks, the feature-matrix checks, the scalar lane,
 # the tuning packages, the Lean extraction's cfg build, the benchmark build, the
-# MSRV compile-fail guard, doc, and doctest, a superset of the hosted Test job's
-# steps. A failed quick check stops it before the compile and test steps.
+# MSRV compile-fail guard, doc, and doctest, every `cargo-ci.sh` step
+# of the hosted Test job included. A failed quick check stops it before the compile and test steps.
 #
 # Both tiers run their steps in ascending cost: static checks and self-tests,
 # check-only builds (check, feature matrix, Lean cfg, doc), clippy, test builds

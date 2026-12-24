@@ -382,8 +382,8 @@ the copies. A pass that starts after the change lands uses the tracked tools.
 ## Script self-tests
 
 The self-test of a script is `<script>.test.py` or `<script>.test.sh` beside the
-script, with its own `cargo-ci.sh` step. Suites that a discovery runner collects
-from a directory are `test_*.py`.
+script. It has its own `cargo-ci.sh` step unless a Rust test runs it. Suites that a
+discovery runner collects from a directory are `test_*.py`.
 
 ## Cargo CI cache
 

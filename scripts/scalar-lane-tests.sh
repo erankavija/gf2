@@ -13,6 +13,8 @@ set -euo pipefail
 # and exits 1 when a list names `simd`: a dev-dependency that enables the
 # feature would otherwise turn the run into a second SIMD-lane run unnoticed.
 
+cd "$(dirname "$0")/.."
+
 packages=(gf2-core gf2-algebra gf2-coding)
 
 metadata=$(cargo metadata --no-deps --format-version 1)
