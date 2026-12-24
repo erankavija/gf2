@@ -1,8 +1,10 @@
-//! Canonical child-v2 request and result framing.
+//! Canonical child-v2 request and result framing, and the fresh libtest child
+//! that speaks it.
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::io::{self, Read, Write};
+use std::process::{Command, Stdio};
 
 /// Environment variable guarding entry into a fresh calibration child.
 pub const FRESH_CASE_VAR: &str = "GF2_TUNING_FRESH_CASE";
@@ -81,13 +83,99 @@ where
 }
 
 /// Retains only protocol lines from libtest output without weakening the
-/// exact-one-result parser.
+/// exact-one-result parser. With one test thread libtest writes
+/// `test NAME ... ` without a newline, so a protocol line may follow it.
 pub fn retain_libtest_result_lines(stdout: &str) -> String {
     stdout
         .lines()
+        .map(|line| {
+            line.strip_prefix("test ")
+                .and_then(|progress| progress.split_once(" ... "))
+                .map_or(line, |(_, printed)| printed)
+        })
         .filter(|line| line.starts_with(FRESH_RESULT_PREFIX))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Runs one libtest test of the current executable in a fresh process, so it
+/// starts with none of the caller's process-wide state: `case` goes to its
+/// standard input and its one result line comes back.
+///
+/// The child is the `#[test]` called `name` in `module` (the `module_path!()`
+/// of its definition), which reads the case with [`child_case`] and answers
+/// with [`write_result_line`]. `env` is set after the sentinel.
+///
+/// # Errors
+///
+/// Fails when the child cannot run, exits unsuccessfully, or emits anything but
+/// exactly one canonical result.
+pub fn run_libtest_child<C, R>(
+    module: &str,
+    name: &str,
+    case: &C,
+    env: &[(&str, String)],
+) -> Result<R, String>
+where
+    C: Serialize,
+    R: DeserializeOwned + Serialize,
+{
+    let test = match module.split_once("::") {
+        Some((_, path)) => format!("{path}::{name}"),
+        None => name.to_owned(),
+    };
+    let executable =
+        std::env::current_exe().map_err(|error| format!("test binary has no path: {error}"))?;
+    let mut child = Command::new(&executable)
+        .args(["--exact", &test, "--nocapture"])
+        .env(FRESH_CASE_VAR, FRESH_CASE_VALUE)
+        .envs(env.iter().map(|(key, value)| (key, value)))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot spawn {}: {error}", executable.display()))?;
+    // A child that exits without reading breaks the pipe; its status says why.
+    let written = child
+        .stdin
+        .take()
+        .ok_or("fresh tuning child has no stdin")?
+        .write_all(encode_case(case)?.as_bytes());
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("cannot wait for fresh tuning child: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let diagnostics = || {
+        format!(
+            "stdout:\n{stdout}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+    if !output.status.success() {
+        return Err(format!(
+            "fresh tuning child {test} exited with {}\n{}",
+            output.status,
+            diagnostics()
+        ));
+    }
+    written.map_err(|error| format!("cannot write fresh tuning case: {error}"))?;
+    parse_result(&retain_libtest_result_lines(&stdout))
+        .map_err(|error| format!("fresh tuning child {test}: {error}\n{}", diagnostics()))
+}
+
+/// The case of the running test when [`run_libtest_child`] started it, and
+/// `None` in an ordinary test run.
+///
+/// # Errors
+///
+/// Fails on a wrong sentinel and on input that is not exactly one canonical `T`.
+pub fn child_case<T>() -> Result<Option<T>, String>
+where
+    T: DeserializeOwned + Serialize,
+{
+    std::env::var_os(FRESH_CASE_VAR)
+        .map(|sentinel| read_guarded_case(sentinel.to_str(), io::stdin().lock()))
+        .transpose()
 }
 
 fn decode_canonical<T>(input: &str, description: &str) -> Result<T, String>
