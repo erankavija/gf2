@@ -1,8 +1,5 @@
-//! Order factorizations from Brillhart, Lehmer, Selfridge, Tuckerman and
-//! Wagstaff, *Factorizations of b^n ± 1*, AMS Contemporary Mathematics 22,
-//! third edition (2002), [Cunningham tables 2− and 2+][cunningham].
-//!
-//! [cunningham]: https://homes.cerias.purdue.edu/~ssw/cun/third/pmain901
+//! Primitivity of binary polynomials against the order factorizations of
+//! `@/citation/Brillhart2002`, Cunningham tables 2− and 2+.
 
 use crate::gf2m::Gf2mField_;
 
@@ -17,9 +14,7 @@ use crate::gf2m::Gf2mField_;
 /// This function does not panic for any `u128` input.
 ///
 /// Uses Rabin's irreducibility criterion (`@/citation/Rabin1980`), then tests
-/// the order of `x` against the complete factorization of `2^m - 1` from
-/// Brillhart et al., *Factorizations of b^n ± 1*, AMS Contemporary Mathematics
-/// 22, third edition (2002), [Cunningham tables 2− and 2+][cunningham].
+/// the order of `x` against the complete factorization of `2^m - 1`.
 /// `order_factor_tables_are_complete_and_prime` checks the products and proves
 /// primality deterministically, including factors wider than `u64`.
 ///
@@ -27,8 +22,6 @@ use crate::gf2m::Gf2mField_;
 ///
 /// For degree `m` and `k` distinct prime factors of `2^m - 1`, O((k + 1)m²)
 /// scalar word operations and O(1) auxiliary space; no runtime factorization.
-///
-/// [cunningham]: https://homes.cerias.purdue.edu/~ssw/cun/third/pmain901
 pub fn is_primitive_u128(polynomial: u128) -> bool {
     if polynomial <= 1 || polynomial & 1 == 0 {
         return false;
