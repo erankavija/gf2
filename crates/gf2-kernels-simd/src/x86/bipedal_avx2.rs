@@ -6,9 +6,6 @@
 //! Ryser/Gray walk. Every caller detects AVX2 at runtime before invoking a
 //! function here.
 
-#[cfg(target_arch = "x86")]
-use core::arch::x86::_mm256_srli_epi64;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::_mm256_srli_epi64;
 
 use crate::bipedal::framework::{BatchedBipedalLike, BipedalLikeConfig};

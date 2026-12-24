@@ -106,11 +106,11 @@ pub const fn portable() -> Gf256RegionFns {
     }
 }
 
-/// The AVX2 kernels on an x86 host that supports AVX2, `None` when only the
+/// The AVX2 kernels on an x86_64 host that supports AVX2, `None` when only the
 /// portable ones apply.
 #[must_use]
 pub fn detect() -> Option<Gf256RegionFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return crate::x86::gf256_region::detect();
     }
@@ -237,7 +237,7 @@ mod tests {
 
     fn backends() -> Vec<Gf256RegionFns> {
         let mut backends = vec![portable()];
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         assert_eq!(
             detect().is_some(),
             std::arch::is_x86_feature_detected!("avx2")

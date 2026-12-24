@@ -9,10 +9,10 @@
 //! `Option` result is `None` when the host lacks the required features, and
 //! callers then run scalar code. The [`bipedal`] modules also expose
 //! `unsafe fn` entry points with documented preconditions. Implemented
-//! targets: x86/x86_64, with per-bundle use of AVX2, FMA, BMI2, PCLMULQDQ,
+//! targets: x86_64, with per-bundle use of AVX2, FMA, BMI2, PCLMULQDQ,
 //! VPCLMULQDQ, SSE4.1, and POPCNT. Other architectures run scalar code.
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 mod x86;
 
 pub mod bch_encode;
@@ -20,7 +20,7 @@ pub mod bipedal;
 pub mod clmul_scalar;
 #[cfg(any(test, feature = "test-support"))]
 pub mod contract;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub mod cpu_features;
 mod entry_check;
 pub mod fp65537;
@@ -67,7 +67,7 @@ pub use table_rows::{
 ///
 /// A buffer shorter than one block reaches only the carry-save kernel's
 /// per-vector remainder loop.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub const POPCOUNT_CSA_BLOCK_WORDS: usize = x86::popcount::CSA_BLOCK_WORDS;
 
 /// Portable Gray-code table builder.
@@ -209,17 +209,17 @@ pub struct LogicalFns {
 
 /// The narrowest [`LogicalFns::vector_words`] over the bundles compiled for
 /// the target, or `usize::MAX` where none is compiled.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub const MIN_VECTOR_WORDS: usize = x86::MIN_VECTOR_WORDS;
 
 /// The narrowest [`LogicalFns::vector_words`] over the bundles compiled for
 /// the target, or `usize::MAX` where none is compiled.
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(not(target_arch = "x86_64"))]
 pub const MIN_VECTOR_WORDS: usize = usize::MAX;
 
 /// Detect and return the best available logical function bundle.
 pub fn detect() -> Option<LogicalFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return x86::detect_x86();
     }
@@ -231,9 +231,9 @@ pub fn detect() -> Option<LogicalFns> {
 mod vector_width_tests {
     #[test]
     fn min_vector_words_is_the_narrowest_compiled_bundle() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         let widths = super::x86::BUNDLES.map(|(_, fns)| fns().vector_words);
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         let widths: [usize; 0] = [];
         assert_eq!(
             super::MIN_VECTOR_WORDS,

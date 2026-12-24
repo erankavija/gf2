@@ -1,6 +1,6 @@
 //! Qualifies packed F_7 kernels on the same inputs used for window timings.
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 mod comparison {
     use gf2_kernels_simd::bipedal::packed7::*;
     use gf2_kernels_simd::contract::require_detected;
@@ -108,12 +108,12 @@ mod comparison {
 }
 
 fn main() {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     match std::env::args().nth(1).as_deref() {
         Some("--check") => comparison::run(true),
         Some("--measure") => comparison::run(false),
         _ => panic!("expected --check or --measure"),
     }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(target_arch = "x86_64"))]
     panic!("the packed F_7 AVX2 comparison requires x86 with AVX2");
 }

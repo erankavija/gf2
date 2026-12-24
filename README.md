@@ -69,7 +69,7 @@ reached through the library crates' Cargo features
 ([acceleration architecture](docs/concepts/acceleration-architecture.md)):
 
 - [`gf2-kernels-simd`](crates/gf2-kernels-simd/README.md) holds SIMD kernels
-  for x86 and x86_64, selected by run-time CPU detection; a host lacking the
+  for x86_64, selected by run-time CPU detection; a host lacking the
   extensions a kernel requires runs scalar code. The `simd` feature of
   `gf2-core`, `gf2-coding` and `gf2-algebra`, a default of the latter two,
   [gates most of that detection](docs/how-to/select-acceleration.md#select-the-instruction-set).

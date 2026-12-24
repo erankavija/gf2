@@ -160,7 +160,7 @@ impl LayerKernel {
 /// AVX2 kernel when supported by the host; `None` on other targets or hosts.
 #[must_use]
 pub fn detect() -> Option<LayerKernel> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return crate::x86::ldpc_layered::detect();
     }
@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn the_avx2_kernel_is_detected_on_avx2_hosts() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         assert_eq!(
             detect().is_some(),
             std::arch::is_x86_feature_detected!("avx2")

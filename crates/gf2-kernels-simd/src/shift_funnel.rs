@@ -58,7 +58,7 @@ pub struct ShiftFunnelFns {
 /// ```
 #[must_use]
 pub fn detect() -> Option<ShiftFunnelFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         if crate::cpu_features::has_bmi2() {
             return Some(ShiftFunnelFns {
@@ -74,7 +74,7 @@ pub fn detect() -> Option<ShiftFunnelFns> {
 ///
 /// Panics when `word_shift` is not below `data.len()` or `bit_shift` is outside
 /// `1..64`, which are the kernel's preconditions on its indices.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn shift_left_funnel_bmi2_safe(data: &mut [u64], word_shift: usize, bit_shift: u32) {
     assert_funnel_arguments(data.len(), word_shift, bit_shift);
     // SAFETY: `detect` publishes this pointer only when
@@ -86,7 +86,7 @@ fn shift_left_funnel_bmi2_safe(data: &mut [u64], word_shift: usize, bit_shift: u
 /// # Panics
 ///
 /// As [`shift_left_funnel_bmi2_safe`].
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn shift_right_funnel_bmi2_safe(data: &mut [u64], word_shift: usize, bit_shift: u32) {
     assert_funnel_arguments(data.len(), word_shift, bit_shift);
     // SAFETY: as above; `detect` established the `bmi2` feature.
@@ -95,7 +95,7 @@ fn shift_right_funnel_bmi2_safe(data: &mut [u64], word_shift: usize, bit_shift: 
 
 /// The index preconditions every wrapper turns from a safety condition into a
 /// panic.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[inline]
 fn assert_funnel_arguments(words: usize, word_shift: usize, bit_shift: u32) {
     assert!(

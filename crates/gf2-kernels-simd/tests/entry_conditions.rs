@@ -3,7 +3,7 @@
 //! access, and accepts the shapes with a zero dimension that its contract
 //! admits.
 
-#![cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#![cfg(target_arch = "x86_64")]
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 

@@ -16,12 +16,8 @@ use crate::gf2m::{Side, WordModulus};
 ///
 /// Every argument is a value, so no pointer, length or aliasing condition
 /// applies.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 pub unsafe fn clmul_u64(a: u64, b: u64) -> u128 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     let a_reg = _mm_set_epi64x(0, a as i64);
@@ -51,7 +47,6 @@ pub unsafe fn clmul_u64(a: u64, b: u64) -> u128 {
 ///
 /// Every slice access is bounds-checked; the references carry pointer validity
 /// and exclusive access to `out`.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 pub unsafe fn clmul_batch(a: &[u64], b: &[u64], out: &mut [u128]) {
     assert_batch_lengths(a, b, out);
@@ -85,7 +80,6 @@ pub(crate) const CLMUL_BATCH_PATH_XMM: &str = "pclmulqdq-scalar-xmm";
 /// - `pclmulqdq` and `sse4.1` for the odd-length tail through [`clmul_u64`].
 ///
 /// AVX512VL is unnecessary for the VEX-encoded YMM instruction.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline]
 pub(crate) fn ymm_batch_lane_supported() -> bool {
     use std::arch::is_x86_feature_detected;
@@ -104,12 +98,8 @@ pub(crate) fn ymm_batch_lane_supported() -> bool {
 /// bounds-checked slice of two words, and each store writes one `u128`, which
 /// has the alignment of the vector. The references carry pointer validity and
 /// exclusive access to `out`.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 unsafe fn clmul_batch_sequential(a: &[u64], b: &[u64], out: &mut [u128]) {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     // One load of each operand serves two products.
@@ -146,7 +136,6 @@ unsafe fn clmul_batch_sequential(a: &[u64], b: &[u64], out: &mut [u128]) {
 ///
 /// Every slice access is bounds-checked; the references carry pointer validity
 /// and exclusive access to `out`.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(
     enable = "avx2",
     enable = "vpclmulqdq",
@@ -154,9 +143,6 @@ unsafe fn clmul_batch_sequential(a: &[u64], b: &[u64], out: &mut [u128]) {
     enable = "sse4.1"
 )]
 pub(crate) unsafe fn clmul_batch_vpclmul(a: &[u64], b: &[u64], out: &mut [u128]) {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     let n = a.len();
@@ -207,7 +193,6 @@ pub(crate) unsafe fn clmul_batch_vpclmul(a: &[u64], b: &[u64], out: &mut [u128])
 ///
 /// Every argument is a value, so no pointer, length or aliasing condition
 /// applies.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 pub unsafe fn clmul_barrett_reduce(a: u64, b: u64, mu: u64, modulus: u64, degree: u32) -> u64 {
     if a == 0 || b == 0 {
@@ -229,7 +214,6 @@ pub unsafe fn clmul_barrett_reduce(a: u64, b: u64, mu: u64, modulus: u64, degree
 /// # Safety
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 #[inline]
 unsafe fn reduce_word(sum: u128, modulus: WordModulus) -> u64 {
@@ -242,7 +226,6 @@ unsafe fn reduce_word(sum: u128, modulus: WordModulus) -> u64 {
 /// # Safety
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features.
-#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 #[inline]
 unsafe fn reduce_lane(product: core::arch::x86_64::__m128i, modulus: WordModulus) -> u64 {
@@ -262,7 +245,6 @@ unsafe fn reduce_lane(product: core::arch::x86_64::__m128i, modulus: WordModulus
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features. Slice accesses are
 /// bounds-checked.
-#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 pub unsafe fn dot_barrett<T>(
     a: &[T],
@@ -298,7 +280,6 @@ pub unsafe fn dot_barrett<T>(
 /// # Safety
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features.
-#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 pub unsafe fn reduce_sum(sum: u128, modulus: WordModulus) -> u64 {
     // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
@@ -311,7 +292,6 @@ pub unsafe fn reduce_sum(sum: u128, modulus: WordModulus) -> u64 {
 /// # Safety
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features.
-#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 pub unsafe fn axpy_unreduced<T>(sums: &mut [u128], factor: u64, x: &[T], word: impl Fn(&T) -> u64) {
     use core::arch::x86_64::*;
@@ -337,7 +317,6 @@ pub unsafe fn axpy_unreduced<T>(sums: &mut [u128], factor: u64, x: &[T], word: i
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features. Slice accesses are
 /// bounds-checked.
-#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn csr_barrett<T, O>(
@@ -380,7 +359,6 @@ pub unsafe fn csr_barrett<T, O>(
 /// # Safety
 ///
 /// Requires the PCLMULQDQ and SSE4.1 CPU features.
-#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
 #[inline]
 unsafe fn row_block<const B: usize, T>(
@@ -415,7 +393,6 @@ mod tests {
     use crate::clmul_u64_scalar as scalar_clmul;
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn test_clmul_u64_matches_scalar() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[(
@@ -452,7 +429,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn test_clmul_u64_commutative() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[(
@@ -476,7 +452,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn test_clmul_u64_exhaustive_small() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[(
@@ -561,7 +536,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn ymm_lane_matches_portable_scalar() {
         crate::contract::require(&[(
             "avx2+vpclmulqdq+pclmulqdq+sse4.1",
@@ -573,7 +547,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn sequential_lane_matches_portable_scalar() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[(
@@ -587,7 +560,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn dispatched_batch_matches_portable_scalar() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[(
@@ -599,7 +571,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn dispatched_batch_agrees_with_both_lanes() {
         crate::contract::require(&[(
             "avx2+vpclmulqdq+pclmulqdq+sse4.1",
@@ -619,7 +590,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     fn test_clmul_barrett_reduce_matches_scalar() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[(

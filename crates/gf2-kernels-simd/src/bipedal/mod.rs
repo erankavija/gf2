@@ -14,9 +14,9 @@ pub use bipedal3::Config3;
 pub use framework::{BatchedBipedalLike, BipedalLikeConfig};
 pub use lanes::BipedalLogicalLanes;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub use bipedal3::Bipedal3x4;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub use lanes::Avx2Lane;
 
 /// AVX2 batch entry points for the F_3 instantiation.
@@ -25,7 +25,7 @@ pub use lanes::Avx2Lane;
 /// entry points, giving F_3 callers a non-generic path independent of the
 /// private `x86` module. Callers must runtime-detect AVX2 before invoking
 /// these functions.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub mod avx2 {
     use crate::bipedal::Config3;
 
@@ -128,7 +128,7 @@ pub mod avx2 {
 /// # Panics
 ///
 /// Panics unless all six slices share one length that is a multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type BipedalBinaryKernelFn = fn(&[u64], &[u64], &[u64], &[u64], &mut [u64], &mut [u64]);
 
 /// Single-operand bipedal unary kernel: `(mag, sgn) -> (out_mag, out_sgn)`.
@@ -138,7 +138,7 @@ pub type BipedalBinaryKernelFn = fn(&[u64], &[u64], &[u64], &[u64], &mut [u64], 
 /// # Panics
 ///
 /// Panics unless all four slices share one length that is a multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type BipedalUnaryKernelFn = fn(&[u64], &[u64], &mut [u64], &mut [u64]);
 
 /// Four-matrix single-word F_3 permanent kernel.
@@ -146,7 +146,7 @@ pub type BipedalUnaryKernelFn = fn(&[u64], &[u64], &mut [u64], &mut [u64]);
 /// Each input element is one packed column with one `u64` word per matrix
 /// lane. Both slices have the same length `n <= 63`; results are canonical
 /// residues in matrix-lane order.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type BipedalPermanent4KernelFn = fn(&[[u64; 4]], &[[u64; 4]]) -> [u64; 4];
 
 /// Function-pointer bundle for the F_3 bipedal AVX2 batch kernels.
@@ -154,7 +154,7 @@ pub type BipedalPermanent4KernelFn = fn(&[[u64; 4]], &[[u64; 4]]) -> [u64; 4];
 /// [`detect_avx2`] returns this bundle only when the host supports AVX2. The
 /// arithmetic kernels require same-length slices whose length is divisible by
 /// 4 (one AVX2 lane).
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[derive(Copy, Clone)]
 pub struct BipedalAvx2Fns {
     /// Apply F_3 add.
@@ -171,18 +171,18 @@ pub struct BipedalAvx2Fns {
 
 /// Detect AVX2 at runtime and return a [`BipedalAvx2Fns`] bundle if available.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks AVX2.
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks AVX2.
 /// Callers must then fall back to scalar arithmetic.
 ///
 /// The detection result is cached in a `OnceLock`.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub fn detect_avx2() -> Option<BipedalAvx2Fns> {
     use std::sync::OnceLock;
     static FNS: OnceLock<Option<BipedalAvx2Fns>> = OnceLock::new();
     *FNS.get_or_init(detect_avx2_uncached)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_avx2_uncached() -> Option<BipedalAvx2Fns> {
     if crate::cpu_features::has_avx2() {
         Some(BipedalAvx2Fns {
@@ -197,7 +197,7 @@ fn detect_avx2_uncached() -> Option<BipedalAvx2Fns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn add_safe(m1: &[u64], s1: &[u64], m2: &[u64], s2: &[u64], om: &mut [u64], os: &mut [u64]) {
     crate::entry_check::assert_packed_lengths(
         "bipedal add kernel",
@@ -208,7 +208,7 @@ fn add_safe(m1: &[u64], s1: &[u64], m2: &[u64], s2: &[u64], om: &mut [u64], os: 
     unsafe { crate::x86::bipedal_avx2::run_add_batch::<Config3>(m1, s1, m2, s2, om, os) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn sub_safe(m1: &[u64], s1: &[u64], m2: &[u64], s2: &[u64], om: &mut [u64], os: &mut [u64]) {
     crate::entry_check::assert_packed_lengths(
         "bipedal sub kernel",
@@ -219,7 +219,7 @@ fn sub_safe(m1: &[u64], s1: &[u64], m2: &[u64], s2: &[u64], om: &mut [u64], os: 
     unsafe { crate::x86::bipedal_avx2::run_sub_batch::<Config3>(m1, s1, m2, s2, om, os) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn mul_safe(m1: &[u64], s1: &[u64], m2: &[u64], s2: &[u64], om: &mut [u64], os: &mut [u64]) {
     crate::entry_check::assert_packed_lengths(
         "bipedal mul kernel",
@@ -230,7 +230,7 @@ fn mul_safe(m1: &[u64], s1: &[u64], m2: &[u64], s2: &[u64], om: &mut [u64], os: 
     unsafe { crate::x86::bipedal_avx2::run_mul_batch::<Config3>(m1, s1, m2, s2, om, os) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn neg_safe(m: &[u64], s: &[u64], om: &mut [u64], os: &mut [u64]) {
     crate::entry_check::assert_packed_lengths(
         "bipedal neg kernel",
@@ -241,7 +241,7 @@ fn neg_safe(m: &[u64], s: &[u64], om: &mut [u64], os: &mut [u64]) {
     unsafe { crate::x86::bipedal_avx2::run_neg_batch::<Config3>(m, s, om, os) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn permanent4_safe(columns_mag: &[[u64; 4]], columns_sgn: &[[u64; 4]]) -> [u64; 4] {
     // SAFETY: `detect_avx2` only exposes this pointer after runtime AVX2
     // detection; the kernel checks both slice shape and dimension before load.

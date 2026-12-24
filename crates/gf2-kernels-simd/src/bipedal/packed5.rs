@@ -238,7 +238,7 @@ pub fn scalar_neg5_batch(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub use crate::cpu_features::has_avx2 as has_avx2_f5;
 
 /// Binary batch kernel for F_5: `(b0a,b1a,b2a) op (b0b,b1b,b2b) -> (out0,out1,out2)`.
@@ -247,7 +247,7 @@ pub use crate::cpu_features::has_avx2 as has_avx2_f5;
 ///
 /// The AVX2 kernels panic unless all nine slices share one length that is a
 /// multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type F5BinaryKernelFn =
     fn(&[u64], &[u64], &[u64], &[u64], &[u64], &[u64], &mut [u64], &mut [u64], &mut [u64]);
 
@@ -257,14 +257,14 @@ pub type F5BinaryKernelFn =
 ///
 /// The AVX2 kernel panics unless all six slices share one length that is a
 /// multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type F5UnaryKernelFn = fn(&[u64], &[u64], &[u64], &mut [u64], &mut [u64], &mut [u64]);
 
 /// Function-pointer bundle for the F_5 AVX2 batch kernels.
 ///
 /// Returned by [`detect_avx2_f5`] only when the host supports AVX2. All
 /// slices passed to a kernel must share one length that is a multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[derive(Copy, Clone)]
 pub struct F5AvxFns {
     /// Apply F_5 add: `(a_planes) + (b_planes) -> out_planes`.
@@ -279,17 +279,17 @@ pub struct F5AvxFns {
 
 /// Detect AVX2 at runtime and return an [`F5AvxFns`] bundle if available.
 ///
-/// Returns `None` on non-x86 targets or when the runtime CPU lacks AVX2.
+/// Returns `None` on non-x86_64 targets or when the runtime CPU lacks AVX2.
 /// Callers must then fall back to the scalar batch functions. The result is
 /// cached in a `OnceLock`.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub fn detect_avx2_f5() -> Option<F5AvxFns> {
     use std::sync::OnceLock;
     static FNS: OnceLock<Option<F5AvxFns>> = OnceLock::new();
     *FNS.get_or_init(detect_avx2_f5_uncached)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_avx2_f5_uncached() -> Option<F5AvxFns> {
     if has_avx2_f5() {
         Some(F5AvxFns {
@@ -303,7 +303,7 @@ fn detect_avx2_f5_uncached() -> Option<F5AvxFns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn add5_safe(
     b0a: &[u64],
@@ -339,7 +339,7 @@ fn add5_safe(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn sub5_safe(
     b0a: &[u64],
@@ -375,7 +375,7 @@ fn sub5_safe(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn mul5_safe(
     b0a: &[u64],
@@ -411,7 +411,7 @@ fn mul5_safe(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn neg5_safe(
     b0: &[u64],
     b1: &[u64],
@@ -635,7 +635,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     mod avx2_parity {
         use super::*;
         use crate::x86::bipedal_avx2_packed5 as avx2;

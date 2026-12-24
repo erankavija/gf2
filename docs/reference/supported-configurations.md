@@ -30,7 +30,7 @@ and binds a kernel bundle for the life of the process;
 [Select the instruction set](../how-to/select-acceleration.md#select-the-instruction-set)
 states which detection the `simd` feature gates:
 
-- On x86 and x86_64, a bundle binds when the host reports the extensions it
+- On x86_64, a bundle binds when the host reports the extensions it
   requires, drawn from AVX2, FMA, BMI2, PCLMULQDQ, VPCLMULQDQ, SSE4.1 and
   POPCNT, and otherwise falls back to scalar code.
 - AVX-512 hosts run the AVX2 kernels; no AVX-512 kernel is dispatched.
@@ -142,7 +142,7 @@ set that the doc and doctest steps of both CI entry points use.
 ## Limitations
 
 - CI exercises Linux on x86_64 only, and Windows cannot build `gf2-sim`.
-- SIMD kernels exist for x86 and x86_64 only.
+- SIMD kernels exist for x86_64 only.
 - GPU support is limited to AMD HIP, and gfx1030 is the only exercised
   device architecture.
 - `gf2_algebra::gpu` exists only with the `hip` feature. Batch permanent

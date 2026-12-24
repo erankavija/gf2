@@ -591,7 +591,7 @@ pub fn bitslice_masks(low: &[u64], masks: &mut [u64]) {
 /// receives `None` runs [`scalar`], which computes the same words.
 #[must_use]
 pub fn detect() -> Option<BchEncodeFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86();
     }
@@ -619,7 +619,7 @@ pub fn scalar() -> BchEncodeFns {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86() -> Option<BchEncodeFns> {
     use std::arch::is_x86_feature_detected;
 
@@ -647,7 +647,7 @@ fn detect_x86() -> Option<BchEncodeFns> {
     })
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn bitslice_reduce_avx2_safe(register: &mut [u64], masks: &[u64], slices: &[u64]) {
     // SAFETY: `detect_x86` publishes this pointer only when
     // `is_x86_feature_detected!("avx2")` holds, which is the whole safety
@@ -656,7 +656,7 @@ fn bitslice_reduce_avx2_safe(register: &mut [u64], masks: &[u64], slices: &[u64]
     unsafe { crate::x86::bch_encode::bitslice_reduce_avx2(register, masks, slices) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn fold_blocks_pclmul_safe(
     register: &mut [u64],
     low: &[u64],
@@ -674,7 +674,7 @@ fn fold_blocks_pclmul_safe(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn fold_frames_pclmul_safe(
     registers: &mut [u64],
     low: &[u64],
@@ -692,7 +692,7 @@ fn fold_frames_pclmul_safe(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn fold_chunks_pclmul_safe(state: &mut [u64], constants: &[u64], blocks: &[u64]) {
     // SAFETY: `detect_x86` publishes this pointer only when
     // `is_x86_feature_detected!("pclmulqdq")` and
@@ -703,7 +703,7 @@ fn fold_chunks_pclmul_safe(state: &mut [u64], constants: &[u64], blocks: &[u64])
     unsafe { crate::x86::bch_encode::fold_chunks_pclmul(state, constants, blocks) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn fold_reflected_word_pclmul_safe(low: u64, top: u64, inverse: u64, block: u64) -> u64 {
     // SAFETY: `detect_x86` publishes this pointer only when
     // `is_x86_feature_detected!("pclmulqdq")` and
@@ -712,7 +712,7 @@ fn fold_reflected_word_pclmul_safe(low: u64, top: u64, inverse: u64, block: u64)
     unsafe { crate::x86::bch_encode::fold_reflected_word_pclmul(low, top, inverse, block) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn fold_reflected_pclmul_safe(
     registers: &mut [u64],
     generator: &[u64],
@@ -1648,7 +1648,7 @@ mod tests {
     /// than reaching a kernel whose instructions the host lacks.
     #[test]
     fn the_accelerated_bundle_is_published_only_under_its_whole_feature_set() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         let complete = {
             use std::arch::is_x86_feature_detected;
             is_x86_feature_detected!("avx2")
@@ -1656,7 +1656,7 @@ mod tests {
                 && is_x86_feature_detected!("sse4.1")
                 && is_x86_feature_detected!("ssse3")
         };
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         let complete = false;
 
         assert_eq!(

@@ -133,7 +133,7 @@ pub fn scalar_neg7_batch(a: &[u64], out: &mut [u64]) {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub use crate::cpu_features::has_avx2 as has_avx2_f7;
 
 /// Binary batch kernel for F_7: `a_words op b_words -> out_words`.
@@ -142,7 +142,7 @@ pub use crate::cpu_features::has_avx2 as has_avx2_f7;
 ///
 /// The AVX2 kernels panic unless all three slices share one length that is a
 /// multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type F7BinaryKernelFn = fn(&[u64], &[u64], &mut [u64]);
 
 /// Unary batch kernel for F_7: `a_words -> out_words`.
@@ -151,14 +151,14 @@ pub type F7BinaryKernelFn = fn(&[u64], &[u64], &mut [u64]);
 ///
 /// The AVX2 kernel panics unless both slices share one length that is a
 /// multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type F7UnaryKernelFn = fn(&[u64], &mut [u64]);
 
 /// Function-pointer bundle for the F_7 AVX2 batch kernels.
 ///
 /// Returned by [`detect_avx2_f7`] only when the host supports AVX2. All
 /// slices passed to a kernel must share one length that is a multiple of 4.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[derive(Copy, Clone)]
 pub struct F7AvxFns {
     /// Apply F_7 add: `a + b -> out` element-wise mod 7.
@@ -173,16 +173,16 @@ pub struct F7AvxFns {
 
 /// Detect AVX2 at runtime and return a [`F7AvxFns`] bundle if available.
 ///
-/// Returns `None` on non-x86 targets or when the runtime CPU lacks AVX2.
+/// Returns `None` on non-x86_64 targets or when the runtime CPU lacks AVX2.
 /// Callers must then fall back to the scalar batch functions.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub fn detect_avx2_f7() -> Option<F7AvxFns> {
     use std::sync::OnceLock;
     static FNS: OnceLock<Option<F7AvxFns>> = OnceLock::new();
     *FNS.get_or_init(detect_avx2_f7_uncached)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_avx2_f7_uncached() -> Option<F7AvxFns> {
     if has_avx2_f7() {
         Some(F7AvxFns {
@@ -196,7 +196,7 @@ fn detect_avx2_f7_uncached() -> Option<F7AvxFns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn add7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     crate::entry_check::assert_packed_lengths("F_7 add kernel", [a.len(), b.len(), out.len()]);
     // SAFETY: `detect_avx2_f7` only sets this fn ptr when AVX2 is available.
@@ -204,7 +204,7 @@ fn add7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     unsafe { crate::x86::bipedal_avx2_packed7::run_add7_batch(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn sub7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     crate::entry_check::assert_packed_lengths("F_7 sub kernel", [a.len(), b.len(), out.len()]);
     // SAFETY: `detect_avx2_f7` only sets this fn ptr when AVX2 is available.
@@ -212,7 +212,7 @@ fn sub7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     unsafe { crate::x86::bipedal_avx2_packed7::run_sub7_batch(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn mul7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     crate::entry_check::assert_packed_lengths("F_7 mul kernel", [a.len(), b.len(), out.len()]);
     // SAFETY: `detect_avx2_f7` only sets this fn ptr when AVX2 is available.
@@ -220,7 +220,7 @@ fn mul7_safe(a: &[u64], b: &[u64], out: &mut [u64]) {
     unsafe { crate::x86::bipedal_avx2_packed7::run_mul7_batch(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn neg7_safe(a: &[u64], out: &mut [u64]) {
     crate::entry_check::assert_packed_lengths("F_7 neg kernel", [a.len(), out.len()]);
     // SAFETY: `detect_avx2_f7` only sets this fn ptr when AVX2 is available.
@@ -394,7 +394,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     mod avx2_parity {
         use super::*;
         use crate::x86::bipedal_avx2_packed7 as avx2;

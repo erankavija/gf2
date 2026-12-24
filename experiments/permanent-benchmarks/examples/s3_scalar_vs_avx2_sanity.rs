@@ -22,10 +22,10 @@ fn main() {
     let date = today_yyyy_mm_dd();
     let hw_tag = host_fingerprint();
 
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     let avx2_fns = gf2_kernels_simd::bipedal::detect_avx2();
 
-    #[cfg(not(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64"))))]
+    #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
     let avx2_fns: Option<()> = None;
 
     println!("S3 (jit:363556e6) — direct scalar-vs-AVX2 single-word sanity sweep");
@@ -35,7 +35,7 @@ fn main() {
     println!("samples per cell: {SAMPLES}");
     println!();
 
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     {
         if avx2_fns.is_none() {
             eprintln!(
@@ -95,7 +95,7 @@ fn main() {
             &matrices,
             &scalar_results,
             n,
-            #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             &avx2_fns,
             &mut progress,
         );
@@ -144,7 +144,7 @@ fn stddev(samples: &[f64], mean: f64) -> f64 {
 /// against `scalar_results`. Returns `(mean_us, std_us)`.
 ///
 /// When AVX2 is not detected, times the scalar path again.
-#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
 fn measure_avx2(
     matrices: &[Bipedal3Matrix],
     scalar_results: &[u64],
@@ -192,14 +192,14 @@ fn measure_avx2(
     }
 }
 
-#[cfg(not(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64"))))]
+#[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
 fn measure_avx2(
     matrices: &[Bipedal3Matrix],
     _scalar_results: &[u64],
     _n: usize,
     _progress: &mut impl Write,
 ) -> (f64, f64) {
-    // No `simd` feature or non-x86: scalar-vs-scalar, ratio = 1.000.
+    // No `simd` feature or non-x86_64: scalar-vs-scalar, ratio = 1.000.
     let mut timings_us: Vec<f64> = Vec::with_capacity(matrices.len());
     for mat in matrices {
         let t0 = Instant::now();

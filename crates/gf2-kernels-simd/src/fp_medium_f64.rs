@@ -82,10 +82,10 @@ pub struct FpMediumF64Fns {
 /// Detect and return the best available medium-prime f64-FMA SIMD
 /// function bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// either AVX2 or FMA3.
 pub fn detect() -> Option<FpMediumF64Fns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86();
     }
@@ -93,7 +93,7 @@ pub fn detect() -> Option<FpMediumF64Fns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86() -> Option<FpMediumF64Fns> {
     use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
@@ -107,7 +107,7 @@ fn detect_x86() -> Option<FpMediumF64Fns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn batch_gemm_safe(
     a: &[f64],
@@ -128,7 +128,7 @@ fn batch_gemm_safe(
     unsafe { crate::x86::fp_medium_f64::fp_medium_f64_gemm(a, bt, m, k, n, p, k_chunk_cap, c) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn matvec_safe(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
     use crate::entry_check::{assert_planes, assert_shape};
     let m = out.len();
@@ -141,7 +141,7 @@ fn matvec_safe(rows: &[i32], x: &[f64], p: u32, out: &mut [u32]) {
     unsafe { crate::x86::fp_medium_f64::exact_matvec(rows, x, k, planes, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn matvec_transposed_safe(
     rows: &[i32],
     x: &[f64],
@@ -192,7 +192,7 @@ impl TryFrom<ExactTile> for fn(&[[f64; 4]], &[[f64; 12]], &mut [[f64; 12]]) {
     type Error = ();
 
     fn try_from(tile: ExactTile) -> Result<Self, Self::Error> {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         if tile == ExactTile::FourByTwelve && detect().is_some() {
             return Ok(|a, b, c| {
                 assert_eq!(a.len(), b.len());
@@ -298,7 +298,7 @@ impl ExactGemm {
         };
         let a = pack(a, k, mr, project);
         let bt = pack(bt, k, nr, project);
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         // SAFETY: detect checked the ISA and padded extents. Each allocation
         // holds all interleaved panels including the ragged edges. The shape
         // check bounds every live output store.
@@ -313,7 +313,7 @@ impl ExactGemm {
                 }
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         unreachable!(
             "exact GEMM requires AVX2 and FMA: {:?}",
             (a.len(), bt.len(), self.group)
@@ -322,7 +322,7 @@ impl ExactGemm {
 
     // |word| ≤ 2^31 and |digit| ≤ 2^15.
     const SPLIT_PRODUCT_BITS: u32 = i32::BITS - 1 + i16::BITS - 1;
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     pub(crate) const SPLIT_DEPTH: usize = 1 << (f64::MANTISSA_DIGITS - Self::SPLIT_PRODUCT_BITS);
 
     /// Whether each signed base-2^16 digit channel fits in i64 (`k · 2^46 < 2^63`).
@@ -357,7 +357,7 @@ impl ExactGemm {
             ((i64::from(word(x)) + (1 << (i16::BITS - 1))) >> i16::BITS) as i32
         });
         let right = [low.as_slice(), high.as_slice()];
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         // SAFETY: detection checks the ISA and padded extent of each panel.
         // The capacity check bounds both signed sums; check_lengths bounds the stores.
         unsafe {
@@ -371,7 +371,7 @@ impl ExactGemm {
                 }
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             let _ = (left, right, finish);
             unreachable!("split GEMM requires AVX2 and FMA");
@@ -386,13 +386,13 @@ mod tests {
     #[test]
     fn detect_returns_some_only_when_avx2_fma_present() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             let expected = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
             assert_eq!(fns.is_some(), expected);
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             assert!(fns.is_none());
         }

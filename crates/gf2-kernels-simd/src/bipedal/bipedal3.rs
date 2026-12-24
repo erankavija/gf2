@@ -4,11 +4,11 @@
 //! `sgn & !mag == 0`, and the alt-zero `(0, 1)` also decodes to 0.
 
 use super::framework::BipedalLikeConfig;
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 use super::lanes::Avx2Lane;
 use super::lanes::BipedalLogicalLanes;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub use crate::cpu_features::has_avx2;
 
 /// F_3 arithmetic recipe for the generic bipedal-like framework.
@@ -18,7 +18,7 @@ pub use crate::cpu_features::has_avx2;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Config3;
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 impl BipedalLikeConfig for Config3 {
     type MagLane = Avx2Lane;
     type SgnLane = Avx2Lane;
@@ -103,7 +103,7 @@ impl BipedalLikeConfig for Config3 {
 
 /// F_3 instantiation over [`Avx2Lane`]: 256 logical F_3 lanes per
 /// `(mag, sgn)` lane pair.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub type Bipedal3x4 = super::framework::BatchedBipedalLike<Config3>;
 
 #[cfg(test)]
@@ -168,7 +168,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     mod simd_parity {
         use super::*;
         use crate::x86::bipedal_avx2 as avx2;
@@ -503,11 +503,11 @@ mod tests {
 
     /// Synthetic config with trivial formulas, used only by
     /// `test_framework_is_generic_over_config`.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     #[derive(Clone, Copy, Debug, Default)]
     struct MockConfig;
 
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     impl BipedalLikeConfig for MockConfig {
         type MagLane = Avx2Lane;
         type SgnLane = Avx2Lane;
@@ -564,7 +564,7 @@ mod tests {
 
     /// The generic AVX2 entry points monomorphise over a second
     /// `BipedalLikeConfig` impl.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn test_framework_is_generic_over_config() {
         type _Mock5x4 = super::super::framework::BatchedBipedalLike<MockConfig>;

@@ -5,9 +5,6 @@ use crate::gf256_region::{
     check_gemm_block, check_region_lengths, gemm_block_scalar, mul_add_scalar, scale_scalar,
     xor_portable, GemmBlock, Gf256RegionFns, SplitTable,
 };
-#[cfg(target_arch = "x86")]
-use core::arch::x86::*;
-#[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::*;
 
 /// Rows of `c` a block step holds in registers across the inner dimension.

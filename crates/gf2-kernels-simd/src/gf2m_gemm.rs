@@ -38,10 +38,10 @@ pub struct Gf2mGemmFns {
 
 /// Detect and return the best available panelized GEMM bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// the `avx2 + vpclmulqdq` feature pair.
 pub fn detect() -> Option<Gf2mGemmFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86();
     }
@@ -49,7 +49,7 @@ pub fn detect() -> Option<Gf2mGemmFns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86() -> Option<Gf2mGemmFns> {
     use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2")
@@ -65,7 +65,7 @@ fn detect_x86() -> Option<Gf2mGemmFns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn gf2m_gemm_panelized_safe(
     a_flat: &[u64],
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn detect_returns_some_on_avx2_vpclmulqdq_host() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2")

@@ -7,11 +7,8 @@
 /// stable prefetch intrinsic compile this to a no-op.
 #[inline(always)]
 pub fn prefetch_read_l1(ptr: *const u8) {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
-        #[cfg(target_arch = "x86")]
-        use core::arch::x86::{_mm_prefetch, _MM_HINT_T0};
-        #[cfg(target_arch = "x86_64")]
         use core::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
 
         // SAFETY: PREFETCHT0 is a hint. It does not dereference `ptr` in Rust
@@ -20,7 +17,7 @@ pub fn prefetch_read_l1(ptr: *const u8) {
         unsafe { _mm_prefetch(ptr.cast::<i8>(), _MM_HINT_T0) };
     }
 
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(target_arch = "x86_64"))]
     {
         let _ = ptr;
     }

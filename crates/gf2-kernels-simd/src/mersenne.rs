@@ -71,9 +71,9 @@ pub struct MersenneFns {
 
 /// Detect and return the best available Mersenne SIMD function bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks AVX2.
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks AVX2.
 pub fn detect() -> Option<MersenneFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86();
     }
@@ -81,7 +81,7 @@ pub fn detect() -> Option<MersenneFns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86() -> Option<MersenneFns> {
     use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
@@ -96,25 +96,25 @@ fn detect_x86() -> Option<MersenneFns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn m31_gemm_slab_unchecked(a: &[u32], stride: usize, b: &[u32], acc: &mut [u32]) {
     // SAFETY: the detected bundle requires AVX2. The leaf checks all extents.
     unsafe { crate::x86::mersenne::m31_gemm_slab(a, stride, b, acc) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn m31_batch_mul_safe(a: &[u32], b: &[u32], out: &mut [u32]) {
     // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::mersenne::mersenne31_batch_mul(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn m31_batch_mul_add_safe(a: &[u32], b: &[u32], acc: &mut [u32]) {
     // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::mersenne::mersenne31_batch_mul_add(a, b, acc) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn m31_batch_dot_safe(a: &[u32], b: &[u32]) -> u32 {
     // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::mersenne::mersenne31_batch_dot(a, b) }
@@ -147,7 +147,7 @@ mod tests {
     #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2") {

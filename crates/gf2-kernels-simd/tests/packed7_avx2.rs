@@ -1,8 +1,5 @@
 //! The default AVX2 F7 kernel implements the same packed-byte contract as the scalar tables.
-#![cfg(all(
-    feature = "test-support",
-    any(target_arch = "x86", target_arch = "x86_64")
-))]
+#![cfg(all(feature = "test-support", target_arch = "x86_64"))]
 
 use gf2_kernels_simd::bipedal::packed7::{
     detect_avx2_f7, scalar_add7_batch, scalar_mul7_batch, scalar_neg7_batch, scalar_sub7_batch,

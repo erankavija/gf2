@@ -74,7 +74,7 @@ pub fn detect() -> Option<Gf2mFns> {
 /// and the returned safe function pointer needs no per-call feature check.
 /// Other functions in the bundle have the same selection as [`detect`].
 pub fn detect_with_clmul_batch_preference(preference: ClmulBatchLane) -> Option<Gf2mFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86(preference);
     }
@@ -85,7 +85,7 @@ pub fn detect_with_clmul_batch_preference(preference: ClmulBatchLane) -> Option<
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86(preference: ClmulBatchLane) -> Option<Gf2mFns> {
     use std::arch::is_x86_feature_detected;
 
@@ -111,32 +111,32 @@ fn detect_x86(preference: ClmulBatchLane) -> Option<Gf2mFns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_u64_safe(a: u64, b: u64) -> u128 {
     // SAFETY: detect_x86 publishes this pointer only with PCLMULQDQ + SSE4.1.
     unsafe { crate::x86::clmul::clmul_u64(a, b) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_batch_safe(a: &[u64], b: &[u64], out: &mut [u128]) {
     // SAFETY: detect_x86 publishes this pointer only with PCLMULQDQ + SSE4.1.
     unsafe { crate::x86::clmul::clmul_batch(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_batch_ymm_safe(a: &[u64], b: &[u64], out: &mut [u128]) {
     crate::x86::clmul::assert_batch_lengths(a, b, out);
     // SAFETY: detect_x86 checks all four features via ymm_batch_lane_supported.
     unsafe { crate::x86::clmul::clmul_batch_vpclmul(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_barrett_reduce_safe(a: u64, b: u64, mu: u64, modulus: u64, degree: u32) -> u64 {
     // SAFETY: detect_x86 publishes this pointer only with PCLMULQDQ + SSE4.1.
     unsafe { crate::x86::clmul::clmul_barrett_reduce(a, b, mu, modulus, degree) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn gf2m_mul_pclmul_safe(a: u64, b: u64, m: usize, primitive_poly: u64) -> u64 {
     assert!(
         (1..=64).contains(&m),
@@ -153,12 +153,9 @@ fn gf2m_mul_pclmul_safe(a: u64, b: u64, m: usize, primitive_poly: u64) -> u64 {
 /// The host supports PCLMULQDQ and SSE4.1; the product halves are read with
 /// `_mm_extract_epi64`. Every argument is a value, so no pointer, length or
 /// aliasing condition applies.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "pclmulqdq")]
 unsafe fn gf2m_mul_pclmul(a: u64, b: u64, m: usize, primitive_poly: u64) -> u64 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     if a == 0 || b == 0 {
@@ -305,7 +302,7 @@ impl WordModulus {
 
     /// The constants of [`crate::x86::clmul::clmul_barrett_reduce`]'s
     /// `modulus` and `mu`, which carry their leading terms, for `degree <= 63`.
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     pub(crate) const fn from_leading(modulus: u64, mu: u64, degree: u32) -> Self {
         Self {
             low: modulus ^ (1 << degree),
@@ -685,7 +682,7 @@ mod tests {
     /// lane's feature contract: a host with AVX2 and VPCLMULQDQ and without
     /// AVX512VL reaches the YMM lane.
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn clmul_batch_selects_ymm_lane_on_avx2_vpclmulqdq_host() {
         use std::arch::is_x86_feature_detected;
 
@@ -728,7 +725,7 @@ mod tests {
     #[test]
     fn test_detection() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {

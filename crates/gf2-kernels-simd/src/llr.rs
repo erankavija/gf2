@@ -26,7 +26,7 @@ pub type LlrFns = LlrFnsF32;
 
 /// Detect and return the best available f32 LLR function bundle.
 pub fn detect_f32() -> Option<LlrFnsF32> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86_f32();
     }
@@ -36,7 +36,7 @@ pub fn detect_f32() -> Option<LlrFnsF32> {
 
 /// Detect and return the best available f64 LLR function bundle.
 pub fn detect_f64() -> Option<LlrFnsF64> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86_f64();
     }
@@ -60,7 +60,7 @@ impl Avx2F32Batch {
     /// Returns access to the batch kernels when AVX2 is available.
     #[inline]
     pub fn detect() -> Option<Self> {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         if std::arch::is_x86_feature_detected!("avx2") {
             return Some(Self(()));
         }
@@ -80,12 +80,12 @@ impl Avx2F32Batch {
         read: impl Fn(T) -> f32,
         write: impl Fn(f32) -> T,
     ) -> Vec<T> {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             // SAFETY: this type is constructed only after successful detection.
             unsafe { saturate_f32_batch_avx2(inputs, max, read, write) }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             let _ = (inputs, max, read, write);
             unreachable!("AVX2 capability is unavailable on this architecture");
@@ -95,12 +95,12 @@ impl Avx2F32Batch {
     /// Compares each lane with zero through the supplied value conversion.
     #[inline]
     pub fn hard_decision<T: Copy>(self, inputs: &[T], read: impl Fn(T) -> f32) -> Vec<bool> {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             // SAFETY: this type is constructed only after successful detection.
             unsafe { hard_decision_f32_batch_avx2(inputs, read) }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             let _ = (inputs, read);
             unreachable!("AVX2 capability is unavailable on this architecture");
@@ -135,17 +135,15 @@ pub fn try_hard_decision_f32_batch<T: Copy>(
     Some(Avx2F32Batch::detect()?.hard_decision(inputs, read))
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 use std::mem::MaybeUninit;
 
-#[cfg(target_arch = "x86")]
-use std::arch::x86::*;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
 /// # Safety
 /// Requires AVX2 CPU support.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn saturate_f32_batch_avx2<T: Copy>(
     inputs: &[T],
@@ -186,7 +184,7 @@ unsafe fn saturate_f32_batch_avx2<T: Copy>(
 
 /// # Safety
 /// Requires AVX2 CPU support.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn hard_decision_f32_batch_avx2<T: Copy>(
     inputs: &[T],
@@ -219,7 +217,7 @@ unsafe fn hard_decision_f32_batch_avx2<T: Copy>(
     out
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86_f32() -> Option<LlrFnsF32> {
     use std::arch::is_x86_feature_detected;
 
@@ -233,7 +231,7 @@ fn detect_x86_f32() -> Option<LlrFnsF32> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86_f64() -> Option<LlrFnsF64> {
     use std::arch::is_x86_feature_detected;
 
@@ -247,25 +245,25 @@ fn detect_x86_f64() -> Option<LlrFnsF64> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn minsum_avx2_f32_safe(inputs: &[f32]) -> f32 {
     // SAFETY: `detect_x86_f32` publishes this pointer only with AVX2.
     unsafe { minsum_avx2_f32(inputs) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn maxabs_avx2_f32_safe(inputs: &[f32]) -> f32 {
     // SAFETY: `detect_x86_f32` publishes this pointer only with AVX2.
     unsafe { maxabs_avx2_f32(inputs) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn minsum_avx2_f64_safe(inputs: &[f64]) -> f64 {
     // SAFETY: `detect_x86_f64` publishes this pointer only with AVX2.
     unsafe { minsum_avx2_f64(inputs) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn maxabs_avx2_f64_safe(inputs: &[f64]) -> f64 {
     // SAFETY: `detect_x86_f64` publishes this pointer only with AVX2.
     unsafe { maxabs_avx2_f64(inputs) }
@@ -280,12 +278,9 @@ fn maxabs_avx2_f64_safe(inputs: &[f64]) -> f64 {
 ///
 /// `inputs` is only read, through a reference that carries pointer validity,
 /// and every load lies inside it.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn minsum_avx2_f32(inputs: &[f32]) -> f32 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     if inputs.is_empty() {
@@ -347,12 +342,9 @@ unsafe fn minsum_avx2_f32(inputs: &[f32]) -> f32 {
 ///
 /// `inputs` is only read, through a reference that carries pointer validity,
 /// and every load lies inside it.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn maxabs_avx2_f32(inputs: &[f32]) -> f32 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     if inputs.is_empty() {
@@ -394,12 +386,9 @@ unsafe fn maxabs_avx2_f32(inputs: &[f32]) -> f32 {
 ///
 /// `inputs` is only read, through a reference that carries pointer validity,
 /// and every load lies inside it.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn minsum_avx2_f64(inputs: &[f64]) -> f64 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     if inputs.is_empty() {
@@ -456,12 +445,9 @@ unsafe fn minsum_avx2_f64(inputs: &[f64]) -> f64 {
 ///
 /// `inputs` is only read, through a reference that carries pointer validity,
 /// and every load lies inside it.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn maxabs_avx2_f64(inputs: &[f64]) -> f64 {
-    #[cfg(target_arch = "x86")]
-    use std::arch::x86::*;
-    #[cfg(target_arch = "x86_64")]
     use std::arch::x86_64::*;
 
     if inputs.is_empty() {
@@ -537,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn minsum_follows_the_sign_and_magnitude_rules_in_lanes_and_remainder() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -600,7 +586,7 @@ mod tests {
     #[test]
     fn test_detection() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2") {
@@ -612,7 +598,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_empty() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -623,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_single_positive() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -636,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_single_negative() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -649,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_all_positive() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -662,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_all_negative() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -675,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_mixed_signs() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -688,7 +674,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_odd_negatives() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -701,7 +687,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_large_vector() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -717,7 +703,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_exact_8_elements() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -730,7 +716,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_maxabs_empty() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -741,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_maxabs_single() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -754,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_maxabs_multiple() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -767,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_maxabs_large_vector() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -782,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_minsum_vs_scalar_random() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);
@@ -812,7 +798,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_maxabs_vs_scalar_random() {
         use std::arch::is_x86_feature_detected;
         crate::contract::require(&[("avx2", is_x86_feature_detected!("avx2"))]);

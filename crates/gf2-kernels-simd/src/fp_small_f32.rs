@@ -86,10 +86,10 @@ pub struct SmallPrimeF32Fns {
 /// Detect and return the best available small-prime f32-FMA SIMD
 /// function bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// either AVX2 or FMA3.
 pub fn detect() -> Option<SmallPrimeF32Fns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86();
     }
@@ -97,7 +97,7 @@ pub fn detect() -> Option<SmallPrimeF32Fns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86() -> Option<SmallPrimeF32Fns> {
     use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
@@ -115,7 +115,7 @@ fn detect_x86() -> Option<SmallPrimeF32Fns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn batch_gemm_safe(
     a: &[f32],
@@ -136,7 +136,7 @@ fn batch_gemm_safe(
     unsafe { crate::x86::fp_small_f32::fp_small_f32_gemm(a, bt, m, k, n, p, k_chunk_cap, c) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 #[allow(clippy::too_many_arguments)]
 fn batch_gemm_route_a_safe(
     a: &[f32],
@@ -166,13 +166,13 @@ mod tests {
     #[test]
     fn detect_returns_some_only_when_avx2_fma_present() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             let expected = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
             assert_eq!(fns.is_some(), expected);
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             assert!(fns.is_none());
         }

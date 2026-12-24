@@ -50,7 +50,7 @@ detected bundle is used:
 
 - **Bit-backend threshold.** The word operations of `gf2_core::kernels::ops`
   route to the bundle from the narrowest vector width in 64-bit words over
-  the bundles compiled for the target, four on x86 where AVX2 is the only
+  the bundles compiled for the target, four on x86_64 where AVX2 is the only
   bundle, and NOT from two widths; `gf2_core::kernels::select_backend_for_size`
   reports the one-width boundary, a compile-time constant. The `resolve_*`
   functions of `gf2_core::kernels::ops` route from the detected bundle's own

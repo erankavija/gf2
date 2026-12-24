@@ -37,7 +37,7 @@ pub type PackedTileFn = fn(&[[u16; 2]], &[[u8; 2 * LANES]], usize, u8) -> [[u8; 
 /// Panics unless `dst.len() == row.len().div_ceil(2)`.
 pub fn pack_pairs<T: Copy>(row: &[T], word: impl Fn(T) -> u16, dst: &mut [[u16; 2]]) {
     assert_eq!(dst.len(), row.len().div_ceil(2), "pack_pairs: dst shape");
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     if std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: AVX2 was detected at runtime.
         unsafe { crate::x86::fp_small_panel::pack_pairs_avx2(row, word, dst) };
@@ -90,10 +90,10 @@ pub struct SmallPrimePanelFns {
 /// Detect and return the best available small-prime panelized integer
 /// GEMM kernel.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// AVX2.
 pub fn detect() -> Option<SmallPrimePanelFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86();
     }
@@ -101,7 +101,7 @@ pub fn detect() -> Option<SmallPrimePanelFns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86() -> Option<SmallPrimePanelFns> {
     use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
@@ -114,7 +114,7 @@ fn detect_x86() -> Option<SmallPrimePanelFns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn packed_tile_safe(a: &[[u16; 2]], b: &[[u8; 2 * LANES]], groups: usize, p: u8) -> [[u8; NR]; MR] {
     assert!((3..=251).contains(&p));
     assert!(
@@ -129,7 +129,7 @@ fn packed_tile_safe(a: &[[u16; 2]], b: &[[u8; 2 * LANES]], groups: usize, p: u8)
     unsafe { crate::x86::fp_small_panel::packed_tile(a, b, groups, p) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_gemm_safe(a: &[u8], bt: &[u8], m: usize, k: usize, n: usize, p: u8, c: &mut [u8]) {
     crate::entry_check::assert_shape("fp_small_panel_gemm", "a", a.len(), m, k);
     crate::entry_check::assert_shape("fp_small_panel_gemm", "bt", bt.len(), n, k);
@@ -161,14 +161,14 @@ mod tests {
     #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2") {
                 assert!(fns.is_some());
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             assert!(fns.is_none());
         }

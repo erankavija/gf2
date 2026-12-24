@@ -13,7 +13,7 @@ use crate::packed::PackedField;
 /// Cached AVX2 function bundle for F_3 bipedal operations, or `None` if AVX2
 /// is absent at runtime; [`gf2_kernels_simd::bipedal::detect_avx2`] queries
 /// CPUID at most once per process.
-#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
 #[inline]
 fn maybe_bipedal_avx2() -> Option<gf2_kernels_simd::bipedal::BipedalAvx2Fns> {
     #[cfg(test)]
@@ -122,11 +122,11 @@ fn kernel_for_dimension(n: usize) -> Bipedal3Kernel {
 /// additional words.
 pub fn permanent_bipedal3_batch(matrices: &[Bipedal3Matrix]) -> Vec<Fp<3>> {
     let kernel: Option<Permanent4KernelFn> = {
-        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         {
             maybe_bipedal_avx2().map(|fns| fns.permanent4_fn)
         }
-        #[cfg(not(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64"))))]
+        #[cfg(not(all(feature = "simd", target_arch = "x86_64")))]
         {
             None
         }
@@ -313,7 +313,7 @@ pub fn permanent_bipedal3_singleword(mat: &Bipedal3Matrix) -> Fp<3> {
 /// # Examples
 ///
 /// ```
-/// # #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+/// # #[cfg(all(feature = "simd", target_arch = "x86_64"))]
 /// # {
 /// use gf2_algebra::packed::Bipedal3Matrix;
 /// use gf2_algebra::permanent::bipedal3::permanent_bipedal3_singleword_simd;
@@ -337,7 +337,7 @@ pub fn permanent_bipedal3_singleword(mat: &Bipedal3Matrix) -> Fp<3> {
 /// # Complexity
 ///
 /// `O(n · 2^n)` field operations.
-#[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+#[cfg(all(feature = "simd", target_arch = "x86_64"))]
 pub fn permanent_bipedal3_singleword_simd(
     mat: &Bipedal3Matrix,
     fns: &gf2_kernels_simd::bipedal::BipedalAvx2Fns,
@@ -483,7 +483,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     fn singleword_simd_batch_backend(matrices: &[Bipedal3Matrix]) -> Vec<Fp<3>> {
         let Some(fns) = maybe_bipedal_avx2() else {
             return scalar_batch_backend(matrices);
@@ -582,7 +582,7 @@ mod tests {
             ("four-lane batch", permanent_bipedal3_batch),
             #[cfg(feature = "parallel")]
             ("parallel bipedal", parallel_batch_backend),
-            #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+            #[cfg(all(feature = "simd", target_arch = "x86_64"))]
             ("singleword SIMD", singleword_simd_batch_backend),
         ];
 
@@ -638,7 +638,7 @@ mod tests {
     }
 
     /// Explicitly removing the detected kernel exercises the same route used
-    /// on non-AVX2 and non-x86 hosts.
+    /// on non-AVX2 and non-x86_64 hosts.
     #[test]
     fn test_batched_forced_non_avx2_fallback_matches_scalar() {
         let n = 8;
@@ -711,7 +711,7 @@ mod tests {
         let scalar: Kernel = Box::new(permanent_bipedal3_singleword);
         #[allow(unused_mut)]
         let mut kernels = vec![Implementation::new("bipedal3 singleword scalar", scalar)];
-        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(all(feature = "simd", target_arch = "x86_64"))]
         if let Some(fns) = maybe_bipedal_avx2() {
             let simd: Kernel = Box::new(move |mat| permanent_bipedal3_singleword_simd(mat, &fns));
             kernels.push(Implementation::new("bipedal3 singleword avx2", simd));
@@ -893,7 +893,7 @@ mod tests {
 
     /// The direct SIMD kernel takes its function bundle from the host, so
     /// its shape checks are reachable only where AVX2 is detected.
-    #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(all(feature = "simd", target_arch = "x86_64"))]
     #[test]
     fn test_permanent_bipedal3_singleword_simd_panics_on_invalid_shape() {
         let Some(fns) = maybe_bipedal_avx2() else {

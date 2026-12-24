@@ -169,10 +169,10 @@ pub struct SmallPrimeFns {
 
 /// Detect and return the best available small-prime SIMD function bundle.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// AVX2.
 pub fn detect() -> Option<SmallPrimeFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86();
     }
@@ -180,7 +180,7 @@ pub fn detect() -> Option<SmallPrimeFns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86() -> Option<SmallPrimeFns> {
     use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
@@ -199,31 +199,31 @@ fn detect_x86() -> Option<SmallPrimeFns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_mul_safe(a: &[u8], b: &[u8], p: u8, out: &mut [u8]) {
     // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_batch_mul(a, b, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_add_safe(a: &[u8], b: &[u8], p: u8, out: &mut [u8]) {
     // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_batch_add(a, b, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_sub_safe(a: &[u8], b: &[u8], p: u8, out: &mut [u8]) {
     // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_batch_sub(a, b, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn batch_dot_safe(a: &[u8], b: &[u8], p: u8) -> u8 {
     // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_batch_dot(a, b, p) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn gemm_row_panel_safe(a: &[u8], bt: &[u8], k: usize, n: usize, p: u8, out: &mut [u8]) {
     let cap = dot_chunk_len(p, u32::MAX);
     gemm_row_panel_chunked(a, bt, k, n, p, cap, out);
@@ -235,7 +235,7 @@ fn gemm_row_panel_safe(a: &[u8], bt: &[u8], k: usize, n: usize, p: u8, out: &mut
 /// before the output slice. Pass a cap in `1..=floor(u32::MAX / (p-1)²)`.
 #[cfg(feature = "test-support")]
 pub fn detect_row_panel_with_chunk() -> Option<SmallPrimeGemmRowPanelWithChunkFn> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     if detect_x86().is_some() {
         return Some(gemm_row_panel_chunked);
     }
@@ -248,7 +248,7 @@ pub fn detect_row_panel_with_chunk() -> Option<SmallPrimeGemmRowPanelWithChunkFn
 #[cfg(feature = "test-support")]
 pub type SmallPrimeGemmRowPanelWithChunkFn = fn(&[u8], &[u8], usize, usize, u8, usize, &mut [u8]);
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn gemm_row_panel_chunked(
     a: &[u8],
     bt: &[u8],
@@ -282,7 +282,7 @@ pub(crate) fn gemm_row_panel_chunked(
 ///
 /// As [`SmallPrimeSpmmRowUncheckedFn`]; `detect_x86` publishes this pointer only when AVX2 is
 /// available.
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 unsafe fn spmm_row_unchecked(
     a_vals: &[u8],
     a_cols: &[usize],
@@ -296,7 +296,7 @@ unsafe fn spmm_row_unchecked(
     unsafe { crate::x86::fp_small::fp_small_spmm_row(a_vals, a_cols, b, b_stride, n, p, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn spmm_safe(
     a_row_ptr: &[usize],
     a_cols: &[usize],
@@ -326,7 +326,7 @@ fn spmm_safe(
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn sub_scaled_safe(buf: &mut [u8], chain_j: &[u8], alpha: u8, p: u8, mu: u16) {
     // SAFETY: `detect_x86` only returns these pointers when AVX2 is available.
     unsafe { crate::x86::fp_small::fp_small_sub_scaled(buf, chain_j, alpha, p, mu) }
@@ -366,14 +366,14 @@ mod tests {
     #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2") {
                 assert!(fns.is_some());
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             let _ = fns;
         }

@@ -58,7 +58,7 @@ pub struct MediumPrimePlePanelFns {
 /// Detect and return the best available medium-prime panelized PLE
 /// base-case kernel.
 ///
-/// Returns `None` on non-x86 targets or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets or when the runtime CPU lacks
 /// AVX2.
 ///
 /// # Examples
@@ -95,7 +95,7 @@ pub struct MediumPrimePlePanelFns {
 /// }
 /// ```
 pub fn detect() -> Option<MediumPrimePlePanelFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86();
     }
@@ -103,7 +103,7 @@ pub fn detect() -> Option<MediumPrimePlePanelFns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86() -> Option<MediumPrimePlePanelFns> {
     use std::arch::is_x86_feature_detected;
     if is_x86_feature_detected!("avx2") {
@@ -115,7 +115,7 @@ fn detect_x86() -> Option<MediumPrimePlePanelFns> {
     }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn ple_panel_base_safe(
     window: &mut [u16],
     m: usize,
@@ -180,14 +180,14 @@ mod tests {
     #[test]
     fn detect_returns_some_on_avx2() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("avx2") {
                 assert!(fns.is_some());
             }
         }
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         {
             assert!(fns.is_none());
         }

@@ -146,10 +146,10 @@ impl LdpcLaneFns {
 
 /// The AVX2 bundle, bit-identical to [`LdpcLaneFns::portable`].
 ///
-/// Returns `None` on a non-x86 target and on a host without AVX2.
+/// Returns `None` on a non-x86_64 target and on a host without AVX2.
 #[must_use]
 pub fn detect() -> Option<LdpcLaneFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return crate::x86::ldpc_lanes::detect();
     }
@@ -934,9 +934,9 @@ mod tests {
 
     #[test]
     fn detect_publishes_a_bundle_exactly_on_an_avx2_host() {
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         let avx2 = std::arch::is_x86_feature_detected!("avx2");
-        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        #[cfg(not(target_arch = "x86_64"))]
         let avx2 = false;
         assert_eq!(detect().is_some(), avx2);
     }

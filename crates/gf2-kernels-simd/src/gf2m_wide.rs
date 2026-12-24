@@ -74,10 +74,10 @@ pub struct Gf2mWideFns {
 
 /// Detect and return all available fixed-size wide carry-less multiply kernels.
 ///
-/// Returns `None` on non-x86 targets, or when the runtime CPU lacks
+/// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks
 /// PCLMULQDQ/SSE4.1 entirely.
 pub fn detect_wide() -> Option<Gf2mWideFns> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         return detect_x86_wide();
     }
@@ -98,7 +98,7 @@ pub fn detect_571() -> Option<ClmulWide571Fns> {
     detect_wide().map(|fns| fns.wide571)
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn detect_x86_wide() -> Option<Gf2mWideFns> {
     use std::arch::is_x86_feature_detected;
 
@@ -146,56 +146,56 @@ fn detect_x86_wide() -> Option<Gf2mWideFns> {
     None
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_wide4_xmm_safe(a: &[u64; 4], b: &[u64; 4], out: &mut [u64; 8]) {
     // SAFETY: `detect_x86_wide` only returns this pointer when PCLMULQDQ and
     // SSE4.1 are available.
     unsafe { crate::x86::gf2m_wide::clmul_wide4_xmm(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_wide4_ymm_safe(a: &[u64; 4], b: &[u64; 4], out: &mut [u64; 8]) {
     // SAFETY: `detect_x86_wide` only returns this pointer when AVX2,
     // VPCLMULQDQ, and SSE4.1 are available.
     unsafe { crate::x86::gf2m_wide::clmul_wide4_ymm(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_wide8_xmm_safe(a: &[u64; 8], b: &[u64; 8], out: &mut [u64; 16]) {
     // SAFETY: `detect_x86_wide` only returns this pointer when PCLMULQDQ and
     // SSE4.1 are available.
     unsafe { crate::x86::gf2m_wide::clmul_wide8_xmm(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_wide8_ymm_safe(a: &[u64; 8], b: &[u64; 8], out: &mut [u64; 16]) {
     // SAFETY: `detect_x86_wide` only returns this pointer when AVX2,
     // VPCLMULQDQ, and SSE4.1 are available.
     unsafe { crate::x86::gf2m_wide::clmul_wide8_ymm(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_wide9_xmm_safe(a: &[u64; 9], b: &[u64; 9], out: &mut [u64; 18]) {
     // SAFETY: `detect_x86_wide` only returns this pointer when PCLMULQDQ and
     // SSE4.1 are available.
     unsafe { crate::x86::gf2m_wide::clmul_wide9_xmm(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn clmul_wide9_ymm_safe(a: &[u64; 9], b: &[u64; 9], out: &mut [u64; 18]) {
     // SAFETY: `detect_x86_wide` only returns this pointer when AVX2,
     // VPCLMULQDQ, and SSE4.1 are available.
     unsafe { crate::x86::gf2m_wide::clmul_wide9_ymm(a, b, out) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn dot2_ymm_safe(a: &[[u64; 2]], b: &[[u64; 2]]) -> [u64; 4] {
     assert_eq!(a.len(), b.len());
     // SAFETY: detect_x86_wide checks AVX2 and VPCLMULQDQ before exposing this function.
     unsafe { crate::x86::gf2m_wide::dot2_ymm(a, b) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn dot2_xmm_safe(a: &[[u64; 2]], b: &[[u64; 2]]) -> [u64; 4] {
     assert_eq!(a.len(), b.len());
     // SAFETY: detect_x86_wide checks PCLMULQDQ and SSE4.1 (including SSE2) before exposing this function.
@@ -225,7 +225,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn unreduced_dot_matches_schoolbook() {
         let Some(fns) = detect_wide() else { return };
         let mut lanes = vec![fns.dot128];
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn detect_returns_some_when_pclmulqdq_available() {
         let fns = detect();
-        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        #[cfg(target_arch = "x86_64")]
         {
             use std::arch::is_x86_feature_detected;
             if is_x86_feature_detected!("pclmulqdq") && is_x86_feature_detected!("sse4.1") {

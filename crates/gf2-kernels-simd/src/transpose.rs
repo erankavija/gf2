@@ -118,7 +118,7 @@ pub fn lane(lane: TransposeLane) -> Option<Transpose64x64Fn> {
         TransposeLane::Scalar => Some(transpose_64x64_scalar_safe),
         #[allow(unused_variables)]
         other => {
-            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            #[cfg(target_arch = "x86_64")]
             {
                 use std::arch::is_x86_feature_detected;
                 if !is_x86_feature_detected!("avx2") {
@@ -155,7 +155,7 @@ pub fn detect() -> Option<TransposeFns> {
     })
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn transpose_64x64_avx2_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     // SAFETY: `lane` publishes this pointer only when
     // `is_x86_feature_detected!("avx2")` holds, which is the whole safety
@@ -163,19 +163,19 @@ fn transpose_64x64_avx2_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     unsafe { crate::x86::transpose::transpose_64x64_avx2(input, output) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn transpose_64x64_avx2_ymm6_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     // SAFETY: as above; `lane` established the `avx2` feature.
     unsafe { crate::x86::transpose::transpose_64x64_avx2_ymm6(input, output) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn transpose_64x64_avx2_pshufb_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     // SAFETY: as above; `lane` established the `avx2` feature.
     unsafe { crate::x86::transpose::transpose_64x64_avx2_pshufb(input, output) }
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 fn transpose_64x64_avx2_movemask_safe(input: &[u64; 64], output: &mut [u64; 64]) {
     // SAFETY: as above; `lane` established the `avx2` feature.
     unsafe { crate::x86::transpose::transpose_64x64_avx2_movemask(input, output) }

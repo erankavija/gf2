@@ -182,10 +182,10 @@ pub fn scalar_fns_f64() -> GrayPamDistanceFnsF64 {
 /// Detects the best-available `f32` Gray-PAM kernel bundle for the
 /// current CPU.
 ///
-/// Returns the AVX2 bundle on x86 hosts that advertise `avx2`, and
+/// Returns the AVX2 bundle on x86_64 hosts that advertise `avx2`, and
 /// the scalar bundle everywhere else.
 pub fn detect_f32() -> GrayPamDistanceFnsF32 {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
             return GrayPamDistanceFnsF32 {
@@ -201,7 +201,7 @@ pub fn detect_f32() -> GrayPamDistanceFnsF32 {
 ///
 /// Double-precision counterpart of [`detect_f32`].
 pub fn detect_f64() -> GrayPamDistanceFnsF64 {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         if std::arch::is_x86_feature_detected!("avx2") {
             return GrayPamDistanceFnsF64 {
@@ -212,7 +212,7 @@ pub fn detect_f64() -> GrayPamDistanceFnsF64 {
     scalar_fns_f64()
 }
 
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 mod avx2 {
     //! AVX2 `f32` / `f64` implementations of the Gray-PAM distance kernel:
     //! the inner level loop runs in 8-wide (`f32`) / 4-wide (`f64`) chunks,
@@ -316,9 +316,6 @@ mod avx2 {
         pam_levels: &[f32],
         out: &mut [f32],
     ) {
-        #[cfg(target_arch = "x86")]
-        use std::arch::x86::*;
-        #[cfg(target_arch = "x86_64")]
         use std::arch::x86_64::*;
 
         let num_symbols = z.len();
@@ -379,9 +376,6 @@ mod avx2 {
         pam_levels: &[f64],
         out: &mut [f64],
     ) {
-        #[cfg(target_arch = "x86")]
-        use std::arch::x86::*;
-        #[cfg(target_arch = "x86_64")]
         use std::arch::x86_64::*;
 
         let num_symbols = z.len();
@@ -432,7 +426,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "out.len()")]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_avx2_safe_wrapper_rejects_undersized_out_f32() {
         if !std::arch::is_x86_feature_detected!("avx2") {
             // Force the panic by invoking the wrapper directly; on
@@ -454,7 +448,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "out.len()")]
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     fn test_avx2_safe_wrapper_rejects_undersized_out_f64() {
         if !std::arch::is_x86_feature_detected!("avx2") {
             panic!("out.len() mismatch (non-AVX2 host forced)");

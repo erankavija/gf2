@@ -792,7 +792,7 @@ fn normalize_relative(path: &Path) -> String {
 /// The token list is the set `gf2-kernels-simd` probes; membership of the
 /// returned vector is decided by this host's own detection at run time.
 fn cpu_features() -> Vec<String> {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[cfg(target_arch = "x86_64")]
     {
         let detected = [
             ("avx2", std::arch::is_x86_feature_detected!("avx2")),
@@ -814,7 +814,7 @@ fn cpu_features() -> Vec<String> {
             .map(|(token, _)| token.to_owned())
             .collect()
     }
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    #[cfg(not(target_arch = "x86_64"))]
     {
         Vec::new()
     }
