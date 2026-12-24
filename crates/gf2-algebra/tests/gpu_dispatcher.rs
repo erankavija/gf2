@@ -1,6 +1,6 @@
 //! Batch GPU dispatcher tests for `gf2_algebra::gpu`: every result of a
 //! `permanent_batch_bipedal{3,5,7}` launch is compared with a CPU permanent of a
-//! seeded random block-triangular matrix.
+//! seeded random matrix.
 
 #![cfg(feature = "hip")]
 
@@ -21,9 +21,11 @@ const M: usize = 1_000;
 
 /// Compares a launch of `M` random matrices with their CPU permanents.
 ///
-/// The leading `K` columns are zero below row `K`, so each permanent is the
-/// product of the permanents of the diagonal blocks and costs `2^K + 2^(N-K)`
-/// CPU steps instead of `2^N`.
+/// Each matrix is block-triangular before its rows and columns are rotated. The
+/// rotations keep its permanent, the product of the permanents of the diagonal
+/// blocks, which costs `2^K + 2^(N-K)` CPU steps instead of `2^N`. That product
+/// ignores the off-diagonal block, so the rotations vary with the matrix and
+/// bring every position into a diagonal block.
 fn check_batch<const P: u64, T>(
     pack: fn(&[Fp<P>], usize, usize) -> T,
     gpu: fn(&[T]) -> Result<Vec<Fp<P>>, HipError>,
@@ -41,7 +43,14 @@ fn check_batch<const P: u64, T>(
                 permanent_ryser(&block, end - start)
             };
             let permanent = block_permanent(0, K) * block_permanent(K, N);
-            (pack(&entries, N, N), permanent)
+            let shift = trial as usize;
+            let rotated: Vec<Fp<P>> = (0..N * N)
+                .map(|cell| {
+                    let (row, col) = ((cell / N + shift) % N, (cell % N + 3 * shift) % N);
+                    entries[row * N + col]
+                })
+                .collect();
+            (pack(&rotated, N, N), permanent)
         })
         .unzip();
     assert!(expected.iter().any(|value| value.value() != 0));
