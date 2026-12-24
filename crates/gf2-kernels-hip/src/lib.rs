@@ -870,6 +870,94 @@ mod tests {
         ]
     }
 
+    #[cfg(feature = "hip")]
+    fn single_check_layout() -> launch_ldpc_bp::LdpcGraphLayout {
+        launch_ldpc_bp::LdpcGraphLayout {
+            n: 3,
+            m: 1,
+            check_row_ptr: vec![0, 3],
+            check_edge_var: vec![0, 1, 2],
+            check_edge_to_var_edge: vec![0, 1, 2],
+            var_col_ptr: vec![0, 1, 2, 3],
+            var_edge_to_check_edge: vec![0, 1, 2],
+        }
+    }
+
+    /// Every launcher selects the device it is given, reports the selection
+    /// error of a missing one, and leaves the current device unchanged.
+    #[cfg(feature = "hip")]
+    #[test]
+    fn launchers_report_a_missing_device_and_keep_the_current_one() {
+        use launch_bch_syndrome::{BchFieldTables, GpuBchSyndrome};
+
+        /// `hipErrorInvalidDevice`.
+        const HIP_ERROR_INVALID_DEVICE: i32 = 101;
+
+        let missing = host::test_device_count();
+        assert!(missing > 0, "a visible HIP device is required");
+        let current = host::current_device().unwrap();
+        let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
+        let outcomes = [
+            GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, 1, missing).err(),
+            GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, 1, missing).err(),
+            launch_ldpc_bp::GpuLdpcBp::new(&single_check_layout(), 1, missing).err(),
+            launch_chacha20_awgn::GpuChaChaAwgn::new([0; 32], missing, 1).err(),
+            GpuBchSyndrome::new(&tables, &[1], 1, 1, missing).err(),
+            permanent::permanent_gf3_batch_dispatch(&[1], 1, 1, missing).err(),
+            permanent::permanent_gf5_batch_dispatch(&[1], 1, 1, missing).err(),
+            permanent::permanent_gf7_batch_dispatch(&[1], 1, 1, missing).err(),
+            host::HipStreamPool::new(missing, 1).err(),
+        ];
+        for (launcher, outcome) in outcomes.into_iter().enumerate() {
+            assert_eq!(
+                outcome.map(|error| error.code()),
+                Some(HIP_ERROR_INVALID_DEVICE),
+                "launcher {launcher}"
+            );
+            assert_eq!(host::current_device(), Ok(current), "launcher {launcher}");
+        }
+    }
+
+    /// A size above `c_int` is refused before any device call.
+    #[cfg(feature = "hip")]
+    #[test]
+    fn launchers_refuse_sizes_above_c_int_at_construction() {
+        use launch_bch_syndrome::{BchFieldTables, GpuBchSyndrome};
+
+        type Refusal = (&'static str, fn(usize));
+        let refusals: [Refusal; 6] = [
+            ("bcjr", |over| {
+                drop(GpuBcjrBatch::new(&hamming74_h_cols(), 7, 4, over, 0));
+            }),
+            ("demapper", |over| {
+                drop(GpuGrayQamDemapper::new(&[-1.0, 1.0], 1, true, over, 0));
+            }),
+            ("ldpc", |over| {
+                let layout = single_check_layout();
+                drop(launch_ldpc_bp::GpuLdpcBp::new(&layout, over, 0));
+            }),
+            ("awgn", |over| {
+                drop(launch_chacha20_awgn::GpuChaChaAwgn::new([0; 32], 0, over));
+            }),
+            ("bch length", |over| {
+                let tables = BchFieldTables::new(1, vec![1], vec![0, 0]);
+                drop(GpuBchSyndrome::new(&tables, &[1], over, 1, 0));
+            }),
+            ("permanent batch", |over| {
+                drop(permanent::permanent_gf3_batch_dispatch(&[], 1, over, 0));
+            }),
+        ];
+        for (launcher, refusal) in refusals {
+            let payload =
+                std::panic::catch_unwind(|| refusal(c_int::MAX as usize + 1)).expect_err(launcher);
+            let message = payload.downcast_ref::<String>().expect("a panic message");
+            assert!(
+                message.starts_with("kernel size exceeds c_int"),
+                "{launcher}: {message}"
+            );
+        }
+    }
+
     #[test]
     fn test_gpu_bcjr_hamming74_noiseless() {
         let h_cols = hamming74_h_cols();
