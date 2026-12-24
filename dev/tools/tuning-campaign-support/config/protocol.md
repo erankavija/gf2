@@ -84,9 +84,10 @@ nearest-rank quantiles at $\alpha_c/2$ and $1 - \alpha_c/2$, where $\alpha_c$
 is the declared corrected per-comparison error rate below. The runner passes
 that alpha directly to rank selection; it does not reconstruct it from a
 displayed confidence. Resampling whole pairs keeps the
-pairing intact. The generator is xoshiro256** seeded through SplitMix64
-[BlackmanVigna2021] [Steele2014], implemented in `dev/tools/tuning-campaign-support/src/abtest.rs` without an external
-dependency, so the interval is bit-reproducible from the raw samples and the
+pairing intact. The generator is xoshiro256** [BlackmanVigna2021],
+implemented in `dev/tools/tuning-campaign-support/src/abtest.rs` without an
+external dependency and seeded through the SplitMix64 step of `gf2_core::rng`
+[Vigna2015], so the interval is bit-reproducible from the raw samples and the
 seed (P-20).
 
 ## Decision rule
