@@ -278,7 +278,7 @@ mod tests {
             .arg("-B")
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/cutover/test_summarize.py"
+                "/cutover/summarize.test.py"
             ))
             .status()
             .expect("run the cutover summary tests");

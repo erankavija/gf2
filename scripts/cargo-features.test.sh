@@ -82,4 +82,3 @@ ln -s "$scratch/custom install" "$workspace/workspace-only"
     env PATH=path-prefix/bin ROCM_PATH=missing
 )
 
-python3 -B "$script_dir/scalar-lane-selection.test.py"

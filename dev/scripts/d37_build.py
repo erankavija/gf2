@@ -14,7 +14,7 @@ record lacks it. The same command on such an ARMS directory builds nothing: it
 checks the driver, revisions, inputs and witness digests against the record and
 runs only the comparison, with the script then given.
 
-Self-test: python3 dev/scripts/d37_test.py, from the repository root.
+Self-test: python3 dev/scripts/d37.test.py, from the repository root.
 """
 
 import argparse

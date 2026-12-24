@@ -28,7 +28,7 @@ Dense TSV selections require --paired-callgrind PAIRS when counting.
 alignments, records every singular baseline and pins the accepted input
 in OUT/preflight.jsonl. Reuse OUT for the count pass.
 
-Self-test: python3 dev/scripts/d37_test.py, from the repository root.
+Self-test: python3 dev/scripts/d37.test.py, from the repository root.
 """
 
 from fractions import Fraction

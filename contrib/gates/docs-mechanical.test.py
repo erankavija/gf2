@@ -13,7 +13,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-SCRIPT = Path(__file__).resolve().parents[1] / "docs-mechanical.py"
+SCRIPT = Path(__file__).resolve().with_name("docs-mechanical.py")
 RENDERED_GUIDE = "# Guide\n\n<!-- region:begin -->\n- rule-a\n<!-- region:end -->\n"
 
 FAKE_JIT = """#!{python}

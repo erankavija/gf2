@@ -1,4 +1,4 @@
-"""Self-test of the D-37 guard tools: python3 dev/scripts/d37_test.py, from the repository root."""
+"""Self-test of the D-37 guard tools: python3 dev/scripts/d37.test.py, from the repository root."""
 
 import contextlib
 import hashlib

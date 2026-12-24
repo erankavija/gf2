@@ -26,7 +26,7 @@ path = ".jit/docs/ae03bcd0-general-bch/oracle-provenance.md"
 reason = "names the package metadata file of the GAP installations the oracle loads"
 
 [[exception]]
-path = "contrib/gates/tests/*"
+path = "contrib/gates/docs-mechanical.test.py"
 reason = "fixtures of the documentation check"
 
 [[exception]]

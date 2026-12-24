@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 
 
-SCRIPT = Path(__file__).parents[1] / "fix-aeneas-gf2algebra.py"
+SCRIPT = Path(__file__).with_name("fix-aeneas-gf2algebra.py")
 SPEC = spec_from_file_location("fix_aeneas_gf2algebra", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 MODULE = module_from_spec(SPEC)

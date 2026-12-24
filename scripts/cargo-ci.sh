@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Every path below is relative to the repository root.
+cd "$(dirname "$0")/.."
 
 # Cargo CI gate wrapper for jit, in two tiers that share one step list.
 #
@@ -36,7 +38,7 @@ set -euo pipefail
 # count, or the jobserver it inherits. `RAYON_NUM_THREADS` from
 # `.cargo/config.toml` bounds each test process's pool and pairs with
 # `threads-required` in `.config/nextest.toml`.
-SCALAR_LANE="$(dirname "$0")/scalar-lane-tests.sh"
+SCALAR_LANE=scripts/scalar-lane-tests.sh
 
 # Task gates report slow tests; the quiet-host epic gate selects the kill budget.
 NEXTEST_CI_PROFILE=ci
@@ -55,30 +57,23 @@ NEXTEST_CI_PROFILE=ci
 # invocation; without this guard each cargo step below would silently
 # succeed, recording a false-positive gate PASS in milliseconds. Detect a
 # stub via the canonical `cargo X.Y.Z` version-probe pattern, then fall
-# back to a rustup toolchain binary when needed. Fail loudly (exit 2) if
+# back to the cargo of the rust-toolchain.toml channel. Fail loudly (exit 2) if
 # no real cargo can be resolved — better an honest gate failure than a
 # silent rubber-stamp.
-#
-# Discovered in jit issue 941d1528 (cargo-ci gate silently false-passes
-# when cargo is a stub).
 ensure_real_cargo() {
-  local probe
+  local probe channel cargo_bin
   probe=$(cargo --version 2>&1 || true)
-  if [[ "$probe" =~ ^cargo[[:space:]][0-9]+\.[0-9]+\.[0-9]+ ]]; then
+  [[ "$probe" =~ ^cargo[[:space:]][0-9]+\.[0-9]+\.[0-9]+ ]] && return 0
+  channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+  if cargo_bin=$(rustup which --toolchain "$channel" cargo 2>/dev/null) &&
+     [[ "$("$cargo_bin" --version 2>&1)" =~ ^cargo[[:space:]][0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    export PATH="${cargo_bin%/*}:$PATH"
+    echo "cargo-ci: cargo on PATH was a stub; using $cargo_bin" >&2
     return 0
   fi
-  for tc_dir in "$HOME/.rustup/toolchains"/stable-*; do
-    [[ -d "$tc_dir" && -x "$tc_dir/bin/cargo" ]] || continue
-    export PATH="$tc_dir/bin:$PATH"
-    probe=$(cargo --version 2>&1 || true)
-    if [[ "$probe" =~ ^cargo[[:space:]][0-9]+\.[0-9]+\.[0-9]+ ]]; then
-      echo "cargo-ci: cargo on PATH was a stub; using $tc_dir/bin/cargo" >&2
-      return 0
-    fi
-  done
-  echo "ERROR: no real cargo available on PATH and no usable rustup stable toolchain found." >&2
+  echo "ERROR: no real cargo on PATH and none for the rust-toolchain.toml channel '$channel'." >&2
   echo "       cargo --version output: $probe" >&2
-  echo "       Restore ~/.cargo/bin/cargo or install a stable toolchain (rustup install stable)." >&2
+  echo "       Restore ~/.cargo/bin/cargo or run: rustup toolchain install $channel" >&2
   exit 2
 }
 
@@ -95,7 +90,7 @@ LOGDIR="${CARGO_CI_STEP_LOG_DIR:-$RUN_ROOT/logs}"
 unset CARGO_CI_STEP_LOG_DIR
 # Failed steps also keep a copy in the normal diagnostics directory.
 # shellcheck disable=SC2034 # read by keep_failed_log
-CARGO_CI_LOG_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/cargo-ci-logs/$(date +%Y%m%dT%H%M%S)-$$"
+CARGO_CI_LOG_DIR="$PWD/target/cargo-ci-logs/$(date +%Y%m%dT%H%M%S)-$$"
 SCRATCH="$RUN_ROOT/scratch"
 mkdir -p "$LOGDIR" "$SCRATCH"
 export TMPDIR="$SCRATCH"
@@ -103,7 +98,7 @@ if [ -z "${CARGO_CI_NO_SCCACHE:-}" ] && [ -z "${RUSTC_WRAPPER:-}" ] &&
    command -v sccache >/dev/null 2>&1; then
   if probe_error=$(TMPDIR="$SCCACHE_SYSTEM_TMPDIR" sccache --show-stats 2>&1); then
     export CARGO_CI_SYSTEM_TMPDIR="$SCCACHE_SYSTEM_TMPDIR"
-    RUSTC_WRAPPER="$(cd "$(dirname "$0")" && pwd)/sccache-system-tmp.sh"
+    RUSTC_WRAPPER="$PWD/scripts/sccache-system-tmp.sh"
     export RUSTC_WRAPPER
   else
     probe_error=$(printf '%s' "$probe_error" | tr '\r\n' '  ')
@@ -148,7 +143,7 @@ preflight_done=0
 preflight_once() {
   [ "$preflight_done" = 0 ] || return 0
   preflight_done=1
-  python3 "$(dirname "$0")/cargo-target-provenance.py" || exit 1
+  python3 scripts/cargo-target-provenance.py || exit 1
 }
 
 # Whether the step belongs to the tier this invocation runs. A step outside
@@ -238,8 +233,8 @@ summarize_pass() {
   esac
 }
 
-# shellcheck source=cargo-ci-failure.sh
-source "$(dirname "$0")/cargo-ci-failure.sh"
+# shellcheck source=scripts/cargo-ci-failure.sh
+source scripts/cargo-ci-failure.sh
 
 summarize_fail() {
   local name="$1"
@@ -267,7 +262,7 @@ summarize_fail() {
 }
 
 # The host's workspace feature selection: `hip` only where hipcc exists.
-CARGO_FEATURES="$(dirname "$0")/cargo-features.sh"
+CARGO_FEATURES=scripts/cargo-features.sh
 FEAT_FLAGS=$("$CARGO_FEATURES")
 
 # Quick checks run first: formatting and the mechanical checks that compile
@@ -281,7 +276,7 @@ run_step aff3ct-ldpc-gaps-python python3 -m pytest -q experiments/aff3ct-ldpc-ga
 # The optional native witness requires a staged executable and is skipped by
 # its unittest class when that executable is not supplied.
 run_step reference-benchmarks-self-tests env -u GF2_DENSE_SEED_PROBE python3 -B -m unittest discover -s benchmarks -p 'test_*.py'
-run_step repository-files-self-test python3 dev/scripts/repository_files_test.py
+run_step repository-files-self-test python3 dev/scripts/repository_files.test.py
 run_step commit-subject-self-test python3 -B scripts/check-commit-subject.py --self-test
 run_step landing-check-self-test python3 -B scripts/check-landing.test.py
 run_step landed-check-self-test python3 -B scripts/check-landed.test.py
@@ -295,10 +290,12 @@ run_step reference-check-no-tracker env JIT_DATA_DIR="$RUN_ROOT/no-tracker" pyth
 run_step ci-status-syntax sh -n scripts/ci-status.sh
 run_step tracked-budget-self-test python3 -B scripts/check-tracked-budget.py --self-test
 run_step kani-args-self-test python3 -B scripts/kani-args.test.py
-run_step lean-scripts-self-tests python3 -B -m unittest discover -s scripts/tests -p 'test_*.py'
+run_step fix-aeneas-self-test python3 -B scripts/fix-aeneas-gf2algebra.test.py
+run_step verify-lean-self-test python3 -B scripts/verify-lean.test.py
 run_step tracked-budget python3 -B scripts/check-tracked-budget.py
-run_step docs-mechanical-self-test python3 contrib/gates/tests/docs-mechanical-test.py
-run_step review-parallel-self-test bash contrib/gates/tests/ai-review-parallel-test.sh
+run_step docs-mechanical-self-test python3 contrib/gates/docs-mechanical.test.py
+run_step review-parallel-self-test bash contrib/gates/ai-review.test.sh
+run_step research-review-self-test bash contrib/gates/research-review.test.sh
 run_step tracker-lifecycle-self-test sh scripts/tracker-lifecycle.test.sh
 run_step tuning-campaign-launcher-syntax bash -n dev/scripts/tuning-extent-campaign.sh
 run_step nextest-profile-split python3 -B scripts/nextest-profile-split.test.py
@@ -311,16 +308,21 @@ run_step cargo-ci-listing-self-test bash scripts/cargo-ci-listing.test.sh
 run_step permanent-repro-preflight bash experiments/permanent-benchmarks/scripts/permanent-repro.test.sh
 run_step tracker-env-self-test sh scripts/tracker-env.test.sh
 # These fixtures exercise benchmark wrappers without touching benchmark state.
-run_step bench-topology-self-test python3 -B experiments/common/test_bench_topology.py
-run_step timed-build-self-test python3 -B experiments/common/test_timed_build.py
-run_step timed-features-check python3 -B experiments/common/test_timed_features.py
-run_step comparison-mode-self-test bash experiments/common/tests/comparison.sh
-run_step bench-criterion-wrapper-self-test bash dev/scripts/criterion-1.5x.test.sh
+run_step bench-topology-self-test python3 -B experiments/common/bench_topology.test.py
+run_step timed-build-self-test python3 -B experiments/common/timed_build.test.py
+run_step timed-features-check python3 -B experiments/common/timed_features.test.py
+run_step comparison-mode-self-test bash experiments/common/comparison.test.sh
+run_step bench-criterion-wrapper-self-test bash scripts/criterion-1.5x.test.sh
 run_step bench-ppc-compare-self-test bash dev/scripts/ppc-compare.test.sh
 run_step bench-smoke-campaign-self-test bash dev/scripts/smoke-campaign-arms.test.sh
 # Both build their fixture repositories under a temporary directory.
 run_step cargo-ci-pair-self-test python3 -B dev/scripts/cargo-ci-pair.test.py
-run_step content-anchor-self-test python3 -B dev/scripts/content_anchor_test.py
+run_step content-anchor-self-test python3 -B dev/scripts/content_anchor.test.py
+run_step d37-self-test python3 -B dev/scripts/d37.test.py
+run_step scalar-lane-selection-self-test python3 -B scripts/scalar-lane-selection.test.py
+run_step reference-stage-self-test bash experiments/common/stage-reference-prefixes.test.sh
+run_step weight-campaign-self-test python3 -B dev/tools/weight/campaign.test.py
+run_step weight-references-self-test python3 -B dev/tools/weight/references.test.py
 
 if [ "$failed" -ne 0 ]; then
   echo "$summary"
@@ -387,7 +389,7 @@ clippy_lint() {
       -D clippy::print_stdout -D clippy::print_stderr -D clippy::dbg_macro
 }
 run_step clippy clippy_lint
-if /bin/sh "$(dirname "$0")/../crates/gf2-kernels-hip/find-rocm.sh" >/dev/null 2>&1; then
+if /bin/sh crates/gf2-kernels-hip/find-rocm.sh >/dev/null 2>&1; then
   run_step hip-crate-default-features-clippy cargo clippy --manifest-path crates/gf2-kernels-hip/Cargo.toml --all-targets -- -D warnings
 else
   skip_step hip-crate-default-features-clippy "no ROCm hipcc (crates/gf2-kernels-hip/find-rocm.sh)"
@@ -427,6 +429,8 @@ run_step tuning-campaign-support-nextest cargo nextest run -p tuning-campaign-su
 run_step tuning-lifecycle-cargo cargo test -p gf2-core --profile ci-test --no-default-features --test tuning_process_lifecycle
 
 run_step doctest cargo test --doc --workspace --profile ci-test $DOC_FEAT_FLAGS
+# Builds and runs the dataset verifier.
+run_step permanent-analysis-self-test python3 -B scripts/permanent_zero_fraction_analysis.test.py
 
 # Format-2 artifacts are opt-in I/O surfaces rather than ordinary feature
 # defaults. Validate each explicit owner and the mechanically composed complete

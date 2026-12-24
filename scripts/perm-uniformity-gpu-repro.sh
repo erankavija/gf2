@@ -2,8 +2,8 @@
 # perm-uniformity-gpu-repro.sh
 #
 # Reproducible end-to-end runner for the GPU-accelerated high-N perm-vs-det
-# uniformity resample (JIT issue b293af5a).  Supersedes the noise-limited
-# cells of 8e4e19a0 (q=3 n in {24,28,32}, F_5/F_7 extended past n<=14).
+# uniformity resample (@/issue/b293af5a).  Supersedes the noise-limited
+# cells of @/issue/8e4e19a0 (q=3 n in {24,28,32}, F_5/F_7 extended past n<=14).
 #
 # Usage:
 #   bash scripts/perm-uniformity-gpu-repro.sh            # full sweep
@@ -28,13 +28,13 @@
 #   the correct invocation is `--manifest-path` with `--features hip`.
 #
 # Determinism:
-#   The harness pins SEED = 0x00c0ffee00000001 and reuses the 8e4e19a0
+#   The harness pins SEED = 0x00c0ffee00000001 and reuses the @/issue/8e4e19a0
 #   cell_seed derivation, so the statistical CSV columns
 #   (q,n,samples,tvd_perm,tvd_perm_ci_lo,tvd_perm_ci_hi,tvd_det,
 #   tvd_det_ci_lo,tvd_det_ci_hi) are bit-identical across runs for the same
 #   seed.  The wall-clock timing columns (mean_us_perm, mean_us_det) are
 #   inherently nondeterministic and excluded from the bit-identical guarantee
-#   (8e4e19a0 Amendments §2 precedent).
+#   (@/issue/8e4e19a0 Amendments §2 precedent).
 #
 # gfx1030 GPU watchdog: DEFEATED (writeup §2.5).
 #   The earlier gfx1030 "GPU Hang" HW exception on sustained long kernels
@@ -54,12 +54,13 @@
 #   regardless of which (or how many) cells ran in this invocation.
 
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
 MANIFEST="dev/research/perm_uniformity_gpu/Cargo.toml"
 OUT_DIR="target/benchmarks/perm_uniformity"
 CSV="$OUT_DIR/results-2026-05-17-gpu.csv"
 
-echo "=== perm-uniformity-gpu repro (JIT b293af5a) ==="
+echo "=== perm-uniformity-gpu repro ==="
 echo "  building with --manifest-path --features hip (workspace-excluded crate)..."
 
 cargo build --manifest-path "$MANIFEST" --release --features hip
