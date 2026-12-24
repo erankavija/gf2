@@ -402,11 +402,6 @@ impl<F: FiniteField> FieldMatrix<F> {
 }
 
 impl<F: ConstField> FieldMatrix<F> {
-    /// Equivalent to [`FieldMatrix::zeros`]; named for Armadillo parity.
-    pub fn with_capacity(rows: usize, cols: usize) -> Self {
-        Self::zeros(rows, cols)
-    }
-
     /// Returns a `rows × cols` zero matrix.
     ///
     /// # Panics
@@ -4331,22 +4326,6 @@ pub(crate) mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn test_with_capacity_honours_requested_shape() {
-        let m = FieldMatrix::<F>::with_capacity(4, 5);
-        assert_eq!(m.shape(), (4, 5));
-        assert_eq!(m.rows(), 4);
-        assert_eq!(m.cols(), 5);
-        for r in 0..4 {
-            for c in 0..5 {
-                assert_eq!(m.get(r, c), f(0));
-            }
-        }
-        let mut m = FieldMatrix::<F>::with_capacity(4, 5);
-        m.set(3, 4, f(2));
-        assert_eq!(m.get(3, 4), f(2));
     }
 
     #[test]
