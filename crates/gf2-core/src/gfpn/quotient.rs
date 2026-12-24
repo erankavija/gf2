@@ -2555,6 +2555,122 @@ mod tests {
         }
     }
 
+    /// The CSR hook against the default row loop, a term-by-term sum and
+    /// `matvec`, over rows of the given weights, into a destination that holds
+    /// other values.
+    fn assert_sparse_rows_match_the_default_loop<const R: usize, C: ConstQuotientConfig<R>>(
+        weights: &[usize],
+        overridden: bool,
+        value: impl Fn(usize) -> ConstQuotient<R, C>,
+    ) {
+        use crate::field::sparse_matrix::SparseFieldMatrix;
+        use crate::field::FieldVec;
+
+        type F<const R: usize, C> = ConstQuotient<R, C>;
+        let cols = weights.iter().copied().max().unwrap_or(0);
+        let entries = weights.iter().enumerate().flat_map(|(r, &weight)| {
+            let value = &value;
+            (0..weight).map(move |c| (r, c, value(7 * r + c)))
+        });
+        let matrix = SparseFieldMatrix::from_triplets(weights.len(), cols, entries);
+        let (row_ptr, col_idx, values) = matrix.as_raw_parts();
+        assert!(row_ptr
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .eq(weights.iter().copied()));
+        let x: Vec<_> = (0..cols).map(|c| value(3 * c + 1)).collect();
+
+        let zero = F::<R, C>::zero();
+        let mut default = vec![zero; weights.len()];
+        csr_matvec_into(
+            (row_ptr, col_idx, values),
+            &x,
+            &zero,
+            |v| v,
+            |sum: &mut <F<R, C> as FiniteField>::Wide, a: &F<R, C>, b: &F<R, C>| {
+                *sum += a.mul_product_sum_wide(b)
+            },
+            &mut default,
+        );
+        let reduced: Vec<_> = row_ptr
+            .windows(2)
+            .map(|w| reduced_dot(&values[w[0]..w[1]], &x[..w[1] - w[0]]))
+            .collect();
+        assert_eq!(default, reduced);
+
+        let mut hooked = vec![value(0); weights.len()];
+        let ran = F::<R, C>::try_simd_spmv(row_ptr, col_idx, values, &x, &mut hooked);
+        assert_eq!(ran, overridden);
+        if ran {
+            assert_eq!(hooked, default);
+        }
+        assert_eq!(matrix.matvec(&FieldVec::from(x)).as_slice(), default);
+    }
+
+    fn assert_p62_sparse_rows<const R: usize>() {
+        let kmax = ConstQuotient::<R, P62Config>::max_unreduced_additions();
+        assert!(kmax > 1);
+        let weights = [0, 1, kmax - 1, kmax, kmax + 1, 0, 2 * kmax, 3 * kmax + 1, 0];
+        let largest = ConstQuotient::<R, P62Config>::new([Fp::new(P62 - 1); R]);
+        assert_sparse_rows_match_the_default_loop(&weights, true, |_| largest);
+        assert_sparse_rows_match_the_default_loop::<R, P62Config>(&weights, true, |i| {
+            ConstQuotient::new(std::array::from_fn(|j| {
+                Fp::new(P62 - 1 - ((i * 7 + j * 3) % 19) as u64)
+            }))
+        });
+        assert_sparse_rows_match_the_default_loop(&[], true, |_| largest);
+        assert_sparse_rows_match_the_default_loop(&[0, 0], true, |_| largest);
+    }
+
+    #[test]
+    fn const_quotient_sparse_rows_cross_reduction_chunks() {
+        assert_p62_sparse_rows::<2>();
+        assert_p62_sparse_rows::<3>();
+        assert_p62_sparse_rows::<4>();
+    }
+
+    #[test]
+    fn const_quotient_sparse_rows_of_degree_one() {
+        struct Linear;
+        impl ConstQuotientConfig<1> for Linear {
+            type BaseField = Fp<P62>;
+            const MODULUS: [Fp<P62>; 1] = [Fp::new(2)];
+        }
+        let kmax = ConstQuotient::<1, Linear>::max_unreduced_additions();
+        let value = |i: usize| ConstQuotient::<1, Linear>::new([Fp::new(P62 - 1 - i as u64)]);
+        assert_sparse_rows_match_the_default_loop(&[0, 1, kmax, kmax + 1, 0], true, value);
+        assert_sparse_rows_match_the_default_loop(&[], true, value);
+    }
+
+    #[test]
+    fn const_quotient_sparse_rows_over_small_and_tower_bases() {
+        let weights = [0, 1, 2, 65, 0];
+        assert_sparse_rows_match_the_default_loop(&weights, true, |i| {
+            ConstGf16::new(std::array::from_fn(|j| {
+                Fp::new(((i % 15 + 1) >> j & 1) as u64)
+            }))
+        });
+        assert_sparse_rows_match_the_default_loop(&weights, true, |i| {
+            ConstGf125::new([Fp::new(4), Fp::new(i as u64), Fp::new(3 * i as u64 + 1)])
+        });
+        assert_sparse_rows_match_the_default_loop(&weights, true, |i| {
+            ConstGf81::new([
+                Gf9::new(Fp::new(1), Fp::new(i as u64)),
+                Gf9::new(Fp::new(i as u64 + 1), Fp::new(2)),
+            ])
+        });
+    }
+
+    #[test]
+    fn const_quotient_sparse_rows_decline_when_the_base_reduces_each_product() {
+        assert!(Fp::<P62>::max_unreduced_additions() < 17);
+        assert_sparse_rows_match_the_default_loop::<17, P62Config>(&[0, 1, 2, 9, 0], false, |i| {
+            ConstQuotient::new(std::array::from_fn(|j| {
+                Fp::new(P62 - 1 - ((i * 7 + j * 3) % 19) as u64)
+            }))
+        });
+    }
+
     fn gf16_modulus() -> FieldPoly<Fp<2>> {
         FieldPoly::new(vec![
             Fp::new(1),

@@ -509,6 +509,35 @@ fn large_field_sparse_products() {
     conformance(tower_fields::Fq2Large::zero(), false);
 }
 
+/// Rows of these products span several reduction chunks, and the base of the
+/// quintic admits fewer unreduced products than its degree.
+#[test]
+fn large_const_quotient_sparse_products() {
+    const P62: u64 = 4_611_686_018_427_387_847;
+    const P63: u64 = 9_223_372_036_854_775_783;
+    // x^2 + x + 2 and x^3 + x + 3.
+    struct Quadratic;
+    impl ConstQuotientConfig<2> for Quadratic {
+        type BaseField = Fp<P62>;
+        const MODULUS: [Fp<P62>; 2] = [Fp::new(2), Fp::new(1)];
+    }
+    struct Cubic;
+    impl ConstQuotientConfig<3> for Cubic {
+        type BaseField = Fp<P62>;
+        const MODULUS: [Fp<P62>; 3] = [Fp::new(3), Fp::new(1), Fp::new(0)];
+    }
+    // x^5 + x + 14.
+    struct Quintic;
+    impl ConstQuotientConfig<5> for Quintic {
+        type BaseField = Fp<P63>;
+        const MODULUS: [Fp<P63>; 5] = [Fp::new(14), Fp::new(1), Fp::new(0), Fp::new(0), Fp::new(0)];
+    }
+    assert!(Fp::<P63>::max_unreduced_additions() < 5);
+    conformance(ConstQuotient::<2, Quadratic>::zero(), false);
+    conformance(ConstQuotient::<3, Cubic>::zero(), false);
+    conformance(ConstQuotient::<5, Quintic>::zero(), false);
+}
+
 #[test]
 fn degree_one_binary_table_matches_generic_sparse_products() {
     use gf2_core::field::resources::ResourcePolicy;
