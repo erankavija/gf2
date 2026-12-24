@@ -794,14 +794,7 @@ fn test_gf2_8_field_axioms() {
 /// GF(2^8) over `x^8 + x^4 + x^3 + x + 1` (0x11B).
 #[test]
 fn test_gf2_8_poly_11b_field_axioms() {
-    let field = Gf2mField::new(8, 0b1_0001_1011);
-    test_field_axioms(gf2m_strategy(&field), 2);
-}
-
-/// GF(2^8) over `x^8 + x^4 + x^3 + x^2 + 1` (0x11D).
-#[test]
-fn test_gf2_8_poly_11d_field_axioms() {
-    let field = Gf2mField::new(8, 0b1_0001_1101);
+    let field = Gf2mField::new(8, crate::gf2m::POLY_11B);
     test_field_axioms(gf2m_strategy(&field), 2);
 }
 
@@ -814,7 +807,7 @@ fn test_gf2_16_field_axioms() {
 #[test]
 fn prepared_runtime_field_axioms() {
     for plain in [
-        Gf2mField::new(8, 0x11b),
+        Gf2mField::new(8, crate::gf2m::POLY_11B),
         Gf2mField::gf256(),
         Gf2mField::gf65536(),
     ] {
@@ -900,7 +893,7 @@ fn runtime_binary_word_boundaries() {
 /// A degree that fits in `u64`, carried in `u128` storage.
 #[test]
 fn test_gf2_8_via_u128_field_axioms() {
-    let field = Gf2mField_::<u128>::new(8, 0b100011101);
+    let field = Gf2mField_::<u128>::new(8, crate::gf2m::POLY_11D.into());
     test_field_axioms(gf2m_u128_strategy(&field), 2);
 }
 

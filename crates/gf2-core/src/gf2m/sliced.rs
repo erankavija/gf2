@@ -201,14 +201,8 @@ mod tests {
     use super::*;
     use crate::field::matrix::{gemm, FieldMatrix};
     use crate::field::FiniteField;
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig, POLY_DVB_T2_16};
+    use crate::gf2m::{DvbT2Degree16, Gf2mWide, Gf2mWideConfig};
     use crate::rng::Lcg;
-
-    struct Dvb;
-    impl Gf2mWideConfig<1> for Dvb {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [POLY_DVB_T2_16 ^ (1 << 16)];
-    }
 
     mod support {
         use crate as gf2_core;
@@ -216,7 +210,7 @@ mod tests {
     }
 
     fn check_boundary(side: usize) {
-        type F = Gf2mWide<1, Dvb>;
+        type F = Gf2mWide<1, DvbT2Degree16>;
         let (m, k, n) = (side, side | 1, side + 2);
         let a = vec![F::from_u64(0x8000); m * k];
         let b = vec![F::from_u64(2); k * n];
@@ -231,7 +225,7 @@ mod tests {
             &mut out,
             None
         ));
-        assert_eq!(out, vec![F::from_words(Dvb::MODULUS); m * n]);
+        assert_eq!(out, vec![F::from_words(DvbT2Degree16::MODULUS); m * n]);
         assert!(!F::try_simd_gemm_row_major(
             crate::reference::Routes::AUTOMATIC,
             &a[..(m - 1) * k],
@@ -242,12 +236,12 @@ mod tests {
             &mut out[..(m - 1) * n],
             None
         ));
-        assert!(out.iter().all(|v| v.words() == &Dvb::MODULUS));
+        assert!(out.iter().all(|v| v.words() == &DvbT2Degree16::MODULUS));
     }
 
     #[test]
     fn word_product_accepts_rectangular_row_major_inputs() {
-        check_boundary(structural_minimum(Dvb::M));
+        check_boundary(structural_minimum(DvbT2Degree16::M));
     }
 
     support::fresh_tuning_test!(word_product_honors_minimum_order, {
@@ -338,7 +332,7 @@ mod tests {
         use crate::field::panel_gemm::with_base_batch;
         use crate::gf2m::newton_john::TypeWitness;
 
-        type F = Gf2mWide<1, Dvb>;
+        type F = Gf2mWide<1, DvbT2Degree16>;
         let (m, k, n) = (2048, 256, 256);
         let (x, y) = (
             BitMatrix::random_seeded(m, k, 1),
@@ -357,7 +351,12 @@ mod tests {
     fn word_boundaries_and_empty_products() {
         for d in [0, 1, 63, 64, 65] {
             for shape in [(d, 64, 65), (65, d, 63), (63, 65, d)] {
-                check(Gf2mWide::<1, Dvb>::zero(), Dvb::M, Dvb::MODULUS[0], shape);
+                check(
+                    Gf2mWide::<1, DvbT2Degree16>::zero(),
+                    DvbT2Degree16::M,
+                    DvbT2Degree16::MODULUS[0],
+                    shape,
+                );
             }
         }
     }
@@ -401,8 +400,13 @@ mod tests {
     fn runtime_product_declines_mixed_fields() {
         use crate::gf2m::{Gf2mElement, Gf2mField};
         let field = Gf2mField::gf65536();
-        let n = structural_minimum(Dvb::M);
-        check(field.element(0), Dvb::M, Dvb::MODULUS[0], (n + 1, n, n + 3));
+        let n = structural_minimum(DvbT2Degree16::M);
+        check(
+            field.element(0),
+            DvbT2Degree16::M,
+            DvbT2Degree16::MODULUS[0],
+            (n + 1, n, n + 3),
+        );
         let a = vec![field.element(2); n * n];
         let mut b = a.clone();
         let mut out = a.clone();
@@ -436,7 +440,7 @@ mod tests {
     fn runtime_product_declines_a_differing_policy_or_scalar_request() {
         use crate::field::resources::ResourcePolicy::{Ordinary, Prepare, Prohibit};
         use crate::gf2m::{Gf2mElement, Gf2mField};
-        let n = structural_minimum(Dvb::M);
+        let n = structural_minimum(DvbT2Degree16::M);
         for policy in [Ordinary, Prepare, Prohibit] {
             let make = |policy| Gf2mField::gf65536().with_resources(policy);
             let field = make(policy);
@@ -481,8 +485,8 @@ mod tests {
     #[test]
     fn caller_pools_agree_on_rectangular_product() {
         use crate::compute::field::run_in_dedicated_parallel_pool;
-        type F = Gf2mWide<1, Dvb>;
-        let n = structural_minimum(Dvb::M);
+        type F = Gf2mWide<1, DvbT2Degree16>;
+        let n = structural_minimum(DvbT2Degree16::M);
         let mut rng = Lcg::new(0x4005_f675);
         let mut matrix = |r, c| {
             FieldMatrix::from_row_major(

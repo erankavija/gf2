@@ -2278,7 +2278,7 @@ mod tests {
                 PrimitivePolynomialDatabase::standard(degree).unwrap(),
             );
         }
-        assert_inverses::<u64>(8, 0x11b);
+        assert_inverses::<u64>(8, crate::gf2m::POLY_11B);
         assert_inverses::<u64>(17, 0x2_0009);
     }
 
@@ -2295,7 +2295,7 @@ mod tests {
         use crate::gf2m::mul_raw::gf2m_mul_raw;
 
         for (degree, modulus) in [
-            (8, 0x11b),
+            (8, crate::gf2m::POLY_11B),
             (8, crate::gf2m::POLY_11D),
             (16, crate::gf2m::POLY_DVB_T2_16),
         ] {
@@ -2392,7 +2392,7 @@ mod tests {
                     counts == Default::default(),
                     winner.resource_policy() != Prepare
                 );
-                let foreign = Gf2mField::new(8, 0x11b).with_resources(right);
+                let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(right);
                 assert!(Arc::ptr_eq(
                     &a.one().rebind_like(&foreign.zero()).params,
                     &a.params
@@ -2758,7 +2758,10 @@ mod tests {
             admit_every_sliced_product();
             const N: usize = 3;
 
-            for (degree, modulus) in [(8, 0x11d), (16, 0x1002d)] {
+            for (degree, modulus) in [
+                (8, crate::gf2m::POLY_11D),
+                (16, crate::gf2m::POLY_DVB_T2_16),
+            ] {
                 for policy in [Ordinary, Prepare, Prohibit] {
                     let fields =
                         [(); 5].map(|()| Gf2mField::new(degree, modulus).with_resources(policy));
@@ -2910,7 +2913,7 @@ mod tests {
     #[should_panic(expected = "different fields")]
     fn dividing_by_foreign_prepared_zero_reports_context_mismatch_first() {
         let dividend = Gf2mField::gf256().one();
-        let zero = Gf2mField::new(8, 0x11b)
+        let zero = Gf2mField::new(8, crate::gf2m::POLY_11B)
             .with_resources(ResourcePolicy::Prepare)
             .zero();
         let _ = &dividend / &zero;
@@ -2976,7 +2979,10 @@ mod tests {
     fn batch_paths_agree_across_descriptors_of_one_field() {
         use crate::field::matrix::{gemm, FieldMatrix};
         use crate::field::FieldVec;
-        let (left, right) = (Gf2mField::new(8, 0x11d), Gf2mField::new(8, 0x11d));
+        let (left, right) = (
+            Gf2mField::new(8, crate::gf2m::POLY_11D),
+            Gf2mField::new(8, crate::gf2m::POLY_11D),
+        );
         let values = |field: &Gf2mField, seed: u64, len: usize| -> Vec<Gf2mElement> {
             (0..len as u64)
                 .map(|i| field.element((i * 37 + seed * 11 + 1) & 0xff))
@@ -3404,7 +3410,7 @@ mod tests {
 
     #[test]
     fn test_verify_primitive_gf256() {
-        let field = Gf2mField::new(8, 0b100011101);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11D);
         assert!(field.verify_primitive());
     }
 
@@ -4635,7 +4641,7 @@ mod poly_construction_tests {
 
     #[test]
     fn test_from_exponents_large_sparse() {
-        let field = Gf2mField::new(8, 0b100011101);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11D);
 
         let poly = Gf2mPoly_::from_exponents(&field, &[0, 10, 100, 1000]);
 
@@ -4687,7 +4693,7 @@ mod poly_construction_tests {
 
     #[test]
     fn test_monomial_one_coefficient() {
-        let field = Gf2mField::new(8, 0b100011101);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11D);
 
         let poly = Gf2mPoly_::monomial(field.one(), 10);
 
@@ -5129,7 +5135,7 @@ mod kani_proofs {
     const ORDER4: usize = (1 << M4) - 1;
 
     const M8: usize = 8;
-    const POLY8: u64 = 0b100011101;
+    const POLY8: u64 = crate::gf2m::POLY_11D;
     const ORDER8: usize = (1 << M8) - 1;
 
     fn tables_gf16() -> (Vec<u16>, Vec<u16>) {

@@ -552,7 +552,7 @@ mod tests {
         random_fp, random_fp_invertible, random_fp_rank_deficient, random_gf2m_wide_1,
         random_gf2m_wide_1_invertible,
     };
-    use crate::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
+    use crate::gf2m::{DvbT2Degree16, Gf2mWide, Poly11b};
     use crate::gfp::Fp;
     use proptest::prelude::*;
     use serial_test::serial;
@@ -560,15 +560,7 @@ mod tests {
     const MERSENNE_31: u64 = 2_147_483_647;
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
-
-    /// GF(2^16) with the Conway polynomial (`@/citation/Lubeck2024`).
-    struct InvGf2m16Cfg;
-    impl Gf2mWideConfig<1> for InvGf2m16Cfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-        const NAME: &'static str = "InvGf2m16Cfg";
-    }
-    type Gf2m16 = Gf2mWide<1, InvGf2m16Cfg>;
+    type Gf2m16 = Gf2mWide<1, DvbT2Degree16>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
         random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
@@ -577,7 +569,7 @@ mod tests {
         random_gf2m_wide_1_invertible::<Poly11b>(n, seed)
     }
     fn random_gf2m16_invertible(n: usize, seed: u64) -> FieldMatrix<Gf2m16> {
-        random_gf2m_wide_1_invertible::<InvGf2m16Cfg>(n, seed)
+        random_gf2m_wide_1_invertible::<DvbT2Degree16>(n, seed)
     }
 
     fn check_inv_round_trip<F: FiniteField>(a: &FieldMatrix<F>) {
@@ -2108,7 +2100,8 @@ mod tests {
         use crate::gf2m::Gf2mField;
 
         let field = Gf2mField::gf256().with_resources(ResourcePolicy::Prepare);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(ResourcePolicy::Prohibit);
+        let foreign =
+            Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(ResourcePolicy::Prohibit);
         let a = FieldMatrix::new(1, 1, field.element(2));
         let _ = a.solve(&FieldVec::from(vec![foreign.one()]));
     }

@@ -2264,7 +2264,6 @@ mod tests {
     };
     use crate::field::ConstField;
     use crate::gf2m::wide::Gf2mWide;
-    use crate::gf2m::wide_config::Gf2mWideConfig;
     use crate::gf2m::{Gf2mElement, Gf2mField, Poly11b};
     use crate::gfp::Fp;
     use serial_test::serial;
@@ -2293,23 +2292,14 @@ mod tests {
     const MERSENNE_31: u64 = 2_147_483_647;
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
-
-    /// Gf2mWide<16>: Conway polynomial x^16 + x^5 + x^3 + x^2 + 1 (`@/citation/Lubeck2024`)
-    /// → low 16 bits 0x002D (with implicit leading one at bit 16).
-    struct PleGf2m16Cfg;
-    impl Gf2mWideConfig<1> for PleGf2m16Cfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-        const NAME: &'static str = "PleGf2m16Cfg";
-    }
-    type Gf2m16 = Gf2mWide<1, PleGf2m16Cfg>;
+    type Gf2m16 = Gf2mWide<1, crate::gf2m::DvbT2Degree16>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
         random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
     }
 
     fn random_gf2m16(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m16> {
-        random_gf2m_wide_1::<PleGf2m16Cfg>(rows, cols, seed)
+        random_gf2m_wide_1::<crate::gf2m::DvbT2Degree16>(rows, cols, seed)
     }
 
     fn oracle_tuple<F: FiniteField>(
@@ -5571,7 +5561,10 @@ mod tests {
         ];
 
         /// A field and another of its degree, both fresh descriptors.
-        const FIELDS: [(usize, u64, u64); 2] = [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)];
+        const FIELDS: [(usize, u64, u64); 2] = [
+            (8, crate::gf2m::POLY_11D, crate::gf2m::POLY_11B),
+            (16, crate::gf2m::POLY_DVB_T2_16, 0x1100b),
+        ];
 
         fn field(degree: usize, modulus: u64, policy: ResourcePolicy) -> Gf2mField {
             Gf2mField::new(degree, modulus).with_resources(policy)
@@ -5887,7 +5880,7 @@ mod tests {
         /// nothing when one of them differs in field or policy.
         #[test]
         fn the_panel_hook_checks_each_entry_of_its_window() {
-            let own = field(8, 0x11d, Ordinary);
+            let own = field(8, crate::gf2m::POLY_11D, Ordinary);
             let (m, stride) = (19, 29);
             let a = dense(&own, m, stride);
             let run = |a: &Matrix, cols: &std::ops::Range<usize>| {
@@ -5913,9 +5906,9 @@ mod tests {
                     return;
                 }
                 for (field, admitted) in [
-                    (field(8, 0x11d, Ordinary), true),
-                    (field(8, 0x11d, Prohibit), false),
-                    (field(8, 0x11b, Ordinary), false),
+                    (field(8, crate::gf2m::POLY_11D, Ordinary), true),
+                    (field(8, crate::gf2m::POLY_11D, Prohibit), false),
+                    (field(8, crate::gf2m::POLY_11B, Ordinary), false),
                 ] {
                     for i in [0, 1, m - 1] {
                         for j in 0..stride {

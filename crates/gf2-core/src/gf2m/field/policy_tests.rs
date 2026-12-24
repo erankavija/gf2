@@ -116,7 +116,7 @@ fn check_strictest(mixed: &[Operation], uniform: &[Operation], at: &str) {
 
 #[test]
 fn one_differing_entry_rebinds_every_result() {
-    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+    for (degree, modulus) in [(8, crate::gf2m::POLY_11D), (16, 0x1100b)] {
         let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
         for (policy, other) in [
             (Ordinary, Prohibit),
@@ -149,7 +149,7 @@ fn one_differing_entry_rebinds_every_result() {
 /// operand carries.
 #[test]
 fn the_last_of_three_handles_rebinds_every_result() {
-    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+    for (degree, modulus) in [(8, crate::gf2m::POLY_11D), (16, 0x1100b)] {
         let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
         let [field, second, last] = [Ordinary, Prepare, Prohibit].map(make);
         let c = field.element(6);
@@ -177,7 +177,7 @@ fn the_last_of_three_handles_rebinds_every_result() {
 #[test]
 fn portable_dot_products_resolve_every_entry() {
     // The last degree has no one-word modulus and sums reduced products.
-    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b), (64, 0b11011)] {
+    for (degree, modulus) in [(8, crate::gf2m::POLY_11D), (16, 0x1100b), (64, 0b11011)] {
         let make = |policy| {
             Gf2mField::from_modulus_repr(degree, modulus)
                 .with_resources(policy)
@@ -215,7 +215,7 @@ fn portable_dot_products_resolve_every_entry() {
 
 #[test]
 fn distinct_handles_of_one_policy_are_not_rebound() {
-    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+    for (degree, modulus) in [(8, crate::gf2m::POLY_11D), (16, 0x1100b)] {
         for policy in [Ordinary, Prepare, Prohibit] {
             let make = || Gf2mField::new(degree, modulus).with_resources(policy);
             let (field, other) = (make(), make());
@@ -244,7 +244,7 @@ fn distinct_handles_of_one_policy_are_not_rebound() {
 /// The second operand comes whole from another handle of the field.
 #[test]
 fn operands_of_two_handles_resolve_as_one_field() {
-    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+    for (degree, modulus) in [(8, crate::gf2m::POLY_11D), (16, 0x1100b)] {
         let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
         for policy in [Ordinary, Prepare, Prohibit] {
             for other in [Ordinary, Prepare, Prohibit] {
@@ -416,10 +416,10 @@ const FOREIGN_POLICIES: [(ResourcePolicy, ResourcePolicy); 5] = [
 #[test]
 fn a_foreign_entry_reaches_the_arithmetic() {
     for (policy, other) in FOREIGN_POLICIES {
-        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
-        let second = Gf2mField::new(8, 0x11d).with_resources(policy);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
+        let second = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
         let strict = second.clone().with_resources(Prohibit);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(other);
         let c = field.element(6);
         let check = |a: &Vector, b: &Vector, in_first: bool, at: &str| {
             let n = a.len();
@@ -563,11 +563,14 @@ fn a_foreign_scalar_factor_stops_the_update_forms() {
     }
 
     for (policy, other) in FOREIGN_POLICIES {
-        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
+        let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(other);
         check(&|v| field.element(v), &|v| foreign.element(v), 1);
     }
-    for (degree, own, foreign) in [(4, 0b10011, 0b11001), (16, 0x1100b, 0x1002d)] {
+    for (degree, own, foreign) in [
+        (4, 0b10011, 0b11001),
+        (16, 0x1100b, crate::gf2m::POLY_DVB_T2_16),
+    ] {
         let [own, foreign] = [own, foreign].map(|modulus| Gf2mField::new(degree, modulus));
         check(&|v| own.element(v), &|v| foreign.element(v), 1);
     }
@@ -725,8 +728,8 @@ fn a_foreign_entry_stops_every_write_into_caller_storage() {
         ),
     ];
     for (policy, other) in FOREIGN_POLICIES {
-        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
+        let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(other);
         // Below and above the triangular base case and the packed products.
         for n in [2, 9, 17] {
             let make = |salt: usize| {
@@ -772,8 +775,8 @@ fn a_zero_precedes_the_field_check_of_batch_inversion() {
     };
 
     for (policy, other) in FOREIGN_POLICIES {
-        let field = Gf2mField::new(8, 0x11d).with_resources(policy);
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(other);
+        let field = Gf2mField::new(8, crate::gf2m::POLY_11D).with_resources(policy);
+        let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(other);
         let input = [field.element(6), field.zero(), foreign.one()];
         let [mut output, mut scratch] = [(); 2].map(|()| input.clone());
         assert_eq!(batch_inverse(&input), None);
@@ -830,7 +833,10 @@ fn dense_product_sums_take_the_lane_of_the_resolved_handle() {
 const ORDERS: [usize; 5] = [2, 9, 17, 33, 64];
 
 /// The degree, modulus and a second modulus of the fields in matrix products.
-const PRODUCT_FIELDS: [(usize, u64, u64); 2] = [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)];
+const PRODUCT_FIELDS: [(usize, u64, u64); 2] = [
+    (8, crate::gf2m::POLY_11D, crate::gf2m::POLY_11B),
+    (16, crate::gf2m::POLY_DVB_T2_16, 0x1100b),
+];
 
 /// An `n × n` matrix over `field` whose entry at `place` is over `other`.
 fn square(
@@ -1189,11 +1195,16 @@ fn elimination_byte_hooks_decline_entries_that_are_not_interchangeable() {
     ];
     for policy in [Ordinary, Prepare] {
         let make = |modulus, policy| Gf2mField::new(8, modulus).with_resources(policy);
-        let field = make(0x11d, policy);
+        let field = make(crate::gf2m::POLY_11D, policy);
         let lane = Gf2mElement::simd_ple_panel_lane(Some(&field.one())).is_some();
         let forced = field.clone().with_scalar_dispatch(true);
-        let mut others = vec![(make(0x11b, policy), false), (forced, false)];
-        others.extend([Ordinary, Prepare, Prohibit].map(|p| (make(0x11d, p), p == policy)));
+        let mut others = vec![
+            (make(crate::gf2m::POLY_11B, policy), false),
+            (forced, false),
+        ];
+        others.extend(
+            [Ordinary, Prepare, Prohibit].map(|p| (make(crate::gf2m::POLY_11D, p), p == policy)),
+        );
         for ((name, reads, hook), n) in hooks.iter().flat_map(|h| [(h, 64), (h, 17)]) {
             let inputs = |plant: Option<(usize, usize, &Gf2mField)>| {
                 [0, 1, 2].map(|i| {
@@ -1267,9 +1278,16 @@ fn owned_and_borrowed_scalar_forms_resolve_alike() {
     }
 
     let policies = [Ordinary, Prepare, Prohibit];
-    for (degree, modulus) in [(8, 0x11d), (16, 0x1100b)] {
+    for (degree, modulus) in [(8, crate::gf2m::POLY_11D), (16, 0x1100b)] {
         let make = |policy| Gf2mField::new(degree, modulus).with_resources(policy);
-        let foreign = Gf2mField::new(degree, if degree == 8 { 0x12b } else { 0x1002d });
+        let foreign = Gf2mField::new(
+            degree,
+            if degree == 8 {
+                0x12b
+            } else {
+                crate::gf2m::POLY_DVB_T2_16
+            },
+        );
         for policy in policies {
             let left = make(policy);
             let rights = policies.map(make);

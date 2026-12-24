@@ -2352,7 +2352,10 @@ mod tests {
                 drop(a.matvec(&ones.into()));
             }),
         ];
-        for (degree, modulus, other) in [(8, 0x11d, 0x11b), (16, 0x1002d, 0x1100b)] {
+        for (degree, modulus, other) in [
+            (8, crate::gf2m::POLY_11D, crate::gf2m::POLY_11B),
+            (16, crate::gf2m::POLY_DVB_T2_16, 0x1100b),
+        ] {
             let own = Gf2mField::new(degree, modulus);
             for policy in [own.zero().resource_policy(), Prohibit] {
                 let foreign = Gf2mField::new(degree, other).with_resources(policy);
@@ -2445,21 +2448,13 @@ mod tests {
     }
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
-
-    /// Conway-irreducible Gf2mWide<16> (`@/citation/Lubeck2024`).
-    struct CpGf2m16Cfg;
-    impl Gf2mWideConfig<1> for CpGf2m16Cfg {
-        const M: usize = 16;
-        const MODULUS: [u64; 1] = [0x002D];
-        const NAME: &'static str = "CpGf2m16Cfg";
-    }
-    type Gf2m16 = Gf2mWide<1, CpGf2m16Cfg>;
+    type Gf2m16 = Gf2mWide<1, crate::gf2m::DvbT2Degree16>;
 
     fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m8> {
         random_gf2m_wide_1::<Poly11b>(rows, cols, seed)
     }
     fn random_gf2m16(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Gf2m16> {
-        random_gf2m_wide_1::<CpGf2m16Cfg>(rows, cols, seed)
+        random_gf2m_wide_1::<crate::gf2m::DvbT2Degree16>(rows, cols, seed)
     }
 
     /// Verifies `charpoly(A).eval_at_matrix(&A) == 0` and
@@ -3175,7 +3170,7 @@ mod tests {
             check_interpolation_charpoly_generic(
                 &a,
                 seed.wrapping_add(0xA5),
-                sample_gf2m_wide_1::<CpGf2m16Cfg>,
+                sample_gf2m_wide_1::<crate::gf2m::DvbT2Degree16>,
             );
         }
     }

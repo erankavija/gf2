@@ -875,7 +875,7 @@ mod tests {
 
     #[test]
     fn a_second_lookup_of_a_key_returns_the_same_table() {
-        let key = 0x1d;
+        let key = crate::gf2m::POLY_11D as u8;
         let first = split_tables(key);
         let second = split_tables(key);
         assert!(std::ptr::eq(first, second));
@@ -913,7 +913,7 @@ mod tests {
 
     #[test]
     fn the_blocked_product_matches_the_schoolbook_sum_across_block_edges() {
-        let key = 0x1d;
+        let key = crate::gf2m::POLY_11D as u8;
         let mut rng = crate::rng::Lcg::new(0x9e37_79b9);
         let mut next = || (rng.next_u64() >> 56) as u8;
         let blocking = |depth, width| {
@@ -1160,7 +1160,7 @@ mod tests {
 
     #[test]
     fn the_element_route_accumulates_products_at_every_byte_offset() {
-        let key = 0x1d;
+        let key = crate::gf2m::POLY_11D as u8;
         let table = &split_tables(key)[0x57];
         for length in [0usize, 1, 63, 64, 65, 137] {
             for destination_offset in 0..=7usize {
@@ -1201,7 +1201,10 @@ mod tests {
 
     #[test]
     fn the_dispatch_declines_every_configuration_outside_single_word_gf256() {
-        assert!(gf256_table_dispatch(8, true, 0x1d, permit(true), || true).is_some());
+        assert!(
+            gf256_table_dispatch(8, true, crate::gf2m::POLY_11D as u8, permit(true), || true)
+                .is_some()
+        );
         assert_eq!(last_gf256_table_lane(), GF256_TABLE_LANE);
 
         for (degree, single_word, scalar_only, shared) in [
@@ -1211,10 +1214,14 @@ mod tests {
             (8, true, true, true),
             (8, true, false, false),
         ] {
-            assert!(
-                gf256_table_dispatch(degree, single_word, 0x1d, permit(!scalar_only), || shared)
-                    .is_none()
-            );
+            assert!(gf256_table_dispatch(
+                degree,
+                single_word,
+                crate::gf2m::POLY_11D as u8,
+                permit(!scalar_only),
+                || shared
+            )
+            .is_none());
             assert_eq!(last_gf256_table_lane(), GF256_SCALAR_LANE);
         }
     }
@@ -1222,11 +1229,13 @@ mod tests {
     #[test]
     fn the_field_context_check_runs_only_after_the_cheap_guards_pass() {
         let mut evaluated = false;
-        assert!(gf256_table_dispatch(16, true, 0x1d, permit(true), || {
-            evaluated = true;
-            true
-        })
-        .is_none());
+        assert!(
+            gf256_table_dispatch(16, true, crate::gf2m::POLY_11D as u8, permit(true), || {
+                evaluated = true;
+                true
+            })
+            .is_none()
+        );
         assert!(!evaluated);
     }
 }

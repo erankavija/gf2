@@ -132,7 +132,7 @@ mod tests {
 
     fn primitive_polys() -> &'static [(u32, u64)] {
         &[
-            (8, 0b100011101),
+            (8, crate::gf2m::POLY_11D),
             (16, 0b1_0001_0000_0000_1011),
             (32, 0b1_0000_0000_0100_0000_0000_0000_0000_0111),
         ]
@@ -221,7 +221,7 @@ mod tests {
     fn batch_mul_word_boundary_lengths() {
         let field = Gf2mField::gf256();
         let m = 8u32;
-        let poly = 0b100011101u64;
+        let poly = crate::gf2m::POLY_11D;
         let mask = (1u64 << m) - 1;
 
         for &len in &[0usize, 1, 3, 4, 5, 7, 8, 9, 15, 16, 17, 31, 32, 33] {

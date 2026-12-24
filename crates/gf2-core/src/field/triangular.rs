@@ -2224,7 +2224,7 @@ mod tests {
         (
             field,
             Gf2mField::gf256().with_resources(Prohibit),
-            Gf2mField::new(8, 0x11b).with_resources(Prohibit),
+            Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(Prohibit),
         )
     }
 
@@ -2351,7 +2351,10 @@ mod tests {
     #[test]
     fn one_column_agrees_with_a_column_of_two() {
         use crate::field::resources::ResourcePolicy::Ordinary;
-        for (m, p) in [(8, 0x11d), (16, 0x1002d)] {
+        for (m, p) in [
+            (8, crate::gf2m::POLY_11D),
+            (16, crate::gf2m::POLY_DVB_T2_16),
+        ] {
             for policy in [Prohibit, Ordinary, Prepare] {
                 let field = Gf2mField::new(m, p).with_resources(policy);
                 for n in [1, 2, 9, 63, 64, 65] {
@@ -2385,7 +2388,7 @@ mod tests {
     #[test]
     fn solves_and_products_reject_foreign_entries_and_zero_pivots() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
-        let (field, foreign) = (Gf2mField::gf256(), Gf2mField::new(8, 0x11b));
+        let (field, foreign) = (Gf2mField::gf256(), Gf2mField::new(8, crate::gf2m::POLY_11B));
         let n = 11;
         for (unit, cols) in [(false, 1), (true, 1), (false, 40), (true, 40)] {
             let [a, b] = runtime_operands(&field, n, cols, unit);
@@ -2427,7 +2430,7 @@ mod tests {
     fn solves_of_order_one_divide_by_the_pivot() {
         use crate::field::resources::ResourcePolicy::Ordinary;
         use std::panic::{catch_unwind, AssertUnwindSafe};
-        for (m, p) in [(8, 0x11d), (16, 0x1100b)] {
+        for (m, p) in [(8, crate::gf2m::POLY_11D), (16, 0x1100b)] {
             for policy in [Prohibit, Ordinary, Prepare] {
                 let field = Gf2mField::new(m, p).with_resources(policy);
                 for solve in [trsm_lower, trsm_upper] {
@@ -2500,7 +2503,7 @@ mod tests {
     fn unit_lower_products_resolve_the_entries_they_read() {
         use std::panic::{catch_unwind, AssertUnwindSafe};
         let (field, prohibited, _) = runtime_fields();
-        let foreign = Gf2mField::new(8, 0x11b).with_resources(Prepare);
+        let foreign = Gf2mField::new(8, crate::gf2m::POLY_11B).with_resources(Prepare);
         for n in [2, 9, 17, 33] {
             let [u, l] = runtime_operands(&field, n, n, false);
             let mut expected = l.clone();
@@ -2544,7 +2547,10 @@ mod tests {
     #[test]
     fn unscanned_products_agree_with_the_definition() {
         use crate::field::resources::ResourcePolicy::Ordinary;
-        for (m, p) in [(8, 0x11d), (16, 0x1002d)] {
+        for (m, p) in [
+            (8, crate::gf2m::POLY_11D),
+            (16, crate::gf2m::POLY_DVB_T2_16),
+        ] {
             for policy in [Prohibit, Ordinary, Prepare] {
                 let field = Gf2mField::new(m, p).with_resources(policy);
                 for n in [1, 2, 7, 8, 9, 16, 17, 33, 65] {
@@ -2636,7 +2642,7 @@ mod tests {
     /// each solution entry carries the handle of an operand.
     #[test]
     fn solves_over_equal_fields_carry_an_operand_handle() {
-        for (m, p) in [(8, 0x11d), (16, 0x1100b)] {
+        for (m, p) in [(8, crate::gf2m::POLY_11D), (16, 0x1100b)] {
             let [field, twin] = [0, 1].map(|_| Gf2mField::new(m, p));
             for n in [1, 8, 17] {
                 for cols in [1, 9, 80] {
@@ -2783,7 +2789,7 @@ mod tests {
     /// cache, and the recursion, which reuses the cache by blocks, beyond it.
     #[test]
     fn word_sums_of_several_columns_stay_within_the_private_cache() {
-        let field = Gf2mField::new(16, 0x1002d);
+        let field = Gf2mField::new(16, crate::gf2m::POLY_DVB_T2_16);
         let n = 2 * TRI_BASE_MAX_DIM;
         let entries = tuning::host_caches().l2 / size_of::<Gf2mElement>();
         let widest = entries / n - n;
@@ -2981,7 +2987,10 @@ mod tests {
         }
 
         let widths = [1, 63, 64, 65];
-        for (m, p, q) in [(8, 0x11d, 0x11b), (16, 0x1100b, 0x1002d)] {
+        for (m, p, q) in [
+            (8, crate::gf2m::POLY_11D, crate::gf2m::POLY_11B),
+            (16, 0x1100b, crate::gf2m::POLY_DVB_T2_16),
+        ] {
             let [field, foreign] = [p, q].map(|p| Gf2mField::new(m, p));
             let strict = field.clone().with_resources(Prohibit);
             check(
@@ -3058,7 +3067,10 @@ mod tests {
                 }
             }
         }
-        for (m, p, q) in [(8, 0x11d, 0x11b), (16, 0x1100b, 0x1002d)] {
+        for (m, p, q) in [
+            (8, crate::gf2m::POLY_11D, crate::gf2m::POLY_11B),
+            (16, 0x1100b, crate::gf2m::POLY_DVB_T2_16),
+        ] {
             check(Gf2mField::new(m, p).one(), Gf2mField::new(m, q).one());
         }
         let quotient = |c| {

@@ -5241,15 +5241,7 @@ pub(crate) mod tests {
 
     #[test]
     fn test_gemm_matches_naive_gf2_16_const() {
-        struct MatGf2m16Cfg;
-        impl crate::gf2m::Gf2mWideConfig<1> for MatGf2m16Cfg {
-            const M: usize = 16;
-            // x^16 + x^5 + x^3 + x^2 + 1, the DVB-T2 GF(2^16), without its
-            // implicit leading term.
-            const MODULUS: [u64; 1] = [0x002D];
-            const NAME: &'static str = "MatGf2m16Cfg";
-        }
-        type Gf2m16 = crate::gf2m::Gf2mWide<1, MatGf2m16Cfg>;
+        type Gf2m16 = crate::gf2m::Gf2mWide<1, crate::gf2m::DvbT2Degree16>;
         use rand::{Rng, SeedableRng};
         let mk_mat = |rows: usize, cols: usize, seed: u64| {
             let mut rng = rand::rngs::StdRng::seed_from_u64(seed);

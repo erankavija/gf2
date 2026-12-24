@@ -3238,7 +3238,7 @@ mod tests {
     #[test]
     fn convert_element_rejects_a_different_presentation() {
         let narrow = Gf2mField::gf256();
-        let other = Gf2mField::new(8, 0b100011011);
+        let other = Gf2mField::new(8, crate::gf2m::POLY_11B);
         let error = convert_element(&narrow.element(0x53), &other.zero()).unwrap_err();
         assert!(matches!(error, FieldError::IdentityMismatch { .. }));
     }
