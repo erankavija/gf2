@@ -449,6 +449,7 @@ def dense_row(operation, field, carrier, order, seed=1, salt=None):
 RUNTIME = "runtime-0x11d", "Gf2mField<0x11d>"
 RUNTIME_16 = "runtime-0x1002d", "Gf2mField<0x1002d>"
 RUNTIME_PAIR = "runtime-0x11d-pair", "Gf2mField<0x11d> pair"
+RUNTIME_MIXED = "runtime-0x11d-mixed", "Gf2mField<0x11d> mixed"
 BYTE = "byte-0x11d", "Gf2mByte<Poly11d>"
 # Triangular, runtime, byte and lazy-expression cells of the integrated guard.
 DENSE_OPERATIONS = [
@@ -536,9 +537,22 @@ PRIME_ELIMINATIONS = [
         ("minpoly", "7", (16, 64)), ("minpoly", "65521", (16, 64, 256)), ("minpoly", "2147483647", (16, 64, 256)),
         ("charpoly", "7", (16, 64)), ("charpoly", "65521", (16, 64, 256)), ("charpoly", "2147483647", (16, 64, 256)))
     for n in orders for budget in ("one-core", "core-set")]
+# Single cells over fields that the lists above do not pair with the operation.
+SINGLE_CELLS = [
+    dense_row(op, *field, shape, salt=RHS_SALT if op == "solve" else PRODUCT_SALT).replace("one-core", budget)
+    for op, field, shapes, budgets in (
+        ("trtrm", M31, (64,), ("one-core",)),
+        ("solve", M31, (64, 256), ("one-core",)),
+        ("trsm-upper", M31, (64, "128x128x64", "1024x1024x64"), ("one-core",)),
+        ("trsm-upper", ("65521", "Fp<65521>"), (64, "128x128x64", "1024x1024x64"), ("one-core",)),
+        ("sparse-matmat", RUNTIME, ("64x64x64", "256x256x256"), ("one-core",)),
+        ("sparse-matmat", BYTE, ("64x64x64",), ("one-core",)),
+        ("trans-mul", BYTE, (64,), ("one-core",)),
+        ("sparse-matvec", RUNTIME_MIXED, (64, 256), ("one-core", "core-set")))
+    for shape in shapes for budget in budgets]
 UNIT_ROWS = (DENSE_OPERATIONS + SHORT_OPERATIONS + PAIR_OPERATIONS + PRIME_OPERATIONS
              + TILE_OPERATIONS + BIT_OPERATIONS + RUNTIME_ELIMINATIONS + QUOTIENT_OPERATIONS
-             + BYTE_SOLVES + RUNTIME_QUOTIENTS + PRIME_ELIMINATIONS)
+             + BYTE_SOLVES + RUNTIME_QUOTIENTS + PRIME_ELIMINATIONS + SINGLE_CELLS)
 
 
 def cargo_messages(paths, features=("bench-seed", "rand"), kernels=(), coding=()):
@@ -1118,8 +1132,24 @@ class WitnessRun(unittest.TestCase):
               patch.object(subprocess, "check_output", return_value=revision + "\n"),
               patch.object(build, "drop_test_support"),
               patch.object(build, "build", arm),
+              patch.object(build.repository_files, "repository_root"),
               patch.object(build, "compare", comparison)):
             build.main()
+
+    def test_a_comparator_outside_a_work_tree_is_refused_before_the_builds(self):
+        script = self.root / "tools" / "compare.py"
+        script.parent.mkdir()
+        script.write_text("")
+        argv = ["build", "HEAD", "HEAD", self.arms, "--asm-compare", script]
+        # Git does not look for the repository around this directory.
+        with (patch.dict(os.environ, GIT_CEILING_DIRECTORIES=str(self.root)),
+              patch.object(sys, "argv", list(map(str, argv))),
+              contextlib.redirect_stderr(io.StringIO()) as error,
+              patch.object(build, "build", side_effect=AssertionError("built")),
+              self.assertRaises(SystemExit)):
+            build.main()
+        self.assertIn("lies in no git work tree", error.getvalue())
+        self.assertFalse(self.arms.exists())
 
     def refused_comparison(self):
         def refuse(*args):
@@ -2106,8 +2136,8 @@ def dense_release(source):
     Returns and prints a digest of each guard cell's result: every unit row,
     and every operation and field the witness lists. `check_inverse` judges
     each triangular inverse against the clean triangle; a wrong one it
-    tolerates has the digest None. A pair cell must give the result of the
-    cell whose operands share one field handle.
+    tolerates has the digest None. A pair or mixed cell must give the result of
+    the cell whose operands share one field handle.
     """
     binaries = ({name: source / name for name in d37.Dense.binaries} if source.is_dir()
                 else build.locate(d37.Dense, timed_build.artifacts(
@@ -2171,8 +2201,9 @@ def dense_release(source):
         test.assertTrue(any(map(int, output.split())), cell)
         test.assertEqual(output, run(binary, "--d37", "result", "--from-pool", "--dense-cell",
                                      *cell.split()), cell)
-        if "-pair" in cell:
-            test.assertEqual(output, result(cell.replace("-pair", "")), cell)
+        shared = cell.replace("-pair", "").replace("-mixed", "")
+        if shared != cell:
+            test.assertEqual(output, result(shared), cell)
         digests[cell] = None if cell in wrong else hashlib.sha256(output.encode()).hexdigest()[:16]
         print(cell, digests[cell] or "wrong inverse")
     operations = {op for op, _ in kinds}
@@ -2195,7 +2226,8 @@ def dense_release(source):
             run(dense, "--d37", mode, "--dense-cell", "minpoly-low", "7", order, "--seed", seed, status=status)
     run(dense, "--d37", "describe", "--dense-cell", "inv", *args[2:], status=2)
     for operation, field in (("sparse-matvec", "quotient-7"), ("sparse-rref", "runtime-7"), ("pluq", "0x13"), ("pluq", "x-7"), ("dot", "0x11d-pair"),
-                             ("dot", "runtime-0x1002d-pair")):
+                             ("dot", "runtime-0x1002d-pair"), ("dot", "runtime-0x11d-mixed"),
+                             ("sparse-matvec", "runtime-0x1002d-mixed")):
         run(dense, "--d37", "describe", "--dense-cell", operation, field, "4", "--seed", "1", status=2)
     for operation, field, shape in (("fgemm", "7", "4x5x6"), ("charpoly", "2", "4x5x6"), ("pluq", "2", "4"),
                                     ("sparse-matmat", "quotient-49", "4x5x6"), ("trsm-upper", "byte-0x11d", "4x5x6"), ("operator", "2", "4x5"), ("operator", "2", "4x5x4097")):
