@@ -667,7 +667,8 @@ impl<F: FiniteField> FieldPoly<F> {
         r0.monic()
     }
 
-    fn monic(self) -> Self {
+    /// Divides by the leading coefficient; the zero polynomial is unchanged.
+    pub(super) fn monic(self) -> Self {
         if let Some(lead) = self.coeffs.last() {
             if !lead.is_one() {
                 if let Some(inv) = lead.inv() {

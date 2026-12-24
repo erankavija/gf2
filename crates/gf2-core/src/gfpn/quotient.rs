@@ -56,8 +56,8 @@ use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 use std::sync::Arc;
 
 use crate::field::extension::{
-    Basis, ConstExt, ConstSimpleExtension, ExtensionCertificate, FieldError, FieldExtension,
-    FieldId, FieldIdentity, ModulusId,
+    modulus_id, Basis, ConstExt, ConstSimpleExtension, ExtensionCertificate, FieldError,
+    FieldExtension, FieldId, FieldIdentity, ModulusId,
 };
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
 use crate::field::vec::clone_slice;
@@ -530,19 +530,6 @@ fn polynomial_from_modulus<F: FieldIdentity>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(FieldPoly::new(coefficients))
-}
-
-fn modulus_id<F: FieldIdentity>(
-    base_id: &FieldId,
-    modulus: &FieldPoly<F>,
-) -> Result<ModulusId, FieldError> {
-    let mut coordinates = Vec::new();
-    let mut coefficient_coordinates = Vec::new();
-    for coefficient in modulus.iter() {
-        coefficient.write_prime_coords(&mut coefficient_coordinates);
-        coordinates.extend_from_slice(&coefficient_coordinates);
-    }
-    ModulusId::new(base_id, coordinates)
 }
 
 fn build_field<F: FieldIdentity>(

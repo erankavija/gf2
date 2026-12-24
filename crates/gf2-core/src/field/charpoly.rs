@@ -321,7 +321,7 @@ fn cyclic_decomposition_inner<F: FiniteField>(
                 } else {
                     // Dependent: finalise the block polynomial.
                     let next_poly = cpa.finish_buf(&buf, &zero);
-                    let poly = monic(next_poly);
+                    let poly = next_poly.monic();
                     blocks.push(CyclicBlock { poly });
                     break;
                 }
@@ -354,7 +354,7 @@ fn cyclic_decomposition_inner<F: FiniteField>(
                     // Dependent: next_poly is the minimal polynomial of `u`
                     // in the quotient `V / earlier basis`. By construction
                     // it is monic of degree exactly `chain.len()`.
-                    let poly = monic(next_poly);
+                    let poly = next_poly.monic();
                     blocks.push(CyclicBlock { poly });
                     break;
                 }
@@ -442,7 +442,7 @@ fn vector_minpoly_in_quotient<F: FiniteField>(
             );
             chain_polys.push(next_poly);
         } else {
-            return monic(next_poly);
+            return next_poly.monic();
         }
     }
 }
@@ -478,7 +478,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         }
         let p = vector_minpoly_in_quotient(a, &e, basis, pivot_row_of_col);
         if let Some(prev) = &lcm_so_far {
-            lcm_so_far = Some(poly_lcm(prev, &p));
+            lcm_so_far = Some(FieldPoly::lcm(prev, &p));
         } else {
             lcm_so_far = Some(p.clone());
         }
@@ -516,7 +516,7 @@ fn find_max_minpoly_generator<F: FiniteField>(
         let mut combined = u_action;
         combined.axpy_resolved(Routes::AUTOMATIC, &one, &v_action);
         let combined_min = vector_minpoly_in_quotient(a, &combined, basis, pivot_row_of_col);
-        let new_lcm = poly_lcm(&u_min, v_min);
+        let new_lcm = FieldPoly::lcm(&u_min, v_min);
         // The construction guarantees `combined_min == new_lcm`. Accept
         // unconditionally if so; otherwise fall back to plain `u + v`
         // and re-verify (defensive: covers degenerate fixed points the
@@ -626,14 +626,14 @@ fn coprime_split<F: FiniteField>(
             // Required factor: g_b / gcd(g_a, g_b).
             let inter = FieldPoly::gcd(&g_a, &g_b);
             let extra = poly_div_exact(&g_b, &inter);
-            let new_a_candidate = monic(&a * &extra);
+            let new_a_candidate = (&a * &extra).monic();
             if poly_divides(&new_a_candidate, p) {
                 (new_a_candidate, new_b)
             } else {
                 // Symmetric move: strip g_a from a, multiply b by g_a/inter.
                 let new_a = poly_div_exact(&a, &g_a);
                 let extra_b = poly_div_exact(&g_a, &inter);
-                let new_b_candidate = monic(&b * &extra_b);
+                let new_b_candidate = (&b * &extra_b).monic();
                 if poly_divides(&new_b_candidate, q) {
                     (new_a, new_b_candidate)
                 } else {
@@ -646,7 +646,7 @@ fn coprime_split<F: FiniteField>(
             let new_a = poly_div_exact(&a, &g_a);
             let inter = FieldPoly::gcd(&g_a, &g_b);
             let extra = poly_div_exact(&g_a, &inter);
-            let new_b_candidate = monic(&b * &extra);
+            let new_b_candidate = (&b * &extra).monic();
             if poly_divides(&new_b_candidate, q) {
                 (new_a, new_b_candidate)
             } else {
@@ -685,7 +685,7 @@ fn poly_div_exact<F: FiniteField>(numer: &FieldPoly<F>, denom: &FieldPoly<F>) ->
         r.is_zero(),
         "poly_div_exact: caller-supplied denom must divide numer exactly"
     );
-    monic(q)
+    q.monic()
 }
 
 fn is_constant_one<F: FiniteField>(p: &FieldPoly<F>) -> bool {
@@ -1116,7 +1116,7 @@ impl<F: FiniteField> BerlekampMassey<F> {
         let annihilator: Vec<F> = (0..=deg)
             .map(|k| self.c.get(deg - k).unwrap_or(&self.zero).clone())
             .collect();
-        monic(FieldPoly::from_coeffs_trimmed(annihilator))
+        FieldPoly::from_coeffs_trimmed(annihilator).monic()
     }
 }
 
@@ -1653,7 +1653,7 @@ fn multi_seed_wiedemann_minpoly<F: FiniteField>(
         if p.degree().map(|d| d > n).unwrap_or(true) {
             continue;
         }
-        lcm_so_far = poly_lcm(&lcm_so_far, &p);
+        lcm_so_far = FieldPoly::lcm(&lcm_so_far, &p);
 
         // Early-exit: when lcm has degree n, it must equal minpoly (since
         // minpoly divides charpoly which has degree n). Verify and return.
@@ -1707,7 +1707,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
     let blocks_a = cyclic_decomposition_inner(choice, a, packed, packed);
     let mut p_a = FieldPoly::one_like(&zero);
     for blk in &blocks_a {
-        p_a = poly_lcm(&p_a, &blk.poly);
+        p_a = FieldPoly::lcm(&p_a, &blk.poly);
     }
     if annihilates(choice, &p_a, &driver, packed) {
         return p_a;
@@ -1719,7 +1719,7 @@ fn cyclic_lcm_minpoly<F: FiniteField>(
     let blocks_at = cyclic_decomposition_inner(choice, &at, packed, packed);
     let mut p_at = FieldPoly::one_like(&zero);
     for blk in &blocks_at {
-        p_at = poly_lcm(&p_at, &blk.poly);
+        p_at = FieldPoly::lcm(&p_at, &blk.poly);
     }
     if annihilates(choice, &p_at, &driver, packed) {
         return p_at;
@@ -2242,25 +2242,6 @@ impl<F: FiniteField> FieldMatrix<F> {
     }
 }
 
-/// Returns the monic `lcm(a, b) = a · b / gcd(a, b)`.
-pub(crate) fn poly_lcm<F: FiniteField>(a: &FieldPoly<F>, b: &FieldPoly<F>) -> FieldPoly<F> {
-    FieldPoly::lcm(a, b)
-}
-
-/// Returns the monic representative of `p` (divides by its leading
-/// coefficient if not already monic).
-fn monic<F: FiniteField>(p: FieldPoly<F>) -> FieldPoly<F> {
-    if let Some(lead) = p.leading_coeff() {
-        if !lead.is_one() {
-            if let Some(inv) = lead.inv() {
-                let coeffs: Vec<F> = p.iter().map(|c| c.clone() * inv.clone()).collect();
-                return FieldPoly::from_coeffs_trimmed(coeffs);
-            }
-        }
-    }
-    p
-}
-
 fn poly_divides<F: FiniteField>(divisor: &FieldPoly<F>, dividend: &FieldPoly<F>) -> bool {
     if divisor.is_zero() {
         return dividend.is_zero();
@@ -2555,10 +2536,10 @@ mod tests {
                     );
                     chain_polys.push(next_poly);
                 } else {
-                    break monic(next_poly);
+                    break next_poly.monic();
                 }
             };
-            acc = poly_lcm(&acc, &p);
+            acc = FieldPoly::lcm(&acc, &p);
         }
         acc
     }
@@ -2859,7 +2840,7 @@ mod tests {
         let p1 = x_minus_lambda_pow::<7>(2, 1);
         let p2 = x_minus_lambda_pow::<7>(3, 0);
         let expected = &p1 * &p2;
-        assert_eq!(mp, monic(expected));
+        assert_eq!(mp, expected.monic());
         check_cayley_hamilton(&a);
     }
 

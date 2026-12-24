@@ -4,7 +4,7 @@
 //! sequences. The matrix and the recovered polynomial stay over the base field.
 
 use crate::field::charpoly::{
-    berlekamp_massey, poly_annihilates_a_lasvegas, poly_lcm, seeded_projection_vector,
+    berlekamp_massey, poly_annihilates_a_lasvegas, seeded_projection_vector,
 };
 use crate::field::matrix::FieldMatrix;
 use crate::field::poly::FieldPoly;
@@ -137,7 +137,7 @@ fn wiedemann_attempt_quadratic<F: FiniteField>(
         return Some(p0);
     }
     let p1 = berlekamp_massey(&s1);
-    let candidate = poly_lcm(&p0, &p1);
+    let candidate = FieldPoly::lcm(&p0, &p1);
     let d = candidate.degree()?;
     if d > n {
         return None;
@@ -181,12 +181,12 @@ fn wiedemann_attempt_cubic<F: FiniteField>(
         return Some(p0);
     }
     let p1 = berlekamp_massey(&s1);
-    let p01 = poly_lcm(&p0, &p1);
+    let p01 = FieldPoly::lcm(&p0, &p1);
     if p01.degree() == Some(n) {
         return Some(p01);
     }
     let p2 = berlekamp_massey(&s2);
-    let candidate = poly_lcm(&p01, &p2);
+    let candidate = FieldPoly::lcm(&p01, &p2);
     let d = candidate.degree()?;
     if d > n {
         return None;
