@@ -215,18 +215,28 @@ pub(super) fn csr_matvec<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
     value: impl Fn(&'a V) -> B,
 ) -> FieldVec<F> {
     let mut y = vec![zero.clone(); row_ptr.len() - 1];
-    csr_matvec_into(row_ptr, col_idx, values, xs, zero, value, &mut y);
+    csr_matvec_into(
+        (row_ptr, col_idx, values),
+        xs,
+        zero,
+        value,
+        add_whole_product,
+        &mut y,
+    );
     FieldVec::from(y)
 }
 
 /// [`csr_matvec`] into a zero-filled `y`, which keeps the zero of each empty row.
-fn csr_matvec_into<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
-    row_ptr: &[usize],
-    col_idx: &[usize],
-    values: &'a [V],
+///
+/// Outlined at one call per product, so that the caller of the product does not
+/// decide the register allocation of the row loop.
+#[inline(never)]
+pub(crate) fn csr_matvec_into<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
+    (row_ptr, col_idx, values): (&[usize], &[usize], &'a [V]),
     xs: &[F],
     zero: &F,
     value: impl Fn(&'a V) -> B,
+    add: impl Fn(&mut F::Wide, &F, &F),
     y: &mut [F],
 ) {
     // Per-row delayed-reduction dot product over the CSR slices, with
@@ -246,6 +256,7 @@ fn csr_matvec_into<'a, F: FiniteField, V, B: std::borrow::Borrow<F>>(
             kmax,
             &value,
             |c| &xs[c],
+            &add,
         );
     }
 }
@@ -351,7 +362,14 @@ fn zero_witness_pair<F: FiniteField>(a: &[F], b: &[F]) -> F {
     }
 }
 
+/// Adds the whole unreduced product `a * b` to `sum`.
+#[inline(always)]
+fn add_whole_product<F: FiniteField>(sum: &mut F::Wide, a: &F, b: &F) {
+    *sum += a.mul_product_sum_wide(b);
+}
+
 // The CSR row is nonempty and the gather maps its columns into one RHS lane.
+// `add` adds a product to a sum of `mul_product_sum_wide` products.
 #[inline(always)]
 fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
     values_row: &'v [V],
@@ -360,6 +378,7 @@ fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
     kmax: usize,
     value: impl Fn(&'v V) -> B,
     rhs: impl Fn(usize) -> &'a F,
+    add: impl Fn(&mut F::Wide, &F, &F),
 ) -> F {
     let n = values_row.len();
     let at = |i: usize| value(&values_row[i]);
@@ -367,8 +386,8 @@ fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
     if kmax == usize::MAX {
         // No overflow is possible (e.g. GF(2^m), `Wide = Self`).
         let mut acc = at(0).borrow().mul_product_sum_wide(rhs(cols_row[0]));
-        for (i, &c) in cols_row.iter().enumerate().skip(1) {
-            acc += at(i).borrow().mul_product_sum_wide(rhs(c));
+        for (v, &c) in values_row[1..].iter().zip(&cols_row[1..]) {
+            add(&mut acc, value(v).borrow(), rhs(c));
         }
         F::reduce_product_sum_wide(&acc)
     } else if kmax == 0 {
@@ -382,17 +401,16 @@ fn native_row_dot<'a, 'v, F: FiniteField, V, B: std::borrow::Borrow<F>>(
         let mut result = zero.zero_like();
         let mut offset = 0usize;
         while offset < n {
-            let chunk_size = (n - offset).min(kmax);
-            let mut acc = at(offset)
-                .borrow()
-                .mul_product_sum_wide(rhs(cols_row[offset]));
-            for i in 1..chunk_size {
-                acc += at(offset + i)
-                    .borrow()
-                    .mul_product_sum_wide(rhs(cols_row[offset + i]));
+            let end = offset + (n - offset).min(kmax);
+            // Slices of one length: the loop over the entries checks no index of its own.
+            let mut entries = values_row[offset..end].iter().zip(&cols_row[offset..end]);
+            let Some((v, &c)) = entries.next() else { break };
+            let mut acc = value(v).borrow().mul_product_sum_wide(rhs(c));
+            for (v, &c) in entries {
+                add(&mut acc, value(v).borrow(), rhs(c));
             }
             result += &F::reduce_product_sum_wide(&acc);
-            offset += chunk_size;
+            offset = end;
         }
         result
     }
@@ -642,8 +660,11 @@ pub(crate) mod log_products {
 
         #[inline]
         fn accumulate(&self, mut sum: u64, columns: &[usize], values: &[u16], rhs: &[u32]) -> u64 {
+            let powers = self.powers();
+            // With a nonzero length known, a clamped index needs no check per entry.
+            assert!(!powers.is_empty());
             for (&col, &a) in columns.iter().zip(values) {
-                sum += self.product(u32::from(a), rhs[col]);
+                sum += Self::product_in(powers, u32::from(a), rhs[col]);
             }
             sum
         }
@@ -2189,23 +2210,21 @@ impl<F: FiniteField> SpFieldMatrix<F> {
                 let zero = winner.zero_like();
                 y.fill(zero.clone());
                 csr_matvec_into(
-                    &self.row_ptr,
-                    &self.col_idx,
-                    &self.values,
+                    (&self.row_ptr, &self.col_idx, &self.values),
                     x.as_slice(),
                     &zero,
                     |v| v.rebind_like(winner),
+                    add_whole_product,
                     &mut y,
                 );
                 return y.into();
             }
             csr_matvec_into(
-                &self.row_ptr,
-                &self.col_idx,
-                &self.values,
+                (&self.row_ptr, &self.col_idx, &self.values),
                 x.as_slice(),
                 &zero,
                 |v| v,
+                add_whole_product,
                 &mut y,
             );
         }

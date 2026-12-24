@@ -62,7 +62,9 @@ use crate::field::extension::{
 use crate::field::irreducibility::{prove_irreducible, IrreducibilityCertificate};
 use crate::field::vec::clone_slice;
 #[cfg(not(verify_lean))]
-use crate::field::{panel_gemm::PanelCarrier, FlatPresentation, FlatShape};
+use crate::field::{
+    panel_gemm::PanelCarrier, sparse_matrix::csr_matvec_into, FlatPresentation, FlatShape,
+};
 use crate::field::{ConstField, FieldPoly, FiniteField, FiniteFieldExt};
 
 struct QuotientParams<F: FieldIdentity> {
@@ -1419,17 +1421,28 @@ impl<W: Clone + AddAssign, const R: usize> ConstQuotientWide<W, R> {
             low: std::array::from_fn(|_| zero.clone()),
             high: std::array::from_fn(|_| zero.clone()),
         };
+        wide.add_product(a, b, product);
+        wide
+    }
+
+    /// Adds each base product to its coefficient as soon as it is formed.
+    #[inline]
+    fn add_product<B: ConstField<Wide = W>>(
+        &mut self,
+        a: &[B; R],
+        b: &[B; R],
+        product: impl Fn(&B, &B) -> W,
+    ) {
         for (i, a) in a.iter().enumerate() {
             for (j, b) in b.iter().enumerate() {
                 let slot = if i + j < R {
-                    &mut wide.low[i + j]
+                    &mut self.low[i + j]
                 } else {
-                    &mut wide.high[i + j - R]
+                    &mut self.high[i + j - R]
                 };
                 *slot += product(a, b);
             }
         }
-        wide
     }
 
     #[inline]
@@ -2148,6 +2161,39 @@ impl<const R: usize, C: ConstQuotientConfig<R>> FiniteField for ConstQuotient<R,
         // Each coefficient stays in the base's product-sum representation
         // (e.g. Montgomery R²) until its paired reduction, before the fold.
         Self::new(wide.reduce(&C::MODULUS, C::BaseField::reduce_product_sum_wide))
+    }
+
+    /// Adds each base product to its coefficient of the row sum at once: the
+    /// loop holds one base product beside the sum, not a whole unreduced element.
+    /// Declines when the base field reduces every product.
+    #[cfg(not(verify_lean))]
+    fn try_simd_spmv(
+        a_row_ptr: &[usize],
+        a_col_idx: &[usize],
+        a_values: &[Self],
+        x: &[Self],
+        out: &mut [Self],
+    ) -> bool {
+        if C::BaseField::max_unreduced_additions() < R {
+            return false;
+        }
+        let zero = <Self as ConstField>::zero();
+        out.fill(zero);
+        csr_matvec_into(
+            (a_row_ptr, a_col_idx, a_values),
+            x,
+            &zero,
+            |v| v,
+            |sum: &mut Self::Wide, a: &Self, b: &Self| {
+                sum.add_product(
+                    &a.coefficients,
+                    &b.coefficients,
+                    C::BaseField::mul_product_sum_wide,
+                )
+            },
+            out,
+        );
+        true
     }
 
     fn max_unreduced_additions() -> usize {
