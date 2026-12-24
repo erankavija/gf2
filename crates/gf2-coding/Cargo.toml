@@ -36,6 +36,8 @@ tempfile = "3.8"
 thiserror = "1.0"
 num_cpus = "1.17.0"
 serde_json = "1.0"
+# The fresh-process test protocol of the integration tests.
+tuning-campaign-support = { workspace = true }
 # Per-thread counting allocator of the allocation-witness tests.
 thread-allocations = { workspace = true }
 # Digests the ETSI verification streams the oracle-agreement suite reads, so

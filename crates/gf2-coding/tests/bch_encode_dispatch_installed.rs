@@ -34,11 +34,3 @@ fn workspace_construction_prepares_the_installed_fold_overrides() {
         (fresh::FOLD_RUN_BLOCKS as u64).next_multiple_of(accumulators)
     );
 }
-
-#[test]
-fn fresh_tuning_process_child() {
-    let Some(case) = fresh::child_case().expect("fresh-process protocol is valid") else {
-        return;
-    };
-    fresh::emit_result(fresh::execute_child(case));
-}

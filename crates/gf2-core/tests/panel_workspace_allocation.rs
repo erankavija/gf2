@@ -632,9 +632,8 @@ fn partial_fit_boundaries(module: &str) {
         );
         let joint = elimination + panels;
         for bound in [joint, joint - 1, elimination, elimination - 1] {
-            let case = support::FreshProcessCase::named("partial_fit_at_the_part_boundaries");
             support::fresh_tuning_process_with_env(
-                case.unwrap(),
+                "partial_fit_at_the_part_boundaries",
                 module,
                 &[
                     (BOUND_VAR, bound.to_string()),
@@ -752,9 +751,8 @@ fn external_default_retains() {
 
 #[test]
 fn external_thread_retains_at_global_width_one() {
-    let case = support::FreshProcessCase::named("external_default_retains_child").unwrap();
     support::fresh_tuning_process_with_env(
-        case,
+        "external_default_retains_child",
         module_path!(),
         &[("RAYON_NUM_THREADS", "1".to_owned())],
     )

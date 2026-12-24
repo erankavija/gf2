@@ -311,14 +311,6 @@ fn the_section_carries_its_own_stable_identity() {
 }
 
 #[test]
-fn fresh_tuning_process_child() {
-    let Some(case) = fresh::child_case().expect("fresh-process protocol is valid") else {
-        return;
-    };
-    fresh::emit_result(fresh::execute_child(case));
-}
-
-#[test]
 fn zero_lane_worker_limit_is_rejected() {
     let rejected = SectionError::SelectorOutOfRange {
         family: "decode",

@@ -31,7 +31,10 @@ serde = { version = "1", features = ["derive"], optional = true }
 gf2-kernels-simd = { path = "../gf2-kernels-simd" }
 proptest = { workspace = true }
 criterion = { workspace = true }
-# Integration tests use the shared fresh-process tuning support.
+# The fresh-process test protocol of the integration tests.
+serde = { workspace = true }
+tuning-campaign-support = { workspace = true }
+# Integration tests use the `test-support` helpers of gf2-core.
 gf2-core = { path = "../gf2-core", default-features = false, features = ["rand", "io", "test-support"] }
 # Production-only validation boundary: exact algebra anchors exercise the
 # interval estimator without adding a production dependency on statistics.

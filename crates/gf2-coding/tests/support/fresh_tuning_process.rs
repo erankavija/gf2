@@ -1,16 +1,15 @@
 //! Guarded fresh-process protocol for the coding tuning section.
 //! Installing a profile resolves the process-wide tuning authority once, so
 //! every case that needs its own installed value runs in a child process
-//! started from the test binary. This mirrors the algebra owner's protocol at
-//! `crates/gf2-algebra/tests/support/fresh_tuning_process.rs`.
+//! started from the test binary.
 
 #[global_allocator]
 static ALLOCATOR: thread_allocations::CountingAllocator = thread_allocations::CountingAllocator;
 
 use gf2_coding::traits::block::BatchEncoder;
-use std::io::Write;
+use serde::{Deserialize, Serialize};
 use std::num::NonZeroUsize;
-use std::process::{Command, Stdio};
+use tuning_campaign_support::transport;
 
 use gf2_coding::bch::encode::{
     clmul_fold_accumulators, clmul_fold_run_blocks, EncodeFamily, SystematicLayout,
@@ -31,10 +30,6 @@ use gf2_core::tuning::{
     AssemblyProvenance, GitRevision, ProfileRegistry, ProfileRegistryBuilder, RepoRelPath,
     Rfc3339Utc, Sha256,
 };
-
-const SENTINEL: &str = "GF2_TUNING_FRESH_CASE";
-const SENTINEL_VALUE: &str = "child-v1";
-const RESULT_PREFIX: &str = "GF2_TUNING_RESULT=";
 
 /// The batch length every case's selectors admit from, and the shorter of the
 /// two lengths every case encodes; it is a rung of the workload-selection
@@ -61,39 +56,21 @@ pub const FOLD_ACCUMULATORS: usize = 5;
 pub const INSTALLED_DECODE: (usize, usize, usize) = (4, 1 << 20, 3);
 
 /// Admission threshold relative to an injected cache budget.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum TileAdmission {
     Closed,
     AtCap,
     AboveCap,
 }
-impl TileAdmission {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Closed => "closed",
-            Self::AtCap => "at-cap",
-            Self::AboveCap => "above-cap",
-        }
-    }
-    fn parse(name: &str) -> Option<Self> {
-        match name {
-            "closed" => Some(Self::Closed),
-            "at-cap" => Some(Self::AtCap),
-            "above-cap" => Some(Self::AboveCap),
-            _ => None,
-        }
-    }
-}
-
 /// One named scenario of the protocol.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum FreshProcessCase {
     /// Chosen-cache admission and bounded staging under a fallback family.
-    TileCapacity(EncodeFamily, TileAdmission),
+    TileCapacity(#[serde(with = "family_name")] EncodeFamily, TileAdmission),
     /// The full shortened DVB-T2 batch contract under one installed family.
-    DvbBatch(EncodeFamily, bool),
+    DvbBatch(#[serde(with = "family_name")] EncodeFamily, bool),
     /// Mother-code differential cases under one installed family.
-    FamilyContract(EncodeFamily, bool),
+    FamilyContract(#[serde(with = "family_name")] EncodeFamily, bool),
     /// No installation: the conservative section governs.
     ConservativeDefault,
     /// A programmatically compiled envelope admitting the table family.
@@ -131,168 +108,37 @@ pub enum FreshProcessCase {
     DecodeFamilyEncoded,
 }
 
-impl FreshProcessCase {
-    fn name(self) -> String {
-        if let Self::TileCapacity(family, admission) = self {
-            return format!("tile-capacity:{}:{}", family.name(), admission.name());
-        }
-        if let Self::DvbBatch(family, scalar) = self {
-            return format!("dvb-batch:{}:{}", family.name(), scalar);
-        }
-        if let Self::FamilyContract(family, scalar) = self {
-            return format!("family-contract:{}:{}", family.name(), scalar);
-        }
-        if let Self::ClmulFoldAllocation(scalar) = self {
-            return format!("clmul-fold-allocation:{scalar}");
-        }
-        match self {
-            Self::DvbBatch(..)
-            | Self::FamilyContract(..)
-            | Self::TileCapacity(..)
-            | Self::ClmulFoldAllocation(_) => {
-                unreachable!()
-            }
-            Self::ConservativeDefault => "conservative-default",
-            Self::TableRemainderCompiled => "table-remainder-compiled",
-            Self::TableRemainderAllocation => "table-remainder-allocation",
-            #[cfg(feature = "tuning-profile")]
-            Self::TableRemainderEncoded => "table-remainder-encoded",
-            Self::BitsliceInterleavedAllocation => "bitslice-interleaved-allocation",
-            #[cfg(feature = "tuning-profile")]
-            Self::BitsliceInterleavedEncoded => "bitslice-interleaved-encoded",
-            #[cfg(feature = "tuning-profile")]
-            Self::ClmulFoldEncoded => "clmul-fold-encoded",
-            Self::ClmulFoldOverrides => "clmul-fold-overrides",
-            Self::DecodeFamilyCompiled => "decode-family-compiled",
-            #[cfg(feature = "tuning-profile")]
-            Self::DecodeFamilyEncoded => "decode-family-encoded",
-        }
-        .to_owned()
+/// [`EncodeFamily`] on the wire, by its name.
+mod family_name {
+    use super::EncodeFamily;
+    use serde::de::{Deserialize, Deserializer, Error};
+
+    pub fn serialize<S: serde::Serializer>(
+        family: &EncodeFamily,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(family.name())
     }
 
-    fn canonical_json(self) -> String {
-        format!("{{\"case\":\"{}\"}}", self.name())
-    }
-
-    fn parse(value: &serde_json::Value) -> Result<Self, String> {
-        let object = value
-            .as_object()
-            .ok_or("fresh-process case is not an object")?;
-        if object.len() != 1 {
-            return Err("fresh-process case has unexpected fields".to_owned());
-        }
-        if let Some(name) = object.get("case").and_then(serde_json::Value::as_str) {
-            if let Some(rest) = name.strip_prefix("tile-capacity:") {
-                let (family, admission) = rest.split_once(':').ok_or("invalid tile case")?;
-                return Ok(Self::TileCapacity(
-                    EncodeFamily::from_name(family).ok_or("unknown family")?,
-                    TileAdmission::parse(admission).ok_or("unknown admission")?,
-                ));
-            }
-            if let Some(rest) = name.strip_prefix("family-contract:") {
-                let (family, scalar) = rest.split_once(':').ok_or("invalid family case")?;
-                return Ok(Self::FamilyContract(
-                    EncodeFamily::from_name(family).ok_or("unknown family")?,
-                    scalar.parse().map_err(|_| "invalid scalar flag")?,
-                ));
-            }
-            if let Some(scalar) = name.strip_prefix("clmul-fold-allocation:") {
-                return Ok(Self::ClmulFoldAllocation(
-                    scalar.parse().map_err(|_| "invalid scalar flag")?,
-                ));
-            }
-            if let Some(rest) = name.strip_prefix("dvb-batch:") {
-                let (family, scalar) = rest.split_once(':').ok_or("invalid DVB case")?;
-                return Ok(Self::DvbBatch(
-                    EncodeFamily::from_name(family).ok_or("unknown family")?,
-                    scalar.parse().map_err(|_| "invalid scalar flag")?,
-                ));
-            }
-        }
-        match object.get("case").and_then(serde_json::Value::as_str) {
-            Some("conservative-default") => Ok(Self::ConservativeDefault),
-            Some("table-remainder-compiled") => Ok(Self::TableRemainderCompiled),
-            Some("table-remainder-allocation") => Ok(Self::TableRemainderAllocation),
-            #[cfg(feature = "tuning-profile")]
-            Some("table-remainder-encoded") => Ok(Self::TableRemainderEncoded),
-            Some("bitslice-interleaved-allocation") => Ok(Self::BitsliceInterleavedAllocation),
-            #[cfg(feature = "tuning-profile")]
-            Some("bitslice-interleaved-encoded") => Ok(Self::BitsliceInterleavedEncoded),
-            #[cfg(feature = "tuning-profile")]
-            Some("clmul-fold-encoded") => Ok(Self::ClmulFoldEncoded),
-            Some("clmul-fold-overrides") => Ok(Self::ClmulFoldOverrides),
-            Some("decode-family-compiled") => Ok(Self::DecodeFamilyCompiled),
-            #[cfg(feature = "tuning-profile")]
-            Some("decode-family-encoded") => Ok(Self::DecodeFamilyEncoded),
-            _ => Err("fresh-process case has an unknown case name".to_owned()),
-        }
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<EncodeFamily, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        EncodeFamily::from_name(&name).ok_or_else(|| D::Error::custom("unknown family"))
     }
 }
 
 pub fn fresh_tuning_process(case: FreshProcessCase) -> Result<serde_json::Value, String> {
-    let executable =
-        std::env::current_exe().map_err(|error| format!("test binary has no path: {error}"))?;
-    let mut child = Command::new(&executable)
-        .args(["--exact", "fresh_tuning_process_child", "--nocapture"])
-        .env(SENTINEL, SENTINEL_VALUE)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("cannot spawn {}: {error}", executable.display()))?;
-    child
-        .stdin
-        .take()
-        .ok_or("fresh-process child has no stdin")?
-        .write_all(case.canonical_json().as_bytes())
-        .map_err(|error| format!("cannot write child case: {error}"))?;
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("cannot wait for child: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "fresh-process child exited with {}\nstdout:\n{}\nstderr:\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|_| "fresh-process child stdout is not UTF-8".to_owned())?;
-    let results: Vec<&str> = stdout
-        .lines()
-        // With one test thread, libtest's `test ... ` opens the same line.
-        .filter_map(|line| line.split_once(RESULT_PREFIX).map(|(_, result)| result))
-        .collect();
-    if results.len() != 1 {
-        return Err(format!(
-            "fresh-process child emitted {} structured results, expected one\n{stdout}",
-            results.len()
-        ));
-    }
-    serde_json::from_str(results[0])
-        .map_err(|error| format!("fresh-process result is not JSON: {error}"))
+    transport::run_libtest_child(module_path!(), "fresh_tuning_process_child", &case, &[])
 }
 
-pub fn child_case() -> Result<Option<FreshProcessCase>, String> {
-    let sentinel = match std::env::var(SENTINEL) {
-        Err(std::env::VarError::NotPresent) => return Ok(None),
-        Err(error) => return Err(format!("cannot read fresh-process sentinel: {error}")),
-        Ok(value) => value,
+#[test]
+fn fresh_tuning_process_child() {
+    let Some(case) = transport::child_case().expect("fresh-process protocol is valid") else {
+        return;
     };
-    if sentinel != SENTINEL_VALUE {
-        return Err(format!("invalid fresh-process sentinel {sentinel:?}"));
-    }
-    let mut input = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)
-        .map_err(|error| format!("cannot read fresh-process stdin: {error}"))?;
-    let value: serde_json::Value = serde_json::from_str(&input)
-        .map_err(|error| format!("fresh-process case is not JSON: {error}"))?;
-    let case = FreshProcessCase::parse(&value)?;
-    if input != case.canonical_json() {
-        return Err("fresh-process case is not in canonical compact form".to_owned());
-    }
-    Ok(Some(case))
+    transport::write_result_line(std::io::stdout(), &execute_child(case))
+        .expect("structured result is written");
 }
 
 /// The corpus row B3 of the workload-selection contract: the smallest row
@@ -413,7 +259,7 @@ fn encoded_envelope(selectors: CodingSelectors) -> PreparedEnvelope {
 /// # Panics
 ///
 /// Panics when the profile install or a case assertion fails.
-pub fn execute_child(case: FreshProcessCase) -> serde_json::Value {
+fn execute_child(case: FreshProcessCase) -> serde_json::Value {
     match case {
         FreshProcessCase::TileCapacity(family, admission) => {
             #[cfg(feature = "parallel")]
@@ -690,13 +536,6 @@ fn execute_allocation_child(
         "allocation_free": allocation_free,
         "resolution": "installed",
     })
-}
-
-pub fn emit_result(value: serde_json::Value) {
-    println!(
-        "{RESULT_PREFIX}{}",
-        serde_json::to_string(&value).expect("structured result is serializable")
-    );
 }
 
 fn execute_dvb_batch_child(family: EncodeFamily, scalar: bool) -> serde_json::Value {

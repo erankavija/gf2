@@ -27,10 +27,3 @@ fn bitslice_batch_contract() {
 fn fold_batch_contract() {
     check(EncodeFamily::ClmulFold);
 }
-#[test]
-fn fresh_tuning_process_child() {
-    let Some(case) = fresh::child_case().unwrap() else {
-        return;
-    };
-    fresh::emit_result(fresh::execute_child(case));
-}
