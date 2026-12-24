@@ -35,12 +35,12 @@ pub fn batch_mul(field: &Gf2mField, a: &[u64], b: &[u64], out: &mut [u64]) {
 /// Crate-internal raw counterpart to [`batch_mul`].
 ///
 /// Takes the field parameters directly so matrix kernels can hoist element
-/// context handling out of their dot-product hot path. `primitive_poly` must
+/// context handling out of their dot-product hot path. `modulus` must
 /// include the degree-`m` leading bit, matching [`Gf2mField::new`].
 /// `scalar_only` keeps the call on the schoolbook loop.
 pub(crate) fn batch_mul_raw(
     m: usize,
-    primitive_poly: u64,
+    modulus: u64,
     a: &[u64],
     b: &[u64],
     out: &mut [u64],
@@ -58,7 +58,7 @@ pub(crate) fn batch_mul_raw(
         let m_u32 = m as u32;
         if matches!(m_u32, 8 | 16 | 32) {
             if let Some(fns) = crate::simd::maybe_gf2m_batch() {
-                let reducer = BarrettReducer::new(primitive_poly as u128, m_u32);
+                let reducer = BarrettReducer::new(modulus as u128, m_u32);
                 (fns.mul_fn)(
                     a,
                     b,
@@ -77,7 +77,7 @@ pub(crate) fn batch_mul_raw(
 
     // Scalar fallback: allocation-free raw schoolbook multiplication.
     for i in 0..a.len() {
-        out[i] = crate::gf2m::mul_raw::gf2m_mul_raw(a[i], b[i], m, primitive_poly);
+        out[i] = crate::gf2m::mul_raw::gf2m_mul_raw(a[i], b[i], m, modulus);
     }
 }
 

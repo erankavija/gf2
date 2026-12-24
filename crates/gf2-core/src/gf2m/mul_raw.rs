@@ -8,7 +8,8 @@
 /// * `a` - First operand, must be < 2^m
 /// * `b` - Second operand, must be < 2^m
 /// * `m` - Extension degree (1..=63)
-/// * `primitive_poly` - The primitive polynomial (degree-m term included)
+/// * `primitive_poly` - The defining polynomial of degree m (degree-m term
+///   included); irreducible for field multiplication, not necessarily primitive
 ///
 /// # Panics
 ///

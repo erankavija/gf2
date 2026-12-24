@@ -94,7 +94,7 @@ impl<V: UintExt> fmt::Debug for Gf2mField_<V> {
 
 impl<V: UintExt> PartialEq for Gf2mField_<V> {
     fn eq(&self, other: &Self) -> bool {
-        // Fields are equal if they have the same m and primitive polynomial
+        // Fields are equal if they have the same m and modulus
         *self.params == *other.params
     }
 }
@@ -104,7 +104,7 @@ impl<V: UintExt> Eq for Gf2mField_<V> {}
 struct FieldParams_<V: UintExt = u64> {
     m: usize,
     // At full width the monic term is implicit.
-    primitive_poly: V,
+    modulus_repr: V,
     policy: ResourcePolicy,
     logs: Option<BinaryLogs>,
     // SIMD multiplication function (if available) — combined mul+reduce path
@@ -168,18 +168,18 @@ impl<V: UintExt> FieldParams_<V> {
         let polynomial = if self.m == V::BITS as usize {
             "modulus_tail"
         } else {
-            "primitive_poly"
+            "modulus"
         };
         f.debug_struct(name)
             .field("m", &self.m)
-            .field(polynomial, &self.primitive_poly)
+            .field(polynomial, &self.modulus_repr)
             .finish()
     }
 }
 
 impl<V: UintExt> PartialEq for FieldParams_<V> {
     fn eq(&self, other: &Self) -> bool {
-        self.m == other.m && self.primitive_poly == other.primitive_poly
+        self.m == other.m && self.modulus_repr == other.modulus_repr
     }
 }
 
@@ -222,7 +222,7 @@ impl<V: UintExt> Gf2mField_<V> {
 
     /// Creates a new GF(2^m) field with the specified defining polynomial.
     ///
-    /// `primitive_poly` is the defining polynomial of degree `m`, with its
+    /// `modulus` is the defining polynomial of degree `m`, with its
     /// leading coefficient explicit at bit `m`. It must be **irreducible**;
     /// primitivity is not required, since [`Self::with_resources`] builds its
     /// tables from a generator found by search.
@@ -231,7 +231,7 @@ impl<V: UintExt> Gf2mField_<V> {
     ///
     /// Panics if `m == 0` or `m >= V::BITS` (the polynomial is stored with its
     /// leading coefficient explicit at bit `m`, which must fit in `V`).
-    pub fn new(m: usize, primitive_poly: V) -> Self {
+    pub fn new(m: usize, modulus: V) -> Self {
         assert!(m > 0, "Extension degree m must be positive");
         assert!(
             m < V::BITS as usize,
@@ -240,7 +240,7 @@ impl<V: UintExt> Gf2mField_<V> {
             V::BITS
         );
 
-        Self::from_modulus_repr(m, primitive_poly)
+        Self::from_modulus_repr(m, modulus)
     }
 
     /// Constructs GF(2^m) with the irreducible modulus `x^m + tail`.
@@ -267,7 +267,7 @@ impl<V: UintExt> Gf2mField_<V> {
         Self::from_modulus_repr(m, (V::ONE << m as u32) | tail)
     }
 
-    fn from_modulus_repr(m: usize, primitive_poly: V) -> Self {
+    fn from_modulus_repr(m: usize, modulus_repr: V) -> Self {
         #[cfg(feature = "simd")]
         let (simd_mul_fn, clmul_fn, clmul_barrett_fn) = if V::IS_U64 {
             let fns = crate::simd::maybe_gf2m();
@@ -287,10 +287,10 @@ impl<V: UintExt> Gf2mField_<V> {
         let barrett_reducer = if clmul_fn.is_some()
             && (m as u32) <= 63
             && m > 0
-            && (primitive_poly.as_u64_truncated() >> (m as u32)) == 1
+            && (modulus_repr.as_u64_truncated() >> (m as u32)) == 1
         {
             Some(BarrettReducer::new(
-                primitive_poly.as_u64_truncated() as u128,
+                modulus_repr.as_u64_truncated() as u128,
                 m as u32,
             ))
         } else {
@@ -298,9 +298,9 @@ impl<V: UintExt> Gf2mField_<V> {
         };
 
         let wide_reducer = if m > u64::BITS as usize
-            && (m == V::BITS as usize || (primitive_poly >> m as u32) == V::ONE)
+            && (m == V::BITS as usize || (modulus_repr >> m as u32) == V::ONE)
         {
-            let tail = primitive_poly & V::low_mask(m as u32);
+            let tail = modulus_repr & V::low_mask(m as u32);
             Some(BarrettReducerWide::new(wide_words(tail), m as u32))
         } else {
             None
@@ -308,10 +308,10 @@ impl<V: UintExt> Gf2mField_<V> {
 
         let word_modulus = (V::IS_U64
             && (1..u64::BITS as usize).contains(&m)
-            && (primitive_poly >> m as u32) == V::ONE)
+            && (modulus_repr >> m as u32) == V::ONE)
             .then(|| {
                 gf2_kernels_simd::gf2m::WordModulus::new(
-                    primitive_poly.as_u64_truncated() ^ (1 << m),
+                    modulus_repr.as_u64_truncated() ^ (1 << m),
                     m as u32,
                 )
             });
@@ -319,7 +319,7 @@ impl<V: UintExt> Gf2mField_<V> {
         Gf2mField_ {
             params: Arc::new(FieldParams_ {
                 m,
-                primitive_poly,
+                modulus_repr,
                 policy: ResourcePolicy::Ordinary,
                 logs: None,
                 #[cfg(feature = "simd")]
@@ -353,18 +353,18 @@ impl<V: UintExt> Gf2mField_<V> {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn with_scalar_dispatch(self, scalar_only: bool) -> Self {
-        Self::from_modulus_repr(self.params.m, self.params.primitive_poly)
+        Self::from_modulus_repr(self.params.m, self.params.modulus_repr)
             .configured(self.resource_policy(), scalar_only)
     }
 
     fn configured(mut self, policy: ResourcePolicy, scalar_only: bool) -> Self {
         if Arc::get_mut(&mut self.params).is_none() {
-            self = Self::from_modulus_repr(self.params.m, self.params.primitive_poly);
+            self = Self::from_modulus_repr(self.params.m, self.params.modulus_repr);
         }
         let params = Arc::get_mut(&mut self.params).expect("unique field parameters");
         params.policy = policy;
         params.logs = Resolution::of(policy).binary_logs(params.m).map(|permit| {
-            permit.build_binary_logs(|| Self::generate_tables(params.m, params.primitive_poly))
+            permit.build_binary_logs(|| Self::generate_tables(params.m, params.modulus_repr))
         });
         #[cfg(any(test, feature = "test-support"))]
         {
@@ -407,7 +407,7 @@ impl<V: UintExt> Gf2mField_<V> {
 
     /// Returns the stored polynomial, whose monic term is implicit at full width.
     pub(crate) fn modulus_repr(&self) -> V {
-        self.params.primitive_poly
+        self.params.modulus_repr
     }
 
     /// Whether this field keeps its calls off the accelerated kernels; see
@@ -525,18 +525,18 @@ impl<V: UintExt> Gf2mField_<V> {
     }
 
     /// Only called at degree ≤ 16, where all log indices fit in a u16.
-    fn generate_tables(m: usize, primitive_poly: V) -> (Vec<u16>, Vec<u16>) {
+    fn generate_tables(m: usize, modulus: V) -> (Vec<u16>, Vec<u16>) {
         small_field_log_tables(
             1 << m,
             V::from_u16,
             |v| v.to_usize() as u16,
-            |a, b| Self::mul_raw(a, *b, m, primitive_poly),
+            |a, b| Self::mul_raw(a, *b, m, modulus),
         )
         .expect("an irreducible modulus defines a cyclic multiplicative group")
     }
 
     /// Raw multiplication without tables (used during table generation).
-    pub(crate) fn mul_raw(a: V, b: V, m: usize, primitive_poly: V) -> V {
+    pub(crate) fn mul_raw(a: V, b: V, m: usize, modulus: V) -> V {
         if a.is_zero() || b.is_zero() {
             return V::ZERO;
         }
@@ -553,7 +553,7 @@ impl<V: UintExt> Gf2mField_<V> {
             temp = temp << 1;
 
             if will_overflow {
-                temp ^= primitive_poly;
+                temp ^= modulus;
             }
         }
 
@@ -576,7 +576,7 @@ impl Gf2mField_ {
     /// order factors, with O((k + 1)m²) word operations for k distinct
     /// prime factors of 2^m - 1 and O(1) auxiliary space.
     pub fn verify_primitive(&self) -> bool {
-        crate::primitive_polys::is_primitive_u128(self.params.primitive_poly.into())
+        crate::primitive_polys::is_primitive_u128(self.params.modulus_repr.into())
     }
 
     // Candidates can be reducible, outside the contract of Gf2mField::new.
@@ -592,7 +592,7 @@ impl Gf2mField_ {
     /// Uses O(m²) word operations and O(1) auxiliary space.
     pub fn is_irreducible_rabin(&self) -> bool {
         crate::primitive_polys::is_irreducible_u128(
-            self.params.primitive_poly.into(),
+            self.params.modulus_repr.into(),
             self.params.m as u32,
         )
     }
@@ -642,7 +642,7 @@ impl Gf2mField_ {
         let kernel = self
             .gf256_split_tables()
             .map(|tables| (tables, crate::gf256_region(false).mul_add));
-        let modulus = self.params.primitive_poly as u8;
+        let modulus = self.params.modulus_repr as u8;
         move |c, x, y| {
             if let Some((tables, mul_add)) = kernel {
                 mul_add(&tables[usize::from(c)], x, y);
@@ -667,7 +667,7 @@ impl Gf2mField_ {
             (crate::gf256_region(false).scale)(&tables[usize::from(c)], y);
         } else {
             for dst in y {
-                *dst = Gf2mField_::<u8>::mul_raw(c, *dst, 8, self.params.primitive_poly as u8);
+                *dst = Gf2mField_::<u8>::mul_raw(c, *dst, 8, self.params.modulus_repr as u8);
             }
         }
     }
@@ -801,7 +801,7 @@ impl Gf2mField_ {
         c: &mut [u8],
     ) {
         let crate::gf2m::byte_table::GemmShape { m, k, n } = *shape;
-        let modulus = self.params.primitive_poly as u8;
+        let modulus = self.params.modulus_repr as u8;
         for i in 0..m {
             for j in 0..n {
                 let mut sum = 0;
@@ -831,7 +831,7 @@ impl Gf2mField_ {
         Some(
             self.params
                 .byte_permit()?
-                .byte_products(8, self.params.primitive_poly as u8),
+                .byte_products(8, self.params.modulus_repr as u8),
         )
     }
 }
@@ -1148,12 +1148,7 @@ impl<V: UintExt> Gf2mElement_<V> {
 
         #[cfg(all(feature = "simd", any(test, feature = "test-support")))]
         if scalar_only && V::IS_U64 {
-            return Gf2mField_::<V>::mul_raw(
-                left,
-                right,
-                self.params.m,
-                self.params.primitive_poly,
-            );
+            return Gf2mField_::<V>::mul_raw(left, right, self.params.m, self.params.modulus_repr);
         }
 
         // Priority 2a: all-in-one PCLMULQDQ + Barrett kernel (3 clmul ops in one
@@ -1191,7 +1186,7 @@ impl<V: UintExt> Gf2mElement_<V> {
                 left.as_u64_truncated(),
                 right.as_u64_truncated(),
                 self.params.m,
-                self.params.primitive_poly.as_u64_truncated(),
+                self.params.modulus_repr.as_u64_truncated(),
             );
             return V::from_u64(result);
         }
@@ -1206,7 +1201,7 @@ impl<V: UintExt> Gf2mElement_<V> {
                 mul_with_wide_reducer(reducer, &wide_words(left), &wide_words(right), scalar_only);
             V::from_u64(lo) | (V::from_u64(hi) << u64::BITS)
         } else {
-            Gf2mField_::<V>::mul_raw(left, right, self.params.m, self.params.primitive_poly)
+            Gf2mField_::<V>::mul_raw(left, right, self.params.m, self.params.modulus_repr)
         }
     }
 }
@@ -1432,7 +1427,7 @@ impl<V: UintExt> super::newton_john::PackedResidue for Gf2mElement_<V> {
     #[inline]
     fn modulus_low(w: &Self) -> u64 {
         let m = w.params.m;
-        w.params.primitive_poly.as_u64_truncated() & (u64::MAX >> 64usize.saturating_sub(m))
+        w.params.modulus_repr.as_u64_truncated() & (u64::MAX >> 64usize.saturating_sub(m))
     }
 
     #[inline]
@@ -1529,7 +1524,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
 
     fn prepare_resources(&self) {
         if let Some(permit) = self.params.byte_permit() {
-            permit.byte_products(8, self.params.primitive_poly.as_u64_truncated() as u8);
+            permit.byte_products(8, self.params.modulus_repr.as_u64_truncated() as u8);
         }
     }
 
@@ -1742,7 +1737,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             a.params.m,
             V::IS_U64,
-            (a.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
+            (a.params.modulus_repr.as_u64_truncated() & 0xff) as u8,
             a.params.byte_permit(),
             || a.shares_policy_with([&*y, x]),
         ) else {
@@ -1844,7 +1839,7 @@ impl<V: UintExt> crate::field::FiniteField for Gf2mElement_<V> {
         let Some(table) = crate::gf2m::byte_table::gf256_table_dispatch(
             context.params.m,
             V::IS_U64,
-            (context.params.primitive_poly.as_u64_truncated() & 0xff) as u8,
+            (context.params.modulus_repr.as_u64_truncated() & 0xff) as u8,
             context.params.byte_permit(),
             || [a, b_t, &*out].iter().all(|part| one_handle(context, part)),
         ) else {
@@ -2930,7 +2925,7 @@ mod tests {
         assert!(debug.len() <= DEBUG_LIMIT, "{debug}");
         assert!(debug.contains("m: 8"), "{debug}");
         assert!(
-            debug.contains(&format!("primitive_poly: {:?}", crate::gf2m::POLY_11D)),
+            debug.contains(&format!("modulus: {:?}", crate::gf2m::POLY_11D)),
             "{debug}"
         );
         assert!(!debug.contains("log_table"), "{debug}");
