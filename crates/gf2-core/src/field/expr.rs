@@ -155,6 +155,19 @@ fn evaluate_entries<F: FiniteField, E: MatrixLike<F>>(
     shape_error: &str,
     check_common_field: bool,
 ) {
+    evaluate_rows(expr, out, shape_error, check_common_field, |_, _| false);
+}
+
+/// [`evaluate_entries`] with a `row_kernel` that may write a whole row once the
+/// leaves of a runtime field are known to have one policy. On `false` the cells
+/// of the row are evaluated one by one.
+fn evaluate_rows<F: FiniteField, E: MatrixLike<F>>(
+    expr: &E,
+    out: &mut FieldMatrix<F>,
+    shape_error: &str,
+    check_common_field: bool,
+    row_kernel: impl Fn(usize, &mut [F]) -> bool,
+) {
     assert_eq!(out.shape(), expr.shape(), "{shape_error}");
     let mut policy = PolicyWitness::new();
     policy.observe_matrix(expr);
@@ -167,15 +180,19 @@ fn evaluate_entries<F: FiniteField, E: MatrixLike<F>>(
     };
     let witness = policy.mixed();
     for r in 0..expr.rows() {
+        if F::zero_hint().is_none() && witness.is_none() && row_kernel(r, out.row_mut(r)) {
+            continue;
+        }
         for c in 0..expr.cols() {
             let value = resolved_get(expr, r, c, witness.as_ref());
             out.set(
                 r,
                 c,
                 match &one {
-                    // The entry comes first so that it keeps its handle on ties.
-                    Some(one) => value * one.clone(),
-                    None => value,
+                    // The entry comes first so that it keeps its handle on
+                    // ties. An entry on the handle of `one` is in its field.
+                    Some(one) if !one.shares_handle(&value) => value * one,
+                    _ => value,
                 },
             );
         }
@@ -364,12 +381,14 @@ fn gemm_concrete<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>, out: &m
 }
 
 /// Kernel `out <- A · B + C`, where `C` can include a scalar factor.
+/// `add_row` is that of [`product_plus`].
 fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
     a: &FieldMatrix<F>,
     b: &FieldMatrix<F>,
     c: &LC,
     order: impl Written,
     out: &mut FieldMatrix<F>,
+    add_row: impl Fn(usize, &mut [F]) -> bool,
 ) {
     bump(&KC_GEMM_BETA);
     let (m, k) = (
@@ -423,6 +442,9 @@ fn gemm_with_beta_concrete<F: FiniteField, LC: MatrixLike<F>>(
     let b_t = match try_whole_gemm(a, b, out) {
         Ok(()) => {
             for (i, row) in out.as_data_mut_slice().chunks_exact_mut(n).enumerate() {
+                if witness.is_none() && add_row(i, row) {
+                    continue;
+                }
                 for (j, cell) in row.iter_mut().enumerate() {
                     order.add_to(cell, resolved_get(c, i, j, witness.as_ref()));
                 }
@@ -789,6 +811,10 @@ where
             .zip(self.1.get_with(r, c, leaf))
             .map(|(a, b)| a + b)
     }
+    #[inline]
+    fn get_one_policy(&self, r: usize, c: usize) -> F {
+        self.0.get_one_policy(r, c) + &self.1.get_one_policy(r, c)
+    }
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         self.0.visit_leaves(leaf);
         self.1.visit_leaves(leaf);
@@ -825,6 +851,11 @@ where
             .zip(self.1.get_with(r, c, leaf))
             .map(|(alpha, a)| alpha * a)
     }
+    /// The entry comes first because its product reuses its own handle.
+    #[inline]
+    fn get_one_policy(&self, r: usize, c: usize) -> F {
+        self.1.get_one_policy(r, c) * &self.0
+    }
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         leaf(from_ref(&self.0));
         self.1.visit_leaves(leaf);
@@ -854,6 +885,10 @@ where
     }
     fn get_with(&self, r: usize, c: usize, leaf: &mut dyn FnMut(F) -> Option<F>) -> Option<F> {
         self.0.get_with(r, c, leaf).map(Neg::neg)
+    }
+    #[inline]
+    fn get_one_policy(&self, r: usize, c: usize) -> F {
+        -self.0.get_one_policy(r, c)
     }
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         self.0.visit_leaves(leaf);
@@ -910,6 +945,10 @@ where
     }
     fn get_with(&self, r: usize, c: usize, leaf: &mut dyn FnMut(F) -> Option<F>) -> Option<F> {
         Sum(&self.0, &self.1).get_with(r, c, leaf)
+    }
+    #[inline]
+    fn get_one_policy(&self, r: usize, c: usize) -> F {
+        Sum(&self.0, &self.1).get_one_policy(r, c)
     }
     fn visit_leaves(&self, leaf: &mut dyn FnMut(&[F])) {
         Sum(&self.0, &self.1).visit_leaves(leaf);
@@ -1055,7 +1094,10 @@ where
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
         bump(&KC_SCALE);
-        evaluate_entries(&self, out, "scale_into: shape mismatch", false);
+        evaluate_rows(&self, out, "scale_into: shape mismatch", false, |r, out| {
+            let row = self.1.stored_row(r);
+            row.is_some_and(|row| F::try_one_policy_combination([(&self.0, row)], out))
+        });
     }
     fn shape(&self) -> (usize, usize) {
         self.1.shape()
@@ -1069,20 +1111,31 @@ where
 {
     fn evaluate_into(self, out: &mut FieldMatrix<F>) {
         bump(&KC_NEG);
-        evaluate_entries(&self, out, "neg_into: shape mismatch", false);
+        evaluate_rows(&self, out, "neg_into: shape mismatch", false, |r, out| {
+            let Some(row) = self.0.stored_row(r) else {
+                return false;
+            };
+            for (cell, v) in out.iter_mut().zip(row) {
+                *cell = -v.clone();
+            }
+            true
+        });
     }
     fn shape(&self) -> (usize, usize) {
         self.0.shape()
     }
 }
 
-/// `A · B + C` in either written order.
+/// `A · B + C` in either written order. When the operands have one policy,
+/// `add_row` may add a whole row of `C` to that of the product; on
+/// `false` it left the row unchanged and the cells are added one by one.
 fn product_plus<F, A, B, C>(
     product: Product<A, B>,
     c: &C,
     order: impl Written,
     out: &mut FieldMatrix<F>,
     shape_error: &str,
+    add_row: impl Fn(usize, &mut [F]) -> bool,
 ) where
     F: FiniteField,
     A: MatrixLike<F> + ConcreteRef<F>,
@@ -1096,12 +1149,46 @@ fn product_plus<F, A, B, C>(
         "{shape_error}"
     );
     match (A::as_concrete(&a), B::as_concrete(&b)) {
-        (Some(ar), Some(br)) => gemm_with_beta_concrete(ar, br, c, order, out),
+        (Some(ar), Some(br)) => gemm_with_beta_concrete(ar, br, c, order, out, add_row),
         _ => {
             bump(&KC_GEMM_BETA);
             gemm_matrixlike(false, None, &a, &b, Some(c), order, out);
         }
     }
+}
+
+/// Adds row `r` of `c` to `out`, a row of the product over a compile-time
+/// field, when `c` stores it. Runtime fields add cell by cell, which settles
+/// the handle of each sum.
+fn add_stored_row<F: FiniteField>(c: &impl MatrixLike<F>, r: usize, out: &mut [F]) -> bool {
+    if F::zero_hint().is_none() {
+        return false;
+    }
+    let Some(row) = c.stored_row(r) else {
+        return false;
+    };
+    add_slices(out, row);
+    true
+}
+
+/// Adds row `r` of `c` to `out`, a row of the product, when `c` stores it and
+/// all handles agree. The sum keeps the handles of `out`, so an addend written
+/// first must share them.
+fn add_scaled_row<F: FiniteField, W: Written>(
+    c: &Scale<F, impl MatrixLike<F>>,
+    r: usize,
+    _order: W,
+    out: &mut [F],
+) -> bool {
+    let Some(row) = c.1.stored_row(r) else {
+        return false;
+    };
+    if F::zero_hint().is_some() {
+        FieldVec::axpy_entries(out, &c.0, row);
+        return true;
+    }
+    let handle_decides = W::ADDEND_FIRST && !out[0].shares_handle(&row[0]);
+    !handle_decides && F::try_one_policy_axpy(out, &c.0, row)
 }
 
 impl<F, A, B, C> Evaluate<F> for FusedProductPlus<Product<A, B>, C>
@@ -1118,6 +1205,7 @@ where
             ProductFirst,
             out,
             "FusedProductPlus::evaluate_into: output shape mismatch",
+            |r, out| add_stored_row(&self.1, r, out),
         );
     }
     fn shape(&self) -> (usize, usize) {
@@ -1138,6 +1226,7 @@ where
             AddendFirst,
             out,
             "FusedProductPlus::evaluate_into: output shape mismatch",
+            |r, out| add_stored_row(&self.0, r, out),
         );
     }
     fn shape(&self) -> (usize, usize) {
@@ -1159,6 +1248,7 @@ where
             ProductFirst,
             out,
             "FusedProductPlusScaled::evaluate_into: output shape mismatch",
+            |r, out| add_scaled_row(&self.1, r, ProductFirst, out),
         );
     }
     fn shape(&self) -> (usize, usize) {
@@ -1180,6 +1270,7 @@ where
             AddendFirst,
             out,
             "FusedProductPlusScaled::evaluate_into: output shape mismatch",
+            |r, out| add_scaled_row(&self.0, r, AddendFirst, out),
         );
     }
     fn shape(&self) -> (usize, usize) {
@@ -1200,7 +1291,20 @@ where
             self.1 .1.shape(),
             "axpy_linear: operand shape mismatch"
         );
-        evaluate_entries(&self, out, "axpy_linear: output shape mismatch", false);
+        evaluate_rows(
+            &self,
+            out,
+            "axpy_linear: output shape mismatch",
+            false,
+            |r, out| {
+                let Scale(alpha, a) = &self.0;
+                let Scale(beta, b) = &self.1;
+                let rows = a.stored_row(r).zip(b.stored_row(r));
+                rows.is_some_and(|(a, b)| {
+                    F::try_one_policy_combination([(alpha, a), (beta, b)], out)
+                })
+            },
+        );
     }
     fn shape(&self) -> (usize, usize) {
         self.0 .1.shape()
@@ -1990,6 +2094,80 @@ mod tests {
     type M31 = Fp<MERSENNE_31>;
 
     type Gf2m8 = Gf2mWide<1, Poly11b>;
+
+    /// A leaf as another crate writes it, with the required methods only.
+    struct ExternalLeaf<F: FiniteField>(FieldMatrix<F>);
+    impl<F: FiniteField> MatrixLike<F> for ExternalLeaf<F> {
+        type Owned = FieldMatrix<F>;
+        fn rows(&self) -> usize {
+            self.0.rows()
+        }
+        fn cols(&self) -> usize {
+            self.0.cols()
+        }
+        fn get(&self, r: usize, c: usize) -> F {
+            MatrixLike::get(&self.0, r, c)
+        }
+        fn transpose(&self) -> FieldMatrix<F> {
+            self.0.transpose()
+        }
+    }
+
+    #[test]
+    fn entries_of_one_policy_equal_resolved_entries() {
+        use crate::field::resources::ResourcePolicy;
+        use crate::gf2m::{Gf2mElement, Gf2mField};
+
+        // `get` resolves the policies of its cell, `evaluate_into` those of all.
+        fn check<E: MatrixLike<Gf2mElement> + Evaluate<Gf2mElement>>(
+            expr: E,
+            policy: ResourcePolicy,
+        ) {
+            let (rows, cols) = MatrixLike::shape(&expr);
+            let cells = || (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c)));
+            let expected: Vec<_> = cells().map(|(r, c)| MatrixLike::get(&expr, r, c)).collect();
+            let one_policy: Vec<_> = cells().map(|(r, c)| expr.get_one_policy(r, c)).collect();
+            assert_eq!(one_policy, expected);
+            let mut out = FieldMatrix::new(rows, cols, expected[0].zero_like());
+            expr.evaluate_into(&mut out);
+            assert_eq!(out.as_data_slice(), expected);
+            for v in one_policy.iter().chain(out.as_data_slice()) {
+                assert_eq!(v.resource_policy(), policy);
+            }
+        }
+
+        for policy in [
+            ResourcePolicy::Ordinary,
+            ResourcePolicy::Prepare,
+            ResourcePolicy::Prohibit,
+        ] {
+            // Separately built fields carry different handles.
+            let [f, g] = [(); 2].map(|()| Gf2mField::gf256().with_resources(policy));
+            let matrix = |field: &Gf2mField, salt: u64| {
+                let cells = (0..15).map(|i| field.element((i * 53 + salt) % 256));
+                FieldMatrix::from_row_major(3, 5, cells.collect())
+            };
+            let (a, b) = (matrix(&f, 7), matrix(&g, 100));
+            let (x, y) = (ExternalLeaf(a.clone()), ExternalLeaf(b.clone()));
+            let (alpha, beta) = (f.element(3), g.element(29));
+
+            check(Sum(&a, &y), policy);
+            check(Scale(beta.clone(), &x), policy);
+            check(NegProxy(&y), policy);
+            check(a.t(), policy);
+            check(Scale(alpha.clone(), &a) + Scale(beta.clone(), &b), policy);
+            check(Scale(alpha.clone(), &x) + Scale(beta.clone(), &y), policy);
+            let nested = Sum(Scale(alpha.clone(), NegProxy(&x)), Sum(&b, &y));
+            check(Scale(beta.clone(), nested), policy);
+
+            // The external leaves give the results of the stored matrices.
+            let mut stored = FieldMatrix::new(3, 5, f.zero());
+            let mut external = stored.clone();
+            (Scale(alpha.clone(), &a) + Scale(beta.clone(), &b)).evaluate_into(&mut stored);
+            (Scale(alpha, &x) + Scale(beta, &y)).evaluate_into(&mut external);
+            assert_eq!(stored, external);
+        }
+    }
 
     #[test]
     fn nested_expression_resolves_before_multiplication() {

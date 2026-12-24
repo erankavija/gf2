@@ -68,6 +68,6 @@ pub use poly_factor::{factor, factor_with_seed, PolynomialFactor, PolynomialFact
 pub use poly_interpolate::{
     formal_derivative, interpolate, interpolate_barycentric, interpolate_fast, InterpolationError,
 };
-pub use traits::{ConstField, FiniteField, FiniteFieldExt, PlePanelLane};
+pub use traits::{ConstField, FiniteField, FiniteFieldExt, PlePanelLane, RowsOutcome};
 pub use two_adic::TwoAdicField;
 pub use vec::{FieldVec, StridedIter};

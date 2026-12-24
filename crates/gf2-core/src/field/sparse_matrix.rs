@@ -15,7 +15,7 @@
 use super::{FlatPresentation, FlatShape};
 use crate::field::matrix::FieldMatrix;
 use crate::field::vec::{clone_slice, FieldVec};
-use crate::field::{ConstField, FiniteField};
+use crate::field::{ConstField, FiniteField, RowsOutcome};
 use crate::matrix_like::MatrixLike;
 use crate::reference::PivotWindow;
 use crate::reference::Routes;
@@ -1714,22 +1714,37 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         let mut values: Vec<F> = Vec::new();
         row_ptr.push(0);
 
-        for bucket in per_row.iter_mut() {
+        for bucket in &mut per_row {
             bucket.sort_by_key(|&(c, _)| c);
-            let mut i = 0;
-            while i < bucket.len() {
-                let c = bucket[i].0;
-                let mut acc = bucket[i].1.clone();
-                let mut j = i + 1;
-                while j < bucket.len() && bucket[j].0 == c {
-                    acc += &bucket[j].1;
-                    j += 1;
+            // Over prime fields, indexing the entries costs less than consuming the bucket.
+            if F::zero_hint().is_some() {
+                let mut i = 0;
+                while i < bucket.len() {
+                    let c = bucket[i].0;
+                    let mut sum = bucket[i].1.clone();
+                    i += 1;
+                    while i < bucket.len() && bucket[i].0 == c {
+                        sum += &bucket[i].1;
+                        i += 1;
+                    }
+                    if !sum.is_zero() {
+                        col_idx.push(c);
+                        values.push(sum);
+                    }
                 }
-                if !acc.is_zero() {
+                row_ptr.push(values.len());
+                continue;
+            }
+            // A clone of a runtime element counts a reference; a move does not.
+            let mut entries = std::mem::take(bucket).into_iter();
+            while let Some((c, mut sum)) = entries.next() {
+                while entries.as_slice().first().is_some_and(|next| next.0 == c) {
+                    sum += &entries.next().expect("a peeked entry").1;
+                }
+                if !sum.is_zero() {
                     col_idx.push(c);
-                    values.push(acc);
+                    values.push(sum);
                 }
-                i = j;
             }
             row_ptr.push(values.len());
         }
@@ -1917,6 +1932,29 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             let first = self.values.first();
             first.is_none_or(|first| one_handle(first, &self.values))
         })
+    }
+
+    /// Whether `out` holds the product with the dense `rhs` of `width` columns,
+    /// computed while the handles were compared. Its cells carry the handle of
+    /// the first stored entry, if any. On `false` they are zero and the general
+    /// routes resolve the policies.
+    fn one_policy_product(&self, rhs: &[F], width: usize, out: &mut [F]) -> bool {
+        if F::zero_hint().is_some() {
+            return false;
+        }
+        let (Some(left), Some(&col)) = (self.values.first(), self.col_idx.first()) else {
+            return false;
+        };
+        let csr = (&self.row_ptr[..], &self.col_idx[..], &self.values[..]);
+        let handles = (left, &rhs[col * width]);
+        match F::try_one_policy_rows(csr, rhs, width, handles, 0..self.rows, out) {
+            RowsOutcome::Declined => false,
+            RowsOutcome::Matched => true,
+            RowsOutcome::Mixed => {
+                out.fill(left.zero_like());
+                false
+            }
+        }
     }
 
     /// Resolves this matrix with the dense entries `rhs`. Operands of one
@@ -2118,6 +2156,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
         }
         let zero: F = zero_witness_pair(self.values.as_slice(), x.as_slice());
         let mut y = vec![zero.clone(); self.rows];
+        if winner.is_none() && self.one_policy_product(rhs, 1, &mut y) {
+            return y.into();
+        }
         if winner.is_some()
             || !F::try_simd_spmv(&self.row_ptr, &self.col_idx, &self.values, rhs, &mut y)
         {
@@ -2318,6 +2359,9 @@ impl<F: FiniteField> SpFieldMatrix<F> {
             );
         };
         let mut out = vec![zero.clone(); self.rows * out_cols];
+        if winner.is_none() && self.one_policy_product(rhs, out_cols, &mut out) {
+            return FieldMatrix::from_raw_parts(self.rows, out_cols, out.into());
+        }
         let data = if winner.is_none()
             && F::try_simd_spmm(
                 &self.row_ptr,

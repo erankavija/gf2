@@ -93,6 +93,25 @@ pub trait MatrixLike<Elem> {
         leaf(self.get(row, col))
     }
 
+    /// Value at `(row, col)` for inputs of one resource policy.
+    ///
+    /// The caller has observed every input of the expression, for instance
+    /// with [`visit_leaves`](Self::visit_leaves), and their policies agree.
+    /// Otherwise the evaluation may read a table that one input prohibits.
+    /// The value is correct in either case.
+    ///
+    /// The default, [`get`](Self::get), suits every implementation. A lazy
+    /// expression can override it to combine its inputs without resolving
+    /// their policies again.
+    ///
+    /// # Panics
+    ///
+    /// As for [`get`](Self::get) on out-of-bounds indices.
+    #[inline]
+    fn get_one_policy(&self, row: usize, col: usize) -> Elem {
+        self.get(row, col)
+    }
+
     /// Visits the inputs to every entry before doing arithmetic.
     ///
     /// Inputs arrive in runs of consecutive entries, in written order: all
@@ -206,6 +225,11 @@ impl<Elem, T: MatrixLike<Elem> + ?Sized> MatrixLike<Elem> for &T {
         leaf: &mut dyn FnMut(Elem) -> Option<Elem>,
     ) -> Option<Elem> {
         (**self).get_with(row, col, leaf)
+    }
+
+    #[inline]
+    fn get_one_policy(&self, row: usize, col: usize) -> Elem {
+        (**self).get_one_policy(row, col)
     }
 
     #[inline]

@@ -494,6 +494,7 @@ impl<const N: usize, Cfg: Gf2mWideConfig<N>, R: ResourceMarker> Gf2mWide<N, Cfg,
             rhs,
             width,
             out,
+            |_| {},
             |_, x| x.words[0],
             |cell, value| *cell = Self::from_u64(value),
         );

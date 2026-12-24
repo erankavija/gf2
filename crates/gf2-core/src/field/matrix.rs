@@ -3698,6 +3698,15 @@ impl<F: FiniteField, M: MatrixLike<F> + ?Sized> MatrixLike<F> for UnitDiagView<'
         }
     }
 
+    #[inline]
+    fn get_one_policy(&self, row: usize, col: usize) -> F {
+        if self.diag == UnitDiag::Implicit && row == col {
+            self.one.clone()
+        } else {
+            self.inner.get_one_policy(row, col)
+        }
+    }
+
     fn transpose(&self) -> Self::Owned {
         let data = (0..self.cols())
             .flat_map(|col| (0..self.rows()).map(move |row| self.get(row, col)))

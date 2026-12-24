@@ -371,11 +371,45 @@ impl WordDot {
         self.modulus.reduce_portable(sum)
     }
 
+    /// Writes the linear combination `Σ factors[t] · word(rows[t][i])` of the
+    /// rows to each `out[i]` through `write`, with one reduction per entry.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a row differs in length from `out`.
+    pub fn combine<T, O, const N: usize>(
+        self,
+        factors: [u64; N],
+        rows: [&[T]; N],
+        out: &mut [O],
+        word: impl Fn(&T) -> u64,
+        mut write: impl FnMut(&mut O, u64),
+    ) {
+        assert!(
+            rows.iter().all(|row| row.len() == out.len()),
+            "WordDot::combine: length mismatch"
+        );
+        #[cfg(target_arch = "x86_64")]
+        if self.clmul {
+            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            return unsafe {
+                crate::x86::clmul::combine_barrett(factors, rows, out, self.modulus, word, write)
+            };
+        }
+        for (i, cell) in out.iter_mut().enumerate() {
+            let sum = factors.iter().zip(rows).fold(0u128, |sum, (&factor, row)| {
+                sum ^ crate::clmul_u64_scalar(factor, word(&row[i]))
+            });
+            write(cell, self.modulus.reduce_portable(sum));
+        }
+    }
+
     /// Writes `out = A · rhs` for the CSR matrix `A` (`row_ptr`, `cols`,
     /// `values`) and the row-major `rhs` of `width` columns through `write`,
     /// one reduction per output entry. An empty row writes zeros. `word` reads
     /// the entries of `values` as [`Side::Left`] and of `rhs` as
-    /// [`Side::Right`].
+    /// [`Side::Right`]. `check` receives slices that cover every entry before
+    /// `word` reads it.
     ///
     /// `A` has `row_ptr.len() - 1` rows; row `r` holds the entries
     /// `row_ptr[r]..row_ptr[r + 1]` of `cols` and `values`, which have equal
@@ -402,6 +436,7 @@ impl WordDot {
         rhs: &[T],
         width: usize,
         out: &mut [O],
+        check: impl Fn(&[T]),
         word: impl Fn(Side, &T) -> u64,
         mut write: impl FnMut(&mut O, u64),
     ) {
@@ -416,6 +451,27 @@ impl WordDot {
             return;
         }
         #[cfg(target_arch = "x86_64")]
+        if self.clmul && width == 1 {
+            // Single entries cost least when each is checked as it is read.
+            let word = |side, x: &T| {
+                check(core::slice::from_ref(x));
+                word(side, x)
+            };
+            // SAFETY: `new` selects this lane only with PCLMULQDQ and SSE4.1.
+            return unsafe {
+                crate::x86::clmul::csr_vector_barrett(
+                    row_ptr,
+                    cols,
+                    values,
+                    rhs,
+                    out,
+                    self.modulus,
+                    word,
+                    write,
+                )
+            };
+        }
+        #[cfg(target_arch = "x86_64")]
         if self.clmul {
             // SAFETY: `new` takes this lane only from a bundle, and `detect`
             // publishes one only with PCLMULQDQ and SSE4.1.
@@ -428,6 +484,7 @@ impl WordDot {
                     width,
                     out,
                     self.modulus,
+                    check,
                     word,
                     write,
                 )
@@ -437,9 +494,12 @@ impl WordDot {
         for (bounds, dst) in row_ptr.windows(2).zip(out.chunks_exact_mut(width)) {
             let range = bounds[0]..bounds[1];
             sums.fill(0);
+            check(&values[range.clone()]);
             for (value, &col) in values[range.clone()].iter().zip(&cols[range]) {
                 let entry = word(Side::Left, value);
-                for (sum, x) in sums.iter_mut().zip(&rhs[col * width..][..width]) {
+                let row = &rhs[col * width..][..width];
+                check(row);
+                for (sum, x) in sums.iter_mut().zip(row) {
                     *sum ^= crate::clmul_u64_scalar(entry, word(Side::Right, x));
                 }
             }
@@ -555,6 +615,36 @@ mod tests {
     }
 
     #[test]
+    fn word_combination_matches_reduced_products() {
+        fn check<const N: usize>(dot: WordDot, modulus: u64, degree: u32) {
+            let factors: [u64; N] = std::array::from_fn(|t| words(N, degree, modulus ^ 7)[t]);
+            let rows: [_; N] = std::array::from_fn(|t| words(65, degree, modulus ^ (t as u64 + 9)));
+            for n in [0, 1, 63, 64, 65] {
+                let mut out = vec![u64::MAX; n];
+                let parts = std::array::from_fn(|t| &rows[t][..n]);
+                dot.combine(factors, parts, &mut out, |&x| x, |o, v| *o = v);
+                for (i, &value) in out.iter().enumerate() {
+                    let expected = (0..N).fold(0, |sum, t| {
+                        let product = crate::clmul_u64_scalar(factors[t], rows[t][i]);
+                        sum ^ naive_mod(product, modulus, degree)
+                    });
+                    assert_eq!(value, expected, "degree {degree}, {N} terms, length {n}");
+                }
+            }
+        }
+        for (modulus, degree) in word_moduli() {
+            for dot in word_lanes(WordModulus::new(modulus, degree)) {
+                check::<1>(dot, modulus, degree);
+                check::<2>(dot, modulus, degree);
+                check::<3>(dot, modulus, degree);
+            }
+        }
+        let dot = WordDot::new(WordModulus::new(0b11, 4), true);
+        let unequal = || dot.combine([1, 1], [&[1, 2], &[1]], &mut [0, 0], |&x| x, |o, v| *o = v);
+        assert!(std::panic::catch_unwind(unequal).is_err());
+    }
+
+    #[test]
     fn word_csr_matches_reduced_products_with_empty_rows() {
         let row_lengths = [0usize, 1, 0, 63, 64, 65, 2, 0];
         let mut row_ptr = vec![0];
@@ -590,6 +680,7 @@ mod tests {
                         &rhs,
                         width,
                         &mut out,
+                        |_| {},
                         |_, &x| x,
                         |o, v| *o = v,
                     );

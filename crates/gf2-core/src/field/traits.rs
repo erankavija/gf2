@@ -7,6 +7,23 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Range, Sub, SubAssign};
 
+/// Outcome of [`FiniteField::try_one_policy_rows`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum RowsOutcome {
+    /// No kernel exists for the field, or the two handles differ in field,
+    /// policy or scalar request. Nothing was written.
+    Declined,
+    /// Every entry read agrees with `left` in field, policy and scalar
+    /// request. The rows are valid.
+    Matched,
+    /// Some entry read does not. The rows are complete but not valid: the
+    /// caller discards the rows of the whole product and takes the general
+    /// route, which resolves the policies or panics on a foreign field.
+    Mixed,
+}
+
 /// SIMD panel-kernel lane class of the panelized PLE base case, reported by
 /// [`FiniteField::simd_ple_panel_lane`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -773,6 +790,63 @@ pub trait FiniteField:
     #[inline]
     fn try_simd_matvec(a: &[Self], x: &[Self], m: usize, k: usize, out: &mut [Self]) -> bool {
         let _ = (a, x, m, k, out);
+        false
+    }
+
+    /// Computes the rows `rows` of the CSR matrix `A` times the row-major `rhs`
+    /// of `width` columns with a table-free kernel, before the policies of all
+    /// entries are known. `handles` are `left`, an entry of `A`, and `right`, an
+    /// entry of `rhs`.
+    ///
+    /// The kernel accepts an entry of either operand under any handle that
+    /// agrees with `left` in field, policy and scalar request; a separately
+    /// constructed equal field does. Entries that share the handle of `left` or
+    /// `right` cost a comparison each. It reads no optional table, slot or
+    /// tuning, never panics on a foreign entry and always completes its rows.
+    ///
+    /// `csr` holds the row pointers, column indices and values of the whole
+    /// matrix, in the shape of [`try_simd_spmm`](Self::try_simd_spmm). `out`
+    /// holds the `rows.len() * width` cells of the wanted rows. An empty range
+    /// reads no entry and tells whether a kernel exists for the handles.
+    ///
+    /// Every cell of `out` carries the handle of `left`, which marks the
+    /// result whichever handles were accepted. The kernel writes only the
+    /// values of the cells and touches no reference count, so a cell under
+    /// another handle would keep it and present the value under that field and
+    /// policy.
+    ///
+    /// A product computed in parts is valid when every part is
+    /// [`Matched`](RowsOutcome::Matched).
+    #[doc(hidden)]
+    #[inline]
+    fn try_one_policy_rows(
+        csr: (&[usize], &[usize], &[Self]),
+        rhs: &[Self],
+        width: usize,
+        handles: (&Self, &Self),
+        rows: Range<usize>,
+        out: &mut [Self],
+    ) -> RowsOutcome {
+        let _ = (csr, rhs, width, handles, rows, out);
+        RowsOutcome::Declined
+    }
+
+    /// Writes the linear combination `Σ factor · row` of `terms` to `out` with
+    /// a table-free kernel, for terms whose policies all agree. Returns `false`
+    /// without a kernel, when the policy has prepared a table for products, and
+    /// when an entry differs from the first factor in field or scalar request;
+    /// `out` then holds unspecified elements.
+    ///
+    /// # Panics
+    ///
+    /// May panic if a row differs in length from `out`.
+    #[doc(hidden)]
+    #[inline]
+    fn try_one_policy_combination<const N: usize>(
+        terms: [(&Self, &[Self]); N],
+        out: &mut [Self],
+    ) -> bool {
+        let _ = (terms, out);
         false
     }
 

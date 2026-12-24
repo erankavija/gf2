@@ -229,17 +229,19 @@ pub unsafe fn csr_barrett<T, O>(
     width: usize,
     out: &mut [O],
     modulus: WordModulus,
+    check: impl Fn(&[T]),
     word: impl Fn(Side, &T) -> u64,
     mut write: impl FnMut(&mut O, u64),
 ) {
     for (bounds, dst) in row_ptr.windows(2).zip(out.chunks_exact_mut(width)) {
         let range = bounds[0]..bounds[1];
         let (values, cols) = (&values[range.clone()], &cols[range]);
+        check(values);
         let mut j = 0;
         // Eight accumulators leave registers for the broadcast entry and a product.
         while width - j >= 8 {
             // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-            let sums = unsafe { row_block::<8, T>(values, cols, rhs, width, j, &word) };
+            let sums = unsafe { row_block::<8, T>(values, cols, rhs, width, j, &check, &word) };
             for (cell, sum) in dst[j..j + 8].iter_mut().zip(sums) {
                 // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
                 write(cell, unsafe { reduce_lane(sum, modulus) });
@@ -248,11 +250,82 @@ pub unsafe fn csr_barrett<T, O>(
         }
         while j < width {
             // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
-            let [sum] = unsafe { row_block::<1, T>(values, cols, rhs, width, j, &word) };
+            let [sum] = unsafe { row_block::<1, T>(values, cols, rhs, width, j, &check, &word) };
             // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
             write(&mut dst[j], unsafe { reduce_lane(sum, modulus) });
             j += 1;
         }
+    }
+}
+
+/// The case `width == 1` of [`csr_barrett`], with one sum per row and no steps
+/// over columns.
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features. Slice accesses are
+/// bounds-checked.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn csr_vector_barrett<T, O>(
+    row_ptr: &[usize],
+    cols: &[usize],
+    values: &[T],
+    x: &[T],
+    out: &mut [O],
+    modulus: WordModulus,
+    word: impl Fn(Side, &T) -> u64,
+    mut write: impl FnMut(&mut O, u64),
+) {
+    use core::arch::x86_64::*;
+    // Equal lengths, so that one check bounds a row in both slices.
+    let values = &values[..cols.len()];
+    for (bounds, cell) in row_ptr.windows(2).zip(out) {
+        let range = bounds[0]..bounds[1];
+        let mut sum = _mm_setzero_si128();
+        for (value, &col) in values[range.clone()].iter().zip(&cols[range]) {
+            let entry = _mm_set_epi64x(0, word(Side::Left, value) as i64);
+            let right = _mm_set_epi64x(0, word(Side::Right, &x[col]) as i64);
+            sum = _mm_xor_si128(sum, _mm_clmulepi64_si128::<0>(entry, right));
+        }
+        // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+        write(cell, unsafe { reduce_lane(sum, modulus) });
+    }
+}
+
+/// Writes the Barrett-reduced sum of `factors[t] · word(rows[t][i])` over the
+/// terms `t` to each `out[i]`. Every row has the length of `out`.
+///
+/// # Safety
+///
+/// Requires the PCLMULQDQ and SSE4.1 CPU features. Slice accesses are
+/// bounds-checked.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "pclmulqdq", enable = "sse4.1")]
+pub unsafe fn combine_barrett<T, O, const N: usize>(
+    factors: [u64; N],
+    rows: [&[T]; N],
+    out: &mut [O],
+    modulus: WordModulus,
+    word: impl Fn(&T) -> u64,
+    mut write: impl FnMut(&mut O, u64),
+) {
+    use core::arch::x86_64::*;
+    let len = out.len();
+    let rows = rows.map(|row| &row[..len]);
+    let mut lanes = [_mm_setzero_si128(); N];
+    for (lane, factor) in lanes.iter_mut().zip(factors) {
+        *lane = _mm_set_epi64x(0, factor as i64);
+    }
+    for (i, cell) in out.iter_mut().enumerate() {
+        let mut sum = _mm_setzero_si128();
+        for (lane, row) in lanes.iter().zip(rows) {
+            let entry = _mm_set_epi64x(0, word(&row[i]) as i64);
+            sum = _mm_xor_si128(sum, _mm_clmulepi64_si128::<0>(*lane, entry));
+        }
+        // SAFETY: The caller guarantees PCLMULQDQ and SSE4.1.
+        write(cell, unsafe { reduce_lane(sum, modulus) });
     }
 }
 
@@ -269,6 +342,7 @@ unsafe fn row_block<const B: usize, T>(
     rhs: &[T],
     width: usize,
     j: usize,
+    check: &impl Fn(&[T]),
     word: &impl Fn(Side, &T) -> u64,
 ) -> [core::arch::x86_64::__m128i; B] {
     use core::arch::x86_64::*;
@@ -276,6 +350,8 @@ unsafe fn row_block<const B: usize, T>(
     for (value, &col) in values.iter().zip(cols) {
         let entry = _mm_set_epi64x(0, word(Side::Left, value) as i64);
         let row = &rhs[col * width + j..][..B];
+        // Apart from the reads, so that the words go straight to vector registers.
+        check(row);
         for (sum, x) in acc.iter_mut().zip(row) {
             let product =
                 _mm_clmulepi64_si128::<0>(entry, _mm_set_epi64x(0, word(Side::Right, x) as i64));

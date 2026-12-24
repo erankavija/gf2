@@ -435,7 +435,7 @@ impl<F: FiniteField> FieldVec<F> {
     }
 
     #[inline]
-    fn axpy_entries(dst: &mut [F], a: &F, src: &[F]) {
+    pub(super) fn axpy_entries(dst: &mut [F], a: &F, src: &[F]) {
         for (y, x) in dst.iter_mut().zip(src) {
             *y += a.clone() * x;
         }
