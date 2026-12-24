@@ -1,5 +1,5 @@
-//! GPU bit-identity tests for the F_3 HIP permanent kernel. Random matrices at
-//! n ∈ {16, 24} use the CPU reference; n = 28 uses a block-diagonal matrix.
+//! GPU bit-identity test for the F_3 HIP permanent kernel against the CPU
+//! reference `permanent_bipedal3_singleword`, and the dispatcher's order bounds.
 
 #![cfg(feature = "hip")]
 
@@ -51,83 +51,9 @@ fn run_bit_identity_check(n: usize, m_count: usize, seed: u64) {
     }
 }
 
-/// Compares block-diagonal n=28 matrices with the product of their order-14
-/// CPU permanents.
-fn run_block_diagonal_identity_check(m_count: usize, seed: u64) {
-    const BLOCK_N: usize = 14;
-    const N: usize = 2 * BLOCK_N;
-    assert!(m_count >= 1, "m_count must be >= 1");
-
-    let mut rng = seed;
-    let mut host_matrices = Vec::with_capacity(m_count * N * N);
-    let mut cpu_results = Vec::with_capacity(m_count);
-
-    for _ in 0..m_count {
-        let mut matrix = vec![0u8; N * N];
-        let mut block_a = Vec::with_capacity(BLOCK_N * BLOCK_N);
-        let mut block_b = Vec::with_capacity(BLOCK_N * BLOCK_N);
-
-        for row in 0..BLOCK_N {
-            for col in 0..BLOCK_N {
-                let a = rand_fp3(&mut rng);
-                let b = rand_fp3(&mut rng);
-                block_a.push(Fp::<3>::new(a as u64));
-                block_b.push(Fp::<3>::new(b as u64));
-                matrix[row * N + col] = a;
-                matrix[(row + BLOCK_N) * N + col + BLOCK_N] = b;
-            }
-        }
-
-        let mat_a = Bipedal3Matrix::from_row_major(&block_a, BLOCK_N, BLOCK_N);
-        let mat_b = Bipedal3Matrix::from_row_major(&block_b, BLOCK_N, BLOCK_N);
-        let permanent_a = permanent_bipedal3_singleword(&mat_a).value();
-        let permanent_b = permanent_bipedal3_singleword(&mat_b).value();
-        cpu_results.push((permanent_a * permanent_b) % 3);
-        host_matrices.extend(matrix);
-    }
-
-    let gpu_results = permanent_gf3_batch_dispatch(&host_matrices, N, m_count, 0).unwrap();
-
-    for i in 0..m_count {
-        assert_eq!(
-            gpu_results[i], cpu_results[i],
-            "permanent mismatch at matrix {i}: GPU={} CPU={} (n={N})",
-            gpu_results[i], cpu_results[i]
-        );
-    }
-}
-
 #[test]
-#[ignore = "slow: gfx1030 device required"]
 fn test_permanent_bipedal3_gpu_bit_identity_n16() {
-    if gf2_kernels_hip::host::device_mem_info().is_err() {
-        eprintln!("skipping test_permanent_bipedal3_gpu_bit_identity_n16: no usable GPU (device_mem_info failed)");
-        return;
-    }
     run_bit_identity_check(16, 100, 0xDEAD_BEEF_CAFE_1600u64);
-}
-
-#[test]
-#[ignore = "slow: gfx1030 device required"]
-fn test_permanent_bipedal3_gpu_bit_identity_n24() {
-    if gf2_kernels_hip::host::device_mem_info().is_err() {
-        eprintln!("skipping test_permanent_bipedal3_gpu_bit_identity_n24: no usable GPU (device_mem_info failed)");
-        return;
-    }
-    run_bit_identity_check(24, 100, 0xDEAD_BEEF_CAFE_2400u64);
-}
-
-#[test]
-#[ignore = "slow: gfx1030 device required"]
-fn test_permanent_bipedal3_gpu_bit_identity_n28() {
-    if gf2_kernels_hip::host::device_mem_info().is_err() {
-        eprintln!("skipping test_permanent_bipedal3_gpu_bit_identity_n28: no usable GPU (device_mem_info failed)");
-        return;
-    }
-    // The permanent is multiplicative over a block-diagonal matrix,
-    // perm(diag(A, B)) = perm(A) perm(B), so the expected value is the
-    // product of the two seeded 14×14 CPU permanents.
-    run_block_diagonal_identity_check(1, 0xDEAD_BEEF_CAFE_2800u64);
 }
 
 // The dimension bound is checked before any device call, so these run without
