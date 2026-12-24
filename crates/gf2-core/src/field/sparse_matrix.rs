@@ -3222,7 +3222,6 @@ impl<F: FiniteField> MatrixLike<F> for SparseFieldMatrixCsc<F> {
 mod tests {
     use super::*;
     use crate::field::matrix::FieldMatrix;
-    use crate::field::FieldVec;
     use crate::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
     use crate::gfp::Fp;
 
@@ -3234,6 +3233,7 @@ mod tests {
 
     use crate::field::test_random_matrix::{
         dense_random_fp_sparse, direct_rref_oracle_fp as direct_rref_reference_fp_shared,
+        random_fp_vec, random_gf2m_wide_1_vec,
     };
 
     fn dense_random_fp<const P: u64>(
@@ -3258,18 +3258,6 @@ mod tests {
             }
         }
         m
-    }
-
-    fn random_fieldvec_fp<const P: u64>(n: usize, seed: u64) -> FieldVec<Fp<P>> {
-        use rand::{Rng, SeedableRng};
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-        (0..n).map(|_| Fp::<P>::new(rng.gen::<u64>() % P)).collect()
-    }
-
-    fn random_fieldvec_g8(n: usize, seed: u64) -> FieldVec<G8> {
-        use rand::{Rng, SeedableRng};
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-        (0..n).map(|_| G8::new([rng.gen::<u64>() & 0xFF])).collect()
     }
 
     #[test]
@@ -3323,7 +3311,7 @@ mod tests {
     fn test_matvec_matches_dense_fp7() {
         let m = dense_random_fp::<7>(8, 11, 0.3, 0x11);
         let s = SparseFieldMatrix::from_dense(&m);
-        let x = random_fieldvec_fp::<7>(11, 0x22);
+        let x = random_fp_vec::<7>(11, 0x22);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
 
@@ -3331,7 +3319,7 @@ mod tests {
     fn test_matvec_matches_dense_fp65521() {
         let m = dense_random_fp::<65521>(6, 7, 0.25, 0x33);
         let s = SparseFieldMatrix::from_dense(&m);
-        let x = random_fieldvec_fp::<65521>(7, 0x44);
+        let x = random_fp_vec::<65521>(7, 0x44);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
 
@@ -3339,7 +3327,7 @@ mod tests {
     fn test_matvec_matches_dense_m31() {
         let m = dense_random_fp::<M31>(9, 13, 0.2, 0x55);
         let s = SparseFieldMatrix::from_dense(&m);
-        let x = random_fieldvec_fp::<M31>(13, 0x66);
+        let x = random_fp_vec::<M31>(13, 0x66);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
 
@@ -3347,7 +3335,7 @@ mod tests {
     fn test_matvec_matches_dense_g8() {
         let m = dense_random_g8(5, 12, 0.35, 0x77);
         let s = SparseFieldMatrix::from_dense(&m);
-        let x = random_fieldvec_g8(12, 0x88);
+        let x = random_gf2m_wide_1_vec::<Poly11b>(12, 0x88);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
 
@@ -3355,7 +3343,7 @@ mod tests {
     fn test_matvec_transpose_matches_dense_fp7() {
         let m = dense_random_fp::<7>(6, 9, 0.4, 0x99);
         let s = SparseFieldMatrix::from_dense(&m);
-        let x = random_fieldvec_fp::<7>(6, 0xAA);
+        let x = random_fp_vec::<7>(6, 0xAA);
         assert_eq!(s.matvec_transpose(&x), m.matvec_transpose(&x));
     }
 
@@ -3363,7 +3351,7 @@ mod tests {
     fn test_matvec_transpose_matches_dense_fp65521() {
         let m = dense_random_fp::<65521>(5, 8, 0.3, 0xBB);
         let s = SparseFieldMatrix::from_dense(&m);
-        let x = random_fieldvec_fp::<65521>(5, 0xCC);
+        let x = random_fp_vec::<65521>(5, 0xCC);
         assert_eq!(s.matvec_transpose(&x), m.matvec_transpose(&x));
     }
 
@@ -3371,7 +3359,7 @@ mod tests {
     fn test_matvec_transpose_matches_dense_m31() {
         let m = dense_random_fp::<M31>(7, 10, 0.25, 0xDD);
         let s = SparseFieldMatrix::from_dense(&m);
-        let x = random_fieldvec_fp::<M31>(7, 0xEE);
+        let x = random_fp_vec::<M31>(7, 0xEE);
         assert_eq!(s.matvec_transpose(&x), m.matvec_transpose(&x));
     }
 
@@ -3379,7 +3367,7 @@ mod tests {
     fn test_matvec_transpose_matches_dense_g8() {
         let m = dense_random_g8(4, 11, 0.35, 0xFF);
         let s = SparseFieldMatrix::from_dense(&m);
-        let x = random_fieldvec_g8(4, 0x101);
+        let x = random_gf2m_wide_1_vec::<Poly11b>(4, 0x101);
         assert_eq!(s.matvec_transpose(&x), m.matvec_transpose(&x));
     }
 
@@ -3481,7 +3469,7 @@ mod tests {
     #[test]
     fn test_identity_matvec_fp7() {
         let id = SparseFieldMatrix::<F7>::identity(5);
-        let x = random_fieldvec_fp::<7>(5, 0x301);
+        let x = random_fp_vec::<7>(5, 0x301);
         assert_eq!(id.matvec(&x), x);
     }
 
@@ -3506,7 +3494,7 @@ mod tests {
                 assert_eq!(d.get(r, c), F7::new(0));
             }
         }
-        let x = random_fieldvec_fp::<7>(7, 0x401);
+        let x = random_fp_vec::<7>(7, 0x401);
         let y = s.matvec(&x);
         assert_eq!(y.len(), 4);
         for i in 0..4 {
@@ -3548,7 +3536,7 @@ mod tests {
         let s = SparseFieldMatrix::from_dense(&m);
         assert_eq!(s.nnz(), 3 * 4);
         assert_eq!(s.to_dense(), m);
-        let x = random_fieldvec_fp::<7>(4, 0x501);
+        let x = random_fp_vec::<7>(4, 0x501);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
 
@@ -3567,7 +3555,7 @@ mod tests {
         assert_eq!(s.shape(), (1, n));
         let m = s.to_dense();
         assert_eq!(m.shape(), (1, n));
-        let x = random_fieldvec_fp::<7>(n, 0x601);
+        let x = random_fp_vec::<7>(n, 0x601);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
 
@@ -3581,7 +3569,7 @@ mod tests {
         let s = SparseFieldMatrix::<F7>::from_triplets(rows, 5, triplets);
         assert_eq!(s.shape(), (rows, 5));
         let m = s.to_dense();
-        let x = random_fieldvec_fp::<7>(5, 0x701);
+        let x = random_fp_vec::<7>(5, 0x701);
         assert_eq!(s.matvec(&x), m.matvec(&x));
     }
 

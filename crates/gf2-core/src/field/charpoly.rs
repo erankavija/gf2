@@ -2,6 +2,7 @@
 //! form of a square [`FieldMatrix`] over an arbitrary [`FiniteField`].
 //! Singular inputs are accepted.
 
+#[cfg(not(verify_lean))]
 use super::FlatPresentation;
 use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{BasisReducer, ChainPolyArith, FieldMatrix, PackedMatvec};
@@ -12,7 +13,6 @@ use crate::field::resources::mixed_witness;
 use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::reference::Routes;
-#[cfg(not(verify_lean))]
 use crate::rng::splitmix64;
 use crate::tuning;
 
@@ -882,25 +882,8 @@ fn keller_gehrig_attempt<F: FiniteField>(
     let zero: F = a.get(0, 0).zero_like();
     let one: F = zero.one_like();
 
-    // Step 1: seeded `v`. Each entry is zero with probability 1/2 and
-    // otherwise a sum of at most 63 ones, which every `FiniteField`
-    // supports; the distribution is not uniform over `F`.
-    let mut state = seed;
-    let mut v = FieldVec::<F>::zeros_from(n, &zero);
-    for i in 0..n {
-        let count = (splitmix64(&mut state) & 0x3F) as u32;
-        let mut acc = zero.clone();
-        for _ in 0..count {
-            acc += &one;
-        }
-        if (splitmix64(&mut state) & 1) == 1 {
-            v.set(i, acc);
-        }
-    }
-    // Reject the all-zero residue (degenerate; never cyclic).
-    if v.iter().all(|c| c.is_zero()) {
-        v.set(0, one.clone());
-    }
+    // Step 1: seeded `v`.
+    let v = seeded_projection_vector(&mut { seed }, n, &zero);
 
     // Step 2: build K = [v | A·v | … | A^{n-1}·v] by repeated squaring.
     // Loop invariant: `cols` columns of `K` are populated and

@@ -8,6 +8,7 @@ use experiments_common::write_executable_digests;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{Gf256, Gf2mField, Poly11d};
+use gf2_core::rng::splitmix64;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -32,11 +33,7 @@ struct SplitMix(u64);
 
 impl SplitMix {
     fn byte(&mut self) -> u8 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) >> 56) as u8
+        (splitmix64(&mut self.0) >> 56) as u8
     }
 
     fn bytes(&mut self, len: usize) -> Vec<u8> {

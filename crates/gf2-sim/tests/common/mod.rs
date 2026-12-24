@@ -11,12 +11,20 @@ use gf2_coding::ldpc::dvb_t2::bit_interleaver::DvbT2Modulation;
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
+use gf2_core::BitVec;
 use gf2_sim::error::{FatalError, RecoverableError, StageError};
 use gf2_sim::executor::{SimulationResults, SnrPointResult};
 use gf2_sim::parallel::WorkerCounters;
 use gf2_sim::presets::dvb_t2::{Channel, Modcod};
 use gf2_sim::stage::{BatchSize, ExecutionClass, Stage};
 use gf2_sim::{EsN0Db, Pipeline};
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+
+/// `k` uniform bits from `StdRng` seeded with `seed`.
+pub fn random_bbframe(k: usize, seed: u64) -> BitVec {
+    gf2_sim::testutil::random_bitvec(k, &mut StdRng::seed_from_u64(seed))
+}
 
 /// Asserts `frames`, `errors`, `total_iterations` and the bit patterns of
 /// `fer` and `mean_iters` equal between `actual` and `baseline`. BER is not

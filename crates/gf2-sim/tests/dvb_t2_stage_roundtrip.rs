@@ -4,6 +4,8 @@
 //! `Stage::process` API and through the [`dvb_t2_bicm_stages`] factory on the
 //! erased `AnyStage::process_any` path.
 
+mod common;
+
 use gf2_coding::ldpc::dvb_t2::bit_interleaver::{
     DvbT2BitInterleaver, DvbT2Modcod, DvbT2Modulation,
 };
@@ -12,9 +14,6 @@ use gf2_coding::ldpc::dvb_t2::{DvbT2CellMapper, FrameSize};
 use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
-use gf2_core::BitVec;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 use std::sync::Arc;
 
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch, SymbolBatch};
@@ -24,15 +23,6 @@ use gf2_sim::stages::{
     DvbT2CellMap, DvbT2Decode, DvbT2Encode, DEFAULT_DEMAP_NOISE_VAR,
 };
 use gf2_sim::Stage;
-
-fn random_bbframe(k: usize, seed: u64) -> BitVec {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut bb = BitVec::with_capacity(k);
-    for _ in 0..k {
-        bb.push_bit(rng.random::<bool>());
-    }
-    bb
-}
 
 fn run_erased_chain(
     stages: &[Box<dyn AnyStage>],
@@ -57,7 +47,7 @@ fn assert_factory_roundtrip(rate: CodeRate, modulation: DvbT2Modulation, seed: u
         DEFAULT_DEMAP_NOISE_VAR,
     );
 
-    let bbframe = random_bbframe(stages.codec.k_bch(), seed);
+    let bbframe = common::random_bbframe(stages.codec.k_bch(), seed);
     let input: Box<dyn TypedBatch> = Box::new(BitPackedBatch::new(vec![bbframe.clone()]));
 
     let after_forward = run_erased_chain(&stages.forward, input);
@@ -91,7 +81,7 @@ fn assert_noiseless_roundtrip(rate: CodeRate, modulation: DvbT2Modulation, seed:
     let deinterleave = BitDeinterleave::new(interleaver.clone());
     let decode = DvbT2Decode::new(codec.clone());
 
-    let bbframe = random_bbframe(codec.k_bch(), seed);
+    let bbframe = common::random_bbframe(codec.k_bch(), seed);
     let input = BitPackedBatch::new(vec![bbframe.clone()]);
 
     let coded = encode.process(&input, &mut ()).expect("encode");

@@ -13,8 +13,6 @@ use gf2_coding::ldpc::{DecoderAlgorithm, DecoderConfig};
 use gf2_coding::modem::DemapMethod;
 use gf2_coding::CodeRate;
 use gf2_core::BitVec;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 
 use gf2_sim::batch::{BitPackedBatch, HardDecisionBatch, LlrBatch};
 use gf2_sim::graph::Chain;
@@ -38,15 +36,6 @@ fn demap_n0(es_n0_db: EsN0Db) -> f32 {
     let es_n0_lin = 10.0_f64.powf(es_n0_db.0 / 10.0);
     let sigma_sq = 1.0 / (2.0 * es_n0_lin);
     (2.0 * sigma_sq) as f32
-}
-
-fn random_bbframe(k: usize, seed: u64) -> BitVec {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut bb = BitVec::with_capacity(k);
-    for _ in 0..k {
-        bb.push_bit(rng.random::<bool>());
-    }
-    bb
 }
 
 fn scheduler(workers: usize) -> Scheduler {
@@ -144,7 +133,7 @@ fn test_linear_chain_executor_output_matches_sequential_fold() {
     let sched = scheduler(2);
 
     let k = 32208; // k_bch for Normal r1/2
-    let bbframe = random_bbframe(k, SEED);
+    let bbframe = common::random_bbframe(k, SEED);
 
     let fold_out = pipeline.stages().iter().fold(
         Box::new(BitPackedBatch::new(vec![bbframe.clone()])) as Box<dyn TypedBatch>,
@@ -329,7 +318,7 @@ fn test_fan_out_double_demap_both_branches_execute() {
     let pipeline = chain.build().expect("fan-out DAG builds");
 
     let sched = scheduler(4);
-    let bbframe = random_bbframe(k, SEED ^ 1);
+    let bbframe = common::random_bbframe(k, SEED ^ 1);
     let outputs = TopologyExecutor::run(
         &pipeline,
         &sched,
@@ -410,7 +399,7 @@ fn test_fan_in_two_demap_branches_feed_one_decoder() {
     let pipeline = chain.build().expect("fan-in DAG builds");
 
     let sched = scheduler(4);
-    let bbframe = random_bbframe(k, SEED ^ 2);
+    let bbframe = common::random_bbframe(k, SEED ^ 2);
     let outputs = TopologyExecutor::run(
         &pipeline,
         &sched,

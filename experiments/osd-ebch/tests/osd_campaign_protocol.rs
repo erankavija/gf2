@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use experiments_common::{GitRevision, RngAlgorithm, Sha256Digest};
+use gf2_core::rng::splitmix64;
 use gf2_core::test_scratch::{scratch, Scratch};
 use gf2_sim::checkpoint::{CheckpointPayload, CheckpointReader, CheckpointWriter};
 use osd_ebch::osd_campaign::{
@@ -122,10 +123,7 @@ fn scripted_errors(block_index: u64) -> u64 {
 /// SplitMix64 over the global block index alone, so a block's outcome does not
 /// depend on which worker evaluates it.
 fn mixed_block_errors(block_index: u64) -> u64 {
-    let mut z = block_index.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    let mixed = z ^ (z >> 31);
+    let mixed = splitmix64(&mut { block_index });
     if mixed.is_multiple_of(16) {
         1 + (mixed >> 8) % 24
     } else {

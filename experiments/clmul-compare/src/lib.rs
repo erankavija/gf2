@@ -2,6 +2,7 @@
 //! comparison (@/issue/befccab3), shared by the comparison binary in
 //! `external/` and this crate's tests.
 
+use gf2_core::rng::splitmix64;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -17,17 +18,11 @@ pub const SAMPLES: usize = 11;
 pub const SAMPLE_SECONDS: f64 = 0.05;
 
 /// The two `words`-word operands of a size, from a SplitMix64 stream
-/// (`@/citation/Steele2014`) seeded by `seed`.
+/// (`@/citation/Vigna2015`) seeded by `seed`.
 #[must_use]
 pub fn operands(words: usize, seed: u64) -> (Vec<u64>, Vec<u64>) {
     let mut state = seed;
-    let mut next = || {
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    };
+    let mut next = || splitmix64(&mut state);
     let a = (0..words).map(|_| next()).collect();
     let b = (0..words).map(|_| next()).collect();
     (a, b)
