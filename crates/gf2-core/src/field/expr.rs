@@ -125,11 +125,14 @@ pub fn reset_kernel_counts() {
 /// `evaluate_into` overwrites `out`. Implementors must assert
 /// `out.shape() == self.shape()`.
 ///
-/// For runtime fields the built-in expressions visit all participating
-/// leaves before arithmetic, including scalar factors, in written order
-/// (see [`MatrixLike::visit_leaves`]). This linear scan selects the most
-/// restrictive handle, the first one on ties, when policies differ. Equal
-/// policies leave the operand that supplies each result handle
+/// For operands of one runtime field the built-in expressions settle the
+/// policy of all participating entries, scalar factors included, before they
+/// read an optional table. When policies differ, the most restrictive handle
+/// wins, the first one in written order on ties. A product can compare the
+/// handles while it computes; other expressions, and a product whose entries
+/// disagree in field, policy or scalar request, first visit the leaves (see
+/// [`MatrixLike::visit_leaves`]). Equal policies leave the operand that
+/// supplies each result handle
 /// [unspecified](crate::field::resources::ResourcePolicy). A mixed product can
 /// also use linear temporary storage for its operands. Overwritten entries of
 /// `out` do not participate. For a product with no inputs, `out` supplies

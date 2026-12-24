@@ -1498,6 +1498,25 @@ fn row_kernel_accepts_any_number_of_interchangeable_handles() {
     assert_eq!(product, reference.matvec(&y));
 }
 
+/// An entry that ends the kernel's result does so whichever acceptable handles
+/// follow it, a new one included.
+#[test]
+fn acceptable_handles_after_a_refused_entry_change_nothing() {
+    let twins: [_; 3] = std::array::from_fn(|_| Gf2mField::new(8, 0x11d));
+    let x: Vector = (0..6).map(|_| twins[0].one()).collect();
+    let diagonal = |refused: &Gf2mField| {
+        let [first, second, third] = &twins;
+        let handles = [first, second, refused, first, second, third];
+        let entries = handles.iter().enumerate().map(|(i, f)| (i, i, f.one()));
+        SparseFieldMatrix::from_triplets(6, 6, entries.collect::<Vec<_>>())
+    };
+    let strict = Gf2mField::new(8, 0x11d).with_resources(Prohibit);
+    let product = diagonal(&strict).matvec(&x);
+    assert!(product.iter().all(|v| v.is_one() && same(v, &strict.one())));
+    let foreign = Gf2mField::new(8, 0x11b);
+    assert!(rejects(&|| drop(diagonal(&foreign).matvec(&x))));
+}
+
 #[test]
 fn row_combination_agrees_with_element_arithmetic() {
     let [field, twin] = [(); 2].map(|()| Gf2mField::new(16, 0x1002d));
@@ -1713,6 +1732,76 @@ fn foreign_entry_in_the_last_row_fails_sparse_products() {
     }
 }
 
+/// One entry under another policy or of another field decides a sparse product
+/// from every column of a block of eight, from the columns after the last
+/// block, and from every stored position of a row.
+#[test]
+fn an_entry_in_any_column_of_a_block_decides_a_sparse_product() {
+    let (n, common) = (9, Gf2mField::new(8, 0x11d));
+    let strict = common.clone().with_resources(Prohibit);
+    let foreign = Gf2mField::new(4, 0x13).with_resources(Prohibit);
+    let row = 5;
+    for width in [1, 8, 19] {
+        let element = |k: usize| common.element(1 + (k as u64 * 37) % 255);
+        let a = banded(n, |i, j| element(i * n + j));
+        let rhs: Vec<_> = (0..n * width).map(element).collect();
+        let matrix = |rhs: &[Gf2mElement]| {
+            FieldMatrix::from_row_major(n, width, FieldVec::from(rhs.to_vec()))
+        };
+        let expected = a.matmat(&matrix(&rhs));
+        let stored: Vec<usize> = a.row_iter(row).map(|(j, _)| j).collect();
+        let in_rhs = (0..width).map(|column| (None, column));
+        let positions: Vec<_> = in_rhs.chain(stored.iter().map(|&j| (Some(j), 0))).collect();
+        for (in_matrix, column) in positions {
+            for other in [&strict, &foreign] {
+                // One is an element of either field.
+                let replaced = |entry: &Gf2mElement| match entry.value() {
+                    value if std::ptr::eq(other, &strict) => other.element(value),
+                    _ => other.element(1),
+                };
+                let a = banded(n, |i, j| {
+                    let entry = element(i * n + j);
+                    if i == row && in_matrix == Some(j) {
+                        replaced(&entry)
+                    } else {
+                        entry
+                    }
+                });
+                let mut rhs = rhs.clone();
+                if in_matrix.is_none() {
+                    let cell = &mut rhs[row * width + column];
+                    *cell = replaced(cell);
+                }
+                let (_, outcomes) = rows_in_parts(&a, &rhs, width, n);
+                assert_eq!(
+                    outcomes,
+                    [RowsOutcome::Mixed],
+                    "{width} {in_matrix:?} {column}"
+                );
+                let rhs = matrix(&rhs);
+                take_table_observations();
+                let product = catch_unwind(AssertUnwindSafe(|| a.matmat(&rhs)));
+                assert_eq!(take_table_observations(), Default::default());
+                match product {
+                    Ok(product) => {
+                        assert!(std::ptr::eq(other, &strict));
+                        assert_eq!(product, expected);
+                        let cells = product.as_data_slice();
+                        assert!(cells.iter().all(|v| same(v, &strict.zero())));
+                    }
+                    Err(panic) => {
+                        assert!(std::ptr::eq(other, &foreign));
+                        assert_eq!(
+                            panic.downcast_ref::<&str>(),
+                            Some(&"Cannot multiply elements from different fields")
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One entry under another policy or of another field decides a transposed
 /// product from every position of either operand. No such product reads a table.
 #[test]
@@ -1765,6 +1854,84 @@ fn an_entry_at_any_position_decides_a_transposed_product() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A `rows × cols` matrix over `field` whose values depend on `salt`.
+fn filled(rows: usize, cols: usize, salt: usize, field: &Gf2mField) -> FieldMatrix<Gf2mElement> {
+    let entry = |i: usize| field.element((i * 31 % 250 + salt) as u64);
+    FieldMatrix::from_row_major(rows, cols, (0..rows * cols).map(entry).collect())
+}
+
+/// An entry read only by the first tiles decides the cells of all of them.
+#[test]
+fn an_entry_in_the_first_tile_decides_a_transposed_product() {
+    let n = 9;
+    // Tiles of at most four rows and columns.
+    let inner = crate::tuning::host_caches().l2 / (16 * size_of::<Gf2mElement>());
+    let tiles = crate::field::matrix::gemm_tiles::<Gf2mElement>(n, inner, n);
+    assert!(tiles.0 <= 4 && tiles.1 <= 4);
+    for (degree, modulus, second) in PRODUCT_FIELDS {
+        let field = Gf2mField::new(degree, modulus);
+        let strict = field.clone().with_resources(Prohibit);
+        let foreign = Gf2mField::new(degree, second);
+        let operands = [1, 2].map(|salt| filled(inner, n, salt, &field));
+        let product = |[a, b]: &[FieldMatrix<Gf2mElement>; 2]| {
+            let mut out = FieldMatrix::new(n, n, field.zero());
+            (a.t() * b).evaluate_into(&mut out);
+            out
+        };
+        let expected = product(&operands);
+        for operand in 0..2 {
+            let planted = |other: &Gf2mField| {
+                let mut operands = operands.clone();
+                let value = operands[operand].get(1, 0).value();
+                operands[operand].set(1, 0, other.element(value));
+                operands
+            };
+            let got = product(&planted(&strict));
+            assert_eq!(got, expected, "{modulus:#x} {operand}");
+            let carried = |v: &Gf2mElement| same(v, &strict.zero());
+            assert!(
+                got.as_data_slice().iter().all(carried),
+                "{modulus:#x} {operand}"
+            );
+            let foreign = planted(&foreign);
+            assert!(rejects(&|| drop(product(&foreign))));
+        }
+    }
+}
+
+/// The destination's own handles take no part, also when its first cell shares
+/// the handle of the operands.
+#[test]
+fn a_transposed_product_replaces_every_destination_handle() {
+    for (degree, modulus, second) in PRODUCT_FIELDS {
+        let field = Gf2mField::new(degree, modulus);
+        let (a, b) = (filled(4, 3, 1, &field), filled(4, 5, 2, &field));
+        let mut expected = FieldMatrix::new(3, 5, field.zero());
+        (a.t() * &b).evaluate_into(&mut expected);
+        let mut out = FieldMatrix::new(3, 5, field.zero());
+        out.set(1, 2, Gf2mField::new(degree, second).one());
+        out.set(2, 4, field.clone().with_resources(Prohibit).one());
+        (a.t() * &b).evaluate_into(&mut out);
+        assert!(identical(&out, &expected), "{modulus:#x}");
+    }
+}
+
+#[test]
+fn a_transposed_product_keeps_its_addend() {
+    for (degree, modulus, _) in PRODUCT_FIELDS {
+        let field = Gf2mField::new(degree, modulus);
+        let (a, b) = (filled(4, 3, 1, &field), filled(4, 5, 2, &field));
+        let c = filled(3, 5, 3, &field);
+        let mut out = FieldMatrix::new(3, 5, field.zero());
+        (a.t() * &b + &c).evaluate_into(&mut out);
+        for (i, j) in (0..3).flat_map(|i| (0..5).map(move |j| (i, j))) {
+            let terms = (0..4).map(|k| a.get(k, i) * b.get(k, j));
+            let expected = terms.fold(c.get(i, j), |sum, x| sum + x);
+            assert_eq!(out.get(i, j), expected, "{modulus:#x} ({i}, {j})");
         }
     }
 }

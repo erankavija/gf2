@@ -639,9 +639,13 @@ mod tests {
                 check::<3>(dot, modulus, degree);
             }
         }
-        let dot = WordDot::new(WordModulus::new(0b11, 4), true);
-        let unequal = || dot.combine([1, 1], [&[1, 2], &[1]], &mut [0, 0], |&x| x, |o, v| *o = v);
-        assert!(std::panic::catch_unwind(unequal).is_err());
+        for dot in word_lanes(WordModulus::new(0b11, 4)) {
+            for second in [&[1][..], &[1, 2, 3]] {
+                let rows = [&[1, 2][..], second];
+                let unequal = || dot.combine([1, 1], rows, &mut [0, 0], |&x| x, |o, v| *o = v);
+                assert!(std::panic::catch_unwind(unequal).is_err());
+            }
+        }
     }
 
     #[test]
@@ -686,6 +690,41 @@ mod tests {
                     );
                     assert_eq!(out, expected, "degree {degree}, width {width}");
                 }
+            }
+        }
+    }
+
+    /// Every entry of a right row is read once after each check of the row.
+    #[test]
+    fn word_csr_checks_entries_before_it_reads_them() {
+        use std::{cell::RefCell, collections::HashSet, ptr::from_ref};
+
+        let row_ptr = [0, 3, 3, 4, 8];
+        let cols = [0, 2, 0, 1, 2, 2, 1, 0];
+        let values = words(cols.len(), 8, 5);
+        for width in [1, 3, 8, 9, 16, 17] {
+            let rhs = words(3 * width, 8, 11);
+            for dot in word_lanes(WordModulus::new(0x1d, 8)) {
+                let checked = RefCell::new(HashSet::new());
+                let mut out = vec![0; (row_ptr.len() - 1) * width];
+                dot.csr(
+                    &row_ptr,
+                    &cols,
+                    &values,
+                    &rhs,
+                    width,
+                    &mut out,
+                    |entries| checked.borrow_mut().extend(entries.iter().map(from_ref)),
+                    |side, x| {
+                        let known = match side {
+                            Side::Left => checked.borrow().contains(&from_ref(x)),
+                            Side::Right => checked.borrow_mut().remove(&from_ref(x)),
+                        };
+                        assert!(known, "{side:?}, width {width}, clmul {}", dot.is_clmul());
+                        *x
+                    },
+                    |o, v| *o = v,
+                );
             }
         }
     }

@@ -7,7 +7,8 @@
 //! columns stay in natural order.
 //!
 //! Products and elimination over a runtime [binary field](crate::gf2m::Gf2mField)
-//! resolve the resource policy of participating entries before arithmetic.
+//! resolve the resource policy of participating entries before they read an
+//! optional table.
 //! Products inspect only right rows indexed by the left operand, or nonempty
 //! left rows for a transposed matrix–vector product.
 
