@@ -18,6 +18,7 @@ use gf2_core::gfpn::{
     ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientElement,
     QuotientField,
 };
+use gf2_core::rng::Lcg;
 use gf2_core::BitVec;
 use thread_allocations::{count, count_traced, CountingAllocator, Counts};
 
@@ -41,13 +42,10 @@ fn field_messages<F: Clone + gf2_core::field::extension::FieldIdentity>(
 ) -> Vec<FieldVec<F>> {
     (0..MESSAGES)
         .map(|seed| {
-            let mut state = 0x9e37_79b9_7f4a_7c15_u64 ^ seed as u64;
+            let mut rng = Lcg::new(0x9e37_79b9_7f4a_7c15_u64 ^ seed as u64);
             let mut message = FieldVec::with_capacity(k);
             for _ in 0..k {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                message.push(alphabet[(state >> 33) as usize % alphabet.len()].clone());
+                message.push(alphabet[(rng.next_u64() >> 33) as usize % alphabet.len()].clone());
             }
             message
         })

@@ -261,15 +261,12 @@ fn ira_code(k: usize, m: usize, twist: bool) -> LdpcCode {
 /// A full-rank `m x n` code with seeded rows. A zero rightmost column, when
 /// `displaced`, carries a message bit, so message bits are not at `0..k`.
 fn rref_code(m: usize, n: usize, seed: u64, displaced: bool) -> LdpcCode {
-    let mut state = seed;
+    let mut rng = gf2_core::rng::Lcg::new(seed);
     let mut edges = Vec::new();
     let width = if displaced { n - 1 } else { n };
     for row in 0..m {
         for _ in 0..n / 2 {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            edges.push((row, (state >> 33) as usize % width));
+            edges.push((row, (rng.next_u64() >> 33) as usize % width));
         }
     }
     LdpcCode::from_edges(m, n, &edges)

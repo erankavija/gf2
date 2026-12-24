@@ -419,12 +419,7 @@ mod tests {
             let il = DvbT2BitInterleaver::new(modcod);
             let n = il.frame_bits();
 
-            // LCG: a=6364136223846793005, c=1, m=2^64 (Knuth/MMIX).
-            let mut state: u64 = 0xDEAD_BEEF_CAFE_1234u64;
-            let input = bitvec_from_bools((0..n).map(|_| {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                (state >> 63) != 0
-            }));
+            let input = BitVec::random_seeded(n, 0xDEAD_BEEF_CAFE_1234);
 
             let interleaved = il.interleave(&input);
             let recovered = il.deinterleave(&interleaved);
@@ -444,11 +439,7 @@ mod tests {
                 let il = DvbT2BitInterleaver::new(modcod);
                 let n = il.frame_bits();
 
-                let mut state: u64 = 0x1234_5678_9ABC_DEF0u64;
-                let input = bitvec_from_bools((0..n).map(|_| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    (state >> 63) != 0
-                }));
+                let input = BitVec::random_seeded(n, 0x1234_5678_9ABC_DEF0);
 
                 let recovered = il.deinterleave(&il.interleave(&input));
                 assert_eq!(
@@ -468,11 +459,7 @@ mod tests {
                 let il = DvbT2BitInterleaver::new(modcod);
                 let n = il.frame_bits();
 
-                let mut state: u64 = 0xABCD_EF01_2345_6789u64;
-                let input = bitvec_from_bools((0..n).map(|_| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    (state >> 63) != 0
-                }));
+                let input = BitVec::random_seeded(n, 0xABCD_EF01_2345_6789);
 
                 let recovered = il.deinterleave(&il.interleave(&input));
                 assert_eq!(
@@ -492,11 +479,7 @@ mod tests {
             let n = il.frame_bits();
             assert_eq!(n, 64800, "Rate3_4 Normal frame must be 64800 bits");
 
-            let mut state: u64 = 0xFEDC_BA98_7654_3210u64;
-            let input = bitvec_from_bools((0..n).map(|_| {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                (state >> 63) != 0
-            }));
+            let input = BitVec::random_seeded(n, 0xFEDC_BA98_7654_3210);
 
             let recovered = il.deinterleave(&il.interleave(&input));
             assert_eq!(
@@ -515,11 +498,7 @@ mod tests {
             let n = il.frame_bits();
             assert_eq!(n, 16200, "Rate3_4 Short frame must be 16200 bits");
 
-            let mut state: u64 = 0x0102_0304_0506_0708u64;
-            let input = bitvec_from_bools((0..n).map(|_| {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                (state >> 63) != 0
-            }));
+            let input = BitVec::random_seeded(n, 0x0102_0304_0506_0708);
 
             let recovered = il.deinterleave(&il.interleave(&input));
             assert_eq!(
@@ -726,11 +705,7 @@ mod tests {
                 let il = DvbT2BitInterleaver::new(modcod);
                 let n = il.frame_bits();
 
-                let mut state: u64 = 0xC0FFEE_DEADBEEF_u64;
-                let input = bitvec_from_bools((0..n).map(|_| {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-                    (state >> 63) != 0
-                }));
+                let input = BitVec::random_seeded(n, 0xC0FFEE_DEADBEEF);
 
                 let interleaved = il.interleave(&input);
                 assert_eq!(

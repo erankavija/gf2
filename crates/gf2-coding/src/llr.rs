@@ -370,12 +370,10 @@ mod tests {
         use crate::CodeRate;
 
         let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
-        let mut state = 7u64;
+        let mut rng = gf2_core::rng::Lcg::new(7);
         let channel: Vec<f32> = (0..code.n())
             .map(|_| {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
+                let state = rng.next_u64();
                 // Mostly reliable zeros with a sprinkling of wrong signs.
                 ((state >> 40) as f32 / (1u64 << 24) as f32) * 4.0 - 0.6
             })

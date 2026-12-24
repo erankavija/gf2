@@ -19,16 +19,6 @@ const ALL_RATES: [CodeRate; 6] = [
     CodeRate::Rate5_6,
 ];
 
-fn make_message(seed: u8, length: usize) -> BitVec {
-    let mut bv = BitVec::with_capacity(length);
-    let mut state = seed as u32;
-    for _ in 0..length {
-        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-        bv.push_bit((state >> 17) & 1 == 1);
-    }
-    bv
-}
-
 #[test]
 fn test_ira_encoder_selected_for_all_short_rates() {
     for rate in ALL_RATES {
@@ -59,8 +49,8 @@ fn test_ira_short_syndrome_zero_all_rates() {
         let code = LdpcCode::dvb_t2_short(rate);
         let enc = LdpcEncoder::new(code.clone());
 
-        for seed in 0u8..5 {
-            let msg = make_message(seed, code.k());
+        for seed in 0u64..5 {
+            let msg = BitVec::random_seeded(code.k(), seed);
             let cw = enc.encode(&msg).unwrap();
 
             assert_eq!(cw.len(), code.n(), "{rate:?} seed={seed}: codeword length");
@@ -89,8 +79,8 @@ fn test_ira_normal_syndrome_zero_all_rates() {
         let code = LdpcCode::dvb_t2_normal(rate);
         let enc = LdpcEncoder::new(code.clone());
 
-        for seed in 0u8..3 {
-            let msg = make_message(seed, code.k());
+        for seed in 0u64..3 {
+            let msg = BitVec::random_seeded(code.k(), seed);
             let cw = enc.encode(&msg).unwrap();
 
             assert_eq!(cw.len(), code.n(), "{rate:?} seed={seed}: codeword length");
@@ -123,7 +113,7 @@ fn test_ira_short_rate_1_2_encode_decode_roundtrip() {
     let enc = LdpcEncoder::new(code.clone());
     let mut dec = LdpcDecoder::new(code.clone());
 
-    let msg = make_message(42, code.k());
+    let msg = BitVec::random_seeded(code.k(), 42);
     let cw = enc.encode(&msg).unwrap();
 
     let llrs: Vec<Llr> = (0..cw.len())
@@ -164,8 +154,8 @@ fn test_ira_vs_rref_short_rate_1_2() {
     let ru =
         RuEncodingMatrices::preprocess(code.tanner_matrix()).expect("RREF preprocessing failed");
 
-    for seed in 0u8..20 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..20 {
+        let msg = BitVec::random_seeded(code.k(), seed);
 
         let ira_cw = ira_enc.encode(&msg).unwrap();
         let ru_cw = ru.encode(&msg);
@@ -186,8 +176,8 @@ fn test_ira_vs_rref_short_rate_3_5() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..20 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..20 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -205,8 +195,8 @@ fn test_ira_vs_rref_short_rate_2_3() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..20 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..20 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -224,8 +214,8 @@ fn test_ira_vs_rref_short_rate_3_4() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..20 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..20 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -243,8 +233,8 @@ fn test_ira_vs_rref_short_rate_4_5() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..20 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..20 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -262,8 +252,8 @@ fn test_ira_vs_rref_short_rate_5_6() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..20 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..20 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -286,8 +276,8 @@ fn test_ira_vs_rref_normal_rate_1_2() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..5 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..5 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -310,8 +300,8 @@ fn test_ira_vs_rref_normal_rate_3_5() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..5 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..5 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -334,8 +324,8 @@ fn test_ira_vs_rref_normal_rate_2_3() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..5 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..5 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -358,8 +348,8 @@ fn test_ira_vs_rref_normal_rate_3_4() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..5 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..5 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -382,8 +372,8 @@ fn test_ira_vs_rref_normal_rate_4_5() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..5 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..5 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),
@@ -406,8 +396,8 @@ fn test_ira_vs_rref_normal_rate_5_6() {
     let ira_enc = LdpcEncoder::new(code.clone());
     let ru = RuEncodingMatrices::preprocess(code.tanner_matrix()).unwrap();
 
-    for seed in 0u8..5 {
-        let msg = make_message(seed, code.k());
+    for seed in 0u64..5 {
+        let msg = BitVec::random_seeded(code.k(), seed);
         assert_eq!(
             ira_enc.encode(&msg).unwrap(),
             ru.encode(&msg),

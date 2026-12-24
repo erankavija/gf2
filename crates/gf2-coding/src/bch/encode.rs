@@ -4312,13 +4312,10 @@ mod tests {
     }
 
     fn seeded_symbols<F: FiniteField>(alphabet: &[F], len: usize, seed: u64) -> FieldVec<F> {
-        let mut state = seed | 1;
+        let mut rng = gf2_core::rng::Lcg::new(seed | 1);
         let mut message = FieldVec::with_capacity(len);
         for _ in 0..len {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            message.push(alphabet[(state >> 33) as usize % alphabet.len()].clone());
+            message.push(alphabet[(rng.next_u64() >> 33) as usize % alphabet.len()].clone());
         }
         message
     }
@@ -5786,12 +5783,7 @@ mod tests {
         // word and a chunk, so the last message word carries 1, 31 to 33, 63
         // or 64 coordinates and the first chunk starts below word zero.
         let mut rng_state = 0x9D1C_580C_u64;
-        let mut next = || {
-            rng_state ^= rng_state << 13;
-            rng_state ^= rng_state >> 7;
-            rng_state ^= rng_state << 17;
-            rng_state & 1 == 1
-        };
+        let mut next = || gf2_core::rng::splitmix64(&mut rng_state) & 1 == 1;
         for forced in [false, true] {
             let kernels = if forced {
                 portable_plan_kernels()
