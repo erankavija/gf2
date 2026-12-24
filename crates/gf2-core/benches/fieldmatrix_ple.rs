@@ -7,8 +7,11 @@ use std::cell::LazyCell;
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::FiniteField;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
+use gf2_core::gf2m::{Gf2mWide, Poly11b};
 
+#[path = "common/gf2m16.rs"]
+mod gf2m16;
+use gf2m16::Gf2m16Cfg;
 #[path = "common/seed.rs"]
 mod seed;
 
@@ -28,13 +31,7 @@ const MERSENNE_31: u64 = 2_147_483_647;
 type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with the Conway polynomial (`@/citation/Lubeck2024`).
-struct PleGf2m16Cfg;
-impl Gf2mWideConfig<1> for PleGf2m16Cfg {
-    const M: usize = 16;
-    const MODULUS: [u64; 1] = [0x002D];
-    const NAME: &'static str = "PleGf2m16Cfg";
-}
-type Gf2m16 = Gf2mWide<1, PleGf2m16Cfg>;
+type Gf2m16 = Gf2mWide<1, Gf2m16Cfg>;
 
 const SIZES: &[usize] = &[64, 256, 1024, 4096];
 
@@ -282,8 +279,8 @@ fn bench_gf2m16(c: &mut Criterion) {
         c,
         "Gf2m16",
         SIZES,
-        gf2m_wide_1_matrix_from_seed::<PleGf2m16Cfg>,
-        gf2m_wide_1_rank_deficient_from_seed::<PleGf2m16Cfg>,
+        gf2m_wide_1_matrix_from_seed::<Gf2m16Cfg>,
+        gf2m_wide_1_rank_deficient_from_seed::<Gf2m16Cfg>,
     );
 }
 

@@ -7,17 +7,8 @@
 //! skipped; the scalar lane is always present.
 
 use gf2_core::matrix::BitMatrix;
+use gf2_core::rng::splitmix64;
 use gf2_kernels_simd::transpose::{lane, Transpose64x64Fn, TransposeLane};
-
-/// SplitMix64 (`@/citation/Steele2014`), so a failing case is reproducible
-/// from its seed.
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
 
 /// A pseudorandom `rows × cols` matrix, one draw per matrix element in
 /// row-major order.

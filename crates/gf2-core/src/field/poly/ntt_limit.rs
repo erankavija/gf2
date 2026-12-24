@@ -134,15 +134,8 @@ fn raw<const P: u64>(p: &FieldPoly<Fp<P>>) -> Vec<u64> {
 
 /// Deterministic coefficients with nonzero constant and leading terms.
 fn coeffs<const P: u64>(len: usize, seed: u64) -> Vec<u64> {
-    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
-    let mut out: Vec<u64> = (0..len)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 33) % P
-        })
-        .collect();
+    let mut rng = crate::rng::Lcg::new(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut out: Vec<u64> = (0..len).map(|_| (rng.next_u64() >> 33) % P).collect();
     if let Some(first) = out.first_mut() {
         *first = (*first).max(1);
     }

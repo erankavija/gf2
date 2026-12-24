@@ -5,17 +5,8 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 fn random_invertible_matrix(n: usize, seed: u64) -> BitMatrix {
-    let mut rng = StdRng::seed_from_u64(seed);
-
-    for _ in 0..10 {
-        let mut m = BitMatrix::zeros(n, n);
-        for r in 0..n {
-            for c in 0..n {
-                if rng.gen_bool(0.5) {
-                    m.set(r, c, true);
-                }
-            }
-        }
+    for attempt in 0..10 {
+        let m = BitMatrix::random_seeded(n, n, seed.wrapping_add(attempt));
 
         if m.inv().is_some() {
             return m;

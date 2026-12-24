@@ -6,6 +6,7 @@
 
 #![cfg(feature = "test-support")]
 
+use gf2_core::rng::splitmix64;
 use std::panic::AssertUnwindSafe;
 
 use gf2_core::field::resources::ResourcePolicy;
@@ -40,14 +41,6 @@ impl Gf2mWideConfig<4> for Gf2m256Cfg {
 
 fn element_field(reduction_low: u8) -> Gf2mField {
     Gf2mField::new(8, 0x100 | u64::from(reduction_low))
-}
-
-fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
 }
 
 fn seeded_bytes(seed: u64, count: usize) -> Vec<u8> {

@@ -2259,7 +2259,8 @@ mod tests {
     use super::*;
     use crate::field::matrix::{fieldmatrix_new_count, gemm, reset_fieldmatrix_new_count};
     use crate::field::test_random_matrix::{
-        dense_random_fp_sparse, direct_rref_oracle_fp, random_fp, random_gf2m_wide_1,
+        dense_random_fp_sparse, direct_rref_oracle_fp, random_fp, random_fp_rank_deficient,
+        random_gf2m_wide_1,
     };
     use crate::field::ConstField;
     use crate::gf2m::wide::Gf2mWide;
@@ -3675,18 +3676,6 @@ mod tests {
             <Fp<MERSENNE_31> as FiniteField>::simd_ple_panel_lane(None),
             None
         );
-    }
-
-    /// An `m × n` matrix of rank at most `rank`, the product `F · G`.
-    fn random_fp_rank_deficient<const P: u64>(
-        m: usize,
-        n: usize,
-        rank: usize,
-        seed: u64,
-    ) -> FieldMatrix<Fp<P>> {
-        let f = random_fp::<P>(m, rank, seed);
-        let g = random_fp::<P>(rank, n, seed.wrapping_add(0x1234_5678));
-        gemm(&f, &g)
     }
 
     fn rank_deficient_sweep_fp<const P: u64>() {
@@ -5589,13 +5578,12 @@ mod tests {
         }
 
         fn dense(field: &Gf2mField, m: usize, n: usize) -> Matrix {
-            let mut state = 1u64;
+            let mut rng = crate::rng::Lcg::new(1);
             let mut a = FieldMatrix::new(m, n, field.zero());
             for i in 0..m {
                 for j in 0..n {
-                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
                     // Nonzero, so that every entry takes part in arithmetic.
-                    a.set(i, j, field.element((state >> 57) + 1));
+                    a.set(i, j, field.element((rng.next_u64() >> 57) + 1));
                 }
             }
             a

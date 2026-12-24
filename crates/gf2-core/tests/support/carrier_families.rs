@@ -20,11 +20,8 @@ include!("gf2m_word_configs.rs");
 pub(crate) const P62: u64 = 4_611_686_018_427_387_847;
 
 /// SplitMix64 step: the deterministic coordinate source of the suites.
-pub(crate) fn mix(state: u64) -> u64 {
-    let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
+pub(crate) fn mix(mut state: u64) -> u64 {
+    gf2_core::rng::splitmix64(&mut state)
 }
 
 /// A prime-field coordinate: `p - 1` for every seed divisible by 5, uniform

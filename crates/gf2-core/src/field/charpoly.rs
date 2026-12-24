@@ -2,7 +2,6 @@
 //! form of a square [`FieldMatrix`] over an arbitrary [`FiniteField`].
 //! Singular inputs are accepted.
 
-#[cfg(not(verify_lean))]
 use super::FlatPresentation;
 use crate::field::matrix::SchurProduct;
 use crate::field::matrix::{BasisReducer, ChainPolyArith, FieldMatrix, PackedMatvec};
@@ -13,6 +12,8 @@ use crate::field::resources::mixed_witness;
 use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::reference::Routes;
+#[cfg(not(verify_lean))]
+use crate::rng::splitmix64;
 use crate::tuning;
 
 #[cfg(all(feature = "simd", not(verify_lean)))]
@@ -859,17 +860,6 @@ fn keller_gehrig_charpoly<F: FiniteField>(
     None
 }
 
-/// SplitMix64 step. Keeps the seeded vector generators independent of
-/// the optional `rand` feature.
-#[inline]
-pub(crate) fn splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static KELLER_GEHRIG_ATTEMPTS: std::cell::Cell<usize> =
@@ -1324,7 +1314,11 @@ fn projection_terms<F: FiniteField>(
 
 /// Draws a Wiedemann projection vector of length `n` from `state`: each
 /// entry is zero or a small multiple of one, and the vector is non-zero.
-fn seeded_projection_vector<F: FiniteField>(state: &mut u64, n: usize, zero: &F) -> FieldVec<F> {
+pub(crate) fn seeded_projection_vector<F: FiniteField>(
+    state: &mut u64,
+    n: usize,
+    zero: &F,
+) -> FieldVec<F> {
     let one = zero.one_like();
     let mut v = FieldVec::<F>::zeros_from(n, zero);
     for i in 0..n {
@@ -3554,11 +3548,10 @@ mod tests {
             n in 2usize..=5,
             seed in any::<u64>(),
         ) {
-            let mut rng_seed = seed.wrapping_mul(0x9E3779B97F4A7C15);
+            let mut rng = crate::rng::Lcg::new(seed);
             let mut coeffs: Vec<Fp<MERSENNE_31>> = (0..n)
                 .map(|_| {
-                    rng_seed = rng_seed.wrapping_mul(2862933555777941757).wrapping_add(3037000493);
-                    Fp::<MERSENNE_31>::new(rng_seed % MERSENNE_31)
+                    Fp::<MERSENNE_31>::new(rng.next_u64() >> 33)
                 })
                 .collect();
             coeffs.push(Fp::<MERSENNE_31>::new(1));

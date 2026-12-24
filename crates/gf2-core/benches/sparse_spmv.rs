@@ -9,6 +9,9 @@ use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
 
+#[path = "common/gf2m16.rs"]
+mod gf2m16;
+use gf2m16::Gf2m16Cfg;
 #[path = "common/seed.rs"]
 mod seed;
 
@@ -25,34 +28,10 @@ const MERSENNE_31: u64 = 2_147_483_647;
 type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with `x^16 + x^5 + x^3 + x^2 + 1`.
-struct SpGf2m16Cfg;
-impl Gf2mWideConfig<1> for SpGf2m16Cfg {
-    const M: usize = 16;
-    const MODULUS: [u64; 1] = [0x002D];
-    const NAME: &'static str = "SpGf2m16Cfg";
-}
-type Gf2m16 = Gf2mWide<1, SpGf2m16Cfg>;
+type Gf2m16 = Gf2mWide<1, Gf2m16Cfg>;
 
 const SIZES: &[usize] = &[256, 1024, 4096];
 const DENSITIES: &[(f64, &str)] = &[(0.01, "0.01"), (0.05, "0.05")];
-
-fn random_sparse_fp<const P: u64>(
-    rows: usize,
-    cols: usize,
-    density: f64,
-    seed_val: u64,
-) -> SparseFieldMatrix<Fp<P>> {
-    fp_sparse_from_seed::<P>(rows, cols, density, seed_val)
-}
-
-fn random_sparse_gf2m_wide_1<C: Gf2mWideConfig<1>>(
-    rows: usize,
-    cols: usize,
-    density: f64,
-    seed_val: u64,
-) -> SparseFieldMatrix<Gf2mWide<1, C>> {
-    gf2m_wide_1_sparse_from_seed::<C>(rows, cols, density, seed_val)
-}
 
 fn fp_vec<const P: u64>(n: usize, seed_val: u64) -> FieldVec<Fp<P>> {
     fp_vec_from_seed::<P>(n, seed_val)
@@ -101,7 +80,7 @@ fn bench_fp_7(c: &mut Criterion) {
         "Fp_7",
         SIZES,
         DENSITIES,
-        random_sparse_fp::<PRIME_7>,
+        fp_sparse_from_seed::<PRIME_7>,
         fp_vec::<PRIME_7>,
     );
 }
@@ -112,7 +91,7 @@ fn bench_fp_251(c: &mut Criterion) {
         "Fp_251",
         SIZES,
         DENSITIES,
-        random_sparse_fp::<PRIME_251>,
+        fp_sparse_from_seed::<PRIME_251>,
         fp_vec::<PRIME_251>,
     );
 }
@@ -123,7 +102,7 @@ fn bench_fp_65521(c: &mut Criterion) {
         "Fp_65521",
         SIZES,
         DENSITIES,
-        random_sparse_fp::<PRIME_65521>,
+        fp_sparse_from_seed::<PRIME_65521>,
         fp_vec::<PRIME_65521>,
     );
 }
@@ -134,7 +113,7 @@ fn bench_fp_m31(c: &mut Criterion) {
         "Fp_M31",
         SIZES,
         DENSITIES,
-        random_sparse_fp::<MERSENNE_31>,
+        fp_sparse_from_seed::<MERSENNE_31>,
         fp_vec::<MERSENNE_31>,
     );
 }
@@ -145,7 +124,7 @@ fn bench_gf2m8(c: &mut Criterion) {
         "Gf2m8",
         SIZES,
         DENSITIES,
-        random_sparse_gf2m_wide_1::<Poly11b>,
+        gf2m_wide_1_sparse_from_seed::<Poly11b>,
         gf2m_vec::<Poly11b>,
     );
 }
@@ -156,8 +135,8 @@ fn bench_gf2m16(c: &mut Criterion) {
         "Gf2m16",
         SIZES,
         DENSITIES,
-        random_sparse_gf2m_wide_1::<SpGf2m16Cfg>,
-        gf2m_vec::<SpGf2m16Cfg>,
+        gf2m_wide_1_sparse_from_seed::<Gf2m16Cfg>,
+        gf2m_vec::<Gf2m16Cfg>,
     );
 }
 

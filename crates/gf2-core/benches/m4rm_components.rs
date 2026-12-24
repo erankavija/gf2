@@ -3,21 +3,8 @@ use gf2_core::matrix::BitMatrix;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-fn random_matrix(rows: usize, cols: usize, seed: u64) -> BitMatrix {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = BitMatrix::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen_bool(0.5) {
-                m.set(r, c, true);
-            }
-        }
-    }
-    m
-}
-
 fn bench_table_generation(c: &mut Criterion) {
-    let b = random_matrix(1024, 1024, 42);
+    let b = BitMatrix::random_seeded(1024, 1024, 42);
     let k_block = 8;
     let table_size = 1usize << k_block;
     let stride_words = 1024_usize.div_ceil(64);
@@ -37,7 +24,7 @@ fn bench_table_generation(c: &mut Criterion) {
 }
 
 fn bench_bit_extraction(c: &mut Criterion) {
-    let a = random_matrix(1024, 1024, 42);
+    let a = BitMatrix::random_seeded(1024, 1024, 42);
 
     c.bench_function("extract_bits_k8", |bench| {
         bench.iter(|| {
@@ -61,8 +48,8 @@ fn bench_m4rm_sizes(c: &mut Criterion) {
     let mut group = c.benchmark_group("m4rm_multiply");
 
     for size in [256, 512, 1024].iter() {
-        let a = random_matrix(*size, *size, 42);
-        let b = random_matrix(*size, *size, 43);
+        let a = BitMatrix::random_seeded(*size, *size, 42);
+        let b = BitMatrix::random_seeded(*size, *size, 43);
 
         group.bench_with_input(BenchmarkId::from_parameter(size), size, |bench, _| {
             bench.iter(|| {

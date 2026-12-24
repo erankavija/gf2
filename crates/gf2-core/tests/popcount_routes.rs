@@ -49,14 +49,12 @@ fn lengths() -> Vec<usize> {
     ]
 }
 
-/// Deterministic words, independent of the crate's own generators.
+/// Deterministic words.
 fn seeded(len: usize, seed: u64) -> Vec<u64> {
-    let mut state = seed;
+    let mut rng = gf2_core::rng::Lcg::new(seed);
     (0..len)
         .map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
+            let state = rng.next_u64();
             state ^ (state >> 31)
         })
         .collect()

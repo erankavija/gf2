@@ -1,6 +1,9 @@
 //! Benchmarks `gemm` on square and skinny-output rectangular shapes over prime
 //! and binary fields, with inputs derived from the shared bench seed.
 
+#[path = "common/gf2m16.rs"]
+mod gf2m16;
+use gf2m16::Gf2m16Cfg;
 #[path = "common/d37.rs"]
 mod d37;
 
@@ -16,7 +19,9 @@ use gf2_core::matrix::BitMatrix;
 #[path = "common/seed.rs"]
 mod seed;
 
-use seed::{derive_seed, fp_matrix_from_seed, gf2m_wide_1_matrix_from_seed, MASTER_SEED};
+use seed::{
+    derive_seed, fp_matrix_from_seed, gf2m_wide_1_matrix_from_seed, splitmix_bits, MASTER_SEED,
+};
 
 const PRIME_P62: u64 = 4_611_686_018_427_387_847;
 const PRIME_P48: u64 = 281_474_976_710_597;
@@ -25,13 +30,7 @@ const PRIME_P63: u64 = 9_223_372_036_854_775_783;
 type Gf2m8 = Gf2mWide<1, Poly11b>;
 
 /// GF(2^16) with the Conway polynomial `x^16 + x^5 + x^3 + x^2 + 1` (`@/citation/Lubeck2024`).
-struct GemmGf2m16Cfg;
-impl Gf2mWideConfig<1> for GemmGf2m16Cfg {
-    const M: usize = 16;
-    const MODULUS: [u64; 1] = [0x002D];
-    const NAME: &'static str = "GemmGf2m16Cfg";
-}
-type Gf2m16 = Gf2mWide<1, GemmGf2m16Cfg>;
+type Gf2m16 = Gf2mWide<1, Gf2m16Cfg>;
 
 // Order matters: a size's index is its `derive_seed` salt.
 const SQUARE_SIZES: &[usize] = &[64, 256, 1024, 4096];
@@ -285,14 +284,14 @@ fn bench_gemm_gf2m16(c: &mut Runner<'_>) {
         "Gf2m16",
         Carrier::Wide,
         SQUARE_SIZES,
-        gf2m_wide_1_matrix_from_seed::<GemmGf2m16Cfg>,
+        gf2m_wide_1_matrix_from_seed::<Gf2m16Cfg>,
     );
     bench_rect_product(
         c,
         "Gf2m16",
         Carrier::Wide,
         RECT_SHAPES,
-        gf2m_wide_1_matrix_from_seed::<GemmGf2m16Cfg>,
+        gf2m_wide_1_matrix_from_seed::<Gf2m16Cfg>,
         gemm,
     );
 }
@@ -307,16 +306,6 @@ impl<const DEGREE: usize, const LOW: u64> Gf2mWideConfig<1> for RectBinaryCfg<DE
 
 type Conway8 = RectBinaryCfg<8, 0x1d>;
 type Conway32 = RectBinaryCfg<32, 0x8299>;
-
-fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
-    let mut matrix = BitMatrix::zeros(rows, cols);
-    for row in 0..rows {
-        for col in 0..cols {
-            matrix.set(row, col, seed::splitmix64(&mut seed) & 1 != 0);
-        }
-    }
-    matrix
-}
 
 fn small_binary_extensions(
     mut visit: impl FnMut(&str, fn(&mut Runner<'_>, &str), fn(ProductListing)),
@@ -717,7 +706,7 @@ fn run(args: Vec<String>) -> ExitCode {
             );
             small_binary_extensions(|_, _, emit| emit(listing));
             emit_byte_extension::<Conway8>(listing);
-            emit_extension::<GemmGf2m16Cfg>(listing);
+            emit_extension::<Gf2m16Cfg>(listing);
             emit_extension::<Conway32>(listing);
         }
         _ => {

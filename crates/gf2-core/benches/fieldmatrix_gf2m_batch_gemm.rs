@@ -3,11 +3,9 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::test_random_matrix::random_gf2m_wide_1;
 use gf2_core::field::ConstField;
-use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
-use rand::{Rng, SeedableRng};
-
-type Gf2m8 = Gf2mWide<1, Poly11b>;
+use gf2_core::gf2m::{Gf2mWideConfig, Poly11b};
 
 struct Gf2m16Cfg;
 impl Gf2mWideConfig<1> for Gf2m16Cfg {
@@ -15,54 +13,12 @@ impl Gf2mWideConfig<1> for Gf2m16Cfg {
     const MODULUS: [u64; 1] = [0x100B];
     const NAME: &'static str = "bench-gf2m16";
 }
-type Gf2m16 = Gf2mWide<1, Gf2m16Cfg>;
 
 struct Gf2m32Cfg;
 impl Gf2mWideConfig<1> for Gf2m32Cfg {
     const M: usize = 32;
     const MODULUS: [u64; 1] = [0x0040_0007];
     const NAME: &'static str = "bench-gf2m32";
-}
-type Gf2m32 = Gf2mWide<1, Gf2m32Cfg>;
-
-trait FromRawU64 {
-    const MASK: u64;
-    fn from_raw_u64(value: u64) -> Self;
-}
-
-impl FromRawU64 for Gf2m8 {
-    const MASK: u64 = 0xFF;
-    fn from_raw_u64(value: u64) -> Self {
-        Self::from_u64(value)
-    }
-}
-
-impl FromRawU64 for Gf2m16 {
-    const MASK: u64 = 0xFFFF;
-    fn from_raw_u64(value: u64) -> Self {
-        Self::from_u64(value)
-    }
-}
-
-impl FromRawU64 for Gf2m32 {
-    const MASK: u64 = 0xFFFF_FFFF;
-    fn from_raw_u64(value: u64) -> Self {
-        Self::from_u64(value)
-    }
-}
-
-fn random_matrix<F>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<F>
-where
-    F: ConstField + FromRawU64,
-{
-    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<F>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            m.set(r, c, F::from_raw_u64(rng.gen::<u64>() & F::MASK));
-        }
-    }
-    m
 }
 
 fn scalar_gemm<F>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatrix<F>
@@ -83,10 +39,7 @@ where
     out
 }
 
-fn bench_field<F>(c: &mut Criterion, label: &str)
-where
-    F: ConstField + FromRawU64,
-{
+fn bench_field<C: Gf2mWideConfig<1>>(c: &mut Criterion, label: &str) {
     let mut group = c.benchmark_group(format!("fieldmatrix_gf2m_batch_gemm/{label}"));
     group.sample_size(10);
     group.measurement_time(std::time::Duration::from_secs(1));
@@ -98,8 +51,8 @@ where
         (128, 32, 128, "rect_k32"),
     ] {
         group.throughput(Throughput::Elements((m * k * n) as u64));
-        let a = random_matrix::<F>(m, k, 0x577B_9E7F ^ (m as u64) ^ ((k as u64) << 16));
-        let b = random_matrix::<F>(k, n, 0x06E9_42CC ^ (n as u64) ^ ((k as u64) << 16));
+        let a = random_gf2m_wide_1::<C>(m, k, 0x577B_9E7F ^ (m as u64) ^ ((k as u64) << 16));
+        let b = random_gf2m_wide_1::<C>(k, n, 0x06E9_42CC ^ (n as u64) ^ ((k as u64) << 16));
 
         group.bench_with_input(
             BenchmarkId::new("scalar_eager", shape),
@@ -116,15 +69,15 @@ where
 }
 
 fn bench_gf2m8(c: &mut Criterion) {
-    bench_field::<Gf2m8>(c, "gf2m8");
+    bench_field::<Poly11b>(c, "gf2m8");
 }
 
 fn bench_gf2m16(c: &mut Criterion) {
-    bench_field::<Gf2m16>(c, "gf2m16");
+    bench_field::<Gf2m16Cfg>(c, "gf2m16");
 }
 
 fn bench_gf2m32(c: &mut Criterion) {
-    bench_field::<Gf2m32>(c, "gf2m32");
+    bench_field::<Gf2m32Cfg>(c, "gf2m32");
 }
 
 criterion_group!(benches, bench_gf2m8, bench_gf2m16, bench_gf2m32);

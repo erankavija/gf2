@@ -136,25 +136,8 @@ fn production_m4rm_proptest_smalln_boundary_lengths_match_scalar() {
         .run(
             &(proptest::sample::select(boundary_ns.to_vec()), any::<u64>()),
             |(n, seed)| {
-                let mut state = seed | 1;
-                let mut next_bit = || {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    (state & 1) == 1
-                };
-                let mut lhs = BitMatrix::zeros(n, n);
-                let mut rhs = BitMatrix::zeros(n, n);
-                for r in 0..n {
-                    for c in 0..n {
-                        if next_bit() {
-                            lhs.set(r, c, true);
-                        }
-                        if next_bit() {
-                            rhs.set(r, c, true);
-                        }
-                    }
-                }
+                let lhs = BitMatrix::random_seeded(n, n, seed);
+                let rhs = BitMatrix::random_seeded(n, n, !seed);
                 let expected = scalar_matmul_reference(&lhs, &rhs);
                 prop_assert_eq!(&lhs * &rhs, expected, "n={}", n);
                 Ok(())

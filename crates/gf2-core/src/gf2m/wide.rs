@@ -2206,12 +2206,7 @@ mod tests {
         fn check<C: Gf2mWideConfig<2>>() {
             type F<T> = Gf2mWide<2, T>;
             let mut state = 0x8723_4456_0778_efacu64;
-            let mut next = || {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                state
-            };
+            let mut next = || crate::rng::splitmix64(&mut state);
             let mut empty = [F::<C>::one(); 2];
             assert!(F::<C>::try_simd_gemm_classical(
                 crate::reference::Routes::AUTOMATIC,

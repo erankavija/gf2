@@ -4,21 +4,10 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::matrix::{gemm, FieldMatrix};
+use gf2_core::field::test_random_matrix::random_fp;
 use gf2_core::gfp::Fp;
-use rand::{Rng, SeedableRng};
 
 const SIZES: &[usize] = &[64, 128];
-
-fn random_fp_matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<Fp<P>>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            m.set(r, c, Fp::<P>::new(rng.gen::<u64>() % P));
-        }
-    }
-    m
-}
 
 fn eager_scalar_gemm<const P: u64>(
     a: &FieldMatrix<Fp<P>>,
@@ -46,8 +35,8 @@ fn bench_prime<const P: u64>(c: &mut Criterion, label: &str) {
 
     for &n in SIZES {
         group.throughput(Throughput::Elements((n * n * n) as u64));
-        let a = random_fp_matrix::<P>(n, n, 0xE7AB_802D ^ n as u64);
-        let b = random_fp_matrix::<P>(n, n, 0x64C8_8AE4 ^ n as u64);
+        let a = random_fp::<P>(n, n, 0xE7AB_802D ^ n as u64);
+        let b = random_fp::<P>(n, n, 0x64C8_8AE4 ^ n as u64);
 
         group.bench_with_input(BenchmarkId::new("eager_scalar", n), &n, |bench, _| {
             bench.iter(|| {

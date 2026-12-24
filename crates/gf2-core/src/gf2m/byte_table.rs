@@ -914,11 +914,8 @@ mod tests {
     #[test]
     fn the_blocked_product_matches_the_schoolbook_sum_across_block_edges() {
         let key = 0x1d;
-        let mut state = 0x9e37_79b9u32;
-        let mut next = || {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (state >> 24) as u8
-        };
+        let mut rng = crate::rng::Lcg::new(0x9e37_79b9);
+        let mut next = || (rng.next_u64() >> 56) as u8;
         let blocking = |depth, width| {
             Gf256GemmBlocking::new(
                 NonZeroUsize::new(depth).unwrap(),

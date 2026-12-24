@@ -416,35 +416,13 @@ fn sub_mats<F: FiniteField>(a: &FieldMatrix<F>, b: &FieldMatrix<F>) -> FieldMatr
 mod tests {
     use super::*;
     use crate::field::matrix::gemm;
-    use crate::gf2m::{Gf2mWide, Poly11b};
+    use crate::gf2m::Poly11b;
     use crate::gfp::Fp;
+
+    use crate::field::test_random_matrix::{random_fp, random_gf2m_wide_1};
     use rand::{Rng, SeedableRng};
 
-    type WinoGf2m8 = Gf2mWide<1, Poly11b>;
-
     const TEST_THRESHOLD: usize = 128;
-
-    fn random_fp<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-        let mut m = FieldMatrix::<Fp<P>>::zeros(rows, cols);
-        for r in 0..rows {
-            for c in 0..cols {
-                m.set(r, c, Fp::<P>::new(rng.gen::<u64>() % P));
-            }
-        }
-        m
-    }
-
-    fn random_gf2m8(rows: usize, cols: usize, seed: u64) -> FieldMatrix<WinoGf2m8> {
-        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-        let mut m = FieldMatrix::<WinoGf2m8>::zeros(rows, cols);
-        for r in 0..rows {
-            for c in 0..cols {
-                m.set(r, c, WinoGf2m8::new([rng.gen::<u64>() & 0xFF]));
-            }
-        }
-        m
-    }
 
     #[test]
     fn runtime_policy_covers_all_winograd_quadrants() {
@@ -575,8 +553,8 @@ mod tests {
         let m = TEST_THRESHOLD + 1;
         let k = TEST_THRESHOLD + 3;
         let n = TEST_THRESHOLD + 5;
-        let a = random_gf2m8(m, k, 0x21);
-        let b = random_gf2m8(k, n, 0x22);
+        let a = random_gf2m_wide_1::<Poly11b>(m, k, 0x21);
+        let b = random_gf2m_wide_1::<Poly11b>(k, n, 0x22);
         let expected = gemm(&a, &b);
         let got = gemm_winograd_with_threshold(&a, &b, TEST_THRESHOLD);
         assert_eq!(got, expected, "gf2m8 all odd");

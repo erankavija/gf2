@@ -3,14 +3,17 @@
 //! from an extension of degree `k` with `P^k > n` onto base-field component
 //! sequences. The matrix and the recovered polynomial stay over the base field.
 
-use crate::field::charpoly::{berlekamp_massey, poly_annihilates_a_lasvegas, poly_lcm, splitmix64};
+use crate::field::charpoly::{
+    berlekamp_massey, poly_annihilates_a_lasvegas, poly_lcm, seeded_projection_vector,
+};
 use crate::field::matrix::FieldMatrix;
 use crate::field::poly::FieldPoly;
 use crate::field::resources::ResourceMarker;
-use crate::field::vec::FieldVec;
+use crate::field::vec::{dot_product_slices, FieldVec};
 use crate::field::FiniteField;
 use crate::gfp::Fp;
 use crate::reference::Routes;
+use crate::rng::splitmix64;
 
 // The embedded matrix has zero `α`-components, so
 // `embed(A) · (v_0 + v_1·u) = (A·v_0) + (A·v_1)·u`: an extension matvec is `k`
@@ -110,7 +113,7 @@ fn wiedemann_attempt_quadratic<F: FiniteField>(
     let one: F = zero.one_like();
 
     let u = gen_quad_random_vec::<F>(n, &zero, &one, seed);
-    let v_c0 = gen_base_random_vec::<F>(n, &zero, &one, seed.wrapping_add(0x100));
+    let v_c0 = seeded_projection_vector(&mut seed.wrapping_add(0x100), n, &zero);
 
     // One Krylov chain feeds both sequences; `cur` / `next` ping-pong to avoid
     // per-step allocation.
@@ -120,8 +123,8 @@ fn wiedemann_attempt_quadratic<F: FiniteField>(
     let mut cur = u;
     let mut next = QuadVec::<F>::zeros(n, &zero);
     for _ in 0..seq_len {
-        s0.push(dot_product_slices(&v_c0, &cur.c0, &zero));
-        s1.push(dot_product_slices(&v_c0, &cur.c1, &zero));
+        s0.push(dot_product_slices(v_c0.as_slice(), &cur.c0, &zero));
+        s1.push(dot_product_slices(v_c0.as_slice(), &cur.c1, &zero));
         pa.matvec_into(&cur.c0, &mut next.c0);
         pa.matvec_into(&cur.c1, &mut next.c1);
         std::mem::swap(&mut cur, &mut next);
@@ -154,7 +157,7 @@ fn wiedemann_attempt_cubic<F: FiniteField>(
     let one: F = zero.one_like();
 
     let u = gen_cubic_random_vec::<F>(n, &zero, &one, seed);
-    let v_c0 = gen_base_random_vec::<F>(n, &zero, &one, seed.wrapping_add(0x100));
+    let v_c0 = seeded_projection_vector(&mut seed.wrapping_add(0x100), n, &zero);
 
     let seq_len = 2 * n + 1;
     let mut s0: Vec<F> = Vec::with_capacity(seq_len);
@@ -163,9 +166,9 @@ fn wiedemann_attempt_cubic<F: FiniteField>(
     let mut cur = u;
     let mut next = CubicVec::<F>::zeros(n, &zero);
     for _ in 0..seq_len {
-        s0.push(dot_product_slices(&v_c0, &cur.c0, &zero));
-        s1.push(dot_product_slices(&v_c0, &cur.c1, &zero));
-        s2.push(dot_product_slices(&v_c0, &cur.c2, &zero));
+        s0.push(dot_product_slices(v_c0.as_slice(), &cur.c0, &zero));
+        s1.push(dot_product_slices(v_c0.as_slice(), &cur.c1, &zero));
+        s2.push(dot_product_slices(v_c0.as_slice(), &cur.c2, &zero));
         pa.matvec_into(&cur.c0, &mut next.c0);
         pa.matvec_into(&cur.c1, &mut next.c1);
         pa.matvec_into(&cur.c2, &mut next.c2);
@@ -189,35 +192,6 @@ fn wiedemann_attempt_cubic<F: FiniteField>(
         return None;
     }
     Some(candidate)
-}
-
-/// Seeded non-zero base-field vector.
-fn gen_base_random_vec<F: FiniteField>(n: usize, zero: &F, one: &F, seed: u64) -> Vec<F> {
-    let mut state = seed;
-    let mut v: Vec<F> = vec![zero.clone(); n];
-    for slot in v.iter_mut().take(n) {
-        let count = (splitmix64(&mut state) & 0x3F) as u32;
-        let mut acc = zero.clone();
-        for _ in 0..count {
-            acc += one.clone();
-        }
-        if (splitmix64(&mut state) & 1) == 1 {
-            *slot = acc;
-        }
-    }
-    if v.iter().all(|x| x.is_zero()) {
-        v[0] = one.clone();
-    }
-    v
-}
-
-fn dot_product_slices<F: FiniteField>(a: &[F], b: &[F], zero: &F) -> F {
-    debug_assert_eq!(a.len(), b.len());
-    let mut acc = zero.clone();
-    for i in 0..a.len() {
-        acc += a[i].clone() * b[i].clone();
-    }
-    acc
 }
 
 /// Image of the integer `count` in `F`.
@@ -339,12 +313,13 @@ fn run_attempts<F: FiniteField>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bench_seed::fp_matrix_from_seed;
     use crate::gfp::Fp;
 
     #[test]
     fn test_extension_wiedemann_engages_fp7_large_n() {
         let n = 128;
-        let a = make_random_fp::<7>(n, 0xC0FF_EE07);
+        let a = fp_matrix_from_seed::<7>(n, n, 0xC0FF_EE07);
         let mp =
             try_extension_wiedemann_fp::<7, _>(&a).expect("extension Wiedemann should succeed");
         let d = mp.degree().expect("non-zero polynomial");
@@ -363,7 +338,7 @@ mod tests {
     #[test]
     fn test_extension_wiedemann_engages_fp251_at_q_threshold() {
         let n = 251;
-        let a = make_random_fp::<251>(n, 0xC0FF_EEFB);
+        let a = fp_matrix_from_seed::<251>(n, n, 0xC0FF_EEFB);
         let mp =
             try_extension_wiedemann_fp::<251, _>(&a).expect("extension Wiedemann should succeed");
         let d = mp.degree().expect("non-zero polynomial");
@@ -380,7 +355,7 @@ mod tests {
     #[test]
     fn test_extension_wiedemann_below_gate_returns_none() {
         for n in [2usize, 3, 6] {
-            let a7 = make_random_fp::<7>(n, 0xAAAA);
+            let a7 = fp_matrix_from_seed::<7>(n, n, 0xAAAA);
             assert!(
                 try_extension_wiedemann_fp::<7, _>(&a7).is_none(),
                 "Fp<7> n={} should be below gate (n < q = 7)",
@@ -388,7 +363,7 @@ mod tests {
             );
         }
         for n in [2usize, 16, 64, 128, 250] {
-            let a251 = make_random_fp::<251>(n, 0xBBBB);
+            let a251 = fp_matrix_from_seed::<251>(n, n, 0xBBBB);
             assert!(
                 try_extension_wiedemann_fp::<251, _>(&a251).is_none(),
                 "Fp<251> n={} should be below gate (n < q = 251)",
@@ -401,7 +376,7 @@ mod tests {
     #[test]
     fn test_extension_wiedemann_engages_fp7_n64() {
         let n = 64;
-        let a = make_random_fp::<7>(n, 0xCAFEBABE);
+        let a = fp_matrix_from_seed::<7>(n, n, 0xCAFEBABE);
         let mp =
             try_extension_wiedemann_fp::<7, _>(&a).expect("Fp<7> n=64 must engage extension path");
         let d = mp.degree().expect("non-zero polynomial");
@@ -419,7 +394,7 @@ mod tests {
     #[test]
     fn test_extension_wiedemann_engages_fp7_n10_quadratic() {
         let n = 10;
-        let a = make_random_fp::<7>(n, 0xC0FFEE);
+        let a = fp_matrix_from_seed::<7>(n, n, 0xC0FFEE);
         let mp = try_extension_wiedemann_fp::<7, _>(&a)
             .expect("Fp<7> n=10 must engage extension quadratic path");
         let d = mp.degree().expect("non-zero polynomial");
@@ -473,7 +448,7 @@ mod tests {
     fn test_extension_random_cross_check_fp7() {
         for n in [2usize, 3, 5, 8, 16] {
             for seed in [1u64, 17, 42, 1000] {
-                let a = make_random_fp::<7>(n, seed);
+                let a = fp_matrix_from_seed::<7>(n, n, seed);
                 let dispatch_mp = a.minpoly();
                 if let Some(ext_mp) = run_quadratic(Routes::AUTOMATIC, &a) {
                     assert_returned_poly_is_consistent_divisor::<7>(
@@ -503,7 +478,7 @@ mod tests {
     fn test_extension_random_cross_check_fp251() {
         for n in [2usize, 3, 5, 8, 16] {
             for seed in [1u64, 17, 42, 1000] {
-                let a = make_random_fp::<251>(n, seed);
+                let a = fp_matrix_from_seed::<251>(n, n, seed);
                 let dispatch_mp = a.minpoly();
                 if let Some(ext_mp) = run_quadratic(Routes::AUTOMATIC, &a) {
                     assert_returned_poly_is_consistent_divisor::<251>(
@@ -560,7 +535,7 @@ mod tests {
     #[test]
     fn test_quadratic_projection_fp7_random() {
         let n = 16;
-        let a = make_random_fp::<7>(n, 0x1234_5678);
+        let a = fp_matrix_from_seed::<7>(n, n, 0x1234_5678);
         let mp = run_quadratic(Routes::AUTOMATIC, &a).expect("must engage at n=16");
         let dispatch_mp = a.minpoly();
         assert_eq!(mp, dispatch_mp);
@@ -576,7 +551,7 @@ mod tests {
     #[test]
     fn test_quadratic_projection_fp251_random() {
         let n = 16;
-        let a = make_random_fp::<251>(n, 0xDEAD_BEEF);
+        let a = fp_matrix_from_seed::<251>(n, n, 0xDEAD_BEEF);
         let mp = run_quadratic(Routes::AUTOMATIC, &a).expect("must engage at n=16");
         let dispatch_mp = a.minpoly();
         assert_eq!(mp, dispatch_mp);
@@ -626,23 +601,5 @@ mod tests {
             );
             assert_eq!(routes.on(&a).minpoly(), expected);
         }
-    }
-
-    fn make_random_fp<const P: u64>(n: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-        let mut state = seed;
-        let mut next = || {
-            let mut z = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            state = z;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        };
-        let mut a = FieldMatrix::<Fp<P>>::zeros(n, n);
-        for i in 0..n {
-            for j in 0..n {
-                a.set(i, j, Fp::<P>::new(next() % P));
-            }
-        }
-        a
     }
 }

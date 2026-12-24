@@ -6,6 +6,7 @@ use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use gf2_core::gf2m::barrett::BarrettReducerWide;
 use gf2_core::gf2m::wide::clmul_wide_slice_portable;
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig};
+use gf2_core::rng::splitmix64;
 
 /// GF(2^256), `@/citation/Seroussi1998` Table 1 row m = 256: `x^256 + x^10 + x^5 + x^2 + 1`.
 struct Gf2m256Config;
@@ -26,15 +27,8 @@ impl Gf2mWideConfig<9> for Gf2m571Config {
 }
 
 fn sample_operand<const N: usize>(seed: u64) -> [u64; N] {
-    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(1);
-    let mut out = [0u64; N];
-    for slot in &mut out {
-        s = s
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-            .wrapping_add(0xDEAD_BEEF);
-        *slot = s;
-    }
-    out
+    let mut state = seed;
+    std::array::from_fn(|_| splitmix64(&mut state))
 }
 
 fn sample_operand_m571(seed: u64) -> [u64; 9] {

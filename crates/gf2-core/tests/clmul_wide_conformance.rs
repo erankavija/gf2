@@ -10,22 +10,9 @@ use gf2_core::gf2m::wide::{
     last_clmul_wide_lane, PORTABLE_LANE,
 };
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, ScalarDispatch};
+use gf2_core::rng::splitmix64;
 
 const RANDOM_PAIRS: usize = 48;
-
-/// SplitMix64 (`@/citation/Steele2014`), the seeded generator the operand
-/// fixtures draw from.
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-}
 
 /// Independent oracle: the carry-less product of `a` and `b` as `2 * N` words,
 /// by shift-and-XOR over the set bits of `b` (bit `i` lives at
@@ -98,13 +85,13 @@ fn adversarial_pairs<const N: usize>() -> Vec<([u64; N], [u64; N])> {
 }
 
 fn random_pairs<const N: usize>(seed: u64) -> Vec<([u64; N], [u64; N])> {
-    let mut mixer = SplitMix64(seed);
+    let mut state = seed;
     (0..RANDOM_PAIRS)
         .map(|_| {
             let mut a = [0u64; N];
             let mut b = [0u64; N];
             for word in a.iter_mut().chain(b.iter_mut()) {
-                *word = mixer.next_u64();
+                *word = splitmix64(&mut state);
             }
             (a, b)
         })

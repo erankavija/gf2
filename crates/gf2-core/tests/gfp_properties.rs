@@ -207,13 +207,12 @@ mod specialized {
                         inputs.push((1u128 << shift) - 1);
                     }
                 }
-                let mut state = 0x9E37_79B9_7F4A_7C15u128 ^ N as u128;
+                let mut state = N as u64;
                 for _ in 0..256 {
-                    state = state
-                        .wrapping_mul(0x2360_ED05_1FC6_5DA4_4385_DF64_9FCC_F645)
-                        .wrapping_add(0x5851_F42D_4C95_7F2D);
-                    inputs.push(state);
-                    inputs.push(state >> (state as u32 % 128));
+                    let high = u128::from(gf2_core::rng::splitmix64(&mut state));
+                    let x = high << 64 | u128::from(gf2_core::rng::splitmix64(&mut state));
+                    inputs.push(x);
+                    inputs.push(x >> (x as u32 % 128));
                 }
                 for x in inputs {
                     assert_eq!(mersenne_reduce::<N>(x) as u128, x % P, "N={N} x={x}");
@@ -536,12 +535,10 @@ mod specialized {
             const M31: u64 = (1u64 << 31) - 1;
             let mut a = Vec::with_capacity(len);
             let mut b = Vec::with_capacity(len);
-            let mut state = seed | 1;
+            let mut rng = gf2_core::rng::Lcg::new(seed | 1);
             for _ in 0..len {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let x = (state >> 1) % M31;
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let y = (state >> 1) % M31;
+                let x = (rng.next_u64() >> 1) % M31;
+                let y = (rng.next_u64() >> 1) % M31;
                 a.push(x as u32);
                 b.push(y as u32);
             }
@@ -561,12 +558,10 @@ mod specialized {
             const M31: u64 = (1u64 << 31) - 1;
             let mut a = Vec::with_capacity(len);
             let mut b = Vec::with_capacity(len);
-            let mut state = seed | 1;
+            let mut rng = gf2_core::rng::Lcg::new(seed | 1);
             for _ in 0..len {
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let x = (state >> 1) % M31;
-                state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let y = (state >> 1) % M31;
+                let x = (rng.next_u64() >> 1) % M31;
+                let y = (rng.next_u64() >> 1) % M31;
                 a.push(x as u32);
                 b.push(y as u32);
             }

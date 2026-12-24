@@ -345,17 +345,6 @@ fn polar_transform_bitwise_reference(bv: &mut BitVec, n: usize) {
     }
 }
 
-fn seeded_bitvec(len: usize, mut state: u64) -> BitVec {
-    let mut bv = BitVec::zeros(len);
-    for i in 0..len {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        bv.set(i, state & 1 == 1);
-    }
-    bv
-}
-
 fn assert_matches_bitwise_reference(bv: &BitVec, n: usize) {
     let mut expected = bv.clone();
     polar_transform_bitwise_reference(&mut expected, n);
@@ -379,7 +368,7 @@ fn test_polar_transform_matches_bitwise_reference_across_word_boundaries() {
         for extra in [0usize, 1, 63, 64, 65] {
             let len = n + extra;
             let seed = 0x9E37_79B9_7F4A_7C15 ^ ((n as u64) << 8) ^ extra as u64;
-            assert_matches_bitwise_reference(&seeded_bitvec(len, seed), n);
+            assert_matches_bitwise_reference(&BitVec::random_seeded(len, seed), n);
         }
     }
 }
@@ -392,6 +381,6 @@ proptest! {
         seed in 1u64..,
     ) {
         let n = 1usize << log_n;
-        assert_matches_bitwise_reference(&seeded_bitvec(n + extra, seed), n);
+        assert_matches_bitwise_reference(&BitVec::random_seeded(n + extra, seed), n);
     }
 }

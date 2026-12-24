@@ -1331,16 +1331,11 @@ mod tests {
     #[test]
     fn bulk_bit_construction_matches_push_bit_at_the_word_boundaries() {
         const BYTES: [u8; 7] = [0, 1, 0xff, 0, 2, 0x80, 1];
-        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut rng = crate::rng::Lcg::new(0x9e37_79b9_7f4a_7c15);
         for len in [0usize, 1, 63, 64, 65, 127, 128, 129, 200] {
             // A seeded position-dependent pattern, so a misplaced bit shows.
             let bytes: Vec<u8> = (0..len)
-                .map(|_| {
-                    state = state
-                        .wrapping_mul(6_364_136_223_846_793_005)
-                        .wrapping_add(1_442_695_040_888_963_407);
-                    BYTES[(state >> 33) as usize % BYTES.len()]
-                })
+                .map(|_| BYTES[(rng.next_u64() >> 33) as usize % BYTES.len()])
                 .collect();
             let bools: Vec<bool> = bytes.iter().map(|&b| b != 0).collect();
             let mut expected = BitVec::new();
@@ -1960,12 +1955,7 @@ mod tests {
         // parity(a ^ b) == parity(a) ^ parity(b), checked at word-boundary
         // lengths against a bit-by-bit reference parity.
         let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut next = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
+        let mut next = || crate::rng::splitmix64(&mut state);
         for &len in &[0usize, 1, 63, 64, 65, 128, 130] {
             for _ in 0..8 {
                 let words = len.div_ceil(64);

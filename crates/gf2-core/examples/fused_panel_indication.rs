@@ -12,6 +12,7 @@ use gf2_core::field::panel_gemm::PanelThreshold;
 use gf2_core::field::ConstField;
 use gf2_core::gfp::Fp;
 use gf2_core::gfpn::{ConstQuotient, ConstQuotientConfig};
+use gf2_core::rng::splitmix64;
 
 const P62: u64 = 4_611_686_018_427_387_847;
 const M31: u64 = (1u64 << 31) - 1;
@@ -45,14 +46,6 @@ impl ConstQuotientConfig<2> for Mersenne31 {
     const MODULUS: [Fp<M31>; 2] = [Fp::new(1), Fp::new(0)];
 }
 
-fn next(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 fn matrix<const P: u64, C: ConstQuotientConfig<2, BaseField = Fp<P>>>(
     rows: usize,
     cols: usize,
@@ -64,7 +57,10 @@ fn matrix<const P: u64, C: ConstQuotientConfig<2, BaseField = Fp<P>>>(
             out.set(
                 r,
                 c,
-                ConstQuotient::new([Fp::new(next(state) % P), Fp::new(next(state) % P)]),
+                ConstQuotient::new([
+                    Fp::new(splitmix64(state) % P),
+                    Fp::new(splitmix64(state) % P),
+                ]),
             );
         }
     }

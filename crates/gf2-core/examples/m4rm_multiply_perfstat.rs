@@ -6,21 +6,6 @@
 
 use gf2_core::alg::m4rm::multiply;
 use gf2_core::matrix::BitMatrix;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
-
-fn random_matrix(rows: usize, cols: usize, seed: u64) -> BitMatrix {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = BitMatrix::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen_bool(0.5) {
-                m.set(r, c, true);
-            }
-        }
-    }
-    m
-}
 
 fn main() {
     let iters: usize = std::env::var("B3_PERFSTAT_ITERS")
@@ -40,8 +25,8 @@ fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(64);
 
-    let a = random_matrix(size, size, 0x19bc_3199_0000_0001);
-    let b = random_matrix(size, cols, 0x19bc_3199_0000_0002);
+    let a = BitMatrix::random_seeded(size, size, 0x19bc_3199_0000_0001);
+    let b = BitMatrix::random_seeded(size, cols, 0x19bc_3199_0000_0002);
 
     for _ in 0..warmup {
         let c = multiply(std::hint::black_box(&a), std::hint::black_box(&b));

@@ -10,19 +10,12 @@ use gf2_core::gf2m::wide::{
     clmul_slice, clmul_slice_overwrite, clmul_slice_overwrite_with, clmul_slice_with, clmul_wide,
     clmul_wide_slice, clmul_wide_slice_portable, clmul_wide_slice_with_choice, ClmulSplit,
 };
+use gf2_core::rng::splitmix64;
 use std::num::NonZeroUsize;
 
 fn words(n: usize, seed: u64) -> Vec<u64> {
     let mut state = seed;
-    (0..n)
-        .map(|_| {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            z ^ (z >> 31)
-        })
-        .collect()
+    (0..n).map(|_| splitmix64(&mut state)).collect()
 }
 
 /// The portable schoolbook over slices, one word product at a time.

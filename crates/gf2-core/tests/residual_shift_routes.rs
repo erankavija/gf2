@@ -9,6 +9,7 @@ use gf2_core::residual_shift::{
     last_residual_shift_route, reset_last_residual_shift_route, residual_shift_route,
     ResidualShiftRoute,
 };
+use gf2_core::rng::splitmix64;
 use gf2_core::BitVec;
 
 /// Which public method a case drives.
@@ -48,19 +49,11 @@ fn reference(direction: Direction, bits: &[bool], k: usize) -> Vec<bool> {
         .collect()
 }
 
-/// Deterministic SplitMix64 (`@/citation/Steele2014`) fill, so a failure
+/// Deterministic SplitMix64 fill, so a failure
 /// names a reproducible case.
 fn splitmix_bits(len: usize, seed: u64) -> Vec<bool> {
     let mut state = seed;
-    (0..len)
-        .map(|_| {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut z = state;
-            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            (z ^ (z >> 31)) & 1 == 1
-        })
-        .collect()
+    (0..len).map(|_| splitmix64(&mut state) & 1 == 1).collect()
 }
 
 /// The patterns every length is tested under, with the label a failure reports.

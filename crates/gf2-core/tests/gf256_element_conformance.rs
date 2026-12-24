@@ -10,13 +10,11 @@ use gf2_core::field::axiom_tests::test_const_field_axioms;
 use gf2_core::field::matrix::{gemm, FieldMatrix};
 use gf2_core::field::FieldVec;
 use gf2_core::gf2m::{Gf256, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d};
+use gf2_core::rng::Lcg;
 use proptest::prelude::*;
 
-fn lcg(state: &mut u64) -> u8 {
-    *state = state
-        .wrapping_mul(6_364_136_223_846_793_005)
-        .wrapping_add(1_442_695_040_888_963_407);
-    (*state >> 56) as u8
+fn byte(rng: &mut Lcg) -> u8 {
+    (rng.next_u64() >> 56) as u8
 }
 
 fn narrow<Cfg: Gf2mWideConfig<1>>(bytes: &[u8]) -> FieldVec<Gf256<Cfg>> {
@@ -95,11 +93,11 @@ fn byte_arithmetic_matches_the_runtime_field_of_each_modulus() {
 }
 
 fn vector_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64) {
-    let mut state = seed;
+    let mut rng = Lcg::new(seed);
     for len in LENGTHS {
-        let c = lcg(&mut state);
-        let x: Vec<u8> = (0..len).map(|_| lcg(&mut state)).collect();
-        let y: Vec<u8> = (0..len).map(|_| lcg(&mut state)).collect();
+        let c = byte(&mut rng);
+        let x: Vec<u8> = (0..len).map(|_| byte(&mut rng)).collect();
+        let y: Vec<u8> = (0..len).map(|_| byte(&mut rng)).collect();
 
         let mut narrow_y = narrow::<Cfg>(&y);
         narrow_y.axpy(&Gf256::new(c), &narrow::<Cfg>(&x));
@@ -131,7 +129,7 @@ fn vector_operations_match_the_wide_representation_and_the_byte_api() {
 }
 
 fn matrix_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64) {
-    let mut state = seed;
+    let mut rng = Lcg::new(seed);
     for (m, k, n) in [
         (1, 1, 1),
         (3, 7, 31),
@@ -139,9 +137,9 @@ fn matrix_operations_agree<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64)
         (4, 257, 3),
         (9, 70, 1030),
     ] {
-        let a: Vec<u8> = (0..m * k).map(|_| lcg(&mut state)).collect();
-        let b: Vec<u8> = (0..k * n).map(|_| lcg(&mut state)).collect();
-        let x: Vec<u8> = (0..k).map(|_| lcg(&mut state)).collect();
+        let a: Vec<u8> = (0..m * k).map(|_| byte(&mut rng)).collect();
+        let b: Vec<u8> = (0..k * n).map(|_| byte(&mut rng)).collect();
+        let x: Vec<u8> = (0..k).map(|_| byte(&mut rng)).collect();
 
         let narrow_a = matrix(m, k, narrow::<Cfg>(&a).into_iter().collect());
         let narrow_b = matrix(k, n, narrow::<Cfg>(&b).into_iter().collect());
@@ -274,12 +272,12 @@ fn the_byte_views_alias_the_caller_storage() {
 /// A caller's byte buffer becomes `FieldVec` and `FieldMatrix` storage and
 /// comes back in the same allocation, with the results of the byte API.
 fn byte_storage_runs_the_element_api<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, seed: u64) {
-    let mut state = seed;
+    let mut rng = Lcg::new(seed);
     for len in [0, 1, 63, 64, 65, 4097] {
-        let c = lcg(&mut state);
-        let x: Vec<u8> = (0..len).map(|_| lcg(&mut state)).collect();
+        let c = byte(&mut rng);
+        let x: Vec<u8> = (0..len).map(|_| byte(&mut rng)).collect();
         let mut y: Vec<u8> = Vec::with_capacity(len + 3);
-        y.extend((0..len).map(|_| lcg(&mut state)));
+        y.extend((0..len).map(|_| byte(&mut rng)));
         let (address, capacity) = (y.as_ptr(), y.capacity());
         let mut expected = y.clone();
         field.gf256_axpy(c, &x, &mut expected);
@@ -292,8 +290,8 @@ fn byte_storage_runs_the_element_api<Cfg: Gf2mWideConfig<1>>(field: &Gf2mField, 
     }
 
     let (m, k, n) = (5, 33, 65);
-    let a: Vec<u8> = (0..m * k).map(|_| lcg(&mut state)).collect();
-    let b: Vec<u8> = (0..k * n).map(|_| lcg(&mut state)).collect();
+    let a: Vec<u8> = (0..m * k).map(|_| byte(&mut rng)).collect();
+    let b: Vec<u8> = (0..k * n).map(|_| byte(&mut rng)).collect();
     let mut expected = vec![0u8; m * n];
     field.gf256_gemm(m, k, n, &a, &b, &mut expected);
     let a_address = a.as_ptr();

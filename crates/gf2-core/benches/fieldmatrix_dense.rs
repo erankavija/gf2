@@ -38,6 +38,8 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 
+#[path = "common/seed.rs"]
+mod seed;
 use gf2_core::bench_seed::{
     fp_matrix_from_seed, fp_vec_from_seed, gf2m_wide_1_matrix_from_seed, gf2m_wide_1_vec_from_seed,
 };
@@ -61,6 +63,7 @@ use gf2_core::tuning::{
     self, CompiledProfileProvenance, CoreSelectors, CoreTuning, GemmSelectors, PreparedEnvelope,
     ProfileError, ProfileId,
 };
+use seed::splitmix_bits;
 
 const RHS_SALT: u64 = 0xDEADBEEFCAFEBABE;
 /// The native drivers draw the second product operand from this seed salt.
@@ -481,16 +484,6 @@ fn install_per_cell_axpy([m, k, n]: [usize; 3]) {
             .unwrap();
     tuning::install(prepared).expect("no tuning is resolved before the operands");
     assert_eq!(gemm_axpy_route(m, k, n), GemmAxpyRoute::PerCell);
-}
-
-fn splitmix_bits(rows: usize, cols: usize, mut seed: u64) -> BitMatrix {
-    let mut matrix = BitMatrix::zeros(rows, cols);
-    for row in 0..rows {
-        for col in 0..cols {
-            matrix.set(row, col, splitmix64(&mut seed) & 1 != 0);
-        }
-    }
-    matrix
 }
 
 /// Runs `Cell::repeated` with the operation written into the timing loop.

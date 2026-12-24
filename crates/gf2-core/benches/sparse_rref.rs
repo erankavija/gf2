@@ -2,13 +2,11 @@
 //! `Fp<7>`, `Fp<65521>`, GF(2^8) and GF(2^32).
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use gf2_core::field::matrix::FieldMatrix;
+use gf2_core::bench_seed::{fp_sparse_from_seed, gf2m_wide_1_sparse_from_seed};
 use gf2_core::field::sparse_matrix::SparseFieldMatrix;
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{Gf2mWide, Gf2mWideConfig, Poly11b};
 use gf2_core::gfp::Fp;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
 
 type Gf2m8 = Gf2mWide<1, Poly11b>;
 
@@ -29,63 +27,6 @@ fn cells() -> Vec<(usize, f64, &'static str)> {
     let d1 = 1.0 / (n1 as f64);
     let d2 = (n2 as f64).log2() / (n2 as f64);
     vec![(n1, d1, "n1024_d1_over_n"), (n2, d2, "n4096_dlogn_over_n")]
-}
-
-fn random_sparse_fp<const P: u64>(
-    rows: usize,
-    cols: usize,
-    density: f64,
-    seed: u64,
-) -> SparseFieldMatrix<Fp<P>> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<Fp<P>>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen::<f64>() < density {
-                let v = (rng.gen::<u64>() % (P - 1)) + 1;
-                m.set(r, c, Fp::<P>::new(v));
-            }
-        }
-    }
-    SparseFieldMatrix::from_dense(&m)
-}
-
-fn random_sparse_gf2m8(
-    rows: usize,
-    cols: usize,
-    density: f64,
-    seed: u64,
-) -> SparseFieldMatrix<Gf2m8> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<Gf2m8>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen::<f64>() < density {
-                let w = (rng.gen::<u64>() & 0xFF).max(1);
-                m.set(r, c, Gf2m8::new([w]));
-            }
-        }
-    }
-    SparseFieldMatrix::from_dense(&m)
-}
-
-fn random_sparse_gf2m32(
-    rows: usize,
-    cols: usize,
-    density: f64,
-    seed: u64,
-) -> SparseFieldMatrix<Gf2m32> {
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut m = FieldMatrix::<Gf2m32>::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            if rng.gen::<f64>() < density {
-                let w = (rng.gen::<u64>() & 0xFFFF_FFFF).max(1);
-                m.set(r, c, Gf2m32::new([w]));
-            }
-        }
-    }
-    SparseFieldMatrix::from_dense(&m)
 }
 
 fn bench_with_label<F, Build>(c: &mut Criterion, label: &str, build: Build)
@@ -110,19 +51,23 @@ where
 }
 
 fn bench_fp7(c: &mut Criterion) {
-    bench_with_label::<Fp<7>, _>(c, "Fp_7", random_sparse_fp::<7>);
+    bench_with_label::<Fp<7>, _>(c, "Fp_7", fp_sparse_from_seed::<7>);
 }
 
 fn bench_fp65521(c: &mut Criterion) {
-    bench_with_label::<Fp<65521>, _>(c, "Fp_65521", random_sparse_fp::<65521>);
+    bench_with_label::<Fp<65521>, _>(c, "Fp_65521", fp_sparse_from_seed::<65521>);
 }
 
 fn bench_gf2m8(c: &mut Criterion) {
-    bench_with_label::<Gf2m8, _>(c, "Gf2m_u8_AES", random_sparse_gf2m8);
+    bench_with_label::<Gf2m8, _>(c, "Gf2m_u8_AES", gf2m_wide_1_sparse_from_seed::<Poly11b>);
 }
 
 fn bench_gf2m32(c: &mut Criterion) {
-    bench_with_label::<Gf2m32, _>(c, "Gf2m_u32_Conway", random_sparse_gf2m32);
+    bench_with_label::<Gf2m32, _>(
+        c,
+        "Gf2m_u32_Conway",
+        gf2m_wide_1_sparse_from_seed::<RrefGf2m32Cfg>,
+    );
 }
 
 criterion_group!(benches, bench_fp7, bench_fp65521, bench_gf2m8, bench_gf2m32);

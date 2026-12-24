@@ -5498,13 +5498,10 @@ mod tests {
                 proptest::prop_assert!(!used);
                 return Ok(());
             }
-            let mut s = seed;
+            let mut rng = crate::rng::Lcg::new(seed);
             let mut draw = |len: usize| -> Vec<Fp<251>> {
                 (0..len)
-                    .map(|_| {
-                        s = s.wrapping_mul(2_654_435_761).wrapping_add(0x9E37_79B9);
-                        Fp::<251>::new(s)
-                    })
+                    .map(|_| Fp::<251>::new(rng.next_u64() >> 32))
                     .collect()
             };
             let a = draw(m * k);
@@ -5557,13 +5554,10 @@ mod tests {
             const BOUNDARY_LENS: &[usize] = &[0, 1, 15, 16, 17, 63, 64, 65];
             let m = BOUNDARY_LENS[m_idx];
             let k = BOUNDARY_LENS[k_idx];
-            let mut s = seed;
+            let mut rng = crate::rng::Lcg::new(seed);
             let mut draw = |len: usize| -> Vec<Fp<251>> {
                 (0..len)
-                    .map(|_| {
-                        s = s.wrapping_mul(2_654_435_761).wrapping_add(0x9E37_79B9);
-                        Fp::<251>::new(s)
-                    })
+                    .map(|_| Fp::<251>::new(rng.next_u64() >> 32))
                     .collect()
             };
             let a = draw(m * k);

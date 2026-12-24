@@ -401,11 +401,9 @@ mod tests {
                     const M: usize = $m;
                     const MODULUS: [u64; $n] = $modulus;
                 }
-                let mut state = 0x9E37_79B9_7F4A_7C15u64 ^ ($m as u64);
+                let mut rng = gf2_core::rng::Lcg::new(0x9E37_79B9_7F4A_7C15u64 ^ ($m as u64));
                 let mut word = || {
-                    state = state
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
+                    let state = rng.next_u64();
                     state ^ (state >> 29)
                 };
                 let mut operands = vec![

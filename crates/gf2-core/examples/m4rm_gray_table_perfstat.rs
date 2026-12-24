@@ -4,29 +4,13 @@
 use gf2_core::alg::m4rm::build_gray_table_flat;
 use gf2_core::matrix::BitMatrix;
 
-fn random_matrix(rows: usize, cols: usize, seed: u64) -> BitMatrix {
-    let mut state = seed | 1;
-    let mut m = BitMatrix::zeros(rows, cols);
-    for r in 0..rows {
-        for c in 0..cols {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            if state & 1 == 1 {
-                m.set(r, c, true);
-            }
-        }
-    }
-    m
-}
-
 fn main() {
     let iters: usize = std::env::var("B2_PERFSTAT_ITERS")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(200_000);
 
-    let b = random_matrix(1024, 1024, 0x9E37_79B9_7F4A_7C15);
+    let b = BitMatrix::random_seeded(1024, 1024, 0x9E37_79B9_7F4A_7C15);
     let k_block: usize = 8;
     let n: usize = 1024;
     let stride_words = n.div_ceil(64);

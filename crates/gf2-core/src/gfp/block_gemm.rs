@@ -594,14 +594,11 @@ mod tests {
     const SHAPES: [usize; 5] = [0, 1, 63, 64, 65];
 
     fn matrix<const P: u64>(rows: usize, cols: usize, seed: u64) -> FieldMatrix<Fp<P>> {
-        let mut state = seed;
+        let mut rng = crate::rng::Lcg::new(seed);
         let mut out = FieldMatrix::new(rows, cols, Fp::<P>::zero());
         for i in 0..rows {
             for j in 0..cols {
-                state = state
-                    .wrapping_mul(6_364_136_223_846_793_005)
-                    .wrapping_add(1_442_695_040_888_963_407);
-                out.set(i, j, Fp::new(state));
+                out.set(i, j, Fp::new(rng.next_u64()));
             }
         }
         out
