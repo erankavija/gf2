@@ -19,7 +19,8 @@ use gf2_core::field::triangular::{
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gfp::Fp;
-use gf2_core::tuning;
+use gf2_core::reference::{Routes, TriangularLeaf, TriangularPanel};
+use std::num::NonZeroUsize;
 
 fn fixture(n: usize) -> FieldMatrix<Fp<251>> {
     let mut matrix = FieldMatrix::zeros(n, n);
@@ -32,12 +33,6 @@ fn fixture(n: usize) -> FieldMatrix<Fp<251>> {
 }
 
 support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
-    let profile = support::prepared_core_json(
-        r#"{"triangular":{"trsm_blocked_min_dim":0,"trsm_panel_rows":8,"base_case_max_dim":2}}"#,
-    )
-    .expect("blocked solve profile is valid");
-    tuning::install(profile).expect("fresh process has no installed profile");
-
     let a = FieldMatrix::<Fp<251>>::identity(17);
     let b = fixture(17);
 
@@ -46,7 +41,12 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
     reset_last_effective_trsm_panel_rows();
     reset_max_effective_panel_dispatch_cols();
     reset_last_effective_ple_base_route();
-    let (recorded, observation) = observe_gemm(|| a.solve_batch(&b));
+    let leaf = NonZeroUsize::new(2).unwrap();
+    let panel = NonZeroUsize::new(8).unwrap();
+    let forced = Routes::AUTOMATIC
+        .with_triangular_leaf(TriangularLeaf::MaxDim(leaf))
+        .with_triangular_panel(TriangularPanel::Rows(panel));
+    let (recorded, observation) = observe_gemm(|| forced.on(&a).solve_batch(&b));
     let recorded = recorded.expect("identity coefficient matrix is invertible");
 
     assert_eq!(
@@ -59,13 +59,11 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
         Some((1, PleBaseRoute::BlockRecursive)),
         "the recorded solve must publish its PLE preparation's top-level base route"
     );
-    if <Fp<251> as FiniteField>::gemm_capability(gf2_core::reference::Routes::AUTOMATIC, 0, 0, 0)
-        .classical
-    {
+    if <Fp<251> as FiniteField>::gemm_capability(Routes::AUTOMATIC, 0, 0, 0).classical {
         assert_eq!(
             last_effective_trsm_panel_rows(),
             Some(8),
-            "the capable recorded solve must publish the installed blocked panel width"
+            "the capable recorded solve must publish the forced panel rows"
         );
     } else {
         assert_eq!(
@@ -105,7 +103,7 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
     reset_last_effective_trsm_panel_rows();
     reset_max_effective_panel_dispatch_cols();
     reset_last_effective_ple_base_route();
-    let (quiet, observation) = observe_gemm(|| a.solve_batch_quiet_for_test(&b));
+    let (quiet, observation) = observe_gemm(|| forced.on(&a).solve_batch_quiet_for_test(&b));
     let quiet = quiet.expect("quiet specialization preserves invertibility");
 
     assert_eq!(quiet, recorded);
@@ -117,7 +115,7 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
     assert_eq!(last_effective_ple_base_route(), None);
 
     reset_last_effective_ple_base_route();
-    let recorded_ple = b.clone().ple();
+    let recorded_ple = forced.on(&b).ple();
     let rank = recorded_ple.rank();
     assert_eq!(
         last_effective_ple_base_route(),
@@ -127,7 +125,7 @@ support::fresh_tuning_test!(quiet_solve_matches_recorded_blocked_solve, {
     reset_last_gemm_axpy_dispatch_route();
     reset_last_effective_triangular_route();
     reset_max_effective_panel_dispatch_cols();
-    let (quiet_ple, observation) = observe_gemm(|| b.ple_quiet_for_test());
+    let (quiet_ple, observation) = observe_gemm(|| forced.on(&b).ple_quiet_for_test());
     assert_eq!(quiet_ple.rank(), rank);
     assert_eq!(quiet_ple.into_factors(), recorded_ple.into_factors());
     assert_eq!(last_effective_ple_base_route(), None);

@@ -1,13 +1,13 @@
 //! Block-recursive triangular primitives over matrix views: `trsm`, `trmm`,
 //! `trtri` and `trtrm` (`@/citation/DumasPernet2012` §2.1, alg. 2.1–2.4),
 //! each operating in place as a reduction to the GEMM kernels of
-//! [`crate::field::matrix`]. A dimension at or below the active
-//! `triangular.base_case_max_dim()` takes the field's triangular-leaf hook,
-//! or a direct loop where the field declines. Quartic binary byte solves
-//! size the default leaf from the private caches and byte kernel width. Over a
-//! runtime binary field, operands within the private cache take a direct loop of
-//! word sums at every dimension, and byte operands with enough columns run on one
-//! packed copy. An installed base size overrides these defaults. The blocked solves
+//! [`crate::field::matrix`]. A small dimension takes the field's
+//! triangular-leaf hook, or a direct loop where the field declines. Quartic
+//! binary byte solves size the leaf from the private caches and byte kernel
+//! width. Over a runtime binary field, operands within the private cache take a
+//! direct loop of word sums at every dimension, and byte operands with enough
+//! columns run on one packed copy. A forced [`TriangularLeaf`] overrides the
+//! leaf of each. The blocked solves
 //! [`trsm_upper_blocked`] and [`trsm_lower_blocked`] follow
 //! `@/citation/Higham2002` §14.1.
 //!
@@ -29,11 +29,18 @@ use crate::field::resources::{
 use crate::field::vec::scale_slice;
 use crate::field::FiniteField;
 use crate::matrix_like::MatrixLike;
-use crate::reference::Routes;
+use crate::reference::{Routes, TriangularLeaf, TriangularPanel};
 use crate::tuning;
 
-/// Conservative default for the triangular profile's
-/// `trsm_blocked_min_dim` and `trsm_panel_rows` fields.
+/// Rows per panel of a blocked triangular solve. The same extent groups the
+/// identity columns of an inverse and the multiplier rows that binary64
+/// elimination packs together.
+///
+/// This is a measured value (@/issue/8c868cbf). For example, runs on fraktaali
+/// over GF(251) favour 64 rows over 128 at order 129 and 128 rows at orders 193
+/// and 257, but over GF(2^31 - 1) with four workers 128 rows took 1.12 to 1.14
+/// times the time at order 256. With heap trimming off they took 0.99 times.
+/// [`TriangularPanel`] forces another value for one call.
 pub const TRSM_BLOCKED_PANEL_SIZE: usize = 64;
 
 /// The selected arm of the triangular-solve dispatcher.
@@ -47,17 +54,25 @@ pub enum TrsmRoute {
 
 /// Reports the triangular-solve arm for a matrix of dimension `n`.
 ///
-/// The comparison uses the active `triangular.trsm_blocked_min_dim()` profile
-/// field. Dimensions below it take the recursive path; dimensions at or above
-/// it take the blocked path. The conservative default for that field is
-/// [`TRSM_BLOCKED_PANEL_SIZE`].
+/// Dimensions from [`TRSM_BLOCKED_PANEL_SIZE`] on take the blocked path. The
+/// panel alone sets this bound: a triangle that fits in one panel leaves
+/// nothing to block, and its panel is solved recursively. [`TriangularPanel`]
+/// moves the bound together with the panel.
 #[must_use]
 pub fn trsm_route(n: usize) -> TrsmRoute {
-    trsm_route_resolved(tuning::active().triangular().trsm_blocked_min_dim(), n)
+    trsm_route_resolved(TRSM_BLOCKED_PANEL_SIZE, n)
 }
 
-pub(crate) fn trsm_route_resolved(trsm_blocked_min_dim: usize, n: usize) -> TrsmRoute {
-    if n >= trsm_blocked_min_dim {
+/// The panel rows of a dense solve under `choice`.
+pub(super) fn panel_rows(choice: Routes) -> usize {
+    match choice.triangular_panel {
+        TriangularPanel::Automatic => TRSM_BLOCKED_PANEL_SIZE,
+        TriangularPanel::Rows(rows) => rows.get(),
+    }
+}
+
+pub(super) fn trsm_route_resolved(panel_rows: usize, n: usize) -> TrsmRoute {
+    if n >= panel_rows {
         TrsmRoute::Blocked
     } else {
         TrsmRoute::Recursive
@@ -96,18 +111,22 @@ pub fn reset_last_effective_trsm_panel_rows() {
 /// Returns the panel width the calling thread's last blocked TRSM observed at
 /// its callee entry.
 ///
-/// Route tests use it to verify that `triangular.trsm_panel_rows()` reaches
-/// the blocked callees, which an equal result does not show.
+/// Route tests use it to verify that the selected panel reaches the blocked
+/// callees, which an equal result does not show.
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_effective_trsm_panel_rows() -> Option<usize> {
     LAST_EFFECTIVE_TRSM_PANEL_ROWS.get()
 }
 
-/// Conservative default for `triangular.base_case_max_dim()`: the largest
-/// triangular dimension handled by a direct loop rather than another
-/// recursive split.
-pub(crate) const TRI_BASE_MAX_DIM_DEFAULT: usize = 8;
+/// The largest triangular dimension handled by a direct loop rather than
+/// another recursive split.
+///
+/// This is a measured value (@/issue/8c868cbf). For example, on fraktaali the
+/// largest leaf whose half update stays below the whole-GEMM volume took 1.2
+/// to 2.2 times the time, and the best leaf depends on the field.
+/// [`TriangularLeaf`] forces another value for one call.
+pub(crate) const TRI_BASE_MAX_DIM: usize = 8;
 
 /// The selected arm of a triangular primitive's base-case dispatcher.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -120,28 +139,32 @@ pub enum TriangularRoute {
 
 /// Reports the triangular base-case arm for dimension `m`.
 ///
-/// The comparison uses the active `triangular.base_case_max_dim()` profile
-/// field. Dimensions at or below it take the direct base case; larger
-/// dimensions recurse. The conservative default is
-/// `TRI_BASE_MAX_DIM_DEFAULT`. Quartic binary solves with a byte kernel resolve
-/// their default leaf from the matrix shape and host caches at the solve entry.
-/// Over a runtime binary field of one-word elements, a solve or product is
-/// direct at every dimension with one right-hand side, and with several while
-/// both operands fit the private cache and no byte kernel applies. An installed
-/// profile that sets the field restores the comparison.
+/// Small dimensions take the direct base case; larger dimensions recurse.
+/// Quartic binary solves with a byte kernel resolve their leaf from the matrix
+/// shape and host caches at the solve entry. Over a runtime binary field of
+/// one-word elements, a solve or product is direct at every dimension with one
+/// right-hand side, and with several while both operands fit the private cache
+/// and no byte kernel applies.
 #[must_use]
 pub fn triangular_route(m: usize) -> TriangularRoute {
-    triangular_route_resolved(tuning::active().triangular().base_case_max_dim(), m)
+    triangular_route_resolved(TRI_BASE_MAX_DIM, m)
 }
 
-fn trsm_base_max_dim<F: FiniteField>(a: &MatView<'_, F>, cols: usize) -> usize {
-    let section = tuning::active();
-    let base = section.triangular().base_case_max_dim();
+/// The leaf of an operation without a wider automatic one.
+pub(super) fn leaf_max_dim(choice: Routes) -> usize {
+    match choice.triangular_leaf {
+        TriangularLeaf::Automatic => TRI_BASE_MAX_DIM,
+        TriangularLeaf::MaxDim(dim) => dim.get(),
+    }
+}
+
+fn trsm_base_max_dim<F: FiniteField>(choice: Routes, a: &MatView<'_, F>, cols: usize) -> usize {
+    let base = leaf_max_dim(choice);
     if F::simd_ple_panel_lane(None) == Some(super::PlePanelLane::Byte)
         && F::cardinality_log2_hint() == Some(4)
         && a.rows() != 0
         && a.row_slice(0)[0].extension_degree() == 4
-        && !section.has_triangular_base_override()
+        && choice.triangular_leaf == TriangularLeaf::Automatic
     {
         // Keep the triangle's wide coefficients in L1 and the packed RHS in L2.
         let caches = tuning::host_caches();
@@ -343,7 +366,12 @@ impl<'a, F: FiniteField> StoredEntries<'a, F> for (Part, &'a MatView<'_, F>) {
 /// Solves `a · x = b` for one entry on the handle of `a`, which settles both
 /// field and policy.
 #[inline]
-fn try_solve_cell<F: FiniteField>(op: &str, a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) -> bool {
+fn try_solve_cell<F: FiniteField>(
+    choice: Routes,
+    op: &str,
+    a: &MatView<'_, F>,
+    b: &mut MatViewMut<'_, F>,
+) -> bool {
     if F::zero_hint().is_some() || [a.rows(), a.cols(), b.rows(), b.cols()] != [1; 4] {
         return false;
     }
@@ -357,7 +385,7 @@ fn try_solve_cell<F: FiniteField>(op: &str, a: &MatView<'_, F>, b: &mut MatViewM
             .unwrap_or_else(|| panic!("{op}: zero pivot at A[0, 0] = 0 — matrix is singular"));
         *x *= &inv;
     }
-    let base = trsm_base_max_dim(a, 1);
+    let base = trsm_base_max_dim(choice, a, 1);
     RecordObservations::triangular_route(base, triangular_route_resolved(base, 1));
     true
 }
@@ -368,7 +396,7 @@ fn try_solve_cell<F: FiniteField>(op: &str, a: &MatView<'_, F>, b: &mut MatViewM
 /// which compare the handles of their operands while reading them. Such a pass
 /// over all entries needs no policy scan, provided `op` reads no table and
 /// declines entries of several handles. `admits` declines before any entry of
-/// `b` is read. An installed base size below the order or a forced update route
+/// `b` is read. A forced leaf below the order or a forced update route
 /// declines as well, which leaves the recursion to it. So do several columns
 /// when both operands exceed the private cache, since the recursion reuses it by
 /// blocks and in parallel.
@@ -377,6 +405,7 @@ fn try_solve_cell<F: FiniteField>(op: &str, a: &MatView<'_, F>, b: &mut MatViewM
 /// on its diagonal and above.
 #[inline]
 fn try_columns<F: FiniteField>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     part: Part,
@@ -401,17 +430,12 @@ fn try_columns<F: FiniteField>(
     if n > 1 && bytes > tuning::host_caches().l2 {
         return false;
     }
-    let section = tuning::active();
-    let base = section.triangular().base_case_max_dim();
-    if m > base && section.has_triangular_base_override()
-        || update_route_is_forced(
-            first,
-            m,
-            TriangularBlocks {
-                leaf: base,
-                panel: 0,
-            },
-        )
+    let blocks = TriangularBlocks {
+        leaf: leaf_max_dim(choice),
+        panel: 0,
+    };
+    if matches!(choice.triangular_leaf, TriangularLeaf::MaxDim(dim) if m > dim.get())
+        || update_route_is_forced(first, m, blocks)
     {
         return false;
     }
@@ -443,6 +467,7 @@ fn try_columns<F: FiniteField>(
 
 /// Solves with one word sum per entry of `b`, as [`try_columns`] describes.
 fn try_solve_columns<F: FiniteField, const UPPER: bool>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
 ) -> bool {
@@ -455,7 +480,7 @@ fn try_solve_columns<F: FiniteField, const UPPER: bool>(
     };
     // The sums compare the field of `a` with that of `b` from order two.
     let solved = m > 1
-        && try_columns(a, b, Part::Full, table_free, |first, x| {
+        && try_columns(choice, a, b, Part::Full, table_free, |first, x| {
             (0..m).all(|step| {
                 let i = if UPPER { m - 1 - step } else { step };
                 let known = if UPPER { i + 1..m } else { 0..i };
@@ -492,7 +517,10 @@ fn try_solve_columns<F: FiniteField, const UPPER: bool>(
             })
         });
     if solved {
-        RecordObservations::triangular_route(trsm_base_max_dim(a, n), TriangularRoute::BaseCase);
+        RecordObservations::triangular_route(
+            trsm_base_max_dim(choice, a, n),
+            TriangularRoute::BaseCase,
+        );
     }
     solved
 }
@@ -500,6 +528,7 @@ fn try_solve_columns<F: FiniteField, const UPPER: bool>(
 /// Multiplies with one word sum per entry of `b`, as [`try_columns`]
 /// describes.
 fn try_multiply_columns<F: FiniteField, const UPPER: bool>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     part: Part,
@@ -507,6 +536,7 @@ fn try_multiply_columns<F: FiniteField, const UPPER: bool>(
     let m = a.rows();
     let unit_lower = matches!(part, Part::StrictLower);
     try_columns(
+        choice,
         a,
         b,
         part,
@@ -575,6 +605,7 @@ fn try_packed<F: FiniteField, const UPPER: bool>(
 /// The routes of a runtime field that need no policy scan. One column takes the
 /// word sums, and several the packed rows where the field and volume admit them.
 fn try_solve_unscanned<F: FiniteField, const UPPER: bool>(
+    choice: Routes,
     op: &str,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
@@ -582,12 +613,14 @@ fn try_solve_unscanned<F: FiniteField, const UPPER: bool>(
     if F::zero_hint().is_some() {
         return false;
     }
-    if try_solve_cell(op, a, b) || b.cols() == 1 && try_solve_columns::<F, UPPER>(a, b) {
+    if try_solve_cell(choice, op, a, b)
+        || b.cols() == 1 && try_solve_columns::<F, UPPER>(choice, a, b)
+    {
         return true;
     }
     #[cfg(not(verify_lean))]
     {
-        let leaf = trsm_base_max_dim(a, b.cols());
+        let leaf = trsm_base_max_dim(choice, a, b.cols());
         if let Some(route) = try_packed::<F, UPPER>(
             TriangularOp::Solve,
             a,
@@ -598,12 +631,13 @@ fn try_solve_unscanned<F: FiniteField, const UPPER: bool>(
             return true;
         }
     }
-    b.cols() > 1 && try_solve_columns::<F, UPPER>(a, b)
+    b.cols() > 1 && try_solve_columns::<F, UPPER>(choice, a, b)
 }
 
 /// [`try_solve_unscanned`] for a blocked solve. Only the packed rows follow a
 /// block size below the order.
 fn try_blocked_unscanned<F: FiniteField, const UPPER: bool>(
+    choice: Routes,
     op: &str,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
@@ -613,7 +647,7 @@ fn try_blocked_unscanned<F: FiniteField, const UPPER: bool>(
         return false;
     }
     if block_size == 0 || a.rows() <= block_size {
-        let solved = try_solve_unscanned::<F, UPPER>(op, a, b);
+        let solved = try_solve_unscanned::<F, UPPER>(choice, op, a, b);
         if solved {
             RecordObservations::trsm_panel_rows(block_size);
         }
@@ -621,7 +655,7 @@ fn try_blocked_unscanned<F: FiniteField, const UPPER: bool>(
     }
     #[cfg(not(verify_lean))]
     {
-        let leaf = trsm_base_max_dim(a, b.cols());
+        let leaf = trsm_base_max_dim(choice, a, b.cols());
         let blocks = TriangularBlocks {
             leaf,
             panel: block_size,
@@ -638,6 +672,7 @@ fn try_blocked_unscanned<F: FiniteField, const UPPER: bool>(
 /// [`try_solve_unscanned`] for a product with the entries `part` of `b`.
 /// Returns the route taken at the direct order `leaf`.
 fn try_multiply_unscanned<F: FiniteField, const UPPER: bool>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &mut MatViewMut<'_, F>,
     part: Part,
@@ -647,7 +682,7 @@ fn try_multiply_unscanned<F: FiniteField, const UPPER: bool>(
         return None;
     }
     let columns = |b: &mut MatViewMut<'_, F>| {
-        try_multiply_columns::<F, UPPER>(a, b, part).then_some(TriangularRoute::BaseCase)
+        try_multiply_columns::<F, UPPER>(choice, a, b, part).then_some(TriangularRoute::BaseCase)
     };
     if b.cols() == 1 {
         if let Some(route) = columns(b) {
@@ -724,7 +759,7 @@ pub(crate) fn trsm_upper_dispatch<F: FiniteField>(
     a: MatView<'_, F>,
     mut b: MatViewMut<'_, F>,
 ) {
-    if try_solve_unscanned::<F, true>("trsm_upper", &a, &mut b) {
+    if try_solve_unscanned::<F, true>(choice, "trsm_upper", &a, &mut b) {
         return;
     }
     Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
@@ -754,7 +789,7 @@ pub(super) fn trsm_upper_with_policy<F: FiniteField, O: ObservationPolicy>(
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
+    let base_case_max_dim = trsm_base_max_dim(choice, &a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_upper_inner::<F, O>(choice, a, b, base_case_max_dim, updates);
     O::triangular_route(base_case_max_dim, route);
@@ -787,7 +822,7 @@ pub(crate) fn trsm_lower_dispatch<F: FiniteField>(
     a: MatView<'_, F>,
     mut b: MatViewMut<'_, F>,
 ) {
-    if try_solve_unscanned::<F, false>("trsm_lower", &a, &mut b) {
+    if try_solve_unscanned::<F, false>(choice, "trsm_lower", &a, &mut b) {
         return;
     }
     Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
@@ -828,7 +863,7 @@ pub(super) fn trsm_lower_with_product<F: FiniteField, O: ObservationPolicy>(
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
+    let base_case_max_dim = trsm_base_max_dim(choice, &a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_lower_inner::<F, O>(
         choice,
@@ -851,12 +886,12 @@ pub(super) fn trsm_lower_identity<F: FiniteField>(
     updates: &mut UpdateWorkspace<'_, F>,
 ) {
     let n = a.rows();
-    let panel = tuning::active().triangular().trsm_panel_rows();
+    let panel = panel_rows(choice);
     let lanes = a.row_slice(0)[0]
         .gemm_capability_for(choice, n, n, n)
         .lane_width
         .clamp(1, panel);
-    let base = trsm_base_max_dim(&a, n);
+    let base = trsm_base_max_dim(choice, &a, n);
     trsm_lower_inner::<F, RecordObservations>(
         choice,
         a,
@@ -875,9 +910,8 @@ pub(super) fn trsm_lower_identity<F: FiniteField>(
 /// first; each diagonal block is solved recursively and the rows above it
 /// are updated by one GEMM.
 ///
-/// `block_size == 0` or `block_size >= m` runs the recursive solve. The
-/// profile dispatcher passes `triangular.trsm_panel_rows()`, whose
-/// conservative default is [`TRSM_BLOCKED_PANEL_SIZE`].
+/// `block_size == 0` or `block_size >= m` runs the recursive solve.
+/// [`FieldMatrix::solve_batch`] passes [`TRSM_BLOCKED_PANEL_SIZE`].
 ///
 /// # Panics
 ///
@@ -900,7 +934,7 @@ pub(crate) fn trsm_upper_blocked_dispatch<F: FiniteField>(
     mut b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
-    if try_blocked_unscanned::<F, true>("trsm_upper", &a, &mut b, block_size) {
+    if try_blocked_unscanned::<F, true>(choice, "trsm_upper", &a, &mut b, block_size) {
         return;
     }
     Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
@@ -937,7 +971,7 @@ pub(super) fn trsm_upper_blocked_with_policy<F: FiniteField, O: ObservationPolic
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
+    let base_case_max_dim = trsm_base_max_dim(choice, &a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_upper_blocked_inner::<F, O>(choice, a, b, block_size, base_case_max_dim, updates);
     O::trsm_panel_rows(block_size);
@@ -969,7 +1003,7 @@ pub(crate) fn trsm_lower_blocked_dispatch<F: FiniteField>(
     mut b: MatViewMut<'_, F>,
     block_size: usize,
 ) {
-    if try_blocked_unscanned::<F, false>("trsm_lower", &a, &mut b, block_size) {
+    if try_blocked_unscanned::<F, false>(choice, "trsm_lower", &a, &mut b, block_size) {
         return;
     }
     Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
@@ -1008,7 +1042,7 @@ pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolic
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = trsm_base_max_dim(&a, b.cols());
+    let base_case_max_dim = trsm_base_max_dim(choice, &a, b.cols());
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trsm_lower_blocked_inner::<F, O>(
         choice,
@@ -1039,7 +1073,15 @@ pub(super) fn trsm_lower_blocked_with_policy<F: FiniteField, O: ObservationPolic
 /// # Complexity
 ///
 /// `O(m² · n)` field operations.
-pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
+pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
+    trmm_upper_dispatch(Routes::AUTOMATIC, a, b)
+}
+
+pub(crate) fn trmm_upper_dispatch<F: FiniteField>(
+    choice: Routes,
+    a: MatView<'_, F>,
+    mut b: MatViewMut<'_, F>,
+) {
     assert_eq!(
         a.rows(),
         a.cols(),
@@ -1054,13 +1096,14 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
-    let unscanned = try_multiply_unscanned::<F, true>(&a, &mut b, Part::Full, base_case_max_dim);
+    let base_case_max_dim = leaf_max_dim(choice);
+    let unscanned =
+        try_multiply_unscanned::<F, true>(choice, &a, &mut b, Part::Full, base_case_max_dim);
     let route = unscanned.unwrap_or_else(|| {
         let route = triangular_route_resolved(base_case_max_dim, a.rows());
         Part::Upper.with_rhs(a, b, Part::Full, |a, b| {
             super::ple::EliminationWorkspace::<F>::with(|_, u| {
-                trmm_upper_inner(Routes::AUTOMATIC, a, b, base_case_max_dim, Some(u))
+                trmm_upper_inner(choice, a, b, base_case_max_dim, Some(u))
             });
         });
         route
@@ -1084,7 +1127,15 @@ pub fn trmm_upper<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
 /// # Complexity
 ///
 /// `O(m² · n)` field operations.
-pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
+pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, b: MatViewMut<'_, F>) {
+    trmm_lower_dispatch(Routes::AUTOMATIC, a, b)
+}
+
+pub(crate) fn trmm_lower_dispatch<F: FiniteField>(
+    choice: Routes,
+    a: MatView<'_, F>,
+    mut b: MatViewMut<'_, F>,
+) {
     assert_eq!(
         a.rows(),
         a.cols(),
@@ -1099,13 +1150,14 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
         a.rows(),
         b.rows()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
-    let unscanned = try_multiply_unscanned::<F, false>(&a, &mut b, Part::Full, base_case_max_dim);
+    let base_case_max_dim = leaf_max_dim(choice);
+    let unscanned =
+        try_multiply_unscanned::<F, false>(choice, &a, &mut b, Part::Full, base_case_max_dim);
     let route = unscanned.unwrap_or_else(|| {
         let route = triangular_route_resolved(base_case_max_dim, a.rows());
         Part::Lower.with_rhs(a, b, Part::Full, |a, b| {
             super::ple::EliminationWorkspace::<F>::with(|_, u| {
-                trmm_lower_inner(a, b, base_case_max_dim, u)
+                trmm_lower_inner(choice, a, b, base_case_max_dim, u)
             });
         });
         route
@@ -1127,10 +1179,14 @@ pub fn trmm_lower<F: FiniteField>(a: MatView<'_, F>, mut b: MatViewMut<'_, F>) {
 /// # Complexity
 ///
 /// `O(m³)` field operations.
-pub fn trtri_upper<F: FiniteField>(mut a: MatViewMut<'_, F>) {
+pub fn trtri_upper<F: FiniteField>(a: MatViewMut<'_, F>) {
+    trtri_upper_dispatch(Routes::AUTOMATIC, a)
+}
+
+pub(crate) fn trtri_upper_dispatch<F: FiniteField>(choice: Routes, mut a: MatViewMut<'_, F>) {
     Part::Upper.resolve(&mut a);
     super::ple::EliminationWorkspace::<F>::with(|w, u| {
-        trtri_upper_with_scratch(Routes::AUTOMATIC, a, &mut w.block, Some(u))
+        trtri_upper_with_scratch(choice, a, &mut w.block, Some(u))
     });
 }
 
@@ -1147,7 +1203,7 @@ pub(super) fn trtri_upper_with_scratch<F: FiniteField>(
         a.rows(),
         a.cols()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
+    let base_case_max_dim = leaf_max_dim(choice);
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trtri_upper_inner(choice, a, base_case_max_dim, scratch, updates);
     RecordObservations::triangular_route(base_case_max_dim, route);
@@ -1167,10 +1223,14 @@ pub(super) fn trtri_upper_with_scratch<F: FiniteField>(
 /// # Complexity
 ///
 /// `O(m³)` field operations.
-pub fn trtri_lower<F: FiniteField>(mut a: MatViewMut<'_, F>) {
+pub fn trtri_lower<F: FiniteField>(a: MatViewMut<'_, F>) {
+    trtri_lower_dispatch(Routes::AUTOMATIC, a)
+}
+
+pub(crate) fn trtri_lower_dispatch<F: FiniteField>(choice: Routes, mut a: MatViewMut<'_, F>) {
     Part::Lower.resolve(&mut a);
     super::ple::EliminationWorkspace::<F>::with(|w, u| {
-        trtri_lower_with_scratch(Routes::AUTOMATIC, a, &mut w.block, Some(u))
+        trtri_lower_with_scratch(choice, a, &mut w.block, Some(u))
     });
 }
 
@@ -1187,7 +1247,7 @@ pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
         a.rows(),
         a.cols()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
+    let base_case_max_dim = leaf_max_dim(choice);
     let route = triangular_route_resolved(base_case_max_dim, a.rows());
     trtri_lower_inner(choice, a, base_case_max_dim, scratch, updates);
     RecordObservations::triangular_route(base_case_max_dim, route);
@@ -1240,18 +1300,24 @@ pub(super) fn trtri_lower_with_scratch<F: FiniteField>(
 /// trtrm(l_compressed.submat_mut(.., ..), u.submat(.., ..));
 /// assert_eq!(l_compressed, expected);
 /// ```
-pub fn trtrm<F: FiniteField>(mut l: MatViewMut<'_, F>, u: MatView<'_, F>) {
-    if F::zero_hint().is_none() {
-        let leaf = tuning::active().triangular().base_case_max_dim();
-        let route = try_multiply_unscanned::<F, true>(&u, &mut l, Part::StrictLower, leaf);
-        if let Some(route) = route {
-            RecordObservations::triangular_route(leaf, route);
-            return;
-        }
+pub fn trtrm<F: FiniteField>(l: MatViewMut<'_, F>, u: MatView<'_, F>) {
+    trtrm_dispatch(Routes::AUTOMATIC, l, u)
+}
+
+pub(crate) fn trtrm_dispatch<F: FiniteField>(
+    choice: Routes,
+    mut l: MatViewMut<'_, F>,
+    u: MatView<'_, F>,
+) {
+    let leaf = leaf_max_dim(choice);
+    let route = try_multiply_unscanned::<F, true>(choice, &u, &mut l, Part::StrictLower, leaf);
+    if let Some(route) = route {
+        RecordObservations::triangular_route(leaf, route);
+        return;
     }
     Part::Upper.with_rhs(u, l, Part::StrictLower, |u, l| {
         super::ple::EliminationWorkspace::<F>::with(|_, updates| {
-            trtrm_with_workspace(Routes::AUTOMATIC, l, u, Some(updates))
+            trtrm_with_workspace(choice, l, u, Some(updates))
         });
     });
 }
@@ -1283,7 +1349,7 @@ pub(super) fn trtrm_with_workspace<F: FiniteField>(
         l.rows(),
         u.rows()
     );
-    let base_case_max_dim = tuning::active().triangular().base_case_max_dim();
+    let base_case_max_dim = leaf_max_dim(choice);
     let route = triangular_route_resolved(base_case_max_dim, l.rows());
     trtrm_inner(choice, l, u, base_case_max_dim, updates);
     RecordObservations::triangular_route(base_case_max_dim, route);
@@ -1678,6 +1744,7 @@ fn trmm_upper_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>
 }
 
 fn trmm_lower_inner<F: FiniteField>(
+    choice: Routes,
     a: MatView<'_, F>,
     b: MatViewMut<'_, F>,
     base_case_max_dim: usize,
@@ -1698,6 +1765,7 @@ fn trmm_lower_inner<F: FiniteField>(
     // original value.
     let (b1_mut, mut b2_mut) = b.split_rows_mut(h);
     trmm_lower_inner(
+        choice,
         a.submat(h..m, h..m),
         b2_mut.reborrow(),
         base_case_max_dim,
@@ -1709,7 +1777,7 @@ fn trmm_lower_inner<F: FiniteField>(
         let b1 = b1_mut.as_view();
         let one = a.get(0, 0).one_like();
         gemm_axpy_with_workspace::<F, RecordObservations>(
-            Routes::AUTOMATIC,
+            choice,
             one.clone(),
             &a21,
             &b1,
@@ -1718,7 +1786,13 @@ fn trmm_lower_inner<F: FiniteField>(
             Some(updates),
         );
     }
-    trmm_lower_inner(a.submat(0..h, 0..h), b1_mut, base_case_max_dim, updates);
+    trmm_lower_inner(
+        choice,
+        a.submat(0..h, 0..h),
+        b1_mut,
+        base_case_max_dim,
+        updates,
+    );
 }
 
 fn trmm_lower_base<F: FiniteField>(a: &MatView<'_, F>, b: &mut MatViewMut<'_, F>) {
@@ -2710,7 +2784,7 @@ mod tests {
     #[test]
     fn word_sums_of_several_columns_stay_within_the_private_cache() {
         let field = Gf2mField::new(16, 0x1002d);
-        let n = 2 * TRI_BASE_MAX_DIM_DEFAULT;
+        let n = 2 * TRI_BASE_MAX_DIM;
         let entries = tuning::host_caches().l2 / size_of::<Gf2mElement>();
         let widest = entries / n - n;
         let sums = field.one().product_resolves_policy();
@@ -3001,7 +3075,7 @@ mod tests {
     #[test]
     fn mixed_runtime_trtri_ignores_the_opposite_triangle() {
         let (field, prohibited, foreign) = runtime_fields();
-        for n in [3, tuning::active().triangular().base_case_max_dim() + 1] {
+        for n in [3, TRI_BASE_MAX_DIM + 1] {
             for upper in [true, false] {
                 let mut a = FieldMatrix::new(n, n, field.zero());
                 for i in 0..n {
@@ -3027,7 +3101,7 @@ mod tests {
     #[test]
     fn mixed_runtime_trtrm_ignores_implicit_diagonal() {
         let (field, prohibited, foreign) = runtime_fields();
-        for n in [3, tuning::active().triangular().base_case_max_dim() + 1] {
+        for n in [3, TRI_BASE_MAX_DIM + 1] {
             let mut l = FieldMatrix::new(n, n, foreign.zero());
             let mut u = FieldMatrix::new(n, n, field.zero());
             for i in 0..n {
@@ -3652,7 +3726,7 @@ mod tests {
 
         let field = Gf2mField::new(4, 0b10011);
         let foreign = Gf2mField::new(4, 0b11001).element(2);
-        for n in [TRI_BASE_MAX_DIM_DEFAULT, 2 * TRI_BASE_MAX_DIM_DEFAULT + 1] {
+        for n in [TRI_BASE_MAX_DIM, 2 * TRI_BASE_MAX_DIM + 1] {
             let mut upper = FieldMatrix::new(n + 2, n + 3, foreign.clone());
             let mut expected = upper.clone();
             // The all-ones upper triangle inverts to a first difference.
@@ -4148,8 +4222,7 @@ mod tests {
         assert_eq!(owned, m);
     }
 
-    // Budgets hold with no tuning profile installed
-    // (`triangular.base_case_max_dim()` = 8). A public entry runs on the
+    // Budgets hold with no tuning profile installed. A public entry runs on the
     // calling thread's retained elimination workspace. On that lent path the
     // counted buffers are the one transposed-operand buffer every GEMM fills
     // and, for `trtri`, its chain scratch. Each grows at most once per
@@ -4232,7 +4305,7 @@ mod tests {
     #[test]
     #[serial]
     fn test_trtri_at_threshold_one_allocation() {
-        let m = TRI_BASE_MAX_DIM_DEFAULT;
+        let m = TRI_BASE_MAX_DIM;
         let a = random_upper_fp::<MERSENNE_31>(m, 0xA3FC);
         let mut a_inv = a.clone();
         reset_fieldmatrix_new_count();
@@ -4269,7 +4342,7 @@ mod tests {
 
     #[test]
     fn test_recursive_split_just_above_threshold() {
-        let m = TRI_BASE_MAX_DIM_DEFAULT + 1;
+        let m = TRI_BASE_MAX_DIM + 1;
         check_trsm_upper_fp::<MERSENNE_31>(m, 4, 0xABCD);
         check_trsm_lower_fp::<MERSENNE_31>(m, 4, 0xABCE);
         check_trmm_upper_fp::<MERSENNE_31>(m, 4, 0xABCF);

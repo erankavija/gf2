@@ -6,9 +6,11 @@ use proptest::prelude::*;
 
 #[test]
 fn elimination_preserves_compact_rows_across_word_and_vector_boundaries() {
-    use gf2_core::alg::gauss::invert_scalar;
     use gf2_core::alg::rref::TableSchedule;
+    use gf2_core::reference::{BitInverse, Routes};
     use gf2_core::BitVec;
+
+    let scalar = Routes::AUTOMATIC.with_bit_inverse(BitInverse::Scalar);
 
     let vector_bits = gf2_kernels_simd::detect().map_or(1, |fns| fns.vector_words) * 64;
     for n in [0, 1, 63, 64, 65, vector_bits, vector_bits + 1] {
@@ -24,7 +26,7 @@ fn elimination_preserves_compact_rows_across_word_and_vector_boundaries() {
         assert_eq!(a.solve(&a.matvec(&x)), Some(x.clone()));
         assert_eq!(
             a.inv_with_schedule(TableSchedule::for_shape(n, 2 * n)),
-            invert_scalar(&a)
+            scalar.on(&a).inv()
         );
         for order in [PivotOrder::LeftToRight, PivotOrder::RightToLeft] {
             let result = a.rref_with_order(order);

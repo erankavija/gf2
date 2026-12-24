@@ -133,7 +133,7 @@ field names.
 | Product cap and minimum vector chunks for recursive Karatsuba batches | `GemmSelectors::with_panel_parallel_batch_cap`, `with_panel_parallel_min_vector_chunks` | `gemm.panel_parallel_batch_cap`, `gemm.panel_parallel_min_vector_chunks` |
 | Tile width in destination bytes for matrix transposes and prime-field byte packing | `GemmSelectors::with_transpose_tile_bytes` | `gemm.transpose_tile_bytes` |
 | Base-field Montgomery kernel and packing | `GemmSelectors::with_montgomery` with `MontgomeryGemm` | `gemm.montgomery_route`, `gemm.montgomery_min_operand_bytes`, `gemm.montgomery_tile`, `gemm.montgomery_panel_group`, `gemm.montgomery_digit_width` |
-| Packed log-table capacity and the panel product limit for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes`, `with_max_panel_base_products` | `extension_field.log_table_bytes`, `extension_field.max_panel_base_products` |
+| Packed log-table capacity for dense elimination | `ExtensionFieldSelectors::with_log_table_bytes` | `extension_field.log_table_bytes` |
 | Packed polynomial convolution for forward sparse matvec, matmat and automatic matmul | `ExtensionFieldSelectors::with_sparse_convolution` | `extension_field.sparse_convolution` |
 | Largest absolute extension degree for direct sparse RREF products | `SparseSelectors::with_rref_direct_max_degree` | `sparse.rref_direct_max_degree` |
 
@@ -144,8 +144,7 @@ prime kernel’s lane width or sparse products at the available table budget.
 
 Set `log_table_bytes` to one byte to disable log-table admission. Zero uses
 private L2 for fields under `Ordinary` resources and admits every eligible
-table under `Prepare`. Set `max_panel_base_products` to zero to prefer a
-table dot whenever one is admitted. Sparse-times-sparse products try packed
+table under `Prepare`. Sparse-times-sparse products try packed
 powers and then bounded convolution for odd prime-base quotients within the
 digit and fold bounds. Set `sparse_convolution`
 to false to start selection at the decoded power table. Carrier arithmetic
@@ -159,8 +158,12 @@ The field presentation determines the decoder for an admitted table.
 For tests and comparisons, [`gf2_core::reference`](../../crates/gf2-core/src/reference.rs)
 forces a single call onto a named algorithm: the native or flat tower
 presentation, the general Karatsuba fold, the integer register block for byte
-primes, decoded-table or carrier sparse products, and a finite sparse RREF
-pivot window. Results equal those of the automatic route.
+primes, decoded-table or carrier sparse products, a finite sparse RREF
+pivot window, inversion from triangular factors, scalar or M4RI inversion of
+a bit matrix, the triangular leaf, the rows per panel of a dense solve, either
+back substitution of an RREF with its transform, and the base-product limit
+between table dots and panels in elimination updates. Results equal those of
+the automatic route.
 
 ### Admit the BCH encode families
 

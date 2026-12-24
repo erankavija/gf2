@@ -649,7 +649,7 @@ pub trait FiniteField:
     }
 
     /// Minimum right-hand-side width for automatic blocked triangular solves.
-    /// A zero blocked-dimension threshold explicitly selects blocking at any width.
+    /// A forced [`TriangularPanel`](crate::reference::TriangularPanel) blocks at any width.
     #[doc(hidden)]
     #[inline]
     fn trsm_blocked_min_rhs(&self) -> usize {

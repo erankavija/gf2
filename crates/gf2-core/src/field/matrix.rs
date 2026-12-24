@@ -4,6 +4,8 @@
 
 #[cfg(not(verify_lean))]
 use super::{FlatPresentation, FlatShape};
+#[cfg(not(verify_lean))]
+use crate::reference::EliminationUpdate;
 use crate::reference::Routes;
 use std::fmt;
 use std::ops::{Bound, Index, RangeBounds};
@@ -2961,6 +2963,19 @@ fn gemm_transposed_into<F: FiniteField, A: MatrixLike<F> + ?Sized, T: MatrixLike
     }
 }
 
+/// The most base products per extension product at which an elimination update
+/// prefers admitted panels to an admitted table dot.
+///
+/// Panels pay for each base product and for recombination that grows with
+/// their number. The table dot uses one lookup per extension product.
+///
+/// This is a measured value (@/issue/8c868cbf). For example, on a Ryzen 9
+/// 5900X the table dot lost to panels on large updates by 16–29% at three
+/// base products and won by 28–47% at six and fifteen (@/issue/9f88e977).
+/// [`EliminationUpdate`] forces another limit for one call.
+#[cfg(not(verify_lean))]
+const MAX_PANEL_BASE_PRODUCTS: usize = 3;
+
 /// Subtracts the product of nonempty matrix views, packing the right operand
 /// by column so both log streams in each dot are contiguous.
 #[cfg(not(verify_lean))]
@@ -3011,10 +3026,13 @@ fn packed_sub_product_with<F: FiniteField>(
         }
     };
     let k = a.cols();
+    let limit = match choice.elimination_update {
+        EliminationUpdate::Automatic => MAX_PANEL_BASE_PRODUCTS,
+        EliminationUpdate::MaxBaseProducts(limit) => limit,
+    };
     if matches!(
-        sample.fused_panel_route(choice,a.rows(), k, b.cols()),
-        PanelRoute::Panels { base_products, .. }
-            if base_products <= crate::tuning::active().extension_field().max_panel_base_products()
+        sample.fused_panel_route(choice, a.rows(), k, b.cols()),
+        PanelRoute::Panels { base_products, .. } if base_products <= limit
     ) {
         return None;
     }
@@ -3201,15 +3219,16 @@ impl SchurProduct {
 /// Elimination update `out -= a * b` on strided views.
 ///
 /// An admitted table supplies the dot unless the fused panel selector admits
-/// this update's shape and its base-product count is at most the active
-/// [panel limit](crate::tuning::ExtensionFieldSelectors::max_panel_base_products).
+/// this update's shape and its base-product count is at most
+/// `MAX_PANEL_BASE_PRODUCTS`.
 #[cfg(test)]
 pub(super) fn gemm_sub_into_view<F: FiniteField, O: ObservationPolicy>(
+    choice: Routes,
     a: &MatView<'_, F>,
     b: &MatView<'_, F>,
     out: MatViewMut<'_, F>,
 ) {
-    gemm_sub_with_workspace::<F, O>(Routes::AUTOMATIC, a, b, out, None);
+    gemm_sub_with_workspace::<F, O>(choice, a, b, out, None);
 }
 
 pub(super) fn gemm_sub_with_workspace<F: FiniteField, O: ObservationPolicy>(
@@ -5877,7 +5896,12 @@ pub(crate) mod tests {
         assert_eq!(&actual, if used { &expected } else { &c });
 
         let mut actual = c;
-        gemm_sub_into_view::<_, RecordObservations>(&a, &b, actual.submat_mut(2..2 + m, 3..3 + n));
+        gemm_sub_into_view::<_, RecordObservations>(
+            Routes::AUTOMATIC,
+            &a,
+            &b,
+            actual.submat_mut(2..2 + m, 3..3 + n),
+        );
         assert_eq!(actual, expected, "P={P} m={m} k={k} n={n}");
     }
 

@@ -227,10 +227,6 @@ pub enum ProfileFamily {
     SoaBatch,
     /// The M4RM selector family.
     M4rm,
-    /// The dense-inverse selector family.
-    DenseInverse,
-    /// The triangular-solve selector family.
-    Triangular,
     /// The PLE selector family.
     Ple,
     /// The GEMM selector family.
@@ -260,8 +256,6 @@ impl ProfileFamily {
             Self::BitMatrix => "bit_matrix",
             Self::SoaBatch => "soa_batch",
             Self::M4rm => "m4rm",
-            Self::DenseInverse => "dense_inverse",
-            Self::Triangular => "triangular",
             Self::Ple => "ple",
             Self::Gemm => "gemm",
             Self::Charpoly => "charpoly",
@@ -298,14 +292,6 @@ pub enum ProfileField {
     RowBlock,
     /// The output work threshold per row strip for the Rayon M4RM product.
     ParallelMinWorkerBytes,
-    /// The M4RI inversion dimension threshold.
-    M4riMinDim,
-    /// The blocked inversion dimension threshold.
-    BlockedMinDim,
-    /// The blocked triangular-solve dimension threshold.
-    TrsmBlockedMinDim,
-    /// The blocked triangular-solve panel-row extent.
-    TrsmPanelRows,
     /// The minimum number of simultaneously runnable panel products.
     PanelParallelMinProducts,
     /// Extra L2 lines per aligned GF(2^8) right operand row.
@@ -314,8 +300,6 @@ pub enum ProfileField {
     SlicedKaratsubaMinOrder,
     /// The cap on concurrently staged recursive Karatsuba pairs.
     PanelParallelBatchCap,
-    /// The maximum dimension for triangular base cases.
-    BaseCaseMaxDim,
     /// The recursive PLE panel-width ceiling.
     PanelBaseMaxCols,
     /// The maximum width for the scalar PLE base case.
@@ -328,8 +312,6 @@ pub enum ProfileField {
     /// tuned L1d blocking factor, and the admissible maximum is the kernel's
     /// asserted structural scratch bound.
     PanelU16LaneMaxCols,
-    /// The blocked PLE back-substitution dimension threshold.
-    BlockedBackSubMinDim,
     /// The small-prime GEMM row-panel width.
     ByteRowPanelCols,
     /// The GEMM AXPY fast-path volume threshold.
@@ -366,20 +348,14 @@ impl ProfileField {
             Self::TableCount => "table_count",
             Self::RowBlock => "row_block",
             Self::ParallelMinWorkerBytes => "parallel_min_worker_bytes",
-            Self::M4riMinDim => "m4ri_min_dim",
-            Self::BlockedMinDim => "blocked_min_dim",
-            Self::TrsmBlockedMinDim => "trsm_blocked_min_dim",
-            Self::TrsmPanelRows => "trsm_panel_rows",
             Self::PanelParallelMinProducts => "panel_parallel_min_products",
             Self::Gf256GemmPaddingLines => "gf256_gemm_padding_lines",
             Self::SlicedKaratsubaMinOrder => "sliced_karatsuba_min_order",
             Self::PanelParallelBatchCap => "panel_parallel_batch_cap",
-            Self::BaseCaseMaxDim => "base_case_max_dim",
             Self::PanelBaseMaxCols => "panel_base_max_cols",
             Self::ScalarBaseMaxCols => "scalar_base_max_cols",
             Self::PanelByteLaneMaxCols => "panel_byte_lane_max_cols",
             Self::PanelU16LaneMaxCols => "panel_u16_lane_max_cols",
-            Self::BlockedBackSubMinDim => "blocked_back_sub_min_dim",
             Self::ByteRowPanelCols => "byte_row_panel_cols",
             Self::AxpyFastPathMinVolume => "axpy_fast_path_min_volume",
             Self::MinpolyEarlyStopBits => "minpoly_early_stop_bits",
@@ -804,112 +780,10 @@ impl M4rmSelectors {
     }
 }
 
-/// Selector values for dense matrix inversion.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DenseInverseSelectors {
-    m4ri_min_dim: usize,
-    blocked_min_dim: usize,
-}
-
-impl DenseInverseSelectors {
-    /// Builds a validated dense-inverse selector family.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when `blocked_min_dim` is
-    /// zero because blocked inversion requires a positive dimension.
-    pub fn try_new(m4ri_min_dim: usize, blocked_min_dim: usize) -> Result<Self, ProfileError> {
-        if blocked_min_dim == 0 {
-            return Err(out_of_range(
-                ProfileFamily::DenseInverse,
-                ProfileField::BlockedMinDim,
-                blocked_min_dim as u64,
-            ));
-        }
-        Ok(Self {
-            m4ri_min_dim,
-            blocked_min_dim,
-        })
-    }
-
-    /// Returns the minimum dimension for M4RI inversion.
-    pub fn m4ri_min_dim(&self) -> usize {
-        self.m4ri_min_dim
-    }
-
-    /// Returns the minimum dimension for blocked inversion.
-    pub fn blocked_min_dim(&self) -> usize {
-        self.blocked_min_dim
-    }
-}
-
-/// Selector values for triangular solves.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TriangularSelectors {
-    trsm_blocked_min_dim: usize,
-    trsm_panel_rows: usize,
-    base_case_max_dim: usize,
-}
-
-impl TriangularSelectors {
-    /// Builds a validated triangular selector family.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProfileError::SelectorOutOfRange`] when `trsm_panel_rows` or
-    /// `base_case_max_dim` is zero because both dimensions must be positive.
-    pub fn try_new(
-        trsm_blocked_min_dim: usize,
-        trsm_panel_rows: usize,
-        base_case_max_dim: usize,
-    ) -> Result<Self, ProfileError> {
-        if trsm_panel_rows == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Triangular,
-                ProfileField::TrsmPanelRows,
-                trsm_panel_rows as u64,
-            ));
-        }
-        if base_case_max_dim == 0 {
-            return Err(out_of_range(
-                ProfileFamily::Triangular,
-                ProfileField::BaseCaseMaxDim,
-                base_case_max_dim as u64,
-            ));
-        }
-        Ok(Self {
-            trsm_blocked_min_dim,
-            trsm_panel_rows,
-            base_case_max_dim,
-        })
-    }
-
-    /// Minimum dimension for blocked triangular solves. Zero also overrides
-    /// the field’s automatic right-hand-side width threshold.
-    pub fn trsm_blocked_min_dim(&self) -> usize {
-        self.trsm_blocked_min_dim
-    }
-
-    /// Returns the row extent of a blocked triangular panel. Resident
-    /// binary64 elimination packs this many multiplier rows together to
-    /// reuse each solved strip across their updates.
-    pub fn trsm_panel_rows(&self) -> usize {
-        self.trsm_panel_rows
-    }
-
-    /// Returns the maximum dimension for triangular base cases.
-    /// [`triangular_route`](crate::field::triangular::triangular_route) names
-    /// the operations that exceed it by default.
-    pub fn base_case_max_dim(&self) -> usize {
-        self.base_case_max_dim
-    }
-}
-
 /// Selector values for PLE decomposition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PleSelectors {
     panel_base_max_cols: Option<usize>,
-    blocked_back_sub_min_dim: usize,
     scalar_base_max_cols: usize,
     panel_byte_lane_max_cols: usize,
     panel_u16_lane_max_cols: usize,
@@ -927,7 +801,6 @@ impl PleSelectors {
     /// kernel's asserted bound.
     pub fn try_new(
         panel_base_max_cols: Option<usize>,
-        blocked_back_sub_min_dim: usize,
         scalar_base_max_cols: usize,
         panel_byte_lane_max_cols: usize,
         panel_u16_lane_max_cols: usize,
@@ -964,7 +837,6 @@ impl PleSelectors {
         }
         Ok(Self {
             panel_base_max_cols,
-            blocked_back_sub_min_dim,
             scalar_base_max_cols,
             panel_byte_lane_max_cols,
             panel_u16_lane_max_cols,
@@ -1001,11 +873,6 @@ impl PleSelectors {
         } else {
             self.panel_base_max_cols()
         }
-    }
-
-    /// Returns the minimum dimension for blocked back substitution.
-    pub fn blocked_back_sub_min_dim(&self) -> usize {
-        self.blocked_back_sub_min_dim
     }
 
     /// Returns the maximum width for the scalar PLE base case.
@@ -1643,7 +1510,6 @@ impl PrimeRouteSelectors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionFieldSelectors {
     log_table_bytes: usize,
-    max_panel_base_products: usize,
     sparse_convolution: bool,
 }
 
@@ -1691,26 +1557,6 @@ impl ExtensionFieldSelectors {
     pub(crate) fn raw_log_table_bytes(&self) -> usize {
         self.log_table_bytes
     }
-
-    /// Sets the maximum base-product count for preferring admitted panels to
-    /// an admitted table dot in dense elimination. Zero always selects the dot.
-    pub fn with_max_panel_base_products(mut self, products: usize) -> Self {
-        self.max_panel_base_products = products;
-        self
-    }
-
-    /// Returns the inclusive base-product limit for an admitted panel update.
-    /// Panels pay for each base product and for recombination that grows with
-    /// the product count. The table dot uses one lookup per extension product.
-    ///
-    /// Measurements motivate the default of three. On a Ryzen 9 5900X with
-    /// rustc 1.97.0, the table dot lost to panels on large updates by 16–29%
-    /// at three base products and won by 28–47% at six and fifteen
-    /// (@/issue/9f88e977). An instruction-count model missed the cubic case
-    /// in characteristic seven (@/issue/8bfe93aa).
-    pub fn max_panel_base_products(&self) -> usize {
-        self.max_panel_base_products
-    }
 }
 
 /// Selector values for sparse matrices.
@@ -1747,10 +1593,6 @@ pub struct CoreSelectors {
     pub soa_batch: SoaBatchSelectors,
     /// M4RM algorithm selectors.
     pub m4rm: M4rmSelectors,
-    /// Dense-inverse algorithm selectors.
-    pub dense_inverse: DenseInverseSelectors,
-    /// Triangular-solve selectors.
-    pub triangular: TriangularSelectors,
     /// PLE algorithm selectors.
     pub ple: PleSelectors,
     /// GEMM algorithm selectors.
@@ -1785,18 +1627,8 @@ impl CoreSelectors {
             row_block: None,
             parallel_min_worker_bytes: None,
         },
-        dense_inverse: DenseInverseSelectors {
-            m4ri_min_dim: crate::alg::gauss::INVERT_M4RI_THRESHOLD,
-            blocked_min_dim: crate::field::inverse::BLOCKED_INVERT_THRESHOLD,
-        },
-        triangular: TriangularSelectors {
-            trsm_blocked_min_dim: crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE,
-            trsm_panel_rows: crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE,
-            base_case_max_dim: crate::field::triangular::TRI_BASE_MAX_DIM_DEFAULT,
-        },
         ple: PleSelectors {
             panel_base_max_cols: None,
-            blocked_back_sub_min_dim: crate::field::ple::BLOCKED_BACK_SUB_MIN_DIM,
             scalar_base_max_cols: crate::field::ple::PLE_SCALAR_BASE_MAX_COLS_DEFAULT,
             panel_byte_lane_max_cols: gf2_kernels_simd::fp_small_panel::KC,
             panel_u16_lane_max_cols: gf2_kernels_simd::fp_medium_ple::KC_U16,
@@ -1831,7 +1663,6 @@ impl CoreSelectors {
         },
         extension_field: ExtensionFieldSelectors {
             log_table_bytes: 0,
-            max_panel_base_products: 3,
             sparse_convolution: true,
         },
         sparse: SparseSelectors {
@@ -1908,16 +1739,6 @@ impl CoreTuning {
         &self.selectors.m4rm
     }
 
-    /// Returns the dense-inverse selector family.
-    pub fn dense_inverse(&self) -> &DenseInverseSelectors {
-        &self.selectors.dense_inverse
-    }
-
-    /// Returns the triangular-solve selector family.
-    pub fn triangular(&self) -> &TriangularSelectors {
-        &self.selectors.triangular
-    }
-
     /// Returns the PLE selector family.
     pub fn ple(&self) -> &PleSelectors {
         &self.selectors.ple
@@ -1967,16 +1788,6 @@ impl TuningSection for CoreTuning {
     }
 }
 
-impl ActiveSection<'_, CoreTuning> {
-    pub(crate) fn has_triangular_base_override(&self) -> bool {
-        #[cfg(feature = "tuning-profile")]
-        if !self.presence.field(CorePresence::TRI_BASE_MAX_DIM) {
-            return false;
-        }
-        matches!(self.resolution, SectionResolution::Installed { .. })
-    }
-}
-
 /// Returns the process-wide core tuning section and its resolution provenance.
 ///
 /// This wrapper performs the generic accessor's one `O(log s)` installed
@@ -2020,14 +1831,13 @@ impl CorePresence {
     const TRANSPOSE_TILE_BYTES: u128 = 1 << 62;
     const BLOCK_KRYLOV_WIDTH: u128 = 1 << 64;
     const BYTE_ROW_PANEL_COLS: u128 = 1 << 67;
-    const TRI_BASE_MAX_DIM: u128 = 1 << 17;
     const PANEL_BASE_MAX_COLS: u128 = 1 << 18;
     const SIMD_MIN_WORDS: u128 = 1 << 0;
     const TRANSPOSE_MACRO_TILE_BLOCKS: u128 = 1 << 3;
     const SPARSE_CONVOLUTION: u128 = 1 << 65;
     // Omit the structural defaults from the canonical conservative profile.
     const CONSERVATIVE: Self = Self {
-        families: ((1 << 14) - 1) & !(1 << 8),
+        families: ((1 << 14) - 1) & !((1 << 4) | (1 << 5) | (1 << 8)),
         fields: ((1 << 51) - 1)
             & !(Self::SIMD_MIN_WORDS
                 | Self::PANEL_BASE_MAX_COLS
@@ -2036,6 +1846,12 @@ impl CorePresence {
             & !((1 << 1)
                 | (1 << 2)
                 | (1 << 4)
+                | (1 << 13)
+                | (1 << 14)
+                | (1 << 15)
+                | (1 << 16)
+                | (1 << 17)
+                | (1 << 19)
                 | (1 << 23)
                 | (1 << 24)
                 | (1 << 26)
@@ -2046,7 +1862,8 @@ impl CorePresence {
                 | (1 << 35)
                 | (1 << 37)
                 | (1 << 39)
-                | (1 << 41)),
+                | (1 << 41)
+                | (1 << 45)),
     };
     const COMPLETE: Self = Self {
         fields: Self::CONSERVATIVE.fields | Self::SPARSE_CONVOLUTION,
@@ -2211,22 +2028,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
                 return Err(SectionError::InvalidBody("null m4rm family".into()))
             }
         };
-        let dense_inverse = match selectors.dense_inverse {
-            Present::Missing => JsonDenseInverse::default(),
-            Present::Value(Some(dense_inverse)) => dense_inverse,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody(
-                    "null dense_inverse family".into(),
-                ))
-            }
-        };
-        let triangular = match selectors.triangular {
-            Present::Missing => JsonTriangular::default(),
-            Present::Value(Some(triangular)) => triangular,
-            Present::Value(None) => {
-                return Err(SectionError::InvalidBody("null triangular family".into()))
-            }
-        };
         let ple = match selectors.ple {
             Present::Missing => JsonPle::default(),
             Present::Value(Some(ple)) => ple,
@@ -2311,50 +2112,8 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         )
         .map_err(core_section_error)?
         .with_parallel_min_worker_bytes(parallel_min_worker_bytes);
-        let dense_inverse = DenseInverseSelectors::try_new(
-            section_optional(dense_inverse.m4ri_min_dim)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .dense_inverse
-                    .m4ri_min_dim,
-            ),
-            section_optional(dense_inverse.blocked_min_dim)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .dense_inverse
-                    .blocked_min_dim,
-            ),
-        )
-        .map_err(core_section_error)?;
-        let triangular = TriangularSelectors::try_new(
-            section_optional(triangular.trsm_blocked_min_dim)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .triangular
-                    .trsm_blocked_min_dim,
-            ),
-            section_optional(triangular.trsm_panel_rows)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .triangular
-                    .trsm_panel_rows,
-            ),
-            section_optional(triangular.base_case_max_dim)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .triangular
-                    .base_case_max_dim,
-            ),
-        )
-        .map_err(core_section_error)?;
         let ple = PleSelectors::try_new(
             section_optional(ple.panel_base_max_cols)?,
-            section_optional(ple.blocked_back_sub_min_dim)?.unwrap_or(
-                CoreTuning::CONSERVATIVE
-                    .selectors
-                    .ple
-                    .blocked_back_sub_min_dim,
-            ),
             section_optional(ple.scalar_base_max_cols)?
                 .unwrap_or(CoreTuning::CONSERVATIVE.selectors.ple.scalar_base_max_cols),
             section_optional(ple.panel_byte_lane_max_cols)?.unwrap_or(
@@ -2521,12 +2280,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
         let extension_field = ExtensionFieldSelectors {
             log_table_bytes: section_optional(extension_field.log_table_bytes)?
                 .unwrap_or(CoreSelectors::CONSERVATIVE.extension_field.log_table_bytes),
-            max_panel_base_products: section_optional(extension_field.max_panel_base_products)?
-                .unwrap_or(
-                    CoreSelectors::CONSERVATIVE
-                        .extension_field
-                        .max_panel_base_products,
-                ),
             sparse_convolution: match section_optional(extension_field.sparse_convolution)? {
                 None => {
                     CoreSelectors::CONSERVATIVE
@@ -2554,8 +2307,6 @@ impl SectionCodec<CoreTuning> for CoreTuningCodec {
             bit_matrix,
             soa_batch,
             m4rm,
-            dense_inverse,
-            triangular,
             ple,
             gemm,
             charpoly,
@@ -2651,25 +2402,10 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         ]
     );
     family!(
-        dense_inverse,
-        1 << 4,
-        [m4ri_min_dim => 1 << 13, blocked_min_dim => 1 << 14]
-    );
-    family!(
-        triangular,
-        1 << 5,
-        [
-            trsm_blocked_min_dim => 1 << 15,
-            trsm_panel_rows => 1 << 16,
-            base_case_max_dim => CorePresence::TRI_BASE_MAX_DIM,
-        ]
-    );
-    family!(
         ple,
         1 << 6,
         [
             panel_base_max_cols => CorePresence::PANEL_BASE_MAX_COLS,
-            blocked_back_sub_min_dim => 1 << 19,
             scalar_base_max_cols => 1 << 20,
             panel_byte_lane_max_cols => 1 << 21,
             panel_u16_lane_max_cols => 1 << 22,
@@ -2734,7 +2470,6 @@ fn core_presence(selectors: &JsonSelectors) -> CorePresence {
         1 << 13,
         [
             log_table_bytes => 1 << 43,
-            max_panel_base_products => 1 << 45,
             sparse_convolution => CorePresence::SPARSE_CONVOLUTION,
         ]
     );
@@ -2799,28 +2534,10 @@ fn encode_core_body(
         ]
     );
     family!(
-        "dense_inverse",
-        1 << 4,
-        [
-            "m4ri_min_dim" => 1 << 13 => selectors.dense_inverse.m4ri_min_dim,
-            "blocked_min_dim" => 1 << 14 => selectors.dense_inverse.blocked_min_dim,
-        ]
-    );
-    family!(
-        "triangular",
-        1 << 5,
-        [
-            "trsm_blocked_min_dim" => 1 << 15 => selectors.triangular.trsm_blocked_min_dim,
-            "trsm_panel_rows" => 1 << 16 => selectors.triangular.trsm_panel_rows,
-            "base_case_max_dim" => CorePresence::TRI_BASE_MAX_DIM => selectors.triangular.base_case_max_dim,
-        ]
-    );
-    family!(
         "ple",
         1 << 6,
         [
             "panel_base_max_cols" => CorePresence::PANEL_BASE_MAX_COLS => selectors.ple.panel_base_max_cols(),
-            "blocked_back_sub_min_dim" => 1 << 19 => selectors.ple.blocked_back_sub_min_dim,
             "scalar_base_max_cols" => 1 << 20 => selectors.ple.scalar_base_max_cols,
             "panel_byte_lane_max_cols" => 1 << 21 => selectors.ple.panel_byte_lane_max_cols,
             "panel_u16_lane_max_cols" => 1 << 22 => selectors.ple.panel_u16_lane_max_cols,
@@ -2885,7 +2602,6 @@ fn encode_core_body(
         1 << 13,
         [
             "log_table_bytes" => 1 << 43 => selectors.extension_field.log_table_bytes,
-            "max_panel_base_products" => 1 << 45 => selectors.extension_field.max_panel_base_products,
             "sparse_convolution" => CorePresence::SPARSE_CONVOLUTION => usize::from(selectors.extension_field.sparse_convolution),
         ]
     );
@@ -3030,8 +2746,6 @@ struct JsonSelectors {
     bit_matrix: Present<JsonBitMatrix>,
     soa_batch: Present<JsonSoaBatch>,
     m4rm: Present<JsonM4rm>,
-    dense_inverse: Present<JsonDenseInverse>,
-    triangular: Present<JsonTriangular>,
     ple: Present<JsonPle>,
     gemm: Present<JsonGemm>,
     charpoly: Present<JsonCharpoly>,
@@ -3075,26 +2789,8 @@ struct JsonM4rm {
 #[cfg(feature = "tuning-profile")]
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct JsonDenseInverse {
-    m4ri_min_dim: Present<usize>,
-    blocked_min_dim: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct JsonTriangular {
-    trsm_blocked_min_dim: Present<usize>,
-    trsm_panel_rows: Present<usize>,
-    base_case_max_dim: Present<usize>,
-}
-
-#[cfg(feature = "tuning-profile")]
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
 struct JsonPle {
     panel_base_max_cols: Present<usize>,
-    blocked_back_sub_min_dim: Present<usize>,
     scalar_base_max_cols: Present<usize>,
     panel_byte_lane_max_cols: Present<usize>,
     panel_u16_lane_max_cols: Present<usize>,
@@ -3160,7 +2856,6 @@ struct JsonPrimeRoute {
 #[serde(default, deny_unknown_fields)]
 struct JsonExtensionField {
     log_table_bytes: Present<usize>,
-    max_panel_base_products: Present<usize>,
     sparse_convolution: Present<u64>,
 }
 

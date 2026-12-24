@@ -391,10 +391,6 @@ name = "tuning_profile_soa_batch_install"
 required-features = ["parallel", "tuning-profile"]
 
 [[test]]
-name = "tuning_profile_dense_inverse_install"
-required-features = ["tuning-profile"]
-
-[[test]]
 name = "tuning_profile_charpoly_install"
 required-features = ["tuning-profile"]
 
@@ -469,26 +465,11 @@ required-features = ["tuning-profile"]
 name = "tuning_profile_m4rm_install"
 required-features = ["tuning-profile"]
 
+# Observes forced and automatic triangular leaves and panels through the
+# reference and production entries.
 [[test]]
-name = "tuning_profile_triangular_install"
-required-features = ["tuning-profile"]
-
-[[test]]
-name = "tuning_profile_triangular_install_above"
-
-required-features = ["tuning-profile"]
-
-# ── Issue `88441adb` (seam U6) — triangular base-case route observation ──
-#
-# One installed profile per binary. Each file observes both sides of its
-# installed base-case boundary through TRSM, TRMM, and TRTRI production entries.
-[[test]]
-name = "tuning_profile_triangular_base_install"
-required-features = ["tuning-profile"]
-
-[[test]]
-name = "tuning_profile_triangular_base_install_above"
-required-features = ["tuning-profile"]
+name = "triangular_routes"
+required-features = ["test-support"]
 
 # ── Issue `26ae7d6b` (epic `6dc81018`) — GEMM route observation ───────────
 #
@@ -500,6 +481,11 @@ required-features = ["tuning-profile"]
 
 [[test]]
 name = "tuning_profile_gemm_install_above"
+required-features = ["tuning-profile"]
+
+# Observes installed GEMM settings in triangular solves and products.
+[[test]]
+name = "tuning_profile_triangular_gemm_install"
 required-features = ["tuning-profile"]
 
 # ── Winograd admission under an installed bit-sliced byte order

@@ -16,49 +16,17 @@ use crate::field::ple::EliminationWorkspace;
 use crate::field::resources::{mixed_slices, mixed_witness, rebind_all};
 #[cfg(test)]
 use crate::field::triangular::TRSM_BLOCKED_PANEL_SIZE;
-#[cfg(test)]
-use crate::field::triangular::{trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked};
 use crate::field::triangular::{
-    trsm_lower_blocked_with_policy, trsm_lower_identity, trsm_lower_with_product,
+    panel_rows, trsm_lower_blocked_with_policy, trsm_lower_identity, trsm_lower_with_product,
     trsm_route_resolved, trsm_upper_blocked_with_policy, trsm_upper_with_policy,
     trtri_lower_with_scratch, trtri_upper_with_scratch, trtrm_with_workspace, TrsmRoute,
 };
+#[cfg(test)]
+use crate::field::triangular::{trsm_lower, trsm_lower_blocked, trsm_upper, trsm_upper_blocked};
 use crate::field::vec::{clone_slice, FieldVec};
 use crate::field::FiniteField;
 use crate::field::Ple;
-use crate::reference::Routes;
-use crate::tuning;
-
-/// Conservative default for `dense_inverse.blocked_min_dim()`, consumed
-/// by [`crate::tuning::CoreTuning::CONSERVATIVE`].
-pub(crate) const BLOCKED_INVERT_THRESHOLD: usize = 16;
-
-/// The selected arm of the [`FieldMatrix::inv`] dispatcher.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InvRoute {
-    /// Use the scalar-pivot PLE + `trtri` + `trtrm` driver.
-    ScalarPle,
-    /// Solve the triangular factors against the identity.
-    BlockedPanelized,
-}
-
-/// Reports the [`FieldMatrix::inv`] arm for a matrix of dimension `n`.
-///
-/// The comparison uses the active `dense_inverse.blocked_min_dim()` profile
-/// value: matrices with `n` at or above it take the panelized blocked path,
-/// below it the scalar-pivot path.
-#[must_use]
-pub fn inv_route(n: usize) -> InvRoute {
-    inv_route_resolved(tuning::active().dense_inverse().blocked_min_dim(), n)
-}
-
-fn inv_route_resolved(blocked_min_dim: usize, n: usize) -> InvRoute {
-    if n >= blocked_min_dim {
-        InvRoute::BlockedPanelized
-    } else {
-        InvRoute::ScalarPle
-    }
-}
+use crate::reference::{DenseInverse, Routes, TriangularPanel};
 
 /// Solves the two triangular systems after full-rank PLE and RHS permutation.
 fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
@@ -66,7 +34,6 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
     compact: &FieldMatrix<F>,
     y: &mut FieldMatrix<F>,
     witness: Option<&F>,
-    triangular: &tuning::TriangularSelectors,
     mut updates: Option<&mut super::matrix::UpdateWorkspace<'_, F>>,
 ) {
     // Fresh factors already carry the winning policy. Held factors may
@@ -84,18 +51,16 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
         compact
     };
     let n = compact.rows();
-    let trsm_blocked_min_dim = triangular.trsm_blocked_min_dim();
-    let trsm_panel_rows = triangular.trsm_panel_rows();
+    let panel_rows = panel_rows(choice);
 
-    let blocked = n > 0
-        && y.cols() > 0
-        && trsm_route_resolved(trsm_blocked_min_dim, n) == TrsmRoute::Blocked
-        && {
+    let blocked =
+        n > 0 && y.cols() > 0 && trsm_route_resolved(panel_rows, n) == TrsmRoute::Blocked && {
             let sample = &compact.as_data_slice()[0];
             // TRSM asks for shape-independent classical support. Its trailing
             // updates have different shapes from the complete solve.
             sample.gemm_capability_for(choice, 0, 0, 0).classical
-                && (trsm_blocked_min_dim == 0 || y.cols() >= sample.trsm_blocked_min_rhs())
+                && (choice.triangular_panel != TriangularPanel::Automatic
+                    || y.cols() >= sample.trsm_blocked_min_rhs())
         };
 
     // Solve L · Y' = Y in place. L is n×n unit lower-triangular at
@@ -105,7 +70,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
             choice,
             compact.submat(.., ..),
             y.submat_mut(.., ..),
-            trsm_panel_rows,
+            panel_rows,
             updates.as_deref_mut(),
             UnitDiag::Implicit,
         );
@@ -127,7 +92,7 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
             choice,
             compact.submat(.., ..),
             y.submat_mut(.., ..),
-            trsm_panel_rows,
+            panel_rows,
             updates,
         );
     } else {
@@ -142,11 +107,10 @@ fn solve_ple_factors<F: FiniteField, O: ObservationPolicy>(
 
 impl<F: FiniteField> FieldMatrix<F> {
     /// Returns the inverse, or `None` if singular, using one PLE and its
-    /// triangular factors in `O(n³)` field operations. On the blocked
-    /// [`inv_route`], the unit-lower solve skips the zero prefix of the
-    /// identity in groups of columns. Primes admitted as for
-    /// [`rref`](Self::rref) can instead keep the factors in f64 panels while
-    /// `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
+    /// triangular factors in `O(n³)` field operations. The unit-lower solve
+    /// skips the zero prefix of the identity in groups of columns. Primes
+    /// admitted as for [`rref`](Self::rref) can instead keep the factors in
+    /// f64 panels while `(p-1) + n(p-1)²` stays below 2⁵³, subject to the
     /// [resident order threshold](crate::tuning::PrimeRouteSelectors::resident_min_order).
     ///
     /// # Panics
@@ -171,8 +135,8 @@ impl<F: FiniteField> FieldMatrix<F> {
 
     fn inv_native(&self, choice: Routes) -> Option<Self> {
         #[cfg(all(feature = "simd", not(verify_lean)))]
-        if self.rows() == self.cols() && inv_route(self.rows()) == InvRoute::BlockedPanelized {
-            if let Some(factors) = super::prime_panels::factor(self) {
+        if self.rows() == self.cols() && choice.dense_inverse == DenseInverse::Automatic {
+            if let Some(factors) = super::prime_panels::factor(choice, self) {
                 return factors.inverse();
             }
         }
@@ -246,7 +210,7 @@ impl<F: FiniteField> FieldMatrix<F> {
     ) -> Option<FieldVec<F>> {
         #[cfg(all(feature = "simd", not(verify_lean)))]
         if product == SchurProduct::Fused && self.rows() == self.cols() && b.len() == self.rows() {
-            if let Some(factors) = super::prime_panels::factor(self) {
+            if let Some(factors) = super::prime_panels::factor(choice, self) {
                 return factors.solve(b);
             }
         }
@@ -282,12 +246,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         if let Some(held) = self.flat_ple(choice) {
             // Flat PLE checks out scratch over a different field.
             return EliminationWorkspace::<F>::with(|_, u| {
-                held.solve_batch_with_policy::<RecordObservations>(
-                    choice,
-                    b,
-                    tuning::active().triangular(),
-                    u,
-                )
+                held.solve_batch_with_policy::<RecordObservations>(choice, b, u)
             });
         }
         self.solve_batch_native::<RecordObservations>(choice, b)
@@ -302,20 +261,19 @@ impl<F: FiniteField> FieldMatrix<F> {
                 &mut w.block,
                 updates,
             );
-            held.solve_batch_resolved::<O>(
-                choice,
-                b,
-                witness,
-                tuning::active().triangular(),
-                updates,
-            )
+            held.solve_batch_resolved::<O>(choice, b, witness, updates)
         })
     }
 
     /// Computes [`solve_batch`](Self::solve_batch) without matrix route observations.
     #[cfg(any(test, feature = "test-support"))]
     pub fn solve_batch_quiet_for_test(&self, b: &Self) -> Option<Self> {
-        self.solve_batch_native::<QuietObservations>(Routes::AUTOMATIC, b)
+        self.solve_batch_quiet_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn solve_batch_quiet_dispatch(&self, choice: Routes, b: &Self) -> Option<Self> {
+        self.solve_batch_native::<QuietObservations>(choice, b)
     }
 
     /// Computes the determinant using one PLE.
@@ -341,8 +299,12 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square or the right-hand side has a different length.
     pub fn solve(&self, b: &FieldVec<F>) -> Option<FieldVec<F>> {
+        self.solve_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    pub(crate) fn solve_dispatch(&self, choice: Routes, b: &FieldVec<F>) -> Option<FieldVec<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
-            self.solve_in(Routes::AUTOMATIC, b, self.solve_witness(b.as_slice()), u)
+            self.solve_in(choice, b, self.solve_witness(b.as_slice()), u)
         })
     }
 
@@ -383,7 +345,6 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
             &self.matrix,
             &mut y,
             witness,
-            tuning::active().triangular(),
             Some(updates),
         );
         Some(y.into_row_major())
@@ -395,40 +356,27 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square or the row counts differ.
     pub fn solve_batch(&self, b: &FieldMatrix<F>) -> Option<FieldMatrix<F>> {
+        self.solve_batch_dispatch(Routes::AUTOMATIC, b)
+    }
+
+    pub(crate) fn solve_batch_dispatch(
+        &self,
+        choice: Routes,
+        b: &FieldMatrix<F>,
+    ) -> Option<FieldMatrix<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
-            self.solve_batch_with_policy::<RecordObservations>(
-                Routes::AUTOMATIC,
-                b,
-                tuning::active().triangular(),
-                u,
-            )
+            self.solve_batch_with_policy::<RecordObservations>(choice, b, u)
         })
     }
 
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn solve_batch_with_selectors_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn solve_batch_quiet_dispatch(
         &self,
+        choice: Routes,
         b: &FieldMatrix<F>,
-        selectors: &tuning::TriangularSelectors,
-        record: bool,
     ) -> Option<FieldMatrix<F>> {
         EliminationWorkspace::<F>::with_local(|_, u| {
-            if record {
-                self.solve_batch_with_policy::<RecordObservations>(
-                    Routes::AUTOMATIC,
-                    b,
-                    selectors,
-                    u,
-                )
-            } else {
-                self.solve_batch_with_policy::<QuietObservations>(
-                    Routes::AUTOMATIC,
-                    b,
-                    selectors,
-                    u,
-                )
-            }
+            self.solve_batch_with_policy::<QuietObservations>(choice, b, u)
         })
     }
 
@@ -436,16 +384,9 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         &self,
         choice: Routes,
         b: &FieldMatrix<F>,
-        selectors: &tuning::TriangularSelectors,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldMatrix<F>> {
-        self.solve_batch_resolved::<O>(
-            choice,
-            b,
-            self.solve_witness(b.as_data_slice()),
-            selectors,
-            updates,
-        )
+        self.solve_batch_resolved::<O>(choice, b, self.solve_witness(b.as_data_slice()), updates)
     }
 
     fn solve_batch_resolved<O: ObservationPolicy>(
@@ -453,7 +394,6 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         choice: Routes,
         b: &FieldMatrix<F>,
         witness: Option<&F>,
-        selectors: &tuning::TriangularSelectors,
         updates: &mut UpdateWorkspace<'_, F>,
     ) -> Option<FieldMatrix<F>> {
         let (n, k) = b.shape();
@@ -472,14 +412,7 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         for (r, &src) in self.rows.indices().iter().enumerate() {
             y.row_mut(r).clone_from_slice(b.row(src));
         }
-        solve_ple_factors::<F, O>(
-            choice,
-            &self.matrix,
-            &mut y,
-            witness,
-            selectors,
-            Some(updates),
-        );
+        solve_ple_factors::<F, O>(choice, &self.matrix, &mut y, witness, Some(updates));
         Some(y)
     }
 
@@ -489,9 +422,11 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     /// # Panics
     /// Panics if the matrix is not square.
     pub fn inv(&self) -> Option<FieldMatrix<F>> {
-        EliminationWorkspace::<F>::with_local(|w, u| {
-            self.inv_in(Routes::AUTOMATIC, &mut w.block, u)
-        })
+        self.inv_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn inv_dispatch(&self, choice: Routes) -> Option<FieldMatrix<F>> {
+        EliminationWorkspace::<F>::with_local(|w, u| self.inv_in(choice, &mut w.block, u))
     }
 
     fn inv_in(
@@ -510,8 +445,8 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
         let zero = self.matrix.get(0, 0).zero_like();
         let one = zero.one_like();
         let mut out = FieldMatrix::new(n, n, zero);
-        match inv_route(n) {
-            InvRoute::BlockedPanelized => {
+        match choice.dense_inverse {
+            DenseInverse::Automatic => {
                 for i in 0..n {
                     out.set(i, i, one.clone());
                 }
@@ -539,7 +474,7 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
                     }
                 }
             }
-            InvRoute::ScalarPle => {
+            DenseInverse::TriangularFactors => {
                 let (_, mut l, mut e) = self.clone().into_factors();
                 trtri_lower_with_scratch(choice, l.submat_mut(.., ..), block, Some(updates));
                 trtri_upper_with_scratch(choice, e.submat_mut(.., ..), block, Some(updates));
@@ -1294,7 +1229,7 @@ mod tests {
     }
 
     // Cold matrix construction and growth counts at the default selectors.
-    const EXPECTED_INV_N4: u64 = 8;
+    const EXPECTED_INV_N4: u64 = 6;
     const EXPECTED_INV_N64: u64 = 17;
     const MAX_INV_N1024: u64 = 5246;
     const EXPECTED_SOLVE_N64: u64 = 15;
@@ -1396,7 +1331,7 @@ mod tests {
         }
     }
 
-    /// Sizes on both sides of `BLOCKED_INVERT_THRESHOLD` and of 64.
+    /// Sizes around twice the triangular leaf and around 64.
     const INV_BOUNDARY_LENS: &[usize] = &[1, 15, 16, 17, 63, 64, 65];
 
     proptest::proptest! {
@@ -1566,61 +1501,20 @@ mod tests {
     }
 
     #[test]
-    fn test_blocked_inv_dispatch_boundary_fp7() {
-        let threshold = super::BLOCKED_INVERT_THRESHOLD;
-        let n_below = threshold - 1;
-        if n_below >= 1 {
-            for seed in 0..3u64 {
-                let a = random_fp_invertible::<7>(n_below, seed * 37 + n_below as u64);
-                let new_inv = a.inv().expect("invertible");
-                let ref_inv = inv_reference_dumas_pernet(&a).expect("invertible");
-                assert_eq!(
-                    new_inv, ref_inv,
-                    "dispatch-boundary: inv differs from reference at n={} (below threshold)",
-                    n_below
-                );
+    fn inverse_matches_the_factor_product_at_small_orders() {
+        fn check<F: FiniteField>(matrix: impl Fn(usize) -> FieldMatrix<F>) {
+            for n in [1, 2, 7, 8, 9, 12, 15, 16, 17, 40, 63, 64, 65] {
+                let a = matrix(n);
+                let inverse = a.inv();
+                assert_eq!(inverse, inv_reference_dumas_pernet(&a), "order {n}");
+                let forced = Routes::AUTOMATIC.with_dense_inverse(DenseInverse::TriangularFactors);
+                assert_eq!(forced.on(&a).inv(), inverse, "order {n}");
             }
         }
-        let n_above = threshold + 1;
-        for seed in 0..3u64 {
-            let a = random_fp_invertible::<7>(n_above, seed * 41 + n_above as u64);
-            let new_inv = a.inv().expect("invertible");
-            let ref_inv = inv_reference_dumas_pernet(&a).expect("invertible");
-            assert_eq!(
-                new_inv, ref_inv,
-                "dispatch-boundary: inv differs from reference at n={} (above threshold)",
-                n_above
-            );
-        }
-    }
-
-    #[test]
-    fn test_blocked_inv_dispatch_boundary_fp251() {
-        let threshold = super::BLOCKED_INVERT_THRESHOLD;
-        let n_below = threshold - 1;
-        if n_below >= 1 {
-            for seed in 0..3u64 {
-                let a = random_fp_invertible::<251>(n_below, seed * 43 + n_below as u64);
-                let new_inv = a.inv().expect("invertible");
-                let ref_inv = inv_reference_dumas_pernet(&a).expect("invertible");
-                assert_eq!(
-                    new_inv, ref_inv,
-                    "dispatch-boundary fp251: at n={} (below threshold)",
-                    n_below
-                );
-            }
-        }
-        let n_above = threshold + 1;
-        for seed in 0..3u64 {
-            let a = random_fp_invertible::<251>(n_above, seed * 47 + n_above as u64);
-            let new_inv = a.inv().expect("invertible");
-            let ref_inv = inv_reference_dumas_pernet(&a).expect("invertible");
-            assert_eq!(
-                new_inv, ref_inv,
-                "dispatch-boundary fp251: at n={} (above threshold)",
-                n_above
-            );
-        }
+        check(|n| random_fp_invertible::<7>(n, 0x0744 + n as u64));
+        check(|n| random_fp_invertible::<251>(n, 0x0251 + n as u64));
+        check(|n| random_fp_invertible::<65521>(n, 0x0926 + n as u64));
+        check(|n| random_gf2m8_invertible(n, 0x0c06 + n as u64));
     }
 
     #[test]

@@ -591,6 +591,7 @@ mod tests {
             }
             let mut out = FieldMatrix::new(1, 3, one.clone());
             gemm_sub_into_view::<_, RecordObservations>(
+                crate::reference::Routes::AUTOMATIC,
                 &a.submat(.., ..),
                 &b.submat(.., ..),
                 out.submat_mut(.., ..),

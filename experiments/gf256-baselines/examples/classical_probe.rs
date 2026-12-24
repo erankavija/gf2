@@ -5,6 +5,7 @@ use gf2_core::field::matrix::{
 };
 use gf2_core::field::triangular::{
     last_effective_trsm_panel_rows, reset_last_effective_trsm_panel_rows, trsm_route, TrsmRoute,
+    TRSM_BLOCKED_PANEL_SIZE,
 };
 use gf2_core::field::FiniteField;
 use gf2_core::gf2m::{
@@ -12,6 +13,7 @@ use gf2_core::gf2m::{
     Gf256GemmRoute, Gf2mElement, Gf2mField, Gf2mWide, Gf2mWideConfig, Poly11b, Poly11d,
     GF256_TABLE_LANE,
 };
+use gf2_core::reference::{Routes, TriangularPanel};
 use gf2_core::tuning::{
     self, CompiledProfileProvenance, CoreSelectors, CoreTuning, PleSelectors, PreparedEnvelope,
     ProfileId,
@@ -158,24 +160,20 @@ fn check_probe_consumers<F: FiniteField>(
     let b = with_gf256_classical_for_test(false, || gemm(&a, &x));
     let factors = with_gf256_classical_for_test(false, || a.clone().ple());
     assert_eq!(factors.rank(), n);
-    let active = tuning::active();
-    let triangular = active.triangular();
-    let single_rhs_selectors = [usize::MAX, 0].map(|min_dim| {
-        tuning::TriangularSelectors::try_new(
-            min_dim,
-            triangular.trsm_panel_rows(),
-            triangular.base_case_max_dim(),
-        )
-        .unwrap()
+    // A panel above every order leaves the solve to the recursion.
+    let single_rhs_routes = [usize::MAX, TRSM_BLOCKED_PANEL_SIZE].map(|rows| {
+        let rows = std::num::NonZeroUsize::new(rows).unwrap();
+        Routes::AUTOMATIC.with_triangular_panel(TriangularPanel::Rows(rows))
     });
+    let held = Routes::AUTOMATIC.on(&factors);
     let mut ple_routes = [None; 2];
     let mut fused_routes = [GemmAxpyRoute::PerCell; 2];
     let mut solve_panels = [None; 2];
     for enabled in [false, true] {
         with_gf256_classical_for_test(enabled, || {
-            let cap =
-                a.get(0, 0)
-                    .gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC, n, n, cols);
+            let cap = a
+                .get(0, 0)
+                .gemm_capability_for(Routes::AUTOMATIC, n, n, cols);
             assert!(!cap.panels);
             assert_eq!(cap.lane_width, 1);
             assert_eq!(cap.classical, enabled);
@@ -213,7 +211,11 @@ fn check_probe_consumers<F: FiniteField>(
             assert_eq!(panel.is_some(), blocked);
             for observe in [true, false] {
                 reset_last_effective_trsm_panel_rows();
-                let solution = factors.solve_batch_with_selectors_for_test(&b, triangular, observe);
+                let solution = if observe {
+                    held.solve_batch(&b)
+                } else {
+                    held.solve_batch_quiet_for_test(&b)
+                };
                 assert_eq!(solution.as_ref(), Some(&x));
                 assert_eq!(
                     last_effective_trsm_panel_rows(),
@@ -229,11 +231,10 @@ fn check_probe_consumers<F: FiniteField>(
     }
     let single_rhs = cols == 1 && trsm_route(n) == TrsmRoute::Blocked;
     if single_rhs {
-        for (arm, selectors) in single_rhs_selectors.iter().enumerate() {
+        for (arm, routes) in single_rhs_routes.iter().enumerate() {
             reset_last_effective_trsm_panel_rows();
-            let solution = with_gf256_classical_for_test(true, || {
-                factors.solve_batch_with_selectors_for_test(&b, selectors, true)
-            });
+            let solution =
+                with_gf256_classical_for_test(true, || routes.on(&factors).solve_batch(&b));
             assert_eq!(last_effective_trsm_panel_rows().is_some(), arm == 1);
             assert_eq!(solution.as_ref(), Some(&x));
         }
@@ -297,11 +298,7 @@ fn check_probe_consumers<F: FiniteField>(
             [false, true],
             || (),
             |_, ()| {
-                std::hint::black_box(
-                    factors
-                        .solve_batch_with_selectors_for_test(&b, triangular, false)
-                        .unwrap(),
-                );
+                std::hint::black_box(held.solve_batch_quiet_for_test(&b).unwrap());
             },
         );
         if single_rhs {
@@ -312,10 +309,10 @@ fn check_probe_consumers<F: FiniteField>(
                 [true, true],
                 || (),
                 |arm, ()| {
-                    let selectors = &single_rhs_selectors[arm];
                     std::hint::black_box(
-                        factors
-                            .solve_batch_with_selectors_for_test(&b, selectors, false)
+                        single_rhs_routes[arm]
+                            .on(&factors)
+                            .solve_batch_quiet_for_test(&b)
                             .unwrap(),
                     );
                 },
@@ -336,7 +333,6 @@ fn main() {
     let panel_width = CLASSICAL_CHECK_ORDER / 2;
     selectors.ple = PleSelectors::try_new(
         Some(panel_width),
-        selectors.ple.blocked_back_sub_min_dim(),
         selectors.ple.scalar_base_max_cols(),
         panel_width,
         selectors.ple.panel_u16_lane_max_cols(),
@@ -355,7 +351,7 @@ fn main() {
     .unwrap();
     tuning::install(envelope).unwrap();
     let active = tuning::active();
-    let panel = active.triangular().trsm_panel_rows();
+    let panel = TRSM_BLOCKED_PANEL_SIZE;
     assert_eq!(gemm_axpy_route(16, 16, 16), GemmAxpyRoute::WholeGemm);
     assert_eq!(trsm_route(CLASSICAL_CHECK_ORDER), TrsmRoute::Blocked);
     assert!(panel < CLASSICAL_CHECK_ORDER);
@@ -377,14 +373,13 @@ fn main() {
         assert!(
             element_field(POLY_11B)
                 .element(1)
-                .gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC, 0, 0, 0)
+                .gemm_capability_for(Routes::AUTOMATIC, 0, 0, 0)
                 .classical,
             "the candidate requires a vector byte-product backend"
         );
         println!(
-            "mode=window backend_classical={} panel_rows={panel} trsm_min_dim={} fused_min_volume={} packed_log_table_bytes={} ple_panel_width={panel_width} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
-            element_field(POLY_11B).element(1).gemm_capability_for(gf2_core::reference::Routes::AUTOMATIC,0,0,0).classical,
-            active.triangular().trsm_blocked_min_dim(),
+            "mode=window backend_classical={} panel_rows={panel} fused_min_volume={} packed_log_table_bytes={} ple_panel_width={panel_width} coefficient_panels=false matrix_witnesses=quiet gf256_lane_witness=thread_local",
+            element_field(POLY_11B).element(1).gemm_capability_for(Routes::AUTOMATIC,0,0,0).classical,
             active.gemm().axpy_fast_path_min_volume(),
             active.extension_field().log_table_bytes()
         );

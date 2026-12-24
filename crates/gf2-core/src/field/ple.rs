@@ -21,7 +21,7 @@ use crate::field::triangular::{
 };
 use crate::field::vec::{scale_slice, FieldVec};
 use crate::field::{FiniteField, PlePanelLane};
-use crate::reference::Routes;
+use crate::reference::{BackSubstitution, Routes};
 use crate::tuning;
 
 /// Conservative default for `ple.scalar_base_max_cols()`: the widest column
@@ -723,6 +723,7 @@ fn try_whole_panel<F: FiniteField, O: ObservationPolicy>(
 /// `widths`, leaving the top-level observation to the caller.
 #[cfg(all(feature = "simd", not(verify_lean)))]
 pub(super) fn ple_window<F: FiniteField>(
+    choice: Routes,
     working: &mut FieldMatrix<F>,
     perm: &mut Vec<usize>,
     pivots: &mut Vec<usize>,
@@ -734,7 +735,7 @@ pub(super) fn ple_window<F: FiniteField>(
     pivots.clear();
     EliminationWorkspace::<F>::with(|w, updates| {
         ple_in_place_window::<F, RecordObservations>(
-            Routes::AUTOMATIC,
+            choice,
             working.submat_mut(.., ..),
             (0, n),
             perm,
@@ -1322,7 +1323,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
 
         #[cfg(all(feature = "simd", not(verify_lean)))]
-        if let Some(factors) = super::prime_panels::factor(&self) {
+        if let Some(factors) = super::prime_panels::factor(choice, &self) {
             let (matrix, perm, pivots) = factors.into_compact();
             return Ple {
                 matrix,
@@ -1380,10 +1381,12 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// Computes [`ple`](Self::ple) without test-support matrix route observations.
     #[cfg(any(test, feature = "test-support"))]
     pub fn ple_quiet_for_test(self) -> Ple<Self> {
-        self.ple_with_policy::<crate::field::matrix::QuietObservations>(
-            Routes::AUTOMATIC,
-            SchurProduct::Fused,
-        )
+        self.ple_quiet_dispatch(Routes::AUTOMATIC)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn ple_quiet_dispatch(self, choice: Routes) -> Ple<Self> {
+        self.ple_with_policy::<crate::field::matrix::QuietObservations>(choice, SchurProduct::Fused)
     }
 
     pub(super) fn ple_with_policy<O: ObservationPolicy>(
@@ -1477,7 +1480,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         self.row_echelon_dispatch(Routes::AUTOMATIC)
     }
 
-    fn row_echelon_dispatch(&self, choice: Routes) -> (Self, Self) {
+    pub(crate) fn row_echelon_dispatch(&self, choice: Routes) -> (Self, Self) {
         let (m, n) = self.shape();
         if m == 0 {
             let x = zero_matrix_like(0, 0, self);
@@ -1520,19 +1523,23 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// [`row_echelon`](Self::row_echelon) adds a triangular solve for its
     /// `m × m` transform.
     pub fn echelon_form(&self) -> (FieldMatrix<F>, usize) {
+        self.echelon_form_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn echelon_form_dispatch(&self, choice: Routes) -> (Self, usize) {
         let (m, n) = self.shape();
         if m == 0 || n == 0 {
             return (self.clone(), 0);
         }
         #[cfg(all(feature = "simd", not(verify_lean)))]
-        if let Some(factors) = super::prime_panels::factor(self) {
+        if let Some(factors) = super::prime_panels::factor(choice, self) {
             return factors.echelon();
         }
 
         EliminationWorkspace::<F>::with(|w, updates| {
             let mut working = self.clone();
             let rank = ple_resolve_in_place::<F, RecordObservations>(
-                Routes::AUTOMATIC,
+                choice,
                 &mut working,
                 &mut w.perm,
                 &mut w.pivots,
@@ -1667,7 +1674,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             return (self.clone(), 0);
         }
         #[cfg(all(feature = "simd", not(verify_lean)))]
-        if let Some(factors) = super::prime_panels::factor(self) {
+        if let Some(factors) = super::prime_panels::factor(choice, self) {
             return factors.rref();
         }
 
@@ -1701,6 +1708,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     /// PLE writes both vectors into the result. The field-operation complexity
     /// is the same as for [`rref`](Self::rref).
     pub fn rref_with_metadata(&self) -> Rref<Self> {
+        self.rref_with_metadata_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn rref_with_metadata_dispatch(&self, choice: Routes) -> Rref<Self> {
         let mut result = Rref {
             matrix: self.clone(),
             rank: 0,
@@ -1713,7 +1724,7 @@ impl<F: FiniteField> FieldMatrix<F> {
         }
         EliminationWorkspace::<F>::with(|w, updates| {
             result.rank = ple_resolve_in_place::<F, RecordObservations>(
-                Routes::AUTOMATIC,
+                choice,
                 &mut result.matrix,
                 &mut result.row_perm.perm,
                 &mut result.pivot_cols,
@@ -1722,7 +1733,7 @@ impl<F: FiniteField> FieldMatrix<F> {
                 SchurProduct::Fused,
             );
             result.matrix.finish_rref(
-                Routes::AUTOMATIC,
+                choice,
                 &result.pivot_cols,
                 &mut w.perm,
                 &mut w.upper,
@@ -1927,6 +1938,10 @@ impl<F: FiniteField> FieldMatrix<F> {
     ///
     /// That of [`rref`](Self::rref).
     pub fn nullspace(&self) -> Vec<FieldVec<F>> {
+        self.nullspace_dispatch(Routes::AUTOMATIC)
+    }
+
+    pub(crate) fn nullspace_dispatch(&self, choice: Routes) -> Vec<FieldVec<F>> {
         let (m, n) = self.shape();
         if n == 0 {
             return Vec::new();
@@ -1955,7 +1970,7 @@ impl<F: FiniteField> FieldMatrix<F> {
             rank,
             pivot_cols,
             ..
-        } = self.rref_with_metadata();
+        } = self.rref_with_metadata_dispatch(choice);
         let zero = r.get(0, 0).zero_like();
         let one = zero.one_like();
 
@@ -1997,9 +2012,14 @@ impl<F: FiniteField> Ple<FieldMatrix<F>> {
     }
 }
 
-/// Conservative default for `ple.blocked_back_sub_min_dim()`: the `max(m, n)`
-/// below which `try_blocked_back_sub` returns `false` and
-/// `rref_with_transform` runs its scalar loop.
+/// The `max(m, n)` from which [`FieldMatrix::rref_with_transform`] reduces by
+/// a blocked solve.
+///
+/// This is a measured value (@/issue/8c868cbf). For example, on fraktaali a
+/// threshold that counts copies against products made orders 5 to 8 take 1.1
+/// to 1.4 times the time, and blocking every rank above one leaf took 1.08
+/// times at rank 9 of a 40 × 80 matrix.
+/// [`BackSubstitution`] forces either arm for one call.
 pub(crate) const BLOCKED_BACK_SUB_MIN_DIM: usize = 128;
 
 /// The selected arm of [`FieldMatrix::rref_with_transform`]'s back-substitution.
@@ -2014,17 +2034,12 @@ pub enum BackSubRoute {
 /// Reports the [`FieldMatrix::rref_with_transform`] back-substitution arm for a matrix
 /// shape.
 ///
-/// The comparison uses the active `ple.blocked_back_sub_min_dim()` profile
-/// value against `max(m, n)`: a shape below it takes the scalar loop. A
+/// The choice depends on `max(m, n)`: small shapes take the scalar loop. A
 /// pivot-free matrix is handled by the dispatcher before this selector is
 /// called.
 #[must_use]
 pub fn back_sub_route(m: usize, n: usize) -> BackSubRoute {
-    back_sub_route_resolved(tuning::active().ple().blocked_back_sub_min_dim(), m, n)
-}
-
-fn back_sub_route_resolved(blocked_back_sub_min_dim: usize, m: usize, n: usize) -> BackSubRoute {
-    if m.max(n) < blocked_back_sub_min_dim {
+    if m.max(n) < BLOCKED_BACK_SUB_MIN_DIM {
         BackSubRoute::Scalar
     } else {
         BackSubRoute::Blocked
@@ -2040,8 +2055,9 @@ fn back_sub_route_resolved(blocked_back_sub_min_dim: usize, m: usize, n: usize) 
 /// and sets the pivot columns of `e` to identity columns. Non-pivot echelon
 /// rows are zero, so their transform rows stay unchanged.
 ///
-/// Returns `false` without touching `x` or `e` when [`back_sub_route`]
-/// reports [`BackSubRoute::Scalar`] for `(m, n)`; otherwise returns `true`.
+/// Returns `false` without touching `x` or `e` when `choice` or, by default,
+/// [`back_sub_route`] selects the scalar loop for `(m, n)`; otherwise returns
+/// `true`.
 pub(crate) fn try_blocked_back_sub<F: FiniteField>(
     choice: Routes,
     x: &mut FieldMatrix<F>,
@@ -2055,7 +2071,12 @@ pub(crate) fn try_blocked_back_sub<F: FiniteField>(
         return true;
     }
 
-    if back_sub_route(m, n) == BackSubRoute::Scalar {
+    let route = match choice.back_substitution {
+        BackSubstitution::Automatic => back_sub_route(m, n),
+        BackSubstitution::Scalar => BackSubRoute::Scalar,
+        BackSubstitution::Blocked => BackSubRoute::Blocked,
+    };
+    if route == BackSubRoute::Scalar {
         return false;
     }
 
@@ -2208,10 +2229,9 @@ mod tests {
             let pivot = pivot();
             let one = pivot.one_like();
             let zero = pivot.zero_like();
-            let blocked_width = tuning::active().ple().blocked_back_sub_min_dim();
             for (width, route) in [
                 (2, BackSubRoute::Scalar),
-                (blocked_width, BackSubRoute::Blocked),
+                (BLOCKED_BACK_SUB_MIN_DIM, BackSubRoute::Blocked),
             ] {
                 assert_eq!(back_sub_route(2, width), route);
                 let mut a = FieldMatrix::new(2, width, zero.clone());
@@ -4212,6 +4232,7 @@ mod tests {
         use crate::gfpn::{
             ConstQuotient, ConstQuotientConfig, CubicExt, ExtConfig, QuadraticExt, QuotientField,
         };
+        use crate::reference::{EliminationUpdate, TriangularLeaf, TriangularPanel};
 
         const BOUNDARIES: &[usize] = &[0, 1, 63, 64, 65];
 
@@ -4245,10 +4266,19 @@ mod tests {
         }
 
         fn conformance<F: FieldIdentity>(zero: F, m: usize, sizes: &[usize]) {
-            crate::field::matrix::each_gemm_loan(|| check_factorizations(&zero, m, sizes));
+            conformance_with(Routes::AUTOMATIC, zero, m, sizes);
         }
 
-        fn check_factorizations<F: FieldIdentity>(zero: &F, m: usize, sizes: &[usize]) {
+        fn conformance_with<F: FieldIdentity>(choice: Routes, zero: F, m: usize, sizes: &[usize]) {
+            crate::field::matrix::each_gemm_loan(|| check_factorizations(choice, &zero, m, sizes));
+        }
+
+        fn check_factorizations<F: FieldIdentity>(
+            choice: Routes,
+            zero: &F,
+            m: usize,
+            sizes: &[usize],
+        ) {
             for &n in sizes {
                 for (rank, leading) in [
                     (0, 0),
@@ -4267,16 +4297,20 @@ mod tests {
                     }
                     let context = format!("m={m} n={n} rank={rank} leading={leading}");
                     let factors = ple_scalar_oracle(&a);
-                    assert_eq!(oracle_tuple(a.clone().ple()), factors, "PLE: {context}");
-                    assert_eq!(a.rank(), rank, "rank: {context}");
+                    let on = choice.on(&a);
+                    assert_eq!(oracle_tuple(on.ple()), factors, "PLE: {context}");
+                    assert_eq!(on.rank(), rank, "rank: {context}");
                     if m == n {
-                        let inverse = a.inv();
+                        let mut identity = FieldMatrix::new(m, m, zero.clone());
+                        for i in 0..m {
+                            identity.set(i, i, zero.one_like());
+                        }
+                        let inverse = on.inv();
                         assert_eq!(inverse.is_some(), rank == m, "inverse: {context}");
+                        if choice != Routes::AUTOMATIC {
+                            check_forced_solves(choice, &a, &identity, &inverse);
+                        }
                         if let Some(inverse) = inverse {
-                            let mut identity = FieldMatrix::new(m, m, zero.clone());
-                            for i in 0..m {
-                                identity.set(i, i, zero.one_like());
-                            }
                             assert_eq!(gemm(&a, &inverse), identity, "inverse product: {context}");
                         }
                     }
@@ -4285,11 +4319,11 @@ mod tests {
                     // the documented panics as well as the successful results.
                     if m > 0 && n == 0 && F::zero_hint().is_none() {
                         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                            || a.row_echelon()
+                            || on.row_echelon()
                         ))
                         .is_err());
                         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                            || a.rref_with_transform()
+                            || on.rref_with_transform()
                         ))
                         .is_err());
                         let unreduced = Rref {
@@ -4298,41 +4332,115 @@ mod tests {
                             pivot_cols: Vec::new(),
                             row_perm: Permutation::identity(m),
                         };
-                        assert_eq!(a.rref_with_metadata(), unreduced, "empty RREF: {context}");
-                        assert_eq!(a.echelon_form(), (a.clone(), 0), "empty REF: {context}");
-                        assert!(a.nullspace().is_empty());
+                        assert_eq!(on.rref_with_metadata(), unreduced, "empty RREF: {context}");
+                        assert_eq!(on.echelon_form(), (a.clone(), 0), "empty REF: {context}");
+                        assert!(on.nullspace().is_empty());
                         continue;
                     }
                     let echelon = row_echelon_oracle(&a, factors);
-                    assert_eq!(a.row_echelon(), echelon, "echelon: {context}");
+                    assert_eq!(on.row_echelon(), echelon, "echelon: {context}");
                     assert_eq!(
-                        a.echelon_form(),
+                        on.echelon_form(),
                         (echelon.1.clone(), rank),
                         "transform-free echelon: {context}"
                     );
-                    let transform = a.rref_with_transform();
+                    let transform = on.rref_with_transform();
                     assert_eq!(
                         transform,
                         scalar_back_sub_oracle(echelon),
                         "transform: {context}"
                     );
-                    let (r, actual_rank) = a.rref();
+                    let (r, actual_rank) = on.rref();
                     assert_eq!(r, transform.1, "RREF: {context}");
                     assert_eq!(actual_rank, rank, "RREF rank: {context}");
                     if m == 0 && n > 0 && F::zero_hint().is_none() {
                         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                            || a.nullspace()
+                            || on.nullspace()
                         ))
                         .is_err());
                     } else {
                         assert_eq!(
-                            a.nullspace(),
+                            on.nullspace(),
                             nullspace_oracle(&transform.1, zero),
                             "nullspace: {context}"
                         );
                     }
                 }
             }
+        }
+
+        /// Solves of `a` and of its held factors reproduce `inverse`, or fail
+        /// with it.
+        fn check_forced_solves<F: FieldIdentity>(
+            choice: Routes,
+            a: &FieldMatrix<F>,
+            identity: &FieldMatrix<F>,
+            inverse: &Option<FieldMatrix<F>>,
+        ) {
+            let on = choice.on(a);
+            let held = on.ple();
+            assert_eq!(held, on.ple_quiet_for_test());
+            let held = choice.on(&held);
+            assert_eq!(&held.inv(), inverse);
+            assert_eq!(&on.solve_batch(identity), inverse);
+            assert_eq!(&on.solve_batch_quiet_for_test(identity), inverse);
+            assert_eq!(&held.solve_batch(identity), inverse);
+            if a.rows() > 0 {
+                let column = |m: &FieldMatrix<F>| -> FieldVec<F> {
+                    (0..m.rows()).map(|i| m.get(i, 0)).collect()
+                };
+                let (rhs, first) = (column(identity), inverse.as_ref().map(column));
+                assert_eq!(on.solve(&rhs), first);
+                assert_eq!(held.solve(&rhs), first);
+                assert_eq!(on.det(), a.det());
+            }
+            let reduced = on.rref_with_metadata();
+            assert_eq!((reduced.matrix, reduced.rank), a.rref());
+        }
+
+        fn conforms_when_forced(choice: Routes) {
+            for m in [0, 2, 3, 16, 17, 64, 65] {
+                let sizes = [m, 2 * m + 1];
+                conformance_with(choice, Fp::<7>::zero(), m, &sizes);
+                conformance_with(choice, Fp::<251>::zero(), m, &sizes);
+                conformance_with(choice, Fp::<65521>::zero(), m, &sizes);
+                conformance_with(choice, Fp::<MERSENNE_31>::zero(), m, &sizes);
+                conformance_with(choice, Gf2m8::zero(), m, &sizes);
+                conformance_with(choice, QuadraticExt::<Beta3>::zero(), m, &sizes);
+                conformance_with(choice, runtime_zero(), m, &sizes);
+            }
+        }
+
+        /// One test per route, which keeps each within the time budget.
+        macro_rules! forced_routes_match_the_oracles {
+            ($($name:ident: $choice:expr;)+) => {$(
+                #[test]
+                fn $name() {
+                    conforms_when_forced($choice);
+                }
+            )+};
+        }
+
+        const fn leaf(dim: usize) -> Routes {
+            let dim = std::num::NonZeroUsize::new(dim).unwrap();
+            Routes::AUTOMATIC.with_triangular_leaf(TriangularLeaf::MaxDim(dim))
+        }
+
+        const fn panel(rows: usize) -> Routes {
+            let rows = std::num::NonZeroUsize::new(rows).unwrap();
+            Routes::AUTOMATIC.with_triangular_panel(TriangularPanel::Rows(rows))
+        }
+
+        forced_routes_match_the_oracles! {
+            forced_leaf_of_2_matches_the_oracles: leaf(2);
+            forced_leaf_of_16_matches_the_oracles: leaf(16);
+            forced_panel_of_3_matches_the_oracles: panel(3);
+            forced_panel_of_16_matches_the_oracles: panel(16);
+            forced_unbounded_panel_matches_the_oracles: panel(usize::MAX);
+            forced_scalar_back_substitution_matches_the_oracles:
+                Routes::AUTOMATIC.with_back_substitution(BackSubstitution::Scalar);
+            forced_blocked_back_substitution_matches_the_oracles:
+                Routes::AUTOMATIC.with_back_substitution(BackSubstitution::Blocked);
         }
 
         #[test]
@@ -4396,13 +4504,10 @@ mod tests {
             include!("../../tests/support/core_tuning.rs");
         }
 
-        fn install_selectors(budget: usize, max_panel_base_products: usize) {
+        fn install_log_table_bytes(budget: usize) {
             use crate::tuning::{self, CoreSelectors, CoreTuning};
             let mut selectors = CoreSelectors::CONSERVATIVE;
-            selectors.extension_field = selectors
-                .extension_field
-                .with_log_table_bytes(budget)
-                .with_max_panel_base_products(max_panel_base_products);
+            selectors.extension_field = selectors.extension_field.with_log_table_bytes(budget);
             tuning::install(support::prepared_core(CoreTuning::from_selectors(
                 selectors,
             )))
@@ -4423,12 +4528,18 @@ mod tests {
                 .expect("the immediate base has a whole-product kernel")
         }
 
-        fn check_update<F: FiniteField>(zero: &F, side: usize, expected: GemmAxpyRoute) {
+        fn check_update<F: FiniteField>(
+            choice: Routes,
+            zero: &F,
+            side: usize,
+            expected: GemmAxpyRoute,
+        ) {
             let operand = FieldMatrix::new(side, side, zero.one_like());
             let mut out = FieldMatrix::new(side, side, zero.clone());
             use crate::field::resources::take_table_observations;
             take_table_observations();
             gemm_sub_into_view::<_, RecordObservations>(
+                choice,
                 &operand.submat(.., ..),
                 &operand.submat(.., ..),
                 out.submat_mut(.., ..),
@@ -4437,92 +4548,182 @@ mod tests {
             assert_eq!(last_gemm_axpy_dispatch_route(), Some(expected));
         }
 
-        fn check_panel_limit<F: FieldIdentity + PanelCarrier>(zero: F, expected: GemmAxpyRoute) {
+        fn check_forced<F: FieldIdentity + PanelCarrier>(
+            zero: impl FnOnce() -> F,
+            update: EliminationUpdate,
+            expected: GemmAxpyRoute,
+        ) {
+            install_log_table_bytes(usize::MAX);
+            let zero = zero();
+            let choice = Routes::AUTOMATIC.with_elimination_update(update);
             let side = admitted_side(|s| admits_cube(&zero, s));
-            check_update(&zero, side, expected);
+            check_update(choice, &zero, side, expected);
             for &m in BOUNDARIES {
-                conformance(zero.clone(), m, BOUNDARIES);
+                conformance_with(choice, zero.clone(), m, BOUNDARIES);
             }
         }
 
-        fn check_at_limit<F: FieldIdentity + PanelCarrier>(
-            zero: impl FnOnce() -> F,
-            limit: usize,
-            expected: GemmAxpyRoute,
-        ) {
-            install_selectors(usize::MAX, limit);
-            check_panel_limit(zero(), expected);
-        }
-
         support::fresh_tuning_test!(
-            quadratic_table_at_zero_panel_limit,
+            quadratic_table_updates_when_forced,
             {
-                check_at_limit(QuadraticExt::<Beta3>::zero, 0, GemmAxpyRoute::PerCell);
-            },
-            cubic_table_at_zero_panel_limit,
-            {
-                check_at_limit(CubicExt::<Beta3>::zero, 0, GemmAxpyRoute::PerCell);
-            },
-            const_quotient_table_at_zero_panel_limit,
-            {
-                check_at_limit(ConstQuotient::<2, Modulus>::zero, 0, GemmAxpyRoute::PerCell);
-            },
-            runtime_table_at_zero_panel_limit,
-            {
-                check_at_limit(runtime_zero, 0, GemmAxpyRoute::PerCell);
-            },
-            quadratic_panels_at_unbounded_panel_limit,
-            {
-                check_at_limit(
+                check_forced(
                     QuadraticExt::<Beta3>::zero,
-                    usize::MAX,
-                    GemmAxpyRoute::WholeGemm,
+                    EliminationUpdate::MaxBaseProducts(0),
+                    GemmAxpyRoute::PerCell,
                 );
             },
-            cubic_panels_at_unbounded_panel_limit,
+            cubic_table_updates_when_forced,
             {
-                check_at_limit(
+                check_forced(
                     CubicExt::<Beta3>::zero,
-                    usize::MAX,
-                    GemmAxpyRoute::WholeGemm,
+                    EliminationUpdate::MaxBaseProducts(0),
+                    GemmAxpyRoute::PerCell,
                 );
             },
-            const_quotient_panels_at_unbounded_panel_limit,
+            const_quotient_table_updates_when_forced,
             {
-                check_at_limit(
+                check_forced(
                     ConstQuotient::<2, Modulus>::zero,
-                    usize::MAX,
+                    EliminationUpdate::MaxBaseProducts(0),
+                    GemmAxpyRoute::PerCell,
+                );
+            },
+            runtime_table_updates_when_forced,
+            {
+                check_forced(
+                    runtime_zero,
+                    EliminationUpdate::MaxBaseProducts(0),
+                    GemmAxpyRoute::PerCell,
+                );
+            },
+            quadratic_panel_updates_when_forced,
+            {
+                check_forced(
+                    QuadraticExt::<Beta3>::zero,
+                    EliminationUpdate::MaxBaseProducts(usize::MAX),
                     GemmAxpyRoute::WholeGemm,
                 );
             },
-            runtime_panels_at_unbounded_panel_limit,
+            cubic_panel_updates_when_forced,
             {
-                check_at_limit(runtime_zero, usize::MAX, GemmAxpyRoute::WholeGemm);
+                check_forced(
+                    CubicExt::<Beta3>::zero,
+                    EliminationUpdate::MaxBaseProducts(usize::MAX),
+                    GemmAxpyRoute::WholeGemm,
+                );
+            },
+            const_quotient_panel_updates_when_forced,
+            {
+                check_forced(
+                    ConstQuotient::<2, Modulus>::zero,
+                    EliminationUpdate::MaxBaseProducts(usize::MAX),
+                    GemmAxpyRoute::WholeGemm,
+                );
+            },
+            runtime_panel_updates_when_forced,
+            {
+                check_forced(
+                    runtime_zero,
+                    EliminationUpdate::MaxBaseProducts(usize::MAX),
+                    GemmAxpyRoute::WholeGemm,
+                );
             },
             default_panel_limit_separates_quadratic_and_cubic_updates,
             {
                 let quadratic = QuadraticExt::<Beta3>::zero();
                 let cubic = CubicExt::<Beta3>::zero();
                 let side = admitted_side(|s| admits_cube(&quadratic, s) && admits_cube(&cubic, s));
-                check_update(&quadratic, side, GemmAxpyRoute::WholeGemm);
-                check_update(&cubic, side, GemmAxpyRoute::PerCell);
+                check_update(
+                    Routes::AUTOMATIC,
+                    &quadratic,
+                    side,
+                    GemmAxpyRoute::WholeGemm,
+                );
+                check_update(Routes::AUTOMATIC, &cubic, side, GemmAxpyRoute::PerCell);
+            },
+            panel_limit_mixes_updates_within_one_elimination,
+            {
+                use crate::field::resources::take_table_observations;
+                use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+                static PANELS: AtomicUsize = AtomicUsize::new(0);
+                struct CountPanels;
+                impl ObservationPolicy for CountPanels {
+                    fn gemm_axpy_route(route: GemmAxpyRoute) {
+                        PANELS.fetch_add(usize::from(route == GemmAxpyRoute::WholeGemm), Relaxed);
+                    }
+                }
+
+                install_log_table_bytes(usize::MAX);
+                let zero = CubicExt::<Beta3>::zero();
+                // Evaluation spends five base products, Karatsuba six.
+                let side = |products| {
+                    (0..10).map(|bit| 1 << bit).find(|&s| {
+                        matches!(
+                            fused_panel_route(&zero, s, s, s, PanelThreshold::Structural),
+                            PanelRoute::Panels { base_products, .. } if base_products == products
+                        )
+                    })
+                };
+                // A base kernel of up to four lanes evaluates at every shape. A
+                // wider one evaluates byte residues where that saves work over
+                // Karatsuba. So the algorithm depends on the shape, and a limit
+                // can mix updates, only with a wide kernel for byte residues.
+                let (evaluated, karatsuba) = (side(5), side(6));
+                let narrow =
+                    Fp::<7>::gemm_capability(Routes::AUTOMATIC, 256, 256, 256).lane_width <= 4;
+                let residues = Fp::<7>::compact_residues(Routes::AUTOMATIC, 256, 256, 256);
+                assert_eq!(evaluated.is_some(), narrow || residues.is_some());
+                assert_eq!(karatsuba.is_some(), !narrow);
+                let n = 2 * evaluated.max(karatsuba).unwrap().max(32);
+                let a = field_matrix_with_rank_from_seed(&zero, n, n, n, 0x744);
+                let automatic = a.clone().ple();
+                // Updates by panels and by the table dot under a limit.
+                let run = |limit| {
+                    let choice = Routes::AUTOMATIC
+                        .with_elimination_update(EliminationUpdate::MaxBaseProducts(limit));
+                    PANELS.store(0, Relaxed);
+                    take_table_observations();
+                    let ple = a
+                        .clone()
+                        .ple_with_policy::<CountPanels>(choice, SchurProduct::Fused);
+                    assert_eq!(ple, automatic, "limit {limit}");
+                    let logs = take_table_observations()[TableKind::UpdateLogs];
+                    (PANELS.load(Relaxed), logs.local + logs.build)
+                };
+                let [table, limited, panels] = [0, 5, usize::MAX].map(run);
+                println!("order {n}, panel and table updates: {table:?} {limited:?} {panels:?}");
+                assert_eq!(table.0, 0);
+                assert!(panels.0 > 0);
+                for (count, logs) in [limited, panels] {
+                    assert_eq!(table.1 - logs, count);
+                }
+                match (evaluated, karatsuba) {
+                    (Some(_), Some(_)) => {
+                        assert!(0 < limited.0 && limited.0 < panels.0 && limited.1 > 0)
+                    }
+                    (Some(_), None) => assert_eq!(limited, panels),
+                    (None, _) => assert_eq!(limited, table),
+                }
             },
             table_exceeds_private_cache,
             {
-                install_selectors(1, 0);
-                fn check<F: FieldIdentity>(zero: F) {
+                install_log_table_bytes(1);
+                let table = Routes::AUTOMATIC
+                    .with_elimination_update(EliminationUpdate::MaxBaseProducts(0));
+                fn check<F: FieldIdentity>(choice: Routes, zero: F) {
                     use crate::field::resources::take_table_observations;
                     take_table_observations();
-                    conformance(zero, 12, BOUNDARIES);
+                    conformance_with(choice, zero, 12, BOUNDARIES);
                     let counts = take_table_observations();
                     for kind in [TableKind::PackedPowers, TableKind::UpdateLogs] {
                         assert_eq!(counts[kind], Default::default());
                     }
                 }
-                check(QuadraticExt::<Beta3>::zero());
-                check(CubicExt::<Beta3>::zero());
-                check(ConstQuotient::<2, Modulus>::zero());
-                check(runtime_zero());
+                check(table, QuadraticExt::<Beta3>::zero());
+                check(table, CubicExt::<Beta3>::zero());
+                check(table, ConstQuotient::<2, Modulus>::zero());
+                check(table, runtime_zero());
             }
         );
 
@@ -5228,7 +5429,25 @@ mod tests {
     }
 
     #[test]
-    fn test_back_sub_route_boundary_is_the_conservative_dimension() {
+    fn forced_back_substitution_matches_the_oracle_on_both_sides_of_the_threshold() {
+        for (m, n) in [(1, 5), (5, 5), (40, 40), (40, 80), (80, 40), (128, 128)] {
+            let a = random_fp::<7>(m, n, 0x9E02 + (m * n) as u64);
+            let expected = direct_rref_oracle_fp(&a);
+            for route in [
+                BackSubstitution::Automatic,
+                BackSubstitution::Scalar,
+                BackSubstitution::Blocked,
+            ] {
+                let choice = Routes::AUTOMATIC.with_back_substitution(route);
+                let (x, r) = choice.on(&a).rref_with_transform();
+                assert_eq!(r, expected, "{m}×{n} {route:?}");
+                assert_eq!(gemm(&x, &a), r, "{m}×{n} {route:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_back_sub_route_boundary() {
         assert_eq!(
             back_sub_route(BLOCKED_BACK_SUB_MIN_DIM - 1, BLOCKED_BACK_SUB_MIN_DIM - 1),
             BackSubRoute::Scalar
@@ -5335,6 +5554,7 @@ mod tests {
             take_table_observations,
             ResourcePolicy::{self, Ordinary, Prepare, Prohibit},
         };
+        use crate::reference::DenseInverse;
         use std::panic::{catch_unwind, AssertUnwindSafe};
 
         type Matrix = FieldMatrix<Gf2mElement>;
@@ -5507,8 +5727,12 @@ mod tests {
 
         /// The flag tells whether the solver reads the right-hand side beyond
         /// its first column; `None`, that it takes none.
-        const SOLVES: [(&str, Option<bool>, Solve); 4] = [
+        const SOLVES: [(&str, Option<bool>, Solve); 5] = [
             ("inv", None, |a, _| vec![a.inv().unwrap()]),
+            ("inv from triangular factors", None, |a, _| {
+                let choice = Routes::AUTOMATIC.with_dense_inverse(DenseInverse::TriangularFactors);
+                vec![choice.on(a).inv().unwrap()]
+            }),
             ("det", None, |a, _| vec![FieldMatrix::new(1, 1, a.det())]),
             ("solve", Some(false), |a, b| {
                 vec![as_matrix(a.solve(&column(b)).unwrap())]
@@ -5518,8 +5742,8 @@ mod tests {
             }),
         ];
 
-        /// Orders on both sides of the blocked inverse, and one wider than a
-        /// panel; the right-hand sides end in a partial block.
+        /// Orders within a panel and one wider; the right-hand sides end in a
+        /// partial block.
         const SYSTEMS: [(usize, usize); 3] = [(9, 5), (33, 11), (130, 3)];
 
         fn system(own: &Gf2mField, n: usize, k: usize) -> (Matrix, Matrix) {
