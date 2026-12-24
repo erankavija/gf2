@@ -1012,6 +1012,158 @@ class WitnessRun(unittest.TestCase):
             self.run_build(replace)
         self.assertEqual((self.arms / "build.json").read_bytes(), recorded)
 
+    def harness_repository(self):
+        """Base, tip and harness revisions, each with its own version of every file."""
+        repo = self.root / "repo"
+        core, library, gfpn, coding = BASELINE
+        kernels = "crates/gf2-kernels-simd/"
+        shared = ("Cargo.lock", core, coding, gfpn, "experiments/gfpn-compare/src/runner.rs",
+                  "experiments/common/src/lib.rs", build.ELIMINATION_SOURCE, *build.DENSE_SOURCES)
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@localhost",
+                 "-c", "commit.gpgsign=false", *args], text=True).strip()
+
+        repo.mkdir()
+        git("init", "-q")
+        revisions = {}
+        for name in ("base", "tip", "harness"):
+            files = {path: f"{BASELINE.get(path, '')}# {name}\n" for path in shared}
+            files.update({library: BASELINE[library] + f"// {name}\n",
+                          "crates/gf2-core/src/bench_seed.rs": "// constructors\n",
+                          f"crates/gf2-core/src/only_{name}.rs": name,
+                          kernels + "Cargo.toml": name, kernels + "src/lib.rs": name})
+            git("rm", "-rqf", "--ignore-unmatch", ".")
+            for path, text in files.items():
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(text)
+            git("add", "-A")
+            git("commit", "-qm", name)
+            revisions[name] = git("rev-parse", "HEAD")
+        return repo, git, revisions
+
+    def build_repository(self, repo, revisions, *extra, compare=lambda *args: 0):
+        """d37_build.py over a real repository. Return each built tree's files and their text."""
+        trees = {}
+
+        def arm(arms, side, checkout, target, alignment, env, driver):
+            files = [path for path in checkout.rglob("*") if path.is_file()
+                     and ".git" not in path.relative_to(checkout).parts]
+            trees[side, alignment] = {str(path.relative_to(checkout)): path.read_text()
+                                      for path in files}
+            dest = d37.arm_path(arms, side, alignment)
+            dest.mkdir(parents=True)
+            for name in d37.DRIVERS[driver].binaries:
+                (dest / name).write_text(f"{side}-{alignment}")
+            return "flags", {field: [] for field in FEATURE_FIELDS}
+
+        script = repo / "compare.py"
+        script.write_text("")
+        argv = ["build", revisions["base"], revisions["tip"], self.arms, "--asm-compare", script, *extra]
+        with (patch.object(sys, "argv", list(map(str, argv))), patch.object(d37, "ROOT", repo),
+              patch.object(build, "build", arm), patch.object(build, "compare", compare),
+              contextlib.redirect_stderr(io.StringIO()) as self.build_errors):
+            build.main()
+        return trees
+
+    def test_both_gfpn_arms_take_one_harness_and_their_own_library(self):
+        repo, git, revisions = self.harness_repository()
+        library = BASELINE.keys() & {"crates/gf2-core/src/lib.rs"}
+        # A harness patch may also touch the library of both arms.
+        patched = self.root / "harness.patch"
+        for path in ("experiments/gfpn-compare/src/runner.rs", "crates/gf2-core/src/bench_seed.rs"):
+            (repo / path).write_text((repo / path).read_text() + "patched\n")
+        patched.write_text(git("diff") + "\n")
+        git("checkout", "-q", "--", ".")
+        for name, extra in (("plain", ()), ("patched", ("--patch", patched))):
+            self.arms = self.root / name
+            with self.subTest(name):
+                trees = self.build_repository(repo, revisions, *extra)
+                record = json.loads((self.arms / "build.json").read_text())
+                self.assertEqual(record["harness"], revisions["harness"])
+                self.assertEqual(set(trees), {(s, a) for s in d37.SIDES for a in d37.ALIGNMENTS})
+                harness = {}
+                for (side, alignment), files in trees.items():
+                    own = {path: text for path, text in files.items()
+                           if path.startswith(build.LIBRARY_SOURCES)}
+                    harness[side, alignment] = {k: v for k, v in files.items() if k not in own}
+                    self.assertEqual(
+                        set(own), set(git("ls-tree", "-r", "--name-only", revisions[side], "--",
+                                          *build.LIBRARY_SOURCES).splitlines()))
+                    for path in own.keys() - library:
+                        text = git("show", f"{revisions[side]}:{path}")
+                        if extra and path.endswith("bench_seed.rs"):
+                            text += "\npatched"
+                        self.assertEqual(own[path].rstrip("\n"), text, path)
+                    self.assertIn(f"// {side}\n", own["crates/gf2-core/src/lib.rs"])
+                    self.assertNotIn("test-support\"))]\npub mod bench_seed",
+                                     own["crates/gf2-core/src/lib.rs"])
+                    runner = files["experiments/gfpn-compare/src/runner.rs"]
+                    self.assertEqual(runner, "# harness\n" + ("patched\n" if extra else ""))
+                    self.assertIn("# harness\n", files["Cargo.lock"])
+                    self.assertIn('"parallel", "bench-seed"', files["experiments/gfpn-compare/Cargo.toml"])
+                first = harness["base", 6]
+                self.assertTrue(all(files == first for files in harness.values()))
+                # The recorded trees show the same before the edits and the patch.
+                for side, tree in record["trees"].items():
+                    checkout = self.arms / "checkout"
+                    changed = subprocess.check_output(
+                        ["git", "-C", checkout, "diff", "--name-only", revisions["harness"], tree],
+                        text=True).splitlines()
+                    self.assertTrue(changed)
+                    self.assertTrue(all(path.startswith(build.LIBRARY_SOURCES) for path in changed))
+                    self.assertEqual(subprocess.check_output(
+                        ["git", "-C", checkout, "diff", revisions[side], tree, "--",
+                         *build.LIBRARY_SOURCES], text=True), "")
+
+    def test_the_other_drivers_overlay_their_harness_on_each_revision(self):
+        repo, git, revisions = self.harness_repository()
+        for driver, sources, harness in (("dense", build.DENSE_SOURCES, "harness"),
+                                         ("elimination_perfstat", (build.ELIMINATION_SOURCE,), "tip")):
+            self.arms = self.root / driver
+            trees = self.build_repository(repo, revisions, "--driver", driver)
+            self.assertEqual(json.loads((self.arms / "build.json").read_text())["harness"],
+                             revisions[harness])
+            for (side, _), files in trees.items():
+                with self.subTest(driver, side=side):
+                    for path in sources:
+                        self.assertEqual(files[path], f"# {harness}\n")
+                    self.assertEqual(files["Cargo.lock"], f"# {side}\n")
+                    self.assertEqual([path for path in files if "/only_" in path],
+                                     [f"crates/gf2-core/src/only_{side}.rs"])
+
+    def test_an_unfinished_build_is_not_completed_under_another_harness(self):
+        repo, git, revisions = self.harness_repository()
+
+        def refuse(*args):
+            raise subprocess.CalledProcessError(1, "compare")
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.build_repository(repo, revisions, compare=refuse)
+        path = self.arms / "build.json"
+        recorded = path.read_text()
+        without = json.loads(recorded)
+        del without["harness"]
+        compared = SimpleNamespace(calls=0)
+
+        def compare(*args):
+            compared.calls += 1
+            return 0
+
+        path.write_text(json.dumps(without))
+        with self.assertRaises(SystemExit):
+            self.build_repository(repo, revisions, compare=compare)
+        path.write_text(recorded)
+        git("commit", "-q", "--allow-empty", "-m", "another harness")
+        with self.assertRaises(SystemExit):
+            self.build_repository(repo, revisions, compare=compare)
+        self.assertIn("another harness", self.build_errors.getvalue())
+        self.assertEqual((compared.calls, path.read_text()), (0, recorded))
+        git("checkout", "-q", "--detach", revisions["harness"])
+        self.build_repository(repo, revisions, compare=compare)
+        self.assertEqual(compared.calls, 2)
+
     def test_each_driver_names_and_selects_the_calling_thread(self):
         arm = Path("arm")
         gfpn = d37.GfpnCompare.parse("field/op/n1 one-core")
