@@ -13,6 +13,9 @@ pub enum IoError {
     /// File format version is not supported
     UnsupportedVersion(u16),
 
+    /// Metadata version of a GF2DATA file is not supported
+    UnsupportedMetadataVersion(u32),
+
     /// Unknown data type tag
     UnknownType(u8),
 
@@ -64,6 +67,9 @@ impl std::fmt::Display for IoError {
         match self {
             IoError::InvalidMagic => write!(f, "Invalid magic bytes"),
             IoError::UnsupportedVersion(v) => write!(f, "Unsupported format version: {}", v),
+            IoError::UnsupportedMetadataVersion(v) => {
+                write!(f, "Unsupported metadata version: {}", v)
+            }
             IoError::UnknownType(t) => write!(f, "Unknown type tag: {}", t),
             IoError::ChecksumMismatch => write!(f, "Checksum mismatch"),
             IoError::FieldIdentityMismatch { expected, found } => write!(

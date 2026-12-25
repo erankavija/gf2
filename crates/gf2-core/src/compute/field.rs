@@ -7,6 +7,8 @@ use crate::field::matrix::{exclude_pool_waits, isolate_observations, map_pool_ta
 use crate::field::ConstField;
 use crate::gfpn::{BatchExtField, ExtConfig, SimdKaratsubaHook};
 use crate::tuning;
+#[cfg(feature = "parallel")]
+use std::num::NonZeroUsize;
 
 pub use super::SOA_PARALLEL_CHUNK_LEN;
 
@@ -41,16 +43,20 @@ pub fn last_effective_soa_partition_count() -> Option<usize> {
 }
 
 /// Runs `f` inside a dedicated rayon pool of `threads` workers, so that
-/// `rayon::current_num_threads` inside `f` reports `threads`; `threads == 0`
-/// takes rayon's default worker count.
+/// `rayon::current_num_threads` inside `f` reports `threads`; `None` takes
+/// rayon's default worker count.
 ///
 /// # Panics
 ///
 /// Panics if the pool cannot be built.
 #[cfg(feature = "parallel")]
-pub fn run_in_dedicated_parallel_pool<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+pub fn run_in_dedicated_parallel_pool<R: Send>(
+    threads: Option<NonZeroUsize>,
+    f: impl FnOnce() -> R + Send,
+) -> R {
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
+        // rayon reads 0 as its default.
+        .num_threads(threads.map_or(0, NonZeroUsize::get))
         .build()
         .expect("dedicated pool builds");
     // `f` runs on a pool worker; its records come back to the caller.
@@ -367,7 +373,7 @@ mod tests {
         use crate::field::matrix::FieldMatrix;
         use crate::gfp::Fp;
         reset_kernel_counts();
-        run_in_dedicated_parallel_pool(2, || {
+        run_in_dedicated_parallel_pool(NonZeroUsize::new(2), || {
             let a = FieldMatrix::<Fp<7>>::identity(3);
             let _: FieldMatrix<Fp<7>> = (&a * &a + &a).into();
         });

@@ -13,7 +13,7 @@ use super::{GitRevision, HarnessSchema, ProfileError, ProfileId, RepoRelPath, Rf
 pub const PROFILE_FORMAT_VERSION: u32 = 2;
 
 /// A stable, crate-neutral wire identity for one typed tuning section.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SectionId(&'static str);
 
 impl SectionId {
@@ -33,6 +33,27 @@ impl SectionId {
     /// Returns the stable wire spelling.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+/// The quoted wire spelling, as for a string.
+impl fmt::Debug for SectionId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.0, formatter)
+    }
+}
+
+impl fmt::Display for SectionId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+/// Looks an unparsed wire ID up among registered IDs; `Ord` and `Eq` agree
+/// with those of `str`.
+impl std::borrow::Borrow<str> for SectionId {
+    fn borrow(&self) -> &str {
         self.0
     }
 }
@@ -209,7 +230,7 @@ impl fmt::Debug for ErasedSection {
 #[derive(Clone, Debug)]
 pub struct PreparedEnvelope {
     pub(super) id: ProfileId,
-    pub(super) entries: BTreeMap<String, ErasedSection>,
+    pub(super) entries: BTreeMap<SectionId, ErasedSection>,
     pub(super) origin: PreparedOrigin,
 }
 
@@ -234,8 +255,8 @@ impl PreparedEnvelope {
     }
 
     /// Iterates the exact set of present stable section IDs in canonical order.
-    pub fn section_ids(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.entries.keys().map(String::as_str)
+    pub fn section_ids(&self) -> impl ExactSizeIterator<Item = SectionId> + '_ {
+        self.entries.keys().copied()
     }
 
     /// Projects one present decoded section and its immutable measurement evidence.
@@ -252,12 +273,12 @@ impl PreparedEnvelope {
     pub fn section<T: TuningSection>(
         &self,
     ) -> Result<Option<PreparedSection<'_, T>>, ProfileError> {
-        let Some(entry) = self.entries.get(T::ID.as_str()) else {
+        let Some(entry) = self.entries.get(&T::ID) else {
             return Ok(None);
         };
         if entry.type_id != TypeId::of::<T>() {
             return Err(ProfileError::RegistryInvariant {
-                id: T::ID.as_str().to_owned(),
+                id: T::ID,
                 expected_type: type_name::<T>(),
                 stored_type: entry.type_name,
             });
@@ -267,7 +288,7 @@ impl PreparedEnvelope {
                 .value
                 .downcast_ref::<T>()
                 .ok_or_else(|| ProfileError::RegistryInvariant {
-                    id: T::ID.as_str().to_owned(),
+                    id: T::ID,
                     expected_type: type_name::<T>(),
                     stored_type: entry.type_name,
                 })?;
@@ -310,7 +331,7 @@ pub struct PreparedSection<'a, T> {
 /// Builder for an in-memory typed envelope.
 pub struct PreparedEnvelopeBuilder {
     pub(super) id: ProfileId,
-    pub(super) entries: BTreeMap<String, ErasedSection>,
+    pub(super) entries: BTreeMap<SectionId, ErasedSection>,
     pub(super) origin: PreparedOrigin,
 }
 
@@ -348,10 +369,8 @@ impl PreparedEnvelopeBuilder {
         T: TuningSection,
         C: super::SectionCodec<T>,
     {
-        C::validate_measurement(&measurement).map_err(|source| ProfileError::InvalidSection {
-            id: T::ID.as_str().to_owned(),
-            source,
-        })?;
+        C::validate_measurement(&measurement)
+            .map_err(|source| ProfileError::InvalidSection { id: T::ID, source })?;
         self.insert_erased(section, measurement)
     }
 
@@ -360,7 +379,7 @@ impl PreparedEnvelopeBuilder {
         section: T,
         measurement: MeasurementProvenance,
     ) -> Result<Self, ProfileError> {
-        let id = T::ID.as_str();
+        let id = T::ID;
         if self
             .entries
             .values()
@@ -370,11 +389,11 @@ impl PreparedEnvelopeBuilder {
                 type_name: type_name::<T>(),
             });
         }
-        if self.entries.contains_key(id) {
-            return Err(ProfileError::DuplicateSectionId { id: id.to_owned() });
+        if self.entries.contains_key(&id) {
+            return Err(ProfileError::DuplicateSectionId { id });
         }
         self.entries.insert(
-            id.to_owned(),
+            id,
             ErasedSection {
                 value: Arc::new(section),
                 type_id: TypeId::of::<T>(),
@@ -525,7 +544,7 @@ enum ProcessTuning {
     Installed {
         at: ResolutionSite,
         profile_id: ProfileId,
-        entries: BTreeMap<String, ErasedSection>,
+        entries: BTreeMap<SectionId, ErasedSection>,
     },
     FrozenBeforeInstall {
         at: ResolutionSite,
@@ -613,7 +632,7 @@ pub fn active_section<T: TuningSection>() -> ActiveSection<'static, T> {
             profile_id,
             entries,
             ..
-        } => match entries.get(T::ID.as_str()) {
+        } => match entries.get(&T::ID) {
             None => ActiveSection {
                 section: T::conservative(),
                 resolution: SectionResolution::DefaultedMissing {

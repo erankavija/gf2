@@ -300,6 +300,8 @@ mod tests {
     use super::*;
     use gf2_core::{gf2m::Gf2mField, gfp::Fp};
     use std::collections::HashSet;
+    #[cfg(feature = "parallel")]
+    use std::num::NonZeroUsize;
 
     #[test]
     #[should_panic(expected = "at most four binary low rows")]
@@ -378,9 +380,12 @@ mod tests {
         use gf2_core::compute::field::run_in_dedicated_parallel_pool;
         let g = BitMatrix::random_seeded(14, 64, 42);
         let run = || weight_distribution(&g);
-        let serial = run_in_dedicated_parallel_pool(1, run);
+        let serial = run_in_dedicated_parallel_pool(NonZeroUsize::new(1), run);
         assert_eq!(run(), serial);
-        assert_eq!(run_in_dedicated_parallel_pool(3, run), serial);
+        assert_eq!(
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(3), run),
+            serial
+        );
     }
 
     fn check_zero_column<F: FieldIdentity>(alphabet: &[F]) {

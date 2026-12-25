@@ -3,6 +3,8 @@
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::gf2m::generation::{GenerationStrategy, PrimitiveGenerator};
+#[cfg(feature = "parallel")]
+use std::num::NonZeroUsize;
 
 fn bench_exhaustive_first(c: &mut Criterion) {
     let mut group = c.benchmark_group("generation_exhaustive_first");
@@ -45,9 +47,11 @@ fn bench_parallel_all(c: &mut Criterion) {
     for m in [8, 9, 10, 11, 12] {
         group.bench_with_input(BenchmarkId::from_parameter(m), &m, |b, &m| {
             b.iter(|| {
-                let gen = PrimitiveGenerator::new(m)
-                    .unwrap()
-                    .with_strategy(GenerationStrategy::ParallelExhaustive { threads: 4 });
+                let gen = PrimitiveGenerator::new(m).unwrap().with_strategy(
+                    GenerationStrategy::ParallelExhaustive {
+                        threads: NonZeroUsize::new(4),
+                    },
+                );
                 black_box(gen.find_all())
             });
         });

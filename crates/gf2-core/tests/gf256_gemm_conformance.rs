@@ -498,7 +498,10 @@ fn binary_route_conformance(route: SkinnyOutputRoute) {
     };
     #[cfg(feature = "parallel")]
     for workers in [1, 4] {
-        gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, check_cases);
+        gf2_core::compute::field::run_in_dedicated_parallel_pool(
+            NonZeroUsize::new(workers),
+            check_cases,
+        );
     }
     #[cfg(not(feature = "parallel"))]
     check_cases();
@@ -553,7 +556,10 @@ fn check_byte_squares<Cfg: Gf2mWideConfig<1>>(poly: u8) {
     };
     #[cfg(feature = "parallel")]
     for workers in [1, 2, 3, 4, 5, 6, 12] {
-        gf2_core::compute::field::run_in_dedicated_parallel_pool(workers, || check(workers));
+        gf2_core::compute::field::run_in_dedicated_parallel_pool(
+            NonZeroUsize::new(workers),
+            || check(workers),
+        );
     }
     #[cfg(not(feature = "parallel"))]
     check(1);
@@ -657,7 +663,7 @@ fn byte_row_partitions_preserve_every_output_at_each_pool_width() {
         check();
         #[cfg(feature = "parallel")]
         for workers in [1, 2, 3, 6] {
-            run_in_dedicated_parallel_pool(workers, check);
+            run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), check);
         }
     }
 }

@@ -380,7 +380,7 @@ pub enum ProfileError {
     /// A present section uses a schema version its owner codec does not implement.
     UnsupportedSectionSchemaVersion {
         /// Stable wire identity of the section.
-        id: String,
+        id: SectionId,
         /// Version found in the section wrapper.
         found: u32,
         /// Version supported by the registered owner codec.
@@ -389,7 +389,7 @@ pub enum ProfileError {
     /// A section's calibrated evidence names an unsupported harness behavior.
     UnsupportedHarnessSchema {
         /// Stable identity of the section interpreting the token.
-        id: String,
+        id: SectionId,
         /// Token found in the section measurement record.
         found: String,
         /// Token supported by the registered owner codec.
@@ -403,12 +403,12 @@ pub enum ProfileError {
     /// A prepared entry has no registered codec for deterministic encoding.
     UnregisteredSectionForEncoding {
         /// Stable identity of the prepared section.
-        id: String,
+        id: SectionId,
     },
     /// A profile or prepared-envelope builder received a duplicate section ID.
     DuplicateSectionId {
         /// Stable identity that appeared more than once.
-        id: String,
+        id: SectionId,
     },
     /// A profile or prepared-envelope builder received one Rust type twice.
     DuplicateSectionType {
@@ -425,7 +425,7 @@ pub enum ProfileError {
     /// The registry's stable-ID and Rust-type invariants disagree.
     RegistryInvariant {
         /// Stable section identity involved in the mismatch.
-        id: String,
+        id: SectionId,
         /// Expected Rust type name.
         expected_type: &'static str,
         /// Stored Rust type name.
@@ -434,7 +434,7 @@ pub enum ProfileError {
     /// An owner codec rejected its section body or measurement provenance.
     InvalidSection {
         /// Stable identity of the rejected section.
-        id: String,
+        id: SectionId,
         /// Codec-owned validation failure.
         source: SectionError,
     },

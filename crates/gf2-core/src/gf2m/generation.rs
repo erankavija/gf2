@@ -2,6 +2,7 @@
 
 use crate::field::extension::FieldError;
 use crate::primitive_polys::is_primitive_u128;
+use std::num::NonZeroUsize;
 
 /// Strategy for generating primitive polynomials.
 #[derive(Debug, Clone, Copy)]
@@ -16,8 +17,8 @@ pub enum GenerationStrategy {
     /// feature, sequential without it. The results equal those of
     /// [`Self::Exhaustive`] for every `threads`.
     ParallelExhaustive {
-        /// Worker count of the pool; 0 takes rayon's default.
-        threads: usize,
+        /// Worker count of the pool; `None` takes rayon's default.
+        threads: Option<NonZeroUsize>,
     },
 }
 
@@ -350,19 +351,19 @@ mod tests {
             let sequential = PrimitiveGenerator::new(m)
                 .unwrap()
                 .with_strategy(GenerationStrategy::Exhaustive);
-            for threads in [0usize, 1, 2, 3, 7] {
+            for threads in [0usize, 1, 2, 3, 7].map(NonZeroUsize::new) {
                 let parallel = PrimitiveGenerator::new(m)
                     .unwrap()
                     .with_strategy(GenerationStrategy::ParallelExhaustive { threads });
                 assert_eq!(
                     parallel.find_all(),
                     sequential.find_all(),
-                    "m={m} threads={threads}"
+                    "m={m} threads={threads:?}"
                 );
                 assert_eq!(
                     parallel.find_first(),
                     sequential.find_first(),
-                    "m={m} threads={threads}"
+                    "m={m} threads={threads:?}"
                 );
             }
         }
@@ -375,9 +376,10 @@ mod tests {
         use std::sync::Mutex;
 
         for threads in [1usize, 2, 3] {
+            let pool = NonZeroUsize::new(threads);
             let gen = PrimitiveGenerator::new(8)
                 .unwrap()
-                .with_strategy(GenerationStrategy::ParallelExhaustive { threads });
+                .with_strategy(GenerationStrategy::ParallelExhaustive { threads: pool });
             let widths = Mutex::new(BTreeSet::new());
             let reject_recording_width = |_candidate: u64| {
                 widths.lock().unwrap().insert(rayon::current_num_threads());

@@ -7,7 +7,7 @@ use gf2_algebra::tuning::{AlgebraTuning, AlgebraTuningCodec, PermanentSelectors,
 use gf2_core::tuning::{
     AssemblyProvenance, CanonicalValue, CompiledProfileProvenance, GitRevision, PreparedEnvelope,
     ProfileError, ProfileId, ProfileRegistryBuilder, RepoRelPath, Rfc3339Utc, SectionCodec,
-    SectionError, Sha256,
+    SectionError, Sha256, TuningSection,
 };
 
 fn profile_id() -> ProfileId {
@@ -91,7 +91,7 @@ fn owner_parse_encode_preserves_omission_and_exact_id_set() {
 
     assert_eq!(
         reopened.section_ids().collect::<Vec<_>>(),
-        ["gf2-algebra/permanent"]
+        [AlgebraTuning::ID]
     );
     assert_eq!(
         registry().to_json(&reopened, &assembly()).unwrap(),

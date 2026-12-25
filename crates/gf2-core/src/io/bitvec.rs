@@ -57,9 +57,9 @@ impl BitVec {
 
     fn write_binary<W: Write>(&self, writer: &mut W) -> Result<()> {
         let metadata = BitVecMetadata {
-            type_name: "BitVec".to_string(),
+            type_name: TypeTag::BitVec.metadata_name().to_string(),
             len_bits: self.len(),
-            version: 1,
+            version: METADATA_VERSION,
         };
 
         let metadata_json = serde_json::to_vec(&metadata)
@@ -137,12 +137,7 @@ impl BitVec {
 
         let metadata: BitVecMetadata = header.read_metadata(reader)?;
 
-        if metadata.type_name != "BitVec" {
-            return Err(IoError::InvalidData(format!(
-                "Metadata type mismatch: expected 'BitVec', got '{}'",
-                metadata.type_name
-            )));
-        }
+        TypeTag::BitVec.check_metadata(&metadata.type_name, metadata.version)?;
 
         let num_words = metadata.len_bits.div_ceil(64);
         let expected_data_len = num_words * 8;
@@ -243,6 +238,7 @@ impl BitVec {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::format::tests::with_metadata_version_2;
     use crate::test_scratch::scratch;
     use std::io::Cursor;
 
@@ -270,6 +266,17 @@ mod tests {
             assert_eq!(rewritten, file[..32]);
             assert_eq!(BitVec::read_from(&mut file.as_slice()).unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn rejects_another_metadata_version() {
+        let mut file = Vec::new();
+        BitVec::zeros(1).write_to(&mut file).unwrap();
+        let file = with_metadata_version_2(file);
+        assert!(matches!(
+            BitVec::read_from(&mut file.as_slice()),
+            Err(IoError::UnsupportedMetadataVersion(2))
+        ));
     }
 
     #[test]

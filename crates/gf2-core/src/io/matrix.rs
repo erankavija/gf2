@@ -81,10 +81,10 @@ impl BitMatrix {
 
     fn write_binary<W: Write>(&self, writer: &mut W) -> Result<()> {
         let metadata = BitMatrixMetadata {
-            type_name: "BitMatrix".to_string(),
+            type_name: TypeTag::BitMatrix.metadata_name().to_string(),
             rows: self.rows(),
             cols: self.cols(),
-            version: 1,
+            version: METADATA_VERSION,
         };
 
         let metadata_json = serde_json::to_vec(&metadata)
@@ -165,12 +165,7 @@ impl BitMatrix {
 
         let metadata: BitMatrixMetadata = header.read_metadata(reader)?;
 
-        if metadata.type_name != "BitMatrix" {
-            return Err(IoError::InvalidData(format!(
-                "Expected BitMatrix type, got {}",
-                metadata.type_name
-            )));
-        }
+        TypeTag::BitMatrix.check_metadata(&metadata.type_name, metadata.version)?;
 
         let expected_words = checked_word_count(metadata.rows, metadata.cols)?;
         // `checked_word_count` bounds the byte count by `isize::MAX`.
@@ -325,6 +320,7 @@ impl BitMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::io::format::tests::with_metadata_version_2;
     use crate::test_scratch::scratch;
     use crate::BitMatrix;
 
@@ -336,6 +332,42 @@ mod tests {
         m.set(2, 1, true);
         m.set(2, 3, true);
         m
+    }
+
+    #[test]
+    fn metadata_fixture_bytes_load_and_are_rewritten() {
+        let metadata = br#"{"type":"BitMatrix","rows":2,"cols":65,"version":1}"#;
+        let mut file = b"GF2DATA\0\x01\x00\x02\x00".to_vec();
+        file.extend_from_slice(&[0; 8]);
+        file.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+        file.extend_from_slice(&32u64.to_le_bytes());
+        file.extend_from_slice(metadata);
+        for word in [1u64, 1, 2, 0] {
+            file.extend_from_slice(&word.to_le_bytes());
+        }
+
+        let mut expected = BitMatrix::zeros(2, 65);
+        expected.set(0, 0, true);
+        expected.set(0, 64, true);
+        expected.set(1, 1, true);
+        let mut encoded = Vec::new();
+        expected.write_to(&mut encoded).unwrap();
+        assert_eq!(encoded, file);
+        assert_eq!(
+            BitMatrix::read_from(&mut file.as_slice()).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn rejects_another_metadata_version() {
+        let mut file = Vec::new();
+        create_test_matrix().write_to(&mut file).unwrap();
+        let file = with_metadata_version_2(file);
+        assert!(matches!(
+            BitMatrix::read_from(&mut file.as_slice()),
+            Err(IoError::UnsupportedMetadataVersion(2))
+        ));
     }
 
     #[test]

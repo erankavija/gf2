@@ -628,11 +628,14 @@ support::fresh_tuning_test!(binary_elimination_is_independent_of_row_partition, 
         for rank in [order, order / 2] {
             let a = fixture.with_rank(order, order, rank, 881);
             let compute = || (a.clone().ple(), a.rref(), a.inv());
-            let expected = run_in_dedicated_parallel_pool(1, compute);
+            let expected = run_in_dedicated_parallel_pool(NonZeroUsize::new(1), compute);
             assert_eq!(expected.0.rank(), rank);
             assert_eq!(compute(), expected);
             for workers in [2, 3, 6] {
-                assert_eq!(run_in_dedicated_parallel_pool(workers, compute), expected);
+                assert_eq!(
+                    run_in_dedicated_parallel_pool(NonZeroUsize::new(workers), compute),
+                    expected
+                );
             }
         }
     }

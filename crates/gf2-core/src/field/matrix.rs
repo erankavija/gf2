@@ -2169,23 +2169,20 @@ pub(crate) use observation_cells::isolate_observations;
 #[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     // Restored by field::matrix::observation_cells.
-    pub(crate) static LAST_GEMM_AXPY_DISPATCH_ROUTE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    pub(crate) static LAST_GEMM_AXPY_DISPATCH_ROUTE: std::cell::Cell<Option<GemmAxpyRoute>> =
+        const { std::cell::Cell::new(None) };
 }
 
 #[cfg(any(test, feature = "test-support"))]
 fn record_gemm_axpy_dispatch_route(route: GemmAxpyRoute) {
-    let value = match route {
-        GemmAxpyRoute::PerCell => 1,
-        GemmAxpyRoute::WholeGemm => 2,
-    };
-    LAST_GEMM_AXPY_DISPATCH_ROUTE.set(value);
+    LAST_GEMM_AXPY_DISPATCH_ROUTE.set(Some(route));
 }
 
 /// Clears the calling thread's test-support observation of the last
 /// effective GEMM AXPY route.
 #[cfg(any(test, feature = "test-support"))]
 pub fn reset_last_gemm_axpy_dispatch_route() {
-    LAST_GEMM_AXPY_DISPATCH_ROUTE.set(0);
+    LAST_GEMM_AXPY_DISPATCH_ROUTE.set(None);
 }
 
 /// Returns the route that completed the calling thread's last fused update
@@ -2197,11 +2194,7 @@ pub fn reset_last_gemm_axpy_dispatch_route() {
 #[cfg(any(test, feature = "test-support"))]
 #[must_use]
 pub fn last_gemm_axpy_dispatch_route() -> Option<GemmAxpyRoute> {
-    match LAST_GEMM_AXPY_DISPATCH_ROUTE.get() {
-        1 => Some(GemmAxpyRoute::PerCell),
-        2 => Some(GemmAxpyRoute::WholeGemm),
-        _ => None,
-    }
+    LAST_GEMM_AXPY_DISPATCH_ROUTE.get()
 }
 
 /// Classical blocked product `A · B` with delayed reduction

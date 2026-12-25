@@ -1,10 +1,15 @@
 //! Constants and header types of the GF2DATA binary format.
 
+use super::error::{IoError, Result};
+
 /// Magic bytes at offset 0 of a GF2DATA file.
 pub const MAGIC_BYTES: &[u8; 8] = b"GF2DATA\0";
 
 /// Current format version
 pub const FORMAT_VERSION: u16 = 1;
+
+/// Current version of the JSON metadata of every type.
+pub(super) const METADATA_VERSION: u32 = 1;
 
 /// Fixed header size in bytes.
 pub const HEADER_SIZE: usize = 32;
@@ -24,6 +29,30 @@ pub enum TypeTag {
 }
 
 impl TypeTag {
+    /// The `type` value of the metadata.
+    pub(super) fn metadata_name(self) -> &'static str {
+        match self {
+            TypeTag::BitVec => "BitVec",
+            TypeTag::BitMatrix => "BitMatrix",
+            TypeTag::SpBitMatrix => "SpBitMatrix",
+            TypeTag::SpBitMatrixDual => "SpBitMatrixDual",
+        }
+    }
+
+    /// Checks the `type` and `version` values of metadata read for this tag.
+    pub(super) fn check_metadata(self, type_name: &str, version: u32) -> Result<()> {
+        if type_name != self.metadata_name() {
+            return Err(IoError::InvalidData(format!(
+                "Metadata type mismatch: expected '{}', got '{type_name}'",
+                self.metadata_name()
+            )));
+        }
+        if version != METADATA_VERSION {
+            return Err(IoError::UnsupportedMetadataVersion(version));
+        }
+        Ok(())
+    }
+
     /// Tag with wire value `value`; `None` for an unassigned value.
     pub fn from_u8(value: u8) -> Option<Self> {
         match value {
@@ -65,8 +94,19 @@ impl Header {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    /// `file` with its version-1 metadata relabelled as version 2.
+    pub(crate) fn with_metadata_version_2(mut file: Vec<u8>) -> Vec<u8> {
+        let needle = br#""version":1"#;
+        let at = file
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("metadata names version 1");
+        file[at + needle.len() - 1] = b'2';
+        file
+    }
 
     #[test]
     fn test_magic_bytes() {
