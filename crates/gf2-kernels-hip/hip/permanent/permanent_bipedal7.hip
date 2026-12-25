@@ -7,8 +7,8 @@
 // the per-step work is O(n) LUT lookups + one O(n) fold). GPU parallelism
 // comes from having many matrices in flight simultaneously.
 //
-// Algorithm mirrors `permanent_bipedal7_singleword` at
-// `crates/gf2-algebra/src/permanent/bipedal7.rs:163` (SSOT). The SSOT
+// Algorithm mirrors `permanent_bipedal7` at
+// `crates/gf2-algebra/src/permanent/bipedal7.rs` (SSOT). The SSOT
 // must be kept bit-identical to this device kernel.
 //
 // Encoding choice (F_7 GPU kernel):
@@ -317,7 +317,7 @@ extern "C" int permanent_bipedal7_hip_lut_checksum(unsigned long long* out_ptr) 
 //   n            — matrix dimension (square, n×n); must satisfy 1 <= n <= 63.
 //                  n=64 is excluded: the GPU sequential Gray walk at n=64 would
 //                  take ~600 years on gfx1030 (2^64 ≈ 1.8×10^19 steps).
-//                  The CPU reference (permanent_bipedal7_singleword) supports
+//                  The CPU reference (permanent_bipedal7) supports
 //                  n <= 16 (Packed7::LANES); the GPU kernel supports n <= 63
 //                  via direct byte arithmetic.
 //   m            — batch size (number of matrices).

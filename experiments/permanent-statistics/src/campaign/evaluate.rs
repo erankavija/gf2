@@ -2,9 +2,10 @@ use super::dataset::ShardRecord;
 use super::{invalid, CampaignError, Cell, ShardSpec};
 use crate::sampler::{FieldOrder, MatrixAddress, MatrixSampler, StreamIndex, StreamPurpose};
 use gf2_algebra::packed::{Bipedal3Matrix, Packed5Matrix, Packed7Matrix};
-use gf2_algebra::permanent::bipedal5::permanent_bipedal5_singleword;
-use gf2_algebra::permanent::bipedal7::permanent_bipedal7_singleword;
-use gf2_algebra::permanent::{permanent_bipedal3, permanent_bipedal3_parallel, permanent_ryser};
+use gf2_algebra::permanent::{
+    permanent_bipedal3, permanent_bipedal3_parallel, permanent_bipedal5, permanent_bipedal7,
+    permanent_ryser,
+};
 use gf2_core::{
     field::{matrix::FieldMatrix, FieldVec},
     gfp::Fp,
@@ -259,7 +260,7 @@ fn evaluate_permanent<const Q: u64>(
             }
         },
         ProcessorPath::Bipedal5SingleWord => match packed {
-            Some(PackedMatrix::F5(matrix)) => permanent_bipedal5_singleword(matrix).value(),
+            Some(PackedMatrix::F5(matrix)) => permanent_bipedal5(matrix).value(),
             _ => {
                 return Err(CampaignError::Invalid(
                     "packed matrix and F_5 processor path do not agree".to_owned(),
@@ -267,7 +268,7 @@ fn evaluate_permanent<const Q: u64>(
             }
         },
         ProcessorPath::Bipedal7SingleWord => match packed {
-            Some(PackedMatrix::F7(matrix)) => permanent_bipedal7_singleword(matrix).value(),
+            Some(PackedMatrix::F7(matrix)) => permanent_bipedal7(matrix).value(),
             _ => {
                 return Err(CampaignError::Invalid(
                     "packed matrix and F_7 processor path do not agree".to_owned(),

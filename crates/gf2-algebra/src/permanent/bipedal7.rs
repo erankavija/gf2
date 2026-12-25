@@ -44,32 +44,6 @@ pub fn permanent_bipedal7(mat: &Packed7Matrix) -> Fp<7> {
         n <= LANES,
         "permanent_bipedal7: single-word path requires n <= {LANES}; got n = {n}"
     );
-    permanent_bipedal7_singleword(mat)
-}
-
-/// Single-word implementation behind [`permanent_bipedal7`], with the same
-/// shape contract.
-///
-/// # Panics
-///
-/// Panics if `mat.rows() != mat.cols()` or `mat.cols() > LANES`.
-///
-/// # Complexity
-///
-/// `O(n · 2^n)` — see [`permanent_bipedal7`] for detailed breakdown.
-pub fn permanent_bipedal7_singleword(mat: &Packed7Matrix) -> Fp<7> {
-    let n = mat.cols();
-    assert_eq!(
-        mat.rows(),
-        n,
-        "permanent_bipedal7_singleword: matrix must be square (rows={}, cols={})",
-        mat.rows(),
-        n
-    );
-    assert!(
-        n <= LANES,
-        "permanent_bipedal7_singleword: single-word path requires n <= {LANES}; got n = {n}"
-    );
 
     // The 0×0 matrix has one permutation (the empty one), with product 1.
     if n == 0 {
@@ -240,23 +214,6 @@ mod tests {
         let data = vec![Fp::<7>::new(0); n * n];
         let m = Packed7Matrix::from_row_major(&data, n, n);
         let _ = permanent_bipedal7(&m);
-    }
-
-    #[test]
-    #[should_panic(expected = "permanent_bipedal7_singleword: matrix must be square")]
-    fn test_permanent_bipedal7_singleword_panics_on_non_square() {
-        let data = vec![Fp::<7>::new(0); 3 * 5];
-        let m = Packed7Matrix::from_row_major(&data, 3, 5);
-        let _ = permanent_bipedal7_singleword(&m);
-    }
-
-    #[test]
-    #[should_panic(expected = "permanent_bipedal7_singleword: single-word path requires n <=")]
-    fn test_permanent_bipedal7_singleword_panics_above_word_capacity() {
-        let n = LANES + 1;
-        let data = vec![Fp::<7>::new(0); n * n];
-        let m = Packed7Matrix::from_row_major(&data, n, n);
-        let _ = permanent_bipedal7_singleword(&m);
     }
 
     /// Orders 15 and 16 leave one lane and no lane of the word unused;
