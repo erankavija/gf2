@@ -68,30 +68,36 @@ pub enum HipError {
         /// `"gfx942:sramecc+:xnack-"`).
         gcn_arch_name: String,
     },
+    /// An F_7 permanent was launched before
+    /// `permanent::init_permanent_gf7_from_slices` registered its tables.
+    Gf7LutsUnregistered,
 }
 
 impl HipError {
     /// Returns the underlying `hipError_t` code for a [`HipError::Hip`], or the
     /// canonical sentinel for each typed variant: `hipErrorOutOfMemory` (2),
-    /// `hipErrorNoDevice` (100), or `hipErrorInvalidDevice` (101). Never returns
-    /// `0` (which means `hipSuccess`).
+    /// `hipErrorNoDevice` (100), `hipErrorInvalidDevice` (101), or
+    /// `hipErrorNotInitialized` (3) for [`HipError::Gf7LutsUnregistered`]. Never
+    /// returns `0` (which means `hipSuccess`).
     pub fn code(&self) -> i32 {
         match self {
             HipError::Hip { code, .. } => *code,
             HipError::OutOfMemory { .. } => 2,
             HipError::NoDevice => 100,
             HipError::UnsupportedArch { .. } => 101,
+            HipError::Gf7LutsUnregistered => 3,
         }
     }
 
     /// Reports whether a caller may answer this failure with a safe fallback
     /// (`@/inv/accelerator-safe-fallback`): [`HipError::OutOfMemory`] and
     /// [`HipError::UnsupportedArch`] are recoverable; [`HipError::NoDevice`] and
-    /// [`HipError::Hip`] are fatal.
+    /// [`HipError::Hip`] are fatal, and so is [`HipError::Gf7LutsUnregistered`],
+    /// a caller mistake that a fallback would hide.
     pub fn is_recoverable(&self) -> bool {
         match self {
             HipError::OutOfMemory { .. } | HipError::UnsupportedArch { .. } => true,
-            HipError::Hip { .. } | HipError::NoDevice => false,
+            HipError::Hip { .. } | HipError::NoDevice | HipError::Gf7LutsUnregistered => false,
         }
     }
 }
@@ -114,6 +120,12 @@ impl std::fmt::Display for HipError {
                 f,
                 "unsupported gfx arch '{gcn_arch_name}': no linked kernels for this architecture"
             ),
+            HipError::Gf7LutsUnregistered => {
+                write!(
+                    f,
+                    "F_7 permanent launched before its tables were registered"
+                )
+            }
         }
     }
 }

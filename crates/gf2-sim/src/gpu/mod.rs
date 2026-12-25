@@ -26,6 +26,8 @@ mod imp {
     ///   [`StageError::Fatal`]).
     /// - `HipError::Hip` → [`FatalError::KernelLaunch`] (wrapped in
     ///   [`StageError::Fatal`]) carrying the raw `hipError_t` code.
+    /// - `HipError::Gf7LutsUnregistered` → [`FatalError::KernelLaunch`] with
+    ///   `HipError::code`.
     ///
     /// `kernel` names the failing operation in the resulting
     /// [`FatalError::KernelLaunch`].
@@ -54,6 +56,11 @@ mod imp {
                 hip_code: code,
                 kernel,
                 args: format!("hip context: {context}"),
+            }),
+            HipError::Gf7LutsUnregistered => StageError::Fatal(FatalError::KernelLaunch {
+                hip_code: err.code(),
+                kernel,
+                args: err.to_string(),
             }),
         }
     }
@@ -268,6 +275,7 @@ mod imp {
                     gcn_arch_name: "gfx908".to_string(),
                 },
                 HipError::NoDevice,
+                HipError::Gf7LutsUnregistered,
                 HipError::Hip {
                     code: 7,
                     context: "hipMalloc",

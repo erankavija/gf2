@@ -65,10 +65,6 @@ static GF7_LUTS: Mutex<Gf7Luts> = Mutex::new(Gf7Luts {
     uploaded: BTreeSet::new(),
 });
 
-/// Code of an F_7 launch without registered LUTs, distinct from every HIP
-/// error code (non-negative integers).
-const GF7_LUTS_UNREGISTERED: i32 = i32::MIN;
-
 impl Gf7Luts {
     /// Ensures that `device` holds the LUTs, uploading the registered ones with
     /// `upload` when it does not. The next call retries a failed upload.
@@ -78,10 +74,7 @@ impl Gf7Luts {
         upload: impl FnOnce([&[u8; 65536]; 3]) -> Result<(), HipError>,
     ) -> Result<(), HipError> {
         if !self.uploaded.contains(&device) {
-            upload(self.source.ok_or(HipError::Hip {
-                code: GF7_LUTS_UNREGISTERED,
-                context: "F_7 launch before init_permanent_gf7_from_slices",
-            })?)?;
+            upload(self.source.ok_or(HipError::Gf7LutsUnregistered)?)?;
             self.uploaded.insert(device);
         }
         Ok(())
@@ -324,9 +317,8 @@ pub fn permanent_gf5_batch_dispatch(
 ///
 /// # Errors
 ///
-/// As for [`permanent_gf3_batch_dispatch`]; the launch also fails with a
-/// [`HipError::Hip`] when no F_7 LUTs are registered (see
-/// [`init_permanent_gf7_from_slices`]).
+/// As for [`permanent_gf3_batch_dispatch`], and
+/// [`HipError::Gf7LutsUnregistered`] before [`init_permanent_gf7_from_slices`].
 ///
 /// # Panics
 ///
@@ -402,7 +394,7 @@ mod gf7_lut_memo_tests {
     //! ids are injected and the upload is a closure, so device 1 stands in for
     //! a second device on a one-device host: a process-wide memo would let a
     //! launch on device 1 run on LUTs uploaded only to device 0.
-    use super::{Gf7Luts, GF7_LUTS_UNREGISTERED};
+    use super::Gf7Luts;
     use crate::HipError;
     use std::collections::BTreeSet;
 
@@ -443,8 +435,10 @@ mod gf7_lut_memo_tests {
             source: None,
             uploaded: BTreeSet::new(),
         };
-        let refused = luts.ready(1, |_| unreachable!()).unwrap_err();
-        assert_eq!(refused.code(), GF7_LUTS_UNREGISTERED);
+        assert_eq!(
+            luts.ready(1, |_| unreachable!()),
+            Err(HipError::Gf7LutsUnregistered)
+        );
     }
 
     /// A recoverable upload failure is retried by the next call.
