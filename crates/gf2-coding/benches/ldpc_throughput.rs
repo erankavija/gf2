@@ -1,11 +1,9 @@
 //! Encoding and decoding benchmarks for DVB-T2 LDPC codes.
 
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use gf2_coding::ldpc::encoding::EncodingCache;
 use gf2_coding::ldpc::{DecodedWord, LdpcBatchDecoder, LdpcCode, LdpcDecoder, LdpcEncoder};
 use gf2_coding::llr::Llr;
 use gf2_coding::pooled::PooledBatchDecoder;
-use gf2_coding::test_support::dvb_t2_generator_cache_dir;
 use gf2_coding::traits::block::BatchEncoder;
 use gf2_coding::traits::block::BlockEncoder;
 use gf2_coding::traits::{BatchSoftDecoder, DecodeOutcome, IterativeSoftDecoder};
@@ -119,21 +117,6 @@ fn bench_ldpc_decode_batch(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_cache_load(c: &mut Criterion) {
-    let Some(cache_dir) = dvb_t2_generator_cache_dir() else {
-        eprintln!("DVB-T2 generator cache absent, skipping cache benchmark");
-        return;
-    };
-
-    let mut group = c.benchmark_group("cache_operations");
-
-    group.bench_function("load_all_12_configs", |b| {
-        b.iter(|| black_box(EncodingCache::from_directory(black_box(&cache_dir)).unwrap()));
-    });
-
-    group.finish();
-}
-
 fn bench_encoder_creation(c: &mut Criterion) {
     let code = LdpcCode::dvb_t2_short(CodeRate::Rate1_2);
 
@@ -148,7 +131,6 @@ criterion_group!(
     bench_ldpc_encode_batch,
     bench_ldpc_decode_single,
     bench_ldpc_decode_batch,
-    bench_cache_load,
     bench_encoder_creation,
 );
 

@@ -10,7 +10,7 @@ categories = ["algorithms", "encoding", "mathematics"]
 rust-version = "1.95"
 
 [dependencies]
-gf2-core = { path = "../gf2-core", default-features = false, features = ["rand", "io"] }
+gf2-core = { path = "../gf2-core", default-features = false, features = ["rand"] }
 gf2-kernels-simd = { path = "../gf2-kernels-simd" }
 gf2-kernels-hip = { path = "../gf2-kernels-hip", optional = true }
 rand = { workspace = true }
@@ -84,11 +84,6 @@ tuning-profile = ["gf2-core/tuning-profile"]
 # integration test). Default-off; integration tests enable it via the
 # self-referenced dev-dependency.
 test-support = ["gf2-kernels-simd/test-support", "gf2-kernels-hip?/test-support"]
-
-# Binaries are auto-discovered in src/bin/
-# - generate_ldpc_cache: Generate DVB-T2 LDPC encoding cache files
-# - validate_ldpc_cache: Comprehensive LDPC validation with error correction
-# - check_encoding: Quick encoding sanity check
 
 # Sparse-smoke ground-truth emitter. Emits the binary
 # `target/reference-benchmarks/sparse_smoke_n16.bin` consumed by the C++

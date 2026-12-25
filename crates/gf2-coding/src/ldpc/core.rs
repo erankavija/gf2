@@ -1436,19 +1436,13 @@ impl std::fmt::Debug for EncoderKind {
 }
 
 /// The shared fallible builder: the IRA staircase accumulator when the parity
-/// region is dual-diagonal, else RREF preprocessing, taken from `cache` when
-/// one is given.
-fn build_encoder(
-    code: &LdpcCode,
-    cache: Option<&crate::ldpc::encoding::EncodingCache>,
-) -> Result<EncoderImpl, PreprocessError> {
+/// region is dual-diagonal, else RREF preprocessing.
+fn build_encoder(code: &LdpcCode) -> Result<EncoderImpl, PreprocessError> {
     let h = code.tanner_matrix();
     let k = code.k();
     let kind = if code.m + k == code.n && crate::ldpc::encoding::ira::has_dual_diagonal_parity(h, k)
     {
         EncoderKind::Ira(Arc::new(crate::ldpc::encoding::IraEncoder::new(h, k)))
-    } else if let Some(cache) = cache {
-        EncoderKind::Ru(cache.get_or_compute_for_code(code)?)
     } else {
         EncoderKind::Ru(Arc::new(RuEncodingMatrices::preprocess(h)?))
     };
@@ -1562,18 +1556,11 @@ impl LdpcEncodeWorkspace {
 }
 
 impl LdpcCode {
-    pub(crate) fn fingerprint(&self) -> CodeFingerprint {
-        self.fingerprint
-    }
-
     /// The preparation shared by this code and its clones, built on first use
     /// by [`build_encoder`].
-    fn prepared_encoder(
-        &self,
-        cache: Option<&crate::ldpc::encoding::EncodingCache>,
-    ) -> Result<&EncoderImpl, PreprocessError> {
+    fn prepared_encoder(&self) -> Result<&EncoderImpl, PreprocessError> {
         self.prepared_encoder
-            .get_or_init(|| build_encoder(self, cache))
+            .get_or_init(|| build_encoder(self))
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -1653,7 +1640,7 @@ impl BatchEncoder for LdpcCode {
         &self,
         workers: NonZeroUsize,
     ) -> Result<Vec<LdpcEncodeWorkspace>, LdpcEncodeError> {
-        let prepared = self.prepared_encoder(None)?;
+        let prepared = self.prepared_encoder()?;
         Self::workspaces_from(prepared, self.m, workers)
     }
 
@@ -1754,37 +1741,17 @@ impl LdpcEncoder {
     ///
     /// [`LdpcEncodeError::Preprocess`] when RREF preprocessing rejects H.
     pub fn try_new(code: LdpcCode) -> Result<Self, LdpcEncodeError> {
-        let impl_ = code.prepared_encoder(None)?.clone();
+        let impl_ = code.prepared_encoder()?.clone();
         Ok(Self { code, impl_ })
     }
 
     /// Creates an encoder as [`Self::try_new`] does, panicking on failure.
-    ///
-    /// For multiple encoders of the same non-IRA configuration, prefer
-    /// [`LdpcEncoder::with_cache`] to amortise the RREF cost.
     ///
     /// # Panics
     ///
     /// Panics if the parity-check matrix preprocessing fails (non-IRA path).
     pub fn new(code: LdpcCode) -> Self {
         Self::try_new(code).expect("Failed to preprocess LDPC code for encoding")
-    }
-
-    /// Creates a new LDPC encoder that takes RREF preprocessing results from
-    /// `cache`, computing and inserting them on a miss.
-    ///
-    /// Codes on the IRA path (e.g. DVB-T2) skip the RREF, and a code whose
-    /// preparation already ran reuses it; the cache is consulted otherwise.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the parity-check matrix preprocessing fails.
-    pub fn with_cache(code: LdpcCode, cache: &crate::ldpc::encoding::EncodingCache) -> Self {
-        let impl_ = code
-            .prepared_encoder(Some(cache))
-            .expect("Failed to preprocess LDPC code for encoding")
-            .clone();
-        Self { code, impl_ }
     }
 }
 
@@ -2958,7 +2925,7 @@ mod encoder_preparation_tests {
         let different = LdpcCode::from_edges(2, 4, &[(0, 0), (0, 2), (1, 1), (1, 2)]);
         crate::fingerprint::assert_fingerprint_contract(rref_code, different, |code| {
             let workspace = code.encode_workspace().unwrap();
-            assert_eq!(code.fingerprint(), workspace.fingerprint);
+            assert_eq!(code.fingerprint, workspace.fingerprint);
             workspace.fingerprint
         });
     }
@@ -3000,41 +2967,17 @@ mod encoder_preparation_tests {
     }
 
     #[test]
-    fn an_independent_code_prepares_from_the_reloaded_cache_entry() {
-        use crate::ldpc::encoding::{CacheKey, EncodingCache};
-
-        let original = rref_code();
-        let cache = EncodingCache::new();
-        cache.get_or_compute(original.tanner_matrix()).unwrap();
-        let dir = gf2_core::test_scratch::scratch("gf2-ldpc-cached-preparation");
-        cache.save_to_directory(dir.path()).unwrap();
-        let reloaded = EncodingCache::from_directory(dir.path()).unwrap();
-        let code = rref_code();
-        let persisted = reloaded.get(&CacheKey::from_code(&code)).unwrap();
-        let encoder = LdpcEncoder::with_cache(code, &reloaded);
-        assert_eq!(
-            kind_address(&encoder.impl_.kind),
-            Arc::as_ptr(&persisted).cast()
-        );
-    }
-
-    #[test]
     fn an_encoder_seeds_its_code_preparation() {
         let code = rref_code();
         assert!(code.prepared_encoder.get().is_none());
-        let cache = crate::ldpc::encoding::EncodingCache::new();
-        let encoder = LdpcEncoder::with_cache(code.clone(), &cache);
-        assert_eq!(cache.stats().entries, 1);
+        let encoder = LdpcEncoder::new(code.clone());
         let seeded = code.prepared_encoder.get().unwrap().as_ref().unwrap();
         assert_eq!(
             kind_address(&seeded.kind),
             kind_address(&encoder.impl_.kind)
         );
 
-        // A prepared code skips a later cache.
-        let later = crate::ldpc::encoding::EncodingCache::new();
-        let again = LdpcEncoder::with_cache(code.clone(), &later);
-        assert_eq!(later.stats().entries, 0);
+        let again = LdpcEncoder::new(code);
         assert_eq!(
             kind_address(&again.impl_.kind),
             kind_address(&encoder.impl_.kind)
