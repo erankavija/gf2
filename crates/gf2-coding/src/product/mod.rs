@@ -495,7 +495,8 @@ impl<C: ProductComponent> ProductCode<C> {
         matrix
     }
 
-    /// The [`SoftDecoder`] report of a turbo decode. `hard` holds the final hard decisions of a decode that accepted no codeword.
+    /// The [`SoftDecoder`] report of a turbo decode. `hard` holds the final
+    /// hard decisions of a decode that accepted no codeword.
     fn soft_result(&self, result: TurboDecoderResult, hard: Option<BitMatrix>) -> DecoderResult {
         let valid = hard.map_or(result.converged, |hard| self.is_valid_codeword(&hard));
         DecoderResult {
@@ -591,10 +592,23 @@ pub enum ComponentEngine {
     /// all columns.
     ///
     /// The CPU BCJR decoder, which decodes to the same output, takes over in a
-    /// build without the `hip` feature and after a recoverable HIP failure.
+    /// build without the `hip` feature, with one `tracing` warning per process
+    /// under `sim-observability`, and after a recoverable HIP failure.
     /// [`TurboDecoder::with_config`] and [`TurboDecoder::try_decode`] return
     /// the other HIP failures.
     GpuBcjr,
+}
+
+impl ComponentEngine {
+    /// The serialized spelling.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sogrand => "sogrand",
+            Self::Bcjr => "bcjr",
+            Self::GpuBcjr => "gpu_bcjr",
+        }
+    }
 }
 
 /// Configuration for the iterative block turbo decoder.
@@ -802,8 +816,8 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
     /// Returns [`TurboDecoderError::Component`] if the component has no
     /// parity-check matrix, or for BCJR one with more than 20 rows, and for
     /// GPU BCJR under the `hip` feature more than 11
-    /// (`gf2_kernels_hip::MAX_GPU_STATES` trellis states). Any other device failure, a missing device included, is
-    /// `TurboDecoderError::Device`.
+    /// (`gf2_kernels_hip::MAX_GPU_STATES` trellis states). Any other device
+    /// failure, a missing device included, is `TurboDecoderError::Device`.
     ///
     /// # Panics
     ///
@@ -846,7 +860,19 @@ impl<C: ProductComponent + Clone> TurboDecoder<C> {
                 gpu_bcjr_engine(device, cpu)?
             }
             #[cfg(not(feature = "hip"))]
-            ComponentEngine::GpuBcjr => SisoEngine::Bcjr(BcjrDecoder::new(&h)?),
+            ComponentEngine::GpuBcjr => {
+                #[cfg(feature = "sim-observability")]
+                {
+                    static WARNED: std::sync::Once = std::sync::Once::new();
+                    WARNED.call_once(|| {
+                        tracing::warn!(
+                            "gpu_bcjr selected but the crate was built without the `hip` \
+                             feature; decoding with the CPU BCJR decoder"
+                        );
+                    });
+                }
+                SisoEngine::Bcjr(BcjrDecoder::new(&h)?)
+            }
             ComponentEngine::Bcjr => SisoEngine::Bcjr(BcjrDecoder::new(&h)?),
         };
         Ok(Self::with_engine(component, config, siso))
@@ -2280,9 +2306,11 @@ mod additional_component_tests {
         }
     }
 
-    #[cfg(not(feature = "hip"))]
+    /// The only test of this binary that selects GPU BCJR without `hip`, since
+    /// the warning is logged once per process.
+    #[cfg(all(not(feature = "hip"), feature = "sim-observability"))]
     #[test]
-    fn a_build_without_hip_decodes_gpu_bcjr_on_the_cpu() {
+    fn a_build_without_hip_warns_once_and_decodes_gpu_bcjr_on_the_cpu() {
         let decoder = |engine| {
             let config = TurboDecoderConfig {
                 engine,
@@ -2290,10 +2318,19 @@ mod additional_component_tests {
             };
             TurboDecoder::with_config(ExtendedBchComponent::ebch_16_11(), config).unwrap()
         };
-        let (gpu, cpu) = (
-            decoder(ComponentEngine::GpuBcjr),
-            decoder(ComponentEngine::Bcjr),
-        );
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(std::sync::Mutex::new(log.reopen().unwrap()))
+            .finish();
+        let (gpu, cpu) = tracing::subscriber::with_default(subscriber, || {
+            decoder(ComponentEngine::GpuBcjr);
+            (
+                decoder(ComponentEngine::GpuBcjr),
+                decoder(ComponentEngine::Bcjr),
+            )
+        });
+        let logged = std::fs::read_to_string(log.path()).unwrap();
+        assert_eq!(logged.matches("gpu_bcjr").count(), 1, "{logged}");
         assert_eq!(gpu.bcjr().n(), 16);
         let llrs: Vec<Llr> = (0..256)
             .map(|i| Llr::new(if i % 31 == 0 { -0.5 } else { 1.5 }))
