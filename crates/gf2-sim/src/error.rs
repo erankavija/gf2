@@ -126,10 +126,10 @@ pub enum BuildError {
     /// it rejects without mapping them onto a shared enum.
     InvalidModcod {
         /// A human-readable rendering of the requested code rate (e.g.
-        /// `"Rate5_6"`).
+        /// `"5/6"`).
         rate: String,
         /// A human-readable rendering of the requested modulation (e.g.
-        /// `"Qpsk"`).
+        /// `"QPSK"`).
         modulation: String,
     },
     /// A stage does not implement a modulation.
