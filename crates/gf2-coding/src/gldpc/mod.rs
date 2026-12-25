@@ -172,65 +172,11 @@ impl BchComponentCode {
 ///
 /// Panics under the conditions of [`BchComponentCode::new`].
 pub fn extended_bch_component(n_bch: usize, k_bch: usize, t_bch: usize) -> BchComponentCode {
-    use crate::bch::spec::{BinaryBchCode, DesignedDistance};
-    use crate::traits::block::{
-        BlockCode as CanonicalBlockCode, GeneratorMatrixAccess as CanonicalGeneratorMatrixAccess,
-    };
-
-    let n_ext = n_bch + 1;
-    let r_ext = n_ext - k_bch;
-
-    assert!(n_bch > k_bch, "Codeword length must exceed message length");
-    assert!(t_bch > 0, "Error correction capability must be positive");
-
-    let m = (2usize..)
-        .find(|&m| (1usize << m) > n_bch)
-        .expect("Could not find suitable extension field degree");
-    assert_eq!(
-        n_bch,
-        (1usize << m) - 1,
-        "BCH component length must be the primitive length 2^m - 1"
-    );
-
-    let designed_distance =
-        DesignedDistance::try_from(2 * t_bch as u64 + 1).expect("a positive BCH designed distance");
-    let bch = BinaryBchCode::<u64>::primitive_narrow_sense_auto(m, designed_distance)
-        .expect("a valid binary BCH construction");
-    assert_eq!(
-        CanonicalBlockCode::k(&bch),
-        k_bch,
-        "BCH component dimension must match the requested k"
-    );
-
-    // Canonical BCH uses the systematic user layout G = [I_k | P].
-    let g = CanonicalGeneratorMatrixAccess::generator_matrix(&bch).expect("BCH generator matrix");
-
-    let r_bch = n_bch - k_bch;
-
-    // Build H rows from BCH parity-check matrix: H_bch = [P^T | I_r]
-    let mut h_rows = Vec::with_capacity(r_ext);
-
-    for i in 0..r_bch {
-        let mut row_ones = Vec::new();
-        for j in 0..k_bch {
-            if g.get(j, k_bch + i) {
-                row_ones.push(j);
-            }
-        }
-        row_ones.push(k_bch + i);
-        h_rows.push(row_ones);
-    }
-
-    let parity_row: Vec<usize> = (0..n_ext).collect();
-    h_rows.push(parity_row);
-
-    BchComponentCode {
-        n_c: n_ext,
-        k_c: k_bch,
-        t: t_bch,
-        h_rows,
-        num_checks: r_ext,
-    }
+    let mut component = BchComponentCode::new(n_bch, k_bch, t_bch);
+    component.n_c += 1;
+    component.num_checks += 1;
+    component.h_rows.push((0..component.n_c).collect());
+    component
 }
 
 /// A quasi-cyclic Generalized LDPC code.
@@ -382,16 +328,6 @@ impl QcGldpcCode {
         }
     }
 
-    /// Returns the total code length (n_c^2).
-    pub fn code_n(&self) -> usize {
-        self.n
-    }
-
-    /// Returns the code dimension.
-    pub fn code_k(&self) -> usize {
-        self.k
-    }
-
     /// Returns the code rate k/n.
     #[must_use]
     pub fn rate(&self) -> f64 {
@@ -435,7 +371,7 @@ impl QcGldpcCode {
     ///
     /// # Panics
     ///
-    /// Panics if `codeword.len() != code_n()`.
+    /// Panics if `codeword.len() != n()`.
     pub fn is_valid_codeword(&self, codeword: &BitVec) -> bool {
         assert_eq!(codeword.len(), self.n, "Codeword length must be {}", self.n);
 
@@ -537,11 +473,11 @@ impl CanonicalBlockCode for QcGldpcCode {
     }
 
     fn k(&self) -> usize {
-        self.code_k()
+        self.k
     }
 
     fn n(&self) -> usize {
-        self.code_n()
+        self.n
     }
 }
 
@@ -715,7 +651,7 @@ impl GldpcDecoder {
         orbgrand_config: OrbGrandConfig,
         decoder_config: GldpcDecoderConfig,
     ) -> Self {
-        let n = code.code_n();
+        let n = code.n();
 
         let h_matrix = code.component().h_matrix();
         let orbgrand = OrbGrand::new(h_matrix, orbgrand_config.clone());
@@ -804,7 +740,7 @@ impl GldpcDecoder {
 
     /// Makes hard decisions based on current beliefs.
     fn hard_decode(&self) -> BitVec {
-        let mut decoded = BitVec::with_capacity(self.code.code_n());
+        let mut decoded = BitVec::with_capacity(self.code.n());
         for &belief in &self.beliefs {
             decoded.push_bit(belief.hard_decision());
         }
@@ -893,7 +829,7 @@ impl IterativeSoftDecoder for GldpcDecoder {
         let decoded_codeword = self.hard_decode();
         let syndrome_passed = self.code.is_valid_codeword(&decoded_codeword);
 
-        let k = self.code.code_k();
+        let k = self.code.k();
         let mut message = BitVec::with_capacity(k);
         for &sys_col in self.code.systematic_positions() {
             message.push_bit(decoded_codeword.get(sys_col));
@@ -1037,16 +973,16 @@ mod tests {
     #[test]
     fn test_lentmaier_7_4_1_parameters() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        assert_eq!(code.code_n(), 49);
-        assert!(code.code_k() > 0);
-        assert!(code.code_k() < code.code_n());
+        assert_eq!(code.n(), 49);
+        assert!(code.k() > 0);
+        assert!(code.k() < code.n());
         assert_eq!(code.num_check_nodes(), 14);
     }
 
     #[test]
     fn test_encode_matches_bit_serial_generator_product() {
         let code = QcGldpcCode::lentmaier_1024();
-        let k = code.code_k();
+        let k = code.k();
         let g = code.cached_generator();
         let mut messages = vec![BitVec::zeros(k), BitVec::ones(k)];
         for bit in [0, 1, 63, 64, 65, k - 1] {
@@ -1060,8 +996,8 @@ mod tests {
         messages.push(BitVec::random_seeded(k, 0x44a5_591b));
 
         for message in &messages {
-            let mut expected = BitVec::zeros(code.code_n());
-            for j in 0..code.code_n() {
+            let mut expected = BitVec::zeros(code.n());
+            for j in 0..code.n() {
                 expected.set(
                     j,
                     (0..k).fold(false, |acc, i| acc ^ (message.get(i) & g.get(i, j))),
@@ -1099,7 +1035,7 @@ mod tests {
             QcGldpcCode::lentmaier_1024(),
         ];
         for code in &codes {
-            let (n, k) = (code.code_n(), code.code_k());
+            let (n, k) = (code.n(), code.k());
             let mut messages: Vec<BitVec> = (0..k)
                 .map(|bit| {
                     let mut message = BitVec::zeros(k);
@@ -1136,7 +1072,7 @@ mod tests {
     #[test]
     fn test_variable_node_degree() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        for (var, checks) in code.var_check_map[..code.code_n()].iter().enumerate() {
+        for (var, checks) in code.var_check_map[..code.n()].iter().enumerate() {
             assert_eq!(
                 checks.len(),
                 2,
@@ -1166,7 +1102,7 @@ mod tests {
     #[test]
     fn test_all_variables_covered() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        let mut covered = vec![false; code.code_n()];
+        let mut covered = vec![false; code.n()];
         for check in 0..code.num_check_nodes() {
             for &var in code.check_variables(check) {
                 covered[var] = true;
@@ -1181,9 +1117,9 @@ mod tests {
     #[test]
     fn test_encode_zero_message() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        let msg = BitVec::zeros(code.code_k());
+        let msg = BitVec::zeros(code.k());
         let cw = code.encode(&msg).unwrap();
-        assert_eq!(cw.len(), code.code_n());
+        assert_eq!(cw.len(), code.n());
         assert_eq!(cw.count_ones(), 0);
     }
 
@@ -1191,10 +1127,10 @@ mod tests {
     fn test_encode_produces_valid_codeword() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
 
-        let num_patterns = 1u32 << code.code_k().min(7);
+        let num_patterns = 1u32 << code.k().min(7);
         for pattern in 0u32..num_patterns {
-            let mut msg = BitVec::with_capacity(code.code_k());
-            for bit in 0..code.code_k() {
+            let mut msg = BitVec::with_capacity(code.k());
+            for bit in 0..code.k() {
                 msg.push_bit(if bit < 32 {
                     (pattern >> bit) & 1 == 1
                 } else {
@@ -1213,7 +1149,7 @@ mod tests {
     #[test]
     fn test_encode_all_codewords_valid() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        let k = code.code_k();
+        let k = code.k();
         let num_patterns: u32 = if k <= 16 { 1u32 << k } else { 1024 };
         for pattern in 0u32..num_patterns {
             let mut msg = BitVec::with_capacity(k);
@@ -1236,7 +1172,7 @@ mod tests {
     #[test]
     fn test_encode_distinct_codewords() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        let k = code.code_k();
+        let k = code.k();
         let num_patterns: u32 = if k <= 16 { 1u32 << k } else { 1024 };
         let mut codewords = std::collections::HashSet::new();
 
@@ -1250,7 +1186,7 @@ mod tests {
                 });
             }
             let cw = code.encode(&msg).unwrap();
-            let key: Vec<bool> = (0..code.code_n()).map(|i| cw.get(i)).collect();
+            let key: Vec<bool> = (0..code.n()).map(|i| cw.get(i)).collect();
             codewords.insert(key);
         }
 
@@ -1273,16 +1209,16 @@ mod tests {
         use crate::traits::block::GeneratorMatrixAccess;
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let g = code.generator_matrix().unwrap();
-        assert_eq!(g.rows(), code.code_k());
-        assert_eq!(g.cols(), code.code_n());
+        assert_eq!(g.rows(), code.k());
+        assert_eq!(g.cols(), code.n());
     }
 
     #[test]
     fn test_decoder_creation() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let decoder = GldpcDecoder::new(code.clone());
-        assert_eq!(decoder.k(), code.code_k());
-        assert_eq!(decoder.n(), code.code_n());
+        assert_eq!(decoder.k(), code.k());
+        assert_eq!(decoder.n(), code.n());
     }
 
     #[test]
@@ -1290,13 +1226,13 @@ mod tests {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let mut decoder = GldpcDecoder::new(code.clone());
 
-        let llrs: Vec<Llr> = vec![Llr::new(10.0); code.code_n()];
+        let llrs: Vec<Llr> = vec![Llr::new(10.0); code.n()];
         let result = decoder.decode_iterative(&llrs, 20);
 
         assert!(result.converged, "Should converge for clean all-zeros");
         assert!(result.syndrome_check_passed);
-        assert_eq!(result.decoded_bits.len(), code.code_k());
-        for i in 0..code.code_k() {
+        assert_eq!(result.decoded_bits.len(), code.k());
+        for i in 0..code.k() {
             assert!(!result.decoded_bits.get(i), "Bit {} should be 0", i);
         }
     }
@@ -1306,13 +1242,13 @@ mod tests {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let mut decoder = GldpcDecoder::new(code.clone());
 
-        let mut msg = BitVec::with_capacity(code.code_k());
-        for i in 0..code.code_k() {
+        let mut msg = BitVec::with_capacity(code.k());
+        for i in 0..code.k() {
             msg.push_bit(i % 2 == 0);
         }
         let cw = code.encode(&msg).unwrap();
 
-        let llrs: Vec<Llr> = (0..code.code_n())
+        let llrs: Vec<Llr> = (0..code.n())
             .map(|i| {
                 if cw.get(i) {
                     Llr::new(-10.0)
@@ -1332,10 +1268,10 @@ mod tests {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let mut decoder = GldpcDecoder::new(code.clone());
 
-        let msg = BitVec::zeros(code.code_k());
+        let msg = BitVec::zeros(code.k());
         let cw = code.encode(&msg).unwrap();
 
-        let mut llrs: Vec<Llr> = (0..code.code_n())
+        let mut llrs: Vec<Llr> = (0..code.n())
             .map(|i| {
                 if cw.get(i) {
                     Llr::new(-3.0)
@@ -1360,7 +1296,7 @@ mod tests {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let mut decoder = GldpcDecoder::new(code.clone());
 
-        let llrs: Vec<Llr> = vec![Llr::new(10.0); code.code_n()];
+        let llrs: Vec<Llr> = vec![Llr::new(10.0); code.n()];
         decoder.decode_iterative(&llrs, 5);
 
         assert!(decoder.last_iteration_count() > 0);
@@ -1374,7 +1310,7 @@ mod tests {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let mut decoder = GldpcDecoder::new(code.clone());
 
-        let llrs: Vec<Llr> = vec![Llr::new(0.01); code.code_n()];
+        let llrs: Vec<Llr> = vec![Llr::new(0.01); code.n()];
         let result = decoder.decode_iterative(&llrs, 3);
         assert!(result.iterations <= 3);
     }
@@ -1416,12 +1352,12 @@ mod tests {
     #[test]
     fn test_block_encoder_trait() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        assert_eq!(CanonicalBlockCode::k(&code), code.code_k());
-        assert_eq!(CanonicalBlockCode::n(&code), code.code_n());
+        assert_eq!(CanonicalBlockCode::k(&code), code.k());
+        assert_eq!(CanonicalBlockCode::n(&code), code.n());
 
-        let msg = BitVec::zeros(code.code_k());
+        let msg = BitVec::zeros(code.k());
         let cw = BlockEncoder::encode(&code, &msg).unwrap();
-        assert_eq!(cw.len(), code.code_n());
+        assert_eq!(cw.len(), code.n());
     }
 
     #[test]
@@ -1429,8 +1365,8 @@ mod tests {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let decoder = GldpcDecoder::new(code.clone());
 
-        assert_eq!(SoftDecoder::k(&decoder), code.code_k());
-        assert_eq!(SoftDecoder::n(&decoder), code.code_n());
+        assert_eq!(SoftDecoder::k(&decoder), code.k());
+        assert_eq!(SoftDecoder::n(&decoder), code.n());
     }
 
     #[test]
@@ -1460,13 +1396,13 @@ mod tests {
     #[test]
     fn test_lentmaier_1024_parameters() {
         let code = QcGldpcCode::lentmaier_1024();
-        assert_eq!(code.code_n(), 1024);
+        assert_eq!(code.n(), 1024);
         // eBCH(32,26): n_c=32, k_c=26, r_c=6
         // Full-rank formula: k = 1024 - 2*32*6 = 640.
         // The 2*32*6 = 384 check rows have only 378 independent rows,
         // giving k = 1024 - 378 = 646.
         assert_eq!(
-            code.code_k(),
+            code.k(),
             646,
             "Dimension must be 646 (full-rank 640 + 6 rank-deficient)"
         );
@@ -1478,7 +1414,7 @@ mod tests {
     #[test]
     fn test_lentmaier_1024_encode_zero() {
         let code = QcGldpcCode::lentmaier_1024();
-        let msg = BitVec::zeros(code.code_k());
+        let msg = BitVec::zeros(code.k());
         let cw = code.encode(&msg).unwrap();
         assert_eq!(cw.len(), 1024);
         assert_eq!(cw.count_ones(), 0);
@@ -1488,7 +1424,7 @@ mod tests {
     #[test]
     fn test_lentmaier_1024_encode_valid() {
         let code = QcGldpcCode::lentmaier_1024();
-        let mut msg = BitVec::zeros(code.code_k());
+        let mut msg = BitVec::zeros(code.k());
         msg.set(0, true);
         msg.set(1, true);
         let cw = code.encode(&msg).unwrap();
@@ -1500,7 +1436,7 @@ mod tests {
     fn test_roundtrip_encode_decode_small() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let mut decoder = GldpcDecoder::new(code.clone());
-        let k = code.code_k();
+        let k = code.k();
 
         let num_patterns = 1u32 << k.min(7);
         for pattern in 1u32..num_patterns {
@@ -1515,7 +1451,7 @@ mod tests {
 
             let cw = code.encode(&msg).unwrap();
 
-            let llrs: Vec<Llr> = (0..code.code_n())
+            let llrs: Vec<Llr> = (0..code.n())
                 .map(|i| {
                     if cw.get(i) {
                         Llr::new(-10.0)
@@ -1544,7 +1480,7 @@ mod tests {
     fn test_roundtrip_encode_decode_1024() {
         let code = QcGldpcCode::lentmaier_1024();
         let mut decoder = GldpcDecoder::new(code.clone());
-        let k = code.code_k();
+        let k = code.k();
 
         for seed in &[1u64, 42, 0xDEADBEEF, 0x12345678] {
             let mut msg = BitVec::with_capacity(k);
@@ -1560,7 +1496,7 @@ mod tests {
                 seed
             );
 
-            let llrs: Vec<Llr> = (0..code.code_n())
+            let llrs: Vec<Llr> = (0..code.n())
                 .map(|i| {
                     if cw.get(i) {
                         Llr::new(-10.0)
@@ -1588,7 +1524,7 @@ mod tests {
     #[test]
     fn test_systematic_positions_used_consistently() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
-        let k = code.code_k();
+        let k = code.k();
         let sys_pos = code.systematic_positions();
         assert_eq!(sys_pos.len(), k);
 
@@ -1618,7 +1554,7 @@ mod tests {
             #[test]
             fn test_linearity_sum_of_codewords(a_pat in 0u32..128, b_pat in 0u32..128) {
                 let code = QcGldpcCode::lentmaier(7, 4, 1);
-                let k = code.code_k();
+                let k = code.k();
 
                 let mut msg_a = BitVec::with_capacity(k);
                 let mut msg_b = BitVec::with_capacity(k);
@@ -1642,7 +1578,7 @@ mod tests {
             #[test]
             fn test_encoding_preserves_message_bits_structure(pattern in 0u32..128) {
                 let code = QcGldpcCode::lentmaier(7, 4, 1);
-                let k = code.code_k();
+                let k = code.k();
 
                 let mut msg = BitVec::with_capacity(k);
                 for bit in 0..k {
@@ -1650,7 +1586,7 @@ mod tests {
                 }
 
                 let cw = code.encode(&msg).unwrap();
-                prop_assert_eq!(cw.len(), code.code_n());
+                prop_assert_eq!(cw.len(), code.n());
                 prop_assert!(code.is_valid_codeword(&cw));
                 for (i, &col) in code.systematic_positions().iter().enumerate() {
                     prop_assert_eq!(cw.get(col), msg.get(i), "message bit {} at column {}", i, col);
