@@ -1564,6 +1564,7 @@ mod tests {
 
         let component = DrmCode::drm_32_21();
         let product = ProductCode::new(component.clone());
+        assert_eq!((product.n(), product.k()), (32 * 32, 21 * 21));
         let config = TurboDecoderConfig {
             max_iterations: 10,
             use_bcjr: true,
@@ -2063,7 +2064,6 @@ mod proptests {
 #[cfg(test)]
 mod additional_component_tests {
     use super::*;
-    use crate::drm::DrmCode;
     use crate::product::ExtendedBchComponent;
     use crate::traits::block::BlockEncoder;
 
@@ -2100,24 +2100,6 @@ mod additional_component_tests {
         let msg = BitVec::zeros(57 * 57);
         let cw = product.encode(&msg).unwrap();
         assert_eq!(cw.len(), 64 * 64);
-        assert_eq!(cw.count_ones(), 0);
-    }
-
-    #[test]
-    fn test_product_code_parameters_drm_32_21() {
-        let comp = DrmCode::drm_32_21();
-        let product = ProductCode::new(comp);
-        assert_eq!(product.n(), 32 * 32);
-        assert_eq!(product.k(), 21 * 21);
-    }
-
-    #[test]
-    fn test_encode_drm_32_21_all_zeros() {
-        let comp = DrmCode::drm_32_21();
-        let product = ProductCode::new(comp);
-        let msg = BitVec::zeros(21 * 21);
-        let cw = product.encode(&msg).unwrap();
-        assert_eq!(cw.len(), 32 * 32);
         assert_eq!(cw.count_ones(), 0);
     }
 

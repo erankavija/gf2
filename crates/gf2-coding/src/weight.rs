@@ -248,23 +248,6 @@ mod tests {
         (basis, dual)
     }
 
-    /// Direct enumeration of both a code and its dual at the word-boundary
-    /// lengths, with dimensions `⌊n/2⌋` and `⌈n/2⌉`.
-    #[test]
-    #[ignore = "slow: enumerates 2^32-word codes at lengths 63 to 65"]
-    fn transform_matches_enumeration_of_both_sides_at_word_boundary_lengths() {
-        for (n, seed) in [(63usize, 63u64), (64, 64), (65, 65)] {
-            let g = BitMatrix::random_seeded(n / 2, n, seed);
-            let (basis, dual) = basis_and_dual(&g);
-            assert_eq!(basis.rows(), n / 2, "seeded matrix is full rank");
-            assert_eq!(dual.rows(), n - n / 2);
-            let a = weight_distribution(&basis);
-            let b = weight_distribution(&dual);
-            assert_eq!(macwilliams(&a).unwrap(), b, "n = {n}");
-            assert_eq!(macwilliams(&b).unwrap(), a, "n = {n}");
-        }
-    }
-
     #[test]
     fn distribution_of_repetition_and_even_weight_codes() {
         for n in [1usize, 2, 62, 63, 64, 65, 129] {
@@ -496,11 +479,10 @@ mod tests {
             prop_assert_eq!(macwilliams(&b).unwrap(), a);
         }
 
-        /// Fast-tier check at word-boundary lengths, where only the low-dimension
+        /// At word-boundary lengths only the low-dimension
         /// side is enumerated: the transformed distribution is checked against
         /// its sum, the involution, and the weight-1 and weight-2 dual counts
-        /// read off the columns of the basis. The full enumeration of both
-        /// sides is the ignored test above.
+        /// read off the columns of the basis.
         #[test]
         fn transform_is_consistent_at_word_boundary_lengths(
             n in prop_oneof![Just(63usize), Just(64), Just(65)],

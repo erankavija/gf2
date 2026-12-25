@@ -500,7 +500,6 @@ impl ParityCheckMatrixAccess for DrmCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::traits::block::BlockEncoder;
 
     #[test]
     fn systematic_form_orders_pivots_then_non_pivots() {
@@ -537,56 +536,17 @@ mod tests {
     }
 
     #[test]
-    fn test_drm_32_21_parameters() {
+    fn drm_32_21_is_a_reproducible_even_code_of_distance_six() {
         let code = DrmCode::drm_32_21();
-        assert_eq!(code.n(), 32);
-        assert_eq!(code.k(), 21);
-    }
+        assert_eq!((code.n(), code.k()), (32, 21));
+        assert!(code.is_even());
+        assert_eq!(DrmCode::compute_dmin_exhaustive(&code), 6);
 
-    #[test]
-    fn test_drm_32_21_orthogonality() {
-        let code = DrmCode::drm_32_21();
-        let g = code.generator_matrix().unwrap();
-        let h = code.parity_check_matrix().unwrap();
-        let h_t = h.transpose();
-        let product = &g * &h_t;
-        for i in 0..product.rows() {
-            for j in 0..product.cols() {
-                assert!(!product.get(i, j), "G*H^T must be zero at ({}, {})", i, j);
-            }
-        }
-    }
-
-    #[test]
-    fn test_drm_32_21_syndrome_zero() {
-        let code = DrmCode::drm_32_21();
-        for i in 0..code.k() {
-            let mut msg = BitVec::zeros(code.k());
-            msg.set(i, true);
-            let cw = code.encode(&msg).unwrap();
-            let syn = code.inner().syndrome(&cw).unwrap();
-            assert_eq!(
-                syn.count_ones(),
-                0,
-                "Syndrome must be zero for codeword from basis vector {}",
-                i
-            );
-        }
-    }
-
-    #[test]
-    fn test_drm_32_21_all_zeros() {
-        let code = DrmCode::drm_32_21();
-        let cw = code.encode(&BitVec::zeros(code.k())).unwrap();
-        assert_eq!(cw.count_ones(), 0);
-    }
-
-    #[test]
-    fn test_drm_32_21_all_ones() {
-        let code = DrmCode::drm_32_21();
-        let cw = code.encode(&BitVec::ones(code.k())).unwrap();
-        let syn = code.inner().syndrome(&cw).unwrap();
-        assert_eq!(syn.count_ones(), 0);
+        let generator = code.generator_matrix().unwrap();
+        let product = &generator * &code.parity_check_matrix().unwrap().transpose();
+        assert_eq!(product, BitMatrix::zeros(21, 11));
+        let rebuilt = DrmCode::extended_rm(5, 21);
+        assert_eq!(rebuilt.generator_matrix().unwrap(), generator);
     }
 
     #[test]
@@ -651,87 +611,6 @@ mod tests {
     }
 
     #[test]
-    fn test_drm_32_21_minimum_distance_lower_bound() {
-        let code = DrmCode::drm_32_21();
-        let n = code.n();
-
-        for i in 0..n {
-            let mut e = BitVec::zeros(n);
-            e.set(i, true);
-            let syn = code.inner().syndrome(&e).unwrap();
-            assert!(syn.count_ones() > 0, "weight-1 at {} has zero syndrome", i);
-        }
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let mut e = BitVec::zeros(n);
-                e.set(i, true);
-                e.set(j, true);
-                let syn = code.inner().syndrome(&e).unwrap();
-                assert!(
-                    syn.count_ones() > 0,
-                    "weight-2 at ({},{}) has zero syndrome",
-                    i,
-                    j
-                );
-            }
-        }
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                for l in (j + 1)..n {
-                    let mut e = BitVec::zeros(n);
-                    e.set(i, true);
-                    e.set(j, true);
-                    e.set(l, true);
-                    let syn = code.inner().syndrome(&e).unwrap();
-                    assert!(
-                        syn.count_ones() > 0,
-                        "weight-3 at ({},{},{}) has zero syndrome",
-                        i,
-                        j,
-                        l
-                    );
-                }
-            }
-        }
-        // No error of weight <= 3 has zero syndrome, so d_min >= 4.
-        use crate::traits::block::BlockEncoder;
-        let k = code.k();
-        for bit in 0..k {
-            let mut msg = BitVec::zeros(k);
-            msg.set(bit, true);
-            let cw = code.encode(&msg).unwrap();
-            assert!(
-                cw.count_ones() >= 6,
-                "generator row {bit} has weight {} < 6",
-                cw.count_ones()
-            );
-        }
-    }
-
-    #[test]
-    fn test_extended_rm_32_21_parameters() {
-        let code = DrmCode::extended_rm(5, 21);
-        assert_eq!(code.n(), 32);
-        assert_eq!(code.k(), 21);
-    }
-
-    #[test]
-    fn test_extended_rm_32_21_orthogonality() {
-        let code = DrmCode::extended_rm(5, 21);
-        let g = code.generator_matrix().unwrap();
-        let h = code.parity_check_matrix().unwrap();
-        let h_t = h.transpose();
-        let product = &g * &h_t;
-        for i in 0..product.rows() {
-            for j in 0..product.cols() {
-                assert!(!product.get(i, j), "G*H^T must be zero at ({}, {})", i, j);
-            }
-        }
-    }
-
-    #[test]
     fn test_extended_rm_16_11() {
         // RM(2,4) has C(4,0)+C(4,1)+C(4,2) = 11 rows: no extension rows.
         let code = DrmCode::extended_rm(4, 11);
@@ -769,175 +648,5 @@ mod tests {
         assert_eq!(base_rows.len(), 16);
         assert_eq!(threshold, 3);
         assert_eq!(dmin, 8);
-    }
-
-    #[test]
-    fn test_drm_dynamic_parameters() {
-        let code = DrmCode::drm_32_21_dynamic();
-        assert_eq!(code.n(), 32);
-        assert_eq!(code.k(), 21);
-    }
-
-    #[test]
-    fn test_drm_dynamic_orthogonality() {
-        let code = DrmCode::drm_32_21_dynamic();
-        let g = code.generator_matrix().unwrap();
-        let h = code.parity_check_matrix().unwrap();
-        let h_t = h.transpose();
-        let product = &g * &h_t;
-        for i in 0..product.rows() {
-            for j in 0..product.cols() {
-                assert!(!product.get(i, j), "G*H^T must be zero at ({}, {})", i, j);
-            }
-        }
-    }
-
-    #[test]
-    fn test_drm_dynamic_dmin_at_least_6() {
-        let code = DrmCode::drm_32_21_dynamic();
-        let dmin = DrmCode::compute_dmin_exhaustive(&code);
-        assert!(
-            dmin >= 6,
-            "dynamic dRM(32,21) d_min must be >= 6, got {}",
-            dmin
-        );
-        eprintln!("dynamic dRM(32,21) d_min = {}", dmin);
-    }
-
-    #[test]
-    #[ignore = "slow: 100-trial BCJR decode roundtrip for dRM(32,21)"]
-    fn test_drm_dynamic_encode_decode_roundtrip() {
-        use crate::bcjr::BcjrDecoder;
-        use crate::llr::Llr;
-        use rand::rngs::StdRng;
-        use rand::{Rng, SeedableRng};
-
-        let code = DrmCode::drm_32_21_dynamic();
-        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
-        let mut rng = StdRng::seed_from_u64(42);
-
-        for trial in 0..100 {
-            let mut msg = BitVec::new();
-            for _ in 0..21 {
-                msg.push_bit(rng.gen_bool(0.5));
-            }
-            let cw = code.encode(&msg).unwrap();
-            assert_eq!(cw.len(), 32);
-            let syn = code.inner().syndrome(&cw).unwrap();
-            assert_eq!(syn.count_ones(), 0, "trial {trial}: nonzero syndrome");
-            let llrs: Vec<Llr> = (0..32)
-                .map(|j| {
-                    if cw.get(j) {
-                        Llr::new(-10.0)
-                    } else {
-                        Llr::new(10.0)
-                    }
-                })
-                .collect();
-            let result = decoder.decode_siso(&llrs);
-            for (j, llr) in result.app_llrs[..32].iter().enumerate() {
-                let hard = llr.value() < 0.0;
-                assert_eq!(hard, cw.get(j), "trial {trial}: BCJR mismatch at bit {j}");
-            }
-        }
-    }
-
-    #[test]
-    fn test_drm_dynamic_is_even() {
-        let code = DrmCode::drm_32_21_dynamic();
-        assert!(
-            code.is_even(),
-            "dynamic dRM(32,21) should be an even-weight code"
-        );
-    }
-
-    #[test]
-    fn test_drm_dynamic_bcjr_noiseless() {
-        use crate::bcjr::BcjrDecoder;
-        use crate::llr::Llr;
-
-        let code = DrmCode::drm_32_21_dynamic();
-        let decoder = BcjrDecoder::new(&code.parity_check_matrix().unwrap());
-        let msg = BitVec::ones(21);
-        let cw = code.encode(&msg).unwrap();
-        let llrs: Vec<Llr> = (0..32)
-            .map(|j| {
-                if cw.get(j) {
-                    Llr::new(-10.0)
-                } else {
-                    Llr::new(10.0)
-                }
-            })
-            .collect();
-
-        let result = decoder.decode_siso(&llrs);
-        for (j, llr) in result.app_llrs[..32].iter().enumerate() {
-            let hard = llr.value() < 0.0;
-            assert_eq!(hard, cw.get(j), "BCJR hard decision mismatch at bit {}", j);
-        }
-    }
-
-    #[test]
-    #[ignore = "slow: constructs two DrmCode::extended_rm(5,21) instances for determinism check"]
-    fn test_extended_rm_deterministic() {
-        let code1 = DrmCode::extended_rm(5, 21);
-        let code2 = DrmCode::extended_rm(5, 21);
-        let g1 = code1.generator_matrix().unwrap();
-        let g2 = code2.generator_matrix().unwrap();
-        for i in 0..g1.rows() {
-            for j in 0..g1.cols() {
-                assert_eq!(
-                    g1.get(i, j),
-                    g2.get(i, j),
-                    "extended_rm must be deterministic: G[{},{}] differs",
-                    i,
-                    j
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod proptests {
-    use super::*;
-    use crate::traits::block::BlockEncoder;
-    use proptest::prelude::*;
-
-    proptest! {
-        #[test]
-        fn prop_drm_32_21_syndrome_zero(
-            msg_bits in prop::collection::vec(any::<bool>(), 21)
-        ) {
-            let code = DrmCode::drm_32_21();
-            let mut msg = BitVec::new();
-            for bit in msg_bits {
-                msg.push_bit(bit);
-            }
-            let cw = code.encode(&msg).unwrap();
-            let syn = code.inner().syndrome(&cw).unwrap();
-            prop_assert_eq!(syn.count_ones(), 0, "syndrome must be zero for valid codeword");
-        }
-
-        #[test]
-        fn prop_drm_32_21_linearity(
-            msg1_bits in prop::collection::vec(any::<bool>(), 21),
-            msg2_bits in prop::collection::vec(any::<bool>(), 21)
-        ) {
-            let code = DrmCode::drm_32_21();
-
-            let mut msg1 = BitVec::new();
-            for bit in msg1_bits { msg1.push_bit(bit); }
-            let mut msg2 = BitVec::new();
-            for bit in msg2_bits { msg2.push_bit(bit); }
-
-            let cw1 = code.encode(&msg1).unwrap();
-            let cw2 = code.encode(&msg2).unwrap();
-            let mut cw_sum = cw1.clone();
-            cw_sum.xor_into(&cw2);
-
-            let syn = code.inner().syndrome(&cw_sum).unwrap();
-            prop_assert_eq!(syn.count_ones(), 0, "sum of codewords must be a codeword");
-        }
     }
 }

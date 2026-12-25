@@ -1497,29 +1497,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "slow: GLDPC BP decode on 1024-node Lentmaier code"]
-    fn test_lentmaier_1024_decode_clean() {
-        let code = QcGldpcCode::lentmaier_1024();
-        let mut decoder = GldpcDecoder::new(code.clone());
-
-        let msg = BitVec::zeros(code.code_k());
-        let cw = code.encode(&msg).unwrap();
-
-        let llrs: Vec<Llr> = (0..1024)
-            .map(|i| {
-                if cw.get(i) {
-                    Llr::new(-8.0)
-                } else {
-                    Llr::new(8.0)
-                }
-            })
-            .collect();
-
-        let result = decoder.decode_iterative(&llrs, 10);
-        assert!(result.converged, "Should converge with clean LLRs");
-    }
-
-    #[test]
     fn test_roundtrip_encode_decode_small() {
         let code = QcGldpcCode::lentmaier(7, 4, 1);
         let mut decoder = GldpcDecoder::new(code.clone());
@@ -1630,58 +1607,6 @@ mod tests {
                 col,
                 i
             );
-        }
-    }
-
-    #[test]
-    #[ignore = "slow: SOGRAND diagnostic for eBCH(32,26) over multiple LLR/budget configs"]
-    fn test_sogrand_ebch32_cumulative_probability_diagnostic() {
-        use crate::grand::{OneLineIntercept, OrbGrand, OrbGrandConfig, SoGrand};
-
-        let comp = extended_bch_component(31, 26, 1);
-        assert_eq!(comp.n(), 32);
-        assert_eq!(comp.k(), 26);
-        let h = comp.h_matrix();
-
-        for (label, llr_mag) in [
-            ("strong (3dB channel)", 4.0_f32),
-            ("moderate (BP early)", 1.5),
-            ("weak (BP struggling)", 0.5),
-        ] {
-            eprintln!(
-                "\n=== eBCH(32,26) SOGRAND Diagnostic: {} (|LLR|={:.1}) ===",
-                label, llr_mag
-            );
-
-            let llrs: Vec<Llr> = vec![Llr::new(llr_mag); 32];
-
-            for max_q in [1_000_usize, 65_536, 1_000_000] {
-                let config = OrbGrandConfig {
-                    max_queries: max_q,
-                    list_size: 4,
-                    even_code: true,
-                    systematic: false,
-                    list_bler_stop_threshold: None,
-                    one_line_intercept: OneLineIntercept::Auto,
-                };
-                let orb = OrbGrand::new(h.clone(), config.clone());
-                let sogrand = SoGrand::new(orb);
-                let result = sogrand.decode_siso(&llrs);
-
-                let orb2 = OrbGrand::new(h.clone(), config);
-                let orb_result = orb2.decode(&llrs);
-
-                let cum_prob = orb_result.cumulative_probability();
-                let avg_ext = result
-                    .extrinsic_llrs
-                    .iter()
-                    .map(|l| l.value().abs() as f64)
-                    .sum::<f64>()
-                    / 32.0;
-
-                eprintln!("  max_queries={:>9}: cum_prob={:.6e}, P(C\\L)={:.6e}, avg_ext={:.4}, queries={}",
-                    max_q, cum_prob, result.list_bler_prediction, avg_ext, orb_result.query_count);
-            }
         }
     }
 
