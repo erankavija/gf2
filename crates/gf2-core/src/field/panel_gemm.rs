@@ -1067,13 +1067,16 @@ mod lent {
     }
 
     /// The parts a product lends to its own panel route and to its field hooks.
+    #[cfg(not(verify_lean))]
     #[derive(Default, Debug)]
     pub struct ProductParts {
         pub(super) panels: WorkspacePart,
         pub(super) fields: WorkspacePart,
     }
 }
-pub(crate) use lent::{ProductParts, WorkspacePart};
+#[cfg(not(verify_lean))]
+pub(crate) use lent::ProductParts;
+pub(crate) use lent::WorkspacePart;
 
 #[cfg(all(feature = "parallel", feature = "simd", not(verify_lean)))]
 impl ProductParts {
