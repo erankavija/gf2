@@ -30,6 +30,14 @@ pub struct HipStream {
     device_id: i32,
 }
 
+impl std::fmt::Debug for HipStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HipStream")
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
 impl HipStream {
     #[cfg(all(test, feature = "hip"))]
     pub(super) fn default_stream_for_test() -> Self {
@@ -244,6 +252,15 @@ pub struct HipStreamPool {
     streams: Vec<HipStream>,
     /// Round-robin cursor; atomic so `&self` acquisition needs no lock.
     next: AtomicUsize,
+}
+
+impl std::fmt::Debug for HipStreamPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HipStreamPool")
+            .field("device_id", &self.device_id)
+            .field("streams", &self.streams.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl HipStreamPool {

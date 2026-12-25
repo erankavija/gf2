@@ -2,6 +2,9 @@
 //! fast path, the `ModemSpec::preferred_*` factory path, and the reference
 //! path. One throughput element is one coded bit.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::llr::Llr;
 use gf2_coding::modem::{

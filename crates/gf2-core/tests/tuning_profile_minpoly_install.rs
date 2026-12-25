@@ -1,3 +1,5 @@
+//! An installed profile routes the minimal polynomial.
+
 use gf2_core::field::charpoly::minpoly_route;
 #[path = "support/core_tuning.rs"]
 mod support;

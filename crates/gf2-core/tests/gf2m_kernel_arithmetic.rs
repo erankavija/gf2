@@ -1,3 +1,5 @@
+//! Field laws of GF(2^m) arithmetic over the multiplication kernels.
+
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use gf2_core::field::axiom_tests::test_field_axioms_with_cases;

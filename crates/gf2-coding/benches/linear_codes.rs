@@ -3,6 +3,9 @@
 //! `LinearBlockCode::syndrome` for a code with R parity checks and length N.
 //! `result` in place of CALLS prints the words of one syndrome.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 #[path = "../../gf2-core/benches/common/d37.rs"]
 mod d37;
 

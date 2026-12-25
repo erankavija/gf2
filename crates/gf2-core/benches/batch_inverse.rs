@@ -1,6 +1,9 @@
 //! Benchmarks [`gf2_core::field::batch_ops::batch_inverse`] against
 //! per-element `Fp<65537>::inv`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_core::field::batch_ops::batch_inverse;
 use gf2_core::field::FiniteField;

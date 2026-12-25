@@ -1,3 +1,5 @@
+//! Sparse bit matrix operations.
+
 use gf2_core::sparse::{block_csr_from_csr, SpBitMatrix, SpBitMatrixDual};
 use gf2_core::{matrix::BitMatrix, BitVec};
 

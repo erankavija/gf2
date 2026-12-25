@@ -32,6 +32,8 @@ pub struct Gf2mBatchFns {
     pub name: &'static str,
 }
 
+table_debug!(Gf2mBatchFns { name });
+
 /// Detect and return the best available batch GF(2^m) multiply/square bundle.
 ///
 /// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks the

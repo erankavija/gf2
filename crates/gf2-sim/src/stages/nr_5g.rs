@@ -29,6 +29,12 @@ pub struct Nr5gEncode {
     code: Arc<Nr5gRateMatchedCode>,
 }
 
+impl std::fmt::Debug for Nr5gEncode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nr5gEncode").finish_non_exhaustive()
+    }
+}
+
 impl Nr5gEncode {
     /// Builds a 5G NR encode stage over a shared rate-matched code.
     pub fn new(code: Arc<Nr5gRateMatchedCode>) -> Self {
@@ -85,6 +91,7 @@ impl Stage<BitPackedBatch, BitPackedBatch> for Nr5gEncode {
 ///
 /// Wraps [`interleave_bits`] at modulation order `q_m`. Each frame length must
 /// be a multiple of `q_m`.
+#[derive(Debug)]
 pub struct Nr5gBitInterleave {
     q_m: usize,
 }
@@ -123,6 +130,7 @@ impl Stage<BitPackedBatch, BitPackedBatch> for Nr5gBitInterleave {
 /// Wraps [`deinterleave_llrs`],
 /// the receive-path inverse of [`Nr5gBitInterleave`] operating in the LLR
 /// domain. Each frame length must be a multiple of `q_m`.
+#[derive(Debug)]
 pub struct Nr5gLlrDeinterleave {
     q_m: usize,
 }
@@ -161,6 +169,14 @@ pub struct NrGrayQamMap {
     core: GrayQamMapCore,
 }
 
+impl std::fmt::Debug for NrGrayQamMap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NrGrayQamMap")
+            .field("core", &self.core)
+            .finish_non_exhaustive()
+    }
+}
+
 impl NrGrayQamMap {
     /// Builds a Gray-QAM map stage for `q_m` bits per QAM symbol.
     pub fn new(q_m: usize) -> Self {
@@ -196,6 +212,14 @@ impl Stage<BitPackedBatch, SymbolBatch> for NrGrayQamMap {
 /// true channel `N0` via [`NrGrayQamDemap::with_noise_var`].
 pub struct NrGrayQamDemap {
     core: GrayQamDemapCore,
+}
+
+impl std::fmt::Debug for NrGrayQamDemap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NrGrayQamDemap")
+            .field("core", &self.core)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NrGrayQamDemap {
@@ -259,6 +283,16 @@ pub struct Nr5gDecode {
     max_iterations: usize,
     selectors: DecodeSelectors,
     batch: BatchDecode<DecoderFactory>,
+}
+
+impl std::fmt::Debug for Nr5gDecode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Nr5gDecode")
+            .field("algorithm", &self.algorithm)
+            .field("max_iterations", &self.max_iterations)
+            .field("selectors", &self.selectors)
+            .finish_non_exhaustive()
+    }
 }
 
 type DecoderFactory = Box<dyn Fn() -> Nr5gRateMatchedBatchDecoder + Send + Sync>;

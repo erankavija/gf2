@@ -6,6 +6,7 @@ use gf2_core::BitVec;
 use rand::RngCore;
 
 /// The SplitMix64 generator, the default word source of [`AwgnLlrSource`].
+#[derive(Debug)]
 pub struct SplitMix64 {
     state: u64,
 }
@@ -45,6 +46,7 @@ pub fn random_bitvec<R: rand::Rng>(len_bits: usize, rng: &mut R) -> BitVec {
 /// BPSK maps bit 0 to `+1` and bit 1 to `-1`. For received sample
 /// `r = 1 - 2b + sigma·z` with `z ~ N(0, 1)`, the channel LLR is
 /// `2·r/sigma²`, positive in favor of bit 0.
+#[derive(Debug)]
 pub struct AwgnLlrSource<R = SplitMix64> {
     words: R,
 }

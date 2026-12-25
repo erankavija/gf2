@@ -1,6 +1,9 @@
 //! Benchmarks of the LLR batch operations `boxplus_minsum_n`,
 //! `saturate_batch` and `hard_decision_batch`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_coding::llr::Llr;
 use gf2_kernels_simd::llr;

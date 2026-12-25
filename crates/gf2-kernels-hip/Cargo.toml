@@ -1,5 +1,14 @@
 [workspace]
 
+# The documentation and `Debug` lints of the root workspace. This crate is the
+# FFI boundary to HIP, so unsafe code is allowed.
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+
+[lints]
+workspace = true
+
 [package]
 name = "gf2-kernels-hip"
 version = "0.1.0"

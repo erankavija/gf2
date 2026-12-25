@@ -21,6 +21,12 @@ type Entry = Option<Arc<PackedPowers>>;
 #[derive(Default)]
 pub struct PackedPowersSlot(OnceLock<Entry>);
 
+impl std::fmt::Debug for PackedPowersSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PackedPowersSlot").finish_non_exhaustive()
+    }
+}
+
 /// Where a presentation keeps its packed powers.
 pub(crate) enum PackedPowersHome<'a> {
     /// The slot of a runtime handle.

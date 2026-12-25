@@ -45,6 +45,8 @@ pub struct Gf2mFns {
     pub clmul_barrett_fn: Option<ClmulBarrettFn>,
 }
 
+table_debug!(Gf2mFns);
+
 /// Detect and return the GF(2^m) function bundle.
 ///
 /// Returns `None` without PCLMULQDQ and SSE4.1; callers use their scalar path.

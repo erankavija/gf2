@@ -69,6 +69,8 @@ pub struct MersenneFns {
     pub m31_gemm_slab_unchecked_fn: M31GemmSlabFn,
 }
 
+table_debug!(MersenneFns);
+
 /// Detect and return the best available Mersenne SIMD function bundle.
 ///
 /// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks AVX2.

@@ -21,6 +21,7 @@ pub enum GenerationStrategy {
 }
 
 /// Generator for primitive polynomials of a given degree.
+#[derive(Debug)]
 pub struct PrimitiveGenerator {
     degree: usize,
     strategy: GenerationStrategy,

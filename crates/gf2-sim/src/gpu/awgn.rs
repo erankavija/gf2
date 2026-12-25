@@ -46,6 +46,14 @@ mod imp {
         host_buf: Vec<f32>,
     }
 
+    impl std::fmt::Debug for GpuAwgnScratch {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("GpuAwgnScratch")
+                .field("capacity", &self.host_buf.capacity())
+                .finish_non_exhaustive()
+        }
+    }
+
     impl GpuAwgnScratch {
         /// The host read-back buffer, grown by [`Stage::process`](crate::Stage).
         #[must_use]

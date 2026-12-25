@@ -1,5 +1,8 @@
 //! Benchmarks `Gf2mField` clone, element creation and multiplication in GF(2^8).
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use gf2_core::field::resources::ResourcePolicy;
 use gf2_core::gf2m::Gf2mField;

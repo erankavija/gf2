@@ -6,8 +6,6 @@
 //! next point boundary; `gf2-coding finished` marks a sweep that ignored the
 //! token. The one argument is the checkpoint directory.
 
-#![deny(unsafe_code)]
-
 use std::io::Write as _;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};

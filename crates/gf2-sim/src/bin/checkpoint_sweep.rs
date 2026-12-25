@@ -3,8 +3,6 @@
 //! exits `130` when SIGINT interrupts the sweep. `--crash-at <phase>` lets a
 //! parent test SIGKILL the writer during a checkpoint write.
 
-#![deny(unsafe_code)]
-
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;

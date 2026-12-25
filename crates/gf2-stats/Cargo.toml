@@ -9,6 +9,9 @@ keywords = ["statistics", "finite-field", "coding-theory", "gf2"]
 categories = ["algorithms", "mathematics"]
 rust-version = "1.95"
 
+[lints]
+workspace = true
+
 [dependencies]
 num-bigint = { workspace = true }
 

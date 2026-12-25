@@ -6,16 +6,17 @@ rust-version = "1.95"
 publish = false
 description = "gf2's GF(2^8) region and matrix products against ISA-L and M4RIE"
 
+[lints]
+
 [dependencies]
 experiments-common = { path = "../common" }
 gf2-core = { path = "../../crates/gf2-core" }
 
 [features]
-classical-probe = ["gf2-core/test-support", "dep:tuning-campaign-support"]
+classical-probe = ["gf2-core/test-support"]
 
-[dependencies.tuning-campaign-support]
-workspace = true
-optional = true
+[dev-dependencies]
+tuning-campaign-support = { workspace = true }
 
 [[example]]
 name = "classical_probe"

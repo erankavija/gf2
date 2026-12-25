@@ -1,6 +1,9 @@
 //! Benchmarks the triangular primitives `trsm_upper`, `trsm_lower`,
 //! `trmm_upper`, `trtri_upper` and `trtrm` over prime fields and GF(2^8).
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::test_random_matrix::{random_fp, random_gf2m_wide_1};

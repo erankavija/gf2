@@ -1,3 +1,5 @@
+//! Backend selection under an installed tuning profile.
+
 #[path = "support/core_tuning.rs"]
 mod support;
 

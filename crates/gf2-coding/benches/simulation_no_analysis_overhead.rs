@@ -2,6 +2,9 @@
 //! capture and with an active `PerBitLlrStats`, against
 //! `run_uncoded_ber_with_channel`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, Criterion, Throughput};
 use gf2_coding::modem::analysis::PerBitLlrStats;
 use gf2_coding::modem::{

@@ -1,6 +1,9 @@
 //! Benchmarks `SpFieldMatrix::rref` over GF(2^8) and GF(2^16) at
 //! `n ∈ {256, 1024}` with ten expected non-zeros per row.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::bench_seed::gf2m_wide_1_sparse_from_seed;
 use gf2_core::field::sparse_matrix::SpFieldMatrix;

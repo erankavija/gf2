@@ -165,6 +165,8 @@ pub struct BipedalAvx2Fns {
     pub permanent4_fn: BipedalPermanent4KernelFn,
 }
 
+table_debug!(BipedalAvx2Fns);
+
 /// Detect AVX2 at runtime and return a [`BipedalAvx2Fns`] bundle if available.
 ///
 /// Returns `None` on non-x86_64 targets, or when the runtime CPU lacks AVX2.

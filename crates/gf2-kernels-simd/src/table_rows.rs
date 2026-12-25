@@ -203,6 +203,17 @@ pub struct ProductRows<'a> {
     pub count: usize,
 }
 
+impl std::fmt::Debug for ProductRows<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProductRows")
+            .field("start", &self.start)
+            .field("stride", &self.stride)
+            .field("width", &self.width)
+            .field("count", &self.count)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ProductRows<'_> {
     /// Sources consumed in one fused XOR.
     pub const MAX_TABLES: usize = 8;

@@ -1,3 +1,5 @@
+//! Default settings of the simulation presets.
+
 use gf2_sim::EsN0Db;
 use std::error::Error;
 use std::num::NonZeroUsize;

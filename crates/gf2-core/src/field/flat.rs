@@ -20,6 +20,12 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 pub struct FlatShape(ProductWork, Routes);
 
+impl std::fmt::Debug for FlatShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FlatShape").finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ProductWork {
     Gemm(usize, usize, usize),
@@ -151,6 +157,12 @@ impl FlatShape {
 pub struct FlatPresentation<T: FiniteField, F: FiniteField>(
     pub(super) Arc<dyn BasisConversion<T, F>>,
 );
+
+impl<T: FiniteField, F: FiniteField> std::fmt::Debug for FlatPresentation<T, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FlatPresentation").finish_non_exhaustive()
+    }
+}
 
 pub(super) trait BasisConversion<T: FiniteField, F: FiniteField>: Send + Sync {
     fn enter(&self, values: &[T]) -> Vec<F>;

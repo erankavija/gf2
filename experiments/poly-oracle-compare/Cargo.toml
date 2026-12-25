@@ -6,5 +6,7 @@ rust-version = "1.95"
 publish = false
 description = "Polynomial oracle fixture checked against FLINT nmod_poly and NTL zz_pX"
 
+[lints]
+
 [dependencies]
 gf2-core = { path = "../../crates/gf2-core", default-features = false }

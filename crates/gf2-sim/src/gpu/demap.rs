@@ -46,6 +46,14 @@ mod imp {
         core: GrayQamDemapCore,
     }
 
+    impl std::fmt::Debug for CpuGrayQamDemapper {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("CpuGrayQamDemapper")
+                .field("core", &self.core)
+                .finish_non_exhaustive()
+        }
+    }
+
     impl CpuGrayQamDemapper {
         /// Builds a CPU Gray-QAM demap stage. `noise_var` is the per-symbol
         /// total complex AWGN noise variance (`N0 = 2 sigma^2`).
@@ -136,6 +144,17 @@ mod imp {
         noise_var: f32,
         device_id: i32,
         fallback: CpuGrayQamDemapper,
+    }
+
+    impl std::fmt::Debug for GpuGrayQamDemapper {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("GpuGrayQamDemapper")
+                .field("modulation", &self.modulation)
+                .field("method", &self.method)
+                .field("noise_var", &self.noise_var)
+                .field("device_id", &self.device_id)
+                .finish_non_exhaustive()
+        }
     }
 
     impl GpuGrayQamDemapper {

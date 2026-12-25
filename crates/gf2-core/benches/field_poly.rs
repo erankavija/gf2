@@ -3,6 +3,9 @@
 //! multiplication, NTT against Karatsuba multiplication, interpolation and
 //! `div_rem`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::poly::{batch_evaluate_subproduct, batch_evaluate_subproduct_two_adic};
 use gf2_core::field::FieldPoly;

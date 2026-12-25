@@ -1,3 +1,5 @@
+//! Polynomial routes under the default tuning.
+
 use gf2_core::field::poly::{
     batch_evaluate_route, div_rem_auto_route, mul_route, mul_two_adic_route, BatchEvaluateRoute,
     DivRemAutoRoute, MulRoute, MulTwoAdicRoute, DIV_REM_THRESHOLD, KARATSUBA_THRESHOLD,

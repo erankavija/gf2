@@ -1971,6 +1971,7 @@ const CORE_HARNESS_SCHEMA: &str = "tuning-calibration-v4";
 
 /// Format-2 owner codec for [`CoreTuning`].
 #[cfg(feature = "tuning-profile")]
+#[derive(Debug)]
 pub struct CoreTuningCodec;
 
 #[cfg(feature = "tuning-profile")]

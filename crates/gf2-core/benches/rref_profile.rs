@@ -1,4 +1,4 @@
-// Profiling harness for RREF.
+//! Profiling harness for RREF.
 
 use gf2_core::matrix::BitMatrix;
 use std::hint::black_box;

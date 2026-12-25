@@ -1,3 +1,4 @@
+//! Loading of the composed repository tuning envelopes by the algebra codec.
 #![cfg(feature = "tuning-profile")]
 
 use gf2_algebra::tuning::{AlgebraTuning, AlgebraTuningCodec};

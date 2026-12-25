@@ -1,6 +1,9 @@
 //! Benchmarks [`SpFieldMatrix`] `matvec` at densities 1% and 5% for
 //! `n ∈ {256, 1024, 4096}` over `Fp<2^31-1>` and GF(2^8).
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::bench_seed::{fp_sparse_from_seed, gf2m_wide_1_sparse_from_seed};
 use gf2_core::field::test_random_matrix::{random_fp_vec, random_gf2m_wide_1_vec};

@@ -50,6 +50,8 @@ pub struct SmallPrimePlePanelFns {
     pub ple_panel_base_fn: SmallPrimePlePanelBaseFn,
 }
 
+table_debug!(SmallPrimePlePanelFns);
+
 /// Detect and return the best available small-prime panelized PLE
 /// base-case kernel.
 ///

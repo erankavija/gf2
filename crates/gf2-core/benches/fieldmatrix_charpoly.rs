@@ -2,6 +2,9 @@
 //! `n ∈ {32, 128, 512}` over four prime fields, GF(2^8) and GF(2^16), with
 //! inputs derived from the shared bench seed.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::field::FiniteField;

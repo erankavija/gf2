@@ -1,3 +1,5 @@
+//! Text display of sparse matrices.
+
 use gf2_core::sparse::{SpBitMatrix, SpBitMatrixDual};
 
 #[test]

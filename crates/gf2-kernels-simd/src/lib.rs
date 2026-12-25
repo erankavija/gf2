@@ -23,6 +23,23 @@
 //! detection. The [`bipedal`] modules also expose `unsafe fn` entry points
 //! with documented preconditions.
 
+// The workspace denies unsafe code; this crate is its kernel layer.
+#![allow(unsafe_code)]
+
+/// Implements [`std::fmt::Debug`] for kernel tables, showing the listed fields
+/// and omitting the kernel pointers.
+macro_rules! table_debug {
+    ($table:ident $({ $($field:ident),+ })?) => {
+        impl std::fmt::Debug for $table {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($table))
+                    $($(.field(stringify!($field), &self.$field))+)?
+                    .finish_non_exhaustive()
+            }
+        }
+    };
+}
+
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
@@ -161,8 +178,11 @@ pub fn batched_parity_groups(columns: &[u64], depth: usize, groups: &mut Vec<[u6
 pub struct LogicalFns {
     /// The bundle's vector width in u64 words.
     pub vector_words: usize,
+    /// `dst[i] &= src[i]`.
     pub and_fn: fn(&mut [u64], &[u64]),
+    /// `dst[i] |= src[i]`.
     pub or_fn: fn(&mut [u64], &[u64]),
+    /// `dst[i] ^= src[i]`.
     pub xor_fn: fn(&mut [u64], &[u64]),
     /// XORs every source into `dst` in one pass per eight sources:
     /// `dst[i] ^= s₀[i] ^ s₁[i] ^ …` over the shortest of `dst` and the
@@ -178,8 +198,11 @@ pub struct LogicalFns {
     pub xor_table_rows_indexed_fn: XorTableRowsIndexedFn,
     /// See [`XorTableRowsAccumulateFn`].
     pub xor_table_rows_accumulate_fn: XorTableRowsAccumulateFn,
+    /// `buf[i] = !buf[i]`.
     pub not_fn: fn(&mut [u64]),
+    /// Counts the set bits.
     pub popcnt_fn: fn(&[u64]) -> u64,
+    /// Counts the set bits of `lhs & rhs`.
     pub and_popcnt_fn: fn(&[u64], &[u64]) -> u64,
     /// Reports the parity of the set bits of `lhs & rhs` over the shorter
     /// slice by XOR-folding the intersection into one word and counting that
@@ -212,11 +235,17 @@ pub struct LogicalFns {
     ///
     /// A comparator that `gf2-core`'s automatic dispatch does not select.
     pub and_popcnt_csa_fn: fn(&[u64], &[u64]) -> u64,
+    /// Bit index of the first set bit.
     pub find_first_one_fn: fn(&[u64]) -> Option<usize>,
+    /// Bit index of the first clear bit.
     pub find_first_zero_fn: fn(&[u64]) -> Option<usize>,
+    /// Shifts the buffer towards higher indices by whole words.
     pub shift_left_words_fn: fn(&mut [u64], usize),
+    /// Shifts the buffer towards lower indices by whole words.
     pub shift_right_words_fn: fn(&mut [u64], usize),
 }
+
+table_debug!(LogicalFns { vector_words });
 
 /// The narrowest [`LogicalFns::vector_words`] over the bundles compiled for
 /// the target, or `usize::MAX` where none is compiled.

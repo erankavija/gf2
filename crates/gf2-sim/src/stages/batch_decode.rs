@@ -29,6 +29,14 @@ pub struct BatchDecodeScratch {
     frame_views: Vec<&'static [Llr]>,
 }
 
+impl std::fmt::Debug for BatchDecodeScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchDecodeScratch")
+            .field("frames", &self.iterations.len())
+            .finish_non_exhaustive()
+    }
+}
+
 #[cfg(all(test, feature = "hip"))]
 impl BatchDecodeScratch {
     pub(crate) fn outcomes(&self) -> &[DecodeOutcome] {
@@ -81,6 +89,12 @@ fn recycle(mut views: Vec<&[Llr]>) -> Vec<&'static [Llr]> {
 /// whose length differs from the decoder's `frame_len`.
 pub struct BatchDecode<F> {
     factory: F,
+}
+
+impl<F> std::fmt::Debug for BatchDecode<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BatchDecode").finish_non_exhaustive()
+    }
 }
 
 impl<D, F> BatchDecode<F>

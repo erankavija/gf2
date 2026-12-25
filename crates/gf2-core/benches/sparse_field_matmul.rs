@@ -1,6 +1,9 @@
 //! Benchmarks [`SpFieldMatrix::matmul`] on square operands over `Fp<7>`,
 //! `Fp<65521>`, GF(2^8) and GF(2^32).
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use gf2_core::bench_seed::{fp_sparse_from_seed, gf2m_wide_1_sparse_from_seed};
 use gf2_core::field::sparse_matrix::SpFieldMatrix;

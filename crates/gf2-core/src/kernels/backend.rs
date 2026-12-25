@@ -52,6 +52,7 @@ pub trait Backend: Send + Sync {
 }
 
 /// Backend selection result.
+#[derive(Debug)]
 pub enum SelectedBackend {
     /// Pure Rust scalar implementation.
     Scalar,
@@ -140,6 +141,7 @@ pub mod contract {
     use super::Backend;
 
     /// One implementation under test.
+    #[derive(Debug)]
     pub struct Implementation<T> {
         /// Names the implementation in the report.
         pub label: String,

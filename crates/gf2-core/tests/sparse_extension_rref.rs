@@ -1,7 +1,5 @@
 //! Sparse RREF agrees with scalar Gauss–Jordan over every extension carrier.
 
-#![deny(unsafe_code)]
-
 use std::cell::Cell;
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 

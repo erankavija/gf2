@@ -2,6 +2,9 @@
 //! portable carry-less multiply with Barrett reduction, the dispatched `Mul`
 //! impl, and the raw carry-less-multiply kernels.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 use gf2_core::gf2m::barrett::BarrettReducerWide;
 use gf2_core::gf2m::wide::clmul_wide_slice_portable;

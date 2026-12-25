@@ -2,6 +2,9 @@
 //! `nullspace` on uniform and rank-`n / 2` matrices derived from the shared
 //! bench seed.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use std::cell::LazyCell;
 
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};

@@ -27,6 +27,7 @@ fn test_init_permanent_gf7_from_slices_without_device_returns_status() {
 }
 
 #[test]
+#[allow(unsafe_code)] // Launches the checksum kernel.
 fn test_compute_lut_checksum_gpu_without_device_returns_status() {
     if in_no_device_child("test_compute_lut_checksum_gpu_without_device_returns_status") {
         // SAFETY: with every device hidden the launch fails before the kernel

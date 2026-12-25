@@ -6,6 +6,9 @@
 //! frames; a measured round runs every worker once, in lockstep. Before
 //! timing, both arms must decode each frame to the same word and outcome.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use gf2_coding::ldpc::{
     DecodedWord, DecoderAlgorithm, DecoderConfig, LdpcBatchDecoder, LdpcCode, QcDecoder,

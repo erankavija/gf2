@@ -1,3 +1,5 @@
+//! Records the compiler version in the build.
+
 use std::process::Command;
 
 fn main() {

@@ -1,4 +1,4 @@
-#![deny(unsafe_code)]
+//! Characteristic and minimal polynomials of bit matrices.
 
 use gf2_core::field::matrix::FieldMatrix;
 use gf2_core::gfp::Fp;

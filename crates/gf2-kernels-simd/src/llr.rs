@@ -13,6 +13,8 @@ pub struct LlrFns {
     pub maxabs_fn: fn(&[f32]) -> f32,
 }
 
+table_debug!(LlrFns);
+
 /// Detect and return the f32 LLR function bundle, or `None` without AVX2.
 pub fn detect() -> Option<LlrFns> {
     #[cfg(target_arch = "x86_64")]

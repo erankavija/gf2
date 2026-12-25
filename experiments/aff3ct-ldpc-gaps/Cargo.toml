@@ -4,6 +4,8 @@ version = "0.0.0"
 edition = "2021"
 publish = false
 
+[lints]
+
 [dependencies]
 gf2-coding = { path = "../../crates/gf2-coding", features = ["tuning-profile"] }
 gf2-core = { path = "../../crates/gf2-core", features = ["tuning-profile"] }

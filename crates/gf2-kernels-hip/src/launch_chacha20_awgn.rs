@@ -22,6 +22,14 @@ pub struct AwgnStreamScratch {
     capacity: usize,
 }
 
+impl std::fmt::Debug for AwgnStreamScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AwgnStreamScratch")
+            .field("capacity", &self.capacity)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AwgnStreamScratch {
     /// The `capacity` (4-byte lanes) of the [`GpuChaChaAwgn`] this scratch was
     /// sized for.
@@ -44,6 +52,15 @@ pub struct GpuChaChaAwgn {
     d_out: DeviceBuffer<u32>,
     device_id: i32,
     capacity: usize,
+}
+
+impl std::fmt::Debug for GpuChaChaAwgn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuChaChaAwgn")
+            .field("capacity", &self.capacity)
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GpuChaChaAwgn {

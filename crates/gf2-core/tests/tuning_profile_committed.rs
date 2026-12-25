@@ -1,3 +1,4 @@
+//! The committed tuning profiles load.
 #![cfg(feature = "tuning-profile")]
 
 use gf2_core::tuning::{

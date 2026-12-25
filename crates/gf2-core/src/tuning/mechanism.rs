@@ -314,6 +314,15 @@ pub struct PreparedEnvelopeBuilder {
     pub(super) origin: PreparedOrigin,
 }
 
+impl std::fmt::Debug for PreparedEnvelopeBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedEnvelopeBuilder")
+            .field("id", &self.id)
+            .field("sections", &self.entries.keys())
+            .finish_non_exhaustive()
+    }
+}
+
 impl PreparedEnvelopeBuilder {
     /// Inserts one already-typed section with inherited measurement provenance.
     ///

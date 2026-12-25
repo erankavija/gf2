@@ -2,6 +2,9 @@
 //! (`n = 1024`) and `ln(n)/n` (`n = 4096`), built from distinct derived seeds
 //! through `gf2_core::bench_seed`.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 
 #[path = "common/seed.rs"]

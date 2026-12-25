@@ -1,6 +1,9 @@
 //! Criterion benchmarks for `permanent_mod3_reference` and `permanent_bipedal3`
 //! on inputs from [`gf2_algebra::test_support::random_matrix`], seeded per cell.
 
+// `criterion_group!` emits an undocumented public function.
+#![allow(missing_docs)]
+
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use std::time::Duration;
 

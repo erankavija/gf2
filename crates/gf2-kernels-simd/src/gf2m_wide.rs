@@ -31,6 +31,8 @@ pub struct ClmulWide256Fns {
     pub name: &'static str,
 }
 
+table_debug!(ClmulWide256Fns { name });
+
 /// Bundle of dispatched carry-less multiply kernels for 8-limb operands.
 #[derive(Copy, Clone)]
 pub struct ClmulWide512Fns {
@@ -40,6 +42,8 @@ pub struct ClmulWide512Fns {
     /// `"avx2+vpclmulqdq-ymm"`, `"pclmulqdq-scalar-xmm"`.
     pub name: &'static str,
 }
+
+table_debug!(ClmulWide512Fns { name });
 
 /// Bundle of dispatched carry-less multiply kernels for 9-limb GF(2^571)
 /// operands.
@@ -51,6 +55,8 @@ pub struct ClmulWide571Fns {
     /// `"avx2+vpclmulqdq-ymm"`, `"pclmulqdq-scalar-xmm"`.
     pub name: &'static str,
 }
+
+table_debug!(ClmulWide571Fns { name });
 
 /// XOR of unreduced 128-bit carry-less products in little-endian limb order.
 ///
@@ -71,6 +77,8 @@ pub struct Gf2mWideFns {
     /// Human-readable tag of the chosen lane.
     pub name: &'static str,
 }
+
+table_debug!(Gf2mWideFns { name });
 
 /// Detect and return all available fixed-size wide carry-less multiply kernels.
 ///
