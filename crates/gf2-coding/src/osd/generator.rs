@@ -43,8 +43,8 @@ impl<C: std::fmt::Debug> std::fmt::Debug for GeneratorMatrixOsdDecoder<C> {
 /// A generator-matrix OSD decision together with the shared engine outcome.
 ///
 /// A zero candidate cap or discard threshold produces a result without a
-/// decision.  Every other successful run tests at least the empty pattern and therefore carries decoded bits
-/// and a selected codeword.
+/// decision. Every other successful run tests at least the empty pattern and
+/// therefore carries decoded bits and a selected codeword.
 #[derive(Clone, PartialEq)]
 pub struct GeneratorMatrixOsdResult {
     decoded_bits: Option<BitVec>,

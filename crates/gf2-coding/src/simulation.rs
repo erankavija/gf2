@@ -51,7 +51,7 @@ struct SnrCheckpoint {
     /// For readers of the file; `config_hash` identifies the point, and JSON
     /// stores a non-finite value as null.
     #[serde(skip_deserializing)]
-    eb_n0_db: EbN0Db,
+    eb_n0_db: Option<EbN0Db>,
     frames_completed: usize,
     errors_accumulated: usize,
     total_iterations: usize,
@@ -198,7 +198,7 @@ fn save_completed_point(
     if let Some(ref ckpt_dir) = config.checkpoint_dir {
         let ckpt = SnrCheckpoint {
             snr_index: idx,
-            eb_n0_db: result.eb_n0_db,
+            eb_n0_db: Some(result.eb_n0_db),
             frames_completed: result.num_frames,
             errors_accumulated: result.num_frame_errors,
             total_iterations: result
@@ -1002,7 +1002,7 @@ fn run_uncoded_ber_with_channel_impl<C: ChannelModel>(
         if let Some(ref ckpt_dir) = config.checkpoint_dir {
             let ckpt = SnrCheckpoint {
                 snr_index: snr_idx,
-                eb_n0_db,
+                eb_n0_db: Some(eb_n0_db),
                 frames_completed: 0, // uncoded: no frame concept
                 errors_accumulated: 0,
                 total_iterations: 0,
@@ -1334,7 +1334,7 @@ impl SnrAccumulator {
     ) -> std::io::Result<()> {
         let ckpt = SnrCheckpoint {
             snr_index: ctx.snr_index,
-            eb_n0_db: self.eb_n0_db,
+            eb_n0_db: Some(self.eb_n0_db),
             frames_completed: self.total_frames,
             errors_accumulated: self.total_frame_errors,
             total_iterations: self.total_iterations,
